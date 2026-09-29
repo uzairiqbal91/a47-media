@@ -37,16 +37,21 @@ import {
   coverHeadlineFloorWords,
   coverHeadlineStandsAlone,
   coverHeadlineWithoutCaveat,
+  carouselSentences,
+  endsOnBareFigure,
+  finalStoryPositionFromPolicy,
   headlineIsFragmented,
   headlineIsTopicKeywords,
   isCarouselEndCardSlide,
   isCarouselStorySlide,
+  isBareFigureStatement,
   isCaveatCopy,
   STORY_SLIDE_MIN_CJK_CHARACTERS,
   appearsUnquotedIn,
   claimsCarriedBy,
   isCjkDeck,
   isEnglishDeck,
+  isFunctionWord,
   isQuotedInArticle,
   isSingleCardDeck,
   isOperatorWordsField,
@@ -352,6 +357,8 @@ export type CarouselCopyFitReason =
   | 'headline_fragmented'
   | 'caveat_slide'
   | 'story_underfilled'
+  // ENG-890 follow-up — the final story slide ends on a bare figure (`endsOnBareFigure`).
+  | 'ending_without_takeaway'
 
 /**
  * ENG-760 — what the deterministic shortener did to a slide that would otherwise have been dropped.
@@ -486,6 +493,11 @@ export interface PreparedCarouselCopy {
    * a reason to block the slide (`copy_policy.meaning_notes`).
    */
   meaningNotes?: CarouselCopyFitReason[]
+  /**
+   * PR #1254 review, finding 2 — figures a rewrite of this slide dropped because the slot could not
+   * hold them all (`copy_policy.dropped_figures`), so the reviewer sees what was cut.
+   */
+  droppedFigures?: string[]
 }
 
 /**
@@ -654,8 +666,24 @@ export function carouselStorySlideWordsRule(
 }
 
 /** ENG-890 (RC4) — the slide before a call-to-action closer finishes the story itself. */
+// PR #1254 review, finding 12 — kept short: beat (≤240) + its framing + the decode job + this stays
+// under the stored job's 600-character cap (`copy_policy.narrative_job`), so the cap never cuts it.
 export const CONCLUDING_STORY_SLIDE_JOB =
-  'This is the LAST story slide: conclude the story here with its takeaway — the next slide is a call to action and carries none of the story, so nothing may be left hanging.'
+  'This is the LAST story slide: end the story on its takeaway, a sentence saying what it means for the reader — never a bare figure. The next slide is a call to action with none of the story.'
+
+/**
+ * ENG-890 follow-up (closing slide) — the close's job when it is the final story slide. Staging
+ * 7bd4c0d9 was told only "complete the story with a supported takeaway" and ended on a figure.
+ */
+export const CLOSING_TAKEAWAY_JOB =
+  'Complete the story with its takeaway: end on a sentence saying what it means for the reader, from the article — never a bare figure, a hedge or a forecast the article does not make.'
+
+/**
+ * PR #1254 review, findings 8 and 9 — the style's own call-to-action closer, when no brand end card
+ * follows the story: a call to action, never a story beat. The story ended on the slide before it.
+ */
+export const REFERENCE_CTA_NARRATIVE_JOB =
+  'The style\'s call-to-action closer: a short follow / save / share line in the reference\'s manner. NO facts, numbers, names or claims from the story — the story ended on the slide before.'
 
 function narrativeJob(
   kind: CarouselSlideKind,
@@ -680,7 +708,7 @@ function narrativeJob(
   const newsDeck = options?.newsDeck !== false
   if (kind === 'receipt' && newsDeck) return [beatJob, 'Explain the numbers, evidence, transaction, or mechanism.'].filter(Boolean).join(' ')
   if (kind === 'decode' && newsDeck) return [beatJob, 'Explain the supported consequence or why the event matters.'].filter(Boolean).join(' ')
-  if (kind === 'close') return [beatJob, 'Complete the story with a supported takeaway; use a CTA only when the reference does.'].filter(Boolean).join(' ')
+  if (kind === 'close') return [beatJob, CLOSING_TAKEAWAY_JOB].filter(Boolean).join(' ')
   if (beatJob) return beatJob
   return newsDeck
     ? 'Add a distinct factual development that is not already covered by another slide.'
@@ -702,10 +730,15 @@ export function resolveCarouselTextMode(
   slot: 'headline' | 'body',
   archetypeRole: CarouselArchetypeRole,
   contract: CarouselTextSlotContract,
+  /**
+   * PR #1254 review, round 3 finding 8 — this slide is the deck's final STORY slide: a close_cta
+   * layout there (a 2-slide deck's closer) carries the story's end in prose, not a call to action.
+   */
+  storyEnding = false,
 ): CarouselTextMode {
   if (contract.presence === 'forbidden') return 'none'
   if (slot === 'headline') return 'headline_phrase'
-  if (archetypeRole === 'close_cta') return 'cta'
+  if (archetypeRole === 'close_cta' && !storyEnding) return 'cta'
   return 'complete_prose'
 }
 
@@ -721,6 +754,10 @@ export function compileCarouselGenerationCopyContracts(
    */
   options?: CarouselContractOptions,
 ): CarouselGenerationCopyContract[] {
+  // Round 3, finding 8 — the slide that lands the story, for its text mode.
+  const storyEndingPosition = options?.meaning
+    ? finalStorySlidePosition(profile, { ...options.meaning, totalSlides, endCard: Boolean(options.endCard) })
+    : null
   const contracts = Array.from({ length: totalSlides }, (_, index) => {
     const position = index + 1
     const kind = carouselSlideKindForPosition(position, totalSlides)
@@ -760,12 +797,12 @@ export function compileCarouselGenerationCopyContracts(
       semanticStyleHints,
       headline: {
         ...slots.headline,
-        textMode: resolveCarouselTextMode('headline', slots.archetype.role, slots.headline),
+        textMode: resolveCarouselTextMode('headline', slots.archetype.role, slots.headline, position === storyEndingPosition),
         ...(maxWordLetters ? { maxWordLetters } : {}),
       },
       body: {
         ...slots.body,
-        textMode: resolveCarouselTextMode('body', slots.archetype.role, slots.body),
+        textMode: resolveCarouselTextMode('body', slots.archetype.role, slots.body, position === storyEndingPosition),
       },
       ...(slots.secondaryBody
         ? {
@@ -781,10 +818,20 @@ export function compileCarouselGenerationCopyContracts(
   // ENG-890 (RC4) — when the deck ends on a call to action (the brand end card, or the reference's
   // own CTA closer), the slide before it is the last story slide and has to finish the story. n=8
   // ended on "Which disclosure would help you assess Oiltek's execution?" and read as cut off.
-  const last = contracts[contracts.length - 1]
-  if (options?.meaning && totalSlides >= 3 && last?.archetypeRole === 'close_cta') {
-    const concluding = contracts[totalSlides - 2]
-    concluding.narrativeJob = `${concluding.narrativeJob} ${CONCLUDING_STORY_SLIDE_JOB}`
+  // PR #1254 review, findings 8, 9 and 14 — read from `finalStorySlidePosition`, the one rule, and the
+  // style's CTA closer is a call to action: it takes no beat and no story job.
+  if (options?.meaning) {
+    const ending = { ...options.meaning, totalSlides, endCard: Boolean(options.endCard) }
+    const finalStory = finalStorySlidePosition(profile, ending)
+    if (finalStory !== null && finalStory < totalSlides) {
+      const concluding = contracts[finalStory - 1]
+      concluding.narrativeJob = `${concluding.narrativeJob} ${CONCLUDING_STORY_SLIDE_JOB}`
+    }
+    // PR #1254 review, round 2 finding 4 — the last slide of a 3- or 4-slide deck is kind receipt or
+    // decode, not close: it lands the story all the same, and is told so.
+    const last = contracts[totalSlides - 1]
+    if (finalStory === totalSlides && last && last.kind !== 'close') last.narrativeJob = `${last.narrativeJob} ${CLOSING_TAKEAWAY_JOB}`
+    if (!options.endCard && last && deckClosesOnCallToAction(profile, ending)) last.narrativeJob = REFERENCE_CTA_NARRATIVE_JOB
   }
   return contracts
 }
@@ -1128,8 +1175,13 @@ export function evaluateCarouselCopyContract(
   const headlineWords = carouselWordCount(slide.headline)
   const bodyWords = carouselWordCount(slide.body)
   const reasons: CarouselCopyFitReason[] = []
+  // ENG-890 follow-up (closing slide) — only the final STORY slide is held to ending on its takeaway
+  // (`finalStorySlidePosition`, the one rule); a call-to-action slide never is. PR #1254 review, round 2
+  // finding 8 — a close_cta layout that IS the final story slide (a deck too short to reserve its
+  // closer) carries the story's end: it is judged as a story slide, not excused as a call to action.
+  const finalStory = meaning ? finalStorySlidePosition(profile, meaning) === slide.position : false
   const endCard = meaning
-    ? isCarouselEndCardSlide({ position: slide.position, styleArchetypeRole: slide.styleArchetypeRole ?? slots.archetype.role }, meaning)
+    ? isCarouselEndCardSlide({ position: slide.position, styleArchetypeRole: slide.styleArchetypeRole ?? slots.archetype.role }, meaning) && !finalStory
     : false
   // ENG-890 — on a painted deck the operator's own words are not re-cut to the design's range; the
   // painter sets them smaller. The range still binds everything the pipeline wrote itself. Round 3,
@@ -1154,7 +1206,7 @@ export function evaluateCarouselCopyContract(
       if (bodyWords > slots.body.maxWords) reasons.push('body_overfilled')
     }
     if (
-      resolveCarouselTextMode('body', slots.archetype.role, slots.body) === 'complete_prose' &&
+      resolveCarouselTextMode('body', slots.archetype.role, slots.body, finalStory) === 'complete_prose' &&
       !isCompleteCarouselProse(slide.body)
     ) reasons.push('body_incomplete')
   }
@@ -1162,7 +1214,7 @@ export function evaluateCarouselCopyContract(
   if (duplicatesAnEarlierHeadline(slide.headline, siblingHeadlines) && !isOperatorWordsField(meaning, 'headline')) {
     reasons.push('duplicate_headline')
   }
-  if (meaning) reasons.push(...carouselMeaningReasons(slide, slots, meaning, { endCard, headlineWords, bodyWords }))
+  if (meaning) reasons.push(...carouselMeaningReasons(slide, slots, meaning, { endCard, finalStory, headlineWords, bodyWords }))
 
   const uniqueReasons = dedupeReasons(reasons)
   return { status: uniqueReasons.length ? 'rewrite' : 'pass', reasons: uniqueReasons }
@@ -1184,7 +1236,46 @@ const CAROUSEL_MEANING_REASONS = new Set<CarouselCopyFitReason>([
   ...COVER_MEANING_REASONS,
   'caveat_slide',
   'story_underfilled',
+  'ending_without_takeaway',
 ])
+
+/**
+ * PR #1254 review, findings 8, 9 and 14 — THE rule for how a deck ends, in one place: does it close on
+ * a call to action — the brand end card, or the style's own CTA closer at the last position (resolved
+ * exactly as the contracts resolve it)? The contracts' jobs, the storyboard beats, the writer's rules
+ * and every copy check read it here.
+ */
+export function deckClosesOnCallToAction(
+  profile: CarouselStyleProfile,
+  meaning: Pick<CarouselCopyMeaningPolicy, 'totalSlides' | 'endCard' | 'closesOnCallToAction'>,
+): boolean {
+  const last = meaning.totalSlides
+  if (last < 2) return false
+  if (meaning.endCard === true) return true
+  // PR #1254 review, round 2 finding 8 — a deck too short to spare a slide never reserves the style's
+  // closer: two slides are the cover and the story's end.
+  if (last < 3) return false
+  // Round 2, findings 11 and 15 — the decision the deck pass stored (or the saved roles gave), read
+  // once; the profile only when there is none.
+  if (typeof meaning.closesOnCallToAction === 'boolean') return meaning.closesOnCallToAction
+  return resolveCarouselCopySlots(profile, { position: last, kind: carouselSlideKindForPosition(last, last) })
+    .archetype.role === 'close_cta'
+}
+
+/**
+ * The final STORY slide — the one that must land the story: the slide before a closing call to action,
+ * else the last slide. Null when the cover is the whole story (a single card).
+ */
+export function finalStorySlidePosition(
+  profile: CarouselStyleProfile,
+  meaning: Pick<CarouselCopyMeaningPolicy, 'totalSlides' | 'endCard' | 'closesOnCallToAction'>,
+): number | null {
+  // Round 3, finding 8 — the policy's own decision first (what `isCarouselEndCardSlide` reads too).
+  const fromPolicy = finalStoryPositionFromPolicy(meaning)
+  if (fromPolicy !== undefined) return fromPolicy
+  const position = deckClosesOnCallToAction(profile, meaning) ? meaning.totalSlides - 1 : meaning.totalSlides
+  return position >= 2 ? position : null
+}
 
 export function isCarouselMeaningReason(reason: CarouselCopyFitReason): boolean {
   return CAROUSEL_MEANING_REASONS.has(reason)
@@ -1206,18 +1297,25 @@ function carouselMeaningReasons(
   slide: CarouselRenderSlide,
   slots: CarouselResolvedCopySlots,
   meaning: CarouselCopyMeaningPolicy,
-  counts: { endCard: boolean; headlineWords: number; bodyWords: number },
+  counts: { endCard: boolean; finalStory: boolean; headlineWords: number; bodyWords: number },
 ): CarouselCopyFitReason[] {
-  if (counts.endCard) return []
-  const reasons: CarouselCopyFitReason[] = []
   const headline = slide.headline.trim()
   const body = slide.body?.trim() ?? ''
-  const english = isEnglishDeck(meaning)
-  const cjk = isCjkDeck(meaning, `${headline} ${body}`)
   const secondary = slide.secondaryBody?.trim() ?? ''
   const operatorHeadline = isOperatorWordsField(meaning, 'headline')
   const operatorBody = isOperatorWordsField(meaning, 'body')
   const operatorSecondary = isOperatorWordsField(meaning, 'secondaryBody')
+  if (counts.endCard) return []
+  // ENG-890 follow-up (closing slide) — the final story slide ends on its takeaway, never on a bare
+  // figure (staging 7bd4c0d9). A call-to-action slide is never one (returned above); the operator's
+  // own lines are theirs.
+  // PR #1254 review, round 2 finding 13 — the headline and body only: the fields the repair can rewrite.
+  const endsOnFigure = counts.finalStory
+    && !operatorHeadline && !operatorBody && !operatorSecondary
+    && endsOnBareFigure([headline, body], meaning)
+  const reasons: CarouselCopyFitReason[] = []
+  const english = isEnglishDeck(meaning)
+  const cjk = isCjkDeck(meaning, `${headline} ${body}`)
   if (slide.position === 1 && headline && !isQuotationHeadline(headline) && !operatorHeadline) {
     if (headlineIsTopicKeywords(headline, meaning.topicTexts, meaning)) reasons.push('headline_is_topic_keywords')
     else if ((cjk || counts.headlineWords >= slots.headline.minWords) && !coverHeadlineStandsAlone(headline, meaning)) {
@@ -1240,6 +1338,7 @@ function carouselMeaningReasons(
   if (story && !operatorSlide && slotCapacityWords(slots) >= STORY_SLIDE_MIN_WORDS && saysTooLittle) {
     reasons.push('story_underfilled')
   }
+  if (endsOnFigure) reasons.push('ending_without_takeaway')
   return reasons
 }
 
@@ -1289,6 +1388,7 @@ export function evaluateCarouselCopyFit(
   // ENG-890 — the underfill the contract excused (a short end card) is not re-flagged by the metric.
   const endCard = meaning
     ? isCarouselEndCardSlide({ position: slide.position, styleArchetypeRole: slide.styleArchetypeRole ?? slots.archetype.role }, meaning)
+      && finalStorySlidePosition(profile, meaning) !== slide.position
     : false
   if (
     headlineSlot.presence !== 'forbidden' &&
@@ -1355,6 +1455,9 @@ function carouselMeaningRewriteNotes(reasons: readonly CarouselCopyFitReason[]):
   if (reasons.includes('story_underfilled')) {
     notes.push(`- story_underfilled: this story slide says too little to stand on its own. Give it at least ${STORY_SLIDE_MIN_WORDS} words across headline and body, with the context a reader needs from the article (who, what, why it matters) — facts from the article only, no filler.`)
   }
+  if (reasons.includes('ending_without_takeaway')) {
+    notes.push('- ending_without_takeaway: this is the final story slide and it ends on a bare figure. Keep its figures and END with one short sentence saying what they mean for the reader. The takeaway interprets facts the slide or the article summary already STATE. The claim gate checks the facts in the body but not an interpretation, so the takeaway may add no fact of its own: no name or number the slide and the article do not give, no forecast ("will…", "is expected to…"), no cause or impact ("squeezes margins", "hurts", "boosts") the article does not state, and no hedge ("remains to be seen").')
+  }
   return notes.length ? `\nWhat the copy must fix:\n${notes.join('\n')}\n` : ''
 }
 
@@ -1400,6 +1503,11 @@ export async function rewriteCarouselCopyToFit(params: {
    * brand end card into a match report with the result the wrong way round.
    */
   narrativeJob?: string
+  /**
+   * PR #1254 review, round 3 finding 10 — the article text the closing guards check a takeaway against
+   * (`deep_research_article || summary`, as the deck pass reads it). Absent, the article summary.
+   */
+  groundingText?: string
 }): Promise<(Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase'> & { droppedFigures?: string[] }) | null> {
   if (!process.env.OPENROUTER_API_KEY) return null
   const voiceBrief = params.brandVoiceBrief?.trim() || null
@@ -1413,10 +1521,15 @@ export async function rewriteCarouselCopyToFit(params: {
   const headlineSlot = slots.headline
   const bodySlot = slots.body
   const maxWordLetters = params.layered ? carouselHeadlineMaxWordLetters(slots) : undefined
+  const storyEnding = params.meaning ? finalStorySlidePosition(params.profile, params.meaning) === params.slide.position : false
   const endCard = params.meaning
     ? isCarouselEndCardSlide({ position: params.slide.position, styleArchetypeRole: params.slide.styleArchetypeRole ?? slots.archetype.role }, params.meaning)
+      && !storyEnding
     : false
-  const meaningNotes = carouselMeaningRewriteNotes(params.reasons)
+  // PR #1254 review, findings 1 and 7 — a call-to-action slide is never asked for a takeaway, whatever
+  // reasons reach it (a deck stored before the rule): its END CARD guard stays whole.
+  const closingTakeaway = !endCard && params.reasons.includes('ending_without_takeaway')
+  const meaningNotes = carouselMeaningRewriteNotes(closingTakeaway ? params.reasons : params.reasons.filter((reason) => reason !== 'ending_without_takeaway'))
   const languageName = carouselDeckLanguageName(params.meaning)
   // Review round 2, finding 6 (round 3, findings 1, 2 and 6) — a field marked as the operator's own
   // words is never reworded: the deck pass may split it or cut whole sentences; the layered render
@@ -1509,7 +1622,7 @@ Return:
     if (!respectsSlotWordBudget(parsed.data.headline, headlineSlot)) return refuse(`headline outside ${headlineSlot.minWords}-${headlineSlot.maxWords} words`)
     if (!respectsSlotWordBudget(parsed.data.body, bodySlot)) return refuse(`body outside ${bodySlot.minWords}-${bodySlot.maxWords} words`)
     if (
-      resolveCarouselTextMode('body', slots.archetype.role, bodySlot) === 'complete_prose' &&
+      resolveCarouselTextMode('body', slots.archetype.role, bodySlot, storyEnding) === 'complete_prose' &&
       !isCompleteCarouselProse(parsed.data.body)
     ) return refuse('body is not complete prose')
     if (highlight && !parsed.data.headline.toLocaleLowerCase().includes(highlight.toLocaleLowerCase())) return refuse('highlight phrase not in headline')
@@ -1559,6 +1672,18 @@ Return:
     if (parsed.data.headline && params.siblingSlides.some(
       (slide) => headlineSimilarity(parsed.data.headline, slide.headline) >= 0.72,
     )) return refuse('headline too similar to a sibling slide')
+    // PR #1254 review, finding 10 — a takeaway interprets STATED facts: a prediction of impact the
+    // slide and the article never made ("will squeeze margins") is invented, not a takeaway.
+    if (closingTakeaway) {
+      const slideCopy = `${params.slide.headline} ${params.slide.body ?? ''} ${params.slide.secondaryBody ?? ''}`
+      const article = `${params.articleTitle}. ${params.groundingText?.trim() || params.articleSummary}`
+      const forecast = unstatedForecast(`${parsed.data.headline} ${parsed.data.body}`, `${slideCopy} ${article}`)
+      if (forecast) return refuse(`the takeaway forecasts what the article does not state ("${forecast}")`)
+      // Round 2, finding 6 — the claim gate does not judge an interpretation, so the takeaway may add
+      // no fact of its own: no name or number, and no cause or impact the article does not state.
+      const unsupported = unsupportedTakeaway([parsed.data.headline, parsed.data.body], slideCopy, article)
+      if (unsupported) return refuse(unsupported)
+    }
     return {
       headline: parsed.data.headline,
       body: parsed.data.body,
@@ -1587,6 +1712,91 @@ export function coverWordsFitButBoxDoesNot(
   if (words < slots.headline.minWords || words > slots.headline.maxWords) return false
   if (!reasons.every((reason) => reason === 'headline_overfilled' || reason === 'layout_scaled')) return false
   return Boolean(metric.headlineOverflow) || metric.headlineLines > slots.headline.maxLines
+}
+
+/**
+ * A forecast: "will", or "is expected / set / likely / poised to", then a verb — "will squeeze", "is
+ * expected to fall". PR #1254 review, round 2 finding 5: lowercase only (the month "May", the name
+ * "Will"), no "may / could / might" (a past "could not keep up" is history) and no "due to" (a cause).
+ */
+const FORECAST_PHRASE = /\b(?:will|(?:is|are)\s+(?:expected|set|likely|poised|forecast)\s+to|stands?\s+to|going\s+to)\s+(?:not\s+|also\s+|further\s+|likely\s+)?([a-z]+)\b/g
+
+/**
+ * PR #1254 review, finding 10 — the first prediction in `candidate` ("will squeeze margins") that the
+ * grounding text (the slide's own copy, the article's title and summary) does not state, or null.
+ */
+export function unstatedForecast(candidate: string, grounding: string): string | null {
+  const stated = grounding.toLocaleLowerCase().replace(/\s+/g, ' ')
+  for (const match of candidate.matchAll(FORECAST_PHRASE)) {
+    const verb = match[1]
+    // A verb follows: "will the…", "will 2027…" are no forecast of anything.
+    if (isFunctionWord(verb) && verb !== 'be' && verb !== 'have') continue
+    const phrase = match[0].toLocaleLowerCase().replace(/\s+/g, ' ')
+    if (!stated.includes(phrase)) return match[0]
+  }
+  return null
+}
+
+/** Verbs that claim an impact: a cause the article must state, never one a takeaway may add. */
+const IMPACT_STEMS = [
+  'squeez', 'hurt', 'boost', 'bolster', 'erod', 'dent', 'threaten', 'pressur', 'strain', 'harm', 'damag',
+  'drag', 'weigh', 'lift', 'benefit', 'fuel', 'hamper', 'undermin', 'depress', 'cushion', 'shield', 'hit',
+]
+/** An impact VERB: an inflected form ("squeezes", "hurting", "boosted"), never a bare noun ("pressure", "a hit"). */
+const IMPACT_INFLECTED = new RegExp(`^(?:${IMPACT_STEMS.join('|')})(?:es|s|ed|d|ing|led|ling|ged|ging|ting)$`)
+const IMPACT_BASE = new RegExp(`^(?:${IMPACT_STEMS.join('|')})e?$`)
+/** A base form is a verb after "to", a modal or a relative pronoun ("will squeeze", "which hurt"). */
+const BEFORE_BASE_VERB = new Set(['to', 'will', 'would', 'could', 'can', 'may', 'might', 'should', 'must', 'which', 'that', 'who', 'they', 'it'])
+const NOUN_DETERMINERS = new Set(['a', 'an', 'the', 'its', 'their', 'this', 'these', 'those', 'his', 'her', 'our', 'your', 'any', 'some', 'no', 'each', 'every'])
+/** "Malaysian" → "malaysia", "Singaporean" → "singapore", "European" → "europe": one place, one word. */
+const demonymRoot = (word: string): string => (word.endsWith('ian') ? word.slice(0, -1) : word.endsWith('ean') ? word.slice(0, -2) : word)
+const contentWords = (text: string): string[] => (text.toLocaleLowerCase().replace(/[’']s\b|[’']/g, '').match(/[a-z]+/g) ?? [])
+  .filter((word) => word.length >= 4 && !isFunctionWord(word))
+  .map((word) => demonymRoot(word.replace(/s$/, '')))
+/** The impact verb the text claims, if any. */
+function impactVerbIn(text: string): string | undefined {
+  const words = text.toLocaleLowerCase().match(/[a-z]+/g) ?? []
+  return words.find((word, index) => {
+    const previous = words[index - 1] ?? ''
+    if (IMPACT_INFLECTED.test(word)) return !NOUN_DETERMINERS.has(previous)
+    return IMPACT_BASE.test(word) && BEFORE_BASE_VERB.has(previous)
+  })
+}
+
+/**
+ * PR #1254 review, round 2 finding 6 — the claim gate judges facts, not interpretation, so a takeaway
+ * that brings a fact of its own passes it unread. The takeaway (the slide's last sentence) may name no
+ * one and give no figure that the slide and the article do not, and may claim an impact ("…, which
+ * squeezes every glove maker's margins") only when a sentence of the slide's own copy or the article
+ * states that impact about the same thing (the same impact verb, and one content word in common —
+ * round 3, finding 4). A demonym is its country ("Malaysian" is "Malaysia"). The reason, or null.
+ */
+export function unsupportedTakeaway(fields: readonly string[], slideCopy: string, article: string): string | null {
+  const last = [...fields].reverse().map((field) => field?.trim() ?? '').find(Boolean)
+  const takeaway = last ? carouselSentences(last).at(-1) ?? last : ''
+  if (!takeaway) return null
+  const grounding = `${slideCopy} ${article}`
+  const groundingNumbers = new Set(numericTokens(grounding))
+  const newNumber = numericTokens(takeaway).find((token) => !groundingNumbers.has(token))
+  if (newNumber) return `the takeaway gives a figure the article does not ("${newNumber}")`
+  const groundingLower = grounding.toLocaleLowerCase()
+  const words = takeaway.split(/\s+/).map((word) => word.replace(/^[^\p{L}\p{N}]+|(?:[’']s)?[^\p{L}\p{N}]*$/gu, ''))
+  const newName = words.slice(1).find((word) => {
+    if (!/^[A-Z]/.test(word)) return false
+    const lower = word.toLocaleLowerCase()
+    return !groundingLower.includes(lower) && !groundingLower.includes(demonymRoot(lower))
+  })
+  if (newName) return `the takeaway names what the article does not ("${newName}")`
+  const impact = impactVerbIn(takeaway)
+  if (!impact) return null
+  const stem = IMPACT_STEMS.find((candidate) => impact.startsWith(candidate)) ?? impact
+  const takeawayWords = new Set(contentWords(takeaway).filter((word) => !word.startsWith(stem)))
+  const stated = [...carouselSentences(slideCopy), ...carouselSentences(article)].some((sentence) => {
+    const sentenceWords = contentWords(sentence)
+    if (!sentenceWords.some((word) => word.startsWith(stem))) return false
+    return sentenceWords.some((word) => !word.startsWith(stem) && takeawayWords.has(word))
+  })
+  return stated ? null : `the takeaway claims an impact the article does not state ("${impact}")`
 }
 
 /** ENG-848 (A5) — what one slide's rewrite loop remembers between attempts. */
@@ -1636,8 +1846,14 @@ export async function rewriteCarouselCopyRemembering(
 export function shortenCarouselCopyToFit(
   slide: Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase'>,
   slots: Pick<CarouselResolvedCopySlots, 'headline' | 'body'>,
-  /** ENG-890 review round 3, finding 1 — fields holding the operator's own words: never cut. */
-  keep: { headline?: boolean; body?: boolean } = {},
+  /**
+   * ENG-890 review round 3, finding 1 — fields holding the operator's own words: never cut.
+   * PR #1254 review, finding 7 (round 3, findings 1 and 2) — `takeaway`: this is the final story slide.
+   * A body that ENDS on a complete takeaway sentence keeps a contiguous tail of sentences ending on it
+   * (cut from the start), provided the tail keeps a figure when the body had one and does not open on
+   * a bare pronoun ("This keeps…") without its antecedent; otherwise the leading sentences, as always.
+   */
+  keep: { headline?: boolean; body?: boolean; takeaway?: boolean } = {},
 ): Pick<CarouselRenderSlide, 'headline' | 'body' | 'highlightPhrase'> & {
   changes: CarouselCopyShortening[]
   droppedFigures: string[]
@@ -1675,7 +1891,7 @@ export function shortenCarouselCopyToFit(
   } else if (slots.body.presence === 'forbidden') {
     body = ''
   } else if (carouselWordCount(body) > slots.body.maxWords || !isCompleteCarouselProse(body)) {
-    body = leadingSentencesWithin(body, slots.body.maxWords)
+    body = leadingSentencesWithin(body, slots.body.maxWords, keep.takeaway === true)
     changes.push('body_shortened_to_fit')
   }
   if (highlightPhrase && !headline.toLocaleLowerCase().includes(highlightPhrase.toLocaleLowerCase())) {
@@ -1751,6 +1967,11 @@ function wordsWithinKeepingNames(words: string[], maxWords: number): string[] {
   return words.slice(0, end)
 }
 
+/** A sentence that opens on a pronoun standing for something said before it ("This keeps prices low."). */
+const opensOnBarePronoun = (sentence: string): boolean =>
+  /^(?:it|they)\b/i.test(sentence)
+  || /^(?:this|that|these|those)\s+(?:is|was|are|were|has|had|have|will|would|can|could|may|might|[a-z]+(?:s|ed))\b/i.test(sentence)
+
 /** The headline's first clause if it fits the cap, else its first `maxWords` words trimmed of a dangling connective. */
 function firstClauseWithin(text: string, maxWords: number): string {
   const clause = text.split(CLAUSE_BREAK)[0]?.trim() ?? text
@@ -1762,8 +1983,35 @@ function firstClauseWithin(text: string, maxWords: number): string {
   return out.trim()
 }
 
-/** The body's leading complete sentences inside the cap; when even the first is over, its first clause closed with a full stop. */
-function leadingSentencesWithin(text: string, maxWords: number): string {
+/**
+ * The body's leading complete sentences inside the cap; when even the first is over, its first clause
+ * closed with a full stop. PR #1254 review, finding 7 — with `keepTakeaway`, a body that ends on its
+ * takeaway (its last sentence is no bare figure) keeps that last sentence and drops middle ones first.
+ */
+function leadingSentencesWithin(text: string, maxWords: number, keepTakeaway = false): string {
+  // PR #1254 review, round 2 finding 12 — the takeaway and what it refers to ("…133.1% in the quarter.
+  // This keeps prices low.") stay together: the longest run of sentences ENDING on the takeaway that
+  // fits, cut from the start, by the detector's own splitter.
+  if (keepTakeaway) {
+    const parts = carouselSentences(text)
+    const takeaway = parts.at(-1)
+    // Round 3, finding 1 — a trailing fragment (no full stop) is never kept as "the takeaway".
+    const complete = Boolean(takeaway && /[.!?…]["'”’)\]]*$/.test(takeaway))
+    if (parts.length >= 2 && takeaway && complete && !isBareFigureStatement(takeaway) && carouselWordCount(takeaway) <= maxWords) {
+      let start = parts.length
+      let used = 0
+      for (let index = parts.length - 1; index >= 0; index--) {
+        const words = carouselWordCount(parts[index])
+        if (used + words > maxWords) break
+        used += words
+        start = index
+      }
+      // Round 3, finding 2 — never open on a bare pronoun whose antecedent was cut, and keep a figure.
+      while (start < parts.length && opensOnBarePronoun(parts[start])) start++
+      const tail = parts.slice(start)
+      if (tail.length > 0 && (!/\d/.test(text) || tail.some((part) => /\d/.test(part)))) return tail.join(' ')
+    }
+  }
   // Terminal punctuation must be followed by whitespace or the end: "RM1.69 billion" is one sentence.
   const sentences = text.match(/[\s\S]+?[.!?…]+(?:["'”’\])}]+)?(?=\s|$)/gu)?.map((part) => part.trim()).filter(Boolean) ?? []
   const kept: string[] = []
@@ -2082,6 +2330,10 @@ export async function prepareCarouselCopyForSlots(params: {
   // attempt is never the first prompt sent again.
   const refusalMemory: CopyFitRefusalMemory = { previousRefusal: null }
   const attemptedReasons = new Set<CarouselCopyFitReason>()
+  const droppedFigures: string[] = []
+  const recordDropped = (figures: readonly string[] | undefined) => {
+    for (const figure of figures ?? []) if (!droppedFigures.includes(figure)) droppedFigures.push(figure)
+  }
 
   while (verdict.status === 'rewrite' && rewriteAttempts < maxRewriteAttempts) {
     rewriteAttempts++
@@ -2112,8 +2364,23 @@ export async function prepareCarouselCopyForSlots(params: {
         : {}),
     })
     if (!rewritten) continue
-    slide = { ...slide, ...rewritten }
-    verdict = evaluate(slide, params.siblingSlides.map((sibling) => sibling.headline))
+    const { droppedFigures: rewriteDropped, ...rewrittenCopy } = rewritten
+    const candidate = { ...slide, ...rewrittenCopy }
+    const candidateVerdict = evaluate(candidate, params.siblingSlides.map((sibling) => sibling.headline))
+    // ENG-890 follow-up (closing slide) — a rewrite made while the final story slide ends on a bare
+    // figure (its prompt asked for the takeaway) is kept under the closing repair's rule; asked for the
+    // takeaway alone, it must land. PR #1254 review, round 2 finding 2 — a refusal is told to the next
+    // attempt (ENG-848), never resent as the same prompt.
+    if (verdict.reasons.includes('ending_without_takeaway')) {
+      const refusal = closingTakeawayRepairRefusal(verdict.reasons, candidateVerdict.reasons)
+      if (refusal) {
+        refusalMemory.previousRefusal = refusal
+        continue
+      }
+    }
+    slide = candidate
+    verdict = candidateVerdict
+    recordDropped(rewriteDropped)
   }
 
   // ENG-848 — the cover never ships the headline two rewrites could not fit. Staging `6f694b76`:
@@ -2230,6 +2497,7 @@ export async function prepareCarouselCopyForSlots(params: {
     ...(unsupportedOperatorClaims.length > 0 ? { unsupportedOperatorClaims } : {}),
     ...(operatorFields.length > 0 ? { operatorFields } : {}),
     ...(meaningNotes.length > 0 ? { meaningNotes } : {}),
+    ...(droppedFigures.length > 0 ? { droppedFigures } : {}),
   }
 }
 
@@ -2268,6 +2536,39 @@ export function acceptsCoverCaveatRepair(
   if (coverHeadlineIsCaveat(candidate, after, meaning)) return false
   if (addsFitReason(before, after)) return false
   return !after.some((reason) => isCarouselMeaningReason(reason) && reason !== 'caveat_slide' && !before.includes(reason))
+}
+
+/**
+ * ENG-890 follow-up (closing slide), PR #1254 review findings 3 and 6 (round 2, findings 1 and 2; round
+ * 3, finding 5) — the ONE rule a rewrite made while the final story slide ends on a bare figure is kept
+ * by, in the deck pass and the layered render alike, and why it is refused (told to the next attempt).
+ * It may bring no new FIT reason: one that clears a blocking fit reason and leaves a soft note is kept,
+ * as `acceptsCoverCaveatRepair` keeps one. When the takeaway is its ONLY target it must land, and not
+ * on a hedge (#1247's caveat rule); beside other targets, one that fixes some of them and still ends on
+ * a figure is kept, and the ending gets its own attempt while the budget lasts.
+ */
+export function closingTakeawayRepairRefusal(
+  before: readonly CarouselCopyFitReason[],
+  after: readonly CarouselCopyFitReason[],
+): string | null {
+  const addedFit = after.filter((reason) => !isCarouselMeaningReason(reason) && !before.includes(reason))
+  if (addedFit.length > 0) return `it broke the slide's fit (${addedFit.join(', ')})`
+  if (!before.includes('ending_without_takeaway')) return null
+  const onlyTarget = before.every((reason): boolean => reason === 'ending_without_takeaway')
+  if (after.includes('ending_without_takeaway')) {
+    if (onlyTarget) return 'it still ends on a bare figure: end on one sentence that says, in words, what the figures mean'
+    const improved = before.some((reason) => reason !== 'ending_without_takeaway' && !after.includes(reason))
+    if (!improved) return 'it fixed nothing it was asked to fix, and still ends on a bare figure'
+  }
+  if (onlyTarget && after.includes('caveat_slide') && !before.includes('caveat_slide')) return 'its takeaway is a hedge about what is not known, not what the figures mean'
+  return null
+}
+
+export function acceptsClosingTakeawayRepair(
+  before: readonly CarouselCopyFitReason[],
+  after: readonly CarouselCopyFitReason[],
+): boolean {
+  return closingTakeawayRepairRefusal(before, after) === null
 }
 
 /**

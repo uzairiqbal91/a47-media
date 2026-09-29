@@ -86,7 +86,7 @@ import { buildProtectedTopicPrompt } from '@/lib/content/topic-adherence'
 import { operatorBriefPromptBlock, readOperatorBrief } from '@/lib/content/operator-brief'
 import {
   carouselTopicTexts,
-  extractStoryboardBeats,
+  extractStoryBeats,
   serializeCarouselCopyMeaning,
   type CarouselCopyMeaningPolicy,
 } from '@/lib/content/carousel-copy-meaning'
@@ -179,6 +179,7 @@ import {
 } from '@/lib/content/slop/seam-fields'
 import { resolveCarouselStyleContract } from '@/lib/content/carousel-style-contract'
 import {
+  readCachedCarouselStyleProfile,
   referenceLedStyleProfile,
   resolveCarouselStyleProfile,
 } from '@/lib/content/carousel-style-profile'
@@ -190,6 +191,7 @@ import {
   carouselLayeredWordLengthRule,
   carouselStorySlideWordsRule,
   compileCarouselGenerationCopyContracts,
+  deckClosesOnCallToAction,
   formatCarouselGenerationCopyContracts,
   prepareCarouselDeckCopy,
 } from '@/lib/content/carousel-copy-fit'
@@ -418,7 +420,9 @@ function asksForProfileOfSubject(text: string): boolean {
 }
 
 /** The arc an origin / profile deck is told in, for the storyboard and the slide writer alike. */
-const ORIGIN_ARC_RULE = 'The operator asked for a profile or an origin story: tell it in time order — how it started, how it grew, where it stands now, what comes next — as one story, not a news report. Every name, date and figure still comes from the article; a stage the article does not cover is left out, never invented.'
+// ENG-890 follow-up (closing slide) — "what comes next" is the outlook, and the story still ends on
+// its takeaway: staging 7bd4c0d9 ended on the outlook's figures and nothing after them.
+const ORIGIN_ARC_RULE = 'The operator asked for a profile or an origin story: tell it in time order — how it started, how it grew, where it stands now, what comes next — as one story, not a news report, and end on a one-line takeaway: what it means for the reader, drawn from those facts. Every name, date and figure still comes from the article; a stage the article does not cover is left out, never invented.'
 
 /** A background part researched into the article that is its subject's past: an origin, a history, a profile. */
 const ORIGIN_SHAPED_PART = /\b(?:origins?|histor(?:y|ical)|found(?:ing|ed|ers?)|back[\s-]?stor(?:y|ies)|beginnings?|biograph(?:y|ical)|profile|timeline|heritage|background|early\s+years)\b|\bhow\b.+\b(?:started|began)\b/i
@@ -728,6 +732,33 @@ Generate 3-5 distinct story angles for this article based on the creator lens an
 // ============================================
 
 /**
+ * PR #1254 review, round 2 finding 10 — does the run's style close on its own call-to-action closer at
+ * this slide count? The brand kit's STORED profile only (`readCachedCarouselStyleProfile`), with the
+ * attachment swap the content stage applies; false whenever it cannot tell.
+ */
+async function styleClosesOnCallToAction(
+  run: { client_workspace_id?: string | null; metadata?: unknown },
+  client: SupabaseClient,
+  slides: number,
+): Promise<boolean> {
+  try {
+    const identity = await loadBrandIdentity(run.client_workspace_id ?? null, client)
+    if (!identity) return false
+    const cached = await readCachedCarouselStyleProfile(identity)
+    if (!cached) return false
+    const adHoc = run.client_workspace_id
+      ? sanitizeAdHocReferencePaths((run.metadata as { ad_hoc_references?: unknown } | null)?.ad_hoc_references, run.client_workspace_id)
+      : []
+    return deckClosesOnCallToAction(adHoc.length > 0 ? referenceLedStyleProfile(cached) : cached, { totalSlides: slides, endCard: false })
+  } catch (error) {
+    // PR #1254 review, round 3 finding 12 — never silently: the storyboard then plans every slide as
+    // story, and the content stage's beat fallback (`extractStoryBeats`) moves the ending.
+    console.warn('[pipeline] storyboard: could not read the brand kit to tell whether the style closes on a call to action:', error)
+    return false
+  }
+}
+
+/**
  * Generate storyboard for a run based on selected angle.
  * Extracted from /api/runs/[id]/storyboard/route.ts
  */
@@ -836,6 +867,12 @@ export async function generateStoryboardForRun(
   // an operator who had said "600-word" in plain words, and the storyboard was handed two
   // contradictory numbers — one of them wrote that confusion into its own output.
   const operatorWords = operatorWordTarget(storyboardIntent)
+  // PR #1254 review, round 2 finding 10 — the style's own CTA closer is no story slide either: the
+  // storyboard plans one section fewer, so the approved storyboard the writer reads matches its
+  // contracts. Read from the brand kit's stored profile only (never an analysis here).
+  const storyboardStyleCloser = storyboardForCarousel && storyboardIntent?.slides && !storyboardIntent.endCard
+    ? await styleClosesOnCallToAction(run, client, storyboardIntent.slides)
+    : false
   const intentLength = storyboardIntent
     ? [
         operatorWords ? `~${operatorWords} words` : null,
@@ -843,7 +880,9 @@ export async function generateStoryboardForRun(
         storyboardIntent.slides
           ? storyboardIntent.endCard && storyboardIntent.slides >= 2
             ? `${storyboardIntent.slides} slides: ${storyboardIntent.slides - 1} story slide(s) + the brand end card (no facts on it)`
-            : `${storyboardIntent.slides} slides`
+            : storyboardStyleCloser
+              ? `${storyboardIntent.slides} slides: ${storyboardIntent.slides - 1} story slide(s) + the style's call-to-action closer (a follow / save / share line, no facts on it)`
+              : `${storyboardIntent.slides} slides`
           : null,
         storyboardIntent.seconds ? `~${storyboardIntent.seconds}s` : null,
       ]
@@ -1644,9 +1683,13 @@ export async function generateContentForRun(
     // (a later "make it shorter" reaches the same article through the conversation carry).
     const operatorCopy = operatorCopyFor(news, intent)
     const carouselPainted = (intent?.carouselRenderMethod ?? DEFAULT_CAROUSEL_RENDER_METHOD) === 'ai_reference'
+    // PR #1254 review, round 2 findings 11 and 15 — how the deck ends, decided ONCE here and stored with
+    // the policy: the contracts, the beats, the writer's rules and every copy check read this.
+    const closesOnCallToAction = deckClosesOnCallToAction(styleProfile, { totalSlides: slideCount, endCard })
     const copyMeaning: CarouselCopyMeaningPolicy = {
       totalSlides: slideCount,
       endCard,
+      closesOnCallToAction,
       painted: carouselPainted,
       ...(operatorBrief.plannedHeadline ? { plannedHeadline: operatorBrief.plannedHeadline } : {}),
       // ENG-890 review, finding 1 — the research query only, never the article title a good
@@ -1669,7 +1712,9 @@ export async function generateContentForRun(
     // is not a news deck whatever its research posture.
     // ENG-890 review, finding 13 — placed by the storyboard's own `slide_number`; a position it did
     // not plan takes its generic job, and the brand end card never takes a beat.
-    const storyboardBeats = extractStoryboardBeats(storyboard, endCard ? slideCount - 1 : slideCount)
+    // PR #1254 review, findings 8 and 9 — nor does the style's own CTA closer (staging 7bd4c0d9 gave it
+    // the Outlook beat and ended on a figure): the story's last beat goes to the slide before it.
+    const storyboardBeats = extractStoryBeats(storyboard, closesOnCallToAction ? slideCount - 1 : slideCount, { reservedLastSlide: closesOnCallToAction })
     // ENG-890 follow-up — an origin / profile deck is a story deck too (`originArcRule`: the article's
     // background parts, else the ask's words; never over the operator's own copy).
     const originArc = originArcRule(intent, news, operatorCopy)
@@ -1786,8 +1831,13 @@ ${generationCopyContractPrompt}
 
 Rules:
 - EXACTLY ${slideCount} slide(s). Slide 1 is the hook. ${endCard
-  ? `Slide ${slideCount} is the BRAND END CARD: a one-line question echoing the caption's call to action as its headline, a short follow / download line as its body, and NO facts, numbers, names or claims from the story. Slide ${slideCount - 1} is therefore the LAST story slide and must complete the story on its own.`
-  : `The final slide completes the story;${referencesGovernCopy ? ' only make it a call to action when the selected reference style actually contains a CTA/outro.' : ' make it a call to action only when the story genuinely calls for one.'}${!endCard && slideCount >= 3 && generationCopyContracts[slideCount - 1]?.archetypeRole === 'close_cta' ? ` Slide ${slideCount} follows the reference's call-to-action closer, so slide ${slideCount - 1} is the LAST story slide and must conclude the story on its own.` : ''}`}
+  ? `Slide ${slideCount} is the BRAND END CARD: a one-line question echoing the caption's call to action as its headline, a short follow / download line as its body, and NO facts, numbers, names or claims from the story. Slide ${slideCount - 1} is therefore the LAST story slide and must complete the story on its own, ending on its takeaway — a sentence that says in words what it means for the reader, never a bare figure.`
+  : closesOnCallToAction
+    // PR #1254 review, finding 9 — one story, one ending: the style's CTA closer carries none of it.
+    ? `Slide ${slideCount} is the style's call-to-action closer: a short follow / save / share line, and NO facts, numbers, names or claims from the story. Slide ${slideCount - 1} is therefore the LAST story slide and must complete the story on its own, ending on its takeaway — a sentence that says in words what it means for the reader, never a bare figure.`
+    // PR #1254 review, round 3 finding 9 — the final story slide lands the story: a call to action never
+    // replaces its takeaway (only a genuine closer slide, above, is one).
+    : 'The final slide completes the story and ends on its takeaway — a sentence that says in words what it means for the reader, never a bare figure and never a call to action.'}
 ${selectedStyleRule}
 - Every slide is written in the publisher's voice (VOICE FOR SLIDE COPY above). Bodies are plain and factual. No markdown, no emojis in headlines.
 - The deck tells ONE coherent story in order: each slide follows from the one before, names what it is about, and gives the reader enough context to understand it without the caption. Never a string of hook lines.
@@ -1988,6 +2038,8 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
           ...(prepared.contract.narrativeJob ? { narrative_job: prepared.contract.narrativeJob.slice(0, 600) } : {}),
           // ENG-890 review, finding 14 — what this pass already tried a model rewrite for.
           ...(prepared.attemptedReasons?.length ? { attempted_reasons: prepared.attemptedReasons } : {}),
+          // PR #1254 review, finding 2 — figures a rewrite dropped because the slot could not hold them.
+          ...(prepared.droppedFigures?.length ? { dropped_figures: prepared.droppedFigures } : {}),
           // ENG-890 review, finding 12 — the operator's own line is kept; a figure, name or date in
           // it that the research does not contain is named for the reviewer.
           ...(prepared.unsupportedOperatorClaims?.length

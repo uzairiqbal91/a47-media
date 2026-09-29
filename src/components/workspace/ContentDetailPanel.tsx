@@ -3432,12 +3432,22 @@ const COPY_MEANING_NOTE_TEXT: Record<string, string> = {
   headline_fragmented: 'The cover headline is a run of short fragments.',
   caveat_slide: 'This slide talks about what the sources do not say.',
   story_underfilled: 'This slide may say too little to stand on its own.',
+  ending_without_takeaway: 'The story ends on a figure without saying what it means.',
 }
 
-function copyPolicyNotes(policy: Record<string, unknown>): string[] {
+export function copyPolicyNotes(policy: Record<string, unknown>): string[] {
   const notes = Array.isArray(policy.meaning_notes)
     ? policy.meaning_notes.flatMap((code) => (typeof code === 'string' && COPY_MEANING_NOTE_TEXT[code] ? [COPY_MEANING_NOTE_TEXT[code]] : []))
     : []
+  // PR #1254 review, finding 2 (round 2, finding 14) — figures cut to fit the slot, by the deck pass and
+  // by the latest render, named for the reviewer.
+  const droppedFigures = [...new Set([policy.dropped_figures, policy.render_dropped_figures]
+    .flatMap((list) => (Array.isArray(list) ? list : []))
+    .filter((figure): figure is string => typeof figure === 'string'))]
+  if (droppedFigures.length > 0) {
+    const more = droppedFigures.length > 4 ? ` +${droppedFigures.length - 4} more` : ''
+    notes.push(`Figures cut to fit the slide: ${droppedFigures.slice(0, 4).join(', ')}${more}.`)
+  }
   if (policy.cover_set_smaller === true) notes.push('The cover headline was set in smaller type to keep it whole.')
   if (policy.operator_words_set_smaller === true) notes.push("The operator's own words were set in smaller type to keep them whole.")
   if (policy.operator_words_kept_over_box === true) notes.push("The operator's own words do not fit their box even at the smallest size; they were kept whole.")

@@ -556,13 +556,15 @@ describe('the layered renderer wires the fallback after the shortener', () => {
     expect(loop).toContain("&& !(reason === 'headline_overfilled' && operatorField('headline'))")
     expect(loop).toContain("!(reason === 'layout_scaled' && scaledByDesign)")
     expect(loop).toContain('carouselCopyBlockingReasons(slide, lastReasons), blockingMetric(), {')
-    expect(loop).toContain("shortenCarouselCopyToFit(slide, copySlots, { headline: operatorField('headline'), body: operatorField('body') })")
+    // PR #1254 review, finding 7 — the same marks, plus which slide keeps its takeaway.
+    expect(loop).toContain("shortenCarouselCopyToFit(slide, copySlots, { headline: operatorField('headline'), body: operatorField('body'), takeaway: finalStorySlide })")
     expect(loop).toContain("headline: Boolean(metric!.headlineOverflow) && !operatorField('headline'),")
     expect(loop).toContain("...(setSmallerByDesign === 'cover' ? { cover_set_smaller: true } : {}),")
   })
 
   it('ENG-890 review 8 and 15 (round 3, findings 4, 9 and 14) — the stored policy only; the fallback compose draws unpainted', () => {
-    expect(source).toContain('const storedMeaning = readCarouselCopyMeaning(carouselCopy.copy_meaning, storedSlides.length)')
+    // PR #1254 review, round 2 finding 11 — plus the saved role of the deck's last slide.
+    expect(source).toContain('const storedMeaning = readCarouselCopyMeaning(\n    carouselCopy.copy_meaning,\n    storedSlides.length,')
     expect(source).toContain('const copyMeaning: CarouselCopyMeaningPolicy | undefined = storedMeaning')
     expect(source).not.toContain('stampedLanguage')
     const fallback = source.slice(source.indexOf('export async function composeHtmlFallbackSlide('), source.indexOf('export async function renderHtmlCarouselForRun('))

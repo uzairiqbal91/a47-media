@@ -14,6 +14,7 @@ vi.mock('@/lib/ai/openrouter', () => ({
 
 import {
   CONCLUDING_STORY_SLIDE_JOB,
+  REFERENCE_CTA_NARRATIVE_JOB,
   carouselCoverHeadlineRule,
   carouselHeadlineFallbackCandidates,
   carouselStorySlideWordsRule,
@@ -415,14 +416,15 @@ describe('finding 3 — the planned headline reaches a prompt only wrapped, sani
 })
 
 describe('finding 13 — beats by slide number; unplanned positions take their generic job', () => {
-  it('a slide the storyboard did not plan falls back; the close keeps its close job; the last story slide concludes', () => {
+  it('a slide the storyboard did not plan falls back; the style\'s CTA closer takes the CTA job; the last story slide concludes', () => {
     const beats = ['Hook: listing day', undefined, 'Disclosure: material news']
     const contracts = compileCarouselGenerationCopyContracts(AURUM_PROFILE, 5, { meaning: { totalSlides: 5, painted: true }, beats, newsDeck: false })
     expect(contracts[0].narrativeJob).toContain('Hook: listing day')
     expect(contracts[1].narrativeJob).toBe('Advance the story with its next beat, in order; do not repeat another slide.')
     expect(contracts[2].narrativeJob).toContain('Disclosure: material news')
     expect(contracts[3].narrativeJob).toContain(CONCLUDING_STORY_SLIDE_JOB)
-    expect(contracts[4].narrativeJob).toContain('Complete the story with a supported takeaway')
+    // PR #1254 review, findings 8 and 9 — the closer is a call to action, never a story beat.
+    expect(contracts[4].narrativeJob).toBe(REFERENCE_CTA_NARRATIVE_JOB)
   })
 })
 

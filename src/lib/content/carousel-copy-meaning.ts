@@ -1,4 +1,5 @@
 import { ruleFor } from '@/lib/content/slop/rules'
+import { splitSentences } from '@/lib/content/slop/sentences'
 
 /**
  * ENG-890 — what a carousel's copy must MEAN, whatever the style set's boxes allow.
@@ -64,6 +65,12 @@ export interface CarouselCopyMeaningPolicy {
    * an unknown language is the product default, English — and a CJK deck is measured in characters.
    */
   language?: string
+  /**
+   * PR #1254 review, findings 11 and 15 — does the deck close on a call to action (the brand end card,
+   * or the style's own CTA closer)? Resolved ONCE per deck (`deckClosesOnCallToAction`) and stored,
+   * so every check reads one decision and a re-render judges the slides the deck pass built.
+   */
+  closesOnCallToAction?: boolean
 }
 
 export function isSingleCardDeck(meaning: Pick<CarouselCopyMeaningPolicy, 'totalSlides' | 'endCard'>): boolean {
@@ -105,13 +112,39 @@ export function coverHeadlineFloorWords(meaning: CarouselCopyMeaningPolicy): num
   return isSingleCardDeck(meaning) ? SINGLE_CARD_COVER_HEADLINE_MIN_WORDS : COVER_HEADLINE_MIN_WORDS
 }
 
-/** Is this position the brand end card (or any closing call-to-action slide)? */
+/**
+ * PR #1254 review, round 3 finding 8 — the deck's final STORY slide as the policy alone decides it (the
+ * rule `finalStorySlidePosition` applies): the slide before a closing call to action — the brand end
+ * card, or the style's closer the deck pass stored — else the last slide; a deck of fewer than three
+ * slides never reserves its closer. Null when the cover is the whole story; undefined when the policy
+ * stores no decision (the caller then reads the style profile).
+ */
+export function finalStoryPositionFromPolicy(
+  meaning: Pick<CarouselCopyMeaningPolicy, 'totalSlides' | 'endCard' | 'closesOnCallToAction'>,
+): number | null | undefined {
+  const total = meaning.totalSlides
+  const closes = total < 2
+    ? false
+    : meaning.endCard === true
+      ? true
+      : total < 3 ? false : meaning.closesOnCallToAction
+  if (closes === undefined) return undefined
+  const position = closes ? total - 1 : total
+  return position >= 2 ? position : null
+}
+
+/**
+ * Is this position the brand end card (or any closing call-to-action slide)? PR #1254 review, round 3
+ * finding 8 — a close_cta LAYOUT that is the deck's final story slide (a 2-slide deck's closer) carries
+ * the story's end: it is no call to action, and gets a story slide's slots, floors and prose.
+ */
 export function isCarouselEndCardSlide(
   slide: { position: number; styleArchetypeRole?: string },
-  meaning: Pick<CarouselCopyMeaningPolicy, 'totalSlides' | 'endCard'>,
+  meaning: Pick<CarouselCopyMeaningPolicy, 'totalSlides' | 'endCard' | 'closesOnCallToAction'>,
 ): boolean {
-  if (slide.styleArchetypeRole === 'close_cta') return true
-  return meaning.endCard === true && meaning.totalSlides >= 2 && slide.position === meaning.totalSlides
+  if (meaning.endCard === true && meaning.totalSlides >= 2 && slide.position === meaning.totalSlides) return true
+  if (slide.styleArchetypeRole !== 'close_cta') return false
+  return finalStoryPositionFromPolicy(meaning) !== slide.position
 }
 
 /** A story slide: not the cover, not the close, not a call-to-action / end card. */
@@ -511,6 +544,192 @@ export function coverHeadlineWithoutCaveat(headline: string, meaning?: Pick<Caro
   return coverHeadlineStandsAlone(candidate, meaning) ? candidate : null
 }
 
+// ── How a slide ends (ENG-890 follow-up, closing slide) ─────────────────────────────────────────
+
+/** Words a figure is counted in ("418 billion", "12 per cent"): part of the figure, never a subject. */
+const SCALE_WORDS = new Set(['hundred', 'thousand', 'million', 'billion', 'trillion', 'percent', 'per', 'cent', 'mn', 'bn'])
+/** "-ed" words that are not past forms. */
+const ED_NOUNS = new Set(['hundred', 'need', 'speed', 'seed', 'feed', 'breed', 'greed', 'deed', 'shed', 'indeed', 'embed'])
+/**
+ * Adverbs between a subject and its verb ("investors still pay", "prices now stay", "margins largely
+ * hinge"). PR #1254 review, round 3 finding 3 — a CLOSED list: "supply", "oversupply", "July" and
+ * "monopoly" end in -ly and are nouns.
+ */
+const MID_ADVERBS = new Set([
+  'still', 'now', 'already', 'also', 'only', 'just', 'even', 'again', 'currently', 'recently', 'largely',
+  'mostly', 'nearly', 'roughly', 'about', 'often', 'never', 'always', 'then', 'yet', 'further', 'usually',
+  'typically', 'generally', 'mainly', 'partly', 'broadly', 'barely', 'hardly', 'all', 'both',
+])
+const isMidAdverb = (token: string | undefined): boolean => Boolean(token) && MID_ADVERBS.has(token!)
+/** Words between figures that are never a verb: "418 billion versus 330 billion", "12% per year". */
+const NEVER_VERBS = new Set(['versus', 'vs', 'per', 'via', 'plus', 'minus', 'against', 'despite', 'amid', 'including', 'excluding'])
+/** The pronouns a verb follows in a takeaway ("which keeps", "this squeezes", "that means"). */
+const SUBJECT_PRONOUNS = new Set(['it', 'they', 'we', 'you', 'he', 'she', 'this', 'that', 'these', 'those', 'which', 'who'])
+/** The verbs a call to action opens on ("Follow for the Q4 results…", "Save this…"). */
+const CALL_TO_ACTION_VERBS = new Set([
+  'follow', 'save', 'share', 'subscribe', 'tap', 'swipe', 'comment', 'visit', 'download', 'join', 'read',
+  'watch', 'listen', 'click', 'check', 'sign', 'tell', 'learn', 'discover', 'explore', 'like', 'stay',
+  'keep', 'get', 'see', 'find', 'send', 'drop', 'let', 'turn',
+])
+
+/**
+ * Does the clause SAY something — carry a verb? PR #1254 review, finding 13: broader than the
+ * headline lexicon (`headlineHasFiniteVerb`, which it includes): a lowercase "-ed" form; a lowercase
+ * "-s" form after a subject word and before what it acts on ("oversupply threatens glove prices",
+ * "this squeezes margins", "which keeps prices low"); a word after a pronoun; a lexicon verb, or a
+ * word before a preposition, after a plural subject ("margins hinge on"); an imperative opening
+ * ("Follow for…"). Round 2, finding 9 — an adverb may sit between the subject and the verb
+ * ("Investors still pay 30% less"). A figure and its scale words are never the subject ("418 billion
+ * gloves against…" has no verb).
+ */
+/**
+ * PR #1254 review, round 3 finding 3 — the clause without its "-ed" ADJECTIVES: an "-ed" word that
+ * does not follow a subject ("418 billion installed capacity", "330 billion estimated demand",
+ * "Estimated 2026 capacity") describes a noun; the headline lexicon would read it as a past verb.
+ */
+function withoutEdAdjectives(clause: string): string {
+  const words = clause.split(/\s+/)
+  const bare = (word: string | undefined) => (word ?? '').toLocaleLowerCase().replace(/^[^a-z\d]+|[^a-z\d%]+$/g, '')
+  return words.filter((word, index) => {
+    const token = bare(word)
+    if (!/^[a-z]{4,}ed$/.test(token) || ED_NOUNS.has(token) || word !== word.toLocaleLowerCase() && index > 0) return true
+    let previous = index - 1
+    while (previous >= 0 && isMidAdverb(bare(words[previous]))) previous--
+    if (previous < 0) return false
+    const before = bare(words[previous])
+    return !(/\d/.test(before) || SCALE_WORDS.has(before) || FUNCTION_WORDS.has(before) || NEVER_VERBS.has(before))
+  }).join(' ')
+}
+
+function clauseHasVerb(clause: string): boolean {
+  if (headlineHasFiniteVerb(withoutEdAdjectives(clause))) return true
+  const tokens = meaningTokens(clause)
+  const lower = tokens.map((token) => token.toLocaleLowerCase().replace(/’/g, "'"))
+  if (lower.length === 0) return false
+  if (CALL_TO_ACTION_VERBS.has(lower[0]) || BASE_VERB_SET.has(lower[0])) return true
+  const isFigure = (index: number) => /\d/.test(lower[index] ?? '') || SCALE_WORDS.has(lower[index] ?? '')
+  const isWord = (index: number) => {
+    const token = lower[index]
+    return Boolean(token) && !isFigure(index) && !FUNCTION_WORDS.has(token) && !NEVER_VERBS.has(token) && !/'s$/.test(token)
+  }
+  for (let index = 1; index < lower.length; index++) {
+    const token = lower[index]
+    if (tokens[index] !== token || isMidAdverb(token)) continue
+    let subject = index - 1
+    while (subject > 0 && isMidAdverb(lower[subject])) subject--
+    const previous = lower[subject]
+    const pronoun = SUBJECT_PRONOUNS.has(previous)
+    const subjectWord = isWord(subject) && !isMidAdverb(previous)
+    const pluralSubject = subjectWord && /[^s]s$/.test(previous) && (tokens[subject] === previous || subject === 0)
+    // Round 3, finding 3 — an "-ed" form is a verb only after its subject: "demand recovered", never
+    // the adjective of "418 billion installed capacity" or "330 billion estimated demand".
+    if (/^[a-z]{4,}ed$/.test(token) && !ED_NOUNS.has(token) && (subjectWord || pronoun)) return true
+    if (/^[a-z]{2,}[^su]s$/.test(token) && !NEVER_VERBS.has(token) && (subjectWord || pronoun) && index + 1 < lower.length) return true
+    if (pronoun && isWord(index)) return true
+    if (pluralSubject && BASE_VERB_SET.has(token)) return true
+    if (pluralSubject && isWord(index) && (index + 1 === lower.length || FUNCTION_WORDS.has(lower[index + 1]))) return true
+  }
+  return false
+}
+
+/** A figure opens the text: "88 billion…", "RM1.10 billion…", "US$2 billion…". */
+const FIGURE_LED = /^(?:RM|S\$|US\$|A\$|\$|€|£|¥|~|≈)?\s*\d/
+/** "X is / was / stands at <figure …>": a copula that only introduces a figure phrase. */
+const COPULA_FIGURE = /^(.*?)\b(?:is|are|was|were|stands?\s+at)\s+(?:about\s+|around\s+|roughly\s+|nearly\s+|almost\s+|some\s+|over\s+|under\s+|just\s+)?((?:RM|S\$|US\$|A\$|\$|€|£|¥)?\s*\d.*)$/i
+
+/**
+ * A bare figure statement: figures, and no clause saying what they mean — a figure-led label or list
+ * ("The 2026 industry estimate: 418 billion capacity against 330 billion demand."). A sentence with a
+ * verb and a digit ("…exposed if prices fall in 2027") says something, and is not one.
+ */
+export function isBareFigureStatement(clause: string): boolean {
+  const text = clause.trim()
+  if (!/\d/.test(text)) return false
+  // PR #1254 review, round 2 finding 9 — a label and its figures ("What it means: 88 billion spare
+  // gloves in 2026.", "Two numbers tell the story: 418 billion and 330 billion."): when a figure list
+  // follows the last colon it is the ending, whatever verb the label has; only a verb among the
+  // figures themselves says what they mean.
+  const colon = text.search(/:\s(?!.*:\s)/)
+  if (colon > 0) {
+    const figures = text.slice(colon + 1).trim()
+    if (FIGURE_LED.test(figures)) return !headlineHasFiniteVerb(withoutEdAdjectives(figures))
+  }
+  // Round 3, finding 3 — "Capacity is 418 billion gloves in 2026." says only what the figure is: a
+  // copula before a figure phrase, and no other verb on either side of it.
+  const copula = COPULA_FIGURE.exec(text)
+  if (copula && !clauseHasVerb(copula[1]) && !clauseHasVerb(copula[2])) return true
+  return !clauseHasVerb(text)
+}
+
+/** The ending of a sentence: the clause after its last "so", "which" or "that means", else all of it. */
+function endingClause(sentence: string): string {
+  const parts = sentence.split(/,\s*(?=(?:so|which|meaning)\s)|\s+(?=(?:which|that|this)\s+means\s)/i)
+  return parts[parts.length - 1].trim()
+}
+
+/** The sentences of one field, by the house splitter ("Bhd.", "No.", "vs." and "RM80.99" stay whole). */
+export function carouselSentences(text: string): string[] {
+  return splitSentences(text).map((span) => text.slice(span.start, span.end).trim()).filter(Boolean)
+}
+
+/** Words that mark English text: its commonest function words, and its words of scale. */
+const ENGLISH_MARKERS = new Set([
+  'the', 'of', 'and', 'to', 'in', 'a', 'an', 'is', 'are', 'was', 'were', 'for', 'on', 'with', 'as', 'by',
+  'at', 'from', 'that', 'this', 'it', 'its', 'their', 'against', 'than', 'but', 'or', 'be', 'has', 'have',
+  'had', 'will', 'not', 'more', 'after', 'over', 'into', 'billion', 'million', 'thousand', 'percent',
+  'bn', 'mn',
+])
+/** Words that mark another Latin-script language a deck may be written in (Malay, Indonesian, and others). */
+const OTHER_LANGUAGE_MARKERS = new Set([
+  'dan', 'yang', 'di', 'ke', 'dari', 'daripada', 'berbanding', 'bilion', 'juta', 'ribu', 'untuk', 'ini', 'itu',
+  'dengan', 'pada', 'atau', 'tidak', 'akan', 'telah', 'sebanyak', 'peratus', 'naik', 'turun', 'syarikat',
+  'kerajaan', 'tahun', 'bagi', 'adalah', 'sebagai', 'miliar', 'triliun', 'le', 'la', 'les', 'des', 'et', 'du',
+  'el', 'los', 'las', 'und', 'der', 'die', 'das', 'milliards', 'millones', 'mil',
+])
+/** English words of scale and units, and the currency marks an English deck writes figures with. */
+const ENGLISH_FIGURE_WORDS = /\b(?:billion|million|trillion|thousand|percent)\b|\d\s?(?:bn|mn|m|k)\b|%|\b(?:RM|Dh)\s?\d|\$\s?\d/i
+
+/**
+ * PR #1254 review, round 2 finding 7 — a deck whose language was never recorded is read from its own
+ * words: English when its English function words (and words of scale) are at least 15% of them.
+ * "The 2026 industry estimate: 418 billion capacity against 330 billion demand." reads as English; the
+ * same line in Malay ("Anggaran industri 2026: kapasiti 418 bilion…") does not.
+ */
+export function readsAsEnglish(text: string): boolean {
+  // Another script (CJK, Arabic, Thai…) is never read as English.
+  if (/(?![\p{Script=Latin}])\p{L}/u.test(text)) return false
+  const words = text.toLocaleLowerCase().match(/[a-z]+/g) ?? []
+  if (words.some((word) => OTHER_LANGUAGE_MARKERS.has(word))) return false
+  if (words.length >= 3 && words.filter((word) => ENGLISH_MARKERS.has(word)).length / words.length >= 0.15) return true
+  // PR #1254 review, round 3 finding 11 — the tersest endings have few function words
+  // ("Capacity: 418bn gloves; demand: 330bn."): English figures and units read as English too.
+  return ENGLISH_FIGURE_WORDS.test(text)
+}
+
+/**
+ * ENG-890 follow-up (closing slide) — does the slide END on a bare figure? Staging retest 7bd4c0d9
+ * (Top Glove, origin and outlook) ended on "The 2026 industry estimate: 418 billion capacity against
+ * 330 billion demand." and nothing after it; an Aurum rejection read "it ends abruptly".
+ *
+ * PR #1254 review, findings 4, 5, 11 and 15 — only the ENDING is judged: the last sentence of the
+ * last text field given (the caller passes the fields its repair can rewrite: headline and body —
+ * round 2, finding 13), its last line for a list, or the clause after "so / which / that means" in
+ * it. A setup sentence before a bare figure does not excuse it; a takeaway with a figure in it is
+ * still a takeaway. The verb list is English: a deck recorded in another language is never judged,
+ * and one never recorded is judged only when its words read as English (round 2, finding 7).
+ */
+export function endsOnBareFigure(
+  texts: readonly string[],
+  meaning: Pick<CarouselCopyMeaningPolicy, 'language'> | undefined,
+): boolean {
+  const recorded = meaning?.language?.trim()
+  if (recorded ? !isEnglishDeck(meaning) : !readsAsEnglish(texts.join(' '))) return false
+  const field = [...texts].reverse().map((text) => text?.trim() ?? '').find(Boolean)
+  const line = field?.split(/\n+/).map((part) => part.trim()).filter(Boolean).at(-1)
+  const ending = line ? carouselSentences(line).at(-1) : undefined
+  return ending ? isBareFigureStatement(endingClause(ending)) : false
+}
+
 /**
  * The spans a text sets in quotation marks: “…”, "…", «…», and ‘…’. A single curly quote opens only
  * at the start of a word and closes only where no letter follows it, so the apostrophes in "don’t"
@@ -796,6 +1015,54 @@ export function extractStoryboardBeats(storyboard: unknown, maxSlides = 20): Arr
   return Array.from({ length: beats.length }, (_, index) => beats[index])
 }
 
+/**
+ * PR #1254 review, round 2 finding 3 (round 3, finding 7) — a storyboard beat that is a call to action,
+ * never a story beat: one LABELLED as one ("CTA: …", "Outro: …", "End card: …", "Engagement
+ * question: …"), or an imperative addressed to the reader ("follow us / for more", "Follow Torchlight 10
+ * for…", "save this", "share this / with", "save and share", "like and share", "comment below / your",
+ * "subscribe to our", "link in bio", "DM us", "tell us", "tag a friend"). A story beat that uses one of
+ * those words is not one: "Like its peers…", "Regulatory sign-off…", "Retail investors subscribe 3.2
+ * times", "Comment from the CEO…", "Share of market: 26%", "Follow the money…".
+ */
+const CALL_TO_ACTION_BEAT: readonly RegExp[] = [
+  /^\s*(?:cta|call[\s-]to[\s-]action|outro|end\s+card|engagement(?:\s+(?:question|prompt|hook))?)\s*(?::|—|–|-\s|$)/i,
+  /\bfollow\s+(?:us|along|for\s+more|@)/i,
+  // "Follow Torchlight 10 for…": a NAME after it (case-sensitive), never "Follow the money for…".
+  /^\s*[Ff]ollow\s+[A-Z@][\w@.]*\s+(?:[A-Z@\d][\w@.]*\s+){0,2}for\b/,
+  /\b(?:save|share)\s+(?:this|it|the\s+post|with\s+(?:a|your|someone|friends))\b|\b(?:save|like)\s+and\s+share\b/i,
+  /\bcomment\s+(?:below|your|with\s+your)\b|\bin\s+the\s+comments\b/i,
+  /\bsubscribe\s+(?:to\s+(?:our|us)|now|for\s+more)\b/i,
+  /\blink\s+in\s+(?:the\s+)?bio\b|\b(?:dm|direct\s+message)\s+(?:us|me)\b|\btell\s+us\b|\blet\s+us\s+know\b|\btag\s+(?:a\s+friend|someone|us)\b/i,
+]
+
+/** Is this storyboard beat a call to action rather than a beat of the story? */
+export function isCallToActionBeat(beat: string): boolean {
+  return CALL_TO_ACTION_BEAT.some((pattern) => pattern.test(beat))
+}
+
+/**
+ * PR #1254 review, findings 8 and 9 — the beats for the STORY slides, placed 1:1 by slide number as
+ * `extractStoryboardBeats` places them: never moved, never dropped (round 3, finding 6 — a storyboard
+ * that planned 7 sections for 5 slides keeps slide 5's own beat). A deck that closes on a call to action
+ * (the brand end card, or the style's CTA closer, `reservedLastSlide`) has one story slide fewer than
+ * slides, and the CTA slide never takes a beat; the storyboard is told so (round 2, finding 10). The
+ * one exception is the LEGACY storyboard of such a deck — planned before it was told, one beat for
+ * every slide: its last beat, the story's ending, moves to the last story slide, unless it is itself a
+ * call to action (round 2, finding 3).
+ */
+export function extractStoryBeats(
+  storyboard: unknown,
+  storySlides: number,
+  options: { reservedLastSlide?: boolean } = {},
+): Array<string | undefined> {
+  const planned = extractStoryboardBeats(storyboard)
+  const beats = planned.slice(0, Math.max(0, storySlides))
+  if (!options.reservedLastSlide || storySlides < 2 || planned.length !== storySlides + 1) return beats
+  const ending = planned[storySlides]
+  if (ending && !isCallToActionBeat(ending)) beats[storySlides - 1] = ending
+  return beats
+}
+
 // ── The persisted policy (review finding 15) ─────────────────────────────────────────────────────
 
 /**
@@ -813,6 +1080,7 @@ export function serializeCarouselCopyMeaning(meaning: CarouselCopyMeaningPolicy)
     ...(meaning.plannedHeadline ? { plannedHeadline: meaning.plannedHeadline.slice(0, 400) } : {}),
     topicTexts: (meaning.topicTexts ?? []).slice(0, 2).map((text) => text.slice(0, 400)),
     ...(meaning.language ? { language: meaning.language.slice(0, 16) } : {}),
+    ...(typeof meaning.closesOnCallToAction === 'boolean' ? { closesOnCallToAction: meaning.closesOnCallToAction } : {}),
   }
 }
 
@@ -821,7 +1089,16 @@ export function serializeCarouselCopyMeaning(meaning: CarouselCopyMeaningPolicy)
  * so nothing is trusted as stored. Undefined when absent or unusable (a deck made before ENG-890);
  * the caller then builds one from the run.
  */
-export function readCarouselCopyMeaning(raw: unknown, totalSlides: number): CarouselCopyMeaningPolicy | undefined {
+export function readCarouselCopyMeaning(
+  raw: unknown,
+  totalSlides: number,
+  /**
+   * PR #1254 review, round 2 finding 11 — the saved `copy_policy.archetype_role` of the deck's last
+   * slide as it is NOW. It decides whether the deck closes on a call to action, before the stored
+   * deck-level flag and long before a render-time profile that may have changed since.
+   */
+  lastSlideSavedRole?: unknown,
+): CarouselCopyMeaningPolicy | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const record = raw as Record<string, unknown>
   if (record.version !== 1) return undefined
@@ -837,13 +1114,18 @@ export function readCarouselCopyMeaning(raw: unknown, totalSlides: number): Caro
   const language = typeof record.language === 'string' && /^[a-z]{2,3}(?:-[a-z0-9]{2,8})?$/i.test(record.language.trim())
     ? record.language.trim()
     : ''
+  const endCard = record.endCard === true && totalSlides >= 2
+  const closesOnCallToAction = typeof lastSlideSavedRole === 'string'
+    ? endCard || (lastSlideSavedRole === 'close_cta' && totalSlides >= 3)
+    : typeof record.closesOnCallToAction === 'boolean' ? record.closesOnCallToAction : undefined
   return {
     // The deck as it is now: a slide removed since then changes the count.
     totalSlides,
-    endCard: record.endCard === true && totalSlides >= 2,
+    endCard,
     painted: record.painted === true,
     ...(planned ? { plannedHeadline: planned } : {}),
     topicTexts: topics,
     ...(language ? { language } : {}),
+    ...(closesOnCallToAction === undefined ? {} : { closesOnCallToAction }),
   }
 }

@@ -1996,6 +1996,49 @@ export async function analyzeCarouselStyleReferenceBuffers(
   return compileDetailedReferenceLayouts(measuredProfile, buffers, 'offline-reference')
 }
 
+/**
+ * The brand kit's stored profile when it is ready to use as it is — the fast path of
+ * `resolveCarouselStyleProfile`, which never re-analyses a ready profile. Null when it is not ready.
+ */
+async function cachedCarouselStyleProfileIfReady(
+  visual: Record<string, unknown> | null,
+  selectedIds: string[],
+): Promise<CarouselStyleProfile | null> {
+  const referenceKind = resolveCarouselReferenceKind(visual, selectedIds.length)
+  const referenceAssignments = resolveStyleReferenceAssignments(visual, selectedIds)
+  const rawCached = visual?.carousel_style_profile as Record<string, unknown> | undefined
+  const cached = carouselStyleProfileSchema.safeParse(rawCached)
+  if (
+    !cached.success ||
+    rawCached?.paletteAnalysisVersion !== 2 ||
+    !rawCached?.paletteEvidence ||
+    // v9 fingerprints explicit cover/content/closing assignments and guarantees category fallbacks.
+    rawCached?.layoutAnalysisVersion !== 9
+    || cached.data.referenceKind !== referenceKind
+    || !isCarouselStyleProfileReady(cached.data, selectedIds, referenceAssignments)
+  ) return null
+  // ENG-762 — a profile compiled before the second text slot existed gets it from the analysis
+  // it already stores; no re-scan, nothing written back. Dynamic import: the compiler imports
+  // this module's schema, as `compileDetailedReferenceLayouts` above already handles.
+  const { attachSecondaryBodySlots } = await import('@/lib/content/compile-carousel-reference-layout')
+  // ENG-891 — and its photo spots, the same way.
+  const { attachPhotoSpots } = await import('@/lib/content/carousel-photo-spots')
+  return withWebsitePaletteEvidence(attachPhotoSpots(attachSecondaryBodySlots(cached.data)), visual)
+}
+
+/**
+ * PR #1254 review, round 2 finding 10 — the style profile as the brand kit already stores it, never
+ * analysed here: the storyboard reads the style's shape (does it close on a call to action?) for the
+ * cost of the brand-kit read alone. The house profile when no style is selected; null when a selected
+ * style's stored profile is not ready (the content stage analyses it, as before).
+ */
+export async function readCachedCarouselStyleProfile(identity: BrandIdentity): Promise<CarouselStyleProfile | null> {
+  const visual = identity.visualIdentity as Record<string, unknown> | null
+  const selectedIds: string[] = Array.isArray(visual?.style_reference_asset_ids) ? visual.style_reference_asset_ids : []
+  if (selectedIds.length === 0) return withWebsitePaletteEvidence(DEFAULT_CAROUSEL_STYLE_PROFILE, visual)
+  return cachedCarouselStyleProfileIfReady(visual, selectedIds)
+}
+
 export async function resolveCarouselStyleProfile(
   identity: BrandIdentity,
   serviceClient: SupabaseClient,
@@ -2012,26 +2055,8 @@ export async function resolveCarouselStyleProfile(
   const referenceKind = resolveCarouselReferenceKind(visual, selectedIds.length)
   const referenceAssignments = resolveStyleReferenceAssignments(visual, selectedIds)
 
-  const rawCached = visual?.carousel_style_profile as Record<string, unknown> | undefined
-  const cached = carouselStyleProfileSchema.safeParse(rawCached)
-  if (
-    !options.force &&
-    cached.success &&
-    rawCached?.paletteAnalysisVersion === 2 &&
-    rawCached?.paletteEvidence &&
-    // v9 fingerprints explicit cover/content/closing assignments and guarantees category fallbacks.
-    rawCached?.layoutAnalysisVersion === 9
-    && cached.data.referenceKind === referenceKind
-    && isCarouselStyleProfileReady(cached.data, selectedIds, referenceAssignments)
-  ) {
-    // ENG-762 — a profile compiled before the second text slot existed gets it from the analysis
-    // it already stores; no re-scan, nothing written back. Dynamic import: the compiler imports
-    // this module's schema, as `compileDetailedReferenceLayouts` above already handles.
-    const { attachSecondaryBodySlots } = await import('@/lib/content/compile-carousel-reference-layout')
-    // ENG-891 — and its photo spots, the same way.
-    const { attachPhotoSpots } = await import('@/lib/content/carousel-photo-spots')
-    return withWebsitePaletteEvidence(attachPhotoSpots(attachSecondaryBodySlots(cached.data)), visual)
-  }
+  const cachedReady = options.force ? null : await cachedCarouselStyleProfileIfReady(visual, selectedIds)
+  if (cachedReady) return cachedReady
 
   let profile = DEFAULT_CAROUSEL_STYLE_PROFILE
   let styleVisionSucceeded = false

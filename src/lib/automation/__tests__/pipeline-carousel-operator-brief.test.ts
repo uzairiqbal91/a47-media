@@ -57,7 +57,11 @@ vi.mock('@/lib/brand/brand-identity', async (importOriginal) => ({
 vi.mock('@/lib/brand/watermark-settings', () => ({ loadWatermarkOverrides: vi.fn(async () => null) }))
 vi.mock('@/lib/content/carousel-style-profile', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/lib/content/carousel-style-profile')>()
-  return { ...original, resolveCarouselStyleProfile: vi.fn(async () => original.DEFAULT_CAROUSEL_STYLE_PROFILE) }
+  return {
+    ...original,
+    resolveCarouselStyleProfile: vi.fn(async () => original.DEFAULT_CAROUSEL_STYLE_PROFILE),
+    readCachedCarouselStyleProfile: vi.fn(async () => original.DEFAULT_CAROUSEL_STYLE_PROFILE),
+  }
 })
 vi.mock('@/lib/content/carousel-copy-fit', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/content/carousel-copy-fit')>()),
@@ -70,6 +74,9 @@ import { WRITER_CONSTRAINT_COLUMNS } from '@/lib/clients/lens-writer-constraints
 import { composeOperatorBrief, composeOperatorContext } from '@/lib/content/operator-brief'
 import { buildCarouselVoiceBlock } from '@/lib/lens/carousel-voice-block'
 import { AURUM_DRAFT, AURUM_N26_MESSAGE, AURUM_N27_MESSAGE, ASAD_N7_MESSAGE } from '@/lib/content/__tests__/fixtures/eng890-operator-requests'
+import { AURUM_PROFILE } from '@/lib/content/__tests__/fixtures/eng890-style-profiles'
+import { DEFAULT_CAROUSEL_STYLE_PROFILE, readCachedCarouselStyleProfile, resolveCarouselStyleProfile } from '@/lib/content/carousel-style-profile'
+import { REFERENCE_CTA_NARRATIVE_JOB } from '@/lib/content/carousel-copy-fit'
 
 const RUN_ID = 'run-890'
 const PROTECTED_TOPIC = 'Bursa Malaysia listed companies everyday businesses logistics food suppliers'
@@ -322,7 +329,8 @@ describe('what the deck pass persists for the layered render and the reviewer (f
     await generateContentForRun(RUN_ID, fakeClient(fakeRun(aurumMetadata)))
 
     const copy = insertedOutputs[0].carousel_copy as { copy_meaning: Record<string, unknown>; slides: Array<{ copy_policy: Record<string, unknown> }> }
-    expect(copy.copy_meaning).toEqual({ version: 1, totalSlides: 5, endCard: false, painted: true, topicTexts: [PROTECTED_TOPIC] })
+    // PR #1254 review, round 2 findings 11 and 15 — how the deck ends is decided once and stored with it.
+    expect(copy.copy_meaning).toEqual({ version: 1, totalSlides: 5, endCard: false, painted: true, topicTexts: [PROTECTED_TOPIC], closesOnCallToAction: false })
     expect(copy.slides[0].copy_policy.narrative_job).toBe('Job for slide 1')
     expect(copy.slides[1].copy_policy).toMatchObject({
       attempted_reasons: ['caveat_slide'],
@@ -457,10 +465,31 @@ describe('an origin story, profile, history or journey is a story deck, told in 
     expect(prompt.startsWith('Write a 5-slide Instagram carousel that tells this story from the article')).toBe(true)
     expect(prompt).toContain('tell it in time order — how it started, how it grew, where it stands now, what comes next')
     expect(prompt).toContain('Every name, date and figure still comes from the article')
+    // ENG-890 follow-up (closing slide) — "what comes next" is the outlook; the story still lands.
+    expect(prompt).toContain('end on a one-line takeaway: what it means for the reader, drawn from those facts')
+    expect(prompt).toContain('The final slide completes the story and ends on its takeaway')
     expect(prompt).not.toContain('Instagram news carousel')
     expect((deckCopyMock.mock.calls[0][0] as { newsDeck: boolean }).newsDeck).toBe(false)
     // Fix 2's prevention half rides the same prompt.
     expect(prompt).toContain('or on your own hedge about the numbers ("X is not quantified"')
+  })
+
+  it('PR #1254 review, findings 8 and 9 — a set that closes on its CTA closer: the slide before it ends the story; the closer carries none of it', async () => {
+    vi.mocked(resolveCarouselStyleProfile).mockImplementation(async () => AURUM_PROFILE)
+    try {
+      writeDeck()
+      await generateContentForRun(RUN_ID, fakeClient(fakeRun(topGloveMetadata(ORIGIN_ASK))))
+      const [, prompt] = writerMock.mock.calls[0] as [string, string]
+      expect(prompt).toContain("Slide 5 is the style's call-to-action closer: a short follow / save / share line, and NO facts")
+      expect(prompt).toContain('Slide 4 is therefore the LAST story slide and must complete the story on its own, ending on its takeaway')
+      expect(prompt).not.toContain('The final slide completes the story')
+      expect(prompt).toContain(REFERENCE_CTA_NARRATIVE_JOB)
+      // The closer takes no storyboard beat: the deck pass is handed beats for the story slides only.
+      const { beats } = deckCopyMock.mock.calls[0][0] as { beats?: unknown[] }
+      expect((beats ?? []).length).toBeLessThanOrEqual(4)
+    } finally {
+      vi.mocked(resolveCarouselStyleProfile).mockImplementation(async () => DEFAULT_CAROUSEL_STYLE_PROFILE)
+    }
   })
 
   it('a plain results ask at the same posture keeps the news skeleton', async () => {
@@ -470,6 +499,55 @@ describe('an origin story, profile, history or journey is a story deck, told in 
     expect(prompt.startsWith('Write a 5-slide Instagram news carousel from this article.')).toBe(true)
     expect(prompt).not.toContain('tell it in time order')
     expect((deckCopyMock.mock.calls[0][0] as { newsDeck: boolean }).newsDeck).toBe(true)
+  })
+
+  it('PR #1254 review, round 2 finding 8 — a 2-slide deck never reserves the closer: no contradiction comes back', async () => {
+    const twoSlides = { ...AURUM_PROFILE, referenceSequence: [AURUM_PROFILE.referenceSequence[0], { ...AURUM_PROFILE.referenceSequence[4], position: 2 }] }
+    vi.mocked(resolveCarouselStyleProfile).mockImplementation(async () => twoSlides)
+    try {
+      const slides = Array.from({ length: 2 }, (_, index) => ({ headline: `Slide ${index + 1} headline here`, body: 'A body line.', highlight_phrase: '' }))
+      writerMock.mockResolvedValue({ content: JSON.stringify({ slides, caption: 'Caption.' }), finishReason: 'stop', model: 'm', usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } })
+      const metadata = topGloveMetadata(ORIGIN_ASK)
+      await generateContentForRun(RUN_ID, fakeClient(fakeRun({ ...metadata, format_intent: { ...metadata.format_intent, slides: 2 } })))
+      const [, prompt] = writerMock.mock.calls[0] as [string, string]
+      expect(prompt).toContain('The final slide completes the story and ends on its takeaway')
+      // PR #1254 review, round 3 finding 9 — a call to action never replaces the final story slide's takeaway.
+      expect(prompt).toContain('never a bare figure and never a call to action.')
+      expect(prompt).not.toContain('only make it a call to action')
+      expect(prompt).not.toContain("call-to-action closer: a short follow")
+      expect(prompt).not.toContain(REFERENCE_CTA_NARRATIVE_JOB)
+      expect(prompt).not.toContain('This is the LAST story slide')
+    } finally {
+      vi.mocked(resolveCarouselStyleProfile).mockImplementation(async () => DEFAULT_CAROUSEL_STYLE_PROFILE)
+    }
+  })
+
+  it('PR #1254 review, round 2 finding 10 — the storyboard is told the style\'s CTA closer is no story slide', async () => {
+    fetchMock.mockResolvedValue(reply(JSON.stringify(STORYBOARD)))
+    vi.mocked(readCachedCarouselStyleProfile).mockImplementation(async () => AURUM_PROFILE)
+    try {
+      await generateStoryboardForRun(RUN_ID, fakeClient(fakeRun(topGloveMetadata(ORIGIN_ASK))))
+      expect(userPromptOnTheWire()).toContain("Target Length: 5 slides: 4 story slide(s) + the style's call-to-action closer (a follow / save / share line, no facts on it)")
+    } finally {
+      vi.mocked(readCachedCarouselStyleProfile).mockImplementation(async () => DEFAULT_CAROUSEL_STYLE_PROFILE)
+    }
+    fetchMock.mockClear()
+    fetchMock.mockResolvedValue(reply(JSON.stringify(STORYBOARD)))
+    await generateStoryboardForRun(RUN_ID, fakeClient(fakeRun(topGloveMetadata(ORIGIN_ASK))))
+    expect(userPromptOnTheWire()).toContain('Target Length: 5 slides')
+    expect(userPromptOnTheWire()).not.toContain('call-to-action closer')
+  })
+
+  it('PR #1254 review, round 3 finding 12 — a failed brand-kit read is logged, and the storyboard plans every slide', async () => {
+    fetchMock.mockResolvedValue(reply(JSON.stringify(STORYBOARD)))
+    vi.mocked(readCachedCarouselStyleProfile).mockImplementation(async () => { throw new Error('brand kit read failed') })
+    try {
+      await generateStoryboardForRun(RUN_ID, fakeClient(fakeRun(topGloveMetadata(ORIGIN_ASK))))
+      expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('could not read the brand kit'), expect.any(Error))
+      expect(userPromptOnTheWire()).not.toContain('call-to-action closer')
+    } finally {
+      vi.mocked(readCachedCarouselStyleProfile).mockImplementation(async () => DEFAULT_CAROUSEL_STYLE_PROFILE)
+    }
   })
 
   it('the storyboard plans the same arc', async () => {

@@ -62,10 +62,12 @@ import {
   isCarouselMeaningReason,
   isCoverMeaningReason,
   acceptsCoverCaveatRepair,
+  closingTakeawayRepairRefusal,
   coverCaveatCut,
   coverHeadlineIsCaveat,
   coverWordsFitButBoxDoesNot,
   evaluateCarouselCopyContract,
+  finalStorySlidePosition,
   carouselWordCount,
   type CarouselResolvedCopySlots,
   END_CARD_NARRATIVE_JOB,
@@ -174,6 +176,8 @@ interface RunNews {
   title?: string | null
   search_keyword?: string | null
   summary?: string | null
+  /** PR #1254 review, round 3 finding 10 — the closing guards check a takeaway against it. */
+  deep_research_article?: string | null
   date?: string | null
   image_scrape_url?: string | null
   sources?: unknown
@@ -204,6 +208,12 @@ export interface HtmlCarouselContext {
   carouselCopy: StoredCarouselCopy
   articleTitle: string
   articleSummary: string
+  /**
+   * PR #1254 review, round 3 finding 10 — the article the closing guards check a takeaway against:
+   * `deep_research_article || summary`, as the deck pass reads it (the summary alone misses facts the
+   * takeaway may rightly rest on).
+   */
+  articleGrounding?: string
   /** ENG-481 round 2 — the brand's voice brief, handed to the copy-fit rewriter. */
   brandVoiceBrief: string | null
   /**
@@ -1620,7 +1630,7 @@ export async function loadHtmlCarouselContext(
       .select(`
         client_workspace_id,
         metadata,
-        news!runs_news_id_fkey ( title, search_keyword, summary, date, image_scrape_url, sources )
+        news!runs_news_id_fkey ( title, search_keyword, summary, deep_research_article, date, image_scrape_url, sources )
       `)
       .eq('id', runId)
       .single(),
@@ -1713,7 +1723,13 @@ export async function loadHtmlCarouselContext(
   // different topic texts (its language included: the pipeline resolved it with
   // `resolveRunLanguage`). Review round 3, findings 9 and 14 — a deck made before ENG-890 has none,
   // and gets NONE here: its re-render runs no meaning floor, check or rewrite, exactly as before.
-  const storedMeaning = readCarouselCopyMeaning(carouselCopy.copy_meaning, storedSlides.length)
+  // PR #1254 review, round 2 finding 11 — whether the deck closes on a call to action is read from the
+  // saved role of its last slide as it is now, before the stored flag and before this render's profile.
+  const storedMeaning = readCarouselCopyMeaning(
+    carouselCopy.copy_meaning,
+    storedSlides.length,
+    (storedSlides.at(-1) as { copy_policy?: { archetype_role?: unknown } } | undefined)?.copy_policy?.archetype_role,
+  )
   const copyMeaning: CarouselCopyMeaningPolicy | undefined = storedMeaning
     ? { ...storedMeaning, ...(formatIntent?.operatorCopy ? { operatorCopy: formatIntent.operatorCopy } : {}) }
     : undefined
@@ -2602,6 +2618,7 @@ export async function loadHtmlCarouselContext(
     carouselCopy,
     articleTitle,
     articleSummary: text(news.summary),
+    articleGrounding: text(news.deep_research_article) || text(news.summary),
     // ENG-890 — this is the RENDER path, and its fit loop is the rewriter that reads the voice. It
     // was null here since ENG-481 round 2 (the comment had the two paths swapped), so the layered
     // render rewrote copy with no brand voice at all.
@@ -3049,6 +3066,8 @@ export async function renderHtmlCarouselForRun(
         ? { ...deckMeaning, ...(operatorFields.length > 0 ? { operatorFields } : {}) }
         : undefined
       const operatorField = (field: LaidOutField) => operatorFields.includes(field)
+      // PR #1254 review, rounds 1 and 3 — is this the deck's final STORY slide (`finalStorySlidePosition`)?
+      const finalStorySlide = meaning ? finalStorySlidePosition(context.input.styleProfile, meaning) === slide.position : false
       const copySlots = resolveCarouselCopySlots(context.input.styleProfile, slide, {
         hasBrandMark: Boolean(theme.brandMarkUrl?.trim()),
         logoPlacement: theme.logoPlacement,
@@ -3376,6 +3395,7 @@ export async function renderHtmlCarouselForRun(
           profile: context.input.styleProfile,
           articleTitle: context.articleTitle,
           articleSummary: context.articleSummary,
+          ...(context.articleGrounding ? { groundingText: context.articleGrounding } : {}),
           reasons: lastReasons,
           siblingSlides,
           // ENG-890 — the same meaning policy; a cover that does not stand alone gets a new headline.
@@ -3397,6 +3417,19 @@ export async function renderHtmlCarouselForRun(
         })
         if (!rewritten) continue
         const { droppedFigures: rewriteDropped, ...rewrittenCopy } = rewritten
+        // PR #1254 review, finding 6 — the deck pass's rule for a rewrite made while the final story
+        // slide ends without its takeaway (`closingTakeawayRepairRefusal`), its refusal told to the next
+        // attempt. What it was asked to fix is what the box measured plus what the contract judges.
+        if (lastReasons.includes('ending_without_takeaway')) {
+          const siblingHeadlines = siblingSlides.map((candidate) => candidate.headline)
+          const before = [...new Set([...lastReasons, ...evaluateCarouselCopyContract(slide, context.input.styleProfile, siblingHeadlines, meaning).reasons])]
+          const after = evaluateCarouselCopyContract({ ...slide, ...rewrittenCopy }, context.input.styleProfile, siblingHeadlines, meaning).reasons
+          const refusal = closingTakeawayRepairRefusal(before, after)
+          if (refusal) {
+            refusalMemory.previousRefusal = refusal
+            continue
+          }
+        }
         if (rewriteDropped?.length) {
           droppedFigures.push(...rewriteDropped)
           if (!copyShortening.includes('figures_dropped_for_fit')) copyShortening.push('figures_dropped_for_fit')
@@ -3466,7 +3499,8 @@ export async function renderHtmlCarouselForRun(
       // the slot. Only a slot with nothing to shorten (a required headline that is empty) stays blocked.
       // Review round 3, finding 1 — never the operator's own words.
       if (fitUnresolved && lastReasons.some((reason) => SHORTENABLE_COPY_REASONS.has(reason))) {
-        const shortened = shortenCarouselCopyToFit(slide, copySlots, { headline: operatorField('headline'), body: operatorField('body') })
+        // PR #1254 review, finding 7 — the final story slide keeps its takeaway (with what it rests on).
+        const shortened = shortenCarouselCopyToFit(slide, copySlots, { headline: operatorField('headline'), body: operatorField('body'), takeaway: finalStorySlide })
         if (shortened.changes.length > 0) {
           Object.assign(slide, { headline: shortened.headline, body: shortened.body, highlightPhrase: shortened.highlightPhrase })
           for (const change of shortened.changes) if (!copyShortening.includes(change)) copyShortening.push(change)
@@ -3530,6 +3564,8 @@ export async function renderHtmlCarouselForRun(
         // This render's own notes replace the deck pass's: a meaning reason it no longer sees is gone.
         const earlierPolicy: Record<string, unknown> = { ...(storedSlide.copy_policy ?? {}) }
         delete earlierPolicy.meaning_notes
+        // PR #1254 review, round 2 finding 14 — this render's own cut figures replace the last render's.
+        delete earlierPolicy.render_dropped_figures
         storedSlide.copy_policy = {
           ...earlierPolicy,
           version: 1,
@@ -3544,6 +3580,8 @@ export async function renderHtmlCarouselForRun(
           reason_codes: [...new Set<string>([...lastReasons, ...deckOnlyCodes])],
           rewrite_attempts: rewriteAttempts,
           ...(meaningNotes.length > 0 ? { meaning_notes: meaningNotes } : {}),
+          // Round 2, finding 14 — the figures THIS render cut, beside the deck pass's `dropped_figures`.
+          ...(droppedFigures.length > 0 ? { render_dropped_figures: [...droppedFigures] } : {}),
           // ENG-866 — the slot(s) the copy-fit fallback fitted, and how; the reviewer sees it.
           ...(copyFitFallback ? { copy_fit_fallback: copyFitFallback } : {}),
           // ENG-890 review round 2, finding 12 — information for the reviewer, not a fallback.
@@ -3552,7 +3590,7 @@ export async function renderHtmlCarouselForRun(
           ...(copyShortening.includes('operator_words_kept_over_box') ? { operator_words_kept_over_box: true } : {}),
           headline: {
             presence: copySlots.headline.presence,
-            text_mode: resolveCarouselTextMode('headline', copySlots.archetype.role, copySlots.headline),
+            text_mode: resolveCarouselTextMode('headline', copySlots.archetype.role, copySlots.headline, finalStorySlide),
             min_words: copySlots.headline.minWords,
             max_words: copySlots.headline.maxWords,
             target_lines: copySlots.headline.targetLines,
@@ -3560,7 +3598,7 @@ export async function renderHtmlCarouselForRun(
           },
           body: {
             presence: copySlots.body.presence,
-            text_mode: resolveCarouselTextMode('body', copySlots.archetype.role, copySlots.body),
+            text_mode: resolveCarouselTextMode('body', copySlots.archetype.role, copySlots.body, finalStorySlide),
             min_words: copySlots.body.minWords,
             max_words: copySlots.body.maxWords,
             target_lines: copySlots.body.targetLines,
