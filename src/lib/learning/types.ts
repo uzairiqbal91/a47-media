@@ -67,6 +67,13 @@ export interface RejectionContext {
   piece: RejectedPieceContext
   /** The workspace's open lessons, so the distiller can say which one a new lesson restates. */
   existing?: Array<{ id: string; text: string }>
-  /** The reviewer is A47 staff: their raw wording must not become client-visible lesson text. */
+  /** The reviewer is A47 staff: a fallback lesson is first rephrased neutrally (their words if not). */
   reviewerIsStaff?: boolean
+  /**
+   * The model calls finish by this time (ms since epoch): each call's timeout fits what is left, and
+   * a call with too little time is skipped (the reviewer's words are kept). Absent, no deadline.
+   */
+  deadlineAt?: number
+  /** The clock, for tests. */
+  now?: () => number
 }

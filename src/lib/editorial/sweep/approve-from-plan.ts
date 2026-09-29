@@ -4,7 +4,7 @@ import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { carouselQaHasHardBlocker, readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapshot'
 import { isRefusingGuidelineVerdict } from '@/lib/content/guideline-verdict'
 import { recordEvent } from '@/lib/editorial/plan-store'
-import { lessonCheckBlocksAutoApproval } from '@/lib/learning/lesson-check'
+import { activeLessonFindings, lessonCheckBlocksAutoApproval } from '@/lib/learning/lesson-check'
 import { isMissingLessonColumnError, loadActiveLessonIds } from '@/lib/learning/lessons'
 import type { DailyPlanItemRow, DailyPlanRow, EditorialRoutineRow } from '@/types/database'
 
@@ -113,13 +113,16 @@ export function autoApprovalBlockers(
 ): AutoApprovalBlocker[] {
   const blockers: AutoApprovalBlocker[] = []
   if (lessonCheckBlocksAutoApproval(row.lesson_check, activeLessonIds)) {
-    const record = row.lesson_check as { status?: unknown; violations?: Array<{ lesson?: unknown }> }
-    const lesson = typeof record.violations?.[0]?.lesson === 'string' ? record.violations[0].lesson : null
+    // Only lessons still active are named or counted: an undone lesson is never the reason given.
+    const { violations, uncheckedCount } = activeLessonFindings(row.lesson_check, activeLessonIds)
+    const lesson = violations[0]?.lesson ?? null
     blockers.push({
       check: 'lesson_check',
-      detail: record.status === 'unchecked'
-        ? "This client's lessons could not be checked on this piece, so it is not approved unattended."
-        : lesson ? `It broke a lesson from this client's rejections: "${lesson}"` : "It broke a lesson from this client's rejections.",
+      detail: lesson
+        ? `It broke a lesson from this client's rejections: "${lesson}"`
+        : uncheckedCount > 0
+          ? `${uncheckedCount === 1 ? "1 of this client's lessons" : `${uncheckedCount} of this client's lessons`} could not be checked on this piece, so it is not approved unattended.`
+          : "This client's lessons could not be checked on this piece, so it is not approved unattended.",
     })
   }
   if (typeof row.guideline_verdict === 'string' && isRefusingGuidelineVerdict(row.guideline_verdict)) {

@@ -20,16 +20,18 @@
  * merge or an undo in between is never overwritten, and an undone lesson is never re-activated.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { callOpenRouter, HAIKU_MODEL, parseAIResponse } from '@/lib/ai/openrouter'
+import { HAIKU_MODEL } from '@/lib/ai/openrouter'
 import {
   boundLessonText,
   inferLessonBans,
   inferLessonTargets,
   isMissingLessonColumnError,
+  learningCompletion,
   LESSON_TEXT_MAX_CHARS,
   mergeBans,
   normalizeLessonTargets,
   parseLessonBans,
+  readModelJsonObject,
   unwrapVerbatimLesson,
 } from './lessons'
 import { LESSON_BAN_PATTERNS, type DistilledLesson, type LessonBan, type LessonTarget, type RejectionContext } from './types'
@@ -105,23 +107,40 @@ export function bansWholeFormat(lessonText: string, reason: string): boolean {
   return FORMAT_NOUNS.some((noun) => lessonBansFormat(noun).test(lessonText) && !reasonBansFormat(noun).test(reason))
 }
 
-async function refuseUnfaithfulLessons(reason: string, lessons: DistilledLesson[]): Promise<DistilledLesson[]> {
+/** No learning model call starts with less than this left before its deadline. */
+const MIN_LEARNING_CALL_MS = 3_000
+/** Time kept after the model calls for the saves. */
+const SAVE_RESERVE_MS = 3_000
+const DISTILL_TIMEOUT_MS = 12_000
+const SELF_CHECK_TIMEOUT_MS = 8_000
+const REPHRASE_TIMEOUT_MS = 8_000
+
+/** A timeout for the next learning call within the context's deadline; null when there is no time. */
+function learningCallTimeout(context: Pick<RejectionContext, 'deadlineAt' | 'now'>, cap: number): number | null {
+  if (context.deadlineAt === undefined) return cap
+  const left = context.deadlineAt - (context.now ?? Date.now)() - SAVE_RESERVE_MS
+  return left < MIN_LEARNING_CALL_MS ? null : Math.min(cap, left)
+}
+
+async function refuseUnfaithfulLessons(reason: string, lessons: DistilledLesson[], timeout: number): Promise<DistilledLesson[]> {
   try {
     const numbered = lessons.map((lesson, index) => `${index + 1}. ${lesson.text}`).join('\n')
-    const response = await callOpenRouter(
+    const response = await learningCompletion(
       SELF_CHECK_SYSTEM,
       `Reviewer's reason:\n"""\n${reason.slice(0, 4000)}\n"""\n\nLessons:\n${numbered}`,
       {
         model: HAIKU_MODEL,
         temperature: 0,
         maxTokens: 600,
-        timeout: 8_000,
-        maxRetries: 0,
+        timeout,
+        maxRetries: 1, // ONE attempt: `maxRetries` counts attempts
         responseFormat: { type: 'json_object' },
         tag: 'learning.lesson-self-check',
       },
     )
-    const parsed = parseAIResponse(response) as { results?: unknown } | null
+    // Unfinished: a failed second opinion, which keeps the lessons (the deterministic guard ran).
+    if (response === null) return lessons
+    const parsed = readModelJsonObject(response) as { results?: unknown } | null
     const results = Array.isArray(parsed?.results) ? parsed.results : []
     const refused = new Set<number>()
     for (const result of results) {
@@ -196,8 +215,6 @@ export function parseDistilledLessons(parsed: unknown): DistilledLesson[] {
 }
 
 const VERBATIM_PREFIX = 'Reviewer\'s correction, in their words: "'
-/** What a client sees in place of a STAFF reviewer's raw words when no neutral rephrase was possible. */
-export const STAFF_NOTE_LESSON = 'A reviewer on the A47 team asked for changes to a piece like this; the full note is kept for staff.'
 
 const NEUTRAL_SYSTEM = `You rewrite a reviewer's rejection note as ONE neutral, professional instruction for the AI newsroom that makes this client's future pieces.
 
@@ -223,57 +240,77 @@ export function verbatimLesson(reason: string): DistilledLesson {
 }
 
 /**
- * The fallback lesson for a STAFF reviewer. Their raw wording is staff-only (it stays on the row's
- * `origin_reason`, which only staff read), so a client never sees it as the lesson text: a short
- * neutral rephrase, or — when even that fails — a neutral note. Either way the reason's bans and
- * targets still apply.
+ * The fallback lesson for a STAFF reviewer when no distilled lesson survived: a short neutral
+ * rephrase of their note, or — when that fails or there is no time for it — their own words. Either
+ * way the lesson is an ACTIONABLE instruction: `rule_text` is what the writer, the checks and the
+ * painter are given, and what anyone in the workspace reads. (Rejection reasons are visible to the
+ * client workspace already — the review panel and the feed card show them — so staff write them
+ * accordingly; a lesson hides nothing the reason does not.)
  */
-async function staffFallbackLesson(reason: string): Promise<DistilledLesson> {
+async function staffFallbackLesson(reason: string, context: Pick<RejectionContext, 'deadlineAt' | 'now'>): Promise<DistilledLesson> {
   const base = verbatimLesson(reason)
+  const timeout = learningCallTimeout(context, REPHRASE_TIMEOUT_MS)
+  if (timeout === null) return base
   try {
-    const response = await callOpenRouter(NEUTRAL_SYSTEM, `Reviewer's note:\n"""\n${reason.slice(0, 4000)}\n"""`, {
+    const response = await learningCompletion(NEUTRAL_SYSTEM, `Reviewer's note:\n"""\n${reason.slice(0, 4000)}\n"""`, {
       model: HAIKU_MODEL,
       temperature: 0,
-      maxTokens: 300,
-      timeout: 8_000,
-      maxRetries: 0,
+      // 400 characters in any script (a Devanagari or Arabic character can be a token of its own).
+      maxTokens: 800,
+      timeout,
+      maxRetries: 1, // ONE attempt: `maxRetries` counts attempts
       responseFormat: { type: 'json_object' },
       tag: 'learning.lesson-neutral',
     })
-    const parsed = parseAIResponse(response) as { text?: unknown } | null
+    // Unfinished (the token cap): never a half sentence — the reviewer's own words instead.
+    if (response === null) return base
+    const parsed = readModelJsonObject(response) as { text?: unknown } | null
     const text = boundLessonText(typeof parsed?.text === 'string' ? parsed.text : '')
     if (text && !bansWholeFormat(text, reason)) return { ...base, text }
   } catch (err) {
     console.error('[learning/propose-rule] neutral rephrase failed:', err instanceof Error ? err.message : err)
   }
-  return { ...base, text: STAFF_NOTE_LESSON }
+  return base
 }
 
-/** Distill one rejection into 1–5 faithful lessons. Never throws and never returns none. */
+/**
+ * Distill one rejection into 1–5 faithful lessons. Never throws and never returns none. With a
+ * `deadlineAt`, every model call's timeout fits inside it (keeping time for the saves), and a call
+ * there is no time for is skipped: no self-check keeps the lessons (the deterministic guard ran), and
+ * no rephrase keeps the reviewer's own words.
+ */
 export async function distillRejectionToLessons(context: RejectionContext): Promise<DistilledLesson[]> {
   const reason = context.reason.trim()
   if (!reason) return []
 
   let lessons: DistilledLesson[] = []
-  try {
-    const response = await callOpenRouter(DISTILL_SYSTEM, buildDistillPrompt({ ...context, reason }), {
-      model: HAIKU_MODEL,
-      temperature: 0,
-      maxTokens: 1200,
-      timeout: 12_000,
-      maxRetries: 0,
-      responseFormat: { type: 'json_object' },
-      tag: 'learning.propose-rule',
-    })
-    lessons = parseDistilledLessons(parseAIResponse(response))
-  } catch (err) {
-    console.error('[learning/propose-rule] distill failed:', err instanceof Error ? err.message : err)
+  const distillTimeout = learningCallTimeout(context, DISTILL_TIMEOUT_MS)
+  if (distillTimeout !== null) {
+    try {
+      const response = await learningCompletion(DISTILL_SYSTEM, buildDistillPrompt({ ...context, reason }), {
+        model: HAIKU_MODEL,
+        temperature: 0,
+        // Five lessons of up to 400 characters in any script, plus targets, bans, tags and JSON.
+        maxTokens: 4000,
+        timeout: distillTimeout,
+        maxRetries: 1, // ONE attempt: `maxRetries` counts attempts
+        responseFormat: { type: 'json_object' },
+        tag: 'learning.propose-rule',
+      })
+      // Unfinished (the token cap): no lesson is taken from a cut-off answer; the fallback runs.
+      lessons = response === null ? [] : parseDistilledLessons(readModelJsonObject(response))
+    } catch (err) {
+      console.error('[learning/propose-rule] distill failed:', err instanceof Error ? err.message : err)
+    }
   }
 
   lessons = lessons.filter((lesson) => !bansWholeFormat(lesson.text, reason))
-  if (lessons.length > 0) lessons = await refuseUnfaithfulLessons(reason, lessons)
+  if (lessons.length > 0) {
+    const checkTimeout = learningCallTimeout(context, SELF_CHECK_TIMEOUT_MS)
+    if (checkTimeout !== null) lessons = await refuseUnfaithfulLessons(reason, lessons, checkTimeout)
+  }
   if (lessons.length > 0) return lessons
-  return [context.reviewerIsStaff ? await staffFallbackLesson(reason) : verbatimLesson(reason)]
+  return [context.reviewerIsStaff ? await staffFallbackLesson(reason, context) : verbatimLesson(reason)]
 }
 
 // ─── Saving: insert active, or merge into the open lesson it restates ────────────────────────────
@@ -501,25 +538,80 @@ export function rejectionEvidenceFilter(rejectionKey: string): string {
   return JSON.stringify([{ rejection_key: rejectionKey }])
 }
 
+/** What a rejection has already taught the workspace. */
+export interface RejectionLearned {
+  /** Every lesson of it is saved — or it was saved before per-lesson records existed. */
+  complete: boolean
+  /** The distiller's answer the first run saved with: a re-run REPLAYS it, never re-distils. */
+  distilled: DistilledLesson[] | null
+  /** The content keys (`lessonKey` of the distilled text) of its lessons already saved. */
+  savedKeys: Set<string>
+  /** The rows it already inserted or merged into: never merge targets for its other lessons. */
+  rowIds: Set<string>
+}
+
+/** The distiller's answer as stored on a lesson's evidence; null when it is not one. */
+function readStoredAnswer(raw: unknown): DistilledLesson[] | null {
+  if (!Array.isArray(raw)) return null
+  const lessons: DistilledLesson[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const record = item as Record<string, unknown>
+    const text = typeof record.text === 'string' ? record.text : ''
+    if (!text) continue
+    lessons.push({
+      text,
+      targets: normalizeLessonTargets(record.targets),
+      bans: parseLessonBans({ bans: record.bans }) ?? [],
+      failure_signature: typeof record.failure_signature === 'string' ? record.failure_signature : 'rejection_feedback',
+      same_as: typeof record.same_as === 'string' ? record.same_as : null,
+    })
+  }
+  return lessons.length > 0 ? lessons : null
+}
+
 /**
- * Has this rejection already taught the workspace? Keyed on the rejection (`rejectionKey`), found in
- * any lesson's evidence — so a retried review, a durable re-run or a replayed `after()` never counts
- * one rejection twice. Before the migration (no evidence column) nothing can be found: false.
+ * What this rejection has already taught the workspace, per LESSON CONTENT. Every lesson a rejection
+ * saves carries, in its evidence, the rejection's key, the lesson's content key and the distiller's
+ * whole answer. A re-run (a retried review, a durable step killed halfway) replays THAT answer
+ * instead of re-distilling — the model is not deterministic, so a fresh answer could word the same
+ * lessons differently — and saves only the lessons whose content key is not yet saved. An entry from
+ * before content keys were recorded counts as the whole rejection. Nothing readable (no evidence
+ * column yet, a failed read): nothing learned.
  */
-export async function rejectionAlreadyLearned(client: SupabaseClient, workspaceId: string, rejectionKey: string): Promise<boolean> {
+export async function learnedFromRejection(client: SupabaseClient, workspaceId: string, rejectionKey: string): Promise<RejectionLearned> {
+  const nothing = (): RejectionLearned => ({ complete: false, distilled: null, savedKeys: new Set(), rowIds: new Set() })
   try {
     const { data, error } = await client
       .from('workspace_learning_rules')
-      .select('id')
+      .select('id, evidence')
       .eq('client_workspace_id', workspaceId)
       .contains('evidence', rejectionEvidenceFilter(rejectionKey))
-      .limit(1)
-    if (error && !isMissingLessonColumnError(error, ['evidence'])) {
-      console.warn('[learning/propose-rule] could not read whether this rejection was learned:', error.message)
+      .limit(50)
+    if (error) {
+      if (!isMissingLessonColumnError(error, ['evidence'])) {
+        console.warn('[learning/propose-rule] could not read what this rejection taught:', error.message)
+      }
+      return nothing()
     }
-    return !error && Array.isArray(data) && data.length > 0
+    const learned = nothing()
+    let unkeyed = false
+    for (const row of Array.isArray(data) ? data : []) {
+      const evidence = (row as { evidence?: unknown }).evidence
+      for (const entry of Array.isArray(evidence) ? evidence : []) {
+        if (!entry || typeof entry !== 'object' || (entry as { rejection_key?: unknown }).rejection_key !== rejectionKey) continue
+        learned.rowIds.add(String((row as { id?: unknown }).id))
+        const { lesson_key: key, distilled } = entry as { lesson_key?: unknown; distilled?: unknown }
+        if (typeof key === 'string') learned.savedKeys.add(key)
+        else unkeyed = true
+        learned.distilled ??= readStoredAnswer(distilled)
+      }
+    }
+    learned.complete = unkeyed
+      || (learned.distilled !== null && learned.distilled.every((lesson) => learned.savedKeys.has(lessonKey(lesson.text))))
+    return learned
   } catch {
-    return false
+    return nothing()
   }
 }
 
@@ -529,6 +621,8 @@ function evidenceEntry(params: {
   createdBy: string
   at: string
   rejectionKey: string
+  lesson: DistilledLesson
+  distilled?: DistilledLesson[]
   change?: { before: { text: string; bans: LessonBan[] }; after: { text: string; bans: LessonBan[] } }
 }) {
   return {
@@ -537,6 +631,16 @@ function evidenceEntry(params: {
     created_by: params.createdBy,
     at: params.at,
     rejection_key: params.rejectionKey,
+    // The lesson by its content — and, on the rejection's FIRST saved lesson only, the whole answer
+    // it came from (with each lesson's `same_as`), so a re-run replays the same answer.
+    lesson_key: lessonKey(params.lesson.text),
+    ...(params.distilled
+      ? {
+          distilled: params.distilled.map(({ text, targets, bans, failure_signature: failureSignature, same_as: sameAs }) => ({
+            text, targets, bans, failure_signature: failureSignature, same_as: sameAs ?? null,
+          })),
+        }
+      : {}),
     ...(params.change ? { change: params.change } : {}),
   }
 }
@@ -550,9 +654,11 @@ interface SaveParams {
   contentOutputId: string | null
   reason: string
   createdBy: string
-  /** Identifies the rejection, so a re-run of it is recognised (see {@link rejectionAlreadyLearned}). */
+  /** Identifies the rejection, so a re-run of it is recognised (see {@link learnedFromRejection}). */
   rejectionKey: string
   lesson: DistilledLesson
+  /** The distiller's whole answer — passed with the rejection's FIRST saved lesson only. */
+  distilled?: DistilledLesson[]
   open: OpenLessons
 }
 
@@ -620,7 +726,7 @@ async function mergeInto(
         evidence: [
           ...(Array.isArray(row.evidence) ? row.evidence : []),
           evidenceEntry({
-            reason, contentOutputId, createdBy, at: now, rejectionKey,
+            reason, contentOutputId, createdBy, at: now, rejectionKey, lesson, distilled: params.distilled,
             ...(match.kind === 'change'
               ? { change: { before: { text: before.text, bans: before.bans }, after: { text: after.text, bans: after.bans } } }
               : {}),
@@ -765,7 +871,7 @@ async function insertLesson(
         check_spec: { bans: lesson.bans },
         hit_count: 1,
         last_seen_at: now,
-        evidence: [evidenceEntry({ reason, contentOutputId, createdBy, at: now, rejectionKey })],
+        evidence: [evidenceEntry({ reason, contentOutputId, createdBy, at: now, rejectionKey, lesson, distilled: params.distilled })],
       }
   const { data, error } = await client.from('workspace_learning_rules').insert(row).select('id').single()
   if (!error && data?.id) return { kind: 'inserted', id: data.id as string }

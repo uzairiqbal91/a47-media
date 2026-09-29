@@ -2,11 +2,20 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   callOpenRouter: vi.fn(),
+  /** finish_reason for the next calls, in order; 'stop' when empty. */
+  finishes: [] as string[],
   loadWorkspaceLessons: vi.fn(),
 }))
 
 vi.mock('@/lib/ai/openrouter', () => ({
   callOpenRouter: mocks.callOpenRouter,
+  // Every learning call reads its finish_reason; the reply text comes from the same mock.
+  callOpenRouterWithFinishReason: async (...args: unknown[]) => ({
+    content: await mocks.callOpenRouter(...args),
+    finishReason: mocks.finishes.shift() ?? 'stop',
+    model: null,
+    usage: null,
+  }),
   HAIKU_MODEL: 'anthropic/claude-haiku-4.5',
   parseAIResponse: (raw: string) => JSON.parse(raw),
 }))
@@ -75,6 +84,7 @@ function withLessons(lessons: WorkspaceLesson[]) {
 
 beforeEach(() => {
   mocks.callOpenRouter.mockReset()
+  mocks.finishes.length = 0
   mocks.loadWorkspaceLessons.mockReset()
 })
 
@@ -315,6 +325,144 @@ describe('enforceLessonsOnCarouselCopy', () => {
     expect(String(mocks.callOpenRouter.mock.calls[0][1])).not.toContain('Never use hashtags')
   })
 
+  it('a lesson the judge gave no answer for is unchecked, never an implicit pass (PR #1257, #5)', async () => {
+    const FREE_TIER = lesson({ id: 'l-free', text: 'Mention that the free tier is affected.' })
+    withLessons([NAME_THE_VENDOR, FREE_TIER])
+    // A reply cut off by the token cap: what it answered stands, the rest is unanswered (no re-ask).
+    mocks.callOpenRouter.mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: false, quote: '' }, { n: 2 }] }))
+    mocks.finishes.push('length')
+
+    const result = await enforceLessonsOnCarouselCopy(params(carousel('Gemini is rate-limiting production traffic.')))
+
+    expect(result?.record).toMatchObject({ status: 'unchecked', failureReason: 'lesson_check_incomplete', uncheckedLessonIds: ['l-free'] })
+    expect(lessonCheckBlocksAutoApproval(result?.record, new Set(['l-vendor', 'l-free']))).toBe(true)
+    // Undoing the unanswered lesson lifts the hold.
+    expect(lessonCheckBlocksAutoApproval(result?.record, new Set(['l-vendor']))).toBe(false)
+  })
+
+  it('A broken + B unanswered + the recheck out of time: B is carried and still holds (PR #1257 r2, #3)', async () => {
+    const FREE_TIER = lesson({ id: 'l-free', text: 'Mention that the free tier is affected.' })
+    withLessons([NAME_THE_VENDOR, FREE_TIER])
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    mocks.callOpenRouter
+      .mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: true, quote: '' }] }))
+      // Asked once more for B, it still gives no answer.
+      .mockResolvedValueOnce(JSON.stringify({ results: [] }))
+      .mockResolvedValueOnce(JSON.stringify({ caption: 'Google’s Gemini is rate-limiting production traffic.' }))
+      // The recheck times out.
+      .mockRejectedValueOnce(new Error('OpenRouter API timed out'))
+
+    const result = await enforceLessonsOnCarouselCopy(params(carousel('Gemini is rate-limiting production traffic.')))
+
+    expect(mocks.callOpenRouter).toHaveBeenCalledTimes(4)
+    // The rewritten copy was never judged: every judged lesson is unchecked on it (PR #1257 r3, #6).
+    expect(result?.record).toMatchObject({ status: 'flagged', failureReason: 'recheck_failed', uncheckedLessonIds: ['l-vendor', 'l-free'] })
+    // A undone: B, never answered, still holds.
+    expect(lessonCheckBlocksAutoApproval(result?.record, new Set(['l-free']))).toBe(true)
+  })
+
+  it('a writer that never saw the lessons AND an unanswered lesson: both facts kept, each holds on its own (PR #1257 r2, #5)', async () => {
+    const FREE_TIER = lesson({ id: 'l-free', text: 'Mention that the free tier is affected.' })
+    withLessons([NAME_THE_VENDOR, FREE_TIER])
+    mocks.callOpenRouter.mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: false, quote: '' }] }))
+    mocks.finishes.push('length')
+
+    const result = await enforceLessonsOnCarouselCopy(params(carousel('Gemini is rate-limiting production traffic.'), { lessons_unavailable: true }))
+
+    expect(result?.record).toMatchObject({
+      status: 'unchecked', failureReason: 'lesson_check_incomplete', uncheckedLessonIds: ['l-free'], writerMissedLessons: true,
+    })
+    // B undone: the writer still never saw the lessons that remain — it holds while any is active.
+    expect(lessonCheckBlocksAutoApproval(result?.record, new Set(['l-vendor']))).toBe(true)
+    expect(lessonCheckBlocksAutoApproval(result?.record, new Set())).toBe(false)
+  })
+
+  it('a broken lesson and an unanswered one: flagged, and the unanswered one still holds after the broken one is undone', async () => {
+    const FREE_TIER = lesson({ id: 'l-free', text: 'Mention that the free tier is affected.' })
+    withLessons([NAME_THE_VENDOR, FREE_TIER])
+    mocks.callOpenRouter
+      .mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: true, quote: '' }] }))
+      .mockResolvedValueOnce(JSON.stringify({ results: [] }))
+      .mockResolvedValueOnce(JSON.stringify({ caption: 'Google’s Gemini is rate-limiting production traffic.' }))
+      .mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: true, quote: '' }] }))
+      .mockResolvedValueOnce(JSON.stringify({ results: [] }))
+
+    const result = await enforceLessonsOnCarouselCopy(params(carousel('Gemini is rate-limiting production traffic.')))
+
+    expect(result?.record).toMatchObject({ status: 'flagged', uncheckedLessonIds: ['l-free'] })
+    expect(lessonCheckBlocksAutoApproval(result?.record, new Set(['l-free']))).toBe(true)
+    expect(lessonCheckBlocksAutoApproval(result?.record, new Set())).toBe(false)
+  })
+
+  it('a model that follows the format answers every lesson: nothing broken is not held (PR #1257 r3, #2)', async () => {
+    const FREE_TIER = lesson({ id: 'l-free', text: 'Mention that the free tier is affected.' })
+    withLessons([NAME_THE_VENDOR, FREE_TIER])
+    mocks.callOpenRouter.mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: false, quote: '' }, { n: 2, broken: false, quote: '' }] }))
+
+    const result = await enforceLessonsOnCarouselCopy(params(carousel('Google’s Gemini is rate-limiting traffic; the free tier is hit.')))
+
+    const system = String(mocks.callOpenRouter.mock.calls[0][0])
+    expect(system).toContain('exactly ONE result for EACH lesson')
+    expect(system).toMatch(/"n": 1[\s\S]*"n": 2[\s\S]*"n": 3/)
+    expect(result?.record).toMatchObject({ status: 'passed' })
+    expect(result?.record).not.toHaveProperty('uncheckedLessonIds')
+    expect(lessonCheckBlocksAutoApproval(result?.record, new Set(['l-vendor', 'l-free']))).toBe(false)
+  })
+
+  it('a finished reply that leaves lessons out is asked ONCE more for those only; still missing is unanswered (PR #1257 r3, #2)', async () => {
+    const FREE_TIER = lesson({ id: 'l-free', text: 'Mention that the free tier is affected.' })
+    withLessons([NAME_THE_VENDOR, FREE_TIER])
+    mocks.callOpenRouter
+      .mockResolvedValueOnce(JSON.stringify({ results: [] }))
+      .mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: false, quote: '' }, { n: 2, broken: false, quote: '' }] }))
+    const answered = await enforceLessonsOnCarouselCopy(params(carousel('Google’s Gemini; the free tier is hit.')))
+    expect(mocks.callOpenRouter).toHaveBeenCalledTimes(2)
+    expect(answered?.record).toMatchObject({ status: 'passed' })
+
+    // Only the missing lessons are asked the second time.
+    mocks.callOpenRouter.mockReset()
+    mocks.callOpenRouter
+      .mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: false, quote: '' }] }))
+      .mockResolvedValueOnce(JSON.stringify({ results: [] }))
+    const omitted = await enforceLessonsOnCarouselCopy(params(carousel('Google’s Gemini; the free tier is hit.')))
+    const second = String(mocks.callOpenRouter.mock.calls[1][1])
+    expect(second).toContain(FREE_TIER.text)
+    expect(second).not.toContain(NAME_THE_VENDOR.text)
+    expect(mocks.callOpenRouter).toHaveBeenCalledTimes(2)
+    expect(omitted?.record).toMatchObject({ status: 'unchecked', failureReason: 'lesson_check_incomplete', uncheckedLessonIds: ['l-free'] })
+  })
+
+  it('a rewrite cut off by the token cap is never applied: the piece keeps its copy, flagged (PR #1257 r3, #1)', async () => {
+    withLessons([NAME_THE_VENDOR])
+    mocks.callOpenRouter
+      .mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: true, quote: '' }] }))
+      .mockResolvedValueOnce('{"caption": "Google’s Gemini is rate-lim')
+    mocks.finishes.push('stop', 'length')
+
+    const result = await enforceLessonsOnCarouselCopy(params(carousel('Gemini is rate-limiting production traffic.')))
+
+    expect(result?.carouselCopy.caption).toBe('Gemini is rate-limiting production traffic.')
+    expect(result?.record).toMatchObject({ status: 'flagged', failureReason: 'rewrite_truncated', rewritten: null })
+    expect((mocks.callOpenRouter.mock.calls[1][2] as { maxTokens: number }).maxTokens).toBeGreaterThanOrEqual(4000)
+  })
+
+  it('a judge failure is its own fact: undoing an unapplied ban never lifts it while a judged lesson is active (PR #1257 r3, #5)', async () => {
+    withLessons([NO_EXCLAMATIONS, NAME_THE_VENDOR])
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    mocks.callOpenRouter.mockRejectedValue(new Error('down'))
+    const copy = carousel('Calm caption.')
+    const slides = copy.slides as Array<Record<string, unknown>>
+    slides[0].content = { headline: 'We did it', body: 'Our own story!' }
+    slides[0].copy_policy = { operator_fields: ['body'] }
+
+    const result = await enforceLessonsOnCarouselCopy(params(copy))
+
+    expect(result?.record).toMatchObject({ status: 'flagged', failureReason: 'lesson_check_failed', uncheckedLessonIds: ['l-vendor'] })
+    // The ban's lesson undone: the vendor lesson was never checked — still held.
+    expect(lessonCheckBlocksAutoApproval(result?.record, new Set(['l-vendor']))).toBe(true)
+    expect(lessonCheckBlocksAutoApproval(result?.record, new Set())).toBe(false)
+  })
+
   it('re-judges EVERY lesson after the rewrite: one the rewrite broke is flagged (round 2, #10)', async () => {
     const FREE_TIER = lesson({ id: 'l-free', text: 'Mention that the free tier is affected.' })
     withLessons([NAME_THE_VENDOR, FREE_TIER])
@@ -542,6 +690,80 @@ describe('refreshing a record: an undo, an edit, a quote the render removed (rou
     expect(next).toMatchObject({ status: 'flagged', violations: [{ lessonId: 'l-free' }] })
     expect(next?.copyFingerprint).toBe(previous.copyFingerprint)
     expect(describeLessonCheck(next, edited)?.describesCopy).toBe(false)
+  })
+
+  it('a flagged record left holding only an unanswered lesson says why — never a stale reason — and B\'s undo lifts it (PR #1257 r2, #4)', () => {
+    const FREE_TIER = lesson({ id: 'l-free', text: 'Mention that the free tier is affected.' })
+    const copy = carousel('Gemini is rate-limiting traffic.')
+    const previous: LessonCheckRecord = {
+      ...flaggedRecord(copy, [{ lessonId: 'l-vendor', lesson: NAME_THE_VENDOR.text, quote: 'Gemini is', kind: 'judged' }]),
+      failureReason: 'rewrite_refused',
+      uncheckedLessonIds: ['l-free'],
+    }
+    // A (the broken lesson) undone: B was never answered — unchecked, and the reason says so.
+    const afterA = refreshedLessonCheck(previous, copy, [FREE_TIER], NOW)
+    expect(afterA).toMatchObject({ status: 'unchecked', failureReason: 'lesson_check_incomplete', uncheckedLessonIds: ['l-free'] })
+    expect(lessonCheckBlocksAutoApproval(afterA, new Set(['l-free']))).toBe(true)
+    // B undone too: nothing holds, and no stale reason is left.
+    const afterB = refreshedLessonCheck(afterA, copy, [], NOW)
+    expect(afterB).toMatchObject({ status: 'passed', failureReason: null })
+    expect(afterB).not.toHaveProperty('uncheckedLessonIds')
+    expect(lessonCheckBlocksAutoApproval(afterB, new Set())).toBe(false)
+  })
+
+  it('the panel counts the lessons that could not be checked and names only active ones (PR #1257 r2, #6)', () => {
+    const copy = carousel('Calm caption.')
+    const record = {
+      ...flaggedRecord(copy, [
+        { lessonId: 'l-undone', lesson: 'An undone lesson.', quote: null, kind: 'judged' as const },
+        { lessonId: 'l-vendor', lesson: NAME_THE_VENDOR.text, quote: null, kind: 'judged' as const },
+      ]),
+      uncheckedLessonIds: ['l-free', 'l-gone'],
+    }
+    const view = describeLessonCheck(record, copy, new Set(['l-vendor', 'l-free']))
+    expect(view).toMatchObject({ status: 'flagged', uncheckedCount: 1, violations: [{ lesson: NAME_THE_VENDOR.text }] })
+    expect(JSON.stringify(view)).not.toContain('An undone lesson.')
+  })
+
+  it('a rewrite that was never rechecked stays unchecked through the refresh, whatever the quotes (PR #1257 r3, #6)', async () => {
+    withLessons([NAME_THE_VENDOR])
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    mocks.callOpenRouter
+      .mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: true, quote: 'Gemini is rate-limiting traffic.' }] }))
+      .mockResolvedValueOnce(JSON.stringify({ caption: 'Google’s Gemini model now limits traffic.' }))
+      .mockRejectedValueOnce(new Error('recheck timed out'))
+    const generated = carousel('Gemini is rate-limiting traffic.')
+    const record = (await enforceLessonsOnCarouselCopy({ client: {} as never, workspaceId: 'ws-1', metadata: {}, carouselCopy: generated }))!.record
+    expect(record).toMatchObject({ status: 'flagged', failureReason: 'recheck_failed' })
+
+    // The stored copy no longer has the old quote: the violation is dropped — but the rewritten
+    // copy was never judged, so the record is unchecked, never "repaired".
+    const stored = carousel('Google’s Gemini model now limits traffic.')
+    const refreshed = refreshedLessonCheck(record, stored, [NAME_THE_VENDOR], NOW)
+    expect(refreshed).toMatchObject({ status: 'unchecked', uncheckedLessonIds: ['l-vendor'] })
+    expect(lessonCheckBlocksAutoApproval(refreshed, new Set(['l-vendor']))).toBe(true)
+  })
+
+  it('ONE hold rule: the verdict is the same before and after a refresh (PR #1257 r3, #8)', () => {
+    const copy = carousel('Calm caption.')
+    const records: LessonCheckRecord[] = [
+      // An old unchecked record, written before judgedLessonIds existed.
+      { ...flaggedRecord(copy, []), status: 'unchecked', failureReason: 'lesson_check_failed', judgedLessonIds: undefined, lessonIds: ['l-vendor', 'l-free'] },
+      { ...flaggedRecord(copy, []), status: 'unchecked', failureReason: 'lessons_unavailable', judgedLessonIds: undefined },
+      { ...flaggedRecord(copy, []), status: 'unchecked', failureReason: 'lesson_check_incomplete', uncheckedLessonIds: ['l-free'] },
+      { ...flaggedRecord(copy, []), status: 'unchecked', failureReason: 'lessons_unavailable_when_written', writerMissedLessons: true },
+      { ...flaggedRecord(copy, [{ lessonId: 'l-vendor', lesson: NAME_THE_VENDOR.text, quote: null, kind: 'judged' }]), uncheckedLessonIds: ['l-free'] },
+    ]
+    const FREE_TIER = lesson({ id: 'l-free', text: 'Mention that the free tier is affected.' })
+    const OTHER = lesson({ id: 'l-other', text: 'Something else entirely.' })
+    for (const active of [[NAME_THE_VENDOR, FREE_TIER], [FREE_TIER], [OTHER], []]) {
+      const ids = new Set(active.map((l) => l.id))
+      for (const record of records) {
+        const before = lessonCheckBlocksAutoApproval(record, ids)
+        const after = lessonCheckBlocksAutoApproval(refreshedLessonCheck(record, copy, active, NOW), ids)
+        expect({ record: record.failureReason, active: [...ids], after }).toEqual({ record: record.failureReason, active: [...ids], after: before })
+      }
+    }
   })
 
   it('an unchecked record whose judged lessons were all undone is no longer unchecked', () => {

@@ -64,6 +64,22 @@ describe('autoApprovalBlockers', () => {
     expect(blockers[0].detail).toContain('Never use hashtags in the caption.')
   })
 
+  it('names only a lesson still active, and counts the unchecked ones (PR #1257 r2, #6)', () => {
+    const record = {
+      status: 'flagged',
+      violations: [
+        { lessonId: 'l-undone', lesson: 'An undone lesson.', quote: null },
+        { lessonId: 'l-1', lesson: 'Never use hashtags in the caption.', quote: '#AI' },
+      ],
+    }
+    const [named] = autoApprovalBlockers({ lesson_check: record }, new Set(['l-1']))
+    expect(named.detail).toBe('It broke a lesson from this client\'s rejections: "Never use hashtags in the caption."')
+
+    const unanswered = { status: 'unchecked', failureReason: 'lesson_check_incomplete', violations: [], uncheckedLessonIds: ['l-1', 'l-2', 'l-gone'] }
+    const [counted] = autoApprovalBlockers({ lesson_check: unanswered }, new Set(['l-1', 'l-2']))
+    expect(counted.detail).toBe("2 of this client's lessons could not be checked on this piece, so it is not approved unattended.")
+  })
+
   it('says nothing about a check that never ran, or passed, or was repaired', () => {
     expect(autoApprovalBlockers({})).toEqual([])
     expect(autoApprovalBlockers({ lesson_check: { status: 'repaired' }, guideline_verdict: 'passed' })).toEqual([])

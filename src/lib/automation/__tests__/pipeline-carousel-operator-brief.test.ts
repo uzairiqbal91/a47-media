@@ -26,7 +26,16 @@ const realOpenRouter = vi.hoisted(() => ({ call: null as null | ((...args: unkno
 vi.mock('@/lib/ai/openrouter', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/lib/ai/openrouter')>()
   realOpenRouter.call = original.callOpenRouter as (...args: unknown[]) => unknown
-  return { ...original, callOpenRouterWithFinishReason: writerMock, callOpenRouter: judgeMock }
+  return {
+    ...original,
+    // The writer, and (by its `learning.*` tag) the lesson check's judge, which reads finish_reason.
+    callOpenRouterWithFinishReason: async (...args: unknown[]) => {
+      const tag = (args[2] as { tag?: string } | undefined)?.tag ?? ''
+      if (!tag.startsWith('learning.')) return writerMock(...args)
+      return { content: await judgeMock(...args), finishReason: 'stop', model: null, usage: null }
+    },
+    callOpenRouter: judgeMock,
+  }
 })
 vi.mock('@/lib/learning/lessons', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/learning/lessons')>()),

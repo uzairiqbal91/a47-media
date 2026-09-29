@@ -1,8 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const callOpenRouter = vi.hoisted(() => vi.fn())
+/** finish_reason for the next calls, in order; 'stop' when empty. */
+const finishState = vi.hoisted(() => ({ next: [] as string[] }))
 vi.mock('@/lib/ai/openrouter', () => ({
   callOpenRouter,
+  callOpenRouterWithFinishReason: async (...args: unknown[]) => ({
+    content: await callOpenRouter(...args),
+    finishReason: finishState.next.shift() ?? 'stop',
+    model: null,
+    usage: null,
+  }),
   HAIKU_MODEL: 'anthropic/claude-haiku-4.5',
   parseAIResponse: (raw: string) => JSON.parse(raw),
 }))

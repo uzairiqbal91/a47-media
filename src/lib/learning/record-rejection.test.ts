@@ -4,16 +4,17 @@ const mocks = vi.hoisted(() => ({
   distillRejectionToLessons: vi.fn(),
   loadOpenLessons: vi.fn(),
   saveLesson: vi.fn(),
-  rejectionAlreadyLearned: vi.fn(),
+  learnedFromRejection: vi.fn(),
   refreshLessonSheet: vi.fn(),
   recordPlatformLearningSignal: vi.fn(),
 }))
 
 vi.mock('./propose-rule', () => ({
+  lessonKey: (text: string) => text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim(),
   distillRejectionToLessons: mocks.distillRejectionToLessons,
   loadOpenLessons: mocks.loadOpenLessons,
   saveLesson: mocks.saveLesson,
-  rejectionAlreadyLearned: mocks.rejectionAlreadyLearned,
+  learnedFromRejection: mocks.learnedFromRejection,
 }))
 
 vi.mock('./lessons', () => ({
@@ -66,7 +67,7 @@ beforeEach(() => {
   mocks.distillRejectionToLessons.mockResolvedValue(LESSONS)
   mocks.loadOpenLessons.mockResolvedValue({ rows: [], legacy: false, touched: new Set() })
   mocks.saveLesson.mockResolvedValue({ id: 'rule-1', merged: false })
-  mocks.rejectionAlreadyLearned.mockResolvedValue(false)
+  mocks.learnedFromRejection.mockResolvedValue({ complete: false, distilled: null, savedKeys: new Set(), rowIds: new Set() })
   mocks.recordPlatformLearningSignal.mockResolvedValue({ status: 'recorded', id: 'signal-1' })
 })
 
@@ -88,6 +89,7 @@ describe('recordRejectionLearning (ENG-892)', () => {
     expect(mocks.distillRejectionToLessons).toHaveBeenCalledWith({
       existing: [],
       reviewerIsStaff: false,
+      deadlineAt: expect.any(Number),
       reason: 'No hashtags in the caption, ever. Also the headline font changes between slides.',
       piece: {
         caption: 'Rate limits bite. #AI #Gemini',
@@ -99,8 +101,11 @@ describe('recordRejectionLearning (ENG-892)', () => {
       },
     })
     expect(mocks.saveLesson).toHaveBeenCalledTimes(2)
+    // The answer is stored ONCE per rejection, with its first saved lesson (PR #1257 r3, #11).
+    expect(mocks.saveLesson.mock.calls[0][1]).toMatchObject({ lesson: LESSONS[0], distilled: LESSONS })
     expect(mocks.saveLesson.mock.calls[1][1]).toMatchObject({ lesson: LESSONS[1], workspaceId: WORKSPACE_ID })
-    expect(mocks.refreshLessonSheet).toHaveBeenCalledWith(client, WORKSPACE_ID)
+    expect(mocks.saveLesson.mock.calls[1][1]).not.toHaveProperty('distilled')
+    expect(mocks.refreshLessonSheet).toHaveBeenCalledWith(client, WORKSPACE_ID, expect.any(Number))
   })
 
   it('records only the failure class across the platform boundary', async () => {
@@ -119,14 +124,85 @@ describe('recordRejectionLearning (ENG-892)', () => {
     await recordRejectionLearning(baseParams(client))
     const key = mocks.saveLesson.mock.calls[0][1].rejectionKey as string
     expect(key).toMatch(new RegExp(`^${CONTENT_OUTPUT_ID}:[0-9a-f]{16}$`))
-    expect(mocks.rejectionAlreadyLearned).toHaveBeenCalledWith(client, WORKSPACE_ID, key)
+    expect(mocks.learnedFromRejection).toHaveBeenCalledWith(client, WORKSPACE_ID, key)
 
     mocks.saveLesson.mockClear()
     mocks.distillRejectionToLessons.mockClear()
-    mocks.rejectionAlreadyLearned.mockResolvedValue(true)
+    mocks.learnedFromRejection.mockResolvedValue({ complete: true, distilled: LESSONS, savedKeys: new Set(), rowIds: new Set(['rule-1']) })
     await recordRejectionLearning(baseParams(client))
     expect(mocks.distillRejectionToLessons).not.toHaveBeenCalled()
     expect(mocks.saveLesson).not.toHaveBeenCalled()
+  })
+
+  it('a re-run REPLAYS the first answer and saves only the lessons not yet saved, by content (PR #1257 r2, #1)', async () => {
+    const { client } = clientReturning(CAROUSEL_ROW)
+    mocks.learnedFromRejection.mockResolvedValue({
+      complete: false,
+      distilled: LESSONS,
+      savedKeys: new Set(['never put hashtags in the caption']),
+      rowIds: new Set(['rule-saved']),
+    })
+    // A fresh distill would word things differently; it must not be asked.
+    mocks.distillRejectionToLessons.mockResolvedValue([{ text: 'Something else entirely.', targets: ['copy'], bans: [], failure_signature: 'x' }])
+
+    await recordRejectionLearning(baseParams(client))
+
+    expect(mocks.distillRejectionToLessons).not.toHaveBeenCalled()
+    expect(mocks.saveLesson).toHaveBeenCalledOnce()
+    expect(mocks.saveLesson.mock.calls[0][1]).toMatchObject({ lesson: LESSONS[1] })
+    // Already stored with the first run's lesson: not stored again.
+    expect(mocks.saveLesson.mock.calls[0][1]).not.toHaveProperty('distilled')
+  })
+
+  it("rows this rejection already saved to are never merge targets for its other lessons (PR #1257 r2, #2)", async () => {
+    const { client } = clientReturning(CAROUSEL_ROW)
+    mocks.learnedFromRejection.mockResolvedValue({
+      complete: false, distilled: LESSONS, savedKeys: new Set(['never put hashtags in the caption']), rowIds: new Set(['rule-saved']),
+    })
+    await recordRejectionLearning(baseParams(client))
+    const open = mocks.saveLesson.mock.calls[0][1].open as { touched: Set<string> }
+    expect([...open.touched]).toContain('rule-saved')
+  })
+
+  it('the run that completes a partial capture sends its platform signal (PR #1257 r3, #3)', async () => {
+    const { client } = clientReturning(CAROUSEL_ROW)
+    mocks.learnedFromRejection.mockResolvedValue({
+      complete: false, distilled: LESSONS, savedKeys: new Set(['never put hashtags in the caption']), rowIds: new Set(['rule-saved']),
+    })
+    await recordRejectionLearning(baseParams(client))
+    expect(mocks.recordPlatformLearningSignal).toHaveBeenCalledOnce()
+    expect(mocks.recordPlatformLearningSignal).toHaveBeenCalledWith(expect.objectContaining({ failureSignature: 'hashtags_in_caption' }))
+
+    // A run that finds the capture already complete sends it again — the store keeps one row per
+    // failure class (an upsert that ignores duplicates), so a signal lost to a killed step is not lost.
+    mocks.recordPlatformLearningSignal.mockClear()
+    mocks.learnedFromRejection.mockResolvedValue({
+      complete: true, distilled: LESSONS, savedKeys: new Set(), rowIds: new Set(['rule-saved']),
+    })
+    await recordRejectionLearning(baseParams(client))
+    expect(mocks.recordPlatformLearningSignal).toHaveBeenCalledWith(expect.objectContaining({ failureSignature: 'hashtags_in_caption' }))
+    expect(mocks.saveLesson).toHaveBeenCalledOnce()
+  })
+
+  it('the sheet rebuild fits inside the capture deadline, or waits (PR #1257 r3, #10)', async () => {
+    const { client } = clientReturning(CAROUSEL_ROW)
+    // 8 s left when the saves finish: less than the 10 s the rebuild needs — skipped.
+    await recordRejectionLearning({ ...baseParams(client), deadlineAt: Date.now() + 8_000 })
+    expect(mocks.refreshLessonSheet).not.toHaveBeenCalled()
+
+    // 20 s left: the rebuild runs with a timeout inside what is left.
+    await recordRejectionLearning({ ...baseParams(client), deadlineAt: Date.now() + 20_000 })
+    expect(mocks.refreshLessonSheet).toHaveBeenCalledOnce()
+    expect(mocks.refreshLessonSheet.mock.calls[0][2]).toBeLessThanOrEqual(19_000)
+  })
+
+  it('gives the model calls one overall deadline, 25 s from the start (PR #1257, #9)', async () => {
+    const { client } = clientReturning(CAROUSEL_ROW)
+    const before = Date.now()
+    await recordRejectionLearning(baseParams(client))
+    const { deadlineAt } = mocks.distillRejectionToLessons.mock.calls[0][0] as { deadlineAt: number }
+    expect(deadlineAt).toBeGreaterThanOrEqual(before + 25_000)
+    expect(deadlineAt).toBeLessThanOrEqual(Date.now() + 25_000)
   })
 
   it('tells the distiller when the reviewer is staff, and treats an unanswered check as staff', async () => {

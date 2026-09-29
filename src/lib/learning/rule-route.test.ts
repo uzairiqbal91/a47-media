@@ -33,15 +33,16 @@ vi.mock('./lessons', async (importOriginal) => ({
 
 import { listLearningRules, runLearningRuleAction } from './rule-route'
 import { loadWorkspaceLessons } from './lessons'
-import { STAFF_NOTE_LESSON } from './propose-rule'
 
 const WS = '11111111-1111-4111-8111-111111111111'
 const OWNER = '22222222-2222-4222-8222-222222222222'
 
 const STAFF = '99999999-9999-4999-8999-999999999999'
+/** Written by the ENG-892 capture: its first evidence entry carries the rejection's key. */
+const NEW = { created_at: '2026-09-29T09:00:00.000Z', first_rejection_key: 'co-1:abcd' }
 const LISTED = [
-  { id: 'rule-1', status: 'applied', rule_text: 'Never use hashtags', created_by: STAFF, origin_reason: 'Hashtags AGAIN. Who wrote this rubbish?' },
-  { id: 'rule-2', status: 'applied', rule_text: 'Keep the palette', created_by: OWNER, origin_reason: 'Colours are off-brand.' },
+  { id: 'rule-1', status: 'applied', rule_text: 'Never use hashtags', created_by: STAFF, origin_reason: 'Hashtags AGAIN. Who wrote this rubbish?', ...NEW },
+  { id: 'rule-2', status: 'applied', rule_text: 'Keep the palette', created_by: OWNER, origin_reason: 'Colours are off-brand.', ...NEW },
 ]
 
 /** A PostgREST-shaped stub over `rows`: honours the workspace and status filters, pages with range. */
@@ -111,28 +112,48 @@ describe('lessons panel routes — owner or staff (ENG-892)', () => {
     expect(loaded.ok && loaded.lessons.map((lesson) => lesson.id)).toEqual(listedActive)
   })
 
-  it("shows a client the lesson text, a staff reviewer's raw reason to staff only (finding 16)", async () => {
-    const { client } = listingClient()
-    mocks.resolveWorkspaceActor.mockResolvedValue({ ok: true, client, workspaceId: WS, actorUserId: OWNER, via: 'owner' })
-    const asOwner = await (await listLearningRules(WS)).json() as { rules: Array<Record<string, unknown>> }
-    expect(asOwner.rules[0]).toMatchObject({ rule_text: 'Never use hashtags', origin_reason: null })
-    // Their own rejection wording is theirs to read.
-    expect(asOwner.rules[1]).toMatchObject({ origin_reason: 'Colours are off-brand.' })
-
-    // A lesson that is a staff reviewer's words verbatim is shown to the client as a neutral note.
+  it('shows anyone in the workspace each lesson as stored — the actionable text and its reason, with no extra lookups', async () => {
     const verbatim = listingClient([
-      { id: 'rule-v', status: 'applied', rule_text: 'Reviewer\'s correction, in their words: "Hashtags AGAIN. Lazy."', created_by: STAFF, origin_reason: 'Hashtags AGAIN. Lazy.' },
+      { id: 'rule-v', status: 'applied', rule_text: 'Reviewer\'s correction, in their words: "No hashtags, and keep the headline font the same."', created_by: STAFF, origin_reason: 'No hashtags, and keep the headline font the same.', ...NEW },
+      ...LISTED,
     ])
     mocks.resolveWorkspaceActor.mockResolvedValue({ ok: true, client: verbatim.client, workspaceId: WS, actorUserId: OWNER, via: 'owner' })
-    const redacted = await (await listLearningRules(WS)).json() as { rules: Array<Record<string, unknown>> }
-    expect(redacted.rules[0]).toMatchObject({ rule_text: STAFF_NOTE_LESSON, origin_reason: null })
-    expect(JSON.stringify(redacted)).not.toContain('Lazy')
+    const asOwner = await (await listLearningRules(WS)).json() as { rules: Array<Record<string, unknown>> }
+    expect(asOwner.rules[0]).toMatchObject({
+      rule_text: 'Reviewer\'s correction, in their words: "No hashtags, and keep the headline font the same."',
+      origin_reason: 'No hashtags, and keep the headline font the same.',
+    })
+    expect(asOwner.rules[1]).toMatchObject({ rule_text: 'Never use hashtags', origin_reason: 'Hashtags AGAIN. Who wrote this rubbish?' })
+    expect(mocks.isStaffActor).not.toHaveBeenCalled()
+  })
+
+  it("a PRE-ENG-892 row keeps its staff-only note from a client: no reason, and no text that is the reviewer's words (PR #1257 r2, #7)", async () => {
+    const legacyVerbatim = {
+      id: 'old-v', status: 'applied', created_by: STAFF, created_at: '2026-08-12T10:00:00.000Z', first_rejection_key: null,
+      origin_reason: 'Honestly the hashtags are embarrassing, remove them and stop using stock photos of handshakes',
+      // The old capture kept the reviewer's words, cut at 200 characters.
+      rule_text: 'Honestly the hashtags are embarrassing, remove them and stop using stock photos',
+    }
+    const legacyDistilled = {
+      id: 'old-d', status: 'applied', created_by: STAFF, created_at: '2026-08-12T10:00:00.000Z', first_rejection_key: null,
+      origin_reason: 'Colours are wrong again, sloppy.', rule_text: 'Use the brand palette on every slide.',
+    }
+    const fresh = { id: 'new-1', status: 'applied', created_by: STAFF, rule_text: 'No hashtags in captions.', origin_reason: 'No hashtags!', ...NEW }
+    const { client } = listingClient([legacyVerbatim, legacyDistilled, fresh])
     mocks.resolveWorkspaceActor.mockResolvedValue({ ok: true, client, workspaceId: WS, actorUserId: OWNER, via: 'owner' })
 
-    // A staff member who happens to have created the workspace resolves as the owner — still staff.
+    const asOwner = await (await listLearningRules(WS)).json() as { rules: Array<Record<string, unknown>> }
+    const byId = Object.fromEntries(asOwner.rules.map((rule) => [rule.id, rule]))
+    expect(byId['old-v']).toMatchObject({ origin_reason: null })
+    expect(byId['old-v'].rule_text).not.toContain('embarrassing')
+    expect(byId['old-d']).toMatchObject({ origin_reason: null, rule_text: 'Use the brand palette on every slide.' })
+    // A row the ENG-892 capture wrote reads as stored.
+    expect(byId['new-1']).toMatchObject({ origin_reason: 'No hashtags!', rule_text: 'No hashtags in captions.' })
+
+    // Staff read everything as stored.
     mocks.isStaffActor.mockResolvedValue(true)
     const asStaff = await (await listLearningRules(WS)).json() as { rules: Array<Record<string, unknown>> }
-    expect(asStaff.rules[0]).toMatchObject({ origin_reason: 'Hashtags AGAIN. Who wrote this rubbish?' })
+    expect(asStaff.rules.find((rule) => rule.id === 'old-v')).toMatchObject({ origin_reason: legacyVerbatim.origin_reason, rule_text: legacyVerbatim.rule_text })
   })
 
   it('lets the owner undo a lesson, and rebuilds the consolidated sheet after the response', async () => {

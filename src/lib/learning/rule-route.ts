@@ -6,8 +6,8 @@ import {
   workspaceActorErrorResponse,
   type WorkspaceActorSession,
 } from '@/lib/workspace/resolve-workspace-actor'
-import { fetchActiveLessonRows, isMissingLessonColumnError, refreshLessonSheet, unwrapVerbatimLesson } from './lessons'
-import { STAFF_NOTE_LESSON } from './propose-rule'
+import { fetchActiveLessonRows, isMissingLessonColumnError, refreshLessonSheet } from './lessons'
+import { lessonKey } from './propose-rule'
 import { approveLearningRule, dismissLearningRule, revertLearningRule } from './rule-actions'
 
 /**
@@ -33,7 +33,7 @@ async function resolveActor(
 
 const LESSON_LIST_COLUMNS = `
   id, status, rule_text, origin_reason, failure_signature, content_output_id, created_by, created_at,
-  resolved_by, resolved_at, targets, hit_count, last_seen_at
+  resolved_by, resolved_at, targets, hit_count, last_seen_at, first_rejection_key:evidence->0->>rejection_key
 `
 const LEGACY_LESSON_LIST_COLUMNS = `
   id, status, rule_text, origin_reason, failure_signature, content_output_id, created_by, created_at,
@@ -111,17 +111,46 @@ export async function listLearningRules(workspaceId: string): Promise<Response> 
       { status: 500 },
     )
   }
-  // A client sees every lesson, but a STAFF reviewer's raw rejection wording stays with staff: the
-  // owner reads the reason only on the lessons their own rejections taught, and a lesson that is a
-  // staff reviewer's words verbatim is shown to them as a neutral note. `via` alone cannot say
-  // whether someone is staff (a staff member who created the workspace resolves as the owner).
-  const staff = session.via === 'staff' || await isStaffActor(session.client, session.actorUserId)
-  const visible = rules.map((rule) => {
-    if (staff || rule.created_by === session.actorUserId) return rule
-    const verbatim = typeof rule.rule_text === 'string' && unwrapVerbatimLesson(rule.rule_text) !== rule.rule_text
-    return { ...rule, origin_reason: null, ...(verbatim ? { rule_text: STAFF_NOTE_LESSON } : {}) }
+  // Anyone in the workspace reads each lesson as it is stored — the actionable text the writer is
+  // given, and the reason that taught it. Rejection reasons are already visible to the client
+  // workspace (the review panel and the feed card show them); staff write them accordingly. Rows
+  // from before ENG-892 were written under a staff-only contract, so a client reads those without
+  // another reviewer's note (`clientViewOfLegacyRow`).
+  const legacyFromOthers = rules.some((rule) => isPreEng892Row(rule) && rule.created_by !== session.actorUserId)
+  if (!legacyFromOthers || session.via === 'staff' || await isStaffActor(session.client, session.actorUserId)) {
+    return NextResponse.json({ rules })
+  }
+  return NextResponse.json({
+    rules: rules.map((rule) => (isPreEng892Row(rule) && rule.created_by !== session.actorUserId ? clientViewOfLegacyRow(rule) : rule)),
   })
-  return NextResponse.json({ rules: visible })
+}
+
+/**
+ * ENG-892's lessons began with migration 20260929_01. Rows before it (ENG-39) were written under a
+ * STAFF-ONLY contract (RLS 20260726): their `origin_reason` and, when it was the reviewer's words,
+ * their `rule_text` were never meant for the client — and the piece's `rejection_reason` may have
+ * changed since. A row is from before when its first evidence entry was not written by the ENG-892
+ * capture (no `rejection_key`: the migration backfilled one without it, and pre-ENG-892 code wrote
+ * none), or when it was created before the migration's day.
+ */
+const ENG892_LESSONS_FROM = Date.parse('2026-09-29T00:00:00Z')
+const LEGACY_STAFF_NOTE = 'A lesson from an earlier A47 review of a piece like this; the reviewer\'s note is kept for staff.'
+
+export function isPreEng892Row(rule: ListRow): boolean {
+  const keyed = typeof rule.first_rejection_key === 'string' && rule.first_rejection_key.length > 0
+  const createdAt = typeof rule.created_at === 'string' ? Date.parse(rule.created_at) : Number.NaN
+  return !keyed || (Number.isFinite(createdAt) && createdAt < ENG892_LESSONS_FROM)
+}
+
+/** A client's view of a pre-ENG-892 row another reviewer wrote: no note; no text that IS the note. */
+function clientViewOfLegacyRow(rule: ListRow): ListRow {
+  const text = typeof rule.rule_text === 'string' ? rule.rule_text : ''
+  const reason = typeof rule.origin_reason === 'string' ? rule.origin_reason : ''
+  const textKey = lessonKey(text)
+  const reasonKey = lessonKey(reason)
+  // The old capture kept the reviewer's words (cut at 200 characters) when it could not distil them.
+  const verbatim = textKey.length > 0 && reasonKey.length > 0 && (reasonKey === textKey || reasonKey.startsWith(textKey) || textKey.startsWith(reasonKey))
+  return { ...rule, origin_reason: null, ...(verbatim ? { rule_text: LEGACY_STAFF_NOTE } : {}) }
 }
 
 const ACTIONS = {

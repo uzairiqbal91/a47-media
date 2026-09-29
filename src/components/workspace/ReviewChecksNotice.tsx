@@ -13,6 +13,8 @@
 export interface LessonCheckDetail {
   status: string
   violations: Array<{ lesson: string; quote: string | null }>
+  /** Active lessons the judge gave no answer for (absent on an older server). */
+  uncheckedCount?: number
   describesCopy: boolean
   failureReason: string | null
 }
@@ -27,7 +29,8 @@ export function ReviewChecksNotice({
   const broken = lessonCheck?.status === 'flagged' ? lessonCheck.violations : []
   const unchecked = lessonCheck?.status === 'unchecked'
   const repaired = lessonCheck?.status === 'repaired'
-  if (!approvedAutomatically && broken.length === 0 && !unchecked && !repaired) return null
+  const uncheckedCount = lessonCheck?.uncheckedCount ?? 0
+  if (!approvedAutomatically && broken.length === 0 && !unchecked && !repaired && uncheckedCount === 0) return null
 
   return (
     <div
@@ -52,9 +55,16 @@ export function ReviewChecksNotice({
           ) : null}
         </div>
       ))}
-      {unchecked && (
+      {uncheckedCount > 0 ? (
+        <p data-testid="lessons-unchecked-count">
+          {uncheckedCount === 1
+            ? '1 of this client\'s lessons could not be checked on this piece.'
+            : `${uncheckedCount} of this client's lessons could not be checked on this piece.`}{' '}
+          That is not a pass — read it through.
+        </p>
+      ) : unchecked ? (
         <p>This client&apos;s lessons could not be checked on this piece. That is not a pass — read it through.</p>
-      )}
+      ) : null}
       {repaired && broken.length === 0 && (
         <p className="text-muted-foreground">
           The copy was corrected against this client&apos;s lessons before it was saved.

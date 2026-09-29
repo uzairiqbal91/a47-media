@@ -3,7 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { recordPlatformLearningSignal } from '@/lib/platform-learning'
 import { contentOutputSnippet } from './content-snippet'
 import { refreshLessonSheet } from './lessons'
-import { distillRejectionToLessons, loadOpenLessons, rejectionAlreadyLearned, saveLesson } from './propose-rule'
+import { distillRejectionToLessons, learnedFromRejection, lessonKey, loadOpenLessons, saveLesson } from './propose-rule'
 import type { RejectedPieceContext } from './types'
 
 export interface RecordRejectionParams {
@@ -27,12 +27,37 @@ export interface RecordRejectionParams {
    * same rejection.
    */
   rejectionKey?: string
+  /** The whole capture finishes by this time; defaults to {@link LEARNING_BUDGET_MS} from now. */
+  deadlineAt?: number
 }
 
 /**
- * Is the reviewer A47 staff? Only decides whether their raw words may become client-visible lesson
- * text, so an unanswered check counts as staff (the neutral text is the safe side) — the opposite of
- * `isStaffActor`, whose error answer is right for granting access.
+ * The whole capture — reads, distill, self-check, rephrase, saves — fits in this. The agent's
+ * learning step and the review routes' `after()` both have more; the model calls' timeouts are
+ * fitted inside it, so a slow model can never outlive the step that runs it.
+ */
+export const LEARNING_BUDGET_MS = 25_000
+/** The sheet rebuild runs only with this much of the deadline left, and never longer than its cap. */
+const SHEET_REFRESH_MIN_MS = 10_000
+const SHEET_REFRESH_TIMEOUT_MS = 30_000
+
+/** The rejection's failure class to the platform store. Never throws. */
+async function recordSignal(failureSignature: string | undefined, workspaceId: string, contentOutputId: string): Promise<void> {
+  try {
+    await recordPlatformLearningSignal({
+      signalType: 'content_rejection',
+      failureSignature: failureSignature ?? 'rejection_feedback',
+      sourceWorkspaceId: workspaceId,
+      contentOutputId,
+    })
+  } catch (err) {
+    console.error('[platform-learning/capture-rejection] write failed:', err instanceof Error ? err.message : err)
+  }
+}
+
+/**
+ * Is the reviewer A47 staff? A staff reviewer's fallback lesson is first rephrased neutrally (their
+ * own words when that fails). An unanswered check reads as staff: a rephrase is harmless either way.
  */
 async function reviewerIsStaffOrUnknown(client: SupabaseClient, userId: string): Promise<boolean> {
   try {
@@ -78,6 +103,7 @@ export function rejectedPieceContext(row: { content?: unknown; carousel_copy?: u
  */
 export async function recordRejectionLearning(params: RecordRejectionParams): Promise<void> {
   const { client, workspaceId, contentOutputId, createdBy, rejectionReason } = params
+  const deadlineAt = params.deadlineAt ?? Date.now() + LEARNING_BUDGET_MS
 
   const reason = rejectionReason.trim()
   if (!reason || !contentOutputId) return
@@ -93,34 +119,43 @@ export async function recordRejectionLearning(params: RecordRejectionParams): Pr
     const piece = rejectedPieceContext(readError ? { content: params.content } : row)
 
     const rejectionKey = params.rejectionKey ?? defaultRejectionKey(contentOutputId, reason)
-    if (await rejectionAlreadyLearned(client, workspaceId, rejectionKey)) return
+    const learned = await learnedFromRejection(client, workspaceId, rejectionKey)
+    if (learned.complete) {
+      // The run that completed this capture may have stopped before its signal; the store keeps one
+      // row per failure class (an upsert that ignores duplicates), so sending it again is a no-op.
+      if (learned.distilled) await recordSignal(learned.distilled[0]?.failure_signature, workspaceId, contentOutputId)
+      return
+    }
 
     const [open, reviewerIsStaff] = await Promise.all([
       loadOpenLessons(client, workspaceId),
       reviewerIsStaffOrUnknown(client, createdBy),
     ])
+    // Rows this rejection already saved to are never merge targets for its other lessons.
+    for (const id of learned.rowIds) open.touched.add(id)
     // Only lessons in force are shown to the distiller; a dormant proposed row is never merged into.
     const existing = open.rows.filter((row) => row.status === 'applied').map((row) => ({ id: row.id, text: row.rule_text }))
-    const lessons = await distillRejectionToLessons({ reason, piece, existing, reviewerIsStaff })
+    // A re-run replays the answer the first run saved with; only a first run asks the distiller.
+    const lessons = learned.distilled ?? await distillRejectionToLessons({ reason, piece, existing, reviewerIsStaff, deadlineAt })
+    // The answer is stored ONCE per rejection, with its first saved lesson.
+    let answerStored = learned.distilled !== null
+    // Per lesson, by content: a re-run after a step was killed halfway saves only what is missing.
     for (const lesson of lessons) {
-      await saveLesson(client, { workspaceId, contentOutputId, reason, createdBy, rejectionKey, lesson, open })
-    }
-
-    try {
-      await recordPlatformLearningSignal({
-        signalType: 'content_rejection',
-        failureSignature: lessons[0]?.failure_signature ?? 'rejection_feedback',
-        sourceWorkspaceId: workspaceId,
-        contentOutputId,
+      if (learned.savedKeys.has(lessonKey(lesson.text))) continue
+      const saved = await saveLesson(client, {
+        workspaceId, contentOutputId, reason, createdBy, rejectionKey, lesson, ...(answerStored ? {} : { distilled: lessons }), open,
       })
-    } catch (err) {
-      console.error(
-        '[platform-learning/capture-rejection] write failed:',
-        err instanceof Error ? err.message : err,
-      )
+      if (saved) answerStored = true
     }
+    // The run that completes the capture sends the signal — a re-run that finishes a partial one too.
+    await recordSignal(lessons[0]?.failure_signature, workspaceId, contentOutputId)
 
-    if (params.refreshSheet !== false) await refreshLessonSheet(client, workspaceId)
+    // The sheet rebuild is one more model call: it runs inside the same deadline, or waits for the
+    // next capture or panel action (a stale sheet only means the lessons are compacted meanwhile).
+    const left = deadlineAt - Date.now()
+    if (params.refreshSheet !== false && left >= SHEET_REFRESH_MIN_MS) {
+      await refreshLessonSheet(client, workspaceId, Math.min(SHEET_REFRESH_TIMEOUT_MS, left - 1_000))
+    }
   } catch (err) {
     console.error(
       '[learning/record-rejection] unexpected error:',

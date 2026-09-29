@@ -22,12 +22,12 @@
  */
 import { createHash } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { callOpenRouter, HAIKU_MODEL, parseAIResponse } from '@/lib/ai/openrouter'
+import { callOpenRouterWithFinishReason, HAIKU_MODEL } from '@/lib/ai/openrouter'
 import { splitSourcesTail } from '@/lib/social/fit-caption'
 import { hasUntrustedSourcesMarker } from '@/lib/content/sources'
 import { CAROUSEL_CAPTION_CAP } from '@/lib/content/slop/seam-fields'
 import { carouselWordCount, isCompleteCarouselProse } from '@/lib/content/carousel-copy-fit'
-import { isMissingLessonColumnError, lessonRemainder, loadWorkspaceLessons, readRunLessonRefs } from './lessons'
+import { isMissingLessonColumnError, learningCompletion, lessonRemainder, loadWorkspaceLessons, readModelJsonObject, readRunLessonRefs } from './lessons'
 import type { LessonBan, LessonBanPattern, WorkspaceLesson } from './types'
 
 /** At most this many lessons go to the judge in one call; the rest are counted, never hidden. */
@@ -77,6 +77,12 @@ export interface LessonCheckRecord {
   /** The lessons the model was asked to judge (a subset of `lessonIds`). When only the model check
    *  could not run, only these can hold the piece — undoing them lifts the hold. */
   judgedLessonIds?: string[]
+  /** Lessons the judge was asked about and gave no answer for (a partial or truncated reply). Never
+   *  a pass: they hold the piece while they are active, whatever else the record says. */
+  uncheckedLessonIds?: string[]
+  /** The writer never saw the lessons (`lessons_unavailable` on the run). A fact of its own, kept
+   *  beside any failure reason: it holds the piece while the workspace has any active lesson. */
+  writerMissedLessons?: boolean
   /** Set by the post-render refresh: when, and with which lessons, the stored copy was re-checked. */
   renderCheckedAt?: string
   renderLessonIds?: string[]
@@ -404,9 +410,10 @@ export function findBanViolations(copy: CarouselCopy, lessons: WorkspaceLesson[]
 
 const JUDGE_SYSTEM = `You check a finished social media post against the standing preferences its client taught by rejecting earlier posts.
 
-For each numbered lesson, decide whether the TEXT below breaks it. Judge only what the text can show: a lesson about pictures, fonts, colours, layout, or sources you cannot see is not broken. Any part of a lesson about hashtags, emoji or exclamation marks is enforced separately — ignore that part and judge the rest. When unsure, it is not broken.
+For EVERY numbered lesson, decide whether the TEXT below breaks it. Judge only what the text can show: a lesson about pictures, fonts, colours, layout, or sources you cannot see is not broken. Any part of a lesson about hashtags, emoji or exclamation marks is enforced separately — ignore that part and judge the rest. When unsure, it is not broken — say so with "broken": false.
 
-Return ONLY JSON: {"results": [{"n": 1, "broken": false, "quote": ""}]}
+Return ONLY JSON with exactly ONE result for EACH lesson, every lesson included, in order, and "broken" always true or false — never leave a lesson out:
+{"results": [{"n": 1, "broken": false, "quote": ""}, {"n": 2, "broken": true, "quote": "the exact words that break it"}, {"n": 3, "broken": false, "quote": ""}]}
 "quote" is the exact words from the text that break the lesson, copied character for character; empty when not broken.`
 
 const REWRITE_SYSTEM = `You make the smallest edit to a social media post so that it follows the client's preferences it broke.
@@ -435,40 +442,84 @@ function allCopyText(copy: CarouselCopy): string {
     .join('\n')
 }
 
-/** Violations, or null when the check could not run. */
-async function judgeLessons(copy: CarouselCopy, lessons: WorkspaceLesson[], timeout: number): Promise<LessonCheckViolation[] | null> {
+/**
+ * The judge's reading: the lessons it found broken, and the ones it gave NO answer for (a result
+ * missing, or without a yes/no). Null when the check could not run at all.
+ */
+interface JudgeReading {
+  violations: LessonCheckViolation[]
+  unanswered: string[]
+}
+
+/** One judge request: the yes/no answers it gave, and whether the reply finished cleanly. */
+async function askJudge(
+  copy: CarouselCopy,
+  lessons: WorkspaceLesson[],
+  timeout: number,
+): Promise<{ answers: Map<string, { broken: boolean; quote: string }>; finished: boolean } | null> {
+  const numbered = lessons.map((lesson, index) => `${index + 1}. ${JSON.stringify(lesson.text)}`).join('\n')
+  const completion = await callOpenRouterWithFinishReason(
+    JUDGE_SYSTEM,
+    `LESSONS:\n${numbered}\n\nTEXT:\n${renderCopyForModel(copy)}`,
+    {
+      model: HAIKU_MODEL,
+      temperature: 0,
+      maxTokens: 1200,
+      timeout,
+      maxRetries: 1, // ONE attempt: `maxRetries` counts attempts
+      responseFormat: { type: 'json_object' },
+      tag: 'learning.lesson-check',
+    },
+  )
+  const parsed = readModelJsonObject(completion.content) as { results?: unknown } | null
+  if (!parsed || !Array.isArray(parsed.results)) return null
+  const answers = new Map<string, { broken: boolean; quote: string }>()
+  for (const result of parsed.results) {
+    if (!result || typeof result !== 'object') continue
+    const lesson = lessons[Number((result as { n?: unknown }).n) - 1]
+    const broken = (result as { broken?: unknown }).broken
+    if (!lesson || typeof broken !== 'boolean' || answers.has(lesson.id)) continue
+    answers.set(lesson.id, { broken, quote: str((result as { quote?: unknown }).quote).trim() })
+  }
+  return { answers, finished: completion.finishReason === 'stop' }
+}
+
+/**
+ * Judge every lesson. The judge must answer each one (the prompt asks for exactly one result per
+ * lesson). A reply cut off by the token cap keeps what it answered and leaves the rest unanswered; a
+ * finished reply that left lessons out is asked ONCE more, for those lessons only, and whatever is
+ * still missing is unanswered — never an implicit pass. Null when no usable answer came back.
+ */
+async function judgeLessons(
+  copy: CarouselCopy,
+  lessons: WorkspaceLesson[],
+  timeoutFor: () => number | null,
+): Promise<JudgeReading | null> {
   try {
-    const numbered = lessons.map((lesson, index) => `${index + 1}. ${JSON.stringify(lesson.text)}`).join('\n')
-    const response = await callOpenRouter(
-      JUDGE_SYSTEM,
-      `LESSONS:\n${numbered}\n\nTEXT:\n${renderCopyForModel(copy)}`,
-      {
-        model: HAIKU_MODEL,
-        temperature: 0,
-        maxTokens: 1200,
-        timeout,
-        maxRetries: 0,
-        responseFormat: { type: 'json_object' },
-        tag: 'learning.lesson-check',
-      },
-    )
-    const parsed = parseAIResponse(response) as { results?: unknown } | null
-    if (!parsed || !Array.isArray(parsed.results)) return null
+    const timeout = timeoutFor()
+    if (timeout === null) return null
+    const first = await askJudge(copy, lessons, timeout)
+    if (first === null) return null
+    const answers = new Map(first.answers)
+    const missing = lessons.filter((lesson) => !answers.has(lesson.id))
+    if (first.finished && missing.length > 0) {
+      const again = timeoutFor()
+      const second = again === null ? null : await askJudge(copy, missing, again).catch(() => null)
+      for (const [id, answer] of second?.answers ?? []) if (!answers.has(id)) answers.set(id, answer)
+    }
     const text = allCopyText(copy)
     const violations: LessonCheckViolation[] = []
-    for (const result of parsed.results) {
-      if (!result || typeof result !== 'object' || (result as { broken?: unknown }).broken !== true) continue
-      const lesson = lessons[Number((result as { n?: unknown }).n) - 1]
-      if (!lesson || violations.some((v) => v.lessonId === lesson.id)) continue
-      const quote = str((result as { quote?: unknown }).quote).trim()
+    for (const lesson of lessons) {
+      const answer = answers.get(lesson.id)
+      if (!answer?.broken) continue
       violations.push({
         lessonId: lesson.id,
         lesson: lesson.text,
-        quote: quote && text.includes(quote) ? quote.slice(0, 300) : null,
+        quote: answer.quote && text.includes(answer.quote) ? answer.quote.slice(0, 300) : null,
         kind: 'judged',
       })
     }
-    return violations
+    return { violations, unanswered: lessons.filter((lesson) => !answers.has(lesson.id)).map((lesson) => lesson.id) }
   } catch (err) {
     console.error('[learning/lesson-check] check failed:', err instanceof Error ? err.message : err)
     return null
@@ -545,28 +596,31 @@ async function rewriteForLessons(
   copy: CarouselCopy,
   violations: LessonCheckViolation[],
   timeout: number,
-): Promise<unknown | null> {
+): Promise<{ reply: Record<string, unknown> | null } | { failure: 'rewrite_failed' | 'rewrite_truncated' }> {
   try {
     const broken = violations
       .map((v, index) => `${index + 1}. ${JSON.stringify(v.lesson)}${v.quote ? `\n   Broken by: ${JSON.stringify(v.quote)}` : ''}`)
       .join('\n')
-    const response = await callOpenRouter(
+    const response = await learningCompletion(
       REWRITE_SYSTEM,
       `BROKEN LESSONS:\n${broken}\n\nTEXT:\n${renderCopyForModel(copy)}`,
       {
         model: HAIKU_MODEL,
         temperature: 0,
-        maxTokens: 2500,
+        // The whole caption (up to 2,200 characters) and every slide field it rewrites.
+        maxTokens: 4000,
         timeout,
-        maxRetries: 0,
+        maxRetries: 1, // ONE attempt: `maxRetries` counts attempts
         responseFormat: { type: 'json_object' },
         tag: 'learning.lesson-rewrite',
       },
     )
-    return parseAIResponse(response)
+    // Cut off by the token cap: never a half-word slide or caption — the piece keeps its copy.
+    if (response === null) return { failure: 'rewrite_truncated' }
+    return { reply: readModelJsonObject(response) }
   } catch (err) {
     console.error('[learning/lesson-check] rewrite failed:', err instanceof Error ? err.message : err)
-    return null
+    return { failure: 'rewrite_failed' }
   }
 }
 
@@ -582,32 +636,79 @@ export function judgeableLessons(lessons: WorkspaceLesson[]): WorkspaceLesson[] 
     && lessonRemainder(lesson.text, lesson.bans) !== '')
 }
 
+/** Reasons that explain lessons left unanswered by a check that did run (or tried to). */
+const UNANSWERED_REASONS = new Set(['lesson_check_failed', 'lesson_check_no_time', 'recheck_failed', 'lesson_check_incomplete'])
+
 /**
- * Does this record hold an unattended approval? Read against the workspace's CURRENTLY active
- * lessons (`activeLessonIds`), so undoing a lesson lifts the hold it caused at once:
- *   flagged   — only while a violation belongs to a lesson still active;
- *   unchecked — when only the model check failed, while a lesson it was to judge is still active;
- *               otherwise (the lessons could not be read, or the writer never saw them) while the
- *               workspace still has any active lesson.
- * `activeLessonIds` null (they could not be read) holds, as the record says.
+ * THE hold rule — the plan's stamp, its slot hold, the review panel and the post-render refresh all
+ * read this one function, against the workspace's CURRENTLY active lessons (null: they could not be
+ * read, so the record holds as it says). Undoing a lesson lifts the hold it caused at once:
+ *   broken    — the record is flagged and a violation belongs to a lesson still active;
+ *   unchecked — a lesson the judge never answered for is active; or the writer never saw the
+ *               lessons and any lesson is active; or the check could not run and a lesson it was to
+ *               judge is active (a record without that list: any lesson).
+ * `unchecked` is the reason, or null.
  */
-export function lessonCheckBlocksAutoApproval(record: unknown, activeLessonIds: ReadonlySet<string> | null = null): boolean {
-  if (!record || typeof record !== 'object') return false
+export function lessonCheckHold(
+  record: unknown,
+  activeLessonIds: ReadonlySet<string> | null = null,
+): { broken: boolean; unchecked: string | null } {
+  if (!record || typeof record !== 'object') return { broken: false, unchecked: null }
   const { status, violations, failureReason, judgedLessonIds } = record as {
     status?: unknown; violations?: unknown; failureReason?: unknown; judgedLessonIds?: unknown
   }
-  if (status === 'unchecked') {
-    if (activeLessonIds === null) return true
-    // Only the model check failed (or had no time): the bans ran, so only the judged lessons hold.
-    if ((failureReason === 'lesson_check_failed' || failureReason === 'lesson_check_no_time') && Array.isArray(judgedLessonIds)) {
-      return judgedLessonIds.some((id) => typeof id === 'string' && activeLessonIds.has(id))
-    }
-    return activeLessonIds.size > 0
+  const isActive = (id: string) => activeLessonIds === null || activeLessonIds.has(id)
+  const anyActive = activeLessonIds === null || activeLessonIds.size > 0
+  const broken = status === 'flagged' && (activeLessonIds === null || (Array.isArray(violations) && violations.some((violation) =>
+    typeof (violation as { lessonId?: unknown })?.lessonId === 'string' && activeLessonIds.has((violation as { lessonId: string }).lessonId))))
+  let unchecked: string | null = null
+  if (uncheckedLessonIdsOf(record).some(isActive)) {
+    unchecked = typeof failureReason === 'string' && UNANSWERED_REASONS.has(failureReason) ? failureReason : 'lesson_check_incomplete'
+  } else if (writerMissedLessonsIn(record) && anyActive) {
+    unchecked = 'lessons_unavailable_when_written'
+  } else if (status === 'unchecked' && failureReason !== 'lesson_check_incomplete' && failureReason !== 'lessons_unavailable_when_written') {
+    const judged = Array.isArray(judgedLessonIds) && (failureReason === 'lesson_check_failed' || failureReason === 'lesson_check_no_time')
+      ? judgedLessonIds.filter((id): id is string => typeof id === 'string')
+      : null
+    if (judged ? judged.some(isActive) : anyActive) unchecked = typeof failureReason === 'string' ? failureReason : 'lessons_unchecked'
   }
-  if (status !== 'flagged') return false
-  if (activeLessonIds === null) return true
-  return Array.isArray(violations) && violations.some((violation) =>
-    typeof (violation as { lessonId?: unknown })?.lessonId === 'string' && activeLessonIds.has((violation as { lessonId: string }).lessonId))
+  return { broken, unchecked }
+}
+
+/** Does this record hold an unattended approval? See {@link lessonCheckHold}. */
+export function lessonCheckBlocksAutoApproval(record: unknown, activeLessonIds: ReadonlySet<string> | null = null): boolean {
+  const hold = lessonCheckHold(record, activeLessonIds)
+  return hold.broken || hold.unchecked !== null
+}
+
+function uncheckedLessonIdsOf(record: unknown): string[] {
+  const ids = (record as { uncheckedLessonIds?: unknown } | null)?.uncheckedLessonIds
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : []
+}
+
+/** The writer never saw the lessons — the flag, or a record written before the flag existed. */
+function writerMissedLessonsIn(record: unknown): boolean {
+  const { writerMissedLessons, failureReason } = (record ?? {}) as { writerMissedLessons?: unknown; failureReason?: unknown }
+  return writerMissedLessons === true || failureReason === 'lessons_unavailable_when_written'
+}
+
+/**
+ * What a record still says against the workspace's CURRENT lessons (null: they could not be read,
+ * so everything counts): the violations of lessons still active, and how many lessons still active
+ * the judge never answered for. The review panel and the plan's blocker both read this, so neither
+ * names a lesson that was undone.
+ */
+export function activeLessonFindings(
+  record: unknown,
+  activeLessonIds: ReadonlySet<string> | null,
+): { violations: LessonCheckViolation[]; uncheckedCount: number } {
+  if (!record || typeof record !== 'object') return { violations: [], uncheckedCount: 0 }
+  const raw = (record as { violations?: unknown }).violations
+  const violations = (Array.isArray(raw) ? raw : [])
+    .filter((v): v is LessonCheckViolation => Boolean(v) && typeof v === 'object' && typeof (v as LessonCheckViolation).lesson === 'string')
+    .filter((v) => activeLessonIds === null || activeLessonIds.has(v.lessonId))
+  const unanswered = uncheckedLessonIdsOf(record).filter((id) => activeLessonIds === null || activeLessonIds.has(id))
+  return { violations, uncheckedCount: unanswered.length }
 }
 
 /**
@@ -670,12 +771,19 @@ export async function enforceLessonsOnCarouselCopy(params: {
   }
   const finish = (
     computed: LessonCheckStatus,
-    extra: Partial<Pick<LessonCheckRecord, 'initialViolations' | 'violations' | 'rewritten' | 'failureReason'>> = {},
+    extra: Partial<Pick<LessonCheckRecord, 'initialViolations' | 'violations' | 'rewritten' | 'failureReason' | 'uncheckedLessonIds'>> = {},
   ) => {
     const violations = [...banned.unapplied, ...(extra.violations ?? [])]
+    const unanswered = extra.uncheckedLessonIds ?? []
+    // A lesson the judge never answered for is never a pass, and neither is a writer that never saw
+    // the lessons. Both facts are kept on the record (`uncheckedLessonIds`, `writerMissedLessons`),
+    // and the hold reads each; `failureReason` names the check's own outcome first.
     const status: LessonCheckStatus = violations.length > 0
       ? 'flagged'
-      : writerMissedLessons && computed !== 'unchecked' ? 'unchecked' : computed
+      : unanswered.length > 0 || writerMissedLessons ? 'unchecked' : computed
+    const failureReason = extra.failureReason
+      ?? (status === 'unchecked' && unanswered.length > 0 ? 'lesson_check_incomplete'
+        : status === 'unchecked' && writerMissedLessons ? 'lessons_unavailable_when_written' : null)
     return {
       carouselCopy: copy,
       record: {
@@ -684,7 +792,9 @@ export async function enforceLessonsOnCarouselCopy(params: {
         initialViolations: [...banned.unapplied, ...(extra.initialViolations ?? [])],
         violations,
         rewritten: extra.rewritten ?? null,
-        failureReason: extra.failureReason ?? (status === 'unchecked' && writerMissedLessons ? 'lessons_unavailable_when_written' : null),
+        failureReason,
+        ...(unanswered.length > 0 ? { uncheckedLessonIds: unanswered } : {}),
+        ...(writerMissedLessons ? { writerMissedLessons: true } : {}),
         copyFingerprint: lessonCopyFingerprint(copy),
       },
     }
@@ -692,38 +802,54 @@ export async function enforceLessonsOnCarouselCopy(params: {
 
   if (judged.length === 0) return finish(stripped ? 'repaired' : 'passed')
 
-  const judgeTimeout = callTimeout(JUDGE_TIMEOUT_MS)
-  if (judgeTimeout === null) return finish('unchecked', { failureReason: 'lesson_check_no_time' })
-  const initial = await judgeLessons(copy, judged, judgeTimeout)
-  if (initial === null) return finish('unchecked', { failureReason: 'lesson_check_failed' })
-  if (initial.length === 0) return finish(stripped ? 'repaired' : 'passed')
+  // A judge that could not run leaves EVERY judged lesson unchecked — a fact of its own, which holds
+  // while any of them is active even when the record is flagged for something else (a ban it could
+  // not apply), so undoing that other lesson never lifts it.
+  const judgedIds = judged.map((lesson) => lesson.id)
+  if (callTimeout(JUDGE_TIMEOUT_MS) === null) return finish('unchecked', { failureReason: 'lesson_check_no_time', uncheckedLessonIds: judgedIds })
+  const reading = await judgeLessons(copy, judged, () => callTimeout(JUDGE_TIMEOUT_MS))
+  if (reading === null) return finish('unchecked', { failureReason: 'lesson_check_failed', uncheckedLessonIds: judgedIds })
+  const initial = reading.violations
+  if (initial.length === 0) return finish(stripped ? 'repaired' : 'passed', { uncheckedLessonIds: reading.unanswered })
 
   const isGraphic = pictureBriefOf(copy) !== null
   // A rewrite is only worth making when its recheck can run too.
   const rewriteTimeout = callTimeout(REWRITE_TIMEOUT_MS, MIN_MODEL_CALL_MS)
   if (rewriteTimeout === null) {
-    return finish('flagged', { initialViolations: initial, violations: initial, failureReason: 'rewrite_no_time' })
+    return finish('flagged', { initialViolations: initial, violations: initial, failureReason: 'rewrite_no_time', uncheckedLessonIds: reading.unanswered })
   }
   const rewrite = await rewriteForLessons(copy, initial, rewriteTimeout)
-  const applied = rewrite ? applyLessonRewrite(copy, rewrite, { allowSlides: !isGraphic }) : null
+  if ('failure' in rewrite) {
+    return finish('flagged', { initialViolations: initial, violations: initial, failureReason: rewrite.failure, uncheckedLessonIds: reading.unanswered })
+  }
+  const applied = rewrite.reply ? applyLessonRewrite(copy, rewrite.reply, { allowSlides: !isGraphic }) : null
   if (!applied || (!applied.caption && applied.slides.length === 0)) {
-    return finish('flagged', { initialViolations: initial, violations: initial, failureReason: rewrite ? 'rewrite_refused' : 'rewrite_failed' })
+    return finish('flagged', {
+      initialViolations: initial, violations: initial, failureReason: 'rewrite_refused', uncheckedLessonIds: reading.unanswered,
+    })
   }
   // A rewrite that brings in a Sources block would fail the whole piece at the funnel gate: the
   // rewrite is dropped instead, and the piece keeps the copy the writer produced.
   if (hasUntrustedSourcesMarker(applied.copy) && !hasUntrustedSourcesMarker(copy)) {
-    return finish('flagged', { initialViolations: initial, violations: initial, failureReason: 'rewrite_carried_sources_block' })
+    return finish('flagged', {
+      initialViolations: initial, violations: initial, failureReason: 'rewrite_carried_sources_block', uncheckedLessonIds: reading.unanswered,
+    })
   }
   // A rewrite may reintroduce a banned pattern; the bans run again on what will ship.
   copy = applyLessonBans(applied.copy, lessons).copy
   const rewritten = { caption: applied.caption, slides: applied.slides }
   // Every judgeable lesson, not only the ones that broke: a rewrite can break one that held.
-  const recheckTimeout = callTimeout(JUDGE_TIMEOUT_MS)
-  const remaining = recheckTimeout === null ? null : await judgeLessons(copy, judged, recheckTimeout)
-  if (remaining === null) {
-    return finish('flagged', { initialViolations: initial, violations: initial, rewritten, failureReason: 'recheck_failed' })
+  const recheck = await judgeLessons(copy, judged, () => callTimeout(JUDGE_TIMEOUT_MS))
+  if (recheck === null) {
+    // The rewritten copy was never judged: every judged lesson is unchecked on it, whatever the
+    // pre-rewrite quotes say — a later refresh must not call this "repaired".
+    return finish('flagged', {
+      initialViolations: initial, violations: initial, rewritten, failureReason: 'recheck_failed', uncheckedLessonIds: judgedIds,
+    })
   }
-  return finish(remaining.length > 0 ? 'flagged' : 'repaired', { initialViolations: initial, violations: remaining, rewritten })
+  return finish(recheck.violations.length > 0 ? 'flagged' : 'repaired', {
+    initialViolations: initial, violations: recheck.violations, rewritten, uncheckedLessonIds: recheck.unanswered,
+  })
 }
 
 /** Written after the insert and never blocking it: a record is an observation, not the piece. */
@@ -802,25 +928,32 @@ export function refreshedLessonCheck(
     && !(violation.quote && !text.includes(violation.quote)))
   const unverified = carried.some((violation) => !violation.quote)
   const violations = [...found, ...carried]
-  // An unchecked record stays unchecked only while what it could not check is still active.
-  const stillUnchecked = previous?.status === 'unchecked' && lessonCheckBlocksAutoApproval(previous, active)
+  // What still holds is read by THE hold rule (`lessonCheckHold`) on the previous record, with the
+  // violations recomputed here — so the verdict never differs before and after a refresh.
+  const unanswered = (previous?.uncheckedLessonIds ?? []).filter((id) => active.has(id))
+  const writerMissed = previous ? writerMissedLessonsIn(previous) : false
+  const uncheckedReason = previous ? lessonCheckHold({ ...previous, violations: [] }, active).unchecked : null
   const status: LessonCheckStatus = violations.length > 0
     ? 'flagged'
-    : stillUnchecked
+    : uncheckedReason
       ? 'unchecked'
       : previous && (previous.bans.some((ban) => ban.removed > 0) || previous.rewritten) ? 'repaired' : 'passed'
+  // The reason is recomputed, never carried stale: the one that explains the status now.
+  const failureReason = status === 'flagged' ? previous?.failureReason ?? null : uncheckedReason
   return {
     version: 1,
     status,
     checkedAt: previous?.checkedAt ?? now,
     lessonIds: previous?.lessonIds ?? lessons.map((lesson) => lesson.id),
     ...(previous?.judgedLessonIds ? { judgedLessonIds: previous.judgedLessonIds } : {}),
+    ...(unanswered.length > 0 ? { uncheckedLessonIds: unanswered } : {}),
+    ...(writerMissed ? { writerMissedLessons: true } : {}),
     bans: previous?.bans ?? [],
     initialViolations: previous?.initialViolations ?? found,
     violations,
     rewritten: previous?.rewritten ?? null,
     notJudged: previous?.notJudged ?? 0,
-    failureReason: previous?.failureReason ?? null,
+    failureReason,
     copyFingerprint: unverified && previous ? previous.copyFingerprint : lessonCopyFingerprint(copy),
     renderCheckedAt: now,
     renderLessonIds: lessons.map((lesson) => lesson.id),
@@ -832,6 +965,8 @@ export function refreshedLessonCheck(
 export interface LessonCheckView {
   status: LessonCheckStatus
   violations: Array<{ lesson: string; quote: string | null }>
+  /** Lessons still active that the judge gave no answer for on this piece. */
+  uncheckedCount: number
   /** False once the copy was edited after the check: the lesson stands, the quote may not. */
   describesCopy: boolean
   failureReason: string | null
@@ -851,14 +986,13 @@ export function describeLessonCheck(
   const status = raw.status
   if (status !== 'passed' && status !== 'repaired' && status !== 'flagged' && status !== 'unchecked') return null
   const describesCopy = typeof raw.copyFingerprint === 'string' && raw.copyFingerprint === lessonCopyFingerprint(carouselCopy)
-  const violations = (Array.isArray(raw.violations) ? raw.violations : [])
-    .filter((v): v is LessonCheckViolation => Boolean(v) && typeof v === 'object' && typeof (v as LessonCheckViolation).lesson === 'string')
-    .filter((v) => activeLessonIds === null || activeLessonIds.has(v.lessonId))
+  const { violations, uncheckedCount } = activeLessonFindings(record, activeLessonIds)
   // Shown the same way the hold reads it: nothing left to hold on is not a finding.
   const lifted = activeLessonIds !== null && !lessonCheckBlocksAutoApproval(record, activeLessonIds)
   return {
     status: lifted && (status === 'flagged' || status === 'unchecked') ? 'passed' : status,
     violations: violations.map((v) => ({ lesson: v.lesson, quote: describesCopy && typeof v.quote === 'string' ? v.quote : null })),
+    uncheckedCount: lifted ? 0 : uncheckedCount,
     describesCopy,
     failureReason: typeof raw.failureReason === 'string' ? raw.failureReason : null,
   }

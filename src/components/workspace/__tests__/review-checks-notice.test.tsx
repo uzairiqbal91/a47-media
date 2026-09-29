@@ -32,6 +32,11 @@ describe('ReviewChecksNotice', () => {
     expect(screen.getByText(/could not be checked/)).toBeTruthy()
   })
 
+  it('counts the lessons that could not be checked (PR #1257 r2, #6)', () => {
+    render(<ReviewChecksNotice lessonCheck={{ status: 'unchecked', describesCopy: true, failureReason: 'lesson_check_incomplete', violations: [], uncheckedCount: 2 }} />)
+    expect(screen.getByTestId('lessons-unchecked-count').textContent).toContain("2 of this client's lessons could not be checked on this piece.")
+  })
+
   it('renders nothing for a clean, human-reviewed piece', () => {
     const { container } = render(
       <ReviewChecksNotice lessonCheck={{ status: 'passed', describesCopy: true, failureReason: null, violations: [] }} />,

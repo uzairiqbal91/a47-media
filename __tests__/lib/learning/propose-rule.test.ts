@@ -2,8 +2,16 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { PostgrestClient } from '@supabase/postgrest-js'
 
 const callOpenRouterMock = vi.fn()
+/** finish_reason for the next calls, in order; 'stop' when empty. */
+const finishes = vi.hoisted(() => [] as string[])
 vi.mock('@/lib/ai/openrouter', () => ({
   callOpenRouter: (...args: unknown[]) => callOpenRouterMock(...args),
+  callOpenRouterWithFinishReason: async (...args: unknown[]) => ({
+    content: await callOpenRouterMock(...args),
+    finishReason: finishes.shift() ?? 'stop',
+    model: null,
+    usage: null,
+  }),
   HAIKU_MODEL: 'anthropic/claude-haiku-4.5',
   parseAIResponse: (raw: string) => JSON.parse(raw),
 }))
@@ -15,12 +23,11 @@ import {
   findDuplicateLesson,
   lessonKey,
   loadOpenLessons,
+  learnedFromRejection,
   losesSpecifics,
   mentionsBanned,
-  rejectionAlreadyLearned,
   parseDistilledLessons,
   saveLesson,
-  STAFF_NOTE_LESSON,
   verbatimLesson,
   type OpenLessonRow,
   type OpenLessons,
@@ -49,6 +56,7 @@ function open(rows: OpenLessonRow[] = [], legacy = false): OpenLessons {
 
 beforeEach(() => {
   callOpenRouterMock.mockReset()
+  finishes.length = 0
 })
 
 describe('distillRejectionToLessons (ENG-892)', () => {
@@ -150,6 +158,44 @@ describe('distillRejectionToLessons (ENG-892)', () => {
     }
   })
 
+  it('every model call fits inside the deadline, and one there is no time for is skipped (PR #1257, #9)', async () => {
+    const reason = 'No hashtags in the caption.'
+    let clock = 1_000_000
+    // 5 s left: less than a call plus the saves' reserve. No call; a staff reviewer keeps their words.
+    const [late] = await distillRejectionToLessons({ reason, piece: PIECE, reviewerIsStaff: true, deadlineAt: clock + 5_000, now: () => clock })
+    expect(callOpenRouterMock).not.toHaveBeenCalled()
+    expect(late.text).toBe(`Reviewer's correction, in their words: "${reason}"`)
+
+    // 10 s left: the distill gets at most 7 s (3 s kept for the saves), then the self-check is skipped.
+    callOpenRouterMock.mockImplementationOnce(async () => {
+      clock += 6_000
+      return JSON.stringify({ lessons: [{ text: 'No hashtags in captions.', targets: ['caption'], bans: [{ field: 'caption', pattern: 'hashtags' }], failure_signature: 'h' }] })
+    })
+    const lessons = await distillRejectionToLessons({ reason, piece: PIECE, deadlineAt: clock + 10_000, now: () => clock })
+    expect(callOpenRouterMock).toHaveBeenCalledOnce()
+    expect((callOpenRouterMock.mock.calls[0][2] as { timeout: number }).timeout).toBe(7_000)
+    expect(lessons.map((lesson) => lesson.text)).toEqual(['No hashtags in captions.'])
+  })
+
+  it('never takes a lesson from a reply cut off by the token cap: the distill falls back, the rephrase keeps the words (PR #1257 r3, #1)', async () => {
+    const reason = 'Keep the headline typeface identical on every slide.'
+    // The distill's reply ran out of tokens mid-lesson; jsonrepair would have saved "…identical on ev".
+    callOpenRouterMock.mockResolvedValueOnce('{"lessons": [{"text": "Keep the headline typeface identical on ev')
+    finishes.push('length')
+    const [fallback] = await distillRejectionToLessons({ reason, piece: PIECE })
+    expect(fallback.text).toBe(`Reviewer's correction, in their words: "${reason}"`)
+    expect((callOpenRouterMock.mock.calls[0][2] as { maxTokens: number }).maxTokens).toBeGreaterThanOrEqual(4000)
+
+    // A staff reviewer: the distill fails, the neutral rephrase is cut off — their own words, never half a sentence.
+    callOpenRouterMock.mockReset()
+    callOpenRouterMock
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce('{"text": "Keep the headline typeface identi')
+    finishes.push('length')
+    const [staff] = await distillRejectionToLessons({ reason, piece: PIECE, reviewerIsStaff: true })
+    expect(staff.text).toBe(`Reviewer's correction, in their words: "${reason}"`)
+  })
+
   it('keeps the verbatim lesson within 400 characters with its closing quote (review round 1, finding 14)', () => {
     const reason = `${'The headline font keeps changing between slides and the colours drift away from the brand. '.repeat(6)}`
     const lesson = verbatimLesson(reason)
@@ -161,7 +207,7 @@ describe('distillRejectionToLessons (ENG-892)', () => {
     expect(oneLongWord.text.endsWith('"')).toBe(true)
   })
 
-  it("never shows a client a STAFF reviewer's raw words: a neutral rephrase, else a neutral note (round 2, #11)", async () => {
+  it("a STAFF reviewer's fallback lesson stays actionable: a neutral rephrase, else their own words", async () => {
     const reason = 'Honestly this is lazy work, strip the hashtags from the caption.'
     // Distiller down, neutral rephrase answers.
     callOpenRouterMock
@@ -172,12 +218,13 @@ describe('distillRejectionToLessons (ENG-892)', () => {
     expect(rephrased.text).not.toContain('lazy')
     expect(rephrased.bans).toEqual([{ field: 'caption', pattern: 'hashtags' }])
 
-    // Everything down: the neutral note, and the reason's ban still applies.
+    // Everything down: the reviewer's own words — what the writer and the checks need — with the
+    // reason's ban. (Rejection reasons are visible to the client workspace already.)
     callOpenRouterMock.mockReset()
     callOpenRouterMock.mockRejectedValue(new Error('timeout'))
-    const [note] = await distillRejectionToLessons({ reason, piece: PIECE, reviewerIsStaff: true })
-    expect(note.text).toBe(STAFF_NOTE_LESSON)
-    expect(note.bans).toEqual([{ field: 'caption', pattern: 'hashtags' }])
+    const [kept] = await distillRejectionToLessons({ reason, piece: PIECE, reviewerIsStaff: true })
+    expect(kept.text).toBe(`Reviewer's correction, in their words: "${reason}"`)
+    expect(kept.bans).toEqual([{ field: 'caption', pattern: 'hashtags' }])
 
     // A client reviewer's own words are theirs to see.
     const [own] = await distillRejectionToLessons({ reason, piece: PIECE, reviewerIsStaff: false })
@@ -255,7 +302,7 @@ describe('saving: active at once, merged only when it is the same lesson', () =>
     const { client, writes } = recordingClient()
 
     const saved = await saveLesson(client, {
-      workspaceId: 'ws-1', contentOutputId: 'co-1', reason: 'No hashtags.', createdBy: 'user-1', rejectionKey: 'co-1:k', lesson, open: open(),
+      workspaceId: 'ws-1', contentOutputId: 'co-1', reason: 'No hashtags.', createdBy: 'user-1', rejectionKey: 'co-1:k', lesson, distilled: [lesson], open: open(),
     })
 
     expect(saved).toEqual({ id: 'new-rule', merged: false })
@@ -268,7 +315,11 @@ describe('saving: active at once, merged only when it is the same lesson', () =>
       hit_count: 1,
       resolved_by: 'user-1',
     })
-    expect((writes[0].row.evidence as unknown[])[0]).toMatchObject({ reason: 'No hashtags.', content_output_id: 'co-1', rejection_key: 'co-1:k' })
+    expect((writes[0].row.evidence as unknown[])[0]).toMatchObject({
+      reason: 'No hashtags.', content_output_id: 'co-1', rejection_key: 'co-1:k',
+      lesson_key: 'never put hashtags in the caption',
+      distilled: [{ text: lesson.text, targets: ['caption'], bans: [{ field: 'caption', pattern: 'hashtags' }], failure_signature: 'hashtags_in_caption', same_as: null }],
+    })
   })
 
   it('merges a true repeat: newer phrasing, hit count bumped, evidence appended', async () => {
@@ -599,13 +650,24 @@ describe('saving: active at once, merged only when it is the same lesson', () =>
 })
 
 /**
- * Round 3, #1 — the idempotency guard's filter, through the REAL PostgREST client: the URL it builds,
- * evaluated the way PostgREST evaluates `cs.` on a jsonb column (`@>`).
+ * Round 3, #1 and PR #1257 #9 — the idempotency guard, through the REAL PostgREST client: the URL it
+ * builds, evaluated the way PostgREST evaluates `cs.` on a jsonb column (`@>`); and it is PER LESSON,
+ * so a step killed halfway saves only the lessons still missing on its re-run.
  */
-describe('rejectionAlreadyLearned builds a filter PostgREST accepts', () => {
+describe('learnedFromRejection builds a filter PostgREST accepts, and reads what each lesson saved', () => {
+  const ANSWER = [
+    { text: 'No hashtags in captions.', targets: ['caption'], bans: [{ field: 'caption', pattern: 'hashtags' }], failure_signature: 'h' },
+    { text: 'Keep the headline typeface identical on every slide.', targets: ['visual'], bans: [], failure_signature: 'f' },
+  ]
   const ROWS = [
-    { id: 'rule-1', client_workspace_id: 'ws-1', evidence: [{ reason: 'a', rejection_key: 'co-1:aaaa' }] },
-    { id: 'rule-2', client_workspace_id: 'ws-1', evidence: [{ reason: 'b' }] },
+    { id: 'rule-1', client_workspace_id: 'ws-1', evidence: [{ reason: 'a', rejection_key: 'co-1:aaaa', lesson_key: 'no hashtags in captions', distilled: ANSWER }] },
+    {
+      id: 'rule-2', client_workspace_id: 'ws-1', evidence: [
+        { reason: 'b', rejection_key: 'co-1:done', lesson_key: 'no hashtags in captions', distilled: ANSWER },
+        { reason: 'b', rejection_key: 'co-1:done', lesson_key: 'keep the headline typeface identical on every slide', distilled: ANSWER },
+      ],
+    },
+    { id: 'rule-3', client_workspace_id: 'ws-1', evidence: [{ reason: 'c', rejection_key: 'co-1:old' }] },
   ]
   /** jsonb `@>` for an array of objects: every object on the right is contained in some element. */
   const containsJson = (column: unknown, value: unknown): boolean =>
@@ -628,15 +690,20 @@ describe('rejectionAlreadyLearned builds a filter PostgREST accepts', () => {
       }
       const workspace = (url.searchParams.get('client_workspace_id') ?? '').replace(/^eq\./, '')
       const rows = ROWS.filter((row) => row.client_workspace_id === workspace && containsJson(row.evidence, wanted))
-      return new Response(JSON.stringify(rows.map(({ id }) => ({ id }))), { status: 200, headers: { 'content-type': 'application/json' } })
+      return new Response(JSON.stringify(rows.map(({ id, evidence }) => ({ id, evidence }))), { status: 200, headers: { 'content-type': 'application/json' } })
     }
     return new PostgrestClient('http://db.test/rest/v1', { fetch: fetch as typeof globalThis.fetch }) as never
   }
 
-  it('finds a rejection already in the evidence, and only that one', async () => {
+  it('finds what a rejection saved by content, with the answer to replay and the rows it touched', async () => {
     const urls: string[] = []
-    await expect(rejectionAlreadyLearned(realClient(urls), 'ws-1', 'co-1:aaaa')).resolves.toBe(true)
-    await expect(rejectionAlreadyLearned(realClient(urls), 'ws-1', 'co-1:bbbb')).resolves.toBe(false)
+    const partial = await learnedFromRejection(realClient(urls), 'ws-1', 'co-1:aaaa')
+    expect(partial).toMatchObject({ complete: false, savedKeys: new Set(['no hashtags in captions']), rowIds: new Set(['rule-1']) })
+    expect(partial.distilled?.map((lesson) => lesson.text)).toEqual(ANSWER.map((lesson) => lesson.text))
+    expect((await learnedFromRejection(realClient(urls), 'ws-1', 'co-1:done')).complete).toBe(true)
+    // Saved before content keys were recorded: the whole rejection counts as taught.
+    expect((await learnedFromRejection(realClient(urls), 'ws-1', 'co-1:old')).complete).toBe(true)
+    expect(await learnedFromRejection(realClient(urls), 'ws-1', 'co-1:none')).toEqual({ complete: false, distilled: null, savedKeys: new Set(), rowIds: new Set() })
     const filter = new URL(urls[0]).searchParams.get('evidence')
     expect(filter).toBe('cs.[{"rejection_key":"co-1:aaaa"}]')
     expect(filter).not.toContain('[object Object]')

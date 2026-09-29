@@ -68,6 +68,7 @@
  */
 
 import { callOpenRouter } from '@/lib/ai'
+import { extractFirstJsonObject } from '@/lib/ai/extract-json-object'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
 import type {
   StrictGuidelineCategory,
@@ -213,51 +214,9 @@ from the rule text. When the violation is that something REQUIRED is missing, th
 quote: set "evidence" to null.
 An empty array means every rule in both lists was honoured.`
 
-/**
- * The first complete JSON object in a response, or null.
- *
- * Scans for a balanced `{}` pair, tracking string literals and escapes so a brace inside a quoted
- * `reason` cannot end the object early.
- *
- * WHY NOT `JSON.parse(stripFences(raw))`. That is what shipped, and the gate's very first
- * production verdict came back `judge_failed` on a piece it had judged correctly. The real response
- * was a fenced object with an ENGLISH SENTENCE AFTER IT:
- *
- *   ```json
- *   {"violations":[]}
- *   ```
- *
- *   The article honours the red line by including the required phrase "I love you, Michael Jackson!"
- *
- * A trailing-fence strip only matches when the fence is last, so the commentary reached `JSON.parse`
- * and the whole verdict was discarded. Note also that `responseFormat: { type: 'json_object' }` did
- * NOT prevent this — the request asked for JSON and got JSON plus a postscript.
- *
- * That failure mode is the dangerous kind: a correct judgment recorded as a non-event, quietly
- * shrinking the denominator instead of showing up as a wrong answer. The unit test that was supposed
- * to cover it used a fixture with nothing after the fence — written from what the model was asked
- * for rather than what it actually returns.
- */
-export function extractFirstJsonObject(raw: string): string | null {
-  const start = raw.indexOf('{')
-  if (start === -1) return null
-  let depth = 0
-  let inString = false
-  let escaped = false
-  for (let i = start; i < raw.length; i += 1) {
-    const ch = raw[i]
-    if (escaped) { escaped = false; continue }
-    if (ch === '\\') { escaped = true; continue }
-    if (ch === '"') { inString = !inString; continue }
-    if (inString) continue
-    if (ch === '{') depth += 1
-    else if (ch === '}') {
-      depth -= 1
-      if (depth === 0) return raw.slice(start, i + 1)
-    }
-  }
-  return null
-}
+// The extractor lives in `@/lib/ai/extract-json-object` (shared with the lesson check); re-exported
+// here for this module's callers and tests.
+export { extractFirstJsonObject } from '@/lib/ai/extract-json-object'
 
 /**
  * Which list a quoted rule came from, decided from OUR copy of the rules first (KTD4).

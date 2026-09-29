@@ -14,7 +14,8 @@
  */
 import { createHash } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { callOpenRouter, HAIKU_MODEL, parseAIResponse } from '@/lib/ai/openrouter'
+import { callOpenRouterWithFinishReason, HAIKU_MODEL, parseAIResponse } from '@/lib/ai/openrouter'
+import { extractParsableJsonObject } from '@/lib/ai/extract-json-object'
 import {
   LESSON_BAN_PATTERNS,
   LESSON_TARGETS,
@@ -45,6 +46,49 @@ const RUN_LESSON_REFS_CAP = 200
 const MIN_COMPACT_CHARS = 60
 
 export const LESSONS_HEADING = "## LESSONS FROM THIS CLIENT'S REJECTIONS (client preferences)"
+
+/**
+ * One learning model call whose reply is used only when the model FINISHED it. These calls never ran
+ * before ENG-892's fix, so their failure paths are live: a reply cut off by the token cap
+ * (`finish_reason` "length") would be jsonrepaired into a half-word lesson or slide body. Null when
+ * the reply did not end with a clean stop; a failed call throws, as `callOpenRouter` does.
+ */
+export async function learningCompletion(
+  system: string,
+  user: string,
+  options: Parameters<typeof callOpenRouterWithFinishReason>[2],
+): Promise<string | null> {
+  const completion = await callOpenRouterWithFinishReason(system, user, options)
+  if (completion.finishReason !== 'stop') {
+    console.warn('[learning] a model reply did not finish cleanly; it is not used', {
+      tag: options?.tag ?? null,
+      finishReason: completion.finishReason,
+    })
+    return null
+  }
+  return completion.content
+}
+
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * The JSON object in a model's reply, whatever surrounds it: a fence, a sentence before it on the
+ * same line ("Here is the check: {…}"), a note after it ("{…} (note)"), a brace that is not JSON
+ * before it ("lesson {1}: {…}"). The first balanced object that parses is taken, trying several
+ * opening braces; a reply too broken for that (cut off mid-object) goes to `parseAIResponse`'s
+ * repair, whose array answer is searched for the object. Null when there is no object.
+ */
+export function readModelJsonObject(response: string): Record<string, unknown> | null {
+  if (typeof response !== 'string') return null
+  const embedded = extractParsableJsonObject(response)
+  if (embedded) return embedded
+  const repaired: unknown = parseAIResponse(response)
+  if (isJsonObject(repaired)) return repaired
+  if (Array.isArray(repaired)) return repaired.find(isJsonObject) ?? null
+  return null
+}
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -586,7 +630,12 @@ export function readConsolidatedSheet(parsed: unknown, lessons: WorkspaceLesson[
  * Only those lessons are merged, so the model's answer always fits its token cap. Best-effort and
  * never throws: a stale or missing sheet only means the loader compacts instead.
  */
-export async function refreshLessonSheet(client: SupabaseClient, workspaceId: string): Promise<void> {
+export async function refreshLessonSheet(
+  client: SupabaseClient,
+  workspaceId: string,
+  /** The model call's timeout — a caller with a deadline passes what is left of it. */
+  timeout = 30_000,
+): Promise<void> {
   try {
     const loaded = await loadWorkspaceLessons(client, workspaceId)
     if (!loaded.ok || loaded.lessons.length === 0) return
@@ -598,16 +647,18 @@ export async function refreshLessonSheet(client: SupabaseClient, workspaceId: st
     const numbered = lessons
       .map((lesson, index) => `${index + 1}. [${lesson.targets.join(', ')}] ${lesson.text}`)
       .join('\n')
-    const response = await callOpenRouter(SHEET_SYSTEM, `Lessons:\n${numbered}`, {
+    const response = await learningCompletion(SHEET_SYSTEM, `Lessons:\n${numbered}`, {
       model: HAIKU_MODEL,
       temperature: 0,
-      maxTokens: 2500,
-      timeout: 30_000,
-      maxRetries: 0,
+      maxTokens: 4000,
+      timeout,
+      maxRetries: 1, // ONE attempt: `maxRetries` counts attempts
       responseFormat: { type: 'json_object' },
       tag: 'learning.lesson-sheet',
     })
-    const sheet = readConsolidatedSheet(parseAIResponse(response), lessons)
+    // A sheet cut off by the token cap is not written; the loader compacts until the next refresh.
+    if (response === null) return
+    const sheet = readConsolidatedSheet(readModelJsonObject(response), lessons)
     const { error } = await client.from('workspace_lesson_sheets').upsert(
       {
         client_workspace_id: workspaceId,
