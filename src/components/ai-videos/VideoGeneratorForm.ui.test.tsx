@@ -19,7 +19,7 @@ describe('VideoGeneratorForm settings hierarchy', () => {
       prefillData={{ model, prompt: 'A camera moves through a forest', options: {} }}
     />)
 
-    expect(screen.getByRole('button', { name: /Enhance/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Enhance/ })).toHaveAccessibleName(/1 credit/)
   })
 
   it.each(['wan3.0-t2v', 'wan3.0-i2v', 'wan3.0-r2v'] as const)('uses native Prompt Extend instead of Enhance for %s', model => {

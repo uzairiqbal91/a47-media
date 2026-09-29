@@ -1345,8 +1345,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                   <>
                     <Sparkles className="h-3 w-3" />
                     {selectedModelId === 'seedance-2-5'
-                      ? 'Enhance (Seedance 2.5)'
-                      : isSeedance2Model ? 'Enhance (Seedance 2.0)' : isSeedance ? 'Enhance (1.5)' : 'Enhance'}
+                      ? 'Enhance (Seedance 2.5) · 1 credit'
+                      : isSeedance2Model ? 'Enhance (Seedance 2.0) · 1 credit' : isSeedance ? 'Enhance (1.5) · 1 credit' : 'Enhance · 1 credit'}
                   </>
                 )}
               </Button>

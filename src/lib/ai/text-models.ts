@@ -335,11 +335,30 @@ export const RELEVANCE_JUDGE_MODEL = 'openai/gpt-5.6-terra'
 export const SMALL_JOB_MODEL = 'google/gemini-3.5-flash-lite'
 
 /**
- * Rewriting image and video prompts is an optional utility action, so cost is prioritized over the
- * mid-tier prose quality previously measured for video enhancement. Keep both routes on the same
- * explicit model so neither can silently inherit the default Claude model.
+ * Image Enhance, prompt condensing, and the UGC brief. Video Enhance is
+ * {@link VIDEO_PROMPT_ENHANCER_MODEL} and is not this constant.
+ *
+ * These three stay on the cheap model: condensing is a trim, the UGC brief was not in the
+ * 2026-09-28 rewrite test, and image Enhance was not either.
  */
 export const PROMPT_ENHANCER_MODEL = SMALL_JOB_MODEL
+
+/**
+ * The video Enhance button in Studio.
+ *
+ * Locked to Opus 5.5 on 2026-09-28 after a 20-idea rewrite (same Seedance 2.5 instructions the
+ * button uses) and one Seedance 2.5 draft of the same idea from Opus 5.5, GPT-6 Sol, and
+ * Gemini 3.8 Flash. Opus was the rewrite that was locked. At the old 600-token cap it was cut
+ * off on 15 of 20 ideas, so the video route gives it 2,000 tokens.
+ *
+ * Each click costs {@link VIDEO_ENHANCE_CREDIT_COST} credit, taken before the rewrite. Opus is a
+ * paid call on our side. If the rewrite fails, that credit is refunded. Image Enhance stays free
+ * because it still uses {@link PROMPT_ENHANCER_MODEL}.
+ */
+export const VIDEO_PROMPT_ENHANCER_MODEL = 'anthropic/claude-opus-5.5'
+
+/** Credits taken for one video Enhance click. */
+export const VIDEO_ENHANCE_CREDIT_COST = 1
 
 /*
  * ── Jobs deliberately NOT moved ──

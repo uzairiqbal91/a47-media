@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, callOpenRouterVision, GEMINI_FLASH_MODEL } from '@/lib/ai/openrouter'
-import { PROMPT_ENHANCER_MODEL } from '@/lib/ai/text-models'
+import { VIDEO_ENHANCE_CREDIT_COST, VIDEO_PROMPT_ENHANCER_MODEL } from '@/lib/ai/text-models'
+import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { buildKlingEnhanceSystemPrompt } from '@/lib/ai/kling-enhance-prompt'
 import { buildSeedanceEnhanceSystemPrompt } from '@/lib/ai/seedance-enhance-prompt'
 import { AI_VIDEO_MODELS, getModelProvider, getModelAudioDefault, isValidModelId, isHiddenVideoModel, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId } from '@/lib/ai/ai-video-models'
@@ -13,6 +14,45 @@ import { refToken } from '@/lib/ai/seedance-prompt-kit'
 import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 
 export const maxDuration = 60
+
+const INSUFFICIENT_CREDITS_ERROR = 'Insufficient credits'
+
+async function refundVideoEnhanceCredit(
+  serviceClient: Awaited<ReturnType<typeof createServiceClient>>,
+  userId: string,
+  dedupeId: string,
+): Promise<void> {
+  try { // rpc-trycatch-ok: best-effort refund — { error } checked below; try guards a network throw
+    const { error: refundError } = await serviceClient.rpc('refund_credits', {
+      p_publisher_id: userId,
+      p_amount: VIDEO_ENHANCE_CREDIT_COST,
+      p_description: 'Video Enhance refund — rewrite failed — 1 credit',
+      p_related_id: undefined,
+      p_video_gen_id: undefined,
+      p_media_request_id: undefined,
+    })
+    if (refundError) {
+      console.error('[enhance-video] refund failed:', refundError)
+      await reportRefundFailure(serviceClient, {
+        dedupeKey: dedupeId,
+        message: 'Video Enhance refund of 1 credit FAILED',
+        context: { rpc: 'refund_credits', publisherId: userId, amount: VIDEO_ENHANCE_CREDIT_COST, error: refundError.message },
+      })
+    }
+  } catch (refundErr) {
+    console.error('[enhance-video] refund threw:', refundErr)
+    await reportRefundFailure(serviceClient, {
+      dedupeKey: dedupeId,
+      message: 'Video Enhance refund of 1 credit THREW',
+      context: {
+        rpc: 'refund_credits',
+        publisherId: userId,
+        amount: VIDEO_ENHANCE_CREDIT_COST,
+        error: refundErr instanceof Error ? refundErr.message : String(refundErr),
+      },
+    })
+  }
+}
 
 function isValidImageUrl(url: string | undefined, userId: string): boolean {
   return !url || isOwnSupabaseUpload(url, userId)
@@ -123,16 +163,34 @@ export async function POST(request: NextRequest) {
   if (rawPrompt.length > charLimit + 100) {
     return NextResponse.json({ error: 'Prompt too long' }, { status: 400 })
   }
-  if (previewVendorsMustMock()) {
-    return NextResponse.json({ enhancedPrompt: rawPrompt.slice(0, charLimit) })
-  }
-  const inputPrompt = rawPrompt ? await condensePromptIfNeeded(rawPrompt, charLimit) : ''
   if (!isValidImageUrl(ffu, user.id) || !isValidImageUrl(lfu, user.id) || !isValidImageUrl(riu, user.id)
     || !isValidImageUrl(miu, user.id) || klingRefUrls.some(u => !isValidImageUrl(u, user.id))) {
     return NextResponse.json({ error: 'Image URLs must be uploaded through the upload endpoint' }, { status: 400 })
   }
+  if (previewVendorsMustMock()) {
+    return NextResponse.json({ enhancedPrompt: rawPrompt.slice(0, charLimit) })
+  }
+
+  const serviceClient = await createServiceClient()
+  const dedupeId = crypto.randomUUID()
+  const { error: deductError } = await serviceClient.rpc('deduct_credits', {
+    p_publisher_id: user.id,
+    p_amount: VIDEO_ENHANCE_CREDIT_COST,
+    p_description: 'Video Enhance — 1 credit',
+    p_related_id: undefined,
+    p_dedupe_id: dedupeId,
+    p_media_request_id: undefined,
+  })
+  if (deductError) {
+    if (deductError.message?.includes(INSUFFICIENT_CREDITS_ERROR)) {
+      return NextResponse.json({ error: 'Insufficient credits. You need 1 credit.' }, { status: 402 })
+    }
+    console.error('[enhance-video] deduct failed:', deductError)
+    return NextResponse.json({ error: 'Credit deduction failed' }, { status: 500 })
+  }
 
   try {
+    const inputPrompt = rawPrompt ? await condensePromptIfNeeded(rawPrompt, charLimit) : ''
     const systemPrompt = isKlingModel
       ? buildKlingEnhanceSystemPrompt(modelStr, charLimit)
       : isWanModel
@@ -262,20 +320,24 @@ export async function POST(request: NextRequest) {
     }
     let enhanced = await callOpenRouter(systemPrompt, userPrompt, {
       temperature: 0.7,
-      maxTokens: isWanModel || isKlingModel ? 800 : 600,
-      timeout: 25_000,
+      // 600 cut Opus off mid-sentence on 15 of 20 real ideas (2026-09-28). 2,000 leaves room
+      // for its short thinking pass and a finished shot list. Over-long text is condensed below.
+      maxTokens: 2_000,
+      timeout: 45_000,
       tag: 'utility.enhance-video-prompt',
-      model: PROMPT_ENHANCER_MODEL,
+      model: VIDEO_PROMPT_ENHANCER_MODEL,
     })
 
     // Condense if the AI overshot the model's char limit (charLimit hoisted above).
     enhanced = await condensePromptIfNeeded(enhanced.trim(), charLimit)
+    if (!enhanced.trim()) throw new Error('Empty enhance result')
 
-    return NextResponse.json({ enhancedPrompt: enhanced })
+    return NextResponse.json({ enhancedPrompt: enhanced, creditsCharged: VIDEO_ENHANCE_CREDIT_COST })
   } catch (error) {
     console.error('Enhance prompt error:', error)
+    await refundVideoEnhanceCredit(serviceClient, user.id, dedupeId)
     return NextResponse.json(
-      { error: 'Failed to enhance prompt. Please try again.' },
+      { error: 'Failed to enhance prompt. The credit was refunded when possible.' },
       { status: 500 }
     )
   }

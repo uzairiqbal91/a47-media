@@ -153,8 +153,10 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
         if (!sourceIsCreation || draft.prompt.trim()) return
         const motion = await requestAnimateMotionPrompt(url, draft.model ?? 'seedance-2-0')
         if (cancelled) return
-        if (motion) setCreationPrefill({ ...nextPrefill, prompt: motion })
-        else toast.error('Could not suggest motion. Describe what should move, then generate.')
+        if (motion) {
+          setCreationPrefill({ ...nextPrefill, prompt: motion })
+          toast.message('Suggested the motion. That used 1 credit.')
+        } else toast.error('Could not suggest motion. Describe what should move, then generate.')
       })
       .catch(() => {
         if (!cancelled) toast.error(draft.sourceImageId

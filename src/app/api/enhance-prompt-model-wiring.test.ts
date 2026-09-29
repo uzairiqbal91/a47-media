@@ -1,18 +1,22 @@
 import { NextRequest } from 'next/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { SMALL_JOB_MODEL } from '@/lib/ai/text-models'
+import { SMALL_JOB_MODEL, VIDEO_ENHANCE_CREDIT_COST, VIDEO_PROMPT_ENHANCER_MODEL } from '@/lib/ai/text-models'
 
 const mocks = vi.hoisted(() => ({
   callOpenRouter: vi.fn(),
   callOpenRouterVision: vi.fn(),
   needsWebSearch: vi.fn(),
+  rpc: vi.fn(),
 }))
 
 vi.mock('@/lib/supabase/server', () => ({
   createClient: vi.fn(async () => ({
     auth: { getUser: vi.fn(async () => ({ data: { user: { id: 'user-1' } } })) },
   })),
+  createServiceClient: vi.fn(async () => ({ rpc: mocks.rpc })),
 }))
+
+vi.mock('@/lib/ops/report-refund-failure', () => ({ reportRefundFailure: vi.fn() }))
 
 vi.mock('@/lib/ai/openrouter', () => ({
   callOpenRouter: mocks.callOpenRouter,
@@ -30,6 +34,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.callOpenRouter.mockResolvedValue('Enhanced prompt')
   mocks.needsWebSearch.mockResolvedValue(false)
+  mocks.rpc.mockResolvedValue({ error: null })
 })
 
 describe('prompt enhancer model wiring', () => {
@@ -47,18 +52,49 @@ describe('prompt enhancer model wiring', () => {
     )
   })
 
-  it('uses the cheap small-job model and selected video model guidance', async () => {
+  it('uses Opus 5.5 and the selected video model guidance', async () => {
     const response = await enhanceVideoPrompt(new NextRequest('http://localhost/api/ai-videos/enhance-prompt', {
       method: 'POST',
       body: JSON.stringify({ prompt: 'A newsroom', model: 'gemini-omni-flash' }),
     }))
 
     expect(response.status).toBe(200)
+    expect(mocks.rpc).toHaveBeenCalledWith('deduct_credits', expect.objectContaining({
+      p_publisher_id: 'user-1',
+      p_amount: VIDEO_ENHANCE_CREDIT_COST,
+      p_description: 'Video Enhance — 1 credit',
+    }))
     expect(mocks.callOpenRouter).toHaveBeenCalledWith(
       expect.stringContaining('Gemini Omni Flash'),
       expect.any(String),
-      expect.objectContaining({ model: SMALL_JOB_MODEL }),
+      expect.objectContaining({ model: VIDEO_PROMPT_ENHANCER_MODEL, maxTokens: 2_000 }),
     )
+    expect(await response.json()).toMatchObject({ enhancedPrompt: 'Enhanced prompt', creditsCharged: 1 })
+  })
+
+  it('refuses a video Enhance when the account has no credits', async () => {
+    mocks.rpc.mockResolvedValue({ error: { message: 'Insufficient credits' } })
+    const response = await enhanceVideoPrompt(new NextRequest('http://localhost/api/ai-videos/enhance-prompt', {
+      method: 'POST',
+      body: JSON.stringify({ prompt: 'A newsroom', model: 'seedance-2-5' }),
+    }))
+
+    expect(response.status).toBe(402)
+    expect(mocks.callOpenRouter).not.toHaveBeenCalled()
+  })
+
+  it('refunds the credit when the video rewrite fails', async () => {
+    mocks.callOpenRouter.mockRejectedValue(new Error('model down'))
+    const response = await enhanceVideoPrompt(new NextRequest('http://localhost/api/ai-videos/enhance-prompt', {
+      method: 'POST',
+      body: JSON.stringify({ prompt: 'A newsroom', model: 'seedance-2-5' }),
+    }))
+
+    expect(response.status).toBe(500)
+    expect(mocks.rpc).toHaveBeenCalledWith('refund_credits', expect.objectContaining({
+      p_publisher_id: 'user-1',
+      p_amount: VIDEO_ENHANCE_CREDIT_COST,
+    }))
   })
 
   it('writes a Seedance motion starter when a first frame is attached and the prompt is empty', async () => {
@@ -78,11 +114,11 @@ describe('prompt enhancer model wiring', () => {
     }))
 
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ enhancedPrompt: 'Slow push in. Dust drifts across the arch.' })
+    expect(await response.json()).toEqual({ enhancedPrompt: 'Slow push in. Dust drifts across the arch.', creditsCharged: 1 })
     expect(mocks.callOpenRouter).toHaveBeenCalledWith(
       expect.stringContaining('IMAGE-TO-VIDEO'),
       expect.stringContaining('motion-only starter'),
-      expect.objectContaining({ model: SMALL_JOB_MODEL }),
+      expect.objectContaining({ model: VIDEO_PROMPT_ENHANCER_MODEL }),
     )
   })
 
@@ -96,7 +132,7 @@ describe('prompt enhancer model wiring', () => {
     expect(mocks.callOpenRouter).not.toHaveBeenCalled()
   })
 
-  it('keeps long-prompt condensation on the cheap model too', async () => {
+  it('condenses an over-long prompt on the cheap model, then rewrites with Opus', async () => {
     const response = await enhanceVideoPrompt(new NextRequest('http://localhost/api/ai-videos/enhance-prompt', {
       method: 'POST',
       body: JSON.stringify({ prompt: 'A'.repeat(2_600), model: 'kling-3-0' }),
@@ -104,8 +140,7 @@ describe('prompt enhancer model wiring', () => {
 
     expect(response.status).toBe(200)
     expect(mocks.callOpenRouter).toHaveBeenCalledTimes(2)
-    for (const call of mocks.callOpenRouter.mock.calls) {
-      expect(call[2]).toEqual(expect.objectContaining({ model: SMALL_JOB_MODEL }))
-    }
+    expect(mocks.callOpenRouter.mock.calls[0][2]).toEqual(expect.objectContaining({ model: SMALL_JOB_MODEL, tag: 'utility.condense-prompt' }))
+    expect(mocks.callOpenRouter.mock.calls[1][2]).toEqual(expect.objectContaining({ model: VIDEO_PROMPT_ENHANCER_MODEL, tag: 'utility.enhance-video-prompt' }))
   })
 })
