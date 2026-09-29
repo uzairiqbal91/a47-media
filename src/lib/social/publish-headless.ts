@@ -332,6 +332,7 @@ export type PreparePublishResult = PreparedPublish | PublishHeadlessFailure
  */
 const PAINTED_SLIDE_PUBLISH_HOLDS: ReadonlyArray<{ code: string; message: string }> = [
   { code: 'painted_person_without_source', message: 'One slide was painted as a photo of a person with no real photo behind it — have a look before it publishes.' },
+  { code: 'painted_artwork_reads_as_photo', message: 'One slide was meant to be painted artwork, not a photo, but it looks like a real photograph — have a look before it publishes.' },
   { code: 'painted_text_mismatch', message: 'The words painted on one slide do not match its copy — have a look before it publishes.' },
   { code: 'style_text_only_slide', message: 'One slide came out as text only where the style shows a picture — have a look before it publishes.' },
   { code: 'word_check_unavailable', message: 'The words painted on one slide could not be checked against its copy — have a look before it publishes.' },

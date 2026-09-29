@@ -6,6 +6,8 @@ import {
   type CarouselReferenceSlideClass,
 } from '@/lib/content/carousel-style-profile'
 import type { CarouselAiReferenceMode } from '@/lib/content/carousel-ai-models'
+import { DEFAULT_CAROUSEL_LOGO_BOX } from '@/lib/content/carousel-safe-areas'
+import type { NormalizedBox } from '@/lib/content/carousel-photo-window-geometry'
 
 export type CarouselReferenceRole = 'layout' | 'style' | 'content' | 'logo'
 
@@ -38,6 +40,34 @@ export interface CarouselReferenceManifest {
    * painting and the LOGO reference is NOT sent (a painted logo can be re-lettered or moved).
    */
   logoStamped?: boolean
+  /** Where the painted logo goes on this slide, read from its own STYLE reference (`withStyleLogoPlacement`). */
+  logo?: CarouselManifestLogo
+}
+
+
+/**
+ * Staging, 29 Sep (Torchlight 10, Design 3) — where a painted slide's logo goes:
+ *  - `style_mark`: this slide's STYLE reference shows a publisher's mark (its layout's `logoSlot`),
+ *    so the logo goes there, at about that size;
+ *  - `corner`: none of the references this piece is painted from shows a mark, so the logo stays a
+ *    small corner mark on every slide;
+ *  - `none`: the piece's references show a mark, but not this slide's, so the slide has no logo.
+ */
+export type CarouselManifestLogo =
+  | { placement: 'style_mark'; box: NormalizedBox }
+  | { placement: 'corner'; box: NormalizedBox }
+  | { placement: 'none' }
+
+/**
+ * Review, round 2 — does this slide carry the brand's mark at all? A slide whose own style reference
+ * shows none (`logo.placement === 'none'`) does not: its safe-area contract has no brand-mark region, so
+ * no word there is waved through as the brand's.
+ */
+export function slideShowsBrandMark(
+  theme: { brandMarkUrl?: string },
+  manifest: Pick<CarouselReferenceManifest, 'logo'> | undefined,
+): boolean {
+  return Boolean(theme.brandMarkUrl?.trim()) && manifest?.logo?.placement !== 'none'
 }
 
 /** ENG-803 — the logo is stamped after painting when the brand has a mark AND a placement setting. */
@@ -137,6 +167,47 @@ export function buildRawCarouselReferenceManifests(params: {
   })
 }
 
+/**
+ * Staging, 29 Sep (Torchlight 10, Design 3 "Full-Bleed Hero") — the painted logo follows each slide's
+ * OWN STYLE reference. Every raw manifest carried the LOGO and the prompt said nothing of where or how
+ * big, so the painter set the workspace's torch mark large and centred between photo and headline on
+ * all four slides (and shrank each photo window to make room), where the set shows a small masthead on
+ * its cover only. Now, when the brand has a mark it has not placed itself (no `logo_placement`: that
+ * setting still wins, stamped on every slide, ENG-803):
+ *  - a slide whose routed STYLE reference shows a publisher's mark (its layout's `logoSlot`) keeps the
+ *    LOGO, placed there at about that size;
+ *  - a slide whose reference shows none, in a piece whose references show one, gets no LOGO;
+ *  - a piece none of whose ROUTED references shows a mark keeps the LOGO on every slide as a small
+ *    corner mark — decided per piece, never per set (review, round 1): a mark only on a reference this
+ *    piece does not use must not take the logo off every slide. A piece never ends with no logo.
+ * A profile that measured no layouts (an operator's attached reference) is left exactly as it was, and
+ * so is a slide routed to a reference that was never measured.
+ */
+export function withStyleLogoPlacement(
+  manifests: CarouselReferenceManifest[],
+  input: Pick<CarouselRenderInput, 'styleProfile' | 'theme'>,
+): CarouselReferenceManifest[] {
+  const profile = input.styleProfile
+  if (!profile || !input.theme.brandMarkUrl?.trim()) return manifests
+  if (!profile.referenceSequence.some((entry) => entry.layout)) return manifests
+  const ownLayout = (manifest: CarouselReferenceManifest) => {
+    const own = manifest.entries.find((entry) => (entry.role === 'style' || entry.role === 'layout') && !entry.deckAnchor)
+    return own?.position === undefined ? undefined : profile.referenceSequence.find((entry) => entry.position === own.position)?.layout
+  }
+  // The references THIS piece is painted from: a mark elsewhere in the set does not count.
+  const pieceShowsMark = manifests.some((manifest) => ownLayout(manifest)?.logoSlot)
+  return manifests.map((manifest) => {
+    if (manifest.logoStamped || !manifest.entries.some((entry) => entry.role === 'logo')) return manifest
+    if (!pieceShowsMark) return { ...manifest, logo: { placement: 'corner', box: { ...DEFAULT_CAROUSEL_LOGO_BOX } } }
+    const layout = ownLayout(manifest)
+    // Routed to no reference, or to one never measured: nothing is known of its mark, as before.
+    if (!layout) return manifest
+    const slot = layout.logoSlot
+    if (slot) return { ...manifest, logo: { placement: 'style_mark', box: slot.box } }
+    return { ...manifest, entries: manifest.entries.filter((entry) => entry.role !== 'logo'), logo: { placement: 'none' } }
+  })
+}
+
 function slideClassForRole(role: string | undefined): CarouselReferenceSlideClass | undefined {
   if (role === 'cover') return 'cover'
   if (role === 'close_cta') return 'closing'
@@ -161,7 +232,10 @@ export function carouselBrandIsolationReasonCodes(
       ? ['workspace_logo_stamped']
       : hasWorkspaceLogo
         ? ['workspace_logo_fidelity_review_required']
-        : ['workspace_logo_missing']),
+        // The slide's own STYLE reference shows no mark: left off on purpose, not missing.
+        : manifest.logo?.placement === 'none'
+          ? ['workspace_logo_omitted_by_style']
+          : ['workspace_logo_missing']),
   ]
 }
 
@@ -359,6 +433,7 @@ export function sanitizeCarouselReferenceManifest(manifest: CarouselReferenceMan
     version: manifest.version,
     slide_position: manifest.slidePosition,
     ...(manifest.logoStamped ? { logo_stamped: true } : {}),
+    ...(manifest.logo ? { logo_placement: manifest.logo.placement } : {}),
     entries: manifest.entries.map((entry, index) => ({
       index,
       role: entry.role,

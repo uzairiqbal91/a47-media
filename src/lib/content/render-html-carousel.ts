@@ -152,7 +152,8 @@ import {
   type PhotoDeskRecord,
 } from '@/lib/content/carousel-photo-desk'
 import { runPhotoDeskSearch } from '@/lib/content/carousel-photo-desk-search'
-import { photoWindowSizes } from '@/lib/content/carousel-photo-spots'
+import { carouselSetHasPhotoSpot, photoWindowSizes } from '@/lib/content/carousel-photo-spots'
+import { readRoutedPhotoSpots } from '@/lib/content/carousel-photo-window-render'
 import { resolveSourceImageUrls, type ResolvedSourceImage } from '@/lib/content/source-image'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import { normalizeSources } from '@/lib/content/sources'
@@ -1904,6 +1905,23 @@ export async function loadHtmlCarouselContext(
       // Warming is an optimisation: a routing error here leaves the painter to prepare its own.
       .catch(() => {})
   }
+  // Staging, 29 Sep (review round 1) — the painted path's photo spots, read off the routed references'
+  // PIXELS once (run on through a photo's dark tail to its flat panel, never under the body copy), and
+  // carried on the profile this render hands on: the photo desk sizes its windows from the very spots
+  // the painter keys and fills. Started now, so the downloads overlap the photo search; a reference
+  // that cannot be fetched keeps its analysed spots, for the desk and the painter alike.
+  const spotReadingPromise = options.photoDesk === true && !illustrationsOnly && painterAdHocStyleUrls.length === 0 && carouselSetHasPhotoSpot(styleProfile)
+    ? (async () => {
+        const styleUrls = (await earlyPainterStyleUrls)
+          ?? await loadSelectedStyleReferenceUrls(styleReferenceAssetIds, serviceClient).catch(() => [] as string[])
+        return readRoutedPhotoSpots({
+          input: { runId, contentOutputId: contentOutput.id, width: CAROUSEL_RENDER_WIDTH, height: CAROUSEL_RENDER_HEIGHT, theme, styleProfile, slides: slideDrafts },
+          styleUrls,
+          // The painter's references are already being prepared: their bytes are reused.
+          ...(referencePrewarm ? { prewarm: referencePrewarm } : {}),
+        })
+      })().catch(() => undefined)
+    : undefined
   const primaryImageUrl = text(news.image_scrape_url)
   const articleTitle = text(news.title) || slideDrafts[0]?.headline || 'News update'
   const subjectInput = {
@@ -2100,9 +2118,12 @@ export async function loadHtmlCarouselContext(
   // instead of leaving them blank"): every picture slide on a photo ask, and on any other deck each
   // slide whose style reference shows a photograph. No photo passes → the set's picture as artwork.
   const photoAsk = carouselPhotoAsk({ photoPolicy, noIllustrations, operatorPhotoCount: operatorPhotoRows.length })
+  const spotReading = spotReadingPromise ? await spotReadingPromise : undefined
+  // The profile the desk sizes from and the painter renders with: the same photo spots in both.
+  const paintedStyleProfile = spotReading?.profile ?? styleProfile
   const deskWindows = options.photoDesk === true && !illustrationsOnly
     ? photoWindowSizes({
-        input: { runId, contentOutputId: contentOutput.id, width: CAROUSEL_RENDER_WIDTH, height: CAROUSEL_RENDER_HEIGHT, theme, styleProfile, slides: slideDrafts },
+        input: { runId, contentOutputId: contentOutput.id, width: CAROUSEL_RENDER_WIDTH, height: CAROUSEL_RENDER_HEIGHT, theme, styleProfile: paintedStyleProfile, slides: slideDrafts },
         styleCount: painterAdHocStyleUrls.length || styleReferenceAssetIds.length,
       })
     : undefined
@@ -2611,6 +2632,7 @@ export async function loadHtmlCarouselContext(
             scope: photoAsk ? 'photo_ask' as const : 'photo_spots' as const,
             desk_slides: [...deskPositions].sort((a, b) => a - b),
             windows: Object.fromEntries([...(deskWindows ?? new Map())].map(([position, size]) => [String(position), size])),
+            ...(spotReading?.record ? { spot_reading: spotReading.record } : {}),
             candidates: photoDesk.candidates.length,
             measured: photoDesk.measured.size,
             searched_for: photoDesk.searchedFor,
@@ -2636,7 +2658,7 @@ export async function loadHtmlCarouselContext(
       width: CAROUSEL_RENDER_WIDTH,
       height: CAROUSEL_RENDER_HEIGHT,
       theme,
-      styleProfile,
+      styleProfile: paintedStyleProfile,
       referenceLed: adHocReferences.length > 0,
       ...lessonsField(await visualLessonsPromise),
       slides,

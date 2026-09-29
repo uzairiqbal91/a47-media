@@ -451,6 +451,34 @@ export const carouselReferenceLayoutSchema = z.object({
     box: carouselNormalizedBoxSchema,
     overlayRoles: z.array(z.string().max(32)).max(8).default([]),
     fade: z.enum(['top', 'bottom']).optional(),
+    /**
+     * Review, round 2 — a dark gradient the reference lays OVER its photo toward the slide's own edge
+     * (copy on the photo), drawn in code: not a fade into a panel. `extent` is the share of the spot's
+     * height it covers from that edge; it reaches `opacity` at the edge, in `color` (black by default).
+     * Review, round 3 — one per edge the photo touches: a full-bleed photo can carry a masthead's
+     * scrim at its top AND a headline's at its foot.
+     */
+    scrims: z.array(z.object({
+      side: z.enum(['top', 'bottom']),
+      extent: z.number().min(0).max(1),
+      opacity: z.number().min(0).max(1),
+      color: z.string().max(16).optional(),
+    })).max(2).optional(),
+    /**
+     * Staging, 29 Sep — the spot as the routed reference's PIXELS showed it, read once per render
+     * before the photo desk sizes its windows (`withPixelReadPhotoSpots`), so the desk measures and the
+     * painter fills the same spot. What the analysis gave, and what the reading changed. Never stored.
+     */
+    pixelReading: z.object({
+      analysedBox: carouselNormalizedBoxSchema,
+      runOn: z.number().min(0).max(1),
+      stoppedAt: z.enum(['flat_panel', 'copy']).optional(),
+      /**
+       * Review, round 3 — the side the pixels measured a fade on. It adds that side to the analysis's
+       * `fade` (or confirms it), never replaces it: a mid-slide spot can fade at its top and its foot.
+       */
+      fade: z.enum(['top', 'bottom']).optional(),
+    }).optional(),
   })).max(4).optional(),
   headlineSlot: textSlotContractSchema.optional(),
   /** Element-local evidence only. A badge or logo accent must not imply coloured headline text. */

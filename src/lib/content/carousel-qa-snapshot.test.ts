@@ -660,6 +660,17 @@ describe('ENG-889 — the painted slides a reviewer must look at, by name', () =
     )
     expect(paintedSlideReviewNote({ styleTextOnly: [1], paintedTextMismatch: [] })).toBe('Slide 1 came out text-only where the style set shows a picture.')
     expect(paintedSlideReviewNote({ styleTextOnly: [], paintedTextMismatch: [] })).toBeUndefined()
+    // Staging, 29 Sep — artwork that looks like a real photograph is named too.
+    expect(paintedSlideReviewNote({ styleTextOnly: [], paintedTextMismatch: [], artworkReadsAsPhoto: [3] })).toBe(
+      'Slide 3 was meant to be painted artwork, not a photo, but it looks like a real photograph; replace or approve knowingly.',
+    )
+    // Item 16 — a slide that repeats the cover's picture subject.
+    expect(paintedSlideReviewNote({ styleTextOnly: [], paintedTextMismatch: [], repeatsCoverSubject: [2, 6] })).toBe(
+      'Slides 2 and 6 repeat the cover\'s picture subject; retry them for a picture of their own.',
+    )
+    expect(paintedSlideReviewNote({ styleTextOnly: [], paintedTextMismatch: [], artworkReadsAsPhoto: [4, 2] })).toBe(
+      'Slides 2 and 4 were meant to be painted artwork, not a photo, but they look like real photographs; replace or approve knowingly.',
+    )
   })
 
   it('the no-real-photo note reads as it did', () => {

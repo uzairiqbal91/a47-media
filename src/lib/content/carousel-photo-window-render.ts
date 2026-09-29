@@ -20,10 +20,14 @@ import {
 } from '@/lib/content/carousel-photo-treatment'
 import {
   carouselSetHasPhotoSpot,
+  photoSpotOverlayRoles,
   referencePhotoSpots,
   type CarouselPhotoSpot,
 } from '@/lib/content/carousel-photo-spots'
-import type { CarouselStyleProfile } from '@/lib/content/carousel-style-profile'
+import type { ReferenceSlideAnalysis } from '@/lib/content/eval/carousel-reference-analysis'
+import type { CarouselReferenceLayout, CarouselStyleProfile } from '@/lib/content/carousel-style-profile'
+import { bodyPanelPadding } from '@/lib/content/compile-carousel-reference-layout'
+import { buildRawCarouselReferenceManifests, type CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
 import {
   buildPhotoWindowBlock,
   choosePhotoWindowKey,
@@ -31,7 +35,9 @@ import {
   detectPhotoWindows,
   hardCompositePhoto,
   otherPhotoWindowKey,
+  PHOTO_DESK_ARTWORK_CLOSING_NOTE,
   PHOTO_DESK_ARTWORK_RULE,
+  PHOTO_REDRAW_CLOSING_NOTE,
   PHOTO_REDRAW_CONTENT_AUTHORITY,
   PHOTO_REDRAW_OUTPUT_RULE,
   PHOTO_REDRAW_RULE,
@@ -40,16 +46,17 @@ import {
   photoWindowGate,
   prekeyReference,
   providerWindowBox,
+  readReferencePhotoSpot,
   slideWindowBox,
   type PhotoWindowDetection,
   type PhotoWindowGateReason,
   type PhotoWindowKey,
   type PixelBox,
 } from '@/lib/content/carousel-photo-window'
-import type { CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
 import { dataImagePayload } from '@/lib/content/data-image-payload'
 import type { CarouselImageAnalysis } from '@/lib/content/carousel-image-matcher'
 import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
+import type { NormalizedBox } from '@/lib/content/carousel-photo-window-geometry'
 
 /**
  * ENG-891 — the painted renderer's side of the photo window: which slides get a window, the
@@ -184,11 +191,17 @@ export function isShareAlikePhoto(slide: Pick<CarouselRenderSlide, 'asset'>): bo
 const isGradientRole = (role: string) => /gradient|fade|scrim|vignette/i.test(role)
 
 /**
- * The fade the compositor draws over a window: the reference's measured fade, else a darkening one
- * from the bottom where STYLE lays a gradient over its photo — the painter was told to paint none.
+ * The fades the compositor draws over a window: the reference's fade into its panel, per side — the
+ * analysis's and the one the pixels measured (review, round 3: a mid-slide spot can fade at its top
+ * AND its foot; the pixel reading adds or confirms the side it read, never replaces the other) — else,
+ * for a spot with no fade and no scrim, a darkening one from the bottom where STYLE lays a gradient over
+ * its photo (the painter was told to paint none). A spot with a scrim has its gradient drawn as that
+ * scrim (review, round 2), never twice.
  */
-export function photoSpotFade(spot: CarouselPhotoSpot): CarouselPhotoSpot['fade'] {
-  return spot.fade ?? (spot.overlayRoles.some(isGradientRole) ? 'bottom' : undefined)
+export function photoSpotFades(spot: CarouselPhotoSpot): Array<'top' | 'bottom'> {
+  const sides = Array.from(new Set([spot.fade, spot.pixelReading?.fade].filter((side): side is 'top' | 'bottom' => Boolean(side))))
+  if (sides.length) return sides
+  return !spot.scrims?.length && spot.overlayRoles.some(isGradientRole) ? ['bottom'] : []
 }
 
 /** The operator's own photo (`resolveOperatorAsset` in render-html-carousel): never redrawn, never dropped. */
@@ -348,6 +361,20 @@ export async function describePhotoSpotReferences(params: {
 /** The face mask is local and quick: it always gets at least this long. */
 const REFERENCE_MASK_MIN_MS = 5_000
 
+/** The first of these to resolve with bytes; null once every one has settled without any. Never rejects. */
+function firstBytes<T>(pending: Array<Promise<T | null>>): Promise<T | null> {
+  return new Promise((resolve) => {
+    let left = pending.length
+    if (left === 0) resolve(null)
+    for (const promise of pending) {
+      promise
+        .then((value) => { if (value) resolve(value) })
+        .catch(() => {})
+        .finally(() => { if (--left === 0) resolve(null) })
+    }
+  })
+}
+
 /** `promise`, or null once `ms` has passed (or when it rejects). */
 async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -389,11 +416,188 @@ export interface PreparedPhotoWindow {
   manifest: CarouselReferenceManifest
 }
 
+/** A decoded reference: raw pixels, as `readReferencePhotoSpot` reads them. */
+type DecodedReference = { data: Buffer; width: number; height: number; channels: number }
+/**
+ * Copy counts against a spot's run-on when it reaches into this share of the spot along that edge, or
+ * lies beyond it (review, round 2: body copy starting 1–2% INSIDE the analysed spot set no limit).
+ */
+const COPY_EDGE_BAND = 0.25
+
+/**
+ * Review, rounds 1 and 2 — how far the layout lets a spot's photo run on, on each side: below a photo
+ * at the top, the top of any body copy that reaches into the spot's lower quarter or lies below it,
+ * less its panel padding (the reconciled body panel's top, `compileLayout`), or that reconciled panel's
+ * own top; above a photo at the foot, the same the other way. The layout's slots and the analysis's
+ * own body boxes both count. Copy over the photo's middle (text set on the photo) is not a limit.
+ */
+export function photoSpotCopyLimits(
+  spot: NormalizedBox,
+  layout: CarouselReferenceLayout | undefined,
+  components?: ReferenceSlideAnalysis['components'],
+): { bottom?: number; top?: number } {
+  const spotBottom = spot.y + spot.height
+  // A slot the reference forbids is a placeholder box (a 2% square at the corner), not copy.
+  const slots = [layout?.bodySlot, layout?.secondaryBodySlot].filter((slot): slot is NonNullable<typeof slot> => Boolean(slot) && slot!.presence !== 'forbidden')
+  const copy: Array<{ box: NormalizedBox; sizePx?: number }> = [
+    ...slots.map((slot) => ({ box: slot.box, sizePx: slot.typography?.sizePx })),
+    ...(components ?? []).filter((component) => component.role === 'body').map((component) => ({ box: component.box })),
+  ]
+  const panel = layout?.backgroundTreatment
+  const lowerBand = spotBottom - COPY_EDGE_BAND * spot.height
+  const upperBand = spot.y + COPY_EDGE_BAND * spot.height
+  const below = [
+    ...copy.filter((entry) => entry.box.y >= lowerBand).map((entry) => entry.box.y - bodyPanelPadding(entry.sizePx)),
+    ...(panel?.type === 'solid_panel' && panel.source === 'reconciled' && panel.box && panel.box.y >= lowerBand ? [panel.box.y] : []),
+  ]
+  const above = copy
+    .filter((entry) => entry.box.y + entry.box.height <= upperBand)
+    .map((entry) => entry.box.y + entry.box.height + bodyPanelPadding(entry.sizePx))
+  return {
+    ...(below.length ? { bottom: Math.max(spotBottom, Math.min(...below)) } : {}),
+    ...(above.length ? { top: Math.min(spot.y, Math.max(...above)) } : {}),
+  }
+}
+
+/**
+ * Staging, 29 Sep — the profile's photo spots as the routed references' PIXELS show them
+ * (`readReferencePhotoSpot`): run on through the photo's dark tail to where the flat panel begins,
+ * never past the layout's copy (`photoSpotCopyLimits`), with the fade the pixels measured (it wins
+ * over the analysis's), and what the reference sets over the longer spot read again from its analysis.
+ * Review, round 1 (finding 2) — read ONCE per render, before the photo desk sizes its windows, and
+ * written onto the in-memory profile: the desk measures and the painter fills the same spot. Each
+ * changed spot carries `pixelReading` (what the analysis gave). A position with no image, or a spot
+ * already read, is left as it is.
+ */
+export function withPixelReadPhotoSpots(
+  profile: CarouselStyleProfile,
+  images: Map<number, DecodedReference>,
+): { profile: CarouselStyleProfile; changes: Array<Record<string, unknown>> } {
+  const round = (value: number) => Math.round(value * 1000) / 1000
+  const changes: Array<Record<string, unknown>> = []
+  const referenceSequence = profile.referenceSequence.map((entry) => {
+    const image = images.get(entry.position)
+    const layout = entry.layout
+    if (!image || !layout?.photoSpots?.length) return entry
+    const components = profile.referenceAnalysis?.slides.find((slide) => slide.position === entry.position && slide.status === 'analysed')?.components
+    let changed = false
+    const photoSpots = layout.photoSpots.map((spot, index) => {
+      if (spot.pixelReading) return spot
+      const reading = readReferencePhotoSpot(image, spot.box, { limits: photoSpotCopyLimits(spot.box, layout, components) })
+      const ranOn = reading.runOn > 0
+      // Review, round 3 — the pixels read ONE side (the spot's inner edge): their fade adds that side
+      // to the analysis's, or confirms it. It never takes away a fade the analysis gave another side.
+      const addsFade = Boolean(reading.fade && reading.fade !== spot.fade)
+      if (!ranOn && !addsFade) return spot
+      changed = true
+      changes.push({
+        position: entry.position,
+        spot: index,
+        ...(ranOn ? { run_on: round(reading.runOn), from: round(spot.box.y + spot.box.height), to: round(reading.box.y + reading.box.height), stopped_at: reading.stoppedAt } : {}),
+        ...(addsFade ? { fade: { analysis: spot.fade ?? null, pixels: reading.fade } } : {}),
+      })
+      const overlayRoles = ranOn && components
+        ? Array.from(new Set([...spot.overlayRoles, ...photoSpotOverlayRoles(reading.box, components)])).slice(0, 8)
+        : spot.overlayRoles
+      // Everything else the analysis gave (its fade, its scrims) rides along.
+      return {
+        ...spot,
+        box: ranOn ? reading.box : spot.box,
+        overlayRoles,
+        pixelReading: {
+          analysedBox: spot.box,
+          runOn: round(reading.runOn),
+          ...(ranOn && reading.stoppedAt ? { stoppedAt: reading.stoppedAt } : {}),
+          ...(reading.fade ? { fade: reading.fade } : {}),
+        },
+      }
+    })
+    return changed ? { ...entry, layout: { ...layout, photoSpots } } : entry
+  })
+  return { profile: changes.length ? { ...profile, referenceSequence } : profile, changes }
+}
+
+/** Downloading one routed reference for its pixel reading gets at most this long. */
+export const PHOTO_SPOT_READING_TIMEOUT_MS = 8_000
+/** A reference is read at most this wide: the reading is in shares of the slide, so detail past it buys nothing. */
+export const PHOTO_SPOT_READING_WIDTH = 1080
+
+/**
+ * A reference's bytes decoded for the pixel reading (review, round 2): oriented and brought down to at
+ * most `PHOTO_SPOT_READING_WIDTH` wide before any raw buffer exists (sharp shrinks a JPEG on load), so a
+ * 6000x7500 upload is never ~135 MB of raw pixels. Null when unreadable.
+ */
+export async function decodeReferenceForReading(bytes: Buffer): Promise<DecodedReference | null> {
+  // Review, round 3 — always three sRGB channels: the reading and its medians index R, G, B per pixel,
+  // and a greyscale JPEG decodes to one.
+  const decoded = await sharp(bytes)
+    .rotate()
+    .resize({ width: PHOTO_SPOT_READING_WIDTH, withoutEnlargement: true })
+    .removeAlpha()
+    .toColourspace('srgb')
+    .raw()
+    .toBuffer({ resolveWithObject: true })
+    .catch(() => null)
+  if (!decoded || decoded.info.channels !== 3) return null
+  return { data: decoded.data, width: decoded.info.width, height: decoded.info.height, channels: 3 }
+}
+
+/**
+ * The routed STYLE references with a photo spot, read (`withPixelReadPhotoSpots`) — the context load
+ * calls this before the photo desk sizes its windows. Routing is the raw painter's
+ * (`buildRawCarouselReferenceManifests`, as `photoWindowSizes` routes). Each reference's bytes come
+ * from the render's warm-up when it has them ready (review, round 2), else they are downloaded; either
+ * way they are read downscaled (`decodeReferenceForReading`). A reference that cannot be had in time
+ * keeps its analysed spots, for the desk and the painter alike. Never throws.
+ */
+export async function readRoutedPhotoSpots(params: {
+  input: CarouselRenderInput
+  styleUrls: string[]
+  timeoutMs?: number
+  /** The render's reference warm-up (`createReferencePrewarm`): its prepared bytes are reused. */
+  prewarm?: ReferencePrewarm
+}): Promise<{ profile: CarouselStyleProfile | undefined; record?: Record<string, unknown> }> {
+  const profile = params.input.styleProfile
+  if (!profile || !carouselSetHasPhotoSpot(profile) || params.styleUrls.length === 0) return { profile }
+  const manifests = buildRawCarouselReferenceManifests({ input: params.input, styleReferences: params.styleUrls.map((url) => ({ url })) })
+  const positions = Array.from(new Set(manifests.flatMap((manifest) => manifest.entries
+    .filter((entry) => entry.role === 'style' && entry.position !== undefined && referencePhotoSpots(profile, entry.position).length > 0)
+    .map((entry) => entry.position!))))
+  const images = new Map<number, DecodedReference>()
+  const sources = new Map<number, 'prewarm' | 'download'>()
+  await Promise.all(positions.map(async (position) => {
+    const url = params.styleUrls[position - 1]
+    if (!url) return
+    // Review, round 3 — the warm-up settles only after its face scan AND description: its bytes race a
+    // download started at once, and whichever arrives first is read. Nothing waits on one, then the other.
+    const warmed = params.prewarm?.take(url, 'style', true)
+    const got = await withTimeout(firstBytes<{ base64: string; from: 'prewarm' | 'download' }>([
+      ...(warmed ? [warmed.then((prepared) => (prepared?.image?.base64 ? { base64: prepared.image.base64, from: 'prewarm' as const } : null))] : []),
+      downloadImageAsBase64(url).then((downloaded) => (downloaded?.base64 ? { base64: downloaded.base64, from: 'download' as const } : null)),
+    ]), params.timeoutMs ?? PHOTO_SPOT_READING_TIMEOUT_MS)
+    const base64 = got?.base64
+    if (got) sources.set(position, got.from)
+    const decoded = base64 ? await decodeReferenceForReading(Buffer.from(base64, 'base64')) : null
+    if (decoded) images.set(position, decoded)
+  }))
+  const read = withPixelReadPhotoSpots(profile, images)
+  return {
+    profile: read.profile,
+    record: {
+      read: positions.filter((position) => images.has(position)),
+      unread: positions.filter((position) => !images.has(position)),
+      from: Object.fromEntries([...sources].map(([position, source]) => [String(position), source])),
+      ...(read.changes.length ? { changes: read.changes } : {}),
+    },
+  }
+}
+
 /**
  * The pre-keyed STYLE reference for one window slide: its photo spot(s) filled with the key, served
  * to the painter with the ORIGINAL reference's description (the style is the same; the window
  * block explains the key) and its face masking already applied. Null when the reference could not
- * be read.
+ * be read. The plan's spots were read off the reference's pixels once, before the desk sized them
+ * (`readRoutedPhotoSpots`): both keys' preparations key the same spots, with nothing decoded again.
  */
 export async function preparePhotoWindow(params: {
   slidePosition: number
@@ -402,12 +606,20 @@ export async function preparePhotoWindow(params: {
   reference: DescribedStyleReference | undefined
   /** Force a key (the repaint uses the other one). Absent: chosen against the description palette. */
   key?: PhotoWindowKey
+  /**
+   * The slide's first preparation (the repaint's other key): its key choice is reused, so the
+   * reference is not scanned again for its palette (review, round 1).
+   */
+  first?: Pick<PreparedPhotoWindow, 'key' | 'keySource' | 'keyDistances'>
 }): Promise<PreparedPhotoWindow | null> {
   const { reference, plan } = params
   if (!reference?.image || reference.faceScanFailed || !plan.spots?.length || !plan.styleUrl) return null
   const referenceBytes = Buffer.from(reference.image.base64, 'base64')
   const byDescription = reference.palette.length > 0
-  const choice = choosePhotoWindowKey(byDescription ? reference.palette : await pixelPalette(referenceBytes))
+  const choice = params.first
+    ? { key: params.first.key, distances: params.first.keyDistances }
+    : choosePhotoWindowKey(byDescription ? reference.palette : await pixelPalette(referenceBytes))
+  const keySource = params.first?.keySource ?? (byDescription ? 'style_description' as const : 'reference_pixels' as const)
   const key = params.key ?? choice.key
   const keyed = await prekeyReference(referenceBytes, plan.spots.map((spot) => spot.box), key)
   const prekeyedUrl = `https://photo-window.invalid/slide-${params.slidePosition}-${key}.png`
@@ -434,7 +646,7 @@ export async function preparePhotoWindow(params: {
   }
   return {
     key,
-    keySource: byDescription ? 'style_description' : 'reference_pixels',
+    keySource,
     keyDistances: choice.distances,
     prekeyedUrl,
     prepared,
@@ -483,15 +695,24 @@ export function photoWindowPromptRules(params: {
   }
 }
 
+/** The redraw rules; like the artwork rules, said again after the STYLE descriptions (`closingNote`). */
 export const PHOTO_REDRAW_PROMPT_RULES: CarouselPhotoPromptRules = {
   contentAuthority: PHOTO_REDRAW_CONTENT_AUTHORITY,
   picture: PHOTO_REDRAW_RULE,
   output: PHOTO_REDRAW_OUTPUT_RULE,
+  closingNote: PHOTO_REDRAW_CLOSING_NOTE,
 }
 
-/** The artwork slide's picture rule; with the slide's figure ban (ENG-889), no people at all. */
+/**
+ * The artwork slide's picture rule; with the slide's figure ban (ENG-889), no people at all. The same
+ * on every deck, photo ask or not, and said again after the STYLE description (`closingNote`), whose
+ * treatment line otherwise has the last word (staging, 29 Sep).
+ */
 export function photoArtworkPromptRules(options: { figureBan?: boolean } = {}): CarouselPhotoPromptRules {
-  return { picture: `${noContentPictureRule({ figureBan: options.figureBan })}\n${PHOTO_DESK_ARTWORK_RULE}` }
+  return {
+    picture: `${noContentPictureRule({ figureBan: options.figureBan })}\n${PHOTO_DESK_ARTWORK_RULE}`,
+    closingNote: PHOTO_DESK_ARTWORK_CLOSING_NOTE,
+  }
 }
 
 export interface PhotoWindowCheck {
@@ -526,7 +747,9 @@ export async function checkPhotoWindow(params: {
  */
 export async function photoWindowTreatment(reference: DescribedStyleReference | undefined, spot: CarouselPhotoSpot): Promise<{ treatment: CarouselPhotoTreatment | null; applied: boolean; reason?: string }> {
   if (!reference?.image) return { treatment: null, applied: false, reason: 'reference_unreadable' }
-  const treatment = await measurePhotoTreatment(Buffer.from(reference.image.base64, 'base64'), spot.box, { monochrome: true }).catch(() => null)
+  // Measured on the spot the analysis gave: a pixel-lengthened one takes in the photo's dark tail,
+  // which is no treatment.
+  const treatment = await measurePhotoTreatment(Buffer.from(reference.image.base64, 'base64'), spot.pixelReading?.analysedBox ?? spot.box, { monochrome: true }).catch(() => null)
   if (!treatment || treatment.type === 'none') return { treatment, applied: false }
   if (treatment.type === 'monochrome') return treatment.confidence >= 0.25 ? { treatment, applied: true } : { treatment, applied: false, reason: 'monochrome_low_confidence' }
   const warm = treatment.hue >= 15 && treatment.hue <= 65
@@ -555,7 +778,13 @@ export async function compositeApprovedPhoto(params: {
     painted: data,
     det: params.check.det,
     photos: [treated],
-    fades: params.spots.map(photoSpotFade),
+    fades: params.spots.map(photoSpotFades),
+    // Review, round 3 — a scrim's extent is a share of the ANALYSED spot: drawn over that height in
+    // the slide's pixels, never over a share of the taller window a run-on or the painter made.
+    scrims: params.spots.map((spot) => (spot.scrims ?? []).map((scrim) => ({
+      ...scrim,
+      bandPx: Math.round(scrim.extent * (spot.pixelReading?.analysedBox ?? spot.box).height * params.check.det.height),
+    }))),
   })
   return {
     png: composite.png,
@@ -565,6 +794,7 @@ export async function compositeApprovedPhoto(params: {
       residual_key_px: composite.residualKeyPx,
       residual_tint_px: composite.residualTintPx,
       code_fade: composite.codeFade,
+      code_scrim: composite.codeScrim,
       placed_boxes: composite.placedBoxes,
       edits: [
         ...composite.edits.flat(),
@@ -632,6 +862,7 @@ export function photoWindowAttemptRecord(check: PhotoWindowCheck, attempt: 'firs
       key_measured: window.keyMeasured,
       fade_px: window.fadePx,
       absorbed_px: window.absorbedPx,
+      ...(window.runOnPx ? { run_on_px: window.runOnPx } : {}),
     })),
     stray_key_px: check.det.farStrayPx,
     key_tint_outside_pct: round(check.det.keyTintedOutsidePct),

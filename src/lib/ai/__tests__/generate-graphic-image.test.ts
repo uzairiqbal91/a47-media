@@ -866,6 +866,18 @@ describe('ENG-527 — the style description reaches the model, and only when ask
     expect(sent.indexOf('draw a slide')).toBeLessThan(sent.indexOf('STYLE, DESCRIBED'))
   })
 
+  it('staging 29 Sep — a closing note has the last word, after the description; absent, the prompt is as before', async () => {
+    await generateGraphicImage({ ...withStyleRef, describeStyleReferences: true, closingNote: 'THIS SLIDE\'S PICTURE IS ARTWORK' })
+    const sent = imageGenMock.mock.calls[0][0] as string
+    expect(sent.indexOf('STYLE, DESCRIBED')).toBeGreaterThan(sent.indexOf('draw a slide'))
+    expect(sent.indexOf('THIS SLIDE\'S PICTURE IS ARTWORK')).toBeGreaterThan(sent.indexOf('#E8452C'))
+    expect(sent.endsWith('THIS SLIDE\'S PICTURE IS ARTWORK')).toBe(true)
+    imageGenMock.mockClear()
+    // With no description it still closes the prompt.
+    await generateGraphicImage({ ...withStyleRef, closingNote: 'THE LAST WORD' })
+    expect(imageGenMock.mock.calls[0][0]).toBe('draw a slide\n\nTHE LAST WORD')
+  })
+
   it('describes only style/layout roles, never content or logo', async () => {
     await generateGraphicImage({
       prompt: 'draw a slide',

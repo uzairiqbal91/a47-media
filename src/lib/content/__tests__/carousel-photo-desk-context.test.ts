@@ -19,7 +19,20 @@ const mocks = vi.hoisted(() => ({
   discoverPerplexityVisualSources: vi.fn(),
   fetchUsableSourcePhoto: vi.fn(),
   runPhotoDeskSearch: vi.fn(),
+  styleUrls: vi.fn(async (): Promise<string[]> => []),
+  /** Reference images served by URL (the pixel reading's downloads); anything else is fetched as before. */
+  referenceImages: new Map<string, { base64: string; mime: string }>(),
 }))
+
+vi.mock('@/lib/net/safe-fetch', async (original) => {
+  const actual = await original<typeof import('@/lib/net/safe-fetch')>()
+  return {
+    ...actual,
+    downloadImageAsBase64: (url: string, ...rest: unknown[]) => (mocks.referenceImages.has(url)
+      ? Promise.resolve(mocks.referenceImages.get(url)!)
+      : (actual.downloadImageAsBase64 as (...args: unknown[]) => Promise<unknown>)(url, ...rest)),
+  }
+})
 
 vi.mock('@/lib/ai/generate-graphic-image', async (original) => ({
   ...(await original<typeof import('@/lib/ai/generate-graphic-image')>()),
@@ -38,7 +51,7 @@ let profile: typeof DEFAULT_CAROUSEL_STYLE_PROFILE = PICTURE_PROFILE
 vi.mock('@/lib/content/carousel-style-profile', async (original) => ({
   ...(await original<typeof import('@/lib/content/carousel-style-profile')>()),
   resolveCarouselStyleProfile: async () => profile,
-  loadSelectedStyleReferenceUrls: async () => [],
+  loadSelectedStyleReferenceUrls: () => mocks.styleUrls(),
 }))
 vi.mock('@/lib/brand/workspace-font', async (original) => ({
   ...(await original<typeof import('@/lib/brand/workspace-font')>()),
@@ -152,7 +165,11 @@ beforeEach(async () => {
   }))
 })
 
-afterEach(() => vi.unstubAllEnvs())
+afterEach(() => {
+  vi.unstubAllEnvs()
+  // Every test sets its own brand identity in beforeEach; none leaks into the next.
+  mocks.loadBrandIdentity.mockReset()
+})
 
 describe('ENG-891 — the photo desk in the context load', () => {
   it('places a photo that passed every check (with its record), and leaves a slide nothing passed for to the painter as artwork', async () => {
@@ -329,6 +346,63 @@ describe('ENG-891 — the photo desk in the context load', () => {
       expect(blurry!.input.slides[1].asset.assetType).toBe('real_photo')
     } finally {
       profile = PICTURE_PROFILE
+    }
+  })
+
+  // Staging, 29 Sep (review round 1, finding 2) — the desk sizes its window from the spot the painter
+  // fills: the routed reference's pixels are read once, here, and the profile handed on carries them.
+  it('reads the routed reference\'s photo spot off its pixels once, and the desk and the handed-on profile use that same spot', async () => {
+    const W = 540, H = 675
+    // Design 3's shape: a photo darkening from 0.5 into a flat black panel at 0.69.
+    const raw = Buffer.alloc(W * H * 3)
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const f = y / H
+      const t = f < 0.5 ? 0 : Math.min(1, (f - 0.5) / 0.19)
+      raw.set(f >= 0.69 ? [0, 0, 0] : [60 + ((x * 7 + y * 3) % 170), 50 + ((x * 3 + y * 5) % 150), 40 + ((x + y * 2) % 160)].map((v) => Math.round(v * (1 - t))), (y * W + x) * 3)
+    }
+    const png = await sharp(raw, { raw: { width: W, height: H, channels: 3 } }).png().toBuffer()
+    mocks.referenceImages.set('https://set/1.png', { base64: png.toString('base64'), mime: 'image/png' })
+    mocks.styleUrls.mockResolvedValue(['https://set/1.png', 'https://set/2.png'])
+    const cut = { x: 0, y: 0, width: 1, height: 0.585 }
+    const layout = (photo: boolean) => ({
+      mediaBox: cut,
+      photoSpots: photo ? [{ box: cut, overlayRoles: [] }] : [],
+      bodySlot: { box: { x: 0.05, y: 0.709, width: 0.9, height: 0.22 }, presence: 'required' as const },
+      source: 'reconciled_component_analysis' as const,
+      confidence: 0.9,
+      warnings: [],
+    })
+    profile = {
+      ...PICTURE_PROFILE,
+      referenceKind: 'reference_set',
+      referenceCount: 2,
+      referenceSequence: [
+        { position: 1, archetypeId: PICTURE_PROFILE.slideArchetypes[0].id, slideClass: 'cover', layout: layout(true) },
+        { position: 2, archetypeId: PICTURE_PROFILE.slideArchetypes[1].id, slideClass: 'content', layout: layout(false) },
+      ],
+    } as unknown as typeof profile
+    mocks.loadBrandIdentity.mockResolvedValue({
+      name: 'Test Brand', referenceImageUrls: [], adHocReferenceCount: 0, visualIdentity: { style_reference_asset_ids: ['ref-1', 'ref-2'] },
+      palette: [], colors: null, paletteDirective: 'Navy and white.', lensVoiceBrief: null, logoPlacement: null,
+    })
+    try {
+      const context = await loadHtmlCarouselContext('run-1', fakeClient({}), undefined, { contentAssetModel: 'gpt-image-2.5-flare', photoDesk: true })
+      const spot = context!.input.styleProfile.referenceSequence[0].layout!.photoSpots![0]
+      // Run on from 0.585 through the tail, and never past the body copy's top less its padding.
+      expect(spot.box.height).toBeGreaterThan(0.66)
+      expect(spot.box.height).toBeLessThan(0.709)
+      expect(spot.pixelReading).toMatchObject({ analysedBox: cut })
+      // The desk measured exactly that window (the painter's requested box on the slide).
+      expect(context!.photoDesk!.windows['1']).toEqual({ width: 1080, height: Math.round(spot.box.height * 1350), photoSpot: true })
+      expect(context!.photoDesk).toMatchObject({ spot_reading: { read: [1], unread: [] } })
+      // And the search was sized from it too.
+      const search = mocks.runPhotoDeskSearch.mock.calls[0][0] as { windows: Array<{ width: number; height: number }> }
+      expect(search.windows).toContainEqual({ width: 1080, height: Math.round(spot.box.height * 1350) })
+    } finally {
+      profile = PICTURE_PROFILE
+      mocks.referenceImages.clear()
+      mocks.styleUrls.mockResolvedValue([])
+      mocks.loadBrandIdentity.mockReset()
     }
   })
 })

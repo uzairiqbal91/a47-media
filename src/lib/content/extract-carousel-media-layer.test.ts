@@ -4,15 +4,18 @@ import type { ReferenceSlideAnalysis } from './eval/carousel-reference-analysis'
 
 const mocks = vi.hoisted(() => ({
   callOpenRouterVision: vi.fn(),
+  callOpenRouterVisionWithFinishReason: vi.fn(),
   generateGraphicImage: vi.fn(),
 }))
 vi.mock('@/lib/ai/openrouter', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/lib/ai/openrouter')>(),
   callOpenRouterVision: mocks.callOpenRouterVision,
+  callOpenRouterVisionWithFinishReason: mocks.callOpenRouterVisionWithFinishReason,
 }))
 vi.mock('@/lib/ai/generate-graphic-image', () => ({ generateGraphicImage: mocks.generateGraphicImage }))
 
 import {
+  compareCarouselPictureSubjects,
   probeCarouselSlideMedia,
   probeCarouselSlideMediaAt,
   recoverPrimaryCarouselMediaLayer,
@@ -314,5 +317,78 @@ describe('ENG-889 — probeCarouselSlideMedia: what picture does a whole slide c
     vi.stubEnv('OPENROUTER_API_KEY', '')
     expect(await probeCarouselSlideMediaAt('https://assets.example/style.png')).toMatchObject({ status: 'unavailable' })
     expect(mocks.callOpenRouterVision).not.toHaveBeenCalled()
+  })
+
+  it('staging 29 Sep — says whether a GENERATED picture would pass for a photograph (a photoreal train interior read as generated_illustration)', async () => {
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ mediaType: 'generated_illustration', photoreal: true }))
+    expect(await probeCarouselSlideMedia(await uniform())).toEqual({ status: 'found', mediaType: 'generated_illustration', confidence: 0.9, area: 1, photoreal: true })
+    const [system, , shape] = mocks.callOpenRouterVision.mock.calls[0] as [string, unknown, string]
+    expect(system).toContain('PHOTOREAL: true when a reader would take it for a real photograph')
+    // Review round 1: the template offers both answers, never a literal `true` to copy.
+    expect(shape).toContain('"photoreal":true|false')
+    expect(shape).not.toContain('"photoreal":true,')
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ mediaType: 'generated_illustration', photoreal: false }))
+    expect(await probeCarouselSlideMedia(await uniform())).toMatchObject({ photoreal: false })
+    // A detector that does not say leaves it unknown, never "reads as made".
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ mediaType: 'generated_illustration' }))
+    expect(await probeCarouselSlideMedia(await uniform())).not.toHaveProperty('photoreal')
+    // Review round 2 — `photoreal: null` is unknown too: the rest of the reply still reads, so the
+    // other picture checks still run (it used to fail the whole parse and leave the probe unavailable).
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ mediaType: 'editorial_photo', photoreal: null }))
+    const unknown = await probeCarouselSlideMedia(await uniform())
+    expect(unknown).toEqual({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 1 })
+  })
+
+  it('the layer recovery is not asked whether its picture is photoreal', async () => {
+    mocks.callOpenRouterVision.mockResolvedValue(JSON.stringify({ found: false, box: { x: 0, y: 0, width: 0, height: 0 } }))
+    const clean = await uniform()
+    await recoverPrimaryCarouselMediaLayer({ source: clean, cleanBackground: clean, sourceImageUrl: 'https://assets.example/slide.png', headline: 'A headline', analysis: analysed([]) })
+    expect(mocks.callOpenRouterVision).toHaveBeenCalled()
+    const [system, , shape] = mocks.callOpenRouterVision.mock.calls[0] as [string, unknown, string]
+    expect(system).not.toContain('PHOTOREAL')
+    expect(shape).not.toContain('photoreal')
+  })
+})
+
+describe('staging 29 Sep (item 16) — does a slide repeat the cover\'s picture subject?', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.stubEnv('OPENROUTER_API_KEY', 'test-key')
+  })
+  afterEach(() => vi.unstubAllEnvs())
+
+  const stop = (content: string, finishReason: string | null = 'stop') => ({ content, finishReason })
+
+  it('reads same / different from one call on both slides, and anything else as unavailable, never "different"', async () => {
+    mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop(JSON.stringify({ same_subject: true, subject: 'a factory building' })))
+    expect(await compareCarouselPictureSubjects(await uniform(), await uniform('#223344'))).toEqual({ status: 'same', subject: 'a factory building' })
+    const [system, images] = mocks.callOpenRouterVisionWithFinishReason.mock.calls[0] as [string, Array<{ label?: string }>]
+    expect(system).toContain('Say whether the two pictures show the SAME main subject')
+    expect(images.map((image) => image.label)).toEqual(['Cover:', 'Other slide:'])
+    mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop(JSON.stringify({ same_subject: false, subject: null })))
+    expect(await compareCarouselPictureSubjects(await uniform(), await uniform())).toEqual({ status: 'different' })
+    mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop('they look alike'))
+    expect(await compareCarouselPictureSubjects(await uniform(), await uniform())).toMatchObject({ status: 'unavailable' })
+    vi.stubEnv('OPENROUTER_API_KEY', '')
+    expect(await compareCarouselPictureSubjects(await uniform(), await uniform())).toMatchObject({ status: 'unavailable' })
+    expect(mocks.callOpenRouterVisionWithFinishReason).toHaveBeenCalledTimes(3)
+    expect(mocks.callOpenRouterVision).not.toHaveBeenCalled()
+  })
+
+  it('review round 3 — asks with low reasoning and the face masker\'s budget, and a cut-off reply is unavailable, never a verdict', async () => {
+    // The fragment jsonrepair would close into {"same_subject":true}: a length stop must not pass.
+    mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop('{"same_subject":true,"subj', 'length'))
+    expect(await compareCarouselPictureSubjects(await uniform(), await uniform())).toEqual({
+      status: 'unavailable',
+      reason: 'comparison unfinished (finish_reason=length)',
+    })
+    const options = mocks.callOpenRouterVisionWithFinishReason.mock.calls[0][3] as Record<string, unknown>
+    expect(options).toMatchObject({ maxTokens: 1024, reasoning: { effort: 'low', exclude: true } })
+    // A whole reply with no stop reason is refused too.
+    mocks.callOpenRouterVisionWithFinishReason.mockResolvedValueOnce(stop(JSON.stringify({ same_subject: false, subject: null }), null))
+    expect(await compareCarouselPictureSubjects(await uniform(), await uniform())).toEqual({
+      status: 'unavailable',
+      reason: 'comparison unfinished (finish_reason=missing)',
+    })
   })
 })

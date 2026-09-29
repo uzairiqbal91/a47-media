@@ -14,6 +14,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 
 const mocks = vi.hoisted(() => ({
+  compare: vi.fn(async (..._args: unknown[]): Promise<{ status: 'same' | 'different' | 'unavailable'; subject?: string; reason?: string }> => ({ status: 'different' })),
+  describe: vi.fn(async (..._args: unknown[]) => ({ summary: '', palette: [] as string[], typography: '', composition: '', treatment: '', excludedSubjects: [] as string[] })),
   loadContext: vi.fn(),
   generate: vi.fn(),
   createVariant: vi.fn(),
@@ -56,6 +58,12 @@ vi.mock('@/lib/content/extract-carousel-media-layer', async (original) => ({
   ...(await original<typeof import('@/lib/content/extract-carousel-media-layer')>()),
   probeCarouselSlideMediaAt: (...args: unknown[]) => mocks.probeAt(...args),
   probeCarouselSlideMedia: (...args: unknown[]) => mocks.probe(...args),
+  compareCarouselPictureSubjects: (...args: unknown[]) => mocks.compare(...args),
+}))
+// Item 16 — the cover's picture subject, read once off the anchor: no model call in this file.
+vi.mock('@/lib/ai/describe-style-reference', async (original) => ({
+  ...(await original<typeof import('@/lib/ai/describe-style-reference')>()),
+  describeStyleReference: (...args: unknown[]) => mocks.describe(...args),
 }))
 vi.mock('@/lib/content/generated-figure-check', async (original) => ({
   ...(await original<typeof import('@/lib/content/generated-figure-check')>()),
@@ -68,13 +76,18 @@ vi.mock('@/lib/content/graphic-word-check', async (original) => ({
 
 import { DEFAULT_CAROUSEL_STYLE_PROFILE, type CarouselStyleProfile } from '@/lib/content/carousel-style-profile'
 import {
+  ARTWORK_REPEATS_COVER_SUBJECT_CODE,
   CAROUSEL_COPY_REPAINT_USAGE_TAG,
+  PAINTED_ARTWORK_READS_AS_PHOTO_CODE,
   preferPaint,
   PHOTO_WINDOW_CONTENT_USAGE_TAG,
   PHOTO_WINDOW_REPAINT_USAGE_TAG,
   renderAiReferenceCarouselForRun,
 } from '@/lib/content/render-ai-reference-carousel'
 import { PHOTO_DESK_NO_PHOTO_ARTWORK } from '@/lib/content/carousel-photo-desk'
+import { PHOTO_DESK_ARTWORK_CLOSING_NOTE, PHOTO_REDRAW_CLOSING_NOTE } from '@/lib/content/carousel-photo-window'
+import { NO_PICTURE_CLOSING_NOTE } from '@/lib/content/carousel-ai-reference-prompt'
+import { withPixelReadPhotoSpots } from '@/lib/content/carousel-photo-window-render'
 
 const STYLE_URL = 'https://storage.example/style-set-1.png'
 const LOGO_URL = 'https://storage.example/brand-logo.png'
@@ -140,6 +153,12 @@ function setup(options: {
   operatorAsk?: true
   /** The cover photo's credit (a Commons CC BY-SA photo, say). */
   coverCredit?: string
+  /** The STYLE reference's pixels (default: a two-colour photo on the top 60% over a flat panel). */
+  reference?: Buffer
+  /** More than one style reference: each routed to its own slide. */
+  styleUrls?: string[]
+  /** The brand has a mark and has NOT placed it (no `logo_placement`): the painter places it. */
+  logoUnplaced?: true
 }) {
   const photoData = `data:image/png;base64,${PHOTO.toString('base64')}`
   const slides = [
@@ -159,8 +178,9 @@ function setup(options: {
         : { assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' },
     },
   ] as unknown as CarouselRenderSlide[]
+  const styleUrls = options.styleUrls ?? [STYLE_URL]
   const prepared = {
-    image: { base64: REFERENCE.toString('base64'), mimeType: 'image/png' },
+    image: { base64: (options.reference ?? REFERENCE).toString('base64'), mimeType: 'image/png' },
     trace: { index: 0, label: 'style', host: 'storage.example', status: 'loaded', facesDetected: 0, facesMasked: 0 },
     styleSummary: `STYLE, DESCRIBED — this is what to take from the STYLE reference:\n- Palette: #111111, #ffffff, #b45a3c\n- Typography: heavy serif\n- Composition: picture on top\n- Treatment: ${options.treatment ?? 'photographic, full colour'}`,
   }
@@ -170,12 +190,13 @@ function setup(options: {
       theme: {
         background: '#111111', surface: '#1a1a1a', foreground: '#ffffff', muted: '#888888', accent: '#ff5a1f', headingFont: 'Fraunces', bodyFont: 'Inter', brandName: 'A47',
         ...(options.logo ? { brandMarkUrl: LOGO_URL, logoPlacement: { position: 'top-left', size: 'large' } } : {}),
+        ...(options.logoUnplaced ? { brandMarkUrl: LOGO_URL } : {}),
       },
       styleProfile: options.profile ?? profileWithSpots([SPOT]),
       slides,
     } as unknown as CarouselRenderInput,
     styleReferenceAssetIds: [],
-    adHocStyleReferenceUrls: [STYLE_URL],
+    adHocStyleReferenceUrls: styleUrls,
     // ENG-889 — `personEntities` is the CONFIRMED person (the figure ban); `identityEntities` the
     // photo gate's wider set, which also holds a name the classifier could not rule out.
     subjectRequirements: options.cover === 'photo_named_person'
@@ -192,7 +213,7 @@ function setup(options: {
     photoDesk: { scope: options.noAsk ? 'photo_spots' : 'photo_ask', desk_slides: [1], windows: {}, candidates: 3, measured: 3, web_searches: [], commons: { status: 'completed', queries: [], photos: 1 }, pairs_checked: 3, pairs_passed: 1, duplicate_groups: 0, subject_repeat_penalties: [] },
     referencePrewarm: {
       warm: () => {},
-      take: (url: string) => (url === STYLE_URL ? Promise.resolve(prepared) : undefined),
+      take: (url: string) => (styleUrls.includes(url) ? Promise.resolve(prepared) : undefined),
       snapshot: () => ({ references: 1, startedAt: null, finishedAt: null }),
     },
   })
@@ -667,5 +688,381 @@ describe('ENG-891 — sets with no photo window', () => {
     expect(prompt).not.toContain('TEXT-ONLY SLIDE')
     expect(slides[1].reason_codes).toContain(PHOTO_DESK_NO_PHOTO_ARTWORK)
     expect(completed.qaSnapshot.reasonCodes).toContain(PHOTO_DESK_NO_PHOTO_ARTWORK)
+  })
+})
+
+/**
+ * Staging, 29 Sep — run 3b546bef (Torchlight 10, "A47 social posts · Design 3 Full-Bleed Hero"): the
+ * photo windows covered 36–46% of each slide over a solid black block, the workspace's torch logo
+ * was painted large and centred on every slide, and the artwork slide came out a photoreal train.
+ */
+/** Design 3's shape: a textured photo darkening from 0.5 into a flat black panel at 0.69. */
+const FADING_REFERENCE = await png(540, 675, (x, y) => {
+  const f = y / 675
+  if (f >= 0.69) return [0, 0, 0]
+  const t = f < 0.5 ? 0 : (f - 0.5) / 0.19
+  const base: [number, number, number] = [60 + ((x * 7 + y * 3) % 170), 50 + ((x * 3 + y * 5) % 150), 40 + ((x + y * 2) % 160)]
+  return base.map((v) => Math.round(v * (1 - t))) as [number, number, number]
+})
+
+describe('staging 29 Sep — Design 3: the photo reaches as far as the set\'s does, and fades as it does', () => {
+
+  it('asks for the window down to where the reference\'s flat panel begins, runs the painter\'s short window on over the plain panel, and draws the fade', async () => {
+    // The analysis cut the spot at 0.6, inside the gradient, and recorded no fade. The context load read
+    // the reference's pixels once (`readRoutedPhotoSpots`) and handed on the profile with the spot read.
+    const decoded = await sharp(FADING_REFERENCE).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+    const read = withPixelReadPhotoSpots(profileWithSpots([SPOT]), new Map([[1, { data: decoded.data, width: decoded.info.width, height: decoded.info.height, channels: 3 }]])).profile
+    setup({ profile: read, reference: FADING_REFERENCE, noAsk: true })
+    const { slides, uploaded } = await render()
+    const prompt = promptOf(coverCalls()[0])
+    const asked = Number(prompt.match(/x 0 to 1080 px and y 0 to (\d+) px of your 1080 x 1440 canvas/)![1])
+    // 45 trimmed rows + about 0.68 of 1350: past the analysis's 855, short of the panel's copy.
+    expect(asked).toBeGreaterThan(940)
+    expect(asked).toBeLessThan(990)
+    const record = slides[0].photo_window as {
+      outcome: string
+      code_fade: boolean[]
+      spot_reading: { analysedBox: typeof SPOT; runOn: number; fade?: 'top' | 'bottom' }
+      attempts: Array<{ requested_boxes: Array<{ y1: number }>; windows: Array<{ run_on_px?: number }> }>
+      placed_boxes: Array<{ y1: number }>
+    }
+    expect(record.outcome).toBe('window')
+    expect(record.spot_reading).toMatchObject({ analysedBox: SPOT, fade: 'bottom' })
+    expect(record.spot_reading.runOn).toBeGreaterThan(0.05)
+    expect(record.code_fade).toEqual([true])
+    // The mock painter keys only the analysis's 855 rows: the photo runs on over the plain panel it left.
+    expect(record.attempts[0].windows[0].run_on_px).toBeGreaterThan(0)
+    expect(record.placed_boxes[0].y1).toBe(record.attempts[0].requested_boxes[0].y1)
+    // Photo (faded, not the flat panel) above the requested edge; the panel below it untouched.
+    const y1 = record.placed_boxes[0].y1
+    expect(await pixel(uploaded(0)!, 540, y1 - 90)).not.toEqual([18, 18, 22])
+    expect(await pixel(uploaded(0)!, 540, y1 + 40)).toEqual([18, 18, 22])
+  })
+
+  it('review round 2 — a scrim the reference lays over its photo toward the slide\'s edge is drawn in code on the window', async () => {
+    const profile = profileWithSpots([SPOT])
+    profile.referenceSequence[0].layout!.photoSpots = [{ box: SPOT, overlayRoles: ['headline'], scrims: [{ side: 'top', extent: 0.3, opacity: 0.6 }] }]
+    setup({ profile, noAsk: true })
+    const { slides } = await render()
+    expect(slides[0].photo_window).toMatchObject({ outcome: 'window', code_scrim: [true], photo_pixels_untouched: true })
+  })
+
+  it('a reference whose photo ends on a hard edge over its panel is asked for exactly as analysed, with no fade', async () => {
+    setup({ noAsk: true })
+    const { slides } = await render()
+    expect(promptOf(coverCalls()[0])).toContain('x 0 to 1080 px and y 0 to 855 px of your 1080 x 1440 canvas')
+    expect(slides[0].photo_window).not.toHaveProperty('spot_reading')
+    expect(slides[0].photo_window).toMatchObject({ code_fade: [false] })
+  })
+})
+
+describe('staging 29 Sep — the painted logo follows each slide\'s own STYLE reference', () => {
+  const STYLE_URL_2 = 'https://storage.example/style-set-2.png'
+  const layoutWith = (logo: boolean) => ({
+    mediaBox: SPOT,
+    photoSpots: [{ box: SPOT, overlayRoles: logo ? ['logo'] : [] }],
+    ...(logo ? { logoSlot: { box: { x: 0.34, y: 0.645, width: 0.315, height: 0.055 }, confidence: 0.95 } } : {}),
+    source: 'reconciled_component_analysis' as const,
+    confidence: 0.9,
+    warnings: [],
+  })
+  /** Design 3: the cover shows a small masthead; the middle slides show none. */
+  const mastheadOnCover = (): CarouselStyleProfile => ({
+    ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+    referenceCount: 2,
+    referenceSequence: [
+      { position: 1, archetypeId: DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[0].id, slideClass: 'cover', layout: layoutWith(true) },
+      { position: 2, archetypeId: DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].id, slideClass: 'content', layout: layoutWith(false) },
+    ],
+  } as CarouselStyleProfile)
+  const secondCall = () => mocks.generate.mock.calls.find((call) => promptOf(call).includes('Built for riders'))!
+
+  it('the cover carries the LOGO where its reference shows the masthead, at that size; a slide whose reference shows none carries no logo', async () => {
+    setup({ profile: mastheadOnCover(), styleUrls: [STYLE_URL, STYLE_URL_2], logoUnplaced: true, noAsk: true })
+    const { slides } = await render()
+    const cover = coverCalls()[0]
+    expect(optionsOf(cover).referenceLabels).toContain('logo')
+    // On GPT Image's 1080x1440 canvas: 45 trimmed rows + 0.645 x 1350 down.
+    expect(promptOf(cover)).toContain('LOGO PLACEMENT: STYLE shows a publisher\'s mark on this slide; the LOGO takes its place, inside x 367 to 707 px and y 916 to 990 px of your 1080 x 1440 canvas')
+    expect(promptOf(cover)).not.toContain('NO LOGO MARK ON THIS SLIDE')
+    const second = secondCall()
+    expect(optionsOf(second).referenceLabels).not.toContain('logo')
+    expect(optionsOf(second).referenceImageUrls).not.toContain(LOGO_URL)
+    expect(promptOf(second)).toContain('NO LOGO MARK ON THIS SLIDE')
+    expect(promptOf(second)).not.toContain('LOGO PLACEMENT')
+    expect(slides[0].reason_codes).toContain('workspace_logo_fidelity_review_required')
+    expect(slides[1].reason_codes).toContain('workspace_logo_omitted_by_style')
+    expect(slides[1].reason_codes).not.toContain('workspace_logo_missing')
+    expect((slides[1].reference_manifest as { logo_placement?: string }).logo_placement).toBe('none')
+    // ENG-889's word check still allows the brand's own name on every slide, logo or not.
+    expect(mocks.words).toHaveBeenCalled()
+    for (const call of mocks.words.mock.calls) expect((call[1] as { allowed: string[] }).allowed).toContain('A47')
+  })
+
+  it('a set that shows no mark anywhere keeps the logo on every slide, as a small corner mark', async () => {
+    const noMarks = mastheadOnCover()
+    noMarks.referenceSequence = noMarks.referenceSequence.map((entry) => ({ ...entry, layout: layoutWith(false) }))
+    setup({ profile: noMarks, styleUrls: [STYLE_URL, STYLE_URL_2], logoUnplaced: true, noAsk: true })
+    const { slides } = await render()
+    for (const call of [coverCalls()[0], secondCall()]) {
+      expect(optionsOf(call).referenceLabels).toContain('logo')
+      expect(promptOf(call)).toContain('LOGO PLACEMENT: this piece\'s style references show no publisher\'s mark, so the LOGO is a small mark in the top-right corner, inside x 886 to 1037 px and y 99 to 261 px of your 1080 x 1440 canvas')
+    }
+    expect(slides[1].reason_codes).toContain('workspace_logo_fidelity_review_required')
+  })
+
+  it('review round 2 — a slide with no mark has no brand-mark region: a word in the default logo corner is not waved through as the brand\'s', async () => {
+    // One word, top-right, where the default logo box is (0.82–0.96 x 0.04–0.16 of the slide).
+    const wordInCorner = { data: { blocks: [{ confidence: 90, paragraphs: [{ confidence: 90, text: '', bbox: { x0: 0, y0: 0, x1: 1080, y1: 1440 }, lines: [{ text: '', words: [{ text: 'Sponsored', confidence: 95, bbox: { x0: 930, y0: 165, x1: 1000, y1: 195 } }] }] }] }] } }
+    const brandWords = async (profile: CarouselStyleProfile) => {
+      setup({ profile, styleUrls: [STYLE_URL, STYLE_URL_2], logoUnplaced: true, noAsk: true })
+      mocks.recognize.mockResolvedValue(wordInCorner)
+      const { slides } = await render()
+      return (slides[1].text_geometry as { brand_words: number }).brand_words
+    }
+    // Slide 2's reference shows no mark: the corner is no brand region there.
+    expect(await brandWords(mastheadOnCover())).toBe(0)
+    // A piece whose references show no mark keeps the corner mark, and its region.
+    const noMarks = mastheadOnCover()
+    noMarks.referenceSequence = noMarks.referenceSequence.map((entry) => ({ ...entry, layout: layoutWith(false) }))
+    expect(await brandWords(noMarks)).toBe(1)
+  })
+
+  it('review round 3 — the template rescue of a slide whose STYLE shows no mark draws no logo either: the pixels agree with the record', async () => {
+    setup({ profile: mastheadOnCover(), styleUrls: [STYLE_URL, STYLE_URL_2], logoUnplaced: true, noAsk: true })
+    // Every paint fails: both slides are rescued with the brand template.
+    mocks.generate.mockRejectedValue(new Error('provider unavailable'))
+    const { slides } = await render()
+    const logoFor = (position: number) => (mocks.composeFallback.mock.calls.find((call) => (call[0] as { slide: { position: number } }).slide.position === position)![0] as { logo?: Buffer }).logo
+    // The cover's reference shows the masthead: the template carries the logo.
+    expect(logoFor(1)).toBeInstanceOf(Buffer)
+    // Slide 2's shows none: no logo, as its record says.
+    expect(logoFor(2)).toBeUndefined()
+    expect(slides[1].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'workspace_logo_omitted_by_style']))
+  })
+
+  it('the brand\'s own placement (ENG-803) still wins: the logo is stamped on every slide and the painter places none', async () => {
+    setup({ profile: mastheadOnCover(), styleUrls: [STYLE_URL, STYLE_URL_2], logo: true, noAsk: true })
+    const { slides } = await render()
+    for (const call of [coverCalls()[0], secondCall()]) {
+      expect(optionsOf(call).referenceLabels).not.toContain('logo')
+      expect(promptOf(call)).toContain('LOGO AREA — HARD CONSTRAINT')
+      expect(promptOf(call)).not.toContain('LOGO PLACEMENT')
+      expect(promptOf(call)).not.toContain('NO LOGO MARK ON THIS SLIDE')
+    }
+    expect(slides[1].reason_codes).toContain('workspace_logo_stamped')
+  })
+})
+
+describe('staging 29 Sep — an artwork slide must read as made, photo ask or not', () => {
+  beforeEach(() => {
+    // The artwork slide's own STYLE reference shows a photograph.
+    mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.96, area: 0.7 })
+  })
+  const artworkCall = () => mocks.generate.mock.calls.find((call) => promptOf(call).includes('Built for riders'))!
+  type WithNote = PaintOptions & { closingNote?: string }
+
+  for (const noAsk of [true, false]) {
+    it(`${noAsk ? 'no photo ask' : 'a photo ask'}: the painter is told again after the STYLE description, and a photoreal result is held for review`, async () => {
+      setup({ second: 'artwork', ...(noAsk ? { noAsk: true as const } : {}) })
+      // The probe calls it generated (run 3b546bef's slide 3 read `generated_illustration`), but photoreal.
+      mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.95, area: 0.53, photoreal: true })
+      const { completed, slides } = await render()
+      expect(promptOf(artworkCall())).toContain('PAINTED ARTWORK, NOT A PHOTOGRAPH')
+      expect(promptOf(artworkCall())).toContain('any photographic treatment its description names')
+      expect((optionsOf(artworkCall()) as WithNote).closingNote).toBe(PHOTO_DESK_ARTWORK_CLOSING_NOTE)
+      // The cover's window paint gets no closing note.
+      expect((optionsOf(coverCalls()[0]) as WithNote).closingNote).toBeUndefined()
+      expect(slides[1].reason_codes).toContain(PAINTED_ARTWORK_READS_AS_PHOTO_CODE)
+      expect(slides[1].style_media).toMatchObject({ made_picture: { kind: 'artwork', reads_as_photo: true } })
+      expect(completed.qaSnapshot.reasonCodes).toContain(PAINTED_ARTWORK_READS_AS_PHOTO_CODE)
+      expect((completed.qaSnapshot as unknown as { safeSummary: string }).safeSummary).toContain('Slide 2 was meant to be painted artwork, not a photo, but it looks like a real photograph')
+    })
+  }
+
+  it('an artwork slide the probe reads as an editorial photo is held too', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5 })
+    const { slides } = await render()
+    expect(slides[1].reason_codes).toContain(PAINTED_ARTWORK_READS_AS_PHOTO_CODE)
+    // No person in it: not the ENG-889 person flag.
+    expect(slides[1].reason_codes).not.toContain('painted_person_without_source')
+  })
+
+  it('artwork that reads as made is not held, nor is an unread probe', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.95, area: 0.5, photoreal: false })
+    const made = await render()
+    expect(made.slides[1].reason_codes).not.toContain(PAINTED_ARTWORK_READS_AS_PHOTO_CODE)
+    expect(made.slides[1].style_media).toMatchObject({ made_picture: { kind: 'artwork', reads_as_photo: false } })
+  })
+
+  it('finding 4 — the artwork check runs whatever the STYLE probe said: a timed-out or text-only reference still flags a photoreal paint', async () => {
+    for (const reference of [{ status: 'unavailable', reason: 'timed out' }, { status: 'none' }]) {
+      vi.clearAllMocks()
+      mocks.words.mockResolvedValue({ status: 'match', cutAtEdge: [] })
+      mocks.createVariant.mockResolvedValue({ id: 'variant-w', status: 'rendering' })
+      mocks.completeVariant.mockImplementation(async (params: { status: string; imageUrls: string[] }) => ({ id: 'variant-w', method: 'ai_reference', status: params.status, imageUrls: params.imageUrls }))
+      mocks.composeFallback.mockResolvedValue({ composite: plainPaint, background: plainPaint })
+      mocks.recognize.mockResolvedValue({ data: { blocks: null } })
+      mocks.figure.mockResolvedValue({ status: 'clear', confidence: 0.9 })
+      mocks.generate.mockImplementation(async (options: PaintOptions) => {
+        const prompt = options.prompt(options.model)
+        return { bytes: prompt.includes('PHOTO WINDOW — HARD CONSTRAINT') ? await windowPaint(keyOf(prompt)) : plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      })
+      mocks.probeAt.mockResolvedValue(reference)
+      mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.95, area: 0.5, photoreal: true })
+      setup({ second: 'artwork', noAsk: true })
+      const { slides } = await render()
+      expect(slides[1].reason_codes).toContain(PAINTED_ARTWORK_READS_AS_PHOTO_CODE)
+      // An unknown reference is no text-only verdict.
+      expect(slides[1].reason_codes).not.toContain('style_text_only_slide')
+      expect(slides[1].style_media).toMatchObject({ reference, made_picture: { kind: 'artwork', reads_as_photo: true } })
+    }
+  })
+
+  it('an unreadable probe on an artwork slide flags nothing, and the record says it went unread', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    mocks.probe.mockResolvedValue({ status: 'unavailable', reason: 'media detector reply could not be read' })
+    const { slides } = await render()
+    expect(slides[1].reason_codes).not.toContain(PAINTED_ARTWORK_READS_AS_PHOTO_CODE)
+    expect(slides[1].style_media).toMatchObject({ made_picture: { kind: 'artwork', reads_as_photo: null, unread: 'probe_unavailable' } })
+  })
+
+  it('finding 6 — a redrawing gets the same last word after the STYLE description, and a photoreal redrawing is held too', async () => {
+    setup({ profile: profileWithSpots([]), noAsk: true })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.95, area: 0.6, photoreal: true })
+    const { slides } = await render()
+    expect(slides[0].photo_window).toMatchObject({ mode: 'redraw' })
+    expect((optionsOf(coverCalls()[0]) as WithNote).closingNote).toBe(PHOTO_REDRAW_CLOSING_NOTE)
+    expect(slides[0].reason_codes).toContain(PAINTED_ARTWORK_READS_AS_PHOTO_CODE)
+    expect(slides[0].style_media).toMatchObject({ made_picture: { kind: 'redraw', reads_as_photo: true } })
+  })
+
+  it('finding 6 — the window chain\'s last fallback (the photo as CONTENT, redrawn) gets the redraw\'s last word and check too', async () => {
+    setup({ noAsk: true })
+    mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+    mocks.recognize.mockResolvedValue(wordsInWindow())
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.6 })
+    const { slides } = await render()
+    const redraw = coverCalls().find((call) => optionsOf(call).usageTag === PHOTO_WINDOW_CONTENT_USAGE_TAG)!
+    expect((optionsOf(redraw) as WithNote).closingNote).toBe(PHOTO_REDRAW_CLOSING_NOTE)
+    // The window paints before it carried no note: a window slide's picture is the real photo.
+    expect(coverCalls().filter((call) => optionsOf(call).usageTag !== PHOTO_WINDOW_CONTENT_USAGE_TAG).every((call) => (optionsOf(call) as WithNote).closingNote === undefined)).toBe(true)
+    expect(slides[0].photo_window).toMatchObject({ outcome: 'redraw' })
+    expect(slides[0].reason_codes).toContain(PAINTED_ARTWORK_READS_AS_PHOTO_CODE)
+  })
+
+  it('a slide that is not artwork is not held for looking like a photo: the check is the artwork rule\'s', async () => {
+    setup({ noAsk: true })
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.95, area: 0.5, photoreal: true })
+    const { slides } = await render()
+    expect(slides[1].reason_codes).not.toContain(PAINTED_ARTWORK_READS_AS_PHOTO_CODE)
+  })
+})
+
+describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture subject', () => {
+  const secondCall = () => mocks.generate.mock.calls.find((call) => promptOf(call).includes('Built for riders'))!
+
+  it('an artwork slide under the anchor is told its own subject and the cover\'s, and a repeat is flagged for review', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    mocks.describe.mockResolvedValue({ summary: '', palette: [], typography: '', composition: '', treatment: '', excludedSubjects: ['a factory building'] })
+    mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+    mocks.compare.mockResolvedValue({ status: 'same', subject: 'factory building' })
+    const { completed, slides } = await render({ deckAnchor: true })
+    const prompt = promptOf(secondCall())
+    expect(prompt).toContain('PICTURE SUBJECT — THIS SLIDE\'S OWN:')
+    expect(prompt).toContain('This slide\'s picture shows what THIS slide\'s copy is about: Built for riders — Body copy for slide 2.')
+    expect(prompt).toContain('The cover\'s picture shows a factory building (the cover is about "Blue Line opens").')
+    // The cover's composite was described once, and compared with slide 2's paint.
+    expect(mocks.describe).toHaveBeenCalledTimes(1)
+    expect(mocks.compare).toHaveBeenCalledTimes(1)
+    expect(slides[1].reason_codes).toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
+    expect(slides[1].picture_subject).toMatchObject({ cover_subjects: ['a factory building'], style_picture: true, cover_check: { status: 'same' } })
+    // A review note, not a publish hold.
+    expect(completed.qaSnapshot.reasonCodes).toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
+    expect((completed.qaSnapshot as unknown as { safeSummary: string }).safeSummary).toContain('Slide 2 repeats the cover\'s picture subject')
+    // The cover itself is never compared with itself, nor told of its own subject.
+    expect(promptOf(coverCalls()[0])).not.toContain('PICTURE SUBJECT')
+  })
+
+  it('a different subject is not flagged', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+    mocks.compare.mockResolvedValue({ status: 'different' })
+    const { slides } = await render({ deckAnchor: true })
+    expect(slides[1].reason_codes).not.toContain(ARTWORK_REPEATS_COVER_SUBJECT_CODE)
+    expect(slides[1].picture_subject).toMatchObject({ style_picture: true, cover_check: { status: 'different' } })
+  })
+
+  type WithNote = PaintOptions & { closingNote?: string }
+
+  it('review round 3 — a slide whose STYLE shows no picture is told to paint none, has the last word that it has none, and is never compared with the cover', async () => {
+    for (const second of [undefined, 'artwork' as const]) {
+      vi.clearAllMocks()
+      mocks.generate.mockImplementation(async (options: PaintOptions) => ({ bytes: options.prompt(options.model).includes('PHOTO WINDOW — HARD CONSTRAINT') ? await windowPaint(keyOf(options.prompt(options.model))) : plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+      mocks.words.mockResolvedValue({ status: 'match', cutAtEdge: [] })
+      mocks.createVariant.mockResolvedValue({ id: 'variant-w', status: 'rendering' })
+      mocks.completeVariant.mockImplementation(async (params: { status: string; imageUrls: string[] }) => ({ id: 'variant-w', method: 'ai_reference', status: params.status, imageUrls: params.imageUrls }))
+      mocks.recognize.mockResolvedValue({ data: { blocks: null } })
+      mocks.probe.mockResolvedValue({ status: 'unavailable', reason: 'not configured in this test' })
+      mocks.download.mockImplementation(async (url: string) => (url === LOGO_URL ? { base64: LOGO.toString('base64'), mime: 'image/png' } : null))
+      setup({ noAsk: true, ...(second ? { second } : {}) })
+      mocks.probeAt.mockResolvedValue({ status: 'none' })
+      const { slides } = await render({ deckAnchor: true })
+      expect(promptOf(secondCall())).toContain('This slide\'s STYLE reference shows no picture, so this slide has none')
+      // Fix 6 — the last word agrees: no picture, never "this slide's picture is artwork".
+      expect((optionsOf(secondCall()) as WithNote).closingNote).toBe(NO_PICTURE_CLOSING_NOTE)
+      expect((optionsOf(secondCall()) as WithNote).closingNote).not.toContain('ARTWORK')
+      // Fix 12 — no picture to compare: the paid comparison is skipped.
+      expect(mocks.compare).not.toHaveBeenCalled()
+      expect(slides[1].picture_subject).toMatchObject({ style_picture: false })
+      expect(slides[1].picture_subject).not.toHaveProperty('cover_check')
+    }
+  })
+
+  it('review round 3 — a probe that is unavailable, or too late, asserts no picture: the subject rule is conditional', async () => {
+    const conditional = 'If this slide\'s STYLE reference shows a picture, this slide\'s picture shows what THIS slide\'s copy is about: Built for riders'
+    // Unavailable (the default in this file).
+    setup({ noAsk: true })
+    await render({ deckAnchor: true })
+    expect(promptOf(secondCall())).toContain(conditional)
+    expect(promptOf(secondCall())).toContain('If STYLE shows no picture, this slide has none')
+    expect(promptOf(secondCall())).not.toContain('- This slide\'s picture shows what THIS slide\'s copy is about')
+    // A text-only reference whose probe answers after the prompt's short wait: still no picture asserted.
+    vi.clearAllMocks()
+    mocks.generate.mockImplementation(async (options: PaintOptions) => ({ bytes: options.prompt(options.model).includes('PHOTO WINDOW — HARD CONSTRAINT') ? await windowPaint(keyOf(options.prompt(options.model))) : plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+    mocks.words.mockResolvedValue({ status: 'match', cutAtEdge: [] })
+    mocks.createVariant.mockResolvedValue({ id: 'variant-w', status: 'rendering' })
+    mocks.completeVariant.mockImplementation(async (params: { status: string; imageUrls: string[] }) => ({ id: 'variant-w', method: 'ai_reference', status: params.status, imageUrls: params.imageUrls }))
+    mocks.recognize.mockResolvedValue({ data: { blocks: null } })
+    mocks.probe.mockResolvedValue({ status: 'unavailable', reason: 'not configured in this test' })
+    mocks.download.mockImplementation(async (url: string) => (url === LOGO_URL ? { base64: LOGO.toString('base64'), mime: 'image/png' } : null))
+    setup({ noAsk: true })
+    // Answers well after slide 2's prompt was built (the cover paints first, then at most 2 s).
+    mocks.probeAt.mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve({ status: 'none' }), 5_000)))
+    const { slides } = await render({ deckAnchor: true })
+    expect(promptOf(secondCall())).toContain(conditional)
+    expect(promptOf(secondCall())).not.toContain('- This slide\'s picture shows what THIS slide\'s copy is about')
+    expect(slides[1].picture_subject).not.toHaveProperty('style_picture')
+  })
+
+  it('review round 3 — a slow cover description never holds slides 2..n: they paint within the prompt\'s short wait, the cover named by its copy', async () => {
+    setup({ second: 'artwork', noAsk: true })
+    mocks.probeAt.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.95, area: 0.5 })
+    // The describer never answers. It is asked once the cover's anchor is up, just before slides 2..n go.
+    let describedAt = 0
+    mocks.describe.mockImplementation(() => { describedAt = Date.now(); return new Promise(() => {}) })
+    const paint = mocks.generate.getMockImplementation()!
+    const calledAt: number[] = []
+    mocks.generate.mockImplementation(async (options: PaintOptions) => { calledAt.push(Date.now()); return paint(options) })
+    await render({ deckAnchor: true })
+    const calls = mocks.generate.mock.calls
+    const second = calls.findIndex((call) => promptOf(call).includes('Built for riders'))
+    expect(mocks.describe).toHaveBeenCalledTimes(1)
+    // It waited 12 s for the description before; the prompt now waits at most 2 s (slack for a loaded machine).
+    expect(calledAt[second] - describedAt).toBeGreaterThanOrEqual(0)
+    expect(calledAt[second] - describedAt).toBeLessThan(6_000)
+    expect(promptOf(calls[second])).toContain('The cover\'s picture is about "Blue Line opens".')
   })
 })

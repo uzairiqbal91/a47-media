@@ -15,6 +15,8 @@ import {
   paintedCopyCorrections,
   carouselPaintedCopyFields,
   formatCarouselDeckConstants,
+  logoPlacementRule,
+  slidePictureSubject,
 } from '@/lib/content/carousel-ai-reference-prompt'
 import { withDeckAnchor } from '@/lib/content/carousel-reference-manifest'
 import { PAINTED_PLACEHOLDER_WORDS } from '@/lib/content/carousel-painted-text'
@@ -1054,5 +1056,121 @@ describe('ENG-891 — the photo desk\'s picture rules take the no-content rule\'
     expect(plain).toContain(NO_CONTENT_PICTURE_RULE)
     expect(plain).toContain('- CONTENT is the factual photographic source for this new slide.')
     expect(plain).toContain('When no CONTENT reference is supplied')
+  })
+})
+
+/**
+ * Staging, 29 Sep (review round 1) — the painted logo's placement line: stated on the canvas GPT Image
+ * really paints (never in the rows its crop trims), and a slide with no mark keeps its brand NAME
+ * where its own copy has it.
+ */
+describe('the painted logo\'s placement follows the slide\'s own STYLE reference', () => {
+  const LOGO = 'https://storage.example/logo.png'
+  const manifestWith = (logo: CarouselReferenceManifest['logo'], withLogo = true): CarouselReferenceManifest => ({
+    version: 1,
+    slidePosition: 1,
+    entries: [{ role: 'style', url: 'https://storage.example/style.png', position: 1 }, ...(withLogo ? [{ role: 'logo' as const, url: LOGO }] : [])],
+    logo,
+  })
+  const slide = { width: 1080, height: 1350 }
+  const trim = { canvasPx: { width: 1080, height: 1440 }, cropPx: 45 }
+
+  it('finding 9 — a mark at y≈0.02 is asked for on the painter\'s canvas, below the 45 trimmed rows, never in them', () => {
+    const rule = logoPlacementRule(manifestWith({ placement: 'style_mark', box: { x: 0.04, y: 0.02, width: 0.2, height: 0.05 } }), slide, trim)
+    // 45 + 0.02 x 1350 = 72 to 45 + 0.07 x 1350 = 140 of 1440, not the delivered slide's 2%.
+    expect(rule).toContain('x 43 to 259 px and y 72 to 140 px of your 1080 x 1440 canvas')
+    expect(rule).toContain('about 4% from the left and 5% from the top')
+    // A mark on the slide's very edge would snap into the trimmed band: it is held below it.
+    const edge = logoPlacementRule(manifestWith({ placement: 'style_mark', box: { x: 0.4, y: 0.005, width: 0.2, height: 0.04 } }), slide, trim)
+    expect(edge).toMatch(/y 45 to \d+ px of your 1080 x 1440 canvas/)
+    // Seedream and Nano paint 4:5 exactly: nothing is trimmed, the slide's own pixels.
+    expect(logoPlacementRule(manifestWith({ placement: 'style_mark', box: { x: 0.04, y: 0.02, width: 0.2, height: 0.05 } }), slide, null))
+      .toContain('x 43 to 259 px and y 27 to 95 px of your 1080 x 1350 canvas')
+    // The corner default, on the painter's canvas too.
+    expect(logoPlacementRule(manifestWith({ placement: 'corner', box: { x: 0.82, y: 0.04, width: 0.14, height: 0.12 } }), slide, trim))
+      .toContain('small mark in the top-right corner, inside x 886 to 1037 px and y 99 to 261 px of your 1080 x 1440 canvas')
+  })
+
+  it('finding 5 — a slide with no mark rules out the logo GRAPHIC, not the brand name its own copy carries', () => {
+    const closingCta = { ...(baseSlide() as object), position: 3, kind: 'close', styleArchetypeRole: 'close_cta', headline: 'Follow Daman Markets', body: 'More at @damanmarkets every morning.' } as never
+    const prompt = buildCarouselAiRawReferencePrompt({
+      input: baseInput(),
+      slide: closingCta,
+      manifest: manifestWith({ placement: 'none' }, false),
+      providerCanvas: { aspect: GPT_IMAGE_PROVIDER_ASPECT },
+    })
+    expect(prompt).toContain('NO LOGO MARK ON THIS SLIDE')
+    expect(prompt).toContain('Paint no logo, emblem, monogram, badge or wordmark graphic anywhere on it')
+    expect(prompt).toContain('The brand\'s name may still appear where it is part of this slide\'s VISIBLE COPY, set as that copy.')
+    expect(prompt).not.toMatch(/no[^.]*brand name anywhere/i)
+    // The copy with the brand name is still required, exactly.
+    expect(prompt).toContain('Follow Daman Markets')
+    expect(prompt).toContain('@damanmarkets')
+  })
+
+  it('says nothing when the manifest decided nothing, or the logo is not sent', () => {
+    expect(logoPlacementRule(manifestWith(undefined), slide, trim)).toBe('')
+    expect(logoPlacementRule(manifestWith({ placement: 'style_mark', box: { x: 0.3, y: 0.6, width: 0.3, height: 0.05 } }, false), slide, trim)).toBe('')
+  })
+})
+
+/**
+ * Staging, 29 Sep (review round 2, item 16) — run 7bd4c0d9 (Aurum): slides 2 and 6 painted the cover's
+ * factory. A slide painted with no story picture under the deck anchor is told its own subject and the
+ * cover's, by name, and that they differ.
+ */
+describe('a slide painted with no story picture has a picture subject of its own', () => {
+  const anchored = (): CarouselReferenceManifest => withDeckAnchor({ version: 1, slidePosition: 2, entries: [{ role: 'style', url: 'https://storage.example/style-2.png', position: 2 }] }, 'https://storage.example/deck-anchor.png')
+  const founder = { ...(baseSlide() as object), position: 2, kind: 'body', headline: 'Lim Wee Chai founded Top Glove', body: 'It listed on the Kuala Lumpur Stock Exchange, now Bursa Malaysia, in August 2001. It grew fast.' } as never
+
+  it('names its own subject (from its copy) and the cover\'s picture, and rules out repeating it', () => {
+    const own = slidePictureSubject(founder)
+    expect(own).toBe('Lim Wee Chai founded Top Glove — It listed on the Kuala Lumpur Stock Exchange, now Bursa Malaysia, in August 2001.')
+    const prompt = buildCarouselAiRawReferencePrompt({
+      input: baseInput(),
+      slide: founder,
+      manifest: anchored(),
+      providerCanvas: { aspect: GPT_IMAGE_PROVIDER_ASPECT },
+      pictureSubject: { own, cover: { headline: 'Top Glove began in Malaysia in 1991 with one production line', subjects: ['a factory building', 'storage tanks'] }, stylePicture: true },
+    })
+    expect(prompt).toContain('PICTURE SUBJECT — THIS SLIDE\'S OWN:')
+    expect(prompt).toContain(`This slide's picture shows what THIS slide's copy is about: ${own}.`)
+    expect(prompt).toContain('The cover\'s picture shows a factory building, storage tanks (the cover is about "Top Glove began in Malaysia in 1991 with one production line").')
+    expect(prompt).toContain('This slide\'s picture is a DIFFERENT subject: never the cover\'s building, object, place or scene')
+    expect(prompt).toContain('The DECK ANCHOR gives type, palette and layout rhythm only. Its picture is the cover\'s own and is not repeated on any other slide.')
+    // The rule follows the anchor rule.
+    expect(prompt.indexOf('PICTURE SUBJECT')).toBeGreaterThan(prompt.indexOf('DECK ANCHOR: the reference labelled DECK ANCHOR'))
+  })
+
+  it('review round 3 — whether STYLE shows a picture unknown (probe unavailable, late, no STYLE): the rule asserts none', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({
+      input: baseInput(),
+      slide: founder,
+      manifest: anchored(),
+      pictureSubject: { own: 'the founder', cover: { headline: 'Top Glove began in 1991', subjects: [] } },
+    })
+    expect(prompt).toContain('If this slide\'s STYLE reference shows a picture, this slide\'s picture shows what THIS slide\'s copy is about: the founder.')
+    expect(prompt).toContain('If STYLE shows no picture, this slide has none: type, flat colour and shapes, as STYLE is.')
+    expect(prompt).toContain('Any picture on this slide is a DIFFERENT subject')
+    expect(prompt).not.toContain('- This slide\'s picture shows what THIS slide\'s copy is about')
+    expect(prompt).not.toContain('This slide\'s picture is a DIFFERENT subject')
+  })
+
+  it('a slide whose own STYLE shows no picture gets none, and never the cover\'s; with no anchor there is no block', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({
+      input: baseInput(),
+      slide: founder,
+      manifest: anchored(),
+      pictureSubject: { own: 'x', cover: { headline: 'Top Glove began in 1991', subjects: [] }, stylePicture: false },
+    })
+    expect(prompt).toContain('This slide\'s STYLE reference shows no picture, so this slide has none')
+    expect(prompt).toContain('The cover\'s picture is about "Top Glove began in 1991". Never paint that picture, or any version of it, here.')
+    const unanchored = buildCarouselAiRawReferencePrompt({
+      input: baseInput(),
+      slide: founder,
+      manifest: { version: 1, slidePosition: 2, entries: [{ role: 'style', url: 'https://storage.example/style-2.png', position: 2 }] },
+      pictureSubject: { own: 'x', cover: { headline: 'y', subjects: [] } },
+    })
+    expect(unanchored).not.toContain('PICTURE SUBJECT')
   })
 })

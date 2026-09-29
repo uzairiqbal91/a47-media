@@ -11,6 +11,7 @@ import {
   referencePhotoSpots,
 } from '@/lib/content/carousel-photo-spots'
 import type { CarouselRenderInput } from '@/lib/content/carousel-render-contract'
+import { photoSpotFades } from '@/lib/content/carousel-photo-window-render'
 
 /**
  * ENG-891 — photo spots, REPORT §6's rule on the feasibility run's own reference analyses: a
@@ -58,6 +59,127 @@ describe('ENG-891 — where a reference shows a photograph', () => {
       }],
     } as unknown as CarouselStyleProfile
     expect(attachPhotoSpots(profile).referenceSequence[0].layout?.photoSpots?.map((spot) => spot.box.height)).toEqual([0.62])
+  })
+
+  it('staging 29 Sep, Design 3 — the fade is read from where the gradient sits, and from the gradient component the analysis dropped against its panel', () => {
+    const panel = { type: 'solid_panel', box: { x: 0, y: 0.585, width: 1, height: 0.415 } }
+    // Slide 4 as stored: a gradient COMPONENT from 0.55 to the foot, no overlay treatment (the analysis
+    // dropped it: its box matched the pixel-measured panel). The photo got no fade: a hard edge.
+    const slide4 = slide(4, [
+      component('media', { x: 0, y: 0, width: 1, height: 0.585 }, 0.98),
+      component('gradient', { x: 0, y: 0.55, width: 1, height: 0.45 }, 0.95),
+      component('headline', { x: 0.177, y: 0.635, width: 0.646, height: 0.041 }, 0.98),
+    ], { overlayTreatments: [], backgroundTreatment: { type: 'solid_panel', box: panel.box, color: '#030201', opacity: 1, confidence: 0.86, source: 'pixel_measurement' } })
+    expect(photoSpotsFromAnalysis(slide4, panel)).toEqual([{ box: { x: 0, y: 0, width: 1, height: 0.585 }, overlayRoles: [], fade: 'bottom' }])
+    // Slides 5 and 7: the vision labelled the lower-half gradient `bottom_to_top`, which read as a fade
+    // at the TOP of a photo that starts at the slide's top edge. Where it sits says bottom.
+    const slide5 = slide(5, [
+      component('media', { x: 0, y: 0, width: 1, height: 0.582 }, 0.98),
+      { ...component('gradient', { x: 0, y: 0.45, width: 1, height: 0.55 }, 0.95), gradientDirection: 'bottom_to_top' },
+    ], { overlayTreatments: [{ type: 'linear_fade', box: { x: 0, y: 0.45, width: 1, height: 0.55 }, direction: 'bottom_to_top', confidence: 0.95, source: 'vision' }] })
+    expect(photoSpotsFromAnalysis(slide5).map((spot) => spot.fade)).toEqual(['bottom'])
+    // A band that ends inside the spot from its top edge fades the top; a spot on the slide's foot
+    // with a gradient over it all fades into what is above it.
+    expect(photoSpotsFromAnalysis(slide(1, [
+      component('media', { x: 0, y: 0.4, width: 1, height: 0.6 }, 0.98),
+      component('gradient', { x: 0, y: 0.3, width: 1, height: 0.25 }, 0.95),
+    ])).map((spot) => spot.fade)).toEqual(['top'])
+    expect(photoSpotsFromAnalysis(slide(1, [
+      component('media', { x: 0, y: 0.4, width: 1, height: 0.6 }, 0.98),
+      component('gradient', { x: 0, y: 0, width: 1, height: 1 }, 0.95),
+    ])).map((spot) => spot.fade)).toEqual(['top'])
+    // A gradient elsewhere on the slide is no fade of this photo.
+    expect(photoSpotsFromAnalysis(slide(1, [
+      component('media', { x: 0, y: 0, width: 1, height: 0.5 }, 0.98),
+      component('gradient', { x: 0, y: 0.7, width: 1, height: 0.3 }, 0.95),
+    ])).map((spot) => spot.fade)).toEqual([undefined])
+  })
+
+  it('review round 1 — never a fade toward the slide\'s own edge, and the gradient that meets the panel beats a masthead scrim listed first', () => {
+    const media = component('media', { x: 0, y: 0, width: 1, height: 0.7 }, 0.98)
+    const scrim = { type: 'linear_fade' as const, box: { x: 0, y: 0, width: 1, height: 0.15 }, direction: 'top_to_bottom' as const, confidence: 0.9, source: 'vision' as const }
+    const fade = { type: 'linear_fade' as const, box: { x: 0, y: 0.5, width: 1, height: 0.5 }, direction: 'bottom_to_top' as const, confidence: 0.9, source: 'vision' as const }
+    // The scrim first: it used to win ('top' — a fade into nothing above a photo at the slide's top).
+    expect(photoSpotsFromAnalysis(slide(1, [media], { overlayTreatments: [scrim, fade] })).map((spot) => spot.fade)).toEqual(['bottom'])
+    // A scrim alone never fades a top-edge photo at its top.
+    expect(photoSpotsFromAnalysis(slide(1, [media], { overlayTreatments: [scrim] })).map((spot) => spot.fade)).toEqual([undefined])
+    // Nor a photo at the foot at its bottom.
+    expect(photoSpotsFromAnalysis(slide(1, [component('media', { x: 0, y: 0.4, width: 1, height: 0.6 }, 0.98)], {
+      overlayTreatments: [{ ...fade, box: { x: 0, y: 0.85, width: 1, height: 0.15 } }],
+    })).map((spot) => spot.fade)).toEqual([undefined])
+    // A spot meeting panels on both sides, two gradients: the one covering more of its edge's band wins,
+    // whichever is listed first.
+    const middle = component('media', { x: 0, y: 0.2, width: 1, height: 0.5 }, 0.98)
+    const thinTop = { ...scrim, box: { x: 0, y: 0.15, width: 1, height: 0.1 } }
+    const deepBottom = { ...fade, box: { x: 0, y: 0.5, width: 1, height: 0.3 } }
+    expect(photoSpotsFromAnalysis(slide(1, [middle], { overlayTreatments: [thinTop, deepBottom] })).map((spot) => spot.fade)).toEqual(['bottom'])
+    expect(photoSpotsFromAnalysis(slide(1, [middle], { overlayTreatments: [{ ...thinTop, box: { x: 0, y: 0.1, width: 1, height: 0.25 } }, { ...deepBottom, box: { x: 0, y: 0.66, width: 1, height: 0.2 } }] })).map((spot) => spot.fade)).toEqual(['top'])
+  })
+
+  it('review round 2 — a SCRIM over the photo toward the slide\'s edge is kept apart from a fade into a panel, and drawn', () => {
+    const scrimOverFoot = { type: 'linear_fade' as const, box: { x: 0, y: 0.6, width: 1, height: 0.4 }, direction: 'top_to_bottom' as const, color: '#000000', opacity: 0.8, confidence: 0.9, source: 'vision' as const }
+    // A full-bleed photo from 0.30 to the foot, the headline set over a dark gradient 0.6–1.0.
+    const [foot] = photoSpotsFromAnalysis(slide(1, [component('media', { x: 0, y: 0.3, width: 1, height: 0.7 }, 0.98)], { overlayTreatments: [scrimOverFoot] }))
+    expect(foot.fade).toBeUndefined()
+    expect(foot.scrims).toEqual([{ side: 'bottom', extent: 0.571, opacity: 0.8, color: '#000000' }])
+    // Design 3's fade into its panel still reads as the fade, with no scrim.
+    const panelFade = { ...scrimOverFoot, box: { x: 0, y: 0.52, width: 1, height: 0.48 }, opacity: 0.95 }
+    const [design3] = photoSpotsFromAnalysis(slide(2, [component('media', { x: 0, y: 0, width: 1, height: 0.65 }, 0.98)], { overlayTreatments: [panelFade] }))
+    expect(design3).toMatchObject({ fade: 'bottom' })
+    expect(design3.scrims).toBeUndefined()
+    // A masthead scrim at a top-edge photo's top is a scrim; the fade into the panel below stays the fade.
+    const masthead = { ...scrimOverFoot, box: { x: 0, y: 0, width: 1, height: 0.15 }, opacity: 0.5 }
+    const [both] = photoSpotsFromAnalysis(slide(3, [component('media', { x: 0, y: 0, width: 1, height: 0.7 }, 0.98)], { overlayTreatments: [masthead, panelFade] }))
+    expect(both).toMatchObject({ fade: 'bottom', scrims: [{ side: 'top', extent: 0.214, opacity: 0.5 }] })
+    // The compositor gets it (and the old "gradient role → bottom fade" is not drawn on top of it).
+    expect(photoSpotFades({ ...foot, overlayRoles: ['gradient'] })).toEqual([])
+  })
+
+  it('review round 3 — a full-bleed photo with a masthead scrim at its top AND a headline scrim at its foot keeps both', () => {
+    const masthead = { type: 'linear_fade' as const, box: { x: 0, y: 0, width: 1, height: 0.2 }, direction: 'bottom_to_top' as const, color: '#000000', opacity: 0.5, confidence: 0.9, source: 'vision' as const }
+    const headline = { type: 'linear_fade' as const, box: { x: 0, y: 0.6, width: 1, height: 0.4 }, direction: 'top_to_bottom' as const, color: '#000000', opacity: 0.85, confidence: 0.9, source: 'vision' as const }
+    const [spot] = photoSpotsFromAnalysis(slide(1, [component('media', { x: 0, y: 0, width: 1, height: 1 }, 0.98)], { overlayTreatments: [masthead, headline] }))
+    expect(spot.fade).toBeUndefined()
+    expect(spot.scrims).toEqual([
+      { side: 'top', extent: 0.2, opacity: 0.5, color: '#000000' },
+      { side: 'bottom', extent: 0.4, opacity: 0.85, color: '#000000' },
+    ])
+  })
+
+  it('review round 2 — a gradient stopping a little short of the edge is still that edge\'s fade (0.40–0.58 in a 0.1–0.6 spot)', () => {
+    const short = { type: 'linear_fade' as const, box: { x: 0, y: 0.4, width: 1, height: 0.18 }, direction: 'top_to_bottom' as const, confidence: 0.9, source: 'vision' as const }
+    expect(photoSpotsFromAnalysis(slide(1, [component('media', { x: 0, y: 0.1, width: 1, height: 0.5 }, 0.98)], { overlayTreatments: [short] })).map((spot) => spot.fade)).toEqual(['bottom'])
+  })
+
+  it('review round 2 — one edge threshold: a spot ending at 0.988 touches the foot, so a gradient there is a scrim, never a fade', () => {
+    const atFoot = { type: 'linear_fade' as const, box: { x: 0, y: 0.8, width: 1, height: 0.188 }, direction: 'top_to_bottom' as const, opacity: 0.7, confidence: 0.9, source: 'vision' as const }
+    const [spot] = photoSpotsFromAnalysis(slide(1, [component('media', { x: 0, y: 0.2, width: 1, height: 0.788 }, 0.98)], { overlayTreatments: [atFoot] }))
+    expect(spot.fade).toBeUndefined()
+    expect(spot.scrims).toMatchObject([{ side: 'bottom' }])
+    // Ending at 0.98 it meets a panel below: the same gradient is a fade into it.
+    const [inner] = photoSpotsFromAnalysis(slide(1, [component('media', { x: 0, y: 0.2, width: 1, height: 0.78 }, 0.98)], { overlayTreatments: [{ ...atFoot, box: { x: 0, y: 0.8, width: 1, height: 0.18 } }] }))
+    expect(inner.fade).toBe('bottom')
+  })
+
+  it('a stored profile\'s spots are read again under the current reading, and a profile that already reads so is returned as it is', () => {
+    const analysed = slide(4, [
+      component('media', { x: 0, y: 0, width: 1, height: 0.585 }, 0.98),
+      component('gradient', { x: 0, y: 0.55, width: 1, height: 0.45 }, 0.95),
+    ])
+    const profile: CarouselStyleProfile = {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceAnalysis: { version: 1, slides: [analysed] } as unknown as ReferenceCarouselAnalysis,
+      referenceSequence: [{
+        position: 4,
+        archetypeId: DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[0].id,
+        slideClass: 'content',
+        // Compiled before the fade was read from gradient components: no fade.
+        layout: { photoSpots: [{ box: { x: 0, y: 0, width: 1, height: 0.585 }, overlayRoles: [] }], source: 'reconciled_component_analysis', confidence: 0.9, warnings: [] },
+      }],
+    } as unknown as CarouselStyleProfile
+    const reread = attachPhotoSpots(profile)
+    expect(referencePhotoSpots(reread, 4)).toEqual([{ box: { x: 0, y: 0, width: 1, height: 0.585 }, overlayRoles: [], fade: 'bottom' }])
+    expect(attachPhotoSpots(reread)).toBe(reread)
   })
 
   it('Design 9 slide 4: the 1.8% sliver is not a spot; the bottom photo is', () => {

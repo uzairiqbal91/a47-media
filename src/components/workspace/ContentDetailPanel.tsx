@@ -3296,6 +3296,14 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Photo-like person with no real photo behind it',
     detail: 'No real photo was supplied for this slide, yet it was painted as a photograph showing a person who could be taken for a real individual. Make sure it cannot pass for a real person or a real news photo before approving.',
   },
+  artwork_repeats_cover_subject: {
+    label: 'Picture repeats the cover\'s subject',
+    detail: 'This slide was painted without a story picture, and its picture shows the same main subject as the cover (the same building, object or scene). Retry the slide for a picture of its own before approving.',
+  },
+  painted_artwork_reads_as_photo: {
+    label: 'Artwork that looks like a real photo',
+    detail: 'This slide\'s picture was meant to be painted artwork, not a photo (no real photo passed the photo checks, or a photo was redrawn in the set\'s style), but it came out looking like a real photograph. Retry the slide, or attach a real photo for it, before approving.',
+  },
   generated_figure_redrawn: {
     label: 'Illustration redrawn without people',
     detail: 'The first illustration showed a figure a reader could take for a person this story names, so it was redrawn once with objects and setting only, and the redraw passed the check. Check the picture suits the slide.',
@@ -3377,6 +3385,14 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     detail: 'This slide is missing from the rendered output.',
   },
 }
+
+/**
+ * Codes a slide records for the record only, never a thing to review: listed under "Technical
+ * details", not as a warning. `workspace_logo_omitted_by_style` — the slide's style-set slide shows no
+ * publisher's mark, so the logo was left off it on purpose; `workspace_logo_stamped` — the exact logo
+ * file was placed where the brand set it (ENG-803).
+ */
+const QA_INFORMATIONAL_REASONS: ReadonlySet<string> = new Set(['workspace_logo_omitted_by_style', 'workspace_logo_stamped'])
 
 function reasonGuidance(reason: string): { label: string; detail: string } {
   return QA_REASON_GUIDANCE[reason] ?? {
@@ -3593,7 +3609,7 @@ function CarouselQaDetails({
 
               {slide.reasonCodes.length > 0 && (
                 <div className="mt-3 space-y-2">
-                  {slide.reasonCodes.map((reason) => (
+                  {slide.reasonCodes.filter((reason) => !QA_INFORMATIONAL_REASONS.has(reason)).map((reason) => (
                     <div key={reason} className="rounded-md bg-amber-50 p-2 text-amber-950">
                       <p className="font-medium">{reasonGuidance(reason).label}</p>
                       <p className="mt-0.5 text-[10px] leading-relaxed opacity-80">{reasonGuidance(reason).detail}</p>

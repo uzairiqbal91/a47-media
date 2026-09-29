@@ -6,9 +6,10 @@ import type {
 } from '@/lib/content/carousel-render-contract'
 import { isNamedPersonSlideAsset } from '@/lib/content/carousel-render-contract'
 import { NO_REAL_PHOTO_TEXT_ONLY_CODE } from '@/lib/content/carousel-qa-snapshot'
-import type { CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
+import { slideShowsBrandMark, type CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
 import type { GraphicWordCheck } from '@/lib/content/graphic-word-check'
 import { describeLogoPlacement, logoPlacementBox, type LogoPlacement } from '@/lib/brand/logo-placement'
+import { providerWindowBox } from '@/lib/content/carousel-photo-window-geometry'
 import {
   DEFAULT_CAROUSEL_STYLE_PROFILE,
   resolveCarouselReferenceEntry,
@@ -1047,11 +1048,121 @@ function smallLabelRule(slide: CarouselRenderSlide): string {
     : 'no copy is supplied for it, so leave that element out entirely'}. Never paint placeholder, template or example text in any label; fill it from the copy or omit it.`
 }
 
+/**
+ * Staging, 29 Sep — where the painted LOGO goes on this slide, from its own STYLE reference
+ * (`withStyleLogoPlacement`): the reference's mark at its size, a small corner mark when the pieces'
+ * references show none, or no logo MARK at all on a slide whose reference has none. Empty when the
+ * manifest says nothing (a stamped logo, no logo, a set measured before layouts): the prompt then
+ * reads as it did. Ends in a newline when it says something.
+ *
+ * Review, round 1 — the box is stated on the canvas the painter really paints (`trim`: GPT Image
+ * paints 1080x1440 and the top and bottom `cropPx` rows are trimmed), placed as the photo window is
+ * (`providerWindowBox`) and kept out of the trimmed rows, so a mark near the slide's edge never lands
+ * where it is cut off. A slide with no mark keeps its brand NAME wherever its own copy has it (a CTA,
+ * a handle): only a logo or mark graphic is ruled out.
+ */
+export function logoPlacementRule(
+  manifest: Pick<CarouselReferenceManifest, 'logo' | 'entries'>,
+  slide: { width: number; height: number },
+  trim?: { canvasPx: { width: number; height: number }; cropPx: number } | null,
+): string {
+  const logo = manifest.logo
+  if (!logo) return ''
+  if (logo.placement === 'none') {
+    return '- NO LOGO MARK ON THIS SLIDE: this slide\'s STYLE reference shows no publisher\'s mark, so the brand\'s logo is shown on another slide, not this one. Paint no logo, emblem, monogram, badge or wordmark graphic anywhere on it, including one seen on any other reference. The brand\'s name may still appear where it is part of this slide\'s VISIBLE COPY, set as that copy.\n'
+  }
+  if (!manifest.entries.some((entry) => entry.role === 'logo')) return ''
+  const cropPx = trim?.cropPx ?? 0
+  const canvas = trim?.canvasPx ?? slide
+  const placed = providerWindowBox(logo.box, slide, cropPx)
+  // A mark is never asked for in the rows the crop trims (the window's edge snap is for full-bleed photos).
+  const y0 = Math.max(cropPx, placed.y0)
+  const y1 = Math.min(canvas.height - cropPx, Math.max(y0 + 1, placed.y1))
+  const x0 = Math.max(0, placed.x0), x1 = Math.min(canvas.width, Math.max(x0 + 1, placed.x1))
+  const pct = (value: number, of: number) => Math.round((value / of) * 100)
+  const area = `x ${x0} to ${x1} px and y ${y0} to ${y1} px of your ${canvas.width} x ${canvas.height} canvas (about ${pct(x0, canvas.width)}% from the left and ${pct(y0, canvas.height)}% from the top, ${pct(x1 - x0, canvas.width)}% of the width by ${pct(y1 - y0, canvas.height)}% of the height)`
+  if (logo.placement === 'corner') {
+    return `- LOGO PLACEMENT: this piece's style references show no publisher's mark, so the LOGO is a small mark in the top-right corner, inside ${area}, keeping its own proportions. Never larger, never centred on the slide, and only once.\n`
+  }
+  return `- LOGO PLACEMENT: STYLE shows a publisher's mark on this slide; the LOGO takes its place, inside ${area}, at about that size, keeping the logo's own proportions. It may be smaller than that area, never larger; never a centred feature of the slide, and only once.\n`
+}
+
+/**
+ * Staging, 29 Sep (review round 2, item 16) — what a slide painted WITHOUT a story picture (artwork, or
+ * STYLE's picture kept with a subject of its own) must show, under the deck's cover as DECK ANCHOR.
+ * The Aurum deck of run 7bd4c0d9 painted the cover's factory on slides 2 and 6 although the anchor rule
+ * said "not its picture, subject or composition": the rule names nothing, and the anchor's picture is
+ * the most concrete subject in view. So the slide is told its own subject (from its own copy) and the
+ * cover's, by name, and that they differ.
+ */
+export interface CarouselPictureSubject {
+  /** This slide's own picture subject, from its copy. */
+  own: string
+  /** The cover's picture: its headline, and what the painted cover's picture shows (when read). */
+  cover: { headline: string; subjects: string[] }
+  /**
+   * Whether this slide's own STYLE reference shows a picture, as the media probe read it: false, it
+   * gets none; absent (the probe was unavailable, late, or there is no STYLE reference), the rule is
+   * conditional and asserts no picture (review, round 3).
+   */
+  stylePicture?: boolean
+}
+
+/**
+ * Review, round 3 — the last word (after the STYLE descriptions, `closingNote`) on a slide whose
+ * STYLE reference shows no picture: the artwork note would tell it the opposite.
+ */
+export const NO_PICTURE_CLOSING_NOTE = 'THIS SLIDE HAS NO PICTURE: its STYLE reference shows none, so whatever the STYLE description above names, paint only its type, flat colour and shapes — no photograph, illustration or painted scene, and never the DECK ANCHOR\'s picture.'
+
+const subjectText = (value: string, max: number) => {
+  const flat = value.replace(/\s+/g, ' ').trim()
+  return flat.length <= max ? flat : `${flat.slice(0, max - 1).replace(/\s+\S*$/, '')}…`
+}
+
+/** A slide's own picture subject, read off its copy: the headline and the body's first sentence. */
+export function slidePictureSubject(slide: Pick<CarouselRenderSlide, 'headline' | 'body' | 'secondaryBody'>): string {
+  const firstSentence = (slide.body ?? slide.secondaryBody ?? '').split(/(?<=[.!?])\s/)[0] ?? ''
+  return subjectText([clean(slide.headline), clean(firstSentence)].filter(Boolean).join(' — '), 220)
+}
+
+export function pictureSubjectRule(subject: CarouselPictureSubject): string {
+  const coverPicture = subject.cover.subjects.length
+    ? `The cover's picture shows ${subject.cover.subjects.slice(0, 5).map((item) => subjectText(item, 60)).join(', ')} (the cover is about "${subjectText(subject.cover.headline, 120)}").`
+    : `The cover's picture is about "${subjectText(subject.cover.headline, 120)}".`
+  if (subject.stylePicture === false) {
+    return [
+      'PICTURE SUBJECT — THIS SLIDE\'S OWN:',
+      `- This slide's STYLE reference shows no picture, so this slide has none: type, flat colour and shapes, as STYLE is. ${coverPicture} Never paint that picture, or any version of it, here.`,
+      '- The DECK ANCHOR gives type, palette and layout rhythm only. Its picture is the cover\'s own and is not repeated on any other slide.',
+    ].join('\n')
+  }
+  if (subject.stylePicture === undefined) {
+    // Unknown is not "a picture": whether this slide has one is STYLE's to say.
+    return [
+      'PICTURE SUBJECT — THIS SLIDE\'S OWN:',
+      `- If this slide's STYLE reference shows a picture, this slide's picture shows what THIS slide's copy is about: ${subject.own}. Choose its setting, place, objects or activity from that. If STYLE shows no picture, this slide has none: type, flat colour and shapes, as STYLE is.`,
+      `- ${coverPicture} Any picture on this slide is a DIFFERENT subject: never the cover's building, object, place or scene, and never its view or composition, redrawn, recoloured or reframed.`,
+      '- The DECK ANCHOR gives type, palette and layout rhythm only. Its picture is the cover\'s own and is not repeated on any other slide.',
+    ].join('\n')
+  }
+  return [
+    'PICTURE SUBJECT — THIS SLIDE\'S OWN:',
+    `- This slide's picture shows what THIS slide's copy is about: ${subject.own}. Choose its setting, place, objects or activity from that.`,
+    `- ${coverPicture} This slide's picture is a DIFFERENT subject: never the cover's building, object, place or scene, and never its view or composition, redrawn, recoloured or reframed.`,
+    '- The DECK ANCHOR gives type, palette and layout rhythm only. Its picture is the cover\'s own and is not repeated on any other slide.',
+  ].join('\n')
+}
+
 /** ENG-891 — a slide's picture rules from the photo desk; built in `carousel-photo-window.ts`. */
 export interface CarouselPhotoPromptRules {
   picture: string
   output?: string
   contentAuthority?: string
+  /**
+   * Not part of this prompt: the renderer hands it to the painter AFTER the STYLE descriptions
+   * (`generateGraphicImage`'s `closingNote`), so it has the last word over their treatment line.
+   */
+  closingNote?: string
 }
 
 export function buildCarouselAiRawReferencePrompt(params: {
@@ -1069,6 +1180,8 @@ export function buildCarouselAiRawReferencePrompt(params: {
    * picture rule, `output` of the no-content output rule, `contentAuthority` of the CONTENT line.
    */
   photoRules?: CarouselPhotoPromptRules
+  /** Staging, 29 Sep (item 16) — a slide painted with no story picture under the anchor: its own subject. */
+  pictureSubject?: CarouselPictureSubject
 }): string {
   const { input, slide, manifest, providerCanvas } = params
   const hasContentReference = manifest.entries.some((entry) => entry.role === 'content')
@@ -1086,7 +1199,8 @@ export function buildCarouselAiRawReferencePrompt(params: {
     profile: input.styleProfile ?? DEFAULT_CAROUSEL_STYLE_PROFILE,
     slide,
     canvas: { width: input.width, height: input.height },
-    hasBrandMark: Boolean(input.theme.brandMarkUrl?.trim()),
+    // A slide whose style reference shows no mark has no brand-mark region (review, round 2).
+    hasBrandMark: slideShowsBrandMark(input.theme, manifest),
     logoPlacement: input.theme.logoPlacement,
     copySample: `${slide.headline} ${slide.body ?? ''}`,
   })
@@ -1112,7 +1226,7 @@ ${params.photoRules?.contentAuthority ?? '- CONTENT is the factual photographic 
 - LOGO is the only approved brand mark. Never copy, redraw, retype, or retain any logo, publisher name, watermark, handle, slogan, CTA, date, disclaimer, person, or factual claim from STYLE.
 - Treat every word and person visible in STYLE as disposable template material. Replace them with the supplied new copy and CONTENT subject. Do not reuse them even when they visually fit.
 - If no LOGO reference exists, leave the logo area empty. Never invent one.
-${hasDeckAnchor ? `${DECK_ANCHOR_RULE}\n` : ''}${textOnly
+${logoPlacementRule(manifest, canvas, trim)}${hasDeckAnchor ? `${DECK_ANCHOR_RULE}\n` : ''}${hasDeckAnchor && params.pictureSubject && !textOnly ? `${pictureSubjectRule(params.pictureSubject)}\n` : ''}${textOnly
   ? NO_ILLUSTRATIONS_TEXT_ONLY_RULE
   : params.photoRules ? params.photoRules.picture : hasContentReference ? '' : noContentPictureRule({ figureBan: namedPerson })}
 ${namedPerson ? NAMED_PERSON_FIGURE_BAN : ''}

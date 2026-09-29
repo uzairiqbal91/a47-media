@@ -404,6 +404,15 @@ export function attachSecondaryBodySlots(profile: CarouselStyleProfile): Carouse
   return changed ? { ...profile, referenceSequence } : profile
 }
 
+/**
+ * The room a reconciled body panel keeps above its body copy, normalised to the slide height: about
+ * one line of the body's type, 1.8–4.5%. Shared with the pixel reading of a photo spot, which never
+ * runs the photo past it (`withPixelReadPhotoSpots`).
+ */
+export function bodyPanelPadding(fontSizePx: number | undefined): number {
+  return Math.max(0.018, Math.min(0.045, ((fontSizePx ?? 31) / 1350) * 0.95))
+}
+
 function compileLayout(
   archetype: CarouselSlideArchetype,
   slide: ReferenceCarouselAnalysis['slides'][number],
@@ -506,9 +515,7 @@ function compileLayout(
     bodySlot?.presence === 'required' &&
     backgroundTreatment.box.y > bodySlot.box.y
   ) {
-    const fontSizePx = bodySlot.typography?.sizePx ?? 31
-    const panelPadding = Math.max(0.018, Math.min(0.045, (fontSizePx / 1350) * 0.95))
-    const panelY = Math.max(0, bodySlot.box.y - panelPadding)
+    const panelY = Math.max(0, bodySlot.box.y - bodyPanelPadding(bodySlot.typography?.sizePx))
     backgroundTreatment = {
       ...backgroundTreatment,
       box: {

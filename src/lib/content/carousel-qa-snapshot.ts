@@ -343,13 +343,21 @@ export function paintedSlideReviewNote(params: {
   paintedTextMismatch: readonly number[]
   /** ENG-889 — painted as a photograph of a person with no real photo behind it. */
   personWithoutSource?: readonly number[]
+  /** Staging, 29 Sep — meant to be painted artwork (no photo passed the desk, or a redrawing), but it would pass for a photograph. */
+  artworkReadsAsPhoto?: readonly number[]
+  /** Staging, 29 Sep (item 16) — painted with the cover's picture subject again. */
+  repeatsCoverSubject?: readonly number[]
 }): string | undefined {
   const textOnly = slideListLabel(params.styleTextOnly)
   const mismatch = slideListLabel(params.paintedTextMismatch)
   const person = slideListLabel(params.personWithoutSource ?? [])
+  const artwork = slideListLabel(params.artworkReadsAsPhoto ?? [])
+  const repeat = slideListLabel(params.repeatsCoverSubject ?? [])
   const capitalised = (list: { label: string; count: number }) => `${list.count === 1 ? 'Slide' : 'Slides'} ${list.label.replace(/^slides? /, '')}`
   const sentences = [
     person ? `${capitalised(person)} ${person.count === 1 ? 'was' : 'were'} painted as a photo of a person with no real photo behind it; make sure it cannot pass for a real person before approving.` : '',
+    artwork ? `${capitalised(artwork)} ${artwork.count === 1 ? 'was' : 'were'} meant to be painted artwork, not a photo, but ${artwork.count === 1 ? 'it looks like a real photograph' : 'they look like real photographs'}; replace or approve knowingly.` : '',
+    repeat ? `${capitalised(repeat)} ${repeat.count === 1 ? 'repeats' : 'repeat'} the cover's picture subject; retry ${repeat.count === 1 ? 'it' : 'them'} for a picture of ${repeat.count === 1 ? 'its' : 'their'} own.` : '',
     textOnly ? `${capitalised(textOnly)} came out text-only where the style set shows a picture.` : '',
     mismatch ? `The painted words on ${mismatch.label} do not match the copy; check the spelling before approving.` : '',
   ].filter(Boolean)

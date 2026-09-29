@@ -148,6 +148,14 @@ export interface GenerateGraphicImageOptions {
    */
   describeStyleReferences?: boolean
   /**
+   * Appended AFTER the style descriptions ({@link describeStyleReferences}), so it has the last word
+   * over them. A described STYLE reference ends "take only the palette, typography, composition and
+   * treatment above", and on a slide that must not look like its reference's photograph (staging,
+   * 29 Sep: a painted "artwork" slide came out as a photoreal train interior after its description
+   * named a photographic treatment) the caller needs to say so after it. Absent: the prompt is as before.
+   */
+  closingNote?: string
+  /**
    * ENG-863 — hand every `content` reference (the story picture) to the model as a JPEG no longer
    * than this on its long edge. Opt-in: the painted carousel's slides measured the same look and no
    * slow tail this way. Absent, a content reference travels as fetched (capped only past
@@ -672,9 +680,11 @@ export async function generateGraphicImage(
     await references(model)
     const base = basePrompts.get(model)
     if (base === undefined) throw new Error(`prompt for ${model} was not built before its rung`)
-    return styleDescriptions.length
+    const described = styleDescriptions.length
       ? `${base}\n\n${styleDescriptions.join('\n\n')}`
       : base
+    const closing = opts.closingNote?.trim()
+    return closing ? `${described}\n\n${closing}` : described
   }
 
   /**

@@ -412,6 +412,8 @@ describe('every gate refuses with its own code', () => {
     ['style_text_only_slide', 'text only where the style shows a picture'],
     ['word_check_unavailable', 'could not be checked against its copy'],
     ['painted_text_cut_at_edge', 'run off its edge'],
+    // Staging, 29 Sep — artwork painted where no real photo passed, that looks like a real photograph.
+    ['painted_artwork_reads_as_photo', 'meant to be painted artwork, not a photo, but it looks like a real photograph'],
   ])('ENG-889 — a routine publish of a painted carousel carrying %s is held for a human', async (code, sentence) => {
     vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
       ...CAROUSEL_OUTPUT,

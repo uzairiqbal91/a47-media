@@ -5,6 +5,7 @@ import { generateGraphicImage } from '@/lib/ai/generate-graphic-image'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import {
   callOpenRouterVision,
+  callOpenRouterVisionWithFinishReason,
   GEMINI_FLASH_LATEST_MODEL,
   parseAIResponse,
 } from '@/lib/ai/openrouter'
@@ -47,6 +48,8 @@ const candidateSchema = z.object({
   confidence: z.number().min(0).max(1),
   fit: z.enum(['cover', 'contain']),
   evidence: z.string().max(300),
+  /** Probe mode only: would the picture pass for a real photograph, generated or not? Null = unknown. */
+  photoreal: z.boolean().nullable().optional(),
 }).strict()
 
 export interface CarouselPrimaryMediaCandidate {
@@ -56,6 +59,8 @@ export interface CarouselPrimaryMediaCandidate {
   mediaType: 'editorial_photo' | 'generated_illustration' | 'chart' | 'screenshot' | 'decorative'
   evidence: string
   source: 'existing_analysis' | 'gemini_recovery'
+  /** Probe mode only: the picture would pass for a real photograph (see {@link PROBE_PHOTOREAL_LINE}). */
+  photoreal?: boolean
 }
 
 export type CarouselPrimaryMediaRecovery =
@@ -133,6 +138,17 @@ A full-bleed photograph, illustration or artwork filling the slide behind the co
 primary visual asset here: return it with its full box. Flat colour, gradients and texture alone do not.`
 
 /**
+ * Staging, 29 Sep — "generated" is not "reads as made". The probe filed slide 3 of run 3b546bef, a
+ * photoreal train interior painted where no real photo passed, as `generated_illustration` (it could
+ * tell it was generated), so nothing flagged a picture a reader would take for a photograph. In probe
+ * mode the detector also says whether the picture would pass for one.
+ */
+const PROBE_PHOTOREAL_LINE = `
+Also say whether that picture is PHOTOREAL: true when a reader would take it for a real photograph
+taken with a camera (photographic light, lens, depth and texture), whether or not it was generated;
+false when it clearly reads as made: illustration, painting, drawing, flat graphic or an obvious render.`
+
+/**
  * The detector's answer, told apart: a picture, a clear "no picture", or a reply this code could not
  * read. ENG-889 — the probe must never read the third as the second.
  */
@@ -163,10 +179,10 @@ async function detectPrimaryMedia(
 could be separated as a rectangular movable image layer: an editorial photo, generated illustration,
 chart, screenshot, or document. Ignore the full-slide background, texture, grid, logo, typography,
 dividers, badges, and tiny decorative marks. Return normalized full-slide coordinates. Do not select a
-region whose main purpose is readable headline or body copy. Return one compact JSON object only.${options.probe ? PROBE_FULL_BLEED_LINE : ''}`,
+region whose main purpose is readable headline or body copy. Return one compact JSON object only.${options.probe ? `${PROBE_FULL_BLEED_LINE}${PROBE_PHOTOREAL_LINE}` : ''}`,
     [{ base64: image.toString('base64'), mimeType: 'image/jpeg' }],
     `Return exactly:
-{"found":true,"mediaType":"editorial_photo|generated_illustration|chart|screenshot|decorative","box":{"x":0,"y":0,"width":1,"height":1},"confidence":0.0,"fit":"cover|contain","evidence":"short pixel-grounded reason"}
+{"found":true,"mediaType":"editorial_photo|generated_illustration|chart|screenshot|decorative",${options.probe ? '"photoreal":true|false,' : ''}"box":{"x":0,"y":0,"width":1,"height":1},"confidence":0.0,"fit":"cover|contain","evidence":"short pixel-grounded reason"}
 If there is no separable primary visual, return found=false with a valid zero-confidence placeholder box.`,
     {
       model: GEMINI_FLASH_LATEST_MODEL,
@@ -192,13 +208,21 @@ If there is no separable primary visual, return found=false with a valid zero-co
       mediaType: parsed.data.mediaType,
       evidence: parsed.data.evidence,
       source: 'gemini_recovery',
+      ...(typeof parsed.data.photoreal === 'boolean' ? { photoreal: parsed.data.photoreal } : {}),
     },
   }
 }
 
 /** ENG-889 — what picture a whole slide carries, as {@link probeCarouselSlideMedia} reads it. */
 export type CarouselSlideMediaProbe =
-  | { status: 'found'; mediaType: CarouselPrimaryMediaCandidate['mediaType']; confidence: number; area: number }
+  | {
+      status: 'found'
+      mediaType: CarouselPrimaryMediaCandidate['mediaType']
+      confidence: number
+      area: number
+      /** Would the picture pass for a real photograph? Absent when the detector did not say. */
+      photoreal?: boolean
+    }
   | { status: 'none' }
   | { status: 'unavailable'; reason: string }
 
@@ -222,6 +246,79 @@ export async function probeCarouselSlideMedia(
       mediaType: candidate.mediaType,
       confidence: candidate.confidence,
       area: Number(area(candidate.box).toFixed(4)),
+      ...(candidate.photoreal !== undefined ? { photoreal: candidate.photoreal } : {}),
+    }
+  } catch (error) {
+    return { status: 'unavailable', reason: error instanceof Error ? error.message.slice(0, 200) : String(error) }
+  }
+}
+
+/**
+ * Staging, 29 Sep (review round 2, item 16) — do a painted slide and the deck's cover show the SAME
+ * main picture subject (the same building, object, place or scene, redrawn or not)? The Aurum deck of
+ * run 7bd4c0d9 painted the cover's factory on two more slides, and A47's reviewer rejects decks for
+ * "repetitive building imagery". One vision call on both slides, the detector's model. Never throws:
+ * no key, a timeout or a reply it cannot read is `unavailable`, never "different".
+ */
+export type CarouselPictureSubjectComparison =
+  | { status: 'same' | 'different'; subject?: string }
+  | { status: 'unavailable'; reason: string }
+
+/**
+ * Review round 3 — the comparison's budget. `~google/gemini-flash-latest` reasons before it answers
+ * and cannot be told not to (`effort: 'none'` is refused); at 200 tokens the thinking ate the reply,
+ * so every comparison came back `length` — dead — or, worse, as a fragment jsonrepair closed into a
+ * verdict. `low` is the floor this model honours (watch-video, ENG-778), and the face masker's 1,024
+ * is the budget measured to finish on it.
+ */
+const PICTURE_SUBJECT_MAX_TOKENS = 1024
+
+const pictureSubjectReplySchema = z.object({
+  same_subject: z.boolean(),
+  subject: z.string().max(200).nullable().optional(),
+}).passthrough()
+
+export async function compareCarouselPictureSubjects(
+  cover: Buffer,
+  slide: Buffer,
+  options: { timeoutMs?: number } = {},
+): Promise<CarouselPictureSubjectComparison> {
+  if (!process.env.OPENROUTER_API_KEY?.trim()) return { status: 'unavailable', reason: 'media detector not configured' }
+  try {
+    const small = (source: Buffer) => sharp(source).resize({ width: 512, height: 640, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 82 }).toBuffer()
+    const [a, b] = await Promise.all([small(cover), small(slide)])
+    const completion = await callOpenRouterVisionWithFinishReason(
+      `You compare two slides of one social carousel. Look only at each slide's main PICTURE, not its
+text, colours or layout. Say whether the two pictures show the SAME main subject: the same building,
+object, product, place or scene, even when it is redrawn, recoloured, cropped or seen from a little
+further away. Two different scenes of one industry (a factory exterior and a production line) are
+different subjects. A slide with no picture shares no subject. Return one compact JSON object only.`,
+      [
+        { base64: a.toString('base64'), mimeType: 'image/jpeg', label: 'Cover:' },
+        { base64: b.toString('base64'), mimeType: 'image/jpeg', label: 'Other slide:' },
+      ],
+      'Return exactly: {"same_subject":true|false,"subject":"the shared subject in a few words, or null"}',
+      {
+        model: GEMINI_FLASH_LATEST_MODEL,
+        temperature: 0,
+        maxTokens: PICTURE_SUBJECT_MAX_TOKENS,
+        reasoning: { effort: 'low', exclude: true },
+        timeout: options.timeoutMs ?? 20_000,
+        maxRetries: 1,
+        responseFormat: { type: 'json_object' },
+        tag: 'carousel.cover-subject-compare',
+      },
+    )
+    // A `length` (or missing) stop is a cut-off reply: jsonrepair would close the fragment into a
+    // plausible verdict. Only a clean stop is an answer.
+    if (completion.finishReason !== 'stop') {
+      return { status: 'unavailable', reason: `comparison unfinished (finish_reason=${completion.finishReason ?? 'missing'})` }
+    }
+    const parsed = pictureSubjectReplySchema.safeParse(parseAIResponse(completion.content))
+    if (!parsed.success) return { status: 'unavailable', reason: 'comparison reply could not be read' }
+    return {
+      status: parsed.data.same_subject ? 'same' : 'different',
+      ...(parsed.data.subject ? { subject: parsed.data.subject } : {}),
     }
   } catch (error) {
     return { status: 'unavailable', reason: error instanceof Error ? error.message.slice(0, 200) : String(error) }
