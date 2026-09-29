@@ -95,6 +95,8 @@ import { articlePicturesRefusal } from '@/lib/content/article-pictures-state'
 import { recencyWindowFields, recordRecencyWidening } from './recency-window-fields'
 import { recordSourceQualityDrops, sourceQualityFields } from './source-quality-fields'
 import { guardTurnWidenSearch, recordIgnoredWiden, recordResearchThinness } from './widen-guard'
+import { runBackgroundGuard } from './background-guard'
+import { backgroundNotResearchedFields, loadReplacedArticle, replacedResearchFields } from './research-result-notes'
 import {
   articleIdRescueFields,
   unsourcedArticleGuidance,
@@ -901,7 +903,7 @@ export async function executeAgentTool(
     const executeRegisteredHandler = async (): Promise<ToolExecutionResult> => {
       switch (toolName) {
       case 'research_topic':
-        return await executeResearchTopic(validatedArgs, userId, workspaceId, serviceClient, context)
+        return await executeResearchTopic(validatedArgs, userId, workspaceId, serviceClient, context, conversationId)
 
       case 'search_articles':
         return await executeSearchArticles(validatedArgs, userId, serviceClient)
@@ -1301,7 +1303,9 @@ async function executeResearchTopic(
   /** Per-turn research state (U10 / R21). The outcome is recorded here from THIS call's verified
    *  result — the media executors read it to decide whether sources are expected. Absent for
    *  non-loop callers. */
-  context?: AgentToolContext
+  context?: AgentToolContext,
+  /** ENG-890 follow-up (PR #1247 round 3, finding 5) — the background guard reads the request across its turns. */
+  conversationId?: string | null,
 ): Promise<ToolExecutionResult> {
   // ENG-893 — a research call that has STARTED backs nothing until it verifies: cleared before any
   // exit (a short topic, a refusal, a throw), so an earlier verified research never backs this draft.
@@ -1364,11 +1368,31 @@ async function executeResearchTopic(
     timeWordsPresent: recencyState?.timeWordsPresent === true,
   })
   const effectiveWindowDays = clampWindowDays(requestedWindowDays, widenGuard.widen)
+  // ENG-890 follow-up (PR #1247 review, round 2 finding 2, round 3 findings 4, 5 and 12) — the durable
+  // twin's background guard, run the same way: filler out first (no real part → no read at all), then
+  // the operator's words for THIS request across its turns (the conversation, as the durable twin
+  // reads it); a failed read is retried. What it drops is reported in the result.
+  const guard = await runBackgroundGuard(serviceClient, args.background_topics, {
+    topic,
+    taskId: context?.agentTaskId,
+    workspaceId,
+    conversationId,
+    toolCallId: context?.toolCallId,
+  })
+  if (guard.readFailed) {
+    return { success: false, error: "The operator's messages could not be read to check the background parts; try again." }
+  }
+  const backgroundTopics = guard.kept
+  // PR #1247 review, round 3 finding 14 — the article this turn's research made BEFORE this call.
+  const earlierArticleId = context?.research?.articleId ?? null
   const now = new Date()
   const result = await researchTopicToArticle({
     topic,
     sourceUrls,
     fromLibraryArticleId,
+    // ENG-890 follow-up — the background parts, researched into this same article (durable twin:
+    // `effects/handlers/content.ts`). The engine drops blanks and placeholders.
+    ...(backgroundTopics.length > 0 ? { backgroundTopics } : {}),
     userId,
     // ENG-442 — the server-resolved workspace this tool is already scoped by, never a model argument.
     workspaceId,
@@ -1508,6 +1532,7 @@ async function executeResearchTopic(
   // the reader's own result rather than from `args.source_urls`. A URL the model named but that never
   // produced a survivor stays unresolved, which is what keeps the gate honest.
   for (const url of result.article.pinned_urls) markTurnUrl(context?.urls, url, 'read')
+  const replacedArticle = await loadReplacedArticle(serviceClient, earlierArticleId, result.article.news_id)
 
   return {
     success: true,
@@ -1535,6 +1560,10 @@ async function executeResearchTopic(
       // so the model sees an identical block whichever path ran; a field emitted by only one producer
       // is a field that appears and disappears depending on which runtime handled the turn.
       ...sourceQualityFields(result.article.source_quality, result.article.search_fill_target, result.article.pinned_urls.length),
+      // ENG-890 follow-up (PR #1247 round 3) — what the article does NOT cover, and what it replaced.
+      // Same module the durable producer emits.
+      ...backgroundNotResearchedFields([...guard.notResearched, ...(result.article.background_not_researched ?? [])]),
+      ...replacedResearchFields(replacedArticle),
       // Carry the real cited sources through — NOT just the count. Two consumers need them:
       // (1) the model's next turn, so it can cite real URLs instead of hallucinating them; and
       // (2) the chat UI, which renders them as clickable citations under the reply. The shape is

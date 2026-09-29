@@ -82,6 +82,9 @@ import { resolveSourceImageUrl } from '@/lib/content/source-image'
 import { hasNonSocialSource } from '@/lib/content/content-class'
 import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 import { writerSearchRung } from '@/lib/ai/writer-search-rung'
+import { MAX_BACKGROUND_TOPICS } from '@/lib/agent/research-source-limits'
+import { namedSubjects } from '@/lib/content/carousel-subject-requirement'
+import type { BackgroundNotResearched } from '@/lib/agent/research-result-notes'
 
 // ENG-513 — the floor and the timeout live with the rung they belong to; re-exported so every
 // existing reader is unchanged.
@@ -244,6 +247,13 @@ export interface ResearchedArticle {
    * a gate the operator plans around too late.
    */
   unverified_reason?: 'social_only'
+  /**
+   * ENG-890 follow-up (PR #1247 review, round 3 findings 7 and 11) — background parts this article does
+   * NOT cover, and why: a part the research could not reach (out of time or budget, no source slot
+   * left, no subject from the pasted page, pasted posts with no independent source). The main research
+   * is kept — paid for and good — and the agent is told the part is not in it.
+   */
+  background_not_researched?: BackgroundNotResearched[]
 }
 
 /**
@@ -289,6 +299,13 @@ export type ResearchFailureReason =
   | 'pinned_read_failed'
   /** ENG-176 R17 — more URLs than the derived ceiling admits. The excess is NAMED, never dropped. */
   | 'too_many_source_urls'
+  /**
+   * ENG-890 follow-up (PR #1247 review, findings 3, 4 and 12) — a BACKGROUND part found nothing
+   * verifiable (no candidates, no survivors, or none left after the cited-set cut). Its own code, so
+   * it says nothing about the MAIN search: it never marks the turn's research thin (no widen on the
+   * retry) and never `unverified`. The model is told to reword or drop the part.
+   */
+  | 'background_uncovered'
 
 export type ResearchTopicResult =
   | { ok: true; article: ResearchedArticle }
@@ -759,6 +776,18 @@ export interface VerifiedResearchFallbackResult {
   window: ResearchWindowOutcome
   /** ENG-276 — the gate's record for this run. Always present; empty when the gate removed nothing. */
   quality: SourceQualityOutcome
+  /**
+   * ENG-890 follow-up — did any provider ANSWER (Tavily `ok` or `empty`, or Grok with candidates)?
+   * An answer with nothing verifiable is a finding about the topic; no answer at all is an outage.
+   * Optional so a hand-built result in a test still type-checks; the search always sets it.
+   */
+  providerAnswered?: boolean
+  /**
+   * ENG-890 follow-up (PR #1247 review, finding 7) — a verify pass reported a JUDGE outage (the
+   * degenerate-batch canary). With no definitive verdict elsewhere, the search learned nothing about
+   * its topic: retryable, never a finding. Optional for the same reason as `providerAnswered`.
+   */
+  judgeOutage?: boolean
 }
 
 /**
@@ -838,6 +867,7 @@ export async function findVerifiedResearchSources(
   },
 ): Promise<VerifiedResearchFallbackResult> {
   let hadDefinitiveVerdict = false
+  let judgeOutage = false
   /** ENG-344 KTD3 — completed judgments across every verify pass. See {@link VerifiedResearchFallbackResult.judgedCount}. */
   let judgedCount = 0
   let newestSourceDate: string | null = null
@@ -880,6 +910,7 @@ export async function findVerifiedResearchSources(
         : {}),
     })
     if (!result.outage) hadDefinitiveVerdict = true
+    else judgeOutage = true
     // ENG-344 KTD3 — count the judgments that actually COMPLETED, read off the rejection taxonomy
     // rather than off a proxy. A survivor was judged 'supports'; an `off_topic` rejection is, by that
     // taxonomy's own definition, "the judge returned a real verdict that is not supports". Everything
@@ -1100,6 +1131,7 @@ export async function findVerifiedResearchSources(
   let ladderExhausted = false
   let ladderCapped = false
   let providerUnavailable = false
+  let providerAnswered = false
   let verified: SearchedSource[] = []
 
   /**
@@ -1141,6 +1173,8 @@ export async function findVerifiedResearchSources(
     verified: [],
     hadDefinitiveVerdict,
     judgedCount,
+    providerAnswered,
+    judgeOutage,
     window: {
       requestedDays: window.requestedDays,
       effectiveDays,
@@ -1168,6 +1202,7 @@ export async function findVerifiedResearchSources(
       providerUnavailable = true
       break
     }
+    providerAnswered = true
     const candidates = outcome.sources ?? []
     if (candidates.length > 0) {
       noteDates(candidates)
@@ -1215,6 +1250,8 @@ export async function findVerifiedResearchSources(
       verified: [...verified, ...refill.added],
       hadDefinitiveVerdict,
       judgedCount,
+      providerAnswered,
+      judgeOutage,
       window: {
         requestedDays: window.requestedDays,
         effectiveDays,
@@ -1288,7 +1325,10 @@ export async function findVerifiedResearchSources(
       error: error instanceof Error ? error.message : 'unknown_error',
     })
   }
-  if (grokCandidates?.length) noteDates(grokCandidates)
+  if (grokCandidates?.length) {
+    noteDates(grokCandidates)
+    providerAnswered = true
+  }
 
   // The fallback has no date parameter, so the window is enforced on its RESULTS: a dated result
   // outside the window is dropped. An UNDATED one survives (R9's explicit exemption) — Grok returns
@@ -1320,6 +1360,8 @@ export async function findVerifiedResearchSources(
     verified: [...grokVerified, ...grokRefill.added],
     hadDefinitiveVerdict,
     judgedCount,
+    providerAnswered,
+    judgeOutage,
     window: {
       requestedDays: window.requestedDays,
       effectiveDays,
@@ -1610,10 +1652,15 @@ export function buildSynthesisInput(
    * writer can honour it, and it is never the thing the article is about.
    */
   operatorRequest?: string | null,
+  /** ENG-890 follow-up — background parts researched alongside the topic; each must be covered. */
+  backgroundTopics: readonly string[] = [],
 ): string {
   const request = (operatorRequest ?? '').trim()
+  const background = backgroundTopics.length > 0
+    ? `\nBackground the article must also cover: ${backgroundTopics.join('; ')}`
+    : ''
   return `
-Topic: ${topic}${request ? `\nOperator request: ${request}` : ''}
+Topic: ${topic}${request ? `\nOperator request: ${request}` : ''}${background}
 
 ## Web Research Results
 ${survivors
@@ -1843,6 +1890,299 @@ function describeEmptyWindow(outcome: ResearchWindowOutcome, topic: string): str
 /** `news.news_id` is a uuid; anything else in `fromLibraryArticleId` is not a library claim. */
 const LIBRARY_ARTICLE_ID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+// ── Background topics (ENG-890 follow-up) ────────────────────────────────────────────────────────
+//
+// Staging, 29 Sept 2026 (run ffaf47da): "Top Glove — its origin story and its business outlook". The
+// agent's first call put every part in one topic ("founding history annual report financial results
+// production capacity and business outlook"). Each page is judged against the WHOLE topic, and each
+// excerpt window is the one densest in the whole topic's words, so the one survivor (Wikipedia) was
+// cut to its references section and the founding never reached the article. The agent then
+// researched "latest results" on its own — and a second call REPLACES the first as the article
+// generation uses (last research wins, KD8), so the origin story was dropped without a word.
+//
+// A background topic is searched and judged ON ITS OWN, with no date window (an operator's "latest"
+// bounds the news, never the founding), and its survivors join the ONE cited set through the same
+// `selectCitedSurvivors` cut the main search goes through — so the writer, the stored sources and
+// the claim gate still share one source-selection result.
+
+export { MAX_BACKGROUND_TOPICS }
+const BACKGROUND_TOPIC_MAX_CHARS = 120
+const CJK_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu
+
+/**
+ * GPT-6 Sol fills every optional field with its "nothing" ("none", "N/A — none", "No background",
+ * "none needed", "not applicable"). These words, and the function words, are no topic: a part that
+ * has nothing else is no part (PR #1247 review, finding 13).
+ */
+const BACKGROUND_FILLER_WORDS = new Set([
+  'none', 'no', 'n', 'a', 'na', 'not', 'applicable', 'needed', 'required', 'necessary', 'nothing',
+  'empty', 'null', 'nil', 'unused', 'omit', 'omitted', 'tbd', 'placeholder', 'skip', 'skipped',
+  'background', 'backgrounds', 'topic', 'topics', 'part', 'parts', 'additional', 'extra', 'other',
+  'the', 'an', 'of', 'and', 'or', 'for', 'to', 'in', 'on', 'with', 'about', 'is', 'are', 'be', 'it',
+])
+
+/** Does a part carry any word that is not filler? CJK text is read as content. */
+function hasBackgroundContent(text: string): boolean {
+  if ((text.match(CJK_SCRIPT) ?? []).length > 0) return true
+  return (text.toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).some((word) => !BACKGROUND_FILLER_WORDS.has(word))
+}
+
+/**
+ * The model's `background_topics`, cleaned: sanitised, and filler dropped (a part with no content
+ * word once "none" / "not applicable" / "background" are set aside). Deduping and the cap come
+ * AFTER anchoring ({@link anchorBackgroundTopics}), when two parts that differ only by the subject
+ * they borrow can be seen to be one (PR #1247 review, finding 6). A URL is NOT cleaned here —
+ * `researchTopicToArticle` refuses it as it refuses one in `topic`.
+ */
+export function normalizeBackgroundTopics(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const topics: string[] = []
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue
+    const text = sanitizeForPrompt(entry, BACKGROUND_TOPIC_MAX_CHARS).replace(/\s+/g, ' ').trim()
+    if (!text || !hasBackgroundContent(text)) continue
+    topics.push(text)
+    // Bounded work: the cap after dedupe is MAX_BACKGROUND_TOPICS; a few spares cover the dupes.
+    if (topics.length >= MAX_BACKGROUND_TOPICS * 3) break
+  }
+  return topics
+}
+
+/**
+ * Platform names are where a link lives, never what it is about (PR #1247 review, finding 4): a
+ * pasted reel's topic is "a carousel about this YouTube video", and "YouTube" is no subject.
+ */
+const PLATFORM_NAMES = new Set([
+  'youtube', 'instagram', 'tiktok', 'x', 'twitter', 'facebook', 'linkedin', 'reddit', 'threads', 'whatsapp', 'telegram',
+])
+
+/** A phrase's words, bare and lowercased, for set tests. */
+const phraseTokens = (phrase: string): string[] =>
+  phrase.toLocaleLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+
+/**
+ * The named subjects a part can be anchored to, from `namedSubjects` (the proper-noun cutter the
+ * carousel subject check uses — PR #1247 review, findings 3 and 15): a word carrying a digit
+ * ("FY2026") and a hyphenated word's lowercase tail ("Malaysia-listed") are cut, and a phrase that is
+ * or holds a platform name is dropped.
+ */
+export function anchorSubjects(text: string): string[] {
+  const subjects = new Set<string>()
+  const keep = (words: string[]) => {
+    const cleaned = words.join(' ').trim()
+    if (cleaned && !phraseTokens(cleaned).some((token) => PLATFORM_NAMES.has(token))) subjects.add(cleaned)
+  }
+  for (const phrase of namedSubjects(text)) {
+    // A word with a digit, or a hyphenated word's lowercase tail, ends a name: "Bursa Malaysia-listed
+    // Top Glove FY2026" is "Bursa Malaysia" and "Top Glove".
+    let words: string[] = []
+    for (const word of phrase.split(/\s+/)) {
+      if (/\d/.test(word)) {
+        keep(words)
+        words = []
+        continue
+      }
+      const [head, ...tail] = word.split('-')
+      if (tail.some((part) => /^\p{Ll}/u.test(part))) {
+        keep([...words, head])
+        words = []
+        continue
+      }
+      words.push(word)
+    }
+    keep(words)
+  }
+  return [...subjects]
+}
+
+/**
+ * PR #1247 review, finding 8 — does `text` hold `phrase` as whole words? A Unicode word boundary on
+ * both sides, case aside: "US" is not in "industry", "AI" not in "Malaysia", "EU" not in "Europe".
+ */
+export function containsWords(text: string, phrase: string): boolean {
+  const escaped = phrase.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')
+  if (!escaped) return false
+  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'iu').test(text)
+}
+
+/** Letters, and none of them cased — Arabic, Hebrew, Thai, Devanagari, CJK. Capitals mean nothing there. */
+function isCaselessText(text: string): boolean {
+  return /\p{L}/u.test(text) && !/[\p{Lu}\p{Ll}]/u.test(text)
+}
+
+/**
+ * PR #1247 review, round 3 finding 1 — words a capitalised run can hold without naming anyone: the
+ * organisation and place markers the proper-noun cutter treats as names ("Company", "Group", "Bank"),
+ * and the background words a Title-Case part is made of ("Origin Story", "History").
+ */
+const GENERIC_ENTITY_WORDS = new Set([
+  'company', 'companies', 'group', 'bank', 'berhad', 'bhd', 'corporation', 'corp', 'inc', 'ltd', 'limited',
+  'holdings', 'firm', 'business', 'brand', 'industry', 'sector', 'market', 'origin', 'origins', 'story',
+  'stories', 'history', 'background', 'founding', 'founder', 'founders', 'profile', 'timeline', 'growth',
+  'early', 'years', 'journey', 'biography', 'backstory', 'heritage', 'beginnings', 'rise', 'overview',
+])
+
+/** A part's own named entities that are real names: not a generic marker or background word alone. */
+function realEntities(text: string): string[] {
+  return anchorSubjects(text).filter((phrase) => phraseTokens(phrase).some((token) => !GENERIC_ENTITY_WORDS.has(token)))
+}
+
+/** Capitalised words, sentence start included, for "does the part share a name with the topic". */
+function capitalTokens(text: string): string[] {
+  return (text.match(/[\p{L}\p{N}'’&.-]+/gu) ?? [])
+    .map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '').replace(/['’]s$/u, ''))
+    .filter((word) => /^\p{Lu}/u.test(word) && word.length > 1 && !PLATFORM_NAMES.has(word.toLocaleLowerCase())
+      && !BACKGROUND_FILLER_WORDS.has(word.toLocaleLowerCase()) && !GENERIC_ENTITY_WORDS.has(word.toLocaleLowerCase()))
+}
+
+/** A text's content words (any script): lowercased, filler and function words aside. */
+function contentWordSet(text: string): Set<string> {
+  return new Set(phraseTokens(text).filter((word) => word.length > 1 && !BACKGROUND_FILLER_WORDS.has(word)))
+}
+
+/** The dedupe key: case, punctuation and spacing aside. */
+const partKey = (text: string): string => phraseTokens(text).join(' ')
+
+/**
+ * PR #1247 review, findings 3, 4, 6, 8 and 9 — a background part is judged ON ITS OWN, so "founding
+ * history and origin story" with no name in it lets any company's founding in. Each part is anchored
+ * to the piece's subject: `subject` (the pasted page's own subject when the research started from a
+ * link — resolved AFTER the pinned read) and the model's `topic`.
+ *
+ * - A part that names one of their subjects (whole words) or shares a capitalised name with them is
+ *   kept as written; any other part, when they have a subject, gets it prefixed. A part's own name
+ *   ("Lim Wee Chai biography") stands alone only when they name no one, and a generic marker or
+ *   background word ("Company", "Origin Story") is never a name.
+ * - In a caseless script (Arabic, Hebrew, Thai, Devanagari, CJK) capitals prove nothing: a part that
+ *   shares a content word with the subject is kept; any other gets the subject's first four words.
+ *   Never refused on script alone.
+ * - A part with no real name under a subject that names no one is returned in `unanchored`: the
+ *   caller refuses it before any read, or — when only a pasted page could have named the subject —
+ *   leaves it out and says so (`background_not_researched`).
+ *
+ * Then parts are deduped on their anchored text, against the subject, the topic and each other, and
+ * capped at {@link MAX_BACKGROUND_TOPICS}.
+ */
+export function anchorBackgroundTopics(
+  parts: readonly string[],
+  source: { topic: string; subject?: string | null },
+): { anchored: string[]; unanchored: string[] } {
+  const subjectText = source.subject?.trim() || source.topic
+  const texts = [...new Set([subjectText, source.topic].filter(Boolean))]
+  const subjects = [...new Set(texts.flatMap(anchorSubjects))]
+  const sharedCapitals = new Set(texts.flatMap(capitalTokens).map((word) => word.toLocaleLowerCase()))
+  const subjectWords = new Set(texts.flatMap((text) => [...contentWordSet(text)]))
+  const caselessSubject = texts.every(isCaselessText)
+  const leadWords = (subjectText.match(/[\p{L}\p{N}][\p{L}\p{N}'’&.-]*/gu) ?? []).slice(0, 4).join(' ')
+
+  const candidates: string[] = []
+  const unanchored: string[] = []
+  for (const part of parts) {
+    const namesSubject = subjects.some((subject) => containsWords(part, subject))
+      || capitalTokens(part).some((word) => sharedCapitals.has(word.toLocaleLowerCase()))
+    if (namesSubject) {
+      candidates.push(part)
+    } else if (isCaselessText(part) || caselessSubject) {
+      const sharesWord = [...contentWordSet(part)].some((word) => subjectWords.has(word))
+      candidates.push(sharesWord || !leadWords ? part : `${leadWords} ${part}`)
+    } else if (subjects.length > 0) {
+      // PR #1247 review, round 3 finding 1 — the piece HAS a subject: a part that does not name it is
+      // about it, whatever else it names ("Company founding history", "Origin Story", "History of the
+      // company in Malaysia"), so it is searched and judged with the subject in front.
+      candidates.push(`${subjects.slice(0, 3).join(' ').slice(0, 60)} ${part}`)
+    } else if (realEntities(part).length > 0) {
+      // No subject to borrow: a part stands on a real name of its own, never on a generic word.
+      candidates.push(part)
+    } else {
+      unanchored.push(part)
+    }
+  }
+
+  const seen = new Set(texts.map(partKey))
+  const anchored: string[] = []
+  for (const part of candidates) {
+    const key = partKey(part)
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    anchored.push(part)
+    if (anchored.length >= MAX_BACKGROUND_TOPICS) break
+  }
+  return { anchored, unanchored }
+}
+
+/** A search's list, tagged with where it came from: -1 is the main search, 0.. the background parts. */
+export interface TaggedSearchList<T> {
+  origin: number
+  list: readonly T[]
+}
+
+/**
+ * Several ranked searches as ONE searched list, round-robin — each search's best, then each one's
+ * second, and so on — so the cited-set cut keeps a share of every part instead of filling up from the
+ * first. A page two searches both found appears once, where it first came up; `origins` names EVERY
+ * search that found it (PR #1247 review, finding 5), so a page cited once covers each of them.
+ */
+export function interleaveSearchedSurvivors<T extends VerifiedSource>(
+  lists: ReadonlyArray<TaggedSearchList<T>>,
+): { woven: T[]; origins: Map<string, Set<number>> } {
+  const origins = new Map<string, Set<number>>()
+  for (const { origin, list } of lists) {
+    for (const sv of list) {
+      const found = origins.get(searchedIdentity(sv)) ?? new Set<number>()
+      found.add(origin)
+      origins.set(searchedIdentity(sv), found)
+    }
+  }
+  const seen = new Set<string>()
+  const woven: T[] = []
+  const longest = Math.max(0, ...lists.map(({ list }) => list.length))
+  for (let rank = 0; rank < longest; rank++) {
+    for (const { list } of lists) {
+      const sv = list[rank]
+      if (!sv || seen.has(searchedIdentity(sv))) continue
+      seen.add(searchedIdentity(sv))
+      woven.push(sv)
+    }
+  }
+  return { woven, origins }
+}
+
+/** The persisted identity of a searched page — what `selectCitedSurvivors` dedupes on. */
+function searchedIdentity(sv: VerifiedSource): string {
+  return sv.finalUrl || sv.candidate.url
+}
+
+/**
+ * PR #1247 review, finding 10 — how many of the searched slots each search gets when their lists are
+ * woven in `order`: slot k goes to `order[k % n]`. Each search's fill target (its refill trigger)
+ * and its share of the byte budget follow its share.
+ */
+export function searchSlotShares(order: readonly number[], searchSlots: number): Map<number, number> {
+  const shares = new Map<number, number>(order.map((origin) => [origin, 0]))
+  if (order.length === 0) return shares
+  for (let slot = 0; slot < searchSlots; slot++) {
+    const origin = order[slot % order.length]
+    shares.set(origin, (shares.get(origin) ?? 0) + 1)
+  }
+  return shares
+}
+
+/** What the model is told when a background part found nothing it could verify. */
+export function backgroundUncoveredMessage(uncovered: readonly string[], options: { outOfTime?: readonly string[] } = {}): string {
+  const parts = uncovered.map((part) => `"${part}"`).join(' and ')
+  const outOfTime = options.outOfTime?.length
+    ? ` ${options.outOfTime.map((part) => `"${part}"`).join(' and ')} could not be researched in time after the main `
+      + 'topic: leave it out and tell the operator the piece does not cover it.'
+    : ''
+  return (
+    `Research found no verified source for ${uncovered.length === 1 ? 'this background part' : 'these background parts'} `
+    + `of the request: ${parts}. The main topic was not the problem. No article was made, because a piece `
+    + 'that silently left out part of what the operator asked for is the failure this check exists for. '
+    + 'Call research_topic again with that part reworded in `background_topics` — or without it, and then '
+    + `tell the operator plainly that the piece will not cover it.${outOfTime}`
+  )
+}
+
 export async function researchTopicToArticle(params: {
   topic: string
   posture?: ResearchPosture
@@ -1929,6 +2269,12 @@ export async function researchTopicToArticle(params: {
    * pipeline and the Studio search route pass none and are unchanged.
    */
   videoReader?: OperatorVideoReader
+  /**
+   * ENG-890 follow-up — the BACKGROUND parts of the ask ("its founding history"), each searched and
+   * judged on its own with no date window and folded into this ONE article (see
+   * {@link normalizeBackgroundTopics}). Absent for every caller but agent chat.
+   */
+  backgroundTopics?: readonly string[]
   /** ENG-792 — the turn's X thread cache, threaded to the pinned read. Agent chat only. */
   threadCache?: XThreadCache
   /**
@@ -1939,7 +2285,9 @@ export async function researchTopicToArticle(params: {
 }): Promise<ResearchTopicResult> {
   // R12 — check the RAW argument, before `sanitizeForPrompt` slices it to 200 chars and could cut a
   // long URL's scheme out of view.
-  const topicUrls = extractUrls(params.topic ?? '')
+  // ENG-890 follow-up — a background part is a topic too, so a URL in one is refused the same way.
+  const topicUrls = [params.topic ?? '', ...(params.backgroundTopics ?? [])]
+    .flatMap((text) => (typeof text === 'string' ? extractUrls(text) : []))
   if (topicUrls.length > 0) {
     return {
       ok: false,
@@ -1953,6 +2301,28 @@ export async function researchTopicToArticle(params: {
   }
 
   const topic = sanitizeForPrompt(params.topic, 200)
+  // ENG-890 follow-up — the background parts, cleaned of filler here. They are anchored to the piece's
+  // subject once it is known: before anything is fetched when the research starts from a topic, and
+  // after the pinned read when it starts from a link, whose own page names the subject (PR #1247
+  // review, finding 4). Anchored, deduped and capped, they are `backgroundTopics`.
+  const cleanedBackground = normalizeBackgroundTopics(params.backgroundTopics)
+  let backgroundTopics: string[] = []
+  /**
+   * PR #1247 review, round 3 findings 2, 7 and 11 — parts this article will NOT cover, and why. Once a
+   * paid read or the main search has run, a part the research cannot reach is left out and SAID, never
+   * a refusal that would make the retry pay for the same work again.
+   */
+  const notResearched: BackgroundNotResearched[] = []
+  const unanchoredRefusal = (parts: readonly string[]): ResearchTopicResult => ({
+    ok: false,
+    reason: 'invalid_input',
+    error:
+      `The background part${parts.length === 1 ? '' : 's'} ${parts.map((part) => `"${part}"`).join(' and ')} `
+      + 'name no subject, and neither the topic nor the pasted page names one to borrow, so the search '
+      + 'would take any company\'s story. Name the subject in each part ("Top Glove founding history"), '
+      + 'then call research_topic again.',
+    status: 400,
+  })
   const posture: ResearchPosture = params.posture === 'evergreen' ? 'evergreen' : 'current_news'
   // ENG-335 — resolve the window once, here, so every path below (search, ranking, the persisted
   // audit record, the report back to the model) reads the SAME numbers. A caller that supplied no
@@ -2004,6 +2374,32 @@ export async function researchTopicToArticle(params: {
     }
   }
 
+  if (cleanedBackground.length > 0 && sourceUrls.length === 0) {
+    const anchoring = anchorBackgroundTopics(cleanedBackground, { topic })
+    if (anchoring.unanchored.length > 0) return unanchoredRefusal(anchoring.unanchored)
+    backgroundTopics = anchoring.anchored
+  }
+  // With pasted links the parts are anchored after the read; at most this many will be researched.
+  const expectedBackground = sourceUrls.length === 0
+    ? backgroundTopics.length
+    : Math.min(cleanedBackground.length, MAX_BACKGROUND_TOPICS)
+  // ENG-890 follow-up (PR #1247 review, finding 11) — every background part needs a searched slot, and
+  // the operator's links take theirs first. Checked HERE, from the links the operator pasted, before
+  // any paid read (a watched video, an Apify scrape) is spent on a call that cannot succeed.
+  if (expectedBackground > 0 && MAX_CITED_SOURCES - sourceUrls.length < expectedBackground) {
+    const named = (backgroundTopics.length > 0 ? backgroundTopics : cleanedBackground.slice(0, MAX_BACKGROUND_TOPICS))
+    return {
+      ok: false,
+      reason: 'invalid_input',
+      error:
+        `The ${sourceUrls.length} pasted link${sourceUrls.length === 1 ? '' : 's'} leave no source slot for `
+        + `${named.map((part) => `"${part}"`).join(' and ')}: a piece cites at most `
+        + `${MAX_CITED_SOURCES} sources. Nothing was read. Call research_topic again with fewer links, or `
+        + 'without `background_topics` — and then tell the operator the piece will not cover that background.',
+      status: 400,
+    }
+  }
+
   // ── Step 0.5: reuse an equivalent recent run instead of researching again (ENG-442) ───────────
   //
   // BEFORE the byte budget and before any fetch, because the whole point is to spend neither. After
@@ -2015,7 +2411,10 @@ export async function researchTopicToArticle(params: {
   //
   // Every failure path here falls through to the ordinary research below. A cache that cannot decide
   // must research, never guess.
-  const reuse = await findReusableResearch({
+  //
+  // ENG-890 follow-up — never with background topics: a cached article on the main topic alone does
+  // not carry the other parts, and serving it would drop them exactly as a second research call did.
+  const reuse = expectedBackground > 0 ? null : await findReusableResearch({
     topic,
     posture,
     actorUserId: params.userId,
@@ -2130,6 +2529,15 @@ export async function researchTopicToArticle(params: {
   const subject = derivedSubject && derivedSubject.length >= 3 ? sanitizeForPrompt(derivedSubject, 200) : topic
   const subjectDerived = subject !== topic
   const operatorRequest = subjectDerived ? topic : null
+  // ENG-890 follow-up (PR #1247 review, finding 4) — a link's background parts borrow the subject the
+  // pasted page names (its headline), with the operator's own words beside it: never "YouTube".
+  if (cleanedBackground.length > 0 && sourceUrls.length > 0) {
+    const anchoring = anchorBackgroundTopics(cleanedBackground, { topic, subject })
+    // PR #1247 review, round 3 finding 11 — the page was read (and may have been paid for): a part it
+    // gave no subject for is left out and said so, never refused into a retry that reads it again.
+    for (const part of anchoring.unanchored) notResearched.push({ part, reason: 'needs_subject' })
+    backgroundTopics = anchoring.anchored
+  }
 
   // The shared outage result — retrieval came up empty on BOTH backends, or the judge was degenerate.
   // Transient by nature, so the message says "try again", NOT "no story for this topic" (KTD8). Kept
@@ -2154,8 +2562,21 @@ export async function researchTopicToArticle(params: {
   const searchSlots = Math.max(0, MAX_CITED_SOURCES - pinned.length)
 
   let searchedSurvivors: VerifiedSource[] = []
-  /** The ranked searched survivors, carrying their component scores for the audit record (R10). */
+  /**
+   * The MAIN search's ranked survivors, carrying their component scores for the audit record (R10).
+   * With background parts the cut reads `searchedSurvivors` (every search, woven); this stays the
+   * main search's alone, as do `qualityOutcome` and `windowOutcome` — so the turn's thinness and
+   * widen state describe the search the operator's window applies to (PR #1247 review, finding 4).
+   */
   let rankedSearched: RankedSource[] = []
+  /** ENG-890 follow-up — EVERY search that found each page (-1 main, 0.. a background part). */
+  let pageOrigins = new Map<string, Set<number>>()
+  /** ENG-890 follow-up — each background part's own search, for the coverage check after the cut. */
+  let backgroundResults: VerifiedResearchFallbackResult[] = []
+  /** ENG-890 follow-up — each part's audit, kept apart from the main search's (`research_recency.background`). */
+  let backgroundAudit: Array<{ topic: string; dropped: DroppedSourceRecord[]; sources: ReturnType<typeof researchRecencySourceRecords> }> = []
+  /** The main search's share of the searched slots — its fill target and the report's `search_fill_target`. */
+  let mainFillTarget = searchSlots
   /**
    * ENG-276 — what the quality gate did, for the persisted audit (R6) and the operator marker (R11).
    *
@@ -2182,6 +2603,20 @@ export async function researchTopicToArticle(params: {
     stoppedEarly: false,
     stopReason: null,
   }
+  // PR #1247 review, round 3 finding 2 — pasted posts that are ALL social need the corroboration search:
+  // it always runs, first in the weave, and only its pages (never a background part's) count as the
+  // independent source for them.
+  const pinnedSocialOnly = hasPinned && !hasNonSocialSource(pinned.map((sv) => ({
+    url: sv.finalUrl || sv.candidate.url,
+    source_class: sourceClassOfSurvivor(sv),
+  })))
+  const MAIN_SEARCH = -1
+  // The pasted links were checked up front, but a post's FOLLOWED destination can still take a slot: a
+  // part the pasted pages leave no slot for is left out and said so (round 3, finding 11).
+  if (searchSlots === 0) {
+    for (const part of backgroundTopics) notResearched.push({ part, reason: 'no_slot' })
+    backgroundTopics = []
+  }
   if (searchSlots > 0) {
     // Sanitised before it reaches a search prompt. `buildCorroborationQuery` derives this from the
     // PINNED EXCERPT — attacker-authored post text — and `grokSearch` interpolates its argument into
@@ -2190,41 +2625,24 @@ export async function researchTopicToArticle(params: {
     // sanitises its own query at the same 200-char bound; this is the same discipline on the path
     // where the string is untrusted rather than operator-typed.
     const corroborationQuery = sanitizeForPrompt(buildCorroborationQuery(topic, pinned), 200)
-    const searchResult = await findVerifiedResearchSources(
-      corroborationQuery,
-      // ENG-781 — judged against the SUBJECT: a searched page about the video's own story must not be
-      // dropped for being off "YouTube video analysis".
-      subject,
-      // Same budget the pinned reads drew from — see `fetchBudget` above.
-      fetchBudget,
-      posture,
-      {
-        requestedDays: requestedWindowDays,
-        effectiveDays: startingWindowDays,
-        timezone: recencyTimezone,
-        now,
-        ladderCeilingDays: params.recency?.ladderCeilingDays ?? null,
-      },
-      params.deadlineAt,
-      // ENG-276 R8 — the searched slots the cited set has to fill. `searchSlots`, not
-      // `MAX_CITED_SOURCES`: a run whose operator pasted four URLs needs one searched source to be
-      // full, and calling that run thin would refill against a target it can never reach.
-      searchSlots,
-    )
-    windowOutcome = searchResult.window
-    // ENG-848 — the ladder only reports ITS OWN climb; a start the caller already lifted past the
-    // operator's window (a guard-allowed widen) would otherwise read as "found coverage inside it".
-    if (
-      params.recency?.discloseLift === true
-      && !windowOutcome.widened
-      && requestedWindowDays !== null
-      && isWiderWindow(windowOutcome.effectiveDays, requestedWindowDays)
-    ) {
-      windowOutcome = { ...windowOutcome, widened: true }
+    // ENG-890 follow-up — how the searched slots are shared when background parts ride along: the
+    // weave takes each search's best in turn (with pasted links the main search only corroborates
+    // them, so the parts go first — unless the pasted links are all social, when the corroboration
+    // search goes first so it always runs), and each search's fill target — its refill trigger — is
+    // the share of the slots the weave will give it (PR #1247 review, finding 10).
+    const weaveFor = (parts: readonly string[]) => (hasPinned && !pinnedSocialOnly
+      ? [...parts.map((_, index) => index), MAIN_SEARCH]
+      : [MAIN_SEARCH, ...parts.map((_, index) => index)])
+    let shares = searchSlotShares(weaveFor(backgroundTopics), searchSlots)
+    // A part the weave gives no slot could never be cited: it is not searched, and it is said.
+    const unslotted = backgroundTopics.filter((_, index) => (shares.get(index) ?? 0) === 0)
+    if (unslotted.length > 0) {
+      for (const part of unslotted) notResearched.push({ part, reason: 'no_slot' })
+      backgroundTopics = backgroundTopics.filter((_, index) => (shares.get(index) ?? 0) > 0)
+      shares = searchSlotShares(weaveFor(backgroundTopics), searchSlots)
     }
-    // ENG-335 R7/R9/R11 — the ONE re-ordering, on the searched array only, BEFORE the cut below.
-    // Nothing after `selectCitedSurvivors` may reorder, re-filter or re-cap: array position is how
-    // the writer's `[n]` and the reader's `n.` line up (#601), so a later reorder desynchronises them.
+    const weaveOrder = weaveFor(backgroundTopics)
+    if (backgroundTopics.length > 0) mainFillTarget = shares.get(MAIN_SEARCH) ?? 0
     // ENG-339 — the client's own CONFIRMED tier-1 outlets, if they have any. Read here rather than
     // inside the ranker so `rankSearchedSurvivors` stays a pure function of its inputs and a clock,
     // which is the property ENG-338's study depends on to import the exact production scorer.
@@ -2234,57 +2652,148 @@ export async function researchTopicToArticle(params: {
     // changes no ordering today, by design. It is what makes the feature live the moment an AM
     // confirms a list, instead of needing a deploy then.
     const declaredOutlets = await readConfirmedTier1Outlets(params.workspaceId, params.serviceClient)
-    const rankingOptions = {
-      posture,
-      effectiveDays: searchResult.window.effectiveDays,
-      now,
-      declaredOutlets,
-    }
-    rankedSearched = rankSearchedSurvivors(searchResult.verified, rankingOptions)
-    // ENG-276 KTD8 — R9's undated drop has always been silent. It removes a survivor INSIDE the
-    // ranker, so nothing downstream could tell an article that cited three sources because only three
-    // existed from one that cited three because two were dropped for being undated. Recording it here
-    // closes that blind spot in the same pass that opens the record.
-    qualityOutcome = {
-      dropped: [
-        ...searchResult.quality.dropped,
-        ...undatedDropRecords(searchResult.verified, rankingOptions),
-      ],
-      refillRan: searchResult.quality.refillRan,
-      refillSkippedNoBudget: searchResult.quality.refillSkippedNoBudget,
-    }
-    searchedSurvivors = rankedSearched
-    if (searchedSurvivors.length === 0 && !hasPinned) {
-      // ENG-848 — a CAPPED ladder that the provider answered at every rung with nothing is a real
-      // finding ("nothing within a month"), not an outage: it takes the no-results path, which tells
-      // the agent to offer a look further back. A capped ladder only exists when every rung answered
-      // (an unavailable provider leaves the loop before it can reach the ceiling).
-      const cappedEmpty = windowOutcome.ladderCapped === true && !searchResult.window.stoppedEarly
-      if (!searchResult.hadDefinitiveVerdict && !cappedEmpty) return outageResult()
-      // ENG-344 R3 — OUR starvation is not an editorial finding about the operator's topic.
-      //
-      // A run the budget stopped before ANY candidate got a completed judgment has learned nothing
-      // about whether reliable sources exist; it has only learned that it ran out of time or bytes.
-      // Saying "I could not verify a single reliable source on this topic" there is a definitive
-      // verdict backed by zero verdicts — and it is terminal for the operator, who is told to
-      // rephrase or widen a window that was never the problem. The existing 503 says the true thing
-      // and is retryable. A stopped run that DID judge candidates keeps its 422: a real rejection
-      // happened, and R4's cut-short sentence is what makes that message honest about the sweep.
-      if (searchResult.window.stoppedEarly && searchResult.judgedCount === 0) return outageResult()
-      return {
-        ok: false,
-        reason: 'no_survivors',
-        stoppedEarly: searchResult.window.stoppedEarly,
-        // R5's terminal case: a refusal that names the ladder outcome and the newest thing that
-        // exists is actionable ("nothing this week; the newest is from March 2025"); a bare "no
-        // sources" is the answer that let a 17-month-old story pass as recent.
-        // `windowOutcome`, not `searchResult.window`: it carries a disclosed guard lift (ENG-848).
-        error: describeEmptyWindow(windowOutcome, topic),
-        status: 422,
-        ...(cappedEmpty && windowOutcome.effectiveDays !== null
-          ? { cappedWindow: { days: windowOutcome.effectiveDays, newestSourceDate: windowOutcome.newestSourceDate } }
-          : {}),
+    // PR #1247 review, finding 12 — a main search the weave gives no slot (pasted links fill the rest,
+    // the parts take theirs) is not run: its fetches and judge calls would buy nothing.
+    if (mainFillTarget > 0) {
+      // PR #1247 review, finding 1 — the main search runs FIRST, on the ONE byte budget (ENG-176) at
+      // full size, exactly as it did before background parts existed: the timely search the operator's
+      // window applies to never gives up bytes to a part.
+      const searchResult = await findVerifiedResearchSources(
+        corroborationQuery,
+        // ENG-781 — judged against the SUBJECT: a searched page about the video's own story must not be
+        // dropped for being off "YouTube video analysis".
+        subject,
+        // Same budget the pinned reads drew from — see `fetchBudget` above.
+        fetchBudget,
+        posture,
+        {
+          requestedDays: requestedWindowDays,
+          effectiveDays: startingWindowDays,
+          timezone: recencyTimezone,
+          now,
+          ladderCeilingDays: params.recency?.ladderCeilingDays ?? null,
+        },
+        params.deadlineAt,
+        // ENG-276 R8 — the searched slots the cited set has to fill. `searchSlots`, not
+        // `MAX_CITED_SOURCES`: a run whose operator pasted four URLs needs one searched source to be
+        // full, and calling that run thin would refill against a target it can never reach. With
+        // background parts, the main search's share of them.
+        mainFillTarget,
+      )
+      windowOutcome = searchResult.window
+      // ENG-848 — the ladder only reports ITS OWN climb; a start the caller already lifted past the
+      // operator's window (a guard-allowed widen) would otherwise read as "found coverage inside it".
+      if (
+        params.recency?.discloseLift === true
+        && !windowOutcome.widened
+        && requestedWindowDays !== null
+        && isWiderWindow(windowOutcome.effectiveDays, requestedWindowDays)
+      ) {
+        windowOutcome = { ...windowOutcome, widened: true }
       }
+      // ENG-335 R7/R9/R11 — the ONE re-ordering, on the searched array only, BEFORE the cut below.
+      // Nothing after `selectCitedSurvivors` may reorder, re-filter or re-cap: array position is how
+      // the writer's `[n]` and the reader's `n.` line up (#601), so a later reorder desynchronises them.
+      const rankingOptions = {
+        posture,
+        effectiveDays: searchResult.window.effectiveDays,
+        now,
+        declaredOutlets,
+      }
+      rankedSearched = rankSearchedSurvivors(searchResult.verified, rankingOptions)
+      // ENG-276 KTD8 — R9's undated drop has always been silent. It removes a survivor INSIDE the
+      // ranker, so nothing downstream could tell an article that cited three sources because only three
+      // existed from one that cited three because two were dropped for being undated. Recording it here
+      // closes that blind spot in the same pass that opens the record.
+      qualityOutcome = {
+        dropped: [
+          ...searchResult.quality.dropped,
+          ...undatedDropRecords(searchResult.verified, rankingOptions),
+        ],
+        refillRan: searchResult.quality.refillRan,
+        refillSkippedNoBudget: searchResult.quality.refillSkippedNoBudget,
+      }
+      searchedSurvivors = rankedSearched
+      if (searchedSurvivors.length === 0 && !hasPinned) {
+        // ENG-848 — a CAPPED ladder that the provider answered at every rung with nothing is a real
+        // finding ("nothing within a month"), not an outage: it takes the no-results path, which tells
+        // the agent to offer a look further back. A capped ladder only exists when every rung answered
+        // (an unavailable provider leaves the loop before it can reach the ceiling).
+        const cappedEmpty = windowOutcome.ladderCapped === true && !searchResult.window.stoppedEarly
+        if (!searchResult.hadDefinitiveVerdict && !cappedEmpty) return outageResult()
+        // ENG-344 R3 — OUR starvation is not an editorial finding about the operator's topic.
+        //
+        // A run the budget stopped before ANY candidate got a completed judgment has learned nothing
+        // about whether reliable sources exist; it has only learned that it ran out of time or bytes.
+        // Saying "I could not verify a single reliable source on this topic" there is a definitive
+        // verdict backed by zero verdicts — and it is terminal for the operator, who is told to
+        // rephrase or widen a window that was never the problem. The existing 503 says the true thing
+        // and is retryable. A stopped run that DID judge candidates keeps its 422: a real rejection
+        // happened, and R4's cut-short sentence is what makes that message honest about the sweep.
+        if (searchResult.window.stoppedEarly && searchResult.judgedCount === 0) return outageResult()
+        return {
+          ok: false,
+          reason: 'no_survivors',
+          stoppedEarly: searchResult.window.stoppedEarly,
+          // R5's terminal case: a refusal that names the ladder outcome and the newest thing that
+          // exists is actionable ("nothing this week; the newest is from March 2025"); a bare "no
+          // sources" is the answer that let a 17-month-old story pass as recent.
+          // `windowOutcome`, not `searchResult.window`: it carries a disclosed guard lift (ENG-848).
+          error: describeEmptyWindow(windowOutcome, topic),
+          status: 422,
+          ...(cappedEmpty && windowOutcome.effectiveDays !== null
+            ? { cappedWindow: { days: windowOutcome.effectiveDays, newestSourceDate: windowOutcome.newestSourceDate } }
+            : {}),
+        }
+      }
+    }
+    // PR #1247 review, round 3 finding 2 — pasted posts that are all social and a corroboration search
+    // that found no independent page: a background page must never stand in as their corroboration
+    // (the publish gate counts every cited page), so no background is added, and that is said.
+    if (backgroundTopics.length > 0 && pinnedSocialOnly && !hasNonSocialSource(rankedSearched.map((sv) => ({
+      url: sv.finalUrl || sv.candidate.url,
+      source_class: sourceClassOfSurvivor(sv),
+    })))) {
+      for (const part of backgroundTopics) notResearched.push({ part, reason: 'uncorroborated_social' })
+      backgroundTopics = []
+    }
+    if (backgroundTopics.length > 0) {
+      // ENG-890 follow-up — each background part, searched AFTER the main search on what it left of
+      // the same budget (PR #1247 review, finding 1; the parts share that remainder first-come): its
+      // own query, already anchored to the piece's subject, judged against ITSELF so the relevance
+      // judge and the excerpt window read the founding story rather than every part's words at once,
+      // with NO date window (the operator's "latest" bounds the news, never the history), under the
+      // same deadline. A part the budget leaves nothing for is left out and said (below), never a 503.
+      backgroundResults = await Promise.all(backgroundTopics.map((part, index) => findVerifiedResearchSources(
+        part,
+        part,
+        fetchBudget,
+        'evergreen',
+        { requestedDays: null, effectiveDays: null, timezone: recencyTimezone, now, ladderCeilingDays: null },
+        params.deadlineAt,
+        Math.max(1, shares.get(index) ?? 0),
+      )))
+      // Ranked as the evergreen searches they are, then woven with the main search's list so the ONE
+      // cut below keeps a share of every part. Coverage is decided after that cut.
+      const backgroundRanking = { posture: 'evergreen' as const, effectiveDays: null, now, declaredOutlets }
+      const rankedBackground = backgroundResults.map((result) => rankSearchedSurvivors(result.verified, backgroundRanking))
+      const lists = [
+        { origin: MAIN_SEARCH, list: rankedSearched },
+        ...rankedBackground.map((list, index) => ({ origin: index, list })),
+      ]
+      const { woven, origins } = interleaveSearchedSurvivors(
+        weaveOrder.map((origin) => lists.find((entry) => entry.origin === origin)!),
+      )
+      searchedSurvivors = woven
+      pageOrigins = origins
+      backgroundAudit = backgroundTopics.map((part, index) => ({
+        topic: part,
+        dropped: [
+          ...backgroundResults[index].quality.dropped,
+          ...undatedDropRecords(backgroundResults[index].verified, backgroundRanking),
+        ],
+        sources: researchRecencySourceRecords(rankedBackground[index]),
+      }))
     }
   }
 
@@ -2292,18 +2801,64 @@ export async function researchTopicToArticle(params: {
   // SAME sources — not just the same string per source. Pinned sources pass through in paste order
   // and searched ones fill what remains (ENG-176 KTD7). See {@link selectCitedSurvivors}.
   const survivors = selectCitedSurvivors(searchedSurvivors, pinned)
+  // ENG-890 follow-up (PR #1247 review, round 1 findings 3 and 12, round 2 findings 1, 5 and 7, round 3
+  // finding 7) — every background part must reach the cited set: a page is counted for EVERY search that
+  // found it, pasted or searched. Each uncovered part keeps its OWN reason:
+  // - its search reached no provider, or its judge was down with no verdict → the retryable outage;
+  // - it found nothing verifiable → the call fails for that part (reword or drop it);
+  // - the budget left it nothing (the main search runs first, so a retry would fail the same way) → the
+  //   main research is KEPT and the part is listed as not researched, never a futile "try again".
+  if (backgroundTopics.length > 0) {
+    const covered = new Set<number>()
+    for (const sv of survivors) {
+      for (const origin of pageOrigins.get(sv.finalUrl || sv.candidate.url) ?? []) covered.add(origin)
+    }
+    const uncoveredIndexes = backgroundTopics.flatMap((_, index) => (covered.has(index) ? [] : [index]))
+    if (uncoveredIndexes.length > 0) {
+      const learnedNothing = uncoveredIndexes.some((index) => {
+        const result = backgroundResults[index]
+        if (!result) return false
+        return result.providerAnswered === false || (result.judgeOutage === true && !result.hadDefinitiveVerdict)
+      })
+      if (learnedNothing) return outageResult()
+      const outOfBudget = (index: number) => {
+        const result = backgroundResults[index]
+        return Boolean(result?.window.stoppedEarly && result.judgedCount === 0)
+      }
+      const nothingFound = uncoveredIndexes.filter((index) => !outOfBudget(index)).map((index) => backgroundTopics[index])
+      const outOfTime = uncoveredIndexes.filter(outOfBudget).map((index) => backgroundTopics[index])
+      if (nothingFound.length > 0) {
+        return {
+          ok: false,
+          reason: 'background_uncovered',
+          error: backgroundUncoveredMessage(nothingFound, { outOfTime }),
+          status: 422,
+        }
+      }
+      for (const part of outOfTime) notResearched.push({ part, reason: 'out_of_time' })
+      backgroundTopics = backgroundTopics.filter((_, index) => covered.has(index))
+    }
+  }
   // The SAME question the publish gate asks, asked early enough for the operator to hear the answer
   // while they can still act on it — so it CALLS the gate's predicate rather than mirroring it. The
   // mirrored copy was already drifting: it negated the raw host check, which answers "not
   // social" for anything it cannot parse, so an unparseable URL counted as corroboration here while
   // `isCorroboratingUrl` (which this PR added the protocol check to, for exactly that reason) refused
   // it at the gate. Two answers to one question, and the warning was the permissive one.
+  // PR #1247 review, round 3 finding 2 — only the pasted pages and the corroboration (main) search's
+  // pages can corroborate: a page found only by a background part is never counted.
+  const pinnedIdentities = new Set(pinned.map((sv) => sv.finalUrl || sv.candidate.url))
+  const corroborating = survivors.filter((sv) => {
+    const identity = sv.finalUrl || sv.candidate.url
+    const origins = pageOrigins.get(identity)
+    return pinnedIdentities.has(identity) || !origins || origins.has(MAIN_SEARCH)
+  })
   const socialOnly =
     survivors.length > 0 &&
     // ENG-568 — the class travels with the URL here, or this warning and the publish gate would
     // answer the same question differently: the gate reads `content_outputs.sources`, which carries
     // `source_class`, so a video-only set would be flagged at publish while the chat said nothing.
-    !hasNonSocialSource(survivors.map((sv) => ({
+    !hasNonSocialSource(corroborating.map((sv) => ({
       url: sv.finalUrl || sv.candidate.url,
       source_class: sourceClassOfSurvivor(sv),
     })))
@@ -2320,9 +2875,9 @@ export async function researchTopicToArticle(params: {
   }
 
   // ── Step 2: synthesize a structured reference article — from the VERIFIED survivors only ──
-  const synthesisInput = buildSynthesisInput(subject, survivors, operatorRequest)
+  const synthesisInput = buildSynthesisInput(subject, survivors, operatorRequest, backgroundTopics)
 
-  const synthesizedArticle = await callOpenRouter(topicSynthesisPrompt(subject, posture, { exactTitle: !subjectDerived }), synthesisInput, {
+  const synthesizedArticle = await callOpenRouter(topicSynthesisPrompt(subject, posture, { exactTitle: !subjectDerived, backgroundTopics }), synthesisInput, {
     temperature: 0.4,
     maxTokens: 2048,
     // Deadline safety: this runs under a 120s route AFTER verifySources (~60s worst case). The
@@ -2483,7 +3038,9 @@ export async function researchTopicToArticle(params: {
   // ENG-781 — a run whose subject was derived from a pasted link is never a reuse candidate: its
   // `search_keyword` is not the operator's ask, so keying the cache on either string would match
   // the wrong things. No embedding, `research_cacheable` false, nothing to spend.
-  const topicEmbedding = subjectDerived ? null : await embedResearchTopic(topic)
+  // ENG-890 follow-up — nor is an article with background parts: it answers a composite ask, and a
+  // later ask on the main topic alone should get its own search, not this one's extra sections.
+  const topicEmbedding = subjectDerived || backgroundTopics.length > 0 ? null : await embedResearchTopic(topic)
 
   const { error: insertError } = await params.serviceClient.from('news').insert({
     id: safeId,
@@ -2506,7 +3063,14 @@ export async function researchTopicToArticle(params: {
     // ENG-781 — the PROTECTED TOPIC every generation stage keeps (`protectedTopicContext` in
     // pipeline.ts reads this column first). For a derived run it is the article's own headline,
     // never the placeholder the model typed before reading the link.
+    // ENG-890 follow-up (PR #1247 review, finding 2) — the MAIN topic only, whatever background was
+    // researched: this is the run's protected topic, an evergreen article's exact title and the
+    // library card's. The background parts are recorded in `research_recency.background`.
     search_keyword: subjectDerived ? articleTitle : topic,
+    // ENG-890 follow-up (PR #1247 review, round 2 finding 13) — the background parts this article was
+    // researched with, as CONTENT the later stages may read (the deck's arc): never in the advisory
+    // `research_recency` audit, which no reader may act on (ENG-335 R10).
+    ...(backgroundTopics.length > 0 ? { article_detail_json: { background_topics: backgroundTopics } } : {}),
     research_posture: posture,
     // ENG-442 — what makes this row reusable later.
     //
@@ -2555,6 +3119,9 @@ export async function researchTopicToArticle(params: {
       // paid-placement phrase stays in the server log, where it explains a block to an engineer
       // without persisting attacker-influenced text to a row that ships to a browser.
       dropped: qualityOutcome.dropped,
+      // ENG-890 follow-up — each background part: what was searched and what its own search dropped
+      // and ranked, kept apart from the main search's record above. Advisory like the rest of it.
+      ...(backgroundAudit.length > 0 ? { background: backgroundAudit } : {}),
     },
   })
 
@@ -2604,7 +3171,9 @@ export async function researchTopicToArticle(params: {
       //
       // `final_searched_count` is `rankedSearched.length`, deliberately: that is the array the cut
       // reads, so it is post-gate AND post-R9-undated-drop. Counting `searchResult.verified` instead
-      // would report sources the article does not have.
+      // would report sources the article does not have. With background parts it stays the MAIN
+      // search's count (the parts' own records are in `research_recency.background`), so the turn's
+      // thinness and widen state never read a background part's search as the operator's.
       source_quality: {
         dropped_count: qualityOutcome.dropped.length,
         reasons: Array.from(new Set(qualityOutcome.dropped.map((d) => d.reason))),
@@ -2612,11 +3181,14 @@ export async function researchTopicToArticle(params: {
         refill_skipped_no_budget: qualityOutcome.refillSkippedNoBudget,
         final_searched_count: rankedSearched.length,
       },
-      search_fill_target: searchSlots,
+      // ENG-890 follow-up — the main search's share when background parts took the rest, so "thin"
+      // is measured against what the main search was asked to find.
+      search_fill_target: mainFillTarget,
       pinned_urls: pinned.map((sv) => sv.candidate.url),
       ...(pinnedThin.length > 0 ? { thin_urls: pinnedThin } : {}),
       ...(unreadUrls.length > 0 ? { unread_urls: unreadUrls } : {}),
       ...(socialOnly ? { unverified_reason: 'social_only' as const } : {}),
+      ...(notResearched.length > 0 ? { background_not_researched: notResearched } : {}),
     },
   }
 }

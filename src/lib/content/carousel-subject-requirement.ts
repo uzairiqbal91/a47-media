@@ -306,7 +306,7 @@ export function isTitleCaseCopy(value: string): boolean {
 }
 
 /** One cut phrase; `titled` when a title sat inside its run ("Transport Minister Anthony Loke"). */
-interface CutPhrase {
+export interface CutPhrase {
   phrase: string
   titled: boolean
 }
@@ -382,7 +382,7 @@ function splitRunAtTitle(run: string[]): CutPhrase[] {
  * that follows "<title> of" is the office's place and then the holder: "Prime Minister of Malaysia
  * Anwar Ibrahim" is Malaysia, and Anwar Ibrahim with the title as evidence.
  */
-function cutProperNounPhrases(value: string): CutPhrase[] {
+export function cutProperNounPhrases(value: string): CutPhrase[] {
   const phrases: CutPhrase[] = []
   for (const sentence of value.split(/[.!?\n]+/)) {
     const words = sentence.split(/\s+/).filter(Boolean)
@@ -432,8 +432,31 @@ function cutProperNounPhrases(value: string): CutPhrase[] {
   return phrases
 }
 
-function properNounPhrases(value: string): string[] {
+export function properNounPhrases(value: string): string[] {
   return cutProperNounPhrases(value).map((cut) => cut.phrase)
+}
+
+/**
+ * ENG-890 follow-up (PR #1247 review, finding 3) — the named subjects of a short text such as a
+ * research topic: {@link properNounPhrases}, plus a lone capitalised word that does NOT open its
+ * sentence ("Latest Maybank results" → Maybank). The sentence-initial lone capital stays skipped, as
+ * it is there: "Growth since 1991" and "Timeline of the company" name no one.
+ */
+export function namedSubjects(value: string): string[] {
+  const names = new Set(properNounPhrases(value))
+  for (const sentence of value.split(/[.!?\n]+/)) {
+    const words = sentence.split(/\s+/).filter(Boolean)
+    words.forEach((word, index) => {
+      if (index === 0) return
+      const bare = bareWord(word).replace(/['’]s$/iu, '')
+      const previous = bareWord(words[index - 1]).replace(/['’]s$/iu, '')
+      const next = index + 1 < words.length ? bareWord(words[index + 1]) : ''
+      const capital = (token: string) => /^\p{Lu}/u.test(token) && token.length > 1 && !STOP_CAPITALS.has(normalizeText(token))
+      // A lone capital only: a run of them is already a proper-noun phrase above.
+      if (capital(bare) && !capital(previous) && !capital(next)) names.add(bare)
+    })
+  }
+  return [...names]
 }
 
 /** Title-case copy contributes no entities; sentence-case copy uses the capital-run cutter. */

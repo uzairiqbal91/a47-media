@@ -266,6 +266,19 @@ export async function loadOperatorWords(
   return readOperatorWords(client, input, 'words')
 }
 
+/**
+ * ENG-890 follow-up (PR #1247 review, round 3 finding 15) — the operator's words for THIS request only
+ * (this turn, the request's earlier turns, their answers), read at the brief's scope: never the
+ * conversation-wide answers, so a failed read of words the caller never uses cannot fail it.
+ * `conversationAnswers` is always empty here.
+ */
+export async function loadOperatorRequestWords(
+  client: SupabaseClient,
+  input: { taskId: string; workspaceId?: string | null; conversationId?: string | null },
+): Promise<OperatorWordsLoaded | null> {
+  return readOperatorWords(client, input, 'brief')
+}
+
 const unreadWords = (): OperatorWordsLoaded => ({
   brief: null,
   context: null,

@@ -93,6 +93,7 @@ import {
 import { buildCarouselVoiceBlock } from '@/lib/lens/carousel-voice-block'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
 import { NO_SUPPORT_NOTE, ownCopyUnsupportedClaims, readOwnCopyArticle } from '@/lib/content/own-copy'
+import { namedSubjects } from '@/lib/content/carousel-subject-requirement'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import {
   extractRedLines,
@@ -310,6 +311,160 @@ export function asksForStorytelling(intent: ReturnType<typeof readFormatIntent>)
   // ENG-893 review round 3, finding 12 — deliberately NOT the own-copy check's wider test: "our take on
   // today's Fed rate cut" is still a news deck here.
   return /\bstory[\s-]?telling\b|\bstory[\s-]led\b|\bnarrative\b|\bopinion[\s-]piece\b|\bnot (?:a )?news(?: story)?\b|\bpersonal story\b/i.test(text)
+}
+
+/**
+ * ENG-890 follow-up — a profile, an origin story or a company's history: staging run ffaf47da ("Top
+ * Glove — its origin story and its business outlook") ran on the fixed news skeleton (receipt,
+ * decode) because nothing above matched it. Such a deck is told in time order — how it started, how
+ * it grew, where it stands, what comes next — and every fact in it still comes from the research.
+ *
+ * PR #1247 review, round 1 finding 5 and round 2 finding 14 — EXPLICIT asks about a NAMED company or
+ * person only (`namedSubjects`, the carousel subject check's proper-noun cutter), never about an
+ * event: "how it started" (a fire), "link in profile", "Instagram profile", "audience profile",
+ * "customer journey", "a history of fraud", "risk-profile", "the High Profile graft arrests",
+ * "Malaysia Credit Profile downgrade", "a history of Israeli strikes on Gaza" and "the backstory to
+ * the ceasefire talks" are news.
+ */
+export function asksForOriginArc(intent: ReturnType<typeof readFormatIntent>): boolean {
+  const text = `${intent?.description ?? ''} ${intent?.instructions ?? ''}`
+  // A founder, or a company's own history: a company or a person by construction.
+  if (/\bfounder(?:['’]s|s['’])?\s+(?:story|journey)\b|\b(?:company|corporate)\s+history\b/i.test(text)) return true
+  // "origin story" / "founding story" — unless what it is the story OF is an event.
+  for (const match of text.matchAll(/\b(?:origin|founding)\s+stor(?:y|ies)\b/gi)) {
+    if (!ORIGIN_EVENT_NOUNS.test(governedWords(text, match.index + match[0].length))) return true
+  }
+  // "backstory" — of a named subject, after it ("the backstory of Old Town White Coffee") or before it
+  // ("Top Glove's backstory").
+  for (const match of text.matchAll(/\bback[\s-]?stor(?:y|ies)\b/gi)) {
+    if (opensOnNamedSubject(governedWords(text, match.index + match[0].length))) return true
+    if (endsOnNamedSubject(precedingWords(text, match.index)) && !ORIGIN_EVENT_NOUNS.test(governedWords(text, match.index + match[0].length))) return true
+  }
+  // "the history of Petronas" / "of the company" — never "a history of fraud" or "of Israeli strikes".
+  for (const match of text.matchAll(/\bhistory\s+of\b/gi)) {
+    if (opensOnNamedSubject(governedWords(text, match.index + match[0].length))) return true
+  }
+  // "how Top Glove started" — a NAME between "how" and the verb, never "how it started".
+  for (const match of text.matchAll(/\b[Hh]ow\s+((?:\p{Lu}[\p{L}\p{N}'’&.-]*\s+){1,4})(?:started|began|got\s+(?:its|their|his|her)\s+start|was\s+founded|were\s+founded|came\s+to\s+be)\b/gu)) {
+    if (opensOnNamedSubject(match[1])) return true
+  }
+  return asksForProfileOfSubject(text)
+}
+
+/** Nouns that name an EVENT: a history, backstory or profile of one is a news story, not a company's. */
+const ORIGIN_EVENT_NOUNS = /\b(?:strikes?|arrests?|talks|ceasefires?|truces?|downgrades?|upgrades?|attacks?|protests?|wars?|raids?|clashes|elections?|crash(?:es)?|scandals?|probes?|investigations?|trials?|verdicts?|fires?|floods?|killings?|shootings?|bombings?|sanctions|tariffs?|crisis|crises|recessions?|graft|violence|conflicts?|invasions?|occupations?|riots?|coups?|negotiations?|disputes?|layoffs?|outbreaks?|disasters?|fraud|corruption)\b/i
+
+/**
+ * Nouns that name a company or a person without a proper name ("the company", "the founder's"). PR
+ * #1247 review, round 3 finding 9 — only as the HEAD of its phrase: a noun modifying another ("bank
+ * runs", "business cycles", "group stage", "brand safety") names no one.
+ */
+const ORIGIN_SUBJECT_NOUNS = /^(?:company|firm|group|bank|brand|business|founder|founders|ceo|chief\s+executive|chairman|executive|leader|entrepreneur)(?:['’]s\b|(?=\s*$)|(?=\s+(?:of|in|at|and|or|that|which|who|behind|for|from|since|over|through|to|on|with|as|is|was|has|had)\b))/i
+
+/** Platform names are where content lives, never whose story it is. */
+const ORIGIN_PLATFORMS = /^(?:instagram|linkedin|tiktok|facebook|twitter|x|youtube|threads|reddit|google)$/i
+
+/** The words a cue governs: up to its clause's end, at most eight. */
+function governedWords(text: string, from: number): string {
+  return (text.slice(from).split(/[.,;:!?()\n]/)[0] ?? '').split(/\s+/).filter(Boolean).slice(0, 8).join(' ')
+}
+
+/** The words just before a cue, within its clause, at most six. */
+function precedingWords(text: string, to: number): string {
+  return (text.slice(0, to).split(/[.,;:!?()\n]/).pop() ?? '').split(/\s+/).filter(Boolean).slice(-6).join(' ')
+}
+
+/** A named subject's words: never a platform. */
+const isNamedSubject = (name: string | undefined): name is string =>
+  Boolean(name) && !name!.split(/\s+/).some((word) => ORIGIN_PLATFORMS.test(word))
+
+/**
+ * Does this stretch open on a named company or person ("of Petronas in five slides", "of the
+ * company"), with no event noun in it? It sits mid-sentence in the ask, so a lone capital counts.
+ */
+function opensOnNamedSubject(words: string): boolean {
+  if (ORIGIN_EVENT_NOUNS.test(words)) return false
+  const lead = words.replace(/^(?:of|behind|to|on|about|for)\s+/i, '').replace(/^(?:the|a|an)\s+/i, '')
+  if (ORIGIN_SUBJECT_NOUNS.test(lead)) return true
+  const first = namedSubjects(`of ${lead}`).find((name) => lead.startsWith(name))
+  return isNamedSubject(first)
+}
+
+/** Does this stretch END on a named company or person ("Top Glove's", "a Maybank")? */
+function endsOnNamedSubject(words: string): boolean {
+  const bare = words.replace(/['’]s$/u, '').trim()
+  if (/(?:^|\s)(?:company|corporate|founder|ceo|executive|chairman|leader|entrepreneur)$/i.test(bare)) return true
+  const last = namedSubjects(`of ${bare}`).find((name) => bare.endsWith(name))
+  return isNamedSubject(last)
+}
+
+/**
+ * "a profile of Maybank's chief executive", "a Maybank profile", "a company profile" — a named
+ * subject's profile. "Profile" capitalised is part of a title-cased term ("High Profile", "Credit
+ * Profile"), and an event after it ("… profile downgrade") makes it news.
+ */
+function asksForProfileOfSubject(text: string): boolean {
+  for (const match of text.matchAll(/\b[Pp]rofiles?\s+of\b/g)) {
+    if (opensOnNamedSubject(governedWords(text, match.index + match[0].length))) return true
+  }
+  for (const match of text.matchAll(/(?<![-\p{L}\p{N}])profiles?\b(?!\s+(?:picture|photo|pic|image|link|page|bio)s?\b)/gu)) {
+    const after = governedWords(text, match.index + match[0].length)
+    if (ORIGIN_EVENT_NOUNS.test(after.split(/\s+/)[0] ?? '')) continue
+    if (endsOnNamedSubject(precedingWords(text, match.index))) return true
+  }
+  return false
+}
+
+/** The arc an origin / profile deck is told in, for the storyboard and the slide writer alike. */
+const ORIGIN_ARC_RULE = 'The operator asked for a profile or an origin story: tell it in time order — how it started, how it grew, where it stands now, what comes next — as one story, not a news report. Every name, date and figure still comes from the article; a stage the article does not cover is left out, never invented.'
+
+/** A background part researched into the article that is its subject's past: an origin, a history, a profile. */
+const ORIGIN_SHAPED_PART = /\b(?:origins?|histor(?:y|ical)|found(?:ing|ed|ers?)|back[\s-]?stor(?:y|ies)|beginnings?|biograph(?:y|ical)|profile|timeline|heritage|background|early\s+years)\b|\bhow\b.+\b(?:started|began)\b/i
+
+/**
+ * PR #1247 review, round 2 finding 13 — the server KNOWS when the article carries a background part
+ * (`article_detail_json.background_topics`, written by the research that made it), so a deck whose
+ * article researched an origin, a history or a profile is told as that story whatever words the chat
+ * agent's paraphrase used ("Top Glove results carousel with company background"). The article's
+ * content field, never the advisory research audit column (ENG-335 R10), and read here to shape a
+ * PROMPT only.
+ */
+export function articleHasOriginBackground(article: { article_detail_json?: unknown } | null | undefined): boolean {
+  const detail = article?.article_detail_json
+  const background = detail && typeof detail === 'object' && !Array.isArray(detail)
+    ? (detail as { background_topics?: unknown }).background_topics
+    : undefined
+  if (!Array.isArray(background)) return false
+  // PR #1247 review, round 3 finding 3 — the same checks as the ask's wording: an event makes it news
+  // ("history of the Gaza conflict"), and it must name a company or a person ("glove industry
+  // background" names no one).
+  return background.some((topic) => typeof topic === 'string' && ORIGIN_SHAPED_PART.test(topic)
+    && !ORIGIN_EVENT_NOUNS.test(topic) && partNamesSubject(topic))
+}
+
+/** Background words a Title-Case part is made of: "Origin Story" names no one. */
+const ORIGIN_GENERIC_WORDS = new Set(['company', 'group', 'bank', 'history', 'origin', 'origins', 'story', 'background', 'profile', 'timeline', 'founding', 'founder', 'industry'])
+
+/** Does a researched background part name a company or a person (a real name, or "the company")? */
+function partNamesSubject(part: string): boolean {
+  if (/\b(?:the\s+)?(?:company|firm|founder|founders)(?:['’]s)?(?=\s*$|\s+(?:of|in|and|behind|since)\b|['’]s)/i.test(part)) return true
+  return namedSubjects(`of ${part}`).some((name) => isNamedSubject(name)
+    && name.toLocaleLowerCase().split(/\s+/).some((word) => !ORIGIN_GENERIC_WORDS.has(word)))
+}
+
+/**
+ * PR #1247 review, round 1 finding 15 — the arc rule, or nothing, under ONE condition for the
+ * storyboard and the slide copy alike: the article's own background parts (the server's signal), else
+ * the ask's wording (the secondary one); never when the operator's own copy sets the order — ENG-893's
+ * resolved copy, an own-copy article's stored draft included — or the beats and the copy would disagree.
+ */
+export function originArcRule(
+  intent: ReturnType<typeof readFormatIntent>,
+  article?: { article_detail_json?: unknown } | null,
+  operatorCopy: string | undefined = intent?.operatorCopy,
+): string {
+  if (!intent || operatorCopy) return ''
+  return articleHasOriginBackground(article) || asksForOriginArc(intent) ? ORIGIN_ARC_RULE : ''
 }
 
 const ARTICLE_REQUIREMENTS_REPAIR_SYSTEM = `You are a copy editor for a digital publication. Return only the complete repaired markdown article, with no commentary or code fence.`
@@ -723,6 +878,8 @@ export async function generateStoryboardForRun(
 
   // ENG-890 (RC2) — the storyboard reads the operator's own words too, not only the paraphrase.
   const storyboardOperatorBlock = carouselOperatorBlock(run.metadata, storyboardIntent, storyboardForCarousel, operatorCopyFor(article, storyboardIntent))
+  // ENG-890 follow-up — the origin arc under the one condition the slide copy uses (`originArcRule`).
+  const storyboardArcRule = originArcRule(storyboardIntent, article, operatorCopyFor(article, storyboardIntent))
 
   const userPrompt = `
 ${storyboardOperatorBlock ? `${storyboardOperatorBlock}\n---\n\n` : ''}Base Article:
@@ -767,7 +924,7 @@ ${JSON.stringify(selectedAngle, null, 2)}
 ---
 
 ${graphicBriefBlock ? `${graphicBriefBlock}\n---\n\n` : ''}Generate a production-ready storyboard blueprint for this ${formatType} format.
-First, design the best narrative framework for this story based on the article content, creator lens, selected angle, and format constraints.${storyboardOperatorBlock ? '\nThe OPERATOR BRIEF at the top governs: plan the story the operator asked for, in the order and with the examples they gave. When they supplied their own copy, plan the slides from that copy.' : ''}
+First, design the best narrative framework for this story based on the article content, creator lens, selected angle, and format constraints.${storyboardOperatorBlock ? '\nThe OPERATOR BRIEF at the top governs: plan the story the operator asked for, in the order and with the examples they gave. When they supplied their own copy, plan the slides from that copy.' : ''}${storyboardForCarousel && storyboardArcRule ? `\n${storyboardArcRule}` : ''}
 Then follow the ${formatType.toUpperCase()} storyboard structure defined in the system prompt.
 Include all universal elements (narrative_framework, narrative strategy, audience starting point, key facts, pacing notes, quality checks).
 Make it actionable for content creators to execute from.
@@ -1509,7 +1666,10 @@ export async function generateContentForRun(
     // ENG-890 review, finding 13 — placed by the storyboard's own `slide_number`; a position it did
     // not plan takes its generic job, and the brand end card never takes a beat.
     const storyboardBeats = extractStoryboardBeats(storyboard, endCard ? slideCount - 1 : slideCount)
-    const newsDeck = posture === 'current_news' && !operatorCopy && !asksForStorytelling(intent)
+    // ENG-890 follow-up — an origin / profile deck is a story deck too (`originArcRule`: the article's
+    // background parts, else the ask's words; never over the operator's own copy).
+    const originArc = originArcRule(intent, news, operatorCopy)
+    const newsDeck = posture === 'current_news' && !operatorCopy && !asksForStorytelling(intent) && !originArc
     const carouselContractOptions = {
       endCard,
       meaning: copyMeaning,
@@ -1584,7 +1744,7 @@ export async function generateContentForRun(
       ? `Write a ${slideCount}-slide Instagram carousel from the operator's own copy below. Build the slides from that copy; the article is only for checking its facts.`
       : newsDeck
         ? `Write a ${slideCount}-slide Instagram news carousel from this article.`
-        : `Write a ${slideCount}-slide Instagram carousel that tells this story from the article — one coherent story from the cover to the last slide.`
+        : `Write a ${slideCount}-slide Instagram carousel that tells this story from the article — one coherent story from the cover to the last slide.${originArc ? ` ${originArc}` : ''}`
     const copyPrompt = `
 ${carouselTask}
 
@@ -1627,7 +1787,7 @@ Rules:
 ${selectedStyleRule}
 - Every slide is written in the publisher's voice (VOICE FOR SLIDE COPY above). Bodies are plain and factual. No markdown, no emojis in headlines.
 - The deck tells ONE coherent story in order: each slide follows from the one before, names what it is about, and gives the reader enough context to understand it without the caption. Never a string of hook lines.
-${storySlideWordsRule ? `${storySlideWordsRule}\n` : ''}- Never spend a slide or a sentence on what the sources do not say ("the report does not establish…", "it remains unclear…", "not a forecast"). Leave unknowns out.
+${storySlideWordsRule ? `${storySlideWordsRule}\n` : ''}- Never spend a slide or a sentence on what the sources do not say ("the report does not establish…", "it remains unclear…", "not a forecast"), or on your own hedge about the numbers ("X is not quantified", "capacity is not actual output", "cannot establish", "read X alongside Y, not as Z"). Leave unknowns out: every slide states something the article says. The cover says what happened — never "…, but X is not known".
 - Use quotation marks only for words someone in the article actually said.
 - eyebrow is OPTIONAL and usually empty. Write one only when a short signpost genuinely helps the reader place the slide in the story — an explainer's "Myth two", a long deck's "The evidence" — and never as a routine. A short news deck may have none. 1-${CAROUSEL_EYEBROW_MAX_WORDS} words, ${eyebrowLanguageRule}. NEVER a fact: no numbers or digits (write "Myth two", not "Myth 2"), no names, dates or claims. Always an empty string on slide 1${endCard ? ` and on the brand end card (slide ${slideCount})` : ''}. Never the same eyebrow on two slides.
 - Every highlight_phrase must occur verbatim inside its headline and identify the new story's key entity, outcome, statistic, or action. Never choose filler and never reuse highlighted words from the style reference.
@@ -1812,6 +1972,8 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
           rewrite_attempts: prepared.rewriteAttempts,
           // ENG-848 — the cover's headline came from a fallback after two refused rewrites.
           ...(prepared.headlineFallback ? { headline_fallback: prepared.headlineFallback } : {}),
+          // PR #1247 review, finding 8 — every fallback in order, when the cover took more than one.
+          ...(prepared.headlineFallbacks?.length ? { headline_fallbacks: prepared.headlineFallbacks } : {}),
           // ENG-890 review, finding 7 — the slide's own job, so the layered render's rewrite reads it
           // too (the end card's "no facts" above all).
           ...(prepared.contract.narrativeJob ? { narrative_job: prepared.contract.narrativeJob.slice(0, 600) } : {}),

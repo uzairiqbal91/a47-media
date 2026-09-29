@@ -14,7 +14,7 @@ import {
   MAX_VIDEO_SOURCES_PER_RESEARCH,
   WATCH_VIDEO_CREDIT_COST,
 } from '@/lib/agent/tool-costs'
-import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
+import { MAX_BACKGROUND_TOPICS, RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
 import { SCAN_PLATFORMS } from '@/lib/agent/scan-trending'
 import {
   MAX_CLARIFYING_OPTION_CHARS,
@@ -324,7 +324,10 @@ export function createAgentToolRegistry(
       name: 'research_topic',
       label: 'Researching the topic',
       description:
-        'Research a topic with LIVE WEB SEARCH and create a source article for content generation. Live research gathers verified evidence; it does not automatically turn the operator\'s subject into a breaking-news story. This is your PRIMARY way to source content for any topic the operator names, including evergreen, local, niche, or very recent subjects. Returns an article_id to pass to generate_full_pipeline.',
+        'Research a topic with LIVE WEB SEARCH and create a source article for content generation. Live research gathers verified evidence; it does not automatically turn the operator\'s subject into a breaking-news story. This is your PRIMARY way to source content for any topic the operator names, including evergreen, local, niche, or very recent subjects. Returns an article_id to pass to generate_full_pipeline. '
+        // ENG-890 follow-up — staging run ffaf47da researched "origin" and "latest results" in two
+        // calls; the second replaced the first and the carousel had no origin story at all.
+        + 'ONE CALL PER PIECE: each call makes a NEW article, and generation uses only the LAST one — a second call replaces the first, it never adds to it. When the operator asks for the news AND background (an origin story, a history, a profile, how it started), make one call: the timely part in `topic`, each background part in `background_topics`.',
       inputSchema: z.object({
         // ENG-335 R2 — NO YEAR IN THE EXAMPLE. The old example ("Malaysia 2026 budget housing
         // measures") taught the model to bake a year into the query, and the model has never been
@@ -360,6 +363,22 @@ export function createAgentToolRegistry(
           + 'rather than a pasted link, and changes nothing about how the piece is researched or '
           + 'written. Omit it whenever the operator pasted the links themselves.',
         ).optional(),
+        // ENG-890 follow-up — optional with NO default and lenient entries (a pure schema widening, so
+        // every recorded call still validates); the engine drops blanks and placeholders like "none".
+        background_topics: z.array(z.string().trim().max(160))
+          .max(MAX_BACKGROUND_TOPICS)
+          .optional()
+          .describe(
+            `Up to ${MAX_BACKGROUND_TOPICS} BACKGROUND parts the piece must also cover, beside \`topic\` — an origin `
+            + 'story, a company\'s or person\'s history, a profile, how something started. Each is searched and '
+            + 'checked ON ITS OWN, with no date window, and folded into the SAME article, e.g. topic "Top '
+            + 'Glove latest results and business outlook", background_topics ["Top Glove founding history '
+            + 'and origin story"]. Name the subject in each part; a part without one borrows the name in '
+            + '`topic`, and is refused when `topic` names none. Never put several parts into one long `topic` instead: every page is '
+            + 'judged against the whole topic, so a multi-part topic finds almost nothing. If a part finds '
+            + 'nothing verifiable the call fails and names it. Only for background the operator asked for: a part '
+            + 'their own words do not ask for is dropped. Omit this field when there is no background part.',
+          ),
         research_posture: z.enum(['evergreen', 'current_news'])
           .optional()
           .describe('Optional research framing. Omit to use the workspace-approved default, then legacy current news. Does NOT remove a date window: if the operator used time words, the search stays in news mode with their window.'),

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createDefaultContentEffectCapabilities } from '../content'
 import type { AgentEffectHandlerContext } from '../../executor'
 import { getAgentToolRegistration } from '@/lib/agent/tool-registry'
+import { TOOL_OPERATION_CHECKPOINT_SCHEMAS } from '@/lib/agent/tool-operation-checkpoints'
 import { buildCarouselQaSnapshot } from '@/lib/content/carousel-qa-snapshot'
 
 const ACTOR_ID = '60000000-0000-4000-8000-000000000006'
@@ -89,6 +90,27 @@ describe('persistArticle', () => {
         }],
       },
     })
+  })
+
+  it('ENG-890 follow-up (PR #1247 round 3, findings 4 and 14) — the result tells the model what the article does not cover and what it replaced', async () => {
+    const { client } = newsClient(PERSISTED_ARTICLE)
+    const persisted = await createDefaultContentEffectCapabilities().persistArticle({
+      articleId: NEWS_ID,
+      sourceIds: [],
+      researchPosture: 'current_news',
+      backgroundNotResearched: [{ part: 'Top Glove founding history', reason: 'out_of_time' }],
+      replacedArticle: { articleId: 'earlier', title: 'Top Glove origin' },
+      client: client as never,
+      context: context(),
+    })
+    const data = (persisted.result as { data: Record<string, unknown> }).data
+    expect(data.background_not_researched).toMatchObject({ parts: [{ part: 'Top Glove founding history', reason: 'out_of_time' }] })
+    expect(data.replaced_research).toMatchObject({ title: 'Top Glove origin' })
+    expect(TOOL_OPERATION_CHECKPOINT_SCHEMAS.research_topic.persist_article.safeParse(persisted.checkpoint).success).toBe(true)
+    // …and the model is shown both: the safe projection keeps them.
+    const rendered = getAgentToolRegistration('research_topic')!.renderSafeResult(persisted.result) as { data: Record<string, unknown> }
+    expect(rendered.data).toHaveProperty('background_not_researched')
+    expect(rendered.data).toHaveProperty('replaced_research')
   })
 
   it('refuses a foreign or missing article instead of returning an empty piece', async () => {

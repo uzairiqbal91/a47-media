@@ -60,6 +60,9 @@ import {
   rewriteCarouselCopyRemembering,
   isCarouselMeaningReason,
   isCoverMeaningReason,
+  acceptsCoverCaveatRepair,
+  coverCaveatCut,
+  coverHeadlineIsCaveat,
   coverWordsFitButBoxDoesNot,
   evaluateCarouselCopyContract,
   carouselWordCount,
@@ -3059,6 +3062,10 @@ export async function renderHtmlCarouselForRun(
       // Review round 3, finding 1 — the operator's own words over their box: set smaller once, and when
       // even the readable minimum cannot hold them, kept whole and flagged. Never cut here.
       let triedOperatorSmaller = false
+      // ENG-890 follow-up (PR #1247 review, finding 14) — the cover's caveat cut, tried once, measured in
+      // the real box and undone when the shorter headline brings a fit reason (the deck pass's rule).
+      let triedCaveatCut = false
+      let caveatCutUndo: { headline: string; highlightPhrase: string | undefined; reasons: CarouselCopyFitReason[] } | undefined
       let setSmallerByDesign: CarouselLayoutMetric['setSmallerByDesign']
       const storedJob = typeof storedPolicy.narrative_job === 'string' ? storedPolicy.narrative_job.slice(0, 600) : ''
       const endCardSlide = meaning
@@ -3180,6 +3187,22 @@ export async function renderHtmlCarouselForRun(
           headline: rendered.headline?.fitScale ?? 1,
           body: rendered.body?.fitScale ?? 1,
         })
+        // ENG-890 follow-up — the caveat cut just measured: kept only when the box raised no fit reason
+        // the slide did not already have; else the headline goes back as written and the caveat stays a
+        // review note.
+        if (caveatCutUndo) {
+          const { reasons: beforeCut, ...undo } = caveatCutUndo
+          caveatCutUndo = undefined
+          if (!acceptsCoverCaveatRepair(slide, beforeCut, lastReasons, meaning)) {
+            Object.assign(slide, undo)
+            continue
+          }
+          copyShortening.push('cover_caveat_removed')
+          const storedCut = context.carouselCopy.slides?.[index]
+          if (storedCut) {
+            storedCut.content = { ...(storedCut.content ?? {}), headline: slide.headline, highlight_phrase: slide.highlightPhrase }
+          }
+        }
         // Review round 3, finding 1 — the operator's own words over their box: ONLY those fields are set
         // smaller; when even the readable minimum cannot hold them they are kept whole at it, and the
         // slide goes to a reviewer. No rewrite, shortener or fallback ever cuts them here.
@@ -3278,6 +3301,18 @@ export async function renderHtmlCarouselForRun(
           && lastReasons.some((reason) => !deckTriedReasons.has(reason))
           && meaningRewritesUsed < RENDER_MEANING_REWRITES_PER_DECK
         if (rewriteAttempts >= 2 || (!fitRewrite && !meaningRewrite) || deadlineClose()) {
+          // ENG-890 follow-up (PR #1247 review, finding 14) — no rewrite left and the cover is still
+          // built on a caveat: its claims without the caveat clause, measured in the box on the next
+          // pass (and undone there if they do not fit it). The same cut the deck pass makes.
+          if (!fitRewrite && !triedCaveatCut && coverHeadlineIsCaveat(slide, lastReasons, meaning)) {
+            triedCaveatCut = true
+            const cut = coverCaveatCut(slide, lastReasons, meaning)
+            if (cut) {
+              caveatCutUndo = { headline: slide.headline, highlightPhrase: slide.highlightPhrase, reasons: [...lastReasons] }
+              Object.assign(slide, cut)
+              continue
+            }
+          }
           // Review round 3, finding 7 — meaning reasons alone are review notes: the slide passes. A fit
           // reason left standing goes to the shortener and the ENG-866 fallback below; the slide is
           // `rewrite_failed` only when a rewrite was actually made.
@@ -3307,7 +3342,10 @@ export async function renderHtmlCarouselForRun(
             ? {
                 meaning,
                 ...(narrativeJob ? { narrativeJob } : {}),
-                ...(slide.position === 1 && lastReasons.some(isCoverMeaningReason) ? { freshCoverHeadline: true } : {}),
+                // ENG-890 follow-up — and so does a cover built on a caveat (the deck pass's rule).
+                ...(slide.position === 1 && (lastReasons.some(isCoverMeaningReason) || coverHeadlineIsCaveat(slide, lastReasons, meaning))
+                  ? { freshCoverHeadline: true }
+                  : {}),
               }
             : {}),
           // ENG-481 round 2 — the fit pass keeps the brand's voice (the brief loaded with the

@@ -36,7 +36,9 @@ const CLEAN_QUALITY = {
 }
 
 const researchTopicMock = vi.fn()
-vi.mock('@/lib/ai/research-topic', () => ({
+// Partial: the background guard both producers run normalises the parts with this module's helper.
+vi.mock('@/lib/ai/research-topic', async (orig) => ({
+  ...(await orig<typeof import('@/lib/ai/research-topic')>()),
   researchTopicToArticle: (...a: unknown[]) => researchTopicMock(...a),
 }))
 // The fan-out limiter always allows here — U12 owns its own tests.

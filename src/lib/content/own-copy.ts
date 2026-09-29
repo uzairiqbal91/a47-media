@@ -80,8 +80,17 @@ const CLAUSE_BREAK = /[.!?;:,()\n—–]|\bbut\b/i
 const NEGATION_WINDOW_WORDS = 6
 const LIST_JOINER = /^\s*,?\s*(?:(?:or|nor|and)\s+)?(?:(?:an?|the)\s+)?$/i
 
-/** Each ask phrase found in the operator's words (the draft taken out), and whether they negated it. */
-function askedPhrases(text: string | null | undefined, draft: string | null | undefined, pattern: RegExp): boolean[] {
+/**
+ * Each ask phrase found in the operator's words (the draft taken out), and whether they negated it.
+ * ENG-890 follow-up — exported for the background guard, which passes its own wider `negation` cue
+ * ("skip the history", "leave out the backstory"); every own-copy caller keeps {@link NEGATION_CUE}.
+ */
+export function askedPhrases(
+  text: string | null | undefined,
+  draft: string | null | undefined,
+  pattern: RegExp,
+  negation: RegExp = NEGATION_CUE,
+): boolean[] {
   if (!text) return []
   const words = withoutDraft(text, draft)
   const found: boolean[] = []
@@ -91,7 +100,7 @@ function askedPhrases(text: string | null | undefined, draft: string | null | un
     const clause = words.slice(0, start).split(CLAUSE_BREAK).pop() ?? ''
     const window = clause.trim().split(/\s+/).slice(-NEGATION_WINDOW_WORDS).join(' ')
     const listedAfterNegated = previousEnd >= 0 && found[found.length - 1] === true && LIST_JOINER.test(words.slice(previousEnd, start))
-    found.push(listedAfterNegated || NEGATION_CUE.test(window))
+    found.push(listedAfterNegated || negation.test(window))
     previousEnd = start + match[0].length
   }
   return found

@@ -177,10 +177,14 @@ export function articleIdRescueFields(rescue: ArticleIdRescue): ArticleIdRescueF
         + 'anything in this message, and do not report this as a failure — the generation ran.'
       break
     default:
+      // ENG-890 follow-up — "the article research created" read as "the research" to a model that had
+      // researched twice: staging run ffaf47da told the operator its carousel was built from the origin
+      // research AND the results research, when only the last article reached it.
       note =
-        `No article_id was passed, so the server used the article research_topic created in this message `
-        + `(${rescue.articleId}). This is the expected path after researching; mention the article the `
-        + 'piece was built from and carry on.'
+        `No article_id was passed, so the server used the article the LAST research_topic call in this `
+        + `message created (${rescue.articleId}). This is the expected path after researching; mention the `
+        + 'article the piece was built from and carry on. If research ran more than once in this message, '
+        + 'ONLY that last article is in the piece — never tell the operator the piece used the earlier research.'
   }
   return {
     articleIdRescue: {

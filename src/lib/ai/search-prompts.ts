@@ -249,13 +249,26 @@ export function topicSynthesisPrompt(
      * topic downstream. Default true: every operator-typed evergreen run is byte-identical.
      */
     exactTitle?: boolean
+    /**
+     * ENG-890 follow-up — background parts of the ask ("its founding history"), researched on their
+     * own and folded into this article. Each gets its own section; none may be dropped.
+     */
+    backgroundTopics?: readonly string[]
   } = {},
 ): string {
+  const backgroundBlock = opts.backgroundTopics?.length
+    ? `
+
+BACKGROUND THE ARTICLE MUST ALSO COVER:
+${opts.backgroundTopics.map((part) => `- ${sanitizeForPrompt(part, 120)}`).join('\n')}
+- Give each its own section, written from the sources that cover it: dates, names and figures, not a summary of the topic.
+- The protected topic stays the subject; the background explains how it got here. Never leave a part out.`
+    : ''
   if (posture === 'current_news') {
     return `${TOPIC_SYNTHESIS_PROMPT}
 
 CURRENT-NEWS POSTURE:
-- Keep the protected topic as the subject while explaining why the verified development matters now.`
+- Keep the protected topic as the subject while explaining why the verified development matters now.${backgroundBlock}`
   }
 
   const h1Rule = opts.exactTitle === false
@@ -266,7 +279,7 @@ CURRENT-NEWS POSTURE:
 EVERGREEN POSTURE:
 ${h1Rule}
 - Recent developments may illustrate the topic; never replace it
-- Explain enduring mechanisms, history, and significance. Do not manufacture a why-now news peg.`
+- Explain enduring mechanisms, history, and significance. Do not manufacture a why-now news peg.${backgroundBlock}`
 }
 
 /**

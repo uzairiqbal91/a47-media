@@ -1034,6 +1034,22 @@ describe('content effect handlers', () => {
     })
   })
 
+  it('ENG-890 follow-up — background_topics reach the research capability; absent, nothing is added', async () => {
+    const caps = capabilities()
+    const handlers = createContentEffectHandlers(caps)
+    await handlers.research_topic!(context(
+      'research_topic',
+      'research',
+      { topic: 'Top Glove latest results', background_topics: ['Top Glove founding history'] },
+      effects({}),
+    ))
+    expect(caps.research).toHaveBeenCalledWith(expect.objectContaining({ backgroundTopics: ['Top Glove founding history'] }))
+
+    vi.mocked(caps.research).mockClear()
+    await handlers.research_topic!(context('research_topic', 'research', { topic: 'Top Glove latest results' }, effects({})))
+    expect(vi.mocked(caps.research).mock.calls[0][0]).not.toHaveProperty('backgroundTopics')
+  })
+
   it('resumes a legacy v1 research checkpoint with the pre-posture current-news default', async () => {
     const caps = capabilities()
     const handlers = createContentEffectHandlers(caps)
@@ -1088,6 +1104,25 @@ describe('content effect handlers', () => {
     ))
     expect(caps.persistArticle).toHaveBeenCalledWith(expect.objectContaining({
       unverifiedReason: 'social_only',
+    }))
+  })
+
+  it('ENG-890 follow-up (PR #1247 round 3, findings 4 and 14) — threads backgroundNotResearched and replacedArticle the same way', async () => {
+    const caps = capabilities()
+    const handlers = createContentEffectHandlers(caps)
+    const persistApi = effects({
+      research: {
+        articleId: 'article-1',
+        sourceIds: ['https://example.com/source'],
+        researchPosture: 'current_news',
+        backgroundNotResearched: [{ part: 'Company background', reason: 'not_asked' }],
+        replacedArticle: { articleId: 'article-0', title: 'Top Glove founding history' },
+      },
+    })
+    await handlers.research_topic!(context('research_topic', 'persist_article', { topic: 'Top Glove' }, persistApi))
+    expect(caps.persistArticle).toHaveBeenCalledWith(expect.objectContaining({
+      backgroundNotResearched: [{ part: 'Company background', reason: 'not_asked' }],
+      replacedArticle: { articleId: 'article-0', title: 'Top Glove founding history' },
     }))
   })
 

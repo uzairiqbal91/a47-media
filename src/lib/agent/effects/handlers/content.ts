@@ -144,6 +144,16 @@ import type {
   AgentEffectHandlerOutcome,
 } from '../executor'
 import { AgentEffectExecutorError, clientForAgentEffectHandler } from '../executor'
+import { runBackgroundGuard } from '@/lib/agent/background-guard'
+import {
+  backgroundNotResearchedFields,
+  loadReplacedArticle,
+  parseBackgroundNotResearched,
+  parseReplacedArticle,
+  replacedResearchFields,
+  type BackgroundNotResearched,
+  type ReplacedArticle,
+} from '@/lib/agent/research-result-notes'
 
 
 export { CONTENT_PIPELINE_OPERATIONS }
@@ -251,6 +261,8 @@ export interface ContentEffectCapabilities {
       explicitPosture?: ResearchPosture
       /** ENG-335 R4 — the model's widen token, if it sent one. Widens the window; never narrows it. */
       widenSearch?: WidenToken
+      /** ENG-890 follow-up — background parts researched into the same article; see `research-topic.ts`. */
+      backgroundTopics?: string[]
       client: SupabaseClient
       context: AgentEffectHandlerContext
     },
@@ -266,6 +278,9 @@ export interface ContentEffectCapabilities {
     searchFillTarget: number
     /** ENG-775 — how many operator-pasted sources the run cited, so the note counts them. */
     pinnedCount: number
+    /** ENG-890 follow-up (PR #1247 round 3) — background parts not in the article, and what it replaced. */
+    backgroundNotResearched?: BackgroundNotResearched[]
+    replacedArticle?: ReplacedArticle
     /**
      * ENG-176 U8 / ENG-568 — why this cited set cannot be called verified, when it cannot.
      *
@@ -298,6 +313,9 @@ export interface ContentEffectCapabilities {
       pinnedCount?: number
       /** ENG-176 U8 / ENG-568 — threaded from the `research` checkpoint; see its declaration. */
       unverifiedReason?: string
+      /** ENG-890 follow-up — threaded from the `research` checkpoint, exactly like `unverifiedReason`. */
+      backgroundNotResearched?: BackgroundNotResearched[]
+      replacedArticle?: ReplacedArticle
       client: SupabaseClient
       context: AgentEffectHandlerContext
     },
@@ -310,6 +328,8 @@ export interface ContentEffectCapabilities {
       searchFillTarget?: number
       pinnedCount?: number
       unverifiedReason?: string
+      backgroundNotResearched?: BackgroundNotResearched[]
+      replacedArticle?: ReplacedArticle
     }
     result: unknown
   }>
@@ -1249,6 +1269,10 @@ export function createContentEffectHandlers(
           : undefined
         const widenArg = stringArg(context.command.args, 'widen_search')
         const widenSearch = widenArg in WIDEN_TOKEN_DAYS ? widenArg as WidenToken : undefined
+        // ENG-890 follow-up — the inline twin passes the same array; the engine cleans it.
+        const backgroundTopics = Array.isArray(context.command.args.background_topics)
+          ? context.command.args.background_topics.map(String)
+          : undefined
         return await runCheckpointed(context, {
           run: async () => await capabilities.research({
             topic,
@@ -1256,6 +1280,7 @@ export function createContentEffectHandlers(
             fromLibraryArticleId,
             explicitPosture,
             widenSearch,
+            ...(backgroundTopics ? { backgroundTopics } : {}),
             client,
             context,
           }),
@@ -1284,6 +1309,8 @@ export function createContentEffectHandlers(
           // durable runtime — the one that serves live chat — still told nobody that a piece cannot
           // be published. Optional on the way through for the same reason `recency` is: a checkpoint
           // written before the field existed must still persist its article rather than throw.
+          backgroundNotResearched: parseBackgroundNotResearched(research.backgroundNotResearched),
+          replacedArticle: parseReplacedArticle(research.replacedArticle),
           unverifiedReason: typeof research.unverifiedReason === 'string'
             && research.unverifiedReason.trim().length > 0
             ? research.unverifiedReason
@@ -1671,6 +1698,29 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         }),
       })
       if (refusal) throw new Error(refusal)
+      // ENG-890 follow-up (PR #1247 review, round 2 finding 2, round 3 findings 4 and 12) — a background
+      // part is honoured only when the operator's own words asked for it; a part GPT-6 Sol filled in
+      // unasked is dropped, recorded, and reported in the result. Filler goes first, so a call with no
+      // real part reads nothing. A failed read of their words is retried, never read as "they did not
+      // ask" (ENG-893's rule).
+      const guard = await runBackgroundGuard(input.client, input.backgroundTopics, {
+        topic: input.topic,
+        taskId: input.context.task.id,
+        workspaceId: input.context.workspaceId,
+        conversationId: input.context.task.conversationId,
+        toolCallId: input.context.command.toolCallId,
+      })
+      if (guard.readFailed) {
+        throw new AgentEffectExecutorError(
+          'DATABASE_UNAVAILABLE',
+          503,
+          undefined,
+          "The operator's messages could not be read to check the background parts; retry.",
+        )
+      }
+      const backgroundTopics = guard.kept
+      // PR #1247 review, round 3 finding 14 — the article this turn's research made BEFORE this call.
+      const earlierArticleId = turnState.research.articleId ?? null
       const resolvedPosture = await resolveResearchPosture(
         input.client,
         input.context.workspaceId,
@@ -1706,6 +1756,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         serviceClient: input.client,
         sourceUrls: input.sourceUrls,
         fromLibraryArticleId: input.fromLibraryArticleId,
+        // ENG-890 follow-up — the durable twin of the inline producer's background parts.
+        ...(backgroundTopics.length ? { backgroundTopics } : {}),
         posture: researchPosture,
         deadlineAt: now.getTime() + researchDeadlineMs(),
         recency: {
@@ -1809,6 +1861,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         input.context.workspaceId,
         turnState,
       )
+      const backgroundNotResearched = [...guard.notResearched, ...(result.article.background_not_researched ?? [])].slice(0, 10)
+      const replacedArticle = await loadReplacedArticle(input.client, earlierArticleId, result.article.news_id)
       // Best-effort and idempotent — the durable runtime replays this operation, and the key is
       // derived from the task plus the model's tool-call id so a replay lands on the existing row.
       await recordRecencyWidening(result.article.recency, {
@@ -1833,6 +1887,9 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         // ENG-775 — written here, read back in `persist_article`; declared on BOTH checkpoint schemas.
         pinnedCount: result.article.pinned_urls.length,
         ...(result.article.unverified_reason ? { unverifiedReason: result.article.unverified_reason } : {}),
+        // ENG-890 follow-up (PR #1247 round 3) — declared on BOTH checkpoints; `persist_article` reports them.
+        ...(backgroundNotResearched.length > 0 ? { backgroundNotResearched } : {}),
+        ...(replacedArticle ? { replacedArticle } : {}),
       }
     },
     async persistArticle(input) {
@@ -1856,6 +1913,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           ...(input.searchFillTarget === undefined ? {} : { searchFillTarget: input.searchFillTarget }),
           ...(input.pinnedCount === undefined ? {} : { pinnedCount: input.pinnedCount }),
           ...(input.unverifiedReason ? { unverifiedReason: input.unverifiedReason } : {}),
+          ...(input.backgroundNotResearched?.length ? { backgroundNotResearched: input.backgroundNotResearched } : {}),
+          ...(input.replacedArticle ? { replacedArticle: input.replacedArticle } : {}),
         },
         result: {
           success: true,
@@ -1891,6 +1950,10 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             // on the field could not fire. Named exactly as the inline path names it, because both
             // contract layers already admit it and the UI already reads it.
             ...(input.unverifiedReason ? { unverified_reason: input.unverifiedReason } : {}),
+            // ENG-890 follow-up (PR #1247 round 3) — DURABLE/INLINE PARITY: the same module the inline
+            // producer emits, so the model is told what the article does not cover and what it replaced.
+            ...backgroundNotResearchedFields(input.backgroundNotResearched),
+            ...replacedResearchFields(input.replacedArticle),
           },
         },
       }

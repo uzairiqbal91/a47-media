@@ -132,6 +132,13 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     thin_urls: z.array(z.string()).optional(),
     unverified_reason: z.string().optional(),
     unverified_note: z.string().optional(),
+    // ENG-890 follow-up (PR #1247 round 3) — declared HERE and in TOOL_SAFE_OUTPUT_CONTRACTS, or the
+    // model never sees that a background part is missing or that this article replaced another.
+    background_not_researched: z.object({
+      parts: z.array(z.object({ part: z.string(), reason: z.string() })),
+      note: z.string(),
+    }).optional(),
+    replaced_research: z.object({ title: z.string(), note: z.string() }).optional(),
   })),
   search_articles: outputSchema(z.object({
     articles: z.array(z.looseObject({
@@ -775,6 +782,11 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     thin_urls: safeOptional(safeArray(safeUrl, 20)),
     unverified_reason: safeOptional(safeStatus),
     unverified_note: safeOptional(safeText),
+    background_not_researched: safeOptional(safeObject({
+      parts: safeArray(safeObject({ part: safeShortText, reason: safeStatus }), 10),
+      note: safeText,
+    })),
+    replaced_research: safeOptional(safeObject({ title: safeShortText, note: safeText })),
   })),
   search_articles: safeOutputContract(safeObject({
     articles: safeArray(safeArticleSummary),

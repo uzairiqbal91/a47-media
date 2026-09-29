@@ -36,6 +36,7 @@ import {
   STORY_SLIDE_MIN_WORDS,
   coverHeadlineFloorWords,
   coverHeadlineStandsAlone,
+  coverHeadlineWithoutCaveat,
   headlineIsFragmented,
   headlineIsTopicKeywords,
   isCarouselEndCardSlide,
@@ -369,6 +370,9 @@ export type CarouselCopyShortening =
   // ENG-890 review round 3, finding 1 — the operator's own words did not fit their box even at the
   // readable minimum. They are kept whole (never cut at render) and the slide goes to a reviewer.
   | 'operator_words_kept_over_box'
+  // ENG-890 follow-up (PR #1247 review, finding 14) — the layered render cut the cover's caveat clause
+  // ("…, but capacity use is not quantified") because no rewrite could; the reviewer sees it.
+  | 'cover_caveat_removed'
 
 /** The compositor shrinks a headline to 0.7× before it gives up, so a slot holds ~1.4× its cap. */
 const COMPOSITOR_SHRINK_FLOOR = 0.7
@@ -456,8 +460,13 @@ export interface PreparedCarouselCopy {
   reasons: CarouselCopyFitReason[]
   rewriteAttempts: number
   contract: CarouselGenerationCopyContract
-  /** ENG-848 — how the cover got its headline when the ordinary rewrites could not fit it. */
+  /** ENG-848 — how the cover got its headline when the ordinary rewrites could not fit it (the FIRST fallback). */
   headlineFallback?: CarouselCoverHeadlineFallback
+  /**
+   * PR #1247 review, finding 8 — every fallback in order, when the cover took more than one (a fit
+   * fallback, then the caveat repair). Absent when it took one or none; `headlineFallback` is its head.
+   */
+  headlineFallbacks?: CarouselCoverHeadlineFallback[]
   /**
    * ENG-890 review, finding 14 — every reason a model rewrite was ATTEMPTED for here. Persisted on
    * the slide (`copy_policy.attempted_reasons`), so the layered render does not pay again for a
@@ -484,7 +493,7 @@ export interface PreparedCarouselCopy {
  * attempt, stricter), else the writer's own highlight phrase when it fits, else the first words
  * inside the cap. Recorded on the slide (`copy_policy.headline_fallback`) so a reviewer can see it.
  */
-export type CarouselCoverHeadlineFallback = 'fresh_rewrite' | 'highlight_phrase' | 'shortened'
+export type CarouselCoverHeadlineFallback = 'fresh_rewrite' | 'highlight_phrase' | 'shortened' | 'caveat_removed'
 
 export interface CarouselCopyFitVerdict {
   status: 'pass' | 'rewrite'
@@ -1216,7 +1225,10 @@ function carouselMeaningReasons(
     }
     if (english && headlineIsFragmented(headline)) reasons.push('headline_fragmented')
   }
-  if (english && ((!operatorHeadline && isCaveatCopy(headline)) || (!operatorBody && isCaveatCopy(body)))) {
+  // ENG-890 follow-up — the cover's headline is held to the stricter cover rule: an absence of any
+  // kind, attributed or not, is no cover (`isCaveatCopy` with `cover`).
+  const coverHeadline = slide.position === 1 && !isQuotationHeadline(headline)
+  if (english && ((!operatorHeadline && isCaveatCopy(headline, { cover: coverHeadline })) || (!operatorBody && isCaveatCopy(body)))) {
     reasons.push('caveat_slide')
   }
   const story = isCarouselStorySlide({ position: slide.position, kind: slide.kind, styleArchetypeRole: slide.styleArchetypeRole ?? slots.archetype.role }, meaning)
@@ -1338,7 +1350,7 @@ function carouselMeaningRewriteNotes(reasons: readonly CarouselCopyFitReason[]):
     notes.push('- headline_fragmented: the cover headline is a run of short dramatic fragments ("X listed. Now what?"). Write ONE complete headline.')
   }
   if (reasons.includes('caveat_slide')) {
-    notes.push('- caveat_slide: the slide spends its words on what the sources do not say. State what the article DOES say on this beat instead, and leave unknowns out entirely — never "does not establish", "remains unclear" or "not a forecast".')
+    notes.push('- caveat_slide: the slide spends its words on what is NOT known — what the sources do not say, or the writer\'s own hedge ("is not quantified", "is not actual output", "cannot establish", "read X alongside Y, not as Z"). Replace it with what the article DOES say on this beat — a dated figure, a named fact, what the company said — and leave unknowns out entirely. Never "does not establish", "remains unclear", "not a forecast" or "not quantified". On the cover, the headline says what happened, never what is missing.')
   }
   if (reasons.includes('story_underfilled')) {
     notes.push(`- story_underfilled: this story slide says too little to stand on its own. Give it at least ${STORY_SLIDE_MIN_WORDS} words across headline and body, with the context a reader needs from the article (who, what, why it matters) — facts from the article only, no filler.`)
@@ -2093,7 +2105,9 @@ export async function prepareCarouselCopyForSlots(params: {
         ? {
             meaning,
             narrativeJob: contract.narrativeJob,
-            ...(contract.kind === 'cover' && verdict.reasons.some(isCoverMeaningReason) ? { freshCoverHeadline: true } : {}),
+            ...(contract.kind === 'cover' && (verdict.reasons.some(isCoverMeaningReason) || coverHeadlineIsCaveat(slide, verdict.reasons, meaning))
+              ? { freshCoverHeadline: true }
+              : {}),
           }
         : {}),
     })
@@ -2106,7 +2120,9 @@ export async function prepareCarouselCopyForSlots(params: {
   // "NASA Webb telescope smallest brown dwarfs IC 348" (the article's keyword title) against a
   // 4-word cover was recorded `blocked` and painted anyway — the painted renderer reads no copy
   // status. Here the cover gets a headline inside its cap before any renderer sees it.
-  let headlineFallback: CarouselCoverHeadlineFallback | undefined
+  // PR #1247 review, finding 8 — every fallback the cover took, in order; a later one never
+  // overwrites an earlier one's record.
+  const headlineFallbacks: CarouselCoverHeadlineFallback[] = []
   const coverHeadlineUnfit = contract.kind === 'cover'
     && contract.headline.presence !== 'forbidden'
     && !isQuotationHeadline(slide.headline)
@@ -2132,14 +2148,53 @@ export async function prepareCarouselCopyForSlots(params: {
     if (fresh && freshVerdict && !freshVerdict.reasons.some(isHeadlineFitReason)) {
       slide = { ...slide, ...fresh }
       verdict = freshVerdict
-      headlineFallback = 'fresh_rewrite'
+      headlineFallbacks.push('fresh_rewrite')
     } else {
       const deterministic = deterministicCoverHeadline(slide, source.highlightPhrase, contract.headline)
       slide = { ...slide, headline: deterministic.headline, highlightPhrase: deterministic.highlightPhrase }
       verdict = evaluate(slide, siblingHeadlines)
-      headlineFallback = deterministic.fallback
+      headlineFallbacks.push(deterministic.fallback)
     }
-    console.warn(`[carousel-copy-fit] cover headline did not fit after ${rewriteAttempts} rewrite(s); fallback=${headlineFallback}`)
+    console.warn(`[carousel-copy-fit] cover headline did not fit after ${rewriteAttempts} rewrite(s); fallback=${headlineFallbacks.at(-1)}`)
+  }
+
+  // ENG-890 follow-up — the cover never ships a headline built on a caveat the rewrites could not
+  // take out (staging ffaf47da: "…reports higher profits, but capacity use is not quantified").
+  // PR #1247 review, finding 8 — the cut (its claims without the caveat clause) is kept only when it
+  // brings no FIT reason the slide did not already have: a cut under the style's minimum ("reports
+  // higher profits" is 7 words; Aurum's cover takes 8–18) would only trade a meaning note for a
+  // blocked slide, while a body that was short before the cut is not the cut's doing. Otherwise
+  // the cover is asked once more for a NEW headline inside its word range, from the article. When
+  // neither lands the headline stays as written and the note stands — never invented.
+  if (contract.kind === 'cover' && coverHeadlineIsCaveat(slide, verdict.reasons, meaning)) {
+    const siblingHeadlines = params.siblingSlides.map((sibling) => sibling.headline)
+    const cut = coverCaveatCut(slide, verdict.reasons, meaning)
+    const cutVerdict = cut ? evaluate({ ...slide, ...cut }, siblingHeadlines) : null
+    if (cut && cutVerdict && acceptsCoverCaveatRepair({ ...slide, ...cut }, verdict.reasons, cutVerdict.reasons, meaning)) {
+      slide = { ...slide, ...cut }
+      verdict = cutVerdict
+      headlineFallbacks.push('caveat_removed')
+    } else {
+      for (const reason of verdict.reasons) attemptedReasons.add(reason)
+      const fresh = await rewriteCarouselCopyRemembering(refusalMemory, {
+        slide,
+        metric: { headlineLines: contract.headline.targetLines, bodyLines: contract.body.targetLines, fitScale: 1 },
+        profile: params.profile,
+        articleTitle: params.articleTitle,
+        articleSummary: params.articleSummary,
+        reasons: verdict.reasons,
+        siblingSlides: params.siblingSlides,
+        brandVoiceBrief: params.brandVoiceBrief ?? null,
+        freshCoverHeadline: true,
+        ...(meaning ? { meaning, narrativeJob: contract.narrativeJob } : {}),
+      })
+      const freshVerdict = fresh ? evaluate({ ...slide, ...fresh }, siblingHeadlines) : null
+      if (fresh && freshVerdict && acceptsCoverCaveatRepair({ ...slide, ...fresh }, verdict.reasons, freshVerdict.reasons, meaning)) {
+        slide = { ...slide, ...fresh }
+        verdict = freshVerdict
+        headlineFallbacks.push('fresh_rewrite')
+      }
+    }
   }
 
   // ENG-890 review, finding 12 — the operator's own lines are kept as written; a specific claim in
@@ -2168,13 +2223,71 @@ export async function prepareCarouselCopyForSlots(params: {
     reasons: verdict.reasons,
     rewriteAttempts,
     contract,
-    ...(headlineFallback ? { headlineFallback } : {}),
+    ...(headlineFallbacks.length > 0 ? { headlineFallback: headlineFallbacks[0] } : {}),
+    ...(headlineFallbacks.length > 1 ? { headlineFallbacks } : {}),
     // Review round 2, finding 4 — only what this pass tried AND could not fix.
     ...(unresolvedAttempted.length > 0 ? { attemptedReasons: unresolvedAttempted } : {}),
     ...(unsupportedOperatorClaims.length > 0 ? { unsupportedOperatorClaims } : {}),
     ...(operatorFields.length > 0 ? { operatorFields } : {}),
     ...(meaningNotes.length > 0 ? { meaningNotes } : {}),
   }
+}
+
+/**
+ * The cover's HEADLINE is the caveat (not only its body): the case a fresh headline, then the cut,
+ * fixes. Shared by both copy producers — the deck pass above and the layered render's own loop
+ * (PR #1247 review, finding 14) — so neither can hold the cover to a rule the other does not repair.
+ */
+export function coverHeadlineIsCaveat(
+  slide: Pick<CarouselRenderSlide, 'headline' | 'position'>,
+  reasons: readonly CarouselCopyFitReason[],
+  meaning: CarouselCopyMeaningPolicy | undefined,
+): boolean {
+  if (slide.position !== 1 || !meaning || !isEnglishDeck(meaning) || isOperatorWordsField(meaning, 'headline')) return false
+  return reasons.includes('caveat_slide') && !isQuotationHeadline(slide.headline) && isCaveatCopy(slide.headline, { cover: true })
+}
+
+/** Does the candidate's verdict carry a FIT reason (not a meaning note) the current one did not? */
+export function addsFitReason(before: readonly CarouselCopyFitReason[], after: readonly CarouselCopyFitReason[]): boolean {
+  return after.some((reason) => !isCarouselMeaningReason(reason) && !before.includes(reason))
+}
+
+/**
+ * PR #1247 review, round 3 finding 10 — the ONE rule a caveat repair of the cover (the cut, or the
+ * fresh headline after it) is kept by, in the deck pass and the layered render alike: the new headline
+ * is no caveat, and the slide gains no reason it did not have — neither a FIT reason (a cut under the
+ * style's minimum) nor a MEANING reason (a keyword-list, fragmented or not-standalone cover), as the
+ * render loop's shorter-cover check already refuses.
+ */
+export function acceptsCoverCaveatRepair(
+  candidate: Pick<CarouselRenderSlide, 'headline' | 'position'>,
+  before: readonly CarouselCopyFitReason[],
+  after: readonly CarouselCopyFitReason[],
+  meaning: CarouselCopyMeaningPolicy | undefined,
+): boolean {
+  if (coverHeadlineIsCaveat(candidate, after, meaning)) return false
+  if (addsFitReason(before, after)) return false
+  return !after.some((reason) => isCarouselMeaningReason(reason) && reason !== 'caveat_slide' && !before.includes(reason))
+}
+
+/**
+ * The caveat cut as a candidate: the cover's claims without its caveat clause, with the highlight
+ * phrase kept only when it survives the cut. Null when nothing that stands alone is left. The CALLER
+ * decides whether to keep it — by its own measure of fit (the deck pass: the contract; the layered
+ * render: the real box) — and keeps it only when that leaves no fit reason.
+ */
+export function coverCaveatCut(
+  slide: Pick<CarouselRenderSlide, 'headline' | 'highlightPhrase' | 'position'>,
+  reasons: readonly CarouselCopyFitReason[],
+  meaning: CarouselCopyMeaningPolicy | undefined,
+): Pick<CarouselRenderSlide, 'headline' | 'highlightPhrase'> | null {
+  if (!coverHeadlineIsCaveat(slide, reasons, meaning)) return null
+  const headline = coverHeadlineWithoutCaveat(slide.headline, meaning)
+  if (!headline) return null
+  const highlightPhrase = slide.highlightPhrase && headline.toLocaleLowerCase().includes(slide.highlightPhrase.toLocaleLowerCase())
+    ? slide.highlightPhrase
+    : undefined
+  return { headline, highlightPhrase }
 }
 
 const isHeadlineFitReason = (reason: CarouselCopyFitReason): boolean =>

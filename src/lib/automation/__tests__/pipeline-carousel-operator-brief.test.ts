@@ -48,7 +48,7 @@ vi.mock('@/lib/content/carousel-copy-fit', async (importOriginal) => ({
   prepareCarouselDeckCopy: deckCopyMock,
 }))
 
-import { asksForStorytelling, generateAnglesForRun, generateContentForRun, generateStoryboardForRun } from '@/lib/automation/pipeline'
+import { articleHasOriginBackground, asksForOriginArc, asksForStorytelling, generateAnglesForRun, generateContentForRun, generateStoryboardForRun, originArcRule } from '@/lib/automation/pipeline'
 import { readFormatIntent } from '@/lib/content/format-intent'
 import { WRITER_CONSTRAINT_COLUMNS } from '@/lib/clients/lens-writer-constraints'
 import { composeOperatorBrief, composeOperatorContext } from '@/lib/content/operator-brief'
@@ -349,5 +349,196 @@ describe('the prompts nothing else reads are unchanged', () => {
     const source = readFileSync(join(__dirname, '../pipeline.ts'), 'utf8')
     expect(source).toContain('const { protectedTopic, posture, prompt: protectedTopicPrompt } = topicContext')
     expect(source).toContain("protectedTopicContext(run.metadata, news, { titleRule: false }).prompt")
+  })
+})
+
+/**
+ * ENG-890 follow-up — staging run ffaf47da: "Give its origin story and its business outlook" ran on
+ * the fixed news skeleton (receipt, decode) at posture current_news, because no storytelling phrase
+ * matched. A profile / origin / history / journey ask is a story told in time order.
+ */
+describe('an origin story, profile, history or journey is a story deck, told in time order', () => {
+  const intent = (description: string, instructions = '') => readFormatIntent({ format_intent: { modality: 'carousel', description, instructions } })
+
+  it.each([
+    'A 6-slide carousel highlighting Bursa Malaysia-listed Top Glove, its origin story, business outlook, and key numbers',
+    'A profile of Maybank\'s chief executive',
+    'The history of Petronas in five slides',
+    'The founder\'s journey from one lorry to a listed company',
+    'How Top Glove started, and where it is now',
+    'The backstory of Old Town White Coffee',
+    'Top Glove\'s backstory in five slides',
+    'A company history carousel for Oiltek',
+    'Top Glove\'s founding story in six slides',
+    'A Maybank profile for our followers',
+    'A company profile of the logistics firm',
+  ])('%s → a story deck with the origin arc', (description) => {
+    expect(asksForOriginArc(intent(description))).toBe(true)
+    expect(originArcRule(intent(description))).toContain('tell it in time order')
+    // ENG-893's storytelling test is its own, untouched: the arc composes beside it at the deck.
+    expect(asksForStorytelling(intent(description))).toBe(false)
+  })
+
+  it.each([
+    'Latest news on the secondary listing',
+    'A high-profile arrest at KLIA',
+    'Country of origin labels for imported rice',
+    'Maybank posts the highest profit in its history',
+    'Top Glove third-quarter results in five slides',
+    // PR #1247 review, finding 5 — verified false positives of the first cut.
+    'How it started: the Klang factory fire in five slides',
+    'End every slide with link in profile',
+    'A carousel for our Instagram profile',
+    'Match the audience profile we set last month',
+    'Map the customer journey through checkout',
+    'The director has a history of fraud',
+    'Explain the fund\'s risk-profile to new investors',
+    'Explain the fund\'s risk profile to new investors',
+    // PR #1247 review round 2, finding 14 — capitals that name no company or person, and events.
+    'Explain the High Profile graft arrests in five slides',
+    'Malaysia Credit Profile downgrade explained',
+    'A history of Israeli strikes on Gaza',
+    'The backstory to the ceasefire talks',
+    'The origin story of the ceasefire',
+    'A profile of the protests in Bangkok',
+    // PR #1247 review round 3, finding 9 — an org noun that only MODIFIES another names no one.
+    'A history of bank runs in Malaysia',
+    'The history of business cycles',
+    'History of the group stage format',
+    'The history of brand safety online',
+  ])('%s → not on its own', (description) => {
+    expect(asksForOriginArc(intent(description))).toBe(false)
+  })
+
+  const TOP_GLOVE_TOPIC = 'Top Glove latest results and business outlook'
+  const topGloveMetadata = (description: string) => ({
+    generation_context: { protectedTopic: TOP_GLOVE_TOPIC, researchPosture: 'current_news' },
+    format_intent: {
+      modality: 'carousel',
+      description,
+      instructions: "Cover the company's founding and development, then the operational and financial position and outlook using dated figures.",
+      slides: 5,
+    },
+  })
+  const ORIGIN_ASK = 'A 5-slide carousel highlighting Bursa Malaysia-listed Top Glove, its origin story, business outlook, and key numbers'
+  const writeDeck = () => {
+    const slides = Array.from({ length: 5 }, (_, index) => ({ headline: `Slide ${index + 1} headline here`, body: 'A body line.', highlight_phrase: '' }))
+    writerMock.mockResolvedValue({ content: JSON.stringify({ slides, caption: 'Caption.' }), finishReason: 'stop', model: 'm', usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } })
+  }
+
+  it('the slide writer tells it as a story in time order, and the deck pass is not a news deck — at posture current_news', async () => {
+    writeDeck()
+    await generateContentForRun(RUN_ID, fakeClient(fakeRun(topGloveMetadata(ORIGIN_ASK))))
+    const [, prompt] = writerMock.mock.calls[0] as [string, string]
+    expect(prompt.startsWith('Write a 5-slide Instagram carousel that tells this story from the article')).toBe(true)
+    expect(prompt).toContain('tell it in time order — how it started, how it grew, where it stands now, what comes next')
+    expect(prompt).toContain('Every name, date and figure still comes from the article')
+    expect(prompt).not.toContain('Instagram news carousel')
+    expect((deckCopyMock.mock.calls[0][0] as { newsDeck: boolean }).newsDeck).toBe(false)
+    // Fix 2's prevention half rides the same prompt.
+    expect(prompt).toContain('or on your own hedge about the numbers ("X is not quantified"')
+  })
+
+  it('a plain results ask at the same posture keeps the news skeleton', async () => {
+    writeDeck()
+    await generateContentForRun(RUN_ID, fakeClient(fakeRun(topGloveMetadata('Top Glove third-quarter results in five slides'))))
+    const [, prompt] = writerMock.mock.calls[0] as [string, string]
+    expect(prompt.startsWith('Write a 5-slide Instagram news carousel from this article.')).toBe(true)
+    expect(prompt).not.toContain('tell it in time order')
+    expect((deckCopyMock.mock.calls[0][0] as { newsDeck: boolean }).newsDeck).toBe(true)
+  })
+
+  it('the storyboard plans the same arc', async () => {
+    fetchMock.mockResolvedValue(reply(JSON.stringify(STORYBOARD)))
+    await generateStoryboardForRun(RUN_ID, fakeClient(fakeRun(topGloveMetadata(ORIGIN_ASK))))
+    expect(userPromptOnTheWire()).toContain('tell it in time order — how it started, how it grew, where it stands now, what comes next')
+  })
+
+  // PR #1247 review, finding 15 — one condition for both: the operator's own copy sets the order.
+  const withOperatorCopy = () => {
+    const metadata = topGloveMetadata(ORIGIN_ASK)
+    return { ...metadata, format_intent: { ...metadata.format_intent, operatorCopy: 'Slide 1: Top Glove began with one line in Klang.\nSlide 2: Today it runs 51 factories.' } }
+  }
+
+  it('with the operator\'s own copy, neither the storyboard nor the slide copy carries the arc', async () => {
+    fetchMock.mockResolvedValue(reply(JSON.stringify(STORYBOARD)))
+    await generateStoryboardForRun(RUN_ID, fakeClient(fakeRun(withOperatorCopy())))
+    expect(userPromptOnTheWire()).not.toContain('tell it in time order')
+
+    writeDeck()
+    await generateContentForRun(RUN_ID, fakeClient(fakeRun(withOperatorCopy())))
+    const [, prompt] = writerMock.mock.calls[0] as [string, string]
+    expect(prompt.startsWith("Write a 5-slide Instagram carousel from the operator's own copy below.")).toBe(true)
+    expect(prompt).not.toContain('tell it in time order')
+  })
+
+  it('originArcRule is the one condition both prompts read', () => {
+    const origin = readFormatIntent(topGloveMetadata(ORIGIN_ASK))
+    expect(originArcRule(origin)).toContain('tell it in time order')
+    expect(originArcRule(readFormatIntent(withOperatorCopy()))).toBe('')
+    expect(originArcRule(readFormatIntent(topGloveMetadata('Top Glove third-quarter results in five slides')))).toBe('')
+    const source = readFileSync(join(__dirname, '../pipeline.ts'), 'utf8')
+    expect(source).toContain('const storyboardArcRule = originArcRule(storyboardIntent, article, operatorCopyFor(article, storyboardIntent))')
+    expect(source).toContain('const originArc = originArcRule(intent, news, operatorCopy)')
+    expect(source).toContain('!asksForStorytelling(intent) && !originArc')
+  })
+
+  // PR #1247 review round 2, finding 13 — the article's own background parts route the deck, whatever
+  // the chat agent's paraphrase said.
+  const COMPANY_BACKGROUND_ASK = 'Top Glove results carousel with company background'
+  const withArticle = (metadata: Record<string, unknown>, news: Record<string, unknown>) => {
+    const run = fakeRun(metadata)
+    return { ...run, news: { ...run.news, ...news } }
+  }
+  const ORIGIN_BACKGROUND = { article_detail_json: { background_topics: ['Top Glove founding history and origin story'] } }
+  const plainMetadata = () => {
+    const metadata = topGloveMetadata(COMPANY_BACKGROUND_ASK)
+    return { ...metadata, format_intent: { ...metadata.format_intent, instructions: 'Dated figures only.' } }
+  }
+
+  it('an article carrying an origin part gets the arc on a results-worded ask — slide copy and storyboard alike', async () => {
+    expect(asksForOriginArc(readFormatIntent(plainMetadata()))).toBe(false)
+    expect(articleHasOriginBackground(ORIGIN_BACKGROUND)).toBe(true)
+
+    writeDeck()
+    await generateContentForRun(RUN_ID, fakeClient(withArticle(plainMetadata(), ORIGIN_BACKGROUND) as never))
+    const [, prompt] = writerMock.mock.calls[0] as [string, string]
+    expect(prompt).toContain('tell it in time order')
+    expect((deckCopyMock.mock.calls[0][0] as { newsDeck: boolean }).newsDeck).toBe(false)
+
+    fetchMock.mockResolvedValue(reply(JSON.stringify(STORYBOARD)))
+    await generateStoryboardForRun(RUN_ID, fakeClient(withArticle(plainMetadata(), ORIGIN_BACKGROUND) as never))
+    expect(userPromptOnTheWire()).toContain('tell it in time order')
+  })
+
+  it('without the background part the same ask stays a news deck; a non-origin background part does not route it', async () => {
+    writeDeck()
+    await generateContentForRun(RUN_ID, fakeClient(fakeRun(plainMetadata())))
+    expect((deckCopyMock.mock.calls[0][0] as { newsDeck: boolean }).newsDeck).toBe(true)
+    expect(articleHasOriginBackground({ article_detail_json: { background_topics: ['Top Glove labour record and worker housing'] } })).toBe(false)
+    expect(articleHasOriginBackground({ article_detail_json: { background_topics: 'not a list' } })).toBe(false)
+    expect(articleHasOriginBackground(null)).toBe(false)
+  })
+
+  it('PR #1247 round 3, finding 3 — a stored background part routes to the arc only with the ask\'s own checks: no event, and a named subject', () => {
+    const stored = (part: string) => ({ article_detail_json: { background_topics: [part] } })
+    expect(articleHasOriginBackground(stored('history of the Gaza conflict'))).toBe(false)
+    expect(articleHasOriginBackground(stored('glove industry background'))).toBe(false)
+    // The Top Glove part still routes, and so does "the company's" founding story.
+    expect(articleHasOriginBackground(stored('Top Glove founding history and origin story'))).toBe(true)
+    expect(articleHasOriginBackground(stored("the company's founding history"))).toBe(true)
+  })
+
+  it('ENG-893 — an own-copy article\'s stored draft governs the order: no arc, background part or not', async () => {
+    const ownCopy = {
+      source_type: 'operator_copy',
+      article_detail_json: {
+        ...ORIGIN_BACKGROUND.article_detail_json,
+        own_copy: { draft: 'Top Glove began with one line in Klang.\nToday it runs 51 factories.', supporting_research: '' },
+      },
+    }
+    fetchMock.mockResolvedValue(reply(JSON.stringify(STORYBOARD)))
+    await generateStoryboardForRun(RUN_ID, fakeClient(withArticle(plainMetadata(), ownCopy) as never))
+    expect(userPromptOnTheWire()).not.toContain('tell it in time order')
   })
 })

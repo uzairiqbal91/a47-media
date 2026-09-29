@@ -369,12 +369,146 @@ const CAVEAT_PATTERNS: readonly RegExp[] = [
 ]
 
 /**
+ * ENG-890 follow-up — the WRITER's own hedges. Staging run ffaf47da (Top Glove, GPT-6 Sol) wrote
+ * none of the meta-source phrasing above; it wrote its caveats as statements about the world, and
+ * all of them shipped — the cover among them:
+ *   "…reports higher profits, but capacity use is not quantified"
+ *   "…annual capacity is not actual output" / "Utilisation is unquantified, so installed capacity
+ *   alone cannot establish profitable output"
+ *   "…not a quantified utilisation outlook" / "Read the dated results alongside the capacity figure,
+ *   not as a measure of output"
+ *
+ * The target is the WRITER speaking about what is unknown in our material or the numbers: "X is not
+ * quantified", "remains to be seen", "not a measure of output", "not actual output", "installed
+ * capacity alone cannot establish…", "Read X alongside Y, not as Z". A reporter's absences stay
+ * facts — "Terms of the deal were not disclosed", "How the agent got in remains unclear", "The cause
+ * is still unclear, police said" — so "disclosed", "unclear", "unknown", "confirmed" and "specified"
+ * are NOT here (only on the cover, below). So are the lookalikes PR #1247's review found (finding 6):
+ * "was not established until 1991" is a date, "Prosecutors cannot prove intent" is an actor's
+ * position, "not evidence of a cover-up" is a claim, "Take the MRT as…" is an instruction about
+ * something else. Each clause is read on its own, and one that names who said it is reporting.
+ */
+const WRITER_HEDGE_STATE = '(?:quantified|established|measured)'
+/** "not established UNTIL 1991" is when something began, not what is unknown. */
+const NOT_A_DATE = '(?!\\s+(?:until|till|before|since|in\\s+\\d|by\\s+\\d))'
+const COPULA = '(?:is|are|was|were|remains?|stays?)'
+/** What a hedge about the numbers is ABOUT when it says "X cannot establish": a figure, never a person. */
+const METRIC_SUBJECT = '(?:figures?|numbers?|data|metrics?|capacity|results?|ratio|total|count|estimate)'
+const WRITER_HEDGE_PATTERNS: readonly RegExp[] = [
+  new RegExp(`\\b${COPULA}\\s+(?:still\\s+|yet\\s+)?not\\s+(?:yet\\s+)?${WRITER_HEDGE_STATE}\\b${NOT_A_DATE}`, 'i'),
+  new RegExp(`\\b(?:has|have|had)\\s*(?:not|n['’]t)\\s+been\\s+${WRITER_HEDGE_STATE}\\b${NOT_A_DATE}`, 'i'),
+  /\bun(?:quantified|measured)\b/i,
+  // PR #1247 review, finding 10 — the NOUN only: "not a forecast", "not as a measure of", "not a
+  // quantified outlook", "not actual output". The verb after an auxiliary ("analysts had not forecast
+  // the loss", "the company has not quantified it") is someone's reported position, not a hedge.
+  // PR #1247 review, round 3 finding 8 — "not actual footage / photos / video" is a fact-check of a
+  // picture, not a hedge about the numbers.
+  /(?<!\b(?:had|have|has|did|do|does|will|would|could|should|might|may)\s+)\bnot\s+(?:as\s+)?(?:an?\s+(?:measure\s+of|forecast|quantified)\b|actual\b(?!\s+(?:footage|photos?|photographs?|pictures?|videos?|images?|clips?|recordings?|audio|imagery)\b))/i,
+  // A figure that "alone cannot establish" something — the metric, never an actor, is the subject.
+  /\b(?:alone|by\s+itself|on\s+its\s+own)\s+(?:cannot|can['’]t|does\s+not|doesn['’]t)\s+(?:establish|prove|show|demonstrate|measure|tell)\b/i,
+  /\bcan(?:not|['’]t)\s+(?:by\s+itself|alone|on\s+its\s+own)\s+(?:establish|prove|demonstrate|measure)\b/i,
+  new RegExp(`\\b${METRIC_SUBJECT}\\s+can(?:not|['’]t)\\s+(?:establish|prove|show|demonstrate|measure|tell)\\b`, 'i'),
+  /\bremains?\s+to\s+be\s+(?:seen|quantified|established)\b/i,
+  // An instruction to the reader about how to read the numbers — "Read … alongside / not as" only.
+  /^read\s+[^.!?;]{0,100}?\b(?:alongside|not\s+as)\b/i,
+  /^(?:do\s+not|don['’]t)\s+read\s+[^.!?;]{0,100}?\bas\b/i,
+]
+
+/**
+ * The cover says what happened; a cover built on an ABSENCE says nothing, whoever it is attributed
+ * to. On the cover the reporter's absences count too — "…, but the outlook remains unclear",
+ * "Terms were not disclosed" — and a named source does not excuse one.
+ */
+const COVER_ABSENCE_STATE = '(?:quantified|established|measured|clear|known|specified|stated|confirmed|disclosed|certain)'
+const COVER_ABSENCE_PATTERNS: readonly RegExp[] = [
+  new RegExp(`\\b${COPULA}\\s+(?:still\\s+|yet\\s+)?not\\s+(?:yet\\s+)?${COVER_ABSENCE_STATE}\\b${NOT_A_DATE}`, 'i'),
+  new RegExp(`\\b${COPULA}\\s+(?:still\\s+|as\\s+yet\\s+)?un${COVER_ABSENCE_STATE}\\b`, 'i'),
+  new RegExp(`\\b(?:has|have|had)\\s*(?:not|n['’]t)\\s+been\\s+${COVER_ABSENCE_STATE}\\b${NOT_A_DATE}`, 'i'),
+]
+
+/**
+ * A clause names who said it: reporting, not the writer's own hedge. PR #1247 review, finding 7 —
+ * a reporting VERB with a subject in front of it, never a noun or a compound: "police said", "The Edge
+ * Malaysia reported", "the company added that", "according to…" count; "Value-added output",
+ * "Quarterly reports are…", "the reported quarter" and a clause that OPENS on the word do not.
+ */
+// PR #1247 review, round 3 finding 8 — and the verbs a finding is reported with: "…, the court ruled",
+// "…, the study found", "…, regulators concluded / estimated / warned / confirmed / stated".
+const REPORTING_VERB = '(?:said|says|told|tells|reported|reports|announced|announces|noted|notes|added|adds|wrote|writes|cited|quoted|found|finds|ruled|rules|confirmed|confirms|stated|states|concluded|concludes|estimated|estimates|warned|warns)'
+const DETERMINER = '(?:the|a|an|its|their|this|that|these|those|any|no|some|his|her|our|your)'
+const ATTRIBUTED_PATTERNS: readonly RegExp[] = [
+  /\baccording\s+to\s+\S/i,
+  new RegExp(
+    // Never after "not" / "never": "the toll was not confirmed" is no one reporting it.
+    `(?<=\\S\\s+)(?<!\\b${DETERMINER}\\s+)(?<!\\b(?:not|never)\\s+)\\b${REPORTING_VERB}\\b(?!\\s+(?:are|were|is|was|have|has|had|of|show|shows|suggest|suggests)\\b)`,
+    'i',
+  ),
+]
+const isAttributed = (clause: string): boolean => ATTRIBUTED_PATTERNS.some((pattern) => pattern.test(clause))
+
+/**
+ * The clauses a slide's text is read in: sentences, then the halves of a ";", a dash, a contrast and
+ * a relative clause. "Top Glove reports higher profits, but capacity use is not quantified" is two
+ * claims, and only the second is a hedge — the first one's "reports" must not excuse it: an
+ * attribution covers the clause it governs, no more. PR #1247 review, finding 11 — the contrast
+ * splits with or without its comma ("… profits but capacity use …"; "yet", "while" and "so" need the
+ * comma, since "not yet quantified" and "for a while" are no contrast), and so does a relative clause
+ * ("… 51 factories whose capacity is not actual output"). "That" does not split: "the company said
+ * that X" is their clause, and theirs to report.
+ */
+export function caveatClauses(text: string): string[] {
+  return text
+    .split(/(?<=[.!?])\s+|\s*;\s*|\s+[—–]\s+|,?\s+(?=(?:but|although|though|whereas)\s)|,\s*(?=(?:yet|while|so)\s)|,?\s+(?=(?:whose|which)\s)/i)
+    .map((clause) => clause.trim())
+    .filter(Boolean)
+}
+
+function isWriterHedgeClause(clause: string, cover: boolean): boolean {
+  if (cover && COVER_ABSENCE_PATTERNS.some((pattern) => pattern.test(clause))) return true
+  if (!WRITER_HEDGE_PATTERNS.some((pattern) => pattern.test(clause))) return false
+  return cover || !isAttributed(clause)
+}
+
+/**
  * RC5 — a slide spent on what our sources do not say ("The supplied report does not establish
  * whether…", n=27's shape). 17 of 184 slides after #1222 against 4 of 1,086 before; the owner reads them as "not
  * really saying anything".
+ *
+ * ENG-890 follow-up — and a slide spent on the writer's own hedge (`WRITER_HEDGE_PATTERNS`). With
+ * `cover`, the stricter cover rule: an absence of any kind, attributed or not (`COVER_ABSENCE_PATTERNS`).
  */
-export function isCaveatCopy(text: string): boolean {
-  return CAVEAT_PATTERNS.some((pattern) => pattern.test(text))
+export function isCaveatCopy(text: string, options: { cover?: boolean } = {}): boolean {
+  if (!text?.trim()) return false
+  if (CAVEAT_PATTERNS.some((pattern) => pattern.test(text))) return true
+  return caveatClauses(text).some((clause) => isWriterHedgeClause(clause, options.cover === true))
+}
+
+/**
+ * ENG-890 follow-up — the cover's last resort when no rewrite could take its caveat out: the claims
+ * it makes with the caveat clauses cut ("Bursa Malaysia-listed Top Glove reports higher profits, but
+ * capacity use is not quantified" → "Bursa Malaysia-listed Top Glove reports higher profits"). Null
+ * when nothing that stands alone is left — the caller then keeps the copy and records the note,
+ * because a headline invented without the article is worse than a flagged one.
+ */
+export function coverHeadlineWithoutCaveat(headline: string, meaning?: Pick<CarouselCopyMeaningPolicy, 'language'>): string | null {
+  const clauses = caveatClauses(headline)
+  if (clauses.length < 2) return null
+  // Cut the ORIGINAL at the first caveat clause, so the punctuation between the kept clauses survives.
+  let cursor = 0
+  let cut = -1
+  for (const clause of clauses) {
+    const start = headline.indexOf(clause, cursor)
+    if (start === -1) return null
+    if (isWriterHedgeClause(clause, true) || CAVEAT_PATTERNS.some((pattern) => pattern.test(clause))) {
+      cut = start
+      break
+    }
+    cursor = start + clause.length
+  }
+  if (cut <= 0) return null
+  const candidate = headline.slice(0, cut).replace(/[\s,;:—–-]+$/u, '').trim()
+  if (!candidate || isCaveatCopy(candidate, { cover: true })) return null
+  return coverHeadlineStandsAlone(candidate, meaning) ? candidate : null
 }
 
 /**

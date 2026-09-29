@@ -11,6 +11,7 @@ import {
   composeOperatorContext,
   extractPlannedHeadline,
   loadOperatorBrief,
+  loadOperatorRequestWords,
   loadOperatorWords,
   operatorBriefPromptBlock,
   readOperatorBrief,
@@ -174,6 +175,8 @@ describe('loadOperatorBrief — the request since the last piece, its answers, t
     runs?: Array<{ created_at: string }>
     runsError?: boolean
     throwOn?: string
+    /** Fail the `agent_messages` answers read for these task ids. */
+    failAnswersFor?: (ids: string[]) => boolean
   }) {
     const calls: Array<{ table: string; filters: Array<[string, unknown]>; columns: string }> = []
     const log: string[] = []
@@ -192,6 +195,7 @@ describe('loadOperatorBrief — the request since the last piece, its answers, t
         if (table === 'runs') return { data: tables.runsError ? null : tables.runs ?? [], error: tables.runsError ? { message: 'denied' } : null }
         if (table === 'agent_messages') {
           const ids = value('in:task_id') as string[] | undefined
+          if (ids && tables.failAnswersFor?.(ids)) return { data: null, error: { message: 'timeout' } }
           const prefix = String(value('like:content') ?? '').replace(/%$/, '')
           const rows = (tables.answers ?? []).filter((row) => (!row.task_id || ids?.includes(row.task_id)) && row.content.startsWith(prefix))
           const ordered = value('order:created_at') === 'desc' ? [...rows].reverse() : rows
@@ -383,6 +387,25 @@ describe('loadOperatorBrief — the request since the last piece, its answers, t
     const loaded = await loadOperatorWords(db, { taskId: 'task-2', workspaceId: 'ws', conversationId: 'conv' })
     expect(loaded!.readFailed).toBe(true)
     expect((await loadOperatorBrief(db, { taskId: 'task-2', workspaceId: 'ws', conversationId: 'conv' })).brief).toBe("The operator's request:\nyes go ahead")
+  })
+
+  it('ENG-890 follow-up (PR #1247 round 3, finding 15) — the request-scoped read skips the conversation-wide answers, so their failure cannot fail it', async () => {
+    const tables = {
+      task: { input: { message: 'yes go ahead' }, created_at: '2026-09-29T02:05:00Z' },
+      earlier: [{ input: { message: 'Top Glove carousel: its origin story and outlook' }, created_at: '2026-09-29T02:00:00Z' }],
+      runs: [],
+      // Only the conversation-wide read asks for this turn AND the earlier ones together.
+      failAnswersFor: (ids: string[]) => ids.includes('task-2') && ids.length > 1,
+    }
+    const input = { taskId: 'task-2', workspaceId: 'ws', conversationId: 'conv' }
+    expect((await loadOperatorWords(client(tables).client, input))!.readFailed).toBe(true)
+    const request = await loadOperatorRequestWords(client(tables).client, input)
+    expect(request).toMatchObject({
+      readFailed: false,
+      message: 'yes go ahead',
+      requestMessages: ['Top Glove carousel: its origin story and outlook'],
+      conversationAnswers: [],
+    })
   })
 
   it('fail-soft: a read that throws costs the brief, never the run (and the own-copy check retries it)', async () => {

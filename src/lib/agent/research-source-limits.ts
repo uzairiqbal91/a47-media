@@ -14,3 +14,11 @@
  * the cap is headroom rather than a constraint we routinely hit.
  */
 export const RESEARCH_SOURCE_URL_LIMIT = 10
+
+/**
+ * ENG-890 follow-up — how many BACKGROUND parts (an origin story, a history) one `research_topic`
+ * call researches beside its main topic. Here for the reason above: the tool schema's `.max()` and
+ * the research engine's own cap must be one number, and the schema module may import nothing that
+ * reaches a Node built-in.
+ */
+export const MAX_BACKGROUND_TOPICS = 2
