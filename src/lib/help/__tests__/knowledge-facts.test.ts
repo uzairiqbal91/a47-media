@@ -124,11 +124,18 @@ describe('renderVideoCapabilities — derived from the model registry and form c
     for (const label of hiddenLabels) expect(out).not.toContain(`- ${label} (`)
   })
 
-  it('documents prompt enhancement for every selectable video model', () => {
+  it('documents prompt enhancement, and Prompt Extend where that replaces the Enhance button', () => {
     const lines = renderVideoCapabilities().split('\n')
 
     for (const model of visibleVideoModels()) {
-      expect(lines.find(line => line.includes(`- ${model.label} (`))).toContain('Prompt enhancement available')
+      const entry = AI_VIDEO_MODELS[model.id as keyof typeof AI_VIDEO_MODELS]
+      const line = lines.find(row => row.includes(`- ${model.label} (`))
+      if ('promptExtend' in entry.options) {
+        expect(line).toContain('Prompt Extend available')
+        expect(line).not.toContain('Prompt enhancement available')
+      } else {
+        expect(line).toContain('Prompt enhancement available')
+      }
     }
   })
 })

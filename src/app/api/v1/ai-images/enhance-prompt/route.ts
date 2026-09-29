@@ -17,6 +17,25 @@ function isValidImageUrl(url: string | undefined, userId: string): boolean {
   return url.startsWith(`${IMAGE_URL_PREFIX}${userId}/`)
 }
 
+function imageFamilyRules(model: string): string {
+  // Context7 28 Sep 2026: Seedream, GPT Image, and Nano Banana all want plain
+  // language. They do not share a video-token syntax, so Auto stays generic.
+  if (model.startsWith('seedream')) {
+    return `## Seedream
+Write coherent natural language: subject, action, and environment in sentences. Use short phrases for style, color, lighting, and composition. Do not invent coordinate tags.`
+  }
+  if (model.startsWith('gpt-image')) {
+    return `## GPT Image
+Write a plain descriptive prompt. GPT Image revises prompts itself, so do not stack quality keywords.`
+  }
+  if (model.startsWith('nano-banana')) {
+    return `## Nano Banana
+Write a clear, concise natural-language instruction. If the picture must contain text, put the exact words in quotes.`
+  }
+  return `## Auto
+The target model is not chosen yet. Stay with the shared natural-language formula above.`
+}
+
 function buildEnhanceSystemPrompt(model: string): string {
   const target = isImageModelId(model)
     ? `${AI_IMAGE_MODELS[model].label} by ${AI_IMAGE_MODELS[model].provider}`
@@ -47,7 +66,9 @@ Subject/Scene + Visual Qualities + Style/Aesthetic + Technical Specifications
 - Generic filler: "masterpiece, best quality, 8K" without visual context adds little
 
 ## Output
-Return ONLY the enhanced prompt text. No explanations, no markdown, no quotes. Just the prompt.`
+Return ONLY the enhanced prompt text. No explanations, no markdown, no quotes. Just the prompt.
+
+${imageFamilyRules(model)}`
 }
 
 export async function POST(request: NextRequest) {

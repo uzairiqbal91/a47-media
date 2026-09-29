@@ -38,6 +38,18 @@ beforeEach(() => {
 })
 
 describe('prompt enhancer model wiring', () => {
+  it('names the image family so Seedream is not given a video-token guide', async () => {
+    const response = await enhanceImagePrompt(new NextRequest('http://localhost/api/ai-images/enhance-prompt', {
+      method: 'POST',
+      body: JSON.stringify({ prompt: 'A newsroom', model: 'seedream' }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(mocks.callOpenRouter.mock.calls[0][0]).toContain('## Seedream')
+    expect(mocks.callOpenRouter.mock.calls[0][0]).toContain('natural language')
+    expect(mocks.callOpenRouter.mock.calls[0][0]).not.toContain('@Video')
+  })
+
   it('uses the cheap small-job model and selected image model guidance', async () => {
     const response = await enhanceImagePrompt(new NextRequest('http://localhost/api/ai-images/enhance-prompt', {
       method: 'POST',
@@ -95,6 +107,45 @@ describe('prompt enhancer model wiring', () => {
       p_publisher_id: 'user-1',
       p_amount: VIDEO_ENHANCE_CREDIT_COST,
     }))
+  })
+
+  it('enhances Seedance 2.5 from the 2.5 guide, not the 2.0 optimizer', async () => {
+    const response = await enhanceVideoPrompt(new NextRequest('http://localhost/api/ai-videos/enhance-prompt', {
+      method: 'POST',
+      body: JSON.stringify({ prompt: 'A newsroom', model: 'seedance-2-5' }),
+    }))
+
+    expect(response.status).toBe(200)
+    const system = mocks.callOpenRouter.mock.calls[0][0] as string
+    expect(system).toContain('SEEDANCE 2.5 OVERRIDE')
+    expect(system).toContain('multi-view')
+    expect(system).not.toContain('Seedance 2.0 Prompt Optimizer')
+  })
+
+  it('names Wan 3.0 and loads the shared Wan formulas', async () => {
+    const response = await enhanceVideoPrompt(new NextRequest('http://localhost/api/ai-videos/enhance-prompt', {
+      method: 'POST',
+      body: JSON.stringify({ prompt: 'A newsroom', model: 'wan3.0-r2v' }),
+    }))
+
+    expect(response.status).toBe(200)
+    const system = mocks.callOpenRouter.mock.calls[0][0] as string
+    expect(system).toContain('Wan 3.0 R2V')
+    expect(system).toContain('Image n or Video n')
+    expect(system).not.toContain('Wan 2.7 Text-to-Video')
+  })
+
+  it('does not hand HappyHorse 1.1 the Seedance or Wan token syntax', async () => {
+    const response = await enhanceVideoPrompt(new NextRequest('http://localhost/api/ai-videos/enhance-prompt', {
+      method: 'POST',
+      body: JSON.stringify({ prompt: 'A newsroom', model: 'happyhorse-1.1-t2v' }),
+    }))
+
+    expect(response.status).toBe(200)
+    const system = mocks.callOpenRouter.mock.calls[0][0] as string
+    expect(system).toContain('HappyHorse 1.1 T2V')
+    expect(system).toContain('Do not use Seedance')
+    expect(system).not.toContain('happyhorse-1.0-prompt-guide')
   })
 
   it('writes a Seedance motion starter when a first frame is attached and the prompt is empty', async () => {

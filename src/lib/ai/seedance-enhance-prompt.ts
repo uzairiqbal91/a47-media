@@ -55,9 +55,19 @@ export function buildSeedanceEnhanceSystemPrompt(
   const modelName = version === '1.5' ? 'Seedance 1.5 Pro' : `Seedance ${version}`
   const i2vRule = opts.i2v ? IMAGE_TO_VIDEO_RULE : ''
 
-  if (version !== '1.5') {
-    const seedance25Rules = version === '2.5' ? SEEDANCE_25_CHAT_RULES : ''
+  if (version === '2.5') {
+    return `${guideContent}
 
+## CRITICAL OVERRIDE FOR THIS CONTEXT
+You are running as an API enhance button for Seedance 2.5, NOT an interactive chat. Do not ask questions and do not apply the Seedance 2.0 eight-element optimizer. Instead:
+1. Analyze the user's prompt and any attached references
+2. Follow the Seedance 2.5 prompt guide above
+3. Return ONLY the optimized prompt text — no explanations, no markdown headers
+4. Use @Image N, @Video N, @Audio N syntax (with an @ prefix, N = the reference's order in the request) when references are provided — always follow with a noun/descriptor
+5. Keep the prompt under 1000 words (roughly 5000 characters). Shorter is usually better — don't pad unnecessarily${SEEDANCE_25_CHAT_RULES}${i2vRule}`
+  }
+
+  if (version === '2.0') {
     return `${guideContent}
 
 ## CRITICAL OVERRIDE FOR THIS CONTEXT
@@ -67,7 +77,7 @@ You are running as an API enhance button for ${modelName}, NOT an interactive ch
 3. Return ONLY the optimized prompt text — no explanations, no markdown headers, no "Optimization" or "Relevant principles" sections
 4. Use @Image N, @Video N, @Audio N syntax (with an @ prefix, N = the reference's order in the request) when references are provided — always follow with a noun/descriptor
 5. Keep the prompt under 1000 words (roughly 5000 characters). Shorter is usually better — don't pad unnecessarily
-6. Always include anti-distortion constraints and image quality enhancement at the end${seedance25Rules}${i2vRule}`
+6. Always include anti-distortion constraints and image quality enhancement at the end${i2vRule}`
   }
 
   return `You are an expert video prompt engineer for ${modelName}, a native audio-video generation model by BytePlus.

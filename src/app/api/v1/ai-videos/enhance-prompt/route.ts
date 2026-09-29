@@ -3,8 +3,10 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, callOpenRouterVision, GEMINI_FLASH_MODEL } from '@/lib/ai/openrouter'
 import { VIDEO_ENHANCE_CREDIT_COST, VIDEO_PROMPT_ENHANCER_MODEL } from '@/lib/ai/text-models'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
+import { buildHappyHorseEnhanceSystemPrompt } from '@/lib/ai/happyhorse-enhance-prompt'
 import { buildKlingEnhanceSystemPrompt } from '@/lib/ai/kling-enhance-prompt'
 import { buildSeedanceEnhanceSystemPrompt } from '@/lib/ai/seedance-enhance-prompt'
+import { buildWanEnhanceSystemPrompt } from '@/lib/ai/wan-enhance-prompt'
 import { AI_VIDEO_MODELS, getModelProvider, getModelAudioDefault, isValidModelId, isHiddenVideoModel, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId } from '@/lib/ai/ai-video-models'
 import { condensePromptIfNeeded } from '@/lib/ai/condense-prompt'
 import { needsWebSearch } from '@/lib/ai/topic-classifier'
@@ -58,30 +60,6 @@ function isValidImageUrl(url: string | undefined, userId: string): boolean {
   return !url || isOwnSupabaseUpload(url, userId)
 }
 
-function buildWanEnhanceSystemPrompt(model: string, charLimit: number): string {
-  const modelLabel = model === 'wan2.7-i2v' ? 'Wan 2.7 Image-to-Video'
-    : model === 'wan2.7-r2v' ? 'Wan 2.7 Reference-to-Video'
-    : 'Wan 2.7 Text-to-Video'
-
-  return `You are an expert video prompt engineer for ${modelLabel} by Alibaba DashScope.
-
-Your job is to take a user's basic video idea and enhance it into a detailed, production-quality prompt.
-
-## Enhancement Rules
-1. **Subject & Motion**: Describe who/what appears and how they move. Be specific about actions.
-2. **Camera Work**: Specify ONE camera movement per shot using professional terminology.
-3. **Shot Size**: Use standard shot grammar (wide, medium, close-up, etc).
-4. **Scene Details**: Describe environment, lighting, time of day, weather, atmosphere.
-5. **Style**: Add aesthetic references when helpful (cinematic, anime, documentary, etc).
-6. **Preserve intent**: Enhance what's there — don't completely rewrite the user's idea.
-7. **Length**: Keep the enhanced prompt under ${charLimit} characters. Be detailed but not excessive.
-${model === 'wan2.7-i2v' ? '8. **Image-to-Video**: The user has uploaded a source image. Focus on describing MOTION and ANIMATION — what should move and how. Do NOT re-describe the image content in detail.' : ''}
-${model === 'wan2.7-r2v' ? '8. **Character Consistency**: The user has uploaded reference images. Focus on scene, actions, and narrative while maintaining character appearance from the references.' : ''}
-
-## Output
-Return ONLY the enhanced prompt text. No explanations, no markdown, no quotes.`
-}
-
 function buildGenericVideoEnhanceSystemPrompt(model: string, charLimit: number, i2v = false): string {
   const target = isValidModelId(model)
     ? `${AI_VIDEO_MODELS[model].label} by ${AI_VIDEO_MODELS[model].provider}`
@@ -120,6 +98,7 @@ export async function POST(request: NextRequest) {
   }
   const modelStr = typeof model === 'string' ? model : 'seedance-2-0'
   const isWanModel = modelStr.startsWith('wan')
+  const isHappyHorseModel = modelStr.startsWith('happyhorse')
   const isSeedanceModel = modelStr.startsWith('seedance')
   const isSeedance25 = modelStr === 'seedance-2-5'
   const isSeedance2 = modelStr.startsWith('seedance-2-0')
@@ -197,12 +176,14 @@ export async function POST(request: NextRequest) {
         ? buildWanEnhanceSystemPrompt(modelStr, charLimit)
         : isSeedanceModel
           ? buildSeedanceEnhanceSystemPrompt(isSeedance25 ? '2.5' : isSeedance2 ? '2.0' : '1.5', { i2v })
-          : buildGenericVideoEnhanceSystemPrompt(modelStr, charLimit, i2v)
+          : isHappyHorseModel
+            ? buildHappyHorseEnhanceSystemPrompt(modelStr, charLimit, i2v)
+            : buildGenericVideoEnhanceSystemPrompt(modelStr, charLimit, i2v)
 
     // Wan models: off-the-shelf — just pass the raw prompt, no pre-passes
     let userPrompt: string
     if (isWanModel) {
-      userPrompt = `User's video idea:\n${inputPrompt}`
+      userPrompt = `User's video idea:\n${inputPrompt}\n\nVideo duration: ${videoDuration}s. Keep the action inside that length.`
     } else {
       // Kling contexts diverge from Seedance's: we submit multi_shot:false, so "multi-shot
       // structure OK" would coach the exact grammar the submission disables; Turbo's audio
