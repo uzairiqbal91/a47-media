@@ -165,6 +165,10 @@ describe('isCaveatCopy (RC5; round 3, finding 11) — only an EXPLICIT reference
     'Future revenue is not quantified in the supplied sources.',
     'Whether the deal closes is unclear from the available reports.',
     'The provided article is silent on the buyer.',
+    // PR #1266 review, finding 1 — prod 5014be91 slide 6: "the report" was OUR one source (The Edge's
+    // IPO Watch), not somebody else's document; a present-tense absence with it as the subject is
+    // a caveat (`ourSourceAbsenceClauses`).
+    'The report does not establish whether company proceeds will create local jobs or expand supply chains.',
   ])('%s', (text) => {
     expect(isCaveatCopy(text)).toBe(true)
   })
@@ -175,8 +179,9 @@ describe('isCaveatCopy (RC5; round 3, finding 11) — only an EXPLICIT reference
     'The company statement did not say how many jobs will be cut.',
     'The release does not give a launch date.',
     'The filing does not detail the buyers.',
-    // Round 3, finding 11 — a bare "the report", someone's audit report, unnamed sources: news.
-    'The report does not establish whether company proceeds will create local jobs or expand supply chains.',
+    // Round 3, finding 11 — someone's audit report, unnamed sources: news. (A bare "the report" as the
+    // subject of a present-tense absence is ours since PR #1266 — see the list above.)
+    'The report did not say who approved the payments.',
     'The audit report does not say who approved the payments.',
     'Sources did not say when the deal would close.',
     'The sources do not say how many jobs the plant will create.',

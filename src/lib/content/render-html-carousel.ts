@@ -75,6 +75,7 @@ import {
   type CarouselCopyFitReason,
 } from '@/lib/content/carousel-copy-fit'
 import {
+  carouselSourceNames,
   isCarouselEndCardSlide,
   readCarouselCopyMeaning,
   readOperatorWordFields,
@@ -1730,8 +1731,15 @@ export async function loadHtmlCarouselContext(
     storedSlides.length,
     (storedSlides.at(-1) as { copy_policy?: { archetype_role?: unknown } } | undefined)?.copy_policy?.archetype_role,
   )
+  // ENG-890 follow-up — the names OUR sources go by, as the deck pass stored them; a deck stored
+  // before them reads them from the article's sources, the array the deck pass read them from.
   const copyMeaning: CarouselCopyMeaningPolicy | undefined = storedMeaning
-    ? { ...storedMeaning, ...(formatIntent?.operatorCopy ? { operatorCopy: formatIntent.operatorCopy } : {}) }
+    ? {
+        ...storedMeaning,
+        sourceNames: storedMeaning.sourceNames
+          ?? carouselSourceNames(normalizeSources(news.sources), { storyTexts: [...(storedMeaning.topicTexts ?? []), news.title] }),
+        ...(formatIntent?.operatorCopy ? { operatorCopy: formatIntent.operatorCopy } : {}),
+      }
     : undefined
   // ENG-890 (RC8) — the compact voice block the writer read, else the lens brief as before.
   const carouselVoiceBrief = buildCarouselVoiceBlock(brand.lensPayload) ?? brand.lensVoiceBrief ?? null

@@ -85,6 +85,7 @@ import { readConfirmedSourceMinimum } from '@/lib/brand/guideline-source-minimum
 import { buildProtectedTopicPrompt } from '@/lib/content/topic-adherence'
 import { operatorBriefPromptBlock, readOperatorBrief } from '@/lib/content/operator-brief'
 import {
+  carouselSourceNames,
   carouselTopicTexts,
   extractStoryBeats,
   serializeCarouselCopyMeaning,
@@ -1686,6 +1687,12 @@ export async function generateContentForRun(
     // PR #1254 review, round 2 findings 11 and 15 — how the deck ends, decided ONCE here and stored with
     // the policy: the contracts, the beats, the writer's rules and every copy check read this.
     const closesOnCallToAction = deckClosesOnCallToAction(styleProfile, { totalSlides: slideCount, endCard })
+    const carouselDeckTopicTexts = ownCopyArticle
+      ? []
+      : carouselTopicTexts(
+        typeof generationContext.protectedTopic === 'string' ? generationContext.protectedTopic : null,
+        news?.search_keyword,
+      )
     const copyMeaning: CarouselCopyMeaningPolicy = {
       totalSlides: slideCount,
       endCard,
@@ -1696,16 +1703,16 @@ export async function generateContentForRun(
       // headline naturally overlaps; the same texts the layered render reads back (finding 15).
       // ENG-893 — none for own copy: its topic is a subject drawn from the draft, and the operator's
       // own opening line as the cover is their copy, never "the research query painted as a cover".
-      topicTexts: ownCopyArticle
-        ? []
-        : carouselTopicTexts(
-          typeof generationContext.protectedTopic === 'string' ? generationContext.protectedTopic : null,
-          news?.search_keyword,
-        ),
+      topicTexts: carouselDeckTopicTexts,
       ...(operatorCopy ? { operatorCopy } : {}),
       // Review round 2, finding 1 — the deck's language: the English word lists run only on an
       // English deck, a CJK deck is counted in characters, and every rewrite is told the language.
       ...(recordedLanguage ? { language: recordedLanguage } : {}),
+      // ENG-890 follow-up (staging d82c2c5d) — the names OUR sources go by, from the SAME array stored
+      // as `content_outputs.sources`: a slide that names one as the subject of what it does not
+      // provide ("UzDaily.uz provides no project values…") is a caveat slide. A name the story itself
+      // carries (its topic, its title) is a party, not our source (PR #1266 review, finding 2).
+      sourceNames: carouselSourceNames(provenanceSources, { storyTexts: [...carouselDeckTopicTexts, news?.title] }),
     }
     // ENG-890 (RC4) — each slide's job comes from the storyboard's own beats; only a news deck keeps
     // the fixed receipt/decode jobs. A deck built from the operator's copy, or asked for as a story,
@@ -1841,7 +1848,7 @@ Rules:
 ${selectedStyleRule}
 - Every slide is written in the publisher's voice (VOICE FOR SLIDE COPY above). Bodies are plain and factual. No markdown, no emojis in headlines.
 - The deck tells ONE coherent story in order: each slide follows from the one before, names what it is about, and gives the reader enough context to understand it without the caption. Never a string of hook lines.
-${storySlideWordsRule ? `${storySlideWordsRule}\n` : ''}- Never spend a slide or a sentence on what the sources do not say ("the report does not establish…", "it remains unclear…", "not a forecast"), or on your own hedge about the numbers ("X is not quantified", "capacity is not actual output", "cannot establish", "read X alongside Y, not as Z"). Leave unknowns out: every slide states something the article says. The cover says what happened — never "…, but X is not known".
+${storySlideWordsRule ? `${storySlideWordsRule}\n` : ''}- Never spend a slide or a sentence on what the sources do not say ("the report does not establish…", "the account provides no figures…", "<outlet> gives no dates…", "it remains unclear…", "not a forecast"), or on your own hedge about the numbers ("X is not quantified", "capacity is not actual output", "cannot establish", "read X alongside Y, not as Z"). Leave unknowns out: every slide states something the article says. The cover says what happened — never "…, but X is not known".
 - Use quotation marks only for words someone in the article actually said.
 - eyebrow is OPTIONAL and usually empty. Write one only when a short signpost genuinely helps the reader place the slide in the story — an explainer's "Myth two", a long deck's "The evidence" — and never as a routine. A short news deck may have none. 1-${CAROUSEL_EYEBROW_MAX_WORDS} words, ${eyebrowLanguageRule}. NEVER a fact: no numbers or digits (write "Myth two", not "Myth 2"), no names, dates or claims. Always an empty string on slide 1${endCard ? ` and on the brand end card (slide ${slideCount})` : ''}. Never the same eyebrow on two slides.
 - Every highlight_phrase must occur verbatim inside its headline and identify the new story's key entity, outcome, statistic, or action. Never choose filler and never reuse highlighted words from the style reference.

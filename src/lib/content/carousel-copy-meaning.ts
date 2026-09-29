@@ -1,5 +1,7 @@
 import { ruleFor } from '@/lib/content/slop/rules'
 import { splitSentences } from '@/lib/content/slop/sentences'
+import { MAX_CITED_SET_SIZE } from '@/lib/content/source-budget'
+import { hostnameOf, type Source } from '@/lib/content/sources'
 
 /**
  * ENG-890 — what a carousel's copy must MEAN, whatever the style set's boxes allow.
@@ -71,6 +73,12 @@ export interface CarouselCopyMeaningPolicy {
    * so every check reads one decision and a re-render judges the slides the deck pass built.
    */
   closesOnCallToAction?: boolean
+  /**
+   * ENG-890 follow-up (staging d82c2c5d) — the names OUR stored sources go by (`carouselSourceNames`):
+   * a slide whose subject is one of them and that says what it does not provide is a caveat slide,
+   * however the writer names it ("UzDaily.uz provides no project values…").
+   */
+  sourceNames?: readonly string[]
 }
 
 export function isSingleCardDeck(meaning: Pick<CarouselCopyMeaningPolicy, 'totalSlides' | 'endCard'>): boolean {
@@ -378,14 +386,22 @@ export function headlineIsFragmented(headline: string): boolean {
 
 /**
  * OUR research materials, named EXPLICITLY (review round 3, finding 11): "the supplied / provided /
- * available sources" (report, excerpt, article, material, information, data), "the research", and
- * "the sources we were given". A bare "the report", "the audit report" or "Sources did not say
+ * available / cited sources" (report, excerpt, article, material, information, data), "the research",
+ * and "the sources we were given". A bare "the report", "the audit report" or "Sources did not say
  * when…" is how news reports what somebody else's document or informants did not say — news, not a
- * caveat. So is "The company statement did not say how many jobs will be cut".
+ * caveat. So is "The company statement did not say how many jobs will be cut". ENG-890 follow-up — a
+ * bare "the report" as the PRESENT-tense subject of what it does not say ("The report does not
+ * specify…") is read as ours by `ourSourceAbsenceClauses` below: on prod (14 days to 29 Sept) every
+ * one in the carousels and the research articles was; the past tense ("did not say") stays news.
  */
 const OUR_NOUN = '(?:sources?|reports?|excerpts?|articles?|materials?|information|data)'
-const OUR_MATERIALS = `(?:the\\s+(?:supplied|provided|available)\\s+${OUR_NOUN}|the\\s+research(?:\\s+${OUR_NOUN})?|the\\s+${OUR_NOUN}\\s+(?:we|I)\\s+(?:were\\s+|was\\s+)?(?:given|provided|supplied))`
-const META_VERB = '(?:say|state|establish|specify|identify|quantify|confirm|show|explain|detail|reveal|indicate|address|mention|disclose|include|provide|give|clarify|name|break\\s+down)'
+const OUR_MATERIALS = `(?:the\\s+(?:supplied|provided|available|cited)\\s+${OUR_NOUN}|the\\s+research(?:\\s+${OUR_NOUN})?|the\\s+${OUR_NOUN}\\s+(?:we|I)\\s+(?:were\\s+|was\\s+)?(?:given|provided|supplied))`
+const META_VERBS = [
+  'say', 'state', 'establish', 'specify', 'identify', 'quantify', 'confirm', 'show', 'explain', 'detail',
+  'reveal', 'indicate', 'address', 'mention', 'disclose', 'include', 'provide', 'give', 'clarify', 'name',
+  'break\\s+down',
+] as const
+const META_VERB = `(?:${META_VERBS.join('|')})`
 const NOT = "(?:does|do|did)\\s*(?:not|n['’]t)"
 
 /**
@@ -487,13 +503,236 @@ const isAttributed = (clause: string): boolean => ATTRIBUTED_PATTERNS.some((patt
  * splits with or without its comma ("… profits but capacity use …"; "yet", "while" and "so" need the
  * comma, since "not yet quantified" and "for a while" are no contrast), and so does a relative clause
  * ("… 51 factories whose capacity is not actual output"). "That" does not split: "the company said
- * that X" is their clause, and theirs to report.
+ * that X" is their clause, and theirs to report. PR #1266 review — a sentence ends after its closing
+ * quote too when a new sentence starts there ("…getting “in the driver’s seat.” The available summary
+ * does not identify…", prod 67437752), or that sentence never opens a clause of its own; a quote its
+ * speaker follows stays whole ("“Capacity is not actual output!” he said."). Case-sensitive, so the
+ * sentence split is its own pass.
  */
 export function caveatClauses(text: string): string[] {
   return text
-    .split(/(?<=[.!?])\s+|\s*;\s*|\s+[—–]\s+|,?\s+(?=(?:but|although|though|whereas)\s)|,\s*(?=(?:yet|while|so)\s)|,?\s+(?=(?:whose|which)\s)/i)
+    .split(/(?<=[.!?])\s+|(?<=[.!?]["”’)])\s+(?=[A-Z0-9“"‘(])/)
+    .flatMap((sentence) => sentence.split(/\s*;\s*|\s+[—–]\s+|,?\s+(?=(?:but|although|though|whereas)\s)|,\s*(?=(?:yet|while|so)\s)|,?\s+(?=(?:whose|which)\s)/i))
     .map((clause) => clause.trim())
     .filter(Boolean)
+}
+
+// ── Our sources, named (ENG-890 follow-up, staging d82c2c5d) ─────────────────────────────────────
+
+/** A source's fields its names are read from: the stored `content_outputs.sources` row. */
+export type CarouselSourceNameInput = Pick<Source, 'url'> & Partial<Pick<Source, 'final_url' | 'title' | 'source_name' | 'source_class'>>
+
+/**
+ * The most names a deck keeps: every name of every cited source — up to four each (`source_name`,
+ * two hosts, the title's outlet) for up to {@link MAX_CITED_SET_SIZE} sources — so none is dropped.
+ */
+export const CAROUSEL_SOURCE_NAMES_MAX = MAX_CITED_SET_SIZE * 4
+const SOURCE_NAME_MAX_CHARS = 80
+/** Words that cannot tell an outlet's own name from a section's ("Business | News"). */
+const TITLE_SUFFIX_GENERIC = new Set(['the', 'and', 'of', 'news', 'com', 'net', 'org', 'www', 'online'])
+
+/**
+ * The outlet a title ends on ("… — UzDaily.uz", "… | TelecomTV", "… - KDnuggets"), only when its own
+ * words spell the host: a title can end on a section or an event instead ("… | Artificial
+ * Intelligence" on aws.amazon.com, "… – Zurich Summit" on deadline.com), and neither is our source.
+ */
+function titleOutletSuffix(title: string | undefined, host: string): string | null {
+  if (!title || !host) return null
+  const parts = title.split(/\s+[—–|-]\s+/)
+  if (parts.length < 2) return null
+  const suffix = parts[parts.length - 1].replace(/\s+/g, ' ').trim()
+  if (!suffix || suffix.length > 60 || suffix.split(' ').length > 6) return null
+  const hostLetters = host.toLocaleLowerCase().replace(/[^a-z0-9]/g, '')
+  const spellsHost = suffix
+    .toLocaleLowerCase()
+    .split(/[^a-z0-9]+/)
+    .some((word) => word.length >= 3 && !TITLE_SUFFIX_GENERIC.has(word) && hostLetters.includes(word))
+  return spellsHost ? suffix : null
+}
+
+/**
+ * The names OUR stored sources go by, for the named-source caveat check: each source's
+ * `source_name`, the host of its `url` and `final_url` (`www.` off), and the outlet its title ends on
+ * (`titleOutletSuffix`).
+ *
+ * A name that is a PARTY in the story is not our source's: a press release is left out (its outlet
+ * is the company in the story), and so is any name the story's own words carry — `storyTexts`, the
+ * deck's topic texts and the article's title, matched case-insensitively as whole words. A company's
+ * own page (topglove.com/news/… — "… | Top Glove") would otherwise make "Top Glove does not specify
+ * when the new lines will start" read as our source's gap rather than the company's.
+ */
+export function carouselSourceNames(
+  sources: readonly CarouselSourceNameInput[] | null | undefined,
+  options: { storyTexts?: readonly (string | null | undefined)[] } = {},
+): string[] {
+  const names: string[] = []
+  const seen = new Set<string>()
+  const story = (options.storyTexts ?? []).filter((text): text is string => Boolean(text?.trim()))
+  const namesAParty = (name: string) => {
+    const word = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(name)}(?![\\p{L}\\p{N}])`, 'iu')
+    return story.some((text) => word.test(text))
+  }
+  const add = (value: string | null | undefined) => {
+    const name = (value ?? '').replace(/\s+/g, ' ').trim().replace(/^www\./i, '')
+    const key = name.toLocaleLowerCase()
+    if (name.length < 3 || name.length > SOURCE_NAME_MAX_CHARS || seen.has(key)) return
+    seen.add(key)
+    if (!namesAParty(name)) names.push(name)
+  }
+  for (const source of sources ?? []) {
+    if (!source || source.source_class === 'press_release') continue
+    const host = hostnameOf(source.url ?? '')
+    add(source.source_name)
+    add(host)
+    add(source.final_url ? hostnameOf(source.final_url) : '')
+    add(titleOutletSuffix(source.title, host))
+  }
+  return names.slice(0, CAROUSEL_SOURCE_NAMES_MAX)
+}
+
+/**
+ * What a writer calls OUR source when it names no outlet: "the account", "the article", … — and "the
+ * supplied / available / cited / source" one of them. Never "the sources": unnamed informants are how
+ * news reports ("The sources do not say how many jobs the plant will create", round 3, finding 11).
+ * PR #1266 review — and "the (available) summaries", "the supplied research" (prod 67437752, 41380754).
+ */
+const OUR_DOCUMENT_NOUN = '(?:(?:supplied|provided|available|cited|source)\\s+)?(?:(?:account|article|interview|report|piece|coverage|excerpt|profile|page)s?|stor(?:y|ies)|summar(?:y|ies)|research)'
+/** A clause's opening before its subject: a conjunction the splitter kept, or a short phrase and a comma. */
+const CLAUSE_OPENING = "^(?:(?:but|and|yet|so|while|whereas|although|though|however|still|also|instead|meanwhile|notably)\\b[\\s,]*|[^,.;:]{1,40},\\s*)?"
+const SOURCE_ADVERB = '(?:\\s+(?:also|still|itself|only|simply|actually|explicitly|clearly|directly|publicly|independently|yet|further|otherwise))?'
+/**
+ * The verbs of a source's absence are PRESENT tense only — the voice a writer describes a document in
+ * ("UzDaily.uz provides no…", "The account documents no…", "The report does not specify…"). The past
+ * tense is how news narrates a party ("The State Department provided no details", "The company
+ * reported no change to guidance", "…, but did not specify what those updates were"): on prod research
+ * prose (14 days to 29 Sept) every past-tense one was a party's, and every caveat was present tense.
+ *
+ * SUPPLY verbs also describe a product or an event ("Anthropic does not provide hosted virtual
+ * machines", "The coverage does not include flood damage", "Gulf News reports no injuries"): a caveat
+ * only when what is missing is information (`INFORMATION_WORDS`).
+ */
+const SUPPLY_NOT_VERBS = ['provide', 'give', 'include', 'contain', 'list', 'offer'] as const
+const SUPPLY_NO = '(?:provides?|gives?|includes?|offers?|contains?|lists?|reports?)'
+const SUPPLY_NOT = `(?:${SUPPLY_NOT_VERBS.join('|')})`
+/**
+ * INFORMATIONAL verbs speak only of information: the clause is a caveat whatever follows. PR #1266
+ * review, finding 1 — after "does not", every meta-source verb `CAVEAT_PATTERNS` already reads
+ * (`META_VERBS`) but the supply ones, and "document", "cite", "attribute", "substantiate": prod
+ * shipped "The report does not establish whether…", "The summary does not attribute individual
+ * remarks…" and "The available summary does not identify which participant…". Before "no", the
+ * same family ("The supplied excerpt identifies no AI tools…", prod 4c19a49d).
+ */
+const INFORMATIONAL_NO = '(?:documents?|cites?|names?|identif(?:y|ies)|mentions?|specif(?:y|ies))'
+const INFORMATIONAL_NOT = `(?:${[
+  ...META_VERBS.filter((verb) => !(SUPPLY_NOT_VERBS as readonly string[]).includes(verb)),
+  'document', 'cite', 'attribute', 'substantiate',
+].join('|')})`
+/** Groups: `no` (the verb before "no"), `not` (the verb after "does not"), `object` (what follows it). */
+const SOURCE_ABSENCE = `(?:(?<no>${INFORMATIONAL_NO}|${SUPPLY_NO})\\s+no(?![\\p{L}\\p{N}-])|(?:does|do)\\s*(?:not|n['’]t)${SOURCE_ADVERB}\\s+(?<not>${INFORMATIONAL_NOT}|${SUPPLY_NOT})(?![\\p{L}\\p{N}-]))(?<object>[^.;:!?]*)`
+const INFORMATIONAL_VERB = new RegExp(`^(?:${INFORMATIONAL_NO}|${INFORMATIONAL_NOT})$`, 'i')
+/** What a caveat says is missing: a figure, a date, a detail, the evidence… */
+const INFORMATION_WORDS = /\b(?:figures?|numbers?|values?|valuations?|data|dates?|dated|details?|specifics?|breakdowns?|timelines?|timetables?|timeframes?|schedules?|targets?|estimates?|forecasts?|projections?|guidance|evidence|proof|measures?|metrics?|comparisons?|comparable|baselines?|information|explanations?|rationale|context|sources?|citations?|names?|terms|costs?|prices?|pricing|amounts?|totals?|statistics|results|examples?|analysis|assessments?|confirmation|quantified|verified|specific)\b/i
+/** How far into what follows the verb the missing information is looked for. */
+const ABSENCE_OBJECT_WORDS = 8
+/** Where a clause about somebody else starts inside ours: "Reuters reports THAT the ministry…". */
+const EMBEDDED_CLAUSE = '\\b(?:that|who|when|which)\\b'
+
+interface OurSourcePatterns {
+  /** The clause OPENS on one of our sources as its subject; group `rest` is what follows it. */
+  subject: RegExp
+  /** What follows that subject: the absence at once ("provides no…"), or joined to it ("…and gives no…"). */
+  predicates: readonly RegExp[]
+  /** "…, but gives no evidence": the subject left out, carried over from the clause before. */
+  elided: RegExp
+}
+
+const ourSourcePatternCache = new Map<string, OurSourcePatterns>()
+
+function ourSourcePatterns(sourceNames: readonly string[]): OurSourcePatterns {
+  const names = sourceNames.map((name) => name.trim()).filter(Boolean)
+  const key = names.join('\n')
+  const cached = ourSourcePatternCache.get(key)
+  if (cached) return cached
+  const named = names.length > 0 ? `(?:${[...names].sort((a, b) => b.length - a.length).map(escapeRegExp).join('|')})` : null
+  // "the account", "UzDaily.uz", "UzDaily.uz's report", "the UzDaily.uz interview" — never a possessed
+  // noun: "the ministry's report" is theirs.
+  const subjects = [
+    `the\\s+${OUR_DOCUMENT_NOUN}`,
+    ...(named ? [`${named}(?:['’]s?)?(?:\\s+${OUR_DOCUMENT_NOUN})?`, `the\\s+${named}\\s+${OUR_DOCUMENT_NOUN}`] : []),
+  ]
+  const patterns: OurSourcePatterns = {
+    subject: new RegExp(`${CLAUSE_OPENING}(?:${subjects.join('|')})(?![\\p{L}\\p{N}])(?<rest>.*)$`, 'iu'),
+    predicates: [
+      new RegExp(`^(?:\\s+itself)?${SOURCE_ADVERB}\\s+${SOURCE_ABSENCE}`, 'iu'),
+      // PR #1266 review, finding 3 — never across an embedded clause: in "Reuters reports that the
+      // ministry cut rates and gives no guidance" the ministry gives none, not Reuters.
+      new RegExp(`^(?:(?!${EMBEDDED_CLAUSE})[^.!?;])*?\\s(?:and|yet|but)${SOURCE_ADVERB}\\s+${SOURCE_ABSENCE}`, 'iu'),
+    ],
+    elided: new RegExp(`^(?:but|and|yet)${SOURCE_ADVERB}\\s+${SOURCE_ABSENCE}`, 'iu'),
+  }
+  if (ourSourcePatternCache.size > 64) ourSourcePatternCache.clear()
+  ourSourcePatternCache.set(key, patterns)
+  return patterns
+}
+
+/** Does this match of `SOURCE_ABSENCE` say that INFORMATION is missing? */
+function saysInformationIsMissing(match: RegExpExecArray | null): boolean {
+  const groups = match?.groups
+  if (!groups) return false
+  if (INFORMATIONAL_VERB.test(groups.no ?? groups.not ?? '')) return true
+  const object = (groups.object ?? '').trim().split(/\s+/).slice(0, ABSENCE_OBJECT_WORDS).join(' ')
+  return INFORMATION_WORDS.test(object)
+}
+
+/**
+ * ENG-890 follow-up (staging d82c2c5d) — the clauses (indices into `caveatClauses(text)`) whose
+ * SUBJECT is one of OUR sources and that say what it does not provide. The writer named our one
+ * source by its outlet — "UzDaily.uz provides no project values, completion dates or quantified
+ * trade targets" — or as "the account" ("The account documents no gains in production…"), never
+ * "the supplied report", so `CAVEAT_PATTERNS` matched neither.
+ *
+ * The subject opens the clause: an outlet or domain from the run's stored sources
+ * (`carouselSourceNames`, which leaves out a name the story itself carries), or "the" + a document
+ * noun (account, article, interview, report, piece, story, coverage; excerpt, summary, profile, page,
+ * research). A possessed noun is somebody else's ("the ministry's report does not specify…"), and a
+ * party in the story is no source name ("The company statement did not say…", "Tokayev did not name
+ * a figure", "Reuters does not say" when Reuters is not our source, "Top Glove does not specify…" on
+ * Top Glove's own page). The verb, in the present tense, says what the source does not hold:
+ * "documents / cites / names / identifies / mentions / specifies no …" and "does not say / state /
+ * establish / specify / identify / attribute / …" (`INFORMATIONAL_NOT`) always; "provides / gives /
+ * includes / offers / contains / lists / reports no …" and "does not provide / give / include /
+ * contain / list / offer" when what is missing is information (a figure, a date, the details, the
+ * evidence…). A predicate joined to the subject ("The report describes the features, but gives no evidence…") counts, unless it sits past
+ * an embedded clause ("Reuters reports that the ministry cut rates and gives no guidance").
+ * Attribution never excuses one: the source IS the attribution.
+ */
+export function ourSourceAbsenceClauses(text: string, sourceNames: readonly string[] = []): number[] {
+  if (!text?.trim()) return []
+  const { subject, predicates, elided } = ourSourcePatterns(sourceNames)
+  const clauses = caveatClauses(text)
+  const flagged: number[] = []
+  let subjectIsOurs = false
+  clauses.forEach((clause, index) => {
+    if (index > 0 && /[.!?]["”’)]?$/.test(clauses[index - 1])) subjectIsOurs = false
+    const opened = subject.exec(clause)
+    if (opened) {
+      const rest = opened.groups?.rest ?? ''
+      // PR #1266 review, round 2 — after ", but" the verb pairs with the MAIN subject, whatever the
+      // clause before it holds: "UzDaily.uz reports that the leaders reviewed projects, but gives no
+      // project values" is UzDaily.uz's gap. Only a no-comma "…and gives no…" can belong to the
+      // embedded clause, and the joined predicate above already stops there.
+      subjectIsOurs = true
+      if (predicates.some((predicate) => saysInformationIsMissing(predicate.exec(rest)))) flagged.push(index)
+      return
+    }
+    const joined = subjectIsOurs ? elided.exec(clause) : null
+    if (joined) {
+      if (saysInformationIsMissing(joined)) flagged.push(index)
+      return
+    }
+    subjectIsOurs = false
+  })
+  return flagged
 }
 
 function isWriterHedgeClause(clause: string, cover: boolean): boolean {
@@ -509,10 +748,13 @@ function isWriterHedgeClause(clause: string, cover: boolean): boolean {
  *
  * ENG-890 follow-up — and a slide spent on the writer's own hedge (`WRITER_HEDGE_PATTERNS`). With
  * `cover`, the stricter cover rule: an absence of any kind, attributed or not (`COVER_ABSENCE_PATTERNS`).
+ * With or without it, one of OUR sources named as the subject of what it does not provide
+ * (`ourSourceAbsenceClauses`; `sourceNames` from the deck's policy).
  */
-export function isCaveatCopy(text: string, options: { cover?: boolean } = {}): boolean {
+export function isCaveatCopy(text: string, options: { cover?: boolean; sourceNames?: readonly string[] } = {}): boolean {
   if (!text?.trim()) return false
   if (CAVEAT_PATTERNS.some((pattern) => pattern.test(text))) return true
+  if (ourSourceAbsenceClauses(text, options.sourceNames).length > 0) return true
   return caveatClauses(text).some((clause) => isWriterHedgeClause(clause, options.cover === true))
 }
 
@@ -523,16 +765,20 @@ export function isCaveatCopy(text: string, options: { cover?: boolean } = {}): b
  * when nothing that stands alone is left — the caller then keeps the copy and records the note,
  * because a headline invented without the article is worse than a flagged one.
  */
-export function coverHeadlineWithoutCaveat(headline: string, meaning?: Pick<CarouselCopyMeaningPolicy, 'language'>): string | null {
+export function coverHeadlineWithoutCaveat(
+  headline: string,
+  meaning?: Pick<CarouselCopyMeaningPolicy, 'language' | 'sourceNames'>,
+): string | null {
   const clauses = caveatClauses(headline)
   if (clauses.length < 2) return null
+  const namedSource = new Set(ourSourceAbsenceClauses(headline, meaning?.sourceNames))
   // Cut the ORIGINAL at the first caveat clause, so the punctuation between the kept clauses survives.
   let cursor = 0
   let cut = -1
-  for (const clause of clauses) {
+  for (const [index, clause] of clauses.entries()) {
     const start = headline.indexOf(clause, cursor)
     if (start === -1) return null
-    if (isWriterHedgeClause(clause, true) || CAVEAT_PATTERNS.some((pattern) => pattern.test(clause))) {
+    if (namedSource.has(index) || isWriterHedgeClause(clause, true) || CAVEAT_PATTERNS.some((pattern) => pattern.test(clause))) {
       cut = start
       break
     }
@@ -540,7 +786,7 @@ export function coverHeadlineWithoutCaveat(headline: string, meaning?: Pick<Caro
   }
   if (cut <= 0) return null
   const candidate = headline.slice(0, cut).replace(/[\s,;:—–-]+$/u, '').trim()
-  if (!candidate || isCaveatCopy(candidate, { cover: true })) return null
+  if (!candidate || isCaveatCopy(candidate, { cover: true, sourceNames: meaning?.sourceNames })) return null
   return coverHeadlineStandsAlone(candidate, meaning) ? candidate : null
 }
 
@@ -1081,7 +1327,17 @@ export function serializeCarouselCopyMeaning(meaning: CarouselCopyMeaningPolicy)
     topicTexts: (meaning.topicTexts ?? []).slice(0, 2).map((text) => text.slice(0, 400)),
     ...(meaning.language ? { language: meaning.language.slice(0, 16) } : {}),
     ...(typeof meaning.closesOnCallToAction === 'boolean' ? { closesOnCallToAction: meaning.closesOnCallToAction } : {}),
+    // ENG-890 follow-up — stored even when empty: a deck with none is not a deck stored before them.
+    ...(meaning.sourceNames ? { sourceNames: cleanSourceNames(meaning.sourceNames) } : {}),
   }
+}
+
+/** Stored source names, bounded: strings only, trimmed, at most {@link CAROUSEL_SOURCE_NAMES_MAX}. */
+function cleanSourceNames(raw: readonly unknown[]): string[] {
+  return raw
+    .filter((name): name is string => typeof name === 'string' && name.trim().length >= 3)
+    .map((name) => name.trim().slice(0, SOURCE_NAME_MAX_CHARS))
+    .slice(0, CAROUSEL_SOURCE_NAMES_MAX)
 }
 
 /**
@@ -1114,6 +1370,9 @@ export function readCarouselCopyMeaning(
   const language = typeof record.language === 'string' && /^[a-z]{2,3}(?:-[a-z0-9]{2,8})?$/i.test(record.language.trim())
     ? record.language.trim()
     : ''
+  // ENG-890 follow-up — absent on a deck stored before the source names were: the caller then reads
+  // them from the article's sources (`carouselSourceNames`), which is where the deck pass read them.
+  const sourceNames = Array.isArray(record.sourceNames) ? cleanSourceNames(record.sourceNames) : undefined
   const endCard = record.endCard === true && totalSlides >= 2
   const closesOnCallToAction = typeof lastSlideSavedRole === 'string'
     ? endCard || (lastSlideSavedRole === 'close_cta' && totalSlides >= 3)
@@ -1127,5 +1386,6 @@ export function readCarouselCopyMeaning(
     topicTexts: topics,
     ...(language ? { language } : {}),
     ...(closesOnCallToAction === undefined ? {} : { closesOnCallToAction }),
+    ...(sourceNames ? { sourceNames } : {}),
   }
 }

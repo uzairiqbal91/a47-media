@@ -301,6 +301,9 @@ describe('RC2 — all three carousel prompts carry the operator brief, above the
     expect(params.brandVoiceBrief).toBe(buildCarouselVoiceBlock(AURUM_LENS))
     // Finding 1 — the research query only, never the article title.
     expect(params.meaning).toMatchObject({ totalSlides: 5, painted: true, operatorCopy: AURUM_DRAFT, topicTexts: [PROTECTED_TOPIC] })
+    // ENG-890 follow-up (staging d82c2c5d) — the names our stored sources go by, from the same array
+    // stored as `content_outputs.sources` (the fixture's one source: name "Example", host example.com).
+    expect((params.meaning as { sourceNames?: string[] }).sourceNames).toEqual(['Example', 'example.com'])
     expect(params.newsDeck).toBe(false)
     expect((params.beats as string[])[0]).toContain('Hook')
   })
@@ -339,7 +342,8 @@ describe('what the deck pass persists for the layered render and the reviewer (f
 
     const copy = insertedOutputs[0].carousel_copy as { copy_meaning: Record<string, unknown>; slides: Array<{ copy_policy: Record<string, unknown> }> }
     // PR #1254 review, round 2 findings 11 and 15 — how the deck ends is decided once and stored with it.
-    expect(copy.copy_meaning).toEqual({ version: 1, totalSlides: 5, endCard: false, painted: true, topicTexts: [PROTECTED_TOPIC], closesOnCallToAction: false })
+    // ENG-890 follow-up — and the names our sources go by, so a re-render checks against the same ones.
+    expect(copy.copy_meaning).toEqual({ version: 1, totalSlides: 5, endCard: false, painted: true, topicTexts: [PROTECTED_TOPIC], closesOnCallToAction: false, sourceNames: ['Example', 'example.com'] })
     expect(copy.slides[0].copy_policy.narrative_job).toBe('Job for slide 1')
     expect(copy.slides[1].copy_policy).toMatchObject({
       attempted_reasons: ['caveat_slide'],
