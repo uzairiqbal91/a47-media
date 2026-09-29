@@ -43,6 +43,15 @@ describe('Landing — signed-out homepage', () => {
     expect(container.querySelectorAll('#qs details')).toHaveLength(FAQS.length)
   })
 
+  it('fills the video band with real examples in place of the collage steps', () => {
+    const { container } = render(<Landing />)
+    const tiles = [...container.querySelectorAll<HTMLElement>('#reelGrid .rt')]
+    expect(tiles.map((t) => t.dataset.id)).toEqual(['kitchen', 'flatlay', 'rooftop', 'launch', 'day', 'sprinkler', 'necklace', 'car'])
+    expect(tiles.map((t) => t.querySelector('.tag')?.textContent)).toEqual(['Video', 'Image', 'Image', 'Voice', 'Image', 'Video', 'Image', 'Image'])
+    expect(within(container.querySelector<HTMLElement>('#reel')!).getByRole('button', { name: 'Pause videos' })).toBeInTheDocument()
+    expect(container.querySelector('#how')).toBeNull()
+  })
+
   it("puts a use case's recipe in the prompt box", () => {
     const { container } = render(<Landing />)
     fireEvent.click(container.querySelector('.fs-item.on .fs-cta')!)
@@ -78,6 +87,50 @@ describe('Landing — signed-out homepage', () => {
     })
     fireEvent.submit(container.querySelector('#wait')!)
     expect(screen.getByRole('status')).toHaveTextContent('The Mission Control waitlist opens soon.')
+  })
+
+  it('moves focus to a visible wall card before hiding the one that leaves', () => {
+    const queued: FrameRequestCallback[] = []
+    const realFrame = window.requestAnimationFrame
+    const realCancel = window.cancelAnimationFrame
+    window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      queued.push(cb)
+      return queued.length
+    }) as typeof window.requestAnimationFrame
+    window.cancelAnimationFrame = (() => {}) as typeof window.cancelAnimationFrame
+    const pump = (ms: number) => {
+      let t = 0
+      const end = ms
+      let guard = 0
+      while (t < end && guard < 80) {
+        const batch = queued.splice(0, queued.length)
+        if (batch.length === 0) break
+        t += 32
+        batch.forEach((cb) => cb(t))
+        guard += 1
+      }
+    }
+    try {
+      const { container } = render(<Landing />)
+      const cards = [...container.querySelectorAll<HTMLButtonElement>('#ring .card')]
+      const rotateY = (el: HTMLElement) => {
+        const match = el.style.transform.match(/rotateY\(([-\d.]+)deg\)/)
+        return match ? Number(match[1]) : 0
+      }
+      const visible = cards.filter((card) => card.getAttribute('aria-hidden') !== 'true' && card.style.visibility !== 'hidden')
+      expect(visible.length).toBeGreaterThan(1)
+      const edge = visible.reduce((best, card) => Math.abs(rotateY(card)) > Math.abs(rotateY(best)) ? card : best)
+      edge.focus()
+      fireEvent.keyDown(container.querySelector('#wall')!, { key: rotateY(edge) < 0 ? 'ArrowLeft' : 'ArrowRight' })
+      pump(900)
+      expect(document.activeElement).not.toBe(edge)
+      expect(edge.getAttribute('aria-hidden')).toBe('true')
+      expect(document.activeElement?.getAttribute('aria-hidden')).not.toBe('true')
+      expect((document.activeElement as HTMLElement).style.visibility).not.toBe('hidden')
+    } finally {
+      window.requestAnimationFrame = realFrame
+      window.cancelAnimationFrame = realCancel
+    }
   })
 
   it('removes what it added when the page unmounts', () => {

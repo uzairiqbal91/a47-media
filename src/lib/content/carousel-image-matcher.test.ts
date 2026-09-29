@@ -83,4 +83,13 @@ describe('assignCarouselImages', () => {
     )
     expect(assignments).toEqual([])
   })
+
+  it('ENG-891 — two candidates that are the same photo are used once between them', () => {
+    const slides = [{ position: 1, headline: 'Court ruling' }, { position: 2, headline: 'Activists arrested' }]
+    const scores = [score(1, 'court', 0.9), score(2, 'protest', 0.89)]
+    expect(assignCarouselImages(slides, candidates, scores, 0.5)).toHaveLength(2)
+    const sameAs = new Map([['court', 'court'], ['protest', 'court']])
+    const assignments = assignCarouselImages(slides, candidates, scores, 0.5, sameAs)
+    expect(assignments.map((item) => item.candidateId)).toEqual(['court'])
+  })
 })

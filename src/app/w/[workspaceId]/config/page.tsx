@@ -242,10 +242,17 @@ export default function WorkspaceConfigPage() {
         </Button>
       </div>
 
-      {/* ENG-481 — the engine room. These three left Brand Setup because they are staff tools,
-          not facts about the brand: what the writer read on the last piece, the rules it learned
-          from rejections, and every past version of the voice guide. Each panel fetches and saves
-          for itself; the Save button above does not touch them.
+      {/* ENG-892 — every viewer, not only staff. A client's rejections teach their own workspace, and
+          its routes now resolve owner-or-staff (`resolveWorkspaceActor`), so the owner can see what
+          was learned and undo a lesson that got them wrong. */}
+      <section className="mt-8 bg-card border rounded-lg p-5">
+        <LearningRulesSection workspaceId={workspace.id} />
+      </section>
+
+      {/* ENG-481 — the engine room. These left Brand Setup because they are staff tools, not facts
+          about the brand: what the writer read on the last piece and every past version of the voice
+          guide (the lessons from rejections moved above for every viewer, ENG-892). Each panel
+          fetches and saves for itself; the Save button above does not touch them.
           Staff-only for the same reason as the chat preferences: their routes answer a non-staff
           session with a refusal, and a panel that 403s on every read is worse than no panel. */}
       {isStaffViewer && (
@@ -253,15 +260,12 @@ export default function WorkspaceConfigPage() {
           <div>
             <h2 className="font-display text-lg font-semibold text-foreground">Engine room</h2>
             <p className="font-sans text-xs text-muted-foreground mt-0.5">
-              What the writer is reading, what it has learned, and what the voice guide used to say.
+              What the writer is reading, and what the voice guide used to say.
               None of this is on the client&apos;s Brand Setup page.
             </p>
           </div>
           <section className="bg-card border rounded-lg p-5">
             <WriterInputsPanel workspaceId={workspace.id} />
-          </section>
-          <section className="bg-card border rounded-lg p-5">
-            <LearningRulesSection workspaceId={workspace.id} />
           </section>
           <section className="bg-card border rounded-lg p-5">
             <h3 className="font-display text-base font-semibold text-foreground mb-3">

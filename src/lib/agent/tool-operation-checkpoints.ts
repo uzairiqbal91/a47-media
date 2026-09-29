@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { backgroundNotResearchedSchema, replacedArticleSchema } from '@/lib/agent/research-result-notes'
 
 import { recencyWindowReportSchema } from '@/lib/agent/recency-window-fields'
 import { sourceQualityReportSchema } from '@/lib/agent/source-quality-fields'
@@ -142,6 +143,10 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
       // 2026-09-08: the article row was written at 22:33:48.15 and the operation was marked failed
       // 250ms later. This is the same trap the `recency` note above describes, sprung.
       unverifiedReason: unverifiedReason.optional(),
+      // ENG-890 follow-up (PR #1247 round 3) — declared on BOTH checkpoints for the ENG-578 reason
+      // above: `research` writes them, `persist_article` rebuilds the result from them.
+      backgroundNotResearched: backgroundNotResearchedSchema.optional(),
+      replacedArticle: replacedArticleSchema.optional(),
     }).strict(),
     persist_article: z.object({
       articleId: checkpointId,
@@ -153,6 +158,9 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
       pinnedCount: z.number().int().min(0).max(50).optional(),
       /** ENG-578 — the twin of the field above; `persistArticle` writes it onto its own checkpoint. */
       unverifiedReason: unverifiedReason.optional(),
+      /** ENG-890 follow-up — the twins of the `research` fields. */
+      backgroundNotResearched: backgroundNotResearchedSchema.optional(),
+      replacedArticle: replacedArticleSchema.optional(),
     }).strict(),
   },
   /**

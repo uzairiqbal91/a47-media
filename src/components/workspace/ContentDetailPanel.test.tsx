@@ -420,6 +420,20 @@ describe('ContentDetailPanel carousel review', () => {
     }))
   })
 
+  it('staging 29 Sep — a logo left off by the style set is recorded, not shown as a review warning', async () => {
+    const detail = carouselDetailResponse()
+    const qa = detail.carouselQa as { slides: Array<{ reasonCodes: string[] }> }
+    qa.slides[1].reasonCodes = [...qa.slides[1].reasonCodes, 'workspace_logo_omitted_by_style']
+    global.fetch = vi.fn(async () => new Response(JSON.stringify(detail), { status: 200 })) as unknown as typeof fetch
+
+    render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
+
+    await waitFor(() => expect(screen.getByText('Copy needs attention')).toBeInTheDocument())
+    expect(screen.queryByText(/workspace logo omitted by style/i)).not.toBeInTheDocument()
+    // Still on the record, under the technical details.
+    expect(screen.getByText(/copy_rewrite_failed, ai_fallback_used, no_semantic_image_match, workspace_logo_omitted_by_style/)).toBeInTheDocument()
+  })
+
   it('defaults new renders to AI whole-slide and hides a failed leftover Layered attempt', async () => {
     const detail = carouselDetailResponse()
     const htmlVariant: CarouselRenderVariant = {

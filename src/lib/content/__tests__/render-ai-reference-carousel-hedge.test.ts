@@ -50,6 +50,11 @@ vi.mock('@/lib/content/eval/carousel-ocr-worker', () => ({
     terminate: async () => {},
   }),
 }))
+// ENG-889 — the painter's word check is ENG-708's vision judge; these tests read a clean verdict.
+vi.mock('@/lib/content/graphic-word-check', async (original) => ({
+  ...(await original<typeof import('@/lib/content/graphic-word-check')>()),
+  checkGraphicWords: async () => ({ status: 'match', cutAtEdge: [] }),
+}))
 vi.mock('@/lib/net/safe-fetch', async (original) => ({
   ...(await original<typeof import('@/lib/net/safe-fetch')>()),
   downloadImageAsBase64: async () => null,

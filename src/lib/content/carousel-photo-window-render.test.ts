@@ -1,0 +1,594 @@
+import sharp from 'sharp'
+import { describe, expect, it, vi } from 'vitest'
+
+const { downloads } = vi.hoisted(() => ({ downloads: vi.fn() }))
+vi.mock('@/lib/net/safe-fetch', async (original) => ({
+  ...(await original<typeof import('@/lib/net/safe-fetch')>()),
+  downloadImageAsBase64: (...args: unknown[]) => downloads(...args),
+}))
+
+import {
+  checkPhotoWindow,
+  compositeApprovedPhoto,
+  isCutoutTreatment,
+  isShareAlikePhoto,
+  parseStyleSummary,
+  photoArtworkPromptRules,
+  photoSpotFades,
+  photoWindowPromptRules,
+  photoWindowReach,
+  preparePhotoWindow,
+  photoWindowReasonCodes,
+  photoWindowTreatment,
+  planPhotoSlides,
+  planStructuredPhotoSlides,
+  photoSpotCopyLimits,
+  PHOTO_REDRAW_PROMPT_RULES,
+  decodeReferenceForReading,
+  readRoutedPhotoSpots,
+  redrawnContentAssetRecord,
+  withPixelReadPhotoSpots,
+} from '@/lib/content/carousel-photo-window-render'
+import { photoWindowSizes, referencePhotoSpots } from '@/lib/content/carousel-photo-spots'
+import {
+  fitPhotoToWindow,
+  PHOTO_WINDOW_KEYS,
+  providerWindowBox,
+  readReferencePhotoSpot,
+  slideWindowBox,
+} from '@/lib/content/carousel-photo-window'
+import { DEFAULT_CAROUSEL_STYLE_PROFILE, type CarouselStyleProfile } from '@/lib/content/carousel-style-profile'
+import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
+import type { CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
+
+const spot = { box: { x: 0, y: 0, width: 1, height: 0.6 }, overlayRoles: [] }
+function profile(spotsByPosition: Record<number, typeof spot[]>): CarouselStyleProfile {
+  return {
+    ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+    referenceSequence: Object.entries(spotsByPosition).map(([position, spots]) => ({
+      position: Number(position),
+      archetypeId: DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[0].id,
+      slideClass: position === '1' ? 'cover' as const : 'content' as const,
+      layout: { photoSpots: spots, source: 'reconciled_component_analysis' as const, confidence: 0.9, warnings: [] },
+    })),
+  }
+}
+const photoSlide = (position: number): CarouselRenderSlide => ({
+  position, kind: 'news', headline: 'h',
+  resolvedImageUrl: 'data:image/png;base64,iVBORw0KGgo=',
+  asset: {
+    assetType: 'real_photo', reasonCode: 'web_search_relevant_image', candidateId: `c${position}`,
+    // A photo the desk approved (only such a photo may be redrawn).
+    photoDesk: { outcome: 'placed', candidate_id: `c${position}`, source_url: `https://news/${position}`, scores: { total: 0.9, semantic: 0.9, entity: 0.2, same_event: true }, checks: {}, checks_passed: [] },
+  },
+})
+const manifest = (slidePosition: number, stylePosition: number): CarouselReferenceManifest =>
+  ({ version: 1, slidePosition, entries: [{ role: 'style', url: `https://set/${stylePosition}.png`, position: stylePosition }] })
+const input = (styleProfile: CarouselStyleProfile, slides: CarouselRenderSlide[]) =>
+  ({ runId: 'r', contentOutputId: 'o', width: 1080, height: 1350, theme: {}, styleProfile, slides } as unknown as CarouselRenderInput)
+
+const operatorSlide = (position: number): CarouselRenderSlide => ({
+  ...photoSlide(position),
+  asset: { assetType: 'real_photo', reasonCode: 'operator_upload_selected', candidateId: `operator-photo-${position}`, reasonCodes: ['operator_supplied_photo'] },
+})
+const withMediaBox = (styleProfile: CarouselStyleProfile, position: number): CarouselStyleProfile => ({
+  ...styleProfile,
+  referenceSequence: styleProfile.referenceSequence.map((entry) => entry.position === position && entry.layout
+    ? { ...entry, layout: { ...entry.layout, mediaBox: { x: 0.05, y: 0.1, width: 0.9, height: 0.45 }, mediaBoxSource: 'photo_ask' as const } }
+    : entry),
+})
+
+describe('ENG-891 — each slide\'s photo mode', () => {
+  it('window where the routed reference shows a photo; a desk photo elsewhere is redrawn; artwork and text cards as asked', () => {
+    const slides = [
+      photoSlide(1),
+      photoSlide(2),
+      { position: 3, kind: 'news', headline: 'h', asset: { assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match', reasonCodes: ['photo_desk_no_photo_artwork'] } } as CarouselRenderSlide,
+      { position: 4, kind: 'news', headline: 'h', asset: { assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' } } as CarouselRenderSlide,
+    ]
+    const plans = planPhotoSlides({
+      input: input(profile({ 1: [spot, spot], 2: [] }), slides),
+      manifests: [manifest(1, 1), manifest(2, 2), manifest(3, 1), manifest(4, 2)],
+      analyses: [],
+      requirements: [],
+      cutoutDeck: false,
+    })
+    expect(plans.map((plan) => [plan.mode, plan.reason])).toEqual([
+      ['window', 'reference_has_photo_spot'],
+      // Review, 1 Oct: never a photoreal repaint recorded as the photo — a desk photo is redrawn, as such.
+      ['redraw', 'reference_has_no_photo_spot'],
+      ['artwork', 'no_photo_passed_the_desk'],
+      ['standard', 'no_picture_on_this_slide'],
+    ])
+    // One window per slide: the largest spot; the reference's other photo is flagged for a plain panel.
+    expect(plans[0]).toMatchObject({ spots: [spot], extraSpots: true, stylePosition: 1, styleUrl: 'https://set/1.png' })
+    expect(plans[0]).not.toHaveProperty('keepReal')
+  })
+
+  it('a DESK photo on a set with no photo spot, or a cut-out set, is redrawn; a named person\'s photo with people keeps its pixels in the template', () => {
+    const slides = [photoSlide(1), photoSlide(2)]
+    const noSpots = planPhotoSlides({ input: input(profile({ 1: [], 2: [] }), slides), manifests: [manifest(1, 1), manifest(2, 2)], analyses: [], requirements: [], cutoutDeck: false })
+    expect(noSpots.map((plan) => [plan.mode, plan.reason])).toEqual([['redraw', 'set_has_no_photo_spot'], ['redraw', 'set_has_no_photo_spot']])
+    const cutout = planPhotoSlides({ input: input(profile({ 1: [spot] }), slides), manifests: [manifest(1, 1), manifest(2, 1)], analyses: [], requirements: [], cutoutDeck: true })
+    expect(cutout.map((plan) => [plan.mode, plan.reason])).toEqual([['redraw', 'cutout_set'], ['redraw', 'cutout_set']])
+    const named = planPhotoSlides({
+      input: input(profile({ 1: [] }), slides),
+      manifests: [manifest(1, 1), manifest(2, 1)],
+      analyses: [{ candidateId: 'c1', depictsIdentifiablePeople: true }, { candidateId: 'c2', depictsIdentifiablePeople: false }],
+      requirements: [{ position: 1, kind: 'named_person' }, { position: 2, kind: 'named_person' }],
+      cutoutDeck: false,
+    })
+    // Review, 1 Oct (#14): never dropped for artwork — the approved photo stays real, with the reason.
+    expect(named.map((plan) => [plan.mode, plan.reason])).toEqual([['template', 'named_person_never_redrawn'], ['redraw', 'set_has_no_photo_spot']])
+    expect(named[0]).toMatchObject({ namedPersonWithPeople: true })
+  })
+
+  it('a real-photos ask or the operator\'s own photo is never redrawn: a photo spot, else the layout\'s picture box, else the template', () => {
+    const slides = [photoSlide(1), photoSlide(2)]
+    const noSpots = profile({ 1: [], 2: [] })
+    // The ask: slide 1's layout has ENG-846's picture box (the window goes there); slide 2's has none.
+    const asked = planPhotoSlides({ input: input(withMediaBox(noSpots, 1), slides), manifests: [manifest(1, 1), manifest(2, 2)], analyses: [], requirements: [], cutoutDeck: false, photoAsk: true })
+    expect(asked.map((plan) => [plan.mode, plan.reason, plan.keepReal])).toEqual([
+      ['window', 'photo_ask_picture_box', true],
+      ['template', 'real_photo_has_no_window', true],
+    ])
+    expect(asked[0].spots).toEqual([{ box: { x: 0.05, y: 0.1, width: 0.9, height: 0.45 }, overlayRoles: [] }])
+    // A cut-out set on a photo ask: the photo still goes in the reference's window, untouched.
+    const cutoutAsk = planPhotoSlides({ input: input(profile({ 1: [spot] }), [photoSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [], cutoutDeck: true, photoAsk: true })
+    expect(cutoutAsk.map((plan) => [plan.mode, plan.reason])).toEqual([['window', 'reference_has_photo_spot']])
+    // The operator's own photo on a deck with no ask, and a named person on it: never redrawn, never dropped.
+    const operator = planPhotoSlides({
+      input: input(noSpots, [operatorSlide(1)]),
+      manifests: [manifest(1, 1)],
+      analyses: [{ candidateId: 'operator-photo-1', depictsIdentifiablePeople: true }],
+      requirements: [{ position: 1, kind: 'named_person' }],
+      cutoutDeck: false,
+    })
+    expect(operator.map((plan) => [plan.mode, plan.reason, plan.keepReal])).toEqual([['template', 'real_photo_has_no_window', true]])
+  })
+
+  it('on a cut-out set a named person\'s photo still goes in the reference\'s window, untouched (review, 1 Oct)', () => {
+    const plans = planPhotoSlides({
+      input: input(profile({ 1: [spot] }), [photoSlide(1), photoSlide(2)]),
+      manifests: [manifest(1, 1), manifest(2, 1)],
+      analyses: [{ candidateId: 'c1', depictsIdentifiablePeople: true }, { candidateId: 'c2', depictsIdentifiablePeople: false }],
+      requirements: [{ position: 1, kind: 'named_person' }],
+      cutoutDeck: true,
+    })
+    expect(plans.map((plan) => [plan.mode, plan.reason])).toEqual([['window', 'reference_has_photo_spot'], ['redraw', 'cutout_set']])
+  })
+
+  it('only a desk-approved photo is redrawn: a non-desk slide\'s cited photo is windowed or kept as CONTENT, as before (review, 1 Oct)', () => {
+    const cited = (position: number): CarouselRenderSlide => ({ ...photoSlide(position), asset: { assetType: 'real_photo', reasonCode: 'verified_source_relevant_image', candidateId: `verified-source-image-${position}` } })
+    const plans = planPhotoSlides({ input: input(profile({ 1: [spot], 2: [] }), [cited(1), cited(2)]), manifests: [manifest(1, 1), manifest(2, 2)], analyses: [], requirements: [], cutoutDeck: false })
+    expect(plans.map((plan) => [plan.mode, plan.reason])).toEqual([['window', 'reference_has_photo_spot'], ['standard', 'photo_not_from_the_desk']])
+    expect(plans[0]).toMatchObject({ notDeskApproved: true })
+    // On a cut-out set too: the window, never a redrawing.
+    const cutout = planPhotoSlides({ input: input(profile({ 1: [spot] }), [cited(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [], cutoutDeck: true })
+    expect(cutout[0]).toMatchObject({ mode: 'window' })
+  })
+
+  it('a gradient STYLE lays over its photo is not "painted as usual" over the window: the compositor draws it', () => {
+    const graded = { ...spot, overlayRoles: ['headline', 'gradient'] }
+    expect(photoSpotFades(graded)).toEqual(['bottom'])
+    expect(photoSpotFades({ ...graded, fade: 'top' })).toEqual(['top'])
+    expect(photoSpotFades(spot)).toEqual([])
+    const rules = photoWindowPromptRules({ spots: [graded], key: 'magenta', prekeyed: true, slide: { width: 1080, height: 1350 }, cropPx: 0 })
+    expect(rules.picture).toContain('the headline STYLE sets over its photograph')
+    expect(rules.picture).not.toMatch(/the [a-z, ]*gradient[a-z, ]* STYLE sets over its photograph/)
+  })
+
+  it('ENG-891 (staging run 51373c39) — a usable window under 85% of the rows asked for is short, at the edge that fell short', async () => {
+    const W = 1080, H = 1350
+    const paint = async (rows: (y: number) => [number, number, number]) => {
+      const raw = Buffer.alloc(W * H * 3)
+      for (let y = 0; y < H; y++) { const c = rows(y); for (let x = 0; x < W; x++) raw.set(c, (y * W + x) * 3) }
+      return sharp(raw, { raw: { width: W, height: H, channels: 3 } }).png().toBuffer()
+    }
+    const KEY: [number, number, number] = [243, 3, 235], WHITE: [number, number, number] = [245, 245, 245], PANEL: [number, number, number] = [18, 18, 22]
+    const spots = [{ box: { x: 0, y: 0, width: 1, height: 0.678 }, overlayRoles: [] }]
+    // Staging slide 2: 610 of the 870 rows asked for, IoU 0.70 — through the gate, and short at the foot.
+    // Keyed to 602, the headline from 622: the run-on takes it to 610.
+    const short = await checkPhotoWindow({ png: await paint((y) => (y < 602 ? KEY : y >= 622 && y < 742 ? WHITE : PANEL)), spots, key: 'magenta', prekeyed: true, cropPx: 45, offsetPx: 90 })
+    expect(short.requested[0]).toMatchObject({ y0: 0, y1: 870 })
+    expect(short.gate.usable).toBe(true)
+    expect(photoWindowReach(short)).toEqual({ measuredPx: 610, targetPx: 870, coverage: 0.701, heightRatio: 0.701, short: true, measuredY0: 0, measuredY1: 610, edge: 'bottom' })
+    const full = await checkPhotoWindow({ png: await paint((y) => (y < 840 ? KEY : y >= 860 && y < 980 ? WHITE : PANEL)), spots, key: 'magenta', prekeyed: true, cropPx: 45, offsetPx: 90 })
+    expect(photoWindowReach(full)).toMatchObject({ short: false })
+    expect(photoWindowReach(full)).not.toHaveProperty('edge')
+    // Review, round 1 — short at the TOP: a masthead painted from 150 to 280, the window from 300 to the
+    // requested foot; the run-on climbs to 292 (12 rows under the masthead).
+    const late = await checkPhotoWindow({ png: await paint((y) => (y >= 150 && y < 280 ? WHITE : y >= 300 && y < 870 ? KEY : PANEL)), spots, key: 'magenta', prekeyed: true, cropPx: 45, offsetPx: 90 })
+    expect(late.gate.usable).toBe(true)
+    const reach = photoWindowReach(late)!
+    expect(reach).toMatchObject({ measuredY0: 292, measuredY1: 870, short: true, edge: 'top' })
+    // The repaint says the window STARTED late, never that it "stopped" early.
+    const rules = photoWindowPromptRules({ spots, key: 'magenta', prekeyed: true, slide: { width: 1080, height: 1350 }, cropPx: 45, short: { paintedY0: reach.measuredY0 + 90, paintedY1: reach.measuredY1 + 90, edge: reach.edge! } })
+    expect(rules.picture).toContain('- WINDOW HEIGHT — YOUR LAST PAINT LEFT THE WINDOW SHORT: it started at y 382 px; this slide\'s window runs from y 0 to y 960 px.')
+    expect(rules.picture).not.toContain('it stopped at')
+  })
+
+  it('ENG-891 review, round 1 — the height repaint line says only what is true of the slide', () => {
+    const slide = { width: 1080, height: 1350 }
+    const bottom = { paintedY0: 0, paintedY1: 700, edge: 'bottom' as const }
+    // No TYPE SIZE line, and STYLE sets no headline over the photo: neither is mentioned.
+    const plain = photoWindowPromptRules({ spots: [spot], key: 'magenta', prekeyed: true, slide, cropPx: 45, short: bottom })
+    expect(plain.window).toBe(true)
+    expect(plain.picture).toContain('- WINDOW HEIGHT — YOUR LAST PAINT LEFT THE WINDOW SHORT: it stopped at y 700 px; this slide\'s window runs from y 0 to y 855 px. Paint it that full height. Fit the copy in the space STYLE gives it outside the window: set the type smaller, never the window shorter.')
+    expect(plain.picture).not.toContain('TYPE SIZE')
+    expect(plain.picture).not.toContain('window\'s foot')
+    // Sizes measured, the headline not over the photo.
+    const sized = photoWindowPromptRules({ spots: [spot], key: 'magenta', prekeyed: true, slide, cropPx: 45, typeSizes: { headline: { sizePx: 52, lines: 1 } }, short: bottom })
+    expect(sized.picture).toContain('Fit the copy in the space STYLE gives it outside the window, at the sizes in the TYPE SIZE line: set the type smaller')
+    // Sizes measured and the headline over the photo's foot.
+    const over = photoWindowPromptRules({ spots: [spot], key: 'magenta', prekeyed: true, slide, cropPx: 45, typeSizes: { headline: { sizePx: 52, lines: 1, overPicture: 'foot' } }, short: { paintedY0: 100, paintedY1: 700, edge: 'both' } })
+    expect(over.picture).toContain('it ran only from y 100 to y 700 px')
+    expect(over.picture).toContain('Fit the headline over the window\'s foot and the body below it, as STYLE sets them, at the sizes in the TYPE SIZE line: set the type smaller, never the window shorter.')
+    // Review, round 2 — a headline elsewhere on the photo: neutral, no "foot".
+    const within = photoWindowPromptRules({ spots: [spot], key: 'magenta', prekeyed: true, slide, cropPx: 45, typeSizes: { headline: { sizePx: 52, overPicture: 'within' } }, short: bottom })
+    expect(within.picture).toContain('Fit the headline over the window where STYLE sets it, and the rest of the copy where STYLE places it, at the sizes in the TYPE SIZE line')
+    expect(within.picture).not.toContain('foot')
+    // No short window: no line at all.
+    expect(photoWindowPromptRules({ spots: [spot], key: 'magenta', prekeyed: true, slide, cropPx: 45 }).picture).not.toContain('WINDOW HEIGHT')
+  })
+
+  it('a reference whose face scan failed is never pre-keyed for the painter (review, 1 Oct)', async () => {
+    const plan = planPhotoSlides({ input: input(profile({ 1: [spot] }), [photoSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [], cutoutDeck: false })[0]
+    const image = { base64: (await sharp({ create: { width: 54, height: 67, channels: 3, background: '#224466' } }).png().toBuffer()).toString('base64'), mimeType: 'image/png' }
+    const failed = await preparePhotoWindow({ slidePosition: 1, manifest: manifest(1, 1), plan, reference: { url: 'https://set/1.png', image, palette: [], faceScanFailed: true } })
+    expect(failed).toBeNull()
+    const ok = await preparePhotoWindow({ slidePosition: 1, manifest: manifest(1, 1), plan, reference: { url: 'https://set/1.png', image, palette: [] } })
+    expect(ok?.prepared.trace).not.toHaveProperty('faceScanFailed')
+  })
+
+  it('staging 29 Sep — the artwork and redraw rules say again, after the STYLE description, that the picture is made', () => {
+    const rules = photoArtworkPromptRules()
+    expect(rules.picture).toContain('PAINTED ARTWORK, NOT A PHOTOGRAPH')
+    expect(rules.picture).toContain('belong to the reference\'s own photo, which this slide does not have')
+    // Review, round 3 — "any picture": the last word never asserts a picture STYLE may not have.
+    expect(rules.closingNote).toContain('ANY PICTURE ON THIS SLIDE IS ARTWORK, NOT A PHOTOGRAPH')
+    // Review, round 1: nothing reads as "drop STYLE's typography".
+    expect(rules.closingNote).toContain('Keep everything else from STYLE — palette, typography, light and composition — only the treatment is not photographic.')
+    expect(photoArtworkPromptRules({ figureBan: true }).closingNote).toBe(rules.closingNote)
+    expect(PHOTO_REDRAW_PROMPT_RULES.closingNote).toContain('THIS SLIDE\'S PICTURE IS A REDRAWING, NOT A PHOTOGRAPH')
+    expect(PHOTO_REDRAW_PROMPT_RULES.closingNote).toContain('palette, typography, light and composition')
+  })
+
+  it('a CC BY-SA photo is never redrawn: placed in a window where there is one, else by the template (review, 1 Oct)', () => {
+    const bySa = (position: number): CarouselRenderSlide => ({ ...photoSlide(position), asset: { ...photoSlide(position).asset, credit: 'Photo: A / Wikimedia Commons, CC BY-SA 4.0' } })
+    const noSpot = planPhotoSlides({ input: input(profile({ 1: [] }), [bySa(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [], cutoutDeck: false })
+    expect(noSpot.map((plan) => [plan.mode, plan.reason, plan.shareAlike])).toEqual([['template', 'share_alike_never_redrawn', true]])
+    const cutout = planPhotoSlides({ input: input(profile({ 1: [spot] }), [bySa(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [], cutoutDeck: true })
+    expect(cutout.map((plan) => plan.mode)).toEqual(['window'])
+    expect(isShareAlikePhoto(photoSlide(1))).toBe(false)
+  })
+
+  it('the picture-box window is read off the SAME reference the key is painted on (review, 1 Oct)', () => {
+    const routed = withMediaBox(profile({ 1: [], 2: [] }), 2)
+    // Slide 1 is routed to reference 2 by its manifest: reference 2's box, never reference 1's.
+    const plans = planPhotoSlides({ input: input(routed, [photoSlide(1)]), manifests: [manifest(1, 2)], analyses: [], requirements: [], cutoutDeck: false, photoAsk: true })
+    expect(plans[0]).toMatchObject({ mode: 'window', reason: 'photo_ask_picture_box', stylePosition: 2 })
+    const unrouted = withMediaBox(profile({ 1: [], 2: [] }), 1)
+    const none = planPhotoSlides({ input: input(unrouted, [photoSlide(1)]), manifests: [manifest(1, 2)], analyses: [], requirements: [], cutoutDeck: false, photoAsk: true })
+    expect(none[0]).toMatchObject({ mode: 'template', reason: 'real_photo_has_no_window' })
+  })
+
+  it('structured mode keeps an asked-for or operator photo real (the template); other slides paint as before', () => {
+    const plans = planStructuredPhotoSlides({ input: input(profile({ 1: [spot] }), [photoSlide(1), operatorSlide(2), { position: 3, kind: 'news', headline: 'h', asset: { assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' } } as CarouselRenderSlide]), photoAsk: false })
+    expect(plans.map((plan) => plan.mode)).toEqual(['standard', 'template', 'standard'])
+    const asked = planStructuredPhotoSlides({ input: input(profile({ 1: [spot] }), [photoSlide(1)]), photoAsk: true })
+    expect(asked[0]).toMatchObject({ mode: 'template', reason: 'structured_mode_has_no_photo_window', keepReal: true })
+  })
+
+  it('reads the key palette and the treatment from the STYLE description, and knows a cut-out set', () => {
+    const summary = 'STYLE, DESCRIBED — this is what to take from the STYLE reference:\n- Palette: #F4D48A, #E89E19, #592837\n- Typography: bold sans\n- Treatment: cutout collage of figures on flat blobs'
+    expect(parseStyleSummary(summary)).toEqual({ palette: ['#F4D48A', '#E89E19', '#592837'], treatment: 'cutout collage of figures on flat blobs' })
+    expect(parseStyleSummary(undefined)).toEqual({ palette: [] })
+    expect(isCutoutTreatment('cutout collage')).toBe(true)
+    expect(isCutoutTreatment('cut-out figures')).toBe(true)
+    expect(isCutoutTreatment('photographic, black and white, grain')).toBe(false)
+    // A negated clause is not a cut-out set (review, 1 Oct).
+    expect(isCutoutTreatment('photographic, no cut-outs or collage')).toBe(false)
+    expect(isCutoutTreatment('not a collage; full-bleed photograph')).toBe(false)
+    expect(isCutoutTreatment('clean photography without cutouts')).toBe(false)
+    expect(isCutoutTreatment('flat colour, no gradients, cutout figures')).toBe(true)
+    expect(isCutoutTreatment('photographic but collage textures')).toBe(true)
+  })
+
+  it('applies a black-and-white spot and a cool duotone, never a warm one (the Full-Bleed Hero sepia complaint)', async () => {
+    const reference = async (colour: [number, number, number], gradient = true) => {
+      const raw = Buffer.alloc(100 * 100 * 3)
+      for (let i = 0; i < 100 * 100; i++) {
+        const t = gradient ? (i % 100) / 100 : 1
+        raw.set(colour.map((c) => Math.round(c * (0.3 + 0.7 * t))), i * 3)
+      }
+      const png = await sharp(raw, { raw: { width: 100, height: 100, channels: 3 } }).png().toBuffer()
+      return { url: 'u', palette: [], image: { base64: png.toString('base64'), mimeType: 'image/png' } }
+    }
+    const full = { box: { x: 0, y: 0, width: 1, height: 1 }, overlayRoles: [] }
+    expect(await photoWindowTreatment(await reference([200, 200, 200]), full)).toMatchObject({ applied: true, treatment: { type: 'monochrome' } })
+    expect(await photoWindowTreatment(await reference([60, 110, 230]), full)).toMatchObject({ applied: true, treatment: { type: 'duotone' } })
+    expect(await photoWindowTreatment(await reference([220, 140, 60]), full)).toMatchObject({ applied: false, reason: 'warm_tone_not_a_treatment' })
+    expect(await photoWindowTreatment(undefined, full)).toEqual({ treatment: null, applied: false, reason: 'reference_unreadable' })
+  })
+
+  it('names each outcome with its reason codes, and a redrawing carries no photo credit', () => {
+    expect(photoWindowReasonCodes({ mode: 'window', outcome: 'window' })).toEqual(['photo_window'])
+    expect(photoWindowReasonCodes({ mode: 'window', outcome: 'hard_composite' })).toEqual(['photo_window', 'photo_window_hard_composite', 'photo_window_gate_failed'])
+    // The chain's last paint is a redrawing (a DESK photo), or the template keeps the photo real.
+    expect(photoWindowReasonCodes({ mode: 'window', outcome: 'redraw' })).toEqual(['photo_redrawn_in_style', 'photo_window_gate_failed'])
+    expect(photoWindowReasonCodes({ mode: 'window', outcome: 'template' })).toEqual(['photo_placed_in_template', 'photo_window_gate_failed'])
+    expect(photoWindowReasonCodes({ mode: 'template', reason: 'named_person_never_redrawn' })).toEqual(['photo_placed_in_template'])
+    expect(photoWindowReasonCodes({ mode: 'redraw' })).toEqual(['photo_redrawn_in_style'])
+    expect(photoWindowReasonCodes(null)).toEqual([])
+    // ENG-891 (staging run 51373c39) — a height repaint passed the gate first time; a window still short is a note.
+    expect(photoWindowReasonCodes({ mode: 'window', outcome: 'window_height_repainted' })).toEqual(['photo_window', 'photo_window_repainted'])
+    expect(photoWindowReasonCodes({ mode: 'window', outcome: 'window', window_short: { measured_px: 610, target_px: 870, share: 0.701 } })).toEqual(['photo_window', 'photo_window_short'])
+    expect(redrawnContentAssetRecord({ asset_type: 'real_photo', reason_code: 'web_search_relevant_image', source_url: 'https://news/x', credit: 'Photo: news', reason_codes: ['web_photo_placed'] }))
+      .toEqual({ asset_type: 'ai_fallback', image_register: 'illustration', reason_code: 'photo_redrawn_in_style', reason_codes: ['photo_redrawn_in_style'], redraw_source: { source_url: 'https://news/x', credit: 'Photo: news', web_photo: true } })
+  })
+})
+
+/**
+ * Staging, 29 Sep, review round 1 — a spot is read off its reference's pixels ONCE, before the photo
+ * desk sizes its windows, and written onto the render's profile: never under the body copy, the
+ * pixels' fade winning, and the desk and the painter on the same spot.
+ */
+describe('staging 29 Sep — the photo spots read off the routed references\' pixels', () => {
+  const W = 540, H = 675
+  /** Design 3's shape: a textured photo darkening from 0.5 to black at 0.69, then a flat black panel. */
+  function design3(options: { copyOnTail?: boolean } = {}) {
+    const data = Buffer.alloc(W * H * 3)
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const f = y / H
+      const t = f < 0.5 ? 0 : Math.min(1, (f - 0.5) / 0.19)
+      const base = [60 + ((x * 7 + y * 3) % 170), 50 + ((x * 3 + y * 5) % 150), 40 + ((x + y * 2) % 160)]
+      // Body copy set on the gradient's tail, 0.60–0.66 (white glyph strokes).
+      const glyph = options.copyOnTail && f >= 0.6 && f < 0.66 && x > 60 && x < 480 && x % 9 < 4
+      data.set(glyph ? [255, 255, 255] : f >= 0.69 ? [0, 0, 0] : base.map((v) => Math.round(v * (1 - t))), (y * W + x) * 3)
+    }
+    return { data, width: W, height: H, channels: 3 }
+  }
+  const component = (role: 'media' | 'headline' | 'body', box: { x: number; y: number; width: number; height: number }) =>
+    ({ role, box, evidence: { source: 'vision_classification' as const, confidence: 0.95 } })
+  function profileWith(params: { spot: { box: { x: number; y: number; width: number; height: number }; overlayRoles: string[]; fade?: 'top' | 'bottom' }; body: { x: number; y: number; width: number; height: number } }): CarouselStyleProfile {
+    return {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceCount: 1,
+      referenceAnalysis: {
+        version: 1, accountId: 'set', analysedAt: '2026-09-29T00:00:00.000Z',
+        slides: [{ version: 1, position: 1, status: 'analysed', slideType: 'image_text_split', warnings: [], components: [
+          component('media', params.spot.box),
+          component('headline', { x: 0.2, y: 0.63, width: 0.6, height: 0.045 }),
+          component('body', params.body),
+        ] }],
+      },
+      referenceSequence: [{
+        position: 1,
+        archetypeId: DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[0].id,
+        slideClass: 'cover',
+        layout: {
+          photoSpots: [params.spot],
+          bodySlot: { box: params.body, presence: 'required', typography: { sizePx: 31 } },
+          backgroundTreatment: { type: 'solid_panel', box: { x: 0, y: params.spot.box.height, width: 1, height: 1 - params.spot.box.height }, color: '#000000', opacity: 1, confidence: 0.88, source: 'pixel_measurement' },
+          source: 'reconciled_component_analysis', confidence: 0.9, warnings: [],
+        },
+      }],
+    } as unknown as CarouselStyleProfile
+  }
+  const cut = { box: { x: 0, y: 0, width: 1, height: 0.585 }, overlayRoles: [] as string[] }
+
+  it('runs a spot the analysis cut in the gradient on to the flat panel, with the pixels\' fade and the headline now over it', () => {
+    const profile = profileWith({ spot: cut, body: { x: 0.05, y: 0.709, width: 0.9, height: 0.22 } })
+    const { profile: read, changes } = withPixelReadPhotoSpots(profile, new Map([[1, design3()]]))
+    const [spot] = referencePhotoSpots(read, 1)
+    expect(spot.box.height).toBeGreaterThan(0.66)
+    // Never past the body copy's top less its panel padding (0.709 − 0.022).
+    expect(spot.box.height).toBeLessThanOrEqual(0.709 - 0.0218 + 1e-9)
+    expect(spot).toMatchObject({ overlayRoles: ['headline'], pixelReading: { analysedBox: cut.box, fade: 'bottom' } })
+    expect(photoSpotFades(spot)).toEqual(['bottom'])
+    expect(changes).toHaveLength(1)
+    // Read once: a spot already read is left as it is.
+    expect(withPixelReadPhotoSpots(read, new Map([[1, design3()]])).changes).toEqual([])
+    // A position with no image keeps the analysis's spot.
+    expect(withPixelReadPhotoSpots(profile, new Map()).profile).toBe(profile)
+  })
+
+  it('finding 1 — body copy set on the gradient\'s tail: the spot stops above it, so no key over the body and no photo under it', async () => {
+    const body = { x: 0.05, y: 0.6, width: 0.9, height: 0.06 }
+    const profile = profileWith({ spot: { box: { x: 0, y: 0, width: 1, height: 0.55 }, overlayRoles: [] }, body })
+    const reference = design3({ copyOnTail: true })
+    const { profile: read } = withPixelReadPhotoSpots(profile, new Map([[1, reference]]))
+    const [spot] = referencePhotoSpots(read, 1)
+    expect(spot.box.y + spot.box.height).toBeLessThanOrEqual(body.y)
+    expect(spot.pixelReading).toMatchObject({ stoppedAt: 'copy' })
+    // Without the layout's limit the pixels alone would have run it on over the copy to the flat panel.
+    expect(readReferencePhotoSpot(reference, { x: 0, y: 0, width: 1, height: 0.55 }).box.height).toBeGreaterThan(body.y + body.height)
+    // The pre-keyed reference keys nothing in the body's rows.
+    const plan = planPhotoSlides({ input: input(read, [photoSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [], cutoutDeck: false })[0]
+    const png = await sharp(reference.data, { raw: { width: W, height: H, channels: 3 } }).png().toBuffer()
+    const prepared = (await preparePhotoWindow({ slidePosition: 1, manifest: manifest(1, 1), plan, reference: { url: 'https://set/1.png', image: { base64: png.toString('base64'), mimeType: 'image/png' }, palette: [] } }))!
+    const keyed = await sharp(Buffer.from(prepared.prepared.image!.base64, 'base64')).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+    const keyRgb = PHOTO_WINDOW_KEYS[prepared.key].rgb
+    let keyInBody = 0
+    for (let y = Math.round(body.y * keyed.info.height); y < Math.round((body.y + body.height) * keyed.info.height); y++) {
+      for (let x = 0; x < keyed.info.width; x++) {
+        const p = (y * keyed.info.width + x) * 3
+        if (keyed.data[p] === keyRgb[0] && keyed.data[p + 1] === keyRgb[1] && keyed.data[p + 2] === keyRgb[2]) keyInBody++
+      }
+    }
+    expect(keyInBody).toBe(0)
+    // And the photo is asked for (and filled) no lower than the spot: above the body.
+    const requested = providerWindowBox(plan.spots![0].box, { width: 1080, height: 1350 }, 45)
+    expect(requested.y1).toBeLessThanOrEqual(Math.round(45 + body.y * 1350))
+    // Finding 13 — the repaint's other key reuses the first preparation's choice, and keys the same spot.
+    const other = prepared.key === 'green' ? 'magenta' as const : 'green' as const
+    const repaint = (await preparePhotoWindow({ slidePosition: 1, manifest: manifest(1, 1), plan, reference: { url: 'https://set/1.png', image: { base64: png.toString('base64'), mimeType: 'image/png' }, palette: [] }, key: other, first: prepared }))!
+    expect(repaint).toMatchObject({ key: other, keySource: prepared.keySource, keyDistances: prepared.keyDistances })
+  })
+
+  it('a slot the reference forbids (a 2% placeholder at the corner) is no copy and sets no limit', () => {
+    const spot = { x: 0, y: 0.4, width: 1, height: 0.6 }
+    const layout = { bodySlot: { box: { x: 0, y: 0, width: 0.02, height: 0.02 }, presence: 'forbidden' }, source: 'reconciled_component_analysis', confidence: 0.9, warnings: [] } as never
+    expect(photoSpotCopyLimits(spot, layout)).toEqual({})
+    const required = { bodySlot: { box: { x: 0.05, y: 0.1, width: 0.9, height: 0.2 }, presence: 'required', typography: { sizePx: 31 } }, source: 'reconciled_component_analysis', confidence: 0.9, warnings: [] } as never
+    expect(photoSpotCopyLimits(spot, required).top).toBeCloseTo(0.3 + 0.0218, 3)
+  })
+
+  it('review round 2 — body copy starting just INSIDE the analysed spot (0.585–0.70 under a 0–0.60 spot) stops the run-on', () => {
+    const body = { x: 0.05, y: 0.585, width: 0.9, height: 0.115 }
+    const spot = { x: 0, y: 0, width: 1, height: 0.6 }
+    expect(photoSpotCopyLimits(spot, undefined, [{ role: 'body', box: body, evidence: { source: 'vision_classification', confidence: 0.95 } }]).bottom).toBe(0.6)
+    const profile = profileWith({ spot: { box: spot, overlayRoles: [] }, body })
+    const [read] = referencePhotoSpots(withPixelReadPhotoSpots(profile, new Map([[1, design3()]])).profile, 1)
+    // No run-on under the copy (the pixels alone would have run it on to the flat panel at 0.69).
+    expect(read.box).toEqual(spot)
+    expect(readReferencePhotoSpot(design3(), spot).box.height).toBeGreaterThan(0.66)
+    // Copy over the photo's middle (set on the photo) is no limit on its foot.
+    expect(photoSpotCopyLimits(spot, undefined, [{ role: 'body', box: { x: 0.1, y: 0.2, width: 0.8, height: 0.1 }, evidence: { source: 'vision_classification', confidence: 0.95 } }])).toEqual({})
+  })
+
+  it('review round 2 — read downscaled: a 2160 px reference reads as its full-resolution self, and the warmed copy is reused, not downloaded again', async () => {
+    const big = await sharp(design3().data, { raw: { width: W, height: H, channels: 3 } }).resize(2160, 2700, { kernel: 'nearest' }).jpeg({ quality: 92 }).toBuffer()
+    const decoded = (await decodeReferenceForReading(big))!
+    expect(decoded.width).toBe(1080)
+    const full = await sharp(big).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+    const fullRes = readReferencePhotoSpot({ data: full.data, width: full.info.width, height: full.info.height, channels: full.info.channels }, cut.box)
+    const small = readReferencePhotoSpot(decoded, cut.box)
+    expect(Math.abs(small.box.height - fullRes.box.height)).toBeLessThan(0.01)
+    expect(small.fade).toBe(fullRes.fade)
+    // The render's warm-up has the reference first (the download is still on its way): its bytes are read.
+    downloads.mockReset()
+    downloads.mockImplementation(() => new Promise(() => {}))
+    const profile = profileWith({ spot: cut, body: { x: 0.05, y: 0.709, width: 0.9, height: 0.22 } })
+    const prewarm = {
+      warm: () => {},
+      take: (url: string) => (url === 'https://set/1.png' ? Promise.resolve({ image: { base64: big.toString('base64'), mimeType: 'image/jpeg' }, trace: { index: 0, label: 'style', status: 'loaded' } }) : undefined),
+      snapshot: () => ({ references: 1, startedAt: null, finishedAt: null }),
+    } as unknown as Parameters<typeof readRoutedPhotoSpots>[0]['prewarm']
+    const read = await readRoutedPhotoSpots({ input: input(profile, [photoSlide(1)]), styleUrls: ['https://set/1.png'], prewarm })
+    expect(read.record).toMatchObject({ read: [1], from: { 1: 'prewarm' } })
+    expect(referencePhotoSpots(read.profile, 1)[0].box.height).toBeGreaterThan(0.66)
+  })
+
+  it('review round 3 — the warm-up\'s bytes race a download started at once: a warm-up still describing never holds the reading up', async () => {
+    const png = await sharp(design3().data, { raw: { width: W, height: H, channels: 3 } }).png().toBuffer()
+    downloads.mockReset()
+    downloads.mockImplementation(async (url: string) => (url === 'https://set/1.png' ? { base64: png.toString('base64'), mime: 'image/png' } : null))
+    let warmedSettles: (() => void) | undefined
+    const prewarm = {
+      warm: () => {},
+      // The warm-up settles only after its face scan AND its description: here, not before the test ends.
+      take: () => new Promise((resolve) => { warmedSettles = () => resolve({ image: { base64: png.toString('base64'), mimeType: 'image/png' }, trace: { index: 0, label: 'style', status: 'loaded' } }) }),
+      snapshot: () => ({ references: 1, startedAt: null, finishedAt: null }),
+    } as unknown as Parameters<typeof readRoutedPhotoSpots>[0]['prewarm']
+    const profile = profileWith({ spot: cut, body: { x: 0.05, y: 0.709, width: 0.9, height: 0.22 } })
+    const startedAt = Date.now()
+    const read = await readRoutedPhotoSpots({ input: input(profile, [photoSlide(1)]), styleUrls: ['https://set/1.png'], prewarm })
+    // The old order waited 3 s on the warm-up before it downloaded anything.
+    expect(Date.now() - startedAt).toBeLessThan(1_500)
+    expect(downloads).toHaveBeenCalledTimes(1)
+    expect(read.record).toMatchObject({ read: [1], from: { 1: 'download' } })
+    expect(referencePhotoSpots(read.profile, 1)[0].box.height).toBeGreaterThan(0.66)
+    warmedSettles?.()
+  })
+
+  it('review round 3 — a greyscale reference is read as three channels, the same as its colour self', async () => {
+    const grey = await sharp(design3().data, { raw: { width: W, height: H, channels: 3 } }).toColourspace('b-w').jpeg({ quality: 95 }).toBuffer()
+    expect((await sharp(grey).metadata()).channels).toBe(1)
+    const decoded = (await decodeReferenceForReading(grey))!
+    expect(decoded.channels).toBe(3)
+    expect(decoded.data.length).toBe(decoded.width * decoded.height * 3)
+    const reading = readReferencePhotoSpot(decoded, cut.box)
+    expect(reading.box.height).toBeGreaterThan(0.66)
+    expect(reading.fade).toBe('bottom')
+  })
+
+  it('review round 3 — a scrim is drawn over the ANALYSED spot\'s share, in slide pixels, not over a share of the run-on window', async () => {
+    const slideW = 1080, slideH = 1350
+    // The window as the pixels lengthened it: 0.30 to the foot. The analysis's spot was 0.50 to the foot.
+    const lengthened = {
+      box: { x: 0, y: 0.3, width: 1, height: 0.7 },
+      overlayRoles: [] as string[],
+      scrims: [{ side: 'bottom' as const, extent: 0.2, opacity: 0.9 }],
+      pixelReading: { analysedBox: { x: 0, y: 0.5, width: 1, height: 0.5 }, runOn: 0.2 },
+    }
+    const raw = Buffer.alloc(slideW * slideH * 3)
+    for (let y = 0; y < slideH; y++) for (let x = 0; x < slideW; x++) raw.set(y >= 405 ? [243, 3, 235] : [18, 18, 22], (y * slideW + x) * 3)
+    const painted = await sharp(raw, { raw: { width: slideW, height: slideH, channels: 3 } }).png().toBuffer()
+    const check = await checkPhotoWindow({ png: painted, spots: [lengthened], key: 'magenta', prekeyed: true, cropPx: 45, offsetPx: 45 })
+    expect(check.det.windows[0].matteBox).toEqual({ x0: 0, y0: 405, x1: slideW, y1: slideH })
+    const PHOTO = [200, 160, 120]
+    const photo = await sharp({ create: { width: 1200, height: 1000, channels: 3, background: { r: PHOTO[0], g: PHOTO[1], b: PHOTO[2] } } }).png().toBuffer()
+    const finish = await compositeApprovedPhoto({ png: painted, check, photo, spots: [lengthened], treatment: { treatment: null, applied: false } })
+    expect(finish.record).toMatchObject({ code_scrim: [true] })
+    const { data } = await sharp(finish.png).raw().toBuffer({ resolveWithObject: true })
+    const at = (y: number) => { const q = (y * slideW + 540) * 3; return [data[q], data[q + 1], data[q + 2]] }
+    // 0.2 of the analysed 0.5 is 135 px: untouched 160 px up (0.2 of the 945 px window would reach 189).
+    expect(at(slideH - 1 - 160)).toEqual(PHOTO)
+    expect(at(slideH - 1 - 100)[0]).toBeLessThan(PHOTO[0])
+    expect(at(slideH - 1)[0]).toBeLessThanOrEqual(Math.round(PHOTO[0] * 0.1) + 3)
+  })
+
+  it('review round 3 — fades are kept per side: the pixels\' bottom fade adds to the analysis\'s top fade, never replaces it', () => {
+    const profile = profileWith({ spot: { ...cut, fade: 'top' }, body: { x: 0.05, y: 0.709, width: 0.9, height: 0.22 } })
+    const { profile: read, changes } = withPixelReadPhotoSpots(profile, new Map([[1, design3()]]))
+    const [spot] = referencePhotoSpots(read, 1)
+    expect(spot).toMatchObject({ fade: 'top', pixelReading: { fade: 'bottom' } })
+    expect(photoSpotFades(spot)).toEqual(['top', 'bottom'])
+    expect(changes[0]).toMatchObject({ fade: { analysis: 'top', pixels: 'bottom' } })
+    // Confirming the analysis's own side changes nothing else.
+    const same = referencePhotoSpots(withPixelReadPhotoSpots(profileWith({ spot: { ...cut, fade: 'bottom' }, body: { x: 0.05, y: 0.709, width: 0.9, height: 0.22 } }), new Map([[1, design3()]])).profile, 1)[0]
+    expect(photoSpotFades(same)).toEqual(['bottom'])
+  })
+
+  it('finding 2 — the desk sizes its window from the spot the painter fills: a photo the desk takes is never letterboxed', async () => {
+    const profile = profileWith({ spot: cut, body: { x: 0.05, y: 0.709, width: 0.9, height: 0.22 } })
+    const { profile: read } = withPixelReadPhotoSpots(profile, new Map([[1, design3()]]))
+    const slides = [{ ...photoSlide(1), kind: 'cover' }] as CarouselRenderSlide[]
+    const desk = photoWindowSizes({ input: input(read, slides), styleCount: 1 }).get(1)!
+    // The render asks for (and composites into) exactly that window.
+    const plan = planPhotoSlides({ input: input(read, slides), manifests: [manifest(1, 1)], analyses: [], requirements: [], cutoutDeck: false })[0]
+    const slide = { width: 1080, height: 1350 }
+    const filled = slideWindowBox(providerWindowBox(plan.spots![0].box, slide, 45), slide, 45)
+    expect(filled.y1 - filled.y0).toBe(desk.height)
+    expect(filled.x1 - filled.x0).toBe(desk.width)
+    // A 1200x630 news photo at the desk's own bar (cover fit ≤ 2x at THIS window) fits it unboxed.
+    const needed = Math.max(desk.width / 1200, desk.height / 630)
+    expect(needed).toBeLessThanOrEqual(2)
+    const photo = await sharp({ create: { width: 1200, height: 630, channels: 3, background: { r: 90, g: 120, b: 150 } } }).png().toBuffer()
+    expect((await fitPhotoToWindow(photo, filled.x1 - filled.x0, filled.y1 - filled.y0)).letterbox).toBeUndefined()
+  })
+
+  it('reads only the references this piece is routed to, once, and a reference it cannot fetch keeps its analysed spot', async () => {
+    const profile = profileWith({ spot: cut, body: { x: 0.05, y: 0.709, width: 0.9, height: 0.22 } })
+    const png = await sharp(design3().data, { raw: { width: W, height: H, channels: 3 } }).png().toBuffer()
+    downloads.mockReset()
+    downloads.mockImplementation(async (url: string) => (url === 'https://set/1.png' ? { base64: png.toString('base64'), mime: 'image/png' } : null))
+    const read = await readRoutedPhotoSpots({ input: input(profile, [photoSlide(1)]), styleUrls: ['https://set/1.png'] })
+    expect(downloads).toHaveBeenCalledTimes(1)
+    expect(read.record).toMatchObject({ read: [1], unread: [] })
+    expect(referencePhotoSpots(read.profile, 1)[0].box.height).toBeGreaterThan(0.66)
+    downloads.mockReset()
+    downloads.mockResolvedValue(null)
+    const unread = await readRoutedPhotoSpots({ input: input(profile, [photoSlide(1)]), styleUrls: ['https://set/1.png'] })
+    expect(unread.record).toMatchObject({ read: [], unread: [1] })
+    expect(referencePhotoSpots(unread.profile, 1)).toEqual([cut])
+  })
+
+  it('the set\'s treatment is measured on the analysed spot, not the pixel-lengthened one', async () => {
+    // A black-and-white photo over the analysed spot, a saturated dark tail below it: the tail is no treatment.
+    const data = Buffer.alloc(W * H * 3)
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const f = y / H
+      const grey = 60 + ((x * 7 + y * 3) % 170)
+      data.set(f < 0.585 ? [grey, grey, grey] : f < 0.69 ? [120, 20, 20] : [0, 0, 0], (y * W + x) * 3)
+    }
+    const png = await sharp(data, { raw: { width: W, height: H, channels: 3 } }).png().toBuffer()
+    const reference = { url: 'https://set/1.png', image: { base64: png.toString('base64'), mimeType: 'image/png' }, palette: [] }
+    const lengthened = { box: { x: 0, y: 0, width: 1, height: 0.69 }, overlayRoles: [], pixelReading: { analysedBox: cut.box, runOn: 0.105 } }
+    expect((await photoWindowTreatment(reference, lengthened)).treatment?.type).toBe('monochrome')
+    // Measured over the lengthened box, the tail would have hidden the black-and-white treatment.
+    expect((await photoWindowTreatment(reference, { box: lengthened.box, overlayRoles: [] })).treatment?.type).not.toBe('monochrome')
+  })
+})

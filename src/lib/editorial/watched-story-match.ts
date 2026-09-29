@@ -157,7 +157,7 @@ export async function matchStoriesToPack(
       temperature: 0,
       maxTokens: STORY_MATCH_MAX_TOKENS,
       timeout: STORY_MATCH_TIMEOUT_MS,
-      // ONE attempt in total — `maxRetries` counts attempts, and 0 never calls (see the beat judge).
+      // ONE attempt in total — `maxRetries` counts attempts (0 used to send nothing; see the beat judge).
       maxRetries: 1,
       responseFormat: { type: 'json_object' },
       tag: 'editorial.story-match',

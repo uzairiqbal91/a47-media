@@ -19,6 +19,21 @@ vi.mock('@/lib/agent/tool-policy', async (orig) => {
   return { ...actual, assertToolEnabled: vi.fn(async () => {}) }
 })
 
+// PR #1247 round 3 — the guard's ONE read (this request's own words), mocked where both producers reach it.
+const operatorWords = (over: Record<string, unknown> = {}) => ({
+  brief: null, context: null, plannedHeadline: null, message: '', requestMessages: [] as string[], earlierMessages: [],
+  requestAnswers: [] as string[], conversationAnswers: [], readFailed: false, ...over,
+})
+const requestWordsMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/content/operator-brief', async (orig) => ({
+  ...(await orig<typeof import('@/lib/content/operator-brief')>()),
+  loadOperatorRequestWords: requestWordsMock,
+}))
+vi.mock('@/lib/agent/execution-profile', async (orig) => ({
+  ...(await orig<typeof import('@/lib/agent/execution-profile')>()),
+  assertWorkspaceExecutionTask: vi.fn(async () => {}),
+}))
+
 const researchTopicMock = vi.fn()
 vi.mock('@/lib/ai/research-topic', async (orig) => ({
   ...(await orig<typeof import('@/lib/ai/research-topic')>()),
@@ -41,6 +56,7 @@ import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 const WS = '11111111-1111-1111-1111-111111111111'
 const ARTICLE_ID = 'news-abc'
 const ASKED_URL = 'https://www.instagram.com/reel/C0ambiguous/'
+const TASK_ID = '20000000-0000-4000-8000-000000000002'
 
 const OK_ARTICLE = {
   ok: true,
@@ -56,15 +72,20 @@ const OK_ARTICLE = {
   },
 }
 
-function runResearch(userId: string, args: Record<string, unknown>, urls = createTurnUrlState('')) {
+function runResearch(
+  userId: string,
+  args: Record<string, unknown>,
+  urls = createTurnUrlState(''),
+  options: { conversationId?: string | null; research?: ReturnType<typeof createTurnResearchState> } = {},
+) {
   return executeAgentTool(
     'research_topic',
     args,
     WS,
     userId,
     {} as unknown as SupabaseClient,
-    null,
-    { research: createTurnResearchState(), urls },
+    options.conversationId ?? null,
+    { research: options.research ?? createTurnResearchState(), urls, agentTaskId: TASK_ID },
   )
 }
 
@@ -72,6 +93,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   __resetRateLimitForTests()
   researchTopicMock.mockResolvedValue(OK_ARTICLE)
+  requestWordsMock.mockResolvedValue(operatorWords({ message: 'Top Glove results and its founding history' }))
   ;(resolveWorkspaceActor as ReturnType<typeof vi.fn>).mockImplementation(async (_ws: string, userId: string) => ({
     ok: true,
     workspaceId: WS,
@@ -183,5 +205,74 @@ describe('inline research_topic — still refuses through the shared helper (ENG
     expect(refused.success).toBe(false)
     expect((refused as { error: string }).error).toMatch(/rate-limited/)
     expect(researchTopicMock).toHaveBeenCalledTimes(RESEARCH_TOPIC_CALLS_PER_MINUTE)
+  })
+})
+
+describe('ENG-890 follow-up — background_topics on the inline executor', () => {
+  it('reach the engine as backgroundTopics; absent, nothing is added', async () => {
+    await runResearch('user-bg', { topic: 'Top Glove latest results', background_topics: ['Top Glove founding history'] })
+    expect(researchTopicMock).toHaveBeenCalledWith(expect.objectContaining({ backgroundTopics: ['Top Glove founding history'] }))
+
+    researchTopicMock.mockClear()
+    await runResearch('user-bg-2', { topic: 'Top Glove latest results' })
+    expect(researchTopicMock.mock.calls[0][0]).not.toHaveProperty('backgroundTopics')
+  })
+
+  it('PR #1247 round 2, finding 2 — a part the operator never asked for is dropped; a failed read is retried', async () => {
+    requestWordsMock.mockResolvedValueOnce(operatorWords({ message: 'Top Glove latest quarterly results' }))
+    const dropped = await runResearch('user-bg-3', { topic: 'Top Glove latest results', background_topics: ['Company background'] })
+    expect(researchTopicMock.mock.calls.at(-1)![0]).not.toHaveProperty('backgroundTopics')
+    // Round 3, finding 4 — and the result says so, so the agent never claims it.
+    expect((dropped as { data: Record<string, unknown> }).data.background_not_researched).toMatchObject({
+      parts: [{ part: 'Company background', reason: 'not_asked' }],
+    })
+    expect(String((dropped as { data: { background_not_researched: { note: string } } }).data.background_not_researched.note))
+      .toContain('Do not say the piece covers them')
+
+    researchTopicMock.mockClear()
+    requestWordsMock.mockResolvedValueOnce(operatorWords({ readFailed: true }))
+    const refused = await runResearch('user-bg-4', { topic: 'Top Glove latest results', background_topics: ['Top Glove founding history'] })
+    expect(refused).toMatchObject({ success: false })
+    expect(researchTopicMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('PR #1247 round 3 — the inline executor matches the durable one', () => {
+  it('finding 5 — the conversation reaches the guard: "origin story" last turn, "yes go ahead" now, keeps the part', async () => {
+    requestWordsMock.mockImplementation(async (_client: unknown, input: { conversationId?: string | null }) => operatorWords({
+      message: 'yes go ahead',
+      // Only a read scoped to the conversation sees the earlier turn of this request.
+      requestMessages: input.conversationId === 'conv-1' ? ['Top Glove carousel: its origin story and its outlook'] : [],
+    }))
+    const res = await runResearch('user-conv', {
+      topic: 'Top Glove latest results and outlook',
+      background_topics: ['Top Glove founding history and origin story'],
+    }, createTurnUrlState(''), { conversationId: 'conv-1' })
+    expect(requestWordsMock).toHaveBeenCalledWith(expect.anything(), { taskId: TASK_ID, workspaceId: WS, conversationId: 'conv-1' })
+    expect(researchTopicMock).toHaveBeenCalledWith(expect.objectContaining({ backgroundTopics: ['Top Glove founding history and origin story'] }))
+    expect((res as { data: Record<string, unknown> }).data).not.toHaveProperty('background_not_researched')
+  })
+
+  it('finding 4 — parts the engine could not research are listed beside the guard\'s', async () => {
+    researchTopicMock.mockResolvedValueOnce({
+      ...OK_ARTICLE,
+      article: { ...OK_ARTICLE.article, background_not_researched: [{ part: 'Top Glove founding history', reason: 'out_of_time' }] },
+    })
+    const res = await runResearch('user-engine', { topic: 'Top Glove latest results', background_topics: ['Top Glove founding history'] })
+    expect((res as { data: Record<string, unknown> }).data.background_not_researched).toMatchObject({
+      parts: [{ part: 'Top Glove founding history', reason: 'out_of_time' }],
+    })
+  })
+
+  it('finding 14 — a second research this turn says it replaces the first; the first says nothing', async () => {
+    const research = createTurnResearchState()
+    const first = await runResearch('user-kd8', { topic: 'Top Glove founding history' }, createTurnUrlState(''), { research })
+    expect((first as { data: Record<string, unknown> }).data).not.toHaveProperty('replaced_research')
+    researchTopicMock.mockResolvedValueOnce({ ...OK_ARTICLE, article: { ...OK_ARTICLE.article, news_id: 'news-second' } })
+    const second = await runResearch('user-kd8', { topic: 'Top Glove latest results' }, createTurnUrlState(''), { research })
+    const replaced = (second as { data: { replaced_research?: { note: string } } }).data.replaced_research
+    // The test client has no `news` table, so the title read fails soft; the note still stands.
+    expect(replaced?.note).toBe('This replaces the article researched earlier this turn ("untitled"); a piece is built from ONE article, so the earlier research is not in anything generated next. Never tell the operator it is.')
+    expect(research.articleId).toBe('news-second')
   })
 })

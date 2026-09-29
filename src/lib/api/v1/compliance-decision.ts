@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest, NextResponse, after } from 'next/server'
+import { recordRejectionLearning } from '@/lib/learning/record-rejection'
 import { complianceDecisionResponseSchema } from '@/lib/api/v1/review-publish-schemas'
 import { serverErrorResponse } from '@/lib/api/v1/machine-auth'
 import {
@@ -92,6 +93,12 @@ export async function handleV1ComplianceDecision(
         reason: fields.reason ?? '',
         ...(expectedVersion === undefined ? {} : { expectedVersion }),
       })
+      // ENG-892 — a regulated client's rejection teaches its workspace like any other.
+      const { client_workspace_id: workspaceId, content_output_id: contentOutputId } = piece
+      const reason = fields.reason ?? ''
+      const client = opened.supabase
+      const createdBy = opened.actorId
+      after(() => recordRejectionLearning({ client, workspaceId, contentOutputId, createdBy, rejectionReason: reason }))
     } else {
       await submitForApproval(opened.supabase, {
         pieceId,

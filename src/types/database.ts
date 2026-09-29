@@ -430,7 +430,7 @@ export interface ContentOutput {
   /** Research provenance (#provenance) — server-managed, guarded by a BEFORE INSERT/UPDATE trigger. */
   sources?: unknown
   research_derived?: boolean | null
-  /** What the piece EXPECTS of itself: creative | factual | factual_unverified. Server-managed. */
+  /** What the piece EXPECTS of itself: creative | factual | factual_unverified | own_copy | own_copy_unsupported. Server-managed. */
   content_class?: string | null
   /** §15 compliance verdict. Server-managed; `violated`/`stale_after_violation` refuse at publish. */
   guideline_verdict?: string | null

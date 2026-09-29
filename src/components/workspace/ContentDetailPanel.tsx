@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { AlertTriangle, ArrowLeft, CheckCircle2, ChevronDown, Download, Layers3, Loader2, Pencil, RefreshCw, Settings2, Sparkles } from 'lucide-react'
+import { ReviewChecksNotice, type LessonCheckDetail } from '@/components/workspace/ReviewChecksNotice'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -65,6 +66,7 @@ import {
 } from '@/lib/content/carousel-export-slide-issues'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { guidelineCheckNeverRan } from '@/lib/content/guideline-verdict'
+import { nameClaims, readClaimList, readOwnCopyClaims } from '@/lib/content/own-copy-claims'
 import { LayerDecompositionPanel } from '@/components/ai-images/LayerDecompositionPanel'
 import { CarouselSeedreamCanvaPanel } from './CarouselSeedreamCanvaPanel'
 import {
@@ -234,7 +236,7 @@ interface ContentDetail {
   reviewStatus: string
   rejectionReason: string | null
   content: unknown
-  carouselCopy: { slides?: DetailSlide[]; caption?: string; style_contract?: unknown } | null
+  carouselCopy: { slides?: DetailSlide[]; caption?: string; style_contract?: unknown; own_copy_claims?: unknown } | null
   /** ENG-526: `ai_reference` evidence arrives as the five-field SUMMARY — no `slides`, no
    *  `paletteStatus`. Anything reading this must narrow before touching either. */
   carouselQa: CarouselQaSnapshot | CarouselQaSummary | null
@@ -294,6 +296,10 @@ interface ContentDetail {
     failureReason?: string | null
   } | null
   sourcesGateReason?: string | null
+  /** ENG-892 — the client's lessons checked on this piece's copy; absent/null when never checked. */
+  lessonCheck?: LessonCheckDetail | null
+  /** ENG-892 — approved by the morning plan's stamp; no person reviewed it. */
+  approvedAutomatically?: boolean
 }
 
 type SeedreamSavedEdit = {
@@ -623,6 +629,8 @@ function DetailBody({
   const isCarousel = slides.length > 0 || detail.generatedImageUrls.length > 0
   if (isCarousel) {
     return (
+      <>
+      <ReviewChecksNotice lessonCheck={detail.lessonCheck} approvedAutomatically={detail.approvedAutomatically} />
       <CarouselDetail
         contentId={detail.id}
         slides={slides}
@@ -631,6 +639,7 @@ function DetailBody({
         photoCredits={detail.photoCredits ?? []}
         qaSnapshot={detail.carouselQa}
         styleContract={readCarouselStyleContract(detail.carouselCopy?.style_contract)}
+        ownCopyOffSlideClaims={readOwnCopyClaims(detail.carouselCopy)?.offSlides ?? []}
         renderVariants={detail.renderVariants ?? []}
         seedreamImageEdits={detail.seedreamImageEdits ?? []}
         renderRun={detail.renderRun ?? null}
@@ -638,6 +647,7 @@ function DetailBody({
         // Canva/PPTX export would OCR words that are not carousel copy. The server refuses too.
         exportEnabled={detail.formatName !== 'Graphic'}
       />
+      </>
     )
   }
 
@@ -666,6 +676,7 @@ function DetailBody({
           (docs/solutions/ui-bugs/growing-textarea-in-fixed-height-panel-steals-the-sibling-scroll-region.md).
           Text pieces only: a carousel's coverage is the existing render-details panel, and mounting
           both would say the same thing twice in two different vocabularies (R3). */}
+      <ReviewChecksNotice lessonCheck={detail.lessonCheck} approvedAutomatically={detail.approvedAutomatically} />
       <AttentionPanel
         detail={detail}
         onEdit={() => setEditing(true)}
@@ -1126,6 +1137,7 @@ function CarouselDetail({
   photoCredits = [],
   qaSnapshot,
   styleContract,
+  ownCopyOffSlideClaims = [],
   renderVariants,
   seedreamImageEdits,
   renderRun,
@@ -1139,6 +1151,8 @@ function CarouselDetail({
   photoCredits?: string[]
   qaSnapshot: CarouselQaSnapshot | CarouselQaSummary | null
   styleContract: CarouselStyleContract | null
+  /** ENG-893 — unsupported claims in the operator's draft that no slide carries (reworded or dropped). */
+  ownCopyOffSlideClaims?: string[]
   renderVariants: CarouselRenderVariant[]
   seedreamImageEdits: SeedreamSavedEdit[]
   renderRun: FeedRenderRunFacts | null
@@ -1686,6 +1700,12 @@ function CarouselDetail({
         <div className="space-y-4 border-t border-black/5 p-4">
       {styleContract && (
         <CarouselStyleContractNotice contract={styleContract} />
+      )}
+      {ownCopyOffSlideClaims.length > 0 && (
+        <p className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-[12px] font-medium text-amber-950">
+          The operator&apos;s draft says {nameClaims(ownCopyOffSlideClaims, 12)}, which no source backs. The slides reworded or dropped
+          {ownCopyOffSlideClaims.length === 1 ? ' it' : ' them'}; check before approving.
+        </p>
       )}
       <CarouselQaDetails qa={qa} slides={slides} retryingSlide={retryingSlide} onRetrySlide={retrySlide} />
       <div className="mx-auto max-w-[520px] space-y-6">
@@ -3242,7 +3262,55 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   },
   generated_figure_refused: {
     label: 'Illustration refused — it drew a person',
-    detail: 'The generated illustration for this named-person slide contained a human figure (even a faceless silhouette reads as the person), so it was not used as the slide\'s picture. The render record says what was drawn.',
+    detail: 'The generated illustration showed a figure a reader could take for a person this story names (even a faceless silhouette can), and no redraw with objects and setting only passed where there was time for one, so no picture was used. The render record says what was drawn.',
+  },
+  generated_incidental_figure_kept: {
+    label: 'Illustration keeps a background figure',
+    detail: 'The generated illustration shows a figure that reads as no one in particular (an icon, a crowd, a distant worker), so it was kept. Check nobody could take it for a person the story names.',
+  },
+  generated_figure_redraw_failed: {
+    label: 'Redraw without people failed',
+    detail: 'The first illustration showed a figure a reader could take for a person this story names, and its redraw with objects and setting only failed or could not be checked, so no picture was used. The render record says why.',
+  },
+  style_text_only_slide: {
+    label: 'Text-only where the style shows a picture',
+    detail: 'This slide had no story picture, and although its style-set slide carries a photograph or artwork, the painted slide came out as text on a plain field (or icons and a chart). Retry the slide, or attach a photo for it, before approving.',
+  },
+  painted_text_mismatch: {
+    label: 'Painted words do not match the copy',
+    detail: 'The words painted on this slide were checked against its copy: some came out misspelled or garbled, or a block of copy is missing. It was repainted once and is still wrong. Check the wording on the slide before approving.',
+  },
+  painted_unexpected_text: {
+    label: 'Extra words painted on the slide',
+    detail: 'The slide carries readable words that are not in its copy or the brand name — often a real company’s logo or a sign copied from the style set. Check nothing on it belongs to someone else before approving.',
+  },
+  word_check_unavailable: {
+    label: 'Painted words not checked',
+    detail: 'The check that reads the painted words back against the copy could not run, so this slide was kept unchecked. Read its wording before approving.',
+  },
+  painted_text_cut_at_edge: {
+    label: 'Painted words cut off at the edge',
+    detail: 'Some painted words run off the edge of the slide. Check nothing a reader needs is cut before approving.',
+  },
+  painted_person_without_source: {
+    label: 'Photo-like person with no real photo behind it',
+    detail: 'No real photo was supplied for this slide, yet it was painted as a photograph showing a person who could be taken for a real individual. Make sure it cannot pass for a real person or a real news photo before approving.',
+  },
+  photo_window_short: {
+    label: 'Photo shorter than the style set\'s',
+    detail: 'This slide\'s photo stops well short of where the style set\'s photo reaches: the copy was painted larger than the set\'s and took the space. It is repainted once when there is time and its words could be read; this one is still short. Check the slide still reads as a full photo before approving.',
+  },
+  artwork_repeats_cover_subject: {
+    label: 'Picture repeats the cover\'s subject',
+    detail: 'This slide was painted without a story picture, and its picture shows the same main subject as the cover (the same building, object or scene). Retry the slide for a picture of its own before approving.',
+  },
+  painted_artwork_reads_as_photo: {
+    label: 'Artwork that looks like a real photo',
+    detail: 'This slide\'s picture was meant to be painted artwork, not a photo (no real photo passed the photo checks, or a photo was redrawn in the set\'s style), but it came out looking like a real photograph. Retry the slide, or attach a real photo for it, before approving.',
+  },
+  generated_figure_redrawn: {
+    label: 'Illustration redrawn without people',
+    detail: 'The first illustration showed a figure a reader could take for a person this story names, so it was redrawn once with objects and setting only, and the redraw passed the check. Check the picture suits the slide.',
   },
   content_picture_out_of_time: {
     label: 'No picture — too little time for it',
@@ -3322,6 +3390,14 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   },
 }
 
+/**
+ * Codes a slide records for the record only, never a thing to review: listed under "Technical
+ * details", not as a warning. `workspace_logo_omitted_by_style` — the slide's style-set slide shows no
+ * publisher's mark, so the logo was left off it on purpose; `workspace_logo_stamped` — the exact logo
+ * file was placed where the brand set it (ENG-803).
+ */
+const QA_INFORMATIONAL_REASONS: ReadonlySet<string> = new Set(['workspace_logo_omitted_by_style', 'workspace_logo_stamped'])
+
 function reasonGuidance(reason: string): { label: string; detail: string } {
   return QA_REASON_GUIDANCE[reason] ?? {
     label: reason.replaceAll('_', ' '),
@@ -3349,6 +3425,39 @@ function copyText(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+/**
+ * ENG-890 review round 3, findings 3 and 7 — what the copy passes want a human to know, in words: a
+ * meaning note the rewrites could not clear (the slide shipped anyway), and type set smaller on
+ * purpose (information, not a fault).
+ */
+const COPY_MEANING_NOTE_TEXT: Record<string, string> = {
+  headline_not_standalone: 'The cover headline may not make sense on its own.',
+  headline_is_topic_keywords: 'The cover headline reads like a list of topic keywords.',
+  headline_fragmented: 'The cover headline is a run of short fragments.',
+  caveat_slide: 'This slide talks about what the sources do not say.',
+  story_underfilled: 'This slide may say too little to stand on its own.',
+  ending_without_takeaway: 'The story ends on a figure without saying what it means.',
+}
+
+export function copyPolicyNotes(policy: Record<string, unknown>): string[] {
+  const notes = Array.isArray(policy.meaning_notes)
+    ? policy.meaning_notes.flatMap((code) => (typeof code === 'string' && COPY_MEANING_NOTE_TEXT[code] ? [COPY_MEANING_NOTE_TEXT[code]] : []))
+    : []
+  // PR #1254 review, finding 2 (round 2, finding 14) — figures cut to fit the slot, by the deck pass and
+  // by the latest render, named for the reviewer.
+  const droppedFigures = [...new Set([policy.dropped_figures, policy.render_dropped_figures]
+    .flatMap((list) => (Array.isArray(list) ? list : []))
+    .filter((figure): figure is string => typeof figure === 'string'))]
+  if (droppedFigures.length > 0) {
+    const more = droppedFigures.length > 4 ? ` +${droppedFigures.length - 4} more` : ''
+    notes.push(`Figures cut to fit the slide: ${droppedFigures.slice(0, 4).join(', ')}${more}.`)
+  }
+  if (policy.cover_set_smaller === true) notes.push('The cover headline was set in smaller type to keep it whole.')
+  if (policy.operator_words_set_smaller === true) notes.push("The operator's own words were set in smaller type to keep them whole.")
+  if (policy.operator_words_kept_over_box === true) notes.push("The operator's own words do not fit their box even at the smallest size; they were kept whole.")
+  return [...new Set(notes)].slice(0, 6)
+}
+
 function CarouselCopyTrace({ slide }: { slide?: DetailSlide }) {
   if (!slide) return null
   const sourceHeadline = copyText(slide.source_content?.headline)
@@ -3364,11 +3473,24 @@ function CarouselCopyTrace({ slide }: { slide?: DetailSlide }) {
     : {}
   const changed = sourceHeadline !== fittedHeadline || sourceBody !== fittedBody
   const hasContract = typeof headline.max_words === 'number' || typeof body.max_words === 'number'
-  if (!changed && !hasContract) return null
+  // ENG-890 — the operator's own line kept as written, with a figure, name or date the research
+  // does not contain: the reviewer checks it before approving.
+  // ENG-893 — every flagged claim is named or counted; a long list is never cut off silently.
+  const unsupportedClaims = readClaimList(policy.operator_claim_unsupported)
+  const notes = copyPolicyNotes(policy)
+  if (!changed && !hasContract && unsupportedClaims.length === 0 && notes.length === 0) return null
 
   return (
-    <details className="mt-3 rounded-md bg-muted/40 p-2 text-[10px]">
+    <details className="mt-3 rounded-md bg-muted/40 p-2 text-[10px]" open={unsupportedClaims.length > 0 || notes.length > 0}>
       <summary className="cursor-pointer font-medium">Copy source and template capacity</summary>
+      {unsupportedClaims.length > 0 && (
+        <p className="mt-2 font-medium text-amber-700 dark:text-amber-400">
+          The operator&apos;s own line says {nameClaims(unsupportedClaims, 8)}, which the research does not mention. Check it before approving.
+        </p>
+      )}
+      {notes.map((note) => (
+        <p key={note} className="mt-2 text-muted-foreground">{note}</p>
+      ))}
       {hasContract && (
         <p className="mt-2 text-muted-foreground">
           Headline {String(headline.presence ?? 'optional')} · {String(headline.min_words ?? 0)}–{String(headline.max_words ?? '—')} words;
@@ -3501,7 +3623,7 @@ function CarouselQaDetails({
 
               {slide.reasonCodes.length > 0 && (
                 <div className="mt-3 space-y-2">
-                  {slide.reasonCodes.map((reason) => (
+                  {slide.reasonCodes.filter((reason) => !QA_INFORMATIONAL_REASONS.has(reason)).map((reason) => (
                     <div key={reason} className="rounded-md bg-amber-50 p-2 text-amber-950">
                       <p className="font-medium">{reasonGuidance(reason).label}</p>
                       <p className="mt-0.5 text-[10px] leading-relaxed opacity-80">{reasonGuidance(reason).detail}</p>

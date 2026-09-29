@@ -1,4 +1,5 @@
 import { resolveGenerationLanguage } from '@/lib/i18n/resolve-generation-language'
+import { recordRejectionLearning } from '@/lib/learning/record-rejection'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import {
@@ -50,8 +51,11 @@ import {
   markTurnUrl,
   recordEffectiveWindow,
   researchDeadlineMs,
+  latestVerifiedResearchArticleId,
+  recordLatestResearch,
   researchTopicRefusal,
   turnRecencyDetection,
+  type TurnResearchState,
 } from '@/lib/agent/agent-tools'
 import { claimResearchCall } from '@/lib/agent/durable/research-call-ledger'
 import {
@@ -65,6 +69,17 @@ import {
   resolveArticleIdWithRescue,
   type ArticleIdRescue,
 } from '@/lib/agent/article-id-rescue'
+import {
+  decideOwnCopy,
+  ownCopyApprovalRefusal,
+  ownCopyFallbackRefusal,
+  ownCopyRefusalHint,
+  ownCopyUnresolvedRefusal,
+  persistOwnCopyArticle,
+  type OwnCopyPlan,
+} from '@/lib/agent/own-copy-grounding'
+import type { OperatorBriefLoaded } from '@/lib/content/operator-brief'
+import { ownCopyResultFields } from '@/lib/content/own-copy'
 import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
 import {
   contentOutputIdFromValue,
@@ -96,6 +111,7 @@ import {
   descriptionAsksForSingleCard,
   extractSlideCountFromDescription,
   INTENT_BOUNDS,
+  readOperatorCopy,
   isCarouselFidelityMode,
   isCarouselRenderedModality,
   isGraphicAspectRatio,
@@ -129,6 +145,16 @@ import type {
   AgentEffectHandlerOutcome,
 } from '../executor'
 import { AgentEffectExecutorError, clientForAgentEffectHandler } from '../executor'
+import { runBackgroundGuard } from '@/lib/agent/background-guard'
+import {
+  backgroundNotResearchedFields,
+  loadReplacedArticle,
+  parseBackgroundNotResearched,
+  parseReplacedArticle,
+  replacedResearchFields,
+  type BackgroundNotResearched,
+  type ReplacedArticle,
+} from '@/lib/agent/research-result-notes'
 
 
 export { CONTENT_PIPELINE_OPERATIONS }
@@ -236,6 +262,8 @@ export interface ContentEffectCapabilities {
       explicitPosture?: ResearchPosture
       /** ENG-335 R4 — the model's widen token, if it sent one. Widens the window; never narrows it. */
       widenSearch?: WidenToken
+      /** ENG-890 follow-up — background parts researched into the same article; see `research-topic.ts`. */
+      backgroundTopics?: string[]
       client: SupabaseClient
       context: AgentEffectHandlerContext
     },
@@ -251,6 +279,9 @@ export interface ContentEffectCapabilities {
     searchFillTarget: number
     /** ENG-775 — how many operator-pasted sources the run cited, so the note counts them. */
     pinnedCount: number
+    /** ENG-890 follow-up (PR #1247 round 3) — background parts not in the article, and what it replaced. */
+    backgroundNotResearched?: BackgroundNotResearched[]
+    replacedArticle?: ReplacedArticle
     /**
      * ENG-176 U8 / ENG-568 — why this cited set cannot be called verified, when it cannot.
      *
@@ -283,6 +314,9 @@ export interface ContentEffectCapabilities {
       pinnedCount?: number
       /** ENG-176 U8 / ENG-568 — threaded from the `research` checkpoint; see its declaration. */
       unverifiedReason?: string
+      /** ENG-890 follow-up — threaded from the `research` checkpoint, exactly like `unverifiedReason`. */
+      backgroundNotResearched?: BackgroundNotResearched[]
+      replacedArticle?: ReplacedArticle
       client: SupabaseClient
       context: AgentEffectHandlerContext
     },
@@ -295,6 +329,8 @@ export interface ContentEffectCapabilities {
       searchFillTarget?: number
       pinnedCount?: number
       unverifiedReason?: string
+      backgroundNotResearched?: BackgroundNotResearched[]
+      replacedArticle?: ReplacedArticle
     }
     result: unknown
   }>
@@ -307,6 +343,14 @@ export interface ContentEffectCapabilities {
       context: AgentEffectHandlerContext
     },
   ) => Promise<{ checkpoint: { contentOutputId: string; newStatus: string }; result: unknown }>
+  /**
+   * ENG-892 — a rejection's reason teaches the workspace. Run AFTER the review's checkpoint is
+   * recorded, never inside it, and idempotent on the rejection (`recordRejectionLearning`'s key), so a
+   * lease expiry or a retry can neither hold the review nor count the rejection twice. Never throws.
+   */
+  learnFromRejection?: (
+    input: { contentOutputId: string; reason: string; client: SupabaseClient; context: AgentEffectHandlerContext },
+  ) => Promise<void>
   editCarouselImage: (
     input: {
       contentOutputId: string
@@ -670,25 +714,56 @@ function normalizeModality(args: Record<string, unknown>): string {
 async function resolveArticleIdForRun(
   context: AgentEffectHandlerContext,
   client: SupabaseClient,
-): Promise<{ articleNewsId: string; articleIdRescue: ArticleIdRescue | null }> {
-  const suppliedArticleId = stringArg(context.command.args, 'article_id')
+): Promise<{
+  articleNewsId: string
+  articleIdRescue: ArticleIdRescue | null
+  /** ENG-893 — an own-copy carousel's grounding, persisted only after the free validations. */
+  ownCopyPlan: OwnCopyPlan | null
+  /** ENG-893 — the operator's brief when the own-copy check already read it; prepare reuses it. */
+  operatorBrief: OperatorBriefLoaded | null
+}> {
+  const args = context.command.args
+  const suppliedArticleId = stringArg(args, 'article_id')
 
   // A turn-state read failure is retryable, never "no research ran". Swallowing it would turn a
   // rescuable typo into `article not found` and tell the model research never happened this turn —
   // the same false explanation the incident ended in.
-  let recordedArticleId: string | null = null
+  let turnResearch: TurnResearchState
   let blocked: ReturnType<typeof blockingUrls> = []
   try {
     const turnState = await loadAgentTurnState(client, context.task.id, context.workspaceId)
-    recordedArticleId = turnState.research.articleId ?? null
+    turnResearch = turnState.research
     blocked = blockingUrls(turnState.urls)
   } catch {
     throw new PrepareRunReadError('Agent turn state could not be read; retry the run')
   }
+  const recordedArticleId = turnResearch.articleId ?? null
   // ENG-714 — the pasted-link gate, on the path production chat actually runs. The inline executor
   // refused here; this handler never looked, so a piece could be written from another article while
   // the operator's link was an open question. Same words as the inline refusal, before any run row.
   if (blocked.length > 0) throw new Error(urlGateRefusal(blocked))
+
+  // ENG-893 — a carousel made from the operator's own copy is grounded on their draft, before (and
+  // instead of) the rescue below, whose conversation carry is how Aurum's retry became an IPO
+  // explainer. Reads only; the row is written after the free validations. The inline executor in
+  // `agent-tools.ts` makes the same calls.
+  const modality = normalizeModality(args)
+  const ownCopy = await decideOwnCopy(client, {
+    actorUserId: context.actorUserId,
+    workspaceId: context.workspaceId,
+    taskId: context.task.id,
+    conversationId: context.task.conversationId,
+    modality,
+    operatorCopy: modality === 'carousel' ? readOperatorCopy(args.operator_copy) : undefined,
+    opinionReframed: turnResearch.opinionReframed === true,
+    suppliedArticleId: suppliedArticleId || null,
+    latestResearchArticleId: latestVerifiedResearchArticleId(turnResearch),
+  })
+  if (ownCopy.kind === 'own_copy') {
+    return { articleNewsId: '', articleIdRescue: null, ownCopyPlan: ownCopy.plan, operatorBrief: ownCopy.operator }
+  }
+  // Review round 3, finding 3 — the own-copy check could not read: fail SOFT onto an article the rescue
+  // resolves (ENG-890's path); retried only when there is none, own copy being the only way.
 
   const resolution = await resolveArticleIdWithRescue({
     client,
@@ -706,8 +781,21 @@ async function resolveArticleIdForRun(
     },
   })
   if (resolution.outcome === 'read_error') throw new PrepareRunReadError(resolution.message)
-  if (resolution.outcome === 'unresolvable') throw new Error(resolution.message)
-  return { articleNewsId: resolution.articleId, articleIdRescue: resolution.rescue }
+  if (resolution.outcome === 'unresolvable') {
+    if (ownCopy.kind === 'read_error') throw new PrepareRunReadError(ownCopy.message)
+    // ENG-893 — they asked for their own copy and it could not be used: say exactly why.
+    throw new Error(ownCopyUnresolvedRefusal(ownCopy) ?? `${resolution.message}${ownCopyRefusalHint(ownCopy)}`)
+  }
+  // ENG-893 — this call's copy is not own copy, so it may never land on an EARLIER own-copy piece.
+  const fallbackRefusal = await ownCopyFallbackRefusal(client, ownCopy, resolution.articleId, context.actorUserId)
+  if (fallbackRefusal?.kind === 'read_error') throw new PrepareRunReadError(fallbackRefusal.message)
+  if (fallbackRefusal) throw new Error(fallbackRefusal.message)
+  return {
+    articleNewsId: resolution.articleId,
+    articleIdRescue: resolution.rescue,
+    ownCopyPlan: null,
+    operatorBrief: ownCopy.kind === 'not_own_copy' ? ownCopy.operator : null,
+  }
 }
 
 async function prepareInputFromArgs(
@@ -726,7 +814,7 @@ async function prepareInputFromArgs(
   const canQuery = typeof (client as { from?: unknown }).from === 'function'
   const article = canQuery
     ? await resolveArticleIdForRun(context, client)
-    : { articleNewsId: stringArg(args, 'article_id'), articleIdRescue: null }
+    : { articleNewsId: stringArg(args, 'article_id'), articleIdRescue: null, ownCopyPlan: null, operatorBrief: null }
   if (!lensId && canQuery) {
     lensId = await resolveGenerationLensId(client, context.workspaceId)
   }
@@ -740,6 +828,9 @@ async function prepareInputFromArgs(
   // ENG-343 — the craft direction, clamped at the WRITE seam. `readFormatIntent` clamps it again
   // on the way back out, because what lands in `runs.metadata` is client-writable from there on.
   const instructions = stringArg(args, 'instructions').slice(0, INTENT_BOUNDS.instructionsMaxChars)
+  // ENG-890 (RC2) — the operator's own draft, verbatim (carousel only). The SECOND producer is the
+  // legacy executor in `agent-tools.ts`; both build the intent the same way.
+  const operatorCopy = modality === 'carousel' ? readOperatorCopy(args.operator_copy) : undefined
   const targetWords = clampIntentInt(args.target_words, INTENT_BOUNDS.maxWords)
   // QA-022: a count stated only in prose ("5-slide carousel") still wins over the preset default.
   // ENG-609 — the brand end card, from the flag OR the words (see the chat executor).
@@ -765,8 +856,8 @@ async function prepareInputFromArgs(
     ? args.carousel_fidelity_mode
     : undefined
   const carouselStyleMismatchAcknowledged = args.acknowledge_style_count_mismatch === true
-  // ENG-757 — a real-photos ask (carousel only) renders on the layered path, the one that places
-  // the photo's own pixels; every other carousel keeps the AI whole-slide default.
+  // ENG-891 — every carousel is painted; a real-photos ask places the photo's own pixels in a
+  // painted PHOTO WINDOW (it used to render on the retired layered path).
   // ENG-856 — "no illustrations" rides a photo-placing policy (real_photos when none was named);
   // with illustrations_only it is refused as a contradiction.
   const { photoPolicy, noIllustrations } = modality === 'carousel'
@@ -868,6 +959,7 @@ async function prepareInputFromArgs(
       ...(photoPolicy ? { photoPolicy } : {}),
       ...(noIllustrations ? { noIllustrations } : {}),
       ...(operatorPhotos ? { operatorPhotos } : {}),
+      ...(operatorCopy ? { operatorCopy } : {}),
       ...(aspectRatio ? { aspectRatio } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
     }
@@ -939,12 +1031,23 @@ async function prepareInputFromArgs(
     language = resolved.language
   }
 
+  // ENG-893 — the own-copy grounding row, only now that every free validation has passed, so a
+  // refused call mints nothing; idempotent, so a retried prepare reuses the row it already made.
+  let articleNewsId = article.articleNewsId
+  if (article.ownCopyPlan) {
+    const persisted = await persistOwnCopyArticle(client, article.ownCopyPlan)
+    if (!persisted.ok) throw new PrepareRunReadError(persisted.message)
+    articleNewsId = persisted.articleNewsId
+  }
+
   return {
     publisherId: context.actorUserId,
     lensId,
     formatSpecId,
     formatIntent,
-    articleNewsId: article.articleNewsId,
+    articleNewsId,
+    // ENG-893 — read once by the own-copy check; prepare does not read it again.
+    ...(article.operatorBrief ? { operatorBrief: article.operatorBrief } : {}),
     clientWorkspaceId: context.workspaceId,
     conversationId: context.task.conversationId ?? undefined,
     // ENG-534 — the task-grained pointer from this turn to the piece it is about to make, stamped
@@ -1175,6 +1278,10 @@ export function createContentEffectHandlers(
           : undefined
         const widenArg = stringArg(context.command.args, 'widen_search')
         const widenSearch = widenArg in WIDEN_TOKEN_DAYS ? widenArg as WidenToken : undefined
+        // ENG-890 follow-up — the inline twin passes the same array; the engine cleans it.
+        const backgroundTopics = Array.isArray(context.command.args.background_topics)
+          ? context.command.args.background_topics.map(String)
+          : undefined
         return await runCheckpointed(context, {
           run: async () => await capabilities.research({
             topic,
@@ -1182,6 +1289,7 @@ export function createContentEffectHandlers(
             fromLibraryArticleId,
             explicitPosture,
             widenSearch,
+            ...(backgroundTopics ? { backgroundTopics } : {}),
             client,
             context,
           }),
@@ -1210,6 +1318,8 @@ export function createContentEffectHandlers(
           // durable runtime — the one that serves live chat — still told nobody that a piece cannot
           // be published. Optional on the way through for the same reason `recency` is: a checkpoint
           // written before the field existed must still persist its article rather than throw.
+          backgroundNotResearched: parseBackgroundNotResearched(research.backgroundNotResearched),
+          replacedArticle: parseReplacedArticle(research.replacedArticle),
           unverifiedReason: typeof research.unverifiedReason === 'string'
             && research.unverifiedReason.trim().length > 0
             ? research.unverifiedReason
@@ -1293,6 +1403,15 @@ export function createContentEffectHandlers(
       })
       await context.effects.markSucceeded(reviewed.checkpoint)
       await context.effects.finalize(reviewed.result)
+      const reason = stringArg(context.command.args, 'reason')
+      if (action === 'reject' && reason) {
+        await capabilities.learnFromRejection?.({
+          contentOutputId: stringArg(context.command.args, 'content_output_id'),
+          reason,
+          client,
+          context,
+        }).catch(() => undefined)
+      }
       return { state: 'succeeded', result: reviewed.result }
     },
   }
@@ -1420,7 +1539,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         // was the auto-approve threshold, which no longer exists. `carousel_copy` is ENG-197's.
         // ENG-859 — `hero_image` rides the main select: it is a long-standing column, not a
         // hand-applied one, so it cannot trip the missing-column trap described above.
-        .select('content, carousel_copy, review_status, hero_image, runs(status, news(title), format_specs(spec_name))')
+        // ENG-893 — `content_class` is long-standing (July), so it rides the main select too.
+        .select('content, carousel_copy, review_status, hero_image, content_class, runs(status, news(title), format_specs(spec_name))')
         .eq('id', input.contentOutputId)
         .eq('is_current', true)
         .single()
@@ -1550,6 +1670,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             ...coverPictureFields(outputRecord?.hero_image),
             ...(carouselStyleContract ? { carouselStyleContract } : {}),
             ...(qaSummary ? { carouselQa: qaSummary } : {}),
+            // ENG-893 — made from the operator's own copy; the SECOND producer is the inline executor.
+            ...ownCopyResultFields(outputRecord?.content_class, carouselCopy),
           },
         },
       }
@@ -1560,6 +1682,14 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         input.context.task.id,
         input.context.workspaceId,
       )
+      // ENG-893 — a research call that has STARTED backs nothing until it verifies: cleared, and saved,
+      // before any exit below (a refusal, a throw), so an earlier verified research this turn never
+      // backs the next draft. Only this field changes, and only when an earlier research had set it:
+      // URLs and the outcome are untouched until the read, and a turn with nothing to clear is not written.
+      if (turnState.research.latest?.articleId) {
+        recordLatestResearch(turnState.research, null)
+        await saveAgentTurnState(input.client, input.context.task.id, input.context.workspaceId, turnState)
+      }
       // ENG-573 — the asked-URL refusal and the per-operator rate limit, BEFORE any outbound fetch
       // and before the posture's two lens reads, which a refused call would only throw away. Live
       // chat runs THIS handler, and for six months only the inline twin carried these guards.
@@ -1586,6 +1716,29 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         }),
       })
       if (refusal) throw new Error(refusal)
+      // ENG-890 follow-up (PR #1247 review, round 2 finding 2, round 3 findings 4 and 12) — a background
+      // part is honoured only when the operator's own words asked for it; a part GPT-6 Sol filled in
+      // unasked is dropped, recorded, and reported in the result. Filler goes first, so a call with no
+      // real part reads nothing. A failed read of their words is retried, never read as "they did not
+      // ask" (ENG-893's rule).
+      const guard = await runBackgroundGuard(input.client, input.backgroundTopics, {
+        topic: input.topic,
+        taskId: input.context.task.id,
+        workspaceId: input.context.workspaceId,
+        conversationId: input.context.task.conversationId,
+        toolCallId: input.context.command.toolCallId,
+      })
+      if (guard.readFailed) {
+        throw new AgentEffectExecutorError(
+          'DATABASE_UNAVAILABLE',
+          503,
+          undefined,
+          "The operator's messages could not be read to check the background parts; retry.",
+        )
+      }
+      const backgroundTopics = guard.kept
+      // PR #1247 review, round 3 finding 14 — the article this turn's research made BEFORE this call.
+      const earlierArticleId = turnState.research.articleId ?? null
       const resolvedPosture = await resolveResearchPosture(
         input.client,
         input.context.workspaceId,
@@ -1621,6 +1774,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         serviceClient: input.client,
         sourceUrls: input.sourceUrls,
         fromLibraryArticleId: input.fromLibraryArticleId,
+        // ENG-890 follow-up — the durable twin of the inline producer's background parts.
+        ...(backgroundTopics.length ? { backgroundTopics } : {}),
         posture: researchPosture,
         deadlineAt: now.getTime() + researchDeadlineMs(),
         recency: {
@@ -1708,6 +1863,11 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       // branch above returns without a `news` row, so there is nothing to record and no rescue to
       // offer. Last successful research this turn wins (KD8).
       turnState.research.articleId = result.article.news_id
+      // ENG-893 — what THIS research found, for the own-copy support (never sticky).
+      recordLatestResearch(turnState.research, {
+        articleId: result.article.news_id,
+        verified: result.article.sources.length > 0 && !socialOnly,
+      })
       // ENG-335 — how far back this call actually looked, recorded monotonically for the turn.
       recordEffectiveWindow(turnState.recency, result.article.recency.effective_days)
       for (const url of result.article.pinned_urls) {
@@ -1719,6 +1879,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         input.context.workspaceId,
         turnState,
       )
+      const backgroundNotResearched = [...guard.notResearched, ...(result.article.background_not_researched ?? [])].slice(0, 10)
+      const replacedArticle = await loadReplacedArticle(input.client, earlierArticleId, result.article.news_id)
       // Best-effort and idempotent — the durable runtime replays this operation, and the key is
       // derived from the task plus the model's tool-call id so a replay lands on the existing row.
       await recordRecencyWidening(result.article.recency, {
@@ -1743,6 +1905,9 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         // ENG-775 — written here, read back in `persist_article`; declared on BOTH checkpoint schemas.
         pinnedCount: result.article.pinned_urls.length,
         ...(result.article.unverified_reason ? { unverifiedReason: result.article.unverified_reason } : {}),
+        // ENG-890 follow-up (PR #1247 round 3) — declared on BOTH checkpoints; `persist_article` reports them.
+        ...(backgroundNotResearched.length > 0 ? { backgroundNotResearched } : {}),
+        ...(replacedArticle ? { replacedArticle } : {}),
       }
     },
     async persistArticle(input) {
@@ -1766,6 +1931,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           ...(input.searchFillTarget === undefined ? {} : { searchFillTarget: input.searchFillTarget }),
           ...(input.pinnedCount === undefined ? {} : { pinnedCount: input.pinnedCount }),
           ...(input.unverifiedReason ? { unverifiedReason: input.unverifiedReason } : {}),
+          ...(input.backgroundNotResearched?.length ? { backgroundNotResearched: input.backgroundNotResearched } : {}),
+          ...(input.replacedArticle ? { replacedArticle: input.replacedArticle } : {}),
         },
         result: {
           success: true,
@@ -1801,6 +1968,10 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             // on the field could not fire. Named exactly as the inline path names it, because both
             // contract layers already admit it and the UI already reads it.
             ...(input.unverifiedReason ? { unverified_reason: input.unverifiedReason } : {}),
+            // ENG-890 follow-up (PR #1247 round 3) — DURABLE/INLINE PARITY: the same module the inline
+            // producer emits, so the model is told what the article does not cover and what it replaced.
+            ...backgroundNotResearchedFields(input.backgroundNotResearched),
+            ...replacedResearchFields(input.replacedArticle),
           },
         },
       }
@@ -1810,10 +1981,14 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       if (input.action === 'approve') {
         const { data: output, error } = await input.client
           .from('content_outputs')
-          .select('carousel_copy, hero_image')
+          .select('carousel_copy, hero_image, content_class')
           .eq('id', input.contentOutputId)
           .single()
         if (error) throw new Error(`Could not verify carousel QA before approval: ${error.message}`)
+        // ENG-893 — the same rule as the local executor: own copy with a claim no source backs is
+        // approved by a person, never by an unattended turn.
+        const ownCopyRefused = ownCopyApprovalRefusal((output as { content_class?: unknown } | null)?.content_class)
+        if (ownCopyRefused) throw new Error(ownCopyRefused)
         // ENG-859 — the same wait as the human review route: not while the pictures are coming.
         const picturesWait = articlePicturesRefusal(output?.hero_image, 'approve')
         if (picturesWait) throw new Error(picturesWait)
@@ -1854,6 +2029,17 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           },
         },
       }
+    },
+    async learnFromRejection(input) {
+      // Scoped to the effect's workspace (the piece is re-read under it); keyed on the rejection.
+      await recordRejectionLearning({
+        client: input.client,
+        workspaceId: input.context.workspaceId,
+        contentOutputId: input.contentOutputId,
+        createdBy: input.context.actorUserId,
+        rejectionReason: input.reason,
+        refreshSheet: false,
+      })
     },
     async editCarouselImage(input) {
       const edit = await queueCarouselSeedreamImageEdit({

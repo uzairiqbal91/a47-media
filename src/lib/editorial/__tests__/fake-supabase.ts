@@ -329,6 +329,7 @@ class FakeQuery implements PromiseLike<Result> {
   private readonly embeds: string[] = []
   private orderBy: { column: string; ascending: boolean }[] = []
   private limitTo: number | null = null
+  private rangeFrom = 0
 
   constructor(private readonly db: FakeSupabase, private readonly table: string) {}
 
@@ -431,6 +432,13 @@ class FakeQuery implements PromiseLike<Result> {
     return this
   }
 
+  /** PostgREST's inclusive `range(from, to)`, for readers that page. */
+  range(from: number, to: number) {
+    this.rangeFrom = from
+    this.limitTo = to - from + 1
+    return this
+  }
+
   private run(): Result {
     switch (this.op) {
       case 'insert':
@@ -450,6 +458,7 @@ class FakeQuery implements PromiseLike<Result> {
             return (av < bv ? -1 : 1) * (ascending ? 1 : -1)
           })
         }
+        if (this.rangeFrom > 0) rows = rows.slice(this.rangeFrom)
         if (this.limitTo !== null) rows = rows.slice(0, this.limitTo)
         return { data: rows, error: null }
       }

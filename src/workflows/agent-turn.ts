@@ -84,6 +84,8 @@ import type { PreferenceNapInput } from '@/lib/chat-preferences/types'
 import {
   createWorkflowToolAdapters,
   createPreviewWorkflowToolAdapters,
+  withRejectionLearning,
+  type AgentRejectionToLearn,
   type AskWorkflowOperator,
   type ExecuteLocalWorkflowTool,
   type PrepareWorkflowApproval,
@@ -722,7 +724,7 @@ async function runWorkflowAgentStream(
       },
       enabledTools: new Set(loaded.enabledTools),
       forbiddenTools,
-      executeLocalTool: executeLocalWorkflowToolFromStep,
+      executeLocalTool: executeLocalWorkflowToolThenLearn,
       sendEffectCommand: sendWorkflowEffectCommandFromStep,
       prepareApproval: async (approval) => await prepareWorkflowApprovalFromStep(loaded, approval),
       waitForSubmittedEffect: loaded.waitForSubmittedEffect,
@@ -973,6 +975,28 @@ async function executeLocalWorkflowToolFromStep(
   )
   await saveAgentTurnState(service, input.taskId, input.workspaceId, turnState)
   return result
+}
+
+/** ENG-892 — see `withRejectionLearning`: the review's step first, then learning in its own step. */
+const executeLocalWorkflowToolThenLearn = withRejectionLearning(
+  (input) => executeLocalWorkflowToolFromStep(input),
+  (rejection) => learnFromAgentRejectionFromStep(rejection),
+)
+
+async function learnFromAgentRejectionFromStep(rejection: AgentRejectionToLearn): Promise<void> {
+  'use step'
+  const { recordRejectionLearning } = await import('@/lib/learning/record-rejection')
+  const service = await createServiceClient()
+  // Never throws. The sheet rebuild (one more model call) is left to the next panel action or
+  // HTTP-path capture.
+  await recordRejectionLearning({
+    client: service,
+    workspaceId: rejection.workspaceId,
+    contentOutputId: rejection.contentOutputId,
+    createdBy: rejection.actorUserId,
+    rejectionReason: rejection.reason,
+    refreshSheet: false,
+  })
 }
 
 async function sendWorkflowEffectCommandFromStep(
@@ -1409,7 +1433,7 @@ export function createProductionAgentRuntime(): ProductionAgentRuntime {
       acquireComputeSlotFromStep(taskId, claimOwner, leaseSeconds),
     releaseComputeSlot: (taskId, claimOwner) =>
       releaseComputeSlotFromStep(taskId, claimOwner),
-    executeLocalTool: (input) => executeLocalWorkflowToolFromStep(input),
+    executeLocalTool: (input) => executeLocalWorkflowToolThenLearn(input),
     sendEffectCommand: (input) => sendWorkflowEffectCommandFromStep(input),
     prepareApproval: async (input) => {
       throw new Error(`prepareApproval requires loaded task context for ${input.toolName}`)

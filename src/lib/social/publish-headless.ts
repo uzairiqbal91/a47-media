@@ -111,6 +111,7 @@ import {
 import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesRefusal } from '@/lib/content/article-pictures-state'
 import { checkClaims } from '@/lib/content/claim-check'
 import { resolveArticleBody } from '@/lib/content/article-body'
+import { GRAPHIC_SPEC_NAME } from '@/lib/content/format-intent'
 
 export const PLATFORM_NAMES: Record<string, string> = {
   youtube: 'YouTube',
@@ -154,6 +155,11 @@ export type PublishRefusalCode =
   | 'qa_gate'
   /** ENG-615 — an unattended routine publish of a carousel with a template-fallback slide; held for a human. */
   | 'template_fallback_review'
+  /**
+   * ENG-893 — an unattended routine publish of the client's own copy while a claim in it no source
+   * supports is flagged and no person has approved it. Not broken — waiting.
+   */
+  | 'claims_review'
   /** ENG-859 — an article whose cover / in-body pictures are still being made. Not broken — waiting. */
   | 'pictures_pending'
   | 'not_postable'
@@ -320,6 +326,19 @@ export interface PreparedPublish {
 
 export type PreparePublishResult = PreparedPublish | PublishHeadlessFailure
 
+/**
+ * ENG-889 — the painted-slide review codes that hold an unattended routine publish for a person,
+ * beside `html_fallback` and `text_outside_safe_area`. First match decides the sentence.
+ */
+const PAINTED_SLIDE_PUBLISH_HOLDS: ReadonlyArray<{ code: string; message: string }> = [
+  { code: 'painted_person_without_source', message: 'One slide was painted as a photo of a person with no real photo behind it — have a look before it publishes.' },
+  { code: 'painted_artwork_reads_as_photo', message: 'One slide was meant to be painted artwork, not a photo, but it looks like a real photograph — have a look before it publishes.' },
+  { code: 'painted_text_mismatch', message: 'The words painted on one slide do not match its copy — have a look before it publishes.' },
+  { code: 'style_text_only_slide', message: 'One slide came out as text only where the style shows a picture — have a look before it publishes.' },
+  { code: 'word_check_unavailable', message: 'The words painted on one slide could not be checked against its copy — have a look before it publishes.' },
+  { code: 'painted_text_cut_at_edge', message: 'Words painted on one slide run off its edge — have a look before it publishes.' },
+]
+
 const VIDEO_POST_TYPES: ReadonlySet<string> = new Set(['video', 'reel', 'video_tweet'])
 
 const IMAGE_POST_TYPES: ReadonlySet<string> = new Set([
@@ -421,6 +440,30 @@ export async function preparePublish(
     )
   }
 
+  // ─── ENG-893 — the client's own copy, with a claim no source supports ───
+  // The routine never approves it (`stampApprovalFromPlan` refuses), so without this the slot would
+  // meet the approval gate below and tell the client their piece was refused when nobody refused it.
+  // It is HELD for a person instead. Once a person has approved it in the workspace (the agent and
+  // the v1 API are refused that approval) it goes out like any approved piece, and a piece a person REJECTED still
+  // fails the approval gate below as refused; an operator publishing it from the workspace is not
+  // gated here — they are acting on the piece in front of them.
+  //
+  // A REGULATED client is not held here: its person is the compliance gate's independent approver,
+  // and `review_status` never becomes `approved` there, so this hold would strand the piece and block
+  // the very compliance request that is its approval. The compliance chokepoint below decides it.
+  if (
+    input.reason.kind === 'daily_routine'
+    && output.content_class === 'own_copy_unsupported'
+    && !['approved', 'published', 'rejected'].includes(output.review_status ?? '')
+    && !(gatedWorkspaceId && await isRegulatedWorkspace(service, gatedWorkspaceId))
+  ) {
+    const message = 'This piece is your own copy, and some of its claims could not be backed by a source — have a look and approve it before it publishes.'
+    return refuse('claims_review', 'approval', message, {
+      status: 409,
+      body: { error: message, code: 'claims_review' },
+    })
+  }
+
   // ─── The editorial approval gate ───
   // Client-workspace content only, keyed on server state.
   //
@@ -509,6 +552,19 @@ export async function preparePublish(
         return refuse('template_fallback_review', 'carousel_qa', message, {
           status: 409,
           body: { error: message, code: 'template_fallback_review', reasons: qa.reasonCodes },
+        })
+      }
+      // ENG-889 — a painted slide that may show a fake photo of a real person, whose words are not
+      // the copy after its repaint, or that came out text-only where the style shows a picture:
+      // an unattended publish must not be the first pair of eyes on any of them. Carousels only: a
+      // single-image Graphic keeps ENG-708's behaviour, where its word codes are review notes.
+      const paintedReview = formatSpec?.spec_name === GRAPHIC_SPEC_NAME
+        ? undefined
+        : PAINTED_SLIDE_PUBLISH_HOLDS.find((hold) => qa.reasonCodes.includes(hold.code))
+      if (paintedReview) {
+        return refuse('template_fallback_review', 'carousel_qa', paintedReview.message, {
+          status: 409,
+          body: { error: paintedReview.message, code: 'template_fallback_review', reasons: qa.reasonCodes },
         })
       }
     }

@@ -99,6 +99,38 @@ describe('checkGeneratedFigure', () => {
     expect(result).toMatchObject({ status: 'unavailable', reason: expect.stringContaining('no time left') })
   })
 
+  describe('ENG-889 — only a figure that could be read as ONE specific person is refused', () => {
+    it('keeps an icon, a crowd or a distant worker, naming it on the record', async () => {
+      // Prod refusals that could never pass for a named person (n=5, n=29).
+      for (const what of ['user profile icon silhouette', 'stylized user avatar icons', 'crowd of commuters on a platform']) {
+        const vision = vi.fn().mockResolvedValue(reply(`{"figure_present": true, "reads_as_individual": false, "what": "${what}", "confidence": 0.85}`))
+        await expect(checkGeneratedFigure(image, { vision })).resolves.toEqual({ status: 'clear', confidence: 0.85, incidentalFigure: what })
+      }
+    })
+
+    it('still refuses a single foregrounded figure — faceless or not — as the ENG-720 podium silhouette was', async () => {
+      const vision = vi.fn().mockResolvedValue(reply('{"figure_present": true, "reads_as_individual": true, "what": "faceless man in a suit at a podium", "confidence": 0.9}'))
+      await expect(checkGeneratedFigure(image, { vision })).resolves.toEqual({ status: 'figure', what: 'faceless man in a suit at a podium', confidence: 0.9 })
+    })
+
+    it('a figure with no readable individual answer is refused — only an explicit "no" lets it through', async () => {
+      for (const answer of ['', ', "reads_as_individual": null', ', "reads_as_individual": "maybe"']) {
+        const vision = vi.fn().mockResolvedValue(reply(`{"figure_present": true${answer}, "what": "man at desk", "confidence": 0.7}`))
+        await expect(checkGeneratedFigure(image, { vision })).resolves.toMatchObject({ status: 'figure', what: 'man at desk' })
+      }
+      const stringNo = vi.fn().mockResolvedValue(reply('{"figure_present": true, "reads_as_individual": "false", "what": "people icons", "confidence": 0.7}'))
+      await expect(checkGeneratedFigure(image, { vision: stringNo })).resolves.toMatchObject({ status: 'clear', incidentalFigure: 'people icons' })
+    })
+
+    it('asks the model the individual question in its reply shape', async () => {
+      const vision = vi.fn().mockResolvedValue(reply('{"figure_present": false, "reads_as_individual": false, "what": "none", "confidence": 0.9}'))
+      await checkGeneratedFigure(image, { vision })
+      const [system] = vision.mock.calls[0] as [string]
+      expect(system).toContain('"reads_as_individual"')
+      expect(system).toContain('ONE SPECIFIC individual')
+    })
+  })
+
   it('a provider that throws is "unavailable", never a throw', async () => {
     const vision = vi.fn().mockRejectedValue(new Error('timeout'))
     await expect(checkGeneratedFigure(image, { vision })).resolves.toEqual({ status: 'unavailable', reason: 'timeout' })

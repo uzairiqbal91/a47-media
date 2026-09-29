@@ -111,6 +111,15 @@ export const agentTaskEventMetadataSchema = z.strictObject({
     // Present when the token was CLAMPED (reduced, not dropped) — Andre's one-week rule.
     clampedTo: z.enum(WIDEN_TOKENS).optional(),
   }).optional(),
+  /**
+   * ENG-890 follow-up (PR #1247 review, finding 2) — `research_background_ignored`: the server dropped
+   * `background_topics` parts the operator's own words never asked for. A count and a closed reason
+   * only — no part text (model-written, about the client's topic) and no operator text.
+   */
+  backgroundIgnored: z.strictObject({
+    count: z.number().int().min(1).max(20),
+    reason: z.enum(['not_asked', 'unverifiable']),
+  }).optional(),
   /** 1-based, per tool, within the turn — how many blind retries the model actually burned. */
   attempt: z.number().int().min(1).max(100).optional(),
   /** The arguments were not valid JSON, so no field list exists to record. */

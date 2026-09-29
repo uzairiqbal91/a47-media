@@ -153,6 +153,37 @@ describe('checkClaims', () => {
     expect(judgeMock).not.toHaveBeenCalled()
   })
 
+  it('ENG-893 — own copy that carries sources is judged against them like a factual piece; an adverse verdict holds it', async () => {
+    judgeMock.mockResolvedValue(UNSUPPORTED)
+    const held = await checkClaims({ body: 'The hospital paid a $4 million settlement.', sources: NYPOST_SOURCES, contentClass: 'own_copy' })
+    expect(held.ok).toBe(false)
+    // Held for the same human override a factual piece gets — nothing is removed.
+    expect(held.overridable).toBe(true)
+    expect(judgeMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('ENG-893 review round 3, finding 4 — approved own_copy_unsupported publishes: the judge runs and is recorded, never blocks', async () => {
+    for (const judged of [UNSUPPORTED, CLOSED]) {
+      judgeMock.mockReset()
+      warnSpy.mockClear()
+      judgeMock.mockResolvedValue(judged)
+      const r = await checkClaims({ body: 'The hospital paid a $4 million settlement.', sources: NYPOST_SOURCES, contentClass: 'own_copy_unsupported', outputId: 'out-1' })
+      expect(r.ok).toBe(true)
+      expect(judgeMock).toHaveBeenCalledTimes(1)
+      // The verdict is recorded for the audit, under its own label — never as a block.
+      expect(r.diagnostics).toMatchObject({ verdict: 'unsupported', judgeFailed: judged.failed })
+      expect(blockedLine()).toBeUndefined()
+      const recorded = (warnSpy.mock.calls as unknown as unknown[][]).find((call) => String(call[0]).startsWith('[claim-check] recorded, not blocked'))
+      expect(recorded?.[1]).toMatchObject({ outputId: 'out-1', contentClass: 'own_copy_unsupported', verdict: 'unsupported' })
+    }
+  })
+
+  it('ENG-893 — own copy with no sources has nothing to judge against: never called, never held', async () => {
+    const r = await checkClaims({ body: 'Our own take on listings.', sources: [], contentClass: 'own_copy_unsupported' })
+    expect(r.ok).toBe(true)
+    expect(judgeMock).not.toHaveBeenCalled()
+  })
+
   it('kill switch disabled → no-op (returns ok), judge never called', async () => {
     process.env.CLAIM_CHECK_ENABLED = 'false'
     const r = await checkClaims({ body: 'body', sources: NYPOST_SOURCES, contentClass: 'factual' })

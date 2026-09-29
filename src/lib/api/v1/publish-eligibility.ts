@@ -14,7 +14,7 @@ import {
   readCarouselQaFromCarouselCopy,
 } from '@/lib/content/carousel-qa-snapshot'
 import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesPending } from '@/lib/content/article-pictures-state'
-import type { ContentClass } from '@/lib/content/content-class'
+import { isContentClass, type ContentClass } from '@/lib/content/content-class'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { blockedByCancelledPlanItem } from '@/lib/editorial/sweep/approve-from-plan'
 import { blockedByApprovalGate } from '@/lib/social/verify-ownership'
@@ -140,8 +140,8 @@ async function loadRow(supabase: ServiceClient, id: string): Promise<Eligibility
 }
 
 function contentClassOf(value: string | null): ContentClass | null {
-  if (value === 'creative' || value === 'factual' || value === 'factual_unverified') return value
-  return null
+  // ENG-893 — every stored class, from the one list; an unknown string is still NULL (fail closed).
+  return isContentClass(value) ? value : null
 }
 
 async function loadPieceStatus(supabase: ServiceClient, contentOutputId: string): Promise<string | null> {

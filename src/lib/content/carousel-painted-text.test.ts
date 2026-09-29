@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
   auditPaintedText,
+  brandJudgeAllowedText,
+  brandTextTokens,
   brandTokensFor,
   chooseCarouselCropWindow,
   collectPaintedWords,
+  isBrandText,
   paintedTextSafeArea,
+  placeholderWordsIn,
   shiftPaintedWords,
   type PaintedWordBox,
 } from '@/lib/content/carousel-painted-text'
@@ -257,5 +261,49 @@ describe('brandTokensFor', () => {
     expect([...brandTokensFor('Berita KS')].sort()).toEqual(['berita', 'beritaks', 'ks'])
     expect(brandTokensFor(undefined).size).toBe(0)
     expect(brandTokensFor('A').size).toBe(0)
+  })
+})
+
+describe('ENG-889 — placeholder words painted on a label', () => {
+  it('finds "HEADLINE" on a pill, and a two-word placeholder, that the copy does not contain', () => {
+    expect(placeholderWordsIn(['HEADLINE', 'Etihad', 'Rail', 'opens'], ['Etihad Rail opens'])).toEqual(['headline'])
+    expect(placeholderWordsIn(['Text', 'here', 'Lorem', 'ipsum'], ['Etihad Rail opens'])).toEqual(['lorem', 'ipsum', 'text here'])
+  })
+
+  it('a word the copy itself uses is not a placeholder', () => {
+    expect(placeholderWordsIn(['Title', 'race', 'heats', 'up'], ['Title race heats up'])).toEqual([])
+    expect(placeholderWordsIn([], ['Etihad Rail opens'])).toEqual([])
+  })
+
+  it.each([
+    ['The Label', ['THE', 'LABEL', 'Etihad', 'Rail', 'opens'], 'label'],
+    ['Headline Media', ['HEADLINE', 'MEDIA', 'Etihad', 'Rail', 'opens'], 'headline'],
+  ])('the brand "%s" painting its own name is not a placeholder', (brandName, painted, word) => {
+    expect(placeholderWordsIn(painted, ['Etihad Rail opens'])).toEqual([word])
+    expect(placeholderWordsIn(painted, ['Etihad Rail opens'], brandTextTokens({ brandName }))).toEqual([])
+  })
+})
+
+describe('ENG-889 — the brand\'s own text', () => {
+  it('"A47 Media" painting "A47", "@a47media" or its whole name is brand text; another name is not', () => {
+    const tokens = brandTextTokens({ brandName: 'A47 Media' })
+    expect(isBrandText('A47', tokens)).toBe(true)
+    expect(isBrandText('@a47media', tokens)).toBe(true)
+    expect(isBrandText('A47 MEDIA', tokens)).toBe(true)
+    expect(isBrandText('Paramount', tokens)).toBe(false)
+    expect(isBrandText('A47 Paramount', tokens)).toBe(false)
+    expect(brandJudgeAllowedText('A47 Media')).toEqual(['A47 Media', '@a47media'])
+  })
+
+  it('word by word, never a substring: "The Label" does not make another masthead brand text', () => {
+    const tokens = brandTextTokens({ brandName: 'The Label' })
+    expect(isBrandText('THE LABEL', tokens)).toBe(true)
+    expect(isBrandText('THE WALL STREET JOURNAL', tokens)).toBe(false)
+  })
+
+  it('the workspace logo\'s wordmark joins the brand text', () => {
+    const tokens = brandTextTokens({ brandName: 'A47', logoWords: ['A47', 'NEWSROOM'] })
+    expect(isBrandText('Newsroom', tokens)).toBe(true)
+    expect(isBrandText('A47 NEWSROOM', tokens)).toBe(true)
   })
 })

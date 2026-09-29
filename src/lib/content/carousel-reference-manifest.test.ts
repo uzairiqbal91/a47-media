@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { fitLogoInBoxPx, fitLogoInNormalizedBox } from '@/lib/content/carousel-safe-areas'
 import type { CarouselRenderInput } from '@/lib/content/carousel-render-contract'
 
 const loadStyleUrlsMock = vi.fn()
@@ -13,8 +14,11 @@ vi.mock('@/lib/content/carousel-style-profile', async (orig) => {
 
 import {
   buildCarouselReferenceManifests,
+  buildRawCarouselReferenceManifests,
   carouselBrandIsolationReasonCodes,
+  fitStyleMarksToLogo,
   sanitizeCarouselReferenceManifest,
+  withStyleLogoPlacement,
 } from '@/lib/content/carousel-reference-manifest'
 
 const input: CarouselRenderInput = {
@@ -485,5 +489,117 @@ describe('every slide anchors on the attachment, not just the first', () => {
     })
     // Only the index-0 slide anchors, as before — this branch is untouched.
     expect(layoutUrls(manifests)).toEqual(['BRAND-1', undefined, undefined])
+  })
+})
+
+/**
+ * Staging, 29 Sep (Torchlight 10, Design 3) — the workspace logo was painted large and centred on
+ * every slide; the set shows a small masthead on its cover only.
+ */
+describe('the painted logo follows each slide\'s own STYLE reference', () => {
+  const LOGO = 'https://storage.example/torch.png'
+  const masthead = { box: { x: 0.339, y: 0.645, width: 0.315, height: 0.055 }, confidence: 0.95 }
+  const layout = (logoSlot?: typeof masthead) => ({ source: 'reconciled_component_analysis', confidence: 0.9, warnings: [], ...(logoSlot ? { logoSlot } : {}) })
+  const deck = (layouts: Array<ReturnType<typeof layout> | undefined>, theme: Record<string, unknown> = { brandMarkUrl: LOGO }) => ({
+    ...input,
+    theme: { ...input.theme, ...theme },
+    styleProfile: {
+      referenceKind: 'reference_set',
+      referenceSequence: layouts.map((entry, index) => ({ position: index + 1, archetypeId: 'a', slideClass: index === 0 ? 'cover' : 'content', ...(entry ? { layout: entry } : {}) })),
+    },
+    slides: layouts.map((_, index) => ({ ...input.slides[0], position: index + 1, kind: index === 0 ? 'cover' : 'body', resolvedImageUrl: undefined })),
+  }) as unknown as CarouselRenderInput
+  const styles = (count: number) => Array.from({ length: count }, (_, index) => ({ url: `https://storage.example/style-${index + 1}.png` }))
+  const placed = (target: CarouselRenderInput, count: number) =>
+    withStyleLogoPlacement(buildRawCarouselReferenceManifests({ input: target, styleReferences: styles(count) }), target)
+
+  it('the cover shows a masthead and the middle slides none: the cover keeps the LOGO there, the others carry none', () => {
+    const [cover, second, third] = placed(deck([layout(masthead), layout(), layout()]), 3)
+    expect(cover.logo).toEqual({ placement: 'style_mark', box: masthead.box })
+    expect(cover.entries.map((entry) => entry.role)).toEqual(['style', 'logo'])
+    for (const slide of [second, third]) {
+      expect(slide.logo).toEqual({ placement: 'none' })
+      expect(slide.entries.map((entry) => entry.role)).toEqual(['style'])
+      expect(carouselBrandIsolationReasonCodes(slide)).toEqual(['template_branding_review_required', 'workspace_logo_omitted_by_style'])
+      expect(sanitizeCarouselReferenceManifest(slide)).toMatchObject({ logo_placement: 'none' })
+    }
+    expect(carouselBrandIsolationReasonCodes(cover)).toEqual(['template_branding_review_required', 'workspace_logo_fidelity_review_required'])
+  })
+
+  it('review round 1 — decided per piece: a mark only on a reference this piece does not use never takes the logo off every slide', () => {
+    // An 8-reference set with its only mark on reference 4; a 3-slide piece is painted from 1, 2 and 3.
+    const set = deck([layout(), layout(), layout(), layout(masthead), layout(), layout(), layout(), layout()])
+    const threeSlides = { ...set, slides: set.slides.slice(0, 3) } as CarouselRenderInput
+    const manifests = withStyleLogoPlacement(buildRawCarouselReferenceManifests({ input: threeSlides, styleReferences: styles(3) }), threeSlides)
+    expect(manifests.map((manifest) => manifest.logo?.placement)).toEqual(['corner', 'corner', 'corner'])
+    expect(manifests.every((manifest) => manifest.entries.some((entry) => entry.role === 'logo'))).toBe(true)
+    // Never zero logos: whenever the piece's references show a mark, the slide on that reference keeps it.
+    for (const piece of [placed(deck([layout(), layout(masthead), layout()]), 3), placed(deck([layout(masthead), layout()]), 2)]) {
+      expect(piece.filter((manifest) => manifest.entries.some((entry) => entry.role === 'logo')).length).toBeGreaterThan(0)
+    }
+  })
+
+  it('a set that shows no mark anywhere keeps the LOGO on every slide as a small corner mark', () => {
+    for (const slide of placed(deck([layout(), layout()]), 2)) {
+      expect(slide.logo).toEqual({ placement: 'corner', box: { x: 0.82, y: 0.04, width: 0.14, height: 0.12 } })
+      expect(slide.entries.map((entry) => entry.role)).toContain('logo')
+    }
+  })
+
+  it('leaves alone a stamped logo (the brand placed it, ENG-803), a brand with no mark, and a set measured with no layouts', () => {
+    const stamped = placed(deck([layout(masthead), layout()], { brandMarkUrl: LOGO, logoPlacement: { position: 'top-left', size: 'small' } }), 2)
+    expect(stamped.every((slide) => slide.logoStamped && !slide.logo)).toBe(true)
+    const noMark = placed(deck([layout(masthead), layout()], { brandMarkUrl: undefined }), 2)
+    expect(noMark.every((slide) => !slide.logo && !slide.entries.some((entry) => entry.role === 'logo'))).toBe(true)
+    const unmeasured = deck([undefined, undefined])
+    const raw = buildRawCarouselReferenceManifests({ input: unmeasured, styleReferences: styles(2) })
+    expect(withStyleLogoPlacement(raw, unmeasured)).toEqual(raw)
+    // One reference of a marked set was never measured: its slide keeps the logo as before.
+    const [, partly] = placed(deck([layout(masthead), undefined]), 2)
+    expect(partly.logo).toBeUndefined()
+    expect(partly.entries.map((entry) => entry.role)).toContain('logo')
+  })
+})
+
+describe('ENG-891 (staging run 51373c39) — the brand\'s mark fitted into a masthead slot at its own proportions', () => {
+  const slide = { width: 1080, height: 1350 }
+  // Design 3's masthead: 0.316 x 0.062 of the slide, 341 x 84 px, centred.
+  const masthead = { x: 0.342, y: 0.646, width: 0.316, height: 0.062 }
+  const px = (box: { x: number; y: number; width: number; height: number }) => ({ x: Math.round(box.x * 1080), y: Math.round(box.y * 1350), w: Math.round(box.width * 1080), h: Math.round(box.height * 1350) })
+
+  it('a stacked (tall) mark is set to the slot\'s HEIGHT, never its width, centred in the slot as the stamp centres it', () => {
+    const fitted = fitLogoInNormalizedBox(masthead, 0.8, slide)
+    expect(px(fitted)).toMatchObject({ h: 84, w: 67 })
+    expect(fitted.y).toBeCloseTo(masthead.y, 3)
+    expect(fitted.x + fitted.width / 2).toBeCloseTo(masthead.x + masthead.width / 2, 2)
+  })
+
+  it('a wide wordmark is set to the slot\'s width, centred in its height; an unreadable aspect leaves the slot', () => {
+    const wide = fitLogoInNormalizedBox(masthead, 8, slide)
+    expect(px(wide)).toMatchObject({ w: 341, h: 43 })
+    expect(wide.y + wide.height / 2).toBeCloseTo(masthead.y + masthead.height / 2, 2)
+    expect(fitLogoInNormalizedBox(masthead, 0, slide)).toEqual(masthead)
+  })
+
+  it('review, round 1 — ONE fit: the painted slot is exactly where the stamp and the template put the same mark', () => {
+    const slot = { left: Math.round(masthead.x * 1080), top: Math.round(masthead.y * 1350), width: Math.round(masthead.width * 1080), height: Math.round(masthead.height * 1350) }
+    for (const aspect of [0.5, 1.116, 3, 12]) {
+      const stamped = fitLogoInBoxPx(slot, aspect)
+      const painted = fitLogoInNormalizedBox(masthead, aspect, slide)
+      expect(Math.abs(Math.round(painted.x * 1080) - stamped.left)).toBeLessThanOrEqual(1)
+      expect(Math.abs(Math.round(painted.width * 1080) - stamped.width)).toBeLessThanOrEqual(1)
+      expect(Math.abs(Math.round(painted.height * 1350) - stamped.height)).toBeLessThanOrEqual(1)
+    }
+  })
+
+  it('fits only style-mark placements', () => {
+    const manifests = [
+      { version: 1 as const, slidePosition: 1, entries: [], logo: { placement: 'style_mark' as const, box: masthead } },
+      { version: 1 as const, slidePosition: 2, entries: [], logo: { placement: 'corner' as const, box: masthead } },
+      { version: 1 as const, slidePosition: 3, entries: [], logo: { placement: 'none' as const } },
+    ]
+    const fitted = fitStyleMarksToLogo(manifests, 0.8, slide)
+    expect(fitted[0].logo).toEqual({ placement: 'style_mark', box: fitLogoInNormalizedBox(masthead, 0.8, slide) })
+    expect(fitted.slice(1)).toEqual(manifests.slice(1))
   })
 })

@@ -54,6 +54,7 @@ import { describeStyleReference } from './describe-style-reference'
 import type { CarouselAiImageModel } from '@/lib/content/carousel-ai-models'
 import {
   GRAPHIC_MODEL_SELECTED_CEILING_MS,
+  MAX_REFERENCE_BYTES,
   MIN_LADDER_RUNG_MS,
   namedFallbackReserveMs,
   type GraphicModel,
@@ -97,6 +98,8 @@ export interface GraphicImageResult {
     styleDescribed?: boolean
     /** The describer was asked and could not answer; the image travelled undescribed, as before. */
     styleDescriptionFailed?: true
+    /** A shared (prewarmed) preparation this call joined was dropped; this entry is its own attempt. */
+    retriedAfterSharedDrop?: true
   }>
   /**
    * ENG-806 — where the ladder's time went: each rung it reached, in order, with its wall time
@@ -146,6 +149,14 @@ export interface GenerateGraphicImageOptions {
    * carousel path has the problem it solves. Left off, behaviour is exactly as before.
    */
   describeStyleReferences?: boolean
+  /**
+   * Appended AFTER the style descriptions ({@link describeStyleReferences}), so it has the last word
+   * over them. A described STYLE reference ends "take only the palette, typography, composition and
+   * treatment above", and on a slide that must not look like its reference's photograph (staging,
+   * 29 Sep: a painted "artwork" slide came out as a photoreal train interior after its description
+   * named a photographic treatment) the caller needs to say so after it. Absent: the prompt is as before.
+   */
+  closingNote?: string
   /**
    * ENG-863 — hand every `content` reference (the story picture) to the model as a JPEG no longer
    * than this on its long edge. Opt-in: the painted carousel's slides measured the same look and no
@@ -209,14 +220,18 @@ const DEFAULT_BUDGET_MS = 150_000
  *  is reserved (`FALLBACK_RUNG_RESERVE_MS`, `graphic-ladder-limits.ts`): the two are the same
  *  number today, and raising one must not silently retune the other. */
 const MAX_FALLBACK_RUNG_MS = 45_000
-/** Per-reference byte ceiling. GPT Image 2 rejects references above ~4.5MB; downscale rather than drop. */
-const MAX_REFERENCE_BYTES = 4_000_000
 
 /** Hard cap on how many references we will fetch. Four is GPT Image 2's practical limit. */
 export const MAX_REFERENCES = 4
 
 /** Bound on a single reference fetch — these are our own storage URLs, but nothing is unbounded. */
 const REFERENCE_FETCH_TIMEOUT_MS = 15_000
+/**
+ * A call that joined a shared preparation which was dropped waits this long before its own attempt:
+ * a failure seen right after an upload can be a short window, and an attempt made at once can land
+ * in it too (on 29 Sep the one slide that loaded the anchor was the one that fetched it later).
+ */
+const SHARED_DROP_RETRY_DELAY_MS = 1_500
 
 /**
  * Bring one reference under the provider byte ceiling, preserving its format where it can.
@@ -296,6 +311,7 @@ async function prepareReference(
   try {
     const res = await safeFetch(url, { signal: AbortSignal.timeout(REFERENCE_FETCH_TIMEOUT_MS) })
     if (!res.ok) {
+      console.warn('[generate-graphic-image] reference fetch refused', { host, label, status: res.status })
       return { trace: { index, label, host, status: 'dropped', reason: 'fetch_failed' } }
     }
     // Annotated: sharp hands back `Buffer<ArrayBufferLike>` and the inferred type here would be
@@ -379,12 +395,16 @@ async function prepareReference(
       trace: { index, label, host, status: 'loaded', ...faces, ...styleDescription, ...(contentFit ? { contentFit } : {}) },
       ...(styleSummary ? { styleSummary } : {}),
     }
-  } catch {
+  } catch (error) {
+    // Every step above lands here (the fetch, its timeout, resizing, describing, masking): the log
+    // says which, since the trace only records that the reference was dropped.
+    console.warn('[generate-graphic-image] reference dropped', { host, label, error: error instanceof Error ? error.message : String(error) })
     return { trace: { index, label, host, status: 'dropped', reason: 'fetch_failed' } }
   }
 }
 
-type PreparedReference = Awaited<ReturnType<typeof prepareReference>>
+/** ENG-891 — exported so a caller can hand the ladder a reference it prepared itself (the photo window's pre-keyed STYLE). */
+export type PreparedReference = Awaited<ReturnType<typeof prepareReference>>
 
 /** The only thing a label changes about preparation: a style/layout reference is face-masked, and
  *  described when asked. Every other label (content, logo, none) is prepared the same way. */
@@ -417,7 +437,10 @@ function preparedCleanly(prepared: PreparedReference): boolean {
  *  - Failure semantics. Preparation never throws. A preparation that already FAILED (dropped, or its
  *    face scan or description failed) when a consumer arrives is not taken: the consumer prepares
  *    it itself, exactly as it did before this existed — so an early failure is invisible. One still
- *    running is joined: that is the consumer's single attempt, started earlier.
+ *    running is joined, and a joined one that ends DROPPED is prepared once more by each consumer
+ *    that joined it: every consumer that joined shares the one failure, and before this existed each
+ *    had an attempt of its own. (Staging, 29 Sep: the deck anchor's one prewarm fetch, made right
+ *    after its upload, failed, and four of five slides that joined it painted without the anchor.)
  *  - Budgets. A consumer waits on a taken preparation inside its ladder's own deadline, as it waited
  *    on its own; the prewarm itself spends no render budget and is never awaited by the render.
  */
@@ -517,8 +540,13 @@ async function inlineReferences(
       const fitsContent = labels[index] === 'content' && Boolean(contentMaxEdgePx)
       const warmed = fitsContent ? undefined : prewarm?.take(url, labels[index], describeStyle)
       if (!warmed) return prepareReference(url, index, labels[index], host(url), describeStyle, contentMaxEdgePx)
-      const reference = await warmed
-      return { ...reference, trace: { ...reference.trace, index, label: labels[index] } }
+      const joined = await warmed
+      if (joined.trace.status !== 'dropped') return { ...joined, trace: { ...joined.trace, index, label: labels[index] } }
+      // A shared preparation that was dropped was never THIS call's own attempt: it makes one, a
+      // moment later (still inside the rung's reference deadline).
+      await new Promise((resolve) => setTimeout(resolve, SHARED_DROP_RETRY_DELAY_MS))
+      const own = await prepareReference(url, index, labels[index], host(url), describeStyle, contentMaxEdgePx)
+      return { ...own, trace: { ...own.trace, index, label: labels[index], retriedAfterSharedDrop: true as const } }
     }),
   )
   const out: Array<{ base64: string; mimeType: string }> = []
@@ -672,9 +700,11 @@ export async function generateGraphicImage(
     await references(model)
     const base = basePrompts.get(model)
     if (base === undefined) throw new Error(`prompt for ${model} was not built before its rung`)
-    return styleDescriptions.length
+    const described = styleDescriptions.length
       ? `${base}\n\n${styleDescriptions.join('\n\n')}`
       : base
+    const closing = opts.closingNote?.trim()
+    return closing ? `${described}\n\n${closing}` : described
   }
 
   /**

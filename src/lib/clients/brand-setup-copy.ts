@@ -81,9 +81,8 @@ export const GUIDELINE_APPROVAL_NOTE =
  * It ENUMERATES rather than saying "everything else on this page", and that is not stylistic. Two
  * other things on the Brand tab would have made a universal false:
  *
- *  - **Learned rules** has its own approval step ("Nothing applies until you approve"), so
- *    "everything else saves immediately" is wrong. Its own copy is already honest; this line simply
- *    does not speak for it.
+ *  - **Lessons from rejections** (formerly "Learned rules") live on Agent Config with their own
+ *    lifecycle — active at once, undone there (ENG-892) — so this line simply does not speak for them.
  *  - **Voice** — the approved House Lens — also shapes the words in a story, so "anything that
  *    changes the words comes through this guideline" would have been wrong too. The claim below is
  *    about the five named sections only, and says nothing about what else may reach the writer.

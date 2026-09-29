@@ -1,67 +1,47 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { formatAppliedRulesForPrompt } from '@/lib/learning/rule-actions'
+import { describe, it, expect } from 'vitest'
+import { approveLearningRule, revertLearningRule } from '@/lib/learning/rule-actions'
 
-describe('learning rule-actions', () => {
-  describe('formatAppliedRulesForPrompt', () => {
-    it('returns null for empty rules', () => {
-      expect(formatAppliedRulesForPrompt([])).toBeNull()
-    })
+/** Records the update and the filters it ran under; answers with `row`. */
+function recordingClient(row: unknown) {
+  const calls: Array<{ update: Record<string, unknown>; eq: Array<[string, unknown]> }> = []
+  const client = {
+    from: (table: string) => {
+      expect(table).toBe('workspace_learning_rules')
+      const call = { update: {} as Record<string, unknown>, eq: [] as Array<[string, unknown]> }
+      calls.push(call)
+      const chain: Record<string, unknown> = {}
+      chain.update = (values: Record<string, unknown>) => { call.update = values; return chain }
+      chain.eq = (col: string, val: unknown) => { call.eq.push([col, val]); return chain }
+      chain.select = () => chain
+      chain.maybeSingle = async () => ({ data: row, error: null })
+      return chain
+    },
+  }
+  return { client: client as never, calls }
+}
 
-    it('formats rules with failure signatures', () => {
-      const out = formatAppliedRulesForPrompt([
-        { rule_text: 'Use conversational tone.', failure_signature: 'too_formal' },
-      ])
-      expect(out).toContain('Use conversational tone.')
-      expect(out).toContain('too_formal')
-    })
+describe('learning rule actions — the undo (ENG-892)', () => {
+  it('reverts only an ACTIVE lesson of the named workspace', async () => {
+    const { client, calls } = recordingClient({ id: 'rule-1' })
+    const result = await revertLearningRule(client, { ruleId: 'rule-1', workspaceId: 'ws-a', actorUserId: 'owner-1' })
 
-    it('respects maxChars budget', () => {
-      const rules = Array.from({ length: 50 }, (_, i) => ({
-        rule_text: `Rule number ${i} with enough text to consume budget quickly.`,
-        failure_signature: `sig_${i}`,
-      }))
-      const out = formatAppliedRulesForPrompt(rules, 200)
-      expect(out).not.toBeNull()
-      expect(out!.length).toBeLessThanOrEqual(200)
-    })
-  })
-})
-
-describe('loadAppliedLearningRules workspace isolation', () => {
-  beforeEach(() => {
-    vi.resetModules()
+    expect(result).toEqual({ ok: true })
+    expect(calls[0].update).toMatchObject({ status: 'reverted', resolved_by: 'owner-1' })
+    expect(calls[0].eq).toEqual([['id', 'rule-1'], ['client_workspace_id', 'ws-a'], ['status', 'applied']])
   })
 
-  it('queries only the requested workspace id', async () => {
-    const eqCalls: Array<[string, string]> = []
-    const mockClient = {
-      from: (table: string) => {
-        expect(table).toBe('workspace_learning_rules')
-        const chain: Record<string, unknown> = {}
-        const self = () => chain
-        chain.select = self
-        chain.eq = (col: string, val: string) => {
-          eqCalls.push([col, val])
-          return chain
-        }
-        chain.order = self
-        chain.limit = () =>
-          Promise.resolve({
-            data: [{ rule_text: 'Only A', failure_signature: 'a_rule' }],
-            error: null,
-          })
-        return chain
-      },
-    }
+  it('says so when there is nothing active to undo', async () => {
+    const { client } = recordingClient(null)
+    await expect(
+      revertLearningRule(client, { ruleId: 'rule-x', workspaceId: 'ws-a', actorUserId: 'owner-1' }),
+    ).resolves.toEqual({ ok: false, error: 'Applied rule not found' })
+  })
 
-    const { loadAppliedLearningRules } = await import('@/lib/learning/rule-actions')
-    const rules = await loadAppliedLearningRules(
-      mockClient as unknown as import('@supabase/supabase-js').SupabaseClient,
-      'workspace-a',
-    )
-
-    expect(eqCalls).toContainEqual(['client_workspace_id', 'workspace-a'])
-    expect(eqCalls).toContainEqual(['status', 'applied'])
-    expect(rules).toEqual([{ rule_text: 'Only A', failure_signature: 'a_rule' }])
+  it('activates a waiting pre-ENG-892 lesson within its workspace', async () => {
+    const { client, calls } = recordingClient({ id: 'rule-2' })
+    await approveLearningRule(client, { ruleId: 'rule-2', workspaceId: 'ws-a', actorUserId: 'staff-1' })
+    expect(calls[0].update).toMatchObject({ status: 'applied' })
+    expect(calls[0].eq).toContainEqual(['client_workspace_id', 'ws-a'])
+    expect(calls[0].eq).toContainEqual(['status', 'proposed'])
   })
 })

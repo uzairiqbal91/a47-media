@@ -4,7 +4,10 @@ import {
   buildCarouselQaSnapshot,
   carouselQaHasHardBlocker,
   carouselRequiresQaEvidence,
+  noRealPhotoTextOnlyNote,
+  paintedSlideReviewNote,
   readCarouselQaFromCarouselCopy,
+  slideListLabel,
   summarizeCarouselQa,
 } from './carousel-qa-snapshot'
 
@@ -207,6 +210,40 @@ describe('carousel QA snapshot', () => {
     })
     expect(snapshot.slides[0].reasonCodes).not.toContain('typographic_fallback_used')
     expect(snapshot.slides[0].reasonCodes).not.toContain('layout_has_no_picture')
+  })
+
+  it('ENG-890 — type set smaller by design (a cover kept whole) is information, not a review reason', () => {
+    const snapshot = (setSmallerByDesign?: string) => buildCarouselQaSnapshot({
+      runId: 'run-cover-smaller',
+      contentOutputId: 'output-cover-smaller',
+      phase: 'complete',
+      expectedSlideCount: 1,
+      imageUrls: ['https://example.com/slide-1.png'],
+      renderMetadata: {
+        ...baseMetadata,
+        layout_metrics: [{ ...baseMetadata.layout_metrics[0], fitScale: 0.82, ...(setSmallerByDesign ? { setSmallerByDesign } : {}) }],
+      },
+    })
+    expect(snapshot('cover').slides[0].reasonCodes).not.toContain('copy_fit_below_threshold')
+    expect(snapshot().slides[0].reasonCodes).toContain('copy_fit_below_threshold')
+  })
+
+  it('ENG-890 round 3 — the operator\'s unsupported claim and a meaning note go to a reviewer; the slide still passes its copy fit', () => {
+    const snapshot = buildCarouselQaSnapshot({
+      runId: 'run-notes',
+      contentOutputId: 'output-notes',
+      phase: 'complete',
+      expectedSlideCount: 1,
+      imageUrls: ['https://example.com/slide-1.png'],
+      renderMetadata: {
+        ...baseMetadata,
+        layout_metrics: [{ ...baseMetadata.layout_metrics[0], copyReviewNotes: ['operator_claim_unsupported', 'caveat_slide'] }],
+      },
+    })
+    expect(snapshot.slides[0].status).toBe('needs_review')
+    expect(snapshot.slides[0].reasonCodes).toEqual(expect.arrayContaining(['operator_claim_unsupported', 'caveat_slide']))
+    expect(snapshot.slides[0].reasonCodes).not.toContain('copy_rewrite_failed')
+    expect(snapshot.slides[0].copyFit.status).toBe('pass')
   })
 
   it('ENG-761 — an illustration the operator asked for is "by request", not a fallback', () => {
@@ -613,5 +650,40 @@ describe('ENG-526 — the gate reads ai_reference evidence, without loosening wh
     expect(readCarouselQaFromCarouselCopy(copyFor(null))).toBeNull()
     expect(readCarouselQaFromCarouselCopy(copyFor({ status: 'pass' }))).toBeNull()
     expect(readCarouselQaFromCarouselCopy(copyFor({ slides: [] }))).toBeNull()
+  })
+})
+
+describe('ENG-889 — the painted slides a reviewer must look at, by name', () => {
+  it('names the text-only slides and the slides whose painted words are wrong', () => {
+    expect(paintedSlideReviewNote({ styleTextOnly: [3, 2], paintedTextMismatch: [4] })).toBe(
+      'Slides 2 and 3 came out text-only where the style set shows a picture. The painted words on slide 4 do not match the copy; check the spelling before approving.',
+    )
+    expect(paintedSlideReviewNote({ styleTextOnly: [1], paintedTextMismatch: [] })).toBe('Slide 1 came out text-only where the style set shows a picture.')
+    expect(paintedSlideReviewNote({ styleTextOnly: [], paintedTextMismatch: [] })).toBeUndefined()
+    // Staging, 29 Sep — artwork that looks like a real photograph is named too.
+    expect(paintedSlideReviewNote({ styleTextOnly: [], paintedTextMismatch: [], artworkReadsAsPhoto: [3] })).toBe(
+      'Slide 3 was meant to be painted artwork, not a photo, but it looks like a real photograph; replace or approve knowingly.',
+    )
+    // Item 16 — a slide that repeats the cover's picture subject.
+    expect(paintedSlideReviewNote({ styleTextOnly: [], paintedTextMismatch: [], repeatsCoverSubject: [2, 6] })).toBe(
+      'Slides 2 and 6 repeat the cover\'s picture subject; retry them for a picture of their own.',
+    )
+    // ENG-891 (staging run 51373c39) — a photo window still short of the set's photo.
+    expect(paintedSlideReviewNote({ styleTextOnly: [], paintedTextMismatch: [], windowShort: [2, 3] })).toBe(
+      'The photo on slides 2 and 3 stops well short of where the style set\'s photo reaches (the copy was set large); check they read as a full photo before approving.',
+    )
+    // Review, round 1 — the lower-stakes note comes AFTER the painted-words one, so the 1,000-character
+    // bound drops it first.
+    const both = paintedSlideReviewNote({ styleTextOnly: [], paintedTextMismatch: [4], windowShort: [2] })!
+    expect(both.indexOf('The painted words on slide 4')).toBeLessThan(both.indexOf('The photo on slide 2'))
+    expect(both.indexOf('The photo on slide 2')).toBeGreaterThan(0)
+    expect(paintedSlideReviewNote({ styleTextOnly: [], paintedTextMismatch: [], artworkReadsAsPhoto: [4, 2] })).toBe(
+      'Slides 2 and 4 were meant to be painted artwork, not a photo, but they look like real photographs; replace or approve knowingly.',
+    )
+  })
+
+  it('the no-real-photo note reads as it did', () => {
+    expect(noRealPhotoTextOnlyNote([3, 1])).toBe('No suitable real photo for slides 1 and 3, so they are text-only (no illustrations, as asked).')
+    expect(slideListLabel([5, 2, 9])).toEqual({ label: 'slides 2, 5 and 9', count: 3 })
   })
 })

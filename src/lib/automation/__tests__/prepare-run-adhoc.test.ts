@@ -27,6 +27,8 @@ function makeClient(
     newsError?: Error
     researchPosture?: 'evergreen' | 'current_news' | null
     confirmedPosture?: boolean
+    /** ENG-892 — the workspace's active lessons, or a failed read. */
+    lessons?: Array<Record<string, unknown>> | 'error'
   } = {},
 ) {
   const b: Record<string, unknown> = {}
@@ -37,6 +39,18 @@ function makeClient(
   // ENG-334: the pre-selected-article lookup now applies the editorial / own-publisher filter.
   b.or = () => b
   b.is = () => b
+  // ENG-892: the lessons read (`deliverWorkspaceLessons`) orders and limits; this workspace has none.
+  b.order = () => b
+  b.limit = () => b
+  // ENG-892 — the lesson loader pages every active lesson; one page answers here.
+  b.range = () => {
+    if (table !== 'workspace_learning_rules' || opts.lessons === undefined) return Promise.resolve({ data: [], error: null })
+    return Promise.resolve(
+      opts.lessons === 'error'
+        ? { data: null, error: { code: '08006', message: 'connection lost' } }
+        : { data: opts.lessons, error: null },
+    )
+  }
   b.maybeSingle = async () => {
     if (table === 'editorial_guidelines' && opts.guidelineThrows) throw opts.guidelineThrows
     if (table === 'lens_versions') {
@@ -293,5 +307,41 @@ describe('prepareRun — ad_hoc_references carriage', () => {
     ).rejects.toMatchObject({ name: 'PrepareRunReadError' })
 
     expect(inserted).toHaveLength(0)
+  })
+
+  // ─── ENG-892 — every writer reads the client's lessons through this one cached block ───
+  it('appends the active lessons to brand_context_cache and pins their ids on the run', async () => {
+    const inserted: Array<Record<string, unknown>> = []
+    const lessonId = '5b35a272-0000-4000-8000-000000000001'
+    await prepareRun(
+      BASE_INPUT,
+      makeClient(inserted, {
+        guideline: { id: 'egv-7', markdown: 'Use measured, direct language.' },
+        lessons: [{
+          id: lessonId,
+          rule_text: 'Never use hashtags in the caption.',
+          failure_signature: 'hashtags_in_caption',
+          targets: ['caption'],
+          check_spec: { bans: [{ field: 'caption', pattern: 'hashtags' }] },
+          hit_count: 7,
+        }],
+      }),
+    )
+    const cache = String(inserted[0].brand_context_cache)
+    expect(cache).toContain('## EDITORIAL GUIDELINE')
+    expect(cache).toContain("## LESSONS FROM THIS CLIENT'S REJECTIONS (client preferences)")
+    expect(cache).toContain('- "Never use hashtags in the caption." (caption)')
+    // After the guideline, so the guideline's own labelled bullets still end at a heading.
+    expect(cache.indexOf('## LESSONS')).toBeGreaterThan(cache.indexOf('## EDITORIAL GUIDELINE'))
+    expect(inserted[0].metadata).toMatchObject({ lessons: [{ id: lessonId, targets: ['caption'] }] })
+  })
+
+  it('a failed lessons read never fails the run, and is stamped rather than passed off as none', async () => {
+    const inserted: Array<Record<string, unknown>> = []
+    const result = await prepareRun(BASE_INPUT, makeClient(inserted, { lessons: 'error' }))
+    expect(result.skipped).toBe(false)
+    expect(String(inserted[0].brand_context_cache)).not.toContain('LESSONS FROM THIS CLIENT')
+    expect(inserted[0].metadata).toMatchObject({ lessons_unavailable: true })
+    expect((inserted[0].metadata as Record<string, unknown>).lessons).toBeUndefined()
   })
 })

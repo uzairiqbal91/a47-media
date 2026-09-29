@@ -24,6 +24,7 @@ import type { CarouselAiImageModel, CarouselAiReferenceMode } from '@/lib/conten
 import type { CarouselTypographyMode } from '@/lib/content/carousel-typography-mode'
 import { DEFAULT_CAROUSEL_RENDER_METHOD, GRAPHIC_SPEC_NAME } from '@/lib/content/format-intent'
 import { renderGraphicForRun } from '@/lib/content/render-graphic'
+import { refreshLessonCheckAfterRender } from '@/lib/learning/lesson-check'
 
 export interface RenderCarouselVariantsResult {
   ok: boolean
@@ -62,6 +63,8 @@ async function renderHtmlVariant(params: {
   client: SupabaseClient
   contentOutputId: string
   workspaceId: string
+  /** ENG-890 — the caller's deadline; the layered render starts no copy rewrite too close to it. */
+  deadlineAt?: number
 }): Promise<{ result: Awaited<ReturnType<typeof renderHtmlCarouselForRun>>; variant: CarouselRenderVariant | null }> {
   let pending: CarouselRenderVariant | null = null
   try {
@@ -77,7 +80,7 @@ async function renderHtmlVariant(params: {
   }
   let result: Awaited<ReturnType<typeof renderHtmlCarouselForRun>>
   try {
-    result = await renderHtmlCarouselForRun(params.runId, params.client, params.workspaceId)
+    result = await renderHtmlCarouselForRun(params.runId, params.client, params.workspaceId, { deadlineAt: params.deadlineAt })
   } catch (error) {
     // A renderer CRASH (e.g. Puppeteer's "Could not find Chrome" on 2026-08-13) previously left
     // the variant row frozen at 'rendering' forever — settle it as failed before rethrowing so
@@ -240,6 +243,7 @@ export async function renderCarouselVariantsForRun(params: {
       client: params.client,
       contentOutputId: output.id,
       workspaceId: output.workspaceId,
+      deadlineAt: params.deadlineAt,
     })
     if (html.variant) await autoSelect(html.variant.id, html.result)
   }
@@ -264,6 +268,10 @@ export async function renderCarouselVariantsForRun(params: {
         })
     if (ai.variant) await autoSelect(ai.variant.id, ai)
   }
+
+  // ENG-892 — re-check the client's current lesson bans on the copy the render stored, and re-pin the
+  // lesson record to it (a copy-fit edit is not "edited after this check"). Never throws.
+  await refreshLessonCheckAfterRender(params.client, { contentOutputId: output.id, workspaceId: output.workspaceId })
 
   const primary = method === 'ai_reference' ? ai : html?.result
   const variants = await listCarouselRenderVariants(params.client, output.id)

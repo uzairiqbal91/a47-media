@@ -269,6 +269,30 @@ describe('sourcesGateReason', () => {
   })
 })
 
+// ─── ENG-893 — the brand's own copy: cite what research found, need nothing when it found nothing ───
+describe('own_copy / own_copy_unsupported', () => {
+  for (const contentClass of ['own_copy', 'own_copy_unsupported'] as const) {
+    it(`${contentClass} with no sources → publishes untouched, never refused for sources`, () => {
+      const out: SourcedOutput = { content_class: contentClass, sources: [], carousel_copy: { caption: 'x' } }
+      expect(sourcesGateReason(out)).toBeNull()
+      expect(applyCaptionSources(out, 'our own take', 'instagram')).toEqual({ caption: 'our own take', blocked: false })
+    })
+
+    it(`${contentClass} with supporting sources → they ship, exactly as a factual piece's do`, () => {
+      const out: SourcedOutput = { content_class: contentClass, sources: SOURCES, carousel_copy: { caption: 'x' } }
+      expect(sourcesGateReason(out)).toBeNull()
+      const r = applyCaptionSources(out, 'our own take', 'linkedin')
+      expect(r.blocked).toBe(false)
+      expect(r.caption).toContain('Sources:')
+      expect(r.caption).toBe(applyCaptionSources({ ...out, content_class: 'factual' }, 'our own take', 'linkedin').caption)
+    })
+  }
+
+  it('a client cannot reach this arm: the class is server-managed and an unknown value still fails closed', () => {
+    expect(sourcesGateReason({ content_class: 'opinion' as never, created_at: AFTER_MIGRATION })).toBeTruthy()
+  })
+})
+
 // ─── Unparseable boundary env → fail CLOSED (no NaN grandfather) ───
 // A typo'd CONTENT_CLASS_MIGRATION_TS makes Date.parse → NaN. A NaN right-hand side would make the
 // gate's `rowTs >= NaN` comparison ALWAYS false, silently grandfathering EVERY NULL-class row

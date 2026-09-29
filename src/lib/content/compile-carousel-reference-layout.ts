@@ -7,6 +7,7 @@ import {
   carouselStyleProfileSchema,
   carouselSlideClassForArchetypeRole,
   ensureRequiredSlotHasRoom,
+  observedWordRange,
   MAX_LAYOUT_WARNING_CHARS,
   MAX_LAYOUT_WARNING_COUNT,
   RECOVERED_COVER_HEADLINE_WARNING,
@@ -15,6 +16,7 @@ import {
   type CarouselStyleProfile,
   type CarouselTextSlotContract,
 } from '@/lib/content/carousel-style-profile'
+import { photoSpotsFromAnalysis } from '@/lib/content/carousel-photo-spots'
 
 const MEDIA_CONFIDENCE = 0.75
 const TEXT_CONFIDENCE = 0.7
@@ -193,8 +195,9 @@ function mergeStackedTextComponents(
     }
     open.joined = true
     previous.box = unionBox(previous.box, component.box)
-    previous.lineCount = (previous.lineCount ?? 1) + (component.lineCount ?? 1)
-    previous.wordCount = (previous.wordCount ?? 0) + (component.wordCount ?? 0)
+    // Capped at the analysis schema's own limits: an over-cap merge failed the whole profile's parse.
+    previous.lineCount = Math.min(MAX_ANALYSED_LINES, (previous.lineCount ?? 1) + (component.lineCount ?? 1))
+    previous.wordCount = Math.min(MAX_ANALYSED_WORDS, (previous.wordCount ?? 0) + (component.wordCount ?? 0))
     const text = [previous.text, component.text].filter(Boolean).join(' ').trim()
     if (text) previous.text = text.slice(0, MAX_OBSERVED_TEXT_CHARS)
     // The join is only as trustworthy as its weaker half.
@@ -303,6 +306,36 @@ function resolveAnalysedSlot(
   return analysisHasText ? { ...base, presence: 'forbidden' } : undefined
 }
 
+/** The analysis schema's caps on a component's counts (`referenceComponentSchema`). */
+const MAX_ANALYSED_LINES = 20
+const MAX_ANALYSED_WORDS = 160
+
+/**
+ * A text slot's lines in the order the schema demands (min ≤ target ≤ max). Every producer above
+ * is meant to write them so; this is the net at the one parse every compiled profile goes through,
+ * so a reading no producer anticipated degrades one slot's line target instead of failing the whole
+ * profile, and with it every carousel render in the workspace (staging 7bd4c0d9).
+ */
+function slotLinesInRange<T extends { minLines: number; targetLines: number; maxLines: number }>(slot: T): T {
+  const maxLines = Math.max(slot.minLines, slot.maxLines)
+  const targetLines = Math.max(slot.minLines, Math.min(maxLines, slot.targetLines))
+  return maxLines === slot.maxLines && targetLines === slot.targetLines ? slot : { ...slot, maxLines, targetLines }
+}
+
+function withSlotLinesInRange<E extends { layout?: CarouselReferenceLayout }>(entry: E): E {
+  const layout = entry.layout
+  if (!layout) return entry
+  return {
+    ...entry,
+    layout: {
+      ...layout,
+      ...(layout.headlineSlot ? { headlineSlot: slotLinesInRange(layout.headlineSlot) } : {}),
+      ...(layout.bodySlot ? { bodySlot: slotLinesInRange(layout.bodySlot) } : {}),
+      ...(layout.secondaryBodySlot ? { secondaryBodySlot: slotLinesInRange(layout.secondaryBodySlot) } : {}),
+    },
+  }
+}
+
 /** ENG-762 — see the call in `compileLayout`. Shared with the backfill for stored profiles. */
 function secondaryBodySlotFor(
   archetype: CarouselSlideArchetype,
@@ -323,15 +356,28 @@ function secondaryBodySlotFor(
   if (!override || !secondary) return undefined
   // The block's measured line count bounds it: three rows in the cover's one-line title box ran
   // down into the byline (staging 91fd94d6).
-  const lines = Math.max(1, secondary.lineCount ?? override.targetLines)
+  const lines = Math.max(1, Math.min(12, secondary.lineCount ?? override.targetLines))
+  // A block read with more lines than the body allows (nine rows against a six-line body) keeps its
+  // measured rows: the box and type were measured for them, and a target over the ceiling failed the
+  // whole profile's parse (staging 7bd4c0d9). Below the ceiling, the measured count still bounds it.
+  const maxLines = Math.max(lines, Math.min(override.maxLines, lines + 1))
+  // Its words come from the block itself where the body archetype's range cannot hold it: a body the
+  // archetype forbids (0–0 words would drop the title the reference shows), or a block outside the
+  // body's range (a one-line title told to write 12–22 words).
+  const observed = override.observedWords
+  const words = observed != null && (override.maxWords === 0 || observed < override.minWords || observed > override.maxWords)
+    ? observedWordRange(observed)
+    : {}
   return {
     ...override,
+    ...words,
     presence: 'optional' as const,
     targetLines: lines,
     minLines: Math.min(override.minLines, lines),
-    maxLines: Math.max(1, Math.min(override.maxLines, lines + 1)),
+    maxLines,
   }
 }
+
 
 /**
  * ENG-762 — give a profile compiled before the second slot existed its `secondaryBodySlot`s from
@@ -356,6 +402,15 @@ export function attachSecondaryBodySlots(profile: CarouselStyleProfile): Carouse
     return { ...entry, layout: { ...entry.layout, secondaryBodySlot } }
   })
   return changed ? { ...profile, referenceSequence } : profile
+}
+
+/**
+ * The room a reconciled body panel keeps above its body copy, normalised to the slide height: about
+ * one line of the body's type, 1.8–4.5%. Shared with the pixel reading of a photo spot, which never
+ * runs the photo past it (`withPixelReadPhotoSpots`).
+ */
+export function bodyPanelPadding(fontSizePx: number | undefined): number {
+  return Math.max(0.018, Math.min(0.045, ((fontSizePx ?? 31) / 1350) * 0.95))
 }
 
 function compileLayout(
@@ -460,9 +515,7 @@ function compileLayout(
     bodySlot?.presence === 'required' &&
     backgroundTreatment.box.y > bodySlot.box.y
   ) {
-    const fontSizePx = bodySlot.typography?.sizePx ?? 31
-    const panelPadding = Math.max(0.018, Math.min(0.045, (fontSizePx / 1350) * 0.95))
-    const panelY = Math.max(0, bodySlot.box.y - panelPadding)
+    const panelY = Math.max(0, bodySlot.box.y - bodyPanelPadding(bodySlot.typography?.sizePx))
     backgroundTreatment = {
       ...backgroundTreatment,
       box: {
@@ -512,6 +565,9 @@ function compileLayout(
 
   return {
     ...(mediaBox ? { mediaBox } : {}),
+    // ENG-891 — where the reference shows a photograph (the photo window's place), measured now.
+    // Cut at the reconciled solid panel, as mediaBox is above (review, 1 Oct).
+    photoSpots: photoSpotsFromAnalysis(slide, backgroundTreatment),
     ...(headlineSlot ? { headlineSlot } : {}),
     ...(headlineSlot
       ? { headlineHighlightMode: headlineSlot.colorSemantics?.emphasisColor ? 'accent_text' as const : 'none' as const }
@@ -721,7 +777,7 @@ export function compileCarouselReferenceLayouts(
     ...profile,
     layoutAnalysisVersion: hasAnalysedReference ? 8 : profile.layoutAnalysisVersion,
     ...(semanticStyleSystem ? { semanticStyleSystem } : {}),
-    referenceSequence,
+    referenceSequence: referenceSequence.map(withSlotLinesInRange),
     referenceAnalysis: analysis,
   })
 }

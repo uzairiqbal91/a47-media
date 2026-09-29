@@ -16,7 +16,7 @@ describe('contentOutputSnippet', () => {
 
 describe('workspace learning isolation contract', () => {
   it('requires client_workspace_id filter on all rule queries', () => {
-    // Document the invariant enforced by loadAppliedLearningRules and API routes:
+    // Document the invariant enforced by loadWorkspaceLessons and API routes:
     // every query MUST include .eq('client_workspace_id', workspaceId) from server session,
     // never from unchecked client input alone.
     const workspaceA = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'

@@ -7,7 +7,7 @@ import {
   type PublishRefusalCode,
 } from '@/lib/social/publish-headless'
 
-import { approverFor } from './approve-from-plan'
+import { approverFor, checksHoldAtSlot } from './approve-from-plan'
 import {
   loadSweepItems,
   sliceSpent,
@@ -91,6 +91,9 @@ export function actionForRefusal(code: PublishRefusalCode, submitted?: 'unknown'
       // ENG-615 — a slide fell back to the brand template; the routine holds the mixed-look carousel
       // for a person to see before it goes out. Not broken — waiting.
       return { kind: 'held', reason: HELD_REASONS.templateFallbackNeedsReview }
+    case 'claims_review':
+      // ENG-893 — the client's own copy with a claim no source supports; a person approves it first.
+      return { kind: 'held', reason: HELD_REASONS.ownCopyClaimsNeedReview }
     case 'pictures_pending':
       // ENG-859 — an article's pictures were still being made at the slot. Not broken — waiting.
       // The routine makes carousels and single cards today, which never carry pending article
@@ -179,6 +182,19 @@ async function dispatchOne(
     // A row without one is a state nothing produces; failing it beats publishing something else.
     return failItem(ctx, entry, FAILURE_REASONS.publishRefused,
       'the piece was marked made but no content was attached to it', ['made'])
+  }
+
+  // ENG-892 — a piece the plan would not approve because its own checks failed (a broken client
+  // lesson, a lesson check that could not run, a failed slide check) waits for a person: held, not
+  // failed. After the gate's own classifications — see `checksHoldAtSlot`.
+  const checksHold = await checksHoldAtSlot(ctx.service, {
+    plan,
+    item,
+    routine,
+    contentOutputId: item.content_output_id,
+  })
+  if (checksHold) {
+    return holdItem(ctx, entry, HELD_REASONS.checksNeedReview, ['made'], { blockers: checksHold })
   }
 
   const claimed = await transitionItemExecution(ctx.service, {

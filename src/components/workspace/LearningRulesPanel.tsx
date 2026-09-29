@@ -14,6 +14,16 @@ interface LearningRule {
   content_output_id: string | null
   created_at: string
   resolved_at: string | null
+  /** ENG-892 columns — absent until the migration is applied. */
+  targets?: string[] | null
+  hit_count?: number | null
+}
+
+const STATUS_LABELS: Record<LearningRule['status'], string> = {
+  proposed: 'Waiting',
+  applied: 'Active',
+  dismissed: 'Dismissed',
+  reverted: 'Undone',
 }
 
 function RuleRow({
@@ -52,15 +62,18 @@ function RuleRow({
       <div className="flex items-start justify-between gap-3">
         <div className="space-y-1 min-w-0">
           <p className="font-sans text-sm text-foreground">{rule.rule_text}</p>
-          <p className="font-mono text-xs text-muted-foreground">{rule.failure_signature}</p>
+          <p className="font-sans text-xs text-muted-foreground">
+            {rule.targets && rule.targets.length > 0 ? `Applies to: ${rule.targets.join(', ')}` : rule.failure_signature}
+            {rule.hit_count && rule.hit_count > 1 ? ` · Taught ${rule.hit_count} times` : ''}
+          </p>
           {rule.origin_reason && (
             <p className="font-sans text-xs text-muted-foreground">
-              From rejection: &ldquo;{rule.origin_reason.slice(0, 160)}&rdquo;
+              From rejection: &ldquo;{rule.origin_reason.slice(0, 240)}&rdquo;
             </p>
           )}
         </div>
         <span className="shrink-0 font-sans text-xs uppercase tracking-wide text-muted-foreground">
-          {rule.status}
+          {STATUS_LABELS[rule.status] ?? rule.status}
         </span>
       </div>
 
@@ -71,16 +84,16 @@ function RuleRow({
               size="sm"
               variant="outline"
               disabled={busy}
-              onClick={() => runAction('approve', 'Rule approved — agent will follow it')}
+              onClick={() => runAction('approve', 'Lesson active — the next piece follows it')}
             >
               {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3 mr-1" />}
-              Approve
+              Activate
             </Button>
             <Button
               size="sm"
               variant="ghost"
               disabled={busy}
-              onClick={() => runAction('dismiss', 'Rule dismissed')}
+              onClick={() => runAction('dismiss', 'Lesson dismissed')}
             >
               {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <X className="h-3 w-3 mr-1" />}
               Dismiss
@@ -92,10 +105,10 @@ function RuleRow({
             size="sm"
             variant="ghost"
             disabled={busy}
-            onClick={() => runAction('revert', 'Rule reverted')}
+            onClick={() => runAction('revert', 'Lesson undone — the next piece no longer reads it')}
           >
             {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <RotateCcw className="h-3 w-3 mr-1" />}
-            Revert
+            Undo
           </Button>
         )}
       </div>
@@ -114,7 +127,7 @@ export function LearningRulesPanel({ workspaceId }: { workspaceId: string }) {
       if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : 'Failed to load')
       setRules(data.rules ?? [])
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Could not load learned rules')
+      toast.error(err instanceof Error ? err.message : 'Could not load lessons')
     } finally {
       setLoading(false)
     }
@@ -135,7 +148,7 @@ export function LearningRulesPanel({ workspaceId }: { workspaceId: string }) {
   if (rules.length === 0) {
     return (
       <p className="font-sans text-sm text-muted-foreground">
-        No learned rules yet. Rejecting content with a reason will propose rules here for your approval.
+        No lessons yet. When you reject a piece and say why, the reason becomes a lesson here.
       </p>
     )
   }
@@ -145,7 +158,7 @@ export function LearningRulesPanel({ workspaceId }: { workspaceId: string }) {
       {proposed.length > 0 && (
         <div className="space-y-3">
           <h4 className="font-sans text-xs font-medium uppercase tracking-wide text-muted-foreground">
-            Proposed ({proposed.length})
+            Waiting — from before lessons applied automatically ({proposed.length})
           </h4>
           {proposed.map((rule) => (
             <RuleRow key={rule.id} rule={rule} workspaceId={workspaceId} onAction={loadRules} />
@@ -156,7 +169,7 @@ export function LearningRulesPanel({ workspaceId }: { workspaceId: string }) {
       {applied.length > 0 && (
         <div className="space-y-3">
           <h4 className="font-sans text-xs font-medium uppercase tracking-wide text-muted-foreground">
-            Applied ({applied.length})
+            Active ({applied.length})
           </h4>
           {applied.map((rule) => (
             <RuleRow key={rule.id} rule={rule} workspaceId={workspaceId} onAction={loadRules} />
@@ -183,11 +196,11 @@ export function LearningRulesSection({ workspaceId }: { workspaceId: string }) {
     <section className="space-y-4">
       <div className="flex items-center gap-2">
         <Brain className="h-4 w-4 text-muted-foreground" />
-        <h3 className="font-display text-base font-semibold text-foreground">Learned rules</h3>
+        <h3 className="font-display text-base font-semibold text-foreground">Lessons from rejections</h3>
       </div>
       <p className="font-sans text-sm text-muted-foreground">
-        Rejection feedback distills into proposed rules. Nothing applies until you approve — the agent
-        reads approved rules on every turn.
+        Every reason given when a piece is rejected becomes a lesson that the next pieces follow straight
+        away — the writing, the caption and the slide design. Undo any lesson that got it wrong.
       </p>
       <LearningRulesPanel workspaceId={workspaceId} />
     </section>

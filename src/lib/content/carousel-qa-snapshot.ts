@@ -30,6 +30,11 @@ const ADVERSE_ASSET_REASON_CODES = new Set([
   // check that would have caught one did not run, so the picture shipped unchecked.
   'generated_figure_refused',
   'generated_figure_check_unavailable',
+  // ENG-889 — the first picture drew a figure that could read as a named person and its redraw with
+  // objects and setting only passed; the reviewer checks the redraw suits the slide. Or the redraw
+  // was tried and produced nothing usable (it threw, or its check could not run).
+  'generated_figure_redrawn',
+  'generated_figure_redraw_failed',
   // ENG-722 — the picture's share of the render's time was under one attempt, so none was drawn.
   // The raw path lifts it onto the slide's codes itself; here it waits for a layered caller that
   // passes a deadline (none does today), so that caller need not remember this file.
@@ -313,12 +318,55 @@ export const NO_REAL_PHOTO_TEXT_ONLY_CODE = 'no_real_photo_text_only'
  * rides `safeSummary`, the field both pipeline producers hand the model as the render's result.
  */
 export function noRealPhotoTextOnlyNote(positions: readonly number[]): string | undefined {
+  const list = slideListLabel(positions)
+  if (!list) return undefined
+  return `No suitable real photo for ${list.label}, so ${list.count === 1 ? 'it is' : 'they are'} text-only (no illustrations, as asked).`
+}
+
+/** "slide 2", "slides 2 and 3", "slides 1, 3 and 4" — undefined for none. */
+export function slideListLabel(positions: readonly number[]): { label: string; count: number } | undefined {
   const sorted = Array.from(new Set(positions)).sort((a, b) => a - b)
   if (sorted.length === 0) return undefined
-  const list = sorted.length === 1
+  const label = sorted.length === 1
     ? `slide ${sorted[0]}`
     : `slides ${sorted.slice(0, -1).join(', ')} and ${sorted[sorted.length - 1]}`
-  return `No suitable real photo for ${list}, so ${sorted.length === 1 ? 'it is' : 'they are'} text-only (no illustrations, as asked).`
+  return { label, count: sorted.length }
+}
+
+/**
+ * ENG-889 — the painted slides a reviewer must look at for their LOOK or their WORDS, by name: the
+ * ones that came out text-only where the style set shows a picture, and the ones whose painted words
+ * are not the copy after their one repaint. Undefined when there are none.
+ */
+export function paintedSlideReviewNote(params: {
+  styleTextOnly: readonly number[]
+  paintedTextMismatch: readonly number[]
+  /** ENG-889 — painted as a photograph of a person with no real photo behind it. */
+  personWithoutSource?: readonly number[]
+  /** Staging, 29 Sep — meant to be painted artwork (no photo passed the desk, or a redrawing), but it would pass for a photograph. */
+  artworkReadsAsPhoto?: readonly number[]
+  /** Staging, 29 Sep (item 16) — painted with the cover's picture subject again. */
+  repeatsCoverSubject?: readonly number[]
+  /** ENG-891 (staging run 51373c39) — the photo window stops well short of where the style set's photo reaches. */
+  windowShort?: readonly number[]
+}): string | undefined {
+  const textOnly = slideListLabel(params.styleTextOnly)
+  const mismatch = slideListLabel(params.paintedTextMismatch)
+  const person = slideListLabel(params.personWithoutSource ?? [])
+  const artwork = slideListLabel(params.artworkReadsAsPhoto ?? [])
+  const repeat = slideListLabel(params.repeatsCoverSubject ?? [])
+  const short = slideListLabel(params.windowShort ?? [])
+  const capitalised = (list: { label: string; count: number }) => `${list.count === 1 ? 'Slide' : 'Slides'} ${list.label.replace(/^slides? /, '')}`
+  const sentences = [
+    person ? `${capitalised(person)} ${person.count === 1 ? 'was' : 'were'} painted as a photo of a person with no real photo behind it; make sure it cannot pass for a real person before approving.` : '',
+    artwork ? `${capitalised(artwork)} ${artwork.count === 1 ? 'was' : 'were'} meant to be painted artwork, not a photo, but ${artwork.count === 1 ? 'it looks like a real photograph' : 'they look like real photographs'}; replace or approve knowingly.` : '',
+    repeat ? `${capitalised(repeat)} ${repeat.count === 1 ? 'repeats' : 'repeat'} the cover's picture subject; retry ${repeat.count === 1 ? 'it' : 'them'} for a picture of ${repeat.count === 1 ? 'its' : 'their'} own.` : '',
+    textOnly ? `${capitalised(textOnly)} came out text-only where the style set shows a picture.` : '',
+    mismatch ? `The painted words on ${mismatch.label} do not match the copy; check the spelling before approving.` : '',
+    // ENG-891 review, round 1 — the lowest-stakes note last: the 1,000-character bound drops it first.
+    short ? `The photo on ${short.label} stops well short of where the style set's photo reaches (the copy was set large); check ${short.count === 1 ? 'it reads' : 'they read'} as a full photo before approving.` : '',
+  ].filter(Boolean)
+  return sentences.length ? sentences.join(' ') : undefined
 }
 
 /** The note first, so the 1,000-character bound can never cut the one sentence the chat must say. */
@@ -410,6 +458,11 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
     if (Array.isArray(metric.copyShortening)) {
       reasons.push(...metric.copyShortening.filter((code): code is string => typeof code === 'string'))
     }
+    // ENG-890 review round 3, findings 7 and 8 — what the copy passes left for a human (a meaning
+    // reason still standing, the operator's unsupported claim): the slide ships, a reviewer looks.
+    if (Array.isArray(metric.copyReviewNotes)) {
+      reasons.push(...metric.copyReviewNotes.filter((code): code is string => typeof code === 'string'))
+    }
     if (metric.copyFitStatus === 'blocked') {
       reasons.push('copy_fit_exhausted', 'required_copy_unrenderable')
       if (Array.isArray(metric.copyFitReasons)) reasons.push(...metric.copyFitReasons)
@@ -423,7 +476,9 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
     if (metric.textOverlap === true) reasons.push('text_blocks_overlap')
     if (metric.headlineOverflow === true) reasons.push('headline_overflow')
     if (metric.bodyOverflow === true) reasons.push('body_overflow')
-    if ((number(metric.fitScale) ?? 1) < 0.94) reasons.push('copy_fit_below_threshold')
+    // ENG-890 — type set smaller BY DESIGN (the cover's meaning floor, the operator's own words) is
+    // information, not a failure: the scale alone does not put the slide in front of a reviewer.
+    if ((number(metric.fitScale) ?? 1) < 0.94 && !metric.setSmallerByDesign) reasons.push('copy_fit_below_threshold')
     if (metric.headingFontLoaded === false && (number(metric.headlineLines) ?? 0) > 0) {
       reasons.push('heading_font_not_loaded')
     }

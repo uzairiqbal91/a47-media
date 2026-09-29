@@ -16,13 +16,14 @@ vi.mock('@/lib/ai', () => ({
 
 import { selectArticle } from '@/lib/automation/article-selector'
 
-type Row = { news_id: string; title: string; sources: unknown }
+type Row = { news_id: string; title: string; sources: unknown; source_type?: string | null }
 
+const orGroups: string[] = []
 function client(rows: Row[]) {
   const chain: Record<string, unknown> = {}
   const self = () => chain
   chain.select = self
-  chain.or = self
+  chain.or = (group: string) => { orGroups.push(group); return chain }
   chain.eq = self
   chain.in = self
   chain.gte = self
@@ -32,6 +33,18 @@ function client(rows: Row[]) {
 }
 
 const SOURCED = [{ url: 'https://reuters.com/a' }]
+
+describe('selectArticle — never an own-copy grounding row (ENG-893)', () => {
+  it('asks the database to leave own-copy rows out, and never picks one that arrives', async () => {
+    orGroups.length = 0
+    const picked = await selectArticle({} as never, 'pub-1', client([
+      { news_id: 'own', title: 'Own copy: Bursa Malaysia', sources: SOURCED, source_type: 'operator_copy' },
+      { news_id: 'sourced', title: 'Sourced', sources: SOURCED, source_type: 'editorial' },
+    ]))
+    expect(orGroups).toContain('source_type.is.null,source_type.neq.operator_copy')
+    expect(picked?.news_id).toBe('sourced')
+  })
+})
 
 describe('selectArticle — sourced-only pool (ENG-298 R2)', () => {
   it('never returns an unsourced article as the most-recent pick', async () => {

@@ -9,6 +9,7 @@ import { MediaDetailDialog } from './MediaDetailDialog'
 import { animateImageToVideoPrefill, saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { CreatorEmptyState } from '@/components/shared/CreatorEmptyState'
 import { CreatorPageHeader } from '@/components/dashboard/CreatorPageHeader'
+import { NewDirectionLibraryView } from './NewDirectionLibrary'
 
 const initialFilters: LibraryFilters = { type: 'all', favorite: false, query: '', sort: 'newest' }
 const MAX_EMPTY_LIBRARY_PAGES = 8
@@ -26,7 +27,7 @@ async function readResponse(response: Response): Promise<LibraryResponse> {
   return { items: body.items, nextCursor: typeof body.nextCursor === 'string' ? body.nextCursor : null }
 }
 
-export function MediaLibrary() {
+export function MediaLibrary({ newDirection = false }: { newDirection?: boolean } = {}) {
   const router = useRouter()
   const [filters, setFilters] = useState(initialFilters)
   const [view, setView] = useState<'grid' | 'list'>('grid')
@@ -129,6 +130,19 @@ export function MediaLibrary() {
     } else { saveCreationPrefill({ mode, prompt: item.prompt ?? '', sourceImageId: item.id }); router.push('/dashboard/ai-images') }
   }
   const openItem = items.find(item => item.key === openKey) ?? null
+  const filtered = Boolean(requestFilters.query || requestFilters.favorite || requestFilters.type !== 'all')
+
+  if (newDirection) {
+    return <NewDirectionLibraryView
+      filters={filters} onFiltersChange={changeFilters} view={view} onViewChange={setView}
+      state={state} error={error} loadMoreError={loadMoreError} loadingMore={loadingMore}
+      items={items} hasMore={Boolean(nextCursor)} filtered={filtered}
+      onRetry={retry} onLoadMore={() => void load(requestFilters, nextCursor)} onClearFilters={clearFilters}
+      onStartCreating={() => router.push('/dashboard/create')}
+      onFavorite={toggleFavorite} onOpen={(item) => setOpenKey(item.key)}
+      dialog={<MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={items} onOpenChange={(open) => { if (!open) setOpenKey(null) }} onOpenItem={(item) => setOpenKey(item.key)} onUpdate={updateMetadata} onDelete={deleteItem} onCancelVideo={cancelVideo} onCreate={createWith} />}
+    />
+  }
 
   return <div className="mx-auto w-full max-w-[1600px] pb-[calc(5.5rem+env(safe-area-inset-bottom))] lg:pb-10">
     <CreatorPageHeader title="Library">

@@ -104,6 +104,20 @@ describe('#369 tool schema', () => {
     // ENG-343 — the craft-direction box the model kept inventing.
     expect(properties.instructions.type).toBe('string')
     expect(parameters.required).not.toContain('instructions')
+    // ENG-890 — the operator's own draft has its own box, and it is optional.
+    expect(properties.operator_copy.type).toBe('string')
+    expect(parameters.required).not.toContain('operator_copy')
+  })
+
+  it('ENG-890 — the inline producer carries operator_copy verbatim on a carousel, like the durable one', async () => {
+    const draft = 'Slide 1 — HOOK\n“AI isn’t replacing marketers.\nIt’s replacing marketers who refuse to adapt.”'
+    await executeAgentTool(
+      'generate_full_pipeline',
+      { article_id: 'news-1', modality: 'carousel', format_description: 'A 7-slide carousel with my exact copy', operator_copy: draft },
+      WS, USER, makeClient(),
+    )
+    const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
+    expect(arg.formatIntent).toMatchObject({ modality: 'carousel', operatorCopy: draft })
   })
 
   it('requires text_kind only for newly issued text commands', () => {
@@ -568,7 +582,7 @@ describe('#369 resolution — long-form text is honored, not flattened', () => {
       WS, USER, makeClient(),
     )
     const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
-    expect(arg.formatIntent).toMatchObject({ carouselRenderMethod: 'html_css', photoPolicy: 'real_photos', noIllustrations: true })
+    expect(arg.formatIntent).toMatchObject({ carouselRenderMethod: 'ai_reference', photoPolicy: 'real_photos', noIllustrations: true })
 
     const refused = await executeAgentTool(
       'generate_full_pipeline',

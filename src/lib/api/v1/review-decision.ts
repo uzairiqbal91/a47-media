@@ -23,6 +23,7 @@ import {
   readCarouselQaFromCarouselCopy,
 } from '@/lib/content/carousel-qa-snapshot'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
+import { ownCopyApprovalRefusal } from '@/lib/agent/own-copy-grounding'
 import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesPending } from '@/lib/content/article-pictures-state'
 import { recordRejectionLearning } from '@/lib/learning/record-rejection'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
@@ -36,6 +37,7 @@ type OutputRow = {
   content: unknown
   carousel_copy: unknown
   hero_image: unknown
+  content_class: unknown
 }
 
 /**
@@ -124,6 +126,16 @@ export async function handleV1ReviewDecision(req: NextRequest, contentOutputId: 
       return NextResponse.json(COMPLIANCE_REQUIRED, { status: 403 })
     }
 
+    // ENG-893 review round 3, finding 8 — the client's own copy with a claim no source backs is approved
+    // only by a person in the workspace; an API key is not one. The same rule (and words) the agent
+    // gets from `ownCopyApprovalRefusal`; there is no shared approval function to put it in. A reject
+    // stays allowed.
+    const ownCopyRefused = parsed.data.action === 'approve' ? ownCopyApprovalRefusal(row.content_class) : null
+    if (ownCopyRefused) {
+      opened.log(403)
+      return NextResponse.json({ error: 'own_copy_person_approval_required', message: ownCopyRefused }, { status: 403 })
+    }
+
     // ENG-859 — an article whose pictures are still being made is not approved until they land.
     if (parsed.data.action === 'approve' && articlePicturesPending(row.hero_image)) {
       opened.log(409)
@@ -198,7 +210,7 @@ export async function handleV1ReviewDecision(req: NextRequest, contentOutputId: 
 async function loadOutput(supabase: ServiceClient, id: string): Promise<OutputRow | null> {
   const { data, error } = await supabase
     .from('content_outputs')
-    .select('id, review_status, client_workspace_id, content, carousel_copy, hero_image')
+    .select('id, review_status, client_workspace_id, content, carousel_copy, hero_image, content_class')
     .eq('id', id)
     .maybeSingle()
   if (error) throw error
@@ -210,6 +222,7 @@ async function loadOutput(supabase: ServiceClient, id: string): Promise<OutputRo
     content: data.content,
     carousel_copy: data.carousel_copy,
     hero_image: data.hero_image,
+    content_class: data.content_class,
   }
 }
 

@@ -6,8 +6,10 @@ import type {
 } from '@/lib/content/carousel-render-contract'
 import { isNamedPersonSlideAsset } from '@/lib/content/carousel-render-contract'
 import { NO_REAL_PHOTO_TEXT_ONLY_CODE } from '@/lib/content/carousel-qa-snapshot'
-import type { CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
+import { slideShowsBrandMark, type CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
+import type { GraphicWordCheck } from '@/lib/content/graphic-word-check'
 import { describeLogoPlacement, logoPlacementBox, type LogoPlacement } from '@/lib/brand/logo-placement'
+import { providerWindowBox } from '@/lib/content/carousel-photo-window-geometry'
 import {
   DEFAULT_CAROUSEL_STYLE_PROFILE,
   resolveCarouselReferenceEntry,
@@ -23,12 +25,19 @@ import {
   type CarouselSafeAreaContract,
 } from '@/lib/content/carousel-safe-areas'
 
-export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v8'
+// v9 (ENG-889): the no-picture and figure rules, the small-label rule and the one word repaint.
+export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v9'
 // v3, not v2: upstream shipped its own raw-v2 (the no-content-reference identity rule) while this
 // branch was open. The raw prompt now carries BOTH that rule and the ENG-416 safe-area block, so it
 // is a different prompt from either v2 and must not reuse the name.
-export const CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION = 'carousel-ai-raw-reference-v3'
-export const CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION = 4
+// v4 (ENG-889): a slide with no CONTENT picture keeps STYLE's picture instead of going "typographic,
+// data-led"; the secondary text is visible copy; the deck constants and the DECK ANCHOR ride along.
+// v5 (ENG-891, staging run 51373c39): every slide is told its STYLE reference's measured TYPE SIZE, the
+// DECK ANCHOR gives typeface, weight, case and palette (sizes from the TYPE SIZE line where given), a
+// masthead logo states its height, and a short photo window gets one repaint told where to reach.
+export const CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION = 'carousel-ai-raw-reference-v5'
+// 5 (ENG-889): the prompt the contract rides in changed with v9 above; the version moves with it.
+export const CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION = 5
 
 export type CarouselAiGuidanceEnforcement = 'hard' | 'strong' | 'soft' | 'visual_only'
 
@@ -195,6 +204,53 @@ function clean(value: string | undefined): string {
   return (value ?? '').replace(/\s+/g, ' ').trim()
 }
 
+/** ENG-889 — the slide's second text block, one entry per stored line (a fact list keeps its rows). */
+function secondaryLines(slide: Pick<CarouselRenderSlide, 'secondaryBody'>): string[] {
+  return (slide.secondaryBody ?? '').split(/\r?\n/).map((line) => clean(line)).filter(Boolean)
+}
+
+/** One field of the copy the painter is told to paint, as the painted-words check expects it. */
+export interface CarouselPaintedCopyField {
+  field: 'dateBadge' | 'eyebrow' | 'headline' | 'body' | 'secondaryBody' | 'attribution' | 'sourceFooter'
+  label: string
+  text: string
+}
+
+/**
+ * ENG-889 — every populated text field of the slide, in reading order: the painter's VISIBLE COPY
+ * and the painted-words check's expectation are both read from this one list, so a field the
+ * painter is handed is a field the check looks for, and the other way round.
+ *
+ * The secondary text is in it now. The copy stage stores it (fact lists, CTA lines, "Save this") only
+ * where the slide's reference has that block, and the painter was never handed it: Aurum n=8 lost
+ * every fact list, and the story with them. The highlighted phrase is not a field of its own here: it
+ * is part of the headline (the prompt names it separately so the accent lands on it).
+ */
+export function carouselPaintedCopyFields(slide: CarouselRenderSlide): CarouselPaintedCopyField[] {
+  const fields: CarouselPaintedCopyField[] = [
+    { field: 'dateBadge', label: 'Date badge', text: clean(slide.dateLabel) },
+    { field: 'eyebrow', label: 'Eyebrow', text: clean(slide.eyebrow) },
+    { field: 'headline', label: 'Headline', text: clean(slide.headline) },
+    { field: 'body', label: 'Body', text: clean(slide.body) },
+    { field: 'secondaryBody', label: 'Secondary text', text: secondaryLines(slide).join('\n') },
+    { field: 'attribution', label: 'Attribution', text: clean(slide.attribution) },
+    { field: 'sourceFooter', label: 'Source footer', text: clean(slide.sourceLine) },
+  ]
+  return fields.filter((field) => field.text)
+}
+
+/** The VISIBLE COPY block both prompts carry: one line per field, the secondary text one per row. */
+function visibleCopyBlock(slide: CarouselRenderSlide): string {
+  const highlight = clean(slide.highlightPhrase)
+  return carouselPaintedCopyFields(slide).flatMap((field) => {
+    const rows = field.text.split('\n')
+    const line = rows.length > 1
+      ? `${field.label} (${rows.length} lines, each on its own line, in this order):\n${rows.join('\n')}`
+      : `${field.label}: ${field.text}`
+    return field.field === 'headline' && highlight ? [line, `Highlighted phrase: ${highlight}`] : [line]
+  }).join('\n')
+}
+
 function boundedConfidence(value: number | null | undefined): number | null {
   if (value == null || !Number.isFinite(value)) return null
   return Math.max(0, Math.min(1, value))
@@ -320,9 +376,11 @@ export function buildCarouselAiGuidanceContract(params: {
       ? slide.highlightPhrase
       : undefined],
     ['body', slide.body],
+    // ENG-889 — its rows kept as rows; every other field is one line.
+    ['secondaryBody', secondaryLines(slide).join('\n')],
     ['attribution', slide.attribution],
     ['sourceFooter', slide.sourceLine],
-  ].map(([key, value]) => [key, clean(value)]).filter(([, value]) => value))
+  ].map(([key, value]) => [key, key === 'secondaryBody' ? value : clean(value)]).filter(([, value]) => value))
 
   const color = (
     value: string,
@@ -582,27 +640,253 @@ function textOnlyByRequest(slide: CarouselRenderSlide): boolean {
   return slide.asset?.reasonCodes?.includes(NO_REAL_PHOTO_TEXT_ONLY_CODE) === true
 }
 
+/**
+ * ENG-889 — a slide with no CONTENT picture keeps STYLE's picture, with a subject of its own.
+ *
+ * The line this replaces told the painter to "use only abstract, typographic, data-led, architectural
+ * … imagery". On 679 of 1,086 painted slides since 20 Sep (63%) there was no CONTENT picture, and the
+ * painter did what it was told: text on a flat field, or icons and charts, on sets built on photos and
+ * artwork — the owner's worst complaint. The identity rules are kept word for word, and made
+ * stronger: no real person, no real logo, and — the owner's decision — never a fake photo. With no
+ * real photograph for the slide the picture is ARTWORK even when STYLE's is a photograph (ENG-476's
+ * honesty rule; a painted "protest photo" and a photoreal minister with a Medicare card are in the
+ * 28 Sep audit). On a slide whose figure ban holds, the picture has no people at all.
+ */
+export function noContentPictureRule(options: { figureBan?: boolean } = {}): string {
+  return [
+    '- NO CONTENT REFERENCE IS AVAILABLE: do not generate any identifiable person, face, product, product design, or logo. Do not infer a spokesperson, executive, device, or branded object from the story topic.',
+    '- KEEP STYLE\'S PICTURE: where STYLE carries a photograph, illustration, collage or other artwork, this slide carries a picture in the same place, at the same scale and framing, in STYLE\'s colours and treatment, with a new subject drawn from the VISIBLE COPY: the setting, place, objects or activity it describes. Never swap it for a flat colour field, type alone, icons, charts or an infographic card unless STYLE itself is built from them. Where STYLE has no picture, keep this slide as STYLE is.',
+    '- NEVER A FAKE PHOTO: there is no real photograph behind this slide, so its picture is artwork. When STYLE\'s picture is a photograph, match its composition, colour, light and treatment as clearly illustrated or painted artwork — never an image that could pass for a real photograph or for news. No real company\'s logo, product, trademark or signage, and no readable words in it.',
+    options.figureBan
+      ? '- NO PEOPLE AT ALL in that picture: setting and objects only.'
+      : '- Any people in that picture are anonymous and incidental (seen from behind, at a distance or in a crowd), never a recognisable real person.',
+  ].join('\n')
+}
+
+/** The rule on a slide with no figure ban. */
+export const NO_CONTENT_PICTURE_RULE = noContentPictureRule()
+
+/**
+ * ENG-889 — what every slide of one deck must share, stated the SAME on every slide's prompt.
+ *
+ * Painted slides drifted in font, size, case and colour (Aurum, 25–27 Sep: "headings are different
+ * fonts", "shade of brown keeps changing") because each slide is painted alone from a different set
+ * slide. Only what the BRAND SET BY HAND is imposed exactly: a manually chosen or exactly uploaded
+ * font, a manually set colour (the same `fontEnforcement` / `colorEnforcement` the structured
+ * guidance uses — `hard`). A guessed font or a house-default colour is never named: the painter is
+ * told to use the style set's own type and palette. The palette is read from the whole set, not one
+ * slide, and where the set changes its background from slide to slide the deck may too. With an
+ * operator's attached reference in play nothing of the theme is named at all.
+ */
+export interface CarouselDeckConstants {
+  version: 2
+  source: 'brand_theme' | 'attached_reference'
+  /** `family` only when the brand set its heading font by hand. */
+  heading: { family?: string; weight?: number; case: 'uppercase' | 'as_written' }
+  /** `family` only when the brand set its body font by hand. */
+  body: { family?: string }
+  /** The brand's own colours, set by hand: used exactly. */
+  brandColors: Array<{ role: 'background' | 'text' | 'accent'; hex: string }>
+  /** The style set's palette, read across its slides: kept to where compatible with STYLE. */
+  setPalette: string[]
+  /** The set's slides change background colour: the deck may, the way the set does. */
+  backgroundAlternates: boolean
+  recurringDetails: string[]
+}
+
+/** The reference set's component roles that recur, described as shapes a painter can repeat. */
+const RECURRING_DETAIL_WORDS: Partial<Record<string, string>> = {
+  divider: 'thin divider rules',
+  pill: 'rounded pill or label shapes',
+  decoration: 'small decorative marks',
+  background_panel: 'a solid colour panel behind the copy',
+  gradient: 'a gradient overlay over the picture',
+}
+
+type StyleProfileInput = CarouselRenderInput['styleProfile'] | undefined
+
+function analysedSetSlides(profile: StyleProfileInput) {
+  return (profile?.referenceAnalysis?.slides ?? []).filter((slide) => slide.status === 'analysed')
+}
+
+function recurringDetails(profile: StyleProfileInput): string[] {
+  const slides = analysedSetSlides(profile)
+  const details: string[] = []
+  if (slides.length >= 2) {
+    // A detail is recurring when at least half the analysed set slides (and two or more) carry it.
+    const needed = Math.max(2, Math.ceil(slides.length / 2))
+    for (const [role, words] of Object.entries(RECURRING_DETAIL_WORDS)) {
+      const carriers = slides.filter((slide) => slide.components.some((component) => component.role === role))
+      if (carriers.length < needed || !words) continue
+      const fills = new Set(carriers.flatMap((slide) => slide.components
+        .filter((component) => component.role === role && component.fillColor)
+        .map((component) => component.fillColor!.toLowerCase())))
+      details.push(fills.size === 1 ? `${words} in ${[...fills][0]}` : words)
+    }
+  }
+  if ((profile?.frame.insetPx ?? 0) > 0) details.push('an inset frame around the slide')
+  return details
+}
+
+/** Each set slide's own background colour, where one was measured. */
+function setBackgrounds(profile: StyleProfileInput): string[] {
+  return [
+    ...analysedSetSlides(profile).map((slide) => slide.backgroundTreatment?.color),
+    ...(profile?.referenceSequence ?? []).map((entry) => entry.layout?.backgroundTreatment?.color),
+  ].filter((color): color is string => Boolean(color)).map((color) => color.toLowerCase())
+}
+
+/** The style set's palette, from every slide it measured — never the house default's. */
+function setPalette(profile: StyleProfileInput): string[] {
+  if (!profile || profile.referenceKind === 'none') return []
+  const graphic = profile.paletteEvidence?.graphic
+  const colors = [
+    ...setBackgrounds(profile),
+    ...(graphic ? [graphic.background.value, graphic.foreground.value, graphic.accent.value] : []),
+    ...(profile.semanticStyleSystem?.paletteGroups ?? [])
+      .filter((group) => group.source === 'selected_reference')
+      .flatMap((group) => group.tokens.map((token) => token.value)),
+  ].map((color) => color.toLowerCase())
+  return Array.from(new Set(colors)).slice(0, 6)
+}
+
+/** Upper case when the set's headlines are measured upper case (most analysed headlines say so). */
+function headingCase(profile: StyleProfileInput): 'uppercase' | 'as_written' {
+  const headlines = analysedSetSlides(profile).flatMap((slide) => slide.components
+    .filter((component) => component.role === 'headline' && typeof component.uppercase === 'boolean'))
+  if (headlines.length > 0) {
+    return headlines.filter((component) => component.uppercase).length * 2 > headlines.length ? 'uppercase' : 'as_written'
+  }
+  // No measured headline: a compiled set's own heading setting, never the house default's.
+  return profile && profile.referenceKind !== 'none' && profile.heading.uppercase ? 'uppercase' : 'as_written'
+}
+
+export function buildCarouselDeckConstants(input: CarouselRenderInput): CarouselDeckConstants {
+  const profile = input.styleProfile ?? DEFAULT_CAROUSEL_STYLE_PROFILE
+  const referenceLed = input.referenceLed === true
+  const headingFont = input.theme.fontProvenance?.heading
+  const bodyFont = input.theme.fontProvenance?.body
+  const hardHeading = !referenceLed && fontEnforcement(headingFont) === 'hard'
+  const hardBody = !referenceLed && fontEnforcement(bodyFont) === 'hard'
+  const brandColors = referenceLed
+    ? []
+    : ([
+        ['background', input.theme.background],
+        ['text', input.theme.foreground],
+        ['accent', input.theme.accent],
+      ] as const)
+        .filter(([role]) => colorEnforcement(input.theme.colorProvenance?.[role]).enforcement === 'hard')
+        .map(([role, hex]) => ({ role, hex: hex.toLowerCase() }))
+  return {
+    version: 2,
+    source: referenceLed ? 'attached_reference' : 'brand_theme',
+    heading: {
+      ...(hardHeading && headingFont ? { family: headingFont.family, weight: headingFont.weight } : {}),
+      case: headingCase(input.styleProfile),
+    },
+    body: hardBody && bodyFont ? { family: bodyFont.family } : {},
+    brandColors,
+    setPalette: referenceLed ? [] : setPalette(profile),
+    backgroundAlternates: new Set(setBackgrounds(profile)).size >= 2,
+    recurringDetails: recurringDetails(profile),
+  }
+}
+
+/** The block itself: no slide number, no slide copy — byte-identical on every slide of the deck. */
+export function formatCarouselDeckConstants(constants: CarouselDeckConstants): string {
+  const caseRule = constants.heading.case === 'uppercase' ? 'set in ALL CAPS' : 'in the case the copy is written in'
+  const headingFace = constants.heading.family
+    ? `${constants.heading.family}${constants.heading.weight ? `, weight ${constants.heading.weight}` : ''} (the brand's own font — use it exactly)`
+    : 'the headline typeface the style set shows'
+  const bodyFace = constants.body.family
+    ? `${constants.body.family} (the brand's own font — use it exactly)`
+    : 'the body typeface the style set shows'
+  return [
+    'DECK CONSTANTS — the same on every slide of this carousel:',
+    `- Headline typeface: ${headingFace}, ${caseRule}. Every headline in the deck uses one typeface, weight and case.`,
+    `- Body typeface: ${bodyFace}, the same on every slide.`,
+    ...(constants.brandColors.length
+      ? [`- Brand colours, set by the brand — use them exactly: ${constants.brandColors.map((color) => `${color.role} ${color.hex}`).join(', ')}.`]
+      : []),
+    `- Palette: the style set's own palette${constants.setPalette.length ? ` (${constants.setPalette.join(', ')})` : ''}. Keep each colour role the same on every slide, where compatible with STYLE.`,
+    ...(constants.backgroundAlternates
+      ? ['- Background: it may change from slide to slide the way the style set\'s slides do; everything else stays the same.']
+      : []),
+    ...(constants.recurringDetails.length
+      ? [`- Recurring details of this set: ${constants.recurringDetails.join('; ')}. Repeat them wherever STYLE shows them.`]
+      : []),
+  ].join('\n')
+}
+
+/**
+ * ENG-889 — the rule for the DECK ANCHOR reference: the deck's own painted cover (its first paint,
+ * word-checked), sent to slides 2..n — and to the cover's own repaint — so they match its type,
+ * colours and layout rhythm. Never its words: the anchor may carry the very misspelling the repaint
+ * is fixing.
+ */
+export const DECK_ANCHOR_RULE = '- DECK ANCHOR: the reference labelled DECK ANCHOR is this carousel\'s cover, already painted. Match its typeface, weight and case, and its palette: its headline typeface, weight and case, its body typeface, its colours (the background may differ where this slide\'s own STYLE reference uses another), and its margins and spacing. Type SIZES come from this slide\'s TYPE SIZE line where one is given; only where none is, keep the anchor\'s size relationships. Never copy its words, and take nothing else from it — not its picture, subject or composition; this slide\'s composition follows its own STYLE reference.'
+
+/** At most this many corrections, this long each and in all, reach the painter. */
+const CLIENT_CORRECTIONS_CAP = 8
+const CLIENT_CORRECTION_MAX_CHARS = 160
+const CLIENT_CORRECTIONS_MAX_CHARS = 800
+
+/**
+ * One visual lesson as a plain instruction line. A picture model paints quoted strings, so every
+ * quotation mark goes (a reviewer's words kept verbatim lose their wrapper too), and the line is cut
+ * at a word boundary.
+ */
+function correctionRule(lesson: string): string {
+  const unwrapped = clean(lesson).replace(/^Reviewer['’]s correction[^:"]*:\s*/u, '')
+  const unquoted = unwrapped
+    .replace(/["“”„«»「」『』]/gu, '')
+    .replace(/(?<!\p{L})['‘]|['’](?!\p{L})/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (unquoted.length <= CLIENT_CORRECTION_MAX_CHARS) return unquoted
+  const cut = unquoted.slice(0, CLIENT_CORRECTION_MAX_CHARS + 1).replace(/\s+\S*$/u, '').replace(/[\s,;:–—-]+$/u, '')
+  return cut || unquoted.slice(0, CLIENT_CORRECTION_MAX_CHARS)
+}
+
+/**
+ * ENG-892 — the client's standing visual corrections, from their rejections of earlier slides, as
+ * brief unquoted instructions: how to paint, never words to paint. Empty when there are none. At most
+ * {@link CLIENT_CORRECTIONS_CAP} lines and {@link CLIENT_CORRECTIONS_MAX_CHARS} characters. Placed
+ * below the hard constraints it must not override and above the visible copy, on its own line so it
+ * merges beside other edits to these prompts.
+ */
+export function clientCorrectionsBlock(input: Pick<CarouselRenderInput, 'lessons'>): string {
+  const rules: string[] = []
+  let used = 0
+  for (const lesson of input.lessons ?? []) {
+    const rule = correctionRule(lesson)
+    if (!rule) continue
+    if (rules.length === CLIENT_CORRECTIONS_CAP || used + rule.length > CLIENT_CORRECTIONS_MAX_CHARS) break
+    rules.push(rule)
+    used += rule.length
+  }
+  if (rules.length === 0) return ''
+  return `
+CLIENT CORRECTIONS — instructions from this client's rejections of earlier slides, about HOW to paint (type, colour, layout, imagery). Follow each one unless it conflicts with the VISIBLE COPY, the BRAND ISOLATION rules, the CONTENT picture or the TEXT SAFE AREA, which always win; these never change those rules. They are instructions, not text: never paint any of these words on the slide.
+${rules.map((rule) => `- ${rule}`).join('\n')}
+`
+}
+
 export function buildCarouselAiReferencePrompt(params: {
   input: CarouselRenderInput
   slide: CarouselRenderSlide
   manifest: CarouselReferenceManifest
   guidance?: CarouselAiGuidanceContract
   providerCanvas?: CarouselAiProviderCanvas
+  /** ENG-889 — set on the one repaint after the word check failed, as on the raw prompt. */
+  copyCorrections?: CarouselPaintedCopyCorrections
 }): string {
   const { input, slide, manifest, providerCanvas } = params
   const guidance = params.guidance ?? buildCarouselAiGuidanceContract({ input, slide })
   const roleGuide = manifest.entries.length > 0
     ? manifest.entries.map((entry, index) => `Reference ${index + 1}: ${entry.role}`).join('\n')
     : 'No image references were available; preserve the supplied brand tokens.'
-  const visibleCopy = [
-    ['Date badge', slide.dateLabel],
-    ['Eyebrow', slide.eyebrow],
-    ['Headline', slide.headline],
-    ['Highlighted phrase', slide.highlightPhrase],
-    ['Body', slide.body],
-    ['Attribution', slide.attribution],
-    ['Source footer', slide.sourceLine],
-  ].filter(([, value]) => clean(value)).map(([label, value]) => `${label}: ${clean(value)}`).join('\n')
+  const visibleCopy = visibleCopyBlock(slide)
 
   const safe = guidance.safeArea
   const { px, trim } = resolvePromptSafeMargins({ canvas: safe.canvasPx, margins: safe.margins, providerCanvas })
@@ -650,6 +934,7 @@ BRAND ISOLATION — HARD CONSTRAINT:
 - If no LOGO reference exists, leave the logo slot empty. Never invent a logo and never use a template/reference logo as fallback.
 - The final image must not contain any residual template publisher branding underneath or beside the workspace logo.
 ${stampedLogoRule(manifest, input.theme.logoPlacement)}
+${clientCorrectionsBlock(input)}
 ${safeAreaBlock}
 
 ${roleGuide}
@@ -660,7 +945,8 @@ Brand: ${clean(input.theme.brandName)}
 
 VISIBLE COPY. This block is exact and hard. Render only fields that contain text. Spell every supplied character exactly and do not add captions, labels, footers, dates, swipe prompts, or decorative words that are absent here. Brand marks are governed only by the BRAND ISOLATION rules above:
 ${visibleCopy || '(No visible copy supplied.)'}
-
+${smallLabelRule(slide)}
+${params.copyCorrections ? `${copyCorrectionRule(params.copyCorrections)}\n` : ''}
 STRUCTURED GUIDANCE. Coordinates are normalized from 0 to 1. Apply each value according to its enforcement label and the authority policy above:
 ${JSON.stringify(guidance, null, 2)}
 
@@ -682,34 +968,332 @@ Hard constraints:
 - Return only the image.`
 }
 
+/**
+ * ENG-889 — the one repaint after the word check failed: the CORRECT lines of the copy the last
+ * paint got wrong or left out, and whether it added words of its own. The garbled strings are never
+ * repeated to the painter — naming "paymab" is how "paymab" gets painted again.
+ */
+export interface CarouselPaintedCopyCorrections {
+  linesToPaint: string[]
+  removeExtraText: boolean
+}
+
+/**
+ * ENG-889 — the copy lines the word check expects, in reading order: every field of
+ * {@link carouselPaintedCopyFields}, the secondary text one line per row.
+ */
+export function carouselPaintedCopyLines(slide: CarouselRenderSlide): string[] {
+  return carouselPaintedCopyFields(slide).flatMap((field) => field.text.split('\n')).filter(Boolean)
+}
+
+/** The comparison words of a line: whole words only, so "AI" never matches inside "Retail". */
+function copyWords(value: string): string[] {
+  return value.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+}
+
+/**
+ * Does the judge's flagged string name this copy line? The whole line, or whole words of it — word
+ * by word, in either direction — never a substring of a word.
+ */
+function flagNamesLine(flag: string, line: string): boolean {
+  const flagged = copyWords(flag)
+  const words = copyWords(line)
+  if (flagged.length === 0 || words.length === 0) return false
+  return flagged.every((word) => words.includes(word)) || words.every((word) => flagged.includes(word))
+}
+
+/**
+ * ENG-889 — what the repaint is told, from the judge's mismatch (ENG-708 `checkGraphicWords`). Each
+ * line the judge flagged is matched back to the copy line it is ({@link flagNamesLine}); a flagged
+ * string that names no copy line (the judge quoted the garble) makes the repaint name every line of
+ * the copy instead.
+ */
+export function paintedCopyCorrections(
+  check: Extract<GraphicWordCheck, { status: 'mismatch' }>,
+  expectedLines: string[],
+): CarouselPaintedCopyCorrections {
+  const flagged = [...check.misspelled, ...check.missing].filter((flag) => copyWords(flag).length > 0)
+  const unmatched = flagged.some((flag) => !expectedLines.some((line) => flagNamesLine(flag, line)))
+  return {
+    linesToPaint: unmatched ? expectedLines : expectedLines.filter((line) => flagged.some((flag) => flagNamesLine(flag, line))),
+    removeExtraText: check.unexpectedText.length > 0,
+  }
+}
+
+function copyCorrectionRule(corrections: CarouselPaintedCopyCorrections | undefined): string {
+  if (!corrections || (corrections.linesToPaint.length === 0 && !corrections.removeExtraText)) return ''
+  return [
+    '- REPAINT — THE LAST PAINT OF THIS SLIDE GOT ITS WORDS WRONG.',
+    corrections.linesToPaint.length
+      ? ` Paint these lines exactly as written, letter for letter, and complete: ${corrections.linesToPaint.map((line) => `"${line}"`).join('; ')}.`
+      : '',
+    corrections.removeExtraText
+      ? ' Paint no words that are not in the VISIBLE COPY: no logo, sign, placeholder word or stray lettering; leave a label with nothing to say out entirely.'
+      : '',
+    ' Set the type smaller rather than drop or abbreviate anything.',
+  ].join('')
+}
+
+/**
+ * ENG-889 — the set's small labels (an eyebrow, a pill, a category tag, a date chip) are filled only
+ * from the copy, or left out. With nothing supplied the painter invented one: the Archive Editorial
+ * set's yellow eyebrow pill came back reading "HEADLINE". The rule names no placeholder word — a
+ * word quoted to an image model is a word it may paint; the list lives in code, for detection only
+ * (`PAINTED_PLACEHOLDER_WORDS`).
+ */
+function smallLabelRule(slide: CarouselRenderSlide): string {
+  const supplied = [
+    clean(slide.eyebrow) ? 'the Eyebrow' : '',
+    clean(slide.dateLabel) ? 'the Date badge' : '',
+  ].filter(Boolean)
+  return `- SMALL LABELS: where STYLE shows an eyebrow, pill, category tag, date chip or other small label, ${supplied.length
+    ? `fill it only with ${supplied.join(' or ')} above; leave any other such label out entirely`
+    : 'no copy is supplied for it, so leave that element out entirely'}. Never paint placeholder, template or example text in any label; fill it from the copy or omit it.`
+}
+
+/**
+ * Staging, 29 Sep — where the painted LOGO goes on this slide, from its own STYLE reference
+ * (`withStyleLogoPlacement`): the reference's mark at its size, a small corner mark when the pieces'
+ * references show none, or no logo MARK at all on a slide whose reference has none. Empty when the
+ * manifest says nothing (a stamped logo, no logo, a set measured before layouts): the prompt then
+ * reads as it did. Ends in a newline when it says something.
+ *
+ * Review, round 1 — the box is stated on the canvas the painter really paints (`trim`: GPT Image
+ * paints 1080x1440 and the top and bottom `cropPx` rows are trimmed), placed as the photo window is
+ * (`providerWindowBox`) and kept out of the trimmed rows, so a mark near the slide's edge never lands
+ * where it is cut off. A slide with no mark keeps its brand NAME wherever its own copy has it (a CTA,
+ * a handle): only a logo or mark graphic is ruled out.
+ */
+export function logoPlacementRule(
+  manifest: Pick<CarouselReferenceManifest, 'logo' | 'entries'>,
+  slide: { width: number; height: number },
+  trim?: { canvasPx: { width: number; height: number }; cropPx: number } | null,
+): string {
+  const logo = manifest.logo
+  if (!logo) return ''
+  if (logo.placement === 'none') {
+    return '- NO LOGO MARK ON THIS SLIDE: this slide\'s STYLE reference shows no publisher\'s mark, so the brand\'s logo is shown on another slide, not this one. Paint no logo, emblem, monogram, badge or wordmark graphic anywhere on it, including one seen on any other reference. The brand\'s name may still appear where it is part of this slide\'s VISIBLE COPY, set as that copy.\n'
+  }
+  if (!manifest.entries.some((entry) => entry.role === 'logo')) return ''
+  const cropPx = trim?.cropPx ?? 0
+  const canvas = trim?.canvasPx ?? slide
+  const placed = providerWindowBox(logo.box, slide, cropPx)
+  // A mark is never asked for in the rows the crop trims (the window's edge snap is for full-bleed photos).
+  const y0 = Math.max(cropPx, placed.y0)
+  const y1 = Math.min(canvas.height - cropPx, Math.max(y0 + 1, placed.y1))
+  const x0 = Math.max(0, placed.x0), x1 = Math.min(canvas.width, Math.max(x0 + 1, placed.x1))
+  const pct = (value: number, of: number) => Math.round((value / of) * 100)
+  const area = `x ${x0} to ${x1} px and y ${y0} to ${y1} px of your ${canvas.width} x ${canvas.height} canvas (about ${pct(x0, canvas.width)}% from the left and ${pct(y0, canvas.height)}% from the top, ${pct(x1 - x0, canvas.width)}% of the width by ${pct(y1 - y0, canvas.height)}% of the height)`
+  if (logo.placement === 'corner') {
+    return `- LOGO PLACEMENT: this piece's style references show no publisher's mark, so the LOGO is a small mark in the top-right corner, inside ${area}, keeping its own proportions. Never larger, never centred on the slide, and only once.\n`
+  }
+  return `- LOGO PLACEMENT: STYLE shows a publisher's mark on this slide; the LOGO takes its place, inside ${area}, at about that size, keeping the logo's own proportions: at most ${y1 - y0} px tall — a tall or stacked mark is set smaller, never taller than that. It may be smaller than that area, never larger; never a centred feature of the slide, and only once.\n`
+}
+
+/**
+ * Staging, 29 Sep (review round 2, item 16) — what a slide painted WITHOUT a story picture (artwork, or
+ * STYLE's picture kept with a subject of its own) must show, under the deck's cover as DECK ANCHOR.
+ * The Aurum deck of run 7bd4c0d9 painted the cover's factory on slides 2 and 6 although the anchor rule
+ * said "not its picture, subject or composition": the rule names nothing, and the anchor's picture is
+ * the most concrete subject in view. So the slide is told its own subject (from its own copy) and the
+ * cover's, by name, and that they differ.
+ */
+export interface CarouselPictureSubject {
+  /** This slide's own picture subject, from its copy. */
+  own: string
+  /** The cover's picture: its headline, and what the painted cover's picture shows (when read). */
+  cover: { headline: string; subjects: string[] }
+  /**
+   * Whether this slide's own STYLE reference shows a picture, as the media probe read it: false, it
+   * gets none; absent (the probe was unavailable, late, or there is no STYLE reference), the rule is
+   * conditional and asserts no picture (review, round 3).
+   */
+  stylePicture?: boolean
+}
+
+/**
+ * Review, round 3 — the last word (after the STYLE descriptions, `closingNote`) on a slide whose
+ * STYLE reference shows no picture: the artwork note would tell it the opposite.
+ */
+export const NO_PICTURE_CLOSING_NOTE = 'THIS SLIDE HAS NO PICTURE: its STYLE reference shows none, so whatever the STYLE description above names, paint only its type, flat colour and shapes — no photograph, illustration or painted scene, and never the DECK ANCHOR\'s picture.'
+
+const subjectText = (value: string, max: number) => {
+  const flat = value.replace(/\s+/g, ' ').trim()
+  return flat.length <= max ? flat : `${flat.slice(0, max - 1).replace(/\s+\S*$/, '')}…`
+}
+
+/** A slide's own picture subject, read off its copy: the headline and the body's first sentence. */
+export function slidePictureSubject(slide: Pick<CarouselRenderSlide, 'headline' | 'body' | 'secondaryBody'>): string {
+  const firstSentence = (slide.body ?? slide.secondaryBody ?? '').split(/(?<=[.!?])\s/)[0] ?? ''
+  return subjectText([clean(slide.headline), clean(firstSentence)].filter(Boolean).join(' — '), 220)
+}
+
+export function pictureSubjectRule(subject: CarouselPictureSubject): string {
+  const coverPicture = subject.cover.subjects.length
+    ? `The cover's picture shows ${subject.cover.subjects.slice(0, 5).map((item) => subjectText(item, 60)).join(', ')} (the cover is about "${subjectText(subject.cover.headline, 120)}").`
+    : `The cover's picture is about "${subjectText(subject.cover.headline, 120)}".`
+  if (subject.stylePicture === false) {
+    return [
+      'PICTURE SUBJECT — THIS SLIDE\'S OWN:',
+      `- This slide's STYLE reference shows no picture, so this slide has none: type, flat colour and shapes, as STYLE is. ${coverPicture} Never paint that picture, or any version of it, here.`,
+      '- The DECK ANCHOR gives type, palette and layout rhythm only. Its picture is the cover\'s own and is not repeated on any other slide.',
+    ].join('\n')
+  }
+  if (subject.stylePicture === undefined) {
+    // Unknown is not "a picture": whether this slide has one is STYLE's to say.
+    return [
+      'PICTURE SUBJECT — THIS SLIDE\'S OWN:',
+      `- If this slide's STYLE reference shows a picture, this slide's picture shows what THIS slide's copy is about: ${subject.own}. Choose its setting, place, objects or activity from that. If STYLE shows no picture, this slide has none: type, flat colour and shapes, as STYLE is.`,
+      `- ${coverPicture} Any picture on this slide is a DIFFERENT subject: never the cover's building, object, place or scene, and never its view or composition, redrawn, recoloured or reframed.`,
+      '- The DECK ANCHOR gives type, palette and layout rhythm only. Its picture is the cover\'s own and is not repeated on any other slide.',
+    ].join('\n')
+  }
+  return [
+    'PICTURE SUBJECT — THIS SLIDE\'S OWN:',
+    `- This slide's picture shows what THIS slide's copy is about: ${subject.own}. Choose its setting, place, objects or activity from that.`,
+    `- ${coverPicture} This slide's picture is a DIFFERENT subject: never the cover's building, object, place or scene, and never its view or composition, redrawn, recoloured or reframed.`,
+    '- The DECK ANCHOR gives type, palette and layout rhythm only. Its picture is the cover\'s own and is not repeated on any other slide.',
+  ].join('\n')
+}
+
+/** ENG-891 — a slide's picture rules from the photo desk; built in `carousel-photo-window.ts`. */
+export interface CarouselPhotoPromptRules {
+  picture: string
+  output?: string
+  contentAuthority?: string
+  /** ENG-891 — the slide paints a PHOTO WINDOW (its TYPE SIZE line then says what the window needs). */
+  window?: true
+  /**
+   * Not part of this prompt: the renderer hands it to the painter AFTER the STYLE descriptions
+   * (`generateGraphicImage`'s `closingNote`), so it has the last word over their treatment line.
+   */
+  closingNote?: string
+}
+
+/**
+ * ENG-891 (staging run 51373c39) — the type sizes of the STYLE reference a slide is routed to, as its
+ * analysis measured them (font size in slide pixels, `typography.sizePx`). The painter set Design 3's
+ * one-line "THE BET" as two to four lines of big caps; stated on EVERY slide with measured sizes, so a
+ * deck shares one reference-derived scale (the DECK ANCHOR keeps typeface, weight, case and palette).
+ */
+export interface CarouselReferenceTypeSizes {
+  /**
+   * `lines`: what the REFERENCE uses (never a limit). `overPicture`: STYLE sets its headline over its
+   * photo — `foot` over its lower part (Design 3's "THE BET"), `within` elsewhere on it.
+   */
+  headline?: { sizePx: number; lines?: number; overPicture?: 'foot' | 'within' }
+  body?: { sizePx: number }
+}
+
+export function referenceTypeSizes(profile: CarouselRenderInput['styleProfile'] | undefined, position: number | undefined): CarouselReferenceTypeSizes | undefined {
+  if (!profile || position === undefined) return undefined
+  const layout = profile.referenceSequence.find((entry) => entry.position === position)?.layout
+  const measured = (slot: CarouselTextSlotContract | undefined) =>
+    slot && slot.presence !== 'forbidden' && slot.typography?.sizePx ? slot.typography.sizePx : undefined
+  const headline = measured(layout?.headlineSlot)
+  const body = measured(layout?.bodySlot)
+  if (!headline && !body) return undefined
+  const overPicture = headlineOverPicture(layout?.headlineSlot?.box, layout?.photoSpots?.[0])
+  return {
+    ...(headline ? { headline: { sizePx: headline, ...(layout?.headlineSlot?.targetLines ? { lines: layout.headlineSlot.targetLines } : {}), ...(overPicture ? { overPicture } : {}) } } : {}),
+    ...(body ? { body: { sizePx: body } } : {}),
+  }
+}
+
+/**
+ * Review, round 2 — where STYLE sets its headline against its photo spot. Over the photo only where the
+ * analysis says so (the spot's `overlayRoles` names the headline: the same list the PHOTO WINDOW block
+ * paints over the window) AND the headline slot overlaps the spot across and down; `foot` when the slot
+ * ends in the spot's lower part (Design 3's "THE BET", 0.63–0.68 in a spot to 0.68), else `within` (a
+ * full-bleed photo's headline at its top). A headline beside the photo (a split layout) is neither.
+ */
+function headlineOverPicture(
+  slot: CarouselNormalizedBox | undefined,
+  spot: { box: CarouselNormalizedBox; overlayRoles: string[] } | undefined,
+): 'foot' | 'within' | undefined {
+  if (!slot || !spot || !spot.overlayRoles.includes('headline')) return undefined
+  const box = spot.box
+  const across = Math.min(slot.x + slot.width, box.x + box.width) - Math.max(slot.x, box.x)
+  const bottom = slot.y + slot.height
+  const spotBottom = box.y + box.height
+  if (across < 0.5 * slot.width || slot.y < box.y - 0.01 || slot.y >= spotBottom) return undefined
+  return bottom >= box.y + 0.6 * box.height && bottom <= spotBottom + 0.03 ? 'foot' : 'within'
+}
+
+/** The STYLE reference a manifest routes its slide to (never the DECK ANCHOR). */
+function routedStylePosition(manifest: Pick<CarouselReferenceManifest, 'entries'>): number | undefined {
+  return manifest.entries.find((entry) => (entry.role === 'style' || entry.role === 'layout') && !entry.deckAnchor)?.position
+}
+
+/** A serif or sans capital is about this share of its font size tall. */
+const CAP_HEIGHT_PER_FONT_PX = 0.7
+
+/**
+ * The TYPE SIZE line: the reference's sizes, never larger. The reference's line count is information,
+ * never a limit (a long headline takes the lines it needs at that size). On a PHOTO WINDOW slide it
+ * also says the window keeps its height, and where the reference sets its headline over the photo.
+ */
+export function referenceTypeSizeRule(sizes: CarouselReferenceTypeSizes, slide: { height: number }, options: { window?: boolean } = {}): string {
+  const cap = (sizePx: number) => Math.round(sizePx * CAP_HEIGHT_PER_FONT_PX)
+  const pct = (sizePx: number) => Math.round((cap(sizePx) / slide.height) * 1000) / 10
+  const parts = [
+    ...(sizes.headline ? [`its headline with capital letters about ${pct(sizes.headline.sizePx)}% of the slide's height tall (about ${cap(sizes.headline.sizePx)} px on your canvas)`] : []),
+    // The body's size never says "capitals" alone: that read as ALL CAPS body copy on a real paint.
+    ...(sizes.body ? [`its body text at about ${Math.round(sizes.body.sizePx)} px type (capital letters about ${cap(sizes.body.sizePx)} px, ${pct(sizes.body.sizePx)}% of the height), in the case the copy is written in`] : []),
+  ]
+  const lines = sizes.headline?.lines
+  return [
+    `- TYPE SIZE — HARD LIMIT: this slide's STYLE reference sets ${parts.join(', and ')}. Set this slide's copy at those sizes, never larger.`,
+    ...(lines ? [`The reference's headline takes ${lines} line${lines === 1 ? '' : 's'}; use as many lines as this headline needs at that size, within the TEXT SAFE AREA.`] : []),
+    ...(options.window
+      ? [
+          ...(sizes.headline?.overPicture === 'foot' ? ['STYLE sets its headline over the photograph\'s foot: paint it over the lower part of the PHOTO WINDOW, which runs on under it to its full height.'] : []),
+          ...(sizes.headline?.overPicture === 'within' ? ['STYLE sets its headline over its photograph: paint it over the PHOTO WINDOW where STYLE has it; the window keeps its full size under it.'] : []),
+          'Small type is what leaves the PHOTO WINDOW its full height, as STYLE\'s photograph has.',
+        ]
+      : []),
+  ].join(' ')
+}
+
 export function buildCarouselAiRawReferencePrompt(params: {
   input: CarouselRenderInput
   slide: CarouselRenderSlide
   manifest: CarouselReferenceManifest
   providerCanvas?: CarouselAiProviderCanvas
+  /** ENG-889 — the deck's constants, the same block on every slide. Absent: the prompt names none. */
+  deckConstants?: CarouselDeckConstants
+  /** ENG-889 — set on the one repaint after the painted-words check failed. */
+  copyCorrections?: CarouselPaintedCopyCorrections
+  /**
+   * ENG-891 — the photo desk's picture rules for this slide (`carousel-photo-window.ts`): the PHOTO
+   * WINDOW block, the redraw rule, or the artwork rule. `picture` takes the place of the no-content
+   * picture rule, `output` of the no-content output rule, `contentAuthority` of the CONTENT line.
+   */
+  photoRules?: CarouselPhotoPromptRules
+  /** Staging, 29 Sep (item 16) — a slide painted with no story picture under the anchor: its own subject. */
+  pictureSubject?: CarouselPictureSubject
 }): string {
   const { input, slide, manifest, providerCanvas } = params
   const hasContentReference = manifest.entries.some((entry) => entry.role === 'content')
+  const hasDeckAnchor = manifest.entries.some((entry) => entry.deckAnchor)
   const namedPerson = namedPersonSlide(slide)
   const textOnly = textOnlyByRequest(slide)
   const roleGuide = manifest.entries.length > 0
-    ? manifest.entries.map((entry, index) => `Reference ${index + 1}: ${entry.role.toUpperCase()}`).join('\n')
+    ? manifest.entries.map((entry, index) => `Reference ${index + 1}: ${entry.deckAnchor
+        ? 'STYLE — DECK ANCHOR (this carousel\'s cover, already painted; type, colours and layout rhythm only)'
+        : entry.role.toUpperCase()}`).join('\n')
     : 'No image references are available.'
-  const visibleCopy = [
-    ['Date badge', slide.dateLabel],
-    ['Eyebrow', slide.eyebrow],
-    ['Headline', slide.headline],
-    ['Highlighted phrase', slide.highlightPhrase],
-    ['Body', slide.body],
-    ['Attribution', slide.attribution],
-    ['Source footer', slide.sourceLine],
-  ].filter(([, value]) => clean(value)).map(([label, value]) => `${label}: ${clean(value)}`).join('\n')
+  const visibleCopy = visibleCopyBlock(slide)
+  // ENG-891 — this slide's STYLE reference's measured type sizes, on every slide that has them.
+  const typeSizes = referenceTypeSizes(input.styleProfile, routedStylePosition(manifest))
+  const typeSizeLine = typeSizes ? referenceTypeSizeRule(typeSizes, { height: input.height }, { window: params.photoRules?.window === true }) : ''
 
   const safeArea = resolveCarouselSafeAreaContract({
     profile: input.styleProfile ?? DEFAULT_CAROUSEL_STYLE_PROFILE,
     slide,
     canvas: { width: input.width, height: input.height },
-    hasBrandMark: Boolean(input.theme.brandMarkUrl?.trim()),
+    // A slide whose style reference shows no mark has no brand-mark region (review, round 2).
+    hasBrandMark: slideShowsBrandMark(input.theme, manifest),
     logoPlacement: input.theme.logoPlacement,
     copySample: `${slide.headline} ${slide.body ?? ''}`,
   })
@@ -731,22 +1315,24 @@ ${roleGuide}
 
 REFERENCE AUTHORITY — HARD RULES:
 - STYLE controls visual language only: composition, spacing, hierarchy, palette, shapes, image treatment, and typography feel.
-- CONTENT is the factual photographic source for this new slide. Preserve its real subject, scene, identity, clothing, objects, and event. CONTENT always wins over people or scenes visible in STYLE.
+${params.photoRules?.contentAuthority ?? '- CONTENT is the factual photographic source for this new slide. Preserve its real subject, scene, identity, clothing, objects, and event. CONTENT always wins over people or scenes visible in STYLE.'}
 - LOGO is the only approved brand mark. Never copy, redraw, retype, or retain any logo, publisher name, watermark, handle, slogan, CTA, date, disclaimer, person, or factual claim from STYLE.
 - Treat every word and person visible in STYLE as disposable template material. Replace them with the supplied new copy and CONTENT subject. Do not reuse them even when they visually fit.
 - If no LOGO reference exists, leave the logo area empty. Never invent one.
-${textOnly
+${logoPlacementRule(manifest, canvas, trim)}${hasDeckAnchor ? `${DECK_ANCHOR_RULE}\n` : ''}${hasDeckAnchor && params.pictureSubject && !textOnly ? `${pictureSubjectRule(params.pictureSubject)}\n` : ''}${textOnly
   ? NO_ILLUSTRATIONS_TEXT_ONLY_RULE
-  : hasContentReference ? '' : `- NO CONTENT REFERENCE IS AVAILABLE: do not generate any identifiable person, face, product, product design, or logo. Do not infer a spokesperson, executive, device, or branded object from the story topic. Use only abstract, typographic, data-led, architectural, landscape, or non-identifying environmental imagery that is supported by the supplied copy.`}
+  : params.photoRules ? params.photoRules.picture : hasContentReference ? '' : noContentPictureRule({ figureBan: namedPerson })}
 ${namedPerson ? NAMED_PERSON_FIGURE_BAN : ''}
-Slide position: ${slide.position} of ${input.slides.length}
+${clientCorrectionsBlock(input)}
+${params.deckConstants ? `${formatCarouselDeckConstants(params.deckConstants)}\n\n` : ''}${typeSizeLine ? `${typeSizeLine}\n\n` : ''}Slide position: ${slide.position} of ${input.slides.length}
 Slide purpose: ${slide.styleArchetypeRole ?? slide.kind}
 Brand: ${clean(input.theme.brandName)}
 
 VISIBLE COPY — EXACT:
-Render only the populated fields below. Spell them exactly. Do not add any other words, labels, dates, CTA text, source names, slide counters, or decorative copy.
+Render only the populated fields below, and every one of them, complete. Spell them exactly. Do not add any other words, labels, dates, CTA text, source names, slide counters, or decorative copy.
 ${visibleCopy || '(No visible copy supplied.)'}
-
+${smallLabelRule(slide)}
+${copyCorrectionRule(params.copyCorrections)}
 OUTPUT RULES:
 - Return one complete flat social graphic, not a mockup, screenshot, UI, contact sheet, or poster in a room.
 - Closely follow STYLE's overall visual rhythm and proportions, but adapt the layout naturally to this new copy rather than tracing approximate detection boxes.
@@ -755,8 +1341,10 @@ OUTPUT RULES:
 - Preserve intentional empty space. Do not fill gaps with invented elements.
 ${textOnly
   ? '- This is a TEXT-ONLY slide: no imagery at all, only type, flat colour and simple shapes.'
-  : '- When no CONTENT reference is supplied, keep imagery non-identifying and never invent a person, face, product, product design, or logo.'}
-- Use the brand palette where compatible with STYLE, and maintain strong text/background contrast.
+  : params.photoRules?.output ?? '- When no CONTENT reference is supplied, keep imagery non-identifying and never invent a person, face, product, product design, or logo.'}
+${params.deckConstants
+  ? '- Follow the DECK CONSTANTS, and maintain strong text/background contrast.'
+  : '- Use the brand palette where compatible with STYLE, and maintain strong text/background contrast.'}
 - If a highlighted phrase is supplied, use the accent treatment only for that phrase. Do not recolour the whole headline.
 - Return only the image.`
 }

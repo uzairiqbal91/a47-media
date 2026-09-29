@@ -247,6 +247,29 @@ function resolveAgainstSelectedStyle(
     // imported carousel whose stored slides stop short of its declared length, and would hand a seed
     // set that declared length as its slide count. `referenceIsSeed` keeps the two apart.
     if (referenceComplete === false && !referenceIsSeed) {
+      // ENG-890 (RC7) — the operator's count wins over a PARTIAL deck too. THR asked for single cards
+      // (2 slides) against a 3-of-8 reference and got 8-slide decks whose first three slides had no
+      // text at all (prod n=11, n=15, 28 Sept 2026). A partial deck has no position-for-position
+      // structure to preserve — that is what this branch already says — so, like a seed, the
+      // requested count is generated from its design language.
+      if (requestedSlideCountSource === 'operator_request' && countMismatch) {
+        return {
+          slideCount: requestedSlideCount,
+          requestedSlideCount,
+          requestedSlideCountSource,
+          source: 'selected_style',
+          selectedReferenceCount,
+          referenceSlideCount,
+          referenceComplete: false,
+          fidelityMode: 'brand_adapted',
+          countMismatch: true,
+          exactPositionMapping: false,
+          reasonCode: 'partial_style_reference_adapted',
+          warning:
+            `Only ${selectedReferenceCount} of ${referenceSlideCount} reference slide(s) are available. `
+            + `Generated the requested ${requestedSlideCount} slide(s) from the available brand design evidence; exact position-by-position fidelity is not possible until the missing references are ingested.`,
+        }
+      }
       return {
         slideCount: resolvedReferenceSlideCount,
         requestedSlideCount,

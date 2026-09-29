@@ -1,0 +1,292 @@
+/**
+ * ENG-893 — a carousel run grounded on the operator's own copy (a server-created `operator_copy`
+ * article): classified own copy SERVER-SIDE from that article, its sources exactly what research
+ * found (none is fine), and the draft's unsupported claims flagged — read against the research,
+ * never against the article that holds the draft itself.
+ *
+ * The real `generateContentForRun`, with only the model call and the model-reaching stages faked
+ * (as `pipeline-carousel-operator-brief.test.ts` does).
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const writerMock = vi.hoisted(() => vi.fn())
+const deckCopyMock = vi.hoisted(() => vi.fn())
+
+vi.mock('@/lib/ai/openrouter', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ai/openrouter')>()),
+  callOpenRouterWithFinishReason: writerMock,
+}))
+vi.mock('@/lib/content/slop/seam', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/content/slop/seam')>()),
+  filterAtSeam: vi.fn(async (text: string, context: { metadata: unknown }) => ({ text, changed: false, metadata: context.metadata, record: null, skipped: 'no-text' })),
+  filterFieldsAtSeam: vi.fn(async (fields: Array<{ value: string }>, context: { metadata: unknown }) => ({
+    values: fields.map((field) => field.value), metadata: context.metadata, records: [], skipped: null,
+  })),
+}))
+vi.mock('@/lib/content/slop/enforce-constraints', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/content/slop/enforce-constraints')>()),
+  enforceConstraints: vi.fn(async (input: { text: string }) => ({ text: input.text, changed: false, record: null })),
+  withConstraintEnforcementRecord: vi.fn((metadata: unknown) => metadata),
+}))
+vi.mock('@/lib/brand/guideline-source-minimum', () => ({ readConfirmedSourceMinimum: vi.fn(async () => null) }))
+vi.mock('@/lib/brand/brand-identity', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/brand/brand-identity')>()),
+  loadBrandIdentity: vi.fn(async () => ({ name: 'Aurum Story', visualIdentity: {} })),
+}))
+vi.mock('@/lib/brand/watermark-settings', () => ({ loadWatermarkOverrides: vi.fn(async () => null) }))
+vi.mock('@/lib/content/carousel-style-profile', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/lib/content/carousel-style-profile')>()
+  return { ...original, resolveCarouselStyleProfile: vi.fn(async () => original.DEFAULT_CAROUSEL_STYLE_PROFILE) }
+})
+vi.mock('@/lib/content/carousel-copy-fit', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/content/carousel-copy-fit')>()),
+  prepareCarouselDeckCopy: deckCopyMock,
+}))
+
+import { generateContentForRun } from '@/lib/automation/pipeline'
+import { WRITER_CONSTRAINT_COLUMNS } from '@/lib/clients/lens-writer-constraints'
+import { claimsCarriedBy } from '@/lib/content/carousel-copy-meaning'
+import { composeOperatorBrief } from '@/lib/content/operator-brief'
+import { buildOwnCopyArticle, NO_SUPPORT_NOTE, type OwnCopySupport } from '@/lib/content/own-copy'
+import { sourcesGateReason, applyCaptionSources } from '@/lib/content/publish-sources'
+import { blockedByApprovalGate } from '@/lib/social/verify-ownership'
+import { AURUM_DRAFT, AURUM_N26_MESSAGE } from '@/lib/content/__tests__/fixtures/eng890-operator-requests'
+
+const RUN_ID = 'run-893'
+const EDGE_SOURCE = {
+  url: 'https://theedgemalaysia.com/node/771234',
+  title: 'Three companies set for ACE Market debuts on Bursa Malaysia',
+  source_name: 'The Edge Malaysia',
+  excerpt: 'Butterfield FB plans to raise RM72 million in its ACE Market listing on Bursa Malaysia.',
+  excerpt_v: 2,
+}
+
+function ownCopyRun(options: { support?: OwnCopySupport | null; intentCopy?: boolean | string } = {}) {
+  const support = options.support ?? null
+  const article = buildOwnCopyArticle(AURUM_DRAFT, support, { key: 'key-893', conversation: 'conversation-893' })
+  return {
+    id: RUN_ID,
+    client_workspace_id: null,
+    selected_angle_index: 0,
+    metadata: {
+      generation_context: {
+        protectedTopic: article.search_keyword,
+        researchPosture: 'evergreen',
+        operatorBrief: composeOperatorBrief({ message: AURUM_N26_MESSAGE }),
+      },
+      format_intent: {
+        modality: 'carousel',
+        description: 'A thought-provoking storytelling-style carousel for Aurum Story',
+        slides: 5,
+        ...(options.intentCopy === false
+          ? {}
+          : { operatorCopy: typeof options.intentCopy === 'string' ? options.intentCopy : AURUM_DRAFT }),
+      },
+    },
+    brand_context_cache: '',
+    lens_version_id: null,
+    guideline_version_id: null,
+    news: {
+      id: 1,
+      ...article,
+      image_scrape_url: null,
+      sources: support ? support.sources : [],
+      source_type: 'operator_copy',
+      date: '2026-09-29T00:00:00Z',
+    },
+    lens_versions: {
+      id: 'lv-1',
+      version_number: 1,
+      json_payload: {},
+      lens_type: 'master',
+      ...Object.fromEntries(WRITER_CONSTRAINT_COLUMNS.map((column) => [column, null])),
+      lenses: { id: 'lens-1', name: 'Aurum' },
+    },
+    format_specs: { id: 'fs-1', spec_details: {}, spec_name: 'Carousel 5', format: 'Carousel' },
+    client_workspaces: null,
+  }
+}
+
+const insertedOutputs: Array<Record<string, unknown>> = []
+
+function fakeClient(run: ReturnType<typeof ownCopyRun>) {
+  const from = (table: string) => {
+    const query: Record<string, unknown> = {}
+    let inserting = false
+    Object.assign(query, {
+      select: () => query,
+      eq: () => query,
+      in: () => query,
+      order: () => query,
+      limit: () => query,
+      single: async () => {
+        if (inserting) return { data: { id: 'output-1' }, error: null }
+        if (table === 'runs') return { data: run, error: null }
+        if (table === 'artifacts') return { data: { id: 'storyboard-1', content: { graphic_structure: { slides_or_sections: [] } } }, error: null }
+        return { data: null, error: null }
+      },
+      insert: (row: Record<string, unknown>) => {
+        if (table === 'content_outputs') insertedOutputs.push(row)
+        inserting = true
+        return query
+      },
+      update: () => ({ eq: async () => ({ error: null }) }),
+    })
+    return query
+  }
+  return { from } as never
+}
+
+const SLIDES = [
+  { headline: "You've probably driven past three listed companies today", body: "You just didn't clock it.", highlight_phrase: '' },
+  { headline: 'The market is not a separate world', body: 'A place for fund managers and charts, not the drive to work.', highlight_phrase: '' },
+  { headline: 'Look again at the logistics hub', body: 'The supplier providing eggs at your usual kopitiam.', highlight_phrase: '' },
+  { headline: 'A founder who started small', body: 'It now employs hundreds of people in a town like yours.', highlight_phrase: '' },
+  { headline: 'When they ring the bell at Bursa Malaysia', body: 'How many listed companies did you just pass?', highlight_phrase: '' },
+]
+
+async function generate(run: ReturnType<typeof ownCopyRun>) {
+  writerMock.mockResolvedValue({ content: JSON.stringify({ slides: SLIDES, caption: 'Caption.' }), finishReason: 'stop', model: 'm', usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } })
+  await generateContentForRun(RUN_ID, fakeClient(run))
+  return insertedOutputs[0]
+}
+
+const ORIGINAL_OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY
+
+beforeEach(() => {
+  process.env.OPENROUTER_API_KEY = 'test-key'
+  process.env.GUIDELINE_ENFORCEMENT_ENABLED = 'false'
+  writerMock.mockReset()
+  deckCopyMock.mockReset()
+  insertedOutputs.length = 0
+  // The deck pass's own flagging rule (`claimsCarriedBy`), on the claims the pipeline handed it.
+  deckCopyMock.mockImplementation(async ({ sources, operatorClaims }: { sources: Array<Record<string, unknown>>; operatorClaims?: string[] }) => sources.map((source) => {
+    const slot = { presence: 'optional', textMode: 'complete_prose', minWords: 1, maxWords: 40, targetLines: 2, maxLines: 4 }
+    const carried = claimsCarriedBy(`${source.headline} ${source.body}`, operatorClaims ?? [])
+    return {
+      source,
+      fitted: source,
+      status: 'pass',
+      reasons: [],
+      rewriteAttempts: 0,
+      contract: { source: 'house', archetypeId: 'content', archetypeRole: 'content', headline: slot, body: slot },
+      ...(carried.length > 0 ? { unsupportedOperatorClaims: carried } : {}),
+    }
+  }))
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  vi.spyOn(console, 'log').mockImplementation(() => {})
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+})
+afterEach(() => {
+  if (ORIGINAL_OPENROUTER_API_KEY === undefined) delete process.env.OPENROUTER_API_KEY
+  else process.env.OPENROUTER_API_KEY = ORIGINAL_OPENROUTER_API_KEY
+  delete process.env.GUIDELINE_ENFORCEMENT_ENABLED
+  vi.restoreAllMocks()
+})
+
+describe('Stephanie\'s draft, research finding nothing', () => {
+  it('is classified own copy server-side, with no sources, and "employs hundreds of people" flagged on its slide', async () => {
+    const output = await generate(ownCopyRun())
+
+    expect(output.content_class).toBe('own_copy_unsupported')
+    expect(output.sources).toEqual([])
+    expect(output.research_derived).toBe(false)
+    expect(deckCopyMock.mock.calls[0][0].operatorClaims).toEqual(['hundreds', 'Bursa', 'Malaysia'])
+    const slides = (output.carousel_copy as { slides: Array<{ copy_policy: Record<string, unknown> }> }).slides
+    expect(slides[3].copy_policy).toMatchObject({ operator_claim_unsupported: ['hundreds'], reason_codes: ['operator_claim_unsupported'] })
+    expect(slides[4].copy_policy.operator_claim_unsupported).toEqual(['Bursa', 'Malaysia'])
+    // Kept, never rewritten away.
+    expect((output.carousel_copy as { slides: Array<{ content: { body: string } }> }).slides[3].content.body)
+      .toBe('It now employs hundreds of people in a town like yours.')
+  })
+
+  it('the writer builds from the draft and checks facts against the research alone — never the draft', async () => {
+    await generate(ownCopyRun())
+    const prompt = writerMock.mock.calls[0][1] as string
+    expect(prompt.startsWith("Write a 5-slide Instagram carousel from the operator's own copy below.")).toBe(true)
+    expect(prompt).toContain(`## SUPPORTING RESEARCH (for checking the draft's facts only)\n${NO_SUPPORT_NOTE}`)
+    expect(prompt).not.toContain('## RESEARCH ARTICLE')
+    expect(prompt).not.toContain("## The brand's own copy")
+  })
+
+  it('every unsupported claim is flagged on its slide or listed as reworded / dropped — the class and the flags agree', async () => {
+    const output = await generate(ownCopyRun())
+    // SLIDES carry "hundreds" (slide 4) and "Bursa Malaysia" (slide 5): nothing is off the slides.
+    expect((output.carousel_copy as { own_copy_claims: unknown }).own_copy_claims).toEqual({
+      unsupported: ['hundreds', 'Bursa', 'Malaysia'],
+      off_slides: [],
+    })
+  })
+
+  it('a claim the slides reworded away is listed for the reviewer, never lost', async () => {
+    const reworded = SLIDES.map((slide, index) => (index === 3 ? { ...slide, body: 'It now employs many people in a town like yours.' } : slide))
+    writerMock.mockResolvedValue({ content: JSON.stringify({ slides: reworded, caption: 'Caption.' }), finishReason: 'stop', model: 'm', usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } })
+    await generateContentForRun(RUN_ID, fakeClient(ownCopyRun()))
+    const output = insertedOutputs[0]
+    expect(output.content_class).toBe('own_copy_unsupported')
+    expect((output.carousel_copy as { own_copy_claims: { off_slides: string[] } }).own_copy_claims.off_slides).toEqual(['hundreds'])
+  })
+
+  it('an operator_copy article is built from ITS stored draft, never a different intent copy', async () => {
+    await generate(ownCopyRun({ intentCopy: 'Totally different copy about cricket in Lahore that nobody pasted for this piece.' }))
+    const prompt = writerMock.mock.calls[0][1] as string
+    expect(prompt).toContain('<operator_copy>\nYou\'ve probably driven past three listed companies today.')
+    expect(prompt).not.toContain('cricket in Lahore')
+    expect(deckCopyMock.mock.calls[0][0].meaning.operatorCopy).toBe(AURUM_DRAFT)
+  })
+
+  it('the operator\'s opening line may be the cover: the topic is a neutral subject, and no "never copy it" rule reaches their lines', async () => {
+    await generate(ownCopyRun())
+    const prompt = writerMock.mock.calls[0][1] as string
+    expect(prompt).toContain('## PROTECTED TOPIC\nBursa Malaysia')
+    expect(prompt).toContain("Their lines are the copy: use them as written, including as the cover headline.")
+    expect(prompt).not.toContain('never copy it as a title or a cover headline')
+    expect(prompt).not.toMatch(/## PROTECTED TOPIC\nYou've probably driven past/)
+    // No keyword-cover check against a topic the operator never typed.
+    expect(deckCopyMock.mock.calls[0][0].meaning.topicTexts).toEqual([])
+    expect((insertedOutputs[0].carousel_copy as { copy_meaning: { topicTexts: string[] } }).copy_meaning.topicTexts).toEqual([])
+  })
+
+  it('a later run on the same grounding article (the intent lost the copy) is still built from it and still flagged', async () => {
+    const output = await generate(ownCopyRun({ intentCopy: false }))
+    expect(writerMock.mock.calls[0][1]).toContain('<operator_copy>\nYou\'ve probably driven past three listed companies today.')
+    expect(output.content_class).toBe('own_copy_unsupported')
+  })
+
+  it('the publish gate allows it without sources — and only after a human approval', async () => {
+    const output = await generate(ownCopyRun())
+    const row = { ...output, created_at: '2026-09-29T02:00:00Z' }
+    // The sources gate: nothing to cite, nothing appended, not blocked.
+    expect(sourcesGateReason(row)).toBeNull()
+    expect(applyCaptionSources(row, 'Caption.', 'instagram')).toMatchObject({ caption: 'Caption.', blocked: false })
+    // The approval gate: pending until a person approves (the routine never stamps it — see
+    // approve-from-plan / publish-headless tests).
+    const notRegulated = async () => false
+    expect((await blockedByApprovalGate({ client_workspace_id: 'ws-1', review_status: 'pending_review' }, notRegulated)).blocked).toBeTruthy()
+    expect((await blockedByApprovalGate({ client_workspace_id: 'ws-1', review_status: 'approved' }, notRegulated)).blocked).toBeNull()
+  })
+})
+
+describe('the same draft with one supporting source found', () => {
+  const support: OwnCopySupport = {
+    articleId: 'research-1',
+    research: 'Bursa Malaysia will see three ACE Market debuts this month; Butterfield FB plans to raise RM72 million.',
+    sources: [EDGE_SOURCE],
+  }
+
+  it('attaches that source, clears what it backs, and keeps flagging what it does not', async () => {
+    const output = await generate(ownCopyRun({ support }))
+    expect(output.sources).toEqual([EDGE_SOURCE])
+    expect(output.research_derived).toBe(true)
+    expect(output.content_class).toBe('own_copy_unsupported')
+    expect(deckCopyMock.mock.calls[0][0].operatorClaims).toEqual(['hundreds'])
+    expect(writerMock.mock.calls[0][1]).toContain(`## SUPPORTING RESEARCH (for checking the draft's facts only)\n${support.research}`)
+  })
+
+  it('the supporting source ships with it: the caption carries the citation', async () => {
+    const output = await generate(ownCopyRun({ support }))
+    const shipped = applyCaptionSources({ ...output, created_at: '2026-09-29T02:00:00Z' }, 'Caption.', 'instagram')
+    expect(shipped.blocked).toBe(false)
+    expect(shipped.caption).toContain('theedgemalaysia.com')
+  })
+})

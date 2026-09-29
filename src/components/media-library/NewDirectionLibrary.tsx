@@ -1,0 +1,295 @@
+'use client'
+
+/**
+ * A47 New Direction · Library (Figma L12 list 103:2240, L12b grid 103:2515) + Library row (98:1373). Batch 2.
+ * Goes to: src/components/media-library/NewDirectionLibrary.tsx
+ * Wired by: MediaLibrary with `newDirection` (read from the flag by src/app/dashboard/library/page.tsx).
+ *   MediaLibrary keeps every behaviour: fetch URLs, debounce, cursor paging, favourites, delete, create-with.
+ *
+ * The page is the charcoal stage (Sidebar Active = Library, CreatorNewDirectionFrame gives it bleed):
+ *   "Library" (display/lg) + "Your creations, together." · the halftone in the top-right corner only
+ *   (critique: never behind the text column) · toolbar: light search field, Newest / Oldest, grid / list
+ *   · filter chips (the one that's on is solid rust, "Filter · on") · Today / Earlier labels · items.
+ * List (L12): Library rows, hairline between. The row opens the preview; the heart is its own button.
+ * Grid (L12b): square tiles, 4 columns at 1440. Audio uses the decorative wave cover; videos show a poster
+ *   or their first frame (preload="metadata", muted, never autoplay).
+ * Not drawn, so left out: the "15 creations" count (the API returns no total; Build note).
+ */
+
+import type { ReactNode } from 'react'
+import { AudioWaveform, ChevronRight, Heart, ImageIcon, Search, Video } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { a47Button } from '@/components/creation/button-types'
+import { StageSortSelect, StageViewToggle } from '@/components/creation/stage-header'
+import { formatAudioTime } from '@/components/creation/audio-player'
+import { imageModelDisplay } from '@/lib/ai/ai-image-models'
+import type { MediaLibraryItem } from '@/lib/media-library/types'
+import { cn } from '@/lib/utils'
+import type { LibraryFilters } from './LibraryToolbar'
+
+const stageFocus =
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent focus-visible:ring-offset-2 focus-visible:ring-offset-stage'
+
+const TABS: Array<{ value: LibraryFilters['type']; label: string }> = [
+  { value: 'all', label: 'All' }, { value: 'image', label: 'Images' },
+  { value: 'video', label: 'Videos' }, { value: 'voice', label: 'Audio' },
+]
+
+const TYPE_LABEL: Record<MediaLibraryItem['type'], string> = { image: 'Image', video: 'Video', voice: 'Audio' } as Record<MediaLibraryItem['type'], string>
+
+function groupLabel(date: string) {
+  return new Date().toDateString() === new Date(date).toDateString() ? 'Today' : 'Earlier'
+}
+
+function itemMeta(item: MediaLibraryItem) {
+  const model = item.type === 'image'
+    ? imageModelDisplay(item.model)?.label ?? item.model
+    : item.type === 'voice'
+      ? item.audioSourceKind === 'sound-scene' ? 'Sound scene' : item.audioSourceKind === 'music' ? 'Music' : item.voiceLabel ?? item.modelLabel
+      : item.modelLabel ?? item.model
+  return [TYPE_LABEL[item.type] ?? item.type, model].filter(Boolean).join(' · ')
+}
+
+function itemSpec(item: MediaLibraryItem) {
+  if (item.status !== 'completed') return item.status === 'failed' ? (item.refunded ? 'Didn’t work · refunded' : 'Didn’t work') : 'Generating…'
+  if (item.type === 'image') return ''
+  return item.durationSeconds ? formatAudioTime(item.durationSeconds) : ''
+}
+
+function Thumb({ item, className }: { item: MediaLibraryItem; className?: string }) {
+  const Icon = item.type === 'video' ? Video : item.type === 'voice' ? AudioWaveform : ImageIcon
+  return (
+    <span className={cn('relative block overflow-hidden bg-stage-card', className)}>
+      {item.type === 'voice' ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src="/studio/voice-cover.jpg" alt="" className="absolute inset-0 size-full object-cover" />
+      ) : item.type === 'image' && item.mediaUrl ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={item.mediaUrl} alt="" loading="lazy" decoding="async" className="absolute inset-0 size-full object-cover" />
+      ) : item.type === 'video' && item.posterUrl ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={item.posterUrl} alt="" loading="lazy" decoding="async" className="absolute inset-0 size-full object-cover" />
+      ) : item.type === 'video' && item.mediaUrl && item.status === 'completed' ? (
+        <video src={item.mediaUrl} muted playsInline preload="metadata" aria-hidden="true" className="absolute inset-0 size-full object-cover" />
+      ) : (
+        <span className="absolute inset-0 flex items-center justify-center text-stage-muted">
+          <Icon aria-hidden="true" className="size-6" strokeWidth={1.75} />
+        </span>
+      )}
+    </span>
+  )
+}
+
+/** Library row (Figma 98:1373: Kind = Image / Video / Audio). */
+export function LibraryRow({ item, onOpen, onFavorite }: { item: MediaLibraryItem; onOpen: () => void; onFavorite: () => void }) {
+  const spec = itemSpec(item)
+  return (
+    <div className="flex items-center gap-4 border-b border-stage-border py-2">
+      <button
+        type="button"
+        data-media-key={item.key}
+        aria-label={`Open ${item.type}: ${item.title}`}
+        onClick={onOpen}
+        className={cn('a47-press flex min-w-0 flex-1 items-center gap-4 rounded-control text-left', stageFocus)}
+      >
+        <Thumb item={item} className="h-16 w-[88px] shrink-0 rounded-control" />
+        <span className="min-w-0 flex-1">
+          <span className="type-title-md block truncate text-stage-foreground">{item.title}</span>
+          <span className="type-body-sm block truncate text-stage-muted">{itemMeta(item)}</span>
+        </span>
+        {spec && <span className="type-body-sm w-32 shrink-0 text-stage-muted">{spec}</span>}
+        <ChevronRight aria-hidden="true" className="size-5 shrink-0 text-stage-muted" strokeWidth={1.75} />
+      </button>
+      <button
+        type="button"
+        aria-label={`Favourite ${item.title}`}
+        aria-pressed={item.isFavorite}
+        onClick={onFavorite}
+        className={cn(
+          'a47-press-icon flex size-10 shrink-0 items-center justify-center rounded-control hover-fine:bg-stage-control',
+          item.isFavorite ? 'text-stage-accent' : 'text-stage-foreground',
+          stageFocus,
+        )}
+      >
+        <Heart aria-hidden="true" className={cn('size-5', item.isFavorite && 'fill-current')} strokeWidth={1.75} />
+      </button>
+    </div>
+  )
+}
+
+/** Grid tile (L12b): square media, title, meta. The heart lives in the preview here. */
+function LibraryTile({ item, onOpen }: { item: MediaLibraryItem; onOpen: () => void }) {
+  return (
+    <button
+      type="button"
+      data-media-key={item.key}
+      aria-label={`Open ${item.type}: ${item.title}`}
+      onClick={onOpen}
+      className={cn('a47-press flex w-full flex-col gap-2 rounded-card text-left', stageFocus)}
+    >
+      <Thumb item={item} className="aspect-square w-full rounded-card" />
+      <span className="type-title-md block truncate text-stage-foreground">{item.title}</span>
+      <span className="type-body-sm block truncate text-stage-muted">{[itemMeta(item), itemSpec(item)].filter(Boolean).join(' · ')}</span>
+    </button>
+  )
+}
+
+function Toolbar({ filters, onChange, view, onViewChange }: {
+  filters: LibraryFilters
+  onChange: (next: LibraryFilters) => void
+  view: 'grid' | 'list'
+  onViewChange: (view: 'grid' | 'list') => void
+}) {
+  const chip = (on: boolean) => cn(
+    'a47-press type-label-md inline-flex h-9 items-center gap-2 rounded-pill border px-4',
+    on ? 'border-primary-dark bg-primary-dark text-primary-foreground' : 'border-stage-input text-stage-foreground hover-fine:bg-stage-control',
+    stageFocus,
+  )
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center gap-4">
+        <label className="relative block min-w-0 max-w-[720px] flex-1">
+          <Search aria-hidden="true" className="pointer-events-none absolute left-4 top-1/2 size-5 -translate-y-1/2 text-muted-foreground" strokeWidth={1.75} />
+          <span className="sr-only">Search creations</span>
+          <input
+            aria-label="Search creations"
+            type="search"
+            value={filters.query}
+            onChange={(event) => onChange({ ...filters, query: event.target.value })}
+            placeholder="Search your creations"
+            className="type-body-md h-12 w-full rounded-control bg-muted pl-12 pr-4 text-foreground placeholder:text-placeholder focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent focus-visible:ring-offset-2 focus-visible:ring-offset-stage"
+          />
+        </label>
+        <div className="ml-auto flex shrink-0 items-center gap-4">
+          <StageSortSelect sort={filters.sort} onSortChange={(sort) => onChange({ ...filters, sort })} label="Sort library" />
+          <StageViewToggle view={view} onViewChange={onViewChange} />
+        </div>
+      </div>
+      <div role="tablist" aria-label="Media type" className="flex flex-wrap gap-2">
+        {TABS.map((tab) => {
+          const on = !filters.favorite && filters.type === tab.value
+          return (
+            <button key={tab.value} type="button" role="tab" aria-selected={on} onClick={() => onChange({ ...filters, type: tab.value, favorite: false })} className={chip(on)}>
+              {tab.label}
+            </button>
+          )
+        })}
+        <button type="button" role="tab" aria-selected={filters.favorite} onClick={() => onChange({ ...filters, type: 'all', favorite: true })} className={chip(filters.favorite)}>
+          <Heart aria-hidden="true" className="size-4" strokeWidth={1.75} /> Favourites
+        </button>
+      </div>
+    </div>
+  )
+}
+
+export interface NewDirectionLibraryViewProps {
+  filters: LibraryFilters
+  onFiltersChange: (next: LibraryFilters) => void
+  view: 'grid' | 'list'
+  onViewChange: (view: 'grid' | 'list') => void
+  state: 'loading' | 'ready' | 'error'
+  error: string | null
+  loadMoreError: string | null
+  loadingMore: boolean
+  items: MediaLibraryItem[]
+  hasMore: boolean
+  filtered: boolean
+  onRetry: () => void
+  onLoadMore: () => void
+  onClearFilters: () => void
+  onStartCreating: () => void
+  onFavorite: (item: MediaLibraryItem) => void
+  onOpen: (item: MediaLibraryItem) => void
+  /** The preview (MediaDetailDialog with appearance="new-direction"). */
+  dialog: ReactNode
+}
+
+export function NewDirectionLibraryView(props: NewDirectionLibraryViewProps) {
+  const { filters, onFiltersChange, view, onViewChange, state, error, loadMoreError, loadingMore, items, hasMore, filtered } = props
+  const groups = items.reduce<Array<[string, MediaLibraryItem[]]>>((all, item) => {
+    const label = groupLabel(item.createdAt)
+    const group = all.find(([name]) => name === label)
+    if (group) group[1].push(item)
+    else all.push([label, [item]])
+    return all
+  }, [])
+
+  return (
+    <div className="theme-creator theme-a47 stage-surface relative flex min-h-full flex-col gap-8 overflow-hidden px-6 pb-12 pt-12 lg:px-8">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src="/studio/hero-halftone.png" alt="" className="pointer-events-none absolute right-0 top-0 hidden h-[200px] w-[620px] object-cover object-right-top lg:block" />
+      <header className="relative flex flex-col gap-3">
+        <h1 className="type-display-lg text-stage-foreground">Library</h1>
+        <p className="type-body-lg text-stage-muted">Your creations, together.</p>
+      </header>
+      <div className="relative">
+        <Toolbar filters={filters} onChange={onFiltersChange} view={view} onViewChange={onViewChange} />
+      </div>
+
+      {state !== 'error' && error && <p role="alert" className="type-body-sm relative text-stage-accent">{error}</p>}
+
+      <div className="relative">
+        {state === 'loading' && (
+          <div role="status" aria-live="polite" aria-label="Loading library" className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-6">
+            {Array.from({ length: 8 }, (_, index) => <div key={index} className="aspect-square rounded-card bg-stage-card" />)}
+          </div>
+        )}
+        {state === 'error' && (
+          <div role="alert" className="flex flex-col items-start gap-3">
+            <p className="type-body-md text-stage-accent">{error}</p>
+            <Button type="button" onClick={props.onRetry} className={a47Button({ type: 'outline' })}>Retry</Button>
+          </div>
+        )}
+        {state === 'ready' && items.length === 0 && !hasMore && (
+          <div className="flex flex-col items-center gap-4 py-16 text-center">
+            <h2 className="type-heading-md text-stage-foreground">{filtered ? 'Nothing matches that' : 'Nothing here yet'}</h2>
+            <p className="type-body-md text-stage-muted">{filtered ? 'Try another filter, or clear them all.' : 'Everything you make shows up here, in one place.'}</p>
+            <Button type="button" onClick={filtered ? props.onClearFilters : props.onStartCreating} className={a47Button({ type: 'outlinePill' })}>
+              {filtered ? 'Clear filters' : 'Start creating'}
+            </Button>
+          </div>
+        )}
+        {state === 'ready' && items.length > 0 && (
+          <div className="flex flex-col gap-8">
+            {groups.map(([label, group]) => (
+              <section key={label} aria-labelledby={`library-${label.toLowerCase()}`} className="flex flex-col gap-3">
+                <h2 id={`library-${label.toLowerCase()}`} className="type-eyebrow text-stage-muted">{label}</h2>
+                {view === 'list' ? (
+                  <ul role="list" aria-label="Library list" className="flex flex-col">
+                    {group.map((item) => (
+                      <li key={item.key}>
+                        <LibraryRow item={item} onOpen={() => props.onOpen(item)} onFavorite={() => props.onFavorite(item)} />
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <ul role="list" aria-label="Library grid" className="grid grid-cols-2 gap-6 md:grid-cols-3 xl:grid-cols-4">
+                    {group.map((item) => (
+                      <li key={item.key} className="min-w-0">
+                        <LibraryTile item={item} onOpen={() => props.onOpen(item)} />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            ))}
+          </div>
+        )}
+        {state === 'ready' && loadMoreError && hasMore && (
+          <div role="alert" className="mt-6 flex flex-wrap items-center gap-3">
+            <p className="type-body-sm text-stage-accent">{loadMoreError}</p>
+            <Button type="button" onClick={props.onLoadMore} className={a47Button({ type: 'outline' })}>Retry load more</Button>
+          </div>
+        )}
+        {state === 'ready' && hasMore && (
+          <div className="mt-8 flex justify-center">
+            <Button type="button" disabled={loadingMore} onClick={props.onLoadMore} className={a47Button({ type: 'outlinePill' })}>
+              {loadingMore ? 'Loading…' : 'Load more'}
+            </Button>
+          </div>
+        )}
+      </div>
+      {props.dialog}
+    </div>
+  )
+}

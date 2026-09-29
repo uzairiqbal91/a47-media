@@ -101,6 +101,8 @@ interface ClientOptions {
   /** `null` = no connection; an object = one row; `'ambiguous'` = maybeSingle errors (>1 row). */
   connection?: { postforme_account_id: string } | null | 'ambiguous'
   claim?: boolean
+  /** A compliance jurisdiction configured for the workspace. */
+  regulated?: boolean
 }
 
 /**
@@ -125,6 +127,8 @@ function makeClient(options: ClientOptions = {}) {
         return options.connection === 'ambiguous' ? null : options.connection ?? null
       case 'content_output_posts':
         return { id: 'post-row-1' }
+      case 'compliance_workspace_config':
+        return options.regulated ? { jurisdiction: 'UAE' } : null
       default:
         return null
     }
@@ -400,6 +404,139 @@ describe('every gate refuses with its own code', () => {
     expect(result.http).toMatchObject({ status: 409, body: { code: 'template_fallback_review' } })
     // Held, never published: the claim RPC is never reached.
     expect(rpcCalls).toHaveLength(0)
+  })
+
+  it.each([
+    ['painted_person_without_source', 'a photo of a person with no real photo behind it'],
+    ['painted_text_mismatch', 'do not match its copy'],
+    ['style_text_only_slide', 'text only where the style shows a picture'],
+    ['word_check_unavailable', 'could not be checked against its copy'],
+    ['painted_text_cut_at_edge', 'run off its edge'],
+    // Staging, 29 Sep — artwork painted where no real photo passed, that looks like a real photograph.
+    ['painted_artwork_reads_as_photo', 'meant to be painted artwork, not a photo, but it looks like a real photograph'],
+  ])('ENG-889 — a routine publish of a painted carousel carrying %s is held for a human', async (code, sentence) => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...CAROUSEL_OUTPUT,
+      carousel_copy: {
+        slides: [{ headline: 'a' }, { headline: 'b' }],
+        render_metadata: {
+          renderer: 'ai_reference',
+          qa_snapshot: {
+            status: 'needs_review',
+            renderedCount: 2,
+            expectedCount: 2,
+            reasonCodes: ['ai_generated_whole_slide', code],
+            safeSummary: 'a painted slide needs a look',
+          },
+        },
+      },
+    } as never)
+    const { client, rpcCalls } = makeClient({
+      specName: 'Carousel 5',
+      connection: { postforme_account_id: 'acct-1' },
+    })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('template_fallback_review')
+    expect(result.http).toMatchObject({ status: 409, body: { code: 'template_fallback_review', error: expect.stringContaining(sentence) } })
+    expect(rpcCalls).toHaveLength(0)
+  })
+
+  it('ENG-889 round 3 — a single-image Graphic with painted_text_mismatch keeps the ENG-708 behaviour: a review note, not a hold', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...GRAPHIC_OUTPUT,
+      generated_image_urls: ['https://cdn.example/graphic.png'],
+      carousel_copy: {
+        slides: [{ headline: 'a' }],
+        render_metadata: {
+          renderer: 'ai_reference',
+          qa_snapshot: {
+            status: 'needs_review',
+            renderedCount: 1,
+            expectedCount: 1,
+            reasonCodes: ['ai_generated_whole_slide', 'painted_text_mismatch', 'word_check_unavailable'],
+            safeSummary: 'the painted words need a look',
+          },
+        },
+      },
+    } as never)
+    const { client } = makeClient({ specName: 'Graphic', connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    // It passes every gate and publishes: nothing held it for a human.
+    expect(result.ok).toBe(true)
+  })
+
+  it('claims_review — the routine holds the client\'s own copy with an unapproved flagged claim (ENG-893)', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...GRAPHIC_OUTPUT,
+      content_class: 'own_copy_unsupported',
+      review_status: 'pending_review',
+    } as never)
+    const { client, rpcCalls } = makeClient({ connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    // Held — not the approval gate's "refused", which would tell the client nobody wanted it.
+    expect(result.refusal.code).toBe('claims_review')
+    expect(result.http).toMatchObject({ status: 409, body: { code: 'claims_review' } })
+    expect(rpcCalls).toHaveLength(0)
+  })
+
+  it('claims_review — once a PERSON approved it, the routine publishes it; an operator is never held (ENG-893)', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...GRAPHIC_OUTPUT,
+      content_class: 'own_copy_unsupported',
+      review_status: 'approved',
+    } as never)
+    const approved = await publishContentOutputHeadless(makeClient({ connection: { postforme_account_id: 'acct-1' } }).client as never, input())
+    if (!approved.ok) expect(approved.refusal.code).not.toBe('claims_review')
+
+    // A piece a person REJECTED is refused as rejected, never "held for review".
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...GRAPHIC_OUTPUT,
+      content_class: 'own_copy_unsupported',
+      review_status: 'rejected',
+    } as never)
+    const rejected = await publishContentOutputHeadless(makeClient({ connection: { postforme_account_id: 'acct-1' } }).client as never, input())
+    expect(rejected.ok).toBe(false)
+    if (!rejected.ok) expect(rejected.refusal.code).toBe('approval_gate')
+
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...GRAPHIC_OUTPUT,
+      content_class: 'own_copy_unsupported',
+      review_status: 'pending_review',
+    } as never)
+    const operator = await publishContentOutputHeadless(
+      makeClient({ connection: { postforme_account_id: 'acct-1' } }).client as never,
+      input({ reason: { kind: 'operator' } }),
+    )
+    expect(operator.ok).toBe(false)
+    if (operator.ok) return
+    // The operator still needs the approval every piece needs — only the routine's hold is lifted.
+    expect(operator.refusal.code).toBe('approval_gate')
+  })
+
+  it('claims_review — a REGULATED client is never held here: its compliance approver decides (ENG-893)', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...GRAPHIC_OUTPUT,
+      content_class: 'own_copy_unsupported',
+      review_status: 'pending_review',
+    } as never)
+    const result = await publishContentOutputHeadless(
+      makeClient({ connection: { postforme_account_id: 'acct-1' }, regulated: true }).client as never,
+      input(),
+    )
+    // It reaches the compliance chokepoint (which decides, here mocked to clear) instead of a hold
+    // nobody could ever clear.
+    if (!result.ok) expect(result.refusal.code).not.toBe('claims_review')
+    expect(vi.mocked(assertPublishAllowed)).toHaveBeenCalled()
   })
 
   it('an OPERATOR publishing the same fallback carousel is NOT held — they are looking at it', async () => {

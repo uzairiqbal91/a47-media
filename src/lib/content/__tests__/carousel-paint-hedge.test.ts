@@ -274,6 +274,25 @@ describe('ENG-860 — the slow-slide hedge', () => {
     expect(slots.tryAcquire()).toBe(false)
   })
 
+  it('ENG-889 — a worker\'s slot waits while a second paint holds the last one, and takes the next freed slot first', async () => {
+    const slots = createPaintSlots(2)
+    await slots.hold() // the cover's worker
+    expect(slots.tryAcquire()).toBe(true) // the cover's second paint takes the last slot
+    let secondWorker = false
+    void slots.hold().then(() => { secondWorker = true })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(secondWorker).toBe(false) // three would be in flight: it waits
+    // While a worker waits, a second paint cannot slip in ahead of it.
+    slots.release() // the cover's second paint ended
+    expect(slots.tryAcquire()).toBe(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(secondWorker).toBe(true)
+    // Two in flight, the limit: nothing else fits until one is released.
+    expect(slots.tryAcquire()).toBe(false)
+    slots.release()
+    expect(slots.tryAcquire()).toBe(true)
+  })
+
   it('no slot comes free before the first paint lands: no second paint, and the record says why', async () => {
     const slots = createPaintSlots(1)
     slots.hold()

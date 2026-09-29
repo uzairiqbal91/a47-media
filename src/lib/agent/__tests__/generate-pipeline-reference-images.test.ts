@@ -177,7 +177,7 @@ describe('ENG-757 B — slide_photos through the legacy executor', () => {
     expect(prepareRunMock).toHaveBeenCalledTimes(1)
     const arg = prepareRunMock.mock.calls[0][0] as { formatIntent?: Record<string, unknown> }
     expect(arg.formatIntent?.operatorPhotos).toEqual([attachment])
-    expect(arg.formatIntent?.carouselRenderMethod).toBe('html_css')
+    expect(arg.formatIntent?.carouselRenderMethod).toBe('ai_reference')
 
     prepareRunMock.mockClear()
     const res = await executeAgentTool(

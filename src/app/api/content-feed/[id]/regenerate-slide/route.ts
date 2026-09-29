@@ -3,6 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { renderHtmlCarouselForRun } from '@/lib/content/render-html-carousel'
 import { recordCarouselRenderEvent } from '@/lib/content/carousel-render-events'
+import { refreshLessonCheckAfterRender } from '@/lib/learning/lesson-check'
 
 export const maxDuration = 300
 
@@ -25,6 +26,8 @@ export async function POST(
     data: { user },
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  // ENG-890 review round 3, finding 9 — the render starts no copy rewrite too close to this route's end.
+  const deadlineAt = Date.now() + maxDuration * 1_000
 
   const body = await req.json().catch(() => ({}))
   const slideIndex = Number(body?.slideIndex)
@@ -51,7 +54,10 @@ export async function POST(
     co.run_id as string,
     service,
     co.client_workspace_id as string,
+    { deadlineAt },
   )
+  // ENG-892 — re-check the client's current lesson bans on the copy this render stored.
+  await refreshLessonCheckAfterRender(service, { contentOutputId: co.id as string, workspaceId: co.client_workspace_id as string })
   if (result.qa && result.qaSnapshot) {
     await recordCarouselRenderEvent({
       client: service,

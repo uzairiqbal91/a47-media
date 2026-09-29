@@ -251,6 +251,11 @@ describe('publish dispatch at the slot time (ENG-534)', () => {
       kind: 'held',
       reason: HELD_REASONS.picturesPending,
     })
+    // ENG-893 — the client's own copy with a flagged claim waits for a person; it is not dead.
+    expect(actionForRefusal('claims_review')).toMatchObject({
+      kind: 'held',
+      reason: HELD_REASONS.ownCopyClaimsNeedReview,
+    })
   })
 
   it('records one publish run row per routine and closes it', async () => {

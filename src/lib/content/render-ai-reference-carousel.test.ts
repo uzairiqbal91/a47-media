@@ -53,6 +53,11 @@ vi.mock('@/lib/content/eval/carousel-ocr-worker', () => ({
 // ENG-803 — the workspace logo is downloaded to be stamped. Unstubbed it would reach the network;
 // the default answers "no logo", which is what every older case (no brand mark) expects anyway.
 const downloadLogoMock = vi.fn(async (_url: string): Promise<{ base64: string; mimeType: string } | null> => null)
+// ENG-889 — the painter's word check is ENG-708's vision judge; these tests read a clean verdict.
+vi.mock('@/lib/content/graphic-word-check', async (original) => ({
+  ...(await original<typeof import('@/lib/content/graphic-word-check')>()),
+  checkGraphicWords: async () => ({ status: 'match', cutAtEdge: [] }),
+}))
 vi.mock('@/lib/net/safe-fetch', async (original) => ({
   ...(await original<typeof import('@/lib/net/safe-fetch')>()),
   downloadImageAsBase64: (url: string) => downloadLogoMock(url),
@@ -317,7 +322,7 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
 
     expect(completeVariantMock).toHaveBeenCalledTimes(1)
     expect(createVariantMock).toHaveBeenCalledWith(expect.objectContaining({
-      promptVersion: 'carousel-ai-raw-reference-v3',
+      promptVersion: 'carousel-ai-raw-reference-v5',
     }))
     expect(completeVariantMock.mock.calls[0][0]).toMatchObject({
       status: 'needs_review',

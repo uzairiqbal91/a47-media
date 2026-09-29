@@ -1,0 +1,1360 @@
+import { createHash } from 'node:crypto'
+import sharp from 'sharp'
+import { MAX_REFERENCE_BYTES } from '@/lib/ai/graphic-ladder-limits'
+import {
+  EDGE,
+  providerWindowBox,
+  slideWindowBox,
+  type NormalizedBox,
+  type PixelBox,
+} from '@/lib/content/carousel-photo-window-geometry'
+
+export { providerWindowBox, slideWindowBox }
+export type { NormalizedBox, PixelBox }
+
+/**
+ * ENG-891 — the PHOTO WINDOW: the painter paints the whole designed slide with a flat key-colour
+ * window where the style set's photo sits, and this module puts the untouched real photo into it.
+ *
+ * Ported from the feasibility experiment (`scripts/eng891-photo-window-experiment.ts`, commit
+ * 6e37aaed3; 54 of 54 paints detected, photo byte-identical, no key left) with its recommendations:
+ *  - the window is found by colour (CIE76 ΔE < 25 from the key AS PAINTED, which is ~ΔE 8–12 off the
+ *    pure key), key fragments within 30 px are folded into it, and the DETECTED box is filled;
+ *  - the gate (`photoWindowGate`) is the experiment's "usable" gate — the §4.2 IoU ≥ 0.85 gate
+ *    passed 1 of 14 because the painter re-proportions the photo to the copy;
+ *  - the un-mix matte: a partly keyed pixel is C = a·F + (1−a)·K, solved per pixel against its
+ *    nearest clean colour or the boundary's dominant colour, and written a·F + (1−a)·photo;
+ *  - fades are drawn in code (`fade`), never asked of the painter.
+ *
+ * Pure pixel code over raw RGB buffers (sharp only encodes and resizes), so it is testable on
+ * synthetic PNGs with no model call.
+ */
+
+export type PhotoWindowKey = 'magenta' | 'green'
+
+export const PHOTO_WINDOW_KEYS: Record<PhotoWindowKey, { hex: string; rgb: readonly [number, number, number]; name: string }> = {
+  magenta: { hex: '#FF00FF', rgb: [255, 0, 255], name: 'pure magenta' },
+  green: { hex: '#00FF66', rgb: [0, 255, 102], name: 'pure chroma-key green' },
+}
+
+/** The edge of the window where the reference fades its photo into the panel. */
+export type PhotoWindowFade = 'top' | 'bottom' | 'left' | 'right'
+/**
+ * Review, round 2 — a SCRIM: a dark gradient the reference lays over its photo toward the slide's
+ * own edge, where copy sits on the photo (the headline over a full-bleed photo's foot). Not a fade
+ * into a panel: it darkens the photo toward `color` over `extent` of the window's height, reaching
+ * `opacity` at that edge. Drawn in code; the painter was told to paint no gradient over the window.
+ */
+export interface PhotoWindowScrim {
+  side: 'top' | 'bottom'
+  /** Share of the window's height, from that edge. */
+  extent: number
+  opacity: number
+  /** Hex; black when absent or unreadable. */
+  color?: string
+  /**
+   * Review, round 3 — the scrim's height in the composite's own pixels, from the ANALYSED spot
+   * (`extent` is a share of that spot, not of a window the painter or the run-on made taller). When
+   * given it wins over `extent` of the window's height.
+   */
+  bandPx?: number
+}
+
+/** Detection tolerance: CIE76 ΔE from the painted key. ΔE 25 detected every one of 54 paints. */
+const TOL = 25
+/** Key fragments this close to the window are part of it (a brushed or ragged edge, d6-03). */
+const ABSORB = 30
+/** A pixel "leans toward" the key when its tint (see `keyTint`) is at least this. */
+const TINT = 16
+/** How far the matte may grow out of the flat region through key-tinted pixels. */
+const MAX_GROW = 260
+/** Stray key regions smaller than this are anti-aliasing specks, not paint. */
+const STRAY_SPECK_PX = 20
+
+// ───────────────────────────── colour ─────────────────────────────
+
+const srgbToLinear = Array.from({ length: 256 }, (_, i) => {
+  const c = i / 255
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+})
+
+function labOf(r: number, g: number, b: number): [number, number, number] {
+  const R = srgbToLinear[r], G = srgbToLinear[g], B = srgbToLinear[b]
+  const X = (0.4124 * R + 0.3576 * G + 0.1805 * B) / 0.95047
+  const Y = 0.2126 * R + 0.7152 * G + 0.0722 * B
+  const Z = (0.0193 * R + 0.1192 * G + 0.9505 * B) / 1.08883
+  const f = (t: number) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116)
+  const fx = f(X), fy = f(Y), fz = f(Z)
+  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)]
+}
+
+function deltaE(a: readonly [number, number, number], b: readonly [number, number, number]): number {
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+}
+
+function hexToRgb(hex: string): [number, number, number] | null {
+  const clean = hex.trim().replace('#', '')
+  if (!/^[0-9a-f]{6}$/i.test(clean)) return null
+  return [parseInt(clean.slice(0, 2), 16), parseInt(clean.slice(2, 4), 16), parseInt(clean.slice(4, 6), 16)]
+}
+
+/**
+ * How much of the key a pixel carries, as a colour-space direction test that holds for mixes with
+ * dark AND light colours (a Lab distance does not: half magenta + half black is far from magenta).
+ */
+function keyTint(key: PhotoWindowKey, r: number, g: number, b: number): number {
+  return key === 'magenta' ? Math.min(r, b) - g : g - Math.max(r, b)
+}
+
+/**
+ * The per-channel median colour of the pixels at these byte offsets (RGB order at each offset), or
+ * undefined when there are none. The one sampler behind every "what colour is this region" read here:
+ * the key as painted, a matte's dominant boundary colour, the panel around a window or beyond a spot.
+ */
+export function medianColour(data: ArrayLike<number>, offsets: readonly number[]): [number, number, number] | undefined {
+  if (offsets.length === 0) return undefined
+  // A 256-bin histogram per channel: linear in the sample, never a sort (review, round 2).
+  const bins = [new Uint32Array(256), new Uint32Array(256), new Uint32Array(256)]
+  for (const o of offsets) { bins[0][data[o]]++; bins[1][data[o + 1]]++; bins[2][data[o + 2]]++ }
+  const middle = Math.floor(offsets.length / 2)
+  const channel = (hist: Uint32Array) => {
+    let seen = 0
+    for (let value = 0; value < 256; value++) {
+      seen += hist[value]
+      if (seen > middle) return value
+    }
+    return 255
+  }
+  return [channel(bins[0]), channel(bins[1]), channel(bins[2])]
+}
+
+/** Remove a colour's own faint key tint (a clean pixel next to a fade can still lean toward the key). */
+function despill(key: PhotoWindowKey, c: number[]): number[] {
+  const t = keyTint(key, c[0], c[1], c[2])
+  if (t <= 0) return c
+  return key === 'magenta' ? [c[0] - t, c[1], c[2] - t] : [c[0], c[1] - t, c[2]]
+}
+
+/**
+ * The key furthest (smallest ΔE to any palette colour, maximised) from the STYLE DESCRIPTION's
+ * palette — which names the reference photo's own colours too. On d3-00 the pixel palette outside
+ * the photo chose magenta and the painter drew a purple panel with a magenta gradient behind the
+ * headline; the description's palette (purple photo) chose green.
+ */
+export function choosePhotoWindowKey(palette: string[]): { key: PhotoWindowKey; distances: Record<PhotoWindowKey, number | null> } {
+  const colours = palette.map(hexToRgb).filter((rgb): rgb is [number, number, number] => rgb !== null)
+  const distances = Object.fromEntries((Object.keys(PHOTO_WINDOW_KEYS) as PhotoWindowKey[]).map((name) => {
+    if (colours.length === 0) return [name, null]
+    const keyLab = labOf(...PHOTO_WINDOW_KEYS[name].rgb)
+    return [name, Math.round(Math.min(...colours.map((c) => deltaE(labOf(c[0], c[1], c[2]), keyLab))))]
+  })) as Record<PhotoWindowKey, number | null>
+  const key: PhotoWindowKey = (distances.green ?? 0) > (distances.magenta ?? 0) ? 'green' : 'magenta'
+  return { key, distances }
+}
+
+export function otherPhotoWindowKey(key: PhotoWindowKey): PhotoWindowKey {
+  return key === 'magenta' ? 'green' : 'magenta'
+}
+
+// ───────────────────────────── the reference's spot, read from its pixels ─────────────────────────────
+
+/** A row is the reference's flat panel when at least this share of it is the panel colour (copy sits on the rest). */
+const PANEL_ROW_SHARE = 0.55
+/** Max channel difference from the panel colour that still counts as the panel (JPEG noise). */
+const PANEL_TOLERANCE = 14
+/** The spot runs on through at most this share of the slide's height before a flat panel must begin. */
+const SPOT_MAX_RUN_ON = 0.15
+/** There is a panel only when at least this share of the rows from the spot's new edge to the slide's edge are flat. */
+const PANEL_PRESENCE = 0.6
+/** A fade: the rows at the spot's edge are at most this share as far from the panel colour as rows well inside it. */
+const FADE_NEAR_FAR_RATIO = 0.55
+/** …and the rows well inside are a picture, not the panel already. */
+const FADE_MIN_FAR_DISTANCE = 30
+/** …and the band between approaches the panel steadily: no step may rise past the one before by more than this (or 10%). */
+const FADE_MONOTONIC_SLACK = 6
+/** …and it ENDS at the panel colour: the spot's last rows are within this of it (a hard edge is not). */
+const FADE_END_DISTANCE = 2 * PANEL_TOLERANCE
+/** The band read for a fade, from this share of the spot inside its edge, in this many steps. */
+const FADE_BAND_SHARE = 0.35
+const FADE_STEPS = 6
+
+export interface ReferenceSpotReading {
+  /** The spot as the reference's pixels show it: run on through its fade to where the flat panel begins. */
+  box: NormalizedBox
+  /** The edge the reference's photo fades into its panel on, read from its pixels. */
+  fade?: 'top' | 'bottom'
+  /** How far the spot was run on, as a share of the slide's height (0 = not at all). */
+  runOn: number
+  /** Whether a flat panel was found beyond the spot's inner edge. */
+  panel: 'flat' | 'none' | 'not_measured'
+  /** What ended the run-on: the flat panel's top, or the layout's copy (`limits`) before it. */
+  stoppedAt?: 'flat_panel' | 'copy'
+}
+
+/**
+ * ENG-891 (staging, 29 Sep, Design 3) — where a reference's photo really ends, and whether it fades.
+ *
+ * Design 3's photo fades into a pure-black panel: rows from about 0.69 of the height down are black
+ * (#000) under the copy, and the photo darkens into them from about 0.5. The analysis measured the
+ * panel from where the photo turned DARK (0.58 on three of its slides), so the spot stopped inside
+ * the gradient, and on the slides whose analysis recorded no gradient the photo ended on a hard edge.
+ * This reads the reference itself: from the spot's inner edge, rows that are not yet the flat panel
+ * colour (the photo's dark tail) belong to the photo; the first flat row is the panel's top. The spot
+ * is run on to it (at most 15% of the height, and only where a flat panel really follows), and it
+ * fades when the photo's rows at that edge are much closer to the panel colour than rows well inside.
+ * A region beyond the spot that is not flat (a full-bleed photo under a tint, a textured paper) is no
+ * panel: the spot is left as it is. Full-width spots only, the shape the panel cut makes.
+ *
+ * `limits` (review, round 1) is how far the layout lets the photo go on each side, normalised
+ * (`photoSpotCopyLimits`): the top of the body copy (less its panel padding) or of the reconciled body
+ * panel below a photo at the top, the bottom of the copy above a photo at the foot. The pixels never
+ * run the spot past it: a photo never lands under the body copy, whatever the gradient behind it.
+ */
+export function readReferencePhotoSpot(
+  image: { data: Buffer; width: number; height: number; channels: number },
+  spot: NormalizedBox,
+  options: { limits?: { bottom?: number; top?: number } } = {},
+): ReferenceSpotReading {
+  const { data, width: W, height: H, channels: C } = image
+  const unchanged = (panel: ReferenceSpotReading['panel']): ReferenceSpotReading => ({ box: spot, runOn: 0, panel })
+  if (spot.x > EDGE || spot.x + spot.width < 1 - EDGE) return unchanged('not_measured')
+  const top = Math.round(spot.y * H)
+  const bottom = Math.round((spot.y + spot.height) * H)
+  // The one inner edge: the side of the spot that meets the rest of the slide. A spot within EDGE of
+  // the slide's edge touches it (the one threshold the geometry and the fade read use, review round 2).
+  const side: 'bottom' | 'top' | null = spot.y + spot.height < 1 - EDGE ? 'bottom' : spot.y > EDGE ? 'top' : null
+  if (!side) return unchanged('not_measured')
+  // Rows from the edge outward (away from the photo), and the region beyond it.
+  const outward = side === 'bottom' ? 1 : -1
+  const edgeRow = side === 'bottom' ? bottom : top - 1
+  const beyond = side === 'bottom' ? [bottom, H] as const : [0, top] as const
+  const px = (x: number, y: number) => (y * W + x) * C
+  const offsets: number[] = []
+  for (let y = beyond[0]; y < beyond[1]; y += 2) for (let x = 0; x < W; x += 2) offsets.push(px(x, y))
+  const panel = medianColour(data, offsets) ?? [0, 0, 0]
+  const distance = (o: number) => Math.max(Math.abs(data[o] - panel[0]), Math.abs(data[o + 1] - panel[1]), Math.abs(data[o + 2] - panel[2]))
+  const flatShare = (y: number) => {
+    let flat = 0, n = 0
+    for (let x = 0; x < W; x += 2) { n++; if (distance(px(x, y)) <= PANEL_TOLERANCE) flat++ }
+    return flat / Math.max(1, n)
+  }
+  // A row's typical distance from the panel colour: its median, so a line of copy set on it does not count.
+  const rowDistance = (y: number) => {
+    const hist = new Uint32Array(256 * 3)
+    let n = 0
+    for (let x = 0; x < W; x += 2) { hist[distance(px(x, y))]++; n++ }
+    let seen = 0
+    for (let d = 0; d < hist.length; d++) { seen += hist[d]; if (seen > n / 2) return d }
+    return 0
+  }
+  const isFlat = (y: number) => flatShare(y) >= PANEL_ROW_SHARE
+  // Walk outward from the edge through the photo's tail to the first flat row.
+  const reach = Math.round(SPOT_MAX_RUN_ON * H)
+  let y = edgeRow
+  let steps = 0
+  while (y >= 0 && y < H && steps <= reach && !isFlat(y)) { y += outward; steps++ }
+  if (y < 0 || y >= H || steps > reach) return unchanged('none')
+  // A panel follows: most rows from there to the slide's edge are flat.
+  let flatRows = 0, rows = 0
+  for (let r = y; r >= 0 && r < H; r += outward) { rows++; if (isFlat(r)) flatRows++ }
+  if (flatRows / Math.max(1, rows) < PANEL_PRESENCE) return unchanged('none')
+  // The layout's copy bounds the run-on: rows under the body copy are never the photo's.
+  let stoppedAt: ReferenceSpotReading['stoppedAt'] = 'flat_panel'
+  const limit = side === 'bottom' ? options.limits?.bottom : options.limits?.top
+  if (limit !== undefined) {
+    const limitRow = side === 'bottom' ? Math.floor(limit * H) : Math.ceil(limit * H) - 1
+    const past = side === 'bottom' ? y > limitRow : y < limitRow
+    if (past) {
+      y = side === 'bottom' ? Math.max(bottom, limitRow) : Math.min(top - 1, limitRow)
+      steps = Math.abs(y - edgeRow)
+      stoppedAt = 'copy'
+    }
+  }
+  const newTop = side === 'top' ? y + 1 : top
+  const newBottom = side === 'bottom' ? y : bottom
+  // Not run on: the analysis's own box, exactly (no rounding to the reference's rows).
+  const box: NormalizedBox = steps === 0 ? spot : { x: spot.x, width: spot.width, y: newTop / H, height: (newBottom - newTop) / H }
+  // The fade (review, round 2): only a real gradient INTO the panel colour, never the photo's own dark
+  // content. Across the band from 35% inside the spot to its edge (six steps, each the rows' median
+  // distance from the panel colour) the photo must approach the panel steadily, from a picture well
+  // inside to the panel colour itself at the edge: a night photo's dark foreground that stops on a
+  // hard edge is no fade. Not confident → no pixel fade, and the analysis's stands.
+  const spotRows = newBottom - newTop
+  const rowAt = (k: number) => (side === 'bottom' ? newBottom - 1 - k : newTop + k)
+  const meanDistance = (fromRow: number, toRow: number) => {
+    let sum = 0, n = 0
+    for (let k = fromRow; k < toRow; k++) {
+      const row = rowAt(k)
+      if (row < 0 || row >= H) continue
+      sum += rowDistance(row); n++
+    }
+    return n ? sum / n : Number.POSITIVE_INFINITY
+  }
+  const bandRows = Math.round(FADE_BAND_SHARE * spotRows)
+  // Steps from the far end of the band (well inside) to the edge.
+  const stepsDistance = Array.from({ length: FADE_STEPS }, (_, i) => {
+    const from = Math.round(bandRows * (FADE_STEPS - 1 - i) / FADE_STEPS)
+    const to = Math.round(bandRows * (FADE_STEPS - i) / FADE_STEPS)
+    return meanDistance(from, Math.max(from + 1, to))
+  })
+  const far = stepsDistance[0]
+  const near = stepsDistance[FADE_STEPS - 1]
+  const steady = stepsDistance.every((value, i) => i === 0 || value <= stepsDistance[i - 1] + Math.max(FADE_MONOTONIC_SLACK, 0.1 * stepsDistance[i - 1]))
+  const endsAtPanel = meanDistance(0, Math.max(3, Math.round(0.01 * H))) <= FADE_END_DISTANCE
+  const fade = far >= FADE_MIN_FAR_DISTANCE && near <= FADE_NEAR_FAR_RATIO * far && steady && endsAtPanel ? side : undefined
+  return { box, ...(fade ? { fade } : {}), runOn: steps / H, panel: 'flat', ...(steps > 0 ? { stoppedAt } : {}) }
+}
+
+export function boxIou(a: PixelBox, b: PixelBox): number {
+  const ix = Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0))
+  const iy = Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0))
+  const inter = ix * iy
+  const union = (a.x1 - a.x0) * (a.y1 - a.y0) + (b.x1 - b.x0) * (b.y1 - b.y0) - inter
+  return union > 0 ? inter / union : 0
+}
+
+function describeBox(b: PixelBox, canvas: { width: number; height: number }): string {
+  const w = canvas.width, h = canvas.height
+  const pct = (v: number, of: number) => Math.round((v / of) * 100)
+  const horiz = b.x0 === 0 && b.x1 === w
+    ? 'the full width, touching the left and right edges'
+    : b.x0 === 0 ? `from the left edge to ${pct(b.x1, w)}% of the width`
+      : b.x1 === w ? `from ${pct(b.x0, w)}% of the width to the right edge`
+        : `from ${pct(b.x0, w)}% to ${pct(b.x1, w)}% of the width`
+  const vert = b.y0 === 0 && b.y1 === h
+    ? 'the full height'
+    : b.y0 === 0 ? `from the top edge down to ${pct(b.y1, h)}% of the height`
+      : b.y1 === h ? `from ${pct(b.y0, h)}% of the height down to the bottom edge`
+        : `from ${pct(b.y0, h)}% to ${pct(b.y1, h)}% of the height`
+  return `${horiz}, ${vert}`
+}
+
+// ───────────────────────────── the painter's words ─────────────────────────────
+
+/**
+ * ENG-891 — the PHOTO WINDOW block of the raw painter prompt, in the wording the experiment and
+ * the pre-keyed confirmation run settled on (REPORT §"Key colour and wording"): the standard block,
+ * the pre-keyed line, a hard edge with no fade, the image treatment belongs to the photo, and the key
+ * nowhere else. Self-contained: it REPLACES the no-content picture rule on a window slide.
+ */
+export function buildPhotoWindowBlock(params: {
+  /** The windows on the painter's own canvas (`providerWindowBox`). */
+  boxes: PixelBox[]
+  canvas: { width: number; height: number }
+  key: PhotoWindowKey
+  /** The STYLE reference was sent with its photo spot already filled in the key. */
+  prekeyed: boolean
+  /** What STYLE sets over its photo (headline, pill, logo …), from the reference analysis. */
+  overlayRoles: string[]
+  /** STYLE shows further photographs this slide has no photo for: they become plain panels. */
+  extraSpots?: boolean
+}): string {
+  const { hex, name } = PHOTO_WINDOW_KEYS[params.key]
+  const plural = params.boxes.length > 1
+  const where = params.boxes.map((b, i) =>
+    `${plural ? `Window ${i + 1}: ` : ''}x ${b.x0} to ${b.x1} px and y ${b.y0} to ${b.y1} px of your ${params.canvas.width} x ${params.canvas.height} canvas — ${describeBox(b, params.canvas)}`).join('\n  ')
+  const overlays = params.overlayRoles.length
+    ? `the ${params.overlayRoles.join(', ')} STYLE sets over its photograph`
+    : 'any frame, line, label or text STYLE sets over its photograph'
+  return [
+    'PHOTO WINDOW — HARD CONSTRAINT:',
+    `- This slide's real news photograph is added by the renderer AFTER you paint, into ${plural ? 'windows' : 'a window'} you leave for it. Do not paint the photograph or any picture yourself.`,
+    `- Where the STYLE reference shows its ${plural ? 'photographs' : 'main photograph'}, paint the PHOTO WINDOW${plural ? 'S' : ''} instead: ${plural ? 'rectangles' : 'a rectangle'} filled edge to edge with one flat solid colour, ${hex} (${name}).`,
+    `- ${where}.`,
+    ...(params.prekeyed ? [`- The STYLE reference already shows the window as a flat ${hex} block where its photograph was. Keep it exactly there, at that size.`] : []),
+    `- ${plural ? 'Each window is a plain axis-aligned rectangle' : 'It is a plain axis-aligned rectangle'} with hard straight edges and square corners. Inside it use only ${hex}: no gradient, fade into the background, vignette, lighting, grain, noise, texture, shadow, glow, border, photograph, illustration or text of your own. Where STYLE fades its photograph into the background, end the window on a hard edge instead: the fade is added later in software.`,
+    `- Anything STYLE draws around or on top of its photograph — ${overlays} — is painted as usual and may overlap the window.`,
+    '- The STYLE description\'s image treatment (photographic, black-and-white, grain, duotone, cut-out) describes the photograph that goes INTO the window later. Do not apply it to the window.',
+    `- Do not use ${hex}, or any colour close to it, anywhere outside the window — not in text, accents, pills, icons, shapes or shadows.`,
+    ...(params.extraSpots ? ['- Any other photograph STYLE shows on this slide becomes a plain flat panel in STYLE\'s palette: no photograph, scene or picture there.'] : []),
+  ].join('\n')
+}
+
+/** ENG-891 — the output rule on a window slide, in place of the no-content one. */
+export const PHOTO_WINDOW_OUTPUT_RULE = '- The PHOTO WINDOW is the only picture on this slide. Paint no photograph, illustration, figure or scene anywhere else.'
+
+/**
+ * ENG-891 — the REDRAW rules (code_visual.md §4.4, Andre 29 Sep): the style set has no photo spot
+ * (an illustrated or line-art set) or builds its pictures from cut-outs (Aurum), so the approved
+ * photo goes to the painter as CONTENT to be redrawn in the set's own medium — never as a
+ * photograph, never anyone's likeness. The slide is recorded as a redrawing, credited to its source.
+ */
+export const PHOTO_REDRAW_CONTENT_AUTHORITY = '- CONTENT is a real news photograph approved for this slide, to be REDRAWN in STYLE\'s medium: take its scene, place, objects and composition, never its photographic look and never any person\'s likeness. CONTENT wins over any scene or person visible in STYLE.'
+export const PHOTO_REDRAW_RULE = '- REDRAW, DO NOT REPRODUCE: paint the CONTENT photograph\'s scene again in STYLE\'s own medium and treatment (illustration, line art, collage cut-out, flat colour — whatever STYLE uses), at the place and scale STYLE gives its picture. Every person in it becomes a non-identifying figure with no face or likeness; no real logo, product or readable signage. Nothing in it may pass for a photograph.'
+export const PHOTO_REDRAW_OUTPUT_RULE = '- The picture is a redrawing in STYLE\'s medium, never photographic: no identifiable person, face, product or logo.'
+
+/**
+ * ENG-891 — no real photo passed the photo desk for this slide: the painter keeps STYLE's picture as
+ * ARTWORK (Andre, 29 Sep: "never a blank or text-only slide where the reference has a picture … no
+ * real faces, never a fake photo"). Added after the no-content picture rule, which it narrows.
+ */
+export const PHOTO_DESK_ARTWORK_RULE = '- PAINTED ARTWORK, NOT A PHOTOGRAPH: no real photograph passed the photo checks for this slide. Where STYLE carries a picture, paint it as clearly painted or illustrated artwork in STYLE\'s palette and composition — visible brushwork, drawn line or flat colour, so a reader sees at a glance that it is a picture someone made. Never a photorealistic or archival-looking image that could pass for a real or historical news photograph, and no real person\'s face. STYLE\'s photograph, and any photographic treatment its description names (camera, lens, film, depth of field, realistic light), belong to the reference\'s own photo, which this slide does not have: take only its palette, light and composition. The same goes for any photograph on another reference.'
+
+/**
+ * Staging, 29 Sep — the artwork rule again, AFTER the STYLE description (`closingNote`). Review, round
+ * 3: worded for "any picture", never asserting one (a slide whose STYLE shows none gets
+ * `NO_PICTURE_CLOSING_NOTE` instead). The
+ * description is appended to the prompt and ends "take only the palette, typography, composition and
+ * treatment above", with a photographic treatment on a photo set, and slide 3 of run 3b546bef came out
+ * a photoreal train interior with the rule above in its prompt. The last word on the picture is this.
+ */
+export const PHOTO_DESK_ARTWORK_CLOSING_NOTE = 'ANY PICTURE ON THIS SLIDE IS ARTWORK, NOT A PHOTOGRAPH: whatever treatment the STYLE description above names, paint it as illustration or painting — visible brushwork, drawn line or flat colour — that no reader could take for a photograph. Keep everything else from STYLE — palette, typography, light and composition — only the treatment is not photographic.'
+
+/**
+ * The same last word on a REDRAW slide (review, round 1): a redrawing carries "nothing in it may pass
+ * for a photograph", and the STYLE description after it names the same photographic treatment.
+ */
+export const PHOTO_REDRAW_CLOSING_NOTE = 'THIS SLIDE\'S PICTURE IS A REDRAWING, NOT A PHOTOGRAPH: whatever treatment the STYLE description above names, redraw the CONTENT photograph\'s scene as illustration or painting — visible brushwork, drawn line or flat colour — that no reader could take for a photograph. Keep everything else from STYLE — palette, typography, light and composition — only the treatment is not photographic.'
+
+// ───────────────────────────── detection ─────────────────────────────
+
+export interface PhotoWindowMetrics {
+  requested: PixelBox
+  detected: boolean
+  /** Bounding box of the flat key region. */
+  bbox: PixelBox | null
+  iou: number
+  area: number
+  fillRatio: number
+  /** Fill with elements painted over the window (enclosed holes) counted as window. */
+  solidFill: number
+  /** The key as the model actually painted it (median of the flat region). */
+  keyMeasured: [number, number, number] | null
+  /** Partly keyed pixels within 3 px of the flat region: anti-aliased edges. */
+  spillPx: number
+  /** Partly keyed pixels further out: a fade the painter drew from the key into the panel. */
+  fadePx: number
+  /** Flat + partly keyed pixels: what the photo is placed under, and its IoU with the request. */
+  matteBox: PixelBox | null
+  matteIou: number
+  /** Key fragments next to the window folded into it. */
+  absorbedPx: number
+  /** Plain-panel pixels inside the requested box the photo runs on over (the painter shrank the window). */
+  runOnPx: number
+  /**
+   * Review, round 3 — the slide's panel colour around the window: the dominant colour of every painted
+   * pixel outside it. What the run-on runs over, and what the code fade fades into (never the rows
+   * below the window's edge, which after a run-on are the copy's).
+   */
+  panel?: [number, number, number]
+}
+
+export interface PhotoWindowDetection {
+  width: number
+  height: number
+  key: PhotoWindowKey
+  windows: PhotoWindowMetrics[]
+  /** Key pixels left on the slide after edge fragments were folded in (regions ≥ 20 px). */
+  farStrayPx: number
+  strayRegions: number
+  /** Painted pixels outside the windows leaning toward the key (tint ≥ 24), % of the canvas. */
+  keyTintedOutsidePct: number
+  /** Per pixel: the connected flat-key region it belongs to (0 = none). */
+  labels: Int32Array
+  /** The region label of each detected window, in `windows` order (detected ones only). */
+  mainLabels: number[]
+  /** Painted-layer opacity near each window: 0 = pure key (photo shows), 1 = painted. NaN = untouched. */
+  alpha: Float32Array
+  /** The clean colour each partly keyed pixel was mixed from. */
+  fg: Uint8ClampedArray
+}
+
+/** Square dilation of a 0/1 mask by r pixels (two sliding-window passes). */
+function dilate(mask: Uint8Array, W: number, H: number, r: number): Uint8Array {
+  const tmp = new Uint8Array(W * H)
+  for (let y = 0; y < H; y++) {
+    let count = 0
+    for (let x = -r; x < W; x++) {
+      const add = x + r
+      if (add < W && mask[y * W + add]) count++
+      const drop = x - r - 1
+      if (drop >= 0 && mask[y * W + drop]) count--
+      if (x >= 0 && count > 0) tmp[y * W + x] = 1
+    }
+  }
+  const out = new Uint8Array(W * H)
+  for (let x = 0; x < W; x++) {
+    let count = 0
+    for (let y = -r; y < H; y++) {
+      const add = y + r
+      if (add < H && tmp[add * W + x]) count++
+      const drop = y - r - 1
+      if (drop >= 0 && tmp[drop * W + x]) count--
+      if (y >= 0 && count > 0) out[y * W + x] = 1
+    }
+  }
+  return out
+}
+
+/** A window whose matte carries more partly keyed pixels than this per column had its fade painted. */
+const PAINTER_FADE_PX_PER_COLUMN = 12
+/** Plain panel: every channel within this of the panel colour (a painter's flat fill is clean). */
+const PLAIN_PANEL_TOLERANCE = 12
+/**
+ * The run-on stops this many rows short of anything painted after the plain panel: its anti-aliasing,
+ * and room for the code fade, which ends on the panel colour, to meet the panel before the copy
+ * (review, round 3: 4 rows left the photo's fade ending on a headline).
+ */
+const RUN_ON_GAP_PX = 12
+/** The old edge's soft band reaches at most this far in (a softer edge is a painted fade: no run-on at all). */
+const RUN_ON_SOFT_BAND_MAX = 16
+/** A soft-band row is one whose panel-mixed pixels fill at least this share of the window's inner width. */
+const RUN_ON_SOFT_BAND_ROW_SHARE = 0.5
+/**
+ * Review, round 3 — a plain-panel row has no run of other pixels longer than this (a 2 px rule, an
+ * ascender's tip is content)…
+ */
+const PLAIN_PANEL_MAX_RUN_PX = 2
+/** …and fewer than this share of them (a speck or two of noise; 99% let a thin line of copy through). */
+const PLAIN_PANEL_MAX_OTHER_SHARE = 0.002
+/** The window must span the requested box's width within this many px to run on across it. */
+const RUN_ON_SIDE_TOLERANCE = 16
+/** The window must already cover at least this share of the requested height: a sliver is no window to run on. */
+const RUN_ON_MIN_HEIGHT_SHARE = 0.5
+
+/**
+ * The slide's panel colour around a window: the dominant colour of every painted pixel outside it
+ * (never the first row under it: a rule or a band painted there is content). Undefined when too few
+ * pixels are painted, or the dominant colour leans toward the key.
+ */
+function surroundingPanelColour(params: {
+  rgb: Buffer
+  W: number
+  H: number
+  key: PhotoWindowKey
+  box: PixelBox
+  labels: Int32Array
+  alpha: Float32Array
+}): [number, number, number] | undefined {
+  const { rgb, W, H, key, box, labels, alpha } = params
+  const outside: number[] = []
+  for (let y = 0; y < H; y += 3) {
+    for (let x = 0; x < W; x += 3) {
+      if (x >= box.x0 && x < box.x1 && y >= box.y0 && y < box.y1) continue
+      const p = y * W + x
+      if (labels[p] || !Number.isNaN(alpha[p]) || keyTint(key, rgb[p * 3], rgb[p * 3 + 1], rgb[p * 3 + 2]) >= TINT) continue
+      outside.push(p * 3)
+    }
+  }
+  const surround = outside.length >= 8 ? medianColour(rgb, outside) : undefined
+  return surround && keyTint(key, surround[0], surround[1], surround[2]) < TINT ? surround : undefined
+}
+
+/**
+ * The photo runs on from a window's inner edge over rows of plain panel colour to the requested box's
+ * edge (see the call in `detectPhotoWindows`). Only a window that sits where it was asked for and
+ * stops short: it spans the requested width, its OTHER edge is on the requested one, and it already
+ * covers half the requested height — a window painted somewhere else is misplaced, never stretched
+ * back. The rows it takes become window (labelled, fully keyed), and so does the old edge's soft
+ * band (review, round 1: reopening only its three outer rows left a seam across the photo).
+ *
+ * Review, round 2 — only over the PANEL: rows matching the panel colour sampled around the window
+ * (not whatever row lies under it: a painted white rule on a black panel is content), stopping a few
+ * rows short of the first row that differs. The soft band reopened is the old edge's own: rows the
+ * panel-mixed partial pixels fill across the window's inner width (never its side edges, never a
+ * panel-coloured glyph painted over it), at most 16 rows in.
+ */
+function runOnOverPlainPanel(params: {
+  rgb: Buffer
+  W: number
+  H: number
+  key: PhotoWindowKey
+  req: PixelBox
+  box: PixelBox
+  label: number
+  labels: Int32Array
+  alpha: Float32Array
+  fg: Uint8ClampedArray
+  panel: [number, number, number] | undefined
+}): { px: number; y0: number; y1: number } {
+  const { rgb, W, H, req, box, label, labels, alpha, fg } = params
+  let { y0, y1 } = box
+  let px = 0
+  if (box.x0 > req.x0 + RUN_ON_SIDE_TOLERANCE || box.x1 < req.x1 - RUN_ON_SIDE_TOLERANCE) return { px, y0, y1 }
+  if ((Math.min(y1, req.y1) - Math.max(y0, req.y0)) < RUN_ON_MIN_HEIGHT_SHARE * (req.y1 - req.y0)) return { px, y0, y1 }
+  const x0 = box.x0, x1 = box.x1
+  const onEdge = (a: number, b: number) => Math.abs(a - b) <= RUN_ON_SIDE_TOLERANCE
+  // The panel colour: what the slide is painted in around the window (`surroundingPanelColour`).
+  const panel = params.panel ?? null
+  const panelAt = (row: number): number[] | null => (row < 0 || row >= H ? null : panel)
+  // The window's inner columns: its side edges' own anti-aliasing is left alone (a side on the canvas
+  // edge has none to keep).
+  const innerX0 = x0 === 0 ? 0 : x0 + RUN_ON_SIDE_TOLERANCE
+  const innerX1 = x1 === W ? W : x1 - RUN_ON_SIDE_TOLERANCE
+  const near = (p: number, colour: number[]) => Math.max(Math.abs(rgb[p * 3] - colour[0]), Math.abs(rgb[p * 3 + 1] - colour[1]), Math.abs(rgb[p * 3 + 2] - colour[2])) <= PLAIN_PANEL_TOLERANCE
+  // A painted pixel: outside the matte, or grown into it but painted through (a ≥ 0.95).
+  const painted = (p: number) => !labels[p] && (Number.isNaN(alpha[p]) || alpha[p] >= 0.95)
+  const isPanel = (p: number, colour: number[]) => painted(p) && near(p, colour)
+  // Review, round 3 — plain means NO run of other pixels over 2 px and almost none at all: a 2 px
+  // rule or an ascender's tip in the row is content, and the run-on stops short of it.
+  const plain = (row: number, colour: number[]) => {
+    let other = 0, run = 0
+    for (let x = x0; x < x1; x++) {
+      if (isPanel(row * W + x, colour)) { run = 0; continue }
+      other++
+      if (++run > PLAIN_PANEL_MAX_RUN_PX) return false
+    }
+    return other / Math.max(1, x1 - x0) < PLAIN_PANEL_MAX_OTHER_SHARE
+  }
+  // Only the panel's own pixels become photo: a speck of paint in a plain row stays painted.
+  const take = (row: number, colour: number[]) => {
+    for (let x = x0; x < x1; x++) {
+      const p = row * W + x
+      if (!isPanel(p, colour)) continue
+      labels[p] = label
+      alpha[p] = 0
+      px++
+    }
+  }
+  // The old edge's soft band, walked inward from `from`: a row counts only while its panel-mixed
+  // partial pixels fill most of the inner width (an edge, not a glyph), at most RUN_ON_SOFT_BAND_MAX in.
+  const reopenSoftBand = (from: number, inward: 1 | -1, colour: number[]) => {
+    const innerWidth = Math.max(1, innerX1 - innerX0)
+    for (let row = from, n = 0; row >= 0 && row < H && n < RUN_ON_SOFT_BAND_MAX; row += inward, n++) {
+      const mixedPx: number[] = []
+      for (let x = innerX0; x < innerX1; x++) {
+        const p = row * W + x
+        const a = alpha[p]
+        if (Number.isNaN(a) || a === 0) continue
+        if (Math.max(Math.abs(fg[p * 3] - colour[0]), Math.abs(fg[p * 3 + 1] - colour[1]), Math.abs(fg[p * 3 + 2] - colour[2])) > PLAIN_PANEL_TOLERANCE) continue
+        mixedPx.push(p)
+      }
+      if (mixedPx.length < RUN_ON_SOFT_BAND_ROW_SHARE * innerWidth) return
+      for (const p of mixedPx) { alpha[p] = 0; labels[p] = label }
+    }
+  }
+  // Bottom edge: rows below the window, down to the requested bottom.
+  const below = y1 < req.y1 && onEdge(y0, req.y0) ? panelAt(y1) : null
+  if (below) {
+    let row = y1
+    while (row < req.y1 && plain(row, below)) row++
+    // Short of painted content by a few rows; to the requested edge when nothing is painted before it.
+    const end = row < req.y1 ? Math.max(y1, row - RUN_ON_GAP_PX) : row
+    for (let r = y1; r < end; r++) take(r, below)
+    if (end > y1) {
+      reopenSoftBand(y1 - 1, -1, below)
+      y1 = end
+    }
+  }
+  // Top edge: rows above the window, up to the requested top.
+  const above = y0 > req.y0 && onEdge(y1, req.y1) ? panelAt(y0 - 1) : null
+  if (above) {
+    let row = y0 - 1
+    while (row >= req.y0 && plain(row, above)) row--
+    const start = row >= req.y0 ? Math.min(y0, row + 1 + RUN_ON_GAP_PX) : row + 1
+    for (let r = y0 - 1; r >= start; r--) take(r, above)
+    if (start < y0) {
+      reopenSoftBand(y0, 1, above)
+      y0 = start
+    }
+  }
+  return { px, y0, y1 }
+}
+
+/**
+ * Find each requested window in a painted slide (raw RGB, 3 channels) and build its matte.
+ * Windows are matched to requests by overlap; the DETECTED box is what gets filled.
+ */
+export function detectPhotoWindows(rgb: Buffer, width: number, height: number, key: PhotoWindowKey, requested: PixelBox[]): PhotoWindowDetection {
+  const W = width, H = height, N = W * H
+  if (rgb.length < N * 3) throw new Error(`photo window: expected ${N * 3} RGB bytes, got ${rgb.length}`)
+  const keyLab = labOf(...PHOTO_WINDOW_KEYS[key].rgb)
+  const mask = new Uint8Array(N)
+  for (let i = 0; i < N; i++) {
+    // Cheap pre-filter: a pixel far from the key's hue direction cannot be within ΔE 25 of it.
+    if (keyTint(key, rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]) < 60) continue
+    if (deltaE(labOf(rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]), keyLab) < TOL) mask[i] = 1
+  }
+  // 4-connected components of the flat key.
+  const labels = new Int32Array(N)
+  const comps: Array<{ area: number; x0: number; y0: number; x1: number; y1: number }> = [{ area: 0, x0: 0, y0: 0, x1: 0, y1: 0 }]
+  const stack = new Int32Array(N)
+  for (let i = 0; i < N; i++) {
+    if (!mask[i] || labels[i]) continue
+    const label = comps.length
+    const c = { area: 0, x0: W, y0: H, x1: 0, y1: 0 }
+    let sp = 0
+    stack[sp++] = i
+    labels[i] = label
+    while (sp > 0) {
+      const p = stack[--sp]
+      const x = p % W, y = (p - x) / W
+      c.area++
+      if (x < c.x0) c.x0 = x
+      if (y < c.y0) c.y0 = y
+      if (x + 1 > c.x1) c.x1 = x + 1
+      if (y + 1 > c.y1) c.y1 = y + 1
+      if (x > 0 && mask[p - 1] && !labels[p - 1]) { labels[p - 1] = label; stack[sp++] = p - 1 }
+      if (x < W - 1 && mask[p + 1] && !labels[p + 1]) { labels[p + 1] = label; stack[sp++] = p + 1 }
+      if (y > 0 && mask[p - W] && !labels[p - W]) { labels[p - W] = label; stack[sp++] = p - W }
+      if (y < H - 1 && mask[p + W] && !labels[p + W]) { labels[p + W] = label; stack[sp++] = p + W }
+    }
+    comps.push(c)
+  }
+  const alpha = new Float32Array(N).fill(Number.NaN)
+  const fg = new Uint8ClampedArray(N * 3)
+  const used = new Set<number>()
+  const windows: PhotoWindowMetrics[] = []
+  const mainLabels: number[] = []
+  const empty = (req: PixelBox): PhotoWindowMetrics => ({ requested: req, detected: false, bbox: null, iou: 0, area: 0, fillRatio: 0, solidFill: 0, keyMeasured: null, spillPx: 0, fadePx: 0, matteBox: null, matteIou: 0, absorbedPx: 0, runOnPx: 0 })
+  const src = new Int32Array(N)
+  const grown = new Uint8Array(N)
+  for (const req of requested) {
+    const overlap = new Map<number, number>()
+    for (let y = Math.max(0, req.y0); y < Math.min(H, req.y1); y++) {
+      for (let x = Math.max(0, req.x0); x < Math.min(W, req.x1); x++) {
+        const l = labels[y * W + x]
+        if (l && !used.has(l)) overlap.set(l, (overlap.get(l) ?? 0) + 1)
+      }
+    }
+    const best = [...overlap.entries()].sort((a, b) => b[1] - a[1])[0]
+    const reqArea = Math.max(1, (req.x1 - req.x0) * (req.y1 - req.y0))
+    if (!best || comps[best[0]].area < 0.25 * reqArea) { windows.push(empty(req)); continue }
+    const label = best[0]
+    used.add(label)
+    mainLabels.push(label)
+    const c = comps[label]
+    const bbox = { x0: c.x0, y0: c.y0, x1: c.x1, y1: c.y1 }
+    const bw = bbox.x1 - bbox.x0, bh = bbox.y1 - bbox.y0
+    // Enclosed holes: non-region pixels in the bbox not reachable from its border (elements painted over the window).
+    const reach = new Uint8Array(bw * bh)
+    let sp = 0
+    const pushIf = (x: number, y: number) => {
+      const li = (y - bbox.y0) * bw + (x - bbox.x0)
+      if (reach[li] || labels[y * W + x] === label) return
+      reach[li] = 1
+      stack[sp++] = y * W + x
+    }
+    for (let x = bbox.x0; x < bbox.x1; x++) { pushIf(x, bbox.y0); pushIf(x, bbox.y1 - 1) }
+    for (let y = bbox.y0; y < bbox.y1; y++) { pushIf(bbox.x0, y); pushIf(bbox.x1 - 1, y) }
+    while (sp > 0) {
+      const p = stack[--sp]
+      const x = p % W, y = (p - x) / W
+      if (x > bbox.x0) pushIf(x - 1, y)
+      if (x < bbox.x1 - 1) pushIf(x + 1, y)
+      if (y > bbox.y0) pushIf(x, y - 1)
+      if (y < bbox.y1 - 1) pushIf(x, y + 1)
+    }
+    let holes = 0
+    const keyOffsets: number[] = []
+    for (let y = bbox.y0; y < bbox.y1; y++) {
+      for (let x = bbox.x0; x < bbox.x1; x++) {
+        const p = y * W + x
+        if (labels[p] === label) {
+          if ((x + y) % 3 === 0) keyOffsets.push(p * 3)
+        } else if (!reach[(y - bbox.y0) * bw + (x - bbox.x0)]) holes++
+      }
+    }
+    const K: [number, number, number] = medianColour(rgb, keyOffsets) ?? [0, 0, 0]
+
+    // Key fragments within ABSORB px of the window (a ragged or brushed edge painted in the key)
+    // join it: the photo shows through them instead of leaving key strokes on the slide.
+    let absorbedPx = 0
+    const absorbed: number[] = []
+    for (let l = 1; l < comps.length; l++) {
+      if (l === label || used.has(l)) continue
+      const o = comps[l]
+      if (o.x1 < bbox.x0 - ABSORB || o.x0 > bbox.x1 + ABSORB || o.y1 < bbox.y0 - ABSORB || o.y0 > bbox.y1 + ABSORB) continue
+      if (requested.some((r) => r !== req && boxIou({ x0: o.x0, y0: o.y0, x1: o.x1, y1: o.y1 }, r) > 0)) continue
+      absorbed.push(l)
+      absorbedPx += o.area
+      used.add(l)
+    }
+    let ax0 = bbox.x0, ay0 = bbox.y0, ax1 = bbox.x1, ay1 = bbox.y1
+    if (absorbed.length) {
+      const set = new Set(absorbed)
+      for (let p = 0; p < N; p++) if (set.has(labels[p])) labels[p] = label
+      for (const l of absorbed) {
+        ax0 = Math.min(ax0, comps[l].x0); ay0 = Math.min(ay0, comps[l].y0); ax1 = Math.max(ax1, comps[l].x1); ay1 = Math.max(ay1, comps[l].y1)
+      }
+    }
+
+    // Mix-model matte. Partly keyed pixels are grown out from the flat region through key-tinted
+    // pixels; each takes the colour of its nearest clean (untinted) pixel as the colour it was mixed
+    // from, and its opacity is its position on the line between the key and that colour.
+    const partial: number[] = []
+    let q = 0
+    for (let y = ay0; y < ay1; y++) for (let x = ax0; x < ax1; x++) {
+      const p = y * W + x
+      if (labels[p] === label) { alpha[p] = 0; grown[p] = 1; stack[q++] = p }
+    }
+    const gx0 = Math.max(0, Math.min(bbox.x0, req.x0) - MAX_GROW), gx1 = Math.min(W, Math.max(bbox.x1, req.x1) + MAX_GROW)
+    const gy0 = Math.max(0, Math.min(bbox.y0, req.y0) - MAX_GROW), gy1 = Math.min(H, Math.max(bbox.y1, req.y1) + MAX_GROW)
+    let head = 0
+    while (head < q) {
+      const p = stack[head++]
+      const x = p % W, y = (p - x) / W
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue
+        const xx = x + dx, yy = y + dy
+        if (xx < gx0 || yy < gy0 || xx >= gx1 || yy >= gy1) continue
+        const r = yy * W + xx
+        if (grown[r] || labels[r]) continue
+        if (keyTint(key, rgb[r * 3], rgb[r * 3 + 1], rgb[r * 3 + 2]) < TINT) continue
+        grown[r] = 1
+        partial.push(r)
+        stack[q++] = r
+      }
+    }
+    // Nearest clean colour for each partial pixel: multi-source BFS from clean neighbours.
+    src.fill(-1)
+    const bq: number[] = []
+    for (const p of partial) {
+      const x = p % W, y = (p - x) / W
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy
+        if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue
+        const r = yy * W + xx
+        if (grown[r] || labels[r] || src[r] >= 0) continue
+        src[r] = r
+        bq.push(r)
+      }
+    }
+    for (let h = 0; h < bq.length; h++) {
+      const p = bq[h]
+      const x = p % W, y = (p - x) / W
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy
+        if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue
+        const r = yy * W + xx
+        if (!grown[r] || labels[r] === label || src[r] >= 0) continue
+        src[r] = src[p]
+        bq.push(r)
+      }
+    }
+    let spill = 0, fade = 0
+    let mx0 = ax0, my0 = ay0, mx1 = ax1, my1 = ay1
+    const nearCore = (p: number) => {
+      const x = p % W, y = (p - x) / W
+      for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
+        const xx = x + dx, yy = y + dy
+        if (xx >= 0 && yy >= 0 && xx < W && yy < H && labels[yy * W + xx] === label) return true
+      }
+      return false
+    }
+    // Two candidates for the colour a partly keyed pixel was mixed from: its nearest clean pixel (a
+    // text or frame edge) and the dominant colour along the boundary (a fade into the panel). Each
+    // pixel takes the one its colour lies closest to the line of.
+    const seedColours = bq.slice(0, 20000).filter((s) => src[s] === s)
+    const seedMedian = medianColour(rgb, seedColours.map((s) => s * 3))
+    const dominant = seedMedian ? despill(key, seedMedian) : [0, 0, 0]
+    const unmix = (p: number, F: number[]) => {
+      const d = [F[0] - K[0], F[1] - K[1], F[2] - K[2]]
+      const len2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+      if (len2 < 400) return { a: 0, residual: Number.POSITIVE_INFINITY }
+      const a = Math.max(0, Math.min(1, ((rgb[p * 3] - K[0]) * d[0] + (rgb[p * 3 + 1] - K[1]) * d[1] + (rgb[p * 3 + 2] - K[2]) * d[2]) / len2))
+      const residual = Math.hypot(rgb[p * 3] - K[0] - a * d[0], rgb[p * 3 + 1] - K[1] - a * d[1], rgb[p * 3 + 2] - K[2] - a * d[2])
+      return { a, residual }
+    }
+    for (const p of partial) {
+      const s = src[p]
+      const nearest = s >= 0 ? despill(key, [rgb[s * 3], rgb[s * 3 + 1], rgb[s * 3 + 2]]) : dominant
+      const byNearest = unmix(p, nearest)
+      const byDominant = unmix(p, dominant)
+      const useDominant = byDominant.residual < byNearest.residual
+      const F = useDominant ? dominant : nearest
+      const a = useDominant ? byDominant.a : byNearest.a
+      alpha[p] = a
+      fg[p * 3] = F[0]; fg[p * 3 + 1] = F[1]; fg[p * 3 + 2] = F[2]
+      const x = p % W, y = (p - x) / W
+      if (nearCore(p)) spill++
+      else if (a < 0.95) fade++
+      if (a < 0.95) {
+        if (x < mx0) mx0 = x
+        if (y < my0) my0 = y
+        if (x + 1 > mx1) mx1 = x + 1
+        if (y + 1 > my1) my1 = y + 1
+      }
+    }
+    // ENG-891 (staging, 29 Sep) — the painter shrank the window and left the rest of the requested
+    // box as plain panel (Design 3: 620 of 907 px on the cover, each slide's window about two thirds
+    // of the height asked for). The photo runs on over that plain panel to the requested edge, so it
+    // reaches as far as the set's photo does: only over rows that are the panel colour end to end,
+    // only on a hard edge (a fade the painter drew stands), never past the requested box.
+    const painterFaded = fade / Math.max(1, bbox.x1 - bbox.x0) > PAINTER_FADE_PX_PER_COLUMN
+    const panel = surroundingPanelColour({ rgb, W, H, key, box: { x0: mx0, y0: my0, x1: mx1, y1: my1 }, labels, alpha })
+    const runOn = painterFaded
+      ? { px: 0, y0: my0, y1: my1 }
+      : runOnOverPlainPanel({ rgb, W, H, key, req, box: { x0: mx0, y0: my0, x1: mx1, y1: my1 }, label, labels, alpha, fg, panel })
+    my0 = runOn.y0
+    my1 = runOn.y1
+    const matteBox = { x0: mx0, y0: my0, x1: mx1, y1: my1 }
+    windows.push({
+      requested: req,
+      detected: true,
+      bbox,
+      iou: boxIou(bbox, req),
+      area: c.area,
+      fillRatio: c.area / Math.max(1, bw * bh),
+      solidFill: (c.area + holes) / Math.max(1, bw * bh),
+      keyMeasured: K,
+      spillPx: spill,
+      fadePx: fade,
+      matteBox,
+      matteIou: boxIou(matteBox, req),
+      absorbedPx,
+      runOnPx: runOn.px,
+      ...(panel ? { panel } : {}),
+    })
+  }
+  // Stray key regions left on the slide (≥ 20 px; smaller specks are anti-aliasing noise).
+  let farStrayPx = 0, strayRegions = 0
+  const strayByLabel = new Map<number, number>()
+  for (let p = 0; p < N; p++) {
+    const l = labels[p]
+    if (l && !used.has(l)) strayByLabel.set(l, (strayByLabel.get(l) ?? 0) + 1)
+  }
+  for (const n of strayByLabel.values()) if (n >= STRAY_SPECK_PX) { farStrayPx += n; strayRegions++ }
+  // Key leaking into the design: painted pixels outside every window that still lean toward the
+  // key (a panel painted purple next to a magenta window). Tint ≥ 24 on ≥ 2% is a visible cast.
+  let tinted = 0
+  for (let p = 0; p < N; p++) {
+    if (!Number.isNaN(alpha[p]) || labels[p]) continue
+    if (keyTint(key, rgb[p * 3], rgb[p * 3 + 1], rgb[p * 3 + 2]) >= 24) tinted++
+  }
+  return {
+    width: W,
+    height: H,
+    key,
+    windows,
+    farStrayPx,
+    strayRegions,
+    keyTintedOutsidePct: (tinted / N) * 100,
+    labels,
+    mainLabels,
+    alpha,
+    fg,
+  }
+}
+
+// ───────────────────────────── gate ─────────────────────────────
+
+export type PhotoWindowGateReason =
+  | 'window_not_found'
+  | 'window_misplaced'
+  | 'window_not_solid'
+  | 'stray_key'
+  | 'key_leak'
+
+/** The metrics the gate reads — a detection, or a stored record of one. */
+export interface PhotoWindowGateInput {
+  windows: Array<Pick<PhotoWindowMetrics, 'detected' | 'matteIou' | 'solidFill'>>
+  farStrayPx: number
+  keyTintedOutsidePct: number
+}
+
+/**
+ * REPORT §"Gate to use": IoU ≥ 0.5 as a sanity check, solid ≥ 0.9, ≤ 50 px stray, < 2% tint. The
+ * report asked ≥ 0.7 on a pre-keyed paint; the pre-keyed confirmation run (29 Sep, 16 slides, all
+ * clean by eye) measured 0.78–0.98 everywhere but d9-04's second window, 0.665, which the painter
+ * widened to fit the copy and which composited cleanly. 0.6 keeps the check without repainting it.
+ */
+export const PHOTO_WINDOW_MIN_IOU = 0.5
+export const PHOTO_WINDOW_MIN_IOU_PREKEYED = 0.6
+export const PHOTO_WINDOW_MIN_SOLID_FILL = 0.9
+export const PHOTO_WINDOW_MAX_STRAY_PX = 50
+export const PHOTO_WINDOW_MAX_KEY_TINT_PCT = 2
+
+/**
+ * Is the paint usable for a photo window? The experiment's "usable" gate, which agreed with human
+ * review on 52 of 54 paints: a flat window was found roughly where the set puts its photo (the
+ * painter re-proportions it to the copy, and the detected box is what gets filled), it is solid, no
+ * key is left on the slide after edge fragments are folded in, and the key did not leak.
+ */
+export function photoWindowGate(det: PhotoWindowGateInput, options: { prekeyed: boolean }): { usable: boolean; reasons: PhotoWindowGateReason[] } {
+  const reasons: PhotoWindowGateReason[] = []
+  const minIou = options.prekeyed ? PHOTO_WINDOW_MIN_IOU_PREKEYED : PHOTO_WINDOW_MIN_IOU
+  if (det.windows.length === 0 || det.windows.some((w) => !w.detected)) reasons.push('window_not_found')
+  const found = det.windows.filter((w) => w.detected)
+  if (found.some((w) => w.matteIou < minIou)) reasons.push('window_misplaced')
+  if (found.some((w) => w.solidFill < PHOTO_WINDOW_MIN_SOLID_FILL)) reasons.push('window_not_solid')
+  if (det.farStrayPx > PHOTO_WINDOW_MAX_STRAY_PX) reasons.push('stray_key')
+  if (det.keyTintedOutsidePct >= PHOTO_WINDOW_MAX_KEY_TINT_PCT) reasons.push('key_leak')
+  return { usable: reasons.length === 0, reasons }
+}
+
+// ───────────────────────────── photo fitting ─────────────────────────────
+
+/** Light edits only: a photo is upscaled at most this much (non-generative lanczos3). */
+export const PHOTO_MAX_UPSCALE = 2
+/** The share of one OCR word the hard composite may cover (anti-aliasing at the box's edge). */
+const HARD_COMPOSITE_MAX_WORD_COVER = 0.02
+/** De-spill's edge band: [distance from the matte in px, share of the tint removed]. */
+const DESPILL_RINGS: Array<[number, number]> = [[2, 1], [4, 0.75], [6, 0.5], [8, 0.25]]
+
+export interface FittedPhoto {
+  /** Raw RGB, exactly `width` x `height`. */
+  raw: Buffer
+  width: number
+  height: number
+  /** The upscale actually applied (>1 = enlarged), never past {@link PHOTO_MAX_UPSCALE}. */
+  scale: number
+  /** The cover scale the window needed. Past 2x the photo is letterboxed at 2x, never stretched. */
+  neededScale: number
+  /** Where the photo sits inside the window when it is letterboxed (window pixels). */
+  letterbox?: { left: number; top: number; width: number; height: number }
+  edits: string[]
+}
+
+/** The photo's own mean colour: the letterbox panel when the slide gives none. */
+async function meanColour(photo: Buffer): Promise<[number, number, number]> {
+  const px = await sharp(photo).rotate().resize(1, 1).removeAlpha().raw().toBuffer()
+  return [px[0], px[1], px[2]]
+}
+
+/**
+ * The photo cover-fitted to a window: resized (lanczos3) and cropped on its salient area. When it
+ * had to be enlarged, a mild unsharp mask counters the softening. The enlargement is capped at 2x
+ * (light edits only; nothing is generated): a window that needs more gets the photo at 2x,
+ * letterboxed inside the window on `background` (the set's panel colour), and the edits record the
+ * true scale the window needed (review, 1 Oct: a 3x enlargement was logged as 2x).
+ */
+export async function fitPhotoToWindow(
+  photo: Buffer,
+  width: number,
+  height: number,
+  options: { background?: [number, number, number] } = {},
+): Promise<FittedPhoto> {
+  const meta = await sharp(photo).rotate().metadata()
+  const pw = (meta.autoOrient?.width ?? meta.width) || width
+  const ph = (meta.autoOrient?.height ?? meta.height) || height
+  const needed = Math.max(width / pw, height / ph)
+  const edits: string[] = []
+  if (needed <= PHOTO_MAX_UPSCALE) {
+    let pipeline = sharp(photo).rotate().resize(width, height, { fit: 'cover', position: sharp.strategy.attention, kernel: 'lanczos3' })
+    if (needed > 1.05) {
+      pipeline = pipeline.sharpen({ sigma: 0.6, m1: 0.5, m2: 1.5 })
+      edits.push(`upscale_${needed.toFixed(2)}x_lanczos3_sharpen`)
+    }
+    const raw = await pipeline.removeAlpha().raw().toBuffer()
+    return { raw, width, height, scale: needed, neededScale: needed, edits }
+  }
+  const inner = {
+    width: Math.min(width, Math.round(pw * PHOTO_MAX_UPSCALE)),
+    height: Math.min(height, Math.round(ph * PHOTO_MAX_UPSCALE)),
+  }
+  const applied = Math.max(inner.width / pw, inner.height / ph)
+  const left = Math.floor((width - inner.width) / 2)
+  const top = Math.floor((height - inner.height) / 2)
+  const [r, g, b] = options.background ?? await meanColour(photo)
+  const innerRaw = await sharp(photo).rotate()
+    .resize(inner.width, inner.height, { fit: 'cover', position: sharp.strategy.attention, kernel: 'lanczos3' })
+    .sharpen({ sigma: 0.6, m1: 0.5, m2: 1.5 })
+    .removeAlpha().raw().toBuffer()
+  const raw = await sharp({ create: { width, height, channels: 3, background: { r, g, b } } })
+    .composite([{ input: innerRaw, raw: { width: inner.width, height: inner.height, channels: 3 }, left, top }])
+    .removeAlpha().raw().toBuffer()
+  edits.push(`upscale_${applied.toFixed(2)}x_lanczos3_sharpen`, `letterboxed_window_needed_${needed.toFixed(2)}x`)
+  return { raw, width, height, scale: applied, neededScale: needed, letterbox: { left, top, ...inner }, edits }
+}
+
+/**
+ * The panel colour around a box on the painted slide: the median of the pixels in a ring 4–14 px
+ * outside it that are neither matte (`alpha`) nor tinted toward the key. Undefined when too few.
+ */
+function panelColourAround(C: Buffer, W: number, H: number, b: PixelBox, key: PhotoWindowKey, alpha?: Float32Array): [number, number, number] | undefined {
+  const sample: number[] = []
+  const take = (x: number, y: number) => {
+    if (x < 0 || y < 0 || x >= W || y >= H) return
+    const p = y * W + x
+    if (alpha && !Number.isNaN(alpha[p])) return
+    if (keyTint(key, C[p * 3], C[p * 3 + 1], C[p * 3 + 2]) >= TINT) return
+    sample.push(p * 3)
+  }
+  for (let k = 4; k < 14; k += 3) {
+    for (let x = b.x0 - k; x < b.x1 + k; x += 5) { take(x, b.y0 - k); take(x, b.y1 + k - 1) }
+    for (let y = b.y0 - k; y < b.y1 + k; y += 5) { take(b.x0 - k, y); take(b.x1 + k - 1, y) }
+  }
+  return sample.length < 8 ? undefined : medianColour(C, sample)
+}
+
+// ───────────────────────────── composite ─────────────────────────────
+
+export interface PhotoWindowComposite {
+  /** The finished slide, PNG. */
+  png: Buffer
+  /** Every window pixel written as photo (outside the code fade and the 1 px feather) is the fitted photo's own bytes. */
+  photoPixelsUntouched: boolean
+  /** Share of window pixels that are the photo, untouched. */
+  untouchedPct: number
+  /** Pure key still visible anywhere after compositing. */
+  residualKeyPx: number
+  /** Key tint left around the windows that the photo itself does not carry. */
+  residualTintPx: number
+  /** Per window: whether a code fade was drawn (the reference fades, the painter drew a hard edge). */
+  codeFade: boolean[]
+  /** Per window: whether a code scrim was drawn over the photo toward the slide's edge. */
+  codeScrim: boolean[]
+  /** Per window: the light edits applied to its photo. */
+  edits: string[][]
+  /** Per window: where the photo went on the slide. */
+  placedBoxes: Array<PixelBox | null>
+}
+
+/**
+ * Put each window's photo under the painted layer: pure key pixels become the photo, partly keyed
+ * pixels are un-mixed (painted share kept, key share replaced by the photo), and elements the
+ * painter drew over the window stay on top. `photos[i]` goes into window i (the last photo repeats
+ * if fewer are given). `fades[i]` draws the reference's fade into the panel in code, `scrims[i]` the
+ * dark gradient it lays over its photo toward the slide's edge.
+ */
+export async function compositePhotoWindows(params: {
+  painted: Buffer
+  det: PhotoWindowDetection
+  photos: Buffer[]
+  /** Per window: its fade side(s) — review, round 3: a spot can fade on both its sides. */
+  fades?: Array<PhotoWindowFade | readonly PhotoWindowFade[] | undefined>
+  /** Per window: its scrim(s), one per slide edge the photo touches (review, round 3). */
+  scrims?: Array<PhotoWindowScrim | readonly PhotoWindowScrim[] | undefined>
+}): Promise<PhotoWindowComposite> {
+  const { det } = params
+  const W = det.width, H = det.height
+  const key = det.key
+  const C = params.painted
+  const out = Buffer.from(C)
+  let untouched = 0, windowPx = 0, residualTint = 0
+  let hashesMatch = true
+  const codeFade: boolean[] = []
+  const codeScrim: boolean[] = []
+  const edits: string[][] = []
+  const placedBoxes: Array<PixelBox | null> = []
+  const { alpha, fg } = det
+  let detectedIndex = 0
+  for (const [wi, win] of det.windows.entries()) {
+    if (!win.detected || !win.bbox || !win.matteBox || !win.keyMeasured) {
+      codeFade.push(false); codeScrim.push(false); edits.push([]); placedBoxes.push(null)
+      continue
+    }
+    const label = det.mainLabels[detectedIndex++]
+    const b = win.matteBox
+    const bw = b.x1 - b.x0, bh = b.y1 - b.y0
+    const source = params.photos[wi] ?? params.photos[params.photos.length - 1]
+    if (!source) throw new Error('photo window: no photo to composite')
+    // The panel around the window (the run-on's own), never the rows past its edge: after a run-on
+    // those are the copy's (review, round 3).
+    const panel = win.panel ?? panelColourAround(C, W, H, b, key, alpha)
+    const fitted = await fitPhotoToWindow(source, bw, bh, { background: panel })
+    const photo = Buffer.from(fitted.raw)
+    const untouchedPhoto = fitted.raw
+    edits.push(fitted.edits)
+    placedBoxes.push(b)
+    /** Window pixels the code fade or scrim changed: left out of the byte check. */
+    const modified = new Uint8Array(bw * bh)
+    // Code fade: the reference fades its photo into the panel. When the painter drew that fade
+    // itself (key → panel gradient) the matte already carries it; only a HARD edge gets one here.
+    const fadeEntry = params.fades?.[wi]
+    const fadeSides: readonly PhotoWindowFade[] = fadeEntry === undefined ? [] : typeof fadeEntry === 'string' ? [fadeEntry] : fadeEntry
+    const painterFaded = win.fadePx / Math.max(1, win.bbox.x1 - win.bbox.x0) > PAINTER_FADE_PX_PER_COLUMN
+    let faded = false
+    // The fade ends on the panel colour around the window (a window with no panel anywhere darkens
+    // to black). The painter was told not to paint the fade, so it is always drawn here (review, 1 Oct).
+    const fadeTo = panel ?? [0, 0, 0]
+    for (const fadeSide of painterFaded ? [] : fadeSides) {
+      const vertical = fadeSide === 'bottom' || fadeSide === 'top'
+      const band = Math.round((vertical ? bh : bw) * 0.28)
+      faded = true
+      for (let y = 0; y < bh; y++) {
+        for (let x = 0; x < bw; x++) {
+          const dist = fadeSide === 'bottom' ? bh - 1 - y : fadeSide === 'top' ? y : fadeSide === 'right' ? bw - 1 - x : x
+          if (dist >= band) continue
+          const t = (1 - dist / band) ** 1.6
+          const o = (y * bw + x) * 3
+          for (let ch = 0; ch < 3; ch++) photo[o + ch] = Math.round(photo[o + ch] * (1 - t) + fadeTo[ch] * t)
+          modified[o / 3] = 1
+        }
+      }
+    }
+    codeFade.push(faded)
+    // Code scrim (review, round 2): the reference's dark gradient over its photo toward the slide's
+    // edge, linear from nothing to its opacity at that edge, in its own colour (black by default).
+    // Review, round 3 — one per edge the photo touches (a masthead's AND a headline's), each over its
+    // own height: the analysed spot's, in pixels, when the caller measured it.
+    const scrimEntry = params.scrims?.[wi]
+    const scrims: readonly PhotoWindowScrim[] = scrimEntry === undefined ? [] : 'side' in scrimEntry ? [scrimEntry] : scrimEntry
+    let scrimmed = false
+    for (const scrim of scrims) {
+      if (!(scrim.extent > 0 || (scrim.bandPx ?? 0) > 0) || !(scrim.opacity > 0)) continue
+      scrimmed = true
+      const band = Math.max(1, Math.min(bh, Math.round(scrim.bandPx ?? bh * Math.min(1, scrim.extent))))
+      const colour = (scrim.color ? hexToRgb(scrim.color) : null) ?? [0, 0, 0]
+      for (let y = 0; y < bh; y++) {
+        const dist = scrim.side === 'bottom' ? bh - 1 - y : y
+        if (dist >= band) continue
+        const a = Math.min(1, scrim.opacity) * (1 - dist / band)
+        for (let x = 0; x < bw; x++) {
+          const o = (y * bw + x) * 3
+          for (let ch = 0; ch < 3; ch++) photo[o + ch] = Math.round(photo[o + ch] * (1 - a) + colour[ch] * a)
+          modified[o / 3] = 1
+        }
+      }
+    }
+    codeScrim.push(scrimmed)
+    const written = new Uint8Array(bw * bh)
+    for (let y = b.y0; y < b.y1; y++) {
+      for (let x = b.x0; x < b.x1; x++) {
+        const p = y * W + x
+        const a = alpha[p]
+        if (Number.isNaN(a)) continue
+        const o = ((y - b.y0) * bw + (x - b.x0)) * 3
+        windowPx++
+        if (a === 0) {
+          // 1 px feather on the flat region's own edge: blend toward the painted neighbour it meets.
+          let edgeF: number[] | null = null
+          for (let dy = -1; dy <= 1 && !edgeF; dy++) for (let dx = -1; dx <= 1 && !edgeF; dx++) {
+            const xx = x + dx, yy = y + dy
+            if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue
+            const r = yy * W + xx
+            if (det.labels[r] !== label && !Number.isNaN(alpha[r]) && alpha[r] >= 0.9) edgeF = [fg[r * 3], fg[r * 3 + 1], fg[r * 3 + 2]]
+            else if (Number.isNaN(alpha[r])) edgeF = [C[r * 3], C[r * 3 + 1], C[r * 3 + 2]]
+          }
+          if (edgeF) {
+            for (let ch = 0; ch < 3; ch++) out[p * 3 + ch] = Math.round(0.3 * edgeF[ch] + 0.7 * photo[o + ch])
+            written[o / 3] = 2
+          } else {
+            untouched++
+            out[p * 3] = photo[o]; out[p * 3 + 1] = photo[o + 1]; out[p * 3 + 2] = photo[o + 2]
+            written[o / 3] = 1
+          }
+          continue
+        }
+        written[o / 3] = 3
+        // The painted colour was a·F + (1−a)·K: keep the painted share (F) and put the photo where
+        // the key was. Using F, not C − (1−a)·K, drops any hue the painter's gradient drifted into.
+        for (let ch = 0; ch < 3; ch++) out[p * 3 + ch] = Math.max(0, Math.min(255, Math.round(a * fg[p * 3 + ch] + (1 - a) * photo[o + ch])))
+      }
+    }
+    // De-spill: the faint key tint the matte stopped at (a soft halo) is removed from painted pixels
+    // in the matte's edge band only, feathered out over it (full at ≤ 2 px, none past 8 px) — never
+    // across a near-key panel, where a wide band left a hard-edged halo (review, 1 Oct).
+    const matteMask = new Uint8Array(W * H)
+    for (let p = 0; p < W * H; p++) if (!Number.isNaN(alpha[p])) matteMask[p] = 1
+    const rings = DESPILL_RINGS.map(([radius, weight]) => [dilate(matteMask, W, H, radius), weight] as const)
+    for (let p = 0; p < W * H; p++) {
+      if (matteMask[p]) continue
+      const weight = rings.find(([ring]) => ring[p])?.[1] ?? 0
+      if (weight === 0) continue
+      const t = keyTint(key, out[p * 3], out[p * 3 + 1], out[p * 3 + 2])
+      if (t <= 0 || t >= TINT) continue
+      const shift = Math.round(t * weight)
+      if (key === 'magenta') { out[p * 3] -= shift; out[p * 3 + 2] -= shift } else out[p * 3 + 1] -= shift
+    }
+    // Byte check: every pixel written as photo, outside the fade and scrim, is the fitted photo's own bytes.
+    const check = createHash('sha256'), ref = createHash('sha256')
+    for (let y = b.y0; y < b.y1; y++) {
+      for (let x = b.x0; x < b.x1; x++) {
+        const li = (y - b.y0) * bw + (x - b.x0)
+        if (written[li] !== 1 || modified[li]) continue
+        const p = y * W + x
+        check.update(out.subarray(p * 3, p * 3 + 3))
+        ref.update(untouchedPhoto.subarray(li * 3, li * 3 + 3))
+      }
+    }
+    if (check.digest('hex') !== ref.digest('hex')) hashesMatch = false
+    // Residual key tint around the window that the photo itself does not carry.
+    for (let y = Math.max(0, b.y0 - 4); y < Math.min(H, b.y1 + 4); y++) {
+      for (let x = Math.max(0, b.x0 - 4); x < Math.min(W, b.x1 + 4); x++) {
+        const insideCore = x > b.x0 + 3 && x < b.x1 - 4 && y > b.y0 + 3 && y < b.y1 - 4
+        if (insideCore) continue
+        const p = y * W + x
+        if (keyTint(key, out[p * 3], out[p * 3 + 1], out[p * 3 + 2]) >= 40) {
+          const inPhoto = x >= b.x0 && x < b.x1 && y >= b.y0 && y < b.y1
+          const o = ((y - b.y0) * bw + (x - b.x0)) * 3
+          if (!inPhoto || keyTint(key, photo[o], photo[o + 1], photo[o + 2]) < 40) residualTint++
+        }
+      }
+    }
+  }
+  // Pure key still visible anywhere after compositing.
+  const keyLab = labOf(...PHOTO_WINDOW_KEYS[key].rgb)
+  let residual = 0
+  for (let p = 0; p < W * H; p++) {
+    if (keyTint(key, out[p * 3], out[p * 3 + 1], out[p * 3 + 2]) < 60) continue
+    if (deltaE(labOf(out[p * 3], out[p * 3 + 1], out[p * 3 + 2]), keyLab) < TOL) residual++
+  }
+  const png = await sharp(out, { raw: { width: W, height: H, channels: 3 } }).png().toBuffer()
+  return {
+    png,
+    photoPixelsUntouched: hashesMatch,
+    untouchedPct: windowPx ? (untouched / windowPx) * 100 : 0,
+    residualKeyPx: residual,
+    residualTintPx: residualTint,
+    codeFade,
+    codeScrim,
+    edits,
+    placedBoxes,
+  }
+}
+
+/**
+ * The hard composite (fallback step 2): the photo pasted over the REQUESTED box, whatever the painter
+ * drew there. Returns null when the paste would leave key on the slide or cover painted copy.
+ */
+export async function hardCompositePhoto(params: {
+  painted: Buffer
+  width: number
+  height: number
+  box: PixelBox
+  photo: Buffer
+  key: PhotoWindowKey
+  /** Where the painted words are (normalised), so the paste never covers the copy. */
+  textBoxes?: NormalizedBox[]
+}): Promise<{ png: Buffer; edits: string[] } | { refused: 'covers_copy' | 'key_outside_box' | 'empty_box' }> {
+  const { box, width: W, height: H } = params
+  const bw = box.x1 - box.x0, bh = box.y1 - box.y0
+  if (bw < 8 || bh < 8) return { refused: 'empty_box' }
+  const covered = (params.textBoxes ?? []).some((t) => {
+    const tb = { x0: t.x * W, y0: t.y * H, x1: (t.x + t.width) * W, y1: (t.y + t.height) * H }
+    const ix = Math.max(0, Math.min(tb.x1, box.x1) - Math.max(tb.x0, box.x0))
+    const iy = Math.max(0, Math.min(tb.y1, box.y1) - Math.max(tb.y0, box.y0))
+    // Any real part of a word (past a 2% anti-alias margin) under the paste refuses it: a word 20%
+    // covered is a garbled word (review, 1 Oct: the bar was 25%).
+    return ix * iy > HARD_COMPOSITE_MAX_WORD_COVER * (tb.x1 - tb.x0) * (tb.y1 - tb.y0)
+  })
+  if (covered) return { refused: 'covers_copy' }
+  // Key left OUTSIDE the box would show once the photo covers only the box.
+  const keyLab = labOf(...PHOTO_WINDOW_KEYS[params.key].rgb)
+  let outside = 0
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      if (x >= box.x0 && x < box.x1 && y >= box.y0 && y < box.y1) continue
+      const p = y * W + x
+      if (keyTint(params.key, params.painted[p * 3], params.painted[p * 3 + 1], params.painted[p * 3 + 2]) < 60) continue
+      if (deltaE(labOf(params.painted[p * 3], params.painted[p * 3 + 1], params.painted[p * 3 + 2]), keyLab) < TOL) outside++
+    }
+  }
+  if (outside > PHOTO_WINDOW_MAX_STRAY_PX) return { refused: 'key_outside_box' }
+  const fitted = await fitPhotoToWindow(params.photo, bw, bh, { background: panelColourAround(params.painted, W, H, box, params.key) })
+  const png = await sharp(params.painted, { raw: { width: W, height: H, channels: 3 } })
+    .composite([{ input: fitted.raw, raw: { width: bw, height: bh, channels: 3 }, left: box.x0, top: box.y0 }])
+    .png()
+    .toBuffer()
+  return { png, edits: fitted.edits }
+}
+
+/**
+ * The STYLE reference with its photo spot(s) already filled in the key (REPORT design edit 1): 8 of
+ * 8 hard slides clean and correctly placed, painter fades down to none, the d3-00 key leak fixed.
+ */
+export async function prekeyReference(reference: Buffer, spots: NormalizedBox[], key: PhotoWindowKey): Promise<Buffer> {
+  const meta = await sharp(reference).rotate().metadata()
+  const w = (meta.autoOrient?.width ?? meta.width) || 1080
+  const h = (meta.autoOrient?.height ?? meta.height) || 1350
+  const rects = spots.map((b) => `<rect x="${Math.round(b.x * w)}" y="${Math.round(b.y * h)}" width="${Math.round(b.width * w)}" height="${Math.round(b.height * h)}" fill="${PHOTO_WINDOW_KEYS[key].hex}"/>`).join('')
+  const keyed = await sharp(reference).rotate()
+    .composite([{ input: Buffer.from(`<svg width="${w}" height="${h}" xmlns="http://www.w3.org/2000/svg">${rects}</svg>`) }])
+    .png()
+    .toBuffer()
+  // It is handed to the painter as prepared (the ladder never re-caps it): a style cue needs no more
+  // than 1536 px, and it is brought under the provider's byte ceiling here, as every reference is
+  // (`MAX_REFERENCE_BYTES`). A busy photographic reference can pass the ceiling even at 1536 px as a
+  // PNG (review, 1 Oct), so it is made smaller, never re-encoded lossily: JPEG would smear the key.
+  let edge = Math.min(PREKEYED_MAX_EDGE_PX, Math.max(w, h))
+  let out = Math.max(w, h) > edge ? await sharp(keyed).resize(edge, edge, { fit: 'inside' }).png({ compressionLevel: 9 }).toBuffer() : keyed
+  while (out.length > MAX_REFERENCE_BYTES && edge > 256) {
+    edge = Math.round(edge * 0.8)
+    out = await sharp(keyed).resize(edge, edge, { fit: 'inside' }).png({ compressionLevel: 9 }).toBuffer()
+  }
+  return out
+}
+
+const PREKEYED_MAX_EDGE_PX = 1536

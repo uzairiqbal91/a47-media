@@ -18,7 +18,7 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
   })),
 }))
 
-import { executeAgentTool } from '@/lib/agent/agent-tools'
+import { createTurnResearchState, executeAgentTool } from '@/lib/agent/agent-tools'
 import { HEADLESS_FORBIDDEN_TOOLS } from '@/lib/automation/agent-runner'
 
 const USER = 'triggering-human'
@@ -71,6 +71,26 @@ describe('reframe_as_opinion', () => {
     // R12: a reframed opinion piece carries NO sources and is not research-derived.
     expect(data.research_derived).toBe(false)
     expect(data.sources).toEqual([])
+  })
+
+  it('ENG-893 — on confirm, records the consent on the TURN and routes the operator\'s own copy to generate_full_pipeline', async () => {
+    const research = createTurnResearchState()
+    const res = await executeAgentTool('reframe_as_opinion', { confirm: true }, WS, USER, stubClient(), null, { research })
+    expect(res.success).toBe(true)
+    // Server-side turn state — what lets the operator's own copy ground the carousel.
+    expect(research.opinionReframed).toBe(true)
+    const instruction = (res.data as { instruction: string }).instruction
+    expect(instruction).toMatch(/generate_full_pipeline/)
+    expect(instruction).toMatch(/operator_copy/)
+    // Without their own copy the old offer stands.
+    expect(instruction).toMatch(/generate_video/)
+    expect(instruction).not.toMatch(/not yet supported/)
+  })
+
+  it('ENG-893 — a refused call records nothing', async () => {
+    const research = createTurnResearchState()
+    await executeAgentTool('reframe_as_opinion', {}, WS, USER, stubClient(), null, { research })
+    expect(research.opinionReframed).toBeUndefined()
   })
 
   it('is in HEADLESS_FORBIDDEN_TOOLS — an unattended run can never reframe (no human to consent)', () => {

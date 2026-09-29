@@ -7,7 +7,8 @@ import {
 } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { applyPhotoTreatment, measurePhotoTreatment, takesReferenceTint, type CarouselPhotoTreatment } from '@/lib/content/carousel-photo-treatment'
-import { photoPolicyPlacesPhotos, readFormatIntent, type CarouselPhotoPolicy } from '@/lib/content/format-intent'
+import { loadActiveVisualLessons } from '@/lib/learning/lessons'
+import { carouselPhotoAsk, photoPolicyPlacesPhotos, readFormatIntent, type CarouselPhotoPolicy } from '@/lib/content/format-intent'
 import { withPhotoAskPictureBoxes } from '@/lib/content/carousel-photo-ask-layout'
 import sharp from 'sharp'
 import {
@@ -23,7 +24,7 @@ import {
   type CarouselPhotoSearchWindow,
   type CarouselSourcePhotosWindow,
 } from '@/lib/content/carousel-reference-prewarm'
-import { FIGURE_CHECK_MIN_TIMEOUT_MS, checkGeneratedFigure } from '@/lib/content/generated-figure-check'
+import { FIGURE_CHECK_MIN_TIMEOUT_MS, checkGeneratedFigure, type GeneratedFigureCheck } from '@/lib/content/generated-figure-check'
 import { CAROUSEL_AI_MAX_CONCURRENCY, CAROUSEL_STORY_PICTURE_SETTINGS, carouselContentStagePlan, type CarouselAiReferenceMode, type CarouselContentStagePlan } from '@/lib/content/carousel-ai-models'
 import { FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
@@ -58,9 +59,30 @@ import {
   resolveCarouselCopySlots,
   resolveCarouselTextMode,
   rewriteCarouselCopyRemembering,
+  isCarouselMeaningReason,
+  isCoverMeaningReason,
+  acceptsCoverCaveatRepair,
+  closingTakeawayRepairRefusal,
+  coverCaveatCut,
+  coverHeadlineIsCaveat,
+  coverWordsFitButBoxDoesNot,
+  evaluateCarouselCopyContract,
+  finalStorySlidePosition,
+  carouselWordCount,
+  type CarouselResolvedCopySlots,
+  END_CARD_NARRATIVE_JOB,
   type CopyFitRefusalMemory,
   type CarouselCopyFitReason,
 } from '@/lib/content/carousel-copy-fit'
+import {
+  carouselSourceNames,
+  isCarouselEndCardSlide,
+  readCarouselCopyMeaning,
+  readOperatorWordFields,
+  type CarouselCopyMeaningPolicy,
+  type OperatorWordsField,
+} from '@/lib/content/carousel-copy-meaning'
+import { buildCarouselVoiceBlock } from '@/lib/lens/carousel-voice-block'
 import {
   carouselSafeAreaReasonCodes,
   type CarouselSafeAreaAudit,
@@ -108,12 +130,15 @@ import {
   type PerplexityVisualSearchResult,
 } from '@/lib/content/perplexity-visual-search'
 import {
+  carouselSubjectCandidatePhrases,
   deriveCarouselSubjectRequirements,
-  personLikeNames,
+  identityNames,
   redactProtectedPersonNames,
+  type CarouselEntityKinds,
   type CarouselSubjectKind,
   type CarouselSubjectRequirement,
 } from '@/lib/content/carousel-subject-requirement'
+import { classifyCarouselEntities, type CarouselEntityClassification } from '@/lib/content/carousel-entity-classifier'
 import {
   inspectCarouselSemanticAssignments,
   replayAssignedPhoto,
@@ -121,6 +146,17 @@ import {
   type CarouselSemanticAssignmentRecord,
 } from '@/lib/content/carousel-semantic-assignment'
 import { MAX_CITED_SET_SIZE } from '@/lib/content/source-budget'
+import {
+  assignWithPhotoDesk,
+  checkPhotoForSlide,
+  PHOTO_DESK_NO_PHOTO_ARTWORK,
+  placedPhotoRecord,
+  type CandidatePhotoMeasurement,
+  type PhotoDeskRecord,
+} from '@/lib/content/carousel-photo-desk'
+import { runPhotoDeskSearch } from '@/lib/content/carousel-photo-desk-search'
+import { carouselSetHasPhotoSpot, photoWindowSizes } from '@/lib/content/carousel-photo-spots'
+import { readRoutedPhotoSpots } from '@/lib/content/carousel-photo-window-render'
 import { resolveSourceImageUrls, type ResolvedSourceImage } from '@/lib/content/source-image'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import { normalizeSources } from '@/lib/content/sources'
@@ -139,7 +175,10 @@ interface StoredCarouselCopy extends Record<string, unknown> {
 
 interface RunNews {
   title?: string | null
+  search_keyword?: string | null
   summary?: string | null
+  /** PR #1254 review, round 3 finding 10 — the closing guards check a takeaway against it. */
+  deep_research_article?: string | null
   date?: string | null
   image_scrape_url?: string | null
   sources?: unknown
@@ -170,8 +209,19 @@ export interface HtmlCarouselContext {
   carouselCopy: StoredCarouselCopy
   articleTitle: string
   articleSummary: string
+  /**
+   * PR #1254 review, round 3 finding 10 — the article the closing guards check a takeaway against:
+   * `deep_research_article || summary`, as the deck pass reads it (the summary alone misses facts the
+   * takeaway may rightly rest on).
+   */
+  articleGrounding?: string
   /** ENG-481 round 2 — the brand's voice brief, handed to the copy-fit rewriter. */
   brandVoiceBrief: string | null
+  /**
+   * ENG-890 — the meaning floors and checks the deck pass held the copy to. The layered render's own
+   * fit loop reads the same policy, or it would cut a 5-word cover back to the box's 2 words.
+   */
+  copyMeaning?: CarouselCopyMeaningPolicy
   researchSourceCount: number
   resolvedRealImageCount: number
   requestedImageCount: number
@@ -182,6 +232,8 @@ export interface HtmlCarouselContext {
   adHocStyleReferenceUrls: string[]
   /** Per-slide subject/event contract (ENG-409), available to search, matching, render and audit. */
   subjectRequirements: CarouselSubjectRequirement[]
+  /** ENG-889 — the deck's entity classification the requirements were read with, or why there was none. */
+  subjectEntityClassification?: CarouselEntityClassification
   /** ENG-757 — the operator's real-photos ask off the run's intent; absent = today's rules. */
   photoPolicy?: CarouselPhotoPolicy
   /** ENG-856 — the operator said "no illustrations": a slide no real photo covered is text-only. */
@@ -219,6 +271,32 @@ export interface HtmlCarouselContext {
    * the manifests then sign them as before.
    */
   signedStyleReferenceUrls?: string[]
+  /**
+   * ENG-891 — the photo desk's search and checks, when it ran (the painted path, on a photo ask or a
+   * set whose references show photographs). The per-slide record is on each slide's `asset.photoDesk`.
+   */
+  photoDesk?: PhotoDeskSummary
+  /** ENG-891 — the operator asked for real photos (`carouselPhotoAsk`), read by the painter as is. */
+  photoAsk?: boolean
+}
+
+/** ENG-891 — what the photo desk did for the whole deck, for `render_metadata.photo_desk`. */
+export interface PhotoDeskSummary {
+  /** `photo_ask`: every picture slide; `photo_spots`: a deck with no photo ask, its photo-spot slides. */
+  scope: 'photo_ask' | 'photo_spots'
+  /** The slides the desk chose photos for (a photo, or else artwork). */
+  desk_slides: number[]
+  windows: Record<string, { width: number; height: number; photoSpot: boolean }>
+  candidates: number
+  measured: number
+  /** The picture slides the web and Commons were searched for: those the cited photos left uncovered. */
+  searched_for: number[]
+  web_searches: NonNullable<PerplexityVisualSearchResult['searches']>
+  commons: { status: string; queries: string[]; photos: number; error?: string }
+  pairs_checked: number
+  pairs_passed: number
+  duplicate_groups: number
+  subject_repeat_penalties: Array<{ position: number; subject: string }>
 }
 
 export interface CarouselContentStageRecord extends CarouselContentStagePlan {
@@ -291,6 +369,18 @@ interface CarouselLayoutMetric {
   droppedFigures?: string[]
   /** ENG-866 — the slot(s) the copy-fit fallback fitted and how; QA flags it `copy_fit_fallback_used`. */
   copyFitFallback?: CarouselCopyFitFallbackResult['fallback']
+  /**
+   * ENG-890 review round 2, finding 12 — the words were right and the box too small, so the type was
+   * set smaller BY DESIGN (the cover's meaning floor, or the operator's own words). Information, not
+   * a fallback: the QA snapshot does not flag it for review.
+   */
+  setSmallerByDesign?: 'cover' | 'operator_words'
+  /**
+   * ENG-890 review round 3, findings 7 and 8 — review notes the copy passes left for a human: meaning
+   * reasons still standing ("caveat_slide", …) and the operator's unsupported claim. The slide is
+   * never blocked for them; the QA snapshot shows each one for review.
+   */
+  copyReviewNotes?: string[]
   /** ENG-762 (6) — the tint measured on this slide's reference image and applied to its photo. */
   photoTreatment?: CarouselPhotoTreatment
   /** ENG-416 evidence: resolved margins, slot bounds, copy budgets and the geometry verdict. */
@@ -589,13 +679,25 @@ export function buildAiImagePrompt(params: {
    * Defaults to "a name was given".
    */
   namedPersonSlide?: boolean
+  /**
+   * ENG-889 — how many STYLE references (the set's own pictures) ride along with the prompt. With
+   * any, the picture follows THEIR register and palette; with none, the brand palette alone.
+   * Absent reads as some: the caller that knows there are none says so.
+   */
+  styleReferenceCount?: number
+  /** ENG-889 — the one retry after a refused figure: objects and setting only, no people at all. */
+  objectsAndSettingOnly?: boolean
 }): string {
   const names = (params.protectedPersonNames ?? []).filter(Boolean)
   const namedPersonSlide = params.namedPersonSlide ?? names.length > 0
   const redact = (value: string): string => redactProtectedPersonNames(value, names)
+  const hasStyleReferences = (params.styleReferenceCount ?? 1) > 0
   // ENG-720 — on a named-person slide the ban is on FIGURES, not faces. "No discernible faces"
   // was satisfied, measured, by a faceless silhouette of a man in a suit at a podium, which on a
   // politics story beside the client's own pictures of politicians reads as the named person.
+  // ENG-889 round 3 — the objects-only retry on a slide with no confirmed person says "no people at
+  // all" (its RETRY line) and nothing about faces or individuals beside it.
+  const noPeople = namedPersonSlide || params.objectsAndSettingOnly === true
   const identityPolicy = namedPersonSlide
     ? [
         'This story concerns real, named individuals and no verified photograph of them is available.',
@@ -605,7 +707,9 @@ export function buildAiImagePrompt(params: {
         'Compose ONLY from the setting, objects, documents, architecture, or an abstract editorial',
         'treatment. Empty chairs, podiums and microphones are fine; nobody stands at them.',
       ]
-    : ['Do not depict any identifiable real individual.']
+    : params.objectsAndSettingOnly
+      ? []
+      : ['Do not depict any identifiable real individual.']
   return [
     // ENG-476. A GENERATED image is an illustration, never a photograph.
     //
@@ -624,11 +728,23 @@ export function buildAiImagePrompt(params: {
     // only non-photographic language lived inside `identityPolicy` below and spoke about PEOPLE, not
     // medium, so the two contradicted and the model arbitrated — which is why one slide came back
     // photorealistic and another as flat silhouettes from this same call.
-    `Create a text-free editorial ILLUSTRATION for slide ${params.position} of ${params.total} in a social carousel.`,
-    'This is a stylised graphic, not a photograph. Flat vector-style shapes, limited palette, clean',
-    'geometry, no photorealistic texture, no lens effects, no photographic lighting. A reader must',
-    'recognise it as an illustration at a glance and never mistake it for documentary imagery.',
-    'Do not draw words, letters, logos, watermarks, captions, UI, typography, charts, or screenshots.',
+    //
+    // ENG-889 — the medium is ARTWORK in the set's own register, not always flat vector. Forcing
+    // "flat vector-style shapes" gave photo-led sets icons and infographic cards (8 A47 rejections
+    // on 26–27 Sep named "illustrated/icon-based visuals instead of photography"). The honesty rule
+    // above is unchanged: never a picture that passes for a real photograph of a real event.
+    `Create a text-free piece of editorial ARTWORK for slide ${params.position} of ${params.total} in a social carousel: an ILLUSTRATION, not a photograph.`,
+    'Show a scene from this slide: the setting, place, objects or activity its copy describes, composed',
+    'with depth, light and atmosphere. Not a flat icon, pictogram, chart, diagram or infographic card.',
+    hasStyleReferences
+      ? 'Match the attached STYLE references\' visual register and palette: their medium, texture, colour, framing and mood (for example painterly, collage, textured print, graphic poster or clean illustration). Use icons, charts or infographic cards only if the STYLE references themselves are built from them. When the STYLE references are photographs, interpret the scene as clearly illustrated artwork in their colours and framing.'
+      : 'Use the brand palette below in a considered editorial illustration style: painterly, collage, textured print or graphic poster.',
+    'Never make it look like a real photograph of a real event: no photorealistic rendering, no lens',
+    'effects, no documentary lighting. A reader must recognise it as artwork at a glance.',
+    'Do not draw words, letters, numbers, logos, trademarks, watermarks, captions, UI, typography or screenshots.',
+    params.objectsAndSettingOnly
+      ? 'RETRY — OBJECTS AND SETTING ONLY: the previous picture drew a person. Draw no people at all: no person, figure, silhouette, icon or avatar of a person, crowd, hand or body part. Show only the setting, objects, documents, architecture or place.'
+      : '',
     // On a named-person slide no face may exist, so the line must not presuppose one: a prompt
     // that says "keep faces out of the text area" beside "no figure at all" invites the model to
     // arbitrate, and the ENG-476 note below records what arbitration draws.
@@ -637,8 +753,8 @@ export function buildAiImagePrompt(params: {
     params.textBand === 'outside'
       ? 'The slide\'s text sits outside this picture, so fill the whole frame edge to edge: no blank strip, border, frame or empty margin.'
       : params.textBand
-        ? `The slide's text will be set over this picture from about ${params.textBand.top}% to ${params.textBand.bottom}% of its height, measured from the top. Keep that band calm and uncluttered, with ${namedPersonSlide ? 'the main subject' : 'faces and the main subject'} out of it. Everywhere else, carry the scene right to the picture's edges: no blank strip, border, frame or empty margin.`
-        : namedPersonSlide
+        ? `The slide's text will be set over this picture from about ${params.textBand.top}% to ${params.textBand.bottom}% of its height, measured from the top. Keep that band calm and uncluttered, with ${noPeople ? 'the main subject' : 'faces and the main subject'} out of it. Everywhere else, carry the scene right to the picture's edges: no blank strip, border, frame or empty margin.`
+        : noPeople
           ? 'Leave useful negative space for a lower HTML/CSS text panel. Keep the main subject out of that lower text area.'
           : 'Leave useful negative space for a lower HTML/CSS text panel. Keep faces and the main subject out of that lower text area.',
     ...identityPolicy,
@@ -659,14 +775,21 @@ export function sourceOrderAssignments(params: {
   slides: CarouselImageMatchSlide[]
   candidates: CarouselImageCandidate[]
   requirements: CarouselSubjectRequirement[]
+  /**
+   * ENG-891 — may this slide take this photo (the photo desk's checks)? A photo a slide refuses stays
+   * for the next slide, and the slide tries the next photo in source order (review, 1 Oct).
+   */
+  accepts?: (slide: CarouselImageMatchSlide, candidate: CarouselImageCandidate) => boolean
 }): CarouselImageAssignment[] {
   const requirementByPosition = new Map(params.requirements.map((requirement) => [requirement.position, requirement]))
   const assignments: CarouselImageAssignment[] = []
-  let next = 0
+  const used = new Set<string>()
   for (const slide of params.slides) {
-    if (next >= params.candidates.length) break
+    if (used.size >= params.candidates.length) break
     if (requirementByPosition.get(slide.position)?.kind === 'named_person') continue
-    const candidate = params.candidates[next++]
+    const candidate = params.candidates.find((entry) => !used.has(entry.id) && (params.accepts?.(slide, entry) ?? true))
+    if (!candidate) continue
+    used.add(candidate.id)
     assignments.push({
       slidePosition: slide.position,
       candidateId: candidate.id,
@@ -715,6 +838,21 @@ export const ILLUSTRATIONS_BY_REQUEST = 'illustrations_by_request'
  * any kind was generated. The chat names these slides (`noRealPhotoTextOnlyNote`).
  */
 export const NO_REAL_PHOTO_TEXT_ONLY = NO_REAL_PHOTO_TEXT_ONLY_CODE
+/**
+ * ENG-889 — the story picture drew a figure a reader could take for a person the story names, and
+ * its ONE redraw with objects and setting only came back and passed the same check. Set only then.
+ */
+export const GENERATED_FIGURE_REDRAWN = 'generated_figure_redrawn'
+/**
+ * ENG-889 — the redraw after a refused figure was started and produced nothing usable: the
+ * generation threw, or its check could not run. The rationale carries the real reason.
+ */
+export const GENERATED_FIGURE_REDRAW_FAILED = 'generated_figure_redraw_failed'
+/**
+ * ENG-889 round 3 — the kept story picture has a figure that reads as no one in particular (an icon,
+ * a crowd, a distant worker) on a slide without the figure ban. Kept, and named for the reviewer.
+ */
+export const GENERATED_INCIDENTAL_FIGURE_KEPT = 'generated_incidental_figure_kept'
 
 /**
  * ENG-856 — the text-only asset for a picture slide no real photo covered, under "no
@@ -725,6 +863,8 @@ export function noRealPhotoTextOnlyAsset(params: {
   fallbackReason: CarouselRenderSlide['asset']['reasonCode']
   candidateCount: number
   subjectKind?: CarouselSubjectKind
+  /** ENG-889 — the slide names a confirmed person: the painter's figure ban rides on the asset. */
+  personConfirmed?: boolean
 }): Pick<CarouselRenderSlide, 'asset'> {
   return {
     asset: {
@@ -734,6 +874,7 @@ export function noRealPhotoTextOnlyAsset(params: {
       reasonCodes: [NO_REAL_PHOTO_TEXT_ONLY],
       rationale: 'The operator asked for no illustrations and no real photo passed the checks for this slide, so it is text-only; no picture was generated.',
       ...(params.subjectKind ? { subjectKind: params.subjectKind } : {}),
+      ...(params.personConfirmed ? { figureBan: 'slide' as const } : {}),
     },
   }
 }
@@ -859,7 +1000,20 @@ export function relaxGateForPhotoPolicy(params: {
    * `unverified_web_photo_admitted`. Default true; false keeps the web rows under the policy alone.
    */
   webDefault?: boolean
+  /** ENG-891 — the photo desk's near-duplicate groups (dHash): a photo and its copies are used once. */
+  sameAs?: Map<string, string>
 }): CarouselImageAssignment[] {
+  const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
+  return assignCarouselImages(params.slides, params.candidates, eligibleScoresForPhotoPolicy(params), PHOTO_POLICY_MIN_SCORE, params.sameAs)
+    .map((assignment) => ({ ...assignment, candidate: candidateById.get(assignment.candidateId) ?? assignment.candidate }))
+}
+
+/**
+ * The scored pairs {@link relaxGateForPhotoPolicy} lets into the assignment: gate passes over the
+ * matcher's bar, and the refusals the policy (or the web default) may overrule, stamped. ENG-891 —
+ * the photo desk checks these before it assigns.
+ */
+export function eligibleScoresForPhotoPolicy(params: Parameters<typeof relaxGateForPhotoPolicy>[0]): CarouselSlideImageScore[] {
   const relaxableFor = (policy: CarouselPhotoPolicy | undefined): ReadonlySet<string> =>
     policy === 'real_photos_with_people'
       ? WITH_PEOPLE_RELAXABLE
@@ -891,8 +1045,7 @@ export function relaxGateForPhotoPolicy(params: {
       reasonCodes: Array.from(new Set([...score.reasonCodes, rule.code])),
     })
   }
-  return assignCarouselImages(params.slides, params.candidates, eligible, PHOTO_POLICY_MIN_SCORE)
-    .map((assignment) => ({ ...assignment, candidate: candidateById.get(assignment.candidateId) ?? assignment.candidate }))
+  return eligible
 }
 
 export function unresolvedCarouselPhotoReason(params: {
@@ -967,13 +1120,15 @@ export function selectContentReferenceUrls(params: {
   candidates: CarouselImageCandidate[]
   /** ENG-757 — the operator asked for the real people: a gate-passed photo of them may ground the slide. */
   allowPeople?: boolean
+  /** ENG-889 — the deck's entity classification; a name read off the photo is judged by it too. */
+  entityKinds?: CarouselEntityKinds
 }): Map<number, string[]> {
   const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
   const personFree = new Set(
     params.match.analyses
       .filter((analysis) =>
         params.allowPeople === true
-        || (!analysis.depictsIdentifiablePeople && personLikeNames(analysis.entities).length === 0),
+        || (!analysis.depictsIdentifiablePeople && identityNames(analysis.entities, params.entityKinds).length === 0),
       )
       .map((analysis) => analysis.candidateId),
   )
@@ -1040,11 +1195,18 @@ export async function resolveAiAsset(params: {
   /** ENG-757 — the operator asked for the real people; the figure ban and check stand down. */
   allowRealPeople?: boolean
   /**
-   * ENG-723 — the PIECE names a person even though this slide does not ("the minister", "he"). The
-   * figure ban and the figure check apply as on a named-person slide; the asset records `figureBan:
-   * 'piece'` so the whole-slide painter keys its own ban on it too.
+   * ENG-889 — the slide names a CONFIRMED person (the requirement's `personEntities`): this, not
+   * the photo gate's wider "named person", decides the figure ban. Absent, the kind or a given
+   * name decides it, as before.
    */
-  figureBanFromPiece?: boolean
+  personConfirmed?: boolean
+  /**
+   * ENG-889 — some slide of the DECK names someone who may be a person (a requirement's
+   * `identityEntities`). Then every story picture of the deck gets the figure check, which refuses
+   * only a figure that reads as one specific individual, and a refused one is redrawn with objects
+   * and setting only. The hard figure BAN stays with {@link personConfirmed} slides.
+   */
+  deckNamesPeople?: boolean
   /** ENG-857 — where the slide's text sits over this picture; the prompt keeps that band calm. */
   textBand?: { top: number; bottom: number } | 'outside'
   fallbackReason: CarouselRenderSlide['asset']['reasonCode']
@@ -1069,22 +1231,33 @@ export async function resolveAiAsset(params: {
   const names = (params.protectedPersonNames ?? []).filter(Boolean)
   // ENG-757 — `allowRealPeople` lifts the figure ban and the figure check on a named-person slide;
   // the subject gate that decides which PHOTOS pass is untouched.
+  //
+  // ENG-889 — the ban is scoped to the slide that names the person. The ENG-723 piece-wide ban
+  // (`figureBan: 'piece'`, still read on stored assets) put every picture of 98% of prod decks under
+  // it, because "WhatsApp Share" and "Abu Dhabi" classified as people; a figure on a slide that names
+  // nobody cannot be read as the named person.
   const namedPersonSlide = params.allowRealPeople === true
     ? false
-    : params.subjectKind === 'named_person' || names.length > 0 || params.figureBanFromPiece === true
+    : params.personConfirmed ?? (params.subjectKind === 'named_person' || names.length > 0)
+  // ENG-889 — the figure CHECK reaches every story picture of a deck that names people (a figure
+  // anywhere in it could be read as them); the figure BAN stays with the confirmed-person slide.
+  const checkFigures = params.allowRealPeople !== true && (namedPersonSlide || params.deckNamesPeople === true)
+  const refusedWho = namedPersonSlide ? 'the named person' : 'a person this story names'
   const subjectKind = params.subjectKind ?? (names.length ? 'named_person' : undefined)
-  // ENG-723 — on the record: which rule held this picture to no figures.
-  const figureBanField = !namedPersonSlide
-    ? {}
-    : subjectKind === 'named_person' || names.length > 0
-      ? { figureBan: 'slide' as const }
-      : { figureBan: 'piece' as const }
-  const prompt = buildAiImagePrompt({ ...params, protectedPersonNames: names, namedPersonSlide })
-  const startedAt = Date.now()
+  const figureBanField = namedPersonSlide ? { figureBan: 'slide' as const } : {}
   const { referenceImageUrls, referenceLabels } = buildAiReferencePayload({
     contentReferenceUrls: params.contentReferenceUrls,
     brandReferenceUrls: params.referenceImageUrls,
   })
+  const promptFor = (objectsAndSettingOnly: boolean) => buildAiImagePrompt({
+    ...params,
+    protectedPersonNames: names,
+    namedPersonSlide,
+    styleReferenceCount: params.referenceImageUrls.filter(Boolean).length,
+    objectsAndSettingOnly,
+  })
+  let prompt = promptFor(false)
+  const startedAt = Date.now()
   if (process.env.OPENROUTER_API_KEY || isSeedreamConfigured()) {
     // ENG-722 — what this picture may spend: its share, and never past the stage's own deadline (a
     // second wave starts late). Below one real attempt — plus the figure check's floor on a
@@ -1099,7 +1272,7 @@ export async function resolveAiAsset(params: {
     // The check's floor is RESERVED out of the ladder's budget, not only counted in the threshold:
     // a generation handed the whole share can run to its end and leave the check less than it
     // needs, and the picture would ship unchecked for exactly the ten seconds the floor promised.
-    const figureCheckReserveMs = namedPersonSlide ? FIGURE_CHECK_MIN_TIMEOUT_MS : 0
+    const figureCheckReserveMs = checkFigures ? FIGURE_CHECK_MIN_TIMEOUT_MS : 0
     const minBudgetMs = CONTENT_PICTURE_MIN_BUDGET_MS + figureCheckReserveMs
     if (budgetMs < minBudgetMs) {
       const secondsLeft = Math.max(0, Math.floor(budgetMs / 1000))
@@ -1113,7 +1286,7 @@ export async function resolveAiAsset(params: {
           // The picture's SHARE, not the render's remaining time: a large deck under a roomy route
           // is short here too, and the sentence must not send the operator to a re-render of the
           // same deck expecting a different answer.
-          rationale: `This picture's share of the render's time was ${secondsLeft} s, below the ${minBudgetMs / 1000} s a generation${namedPersonSlide ? ' and its figure check' : ''} needs, so none was started.`,
+          rationale: `This picture's share of the render's time was ${secondsLeft} s, below the ${minBudgetMs / 1000} s a generation${checkFigures ? ' and its figure check' : ''} needs, so none was started.`,
           generationPrompt: prompt,
           ...(subjectKind ? { subjectKind } : {}),
           ...figureBanField,
@@ -1123,14 +1296,15 @@ export async function resolveAiAsset(params: {
     // ENG-825 — set once the provider has answered, so a failure after it (the resize) is recorded
     // against the model that produced the bytes rather than read as the provider's.
     let producedBy: GraphicModel | undefined
-    try {
+    /** One generation of the picture, resized to the slide; spends at most `attemptBudgetMs`. */
+    const draw = async (attemptPrompt: string, attemptBudgetMs: number) => {
       const generated = await generateGraphicImage({
-        prompt,
+        prompt: attemptPrompt,
         aspectRatio: '4:5',
         seedreamSize: '2K',
         referenceImageUrls: referenceImageUrls.length ? referenceImageUrls : undefined,
         referenceLabels: referenceImageUrls.length ? referenceLabels : undefined,
-        budgetMs: budgetMs - figureCheckReserveMs,
+        budgetMs: attemptBudgetMs,
         ...(params.model ? { model: params.model } : {}),
         ...(params.fallbackModels?.length ? { fallbackModels: params.fallbackModels } : {}),
         ...(params.resolution ? { resolution: params.resolution } : {}),
@@ -1138,11 +1312,67 @@ export async function resolveAiAsset(params: {
         ...(params.referencePrewarm ? { referencePrewarm: params.referencePrewarm } : {}),
       })
       producedBy = generated.model
-      params.onReferencesMs?.(generated.timings?.referencesMs ?? null)
       const png = await sharp(generated.bytes)
         .resize(CAROUSEL_RENDER_WIDTH, CAROUSEL_RENDER_HEIGHT, { fit: 'cover', position: 'attention' })
         .png()
         .toBuffer()
+      return { generated, png }
+    }
+    // ENG-720 — a named-person slide's picture is checked for a figure before it becomes CONTENT.
+    // The prompt forbids one; the model has drawn one anyway (a silhouette at a podium on a court
+    // story, 7 of 9 on the 2026-09-18 measurement), and the slide render is told CONTENT wins. The
+    // check spends what is left of THIS slide's budget, so a named-person deck does not eat the
+    // painting window the route computes after this stage — and never less than its floor, which
+    // the ladder's budget set aside above: a generation that returns at its deadline, plus the
+    // resize, must not leave the check nine seconds and the picture unchecked.
+    const checkFigure = async (png: Buffer): Promise<GeneratedFigureCheck> => {
+      const check = await checkGeneratedFigure(png, {
+        timeoutMs: Math.max(FIGURE_CHECK_MIN_TIMEOUT_MS, budgetMs - (Date.now() - startedAt)),
+      })
+      // ENG-889 round 3 — on the slide that names the person (its figure ban) ANY figure is refused;
+      // "reads as one individual" relaxes the check only on the deck's other slides.
+      return namedPersonSlide && check.status === 'clear' && check.incidentalFigure
+        ? { status: 'figure', what: check.incidentalFigure, confidence: check.confidence }
+        : check
+    }
+    try {
+      let drawn = await draw(prompt, budgetMs - figureCheckReserveMs)
+      params.onReferencesMs?.(drawn.generated.timings?.referencesMs ?? null)
+      let figureCheck = checkFigures ? await checkFigure(drawn.png) : undefined
+      // ENG-889 — a refused picture is redrawn ONCE with objects and setting only, when the share
+      // still holds a real attempt and its check, instead of sending the slide to text-only on the
+      // first figure. The redraw replaces the picture only when its own check PASSES; one refused
+      // again, one that threw, or one whose check could not run leaves the first refusal standing,
+      // and the record says which.
+      let firstRefusal: string | undefined
+      let redraw: { outcome: 'passed' | 'refused' | 'failed'; reason?: string } | undefined
+      if (figureCheck?.status === 'figure') {
+        const leftMs = budgetMs - (Date.now() - startedAt)
+        if (leftMs >= CONTENT_PICTURE_MIN_BUDGET_MS + FIGURE_CHECK_MIN_TIMEOUT_MS) {
+          firstRefusal = figureCheck.what
+          console.warn(`[html-carousel] figure refused on slide ${params.position}, redrawing as objects and setting: ${figureCheck.what}`)
+          const retryPrompt = promptFor(true)
+          try {
+            const redrawn = await draw(retryPrompt, leftMs - FIGURE_CHECK_MIN_TIMEOUT_MS)
+            const redrawCheck = await checkFigure(redrawn.png)
+            if (redrawCheck.status === 'clear') {
+              redraw = { outcome: 'passed' }
+              figureCheck = redrawCheck
+              drawn = redrawn
+              prompt = retryPrompt
+            } else if (redrawCheck.status === 'figure') {
+              redraw = { outcome: 'refused', reason: redrawCheck.what }
+              figureCheck = redrawCheck
+            } else {
+              redraw = { outcome: 'failed', reason: `its figure check could not run (${redrawCheck.reason})` }
+            }
+          } catch (error) {
+            console.warn(`[html-carousel] objects-and-setting redraw failed on slide ${params.position}:`, error)
+            redraw = { outcome: 'failed', reason: (error instanceof Error ? error.message : String(error)).slice(0, 200) }
+          }
+        }
+      }
+      const { generated, png } = drawn
       // Sent a factual reference and the provider carried none of it: the generated image is not
       // grounded in the researched photo, and the audit record has to say so.
       const contentReferences = generated.referenceTrace.filter((entry) => entry.label === 'content')
@@ -1154,17 +1384,6 @@ export async function resolveAiAsset(params: {
         referenceTrace: generated.referenceTrace,
         fellBackFrom: generated.fellBackFrom,
       }
-      // ENG-720 — a named-person slide's picture is checked for a figure before it becomes CONTENT.
-      // The prompt above forbids one; the model has drawn one anyway (a silhouette at a podium on
-      // a court story, 7 of 9 on the 2026-09-18 measurement), and the slide render is told CONTENT
-      // wins. A picture with a figure is not handed on: the slide goes text-only and says why. The
-      // check spends what is left of THIS slide's budget, so a named-person deck does not eat the
-      // painting window the route computes after this stage — and never less than its floor, which
-      // the ladder's budget set aside above: a generation that returns at its deadline, plus the
-      // resize, must not leave the check nine seconds and the picture unchecked.
-      const figureCheck = namedPersonSlide
-        ? await checkGeneratedFigure(png, { timeoutMs: Math.max(FIGURE_CHECK_MIN_TIMEOUT_MS, budgetMs - (Date.now() - startedAt)) })
-        : undefined
       // The codes both outcomes share. A check that could not run lets the picture through —
       // "unknown" is not "figure" — but as a REASON CODE, not only a nested field: the QA snapshot
       // reads codes, and a named-person picture nobody checked must put the slide in review the way
@@ -1173,20 +1392,28 @@ export async function resolveAiAsset(params: {
         ...(contentReferenceDropped ? ['content_reference_unsupported'] : []),
         ...(figureCheck?.status === 'unavailable' ? ['generated_figure_check_unavailable'] : []),
         ...(figureCheck?.status === 'figure' ? ['generated_figure_refused'] : []),
+        ...(redraw?.outcome === 'passed' ? [GENERATED_FIGURE_REDRAWN] : []),
+        ...(redraw?.outcome === 'failed' ? [GENERATED_FIGURE_REDRAW_FAILED] : []),
+        ...(figureCheck?.status === 'clear' && figureCheck.incidentalFigure ? [GENERATED_INCIDENTAL_FIGURE_KEPT] : []),
       ]
       if (figureCheck?.status === 'figure') {
         // The first prod run must be readable from the log line, not only from the row.
         console.warn(`[html-carousel] figure refused on slide ${params.position}: ${figureCheck.what}`)
+        const first = firstRefusal ?? figureCheck.what
         return {
           asset: {
             assetType: 'typographic_fallback',
             candidateCount: params.candidateCount,
             reasonCode: params.fallbackReason,
             reasonCodes,
-            rationale: `The generated illustration contained a human figure (${figureCheck.what}); on a piece about a named person that reads as the person, so it is not used as the slide's picture.`,
+            rationale: redraw?.outcome === 'refused'
+              ? `The generated illustration showed a figure a reader could take for ${refusedWho} (${first}), and the redraw with objects and setting only did too (${redraw.reason}), so no picture is used on this slide.`
+              : redraw?.outcome === 'failed'
+                ? `The generated illustration showed a figure a reader could take for ${refusedWho} (${first}); the redraw with objects and setting only failed (${redraw.reason}), so no picture is used on this slide.`
+                : `The generated illustration showed a figure a reader could take for ${refusedWho} (${first}), so it is not used as the slide's picture.`,
             figureCheck,
             ...(subjectKind ? { subjectKind } : {}),
-          ...figureBanField,
+            ...figureBanField,
             ...provenance,
           },
         }
@@ -1202,6 +1429,7 @@ export async function resolveAiAsset(params: {
           candidateCount: params.candidateCount,
           reasonCode: params.fallbackReason,
           ...(reasonCodes.length ? { reasonCodes } : {}),
+          ...(redraw?.outcome === 'passed' ? { rationale: `The first illustration showed a figure a reader could take for ${refusedWho} (${firstRefusal}); it was redrawn with objects and setting only.` } : {}),
           ...(figureCheck ? { figureCheck } : {}),
           ...(subjectKind ? { subjectKind } : {}),
           ...figureBanField,
@@ -1236,7 +1464,7 @@ export async function resolveAiAsset(params: {
       reasonCode: params.fallbackReason,
       generationPrompt: prompt,
       ...(subjectKind ? { subjectKind } : {}),
-          ...figureBanField,
+      ...figureBanField,
     },
   }
 }
@@ -1245,11 +1473,14 @@ async function resolveRealAsset(
   assignment: CarouselImageAssignment,
   matcherModel: string,
   matcherUnavailable = false,
+  /** ENG-891 — the photo desk already downloaded the photo (not fetched again) and recorded why. */
+  desk?: { bytes?: Buffer; record?: PhotoDeskRecord },
 ): Promise<Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'> | null> {
-  if (isOperatorPhotoCandidate(assignment.candidate)) return resolveOperatorAsset(assignment, matcherModel)
-  const raw = await fetchUsableSourcePhoto(assignment.candidate.imageUrl)
+  if (isOperatorPhotoCandidate(assignment.candidate)) return resolveOperatorAsset(assignment, matcherModel, desk)
+  const raw = desk?.bytes ?? await fetchUsableSourcePhoto(assignment.candidate.imageUrl)
   if (!raw) return null
-  const png = await sharp(raw).png().toBuffer()
+  // Auto-orient first: a phone photo's EXIF Orientation would otherwise place it sideways.
+  const png = await sharp(raw).rotate().png().toBuffer()
   // ENG-757 C — a web-found photo is named as such on the record, credited by host, and flagged.
   const web = isWebPhotoCandidate(assignment.candidate)
   return {
@@ -1271,6 +1502,7 @@ async function resolveRealAsset(
         ? 'Vision matching was unavailable; preserved verified research-source order.'
         : assignment.rationale,
       matcherModel,
+      ...(desk?.record ? { photoDesk: desk.record } : {}),
     },
   }
 }
@@ -1283,12 +1515,18 @@ async function resolveRealAsset(
 async function resolveOperatorAsset(
   assignment: CarouselImageAssignment,
   matcherModel: string,
+  desk?: { bytes?: Buffer; record?: PhotoDeskRecord },
 ): Promise<Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'> | null> {
-  const downloaded = await downloadImageAsBase64(assignment.candidate.imageUrl).catch(() => null)
-  if (!downloaded || downloaded.mime.includes('svg')) return null
+  let raw = desk?.bytes
+  if (!raw) {
+    const downloaded = await downloadImageAsBase64(assignment.candidate.imageUrl).catch(() => null)
+    if (!downloaded || downloaded.mime.includes('svg')) return null
+    raw = Buffer.from(downloaded.base64, 'base64')
+  }
   let png: Buffer
   try {
-    png = await sharp(Buffer.from(downloaded.base64, 'base64')).png().toBuffer()
+    // Auto-orient first: a phone photo's EXIF Orientation would otherwise place it sideways.
+    png = await sharp(raw).rotate().png().toBuffer()
   } catch {
     return null
   }
@@ -1304,6 +1542,7 @@ async function resolveOperatorAsset(
       reasonCodes: assignment.reasonCodes,
       rationale: assignment.rationale,
       matcherModel,
+      ...(desk?.record ? { photoDesk: desk.record } : {}),
     },
   }
 }
@@ -1363,6 +1602,21 @@ export async function loadHtmlCarouselContext(
      * the manifests must use. The template renderer omits it; its story pictures warm regardless.
      */
     prewarmPainterReferences?: { referenceMode: CarouselAiReferenceMode }
+    /**
+     * ENG-892 — the caller paints with a prompt, so it reads the client's current visual lessons
+     * (CLIENT CORRECTIONS). Only the whole-slide painter sets it: exports, the layered template and
+     * Canva paint no prompt and read no lessons.
+     */
+    withClientCorrections?: boolean
+    /**
+     * ENG-891 — the caller paints photo windows: the PHOTO DESK (`carousel-photo-desk.ts`) chooses
+     * the photos for every slide that needs a real image — every picture slide on a photo ask ("real
+     * photos", "no illustrations", the operator's slide photos), and on any other deck each slide
+     * whose style reference shows a photograph — and a desk slide no photo passed for is left to the
+     * painter as artwork: never text-only, never a generated story picture. The template renderer
+     * omits it.
+     */
+    photoDesk?: boolean
   } = {},
 ): Promise<HtmlCarouselContext | null> {
   const [{ data: contentOutput }, { data: run }] = await Promise.all([
@@ -1377,7 +1631,7 @@ export async function loadHtmlCarouselContext(
       .select(`
         client_workspace_id,
         metadata,
-        news!runs_news_id_fkey ( title, summary, date, image_scrape_url, sources )
+        news!runs_news_id_fkey ( title, search_keyword, summary, deep_research_article, date, image_scrape_url, sources )
       `)
       .eq('id', runId)
       .single(),
@@ -1385,6 +1639,11 @@ export async function loadHtmlCarouselContext(
 
   const workspaceId = (run as { client_workspace_id?: string | null } | null)?.client_workspace_id ?? null
   if (expectedWorkspaceId != null && workspaceId !== expectedWorkspaceId) return null
+  // ENG-892 — the workspace's CURRENT visual lessons for the painter, read beside everything else
+  // below: a lesson learned by rejecting this very piece reaches its re-render and regenerated slides.
+  const visualLessonsPromise: Promise<string[]> = workspaceId && options.withClientCorrections
+    ? loadActiveVisualLessons(serviceClient, workspaceId).then((visual) => visual.texts).catch(() => [])
+    : Promise.resolve([])
 
   const carouselCopy = (contentOutput?.carousel_copy ?? {}) as StoredCarouselCopy
   const storedSlides = carouselCopy.slides ?? []
@@ -1460,6 +1719,30 @@ export async function loadHtmlCarouselContext(
   // ENG-856 — "no illustrations" (`readFormatIntent` keeps it only beside a photo-placing policy):
   // photos are tried exactly as before, and a picture slide none covered is text-only, not drawn.
   const noIllustrations = formatIntent?.noIllustrations === true
+  // ENG-890 review, finding 15 — the meaning policy the deck pass RESOLVED and stored, read back:
+  // a layered re-render must not undo the slots the deck pass opened, nor check the cover against
+  // different topic texts (its language included: the pipeline resolved it with
+  // `resolveRunLanguage`). Review round 3, findings 9 and 14 — a deck made before ENG-890 has none,
+  // and gets NONE here: its re-render runs no meaning floor, check or rewrite, exactly as before.
+  // PR #1254 review, round 2 finding 11 — whether the deck closes on a call to action is read from the
+  // saved role of its last slide as it is now, before the stored flag and before this render's profile.
+  const storedMeaning = readCarouselCopyMeaning(
+    carouselCopy.copy_meaning,
+    storedSlides.length,
+    (storedSlides.at(-1) as { copy_policy?: { archetype_role?: unknown } } | undefined)?.copy_policy?.archetype_role,
+  )
+  // ENG-890 follow-up — the names OUR sources go by, as the deck pass stored them; a deck stored
+  // before them reads them from the article's sources, the array the deck pass read them from.
+  const copyMeaning: CarouselCopyMeaningPolicy | undefined = storedMeaning
+    ? {
+        ...storedMeaning,
+        sourceNames: storedMeaning.sourceNames
+          ?? carouselSourceNames(normalizeSources(news.sources), { storyTexts: [...(storedMeaning.topicTexts ?? []), news.title] }),
+        ...(formatIntent?.operatorCopy ? { operatorCopy: formatIntent.operatorCopy } : {}),
+      }
+    : undefined
+  // ENG-890 (RC8) — the compact voice block the writer read, else the lens brief as before.
+  const carouselVoiceBrief = buildCarouselVoiceBlock(brand.lensPayload) ?? brand.lensVoiceBrief ?? null
   // ENG-757 B — the operator's own photos for the slides: re-checked against THIS workspace (the
   // metadata is client-writable) and signed for the hour the render needs them.
   const operatorPhotoRows = workspaceId
@@ -1488,7 +1771,7 @@ export async function loadHtmlCarouselContext(
   // ENG-846 — the operator asked for photos (the policy, or their own photos attached) and the
   // chosen set has no picture box anywhere: give its layouts one in their free space, for this
   // render only, so a photo can be placed. Every other deck keeps its profile as saved.
-  const styleProfile = photoPolicyPlacesPhotos(photoPolicy) || operatorPhotoRows.length > 0
+  const styleProfile = carouselPhotoAsk({ photoPolicy, noIllustrations, operatorPhotoCount: operatorPhotoRows.length })
     ? withPhotoAskPictureBoxes(chosenStyleProfile)
     : chosenStyleProfile
   const headingRequest = headingFontRequestForCategory(styleProfile.heading.family)
@@ -1646,7 +1929,49 @@ export async function loadHtmlCarouselContext(
       // Warming is an optimisation: a routing error here leaves the painter to prepare its own.
       .catch(() => {})
   }
+  // Staging, 29 Sep (review round 1) — the painted path's photo spots, read off the routed references'
+  // PIXELS once (run on through a photo's dark tail to its flat panel, never under the body copy), and
+  // carried on the profile this render hands on: the photo desk sizes its windows from the very spots
+  // the painter keys and fills. Started now, so the downloads overlap the photo search; a reference
+  // that cannot be fetched keeps its analysed spots, for the desk and the painter alike.
+  const spotReadingPromise = options.photoDesk === true && !illustrationsOnly && painterAdHocStyleUrls.length === 0 && carouselSetHasPhotoSpot(styleProfile)
+    ? (async () => {
+        const styleUrls = (await earlyPainterStyleUrls)
+          ?? await loadSelectedStyleReferenceUrls(styleReferenceAssetIds, serviceClient).catch(() => [] as string[])
+        return readRoutedPhotoSpots({
+          input: { runId, contentOutputId: contentOutput.id, width: CAROUSEL_RENDER_WIDTH, height: CAROUSEL_RENDER_HEIGHT, theme, styleProfile, slides: slideDrafts },
+          styleUrls,
+          // The painter's references are already being prepared: their bytes are reused.
+          ...(referencePrewarm ? { prewarm: referencePrewarm } : {}),
+        })
+      })().catch(() => undefined)
+    : undefined
   const primaryImageUrl = text(news.image_scrape_url)
+  const articleTitle = text(news.title) || slideDrafts[0]?.headline || 'News update'
+  const subjectInput = {
+    articleTitle,
+    articleSummary: text(news.summary),
+    slides: slideDrafts.map((slide) => ({
+      position: slide.position,
+      headline: slide.headline,
+      body: slide.body,
+    })),
+    verifiedSources: verifiedSources.map((source) => ({
+      title: source.title,
+      excerpt: source.excerpt,
+    })),
+  }
+  // ENG-889 — the deck's one entity-classifier call (10 s at most), started as soon as the slides'
+  // copy is known and awaited only after the source-photo wait it runs beside; skipped near the
+  // caller's deadline. An export replay does not ask: it re-derives nothing a photo decision hangs on.
+  const entityClassification: Promise<CarouselEntityClassification> = options.assetResolution === 'stored_only'
+    ? Promise.resolve({ status: 'unavailable', reason: 'not asked on an export replay' })
+    : classifyCarouselEntities({
+        phrases: carouselSubjectCandidatePhrases(subjectInput),
+        articleTitle,
+        articleSummary: subjectInput.articleSummary,
+        deadlineAt: options.deadlineAt,
+      })
   // ENG-808 — the photo search starts here: source photos, the matcher, the web search, the fetches.
   const photoSearchStartedAt = Date.now()
   const resolvedSourceImages = await earlySourceImages
@@ -1669,23 +1994,16 @@ export async function loadHtmlCarouselContext(
     ),
   ].slice(0, storedSlides.length)
 
-  const articleTitle = text(news.title) || slideDrafts[0]?.headline || 'News update'
+  const subjectEntityClassification = await entityClassification
   const subjectRequirements = deriveCarouselSubjectRequirements({
-    articleTitle,
-    articleSummary: text(news.summary),
-    slides: slideDrafts.map((slide) => ({
-      position: slide.position,
-      headline: slide.headline,
-      body: slide.body,
-    })),
-    verifiedSources: verifiedSources.map((source) => ({
-      title: source.title,
-      excerpt: source.excerpt,
-    })),
+    ...subjectInput,
+    ...(subjectEntityClassification.status === 'classified' ? { entityKinds: subjectEntityClassification.kinds } : {}),
   })
   const requirementByPosition = new Map(
     subjectRequirements.map((requirement) => [requirement.position, requirement]),
   )
+  // ENG-889 — a slide of this deck names someone who may be a person: every story picture is checked.
+  const deckNamesPeople = subjectRequirements.some((requirement) => (requirement.identityEntities?.length ?? 0) > 0)
 
   if (options.assetResolution === 'stored_only') {
     // Replay the render's own semantic assignment. Pairing source N with slide N — which is what
@@ -1737,7 +2055,8 @@ export async function loadHtmlCarouselContext(
       carouselCopy,
       articleTitle: text(news.title) || slideDrafts[0]?.headline || 'News update',
       articleSummary: text(news.summary),
-      brandVoiceBrief: brand.lensVoiceBrief ?? null,
+      brandVoiceBrief: carouselVoiceBrief,
+      copyMeaning,
       researchSourceCount: verifiedSources.length,
       resolvedRealImageCount: verifiedRealImageRows.length,
       requestedImageCount: storedSlides.length,
@@ -1760,6 +2079,7 @@ export async function loadHtmlCarouselContext(
       adHocStyleReferenceUrls: adHocStyleReferenceUrls(brand),
       styleReferenceAssetIds,
       subjectRequirements,
+      subjectEntityClassification,
       ...(photoPolicy ? { photoPolicy } : {}),
       sourcePhotos,
       semanticAssignments: persistedManifest.status === 'present' ? persistedManifest.assignments : [],
@@ -1771,6 +2091,7 @@ export async function loadHtmlCarouselContext(
         theme,
         styleProfile,
         referenceLed: adHocReferences.length > 0,
+        ...lessonsField(await visualLessonsPromise),
         slides,
       },
     }
@@ -1786,11 +2107,19 @@ export async function loadHtmlCarouselContext(
   const noPictureByPosition = new Map<number, Pick<CarouselRenderSlide, 'asset'>>(
     storySlideDrafts
       .filter((slide) => !pictureSlideDrafts.includes(slide))
-      .map((slide) => [slide.position, { asset: { assetType: 'typographic_fallback' as const, reasonCode: 'layout_has_no_picture' as const } }]),
+      .map((slide) => [slide.position, {
+        asset: {
+          assetType: 'typographic_fallback' as const,
+          reasonCode: 'layout_has_no_picture' as const,
+          // ENG-889 — the painter now keeps STYLE's picture on a slide with no story picture; on a
+          // slide that names a confirmed person it must keep it WITHOUT a figure (its ban keys on
+          // `figureBan`).
+          ...((requirementByPosition.get(slide.position)?.personEntities?.length ?? 0) > 0
+            ? { subjectKind: 'named_person' as const, figureBan: 'slide' as const }
+            : {}),
+        },
+      }]),
   )
-  // ENG-723 — does ANY slide name a person? Then every generated picture on the piece is held to
-  // the no-figure rule, not only the slide that names them.
-  const pieceNamesPerson = subjectRequirements.some((requirement) => requirement.kind === 'named_person')
   const matchSlides: CarouselImageMatchSlide[] = pictureSlideDrafts.map((slide) => ({
     position: slide.position,
     headline: slide.headline,
@@ -1807,12 +2136,109 @@ export async function loadHtmlCarouselContext(
       id: `verified-source-image-${index + 1}`,
     })),
   ]
-  const initialMatch = await matchCarouselImages(matchSlides, verifiedCandidates, subjectRequirements)
+  // ENG-891 — on the painted path the PHOTO DESK searches every source at once (cited, the web from
+  // three angles, Wikimedia Commons), measures every candidate, and checks each pair — for every
+  // slide that needs a real image (Andre, 29 Sep: "where real images are needed, search the web
+  // instead of leaving them blank"): every picture slide on a photo ask, and on any other deck each
+  // slide whose style reference shows a photograph. No photo passes → the set's picture as artwork.
+  const photoAsk = carouselPhotoAsk({ photoPolicy, noIllustrations, operatorPhotoCount: operatorPhotoRows.length })
+  const spotReading = spotReadingPromise ? await spotReadingPromise : undefined
+  // The profile the desk sizes from and the painter renders with: the same photo spots in both.
+  const paintedStyleProfile = spotReading?.profile ?? styleProfile
+  const deskWindows = options.photoDesk === true && !illustrationsOnly
+    ? photoWindowSizes({
+        input: { runId, contentOutputId: contentOutput.id, width: CAROUSEL_RENDER_WIDTH, height: CAROUSEL_RENDER_HEIGHT, theme, styleProfile: paintedStyleProfile, slides: slideDrafts },
+        styleCount: painterAdHocStyleUrls.length || styleReferenceAssetIds.length,
+      })
+    : undefined
+  const deskPositions = new Set(deskWindows
+    ? pictureSlideDrafts.filter((slide) => photoAsk || deskWindows.get(slide.position)?.photoSpot).map((slide) => slide.position)
+    : [])
+  const photoDeskOn = deskPositions.size > 0
+  /**
+   * ENG-891 — the desk's assignment over a match: its desk slides checked and assigned by the desk,
+   * then (a deck with no photo ask) the other picture slides as they always were, from the photos the
+   * desk left — a photo and its near-duplicates are used once, on every slide (review, 1 Oct).
+   */
+  const assignForDesk = (params: {
+    match: CarouselImageMatchResult
+    candidates: CarouselImageCandidate[]
+    measurements: Map<string, CandidatePhotoMeasurement>
+    operatorTaken: Set<number>
+  }) => {
+    if (params.match.status !== 'matched') return { deskAssignment: undefined, otherAssignments: [] as CarouselImageAssignment[] }
+    const deskAssignment = assignWithPhotoDesk({
+      slides: matchSlides.filter((slide) => deskPositions.has(slide.position) && !params.operatorTaken.has(slide.position)),
+      candidates: params.candidates.filter((candidate) => !isOperatorPhotoCandidate(candidate)),
+      eligible: eligibleScoresForPhotoPolicy({
+        match: params.match,
+        slides: matchSlides,
+        candidates: params.candidates,
+        requirements: subjectRequirements,
+        policy: photoPolicy,
+      }).filter((score) => !score.candidateId.startsWith(OPERATOR_PHOTO_ID_PREFIX)),
+      analyses: params.match.analyses,
+      measurements: params.measurements,
+      windowFor: (position) => deskWindows?.get(position),
+      requirements: subjectRequirements,
+      minScore: PHOTO_POLICY_MIN_SCORE,
+    })
+    const deskUsed = new Set(deskAssignment.assignments.map((assignment) => deskAssignment.duplicates.get(assignment.candidateId) ?? assignment.candidateId))
+    const otherAssignments = deskPositions.size < matchSlides.length
+      ? relaxGateForPhotoPolicy({
+          match: params.match,
+          slides: matchSlides.filter((slide) => !deskPositions.has(slide.position)),
+          candidates: params.candidates.filter((candidate) => !deskUsed.has(deskAssignment.duplicates.get(candidate.id) ?? candidate.id)),
+          requirements: subjectRequirements,
+          policy: photoPolicy,
+          sameAs: deskAssignment.duplicates,
+        })
+      : []
+    return { deskAssignment, otherAssignments }
+  }
+  const photoDesk = photoDeskOn && deskWindows
+    ? await runPhotoDeskSearch({
+        articleTitle,
+        slides: matchSlides,
+        verifiedCandidates,
+        requirements: subjectRequirements,
+        ...(text(news.date) ? { eventDate: text(news.date).slice(0, 10) } : {}),
+        sourceOutlets: Array.from(new Set(
+          verifiedSources.map((source) => source.source_name).filter((name): name is string => Boolean(name)),
+        )).slice(0, 6),
+        largestWindow: [...deskWindows.values()].reduce(
+          (largest, size) => (size.width * size.height > largest.width * largest.height ? size : largest),
+          { width: Math.round(CAROUSEL_RENDER_WIDTH * 0.6), height: Math.round(CAROUSEL_RENDER_HEIGHT * 0.4) },
+        ),
+        // Sharpness is measured at each slide's own window size too (review, 1 Oct).
+        windows: [...deskWindows.values()].map(({ width, height }) => ({ width, height })),
+        webIdPrefix: WEB_PHOTO_ID_PREFIX,
+        isOperatorCandidate: isOperatorPhotoCandidate,
+        // The web and Commons are searched only for the picture slides the operator's and the cited
+        // sources' photos leave uncovered — none at all when they cover every one (review, 1 Oct).
+        coveredSlides: ({ match, measured }) => {
+          const operatorTaken = new Set(operatorPhotoAssignments({ match, slides: matchSlides, candidates: verifiedCandidates })
+            .map((assignment) => assignment.slidePosition))
+          const planned = assignForDesk({
+            match,
+            candidates: verifiedCandidates,
+            measurements: new Map([...measured].map(([id, entry]) => [id, entry.measurement])),
+            operatorTaken,
+          })
+          return new Set([
+            ...operatorTaken,
+            ...(planned.deskAssignment?.assignments ?? []).map((assignment) => assignment.slidePosition),
+            ...planned.otherAssignments.map((assignment) => assignment.slidePosition),
+          ])
+        },
+      })
+    : undefined
+  const initialMatch = photoDesk?.initialMatch ?? await matchCarouselImages(matchSlides, verifiedCandidates, subjectRequirements)
   const initiallyCoveredSlides = initialMatch.status === 'matched'
     ? initialMatch.assignments.length
     : 0
   const initialShortfall = Math.max(0, pictureSlideDrafts.length - initiallyCoveredSlides)
-  const visualSearch = await discoverPerplexityVisualSources({
+  const visualSearch = photoDesk?.visualSearch ?? await discoverPerplexityVisualSources({
     articleTitle,
     slides: pictureSlideDrafts.map((slide) => ({
       position: slide.position,
@@ -1846,7 +2272,7 @@ export async function loadHtmlCarouselContext(
   // Candidate count is a SEARCH/vision safety cap, not the number of output slides. Keep the full
   // usable pool so the matcher can compare several photos against each slide's copy.
   // The operator's photos lead the pool so the cap can never cut them.
-  const realImageCandidates: CarouselImageCandidate[] = [
+  const realImageCandidates: CarouselImageCandidate[] = photoDesk?.candidates ?? [
     ...verifiedCandidates,
     ...discoveryRows.map((candidate, index) => ({
       ...candidate,
@@ -1857,7 +2283,7 @@ export async function loadHtmlCarouselContext(
   // gave them, and the gates and the assignment run over the merged set (`extendCarouselImageMatch`).
   // A failed second call leaves call 1's matches as they were.
   const verifiedCandidateIds = new Set(verifiedCandidates.map((candidate) => candidate.id))
-  const imageMatch = discoveryRows.length > 0
+  const imageMatch = photoDesk ? photoDesk.imageMatch : discoveryRows.length > 0
     ? await extendCarouselImageMatch({
         slides: matchSlides,
         previous: initialMatch,
@@ -1885,21 +2311,42 @@ export async function loadHtmlCarouselContext(
   // unconfirmed event, or an unverified person on a GENERIC slide — flagged for review. A named-
   // person slide still needs the identity check; the operator's own policy widens this to every
   // candidate as before.
-  const automaticAssignments = imageMatch.status === 'matched'
-    ? relaxGateForPhotoPolicy({
-        match: imageMatch,
-        slides: matchSlides,
-        candidates: realImageCandidates,
-        requirements: subjectRequirements,
-        policy: photoPolicy,
-      })
-    : photoPolicyPlacesPhotos(photoPolicy)
-      ? sourceOrderAssignments({
+  // ENG-891 — the photo desk checks every pair the gates admitted (size for its window, sharpness,
+  // a photograph, right person, no duplicate, …) before the one-to-one assignment.
+  const deskMeasurements = new Map([...(photoDesk?.measured ?? [])].map(([id, measured]) => [id, measured.measurement]))
+  const { deskAssignment, otherAssignments } = photoDesk
+    ? assignForDesk({ match: imageMatch, candidates: realImageCandidates, measurements: deskMeasurements, operatorTaken: operatorTakenSlides })
+    : { deskAssignment: undefined, otherAssignments: [] as CarouselImageAssignment[] }
+  // The matcher down: the verified sources' photos in source order (below), still measured.
+  const deskPassesUnscored = (slide: CarouselImageMatchSlide, candidate: CarouselImageCandidate) => !photoDesk || !deskPositions.has(slide.position) || checkPhotoForSlide({
+    slidePosition: slide.position,
+    candidate,
+    score: { totalScore: 1, entityMatch: 0 },
+    analysis: undefined,
+    measurement: deskMeasurements.get(candidate.id),
+    window: deskWindows?.get(slide.position),
+    requirement: requirementByPosition.get(slide.position),
+    minScore: 0,
+  }).pass
+  const automaticAssignments = deskAssignment
+    ? [...deskAssignment.assignments, ...otherAssignments]
+    : imageMatch.status === 'matched'
+      ? relaxGateForPhotoPolicy({
+          match: imageMatch,
           slides: matchSlides,
-          candidates: verifiedCandidates.filter((candidate) => !isOperatorPhotoCandidate(candidate)),
+          candidates: realImageCandidates,
           requirements: subjectRequirements,
+          policy: photoPolicy,
         })
-      : []
+      : photoPolicyPlacesPhotos(photoPolicy)
+        ? sourceOrderAssignments({
+            slides: matchSlides,
+            candidates: verifiedCandidates.filter((candidate) => !isOperatorPhotoCandidate(candidate)),
+            requirements: subjectRequirements,
+            // A photo the desk refuses for this slide is passed over for the next verified one.
+            accepts: deskPassesUnscored,
+          })
+        : []
   // The operator's photos win their slides; automation fills the rest and never re-uses one.
   const assignments = [
     ...operatorAssignments,
@@ -1911,12 +2358,38 @@ export async function loadHtmlCarouselContext(
     assignment.slidePosition,
     assignment,
   ]))
+  /** ENG-891 — the desk's record for each slide it placed a photo on (the operator's photos too). */
+  const deskRecordFor = (assignment: CarouselImageAssignment): PhotoDeskRecord | undefined => {
+    if (!photoDesk || !deskPositions.has(assignment.slidePosition)) return undefined
+    const recorded = deskAssignment?.records.get(assignment.slidePosition)
+    if (recorded?.outcome === 'placed' && recorded.candidate_id === assignment.candidateId) return recorded
+    const operator = isOperatorPhotoCandidate(assignment.candidate)
+    // The matcher was down: the photo was taken in source order, unscored — no relevance bar to fail.
+    const unscored = assignment.reasonCodes.includes('source_order_fallback')
+    return placedPhotoRecord({
+      assignment,
+      candidate: assignment.candidate,
+      verdict: checkPhotoForSlide({
+        slidePosition: assignment.slidePosition,
+        candidate: assignment.candidate,
+        score: assignment,
+        analysis: imageMatch.analyses.find((analysis) => analysis.candidateId === assignment.candidateId),
+        measurement: deskMeasurements.get(assignment.candidateId),
+        window: deskWindows?.get(assignment.slidePosition),
+        requirement: requirementByPosition.get(assignment.slidePosition),
+        minScore: operator || unscored ? 0 : PHOTO_POLICY_MIN_SCORE,
+        operatorSupplied: operator,
+      }),
+      operatorSupplied: operator,
+    })
+  }
   const realAssetsByPosition = new Map<number, Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'>>()
   await Promise.all(assignments.map(async (assignment) => {
     const asset = await resolveRealAsset(
       assignment,
       imageMatch.model,
       matcherUnavailable && !isOperatorPhotoCandidate(assignment.candidate),
+      photoDesk ? { bytes: photoDesk.measured.get(assignment.candidateId)?.bytes, record: deskRecordFor(assignment) } : undefined,
     )
     if (asset) realAssetsByPosition.set(assignment.slidePosition, asset)
   }))
@@ -1931,17 +2404,49 @@ export async function loadHtmlCarouselContext(
     gateResults: imageMatch.gateResults.filter((gate) => gate.slidePosition === slide.position),
     requirementKind: requirementByPosition.get(slide.position)?.kind,
   })
-  // ENG-856 — under "no illustrations" nothing is generated: every uncovered slide is text-only.
-  const textOnlyByRequest = new Map<number, Pick<CarouselRenderSlide, 'asset'>>(
-    noIllustrations
-      ? uncoveredSlides.map((slide) => [slide.position, noRealPhotoTextOnlyAsset({
-          fallbackReason: fallbackReasonFor(slide),
-          candidateCount: realImageCandidates.length,
-          subjectKind: requirementByPosition.get(slide.position)?.kind,
-        })])
+  // ENG-891 — under the photo desk nothing is generated (Andre, 29 Sep: "never a blank or text-only
+  // slide where the reference has a picture"): the painter paints the set's picture as artwork, with
+  // no real face and never as a photograph. The operator's explicit "no illustrations" (ENG-856)
+  // wins over that: its uncovered slides stay text-only, with the ENG-856 note (review, 1 Oct).
+  const uncoveredDeskSlides = photoDesk && !noIllustrations ? uncoveredSlides.filter((slide) => deskPositions.has(slide.position)) : []
+  const uncoveredOtherSlides = uncoveredSlides.filter((slide) => !uncoveredDeskSlides.includes(slide))
+  const artworkByDesk = new Map<number, Pick<CarouselRenderSlide, 'asset'>>(
+    photoDesk
+      ? uncoveredDeskSlides.map((slide) => [slide.position, {
+          asset: {
+            assetType: 'typographic_fallback' as const,
+            reasonCode: fallbackReasonFor(slide),
+            candidateCount: realImageCandidates.length,
+            reasonCodes: [PHOTO_DESK_NO_PHOTO_ARTWORK],
+            rationale: 'No real photo passed the photo desk for this slide, so the painter drew the set\'s picture as artwork: no real face, never a photograph.',
+            ...(requirementByPosition.get(slide.position)?.kind ? { subjectKind: requirementByPosition.get(slide.position)!.kind } : {}),
+            // ENG-889 — a slide naming a CONFIRMED person paints its artwork with no people at all.
+            ...((requirementByPosition.get(slide.position)?.personEntities?.length ?? 0) > 0 ? { figureBan: 'slide' as const } : {}),
+            ...(deskAssignment?.records.get(slide.position) ? { photoDesk: deskAssignment.records.get(slide.position)! } : {}),
+          },
+        }])
       : [],
   )
-  const unresolvedSlides = noIllustrations ? [] : uncoveredSlides
+  // ENG-856 — under "no illustrations" nothing is generated: every uncovered slide is text-only,
+  // desk slides included (the desk paints no artwork on such a deck).
+  const textOnlyByRequest = new Map<number, Pick<CarouselRenderSlide, 'asset'>>(
+    noIllustrations
+      ? uncoveredOtherSlides.map((slide) => {
+          const textOnly = noRealPhotoTextOnlyAsset({
+            fallbackReason: fallbackReasonFor(slide),
+            candidateCount: realImageCandidates.length,
+            subjectKind: requirementByPosition.get(slide.position)?.kind,
+            personConfirmed: (requirementByPosition.get(slide.position)?.personEntities?.length ?? 0) > 0,
+          })
+          // ENG-891 — a desk slide keeps the desk's record: which photos it checked and why none passed.
+          const deskRecord = deskAssignment?.records.get(slide.position)
+          return [slide.position, deskRecord ? { asset: { ...textOnly.asset, photoDesk: deskRecord } } : textOnly]
+        })
+      : [],
+  )
+  // A picture slide the desk does not cover (no photo spot, on a deck with no photo ask) keeps its
+  // generated story picture, as before.
+  const unresolvedSlides = noIllustrations ? [] : uncoveredOtherSlides
   // Explicit models (the story-picture setting on both render paths, ENG-848) use the shared
   // carousel fan-out so a 7-slide GPT background run fits the 300s HTTP budget. The omitted auto
   // ladder stays serial — its GPT first rung congests OpenRouter when several slides race.
@@ -1963,6 +2468,7 @@ export async function loadHtmlCarouselContext(
     match: imageMatch,
     candidates: realImageCandidates.filter((candidate) => !isOperatorPhotoCandidate(candidate)),
     allowPeople: allowRealPeople,
+    ...(subjectEntityClassification.status === 'classified' ? { entityKinds: subjectEntityClassification.kinds } : {}),
   })
 
   // ENG-722 — the stage's plan, taken now (after the matcher and the photo fetches, which have
@@ -1990,13 +2496,16 @@ export async function loadHtmlCarouselContext(
       brandContext: brand.paletteDirective,
       referenceImageUrls: brand.referenceImageUrls,
       // The slide names people and no verified photograph of them survived the gate. Naming them to
-      // the model would be asking it to invent the face we just refused to approximate.
-      protectedPersonNames: personLikeNames(requirement?.protectedEntities ?? []),
+      // the model would be asking it to invent the face we just refused to approximate. ENG-889 —
+      // every name that MIGHT be a person is redacted (the wide reading, as the photo gate uses).
+      protectedPersonNames: requirement?.identityEntities ?? [],
       subjectKind: requirement?.kind,
       allowRealPeople,
-      // ENG-723 — a later slide of a named-person story ("the minister", "he") classifies generic;
-      // the piece's ban reaches it. Real photos are untouched (they never come through here).
-      figureBanFromPiece: pieceNamesPerson,
+      // ENG-889 — the figure ban is the slide's own (ENG-723's piece-wide ban is retired), and only
+      // for a CONFIRMED person: a figure on a slide about a place cannot be read as anyone.
+      personConfirmed: (requirement?.personEntities?.length ?? 0) > 0,
+      // ENG-889 — but the figure CHECK covers every picture of a deck that names someone.
+      deckNamesPeople,
       // ENG-857 — the picture keeps calm where this slide's text will actually sit.
       textBand: storyPictureTextBand(resolveCarouselReferenceEntry(styleProfile, slide)?.layout, slide),
       // Never on a named-person slide: the only researched photo worth grounding on there would be
@@ -2046,6 +2555,7 @@ export async function loadHtmlCarouselContext(
       ...slide,
       ...(realAssetsByPosition.get(slide.position)
         ?? aiAssetsByPosition.get(slide.position)
+        ?? artworkByDesk.get(slide.position)
         ?? textOnlyByRequest.get(slide.position)
         ?? noPictureByPosition.get(slide.position)),
     }
@@ -2116,8 +2626,12 @@ export async function loadHtmlCarouselContext(
     carouselCopy,
     articleTitle,
     articleSummary: text(news.summary),
-    // The export path rebuilds a context without re-fitting copy, so no rewrite reads this.
-    brandVoiceBrief: null,
+    articleGrounding: text(news.deep_research_article) || text(news.summary),
+    // ENG-890 — this is the RENDER path, and its fit loop is the rewriter that reads the voice. It
+    // was null here since ENG-481 round 2 (the comment had the two paths swapped), so the layered
+    // render rewrote copy with no brand voice at all.
+    brandVoiceBrief: carouselVoiceBrief,
+    copyMeaning,
     researchSourceCount: verifiedSources.length,
     resolvedRealImageCount,
     requestedImageCount: storedSlides.length,
@@ -2126,6 +2640,7 @@ export async function loadHtmlCarouselContext(
     adHocStyleReferenceUrls: adHocStyleReferenceUrls(brand),
     styleReferenceAssetIds,
     subjectRequirements,
+    subjectEntityClassification,
     ...(photoPolicy ? { photoPolicy } : {}),
     ...(noIllustrations ? { noIllustrations: true as const } : {}),
     semanticAssignments,
@@ -2133,19 +2648,52 @@ export async function loadHtmlCarouselContext(
     ...(contentStage ? { contentStage } : {}),
     ...(referencePrewarm ? { referencePrewarm } : {}),
     photoSearch,
+    photoAsk,
     sourcePhotos,
     ...(signedStyleReferenceUrls?.length ? { signedStyleReferenceUrls } : {}),
+    ...(photoDesk
+      ? {
+          photoDesk: {
+            scope: photoAsk ? 'photo_ask' as const : 'photo_spots' as const,
+            desk_slides: [...deskPositions].sort((a, b) => a - b),
+            windows: Object.fromEntries([...(deskWindows ?? new Map())].map(([position, size]) => [String(position), size])),
+            ...(spotReading?.record ? { spot_reading: spotReading.record } : {}),
+            candidates: photoDesk.candidates.length,
+            measured: photoDesk.measured.size,
+            searched_for: photoDesk.searchedFor,
+            web_searches: photoDesk.visualSearch.searches ?? [],
+            commons: {
+              status: photoDesk.commons.status,
+              queries: photoDesk.commons.queries,
+              photos: photoDesk.commons.photos.length,
+              ...(photoDesk.commons.error ? { error: photoDesk.commons.error } : {}),
+            },
+            pairs_checked: deskAssignment?.verdicts.length ?? 0,
+            pairs_passed: deskAssignment?.verdicts.filter((verdict) => verdict.pass).length ?? 0,
+            duplicate_groups: new Set([...(deskAssignment?.duplicates ?? new Map()).entries()]
+              .filter(([id, canonical]) => id !== canonical).map(([, canonical]) => canonical)).size,
+            subject_repeat_penalties: [...(deskAssignment?.penalised ?? new Map<number, string>())]
+              .map(([position, subject]) => ({ position, subject })),
+          },
+        }
+      : {}),
     input: {
       runId,
       contentOutputId: contentOutput.id,
       width: CAROUSEL_RENDER_WIDTH,
       height: CAROUSEL_RENDER_HEIGHT,
       theme,
-      styleProfile,
+      styleProfile: paintedStyleProfile,
       referenceLed: adHocReferences.length > 0,
+      ...lessonsField(await visualLessonsPromise),
       slides,
     },
   }
+}
+
+/** ENG-892 — the `lessons` key only when there are lessons, so an input without any is unchanged. */
+function lessonsField(lessons: string[]): Pick<CarouselRenderInput, 'lessons'> {
+  return lessons.length > 0 ? { lessons } : {}
 }
 
 async function saveSlideUrls(
@@ -2230,10 +2778,15 @@ async function saveSlideUrls(
     photo_policy: context.photoPolicy ?? null,
     // ENG-856 — and whether they said "no illustrations".
     no_illustrations: context.noIllustrations === true,
+    // ENG-889 — the deck's entity classification the requirements were read with.
+    ...(context.subjectEntityClassification ? { entity_classification: context.subjectEntityClassification } : {}),
     subject_requirements: context.subjectRequirements.map((requirement) => ({
       position: requirement.position,
       kind: requirement.kind,
       protected_entities: requirement.protectedEntities,
+      // ENG-889 — the confirmed people (the figure ban) and the might-be-people (the photo gate).
+      person_entities: requirement.personEntities ?? [],
+      identity_entities: requirement.identityEntities ?? [],
       requires_exact_event: requirement.requiresExactEvent,
       event_label: requirement.eventLabel,
       reason_codes: requirement.reasonCodes,
@@ -2360,14 +2913,19 @@ export async function composeHtmlFallbackSlide(params: {
   // Clone: normalizeCarouselCopyForSlots mutates, and this slide is shared across concurrent workers.
   const slide: CarouselRenderSlide = { ...params.slide }
   const theme = context.input.theme
+  // ENG-890 review, finding 8 — the same stored meaning policy as the deck pass. Review round 3,
+  // finding 4 — this compose DRAWS the type in the real box, like the main loop, so the painted
+  // allowances never apply here; the policy's other fields are kept.
+  const meaning = context.copyMeaning ? { ...context.copyMeaning, painted: false } : undefined
   const copySlots = resolveCarouselCopySlots(context.input.styleProfile, slide, {
     hasBrandMark: Boolean(theme.brandMarkUrl?.trim()),
     logoPlacement: theme.logoPlacement,
     copySample: `${slide.headline} ${slide.body ?? ''}`,
     canvas: { width: context.input.width, height: context.input.height },
+    ...(meaning ? { meaning } : {}),
   })
   const slideTheme = resolveArchetypeRenderTheme(theme, copySlots.archetype)
-  const normalized = normalizeCarouselCopyForSlots(slide, context.input.styleProfile)
+  const normalized = normalizeCarouselCopyForSlots(slide, context.input.styleProfile, meaning)
   if (normalized.changed) {
     slide.headline = normalized.headline
     slide.body = normalized.body
@@ -2406,10 +2964,39 @@ export async function composeHtmlFallbackSlide(params: {
   })
 }
 
+/**
+ * ENG-890 review, finding 14 (round 2, finding 11) — model rewrites the layered render may spend on ONE
+ * deck for MEANING reasons alone. Real-box fit reasons keep their two per slide.
+ */
+export const RENDER_MEANING_REWRITES_PER_DECK = 3
+
+/** Codes the deck pass records that this render does not re-judge; they survive its re-evaluation. */
+const DECK_PASS_ONLY_REASON_CODES = new Set(['operator_claim_unsupported'])
+
+type LaidOutField = 'headline' | 'body'
+
+/**
+ * Review round 3, finding 1 — the fields whose copy does not fit its box: clipped, or wrapped past the
+ * slot's lines.
+ */
+function fieldsOverflowingTheirBox(
+  slots: Pick<CarouselResolvedCopySlots, 'headline' | 'body'>,
+  metric: { headlineOverflow?: boolean; bodyOverflow?: boolean; headlineLines: number; bodyLines: number },
+): LaidOutField[] {
+  return [
+    ...(metric.headlineOverflow || metric.headlineLines > slots.headline.maxLines ? ['headline' as const] : []),
+    ...(metric.bodyOverflow || metric.bodyLines > slots.body.maxLines ? ['body' as const] : []),
+  ]
+}
+/** A render-time rewrite is not started with less than this left before the render's deadline. */
+const RENDER_REWRITE_MIN_REMAINING_MS = 45_000
+
 export async function renderHtmlCarouselForRun(
   runId: string,
   serviceClient: SupabaseClient,
   expectedWorkspaceId?: string | null,
+  /** ENG-890 — the caller's deadline (epoch ms), when it knows it: no rewrite starts too close to it. */
+  options: { deadlineAt?: number } = {},
 ): Promise<RenderHtmlCarouselResult> {
   // Layered-path story pictures are TEXT-FREE fields that later carry satori-drawn typography.
   // ENG-848 — drawn on the SAME setting as the painted path (`CAROUSEL_STORY_PICTURE_SETTINGS`: GPT
@@ -2470,16 +3057,34 @@ export async function renderHtmlCarouselForRun(
       return downloaded ? Buffer.from(downloaded.base64, 'base64') : undefined
     }
 
+    // Review round 2, finding 3 — this renderer DRAWS the type in the real box, so the painted
+    // allowances never apply here, whatever the stored policy says; its other fields are kept.
+    const deckMeaning = context.copyMeaning ? { ...context.copyMeaning, painted: false } : undefined
+    let meaningRewritesUsed = 0
     for (let index = 0; index < context.input.slides.length; index++) {
       const slide = context.input.slides[index]
+      // ENG-890 review, findings 7 and 14 — the deck pass's own record of this slide: its job (the
+      // end card's "no facts" above all), what it already tried a model rewrite for, and (round 3,
+      // finding 2) which fields it marked as the operator's own words when it built the slide.
+      const storedPolicy = context.carouselCopy.slides?.[index]?.copy_policy ?? {}
+      const operatorFields: OperatorWordsField[] = deckMeaning?.operatorCopy
+        ? readOperatorWordFields(storedPolicy.operator_fields)
+        : []
+      const meaning = deckMeaning
+        ? { ...deckMeaning, ...(operatorFields.length > 0 ? { operatorFields } : {}) }
+        : undefined
+      const operatorField = (field: LaidOutField) => operatorFields.includes(field)
+      // PR #1254 review, rounds 1 and 3 — is this the deck's final STORY slide (`finalStorySlidePosition`)?
+      const finalStorySlide = meaning ? finalStorySlidePosition(context.input.styleProfile, meaning) === slide.position : false
       const copySlots = resolveCarouselCopySlots(context.input.styleProfile, slide, {
         hasBrandMark: Boolean(theme.brandMarkUrl?.trim()),
         logoPlacement: theme.logoPlacement,
         copySample: `${slide.headline} ${slide.body ?? ''}`,
         canvas: { width: context.input.width, height: context.input.height },
+        ...(meaning ? { meaning } : {}),
       })
       const slideTheme = resolveArchetypeRenderTheme(theme, copySlots.archetype)
-      const normalized = normalizeCarouselCopyForSlots(slide, context.input.styleProfile)
+      const normalized = normalizeCarouselCopyForSlots(slide, context.input.styleProfile, meaning)
       if (normalized.changed) {
         Object.assign(slide, {
           headline: normalized.headline,
@@ -2509,15 +3114,63 @@ export async function renderHtmlCarouselForRun(
       const refusalMemory: CopyFitRefusalMemory = { previousRefusal: null }
       let lastReasons: CarouselCopyFitReason[] = []
       let copyFitStatus: CarouselLayoutMetric['copyFitStatus'] = 'pass'
+      // Review round 3, finding 7 — fit reasons the rewrites could not resolve (the shortener and the
+      // ENG-866 fallback take them). Meaning reasons never set this: they are review notes.
+      let fitUnresolved = false
       const copyShortening: CarouselCopyShortening[] = []
       const droppedFigures: string[] = []
       // ENG-866 — set only when the copy-fit fallback fits a slot: its type floor and how it fitted.
       let fitFloorPx: ComposeSatoriSlideParams['fitFloorPx']
       let copyFitFallback: CarouselCopyFitFallbackResult['fallback'] | undefined
+      // ENG-890 (RC1; review round 3, finding 3) — a cover whose words are right and whose box is too
+      // small gets ONE rewrite to a shorter headline that still stands alone (the set's text size is
+      // kept where possible); only when that fails is it set smaller. Each tried once per slide.
+      let triedCoverRewrite = false
+      let triedSmallerType = false
+      // Review round 3, finding 1 — the operator's own words over their box: set smaller once, and when
+      // even the readable minimum cannot hold them, kept whole and flagged. Never cut here.
+      let triedOperatorSmaller = false
+      // ENG-890 follow-up (PR #1247 review, finding 14) — the cover's caveat cut, tried once, measured in
+      // the real box and undone when the shorter headline brings a fit reason (the deck pass's rule).
+      let triedCaveatCut = false
+      let caveatCutUndo: { headline: string; highlightPhrase: string | undefined; reasons: CarouselCopyFitReason[] } | undefined
+      let setSmallerByDesign: CarouselLayoutMetric['setSmallerByDesign']
+      const storedJob = typeof storedPolicy.narrative_job === 'string' ? storedPolicy.narrative_job.slice(0, 600) : ''
+      const endCardSlide = meaning
+        ? isCarouselEndCardSlide({ position: slide.position, styleArchetypeRole: slide.styleArchetypeRole }, meaning)
+        : false
+      const narrativeJob = storedJob || (endCardSlide ? END_CARD_NARRATIVE_JOB : '')
+      const deckTriedReasons = new Set(Array.isArray(storedPolicy.attempted_reasons)
+        ? storedPolicy.attempted_reasons.filter((reason): reason is string => typeof reason === 'string')
+        : [])
       let metric: Omit<
         CarouselLayoutMetric,
         'position' | 'copyFitStatus' | 'copyFitReasons' | 'copyRewriteAttempts'
       >
+      const deadlineClose = () => options.deadlineAt !== undefined
+        && Date.now() + RENDER_REWRITE_MIN_REMAINING_MS > options.deadlineAt
+      /**
+       * Review round 3, finding 1 — the reasons as the render acts on them. Type the design set smaller
+       * ON PURPOSE (the cover kept whole, the operator's own words) is not `layout_scaled`; a field that
+       * shrank on its own still is. The operator's own words over their word cap or their box are the
+       * box's problem — smaller type, else kept whole and flagged — never a rewrite.
+       */
+      const actionableReasons = (reasons: readonly CarouselCopyFitReason[], scales: Record<LaidOutField, number>) => {
+        const byDesign = new Set<LaidOutField>(operatorFields.filter((field): field is LaidOutField => field !== 'secondaryBody'))
+        if (setSmallerByDesign === 'cover') byDesign.add('headline')
+        const scaled = (['headline', 'body'] as const).filter((field) => scales[field] < 0.94)
+        const scaledByDesign = scaled.length > 0 && scaled.every((field) => byDesign.has(field))
+        if (scaledByDesign && !setSmallerByDesign) setSmallerByDesign = 'operator_words'
+        return reasons.filter((reason) => !(reason === 'layout_scaled' && scaledByDesign)
+          && !(reason === 'headline_overfilled' && operatorField('headline'))
+          && !(reason === 'body_overfilled' && operatorField('body')))
+      }
+      /** The metric the ENG-846 block rule reads: the operator's own words kept over their box never withhold the slide. */
+      const blockingMetric = () => ({
+        ...metric!,
+        ...(operatorField('headline') ? { headlineOverflow: false, headlineLines: 0 } : {}),
+        ...(operatorField('body') ? { bodyOverflow: false, bodyLines: 0 } : {}),
+      })
 
       let slideBackground = await backgroundBufferFor(slide)
       // ENG-762 (6) — a real photo takes the reference's tint. ENG-765 — so does a generated
@@ -2596,27 +3249,174 @@ export async function renderHtmlCarouselForRun(
           metric,
           context.input.styleProfile,
           siblingSlides.map((candidate) => candidate.headline),
+          meaning,
         )
-        lastReasons = verdict.reasons
-        if (verdict.status === 'pass') break
-        if (rewriteAttempts >= 2) {
-          copyFitStatus = hasHardCarouselCopyFailure(carouselCopyBlockingReasons(slide, verdict.reasons), metric, {
-            headlineMaxLines: copySlots.headline.maxLines,
-            bodyMaxLines: copySlots.body.maxLines,
+        lastReasons = actionableReasons(verdict.reasons, {
+          headline: rendered.headline?.fitScale ?? 1,
+          body: rendered.body?.fitScale ?? 1,
+        })
+        // ENG-890 follow-up — the caveat cut just measured: kept only when the box raised no fit reason
+        // the slide did not already have; else the headline goes back as written and the caveat stays a
+        // review note.
+        if (caveatCutUndo) {
+          const { reasons: beforeCut, ...undo } = caveatCutUndo
+          caveatCutUndo = undefined
+          if (!acceptsCoverCaveatRepair(slide, beforeCut, lastReasons, meaning)) {
+            Object.assign(slide, undo)
+            continue
+          }
+          copyShortening.push('cover_caveat_removed')
+          const storedCut = context.carouselCopy.slides?.[index]
+          if (storedCut) {
+            storedCut.content = { ...(storedCut.content ?? {}), headline: slide.headline, highlight_phrase: slide.highlightPhrase }
+          }
+        }
+        // Review round 3, finding 1 — the operator's own words over their box: ONLY those fields are set
+        // smaller; when even the readable minimum cannot hold them they are kept whole at it, and the
+        // slide goes to a reviewer. No rewrite, shortener or fallback ever cuts them here.
+        const operatorOverflow = fieldsOverflowingTheirBox(copySlots, metric).filter(operatorField)
+        if (operatorOverflow.length > 0 && !triedOperatorSmaller) {
+          triedOperatorSmaller = true
+          const overflow = { headline: operatorOverflow.includes('headline'), body: operatorOverflow.includes('body') }
+          const smaller = await fitCarouselCopyWithFallback({
+            current: { headline: slide.headline, body: slide.body ?? '', highlightPhrase: slide.highlightPhrase },
+            planned: [],
+            slots: copySlots,
+            overflow,
+            onlySmallerType: true,
+            layout: async (copy, floor) => {
+              const base = composeParams()
+              return (await layoutSatoriSlideText({ ...base, slide: { ...base.slide, ...copy }, fitFloorPx: { ...fitFloorPx, ...floor } })).metrics
+            },
           })
-            ? 'blocked'
-            : 'rewrite_failed'
+          if (smaller) {
+            fitFloorPx = { ...fitFloorPx, ...smaller.fitFloorPx }
+            console.warn(`[html-carousel] slide ${slide.position}: operator words kept, type set smaller to fit the box`)
+          } else {
+            fitFloorPx = {
+              ...fitFloorPx,
+              ...Object.fromEntries(operatorOverflow.map((field) => [field, copySlots.safeArea.slots[field].budget.minFontSizePx])),
+            }
+            copyShortening.push('operator_words_kept_over_box')
+            console.warn(`[html-carousel] slide ${slide.position}: operator words do not fit even at the smallest readable size — kept whole, flagged for review`)
+          }
+          setSmallerByDesign = setSmallerByDesign ?? 'operator_words'
+          continue
+        }
+        if (lastReasons.length === 0) break
+        // ENG-890 (RC1; review round 3, finding 3) — the cover's words are right and the box too small.
+        // The set's text size is kept where possible: ONE rewrite to a shorter headline that still meets
+        // the floor and stands alone; only if that fails is the type set smaller.
+        if (!triedSmallerType && coverWordsFitButBoxDoesNot(slide, copySlots, lastReasons, metric)) {
+          if (!triedCoverRewrite && rewriteAttempts < 2 && !deadlineClose()) {
+            triedCoverRewrite = true
+            rewriteAttempts++
+            const shorter = await rewriteCarouselCopyRemembering(refusalMemory, {
+              slide,
+              metric,
+              profile: context.input.styleProfile,
+              articleTitle: context.articleTitle,
+              articleSummary: context.articleSummary,
+              reasons: lastReasons,
+              siblingSlides,
+              ...(meaning ? { meaning, ...(narrativeJob ? { narrativeJob } : {}) } : {}),
+              brandVoiceBrief: context.brandVoiceBrief,
+              layered: true,
+            })
+            const shorterStandsAlone = shorter
+              && carouselWordCount(shorter.headline) < carouselWordCount(slide.headline)
+              && carouselWordCount(shorter.headline) >= copySlots.headline.minWords
+              && !evaluateCarouselCopyContract(
+                { ...slide, headline: shorter.headline },
+                context.input.styleProfile,
+                siblingSlides.map((candidate) => candidate.headline),
+                meaning,
+              ).reasons.some(isCoverMeaningReason)
+            if (shorter && shorterStandsAlone) {
+              Object.assign(slide, { headline: shorter.headline, highlightPhrase: shorter.highlightPhrase })
+              const storedSlide = context.carouselCopy.slides?.[index]
+              if (storedSlide) {
+                storedSlide.content = { ...(storedSlide.content ?? {}), headline: shorter.headline, highlight_phrase: shorter.highlightPhrase }
+              }
+              continue
+            }
+          }
+          triedSmallerType = true
+          const smaller = await fitCarouselCopyWithFallback({
+            current: { headline: slide.headline, body: slide.body ?? '', highlightPhrase: slide.highlightPhrase },
+            planned: [],
+            slots: copySlots,
+            overflow: { headline: true, body: false },
+            onlySmallerType: true,
+            layout: async (copy, floor) => {
+              const base = composeParams()
+              return (await layoutSatoriSlideText({ ...base, slide: { ...base.slide, ...copy }, fitFloorPx: floor })).metrics
+            },
+          })
+          if (smaller) {
+            fitFloorPx = { ...fitFloorPx, ...smaller.fitFloorPx }
+            setSmallerByDesign = 'cover'
+            console.warn(`[html-carousel] slide ${slide.position}: cover words kept, type set smaller to fit the box`)
+            continue
+          }
+        }
+        // ENG-890 review, findings 14 and 11 (round 2, findings 4 and 11) — a fit reason the real box
+        // measured gets its rewrites (two per slide, as before ENG-890). A meaning reason the deck pass
+        // already tried and could not fix is not paid for again, and meaning-only rewrites are capped
+        // per deck. No rewrite starts too close to the deadline.
+        const fitRewrite = lastReasons.some((reason) => !isCarouselMeaningReason(reason))
+        const meaningRewrite = !fitRewrite
+          && lastReasons.some((reason) => !deckTriedReasons.has(reason))
+          && meaningRewritesUsed < RENDER_MEANING_REWRITES_PER_DECK
+        if (rewriteAttempts >= 2 || (!fitRewrite && !meaningRewrite) || deadlineClose()) {
+          // ENG-890 follow-up (PR #1247 review, finding 14) — no rewrite left and the cover is still
+          // built on a caveat: its claims without the caveat clause, measured in the box on the next
+          // pass (and undone there if they do not fit it). The same cut the deck pass makes.
+          if (!fitRewrite && !triedCaveatCut && coverHeadlineIsCaveat(slide, lastReasons, meaning)) {
+            triedCaveatCut = true
+            const cut = coverCaveatCut(slide, lastReasons, meaning)
+            if (cut) {
+              caveatCutUndo = { headline: slide.headline, highlightPhrase: slide.highlightPhrase, reasons: [...lastReasons] }
+              Object.assign(slide, cut)
+              continue
+            }
+          }
+          // Review round 3, finding 7 — meaning reasons alone are review notes: the slide passes. A fit
+          // reason left standing goes to the shortener and the ENG-866 fallback below; the slide is
+          // `rewrite_failed` only when a rewrite was actually made.
+          if (fitRewrite) {
+            fitUnresolved = true
+            copyFitStatus = hasHardCarouselCopyFailure(carouselCopyBlockingReasons(slide, lastReasons), blockingMetric(), {
+              headlineMaxLines: copySlots.headline.maxLines,
+              bodyMaxLines: copySlots.body.maxLines,
+            })
+              ? 'blocked'
+              : rewriteAttempts > 0 ? 'rewrite_failed' : 'pass'
+          }
           break
         }
         rewriteAttempts++
+        if (!fitRewrite) meaningRewritesUsed++
         const rewritten = await rewriteCarouselCopyRemembering(refusalMemory, {
           slide,
           metric,
           profile: context.input.styleProfile,
           articleTitle: context.articleTitle,
           articleSummary: context.articleSummary,
-          reasons: verdict.reasons,
+          ...(context.articleGrounding ? { groundingText: context.articleGrounding } : {}),
+          reasons: lastReasons,
           siblingSlides,
+          // ENG-890 — the same meaning policy; a cover that does not stand alone gets a new headline.
+          ...(meaning
+            ? {
+                meaning,
+                ...(narrativeJob ? { narrativeJob } : {}),
+                // ENG-890 follow-up — and so does a cover built on a caveat (the deck pass's rule).
+                ...(slide.position === 1 && (lastReasons.some(isCoverMeaningReason) || coverHeadlineIsCaveat(slide, lastReasons, meaning))
+                  ? { freshCoverHeadline: true }
+                  : {}),
+              }
+            : {}),
           // ENG-481 round 2 — the fit pass keeps the brand's voice (the brief loaded with the
           // rest of this render's identity), instead of flattening what the copy pass wrote.
           brandVoiceBrief: context.brandVoiceBrief,
@@ -2625,6 +3425,19 @@ export async function renderHtmlCarouselForRun(
         })
         if (!rewritten) continue
         const { droppedFigures: rewriteDropped, ...rewrittenCopy } = rewritten
+        // PR #1254 review, finding 6 — the deck pass's rule for a rewrite made while the final story
+        // slide ends without its takeaway (`closingTakeawayRepairRefusal`), its refusal told to the next
+        // attempt. What it was asked to fix is what the box measured plus what the contract judges.
+        if (lastReasons.includes('ending_without_takeaway')) {
+          const siblingHeadlines = siblingSlides.map((candidate) => candidate.headline)
+          const before = [...new Set([...lastReasons, ...evaluateCarouselCopyContract(slide, context.input.styleProfile, siblingHeadlines, meaning).reasons])]
+          const after = evaluateCarouselCopyContract({ ...slide, ...rewrittenCopy }, context.input.styleProfile, siblingHeadlines, meaning).reasons
+          const refusal = closingTakeawayRepairRefusal(before, after)
+          if (refusal) {
+            refusalMemory.previousRefusal = refusal
+            continue
+          }
+        }
         if (rewriteDropped?.length) {
           droppedFigures.push(...rewriteDropped)
           if (!copyShortening.includes('figures_dropped_for_fit')) copyShortening.push('figures_dropped_for_fit')
@@ -2665,7 +3478,11 @@ export async function renderHtmlCarouselForRun(
         const siblingHeadlines = context.input.slides
           .filter((candidate) => candidate.position !== slide.position)
           .map((candidate) => candidate.headline)
-        lastReasons = evaluateCarouselCopyFit(slide, metric, context.input.styleProfile, siblingHeadlines).reasons
+        const reasons = evaluateCarouselCopyFit(slide, metric, context.input.styleProfile, siblingHeadlines, meaning).reasons
+        lastReasons = actionableReasons(reasons, {
+          headline: remeasured.headline?.fitScale ?? 1,
+          body: remeasured.body?.fitScale ?? 1,
+        })
       }
       const requiredSlotEmpty = () => carouselCopyBlockingReasons(slide, lastReasons)
         .some((reason) => reason === 'headline_required' || reason === 'body_required')
@@ -2680,14 +3497,18 @@ export async function renderHtmlCarouselForRun(
           }
         }
       }
+      // Review round 3, finding 7 — `rewrite_failed` says a rewrite was made and failed; none made, none failed.
+      const unresolvedStatus = (): CarouselLayoutMetric['copyFitStatus'] => (rewriteAttempts > 0 ? 'rewrite_failed' : 'pass')
 
       // ENG-760 — shorten to fit, never drop (Andre, 20 Sept). Two rewrites could not satisfy the
       // slot (or left it overfilled): the deterministic shortener takes the last hand, the slide is
       // re-measured once, and it SHIPS as needs-review with every cut named. Staging abdf5a9f lost
       // its cover to a 10-word headline against a 6-word cap; 42609de9 shipped a 6-line body off
       // the slot. Only a slot with nothing to shorten (a required headline that is empty) stays blocked.
-      if (copyFitStatus !== 'pass' && lastReasons.some((reason) => SHORTENABLE_COPY_REASONS.has(reason))) {
-        const shortened = shortenCarouselCopyToFit(slide, copySlots)
+      // Review round 3, finding 1 — never the operator's own words.
+      if (fitUnresolved && lastReasons.some((reason) => SHORTENABLE_COPY_REASONS.has(reason))) {
+        // PR #1254 review, finding 7 — the final story slide keeps its takeaway (with what it rests on).
+        const shortened = shortenCarouselCopyToFit(slide, copySlots, { headline: operatorField('headline'), body: operatorField('body'), takeaway: finalStorySlide })
         if (shortened.changes.length > 0) {
           Object.assign(slide, { headline: shortened.headline, body: shortened.body, highlightPhrase: shortened.highlightPhrase })
           for (const change of shortened.changes) if (!copyShortening.includes(change)) copyShortening.push(change)
@@ -2695,7 +3516,7 @@ export async function renderHtmlCarouselForRun(
           storeSlideCopy()
           await remeasure()
           // A required slot that is still empty after the cut is the one case that stays withheld.
-          copyFitStatus = requiredSlotEmpty() ? 'blocked' : 'rewrite_failed'
+          copyFitStatus = requiredSlotEmpty() ? 'blocked' : unresolvedStatus()
           console.warn(`[html-carousel] slide ${slide.position} shortened to fit: ${shortened.changes.join(', ')}${shortened.droppedFigures.length ? ` (figures dropped: ${shortened.droppedFigures.join(', ')})` : ''}`)
         }
       }
@@ -2708,46 +3529,76 @@ export async function renderHtmlCarouselForRun(
       // copy set smaller (never below its readable minimum), the planned copy, the writer's highlight
       // phrase, then leading words — the first that lays out unclipped ships, flagged for review.
       // Nothing fits → the slide keeps today's outcome, and the chat says which slide and why.
-      if (copyFitStatus !== 'pass' && (metric!.headlineOverflow || metric!.bodyOverflow) && !requiredSlotEmpty()) {
+      // Review round 3, finding 1 — the operator's own words are not the fallback's to replace.
+      const fallbackOverflow = {
+        headline: Boolean(metric!.headlineOverflow) && !operatorField('headline'),
+        body: Boolean(metric!.bodyOverflow) && !operatorField('body'),
+      }
+      if (fitUnresolved && (fallbackOverflow.headline || fallbackOverflow.body) && !requiredSlotEmpty()) {
         const fitted = await fitCarouselCopyWithFallback({
           current: { headline: slide.headline, body: slide.body ?? '', highlightPhrase: slide.highlightPhrase },
           planned: plannedCopy,
           slots: copySlots,
-          overflow: { headline: metric!.headlineOverflow, body: metric!.bodyOverflow },
+          overflow: fallbackOverflow,
           layout: async (copy, floor) => {
             const base = composeParams()
-            return (await layoutSatoriSlideText({ ...base, slide: { ...base.slide, ...copy }, fitFloorPx: floor })).metrics
+            return (await layoutSatoriSlideText({ ...base, slide: { ...base.slide, ...copy }, fitFloorPx: { ...fitFloorPx, ...floor } })).metrics
           },
         })
         if (fitted) {
           Object.assign(slide, fitted.copy)
-          fitFloorPx = fitted.fitFloorPx
+          fitFloorPx = { ...fitFloorPx, ...fitted.fitFloorPx }
           copyFitFallback = fitted.fallback
           storeSlideCopy()
           await remeasure()
-          copyFitStatus = requiredSlotEmpty() || metric!.headlineOverflow || metric!.bodyOverflow ? 'blocked' : 'rewrite_failed'
+          const overflowing = blockingMetric()
+          copyFitStatus = requiredSlotEmpty() || overflowing.headlineOverflow || overflowing.bodyOverflow ? 'blocked' : unresolvedStatus()
           console.warn(`[html-carousel] slide ${slide.position} copy-fit fallback: ${Object.entries(fitted.fallback).map(([slot, how]) => `${slot}=${how}`).join(', ')}`)
         } else {
           console.warn(`[html-carousel] slide ${slide.position}: no fallback copy fits its box even at the smallest readable size`)
         }
       }
 
+      // Review round 3, findings 7 and 8 — what the reviewer is told: meaning reasons still standing
+      // (notes, never a block), and the deck pass's own codes this render does not re-judge (the
+      // operator's unsupported claim), merged in rather than replaced.
+      const meaningNotes = lastReasons.filter(isCarouselMeaningReason)
+      const deckOnlyCodes = Array.isArray(storedPolicy.reason_codes)
+        ? storedPolicy.reason_codes.filter((code): code is string => typeof code === 'string' && DECK_PASS_ONLY_REASON_CODES.has(code))
+        : []
+      const copyReviewNotes = [...new Set<string>([...meaningNotes, ...deckOnlyCodes])]
       const storedSlide = context.carouselCopy.slides?.[index]
       if (storedSlide) {
+        // This render's own notes replace the deck pass's: a meaning reason it no longer sees is gone.
+        const earlierPolicy: Record<string, unknown> = { ...(storedSlide.copy_policy ?? {}) }
+        delete earlierPolicy.meaning_notes
+        // PR #1254 review, round 2 finding 14 — this render's own cut figures replace the last render's.
+        delete earlierPolicy.render_dropped_figures
         storedSlide.copy_policy = {
-          ...(storedSlide.copy_policy ?? {}),
+          ...earlierPolicy,
           version: 1,
-          status: copyFitStatus === 'pass' ? 'pass' : copyFitStatus === 'blocked' ? 'blocked' : 'needs_review',
+          status: copyFitStatus === 'blocked'
+            ? 'blocked'
+            : copyFitStatus === 'rewrite_failed' || fitUnresolved || copyShortening.includes('operator_words_kept_over_box')
+              ? 'needs_review'
+              : 'pass',
           contract_source: copySlots.source,
           archetype_id: copySlots.archetype.id,
           archetype_role: copySlots.archetype.role,
-          reason_codes: lastReasons,
+          reason_codes: [...new Set<string>([...lastReasons, ...deckOnlyCodes])],
           rewrite_attempts: rewriteAttempts,
+          ...(meaningNotes.length > 0 ? { meaning_notes: meaningNotes } : {}),
+          // Round 2, finding 14 — the figures THIS render cut, beside the deck pass's `dropped_figures`.
+          ...(droppedFigures.length > 0 ? { render_dropped_figures: [...droppedFigures] } : {}),
           // ENG-866 — the slot(s) the copy-fit fallback fitted, and how; the reviewer sees it.
           ...(copyFitFallback ? { copy_fit_fallback: copyFitFallback } : {}),
+          // ENG-890 review round 2, finding 12 — information for the reviewer, not a fallback.
+          ...(setSmallerByDesign === 'cover' ? { cover_set_smaller: true } : {}),
+          ...(setSmallerByDesign === 'operator_words' ? { operator_words_set_smaller: true } : {}),
+          ...(copyShortening.includes('operator_words_kept_over_box') ? { operator_words_kept_over_box: true } : {}),
           headline: {
             presence: copySlots.headline.presence,
-            text_mode: resolveCarouselTextMode('headline', copySlots.archetype.role, copySlots.headline),
+            text_mode: resolveCarouselTextMode('headline', copySlots.archetype.role, copySlots.headline, finalStorySlide),
             min_words: copySlots.headline.minWords,
             max_words: copySlots.headline.maxWords,
             target_lines: copySlots.headline.targetLines,
@@ -2755,7 +3606,7 @@ export async function renderHtmlCarouselForRun(
           },
           body: {
             presence: copySlots.body.presence,
-            text_mode: resolveCarouselTextMode('body', copySlots.archetype.role, copySlots.body),
+            text_mode: resolveCarouselTextMode('body', copySlots.archetype.role, copySlots.body, finalStorySlide),
             min_words: copySlots.body.minWords,
             max_words: copySlots.body.maxWords,
             target_lines: copySlots.body.targetLines,
@@ -2773,6 +3624,8 @@ export async function renderHtmlCarouselForRun(
         ...(copyShortening.length > 0 ? { copyShortening } : {}),
         ...(droppedFigures.length > 0 ? { droppedFigures } : {}),
         ...(copyFitFallback ? { copyFitFallback } : {}),
+        ...(setSmallerByDesign ? { setSmallerByDesign } : {}),
+        ...(copyReviewNotes.length > 0 ? { copyReviewNotes } : {}),
         ...(photoTreatment ? { photoTreatment } : {}),
       }
       if (copyFitStatus === 'blocked') {

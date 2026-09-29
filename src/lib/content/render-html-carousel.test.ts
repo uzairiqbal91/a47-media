@@ -323,8 +323,35 @@ describe('buildAiImagePrompt — a generated image is an illustration, never a p
 
   it('states the visual language rather than only forbidding photorealism', () => {
     const prompt = buildAiImagePrompt(base)
-    expect(prompt).toContain('Flat vector-style shapes')
-    expect(prompt).toContain('no photorealistic texture')
+    expect(prompt).toContain('no photorealistic rendering')
+    expect(prompt).toContain('A reader must recognise it as artwork at a glance')
+  })
+
+  // ENG-889 — "flat vector-style shapes" gave photo-led sets icons and infographic cards. The
+  // picture is artwork in the SET's register: a scene from the slide, not a symbol for it.
+  it('asks for a scene in the style set\'s register, not flat vector icons or infographic cards', () => {
+    const prompt = buildAiImagePrompt(base)
+    expect(prompt).not.toContain('Flat vector-style shapes')
+    expect(prompt).toContain('Show a scene from this slide')
+    expect(prompt).toContain('Not a flat icon, pictogram, chart, diagram or infographic card')
+    expect(prompt).toContain('Match the attached STYLE references\' visual register and palette')
+    expect(prompt).toContain('only if the STYLE references themselves are built from them')
+    // Photo-led sets get artwork in their colours and framing, never a fake photograph.
+    expect(prompt).toContain('When the STYLE references are photographs, interpret the scene as clearly illustrated artwork')
+    expect(prompt).toContain('Never make it look like a real photograph of a real event')
+    expect(prompt).toContain('logos, trademarks')
+    expect(prompt).toContain('Do not depict any identifiable real individual.')
+  })
+
+  it('with no STYLE references it leans on the brand palette, and never mentions references it lacks', () => {
+    const prompt = buildAiImagePrompt({ ...base, styleReferenceCount: 0 })
+    expect(prompt).not.toContain('STYLE references')
+    expect(prompt).toContain('Use the brand palette below')
+  })
+
+  it('the one redraw after a refused figure asks for objects and setting only', () => {
+    expect(buildAiImagePrompt(base)).not.toContain('OBJECTS AND SETTING ONLY')
+    expect(buildAiImagePrompt({ ...base, objectsAndSettingOnly: true })).toContain('RETRY — OBJECTS AND SETTING ONLY')
   })
 
   it('still carries the slide copy, the text region and the identity policy', () => {

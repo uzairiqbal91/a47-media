@@ -1,0 +1,52 @@
+'use client'
+
+/**
+ * A47 New Direction · Pack card (Figma 88:1086: State = Default / Selected, Best value). Batch 2, S4.
+ * Goes to: src/components/account/pack-card.tsx
+ * Used by: BillingTab (appearance="new-direction"). Packs and prices are today's PRICING_TIERS.
+ *
+ * One button per pack: name (+ "Best value" on the popular tier) · credits · price (heading/md) · the
+ * per-credit rate (always shown, so packs compare honestly) · "Choose {name}". It opens Review purchase;
+ * nothing is charged from the card. Disabled over the 100,000-credit account limit ("Exceeds limit").
+ */
+
+import { cn } from '@/lib/utils'
+
+const formatter = new Intl.NumberFormat('en-US')
+
+export interface PackCardProps {
+  name: string
+  credits: number
+  price: number
+  perCredit: number
+  bestValue?: boolean
+  selected?: boolean
+  disabled?: boolean
+  onChoose: () => void
+}
+
+export function PackCard({ name, credits, price, perCredit, bestValue = false, selected = false, disabled = false, onChoose }: PackCardProps) {
+  return (
+    <button
+      type="button"
+      data-credit-package={name}
+      aria-label={disabled ? `${name}: exceeds limit` : `Choose ${name}`}
+      disabled={disabled}
+      onClick={onChoose}
+      className={cn(
+        'a47-press flex h-full w-full flex-col gap-1 rounded-card border p-4 text-left disabled:opacity-40',
+        selected ? 'border-primary bg-accent' : 'border-border bg-card hover-fine:border-input',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
+      )}
+    >
+      <span className="flex items-center justify-between gap-2">
+        <span className="type-title-md text-foreground">{name}</span>
+        {bestValue && <span className="type-label-sm shrink-0 whitespace-nowrap rounded-pill bg-primary-dark px-2 py-0.5 text-primary-foreground">Best value</span>}
+      </span>
+      <span data-testid={`credit-amount-${name}`} className="type-body-sm text-muted-foreground">{formatter.format(credits)} credits</span>
+      <span className="type-heading-md mt-3 text-foreground">${price}</span>
+      <span className="type-caption text-muted-foreground">${perCredit.toFixed(perCredit < 0.2 ? 3 : 2)} a credit</span>
+      <span className="type-label-md mt-auto pt-3 text-primary">{disabled ? 'Exceeds limit' : `Choose ${name}`}</span>
+    </button>
+  )
+}

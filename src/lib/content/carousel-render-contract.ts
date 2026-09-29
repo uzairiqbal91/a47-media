@@ -82,21 +82,24 @@ export interface CarouselSlideAssetDecision {
    * class is also in `reasonCodes` as `picture_failed_<class>`. Recording only.
    */
   pictureFailure?: import('@/lib/ai/image-failure-class').PictureFailure
+  /**
+   * ENG-891 — the photo desk's record for a slide it chose a photo for: the photo it placed (source,
+   * outlet, scores, the checks it passed) or why none passed. Present only where the desk ran.
+   */
+  photoDesk?: import('@/lib/content/carousel-photo-desk').PhotoDeskRecord
 }
 
 /**
  * ENG-720 — is this slide about a named person with no verified photograph of them? The one
- * predicate both painters key their figure ban on. `subjectKind` is set by `resolveAiAsset`;
- * `exact_person_photo_unavailable` covers the fallbacks produced elsewhere (the matcher's own
- * typographic fallback sets no kind). A real photograph of the person is never a named-person
- * gap, whatever its gate says.
+ * predicate both painters key their figure ban on. A real photograph of the person is never a
+ * named-person gap, whatever its gate says.
  */
 export function isNamedPersonSlideAsset(asset: CarouselSlideAssetDecision | undefined): boolean {
   if (!asset || asset.assetType === 'real_photo') return false
-  return asset.subjectKind === 'named_person'
-    || asset.reasonCode === 'exact_person_photo_unavailable'
-    // ENG-723 — a generic slide on a named-person piece carries the same ban.
-    || asset.figureBan === 'piece'
+  // ENG-889 — the render decides the ban (a CONFIRMED person) and records it as `figureBan` on every
+  // asset it builds. The subject kind and `exact_person_photo_unavailable` no longer decide it: both
+  // follow the photo gate's wider "might be a person", which includes the unsure.
+  return asset.figureBan === 'slide' || asset.figureBan === 'piece'
 }
 
 export interface CarouselRenderTheme {
@@ -183,6 +186,11 @@ export interface CarouselRenderInput {
    * is what stops the PROMPT from re-asserting it as authoritative colour and type guidance.
    */
   referenceLed?: boolean
+  /**
+   * ENG-892 — the client's visual corrections from rejected pieces (`targets ∋ visual`), the run's
+   * pinned lessons re-read from the table. The whole-slide painter states them as CLIENT CORRECTIONS.
+   */
+  lessons?: string[]
   slides: CarouselRenderSlide[]
 }
 

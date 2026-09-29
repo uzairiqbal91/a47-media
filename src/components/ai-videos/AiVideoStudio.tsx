@@ -3,24 +3,30 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { toast } from 'sonner'
 
-import { VideoGeneratorForm, type VideoGeneratorFormHandle } from './VideoGeneratorForm'
+import { VideoGeneratorForm, type VideoFormSnapshot, type VideoGeneratorFormHandle } from './VideoGeneratorForm'
 import { UgcAdPanel } from './UgcAdPanel'
 import { AutoVideoGeneratorForm, type OptimisticVideoDraft, type VideoGenerationEnvelope } from './AutoVideoGeneratorForm'
 import { ProductHeroPanel } from './ProductHeroPanel'
 import { manualVideoPrefillFromAutoPlan } from './auto-video-manual-prefill'
 import { VideoHistoryList } from './VideoHistoryList'
+import { NewDirectionVideoStage } from './NewDirectionVideoStage'
+import { NewDirectionAppliedBanner, NewDirectionUseCaseTools, VideoTemplatePreview } from './NewDirectionVideoParts'
 import {
   CreationResultsToolbar,
   type CreationResultSort,
   type CreationResultView,
 } from '@/components/creation/CreationResultsToolbar'
 import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcessingIndicator'
+import { VideoPreviewDialog, type VideoPreviewItem } from '@/components/shared/VideoPreviewDialog'
+import { StudioShell } from '@/components/shell/studio-shell'
+import { normalizeVideo } from '@/lib/media-library/normalize'
 import { CreationSheet, type CreationSubmit } from '@/components/dashboard/CreationSheet'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
 import { consumeCreationPrefill, importCreationReference, importInspirationReference, requestAnimateMotionPrompt, sanitizeVideoCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
+import type { VideoInspirationItem } from '@/lib/dashboard/inspiration-catalog'
 import { categorizeVideoError } from '@/lib/ai/video-error-categories'
 
 export interface SubmitFormData {
@@ -59,9 +65,11 @@ interface AiVideoStudioProps {
   autoRouterEnabled?: boolean
   soundSceneEnabled?: boolean
   initialDraft?: Extract<OnboardingDraft, { mode: 'video' }>
+  /** Creator New Direction (Video V01–V05, ENG-871/874). Server-only flag, read by the page. Default false. */
+  newDirection?: boolean
 }
 
-export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTotalCount = initialVideos.length, maxConcurrent, initialDraft, autoRouterEnabled = false, soundSceneEnabled = false }: AiVideoStudioProps) {
+export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTotalCount = initialVideos.length, maxConcurrent, initialDraft, autoRouterEnabled = false, soundSceneEnabled = false, newDirection = false }: AiVideoStudioProps) {
   const isPhone = useIsPhoneViewport()
   const [creationMode, setCreationMode] = useState<'auto' | 'manual'>(autoRouterEnabled && !initialDraft ? 'auto' : 'manual')
   const [autoPrompt, setAutoPrompt] = useState('')
@@ -92,6 +100,11 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
   const formRef = useRef<VideoGeneratorFormHandle>(null)
   const galleryRef = useRef<HTMLDivElement>(null)
   const prefillAutoOpenedRef = useRef(false)
+  // New look only: the stage's preview (VideoHistoryList owns its own in today's look), the template
+  // preview (V03), and the template the panel was filled from, with what Undo restores (V04).
+  const [previewId, setPreviewId] = useState<string | null>(null)
+  const [templatePreview, setTemplatePreview] = useState<VideoInspirationItem | null>(null)
+  const [appliedTemplate, setAppliedTemplate] = useState<{ title: string; snapshot: VideoFormSnapshot } | null>(null)
 
   useEffect(() => {
     const draft = initialDraft
@@ -387,6 +400,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
       ])
       setTotalVideoCount(previous => previous - optimisticVideos.length + submittedVideos.length)
       ids.forEach(id => pollJob(id))
+      setAppliedTemplate(null)
       // Credit balance updates flow from the Realtime subscription on the credits row.
       return submitAccepted()
     } catch (error) {
@@ -579,11 +593,30 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
 
     return (
       <div className="flex h-full min-h-0 flex-col">
-        <div className="max-h-[45%] shrink-0 overflow-y-auto">
-          <ProductHeroPanel />
-        </div>
+        {newDirection ? (
+          <>
+            {appliedTemplate && (
+              <NewDirectionAppliedBanner
+                title={appliedTemplate.title}
+                onUndo={() => {
+                  formRef.current?.restoreSnapshot(appliedTemplate.snapshot)
+                  setAppliedTemplate(null)
+                }}
+              />
+            )}
+            {/* Not in V01–V05: kept, behind one row (design gap, Fish to confirm). */}
+            <NewDirectionUseCaseTools>
+              <ProductHeroPanel />
+              <UgcAdPanel soundSceneEnabled={soundSceneEnabled} videos={videos} onVideoStarted={adoptUgcVideo} />
+            </NewDirectionUseCaseTools>
+          </>
+        ) : (
+          <div className="max-h-[45%] shrink-0 overflow-y-auto">
+            <ProductHeroPanel />
+          </div>
+        )}
         {creationMode === 'auto' ? (
-          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+          <div className={newDirection ? 'min-h-0 flex-1 overflow-y-auto py-5' : 'min-h-0 flex-1 overflow-y-auto px-6 py-5'}>
             <AutoVideoGeneratorForm onGenerate={generate} onPromptChange={setAutoPrompt}
               isSubmitting={isSubmitting} availableSlots={availableSlots} onChooseModel={model => {
                 setRetryData(null)
@@ -597,16 +630,19 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
           </div>
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto">
-            <div className="px-6 pt-4">
-              <UgcAdPanel
-                soundSceneEnabled={soundSceneEnabled}
-                videos={videos}
-                onVideoStarted={adoptUgcVideo}
-              />
-            </div>
+            {!newDirection && (
+              <div className="px-6 pt-4">
+                <UgcAdPanel
+                  soundSceneEnabled={soundSceneEnabled}
+                  videos={videos}
+                  onVideoStarted={adoptUgcVideo}
+                />
+              </div>
+            )}
             <VideoGeneratorForm ref={formRef} onSubmit={data => generate({ mode: 'manual', body: data }, data)}
               isSubmitting={isSubmitting} isImportingReference={isImportingReference}
               prefillData={retryData ?? creationPrefill} availableSlots={availableSlots}
+              newDirection={newDirection}
               onAutoSelect={autoRouterEnabled ? () => {
                 if (isImportingReference) return
                 setAutoPrompt('')
@@ -615,6 +651,88 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
           </div>
         )}
       </div>
+    )
+  }
+
+  // ── NEW DIRECTION (V01–V05): the Studio shell, white create panel + charcoal stage ──
+  // Before the phone branch, as AiImageStudio: StudioShell `responsive` stacks the two on small screens.
+  if (newDirection) {
+    const stageVideos = videos.filter(video => video.status !== 'failed')
+    const previewIndex = previewId ? stageVideos.findIndex(video => video.id === previewId) : -1
+    const previewVideo = previewIndex >= 0 ? stageVideos[previewIndex] : null
+    return (
+      <>
+        <StudioShell
+          responsive
+          panelLabel="Video creation controls"
+          stageLabel="Video creations library"
+          panel={renderCreationControls()}
+          stage={(
+            <NewDirectionVideoStage
+              videos={videos}
+              count={totalVideoCount}
+              sort={resultSort}
+              view={resultView}
+              onSortChange={handleSortChange}
+              onViewChange={setResultView}
+              selectedId={previewVideo?.id ?? null}
+              hasMore={hasMore}
+              isLoadingMore={isLoadingMore}
+              onLoadMore={handleLoadMore}
+              onOpen={video => setPreviewId(video.id)}
+              onPreviewTemplate={setTemplatePreview}
+            />
+          )}
+        />
+
+        {previewVideo && (
+          <VideoPreviewDialog
+            open
+            item={normalizeVideo(previewVideo as unknown as Record<string, unknown>, {
+              display_name: previewVideo.display_name ?? null,
+              is_favorite: previewVideo.is_favorite === true,
+            }) as VideoPreviewItem}
+            onOpenChange={(open) => { if (!open) setPreviewId(null) }}
+            onPrevious={previewIndex > 0 ? () => setPreviewId(stageVideos[previewIndex - 1].id) : undefined}
+            onNext={previewIndex < stageVideos.length - 1 ? () => setPreviewId(stageVideos[previewIndex + 1].id) : undefined}
+            onUpdate={(_, update) => handleUpdateMetadata(previewVideo, update)}
+            onDelete={() => handleDelete(previewVideo.id)}
+            onCancel={() => handleDelete(previewVideo.id)}
+            onPrefill={async () => {
+              handlePreviewPrefill(previewVideo)
+              setPreviewId(null)
+            }}
+            onPromoted={async (videoId) => {
+              const res = await fetch(`/api/v1/ai-videos/${videoId}`)
+              if (!res.ok) return
+              const row = await res.json() as AiVideoGeneration
+              if (!row?.id) return
+              setVideos(prev => {
+                if (!prev.some(video => video.id === row.id)) setTotalVideoCount(count => count + 1)
+                return [row, ...prev.filter(video => video.id !== row.id)]
+              })
+              pollJob(row.id)
+            }}
+          />
+        )}
+
+        <VideoTemplatePreview
+          template={templatePreview}
+          onClose={() => setTemplatePreview(null)}
+          onUse={(template) => {
+            setTemplatePreview(null)
+            const form = formRef.current
+            if (form) {
+              setAppliedTemplate({ title: template.title, snapshot: form.applyTemplate({ prompt: template.prompt }) })
+              return
+            }
+            // Auto mode shows its own form: switch to Manual and let the prefill fill the new one (no Undo).
+            setCreationMode('manual')
+            setRetryData(null)
+            setCreationPrefill({ prompt: template.prompt })
+          }}
+        />
+      </>
     )
   }
 

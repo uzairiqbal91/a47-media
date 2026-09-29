@@ -10,6 +10,7 @@ import type { NewsArticle } from '@/types/database'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai'
 import { ARTICLE_SELECTION_PROMPT } from '@/lib/ai/audio-prompts'
 import { articleHasSources } from '@/lib/content/sources'
+import { ARTICLE_POOL_SOURCE_FILTER, isArticlePoolRow } from '@/lib/content/article-pool'
 
 const DEFAULT_CANDIDATE_LIMIT = 50
 const DEFAULT_RECENCY_DAYS = 7
@@ -33,6 +34,8 @@ export async function fetchCandidateArticles(
     .from('news')
     .select('*')
     .or(`source_type.eq.editorial,publisher_id.eq.${publisherId}`)
+    // ENG-893 — its own group, in the query: an own-copy row never takes a slot in the window.
+    .or(ARTICLE_POOL_SOURCE_FILTER)
     .gte('date', cutoff.toISOString())
     .order('date', { ascending: false })
     .limit(limit)
@@ -46,7 +49,9 @@ export async function fetchCandidateArticles(
   // expresses it). Before ranking, not after: the AI selector only ever sees articles that could
   // legitimately back an episode, so an unsourced one cannot be picked and then quietly published.
   // A pool that falls under MIN_ARTICLES here takes the existing not-enough-articles path.
-  return ((articles || []) as NewsArticle[]).filter((a) => articleHasSources(a.sources))
+  return ((articles || []) as NewsArticle[]).filter(
+    (a) => articleHasSources(a.sources) && isArticlePoolRow(a as { source_type?: string | null }),
+  )
 }
 
 /**

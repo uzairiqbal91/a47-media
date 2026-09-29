@@ -61,6 +61,22 @@ function outletOf(credit: string, sourceUrl: string): string {
 interface WebPhotoSlide {
   position: number
   outlet: string
+  /** ENG-891 — `redraw`: the slide is an illustration the painter redrew from this photo. */
+  kind: 'photo' | 'redraw'
+}
+
+/** ENG-891 — the painted record's reason code on a slide redrawn from an approved photo. */
+const REDRAWN_REASON = 'photo_redrawn_in_style'
+
+/**
+ * ENG-891 — the caption line for a slide the painter redrew from a web-found photo. A free-licence
+ * photo (CC BY needs its author, licence and a note that it was changed) names its author and
+ * licence; a news or official photo names its outlet.
+ */
+export function redrawCreditLine(outlet: string): string {
+  return /wikimedia commons/i.test(outlet)
+    ? `Illustration based on a photo by ${outlet}`
+    : `Illustration based on a photo from ${outlet}`
 }
 
 function webPhotoOnSlide(value: unknown, index: number): WebPhotoSlide | null {
@@ -76,21 +92,29 @@ function webPhotoOnSlide(value: unknown, index: number): WebPhotoSlide | null {
     // `rendered: false` — the layout had no picture box, so the photo never reached the slide.
     if (!web || asset.rendered === false) return null
     const outlet = outletOf(stringOf(asset.credit), stringOf(asset.sourceUrl))
-    return { position, outlet: outlet || 'web' }
+    return { position, outlet: outlet || 'web', kind: 'photo' }
   }
 
   // Painted snapshot (`render-ai-reference-carousel`'s per-slide record).
   const content = record(slide.content_asset)
   if (content.reason_code === WEB_SEARCH_REASON || hasCode(content.reason_codes, WEB_PHOTO_PLACED)) {
     const outlet = outletOf(stringOf(content.credit), stringOf(content.source_url))
-    return { position, outlet: outlet || 'web' }
+    return { position, outlet: outlet || 'web', kind: 'photo' }
+  }
+  // ENG-891 — a slide redrawn from a photo (web-found or cited): not the photo, but made from it.
+  const redraw = record(content.redraw_source)
+  if (content.reason_code === REDRAWN_REASON && (redraw.web_photo === true || stringOf(redraw.credit) || stringOf(redraw.source_url))) {
+    const outlet = outletOf(stringOf(redraw.credit), stringOf(redraw.source_url))
+    return { position, outlet: outlet || 'web', kind: 'redraw' }
   }
   return null
 }
 
 /**
  * One "Photo: outlet" line per distinct outlet among the web-found photos on the carousel that
- * ships, in slide order. Empty when the carousel used no web-found photo (or is not a carousel).
+ * ships, in slide order — and (ENG-891) one "Illustration based on a photo by/from …" line per
+ * distinct source of a slide the painter redrew from a web-found photo. Empty when the carousel used
+ * no web-found photo (or is not a carousel).
  */
 export function webPhotoCreditLines(carouselCopy: unknown): string[] {
   const snapshot = record(record(record(carouselCopy).render_metadata).qa_snapshot)
@@ -101,11 +125,11 @@ export function webPhotoCreditLines(carouselCopy: unknown): string[] {
     .sort((a, b) => a.position - b.position)
   const seen = new Set<string>()
   const lines: string[] = []
-  for (const { outlet } of found) {
-    const key = outlet.toLowerCase()
+  for (const { outlet, kind } of found) {
+    const key = `${kind}:${outlet.toLowerCase()}`
     if (seen.has(key)) continue
     seen.add(key)
-    lines.push(`Photo: ${outlet}`)
+    lines.push(kind === 'redraw' ? redrawCreditLine(outlet) : `Photo: ${outlet}`)
   }
   return lines
 }

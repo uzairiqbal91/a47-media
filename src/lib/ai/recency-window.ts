@@ -131,7 +131,7 @@ const OLDER_COVERAGE_PATTERN = new RegExp(
 )
 
 /** Straight and curly double quotes, and single quotes that open after a space or colon. */
-const QUOTED_SPAN = /"[^"]*"|“[^”]*”|‘[^’]*’|(?<=^|[\s:(])'[^']*'(?=$|[\s.,;:!?)])/g
+export const QUOTED_SPAN = /"[^"]*"|“[^”]*”|‘[^’]*’|(?<=^|[\s:(])'[^']*'(?=$|[\s.,;:!?)])/g
 
 export function asksForOlderCoverage(message: string): boolean {
   return OLDER_COVERAGE_PATTERN.test((message ?? '').replace(QUOTED_SPAN, ' '))

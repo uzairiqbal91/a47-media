@@ -25,6 +25,17 @@ vi.mock('@/lib/ai/research-topic', async (importOriginal) => ({
 // (`research-call-ledger.ts`), a table this fake does not model. This suite makes more research
 // calls than one actor gets in a minute and is not about the limit; the limit's own tests are in
 // `content-research-guards.test.ts`, against a stand-in for the real table.
+// ENG-890 follow-up — the background guard reads the operator's words; the tests below set them.
+// PR #1247 round 3 — mocked at the guard's ONE read (this request's own words), which both producers reach.
+const operatorWords = (over: Record<string, unknown> = {}) => ({
+  brief: null, context: null, plannedHeadline: null, message: '', requestMessages: [] as string[], earlierMessages: [],
+  requestAnswers: [] as string[], conversationAnswers: [], readFailed: false, ...over,
+})
+const requestWordsMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/content/operator-brief', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/content/operator-brief')>()),
+  loadOperatorRequestWords: requestWordsMock,
+}))
 vi.mock('@/lib/agent/durable/research-call-ledger', () => ({
   claimResearchCall: vi.fn(async () => ({ allowed: true, retryAfterSec: 0 })),
 }))
@@ -76,6 +87,7 @@ vi.mock('../../executor', async (importOriginal) => {
 })
 
 import { createTurnRecencyState } from '@/lib/agent/agent-tools'
+import { TOOL_OPERATION_CHECKPOINT_SCHEMAS } from '@/lib/agent/tool-operation-checkpoints'
 import { createDefaultContentEffectCapabilities } from '../content'
 import type { AgentEffectHandlerContext } from '../../executor'
 
@@ -144,6 +156,7 @@ function seedTurnState(message: string, timezone = 'Asia/Kuala_Lumpur') {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  requestWordsMock.mockResolvedValue(operatorWords({ message: 'Give me its origin story and its business outlook' }))
   dbState.turnState = undefined
   dbState.saved = null
   dbState.turnInputMessage = undefined
@@ -217,6 +230,25 @@ describe('durable research — recording the article identity (ENG-334 U2)', () 
     expect(saved.research.articleId ?? null).toBeNull()
   })
 
+  it('PR #1247 round 3, finding 14 — a second research this turn records the article it replaces; the first records none', async () => {
+    const second = '2beb6dfc-a9b3-4f8a-9a06-1e0c4e5b3f21'
+    seedTurnState('Top Glove: its origin story and its outlook')
+    researchTopicMock.mockResolvedValueOnce({
+      ok: true,
+      article: { news_id: RESEARCHED, title: 'A', summary: 'S', sources: [{ url: 'https://a.com' }], pinned_urls: [], recency: TEST_RECENCY, source_quality: CLEAN_QUALITY, search_fill_target: 5 },
+    })
+    const first = await research()
+    expect(first).not.toHaveProperty('replacedArticle')
+    researchTopicMock.mockResolvedValueOnce({
+      ok: true,
+      article: { news_id: second, title: 'B', summary: 'S', sources: [{ url: 'https://b.com' }], pinned_urls: [], recency: TEST_RECENCY, source_quality: CLEAN_QUALITY, search_fill_target: 5 },
+    })
+    const replacing = await research()
+    // This fake has no `news` table, so the title read fails soft and the replacement is still recorded.
+    expect(replacing.replacedArticle).toEqual({ articleId: RESEARCHED, title: '' })
+    expect(TOOL_OPERATION_CHECKPOINT_SCHEMAS.research_topic.research.safeParse(replacing).success).toBe(true)
+  })
+
   it('AE8 (KD8): a second successful research overwrites the first identity', async () => {
     const second = '2beb6dfc-a9b3-4f8a-9a06-1e0c4e5b3f21'
     researchTopicMock.mockResolvedValueOnce({
@@ -265,6 +297,58 @@ describe('ENG-335 U7 — the recency window in the durable producer', () => {
       },
     }
   }
+
+  it('ENG-890 follow-up — the background parts are handed to the engine', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+    seedTurnState('Make a carousel on Top Glove: its origin story and its business outlook')
+
+    await createDefaultContentEffectCapabilities().research({
+      topic: 'Top Glove latest results and business outlook',
+      sourceUrls: [],
+      explicitPosture: 'current_news',
+      backgroundTopics: ['Top Glove founding history and origin story'],
+      client: fakeClient(),
+      context: context(),
+    })
+
+    expect(researchTopicMock).toHaveBeenCalledWith(expect.objectContaining({
+      backgroundTopics: ['Top Glove founding history and origin story'],
+    }))
+  })
+
+  it('ENG-890 follow-up (PR #1247 round 2, finding 2) — a part the operator never asked for is dropped before the engine', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+    seedTurnState('Make a carousel on Top Glove\'s latest quarterly results')
+    requestWordsMock.mockResolvedValueOnce(operatorWords({ message: 'Make a carousel on Top Glove\'s latest quarterly results' }))
+
+    const result = await createDefaultContentEffectCapabilities().research({
+      topic: 'Top Glove latest results and business outlook',
+      sourceUrls: [],
+      explicitPosture: 'current_news',
+      backgroundTopics: ['Company background'],
+      client: fakeClient(),
+      context: context(),
+    })
+
+    expect(researchTopicMock.mock.calls[0][0]).not.toHaveProperty('backgroundTopics')
+    // Round 3, finding 4 — the dropped part rides the checkpoint, which the strict schema accepts.
+    expect(result.backgroundNotResearched).toEqual([{ part: 'Company background', reason: 'not_asked' }])
+    expect(TOOL_OPERATION_CHECKPOINT_SCHEMAS.research_topic.research.safeParse(result).success).toBe(true)
+  })
+
+  it('ENG-890 follow-up — a failed read of the operator\'s words is retried (503), never read as "not asked"', async () => {
+    seedTurnState('Make a carousel on Top Glove: its origin story')
+    requestWordsMock.mockResolvedValueOnce(operatorWords({ readFailed: true }))
+    await expect(createDefaultContentEffectCapabilities().research({
+      topic: 'Top Glove latest results',
+      sourceUrls: [],
+      explicitPosture: 'current_news',
+      backgroundTopics: ['Top Glove founding history'],
+      client: fakeClient(),
+      context: context(),
+    })).rejects.toMatchObject({ code: 'DATABASE_UNAVAILABLE' })
+    expect(researchTopicMock).not.toHaveBeenCalled()
+  })
 
   it('derives the window from the operator message carried on the turn state', async () => {
     researchTopicMock.mockResolvedValue(okResult())
@@ -321,6 +405,41 @@ describe('ENG-335 U7 — the recency window in the durable producer', () => {
     researchTopicMock.mockResolvedValueOnce(okResult())
     await research([], { widenSearch: 'month' })
     expect(researchTopicMock.mock.calls[1][0]).toMatchObject({ recency: { requestedDays: 7, effectiveDays: 30 } })
+  })
+
+  it('ENG-893 — research A verified, then research B found nothing: the LATEST research backs nothing, the sticky outcome stays', async () => {
+    seedTurnState('write a piece on the malaysia DAP convention')
+    researchTopicMock.mockResolvedValueOnce(okResult())
+    await research()
+    expect(dbState.saved).toMatchObject({ research: { outcome: 'factual', articleId: RESEARCHED, latest: { articleId: RESEARCHED, verified: true } } })
+
+    researchTopicMock.mockResolvedValueOnce({ ok: false, reason: 'no_survivors', error: 'nothing verified', status: 422 })
+    await expect(research()).rejects.toThrow('nothing verified')
+    // Persisted through the STRICT turn-state schema — an undeclared key would have failed the save.
+    expect(dbState.saved).toMatchObject({ research: { outcome: 'factual', articleId: RESEARCHED, latest: { articleId: null, verified: false } } })
+  })
+
+  it('ENG-893 — every non-verified exit clears the latest research: a refusal before any fetch, and a throw', async () => {
+    const verified = () => {
+      seedTurnState('write a piece on the malaysia DAP convention')
+      ;(dbState.turnState as { research: Record<string, unknown> }).research = {
+        outcome: 'factual', articleId: RESEARCHED, latest: { articleId: RESEARCHED, verified: true },
+      }
+    }
+    // Refused before fetching: the operator's link is still an open question.
+    verified()
+    ;(dbState.turnState as { urls: Record<string, unknown> }).urls = { urls: [{ url: 'https://example.com/a', state: 'asked' }] }
+    await expect(research(['https://example.com/a'])).rejects.toThrow()
+    expect(researchTopicMock).not.toHaveBeenCalled()
+    expect(dbState.saved).toMatchObject({ research: { outcome: 'factual', articleId: RESEARCHED, latest: { articleId: null, verified: false } } })
+    // Only `latest` changed: the link is still an open question.
+    expect(dbState.saved).toMatchObject({ urls: { urls: [{ url: 'https://example.com/a', state: 'asked' }] } })
+
+    // A throw mid-research.
+    verified()
+    researchTopicMock.mockRejectedValueOnce(new Error('provider exploded'))
+    await expect(research()).rejects.toThrow('provider exploded')
+    expect(dbState.saved).toMatchObject({ research: { latest: { articleId: null, verified: false } } })
   })
 
   it('ENG-848 — "latest" + a thin first search: the follow-up "all" is CLAMPED to a week, disclosed and recorded', async () => {

@@ -64,7 +64,7 @@ beforeEach(async () => {
 })
 
 describe('resolveAiAsset — the figure check on a named-person slide (ENG-720)', () => {
-  it('refuses a picture with a figure: text-only, reason on the record, provenance kept', async () => {
+  it('refuses a picture with a figure (and its one redraw): text-only, reason on the record, provenance kept', async () => {
     mocks.checkGeneratedFigure.mockResolvedValue({ status: 'figure', what: 'silhouette of a man at a podium', confidence: 0.9 })
 
     const result = await resolveAiAsset({ ...BASE, protectedPersonNames: ['Rosmah Mansor'] })
@@ -73,16 +73,20 @@ describe('resolveAiAsset — the figure check on a named-person slide (ENG-720)'
     expect(result.asset).toMatchObject({
       assetType: 'typographic_fallback',
       reasonCode: 'exact_person_photo_unavailable',
+      // ENG-889 — the refusal stands after the one objects-and-setting redraw; `generated_figure_
+      // redrawn` is not set, because no redraw passed (the rationale says the redraw was refused too).
       reasonCodes: ['generated_figure_refused'],
       figureCheck: { status: 'figure', what: 'silhouette of a man at a podium' },
       subjectKind: 'named_person',
       generationModel: 'seedream',
     })
+    expect(mocks.generateGraphicImage).toHaveBeenCalledTimes(2)
     // The check spends what is left of the slide's ladder budget, never more.
     const [, options] = mocks.checkGeneratedFigure.mock.calls[0] as [Buffer, { timeoutMs: number }]
     expect(options.timeoutMs).toBeGreaterThan(100_000)
     expect(options.timeoutMs).toBeLessThanOrEqual(150_000)
     expect(result.asset.rationale).toContain('silhouette of a man at a podium')
+    expect(result.asset.rationale).toContain('the redraw with objects and setting only did too')
     // The check saw the picture the slide would have received (the normalised 1080×1350 PNG), not
     // the raw provider bytes.
     const [picture] = mocks.checkGeneratedFigure.mock.calls[0] as [Buffer]
@@ -129,37 +133,165 @@ describe('resolveAiAsset — the figure check on a named-person slide (ENG-720)'
   })
 })
 
-describe('resolveAiAsset — the piece-level figure ban (ENG-723)', () => {
-  it('a generic slide on a named-person piece is checked like a named-person slide, and the record says why', async () => {
-    mocks.checkGeneratedFigure.mockResolvedValue({ status: 'clear', confidence: 0.8 })
+describe('resolveAiAsset — the figure ban is the slide\'s own, and a refusal is redrawn once (ENG-889)', () => {
+  it('a slide that names nobody is not held to the ban, whatever the rest of the piece names', async () => {
+    const result = await resolveAiAsset({ ...BASE, protectedPersonNames: [], subjectKind: 'generic' })
 
-    const result = await resolveAiAsset({ ...BASE, protectedPersonNames: [], subjectKind: 'generic', figureBanFromPiece: true })
-
-    expect(mocks.checkGeneratedFigure).toHaveBeenCalledTimes(1)
-    expect(result.asset).toMatchObject({ assetType: 'ai_fallback', subjectKind: 'generic', figureBan: 'piece', figureCheck: { status: 'clear' } })
-    // The prompt the painter got carries the ban even though the slide names nobody.
-    expect(mocks.generateGraphicImage.mock.calls[0][0].prompt).toContain('Do NOT depict any human figure at all')
+    expect(mocks.checkGeneratedFigure).not.toHaveBeenCalled()
+    expect(result.asset.figureBan).toBeUndefined()
+    expect(mocks.generateGraphicImage.mock.calls[0][0].prompt).not.toContain('Do NOT depict any human figure at all')
   })
 
-  it('a figure on such a slide is refused, exactly as on the named slide', async () => {
-    mocks.checkGeneratedFigure.mockResolvedValue({ status: 'figure', what: 'a man at a lectern', confidence: 0.9 })
-
-    const result = await resolveAiAsset({ ...BASE, protectedPersonNames: [], subjectKind: 'generic', figureBanFromPiece: true })
-
-    expect(result.resolvedImageUrl).toBeUndefined()
-    expect(result.asset).toMatchObject({ assetType: 'typographic_fallback', reasonCodes: ['generated_figure_refused'], figureBan: 'piece' })
-  })
-
-  it('the slide that names the person records the ban as its own, not the piece\'s', async () => {
+  it('the slide that names the person records the ban as its own', async () => {
     mocks.checkGeneratedFigure.mockResolvedValue({ status: 'clear', confidence: 0.8 })
-    const result = await resolveAiAsset({ ...BASE, protectedPersonNames: ['Rosmah Mansor'], figureBanFromPiece: true })
+    const result = await resolveAiAsset({ ...BASE, protectedPersonNames: ['Rosmah Mansor'] })
     expect(result.asset.figureBan).toBe('slide')
   })
 
-  it('the operator\'s "show the real people" stands the piece ban down too', async () => {
-    const result = await resolveAiAsset({ ...BASE, protectedPersonNames: [], subjectKind: 'generic', figureBanFromPiece: true, allowRealPeople: true })
+  it('a name that only MIGHT be a person is redacted but bans no figure — the ban needs a confirmed person', async () => {
+    const unsure = await resolveAiAsset({ ...BASE, headline: 'Recep Tayyip Erdogan met the delegation', protectedPersonNames: ['Recep Tayyip Erdogan'], subjectKind: 'named_person', personConfirmed: false })
+    expect(mocks.checkGeneratedFigure).not.toHaveBeenCalled()
+    expect(unsure.asset.figureBan).toBeUndefined()
+    const prompt = mocks.generateGraphicImage.mock.calls[0][0].prompt as string
+    expect(prompt).not.toContain('Erdogan')
+    expect(prompt).not.toContain('Do NOT depict any human figure at all')
+
+    mocks.checkGeneratedFigure.mockResolvedValue({ status: 'clear', confidence: 0.8 })
+    const confirmed = await resolveAiAsset({ ...BASE, protectedPersonNames: ['Recep Tayyip Erdogan'], subjectKind: 'named_person', personConfirmed: true })
+    expect(confirmed.asset.figureBan).toBe('slide')
+    expect(mocks.checkGeneratedFigure).toHaveBeenCalledTimes(1)
+  })
+
+  it('the operator\'s "show the real people" stands the ban and the check down', async () => {
+    const result = await resolveAiAsset({ ...BASE, protectedPersonNames: ['Rosmah Mansor'], allowRealPeople: true })
     expect(mocks.checkGeneratedFigure).not.toHaveBeenCalled()
     expect(result.asset.figureBan).toBeUndefined()
+  })
+
+  it('round 3 — on the slide that names the person ANY figure is refused, an incidental one too, and redrawn objects-only', async () => {
+    mocks.checkGeneratedFigure
+      .mockResolvedValueOnce({ status: 'clear', confidence: 0.8, incidentalFigure: 'user profile icon silhouette' })
+      .mockResolvedValueOnce({ status: 'clear', confidence: 0.85 })
+    const result = await resolveAiAsset({ ...BASE, protectedPersonNames: ['Rosmah Mansor'] })
+    expect(mocks.generateGraphicImage).toHaveBeenCalledTimes(2)
+    expect(mocks.generateGraphicImage.mock.calls[1][0].prompt).toContain('OBJECTS AND SETTING ONLY')
+    expect(result.asset).toMatchObject({ assetType: 'ai_fallback', reasonCodes: ['generated_figure_redrawn'] })
+    expect(result.asset.rationale).toContain('user profile icon silhouette')
+  })
+
+  it('a refused picture is redrawn with objects and setting only, and a clear redraw is the slide\'s picture', async () => {
+    mocks.checkGeneratedFigure
+      .mockResolvedValueOnce({ status: 'figure', what: 'pixelated person sitting at desk', confidence: 0.9 })
+      .mockResolvedValueOnce({ status: 'clear', confidence: 0.85 })
+
+    const result = await resolveAiAsset({ ...BASE, protectedPersonNames: ['Rosmah Mansor'] })
+
+    expect(mocks.generateGraphicImage).toHaveBeenCalledTimes(2)
+    const retryPrompt = mocks.generateGraphicImage.mock.calls[1][0].prompt as string
+    expect(retryPrompt).toContain('OBJECTS AND SETTING ONLY')
+    expect(mocks.generateGraphicImage.mock.calls[0][0].prompt).not.toContain('OBJECTS AND SETTING ONLY')
+    expect(result.resolvedImageUrl).toMatch(/^data:image\/png;base64,/)
+    expect(result.asset).toMatchObject({
+      assetType: 'ai_fallback',
+      reasonCodes: ['generated_figure_redrawn'],
+      figureCheck: { status: 'clear' },
+      generationPrompt: retryPrompt,
+    })
+    expect(result.asset.rationale).toContain('pixelated person sitting at desk')
+  })
+
+  it('no redraw when the share cannot hold another attempt and its check: the refusal stands', async () => {
+    vi.useFakeTimers({ now: new Date('2026-09-18T03:00:00Z') })
+    mocks.checkGeneratedFigure.mockResolvedValue({ status: 'figure', what: 'a man at a lectern', confidence: 0.9 })
+    mocks.generateGraphicImage.mockImplementation(async () => {
+      vi.advanceTimersByTime(25_000)
+      return { bytes: await painted(), contentType: 'image/png', model: 'seedream', referenceTrace: [], fellBackFrom: [] }
+    })
+
+    // 60 s share − 25 s spent = 35 s, under one attempt (45 s) plus the check's floor (10 s).
+    const result = await resolveAiAsset({ ...BASE, protectedPersonNames: ['Rosmah Mansor'], budgetMs: 60_000 })
+
+    expect(mocks.generateGraphicImage).toHaveBeenCalledTimes(1)
+    expect(result.asset).toMatchObject({ assetType: 'typographic_fallback', reasonCodes: ['generated_figure_refused'] })
+  })
+
+  it('a redraw that fails leaves the first refusal standing — recorded as a failed redraw, with its reason', async () => {
+    mocks.checkGeneratedFigure.mockResolvedValue({ status: 'figure', what: 'a man at a lectern', confidence: 0.9 })
+    mocks.generateGraphicImage
+      .mockResolvedValueOnce({ bytes: await painted(), contentType: 'image/png', model: 'seedream', referenceTrace: [], fellBackFrom: [] })
+      .mockRejectedValueOnce(new Error('Selected image model seedream failed: overloaded'))
+
+    const result = await resolveAiAsset({ ...BASE, protectedPersonNames: ['Rosmah Mansor'] })
+
+    expect(result.asset).toMatchObject({
+      assetType: 'typographic_fallback',
+      reasonCode: 'exact_person_photo_unavailable',
+      reasonCodes: ['generated_figure_refused', 'generated_figure_redraw_failed'],
+      figureCheck: { status: 'figure', what: 'a man at a lectern' },
+    })
+    expect(result.asset.reasonCodes).not.toContain('generated_figure_redrawn')
+    expect(result.asset.rationale).toContain('the redraw with objects and setting only failed (Selected image model seedream failed: overloaded)')
+    expect(result.asset.pictureFailure).toBeUndefined()
+  })
+
+  it('a redraw whose own check could not run is not a passed redraw: the refusal stands, recorded as failed', async () => {
+    mocks.checkGeneratedFigure
+      .mockResolvedValueOnce({ status: 'figure', what: 'a man at a lectern', confidence: 0.9 })
+      .mockResolvedValueOnce({ status: 'unavailable', reason: 'timeout' })
+
+    const result = await resolveAiAsset({ ...BASE, protectedPersonNames: ['Rosmah Mansor'] })
+
+    expect(result.resolvedImageUrl).toBeUndefined()
+    expect(result.asset.reasonCodes).toEqual(['generated_figure_refused', 'generated_figure_redraw_failed'])
+    expect(result.asset.rationale).toContain('its figure check could not run (timeout)')
+  })
+})
+
+describe('resolveAiAsset — a deck that names people checks every story picture (ENG-889)', () => {
+  it('a slide that names nobody, in a deck that does, is checked — and a refused picture is redrawn objects-only, not dropped', async () => {
+    mocks.checkGeneratedFigure
+      .mockResolvedValueOnce({ status: 'figure', what: 'a man in a suit at a podium', confidence: 0.9 })
+      .mockResolvedValueOnce({ status: 'clear', confidence: 0.85 })
+
+    const result = await resolveAiAsset({ ...BASE, protectedPersonNames: [], subjectKind: 'generic', personConfirmed: false, deckNamesPeople: true })
+
+    expect(mocks.checkGeneratedFigure).toHaveBeenCalledTimes(2)
+    expect(mocks.generateGraphicImage.mock.calls[1][0].prompt).toContain('OBJECTS AND SETTING ONLY')
+    expect(result.resolvedImageUrl).toMatch(/^data:image\/png;base64,/)
+    expect(result.asset).toMatchObject({ assetType: 'ai_fallback', reasonCodes: ['generated_figure_redrawn'] })
+    expect(result.asset.rationale).toContain('a person this story names')
+    // No hard ban on a slide that names nobody: the first prompt allowed incidental people.
+    expect(result.asset.figureBan).toBeUndefined()
+    expect(mocks.generateGraphicImage.mock.calls[0][0].prompt).not.toContain('Do NOT depict any human figure at all')
+  })
+
+  it('an incidental figure on such a slide is kept: only a foregrounded individual is refused', async () => {
+    mocks.checkGeneratedFigure.mockResolvedValue({ status: 'clear', confidence: 0.8, incidentalFigure: 'a distant crowd' })
+    const result = await resolveAiAsset({ ...BASE, protectedPersonNames: [], subjectKind: 'generic', personConfirmed: false, deckNamesPeople: true })
+    expect(mocks.generateGraphicImage).toHaveBeenCalledTimes(1)
+    expect(result.asset).toMatchObject({ assetType: 'ai_fallback', figureCheck: { status: 'clear', incidentalFigure: 'a distant crowd' } })
+    // Kept, and named for the reviewer.
+    expect(result.asset.reasonCodes).toEqual(['generated_incidental_figure_kept'])
+  })
+
+  it('round 3 — the objects-only retry on a slide with no confirmed person says only "no people at all"', async () => {
+    mocks.checkGeneratedFigure
+      .mockResolvedValueOnce({ status: 'figure', what: 'a man at a podium', confidence: 0.9 })
+      .mockResolvedValueOnce({ status: 'clear', confidence: 0.85 })
+    await resolveAiAsset({ ...BASE, protectedPersonNames: [], subjectKind: 'generic', personConfirmed: false, deckNamesPeople: true, textBand: { top: 60, bottom: 90 } })
+    const first = mocks.generateGraphicImage.mock.calls[0][0].prompt as string
+    const retry = mocks.generateGraphicImage.mock.calls[1][0].prompt as string
+    expect(first).toContain('Do not depict any identifiable real individual.')
+    expect(first).toContain('faces and the main subject')
+    expect(retry).toContain('Draw no people at all')
+    expect(retry).not.toContain('identifiable real individual')
+    expect(retry).not.toMatch(/faces?/i)
+  })
+
+  it('a deck that names nobody runs no check, and the operator\'s "show the real people" stands it down', async () => {
+    await resolveAiAsset({ ...BASE, protectedPersonNames: [], subjectKind: 'generic', deckNamesPeople: false })
+    await resolveAiAsset({ ...BASE, protectedPersonNames: [], subjectKind: 'generic', deckNamesPeople: true, allowRealPeople: true })
+    expect(mocks.checkGeneratedFigure).not.toHaveBeenCalled()
   })
 })
 

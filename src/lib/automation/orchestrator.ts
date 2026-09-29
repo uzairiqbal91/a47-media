@@ -23,6 +23,7 @@ import {
 import { selectBestAngle } from './angle-selector'
 import { bindRunIntoComplianceGate } from '@/lib/compliance/gate-intake'
 import { resolveConfirmedFacts } from '@/lib/clients/confirmed-facts-resolver'
+import { deliverWorkspaceLessons, runLessonRefs } from '@/lib/learning/lessons'
 import { renderCarouselVariantsForRun } from '@/lib/content/render-carousel-variants'
 import type { CarouselQaSummary } from '@/lib/content/carousel-qa-snapshot'
 import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
@@ -36,7 +37,9 @@ import {
 // means. A miss at one layer that resolves at the other would silently skip the rescue.
 import { accessibleArticleFilter, articleNotFoundGuidance, unsourcedArticleGuidance } from '@/lib/agent/article-id-rescue'
 import { articleHasSources } from '@/lib/content/sources'
+import { OPERATOR_COPY_SOURCE_TYPE } from '@/lib/content/content-class'
 import { prefetchCarouselSourcePhotosForRun } from '@/lib/content/source-photo-prefetch'
+import { loadOperatorBrief, type OperatorBriefLoaded } from '@/lib/content/operator-brief'
 
 export interface PrepareRunInput {
   publisherId: string
@@ -110,6 +113,11 @@ export interface PrepareRunInput {
    * before; live chat runs through the durable one.
    */
   agentTaskId?: string
+  /**
+   * ENG-893 — the operator's brief when the caller already read it (the own-copy check reads the
+   * operator's words before the run exists). Supplied, it is used as read; absent, it is loaded here.
+   */
+  operatorBrief?: OperatorBriefLoaded
 }
 
 export interface RunGenerationContext {
@@ -130,6 +138,16 @@ export interface RunGenerationContext {
    * client who has confirmed that they have no facts.
    */
   confirmedFacts: { block: string; totalConfirmed: number; rendered: number } | null
+  /**
+   * ENG-890 (RC2) — the operator's own words for this piece, verbatim and bounded
+   * (`content/operator-brief.ts`): THIS turn's message and its clarifying answers — they govern.
+   * Carousel runs only; read back through `readOperatorBrief`.
+   */
+  operatorBrief?: string
+  /** ENG-890 — the last few messages before this turn: context only, never the subject. */
+  operatorContext?: string
+  /** ENG-890 — the headline the morning plan confirmed, when this run makes a plan item. */
+  plannedHeadline?: string
 }
 
 /**
@@ -445,6 +463,11 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
  * Prepares a pipeline run: validates lens, selects article, creates run record,
  * fetches brand context. Used by both executeAutomation() and agent tool executors.
  */
+/** ENG-893 review round 3, finding 9 — the refusal for a non-carousel piece on an own-copy row. */
+export const OWN_COPY_CAROUSEL_ONLY = 'Not generated. That article is the operator\'s own copy, which is made into a carousel '
+  + 'only. For another format, research the topic (research_topic) and generate from that article; to use their '
+  + 'copy, make the carousel.'
+
 export async function prepareRun(
   input: PrepareRunInput,
   client: SupabaseClient
@@ -464,6 +487,7 @@ export async function prepareRun(
     adHocReferences,
     language,
     agentTaskId,
+    operatorBrief: suppliedOperatorBrief,
   } = input
 
   if (automationId) {
@@ -582,6 +606,12 @@ export async function prepareRun(
     ) {
       throw new Error(unsourcedArticleGuidance(articleNewsId))
     }
+    // ENG-893 review round 3, finding 9 — an own-copy grounding row is the operator's DRAFT, made into a
+    // carousel only. Any other piece that reaches it (the conversation carry, a pasted id) would be
+    // written from their draft as if it were a researched article. Both producers prepare through here.
+    if (existingArticle.source_type === OPERATOR_COPY_SOURCE_TYPE && formatIntent?.modality !== 'carousel') {
+      throw new Error(OWN_COPY_CAROUSEL_ONLY)
+    }
     article = existingArticle
   } else if (selectionCriteria) {
     // Auto-select article
@@ -638,6 +668,12 @@ export async function prepareRun(
   // ENG-404 U11 — resolved from the SAME payload the guideline markdown above came from, through
   // the one resolver the chat prompt also uses (KTD6). Only human-confirmed facts survive it.
   const resolvedFacts = resolveConfirmedFacts(guidelineResult.guideline?.payload ?? null)
+  // ENG-890 (RC2) — the operator's own words, loaded ONCE here for both producers (the durable
+  // handler and the legacy executor both pass `agentTaskId`), so neither can be the one that forgot.
+  // Carousel only: the carousel writers are the ones that read it. Fail-soft inside the loader.
+  const operatorBrief = agentTaskId && formatIntent?.modality === 'carousel'
+    ? suppliedOperatorBrief ?? await loadOperatorBrief(client, { taskId: agentTaskId, workspaceId: clientWorkspaceId, conversationId })
+    : { brief: null, context: null, plannedHeadline: null }
   const generationContext: RunGenerationContext = {
     protectedTopic,
     researchPosture,
@@ -649,6 +685,9 @@ export async function prepareRun(
           rendered: resolvedFacts.rendered,
         }
       : null,
+    ...(operatorBrief.brief ? { operatorBrief: operatorBrief.brief } : {}),
+    ...(operatorBrief.context ? { operatorContext: operatorBrief.context } : {}),
+    ...(operatorBrief.plannedHeadline ? { plannedHeadline: operatorBrief.plannedHeadline } : {}),
   }
   // ENG-404 U9 — "APPROVED" was dropped from this heading because it is no longer true: the writer
   // reads the CURRENT SAVED guideline, which may never have been signed off. A heading asserting
@@ -669,6 +708,12 @@ export async function prepareRun(
       + `this client that is not here.\n\n${resolvedFacts.block}`,
     )
   }
+  // ENG-892 — every active lesson from this client's rejections rides the same cached block, so
+  // every writer that reads it (storyboard, carousel copy and caption, article, audio) is told, on
+  // the chat, automation and morning-editorial paths alike. Never throws: a failed read is stamped
+  // `lessons_unavailable` on the run below, never passed off as "no lessons".
+  const lessons = clientWorkspaceId ? await deliverWorkspaceLessons(client, clientWorkspaceId) : null
+  if (lessons?.block) brandContextParts.push(lessons.block)
   const brandContext = brandContextParts.join('\n\n')
 
   const runInsert: Record<string, unknown> = {
@@ -711,6 +756,10 @@ export async function prepareRun(
   // routine's settlement watch reads it back as `runs.metadata->>agent_task_id`; see
   // `PrepareRunInput.agentTaskId` for why the conversation id could not do this job.
   if (agentTaskId) metadata.agent_task_id = agentTaskId
+  // ENG-892 — which lessons this run was taught, so the painter and the output check apply exactly
+  // these (re-read from the table by id: `runs.metadata` is client-writable).
+  if (lessons && lessons.lessons.length > 0) metadata.lessons = runLessonRefs(lessons.lessons)
+  if (lessons && !lessons.ok) metadata.lessons_unavailable = true
   runInsert.metadata = metadata
 
   const { data: run, error: runError } = await client

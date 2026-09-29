@@ -1,0 +1,240 @@
+import {
+  referenceOverlayTreatments,
+  type ReferenceSlideAnalysis,
+  type ReferenceBackgroundTreatment,
+} from '@/lib/content/eval/carousel-reference-analysis'
+import {
+  resolveCarouselReferenceEntry,
+  type CarouselReferenceLayout,
+  type CarouselStyleProfile,
+} from '@/lib/content/carousel-style-profile'
+import { buildRawCarouselReferenceManifests } from '@/lib/content/carousel-reference-manifest'
+import type { CarouselRenderInput } from '@/lib/content/carousel-render-contract'
+import { EDGE, type NormalizedBox } from '@/lib/content/carousel-photo-window-geometry'
+
+/**
+ * ENG-891 — a style set's PHOTO SPOTS: where a reference slide shows a photograph, the place a
+ * painted slide's photo window goes. The rule is REPORT §6 (feasibility run, 29 Sep): a `media`
+ * component, confidence ≥ 0.75, at least 3.5% of the slide (a smaller one is a sliver, as on
+ * Design 9's slide 4). Not `mediaBox`, which takes the most confident media/figure/screenshot/
+ * document box — Aurum 9 Sep's pie chart, Design 13's line art. Measured once, when the set is
+ * compiled, from the analysis the profile already stores; a profile compiled before this reads it
+ * from that stored analysis (`attachPhotoSpots`), with no re-scan.
+ */
+
+export const PHOTO_SPOT_MIN_CONFIDENCE = 0.75
+export const PHOTO_SPOT_MIN_AREA = 0.035
+const MAX_PHOTO_SPOTS = 4
+/** A component sits "over" the photo when at least this share of it is inside the spot. */
+const OVERLAY_SHARE = 0.5
+
+export type CarouselPhotoSpot = NonNullable<CarouselReferenceLayout['photoSpots']>[number]
+type Box = NormalizedBox
+
+function intersection(a: Box, b: Box): number {
+  const ix = Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x))
+  const iy = Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y))
+  return ix * iy
+}
+
+/**
+ * A gradient belongs to a spot's edge when it overlaps the quarter of the spot along that edge (review,
+ * round 2: a gradient that stops a little short of the edge — 0.40–0.58 in a 0.1–0.6 spot — is still
+ * that edge's fade).
+ */
+const EDGE_BAND = 0.25
+
+type Side = 'top' | 'bottom'
+type Fades = { fade?: Side; scrims?: NonNullable<CarouselPhotoSpot['scrims']> }
+
+/**
+ * How a reference's gradients meet its photo spot, read from where each gradient SITS, not the
+ * vision's direction label (staging, 29 Sep: Design 3's dark gradients from 0.45 to the slide's foot
+ * were labelled `bottom_to_top`). Two different things (review, round 2):
+ *  - `fade` — the photo fades INTO a panel beside it: only on a side where the spot meets the rest of
+ *    the slide, never toward the slide's own edge (there is nothing to fade into). The gradient
+ *    overlapping most of that edge's quarter wins, so a masthead scrim never beats the real fade.
+ *  - `scrims` — per slide edge the spot touches (review, round 3), a dark gradient laid OVER the photo toward the slide's own edge, where copy sits on the
+ *    photo (a headline over a full-bleed photo's foot, a masthead at its top). It never runs out past
+ *    the spot's other side (that is a whole-photo overlay, or the panel fade). Drawn in code, as the
+ *    painter is told to paint no gradient over the window.
+ * One threshold says whether a spot touches the slide's edge: `EDGE`, as the painter's canvas and the
+ * pixel reading use it. A treatment with no box counts by its label, after every boxed one.
+ */
+function fadesFor(spot: Box, treatments: ReferenceBackgroundTreatment[]): Fades {
+  const spotTop = spot.y
+  const spotBottom = spot.y + spot.height
+  const touches = (side: Side) => (side === 'bottom' ? spotBottom >= 1 - EDGE : spotTop <= EDGE)
+  const band = (side: Side): Box => side === 'bottom'
+    ? { x: spot.x, width: spot.width, y: spotBottom - EDGE_BAND * spot.height, height: EDGE_BAND * spot.height }
+    : { x: spot.x, width: spot.width, y: spotTop, height: EDGE_BAND * spot.height }
+  const labelOf = (treatment: ReferenceBackgroundTreatment): Side | undefined => treatment.direction
+    ? (treatment.direction === 'bottom_to_top' ? 'top' : 'bottom')
+    : undefined
+  const gradients = treatments.filter((treatment) => treatment.type === 'linear_fade')
+  let fade: { side: Side; overlap: number } | undefined
+  // Review, round 3 — the best scrim per slide edge: a masthead's at the top AND a headline's at the foot.
+  const scrims: Partial<Record<Side, { overlap: number; treatment: ReferenceBackgroundTreatment; extent: number }>> = {}
+  for (const treatment of gradients) {
+    const box = treatment.box
+    if (!box) continue
+    for (const side of ['bottom', 'top'] as const) {
+      const overlap = intersection(box, band(side))
+      if (overlap <= 0) continue
+      if (!touches(side)) {
+        if (!fade || overlap > fade.overlap) fade = { side, overlap }
+        continue
+      }
+      // A scrim runs from inside the spot to its slide edge, never out past the other side.
+      const other = side === 'bottom' ? box.y <= spotTop + EDGE : box.y + box.height >= spotBottom - EDGE
+      const bothEdgesTouch = touches('top') && touches('bottom')
+      if (other && !bothEdgesTouch) continue
+      if (bothEdgesTouch && other && labelOf(treatment) !== side) continue
+      const inner = side === 'bottom' ? Math.max(box.y, spotTop) : Math.min(box.y + box.height, spotBottom)
+      const extent = Math.min(1, Math.abs((side === 'bottom' ? spotBottom : spotTop) - inner) / spot.height)
+      const best = scrims[side]
+      if (extent > 0 && (!best || overlap > best.overlap)) scrims[side] = { overlap, treatment, extent }
+    }
+  }
+  const boxless = gradients.find((treatment) => !treatment.box && labelOf(treatment) && !touches(labelOf(treatment)!))
+  const fadeSide = fade?.side ?? (boxless ? labelOf(boxless) : undefined)
+  const scrimList = (['top', 'bottom'] as const).flatMap((side) => {
+    const scrim = scrims[side]
+    return scrim
+      ? [{
+          side,
+          extent: Math.round(scrim.extent * 1000) / 1000,
+          opacity: Math.min(1, Math.max(0.2, scrim.treatment.opacity ?? 0.6)),
+          ...(scrim.treatment.color ? { color: scrim.treatment.color } : {}),
+        }]
+      : []
+  })
+  return {
+    ...(fadeSide ? { fade: fadeSide } : {}),
+    ...(scrimList.length ? { scrims: scrimList } : {}),
+  }
+}
+
+/** What a reference sets over a photo spot: every other component at least half inside it. */
+export function photoSpotOverlayRoles(box: Box, components: ReferenceSlideAnalysis['components'], except?: unknown): string[] {
+  return Array.from(new Set(components
+    .filter((component) => component !== except
+      && component.role !== 'media'
+      && intersection(component.box, box) >= OVERLAY_SHARE * component.box.width * component.box.height)
+    .map((component) => component.role))).slice(0, 8)
+}
+
+/**
+ * The photo spots of one analysed reference slide, largest first. `panel` is the slide's solid panel
+ * as the compiled layout reconciled it (`compileLayout` moves it up to the body copy): a spot that
+ * runs into it is cut at its top, as `mediaBox` is, so the key never covers the body panel and the
+ * photo never lands under the body copy (review, 1 Oct).
+ *
+ * The fade is read from the analysis's gradient COMPONENTS as well as its treatments: the analysis
+ * drops a gradient treatment whose box matches its pixel-measured panel (Design 3 slide 4: a gradient
+ * from 0.55 to the foot, a "panel" from 0.585), so that slide's photo got no fade and ended on a hard
+ * edge (staging run 3b546bef, slide 4).
+ */
+export function photoSpotsFromAnalysis(
+  slide: Pick<ReferenceSlideAnalysis, 'components' | 'overlayTreatments' | 'backgroundTreatment'>,
+  panel?: { type?: string; box?: Box },
+): CarouselPhotoSpot[] {
+  const panelTop = panel?.type === 'solid_panel' && panel.box ? panel.box.y : undefined
+  const treatments = [
+    ...(slide.overlayTreatments ?? []),
+    ...(slide.backgroundTreatment ? [slide.backgroundTreatment] : []),
+    ...referenceOverlayTreatments(slide.components),
+  ]
+  return slide.components
+    .filter((component) => component.role === 'media'
+      && component.evidence.confidence >= PHOTO_SPOT_MIN_CONFIDENCE
+      && component.box.width * component.box.height >= PHOTO_SPOT_MIN_AREA)
+    .sort((a, b) => b.box.width * b.box.height - a.box.width * a.box.height)
+    .slice(0, MAX_PHOTO_SPOTS)
+    .map((media) => {
+      const overlayRoles = photoSpotOverlayRoles(media.box, slide.components, media)
+      const box = panelTop !== undefined && media.box.y < panelTop && media.box.y + media.box.height > panelTop
+        ? { ...media.box, height: panelTop - media.box.y }
+        : media.box
+      const { fade, scrims } = fadesFor(box, treatments)
+      return { box, overlayRoles, ...(fade ? { fade } : {}), ...(scrims ? { scrims } : {}) }
+    })
+    // A spot the panel left as a sliver is no photo spot.
+    .filter((spot) => spot.box.width * spot.box.height >= PHOTO_SPOT_MIN_AREA)
+}
+
+/**
+ * Give a stored profile's layouts their photo spots from the analysis it already carries. Pure and
+ * idempotent (a profile with no stored analysis, or whose spots already read as the analysis gives
+ * them, comes back unchanged), so the cached-profile path can call it on every read. Spots are read
+ * again even where the stored profile has some, so a set compiled under an older reading gets the
+ * current one with no re-scan (the fade read from gradient components, staging 29 Sep).
+ */
+export function attachPhotoSpots(profile: CarouselStyleProfile): CarouselStyleProfile {
+  if (!profile.referenceAnalysis) return profile
+  let changed = false
+  const referenceSequence = profile.referenceSequence.map((entry) => {
+    if (!entry.layout) return entry
+    const slide = profile.referenceAnalysis!.slides.find((candidate) => candidate.position === entry.position)
+    if (!slide || slide.status !== 'analysed') return entry
+    const photoSpots = photoSpotsFromAnalysis(slide, entry.layout.backgroundTreatment)
+    if (entry.layout.photoSpots && JSON.stringify(entry.layout.photoSpots) === JSON.stringify(photoSpots)) return entry
+    changed = true
+    return { ...entry, layout: { ...entry.layout, photoSpots } }
+  })
+  return changed ? { ...profile, referenceSequence } : profile
+}
+
+/** The photo spots of the reference at set position `position` (1-based, as manifests record it). */
+export function referencePhotoSpots(profile: CarouselStyleProfile | undefined, position: number | undefined): CarouselPhotoSpot[] {
+  if (!profile || position === undefined) return []
+  return profile.referenceSequence.find((entry) => entry.position === position)?.layout?.photoSpots ?? []
+}
+
+/**
+ * Each slide's photo window size in slide pixels, for the photo desk's size check: the largest photo
+ * spot of the reference the RAW painter routes that slide to (the same routing its manifest will
+ * use), else the slide's measured picture box. Undefined for a slide with neither. `photoSpot` says
+ * which: a slide whose reference shows a photograph needs a real one (Andre, 29 Sep), photo ask or not.
+ */
+export function photoWindowSizes(params: {
+  input: CarouselRenderInput
+  styleCount: number
+}): Map<number, { width: number; height: number; photoSpot: boolean }> {
+  const { input } = params
+  const sizes = new Map<number, { width: number; height: number; photoSpot: boolean }>()
+  const manifests = params.styleCount > 0
+    ? buildRawCarouselReferenceManifests({
+        input,
+        styleReferences: Array.from({ length: params.styleCount }, (_, index) => ({ url: `https://routing.invalid/${index + 1}` })),
+      })
+    : []
+  input.slides.forEach((slide, index) => {
+    const stylePosition = manifests[index]?.entries.find((entry) => entry.role === 'style')?.position
+    const spot = referencePhotoSpots(input.styleProfile, stylePosition)[0]?.box
+    // The picture box of the SAME reference the painter is routed to (its key window goes there),
+    // else, with no routing, the one the profile resolves for the slide.
+    const routed = stylePosition === undefined
+      ? undefined
+      : input.styleProfile?.referenceSequence.find((entry) => entry.position === stylePosition)?.layout?.mediaBox
+    const box = spot ?? routed ?? resolveCarouselReferenceEntry(input.styleProfile, slide)?.layout?.mediaBox
+    if (!box) return
+    sizes.set(slide.position, {
+      width: Math.max(1, Math.round(box.width * input.width)),
+      height: Math.max(1, Math.round(box.height * input.height)),
+      photoSpot: Boolean(spot),
+    })
+  })
+  return sizes
+}
+
+/**
+ * Does the set show a photograph anywhere a story slide could route to (its cover or middle slides)?
+ * False for an illustrated set, a text-card set, and a set measured before photo spots existed with
+ * no stored analysis to read them from.
+ */
+export function carouselSetHasPhotoSpot(profile: CarouselStyleProfile | undefined): boolean {
+  if (!profile) return false
+  return profile.referenceSequence.some((entry) =>
+    entry.slideClass !== 'closing' && (entry.layout?.photoSpots?.length ?? 0) > 0)
+}

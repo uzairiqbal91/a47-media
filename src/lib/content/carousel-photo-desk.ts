@@ -1,0 +1,669 @@
+import sharp from 'sharp'
+
+import {
+  assignCarouselImages,
+  type CarouselImageAnalysis,
+  type CarouselImageAssignment,
+  type CarouselImageCandidate,
+  type CarouselImageMatchSlide,
+  type CarouselSlideImageScore,
+} from '@/lib/content/carousel-image-matcher'
+import {
+  entityNamesAlign,
+  MIN_PERSON_IDENTITY_ENTITY_MATCH,
+  nameTokens,
+  identityNames,
+  type CarouselSubjectRequirement,
+} from '@/lib/content/carousel-subject-requirement'
+import { fitPhotoToWindow, PHOTO_MAX_UPSCALE } from '@/lib/content/carousel-photo-window'
+
+/**
+ * ENG-891 — the PHOTO DESK: the checks a real photo passes before it is placed on a slide, and the
+ * record of why it was chosen. It runs for every slide that needs a real image (Andre, 29 Sep): every
+ * picture slide on a photo ask ("real photos", "no illustrations", the operator's own slide photos),
+ * and on any other deck each slide whose style reference shows a photograph.
+ *
+ * The matcher (`carousel-image-matcher.ts`) already scores relevance, refuses watermarks and runs
+ * the subject gate. The desk adds what it cannot see from a 1280 px thumbnail and one call:
+ *  - big enough for its window (at least 70% of the window's pixel width, never below 600 px on the
+ *    short side, never upscaled past 2x by the cover fit);
+ *  - not blurry: a Laplacian-variance sharpness score of the photo AS IT WILL APPEAR in the window;
+ *  - a photograph, not a logo, screenshot or chart (the matcher's `editorialPhoto`);
+ *  - right person: on a slide that names a person, a frame with people in it is used only when its
+ *    own page text names that person AND the matcher's entity check agrees; otherwise the slide
+ *    takes a faceless related image (the building, the place);
+ *  - not a near-duplicate of another slide's photo (64-bit dHashes of the frame and centred crops,
+ *    Hamming ≤ 10), and not the same subject over and over (a soft penalty);
+ *  - nothing unsafe (the matcher's `unsafe` flag), no paid stock library.
+ */
+
+/**
+ * The reason code on a picture slide no photo passed the desk for: the painter drew the set's
+ * picture as artwork (no real face, never a photograph) — never a blank or text-only slide.
+ */
+export const PHOTO_DESK_NO_PHOTO_ARTWORK = 'photo_desk_no_photo_artwork'
+
+/**
+ * A photo must be at least this share of its window's pixel WIDTH (Andre, 29 Sep). Not of both
+ * sides after the cover fit: the standard 1200x630 og:image needs 1.5x on its height to fill a
+ * 1080x945 full-bleed window, and that bar refused the best photo of the first real run (Le
+ * Figaro's DXB cover photo, matcher 0.996). The 2x upscale cap and the sharpness check, measured
+ * on the photo as fitted, still hold it.
+ */
+export const PHOTO_DESK_MIN_WINDOW_SHARE = 0.7
+/** Never below this on the photo's short side, whatever the window. */
+export const PHOTO_DESK_MIN_SHORT_SIDE_PX = 600
+/**
+ * Laplacian variance (greyscale, 3x3 kernel) of the photo AS IT WILL APPEAR — cover-fitted to a
+ * 1080x950 window, upscaled and sharpened where it must be — below which it reads as blurry.
+ * Calibrated 29 Sep on 14 real candidates (6 Commons photos from the feasibility run, 8 from a live
+ * Commons search for "Abu Dhabi Corniche"): every original scored 152–5,325. The same six photos
+ * with a 4 px blur scored 9–51; downscaled to 450 px and blown back up (2.4–3.2x) 12–51, one
+ * busy-textured frame 260 (which the size check refuses anyway). The score is content-dependent
+ * (a sky-heavy frame scores low), so the bar sits just above the blurred band, not near the
+ * originals. JPEG at quality 20 does not lower it: blockiness is not blur.
+ */
+export const PHOTO_DESK_MIN_SHARPNESS = 90
+/**
+ * Two photos whose closest region hashes (`photoDHash`) differ in at most this many bits are the same
+ * photo. Measured 29 Sep on 14 real photos: a re-encode, a centred 10% crop or a 10% crop off one
+ * edge 0–1 bits; a 1200x630 share-image recrop 0–4 on 12 of 14 (14 and 19 on the other two); two
+ * DIFFERENT photos, eight of them of the same place (Abu Dhabi Corniche), never under 14 (median 24).
+ * The same Commons photo reached through two searches matched at 0.
+ */
+export const PHOTO_DESK_DUPLICATE_HAMMING = 10
+/** Beyond this many slides with one subject, the next photo of it is marked down (soft). */
+export const PHOTO_DESK_MAX_SAME_SUBJECT = 2
+export const PHOTO_DESK_SUBJECT_REPEAT_PENALTY = 0.1
+
+/**
+ * Paid stock libraries: never a candidate (Andre, 29 Sep: "NO paid stock"). A news page that
+ * embeds an agency photo is still refused by the watermark gate when the mark is printed on it.
+ */
+const PAID_STOCK_HOSTS = [
+  'gettyimages', 'shutterstock', 'alamy', 'istockphoto', 'stock.adobe', 'dreamstime', 'depositphotos',
+  '123rf', 'pond5', 'agefotostock', 'bigstockphoto', 'stocksy', 'masterfile', 'superstock', 'eyeem',
+]
+
+export function isPaidStockUrl(url: string | undefined): boolean {
+  if (!url) return false
+  let host = ''
+  try { host = new URL(url).hostname.toLowerCase() } catch { return false }
+  return PAID_STOCK_HOSTS.some((stock) => host.includes(stock))
+}
+
+// ───────────────────────────── measurements ─────────────────────────────
+
+/** Laplacian variance of a greyscale raw buffer (one byte per pixel). */
+export function laplacianVariance(grey: Uint8Array | Buffer, width: number, height: number): number {
+  if (width < 3 || height < 3) return 0
+  let sum = 0, sumSq = 0, n = 0
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      const p = y * width + x
+      const v = grey[p - width] + grey[p + width] + grey[p - 1] + grey[p + 1] - 4 * grey[p]
+      sum += v
+      sumSq += v * v
+      n++
+    }
+  }
+  const mean = sum / n
+  return sumSq / n - mean * mean
+}
+
+/**
+ * A step between neighbours smaller than this (grey levels at 9x8) says nothing: clear sky, a wall.
+ * Such bits are "don't care" in {@link dHashDistance}, so two different skylines under the same
+ * clear sky are compared on their skylines, not merged on their sky (review, 1 Oct).
+ */
+const DHASH_MIN_STEP = 3
+/** A region with fewer confident bits than this is too flat to hash: it is skipped. */
+const DHASH_MIN_CONFIDENT_BITS = 16
+
+/**
+ * One 64-bit difference hash of a 9x8 raw image (first channel) and its confidence mask (the bits
+ * whose step is at least {@link DHASH_MIN_STEP}), as `hash/mask`, 16 hex chars each.
+ */
+function dHash64(data: Buffer, channels: number): { hash: string; mask: string; confident: number } {
+  const at = (x: number, y: number) => data[(y * 9 + x) * channels]
+  let hash = '', mask = ''
+  let nibble = 0, maskNibble = 0, confident = 0
+  for (let bit = 0; bit < 64; bit++) {
+    const y = Math.floor(bit / 8), x = bit % 8
+    nibble = (nibble << 1) | (at(x, y) > at(x + 1, y) ? 1 : 0)
+    const sure = Math.abs(at(x, y) - at(x + 1, y)) >= DHASH_MIN_STEP ? 1 : 0
+    maskNibble = (maskNibble << 1) | sure
+    confident += sure
+    if (bit % 4 === 3) { hash += nibble.toString(16); mask += maskNibble.toString(16); nibble = 0; maskNibble = 0 }
+  }
+  return { hash, mask, confident }
+}
+
+/**
+ * The regions a photo is hashed on: the whole frame, then centred crops, so a re-published copy
+ * trimmed at the edges still meets its original at SOME scale. On 29 Sep a single whole-frame hash
+ * put a 10%-cropped copy of the same photo 8–18 bits away (6 real photos) — past any threshold that
+ * also keeps different photos apart (26–39 bits).
+ */
+type DHashRegion = { square: boolean; share: number; anchor?: 'left' | 'right' | 'top' | 'bottom' }
+const DHASH_REGIONS: DHashRegion[] = [
+  { square: false, share: 1 },
+  { square: false, share: 0.9 },
+  // A copy trimmed along one edge only.
+  { square: false, share: 0.9, anchor: 'left' },
+  { square: false, share: 0.9, anchor: 'right' },
+  { square: false, share: 0.9, anchor: 'top' },
+  { square: false, share: 0.9, anchor: 'bottom' },
+  { square: true, share: 1 },
+  { square: true, share: 0.9 },
+  { square: true, share: 0.8 },
+  { square: true, share: 0.7 },
+]
+
+/**
+ * 64-bit difference hashes (9x8 greyscale, each pixel against its right neighbour) of the photo's
+ * {@link DHASH_REGIONS}, 16 hex chars each, joined with ':'. The centred squares let a copy recropped
+ * to another shape (a 1200x630 share image of a 3:2 photo) meet its original too.
+ */
+export async function photoDHash(image: Buffer): Promise<string> {
+  const oriented = await sharp(image).rotate().greyscale().raw().toBuffer({ resolveWithObject: true })
+  const { width, height } = oriented.info
+  const raw = { raw: { width, height, channels: oriented.info.channels } }
+  const hashes = await Promise.all(DHASH_REGIONS.map(async ({ square, share, anchor }) => {
+    const baseW = square ? Math.min(width, height) : width
+    const baseH = square ? Math.min(width, height) : height
+    // An edge-anchored region is trimmed on one side only, and only across that side.
+    const w = Math.max(9, Math.min(width, Math.round(baseW * (anchor === 'top' || anchor === 'bottom' ? 1 : share))))
+    const h = Math.max(8, Math.min(height, Math.round(baseH * (anchor === 'left' || anchor === 'right' ? 1 : share))))
+    const left = anchor === 'left' ? 0 : anchor === 'right' ? width - w : Math.floor((width - w) / 2)
+    const top = anchor === 'top' ? 0 : anchor === 'bottom' ? height - h : Math.floor((height - h) / 2)
+    const { data, info } = await sharp(oriented.data, raw)
+      .extract({ left, top, width: w, height: h })
+      .resize(9, 8, { fit: 'fill', kernel: 'lanczos3' })
+      .raw()
+      .toBuffer({ resolveWithObject: true })
+    return dHash64(data, info.channels)
+  }))
+  // A region too flat to say anything is left out; a photo that is flat everywhere keeps its whole frame.
+  const kept = hashes.filter((region) => region.confident >= DHASH_MIN_CONFIDENT_BITS)
+  return (kept.length > 0 ? kept : hashes.slice(0, 1)).map((region) => `${region.hash}/${region.mask}`).join(':')
+}
+
+function popcount4(value: number): number {
+  let count = 0
+  let x = value & 15
+  while (x) { count += x & 1; x >>= 1 }
+  return count
+}
+
+/**
+ * The distance between two region hashes (`hash` or `hash/mask`), scaled to 64 bits: only the bits
+ * at least one of them is confident about are compared. With too few of those (two flat regions),
+ * every bit counts, as a plain Hamming distance.
+ */
+function regionDistance(a: string, b: string): number {
+  const [ha, ma = 'ffffffffffffffff'] = a.split('/')
+  const [hb, mb = 'ffffffffffffffff'] = b.split('/')
+  let differ = 0, compared = 0, plain = 0
+  for (let i = 0; i < 16; i++) {
+    const x = parseInt(ha[i] ?? '0', 16) ^ parseInt(hb[i] ?? '0', 16)
+    const sure = parseInt(ma[i] ?? 'f', 16) | parseInt(mb[i] ?? 'f', 16)
+    plain += popcount4(x)
+    differ += popcount4(x & sure)
+    compared += popcount4(sure)
+  }
+  return compared < DHASH_MIN_CONFIDENT_BITS ? plain : Math.round((differ * 64) / compared)
+}
+
+/** The smallest Hamming distance between any region hash of `a` and any of `b` (a single hash works too). */
+export function dHashDistance(a: string, b: string): number {
+  let best = 64
+  for (const left of a.split(':')) for (const right of b.split(':')) best = Math.min(best, regionDistance(left, right))
+  return best
+}
+
+export interface CandidatePhotoMeasurement {
+  width: number
+  height: number
+  dhash: string
+  /** Sharpness of the photo cover-fitted (and, when needed, upscaled + sharpened) to `window`. */
+  sharpness: number
+  /**
+   * The same, per window size the deck has (`photoWindowKey`): a photo sharp enough for a small
+   * window can be too soft once enlarged for a large one, and the other way round (review, 1 Oct).
+   */
+  sharpnessByWindow?: Record<string, number>
+  /** The window it was measured against (the deck's largest picture window). */
+  window: { width: number; height: number }
+  /** The cover scale that fit needed. */
+  coverScale: number
+}
+
+/** The key a window size is filed under in `sharpnessByWindow`. */
+export function photoWindowKey(window: { width: number; height: number }): string {
+  return `${Math.round(window.width)}x${Math.round(window.height)}`
+}
+
+/** Sharpness of the photo as it will appear in a window of this size (cover-fitted, ≤ 2x). */
+async function sharpnessAt(bytes: Buffer, window: { width: number; height: number }): Promise<{ sharpness: number; coverScale: number }> {
+  const fitted = await fitPhotoToWindow(bytes, window.width, window.height)
+  const grey = await sharp(fitted.raw, { raw: { width: fitted.width, height: fitted.height, channels: 3 } }).greyscale().raw().toBuffer()
+  return { sharpness: Math.round(laplacianVariance(grey, fitted.width, fitted.height)), coverScale: Math.round(fitted.neededScale * 100) / 100 }
+}
+
+/**
+ * Measure one downloaded candidate: its size and dHash, and its sharpness in the largest window it
+ * could be placed in and in each other window size the deck has (`windows`).
+ */
+export async function measureCandidatePhoto(
+  bytes: Buffer,
+  window: { width: number; height: number },
+  windows: Array<{ width: number; height: number }> = [],
+): Promise<CandidatePhotoMeasurement> {
+  const meta = await sharp(bytes).rotate().metadata()
+  const width = (meta.autoOrient?.width ?? meta.width) ?? 0
+  const height = (meta.autoOrient?.height ?? meta.height) ?? 0
+  const sizes = Array.from(new Map([window, ...windows].map((size) => [photoWindowKey(size), size])).values())
+  const [dhash, ...measured] = await Promise.all([photoDHash(bytes), ...sizes.map((size) => sharpnessAt(bytes, size))])
+  const largest = measured[0]
+  return {
+    width,
+    height,
+    dhash,
+    sharpness: largest.sharpness,
+    sharpnessByWindow: Object.fromEntries(sizes.map((size, index) => [photoWindowKey(size), measured[index].sharpness])),
+    window,
+    coverScale: largest.coverScale,
+  }
+}
+
+// ───────────────────────────── checks ─────────────────────────────
+
+/** Is the photo big enough for this window? */
+export function photoFitsWindow(photo: { width: number; height: number }, window: { width: number; height: number }): {
+  pass: boolean
+  coverScale: number
+  reason?: 'short_side_below_600px' | 'too_small_for_window' | 'upscale_past_2x'
+} {
+  const coverScale = Math.max(window.width / Math.max(1, photo.width), window.height / Math.max(1, photo.height))
+  const rounded = Math.round(coverScale * 100) / 100
+  if (Math.min(photo.width, photo.height) < PHOTO_DESK_MIN_SHORT_SIDE_PX) return { pass: false, coverScale: rounded, reason: 'short_side_below_600px' }
+  if (coverScale > PHOTO_MAX_UPSCALE) return { pass: false, coverScale: rounded, reason: 'upscale_past_2x' }
+  if (photo.width < PHOTO_DESK_MIN_WINDOW_SHARE * window.width) return { pass: false, coverScale: rounded, reason: 'too_small_for_window' }
+  return { pass: true, coverScale: rounded }
+}
+
+/** True when every token of `name` appears in `text` (the page's caption / alt / description). */
+export function pageTextNames(text: string | undefined, name: string): boolean {
+  if (!text) return false
+  const wanted = nameTokens(name)
+  if (wanted.length === 0) return false
+  const words = new Set(nameTokens(text))
+  return wanted.every((token) => words.has(token))
+}
+
+export type RightPersonVerdict =
+  | { pass: true; code: 'no_person_named' | 'faceless_related_image' | 'page_text_and_matcher_agree' | 'operator_supplied' }
+  | { pass: false; code: 'page_text_does_not_name_person' | 'matcher_does_not_confirm_person' }
+
+/**
+ * Right person. On a slide that names a person, a frame showing people is used only when its own
+ * page text names that person AND the matcher read that person in the frame with confidence. A frame
+ * with no identifiable person (the company's building, the place) makes no identity claim.
+ */
+export function rightPersonCheck(params: {
+  requirement: Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities'> | undefined
+  analysis: Pick<CarouselImageAnalysis, 'entities' | 'depictsIdentifiablePeople'> | undefined
+  entityMatch: number
+  pageText?: string
+  operatorSupplied?: boolean
+}): RightPersonVerdict {
+  if (params.operatorSupplied) return { pass: true, code: 'operator_supplied' }
+  // ENG-889 — the classifier's identity names (a person, or a name it could not rule out): the
+  // photo gate's side of its split, so an unsure name is still held to the right-person rule.
+  const people = params.requirement?.identityEntities ?? []
+  if (params.requirement?.kind !== 'named_person' || people.length === 0) return { pass: true, code: 'no_person_named' }
+  const detected = identityNames(params.analysis?.entities ?? [], params.requirement.entityKinds)
+  const showsPeople = params.analysis ? (params.analysis.depictsIdentifiablePeople || detected.length > 0) : true
+  if (!showsPeople) return { pass: true, code: 'faceless_related_image' }
+  const named = people.filter((person) => pageTextNames(params.pageText, person))
+  if (named.length === 0) return { pass: false, code: 'page_text_does_not_name_person' }
+  const matcherAgrees = named.some((person) => entityNamesAlign(person, detected))
+    && params.entityMatch >= MIN_PERSON_IDENTITY_ENTITY_MATCH
+  return matcherAgrees ? { pass: true, code: 'page_text_and_matcher_agree' } : { pass: false, code: 'matcher_does_not_confirm_person' }
+}
+
+/** The subject a photo is "of", for the repetition penalty: its first named entity, else first subject. */
+export function photoSubjectKey(analysis: Pick<CarouselImageAnalysis, 'entities' | 'subjects'> | undefined): string | undefined {
+  const raw = analysis?.entities.find((entity) => entity.trim()) ?? analysis?.subjects.find((subject) => subject.trim())
+  const key = raw?.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+  return key || undefined
+}
+
+/**
+ * Candidates that are the same photo (dHash within {@link PHOTO_DESK_DUPLICATE_HAMMING}): each is
+ * mapped to the first of its group in pool order, so the assignment can use a group once.
+ */
+export function duplicatePhotoGroups(candidates: Array<{ id: string; dhash?: string }>): Map<string, string> {
+  const canonical = new Map<string, string>()
+  const seen: Array<{ id: string; dhash: string }> = []
+  for (const candidate of candidates) {
+    if (!candidate.dhash) { canonical.set(candidate.id, candidate.id); continue }
+    const twin = seen.find((other) => dHashDistance(other.dhash, candidate.dhash!) <= PHOTO_DESK_DUPLICATE_HAMMING)
+    canonical.set(candidate.id, twin ? twin.id : candidate.id)
+    if (!twin) seen.push({ id: candidate.id, dhash: candidate.dhash })
+  }
+  return canonical
+}
+
+// ───────────────────────────── the desk ─────────────────────────────
+
+export type PhotoDeskCheck = 'size' | 'sharpness' | 'editorial_photo' | 'watermark' | 'relevance' | 'right_person' | 'unsafe' | 'paid_stock' | 'measured'
+
+export interface PhotoDeskPairVerdict {
+  slidePosition: number
+  candidateId: string
+  pass: boolean
+  failed: PhotoDeskCheck[]
+  checks: Record<string, unknown>
+}
+
+/**
+ * What the desk records on a slide (`asset.photoDesk`, and on the painted slide's `photo_desk`):
+ * the photo it placed — source, outlet, why (scores), the checks it passed — or that none passed and
+ * what was tried. The edits made to the placed photo are recorded where they are made (the photo
+ * window's composite).
+ */
+export type PhotoDeskRecord =
+  | {
+      outcome: 'placed'
+      candidate_id: string
+      source_url: string
+      image_url?: string
+      outlet?: string
+      scores: { total: number; semantic: number; entity: number; same_event: boolean }
+      checks: Record<string, unknown>
+      checks_passed: PhotoDeskCheck[]
+      /** The operator's own photo: its checks are recorded, never used against it. */
+      operator_supplied?: true
+      failed_checks?: PhotoDeskCheck[]
+      /** Another candidate was the same photo (dHash) and was kept off the other slides. */
+      duplicates?: string[]
+      subject_repeat_penalty?: true
+    }
+  | {
+      outcome: 'no_photo_passed'
+      considered: number
+      rejected: Array<{ candidate_id: string; source_url?: string; failed: PhotoDeskCheck[] }>
+    }
+
+const ALL_CHECKS: PhotoDeskCheck[] = ['measured', 'size', 'sharpness', 'editorial_photo', 'watermark', 'unsafe', 'paid_stock', 'relevance', 'right_person']
+
+/**
+ * Check one (slide, candidate) pair. Pure: measurements and the matcher's reading come in; the
+ * verdict and the numbers behind it come out, for the slide's record.
+ */
+export function checkPhotoForSlide(params: {
+  slidePosition: number
+  candidate: Pick<CarouselImageCandidate, 'id' | 'imageUrl' | 'sourceUrl'> & { pageText?: string }
+  score: Pick<CarouselSlideImageScore, 'totalScore' | 'entityMatch'>
+  analysis: Pick<CarouselImageAnalysis, 'editorialPhoto' | 'watermarked' | 'entities' | 'depictsIdentifiablePeople'> & { unsafe?: boolean } | undefined
+  measurement: CandidatePhotoMeasurement | undefined
+  /** The slide's window in slide pixels; absent for a slide with no measured picture box. */
+  window?: { width: number; height: number }
+  requirement: Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities'> | undefined
+  minScore: number
+  operatorSupplied?: boolean
+}): PhotoDeskPairVerdict {
+  const failed: PhotoDeskCheck[] = []
+  const checks: Record<string, unknown> = {}
+  const m = params.measurement
+  if (!m) {
+    failed.push('measured')
+    checks.measured = false
+  } else {
+    const window = params.window ?? m.window
+    const size = photoFitsWindow(m, window)
+    checks.size = { width: m.width, height: m.height, window, cover_scale: size.coverScale, pass: size.pass, ...(size.reason ? { reason: size.reason } : {}) }
+    if (!size.pass) failed.push('size')
+    // Measured at THIS slide's window size when the desk measured it there (else the largest window).
+    const sharpness = m.sharpnessByWindow?.[photoWindowKey(window)] ?? m.sharpness
+    const sharp = sharpness >= PHOTO_DESK_MIN_SHARPNESS
+    checks.sharpness = { score: sharpness, threshold: PHOTO_DESK_MIN_SHARPNESS, pass: sharp, window: photoWindowKey(window) }
+    if (!sharp) failed.push('sharpness')
+  }
+  const editorial = params.analysis?.editorialPhoto !== false
+  checks.editorial_photo = editorial
+  if (!editorial) failed.push('editorial_photo')
+  const watermarked = params.analysis?.watermarked === true
+  checks.watermark = !watermarked
+  if (watermarked) failed.push('watermark')
+  const unsafe = params.analysis?.unsafe === true
+  checks.unsafe = unsafe
+  if (unsafe) failed.push('unsafe')
+  const stock = isPaidStockUrl(params.candidate.imageUrl) || isPaidStockUrl(params.candidate.sourceUrl)
+  checks.paid_stock = stock
+  if (stock) failed.push('paid_stock')
+  const relevant = params.score.totalScore >= params.minScore
+  checks.relevance = { score: params.score.totalScore, threshold: params.minScore, pass: relevant }
+  if (!relevant) failed.push('relevance')
+  const person = rightPersonCheck({
+    requirement: params.requirement,
+    analysis: params.analysis,
+    entityMatch: params.score.entityMatch,
+    pageText: params.candidate.pageText,
+    operatorSupplied: params.operatorSupplied,
+  })
+  checks.right_person = person.code
+  if (!person.pass) failed.push('right_person')
+  // The operator vouched for their own photo: its checks are recorded, never used to drop it.
+  const pass = params.operatorSupplied ? true : failed.length === 0
+  return { slidePosition: params.slidePosition, candidateId: params.candidate.id, pass, failed, checks }
+}
+
+/**
+ * The soft subject-repetition penalty (the Toyota deck: one building on four slides). After an
+ * assignment, every slide beyond the first {@link PHOTO_DESK_MAX_SAME_SUBJECT} (by score) that shows
+ * one subject is named with that subject; `applySubjectRepeatPenalty` then marks down every photo of
+ * that subject on those slides, so a re-run prefers another photo where one scores close — and keeps
+ * the same one where nothing else comes close. Empty when nothing repeats too often.
+ */
+export function subjectRepeatPenalties(params: {
+  assignments: Array<{ slidePosition: number; candidateId: string; totalScore: number }>
+  subjectOf: (candidateId: string) => string | undefined
+}): Map<number, string> {
+  const bySubject = new Map<string, Array<{ slidePosition: number; totalScore: number }>>()
+  for (const assignment of params.assignments) {
+    const subject = params.subjectOf(assignment.candidateId)
+    if (!subject) continue
+    bySubject.set(subject, [...(bySubject.get(subject) ?? []), assignment])
+  }
+  const penalised = new Map<number, string>()
+  for (const [subject, rows] of bySubject) {
+    if (rows.length <= PHOTO_DESK_MAX_SAME_SUBJECT) continue
+    rows.sort((a, b) => b.totalScore - a.totalScore)
+    for (const row of rows.slice(PHOTO_DESK_MAX_SAME_SUBJECT)) penalised.set(row.slidePosition, subject)
+  }
+  return penalised
+}
+
+/** The scores with {@link PHOTO_DESK_SUBJECT_REPEAT_PENALTY} taken off each penalised (slide, subject) pair. */
+export function applySubjectRepeatPenalty<S extends { slidePosition: number; candidateId: string; totalScore: number }>(
+  scores: S[],
+  penalties: Map<number, string>,
+  subjectOf: (candidateId: string) => string | undefined,
+): S[] {
+  if (penalties.size === 0) return scores
+  return scores.map((score) => penalties.get(score.slidePosition) !== undefined
+    && penalties.get(score.slidePosition) === subjectOf(score.candidateId)
+    ? { ...score, totalScore: Number(Math.max(0, score.totalScore - PHOTO_DESK_SUBJECT_REPEAT_PENALTY).toFixed(4)) }
+    : score)
+}
+
+/** The desk's record for a photo it placed (or the operator placed): source, why, and the checks. */
+export function placedPhotoRecord(params: {
+  assignment: Pick<CarouselImageAssignment, 'candidateId' | 'totalScore' | 'semanticRelevance' | 'entityMatch' | 'sameEvent'>
+  candidate: Pick<CarouselImageCandidate, 'sourceUrl' | 'imageUrl' | 'outlet'>
+  verdict: PhotoDeskPairVerdict | undefined
+  operatorSupplied?: boolean
+  duplicates?: string[]
+  subjectRepeatPenalty?: boolean
+}): PhotoDeskRecord {
+  const { assignment, candidate, verdict } = params
+  return {
+    outcome: 'placed',
+    candidate_id: assignment.candidateId,
+    source_url: candidate.sourceUrl,
+    image_url: candidate.imageUrl,
+    ...(candidate.outlet ? { outlet: candidate.outlet } : {}),
+    scores: {
+      total: assignment.totalScore,
+      semantic: assignment.semanticRelevance,
+      entity: assignment.entityMatch,
+      same_event: assignment.sameEvent,
+    },
+    checks: verdict?.checks ?? {},
+    checks_passed: ALL_CHECKS.filter((check) => !verdict?.failed.includes(check)),
+    ...(params.operatorSupplied ? { operator_supplied: true as const } : {}),
+    ...(verdict?.failed.length ? { failed_checks: verdict.failed } : {}),
+    ...(params.duplicates?.length ? { duplicates: params.duplicates } : {}),
+    ...(params.subjectRepeatPenalty ? { subject_repeat_penalty: true as const } : {}),
+  }
+}
+
+// ───────────────────────────── running the desk ─────────────────────────────
+
+/**
+ * The most candidates the desk scores (cited + web + Commons): the shared candidate budget of 10 the
+ * assignment's bitmask search is sized for (`assignCarouselImages`). The operator's and the cited
+ * sources' photos are never cut by it; the web search only looks for the slides they leave uncovered.
+ */
+export const PHOTO_DESK_MAX_CANDIDATES = 10
+
+export interface MeasuredCandidate {
+  bytes: Buffer
+  measurement: CandidatePhotoMeasurement
+}
+
+/**
+ * Download and measure every candidate once (size, dHash, sharpness at the deck's largest window),
+ * `concurrency` at a time. A candidate that cannot be fetched or decoded is simply absent: the desk
+ * then refuses it (`measured`). The bytes are kept so the chosen photo is not downloaded again.
+ */
+export async function measurePhotoDeskCandidates(params: {
+  candidates: Array<Pick<CarouselImageCandidate, 'id' | 'imageUrl'>>
+  fetchBytes: (candidate: Pick<CarouselImageCandidate, 'id' | 'imageUrl'>) => Promise<Buffer | null>
+  window: { width: number; height: number }
+  /** Every other window size of the deck: sharpness is measured at each (review, 1 Oct). */
+  windows?: Array<{ width: number; height: number }>
+  concurrency?: number
+}): Promise<Map<string, MeasuredCandidate>> {
+  const out = new Map<string, MeasuredCandidate>()
+  let cursor = 0
+  const worker = async () => {
+    while (cursor < params.candidates.length) {
+      const candidate = params.candidates[cursor++]
+      try {
+        const bytes = await params.fetchBytes(candidate)
+        if (!bytes) continue
+        out.set(candidate.id, { bytes, measurement: await measureCandidatePhoto(bytes, params.window, params.windows) })
+      } catch {
+        // Unreadable: absent, and refused as unmeasured.
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(params.concurrency ?? 6, params.candidates.length) }, worker))
+  return out
+}
+
+/**
+ * The desk's assignment: every eligible (slide, photo) pair the matcher and the subject gate let
+ * through is checked (`checkPhotoForSlide`); the pairs that pass are assigned one-to-one with
+ * near-duplicate photos counted as one; then, when one subject would fill more than
+ * {@link PHOTO_DESK_MAX_SAME_SUBJECT} slides, its extra pairs are marked down and the assignment
+ * runs once more. Returns the assignments and a record per picture slide.
+ */
+export function assignWithPhotoDesk(params: {
+  slides: CarouselImageMatchSlide[]
+  candidates: Array<CarouselImageCandidate & { pageText?: string }>
+  /** The pairs the matcher's gates (and the photo policy) admitted. */
+  eligible: CarouselSlideImageScore[]
+  analyses: Array<CarouselImageAnalysis>
+  measurements: Map<string, CandidatePhotoMeasurement>
+  windowFor: (position: number) => { width: number; height: number } | undefined
+  requirements: CarouselSubjectRequirement[]
+  minScore: number
+  /** Candidates the operator supplied: recorded, never refused. */
+  isOperatorCandidate?: (candidate: CarouselImageCandidate) => boolean
+}): {
+  assignments: CarouselImageAssignment[]
+  verdicts: PhotoDeskPairVerdict[]
+  duplicates: Map<string, string>
+  penalised: Map<number, string>
+  records: Map<number, PhotoDeskRecord>
+} {
+  const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
+  const analysisById = new Map(params.analyses.map((analysis) => [analysis.candidateId, analysis]))
+  const requirementByPosition = new Map(params.requirements.map((requirement) => [requirement.position, requirement]))
+  const verdicts = params.eligible.map((score) => {
+    const candidate = candidateById.get(score.candidateId)
+    return checkPhotoForSlide({
+      slidePosition: score.slidePosition,
+      candidate: candidate ?? { id: score.candidateId, imageUrl: '', sourceUrl: '' },
+      score,
+      analysis: analysisById.get(score.candidateId),
+      measurement: params.measurements.get(score.candidateId),
+      window: params.windowFor(score.slidePosition),
+      requirement: requirementByPosition.get(score.slidePosition),
+      minScore: params.minScore,
+      operatorSupplied: candidate ? params.isOperatorCandidate?.(candidate) === true : false,
+    })
+  })
+  const verdictByPair = new Map(verdicts.map((verdict) => [`${verdict.slidePosition}:${verdict.candidateId}`, verdict]))
+  const passing = params.eligible.filter((score) => verdictByPair.get(`${score.slidePosition}:${score.candidateId}`)?.pass)
+  const duplicates = duplicatePhotoGroups(params.candidates.map((candidate) => ({ id: candidate.id, dhash: params.measurements.get(candidate.id)?.dhash })))
+  const subjectOf = (candidateId: string) => photoSubjectKey(analysisById.get(candidateId))
+  let assignments = assignCarouselImages(params.slides, params.candidates, passing, params.minScore, duplicates)
+  const penalised = subjectRepeatPenalties({ assignments, subjectOf })
+  if (penalised.size > 0) {
+    // Soft: every pair here already passed the bar on its own merits, so the re-run takes them all
+    // (threshold 0) and the penalty only reorders preference — it never drops a slide's sole
+    // passing photo below the bar (review, 1 Oct).
+    assignments = assignCarouselImages(params.slides, params.candidates, applySubjectRepeatPenalty(passing, penalised, subjectOf), 0, duplicates)
+      // The penalty only steers the choice; the recorded score is the matcher's own.
+      .map((assignment) => {
+        const original = passing.find((score) => score.slidePosition === assignment.slidePosition && score.candidateId === assignment.candidateId)
+        return original ? { ...assignment, totalScore: original.totalScore } : assignment
+      })
+  }
+  const records = new Map<number, PhotoDeskRecord>()
+  for (const assignment of assignments) {
+    const candidate = candidateById.get(assignment.candidateId) ?? assignment.candidate
+    const twins = [...duplicates.entries()]
+      .filter(([id, canonical]) => id !== assignment.candidateId && canonical === (duplicates.get(assignment.candidateId) ?? assignment.candidateId))
+      .map(([id]) => id)
+    records.set(assignment.slidePosition, placedPhotoRecord({
+      assignment,
+      candidate,
+      verdict: verdictByPair.get(`${assignment.slidePosition}:${assignment.candidateId}`),
+      operatorSupplied: params.isOperatorCandidate?.(candidate) === true,
+      duplicates: twins,
+      // A slide with no penalty is never "penalised" because its photo has no subject either.
+      subjectRepeatPenalty: penalised.has(assignment.slidePosition)
+        && penalised.get(assignment.slidePosition) === subjectOf(assignment.candidateId),
+    }))
+  }
+  for (const slide of params.slides) {
+    if (records.has(slide.position)) continue
+    const rejected = verdicts
+      .filter((verdict) => verdict.slidePosition === slide.position && !verdict.pass)
+      .slice(0, 4)
+      .map((verdict) => ({ candidate_id: verdict.candidateId, source_url: candidateById.get(verdict.candidateId)?.sourceUrl, failed: verdict.failed }))
+    records.set(slide.position, {
+      outcome: 'no_photo_passed',
+      considered: verdicts.filter((verdict) => verdict.slidePosition === slide.position).length,
+      rejected,
+    })
+  }
+  return { assignments, verdicts, duplicates, penalised, records }
+}

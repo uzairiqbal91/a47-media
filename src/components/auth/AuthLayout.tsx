@@ -1,6 +1,8 @@
 import Image from 'next/image'
 import Link from 'next/link'
 import { AuthMosaic } from './AuthMosaic'
+import { useNewDirection } from '@/lib/dashboard/new-direction-context'
+import { NewDirectionAuthLayout } from './NewDirectionAuthLayout'
 
 interface AuthLayoutProps {
   children: React.ReactNode
@@ -12,6 +14,8 @@ export function AuthLayout({
   children,
   tagline,
 }: AuthLayoutProps) {
+  const newDirection = useNewDirection()
+  if (newDirection) return <NewDirectionAuthLayout tagline={tagline}>{children}</NewDirectionAuthLayout>
   return (
     <div className="theme-creator flex min-h-screen bg-background">
       <AuthMosaic />

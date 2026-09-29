@@ -10,6 +10,9 @@ import {
   carouselContentStagePlan,
   CAROUSEL_AI_MAX_CONCURRENCY,
   CAROUSEL_AI_PAINT_CONCURRENCY,
+  CAROUSEL_DECK_ANCHOR_ENABLED,
+  carouselDeckAnchorPlan,
+  carouselAiSlideBudgetMs,
 } from '@/lib/content/carousel-ai-models'
 import { FALLBACK_RUNG_RESERVE_MS, GRAPHIC_MODEL_SELECTED_CEILING_MS, namedFallbackReserveMs } from '@/lib/ai/graphic-ladder-limits'
 import { RENDER_CAROUSEL_LEASE_SECONDS } from '@/lib/agent/effects/render-carousel-lease'
@@ -247,5 +250,84 @@ describe('carousel AI per-slide budgets', () => {
     // ONE table: the plan and the ladder both read `GRAPHIC_MODEL_SELECTED_CEILING_MS`.
     expect(carouselAiPerSlideBudgetMs(1, 'nano-banana-pro')).toBe(GRAPHIC_MODEL_SELECTED_CEILING_MS['nano-banana-pro'])
     expect(GRAPHIC_MODEL_SELECTED_CEILING_MS['nano-banana-pro']).toBe(180_000)
+  })
+})
+
+describe('ENG-889 — the deck anchor plan', () => {
+  const NOW = 1_000_000
+
+  it('is on by default for a raw deck; with no deadline the provider window bounds the wait', () => {
+    expect(CAROUSEL_DECK_ANCHOR_ENABLED).toBe(true)
+    // Five slides, no deadline: 180 s a slide, the four after the cover one wave on seven workers.
+    const five = carouselAiSlidePlan(5, 'gpt-image-2')
+    expect(five.budgetMs).toBe(180_000)
+    expect(carouselDeckAnchorPlan({ referenceMode: 'raw', slideCount: 5, slideBudgetMs: five.budgetMs }))
+      .toEqual({ use: true, waitMs: 60_000, spareMs: 60_000 })
+    // Nine slides, no deadline: 120 s a slide and two waves after the cover fill the 240 s window —
+    // no wait fits, so the deck paints at once rather than run past the window it was sized to.
+    const nine = carouselAiSlidePlan(9, 'gpt-image-2')
+    expect(nine.budgetMs).toBe(120_000)
+    expect(carouselDeckAnchorPlan({ referenceMode: 'raw', slideCount: 9, slideBudgetMs: nine.budgetMs }))
+      .toEqual({ use: false, reason: 'no_time_to_wait' })
+  })
+
+  it.each([9, 10])('a %i-slide deck: slides 2..n are two waves on the SEVEN workers the cover leaves, each at its whole budget', (slideCount) => {
+    // Two waves of a 240 s window, 120 s a slide.
+    const plan = carouselAiSlidePlan(slideCount, 'gpt-image-2', { windowMs: 240_000 })
+    expect(plan).toEqual({ budgetMs: 120_000, fallbackModels: [] })
+    const anchor = (deadlineMs: number) => carouselDeckAnchorPlan({
+      referenceMode: 'raw', slideCount, slideBudgetMs: plan.budgetMs, deadlineAt: NOW + deadlineMs, now: NOW,
+    })
+    // 8 or 9 slides after the cover on 7 workers: two waves, 240 s owed. 360 s left is 300 s above
+    // the route's 60 s headroom: 60 s to spare, and the wait is bound by it.
+    expect(anchor(360_000)).toEqual({ use: true, waitMs: 60_000, spareMs: 60_000 })
+    // 340 s: 280 s above headroom, 240 s owed — a 40 s wait.
+    expect(anchor(340_000)).toEqual({ use: true, waitMs: 40_000, spareMs: 40_000 })
+    // 300 s: nothing to spare. (Counted on all eight workers, a 9-slide deck's eight later slides were
+    // one wave and this deadline "had" a full minute — the wait its second wave then paid for.)
+    expect(anchor(300_000)).toEqual({ use: false, reason: 'no_time_to_wait' })
+  })
+
+  it('a plan with a fallback keeps its reserve on top of the primary: the wait is sized on the whole budget', () => {
+    // Eight GPT slides with a named fallback: 180 s primary + 45 s reserve; the seven after the cover, one wave.
+    const plan = carouselAiSlidePlan(8, 'gpt-image-2', { windowMs: 240_000 })
+    expect(plan.budgetMs).toBe(225_000)
+    expect(carouselDeckAnchorPlan({ referenceMode: 'raw', slideCount: 8, slideBudgetMs: plan.budgetMs, deadlineAt: NOW + 300_000, now: NOW }))
+      .toEqual({ use: false, reason: 'no_time_to_wait' })
+    expect(carouselDeckAnchorPlan({ referenceMode: 'raw', slideCount: 8, slideBudgetMs: plan.budgetMs, deadlineAt: NOW + 345_000, now: NOW }))
+      .toEqual({ use: true, waitMs: 60_000, spareMs: 60_000 })
+  })
+
+  it('waits as long as the cover itself may take (its word repaint included), never past what the deadline spares', () => {
+    const plan = carouselAiSlidePlan(8, 'gpt-image-2', { windowMs: 240_000 })
+    expect(plan.budgetMs).toBe(225_000)
+    const anchor = (deadlineMs: number, startedMs = 0) => carouselDeckAnchorPlan({
+      referenceMode: 'raw', slideCount: 8, slideBudgetMs: plan.budgetMs, deadlineAt: NOW + deadlineMs, now: NOW + startedMs,
+    })
+    // 375 s: 315 s above headroom, 225 s owed — the wait is the 90 s spare.
+    expect(anchor(375_000)).toEqual({ use: true, waitMs: 90_000, spareMs: 90_000 })
+    // A render effect's lease (600 s) at the painter's start: the cover's whole budget, 225 s (a
+    // cover needing its repaint, ~85 s, is well inside it; the cover settles the wait when decided).
+    expect(anchor(600_000)).toEqual({ use: true, waitMs: 225_000, spareMs: 315_000 })
+    // The same lease after a content stage that took 270 s: 45 s spare — recorded, and the wait.
+    expect(anchor(600_000, 270_000)).toEqual({ use: true, waitMs: 45_000, spareMs: 45_000 })
+  })
+
+  it('is off when switched off, in structured mode, and on a one-slide piece', () => {
+    expect(carouselDeckAnchorPlan({ enabled: false, referenceMode: 'raw', slideCount: 5, slideBudgetMs: 225_000 })).toEqual({ use: false, reason: 'disabled' })
+    expect(carouselDeckAnchorPlan({ referenceMode: 'structured', slideCount: 5, slideBudgetMs: 225_000 })).toEqual({ use: false, reason: 'structured_mode' })
+    expect(carouselDeckAnchorPlan({ referenceMode: 'raw', slideCount: 1, slideBudgetMs: 225_000 })).toEqual({ use: false, reason: 'single_slide' })
+  })
+})
+
+describe('ENG-889 — what a slide starting now may spend', () => {
+  const NOW = 1_000_000
+
+  it('its plan budget, never past the deadline\'s route headroom; with no deadline, the plan budget', () => {
+    expect(carouselAiSlideBudgetMs({ planBudgetMs: 120_000 })).toBe(120_000)
+    expect(carouselAiSlideBudgetMs({ planBudgetMs: 120_000, deadlineAt: NOW + 400_000, now: NOW })).toBe(120_000)
+    // A worker's later slide with 110 s to its deadline: 50 s above the route headroom.
+    expect(carouselAiSlideBudgetMs({ planBudgetMs: 120_000, deadlineAt: NOW + 110_000, now: NOW })).toBe(50_000)
+    expect(carouselAiSlideBudgetMs({ planBudgetMs: 120_000, deadlineAt: NOW + 30_000, now: NOW })).toBe(0)
   })
 })

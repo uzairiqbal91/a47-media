@@ -52,10 +52,10 @@ describe('the intent field', () => {
     expect(isCarouselPhotoPolicy('faces')).toBe(false)
   })
 
-  it('a real-photos ask renders on the layered path; no ask keeps the AI whole-slide default', () => {
+  it('ENG-891 — a real-photos ask is painted (photo windows), like every other carousel', () => {
     expect(carouselRenderMethodForPhotoPolicy(undefined)).toBe('ai_reference')
-    expect(carouselRenderMethodForPhotoPolicy('real_photos')).toBe('html_css')
-    expect(carouselRenderMethodForPhotoPolicy('real_photos_with_people')).toBe('html_css')
+    expect(carouselRenderMethodForPhotoPolicy('real_photos')).toBe('ai_reference')
+    expect(carouselRenderMethodForPhotoPolicy('real_photos_with_people')).toBe('ai_reference')
   })
 
   it('ENG-761 — illustrations only is a valid ask, keeps the painted default, and is not a photo-placing policy', () => {
@@ -137,9 +137,9 @@ describe('ENG-856 — "no illustrations" on the intent', () => {
     expect(read({ modality: 'carousel', photoPolicy: 'illustrations_only', noIllustrations: true })?.noIllustrations).toBeUndefined()
     expect(read({ modality: 'carousel', photoPolicy: 'real_photos', noIllustrations: 'true' })?.noIllustrations).toBeUndefined()
     expect(read({ modality: 'image', photoPolicy: 'real_photos', noIllustrations: true })?.noIllustrations).toBeUndefined()
-    // A no-illustrations deck places photos, so it renders on the layered path.
+    // ENG-891 — a no-illustrations deck places photos, in painted photo windows.
     expect(carouselRenderMethodForPhotoPolicy(resolveCarouselPhotoAsk({ photoPolicy: undefined, noIllustrations: true }).photoPolicy))
-      .toBe('html_css')
+      .toBe('ai_reference')
   })
 })
 
@@ -211,6 +211,20 @@ describe('relaxGateForPhotoPolicy (matcher ran, gate refused — staging f61c81f
   const reqs = [requirement(2, 'specific_event'), requirement(3, 'named_person'), requirement(4, 'generic')]
   const slides3 = [{ position: 2, headline: 'Event' }, { position: 3, headline: 'The CEO' }, { position: 4, headline: 'Market' }]
 
+  it('ENG-891 — with the photo desk\'s near-duplicate groups, one photo on two outlets\' pages goes on one slide only (review, 1 Oct)', () => {
+    const twinMatch = {
+      scores: [score(2, 'verified-source-image-1', 0.9), score(4, 'verified-source-image-2', 0.9)],
+      gateResults: [gate(2, 'verified-source-image-1', 'generic', true, []), gate(4, 'verified-source-image-2', 'generic', true, [])],
+    }
+    const generic = [requirement(2, 'generic'), requirement(4, 'generic')]
+    const slides = [{ position: 2, headline: 'a' }, { position: 4, headline: 'b' }]
+    const apart = relaxGateForPhotoPolicy({ match: twinMatch as never, slides, candidates, requirements: generic, policy: 'real_photos' })
+    expect(apart).toHaveLength(2)
+    const sameAs = new Map([['verified-source-image-1', 'verified-source-image-1'], ['verified-source-image-2', 'verified-source-image-1']])
+    const once = relaxGateForPhotoPolicy({ match: twinMatch as never, slides, candidates, requirements: generic, policy: 'real_photos', sameAs })
+    expect(once).toHaveLength(1)
+  })
+
   it('real_photos admits an unconfirmed-event photo, never a person, never the wrong named person', () => {
     const out = relaxGateForPhotoPolicy({ match: match as never, slides: slides3, candidates, requirements: reqs, policy: 'real_photos' })
     expect(out.map((a) => [a.slidePosition, a.candidateId])).toEqual([[2, 'verified-source-image-1']])
@@ -243,13 +257,13 @@ describe('ENG-757 B — the operator\'s own photos (slide_photos)', () => {
   const score = (slidePosition: number, candidateId: string, totalScore: number) =>
     ({ slidePosition, candidateId, semanticRelevance: totalScore, entityMatch: 0, sameEvent: false, totalScore, rationale: '', reasonCodes: [] })
 
-  it('the intent carries them, carousel-only, bounded, and forces the layered path', () => {
+  it('the intent carries them, carousel-only, bounded, and they are painted into photo windows (ENG-891)', () => {
     const base = { description: 'a deck', operatorPhotos: ['agent-chat-attachments/ws/one.jpg', '  ', 7, 'brand-kit-assets/ws/two.png'] }
     expect(readFormatIntent({ format_intent: { ...base, modality: 'carousel' } })?.operatorPhotos)
       .toEqual(['agent-chat-attachments/ws/one.jpg', 'brand-kit-assets/ws/two.png'])
     expect(readFormatIntent({ format_intent: { ...base, modality: 'image' } })?.operatorPhotos).toBeUndefined()
     expect(readFormatIntent({ format_intent: { description: 'a deck', modality: 'carousel', operatorPhotos: [] } })?.operatorPhotos).toBeUndefined()
-    expect(carouselRenderMethodForPhotoPolicy(undefined, true)).toBe('html_css')
+    expect(carouselRenderMethodForPhotoPolicy(undefined, true)).toBe('ai_reference')
     expect(carouselRenderMethodForPhotoPolicy(undefined, false)).toBe('ai_reference')
   })
 

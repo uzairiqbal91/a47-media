@@ -63,6 +63,31 @@ describe('ENG-845 — webPhotoCreditLines reads the server-owned render record',
     expect(webPhotoCreditLines(copy)).toEqual(['Photo: petronas.com'])
   })
 
+  it('ENG-891 — a slide redrawn from a web-found photo is credited as an illustration based on it', () => {
+    const redrawn = (position: number, credit: string, sourceUrl: string, web = true) => paintedSlide(position, {
+      asset_type: 'ai_fallback',
+      image_register: 'illustration',
+      reason_code: 'photo_redrawn_in_style',
+      reason_codes: ['photo_redrawn_in_style'],
+      redraw_source: { source_url: sourceUrl, credit, ...(web ? { web_photo: true } : {}) },
+    })
+    const copy = carousel([
+      redrawn(2, 'Photo: Rob Dammers / Wikimedia Commons, CC BY 2.0', 'https://commons.wikimedia.org/wiki/File:X.jpg'),
+      paintedSlide(1, { asset_type: 'real_photo', reason_code: 'web_search_relevant_image', source_url: 'https://gulfnews.com/a', credit: 'Photo: gulfnews.com', reason_codes: ['web_photo_placed'] }),
+      redrawn(3, 'Photo: gulfnews.com', 'https://gulfnews.com/b'),
+      // A cited source's photo, redrawn, is credited too (review, 1 Oct): any redrawing names its source.
+      redrawn(4, 'Gulf News', 'https://gulfnews.com/c', false),
+    ])
+    expect(webPhotoCreditLines(copy)).toEqual([
+      'Photo: gulfnews.com',
+      'Illustration based on a photo by Rob Dammers / Wikimedia Commons, CC BY 2.0',
+      'Illustration based on a photo from gulfnews.com',
+      'Illustration based on a photo from Gulf News',
+    ])
+    const r = applyCaptionSources({ content_class: 'creative', carousel_copy: copy }, 'Caption.', 'instagram')
+    expect(r.caption).toBe('Caption.\n\nPhoto: gulfnews.com\nIllustration based on a photo by Rob Dammers / Wikimedia Commons, CC BY 2.0\nIllustration based on a photo from gulfnews.com\nIllustration based on a photo from Gulf News')
+  })
+
   it('a record written before the credit was stored falls back to the photo page host', () => {
     expect(webPhotoCreditLines(carousel([webLayered(1, undefined, 'https://www.pulse.co.ke/p/1')]))).toEqual(['Photo: pulse.co.ke'])
     expect(webPhotoCreditLines(carousel([

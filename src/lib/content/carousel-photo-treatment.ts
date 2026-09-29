@@ -12,6 +12,12 @@ import sharp from 'sharp'
 export type CarouselPhotoTreatment =
   | { type: 'none'; confidence: number }
   | { type: 'duotone'; shadow: string; highlight: string; hue: number; confidence: number }
+  // ENG-891 — a black-and-white photo spot (Archive Editorial). Only measured when asked for.
+  | { type: 'monochrome'; confidence: number }
+
+/** ENG-891 — at most this share of saturated pixels, and this mean saturation, reads as black and white. */
+const MONOCHROME_SATURATED_SHARE = 0.03
+const MONOCHROME_MEAN_SATURATION = 0.08
 
 const SAMPLE_WIDTH = 96
 const SATURATION_FLOOR = 0.22
@@ -47,6 +53,8 @@ function hueDistance(a: number, b: number): number {
 export async function measurePhotoTreatment(
   reference: Buffer,
   mediaBox: { x: number; y: number; width: number; height: number } = { x: 0, y: 0, width: 1, height: 1 },
+  /** ENG-891 — also report a black-and-white photo spot (the photo window's treatment). */
+  options: { monochrome?: boolean } = {},
 ): Promise<CarouselPhotoTreatment> {
   const meta = await sharp(reference).metadata()
   if (!meta.width || !meta.height) return { type: 'none', confidence: 0 }
@@ -68,6 +76,12 @@ export async function measurePhotoTreatment(
   if (pixels.length === 0) return { type: 'none', confidence: 0 }
   const saturated = pixels.filter((p) => p.s >= SATURATION_FLOOR && p.l > 0.06 && p.l < 0.94)
   const saturatedShare = saturated.length / pixels.length
+  if (options.monochrome && saturatedShare <= MONOCHROME_SATURATED_SHARE) {
+    const meanSaturation = pixels.reduce((sum, p) => sum + p.s, 0) / pixels.length
+    if (meanSaturation <= MONOCHROME_MEAN_SATURATION) {
+      return { type: 'monochrome', confidence: Math.round((1 - meanSaturation / MONOCHROME_MEAN_SATURATION) * 100) / 100 }
+    }
+  }
   if (saturatedShare < SATURATED_SHARE_FLOOR) return { type: 'none', confidence: 1 - saturatedShare }
   // Circular mean hue of the saturated pixels, then the share within one band of it.
   let sx = 0, sy = 0
@@ -117,6 +131,8 @@ function parseHex(value: string): [number, number, number] {
 
 /** Map a photo's luminance onto the shadow→highlight ramp. A `none` treatment returns the photo untouched. */
 export async function applyPhotoTreatment(photo: Buffer, treatment: CarouselPhotoTreatment): Promise<Buffer> {
+  // ENG-891 — black and white: the photo's own luminance, nothing else changed.
+  if (treatment.type === 'monochrome') return sharp(photo).rotate().greyscale().toColourspace('srgb').png().toBuffer()
   if (treatment.type !== 'duotone') return photo
   const { data, info } = await sharp(photo).greyscale().removeAlpha().raw().toBuffer({ resolveWithObject: true })
   const shadow = parseHex(treatment.shadow)

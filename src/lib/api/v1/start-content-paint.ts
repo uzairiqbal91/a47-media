@@ -136,7 +136,7 @@ export async function handleV1ContentPaintStart(
         log(400)
         return invalidRequest()
       }
-      const response = await startSlide(supabase, loaded.target, parsed.data.slideIndex)
+      const response = await startSlide(supabase, loaded.target, parsed.data.slideIndex, args.maxDurationSeconds)
       log(response.status)
       return response
     }
@@ -305,8 +305,12 @@ async function startSlide(
   supabase: ServiceClient,
   target: PaintTarget,
   slideIndex: number,
+  maxDurationSeconds: number,
 ): Promise<NextResponse> {
-  const result = await renderHtmlCarouselForRun(target.runId, supabase, target.workspaceId)
+  // ENG-890 review round 3, finding 9 — no copy rewrite starts too close to the route's own end.
+  const result = await renderHtmlCarouselForRun(target.runId, supabase, target.workspaceId, {
+    deadlineAt: Date.now() + maxDurationSeconds * 1_000,
+  })
   if (result.qa && result.qaSnapshot) {
     await recordCarouselRenderEvent({
       client: supabase,

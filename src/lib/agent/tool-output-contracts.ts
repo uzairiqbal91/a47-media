@@ -132,6 +132,13 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     thin_urls: z.array(z.string()).optional(),
     unverified_reason: z.string().optional(),
     unverified_note: z.string().optional(),
+    // ENG-890 follow-up (PR #1247 round 3) — declared HERE and in TOOL_SAFE_OUTPUT_CONTRACTS, or the
+    // model never sees that a background part is missing or that this article replaced another.
+    background_not_researched: z.object({
+      parts: z.array(z.object({ part: z.string(), reason: z.string() })),
+      note: z.string(),
+    }).optional(),
+    replaced_research: z.object({ title: z.string(), note: z.string() }).optional(),
   })),
   search_articles: outputSchema(z.object({
     articles: z.array(z.looseObject({
@@ -198,6 +205,14 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     // carousel QA is available (or a synthetic unknown summary when it is not); either layer alone
     // strips it before the model sees it.
     carouselQa: carouselQaSummarySchema.optional(),
+    // ENG-893 — the piece was made from the operator's own copy, and which of its claims no source
+    // backed. Declared in BOTH layers, like every field here.
+    ownCopy: z.object({
+      claimsFlagged: z.array(z.string().max(200)).max(12),
+      claimsOffSlides: z.array(z.string().max(200)).max(12),
+      claimsNotNamed: z.number().int().min(0).max(10_000),
+      note: z.string().max(2_000),
+    }).optional(),
   })),
   edit_carousel_image: outputSchema(z.object({
     editId: z.string(),
@@ -767,6 +782,11 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     thin_urls: safeOptional(safeArray(safeUrl, 20)),
     unverified_reason: safeOptional(safeStatus),
     unverified_note: safeOptional(safeText),
+    background_not_researched: safeOptional(safeObject({
+      parts: safeArray(safeObject({ part: safeShortText, reason: safeStatus }), 10),
+      note: safeText,
+    })),
+    replaced_research: safeOptional(safeObject({ title: safeShortText, note: safeText })),
   })),
   search_articles: safeOutputContract(safeObject({
     articles: safeArray(safeArticleSummary),
@@ -838,6 +858,13 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
       expectedCount: safeCount,
       reasonCodes: safeArray(safeStatus, 50),
       safeSummary: safeText,
+    })),
+    // ENG-893 — declared HERE as well as in TOOL_OUTPUT_SCHEMAS; one layer alone deletes it.
+    ownCopy: safeOptional(safeObject({
+      claimsFlagged: safeArray(safeString(200), 12),
+      claimsOffSlides: safeArray(safeString(200), 12),
+      claimsNotNamed: safeCount,
+      note: safeString(2_000),
     })),
   })),
   edit_carousel_image: safeOutputContract(safeObject({

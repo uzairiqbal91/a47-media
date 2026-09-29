@@ -440,6 +440,46 @@ export const carouselReferenceLayoutSchema = z.object({
    * never measured for the reference's photo tint: there is no photo there to measure.
    */
   mediaBoxOrigin: z.literal('photo_ask').optional(),
+  /**
+   * ENG-891 — where the reference shows a PHOTOGRAPH (`carousel-photo-spots.ts`): its `media`
+   * components at confidence ≥ 0.75 and ≥ 3.5% of the slide, largest first, with what the reference
+   * sets over each and the edge it fades on. `mediaBox` is not this: it takes the most confident of
+   * media/figure/screenshot/document, which picked Aurum 9 Sep's pie chart and would call Design 13's
+   * line art a picture box. Empty = measured, no photo; absent = compiled before it existed.
+   */
+  photoSpots: z.array(z.object({
+    box: carouselNormalizedBoxSchema,
+    overlayRoles: z.array(z.string().max(32)).max(8).default([]),
+    fade: z.enum(['top', 'bottom']).optional(),
+    /**
+     * Review, round 2 — a dark gradient the reference lays OVER its photo toward the slide's own edge
+     * (copy on the photo), drawn in code: not a fade into a panel. `extent` is the share of the spot's
+     * height it covers from that edge; it reaches `opacity` at the edge, in `color` (black by default).
+     * Review, round 3 — one per edge the photo touches: a full-bleed photo can carry a masthead's
+     * scrim at its top AND a headline's at its foot.
+     */
+    scrims: z.array(z.object({
+      side: z.enum(['top', 'bottom']),
+      extent: z.number().min(0).max(1),
+      opacity: z.number().min(0).max(1),
+      color: z.string().max(16).optional(),
+    })).max(2).optional(),
+    /**
+     * Staging, 29 Sep — the spot as the routed reference's PIXELS showed it, read once per render
+     * before the photo desk sizes its windows (`withPixelReadPhotoSpots`), so the desk measures and the
+     * painter fills the same spot. What the analysis gave, and what the reading changed. Never stored.
+     */
+    pixelReading: z.object({
+      analysedBox: carouselNormalizedBoxSchema,
+      runOn: z.number().min(0).max(1),
+      stoppedAt: z.enum(['flat_panel', 'copy']).optional(),
+      /**
+       * Review, round 3 — the side the pixels measured a fade on. It adds that side to the analysis's
+       * `fade` (or confirms it), never replaces it: a mid-slide spot can fade at its top and its foot.
+       */
+      fade: z.enum(['top', 'bottom']).optional(),
+    }).optional(),
+  })).max(4).optional(),
   headlineSlot: textSlotContractSchema.optional(),
   /** Element-local evidence only. A badge or logo accent must not imply coloured headline text. */
   headlineHighlightMode: z.enum(['accent_text', 'accent_block', 'none']).optional(),
@@ -1956,6 +1996,49 @@ export async function analyzeCarouselStyleReferenceBuffers(
   return compileDetailedReferenceLayouts(measuredProfile, buffers, 'offline-reference')
 }
 
+/**
+ * The brand kit's stored profile when it is ready to use as it is — the fast path of
+ * `resolveCarouselStyleProfile`, which never re-analyses a ready profile. Null when it is not ready.
+ */
+async function cachedCarouselStyleProfileIfReady(
+  visual: Record<string, unknown> | null,
+  selectedIds: string[],
+): Promise<CarouselStyleProfile | null> {
+  const referenceKind = resolveCarouselReferenceKind(visual, selectedIds.length)
+  const referenceAssignments = resolveStyleReferenceAssignments(visual, selectedIds)
+  const rawCached = visual?.carousel_style_profile as Record<string, unknown> | undefined
+  const cached = carouselStyleProfileSchema.safeParse(rawCached)
+  if (
+    !cached.success ||
+    rawCached?.paletteAnalysisVersion !== 2 ||
+    !rawCached?.paletteEvidence ||
+    // v9 fingerprints explicit cover/content/closing assignments and guarantees category fallbacks.
+    rawCached?.layoutAnalysisVersion !== 9
+    || cached.data.referenceKind !== referenceKind
+    || !isCarouselStyleProfileReady(cached.data, selectedIds, referenceAssignments)
+  ) return null
+  // ENG-762 — a profile compiled before the second text slot existed gets it from the analysis
+  // it already stores; no re-scan, nothing written back. Dynamic import: the compiler imports
+  // this module's schema, as `compileDetailedReferenceLayouts` above already handles.
+  const { attachSecondaryBodySlots } = await import('@/lib/content/compile-carousel-reference-layout')
+  // ENG-891 — and its photo spots, the same way.
+  const { attachPhotoSpots } = await import('@/lib/content/carousel-photo-spots')
+  return withWebsitePaletteEvidence(attachPhotoSpots(attachSecondaryBodySlots(cached.data)), visual)
+}
+
+/**
+ * PR #1254 review, round 2 finding 10 — the style profile as the brand kit already stores it, never
+ * analysed here: the storyboard reads the style's shape (does it close on a call to action?) for the
+ * cost of the brand-kit read alone. The house profile when no style is selected; null when a selected
+ * style's stored profile is not ready (the content stage analyses it, as before).
+ */
+export async function readCachedCarouselStyleProfile(identity: BrandIdentity): Promise<CarouselStyleProfile | null> {
+  const visual = identity.visualIdentity as Record<string, unknown> | null
+  const selectedIds: string[] = Array.isArray(visual?.style_reference_asset_ids) ? visual.style_reference_asset_ids : []
+  if (selectedIds.length === 0) return withWebsitePaletteEvidence(DEFAULT_CAROUSEL_STYLE_PROFILE, visual)
+  return cachedCarouselStyleProfileIfReady(visual, selectedIds)
+}
+
 export async function resolveCarouselStyleProfile(
   identity: BrandIdentity,
   serviceClient: SupabaseClient,
@@ -1972,24 +2055,8 @@ export async function resolveCarouselStyleProfile(
   const referenceKind = resolveCarouselReferenceKind(visual, selectedIds.length)
   const referenceAssignments = resolveStyleReferenceAssignments(visual, selectedIds)
 
-  const rawCached = visual?.carousel_style_profile as Record<string, unknown> | undefined
-  const cached = carouselStyleProfileSchema.safeParse(rawCached)
-  if (
-    !options.force &&
-    cached.success &&
-    rawCached?.paletteAnalysisVersion === 2 &&
-    rawCached?.paletteEvidence &&
-    // v9 fingerprints explicit cover/content/closing assignments and guarantees category fallbacks.
-    rawCached?.layoutAnalysisVersion === 9
-    && cached.data.referenceKind === referenceKind
-    && isCarouselStyleProfileReady(cached.data, selectedIds, referenceAssignments)
-  ) {
-    // ENG-762 — a profile compiled before the second text slot existed gets it from the analysis
-    // it already stores; no re-scan, nothing written back. Dynamic import: the compiler imports
-    // this module's schema, as `compileDetailedReferenceLayouts` above already handles.
-    const { attachSecondaryBodySlots } = await import('@/lib/content/compile-carousel-reference-layout')
-    return withWebsitePaletteEvidence(attachSecondaryBodySlots(cached.data), visual)
-  }
+  const cachedReady = options.force ? null : await cachedCarouselStyleProfileIfReady(visual, selectedIds)
+  if (cachedReady) return cachedReady
 
   let profile = DEFAULT_CAROUSEL_STYLE_PROFILE
   let styleVisionSucceeded = false

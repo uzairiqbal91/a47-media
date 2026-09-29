@@ -47,6 +47,15 @@ const persistedTurnStateSchema = z.strictObject({
     // FRESH state on a reject — silently wiping the turn's recorded research outcome. Optional and
     // nullable so a row persisted before this field existed still loads with its outcome intact.
     articleId: z.string().trim().min(1).max(500).nullable().optional(),
+    // ENG-893 — declared HERE in the change that first writes it (see `articleId` above for why an
+    // undeclared key is an outage). Set by `reframe_as_opinion` on confirm; optional so an older row
+    // still loads.
+    opinionReframed: z.boolean().optional(),
+    // ENG-893 — the latest research call's own result (not sticky); written by both producers.
+    latest: z.strictObject({
+      articleId: z.string().trim().min(1).max(500).nullable(),
+      verified: z.boolean(),
+    }).nullable().optional(),
   }),
   // ENG-335 — declared HERE, in the same commit that first writes it, for the reason spelled out on
   // `articleId` above: this schema validates BOTH ends of `agent_tasks.input.turnState`, so an

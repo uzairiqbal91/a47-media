@@ -235,6 +235,26 @@ async function callOpenRouterBase(
   return (await callOpenRouterBaseDetailed(payload, timeout, label, maxRetries, tag)).content
 }
 
+/** The tags already warned about a `maxRetries` below 1 — once per tag, so each caller is named. */
+const warnedZeroAttemptTags = new Set<string>()
+
+/**
+ * `maxRetries` counts ATTEMPTS: the loop sends the request that many times. A value below 1 used to
+ * send nothing and throw "after 0 attempts" before the network — a trap that shipped four times (the
+ * master-lens and guideline-lens coherence passes, the watched-story beat judge, and every ENG-892
+ * learning call), each read by its caller as "the provider was down". It now means one attempt, with
+ * a warning the first time each tag does it. Used by every OpenRouter loop here (chat and image).
+ */
+export function attemptBudget(requested: number, tag?: string | null): number {
+  if (Number.isFinite(requested) && requested >= 1) return Math.floor(requested)
+  const key = tag ?? '(untagged)'
+  if (!warnedZeroAttemptTags.has(key)) {
+    warnedZeroAttemptTags.add(key)
+    console.warn('[openrouter] maxRetries counts attempts; a value below 1 is sent as ONE attempt', { requested, tag: tag ?? null })
+  }
+  return 1
+}
+
 /**
  * The same call, returning the completion WITH its finish_reason (ENG-250 review F6).
  *
@@ -247,9 +267,10 @@ async function callOpenRouterBaseDetailed(
   payload: object,
   timeout: number,
   label: string,
-  maxRetries: number = MAX_RETRIES,
+  requestedAttempts: number = MAX_RETRIES,
   tag?: string | null
 ): Promise<OpenRouterCompletion> {
+  const maxRetries = attemptBudget(requestedAttempts, tag)
   let lastError: Error | null = null
   const requestedModel = typeof (payload as { model?: unknown }).model === 'string'
     ? (payload as { model: string }).model
@@ -1026,7 +1047,8 @@ export async function callOpenRouterImageGen(
   // GPT Image 2 needs longer timeout (high quality can take 60-120s) but fewer retries.
   // 270s leaves ~30s post-success headroom under Vercel's 300s maxDuration for upload + DB write + refund path.
   const timeoutMs = timeoutOverride ?? (isGptImage ? 270_000 : 90_000)   // 270s for GPT Image 2 (observed p99 ~164s), 90s for Gemini
-  const maxRetries = retriesOverride ?? (isGptImage ? 2 : MAX_RETRIES)   // 2 retries for GPT (502s come back fast, worth retrying once)
+  // 2 attempts for GPT (502s come back fast, worth retrying once). A count below 1 is one attempt.
+  const maxRetries = attemptBudget(retriesOverride ?? (isGptImage ? 2 : MAX_RETRIES), options.tag)
 
   let lastError: Error | null = null
   const meterBase = { label: 'image', tag: options.tag ?? null, requestedModel: model }

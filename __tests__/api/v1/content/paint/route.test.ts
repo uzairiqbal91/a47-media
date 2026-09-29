@@ -421,7 +421,8 @@ describe('POST /api/v1/content/:id/render/slides', () => {
       status: 'ready',
       slide_regen: { status: 'ready', variant_id: VARIANT_ID },
     })
-    expect(renderHtmlCarouselForRun).toHaveBeenCalledWith(RUN_ID, expect.anything(), WORKSPACE_ID)
+    // ENG-890 review round 3, finding 9 — the retry hands the render its deadline.
+    expect(renderHtmlCarouselForRun).toHaveBeenCalledWith(RUN_ID, expect.anything(), WORKSPACE_ID, { deadlineAt: expect.any(Number) })
     expect(renderCarouselVariantsForRun).not.toHaveBeenCalled()
   })
 

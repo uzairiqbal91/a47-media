@@ -95,7 +95,10 @@ export function parseOgImage(html: string, baseUrl: string): string | null {
   ]
   for (const p of patterns) {
     const m = html.match(p)
-    const raw = m?.[1]?.trim()
+    // ENG-891 — an attribute value is HTML-escaped: Gulf News, The National and Khaleej Times write
+    // `?w=1200&amp;ar=40%3A21…`, and the undecoded URL downloaded to nothing, so their photos were
+    // all "unusable" (photo-desk run, 29 Sep).
+    const raw = m?.[1]?.trim().replace(/&(?:amp|#0*38|#x0*26);/gi, '&')
     if (!raw) continue
     try {
       const abs = new URL(raw, baseUrl)
@@ -107,12 +110,91 @@ export function parseOgImage(html: string, baseUrl: string): string | null {
   return null
 }
 
+/** Max characters of page text kept per photo (caption, alt text, title, description). */
+const MAX_PAGE_TEXT_CHARS = 1200
+
+/**
+ * A numeric entity's character, or the entity left as written when it is not a character: past
+ * U+10FFFF or a lone surrogate would make `String.fromCodePoint` throw, and the throw lost the page's
+ * og:image for every caller (review, 1 Oct). `&#38;` (the ampersand) is decoded last, with `&amp;`.
+ */
+function codePointOr(entity: string, code: number): string {
+  const valid = Number.isInteger(code) && code >= 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
+  return valid && code !== 38 ? String.fromCodePoint(code) : entity
+}
+
+export function decodeEntities(value: string): string {
+  return value
+    .replace(/&#(\d+);/g, (entity, code: string) => codePointOr(entity, Number(code)))
+    .replace(/&#x([0-9a-f]+);/gi, (entity, code: string) => codePointOr(entity, parseInt(code, 16)))
+    .replace(/&rsquo;|&lsquo;/g, "'").replace(/&rdquo;|&ldquo;/g, '"').replace(/&ndash;|&mdash;/g, '-')
+    .replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ')
+    .replace(/&amp;|&#0*38;|&#x0*26;/gi, '&')
+}
+
+/**
+ * ENG-891 — the words a page puts beside its share photo: the image's alt text (`og:image:alt`,
+ * `twitter:image:alt`), the page title and its description. The photo desk's right-person rule reads
+ * them: a photo of people goes on a slide that names a person only when its own page names them.
+ * Head only, like `parseOgImage` — a `<figcaption>` in the body is not read.
+ */
+export function parsePageText(html: string): string {
+  const head = html.slice(0, HEAD_SCAN_CHARS)
+  // Every <meta> tag's attributes, each value read to ITS OWN closing quote: a `[^"']+` value stopped
+  // at the first apostrophe, so "UAE's President Sheikh Mohamed…" read as "UAE" and the right-person
+  // rule refused correct photos (review, 1 Oct).
+  const metas = Array.from(head.matchAll(/<meta\b[^>]*>/gi), (match) => metaAttributes(match[0]))
+  const metaValue = (keys: string[]): string | undefined => {
+    for (const key of keys) {
+      const found = metas.find((attributes) => (attributes.property ?? attributes.name)?.toLowerCase() === key)
+      const value = found?.content?.trim()
+      if (value) return decodeEntities(value)
+    }
+    return undefined
+  }
+  const titleTag = head.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1]
+  const documentTitle = titleTag ? decodeEntities(titleTag.trim()) : undefined
+  const ogTitle = metaValue(['og:title', 'twitter:title'])
+  // A share title of a word or two ("UAE", a site name) says less than the page's <title>: use that.
+  const title = ogTitle && (ogTitle.split(/\s+/).length >= MIN_TITLE_WORDS || !documentTitle) ? ogTitle : documentTitle ?? ogTitle
+  const values = [
+    metaValue(['og:image:alt']),
+    metaValue(['twitter:image:alt']),
+    title,
+    metaValue(['og:description', 'description', 'twitter:description']),
+  ].filter((value): value is string => Boolean(value))
+  return Array.from(new Set(values.map((value) => value.replace(/\s+/g, ' ').trim())))
+    .filter(Boolean)
+    .join(' — ')
+    .slice(0, MAX_PAGE_TEXT_CHARS)
+}
+
+/** A <meta> tag's attributes, lower-cased names, each quoted value read up to its own quote type. */
+function metaAttributes(tag: string): Record<string, string> {
+  const attributes: Record<string, string> = {}
+  for (const match of tag.matchAll(/([a-zA-Z:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)) {
+    attributes[match[1].toLowerCase()] = match[2] ?? match[3] ?? match[4] ?? ''
+  }
+  return attributes
+}
+
+/** How much of the page is read for its head (the meta tags and <title>). */
+const HEAD_SCAN_CHARS = 200_000
+/** An og:title shorter than this many words is checked against the page's <title>. */
+const MIN_TITLE_WORDS = 3
+
 /**
  * Fetch ONE article page and extract its share photo URL. Best-effort: any failure (bot-block/403,
  * timeout, non-HTML, no tag, SSRF rejection) resolves to null so the cascade moves to the next
  * source. Does not download the image itself — that happens at hero-render time.
  */
 export async function extractSourceImageUrl(pageUrl: string): Promise<string | null> {
+  return (await extractSourcePhoto(pageUrl))?.imageUrl ?? null
+}
+
+/** ENG-891 — {@link extractSourceImageUrl} with the page's words about the photo (`parsePageText`). */
+export async function extractSourcePhoto(pageUrl: string): Promise<{ imageUrl: string; pageText?: string } | null> {
   try {
     const res = await safeFetch(pageUrl, {
       headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html,application/xhtml+xml' },
@@ -142,8 +224,15 @@ export async function extractSourceImageUrl(pageUrl: string): Promise<string | n
     const imageUrl = parseOgImage(html, res.url || pageUrl)
     // Skip a masthead logo / placeholder served as the share image — let the cascade try the next
     // source, which may carry a real photo. Better a genuine picture two sources down than a logo.
-    if (imageUrl && looksLikeLogoUrl(imageUrl)) return null
-    return imageUrl
+    if (!imageUrl || looksLikeLogoUrl(imageUrl)) return null
+    // The page's words are extra: a page whose text cannot be read still gives its photo.
+    let pageText = ''
+    try {
+      pageText = parsePageText(html)
+    } catch {
+      pageText = ''
+    }
+    return pageText ? { imageUrl, pageText } : { imageUrl }
   } catch {
     return null
   }
@@ -182,6 +271,8 @@ export interface ResolvedSourceImage {
   sourceName?: string
   /** Publisher host. Set by visual-search discovery so provenance survives into the audit record. */
   outlet?: string
+  /** ENG-891 — the page's own words about the photo (alt text, title, description); see `parsePageText`. */
+  pageText?: string
 }
 
 /**
@@ -209,13 +300,14 @@ export async function resolveSourceImageUrls(
     sources.map(async (source, index) => {
       if (!source?.url) return null
       const prefetched = options.reusePrefetched ? await readPrefetchedSourcePhoto(source.url) : undefined
-      const imageUrl = prefetched !== undefined ? prefetched : await usableSourcePhotoUrl(source.url)
-      if (!imageUrl) return null
+      const photo = prefetched !== undefined ? prefetched : await usableSourcePhoto(source.url)
+      if (!photo) return null
       return {
         index,
-        imageUrl,
+        imageUrl: photo.imageUrl,
         sourceUrl: source.url,
         sourceName: source.source_name || source.title,
+        ...(photo.pageText ? { pageText: photo.pageText } : {}),
       }
     }),
   )
@@ -230,32 +322,35 @@ export async function resolveSourceImageUrls(
       return true
     })
     .slice(0, limit)
-    .map(({ imageUrl, sourceUrl, sourceName }) => ({ imageUrl, sourceUrl, sourceName }))
+    .map(({ imageUrl, sourceUrl, sourceName, pageText }) => ({ imageUrl, sourceUrl, sourceName, ...(pageText ? { pageText } : {}) }))
 }
 
-/** One source page's usable photo URL, or null — the exact check `resolveSourceImageUrls` makes. */
-async function usableSourcePhotoUrl(pageUrl: string): Promise<string | null> {
-  const imageUrl = await extractSourceImageUrl(pageUrl)
-  if (!imageUrl || !(await isUsableSourcePhoto(imageUrl))) return null
-  return imageUrl
+/** One source page's usable photo (and its page text), or null — the exact check `resolveSourceImageUrls` makes. */
+async function usableSourcePhoto(pageUrl: string): Promise<{ imageUrl: string; pageText?: string } | null> {
+  const photo = await extractSourcePhoto(pageUrl)
+  if (!photo || !(await isUsableSourcePhoto(photo.imageUrl))) return null
+  return photo
 }
 
 /**
  * ENG-848 (A1) — the stored answer for one source page. The prefetch runs minutes before the render
  * (while the angles are written), so an hour is generous; an older answer is resolved again.
+ * ENG-891 — v2 stores the page's text beside the photo URL (the right-person rule reads it).
  */
-const SOURCE_PHOTO_CACHE_VERSION = 'og-image-v1'
+const SOURCE_PHOTO_CACHE_VERSION = 'og-image-v2'
 const SOURCE_PHOTO_CACHE_MAX_AGE_MS = 60 * 60_000
 
-/** The prefetched photo URL, `null` for "this page has no usable photo", undefined when not stored. */
-async function readPrefetchedSourcePhoto(pageUrl: string): Promise<string | null | undefined> {
+/** The prefetched photo, `null` for "this page has no usable photo", undefined when not stored. */
+async function readPrefetchedSourcePhoto(pageUrl: string): Promise<{ imageUrl: string; pageText?: string } | null | undefined> {
   const stored = await readRenderPrep('source_photo', pageUrl, SOURCE_PHOTO_CACHE_VERSION, {
     maxAgeMs: SOURCE_PHOTO_CACHE_MAX_AGE_MS,
   })
   if (!stored || typeof stored !== 'object' || !('imageUrl' in stored)) return undefined
   const imageUrl = (stored as { imageUrl: unknown }).imageUrl
   if (imageUrl === null) return null
-  return typeof imageUrl === 'string' && /^https?:\/\//i.test(imageUrl) ? imageUrl : undefined
+  if (typeof imageUrl !== 'string' || !/^https?:\/\//i.test(imageUrl)) return undefined
+  const pageText = (stored as { pageText?: unknown }).pageText
+  return typeof pageText === 'string' && pageText ? { imageUrl, pageText: pageText.slice(0, MAX_PAGE_TEXT_CHARS) } : { imageUrl }
 }
 
 /**
@@ -271,8 +366,11 @@ export async function prefetchSourcePhotos(sources: Source[]): Promise<number> {
   const urls = Array.from(new Set(sources.map((source) => source?.url).filter((url): url is string => Boolean(url))))
   const results = await Promise.all(urls.map(async (url) => {
     try {
-      const imageUrl = await usableSourcePhotoUrl(url)
-      writeRenderPrep('source_photo', url, SOURCE_PHOTO_CACHE_VERSION, { imageUrl })
+      const photo = await usableSourcePhoto(url)
+      writeRenderPrep('source_photo', url, SOURCE_PHOTO_CACHE_VERSION, {
+        imageUrl: photo?.imageUrl ?? null,
+        ...(photo?.pageText ? { pageText: photo.pageText } : {}),
+      })
       return true
     } catch {
       return false

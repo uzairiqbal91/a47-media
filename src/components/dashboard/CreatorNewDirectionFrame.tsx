@@ -32,7 +32,8 @@ export function CreatorNewDirectionFrame({
   const pathname = usePathname()
   const { balance } = useCreditBalance()
   const studio = isCreateRoute(pathname)
-  const bleed = pathname === DEFAULT_DASHBOARD_ROUTE || studio
+  // Library (L12) fills the page with its own charcoal stage, like Home and the studios.
+  const bleed = pathname === DEFAULT_DASHBOARD_ROUTE || studio || pathname === '/dashboard/library'
   const name = publisherName || 'Account'
 
   return (

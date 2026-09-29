@@ -36,7 +36,7 @@ import { useRadioGroup } from '@/hooks/use-radio-group'
 import { cn } from '@/lib/utils'
 
 export type StageTab = 'creations' | 'templates'
-export type StageNoun = 'image' | 'video' | 'voiceover'
+export type StageNoun = 'image' | 'video' | 'voiceover' | 'sound scene' | 'track'
 
 const stageFocus =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent focus-visible:ring-offset-2 focus-visible:ring-offset-stage'
@@ -47,14 +47,18 @@ export interface StageHeaderProps {
   /** Items in this studio's Creations. The badge hides at 0. */
   count: number
   noun: StageNoun
-  sort: CreationResultSort
-  onSortChange: (sort: CreationResultSort) => void
-  view: CreationResultView
-  onViewChange: (view: CreationResultView) => void
+  /** Omit (with `onSortChange`) to hide the sort select, e.g. sound scenes, which have no sort today. */
+  sort?: CreationResultSort
+  onSortChange?: (sort: CreationResultSort) => void
+  /** Omit (with `onViewChange`) to hide the grid/list toggle, e.g. audio, which only lists rows. */
+  view?: CreationResultView
+  onViewChange?: (view: CreationResultView) => void
+  /** The second tab's label: "Template Library" (default), "Inspirations" (sound scene), or null for none (voiceover). */
+  templatesLabel?: string | null
   className?: string
 }
 
-export function StageHeader({ tab, count, noun, sort, onSortChange, view, onViewChange, className }: StageHeaderProps) {
+export function StageHeader({ tab, count, noun, sort, onSortChange, view, onViewChange, templatesLabel = 'Template Library', className }: StageHeaderProps) {
   return (
     <div className={cn('flex h-16 shrink-0 items-center justify-between gap-4 border-b border-stage-border px-6', className)}>
       <TabsList className="-mb-px h-16 gap-6 self-end rounded-none bg-transparent p-0 text-stage-muted">
@@ -67,13 +71,13 @@ export function StageHeader({ tab, count, noun, sort, onSortChange, view, onView
             </span>
           )}
         </StageTabTrigger>
-        <StageTabTrigger value="templates" label="Template Library" />
+        {templatesLabel && <StageTabTrigger value="templates" label={templatesLabel} />}
       </TabsList>
 
-      {tab === 'creations' && (
+      {tab === 'creations' && ((sort && onSortChange) || (view && onViewChange)) && (
         <div className="flex items-center gap-4">
-          <SortSelect sort={sort} onSortChange={onSortChange} noun={noun} />
-          <ViewToggle view={view} onViewChange={onViewChange} />
+          {sort && onSortChange && <StageSortSelect sort={sort} onSortChange={onSortChange} label={`Sort ${noun}s`} />}
+          {view && onViewChange && <StageViewToggle view={view} onViewChange={onViewChange} />}
         </div>
       )}
     </div>
@@ -99,11 +103,12 @@ function StageTabTrigger({ value, label, children }: { value: StageTab; label: s
   )
 }
 
-function SortSelect({ sort, onSortChange, noun }: { sort: CreationResultSort; onSortChange: (sort: CreationResultSort) => void; noun: StageNoun }) {
+/** Newest / Oldest on the stage. Also used by the Library toolbar ("Sort library"). */
+export function StageSortSelect({ sort, onSortChange, label }: { sort: CreationResultSort; onSortChange: (sort: CreationResultSort) => void; label: string }) {
   return (
     <Select value={sort} onValueChange={(value) => onSortChange(value as CreationResultSort)}>
       <SelectTrigger
-        aria-label={`Sort ${noun}s`}
+        aria-label={label}
         className={cn(
           'a47-press type-label-md h-10 w-auto gap-2 rounded-control border-stage-input bg-transparent py-0 pl-4 pr-3 text-stage-foreground',
           'hover-fine:bg-stage-control focus:border-stage-input focus:ring-0 [&>svg]:size-[18px] [&>svg]:opacity-100',
@@ -125,7 +130,7 @@ const VIEWS = ['grid', 'list'] as const satisfies readonly CreationResultView[]
 
 /** View toggle (Figma 21:121). Picked: surface/stage-control + 1 px border/on-stage-control (3.6:1),
  *  full-white icon; unpicked icon text/on-stage-muted (critique fix: fill alone was 1.4:1). */
-function ViewToggle({ view, onViewChange }: { view: CreationResultView; onViewChange: (view: CreationResultView) => void }) {
+export function StageViewToggle({ view, onViewChange }: { view: CreationResultView; onViewChange: (view: CreationResultView) => void }) {
   const { getRadioProps } = useRadioGroup({ options: VIEWS, value: view, onChange: onViewChange })
   return (
     <div role="radiogroup" aria-label="Layout" className="flex gap-1">

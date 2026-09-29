@@ -257,6 +257,61 @@ export function paintedTextBoxes(params: {
   })
 }
 
+/**
+ * ENG-889 — the words a painter fills a label with when the copy gave it nothing: the Archive
+ * Editorial set's eyebrow pill came back reading "HEADLINE". None may ever ship.
+ */
+export const PAINTED_PLACEHOLDER_WORDS = [
+  'headline', 'subheadline', 'title', 'subtitle', 'eyebrow', 'category', 'label', 'caption',
+  'placeholder', 'lorem', 'ipsum', 'text here', 'your text',
+] as const
+
+/**
+ * ENG-889 — the placeholder words painted on a slide (read by the ENG-712 OCR pass, in reading
+ * order) that neither the slide's own copy nor the brand's own text contains. The backstop behind
+ * the vision word check: a deterministic list, so "HEADLINE" on a pill fails the slide even when
+ * the judge let it pass — but "Headline Media" painting its own name, or "The Label" its own, does not.
+ */
+export function placeholderWordsIn(paintedWords: string[], copyLines: string[], brandTokens: Set<string> = new Set()): string[] {
+  const tokens = paintedWords.map((word) => normalizeToken(word)).filter(Boolean)
+  const painted = ` ${tokens.join(' ')} `
+  const copy = ` ${copyLines.join(' ').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ')} `
+  return PAINTED_PLACEHOLDER_WORDS.filter((placeholder) => painted.includes(` ${placeholder} `)
+    && !copy.includes(` ${placeholder} `)
+    && !placeholder.split(' ').every((word) => brandTokens.has(word)))
+}
+
+/**
+ * ENG-889 — the brand's own words a painted slide may carry, as comparison tokens: each word of its
+ * name and the whole name run together ({@link brandTokensFor} — so "@a47media" is "A47 Media"'s
+ * handle), and each word the workspace logo's wordmark reads. Never unexpected, never a placeholder.
+ */
+export function brandTextTokens(params: { brandName?: string; logoWords?: string[] }): Set<string> {
+  const tokens = brandTokensFor(params.brandName)
+  for (const word of params.logoWords ?? []) {
+    const token = normalizeToken(word)
+    if (token.length >= PAINTED_WORD_MIN_CHARS) tokens.add(token)
+  }
+  return tokens
+}
+
+/** ENG-889 — the brand text the word judge is told it may see: the name and its handle. */
+export function brandJudgeAllowedText(brandName: string | undefined): string[] {
+  const name = brandName?.trim() ?? ''
+  const handle = normalizeToken(name)
+  return [name, handle.length >= PAINTED_WORD_MIN_CHARS ? `@${handle}` : ''].filter(Boolean)
+}
+
+/**
+ * ENG-889 — is this painted string the brand's own text: every word of it one of the brand's
+ * tokens ({@link brandTextTokens})? Word by word, never a substring: "The Label"'s "the" does not
+ * make "THE WALL STREET JOURNAL" brand text.
+ */
+export function isBrandText(text: string, brandTokens: Set<string>): boolean {
+  const words = text.split(/\s+/).map(normalizeToken).filter(Boolean)
+  return words.length > 0 && words.every((word) => brandTokens.has(word))
+}
+
 /** Shift measured words into the kept window's coordinates. Words that left the window stay
  *  (with negative or overflowing coordinates) so the audit can name them as cut. */
 export function shiftPaintedWords(words: PaintedWordBox[], offset: { x: number; y: number }): PaintedWordBox[] {

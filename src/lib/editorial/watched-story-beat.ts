@@ -154,7 +154,8 @@ export async function filterStoriesToBeat(
       /**
        * ⚠ ONE, not zero. `maxRetries` is a TOTAL ATTEMPT COUNT here, not a count of retries:
        * `callOpenRouterBase` loops `for (attempt = 0; attempt < maxRetries; attempt++)`, so 0
-       * never calls the model at all.
+       * never called the model at all (since ENG-892 the client clamps a value below 1 to one
+       * attempt, with a warning — but say what you mean: 1).
        *
        * Shipped as 0 and caught on the first production run — `Failed API after 0 attempts` — by
        * the fail-open path, which kept all 16 stories rather than emptying the section. The safety

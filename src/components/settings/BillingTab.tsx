@@ -12,6 +12,7 @@ import { CreditPurchaseSheet } from './CreditPurchaseSheet'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { PRICING_TIERS } from '@/lib/credits/constants'
+import { PackCard } from '@/components/account/pack-card'
 
 type PricingTier = (typeof PRICING_TIERS)[number]
 const formatter = new Intl.NumberFormat('en-US')
@@ -25,7 +26,7 @@ function consumePreCheckoutBalance(): number | null {
   return Number.isFinite(value) && value >= 0 ? value : null
 }
 
-export function BillingTab() {
+export function BillingTab({ appearance = 'live' }: { appearance?: 'live' | 'new-direction' } = {}) {
   const { balance: liveBalance, refresh } = useCreditBalance()
   const balance = liveBalance ?? 0
   const searchParams = useSearchParams()
@@ -94,6 +95,75 @@ export function BillingTab() {
     } finally {
       setIsCheckingOut(false)
     }
+  }
+
+  const purchaseSheet = selectedTier && (
+    <CreditPurchaseSheet
+      open
+      onOpenChange={(open) => {
+        if (!open && !isCheckingOut) {
+          setSelectedTier(null)
+          setCheckoutError(null)
+        }
+      }}
+      tier={selectedTier}
+      balance={balance}
+      onConfirm={() => void confirmPurchase()}
+      isSubmitting={isCheckingOut}
+      error={checkoutError}
+      appearance={appearance}
+    />
+  )
+
+  // Creator New Direction, S4 (Plan & credits) + S5/S6. Same checkout, success and cancel handling as below.
+  if (appearance === 'new-direction') {
+    return (
+      <div className="flex flex-col gap-10">
+        <section aria-labelledby="credit-balance-heading" className="flex flex-wrap items-center gap-6 rounded-card border border-border bg-card p-6">
+          <div className="flex items-end gap-3">
+            <AnimatedCreditCounter value={balance} animate={animateCounter} onAnimationComplete={() => setAnimateCounter(false)} />
+            <span className="type-body-md mb-1 text-muted-foreground">credits available</span>
+          </div>
+          <div className="min-w-0 flex-1">
+            <p id="credit-balance-heading" className="type-title-md text-foreground">Pay as you go</p>
+            <p className="type-body-sm text-muted-foreground">No subscription. Buy a pack when you need one.</p>
+          </div>
+          {creditsAdded && (
+            <p role="status" className="type-body-sm w-full rounded-control bg-accent px-4 py-3 text-foreground">
+              <Zap className="mr-2 inline size-4 text-primary" aria-hidden="true" />
+              Credits added: +{formatter.format(creditsAdded)}. Your balance is up to date.
+            </p>
+          )}
+        </section>
+
+        <section aria-labelledby="credit-packages-heading" className="flex flex-col gap-4">
+          <div>
+            <h3 id="credit-packages-heading" className="type-heading-md text-foreground">Choose a pack</h3>
+            <p className="type-body-sm mt-1 text-muted-foreground">One-time purchase. Review it before secure checkout with Stripe.</p>
+          </div>
+          <ul role="list" aria-label="Credit packages" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            {PRICING_TIERS.map((tier) => (
+              <li key={tier.name} className="min-w-0">
+                <PackCard
+                  name={tier.name}
+                  credits={tier.credits}
+                  price={tier.price}
+                  perCredit={tier.perCredit}
+                  bestValue={'isPopular' in tier && Boolean(tier.isPopular)}
+                  selected={selectedTier?.name === tier.name}
+                  disabled={balance + tier.credits > 100000}
+                  onChoose={() => {
+                    setCheckoutError(null)
+                    setSelectedTier(tier)
+                  }}
+                />
+              </li>
+            ))}
+          </ul>
+        </section>
+        {purchaseSheet}
+      </div>
+    )
   }
 
   return (
