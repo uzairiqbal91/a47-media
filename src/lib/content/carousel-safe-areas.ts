@@ -190,6 +190,49 @@ export const CAROUSEL_PROTECTED_OVERLAP_TOLERANCE = 0.0005
 /** Distance from the canvas edge a moved logo keeps — the same 4% the default and the setting use. */
 const LOGO_EDGE_INSET = 0.04
 
+/**
+ * The ONE fit of a logo into its box (review, round 1, finding 13): at its own aspect ratio
+ * (`logoAspect`, width / height of the logo FILE, as the stamp composites it), as large as the box
+ * allows and never past either side — a tall or stacked mark at the box's HEIGHT, a wide one at its
+ * width — and aligned inside it. In pixels; the stamp and the template use it directly, the painted
+ * slide's masthead slot through {@link fitLogoInNormalizedBox}.
+ */
+export function fitLogoInBoxPx(
+  box: { left: number; top: number; width: number; height: number },
+  logoAspect: number,
+  align: { x: 'left' | 'center' | 'right'; y: 'top' | 'center' | 'bottom' } = { x: 'center', y: 'center' },
+): { left: number; top: number; width: number; height: number } {
+  if (!(logoAspect > 0) || box.width <= 0 || box.height <= 0) return box
+  const byHeight = box.height * logoAspect <= box.width
+  const width = byHeight ? Math.max(1, Math.round(box.height * logoAspect)) : box.width
+  const height = byHeight ? box.height : Math.max(1, Math.round(box.width / logoAspect))
+  const spareX = box.width - width
+  const spareY = box.height - height
+  return {
+    left: box.left + (align.x === 'left' ? 0 : align.x === 'right' ? spareX : Math.round(spareX / 2)),
+    top: box.top + (align.y === 'top' ? 0 : align.y === 'bottom' ? spareY : Math.round(spareY / 2)),
+    width,
+    height,
+  }
+}
+
+/** {@link fitLogoInBoxPx} on a normalized box of a `canvas`-sized slide, centred (as a measured slot is stamped). */
+export function fitLogoInNormalizedBox(
+  box: CarouselNormalizedBox,
+  logoAspect: number,
+  canvas: { width: number; height: number },
+): CarouselNormalizedBox {
+  if (!(logoAspect > 0) || box.width <= 0 || box.height <= 0) return box
+  const px = fitLogoInBoxPx({
+    left: Math.round(box.x * canvas.width),
+    top: Math.round(box.y * canvas.height),
+    width: Math.max(1, Math.round(box.width * canvas.width)),
+    height: Math.max(1, Math.round(box.height * canvas.height)),
+  }, logoAspect)
+  const round = (value: number) => Math.round(value * 10_000) / 10_000
+  return { x: round(px.left / canvas.width), y: round(px.top / canvas.height), width: round(px.width / canvas.width), height: round(px.height / canvas.height) }
+}
+
 export interface StampedLogoBox {
   /** Normalized 0–1 box the logo is fitted inside. */
   box: CarouselNormalizedBox

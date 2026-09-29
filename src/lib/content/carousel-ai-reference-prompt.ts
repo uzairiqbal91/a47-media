@@ -32,7 +32,10 @@ export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v9'
 // is a different prompt from either v2 and must not reuse the name.
 // v4 (ENG-889): a slide with no CONTENT picture keeps STYLE's picture instead of going "typographic,
 // data-led"; the secondary text is visible copy; the deck constants and the DECK ANCHOR ride along.
-export const CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION = 'carousel-ai-raw-reference-v4'
+// v5 (ENG-891, staging run 51373c39): every slide is told its STYLE reference's measured TYPE SIZE, the
+// DECK ANCHOR gives typeface, weight, case and palette (sizes from the TYPE SIZE line where given), a
+// masthead logo states its height, and a short photo window gets one repaint told where to reach.
+export const CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION = 'carousel-ai-raw-reference-v5'
 // 5 (ENG-889): the prompt the contract rides in changed with v9 above; the version moves with it.
 export const CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION = 5
 
@@ -821,7 +824,7 @@ export function formatCarouselDeckConstants(constants: CarouselDeckConstants): s
  * colours and layout rhythm. Never its words: the anchor may carry the very misspelling the repaint
  * is fixing.
  */
-export const DECK_ANCHOR_RULE = '- DECK ANCHOR: the reference labelled DECK ANCHOR is this carousel\'s cover, already painted. Match its type, colours and layout rhythm only: its headline typeface, weight, case and size relationships, its body typeface, its palette (the background may differ where this slide\'s own STYLE reference uses another), and its margins and spacing. Never copy its words, and take nothing else from it — not its picture, subject or composition; this slide\'s composition follows its own STYLE reference.'
+export const DECK_ANCHOR_RULE = '- DECK ANCHOR: the reference labelled DECK ANCHOR is this carousel\'s cover, already painted. Match its typeface, weight and case, and its palette: its headline typeface, weight and case, its body typeface, its colours (the background may differ where this slide\'s own STYLE reference uses another), and its margins and spacing. Type SIZES come from this slide\'s TYPE SIZE line where one is given; only where none is, keep the anchor\'s size relationships. Never copy its words, and take nothing else from it — not its picture, subject or composition; this slide\'s composition follows its own STYLE reference.'
 
 /** At most this many corrections, this long each and in all, reach the painter. */
 const CLIENT_CORRECTIONS_CAP = 8
@@ -1084,7 +1087,7 @@ export function logoPlacementRule(
   if (logo.placement === 'corner') {
     return `- LOGO PLACEMENT: this piece's style references show no publisher's mark, so the LOGO is a small mark in the top-right corner, inside ${area}, keeping its own proportions. Never larger, never centred on the slide, and only once.\n`
   }
-  return `- LOGO PLACEMENT: STYLE shows a publisher's mark on this slide; the LOGO takes its place, inside ${area}, at about that size, keeping the logo's own proportions. It may be smaller than that area, never larger; never a centred feature of the slide, and only once.\n`
+  return `- LOGO PLACEMENT: STYLE shows a publisher's mark on this slide; the LOGO takes its place, inside ${area}, at about that size, keeping the logo's own proportions: at most ${y1 - y0} px tall — a tall or stacked mark is set smaller, never taller than that. It may be smaller than that area, never larger; never a centred feature of the slide, and only once.\n`
 }
 
 /**
@@ -1158,11 +1161,98 @@ export interface CarouselPhotoPromptRules {
   picture: string
   output?: string
   contentAuthority?: string
+  /** ENG-891 — the slide paints a PHOTO WINDOW (its TYPE SIZE line then says what the window needs). */
+  window?: true
   /**
    * Not part of this prompt: the renderer hands it to the painter AFTER the STYLE descriptions
    * (`generateGraphicImage`'s `closingNote`), so it has the last word over their treatment line.
    */
   closingNote?: string
+}
+
+/**
+ * ENG-891 (staging run 51373c39) — the type sizes of the STYLE reference a slide is routed to, as its
+ * analysis measured them (font size in slide pixels, `typography.sizePx`). The painter set Design 3's
+ * one-line "THE BET" as two to four lines of big caps; stated on EVERY slide with measured sizes, so a
+ * deck shares one reference-derived scale (the DECK ANCHOR keeps typeface, weight, case and palette).
+ */
+export interface CarouselReferenceTypeSizes {
+  /**
+   * `lines`: what the REFERENCE uses (never a limit). `overPicture`: STYLE sets its headline over its
+   * photo — `foot` over its lower part (Design 3's "THE BET"), `within` elsewhere on it.
+   */
+  headline?: { sizePx: number; lines?: number; overPicture?: 'foot' | 'within' }
+  body?: { sizePx: number }
+}
+
+export function referenceTypeSizes(profile: CarouselRenderInput['styleProfile'] | undefined, position: number | undefined): CarouselReferenceTypeSizes | undefined {
+  if (!profile || position === undefined) return undefined
+  const layout = profile.referenceSequence.find((entry) => entry.position === position)?.layout
+  const measured = (slot: CarouselTextSlotContract | undefined) =>
+    slot && slot.presence !== 'forbidden' && slot.typography?.sizePx ? slot.typography.sizePx : undefined
+  const headline = measured(layout?.headlineSlot)
+  const body = measured(layout?.bodySlot)
+  if (!headline && !body) return undefined
+  const overPicture = headlineOverPicture(layout?.headlineSlot?.box, layout?.photoSpots?.[0])
+  return {
+    ...(headline ? { headline: { sizePx: headline, ...(layout?.headlineSlot?.targetLines ? { lines: layout.headlineSlot.targetLines } : {}), ...(overPicture ? { overPicture } : {}) } } : {}),
+    ...(body ? { body: { sizePx: body } } : {}),
+  }
+}
+
+/**
+ * Review, round 2 — where STYLE sets its headline against its photo spot. Over the photo only where the
+ * analysis says so (the spot's `overlayRoles` names the headline: the same list the PHOTO WINDOW block
+ * paints over the window) AND the headline slot overlaps the spot across and down; `foot` when the slot
+ * ends in the spot's lower part (Design 3's "THE BET", 0.63–0.68 in a spot to 0.68), else `within` (a
+ * full-bleed photo's headline at its top). A headline beside the photo (a split layout) is neither.
+ */
+function headlineOverPicture(
+  slot: CarouselNormalizedBox | undefined,
+  spot: { box: CarouselNormalizedBox; overlayRoles: string[] } | undefined,
+): 'foot' | 'within' | undefined {
+  if (!slot || !spot || !spot.overlayRoles.includes('headline')) return undefined
+  const box = spot.box
+  const across = Math.min(slot.x + slot.width, box.x + box.width) - Math.max(slot.x, box.x)
+  const bottom = slot.y + slot.height
+  const spotBottom = box.y + box.height
+  if (across < 0.5 * slot.width || slot.y < box.y - 0.01 || slot.y >= spotBottom) return undefined
+  return bottom >= box.y + 0.6 * box.height && bottom <= spotBottom + 0.03 ? 'foot' : 'within'
+}
+
+/** The STYLE reference a manifest routes its slide to (never the DECK ANCHOR). */
+function routedStylePosition(manifest: Pick<CarouselReferenceManifest, 'entries'>): number | undefined {
+  return manifest.entries.find((entry) => (entry.role === 'style' || entry.role === 'layout') && !entry.deckAnchor)?.position
+}
+
+/** A serif or sans capital is about this share of its font size tall. */
+const CAP_HEIGHT_PER_FONT_PX = 0.7
+
+/**
+ * The TYPE SIZE line: the reference's sizes, never larger. The reference's line count is information,
+ * never a limit (a long headline takes the lines it needs at that size). On a PHOTO WINDOW slide it
+ * also says the window keeps its height, and where the reference sets its headline over the photo.
+ */
+export function referenceTypeSizeRule(sizes: CarouselReferenceTypeSizes, slide: { height: number }, options: { window?: boolean } = {}): string {
+  const cap = (sizePx: number) => Math.round(sizePx * CAP_HEIGHT_PER_FONT_PX)
+  const pct = (sizePx: number) => Math.round((cap(sizePx) / slide.height) * 1000) / 10
+  const parts = [
+    ...(sizes.headline ? [`its headline with capital letters about ${pct(sizes.headline.sizePx)}% of the slide's height tall (about ${cap(sizes.headline.sizePx)} px on your canvas)`] : []),
+    // The body's size never says "capitals" alone: that read as ALL CAPS body copy on a real paint.
+    ...(sizes.body ? [`its body text at about ${Math.round(sizes.body.sizePx)} px type (capital letters about ${cap(sizes.body.sizePx)} px, ${pct(sizes.body.sizePx)}% of the height), in the case the copy is written in`] : []),
+  ]
+  const lines = sizes.headline?.lines
+  return [
+    `- TYPE SIZE — HARD LIMIT: this slide's STYLE reference sets ${parts.join(', and ')}. Set this slide's copy at those sizes, never larger.`,
+    ...(lines ? [`The reference's headline takes ${lines} line${lines === 1 ? '' : 's'}; use as many lines as this headline needs at that size, within the TEXT SAFE AREA.`] : []),
+    ...(options.window
+      ? [
+          ...(sizes.headline?.overPicture === 'foot' ? ['STYLE sets its headline over the photograph\'s foot: paint it over the lower part of the PHOTO WINDOW, which runs on under it to its full height.'] : []),
+          ...(sizes.headline?.overPicture === 'within' ? ['STYLE sets its headline over its photograph: paint it over the PHOTO WINDOW where STYLE has it; the window keeps its full size under it.'] : []),
+          'Small type is what leaves the PHOTO WINDOW its full height, as STYLE\'s photograph has.',
+        ]
+      : []),
+  ].join(' ')
 }
 
 export function buildCarouselAiRawReferencePrompt(params: {
@@ -1194,6 +1284,9 @@ export function buildCarouselAiRawReferencePrompt(params: {
         : entry.role.toUpperCase()}`).join('\n')
     : 'No image references are available.'
   const visibleCopy = visibleCopyBlock(slide)
+  // ENG-891 — this slide's STYLE reference's measured type sizes, on every slide that has them.
+  const typeSizes = referenceTypeSizes(input.styleProfile, routedStylePosition(manifest))
+  const typeSizeLine = typeSizes ? referenceTypeSizeRule(typeSizes, { height: input.height }, { window: params.photoRules?.window === true }) : ''
 
   const safeArea = resolveCarouselSafeAreaContract({
     profile: input.styleProfile ?? DEFAULT_CAROUSEL_STYLE_PROFILE,
@@ -1231,7 +1324,7 @@ ${logoPlacementRule(manifest, canvas, trim)}${hasDeckAnchor ? `${DECK_ANCHOR_RUL
   : params.photoRules ? params.photoRules.picture : hasContentReference ? '' : noContentPictureRule({ figureBan: namedPerson })}
 ${namedPerson ? NAMED_PERSON_FIGURE_BAN : ''}
 ${clientCorrectionsBlock(input)}
-${params.deckConstants ? `${formatCarouselDeckConstants(params.deckConstants)}\n\n` : ''}Slide position: ${slide.position} of ${input.slides.length}
+${params.deckConstants ? `${formatCarouselDeckConstants(params.deckConstants)}\n\n` : ''}${typeSizeLine ? `${typeSizeLine}\n\n` : ''}Slide position: ${slide.position} of ${input.slides.length}
 Slide purpose: ${slide.styleArchetypeRole ?? slide.kind}
 Brand: ${clean(input.theme.brandName)}
 

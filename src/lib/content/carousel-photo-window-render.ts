@@ -11,6 +11,7 @@ import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import {
   noContentPictureRule,
   type CarouselPhotoPromptRules,
+  type CarouselReferenceTypeSizes,
 } from '@/lib/content/carousel-ai-reference-prompt'
 import { PHOTO_DESK_NO_PHOTO_ARTWORK } from '@/lib/content/carousel-photo-desk'
 import {
@@ -132,6 +133,11 @@ export const PHOTO_WINDOW_CODES = {
   gateFailed: 'photo_window_gate_failed',
   redrawn: 'photo_redrawn_in_style',
   cutoutSet: 'photo_window_cutout_set',
+  /**
+   * ENG-891 (staging run 51373c39) — the shipped window stops well short of the photo spot it was asked
+   * for (the painter set the copy large and shortened the window to fit it): a review note.
+   */
+  short: 'photo_window_short',
 } as const
 
 const CUTOUT_TREATMENT = /\bcut[\s-]?outs?\b|\bcollage\b/i
@@ -677,22 +683,67 @@ export function photoWindowPromptRules(params: {
   extraSpots?: boolean
   slide: { width: number; height: number }
   cropPx: number
+  /**
+   * ENG-891 — the STYLE reference's measured type sizes (`referenceTypeSizes`): the prompt builder
+   * states them (its TYPE SIZE line); here they only decide what the repaint line may refer to.
+   */
+  typeSizes?: CarouselReferenceTypeSizes
+  /**
+   * ENG-891 — set on the one repaint after the first paint's window came out short: where that
+   * window ran, on the painter's canvas, and which edge fell short.
+   */
+  short?: PhotoWindowShortPaint
 }): CarouselPhotoPromptRules {
   const canvas = { width: params.slide.width, height: params.slide.height + 2 * params.cropPx }
   // A gradient STYLE lays over its photo is drawn in software after compositing (the window is one
   // flat colour): it is not among what the painter paints over the window (review, 1 Oct).
   const overlayRoles = Array.from(new Set(params.spots.flatMap((spot) => spot.overlayRoles))).filter((role) => !isGradientRole(role))
+  const boxes = params.spots.map((spot) => providerWindowBox(spot.box, params.slide, params.cropPx))
+  const block = buildPhotoWindowBlock({
+    boxes,
+    canvas,
+    key: params.key,
+    prekeyed: params.prekeyed,
+    overlayRoles,
+    ...(params.extraSpots ? { extraSpots: true } : {}),
+  })
+  const target = boxes[0]
   return {
-    picture: buildPhotoWindowBlock({
-      boxes: params.spots.map((spot) => providerWindowBox(spot.box, params.slide, params.cropPx)),
-      canvas,
-      key: params.key,
-      prekeyed: params.prekeyed,
-      overlayRoles,
-      ...(params.extraSpots ? { extraSpots: true } : {}),
-    }),
+    picture: [
+      block,
+      ...(params.short && target ? [photoWindowShortRule(params.short, target, params.typeSizes)] : []),
+    ].join('\n'),
     output: PHOTO_WINDOW_OUTPUT_RULE,
+    window: true,
   }
+}
+
+/** Where a short window ran on the painter's canvas, and which of its edges fell short. */
+export interface PhotoWindowShortPaint {
+  paintedY0: number
+  paintedY1: number
+  edge: PhotoWindowShortEdge
+}
+
+/**
+ * The height repaint's line: the edge that fell short, said as it was, and only what is true of this
+ * slide — the headline over the window's foot only where STYLE sets it there, the TYPE SIZE line only
+ * where one was given (review, round 1, finding 3).
+ */
+function photoWindowShortRule(short: PhotoWindowShortPaint, target: PixelBox, sizes: CarouselReferenceTypeSizes | undefined): string {
+  const ran = short.edge === 'top'
+    ? `it started at y ${short.paintedY0} px`
+    : short.edge === 'bottom'
+      ? `it stopped at y ${short.paintedY1} px`
+      : `it ran only from y ${short.paintedY0} to y ${short.paintedY1} px`
+  const over = sizes?.headline?.overPicture
+  const where = over === 'foot'
+    ? 'the headline over the window\'s foot and the body below it, as STYLE sets them'
+    : over === 'within'
+      ? 'the headline over the window where STYLE sets it, and the rest of the copy where STYLE places it'
+      : 'the copy in the space STYLE gives it outside the window'
+  const size = sizes ? ', at the sizes in the TYPE SIZE line' : ''
+  return `- WINDOW HEIGHT — YOUR LAST PAINT LEFT THE WINDOW SHORT: ${ran}; this slide's window runs from y ${target.y0} to y ${target.y1} px. Paint it that full height. Fit ${where}${size}: set the type smaller, never the window shorter.`
 }
 
 /** The redraw rules; like the artwork rules, said again after the STYLE descriptions (`closingNote`). */
@@ -737,6 +788,82 @@ export async function checkPhotoWindow(params: {
   const requested = params.spots.map((spot) => slideWindowBox(providerWindowBox(spot.box, slide, params.cropPx), slide, params.offsetPx))
   const det = detectPhotoWindows(data, info.width, info.height, params.key, requested)
   return { key: params.key, prekeyed: params.prekeyed, requested, det, gate: photoWindowGate(det, { prekeyed: params.prekeyed }) }
+}
+
+/**
+ * ENG-891 (staging run 51373c39) — below this share of the requested height a window that passed the
+ * gate is SHORT: Design 3's windows came out 610–714 px of 870–908 asked for (IoU 0.70–0.79, over the
+ * gate's 0.6), the photo band cut to half the slide by oversized copy.
+ */
+export const PHOTO_WINDOW_SHORT_SHARE = 0.85
+
+/** Which edge of a short window fell short of the requested box. */
+export type PhotoWindowShortEdge = 'top' | 'bottom' | 'both'
+
+export interface PhotoWindowReach {
+  /** The window as detected (after the run-on), and as asked for, in slide pixels. */
+  measuredPx: number
+  targetPx: number
+  /** Share of the requested rows the window covers (never above 1): what "short" is measured on. */
+  coverage: number
+  /** The window's height over the requested height (above 1 when it overshoots). */
+  heightRatio: number
+  short: boolean
+  /** Where the detected window runs on the slide, and the edge(s) that fell short. */
+  measuredY0: number
+  measuredY1: number
+  edge?: PhotoWindowShortEdge
+}
+
+/** How two usable windows compare (`preferPaint`): short or not, then the score (higher is better). */
+export interface PhotoWindowFit {
+  short: boolean
+  score: number
+}
+
+/**
+ * Review, round 2 — a window scored on the SAME measure "short" is judged on: the rows asked for it
+ * covers, less any overshoot past the height asked for (a window running on into the copy is no better
+ * fit for being tall). Review, round 3 — a fit whose score falls under the short gate counts as short
+ * for this comparison: otherwise a window running 1.5× its height into the copy (coverage 1.0, score
+ * 0.5) would beat a near miss (0.84) for being "not short", and ship with no flag.
+ */
+export function photoWindowFit(reach: PhotoWindowReach): PhotoWindowFit {
+  const score = Math.round((reach.coverage - Math.max(0, reach.heightRatio - 1)) * 1000) / 1000
+  return { short: reach.short || score < PHOTO_WINDOW_SHORT_SHARE, score }
+}
+
+/**
+ * How far the first window reaches toward its requested box, top AND bottom edge (review, round 1,
+ * finding 9: a window that starts late is as short as one that stops early). Null with no window.
+ */
+export function photoWindowReach(check: PhotoWindowCheck): PhotoWindowReach | null {
+  const window = check.det.windows[0]
+  const requested = check.requested[0]
+  if (!window?.detected || !window.matteBox || !requested) return null
+  const targetPx = requested.y1 - requested.y0
+  if (targetPx <= 0) return null
+  const { y0, y1 } = window.matteBox
+  const measuredPx = y1 - y0
+  const coveredPx = Math.max(0, Math.min(y1, requested.y1) - Math.max(y0, requested.y0))
+  const round = (value: number) => Math.round(value * 1000) / 1000
+  const coverage = round(coveredPx / targetPx)
+  const short = coverage < PHOTO_WINDOW_SHORT_SHARE
+  // An edge falls short when it misses the requested edge by more than 2% of the target (8 px at least).
+  const slack = Math.max(8, targetPx * 0.02)
+  const topShort = y0 - requested.y0 > slack
+  const bottomShort = requested.y1 - y1 > slack
+  const edge: PhotoWindowShortEdge | undefined = topShort && bottomShort ? 'both' : topShort ? 'top' : bottomShort ? 'bottom' : undefined
+  return {
+    measuredPx,
+    targetPx,
+    coverage,
+    heightRatio: round(measuredPx / targetPx),
+    short,
+    measuredY0: y0,
+    measuredY1: y1,
+    ...(short ? { edge: edge ?? 'bottom' } : {}),
+  }
 }
 
 /**
@@ -844,7 +971,7 @@ export async function hardCompositeApprovedPhoto(params: {
 }
 
 /** The numbers a window check records, per attempt. */
-export function photoWindowAttemptRecord(check: PhotoWindowCheck, attempt: 'first' | 'repaint'): Record<string, unknown> {
+export function photoWindowAttemptRecord(check: PhotoWindowCheck, attempt: 'first' | 'repaint' | 'height_repaint'): Record<string, unknown> {
   const round = (value: number) => Math.round(value * 1000) / 1000
   return {
     attempt,
@@ -874,9 +1001,13 @@ export function photoWindowReasonCodes(record: Record<string, unknown> | null): 
   if (!record) return []
   if (record.mode === 'redraw') return [PHOTO_WINDOW_CODES.redrawn]
   if (record.mode === 'template') return [PHOTO_WINDOW_CODES.inTemplate]
+  // ENG-891 — the window that shipped is still short of the spot: a review note beside the outcome.
+  const short = record.window_short ? [PHOTO_WINDOW_CODES.short] : []
   switch (record.outcome) {
-    case 'window': return [PHOTO_WINDOW_CODES.window]
-    case 'window_repainted': return [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.repainted, PHOTO_WINDOW_CODES.gateFailed]
+    case 'window': return [PHOTO_WINDOW_CODES.window, ...short]
+    // The one repaint for height: its window passed the gate the first time.
+    case 'window_height_repainted': return [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.repainted, ...short]
+    case 'window_repainted': return [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.repainted, PHOTO_WINDOW_CODES.gateFailed, ...short]
     case 'hard_composite': return [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.hardComposite, PHOTO_WINDOW_CODES.gateFailed]
     // The chain's last paint: the photo redrawn in the set's medium (a DESK photo only).
     case 'redraw': return [PHOTO_WINDOW_CODES.redrawn, PHOTO_WINDOW_CODES.gateFailed]
@@ -888,6 +1019,7 @@ export function photoWindowReasonCodes(record: Record<string, unknown> | null): 
 
 /** The photo outcomes lifted onto the variant's summary for the reviewer. */
 export const PHOTO_WINDOW_SUMMARY_CODES: string[] = [
+  PHOTO_WINDOW_CODES.short,
   PHOTO_WINDOW_CODES.hardComposite,
   PHOTO_WINDOW_CODES.inTemplate,
   PHOTO_WINDOW_CODES.redrawn,

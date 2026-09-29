@@ -668,6 +668,15 @@ describe('ENG-889 — the painted slides a reviewer must look at, by name', () =
     expect(paintedSlideReviewNote({ styleTextOnly: [], paintedTextMismatch: [], repeatsCoverSubject: [2, 6] })).toBe(
       'Slides 2 and 6 repeat the cover\'s picture subject; retry them for a picture of their own.',
     )
+    // ENG-891 (staging run 51373c39) — a photo window still short of the set's photo.
+    expect(paintedSlideReviewNote({ styleTextOnly: [], paintedTextMismatch: [], windowShort: [2, 3] })).toBe(
+      'The photo on slides 2 and 3 stops well short of where the style set\'s photo reaches (the copy was set large); check they read as a full photo before approving.',
+    )
+    // Review, round 1 — the lower-stakes note comes AFTER the painted-words one, so the 1,000-character
+    // bound drops it first.
+    const both = paintedSlideReviewNote({ styleTextOnly: [], paintedTextMismatch: [4], windowShort: [2] })!
+    expect(both.indexOf('The painted words on slide 4')).toBeLessThan(both.indexOf('The photo on slide 2'))
+    expect(both.indexOf('The photo on slide 2')).toBeGreaterThan(0)
     expect(paintedSlideReviewNote({ styleTextOnly: [], paintedTextMismatch: [], artworkReadsAsPhoto: [4, 2] })).toBe(
       'Slides 2 and 4 were meant to be painted artwork, not a photo, but they look like real photographs; replace or approve knowingly.',
     )

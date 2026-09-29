@@ -20,6 +20,7 @@ import { carouselFamilyFor, registerUploadedHeadingFont } from '@/lib/content/ca
 import { measureLineWidth, wrapAndClampLines, wrapTextToWidth } from '@/lib/content/text-metrics'
 import {
   DEFAULT_CAROUSEL_LOGO_BOX,
+  fitLogoInBoxPx,
   resolveStampedLogoBox,
   withStampedLogoRegion,
   type CarouselSafeAreaContract,
@@ -1091,20 +1092,16 @@ export async function brandLogoOverlay(params: {
     avoid: params.avoid,
   })
   const slot = normalizedBoxPx(stamped.box, width, height)
+  // The ONE fit (ENG-891 review, finding 13): the painted slide's masthead slot is asked for with the
+  // same helper and the same aspect (the file's), so painted and template slides size the mark alike.
+  // A setting (or a move) hugs the edge it names (a wide logo "bottom left" starts at the left inset);
+  // every other source keeps the logo centred in its slot, as before.
+  const fitted = fitLogoInBoxPx(slot, meta.width / meta.height, { x: stamped.alignX, y: stamped.alignY })
   const resized = await sharp(params.logo)
-    .resize(slot.width, slot.height, { fit: 'inside', withoutEnlargement: false })
+    .resize(fitted.width, fitted.height, { fit: 'fill' })
     .png()
     .toBuffer()
-  const resizedMeta = await sharp(resized).metadata()
-  const logoW = resizedMeta.width ?? slot.width
-  const logoH = resizedMeta.height ?? slot.height
-  const spareX = Math.max(0, slot.width - logoW)
-  const spareY = Math.max(0, slot.height - logoH)
-  // A setting (or a move) hugs the edge it names (a wide logo "bottom left" starts at the left
-  // inset); every other source keeps the logo centred in its slot, as before.
-  const offsetX = stamped.alignX === 'left' ? 0 : stamped.alignX === 'right' ? spareX : Math.round(spareX / 2)
-  const offsetY = stamped.alignY === 'top' ? 0 : stamped.alignY === 'bottom' ? spareY : Math.round(spareY / 2)
-  return { input: resized, left: slot.left + offsetX, top: slot.top + offsetY, stamped }
+  return { input: resized, left: fitted.left, top: fitted.top, stamped }
 }
 
 export async function composeSatoriCarouselSlide(params: ComposeSatoriSlideParams): Promise<ComposeSatoriSlideResult> {

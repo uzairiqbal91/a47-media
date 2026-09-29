@@ -347,12 +347,15 @@ export function paintedSlideReviewNote(params: {
   artworkReadsAsPhoto?: readonly number[]
   /** Staging, 29 Sep (item 16) — painted with the cover's picture subject again. */
   repeatsCoverSubject?: readonly number[]
+  /** ENG-891 (staging run 51373c39) — the photo window stops well short of where the style set's photo reaches. */
+  windowShort?: readonly number[]
 }): string | undefined {
   const textOnly = slideListLabel(params.styleTextOnly)
   const mismatch = slideListLabel(params.paintedTextMismatch)
   const person = slideListLabel(params.personWithoutSource ?? [])
   const artwork = slideListLabel(params.artworkReadsAsPhoto ?? [])
   const repeat = slideListLabel(params.repeatsCoverSubject ?? [])
+  const short = slideListLabel(params.windowShort ?? [])
   const capitalised = (list: { label: string; count: number }) => `${list.count === 1 ? 'Slide' : 'Slides'} ${list.label.replace(/^slides? /, '')}`
   const sentences = [
     person ? `${capitalised(person)} ${person.count === 1 ? 'was' : 'were'} painted as a photo of a person with no real photo behind it; make sure it cannot pass for a real person before approving.` : '',
@@ -360,6 +363,8 @@ export function paintedSlideReviewNote(params: {
     repeat ? `${capitalised(repeat)} ${repeat.count === 1 ? 'repeats' : 'repeat'} the cover's picture subject; retry ${repeat.count === 1 ? 'it' : 'them'} for a picture of ${repeat.count === 1 ? 'its' : 'their'} own.` : '',
     textOnly ? `${capitalised(textOnly)} came out text-only where the style set shows a picture.` : '',
     mismatch ? `The painted words on ${mismatch.label} do not match the copy; check the spelling before approving.` : '',
+    // ENG-891 review, round 1 — the lowest-stakes note last: the 1,000-character bound drops it first.
+    short ? `The photo on ${short.label} stops well short of where the style set's photo reaches (the copy was set large); check ${short.count === 1 ? 'it reads' : 'they read'} as a full photo before approving.` : '',
   ].filter(Boolean)
   return sentences.length ? sentences.join(' ') : undefined
 }

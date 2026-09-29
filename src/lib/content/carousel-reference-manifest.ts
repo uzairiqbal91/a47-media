@@ -6,7 +6,7 @@ import {
   type CarouselReferenceSlideClass,
 } from '@/lib/content/carousel-style-profile'
 import type { CarouselAiReferenceMode } from '@/lib/content/carousel-ai-models'
-import { DEFAULT_CAROUSEL_LOGO_BOX } from '@/lib/content/carousel-safe-areas'
+import { DEFAULT_CAROUSEL_LOGO_BOX, fitLogoInNormalizedBox } from '@/lib/content/carousel-safe-areas'
 import type { NormalizedBox } from '@/lib/content/carousel-photo-window-geometry'
 
 export type CarouselReferenceRole = 'layout' | 'style' | 'content' | 'logo'
@@ -206,6 +206,23 @@ export function withStyleLogoPlacement(
     if (slot) return { ...manifest, logo: { placement: 'style_mark', box: slot.box } }
     return { ...manifest, entries: manifest.entries.filter((entry) => entry.role !== 'logo'), logo: { placement: 'none' } }
   })
+}
+
+/**
+ * ENG-891 (staging run 51373c39) — every style-mark placement fitted to the brand's mark at its own
+ * proportions: a tall or stacked mark at the masthead slot's HEIGHT, never its width (Torchlight 10's
+ * stacked mark was painted ~200 px tall into Design 3's 84 px masthead and ate the photo band). The
+ * same fit, aspect source and centring the stamp and the template use (`fitLogoInBoxPx`), so a deck's
+ * painted and template slides size the mark alike. `logoAspect` is width / height of the logo file.
+ */
+export function fitStyleMarksToLogo(
+  manifests: CarouselReferenceManifest[],
+  logoAspect: number,
+  slide: { width: number; height: number },
+): CarouselReferenceManifest[] {
+  return manifests.map((manifest) => manifest.logo?.placement === 'style_mark'
+    ? { ...manifest, logo: { placement: 'style_mark', box: fitLogoInNormalizedBox(manifest.logo.box, logoAspect, slide) } }
+    : manifest)
 }
 
 function slideClassForRole(role: string | undefined): CarouselReferenceSlideClass | undefined {

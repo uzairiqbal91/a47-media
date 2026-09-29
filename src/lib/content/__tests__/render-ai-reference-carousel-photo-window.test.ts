@@ -81,13 +81,14 @@ import {
   PAINTED_ARTWORK_READS_AS_PHOTO_CODE,
   preferPaint,
   PHOTO_WINDOW_CONTENT_USAGE_TAG,
+  PHOTO_WINDOW_HEIGHT_REPAINT_USAGE_TAG,
   PHOTO_WINDOW_REPAINT_USAGE_TAG,
   renderAiReferenceCarouselForRun,
 } from '@/lib/content/render-ai-reference-carousel'
 import { PHOTO_DESK_NO_PHOTO_ARTWORK } from '@/lib/content/carousel-photo-desk'
 import { PHOTO_DESK_ARTWORK_CLOSING_NOTE, PHOTO_REDRAW_CLOSING_NOTE } from '@/lib/content/carousel-photo-window'
 import { NO_PICTURE_CLOSING_NOTE } from '@/lib/content/carousel-ai-reference-prompt'
-import { withPixelReadPhotoSpots } from '@/lib/content/carousel-photo-window-render'
+import { photoWindowFit, withPixelReadPhotoSpots } from '@/lib/content/carousel-photo-window-render'
 
 const STYLE_URL = 'https://storage.example/style-set-1.png'
 const LOGO_URL = 'https://storage.example/brand-logo.png'
@@ -482,6 +483,27 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     expect(slides[0].photo_window).toMatchObject({ outcome: 'hard_composite' })
     expect(preferPaint({ words: { status: 'unavailable', reason: 'x' }, windowUsable: true }, { words: { status: 'mismatch', misspelled: ['a'], missing: [], unexpectedText: [], cutAtEdge: [] }, windowUsable: false })).toBe(false)
     expect(preferPaint({ words: { status: 'match', cutAtEdge: [] }, windowUsable: true }, { words: { status: 'match', cutAtEdge: [] }, windowUsable: false })).toBe(true)
+    // ENG-891 (staging run 51373c39) — two usable windows, words equal: the better fit; never over the words.
+    const pass = { status: 'match' as const, cutAtEdge: [] }
+    const fit = (coverage: number, heightRatio: number) => photoWindowFit({ measuredPx: 0, targetPx: 1, coverage, heightRatio, short: coverage < 0.85, measuredY0: 0, measuredY1: 0 })
+    expect(preferPaint({ words: pass, windowUsable: true, windowFit: fit(0.95, 0.95) }, { words: pass, windowUsable: true, windowFit: fit(0.7, 0.7) })).toBe(true)
+    expect(preferPaint({ words: pass, windowUsable: true, windowFit: fit(0.7, 0.7) }, { words: pass, windowUsable: true, windowFit: fit(0.95, 0.95) })).toBe(false)
+    // Review, round 2 — scored on coverage, as "short" is: a window as tall as asked but shifted off its
+    // box (coverage 0.79, ratio 1.0) loses to one on it (1.0, 1.0); not short beats short, whatever the ratio.
+    expect(preferPaint({ words: pass, windowUsable: true, windowFit: fit(1, 1) }, { words: pass, windowUsable: true, windowFit: fit(0.79, 1) })).toBe(true)
+    expect(preferPaint({ words: pass, windowUsable: true, windowFit: fit(0.9, 0.9) }, { words: pass, windowUsable: true, windowFit: fit(0.77, 0.92) })).toBe(true)
+    // An overshoot is no better fit for being tall: 1.0 coverage at ratio 1.25 scores 0.75.
+    expect(fit(1, 1.25).score).toBe(0.75)
+    // Review, round 3 — nor "not short" for it: a window 1.5× its height (score 0.5) is below the short
+    // gate, so it never beats a near miss (0.84) and ships unflagged into the copy.
+    expect(fit(1, 1.5)).toEqual({ short: true, score: 0.5 })
+    expect(preferPaint({ words: pass, windowUsable: true, windowFit: fit(1, 1.5) }, { words: pass, windowUsable: true, windowFit: fit(0.84, 0.84) })).toBe(false)
+    expect(preferPaint({ words: pass, windowUsable: true, windowFit: fit(0.84, 0.84) }, { words: pass, windowUsable: true, windowFit: fit(1, 1.5) })).toBe(true)
+    // A small overshoot that still scores at the gate stays a fit.
+    expect(fit(1, 1.1)).toEqual({ short: false, score: 0.9 })
+    expect(preferPaint({ words: pass, windowUsable: true, windowFit: fit(0.8, 0.8) }, { words: pass, windowUsable: true, windowFit: fit(0.78, 0.78) })).toBe(true)
+    expect(preferPaint({ words: pass, windowUsable: true }, { words: pass, windowUsable: true })).toBe(false)
+    expect(preferPaint({ words: { status: 'mismatch', misspelled: ['a'], missing: [], unexpectedText: [], cutAtEdge: [] }, windowUsable: true, windowFit: fit(1, 1) }, { words: pass, windowUsable: true, windowFit: fit(0.5, 0.5) })).toBe(false)
   })
 
   it('a paint whose words left the safe area gets no window: the template rescue is its recorded outcome (review, 1 Oct)', async () => {
@@ -782,8 +804,11 @@ describe('staging 29 Sep — the painted logo follows each slide\'s own STYLE re
     const { slides } = await render()
     const cover = coverCalls()[0]
     expect(optionsOf(cover).referenceLabels).toContain('logo')
-    // On GPT Image's 1080x1440 canvas: 45 trimmed rows + 0.645 x 1350 down.
-    expect(promptOf(cover)).toContain('LOGO PLACEMENT: STYLE shows a publisher\'s mark on this slide; the LOGO takes its place, inside x 367 to 707 px and y 916 to 990 px of your 1080 x 1440 canvas')
+    // On GPT Image's 1080x1440 canvas: 45 trimmed rows + 0.645 x 1350 down. The brand's mark is a
+    // square: fitted to the 74 px slot's HEIGHT at its own proportions, centred where the masthead is
+    // (staging run 51373c39: a stacked mark was painted across the slot's width and ate the photo).
+    expect(promptOf(cover)).toContain('LOGO PLACEMENT: STYLE shows a publisher\'s mark on this slide; the LOGO takes its place, inside x 500 to 574 px and y 916 to 990 px of your 1080 x 1440 canvas')
+    expect(promptOf(cover)).toContain('at most 74 px tall — a tall or stacked mark is set smaller, never taller than that')
     expect(promptOf(cover)).not.toContain('NO LOGO MARK ON THIS SLIDE')
     const second = secondCall()
     expect(optionsOf(second).referenceLabels).not.toContain('logo')
@@ -1039,8 +1064,16 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
     mocks.probe.mockResolvedValue({ status: 'unavailable', reason: 'not configured in this test' })
     mocks.download.mockImplementation(async (url: string) => (url === LOGO_URL ? { base64: LOGO.toString('base64'), mime: 'image/png' } : null))
     setup({ noAsk: true })
-    // Answers well after slide 2's prompt was built (the cover paints first, then at most 2 s).
-    mocks.probeAt.mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve({ status: 'none' }), 5_000)))
+    // Answers only once slide 2's prompt was built and painted (it waited its 2 s): never before, however
+    // slow the machine (a fixed 5 s timer raced a loaded run's cover and lost).
+    const answers: Array<() => void> = []
+    mocks.probeAt.mockImplementation(() => new Promise((resolve) => { answers.push(() => resolve({ status: 'none' })) }))
+    const paint = mocks.generate.getMockImplementation()!
+    mocks.generate.mockImplementation(async (options: PaintOptions) => {
+      const painted = await paint(options)
+      if (options.prompt(options.model).includes('Built for riders')) for (const answer of answers) answer()
+      return painted
+    })
     const { slides } = await render({ deckAnchor: true })
     expect(promptOf(secondCall())).toContain(conditional)
     expect(promptOf(secondCall())).not.toContain('- This slide\'s picture shows what THIS slide\'s copy is about')
@@ -1062,7 +1095,262 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
     expect(mocks.describe).toHaveBeenCalledTimes(1)
     // It waited 12 s for the description before; the prompt now waits at most 2 s (slack for a loaded machine).
     expect(calledAt[second] - describedAt).toBeGreaterThanOrEqual(0)
-    expect(calledAt[second] - describedAt).toBeLessThan(6_000)
+    expect(calledAt[second] - describedAt).toBeLessThan(9_000)
     expect(promptOf(calls[second])).toContain('The cover\'s picture is about "Blue Line opens".')
+  })
+})
+
+describe('ENG-891 (staging run 51373c39) — a window the painter left short is repainted once for height', () => {
+  /**
+   * The painter's short window: keyed down to `bottom` on its 1080x1440 canvas, then the oversized
+   * headline 20 rows below (so the run-on stops 12 rows short of it), then the panel.
+   */
+  const shortPaint = (key: [number, number, number], bottom = 600) =>
+    png(1080, 1440, (_x, y) => (y < bottom ? key : y >= bottom + 20 && y < bottom + 140 ? [245, 245, 245] : [18, 18, 22]))
+  /** Design 3's slide: its reference sets a one-line headline at 52 px and body copy at 38 px. */
+  const profileWithType = (): CarouselStyleProfile => {
+    const profile = profileWithSpots([SPOT])
+    profile.referenceSequence[0].layout = {
+      ...profile.referenceSequence[0].layout!,
+      headlineSlot: { presence: 'required', box: { x: 0.3, y: 0.63, width: 0.4, height: 0.048 }, align: 'center', verticalAlign: 'top', targetLines: 1, minLines: 1, maxLines: 1, minWords: 2, maxWords: 4, overflow: 'rewrite', typography: { family: 'serif', sizePx: 52, weight: 700, lineHeight: 1.1, letterSpacingEm: 0.05 } },
+      bodySlot: { presence: 'required', box: { x: 0.05, y: 0.705, width: 0.9, height: 0.23 }, align: 'center', verticalAlign: 'top', targetLines: 5, minLines: 2, maxLines: 6, minWords: 18, maxWords: 45, overflow: 'rewrite', typography: { family: 'sans', sizePx: 38, weight: 400, lineHeight: 1.45, letterSpacingEm: 0 } },
+    }
+    return profile
+  }
+  type ShortRecord = {
+    outcome: string
+    window_short?: { measured_px: number; target_px: number; coverage: number; short_edge?: string }
+    placed_boxes: Array<{ y1: number }>
+    attempts: Array<{ attempt: string; usable?: boolean }>
+  }
+  const heightRepaints = () => mocks.generate.mock.calls.filter((call) => optionsOf(call).usageTag === PHOTO_WINDOW_HEIGHT_REPAINT_USAGE_TAG)
+  const paintWith = (first: (key: [number, number, number]) => Promise<Buffer>, repaint: (key: [number, number, number]) => Promise<Buffer>) => {
+    mocks.generate.mockImplementation(async (options: PaintOptions) => {
+      const prompt = options.prompt(options.model)
+      if (!prompt.includes('PHOTO WINDOW — HARD CONSTRAINT')) return { bytes: plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      const bytes = options.usageTag === PHOTO_WINDOW_HEIGHT_REPAINT_USAGE_TAG ? await repaint(keyOf(prompt)) : await first(keyOf(prompt))
+      return { bytes, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+    })
+  }
+
+  it('review, round 1 — EVERY slide with measured sizes is told them, window or not; the cover\'s prompt names no DECK ANCHOR', async () => {
+    setup({ profile: profileWithType(), noAsk: true })
+    await render({ deckAnchor: true })
+    // 52 px type: capitals about 36 px, 2.7% of 1,350; 38 px body: about 27 px, 2%.
+    const sizes = '- TYPE SIZE — HARD LIMIT: this slide\'s STYLE reference sets its headline with capital letters about 2.7% of the slide\'s height tall (about 36 px on your canvas), and its body text at about 38 px type (capital letters about 27 px, 2% of the height), in the case the copy is written in. Set this slide\'s copy at those sizes, never larger.'
+    const cover = promptOf(coverCalls()[0])
+    expect(cover).toContain(sizes)
+    expect(cover).toContain('Small type is what leaves the PHOTO WINDOW its full height')
+    expect(cover).not.toContain('DECK ANCHOR')
+    // Slide 2 paints no window: the same scale, no window wording, and the anchor for typeface and palette.
+    const second = promptOf(mocks.generate.mock.calls.find((call) => promptOf(call).includes('Built for riders'))!)
+    expect(second).toContain(sizes)
+    expect(second).not.toContain('PHOTO WINDOW')
+    expect(second).toContain('Type SIZES come from this slide\'s TYPE SIZE line where one is given')
+  })
+
+  it('a short window is repainted once, pinned, told where the window must reach; the full-height repaint ships', async () => {
+    setup({ profile: profileWithType(), noAsk: true })
+    paintWith(shortPaint, (key) => windowPaint(key))
+    const { slides, completed } = await render()
+    expect(heightRepaints()).toHaveLength(1)
+    const [repaint] = heightRepaints()
+    expect(optionsOf(repaint)).toMatchObject({ model: 'gpt-image-2', fallbackModels: [] })
+    // The run-on stopped at 608 (12 rows above the headline at 620): 563 of the 810 slide rows asked for.
+    // STYLE's headline is not over its photo here (0.63 under a spot to 0.6): the line does not say so.
+    expect(promptOf(repaint)).toContain('- WINDOW HEIGHT — YOUR LAST PAINT LEFT THE WINDOW SHORT: it stopped at y 608 px; this slide\'s window runs from y 0 to y 855 px. Paint it that full height. Fit the copy in the space STYLE gives it outside the window, at the sizes in the TYPE SIZE line: set the type smaller, never the window shorter.')
+    expect(promptOf(repaint)).toContain('set the type smaller, never the window shorter')
+    expect(promptOf(repaint)).toContain('TYPE SIZE — HARD LIMIT')
+    // The same key and pre-keyed reference as the first paint.
+    expect(optionsOf(repaint).referenceImageUrls[0]).toBe(optionsOf(coverCalls()[0]).referenceImageUrls[0])
+    const record = slides[0].photo_window as ShortRecord
+    expect(record.outcome).toBe('window_height_repainted')
+    expect(record.attempts.map((attempt) => attempt.attempt)).toEqual(['first', 'height_repaint'])
+    expect(record.placed_boxes[0].y1).toBe(810)
+    expect(record.window_short).toBeUndefined()
+    expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['photo_window', 'photo_window_repainted']))
+    expect(slides[0].reason_codes).not.toContain('photo_window_short')
+    expect(slides[0].reason_codes).not.toContain('photo_window_gate_failed')
+    expect(completed.qaSnapshot.reasonCodes).not.toContain('photo_window_short')
+  })
+
+  it('still short after the repaint: the better of the two ships (never the repaint for being one), and a review note carries both heights', async () => {
+    // The repaint is WORSE (523 of 810 rows after 563): the first paint ships.
+    setup({ profile: profileWithType(), noAsk: true })
+    paintWith((key) => shortPaint(key, 600), (key) => shortPaint(key, 560))
+    const worse = await render()
+    expect(heightRepaints()).toHaveLength(1)
+    expect(worse.slides[0].photo_window).toMatchObject({ outcome: 'window', placed_boxes: [{ y1: 563 }], window_short: { measured_px: 563, target_px: 810 } })
+    vi.clearAllMocks()
+    mocks.words.mockResolvedValue({ status: 'match', cutAtEdge: [] })
+    mocks.createVariant.mockResolvedValue({ id: 'variant-w', status: 'rendering' })
+    mocks.completeVariant.mockImplementation(async (params: { status: string; imageUrls: string[] }) => ({ id: 'variant-w', method: 'ai_reference', status: params.status, imageUrls: params.imageUrls }))
+    mocks.recognize.mockResolvedValue({ data: { blocks: null } })
+    mocks.probeAt.mockResolvedValue({ status: 'unavailable', reason: 'not configured in this test' })
+    mocks.probe.mockResolvedValue({ status: 'unavailable', reason: 'not configured in this test' })
+    mocks.figure.mockResolvedValue({ status: 'clear', confidence: 0.9 })
+    mocks.download.mockImplementation(async (url: string) => (url === LOGO_URL ? { base64: LOGO.toString('base64'), mime: 'image/png' } : null))
+    // The repaint is BETTER (523, then 563): it ships, still short.
+    setup({ profile: profileWithType(), noAsk: true })
+    paintWith((key) => shortPaint(key, 560), (key) => shortPaint(key, 600))
+    const { slides, completed } = await render()
+    expect(heightRepaints()).toHaveLength(1)
+    const record = slides[0].photo_window as ShortRecord
+    expect(record.outcome).toBe('window_height_repainted')
+    expect(record.window_short).toEqual({ measured_px: 563, target_px: 810, coverage: 0.695, short_edge: 'bottom' })
+    expect(slides[0].reason_codes).toContain('photo_window_short')
+    // A review note, never a publish hold.
+    expect(completed.qaSnapshot.reasonCodes).toContain('photo_window_short')
+    expect((completed.qaSnapshot as unknown as { safeSummary: string }).safeSummary).toContain('The photo on slide 1 stops well short of where the style set\'s photo reaches')
+  })
+
+  it('words first: a taller repaint whose words fail never replaces the short paint whose words pass', async () => {
+    setup({ profile: profileWithType(), noAsk: true })
+    paintWith(shortPaint, (key) => windowPaint(key))
+    // The first paint's words pass; the repaint's are garbled.
+    let coverChecks = 0
+    mocks.words.mockImplementation(async (_png: Buffer, params: { expected: string[] }) => {
+      if (!params.expected.includes('Blue Line opens')) return { status: 'match', cutAtEdge: [] }
+      coverChecks += 1
+      return coverChecks === 1 ? { status: 'match', cutAtEdge: [] } : { status: 'mismatch', misspelled: ['Blue Lnie opens'], missing: [], unexpectedText: [], cutAtEdge: [] }
+    })
+    const { slides } = await render()
+    expect(heightRepaints()).toHaveLength(1)
+    const record = slides[0].photo_window as ShortRecord
+    expect(record.outcome).toBe('window')
+    expect(record.placed_boxes[0].y1).toBe(563)
+    expect(record.window_short).toMatchObject({ measured_px: 563, target_px: 810 })
+    expect(slides[0].reason_codes).not.toContain('painted_text_mismatch')
+  })
+
+  it('a window that reaches its spot is not repainted', async () => {
+    setup({ profile: profileWithType(), noAsk: true })
+    const { slides } = await render()
+    expect(heightRepaints()).toHaveLength(0)
+    expect(slides[0].photo_window).toMatchObject({ outcome: 'window' })
+    expect(slides[0].photo_window).not.toHaveProperty('window_short')
+  })
+
+  it('review, round 1 — slides 2..n never wait for the cover\'s height repaint: the cover anchors from its first checked paint', async () => {
+    setup({ profile: profileWithType(), noAsk: true })
+    let secondStarted: () => void = () => {}
+    const slideTwoPainting = new Promise<void>((resolve) => { secondStarted = resolve })
+    const order: string[] = []
+    mocks.generate.mockImplementation(async (options: PaintOptions) => {
+      const prompt = options.prompt(options.model)
+      if (prompt.includes('Built for riders')) { order.push('slide 2 paints'); secondStarted() }
+      if (!prompt.includes('PHOTO WINDOW — HARD CONSTRAINT')) return { bytes: plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      if (options.usageTag !== PHOTO_WINDOW_HEIGHT_REPAINT_USAGE_TAG) return { bytes: await shortPaint(keyOf(prompt)), model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      // The height repaint returns only once slide 2 is painting (or after 5 s, so a wrong order fails, never hangs).
+      await Promise.race([slideTwoPainting, new Promise((resolve) => setTimeout(resolve, 5_000))])
+      order.push('cover height repaint returns')
+      return { bytes: await windowPaint(keyOf(prompt)), model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+    })
+    const { completed, slides, uploaded, anchorUploads } = await render({ deckAnchor: true })
+    expect(order).toEqual(['slide 2 paints', 'cover height repaint returns'])
+    const second = mocks.generate.mock.calls.find((call) => promptOf(call).includes('Built for riders'))!
+    expect(optionsOf(second).referenceImageUrls).toContain('https://storage.example/CarouselVariants/run-w/variant-w/references/deck-anchor.png')
+    expect(completed.renderMetadata.deck_anchor).toMatchObject({ used: true, source: { position: 1, paint: 'first', word_check: 'match' } })
+    // The kept repaint replaces only the cover that ships: the anchor is the first paint (its oversized
+    // headline band at slide row 650), the cover shipped the full-height photo there.
+    expect(slides[0].photo_window).toMatchObject({ outcome: 'window_height_repainted' })
+    const [anchor] = anchorUploads()
+    expect(await pixel(anchor, 540, 650)).toEqual([245, 245, 245])
+    expect(await pixel(uploaded(0)!, 540, 650)).not.toEqual([245, 245, 245])
+  })
+
+  /** A window keyed from `top` to `bottom` on the painter's 1080x1440 canvas, the panel elsewhere. */
+  const bandPaint = (key: [number, number, number], top: number, bottom: number, headlineBelow = false) =>
+    png(1080, 1440, (_x, y) => (y >= top && y < bottom ? key : headlineBelow && y >= bottom + 20 && y < bottom + 140 ? [245, 245, 245] : [18, 18, 22]))
+
+  it('review, round 2 — a window as tall as asked but shifted off its box loses to the repaint ON its box (the tie on height is no tie)', async () => {
+    // A spot in the middle: 0.1–0.7 of the slide, rows 135–945 (canvas 180–990).
+    const profile = profileWithType()
+    profile.referenceSequence[0].layout = { ...profile.referenceSequence[0].layout!, mediaBox: { x: 0, y: 0.1, width: 1, height: 0.6 }, photoSpots: [{ box: { x: 0, y: 0.1, width: 1, height: 0.6 }, overlayRoles: [] }] }
+    setup({ profile, noAsk: true })
+    // First: rows 305–1115 (canvas 350–1160) — the right height, 0.79 of the box. Repaint: on it.
+    paintWith((key) => bandPaint(key, 350, 1160), (key) => bandPaint(key, 180, 990))
+    const { slides } = await render()
+    expect(heightRepaints()).toHaveLength(1)
+    const record = slides[0].photo_window as ShortRecord & { attempts: Array<{ attempt: string }> }
+    expect(record.attempts.map((attempt) => attempt.attempt)).toEqual(['first', 'height_repaint'])
+    expect(record.outcome).toBe('window_height_repainted')
+    expect(record.placed_boxes[0]).toMatchObject({ y0: 135, y1: 945 })
+    expect(record.window_short).toBeUndefined()
+    expect(slides[0].reason_codes).not.toContain('photo_window_short')
+  })
+
+  it('review, round 2 — a repaint that is no longer short beats a first paint closer to the height asked for', async () => {
+    setup({ profile: profileWithType(), noAsk: true })
+    // Target rows 0–810. First: 150–960 (canvas 195–1005), height 1.0 of the target, 0.81 of its rows:
+    // short. Repaint: 0–728 (the run-on stops 12 rows above its headline), 0.9 of the rows: not short.
+    paintWith((key) => bandPaint(key, 195, 1005), (key) => bandPaint(key, 0, 765, true))
+    const { slides } = await render()
+    const record = slides[0].photo_window as ShortRecord
+    expect(record.outcome).toBe('window_height_repainted')
+    expect(record.placed_boxes[0]).toMatchObject({ y0: 0, y1: 728 })
+    expect(record.window_short).toBeUndefined()
+  })
+
+  it('review, round 2 — the reverse: a repaint as tall as asked but shifted down into the copy never replaces a closer fit', async () => {
+    setup({ profile: profileWithType(), noAsk: true })
+    // First: 0–653 of 810 (0.81). Repaint: 190–1000 (canvas 235–1045), height 1.0 but 0.77 of the rows.
+    paintWith((key) => shortPaint(key, 685), (key) => bandPaint(key, 235, 1045))
+    const { slides } = await render()
+    expect(heightRepaints()).toHaveLength(1)
+    const record = slides[0].photo_window as ShortRecord
+    expect(record.outcome).toBe('window')
+    expect(record.placed_boxes[0]).toMatchObject({ y0: 0, y1: 648 })
+    expect(record.window_short).toMatchObject({ measured_px: 648, target_px: 810, short_edge: 'bottom' })
+  })
+
+  it('review, round 2 — a window the other-key repaint leaves short is flagged too, with no second repaint', async () => {
+    setup({ profile: profileWithType(), noAsk: true })
+    mocks.generate.mockImplementation(async (options: PaintOptions) => {
+      const prompt = options.prompt(options.model)
+      if (!prompt.includes('PHOTO WINDOW — HARD CONSTRAINT')) return { bytes: plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      // The first key's paint forgets the window; the other key's is usable but short (523 of 810 rows).
+      const bytes = options.usageTag === PHOTO_WINDOW_REPAINT_USAGE_TAG ? await shortPaint(keyOf(prompt), 560) : plainPaint
+      return { bytes, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+    })
+    const { slides, completed } = await render()
+    expect(heightRepaints()).toHaveLength(0)
+    const record = slides[0].photo_window as ShortRecord
+    expect(record.outcome).toBe('window_repainted')
+    expect(record.window_short).toMatchObject({ measured_px: 523, target_px: 810, short_edge: 'bottom' })
+    expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['photo_window_repainted', 'photo_window_gate_failed', 'photo_window_short']))
+    expect(completed.qaSnapshot.reasonCodes).toContain('photo_window_short')
+  })
+
+  it('review, round 1 — no height repaint for a paint whose words were never read: the window is recorded short', async () => {
+    setup({ profile: profileWithType(), noAsk: true })
+    paintWith(shortPaint, (key) => windowPaint(key))
+    mocks.words.mockResolvedValue({ status: 'unavailable', reason: 'judge timed out' })
+    const { slides } = await render()
+    expect(heightRepaints()).toHaveLength(0)
+    const record = slides[0].photo_window as ShortRecord & { attempts: Array<{ attempt: string; skipped?: string }> }
+    expect(record.attempts).toContainEqual({ attempt: 'height_repaint', skipped: 'words_unread' })
+    expect(record.outcome).toBe('window')
+    expect(record.window_short).toMatchObject({ measured_px: 563, target_px: 810, short_edge: 'bottom' })
+    expect(slides[0].reason_codes).toContain('photo_window_short')
+  })
+
+  it('review, round 1 (ENG-616) — a kept repaint of a fallback model\'s paint keeps the rungs it fell back from', async () => {
+    setup({ profile: profileWithType(), noAsk: true })
+    const fellBack = [{ model: 'gpt-image-2', error: 'provider unavailable' }]
+    mocks.generate.mockImplementation(async (options: PaintOptions) => {
+      const prompt = options.prompt(options.model)
+      if (!prompt.includes('PHOTO WINDOW — HARD CONSTRAINT')) return { bytes: plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      // The ladder fell back to Nano for the first paint; the repaint is pinned to Nano: no ladder, no fall-back.
+      return options.usageTag === PHOTO_WINDOW_HEIGHT_REPAINT_USAGE_TAG
+        ? { bytes: await windowPaint(keyOf(prompt)), model: 'nano-banana-pro', fellBackFrom: [], referenceTrace: [] }
+        : { bytes: await shortPaint(keyOf(prompt)), model: 'nano-banana-pro', fellBackFrom: fellBack, referenceTrace: [] }
+    })
+    const { slides } = await render()
+    const [repaint] = heightRepaints()
+    expect(optionsOf(repaint)).toMatchObject({ model: 'nano-banana-pro', fallbackModels: [] })
+    expect(slides[0].photo_window).toMatchObject({ outcome: 'window_height_repainted' })
+    expect(slides[0]).toMatchObject({ model: 'nano-banana-pro', requested_model: 'gpt-image-2', fell_back_from: fellBack })
+    expect(slides[0].reason_codes).toContain('provider_fallback')
   })
 })

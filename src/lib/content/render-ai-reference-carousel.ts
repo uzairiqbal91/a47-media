@@ -16,6 +16,7 @@ import {
   CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
   carouselPaintedCopyLines,
   NO_PICTURE_CLOSING_NOTE,
+  referenceTypeSizes,
   paintedCopyCorrections,
   type CarouselAiProviderCanvas,
   type CarouselDeckConstants,
@@ -77,6 +78,7 @@ import {
   sanitizeCarouselReferenceManifest,
   withDeckAnchor,
   slideShowsBrandMark,
+  fitStyleMarksToLogo,
   withStyleLogoPlacement,
   type CarouselReferenceManifest,
 } from '@/lib/content/carousel-reference-manifest'
@@ -144,8 +146,10 @@ import {
   PHOTO_WINDOW_CODES,
   PHOTO_WINDOW_SUMMARY_CODES,
   photoWindowAttemptRecord,
+  photoWindowFit,
   photoWindowPrewarm,
   photoWindowPromptRules,
+  photoWindowReach,
   photoWindowReasonCodes,
   photoWindowTreatment,
   planPhotoSlides,
@@ -156,6 +160,8 @@ import {
   type PhotoSlidePlan,
   type PhotoWindowCheck,
   type PhotoWindowFinish,
+  type PhotoWindowFit,
+  type PhotoWindowShortPaint,
   type PreparedPhotoWindow,
 } from '@/lib/content/carousel-photo-window-render'
 import {
@@ -235,6 +241,8 @@ export const CAROUSEL_COPY_REPAINT_USAGE_TAG = 'carousel.copy-repaint'
 /** ENG-891 — `ai_call_usage.tag` on a photo window's repaint (the other key) and on its content-reference fallback. */
 export const PHOTO_WINDOW_REPAINT_USAGE_TAG = 'carousel.photo-window-repaint'
 export const PHOTO_WINDOW_CONTENT_USAGE_TAG = 'carousel.photo-window-content'
+/** ENG-891 (staging run 51373c39) — `ai_call_usage.tag` on the one repaint of a window that passed the gate short. */
+export const PHOTO_WINDOW_HEIGHT_REPAINT_USAGE_TAG = 'carousel.photo-window-height-repaint'
 /** ENG-891 — the most the deck waits for its window slides' STYLE references to be described (usually prewarmed). */
 const PHOTO_WINDOW_DESCRIBE_TIMEOUT_MS = 25_000
 /** ENG-889 — one media probe (reference or paint); Gemini Flash reads a 768 px JPEG in a few seconds. */
@@ -506,6 +514,26 @@ export function paintedWordsBetter(candidate: GraphicWordCheck, current: Extract
   return firstDifference >= 0 && a[firstDifference] < b[firstDifference]
 }
 
+/**
+ * ENG-891 (staging run 51373c39) — the brand mark's proportions (width / height of the FILE, as the
+ * stamp and the template composite it: one aspect source for painted and template slides, review round
+ * 1, finding 13); undefined when there is no mark or it cannot be read.
+ */
+export async function brandMarkAspect(logo: Buffer | undefined): Promise<number | undefined> {
+  if (!logo) return undefined
+  const size = await sharp(logo).metadata().catch(() => null)
+  return size?.width && size?.height ? size.width / size.height : undefined
+}
+
+/**
+ * ENG-616 (review, round 1, finding 2) — a pinned repaint (word, window, height or redraw: the painting
+ * model, no ladder) that replaces a paint keeps that paint's provenance: the rungs it fell back from.
+ * Otherwise a fallback model's repaint reads as the requested model's own work.
+ */
+function withPaintProvenance(repainted: GraphicImageResult, original: GraphicImageResult): GraphicImageResult {
+  return { ...repainted, fellBackFrom: [...original.fellBackFrom, ...repainted.fellBackFrom] }
+}
+
 /** A paint whose words were never read (it left the safe area before its check, or no check ran). */
 const UNREAD_WORDS: GraphicWordCheck = { status: 'unavailable', reason: 'not read' }
 
@@ -518,8 +546,8 @@ const UNREAD_WORDS: GraphicWordCheck = { status: 'unavailable', reason: 'not rea
  * "usable" and this is ENG-889's words-only choice.
  */
 export function preferPaint(
-  candidate: { words: GraphicWordCheck; windowUsable: boolean },
-  incumbent: { words: GraphicWordCheck; windowUsable: boolean },
+  candidate: { words: GraphicWordCheck; windowUsable: boolean; windowFit?: PhotoWindowFit },
+  incumbent: { words: GraphicWordCheck; windowUsable: boolean; windowFit?: PhotoWindowFit },
 ): boolean {
   // A paint whose words were never read is never better than the one standing (ENG-889).
   if (candidate.words.status === 'unavailable') return false
@@ -533,9 +561,16 @@ export function preferPaint(
       if (candidate.words.status === 'mismatch' && paintedWordsBetter(incumbent.words, candidate.words)) return false
     }
   }
-  // Equal verdicts, both read: only then does a usable window decide.
+  // Equal verdicts, both read: only then does a usable window decide — and between two usable ones,
+  // on the measure "short" is judged on (ENG-891, staging run 51373c39; review, round 2): a window
+  // that is not short beats one that is; else the better `photoWindowFit` score (the rows asked for it
+  // covers, less any overshoot), never its height alone — a window shifted off its box is not a fit.
   if (incumbent.words.status === 'unavailable') return false
-  return candidate.windowUsable && !incumbent.windowUsable
+  if (candidate.windowUsable !== incumbent.windowUsable) return candidate.windowUsable
+  const [a, b] = [candidate.windowFit, incumbent.windowFit]
+  if (!candidate.windowUsable || !a || !b) return false
+  if (a.short !== b.short) return !a.short
+  return a.score > b.score
 }
 
 /** ENG-889 — the judge's verdict as the painted slide is held to it, and why it was changed if it was. */
@@ -836,6 +871,26 @@ export async function renderAiReferenceCarouselForRun(params: {
   let setupStage = 'materialize_content_references'
   let ocr: LazyCarouselOcrSession | null = null
   try {
+    // ENG-615 — the workspace brand mark for an HTML fallback, downloaded LAZILY: a render with no
+    // refusal (the common case) pays no extra network round-trip. The promise is memoized so the
+    // concurrent workers share ONE fetch on the first fallback. Absent is fine — satori renders
+    // without a logo. ENG-891 — on a raw render with a mark it is started now, before the manifests
+    // are awaited: a masthead slot is fitted to the mark's proportions (the stamp, the template and the
+    // word check share that one fetch, review round 1, finding 8).
+    let fallbackLogoPromise: Promise<Buffer | undefined> | null = null
+    const loadFallbackLogo = (): Promise<Buffer | undefined> => {
+      if (!fallbackLogoPromise) {
+        const brandMarkUrl = context.input.theme.brandMarkUrl
+        fallbackLogoPromise = brandMarkUrl
+          ? downloadImageAsBase64(brandMarkUrl)
+              .then((downloaded) => (downloaded ? Buffer.from(downloaded.base64, 'base64') : undefined))
+              .catch(() => undefined)
+          : Promise.resolve(undefined)
+      }
+      return fallbackLogoPromise
+    }
+    if (referenceMode === 'raw' && context.input.theme.brandMarkUrl) void loadFallbackLogo()
+
     const contentReferenceUrls = await materializeResolvedContentReferences({
       runId: params.runId,
       variantId: variant.id,
@@ -856,7 +911,15 @@ export async function renderAiReferenceCarouselForRun(params: {
     // Staging, 29 Sep — the painted logo follows each slide's own STYLE reference: where it shows a
     // publisher's mark, at about that size; on no slide whose reference shows none; a small corner
     // mark when the set shows none at all. A stamped logo (the brand's own placement) is untouched.
-    if (referenceMode === 'raw') manifests = withStyleLogoPlacement(manifests, context.input)
+    if (referenceMode === 'raw') {
+      manifests = withStyleLogoPlacement(manifests, context.input)
+      // ENG-891 (staging run 51373c39) — a masthead slot is asked for at the brand mark's own
+      // proportions: a tall or stacked mark at the slot's height, never the slot's width.
+      if (manifests.some((manifest) => manifest.logo?.placement === 'style_mark')) {
+        const logoAspect = await brandMarkAspect(await loadFallbackLogo())
+        if (logoAspect) manifests = fitStyleMarksToLogo(manifests, logoAspect, { width: WIDTH, height: HEIGHT })
+      }
+    }
     // ENG-891 — when the photo desk ran: each slide's photo mode (window / redraw / content reference /
     // artwork), the routed STYLE references described (key colour, cut-out sets), and every window
     // slide's pre-keyed reference started now — before the painters' window is sized, so this setup
@@ -914,23 +977,6 @@ export async function renderAiReferenceCarouselForRun(params: {
     if (plan.budgetMs < MIN_LADDER_RUNG_MS) {
       setupStage = 'out_of_time_before_painting'
       throw new Error(`Out of time before painting: ${providerWindowMs ?? 0} ms of the provider window left for ${context.input.slides.length} slides`)
-    }
-
-    // ENG-615 — the workspace brand mark for an HTML fallback, downloaded LAZILY: a render with no
-    // refusal (the common case) pays no extra network round-trip. The promise is memoized so the
-    // concurrent workers share ONE fetch on the first fallback. Absent is fine — satori renders
-    // without a logo.
-    let fallbackLogoPromise: Promise<Buffer | undefined> | null = null
-    const loadFallbackLogo = (): Promise<Buffer | undefined> => {
-      if (!fallbackLogoPromise) {
-        const brandMarkUrl = context.input.theme.brandMarkUrl
-        fallbackLogoPromise = brandMarkUrl
-          ? downloadImageAsBase64(brandMarkUrl)
-              .then((downloaded) => (downloaded ? Buffer.from(downloaded.base64, 'base64') : undefined))
-              .catch(() => undefined)
-          : Promise.resolve(undefined)
-      }
-      return fallbackLogoPromise
     }
 
     // ENG-712 — one OCR worker for the whole render, started now so its cold start overlaps the
@@ -1251,6 +1297,9 @@ export async function renderAiReferenceCarouselForRun(params: {
       const firstWindow = photoPlan?.mode === 'window' ? await firstWindows.get(index) ?? null : null
       const approvedPhoto = firstWindow ? approvedPhotoBytes(slide) : null
       const windowPlan = firstWindow && approvedPhoto && photoPlan?.spots?.length ? { window: firstWindow, photo: approvedPhoto, spots: photoPlan.spots } : null
+      // ENG-891 (staging run 51373c39) — the type sizes of the STYLE reference this window slide is painted
+      // from: the prompt's TYPE SIZE line states them; the height repaint's line only refers to them.
+      const windowTypeSizes = windowPlan ? referenceTypeSizes(context.input.styleProfile, photoPlan?.stylePosition) : undefined
       const withAnchor = (base: CarouselReferenceManifest) => (index > 0 && anchorUrl ? withDeckAnchor(base, anchorUrl) : base)
       const baseManifest = windowPlan
         ? windowPlan.window.manifest
@@ -1364,6 +1413,8 @@ export async function renderAiReferenceCarouselForRun(params: {
         window?: PreparedPhotoWindow
         /** ENG-891 — the last window fallback: the photo as a CONTENT reference, as painted slides had it. */
         contentReference?: true
+        /** ENG-891 — the repaint of a window that came out short: where it ran, on the painter's canvas. */
+        windowShort?: PhotoWindowShortPaint
       }) => {
         const window = options.contentReference ? null : options.window ?? windowPlan?.window ?? null
         const paintManifest = options.contentReference
@@ -1381,6 +1432,9 @@ export async function renderAiReferenceCarouselForRun(params: {
               extraSpots: photoPlan?.extraSpots,
               slide: { width: WIDTH, height: HEIGHT },
               cropPx: cropPxFor(model),
+              // ENG-891 — what the height repaint's line may refer to (the TYPE SIZE line, the headline over the photo).
+              ...(windowTypeSizes ? { typeSizes: windowTypeSizes } : {}),
+              ...(options.windowShort ? { short: options.windowShort } : {}),
             })
           : options.contentReference ? PHOTO_REDRAW_PROMPT_RULES : slidePhotoRules
         // Review, round 3 — a slide whose own STYLE shows no picture is never told its picture is
@@ -1647,13 +1701,13 @@ export async function renderAiReferenceCarouselForRun(params: {
             } else {
               const repaintStartedAt = Date.now()
               try {
-                const repainted = await paintOnce({
+                const repainted = withPaintProvenance(await paintOnce({
                   budgetMs: leftMs - WORD_CHECK_MIN_TIMEOUT_MS,
                   model: result.model,
                   fallbackModels: [],
                   usageTag: CAROUSEL_COPY_REPAINT_USAGE_TAG,
                   copyCorrections: corrections,
-                })
+                }), result)
                 const repaintNormalized = await normalizeSlide(repainted.bytes)
                 const repaintCheck = repaintNormalized.verdict?.status === 'outside_safe_area'
                   ? null
@@ -1690,6 +1744,9 @@ export async function renderAiReferenceCarouselForRun(params: {
           // ENG-891 — a window cover's anchor is its composite, the photo in its window, and only when
           // that is what ships (the window check passed on this paint); otherwise it waits for the
           // window chain below, which anchors with what it shipped.
+          // A SHORT window does not hold the anchor back (review, round 1): slides 2..n take this paint
+          // (every slide's TYPE SIZE line gives the scale), and a kept height repaint only replaces the
+          // cover that ships.
           const windowAnchorLater = index === 0 && anchorPlan.use && Boolean(windowPlan) && wordCheck.status === 'match'
             && !(await checkWindowOf(normalized, windowPlan!.window, result.model)).gate.usable
           if (index === 0 && anchorPlan.use && !windowAnchorLater) {
@@ -1725,11 +1782,68 @@ export async function renderAiReferenceCarouselForRun(params: {
           const attempts: Array<Record<string, unknown>> = []
           const firstCheck = await checkWindowOf(normalized, windowPlan.window, result.model)
           attempts.push(photoWindowAttemptRecord(firstCheck, 'first'))
-          let outcome: 'window' | 'window_repainted' | 'hard_composite' | 'redraw'
+          let outcome: 'window' | 'window_height_repainted' | 'window_repainted' | 'hard_composite' | 'redraw'
+          /** ENG-891 — the shipped window, when it stops well short of the spot it was asked for. */
+          let windowShort: Record<string, unknown> | null = null
           if (firstCheck.gate.usable) {
+            // ENG-891 (staging run 51373c39) — a usable window can still be SHORT: the painter set the
+            // copy large and cut the photo band to fit it. One repaint, pinned to the painting model and
+            // told where the window must reach at STYLE's type size; the better paint ships (words first,
+            // then the taller window). Still short: a review note with both heights.
+            const firstReach = photoWindowReach(firstCheck)
+            let kept: { check: PhotoWindowCheck; reach: typeof firstReach } = { check: firstCheck, reach: firstReach }
+            let heightRepaintKept = false
+            if (firstReach?.short) {
+              const heightLeftMs = slideLeftMs()
+              if ((wordCheck ?? UNREAD_WORDS).status === 'unavailable') {
+                // An unread paint can never be replaced (preferPaint), so a repaint would be money and
+                // time for nothing (review, round 1): the window is recorded short instead.
+                attempts.push({ attempt: 'height_repaint', skipped: 'words_unread' })
+              } else if (heightLeftMs < FALLBACK_RUNG_RESERVE_MS + WORD_CHECK_MIN_TIMEOUT_MS) {
+                attempts.push({ attempt: 'height_repaint', skipped: 'no_time_left', left_ms: heightLeftMs })
+              } else {
+                try {
+                  const offset = normalized.geometry.crop_offset_px
+                  const repainted = withPaintProvenance(await paintOnce({
+                    budgetMs: heightLeftMs - WORD_CHECK_MIN_TIMEOUT_MS,
+                    model: result.model,
+                    fallbackModels: [],
+                    usageTag: PHOTO_WINDOW_HEIGHT_REPAINT_USAGE_TAG,
+                    window: windowPlan.window,
+                    windowShort: { paintedY0: firstReach.measuredY0 + offset, paintedY1: firstReach.measuredY1 + offset, edge: firstReach.edge ?? 'bottom' },
+                  }), result)
+                  const repaintNormalized = await normalizeSlide(repainted.bytes)
+                  const check = await checkWindowOf(repaintNormalized, windowPlan.window, repainted.model)
+                  attempts.push(photoWindowAttemptRecord(check, 'height_repaint'))
+                  // Its words are read before it can be kept: a taller window never rescues garbled words.
+                  const words = repaintNormalized.verdict?.status === 'outside_safe_area' ? null : await checkWords(repaintNormalized)
+                  if (words) recordWordAttempt('photo_window', words)
+                  const reach = photoWindowReach(check)
+                  if (words && check.gate.usable && preferPaint(
+                    { words: words.check, windowUsable: true, ...(reach ? { windowFit: photoWindowFit(reach) } : {}) },
+                    { words: wordCheck ?? UNREAD_WORDS, windowUsable: true, windowFit: photoWindowFit(firstReach) },
+                  )) {
+                    result = repainted
+                    normalized = repaintNormalized
+                    painted = result
+                    wordCheck = words.check
+                    wordChecked = normalized
+                    kept = { check, reach }
+                    heightRepaintKept = true
+                  }
+                } catch (repaintError) {
+                  attempts.push({ attempt: 'height_repaint', error: (repaintError instanceof Error ? repaintError.message : String(repaintError)).slice(0, 300) })
+                }
+              }
+            }
             // The same composite the cover's DECK ANCHOR was, when this is the cover's first paint.
-            windowFinish = await windowFinishOf(normalized, result.model)
-            outcome = 'window'
+            windowFinish = heightRepaintKept
+              ? await compositeApprovedPhoto({ png: normalized.png, check: kept.check, photo: windowPlan.photo, spots: windowPlan.spots, treatment })
+              : await windowFinishOf(normalized, result.model)
+            outcome = heightRepaintKept ? 'window_height_repainted' : 'window'
+            if (kept.reach?.short) {
+              windowShort = { measured_px: kept.reach.measuredPx, target_px: kept.reach.targetPx, coverage: kept.reach.coverage, short_edge: kept.reach.edge }
+            }
           } else {
             let repaint: { result: GraphicImageResult; normalized: NormalizedPaintedSlide; check: PhotoWindowCheck; words: SettledPaintedWordCheck | null } | null = null
             const repaintLeftMs = slideLeftMs()
@@ -1749,7 +1863,7 @@ export async function renderAiReferenceCarouselForRun(params: {
                 preparedWindows.push(other)
                 try {
                   // Pinned to the model that painted the kept paint, as the ENG-889 repaint is: no ladder.
-                  const repainted = await paintOnce({ budgetMs: repaintLeftMs - WORD_CHECK_MIN_TIMEOUT_MS, model: result.model, fallbackModels: [], usageTag: PHOTO_WINDOW_REPAINT_USAGE_TAG, window: other })
+                  const repainted = withPaintProvenance(await paintOnce({ budgetMs: repaintLeftMs - WORD_CHECK_MIN_TIMEOUT_MS, model: result.model, fallbackModels: [], usageTag: PHOTO_WINDOW_REPAINT_USAGE_TAG, window: other }), result)
                   const repaintNormalized = await normalizeSlide(repainted.bytes)
                   const check = await checkWindowOf(repaintNormalized, other, repainted.model)
                   attempts.push(photoWindowAttemptRecord(check, 'repaint'))
@@ -1774,6 +1888,12 @@ export async function renderAiReferenceCarouselForRun(params: {
               wordChecked = normalized
               windowFinish = await compositeApprovedPhoto({ png: normalized.png, check: repaint.check, photo: windowPlan.photo, spots: windowPlan.spots, treatment })
               outcome = 'window_repainted'
+              // Review, round 2 — this repaint's window can be short too: recorded, never repainted
+              // again (one repaint per slide).
+              const repaintReach = photoWindowReach(repaint.check)
+              if (repaintReach?.short) {
+                windowShort = { measured_px: repaintReach.measuredPx, target_px: repaintReach.targetPx, coverage: repaintReach.coverage, short_edge: repaintReach.edge }
+              }
             } else {
               // No paint has both: the one with the better words carries the photo, pasted in.
               const base = repaint && repaintPreferred
@@ -1826,7 +1946,7 @@ export async function renderAiReferenceCarouselForRun(params: {
                 }
                 // A DESK photo on a deck with no photo ask: redrawn in the set's medium, recorded as such.
                 shippedManifest = withAnchor(manifests[index])
-                result = await paintOnce({ budgetMs: contentLeftMs - WORD_CHECK_MIN_TIMEOUT_MS, model: result.model, fallbackModels: [], usageTag: PHOTO_WINDOW_CONTENT_USAGE_TAG, contentReference: true })
+                result = withPaintProvenance(await paintOnce({ budgetMs: contentLeftMs - WORD_CHECK_MIN_TIMEOUT_MS, model: result.model, fallbackModels: [], usageTag: PHOTO_WINDOW_CONTENT_USAGE_TAG, contentReference: true }), result)
                 painted = result
                 normalized = await normalizeSlide(result.bytes)
                 outcome = 'redraw'
@@ -1844,6 +1964,7 @@ export async function renderAiReferenceCarouselForRun(params: {
             prekeyed: true,
             attempts,
             chain_ms: Date.now() - chainStartedAt,
+            ...(windowShort ? { window_short: windowShort } : {}),
             ...(windowFinish?.record ?? {}),
           }
           // ENG-889 — the word check reads the paint that ships: a window repaint or the content
@@ -2317,6 +2438,7 @@ export async function renderAiReferenceCarouselForRun(params: {
             personWithoutSource: slidePositionsWith(slideMetadata, PAINTED_PERSON_WITHOUT_SOURCE_CODE),
             artworkReadsAsPhoto: slidePositionsWith(slideMetadata, PAINTED_ARTWORK_READS_AS_PHOTO_CODE),
             repeatsCoverSubject: slidePositionsWith(slideMetadata, ARTWORK_REPEATS_COVER_SUBJECT_CODE),
+            windowShort: slidePositionsWith(slideMetadata, PHOTO_WINDOW_CODES.short),
           }),
         ].filter(Boolean).join(' ') || undefined,
       ),

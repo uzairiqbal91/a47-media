@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { fitLogoInBoxPx, fitLogoInNormalizedBox } from '@/lib/content/carousel-safe-areas'
 import type { CarouselRenderInput } from '@/lib/content/carousel-render-contract'
 
 const loadStyleUrlsMock = vi.fn()
@@ -15,6 +16,7 @@ import {
   buildCarouselReferenceManifests,
   buildRawCarouselReferenceManifests,
   carouselBrandIsolationReasonCodes,
+  fitStyleMarksToLogo,
   sanitizeCarouselReferenceManifest,
   withStyleLogoPlacement,
 } from '@/lib/content/carousel-reference-manifest'
@@ -556,5 +558,48 @@ describe('the painted logo follows each slide\'s own STYLE reference', () => {
     const [, partly] = placed(deck([layout(masthead), undefined]), 2)
     expect(partly.logo).toBeUndefined()
     expect(partly.entries.map((entry) => entry.role)).toContain('logo')
+  })
+})
+
+describe('ENG-891 (staging run 51373c39) — the brand\'s mark fitted into a masthead slot at its own proportions', () => {
+  const slide = { width: 1080, height: 1350 }
+  // Design 3's masthead: 0.316 x 0.062 of the slide, 341 x 84 px, centred.
+  const masthead = { x: 0.342, y: 0.646, width: 0.316, height: 0.062 }
+  const px = (box: { x: number; y: number; width: number; height: number }) => ({ x: Math.round(box.x * 1080), y: Math.round(box.y * 1350), w: Math.round(box.width * 1080), h: Math.round(box.height * 1350) })
+
+  it('a stacked (tall) mark is set to the slot\'s HEIGHT, never its width, centred in the slot as the stamp centres it', () => {
+    const fitted = fitLogoInNormalizedBox(masthead, 0.8, slide)
+    expect(px(fitted)).toMatchObject({ h: 84, w: 67 })
+    expect(fitted.y).toBeCloseTo(masthead.y, 3)
+    expect(fitted.x + fitted.width / 2).toBeCloseTo(masthead.x + masthead.width / 2, 2)
+  })
+
+  it('a wide wordmark is set to the slot\'s width, centred in its height; an unreadable aspect leaves the slot', () => {
+    const wide = fitLogoInNormalizedBox(masthead, 8, slide)
+    expect(px(wide)).toMatchObject({ w: 341, h: 43 })
+    expect(wide.y + wide.height / 2).toBeCloseTo(masthead.y + masthead.height / 2, 2)
+    expect(fitLogoInNormalizedBox(masthead, 0, slide)).toEqual(masthead)
+  })
+
+  it('review, round 1 — ONE fit: the painted slot is exactly where the stamp and the template put the same mark', () => {
+    const slot = { left: Math.round(masthead.x * 1080), top: Math.round(masthead.y * 1350), width: Math.round(masthead.width * 1080), height: Math.round(masthead.height * 1350) }
+    for (const aspect of [0.5, 1.116, 3, 12]) {
+      const stamped = fitLogoInBoxPx(slot, aspect)
+      const painted = fitLogoInNormalizedBox(masthead, aspect, slide)
+      expect(Math.abs(Math.round(painted.x * 1080) - stamped.left)).toBeLessThanOrEqual(1)
+      expect(Math.abs(Math.round(painted.width * 1080) - stamped.width)).toBeLessThanOrEqual(1)
+      expect(Math.abs(Math.round(painted.height * 1350) - stamped.height)).toBeLessThanOrEqual(1)
+    }
+  })
+
+  it('fits only style-mark placements', () => {
+    const manifests = [
+      { version: 1 as const, slidePosition: 1, entries: [], logo: { placement: 'style_mark' as const, box: masthead } },
+      { version: 1 as const, slidePosition: 2, entries: [], logo: { placement: 'corner' as const, box: masthead } },
+      { version: 1 as const, slidePosition: 3, entries: [], logo: { placement: 'none' as const } },
+    ]
+    const fitted = fitStyleMarksToLogo(manifests, 0.8, slide)
+    expect(fitted[0].logo).toEqual({ placement: 'style_mark', box: fitLogoInNormalizedBox(masthead, 0.8, slide) })
+    expect(fitted.slice(1)).toEqual(manifests.slice(1))
   })
 })

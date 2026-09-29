@@ -16,6 +16,7 @@ import {
   photoArtworkPromptRules,
   photoSpotFades,
   photoWindowPromptRules,
+  photoWindowReach,
   preparePhotoWindow,
   photoWindowReasonCodes,
   photoWindowTreatment,
@@ -177,6 +178,60 @@ describe('ENG-891 — each slide\'s photo mode', () => {
     expect(rules.picture).not.toMatch(/the [a-z, ]*gradient[a-z, ]* STYLE sets over its photograph/)
   })
 
+  it('ENG-891 (staging run 51373c39) — a usable window under 85% of the rows asked for is short, at the edge that fell short', async () => {
+    const W = 1080, H = 1350
+    const paint = async (rows: (y: number) => [number, number, number]) => {
+      const raw = Buffer.alloc(W * H * 3)
+      for (let y = 0; y < H; y++) { const c = rows(y); for (let x = 0; x < W; x++) raw.set(c, (y * W + x) * 3) }
+      return sharp(raw, { raw: { width: W, height: H, channels: 3 } }).png().toBuffer()
+    }
+    const KEY: [number, number, number] = [243, 3, 235], WHITE: [number, number, number] = [245, 245, 245], PANEL: [number, number, number] = [18, 18, 22]
+    const spots = [{ box: { x: 0, y: 0, width: 1, height: 0.678 }, overlayRoles: [] }]
+    // Staging slide 2: 610 of the 870 rows asked for, IoU 0.70 — through the gate, and short at the foot.
+    // Keyed to 602, the headline from 622: the run-on takes it to 610.
+    const short = await checkPhotoWindow({ png: await paint((y) => (y < 602 ? KEY : y >= 622 && y < 742 ? WHITE : PANEL)), spots, key: 'magenta', prekeyed: true, cropPx: 45, offsetPx: 90 })
+    expect(short.requested[0]).toMatchObject({ y0: 0, y1: 870 })
+    expect(short.gate.usable).toBe(true)
+    expect(photoWindowReach(short)).toEqual({ measuredPx: 610, targetPx: 870, coverage: 0.701, heightRatio: 0.701, short: true, measuredY0: 0, measuredY1: 610, edge: 'bottom' })
+    const full = await checkPhotoWindow({ png: await paint((y) => (y < 840 ? KEY : y >= 860 && y < 980 ? WHITE : PANEL)), spots, key: 'magenta', prekeyed: true, cropPx: 45, offsetPx: 90 })
+    expect(photoWindowReach(full)).toMatchObject({ short: false })
+    expect(photoWindowReach(full)).not.toHaveProperty('edge')
+    // Review, round 1 — short at the TOP: a masthead painted from 150 to 280, the window from 300 to the
+    // requested foot; the run-on climbs to 292 (12 rows under the masthead).
+    const late = await checkPhotoWindow({ png: await paint((y) => (y >= 150 && y < 280 ? WHITE : y >= 300 && y < 870 ? KEY : PANEL)), spots, key: 'magenta', prekeyed: true, cropPx: 45, offsetPx: 90 })
+    expect(late.gate.usable).toBe(true)
+    const reach = photoWindowReach(late)!
+    expect(reach).toMatchObject({ measuredY0: 292, measuredY1: 870, short: true, edge: 'top' })
+    // The repaint says the window STARTED late, never that it "stopped" early.
+    const rules = photoWindowPromptRules({ spots, key: 'magenta', prekeyed: true, slide: { width: 1080, height: 1350 }, cropPx: 45, short: { paintedY0: reach.measuredY0 + 90, paintedY1: reach.measuredY1 + 90, edge: reach.edge! } })
+    expect(rules.picture).toContain('- WINDOW HEIGHT — YOUR LAST PAINT LEFT THE WINDOW SHORT: it started at y 382 px; this slide\'s window runs from y 0 to y 960 px.')
+    expect(rules.picture).not.toContain('it stopped at')
+  })
+
+  it('ENG-891 review, round 1 — the height repaint line says only what is true of the slide', () => {
+    const slide = { width: 1080, height: 1350 }
+    const bottom = { paintedY0: 0, paintedY1: 700, edge: 'bottom' as const }
+    // No TYPE SIZE line, and STYLE sets no headline over the photo: neither is mentioned.
+    const plain = photoWindowPromptRules({ spots: [spot], key: 'magenta', prekeyed: true, slide, cropPx: 45, short: bottom })
+    expect(plain.window).toBe(true)
+    expect(plain.picture).toContain('- WINDOW HEIGHT — YOUR LAST PAINT LEFT THE WINDOW SHORT: it stopped at y 700 px; this slide\'s window runs from y 0 to y 855 px. Paint it that full height. Fit the copy in the space STYLE gives it outside the window: set the type smaller, never the window shorter.')
+    expect(plain.picture).not.toContain('TYPE SIZE')
+    expect(plain.picture).not.toContain('window\'s foot')
+    // Sizes measured, the headline not over the photo.
+    const sized = photoWindowPromptRules({ spots: [spot], key: 'magenta', prekeyed: true, slide, cropPx: 45, typeSizes: { headline: { sizePx: 52, lines: 1 } }, short: bottom })
+    expect(sized.picture).toContain('Fit the copy in the space STYLE gives it outside the window, at the sizes in the TYPE SIZE line: set the type smaller')
+    // Sizes measured and the headline over the photo's foot.
+    const over = photoWindowPromptRules({ spots: [spot], key: 'magenta', prekeyed: true, slide, cropPx: 45, typeSizes: { headline: { sizePx: 52, lines: 1, overPicture: 'foot' } }, short: { paintedY0: 100, paintedY1: 700, edge: 'both' } })
+    expect(over.picture).toContain('it ran only from y 100 to y 700 px')
+    expect(over.picture).toContain('Fit the headline over the window\'s foot and the body below it, as STYLE sets them, at the sizes in the TYPE SIZE line: set the type smaller, never the window shorter.')
+    // Review, round 2 — a headline elsewhere on the photo: neutral, no "foot".
+    const within = photoWindowPromptRules({ spots: [spot], key: 'magenta', prekeyed: true, slide, cropPx: 45, typeSizes: { headline: { sizePx: 52, overPicture: 'within' } }, short: bottom })
+    expect(within.picture).toContain('Fit the headline over the window where STYLE sets it, and the rest of the copy where STYLE places it, at the sizes in the TYPE SIZE line')
+    expect(within.picture).not.toContain('foot')
+    // No short window: no line at all.
+    expect(photoWindowPromptRules({ spots: [spot], key: 'magenta', prekeyed: true, slide, cropPx: 45 }).picture).not.toContain('WINDOW HEIGHT')
+  })
+
   it('a reference whose face scan failed is never pre-keyed for the painter (review, 1 Oct)', async () => {
     const plan = planPhotoSlides({ input: input(profile({ 1: [spot] }), [photoSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [], cutoutDeck: false })[0]
     const image = { base64: (await sharp({ create: { width: 54, height: 67, channels: 3, background: '#224466' } }).png().toBuffer()).toString('base64'), mimeType: 'image/png' }
@@ -266,6 +321,9 @@ describe('ENG-891 — each slide\'s photo mode', () => {
     expect(photoWindowReasonCodes({ mode: 'template', reason: 'named_person_never_redrawn' })).toEqual(['photo_placed_in_template'])
     expect(photoWindowReasonCodes({ mode: 'redraw' })).toEqual(['photo_redrawn_in_style'])
     expect(photoWindowReasonCodes(null)).toEqual([])
+    // ENG-891 (staging run 51373c39) — a height repaint passed the gate first time; a window still short is a note.
+    expect(photoWindowReasonCodes({ mode: 'window', outcome: 'window_height_repainted' })).toEqual(['photo_window', 'photo_window_repainted'])
+    expect(photoWindowReasonCodes({ mode: 'window', outcome: 'window', window_short: { measured_px: 610, target_px: 870, share: 0.701 } })).toEqual(['photo_window', 'photo_window_short'])
     expect(redrawnContentAssetRecord({ asset_type: 'real_photo', reason_code: 'web_search_relevant_image', source_url: 'https://news/x', credit: 'Photo: news', reason_codes: ['web_photo_placed'] }))
       .toEqual({ asset_type: 'ai_fallback', image_register: 'illustration', reason_code: 'photo_redrawn_in_style', reason_codes: ['photo_redrawn_in_style'], redraw_source: { source_url: 'https://news/x', credit: 'Photo: news', web_photo: true } })
   })

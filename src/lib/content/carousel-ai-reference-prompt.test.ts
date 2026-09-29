@@ -7,6 +7,7 @@ import {
   CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
   CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION,
   DECK_ANCHOR_RULE,
+  referenceTypeSizes,
   NAMED_PERSON_FIGURE_BAN,
   NO_CONTENT_PICTURE_RULE,
   NO_ILLUSTRATIONS_TEXT_ONLY_RULE,
@@ -69,7 +70,7 @@ describe('AI-reference carousel prompt', () => {
     expect(prompt).not.toContain('STRUCTURED GUIDANCE')
     expect(prompt).not.toContain('normalized from 0 to 1')
     expect(prompt).not.toContain('NO CONTENT REFERENCE IS AVAILABLE')
-    expect(CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-raw-reference-v4')
+    expect(CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-raw-reference-v5')
   })
 
   it('forbids invented people, products, and logos when no content reference exists', () => {
@@ -956,7 +957,8 @@ describe('ENG-889 — the deck anchor: the painted cover as a second STYLE refer
     const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: anchored })
     expect(prompt).toContain('Reference 3: STYLE — DECK ANCHOR (this carousel\'s cover, already painted; type, colours and layout rhythm only)')
     expect(prompt).toContain(DECK_ANCHOR_RULE)
-    expect(DECK_ANCHOR_RULE).toContain('Match its type, colours and layout rhythm only')
+    expect(DECK_ANCHOR_RULE).toContain('Match its typeface, weight and case, and its palette')
+    expect(DECK_ANCHOR_RULE).toContain('Type SIZES come from this slide\'s TYPE SIZE line where one is given')
     expect(DECK_ANCHOR_RULE).toContain('Never copy its words')
   })
 
@@ -1172,5 +1174,101 @@ describe('a slide painted with no story picture has a picture subject of its own
       pictureSubject: { own: 'x', cover: { headline: 'y', subjects: [] } },
     })
     expect(unanchored).not.toContain('PICTURE SUBJECT')
+  })
+})
+
+describe('ENG-891 (staging run 51373c39) — every slide is told its STYLE reference\'s measured type sizes', () => {
+  const slot = (box: { x: number; y: number; width: number; height: number }, sizePx: number, lines: number, presence: 'required' | 'forbidden' = 'required') => ({
+    presence, box, align: 'center', verticalAlign: 'top', targetLines: lines, minLines: Math.min(1, lines), maxLines: lines, minWords: 0, maxWords: 40, overflow: 'rewrite',
+    typography: { family: 'serif', sizePx, weight: 700, lineHeight: 1.2, letterSpacingEm: 0 },
+  })
+  const profileWith = (layout: Record<string, unknown>) => ({
+    ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+    referenceSequence: [{ position: 2, archetypeId: DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[0].id, slideClass: 'content' as const, layout: { source: 'reconciled_component_analysis', confidence: 0.9, warnings: [], ...layout } }],
+  }) as never
+  const design3 = profileWith({
+    photoSpots: [{ box: { x: 0, y: 0, width: 1, height: 0.678 }, overlayRoles: ['headline'] }],
+    headlineSlot: slot({ x: 0.3, y: 0.63, width: 0.4, height: 0.048 }, 52, 1),
+    bodySlot: slot({ x: 0.05, y: 0.705, width: 0.9, height: 0.23 }, 38, 5),
+  })
+  const routed = { version: 1 as const, slidePosition: 2, entries: [{ role: 'style' as const, url: 'https://storage.example/style-2.png', position: 2 }] }
+  const slideWith = (headline: string) => ({ ...(baseSlide() as object), position: 2, kind: 'body', headline, body: 'It listed on the Kuala Lumpur Stock Exchange, now Bursa Malaysia, in August 2001.' }) as never
+  const founder = slideWith('Lim Wee Chai founded Top Glove')
+  const withDesign3 = () => ({ ...(baseInput() as object), styleProfile: design3 }) as never
+
+  it('reads the measured sizes of the routed reference (a forbidden slot has none), and where its headline sits', () => {
+    expect(referenceTypeSizes(design3, 2)).toEqual({ headline: { sizePx: 52, lines: 1, overPicture: 'foot' }, body: { sizePx: 38 } })
+    expect(referenceTypeSizes(design3, 3)).toBeUndefined()
+    const forbidden = profileWith({ headlineSlot: slot({ x: 0, y: 0, width: 0.02, height: 0.02 }, 40, 0, 'forbidden') })
+    expect(referenceTypeSizes(forbidden, 2)).toBeUndefined()
+  })
+
+  it('a slide with no photo window gets the TYPE SIZE line too, with no window wording', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({ input: withDesign3(), slide: founder, manifest: routed })
+    expect(prompt).toContain('- TYPE SIZE — HARD LIMIT: this slide\'s STYLE reference sets its headline with capital letters about 2.7% of the slide\'s height tall (about 36 px on your canvas), and its body text at about 38 px type (capital letters about 27 px, 2% of the height), in the case the copy is written in. Set this slide\'s copy at those sizes, never larger.')
+    expect(prompt).not.toContain('PHOTO WINDOW')
+    // Never the DECK ANCHOR's sizes, and never the anchor on a slide that has none.
+    expect(prompt).not.toContain('DECK ANCHOR')
+  })
+
+  it('the reference\'s line count is never a limit: a long headline takes the lines it needs at that size', () => {
+    const long = slideWith('Etihad Rail schedules Dubai and Al Dhaid passenger stations to open on September 30 after ticket sales resume')
+    const prompt = buildCarouselAiRawReferencePrompt({ input: withDesign3(), slide: long, manifest: routed })
+    expect(prompt).toContain('The reference\'s headline takes 1 line; use as many lines as this headline needs at that size, within the TEXT SAFE AREA.')
+    expect(prompt).not.toMatch(/on 1 line[,.]/)
+    expect(prompt).not.toMatch(/at most 1 line/i)
+  })
+
+  it('a window slide is told the window keeps its height, and that STYLE sets the headline over the photo\'s foot', () => {
+    const rules = { picture: '- PHOTO WINDOW — HARD CONSTRAINT:', window: true as const }
+    const prompt = buildCarouselAiRawReferencePrompt({ input: withDesign3(), slide: founder, manifest: routed, photoRules: rules })
+    expect(prompt).toContain('STYLE sets its headline over the photograph\'s foot: paint it over the lower part of the PHOTO WINDOW, which runs on under it to its full height.')
+    expect(prompt).toContain('Small type is what leaves the PHOTO WINDOW its full height, as STYLE\'s photograph has.')
+  })
+
+  it('under the DECK ANCHOR, sizes come from the TYPE SIZE line; the anchor keeps typeface, weight, case and palette', () => {
+    // Review, round 2 — the anchor entry FIRST, with a position whose reference is measured at a far
+    // larger size (the cover's 100 px): read from it, the line would say 70 px.
+    const withCover = {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceSequence: [
+        { position: 1, archetypeId: DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[0].id, slideClass: 'cover' as const, layout: { source: 'reconciled_component_analysis', confidence: 0.9, warnings: [], headlineSlot: slot({ x: 0.05, y: 0.7, width: 0.9, height: 0.25 }, 100, 4) } },
+        ...(design3 as unknown as { referenceSequence: unknown[] }).referenceSequence,
+      ],
+    }
+    const anchoredManifest = { ...routed, entries: [{ role: 'style' as const, url: 'https://storage.example/anchor.png', deckAnchor: true as const, position: 1 }, ...routed.entries] }
+    const prompt = buildCarouselAiRawReferencePrompt({ input: { ...(baseInput() as object), styleProfile: withCover } as never, slide: founder, manifest: anchoredManifest })
+    expect(prompt).toContain(DECK_ANCHOR_RULE)
+    expect(prompt).toContain('TYPE SIZE — HARD LIMIT')
+    // Read from the slide's own reference, never the anchor's entry.
+    expect(prompt).toContain('about 36 px on your canvas')
+    expect(prompt).not.toContain('about 70 px on your canvas')
+  })
+
+  it('review, round 2 — a headline over the photo only where the analysis sets it there, and "foot" only at its foot', () => {
+    // A full-bleed photo with the headline at its TOP: over the photo, never "its foot".
+    const topOfFullBleed = profileWith({
+      photoSpots: [{ box: { x: 0, y: 0, width: 1, height: 1 }, overlayRoles: ['headline'] }],
+      headlineSlot: slot({ x: 0.1, y: 0.08, width: 0.8, height: 0.1 }, 52, 1),
+    })
+    expect(referenceTypeSizes(topOfFullBleed, 2)?.headline?.overPicture).toBe('within')
+    const rules = { picture: '- PHOTO WINDOW — HARD CONSTRAINT:', window: true as const }
+    const top = buildCarouselAiRawReferencePrompt({ input: { ...(baseInput() as object), styleProfile: topOfFullBleed } as never, slide: founder, manifest: routed, photoRules: rules })
+    expect(top).toContain('STYLE sets its headline over its photograph: paint it over the PHOTO WINDOW where STYLE has it; the window keeps its full size under it.')
+    expect(top).not.toContain('foot')
+    // A split layout: the photo on the left half, the headline beside it on the right. Not over it.
+    const split = profileWith({
+      photoSpots: [{ box: { x: 0, y: 0, width: 0.5, height: 1 }, overlayRoles: [] }],
+      headlineSlot: slot({ x: 0.55, y: 0.6, width: 0.4, height: 0.1 }, 52, 1),
+    })
+    expect(referenceTypeSizes(split, 2)?.headline?.overPicture).toBeUndefined()
+    const beside = buildCarouselAiRawReferencePrompt({ input: { ...(baseInput() as object), styleProfile: split } as never, slide: founder, manifest: routed, photoRules: rules })
+    expect(beside).not.toContain('STYLE sets its headline over')
+    // Across the photo but not in the spot's overlay list (what the PHOTO WINDOW block paints over): not over it.
+    const unlisted = profileWith({
+      photoSpots: [{ box: { x: 0, y: 0, width: 1, height: 0.678 }, overlayRoles: [] }],
+      headlineSlot: slot({ x: 0.3, y: 0.63, width: 0.4, height: 0.048 }, 52, 1),
+    })
+    expect(referenceTypeSizes(unlisted, 2)?.headline?.overPicture).toBeUndefined()
   })
 })

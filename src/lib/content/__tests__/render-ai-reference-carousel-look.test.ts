@@ -261,7 +261,7 @@ describe('ENG-889 — deck constants and the deck anchor', () => {
       expect(anchorAt).toBeGreaterThan(-1)
       expect(options.referenceLabels[anchorAt]).toBe('style')
       expect(promptOf(call)).toContain(`Reference ${anchorAt + 1}: STYLE — DECK ANCHOR`)
-      expect(promptOf(call)).toContain('Match its type, colours and layout rhythm only')
+      expect(promptOf(call)).toContain('Match its typeface, weight and case, and its palette')
     }
     // The constants block is the same bytes on every slide; only the hand-set brand colour is exact.
     const block = (prompt: string) => prompt.slice(prompt.indexOf('DECK CONSTANTS'), prompt.indexOf('Slide position:'))
