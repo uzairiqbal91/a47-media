@@ -32,9 +32,11 @@ import {
   enforceLessonsOnCarouselCopy,
   judgeableLessons,
   lessonCheckBlocksAutoApproval,
+  lessonCheckHold,
   lessonCopyFingerprint,
   refreshedLessonCheck,
   refreshLessonCheckAfterRender,
+  rewriteInventions,
   stripEmoji,
   stripHashtags,
   type LessonCheckRecord,
@@ -73,7 +75,9 @@ function carousel(caption = SAQIB_CAPTION) {
         content: { headline: 'Rate limits bite #AI', highlight_phrase: 'bite #AI', body: 'Teams hit the ceiling within a week.' },
         copy_policy: { headline: { max_words: 6 }, body: { max_words: 12 } },
       },
-      { position: 2, content: { headline: 'What changed', body: 'Quotas were cut for the free tier.' } },
+      // Names the vendor, so a rewrite that brings "Google" into the caption moves a name the copy
+      // already had — it invents none (`rewriteInventions`).
+      { position: 2, content: { headline: 'What changed', body: 'Google cut quotas for the free tier.' } },
     ],
   }
 }
@@ -275,6 +279,151 @@ describe('the one rewrite is held to what already fitted', () => {
   it('never rewrites the slides of a single-picture graphic', () => {
     const out = applyLessonRewrite(carousel(), { slides: [{ n: 2, headline: 'Changed' }] }, { allowSlides: false })
     expect(out.slides).toEqual([])
+  })
+
+  it('a caption handed back unchanged is no rewrite, even without its Sources tail', () => {
+    const copy = carousel('Gemini is rate-limiting traffic.\n\nSources: Reuters https://reuters.com/a')
+    const out = applyLessonRewrite(copy, { caption: 'Gemini is rate-limiting traffic.' }, { allowSlides: true })
+    expect(out.caption).toBe(false)
+  })
+})
+
+// Staging, 29 Sep: Torchlight 10 (Malaysian AND UAE news) rejected a Bursa IPO caption, the lesson
+// said "…why this IPO activity matters to Malaysian business owners…", and the next piece — a UAE rail
+// story (content_outputs 1654a648) — was judged to break it and rewritten into this caption, which
+// invented an audience, freight, shipments and a general rule about ticketing. The slides are the
+// piece's stored slides; the caption is the writer's sentence the judge quoted (the full pre-rewrite
+// caption was not stored).
+const B52_LESSON = lesson({
+  id: 'b52d8d33-5c87-4436-a42b-ffbb2a6fcd14',
+  text: 'Open the caption by explaining why this IPO activity matters to Malaysian business owners, then close with one plain line on what it means for them. Replace flat listing with business relevance.',
+})
+const ETIHAD_QUOTE = 'Dubai and Al Dhaid have the same scheduled station-opening date, but they did not have the same booking status on September 28.'
+const ETIHAD_REWRITE = "Etihad Rail's September 30 station openings in Dubai and Al Dhaid matter to Malaysian business owners because they signal how the UAE is expanding regional connectivity in stages. For you, this means planning freight and passenger logistics around phased service rollouts rather than simultaneous network launches. Ticket availability lags behind station openings, so confirm booking windows before scheduling shipments or travel."
+function etihadCarousel(caption = ETIHAD_QUOTE) {
+  return {
+    caption,
+    slides: [
+      { position: 1, content: { headline: 'Etihad Rail schedules Dubai and Al Dhaid stations for September 30, with different booking status', body: '' } },
+      { position: 2, content: { headline: 'Staged expansion', body: 'Etihad Rail began Abu Dhabi–Fujairah passenger operations in June. Dubai and Al Dhaid are scheduled to join the network on September 30, extending service in stages rather than opening every station at once.' } },
+      { position: 3, content: { headline: 'Booking snapshot', body: 'When Dubai ticket sales resumed on September 28, Dubai–Abu Dhabi and Dubai–Fujairah journeys were bookable. Bookings from Al Dhaid were not yet available, despite its scheduled September 30 station opening.' } },
+      { position: 4, content: { headline: 'Separate dates', body: 'Al Dhaid’s station opening is scheduled for September 30. Its departures were not bookable on September 28. For passengers, the scheduled station opening and the availability of tickets are separate facts.' } },
+    ],
+  }
+}
+
+describe('the rewrite never invents: it may only cut, reorder or rephrase (staging 29 Sep)', () => {
+  it('refuses the shipped Etihad rewrite: "Malaysian" and "UAE" appear nowhere in the copy', () => {
+    const invented = rewriteInventions(etihadCarousel(), etihadCarousel(ETIHAD_REWRITE))
+    expect(invented).toEqual(expect.arrayContaining(['Malaysian', 'UAE']))
+    // Names the copy already had, a date it already had, and words that start a sentence are not new.
+    for (const known of ['Etihad', 'Rail', 'Dubai', 'Al', 'Dhaid', 'September', '30', 'For', 'Ticket']) {
+      expect(invented).not.toContain(known)
+    }
+  })
+
+  it('passes an honest rewrite: hashtags dropped, sentences reordered, apostrophes and hyphens respelled', () => {
+    const before = etihadCarousel(`${ETIHAD_QUOTE} Etihad Rail began Abu Dhabi–Fujairah passenger operations in June. #EtihadRail #UAE`)
+    const reordered = 'Etihad Rail began Abu Dhabi-Fujairah passenger operations in June. Dubai and Al Dhaid have the same scheduled station-opening date, but they did not have the same booking status on September 28, the UAE rail network’s latest step.'
+    expect(rewriteInventions(before, etihadCarousel(reordered))).toEqual([])
+    // A word already there in another case, or a proper noun split by a curly apostrophe, is not new.
+    expect(rewriteInventions(before, etihadCarousel("Al Dhaid's station opens on September 30. Separate dates matter."))).toEqual([])
+  })
+
+  it('refuses a new number, a new mid-sentence name, and an acronym even at a sentence start', () => {
+    const before = etihadCarousel()
+    expect(rewriteInventions(before, etihadCarousel(`${ETIHAD_QUOTE} It opens at 25 stations.`))).toEqual(['25'])
+    expect(rewriteInventions(before, etihadCarousel(`${ETIHAD_QUOTE} It matters to business owners in Sharjah.`))).toEqual(['Sharjah'])
+    expect(rewriteInventions(before, etihadCarousel(`GCC travellers should note it. ${ETIHAD_QUOTE}`))).toEqual(['GCC'])
+    // Told not to invent, Haiku still opened a sentence with the lesson's audience (probe, 29 Sep, on
+    // the Bursa piece): a NEW word that starts a sentence counts unless it is a plain opener.
+    const bursa = { caption: 'September’s Bursa Malaysia IPO activity reached different stages. Evocom began ACE Market trading on September 28.', slides: [] }
+    expect(rewriteInventions(bursa, {
+      ...bursa, caption: 'September’s Bursa Malaysia IPO activity reached different stages. Malaysian business owners should monitor these market movements. Evocom began ACE Market trading on September 28.',
+    })).toEqual(['Malaysian'])
+    expect(rewriteInventions(bursa, {
+      ...bursa, caption: 'However, Evocom began ACE Market trading on September 28. This came as September’s Bursa Malaysia IPO activity reached different stages.',
+    })).toEqual([])
+    // A thousands separator is the same number.
+    const withCount = etihadCarousel('About 2,200 seats were bookable.')
+    expect(rewriteInventions(withCount, etihadCarousel('About 2200 seats were bookable.'))).toEqual([])
+  })
+
+  it('knows a word the copy had in the singular or plural; never a demonym or other derivation (PR #1261 r1, 1a)', () => {
+    const copy = (caption: string) => ({ caption, slides: [] })
+    const before = copy('Rates rose at banks this week. Investors watched the bookings, and small business owners waited.')
+    expect(rewriteInventions(before, copy('Bank rates rose this week. Booking numbers moved. Investor interest held. Businesses waited.'))).toEqual([])
+    // "Malaysia" never licenses "Malaysian", nor "UAE" "Emirati".
+    expect(rewriteInventions(copy('Bursa Malaysia saw two listings.'), copy('Bursa Malaysia saw two listings for Malaysian owners.'))).toEqual(['Malaysian'])
+    expect(rewriteInventions(copy('The UAE opened two stations.'), copy('The UAE opened two stations for Emirati riders.'))).toEqual(['Emirati'])
+  })
+
+  it('knows an acronym only as written or with its plural "s" (PR #1261 r2, 2)', () => {
+    const copy = (caption: string) => ({ caption, slides: [] })
+    expect(rewriteInventions(copy('The bank uses its own rates.'), copy('US savers and IT shares moved.'))).toEqual(['US', 'IT'])
+    expect(rewriteInventions(copy('Join us, and it will be clear.'), copy('US and IT teams joined.'))).toEqual(['US', 'IT'])
+    expect(rewriteInventions(copy('Two IPOs listed.'), copy('The IPO listed.'))).toEqual([])
+    expect(rewriteInventions(copy('The IPO listed.'), copy('The IPOs listed.'))).toEqual([])
+  })
+
+  it("the lesson's own words are no allowance: the shipped rewrite ends flagged, rewrite_refused, and holds the piece", async () => {
+    withLessons([B52_LESSON])
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    mocks.callOpenRouter
+      .mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: true, quote: ETIHAD_QUOTE }] }))
+      .mockResolvedValueOnce(JSON.stringify({ caption: ETIHAD_REWRITE }))
+
+    const result = await enforceLessonsOnCarouselCopy({ client: {} as never, workspaceId: 'ws-1', metadata: {}, carouselCopy: etihadCarousel() })
+
+    // No recheck: nothing was applied.
+    expect(mocks.callOpenRouter).toHaveBeenCalledTimes(2)
+    expect(result?.carouselCopy.caption).toBe(ETIHAD_QUOTE)
+    expect(result?.record).toMatchObject({
+      status: 'flagged',
+      failureReason: 'rewrite_refused',
+      rewritten: null,
+      violations: [{ lessonId: B52_LESSON.id, quote: ETIHAD_QUOTE, kind: 'judged' }],
+    })
+    expect(lessonCheckHold(result?.record, new Set([B52_LESSON.id]))).toEqual({ broken: true, unchecked: null })
+    expect(lessonCheckBlocksAutoApproval(result?.record, new Set([B52_LESSON.id]))).toBe(true)
+
+    const rewriteSystem = String(mocks.callOpenRouter.mock.calls[1][0])
+    expect(rewriteSystem).toContain('Use ONLY what the text already says: you may cut it, reorder it or rephrase it.')
+    expect(rewriteSystem).toContain('Never add a fact, number, date, name, place, audience, implication or piece of advice the text does not already contain — not even one the lesson mentions.')
+    expect(rewriteSystem).toContain('If a lesson cannot be followed with the text\'s own content, leave that text unchanged')
+  })
+
+  it('a rewrite that returns the text unchanged, or {}, is refused the same way', async () => {
+    withLessons([B52_LESSON])
+    for (const reply of [{}, { caption: ETIHAD_QUOTE }]) {
+      mocks.callOpenRouter.mockReset()
+      mocks.callOpenRouter
+        .mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: true, quote: ETIHAD_QUOTE }] }))
+        .mockResolvedValueOnce(JSON.stringify(reply))
+      const result = await enforceLessonsOnCarouselCopy({ client: {} as never, workspaceId: 'ws-1', metadata: {}, carouselCopy: etihadCarousel() })
+      expect(result?.record).toMatchObject({ status: 'flagged', failureReason: 'rewrite_refused', rewritten: null })
+      expect(result?.carouselCopy.caption).toBe(ETIHAD_QUOTE)
+    }
+  })
+})
+
+describe('the judge applies a lesson only where it fits (staging 29 Sep)', () => {
+  it('tells the judge a lesson naming a story, market or audience binds only text about it, and still asks for every lesson', async () => {
+    withLessons([B52_LESSON, NAME_THE_VENDOR])
+    mocks.callOpenRouter.mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: false, quote: '' }, { n: 2, broken: false, quote: '' }] }))
+
+    const result = await enforceLessonsOnCarouselCopy({ client: {} as never, workspaceId: 'ws-1', metadata: {}, carouselCopy: etihadCarousel() })
+
+    const [system, user] = mocks.callOpenRouter.mock.calls[0] as [string, string]
+    expect(system).toContain('A lesson that names a particular story, company, market, country, place or audience')
+    expect(system).toContain('applies only to text about that subject or market. Text about something else does not break it: "broken": false.')
+    // House style and conventions that name a place still bind every piece (PR #1261 r1, 3).
+    expect(system).toContain('Two kinds of lesson still apply to every piece: one about the client\'s own name or house style, and one that names a place only to set a convention ("British spelling", "RM, not MYR").')
+    // A ban limited to some stories is a text rule, so the judge reads it (the ban step never does).
+    expect(system).toContain('a ban limited to some stories ("For Saudi stories: no emoji") is not, so judge it on text about those stories.')
+    expect(system).toContain('exactly ONE result for EACH lesson')
+    expect(user).toContain(B52_LESSON.text)
+    expect(result?.record).toMatchObject({ status: 'passed', violations: [] })
   })
 })
 

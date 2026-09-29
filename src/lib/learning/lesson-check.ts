@@ -11,8 +11,10 @@
  *      flagged own-copy claim (ENG-893) are never edited: a ban found there is FLAGGED for the reviewer.
  *   2. A small model reads the caption and slide text against every copy/caption lesson that asks
  *      for more than its bans ("never use hashtags AND keep captions under three sentences").
- *   3. On a violation, ONE rewrite of the fields that broke them, held to the slide's own length. A
- *      rewrite that brings in a Sources block is dropped, never allowed to fail the piece.
+ *   3. On a violation, ONE rewrite of the fields that broke them, held to the slide's own length. It
+ *      may only cut, reorder or rephrase: a rewrite that adds a number or a name the copy never had
+ *      is refused (`rewriteInventions`), and one that brings in a Sources block is dropped — neither
+ *      is allowed to change or fail the piece.
  *   4. The result is recorded on `content_outputs.lesson_check` and shown to the reviewer. After a
  *      render stores its final copy, the bans are checked again on that copy and the record re-pinned
  *      to it (`refreshLessonCheckAfterRender`), with the workspace's CURRENT lessons.
@@ -410,7 +412,9 @@ export function findBanViolations(copy: CarouselCopy, lessons: WorkspaceLesson[]
 
 const JUDGE_SYSTEM = `You check a finished social media post against the standing preferences its client taught by rejecting earlier posts.
 
-For EVERY numbered lesson, decide whether the TEXT below breaks it. Judge only what the text can show: a lesson about pictures, fonts, colours, layout, or sources you cannot see is not broken. Any part of a lesson about hashtags, emoji or exclamation marks is enforced separately — ignore that part and judge the rest. When unsure, it is not broken — say so with "broken": false.
+For EVERY numbered lesson, decide whether the TEXT below breaks it. Judge only what the text can show: a lesson about pictures, fonts, colours, layout, or sources you cannot see is not broken. A plain ban on hashtags, emoji or exclamation marks is enforced separately — ignore that part and judge the rest; a ban limited to some stories ("For Saudi stories: no emoji") is not, so judge it on text about those stories. When unsure, it is not broken — say so with "broken": false.
+
+A lesson applies only where it fits. A lesson that names a particular story, company, market, country, place or audience ("this IPO", "Malaysian business owners", "for Saudi banks") applies only to text about that subject or market. Text about something else does not break it: "broken": false. Never read such a lesson as asking a piece to take on an audience or angle its own story does not have. Two kinds of lesson still apply to every piece: one about the client's own name or house style, and one that names a place only to set a convention ("British spelling", "RM, not MYR").
 
 Return ONLY JSON with exactly ONE result for EACH lesson, every lesson included, in order, and "broken" always true or false — never leave a lesson out:
 {"results": [{"n": 1, "broken": false, "quote": ""}, {"n": 2, "broken": true, "quote": "the exact words that break it"}, {"n": 3, "broken": false, "quote": ""}]}
@@ -418,11 +422,13 @@ Return ONLY JSON with exactly ONE result for EACH lesson, every lesson included,
 
 const REWRITE_SYSTEM = `You make the smallest edit to a social media post so that it follows the client's preferences it broke.
 
-- Change only what the broken lessons require. Keep every fact, number and name; add no new claim.
+- Use ONLY what the text already says: you may cut it, reorder it or rephrase it. Never add a fact, number, date, name, place, audience, implication or piece of advice the text does not already contain — not even one the lesson mentions. A lesson that asks to say why the story matters to someone, or what it means for them, can be followed only where the text already says it.
+- If a lesson cannot be followed with the text's own content, leave that text unchanged; a person will fix it. When nothing can be fixed that way, return {}.
+- Change only what the broken lessons require. Keep every fact, number and name.
 - Add no hashtags, no emojis and no Sources list.
 - A slide field may get shorter, never longer.
 
-Return ONLY JSON: {"caption": "<the full new caption, only if you changed it>", "slides": [{"n": 1, "headline": "<full new headline>", "body": "<full new body>"}]}. Include only what you changed.`
+Return ONLY JSON: {"caption": "<the full new caption, only if you changed it>", "slides": [{"n": 1, "headline": "<full new headline>", "body": "<full new body>"}]}. Include only what you changed; {} when you changed nothing.`
 
 function renderCopyForModel(copy: CarouselCopy): string {
   const slides = slidesOf(copy).map((slide, index) => {
@@ -561,7 +567,8 @@ export function applyLessonRewrite(
   if (newCaption && newCaption !== str(copy.caption)) {
     const { tail } = splitSourcesTail(str(copy.caption))
     const withTail = tail && !splitSourcesTail(newCaption).tail ? `${newCaption}\n\n${tail}` : newCaption
-    if (withTail.length <= CAROUSEL_CAPTION_CAP) {
+    // The caption body handed back unchanged is no rewrite, whatever became of its Sources tail.
+    if (withTail !== str(copy.caption) && withTail.length <= CAROUSEL_CAPTION_CAP) {
       next.caption = withTail
       caption = true
     }
@@ -590,6 +597,80 @@ export function applyLessonRewrite(
     }
   }
   return { copy: next, caption, slides: [...changedSlides].sort((a, b) => a - b) }
+}
+
+/** A number: digits, with the separators inside it ("2,200", "3.5"). */
+const NUMBER_TOKEN = /\p{Nd}+(?:[.,]\p{Nd}+)*/gu
+/** A word: a run of letters — split at apostrophes, hyphens, dashes and digits ("Dhaid’s" → "Dhaid"). */
+const WORD_TOKEN = /\p{L}[\p{L}\p{M}]*/gu
+const SENTENCE_END = /[.!?…。！？]/u
+const MID_SENTENCE = /[\p{L}\p{M}\p{N},;:]/u
+/** Words that open a rephrased sentence without naming anyone or anything. */
+const SENTENCE_OPENERS = new Set([
+  'the', 'this', 'that', 'these', 'those', 'it', 'its', 'they', 'their', 'there', 'here', 'we', 'our', 'you', 'your',
+  'he', 'she', 'his', 'her', 'and', 'but', 'or', 'so', 'yet', 'for', 'also', 'still', 'now', 'then', 'today', 'meanwhile',
+  'however', 'instead', 'overall', 'both', 'each', 'every', 'all', 'some', 'many', 'most', 'more', 'one', 'no', 'not',
+  'only', 'even', 'just', 'as', 'at', 'by', 'in', 'on', 'of', 'to', 'from', 'with', 'after', 'before', 'since', 'until',
+  'while', 'when', 'where', 'which', 'who', 'what', 'why', 'how', 'if', 'though', 'although', 'because', 'once', 'first',
+  'next', 'finally', 'plus', 'together', 'again',
+])
+
+/**
+ * Does the word at `index` start a sentence? Looking back past spaces, quotes, brackets, dashes,
+ * bullets and emoji: the start of the text or of a line, or a sentence's end, says yes; a letter, a
+ * digit or a comma, semicolon or colon says no.
+ */
+function startsSentence(text: string, index: number): boolean {
+  for (let i = index - 1; i >= 0; i -= 1) {
+    const char = text[i]
+    if (char === '\n' || SENTENCE_END.test(char)) return true
+    if (MID_SENTENCE.test(char)) return false
+  }
+  return true
+}
+
+/**
+ * What a rewrite ADDED that the copy before it never had: a number, or a capitalised word — a name
+ * mid-sentence ("Malaysian", "Dubai"), an acronym anywhere ("UAE") — that appears nowhere in the
+ * pre-rewrite caption and slides, in any case, singular or plural. A post-writer rewrite may cut,
+ * reorder or rephrase; it never adds what the writer, the stored sources and the claim gate did not
+ * share. The lesson's own words are no allowance: that is how "Malaysian" got into a UAE rail story's
+ * caption (staging, 29 Sep).
+ *
+ * A capital that starts a sentence says nothing either way, so a NEW word there counts too unless it
+ * is a plain opener ("This", "However"): Haiku, told not to invent, still began a sentence "Malaysian
+ * business owners should monitor…" (probe, 29 Sep). Reordered or re-split sentences start with words
+ * the copy already had. Empty when it added none.
+ */
+export function rewriteInventions(before: CarouselCopy, after: CarouselCopy): string[] {
+  const beforeText = allCopyText(before).normalize('NFC')
+  const afterText = allCopyText(after).normalize('NFC')
+  const number = (token: string) => token.replace(/,/g, '')
+  const knownNumbers = new Set([...beforeText.matchAll(NUMBER_TOKEN)].map((match) => number(match[0])))
+  const beforeWords = [...beforeText.matchAll(WORD_TOKEN)].map((match) => match[0])
+  const exactWords = new Set(beforeWords)
+  const knownWords = new Set(beforeWords.map((word) => word.toLowerCase()))
+  // The same word in the singular or plural ("banks" → "Bank rates", "business" → "Businesses") is
+  // known. No other derivation is: "Malaysia" never licenses "Malaysian", nor "UAE" "Emirati". An
+  // acronym only as written, or with its plural "s" ("IPOs" → "IPO"): "uses" or "us" never licenses
+  // "US", nor "its" "IT".
+  const known = (word: string) => {
+    if (word === word.toUpperCase()) return exactWords.has(word) || exactWords.has(`${word}s`)
+    const lower = word.toLowerCase()
+    const forms = [lower, `${lower}s`, `${lower}es`, lower.replace(/s$/u, ''), lower.replace(/es$/u, '')]
+    return forms.some((form) => knownWords.has(form))
+  }
+  const invented = new Set<string>()
+  for (const match of afterText.matchAll(NUMBER_TOKEN)) {
+    if (!knownNumbers.has(number(match[0]))) invented.add(match[0])
+  }
+  for (const match of afterText.matchAll(WORD_TOKEN)) {
+    const word = match[0]
+    if (word.length < 2 || !/^\p{Lu}/u.test(word) || known(word)) continue
+    const opener = word !== word.toUpperCase() && SENTENCE_OPENERS.has(word.toLowerCase()) && startsSentence(afterText, match.index ?? 0)
+    if (!opener) invented.add(word)
+  }
+  return [...invented]
 }
 
 async function rewriteForLessons(
@@ -833,6 +914,15 @@ export async function enforceLessonsOnCarouselCopy(params: {
   if (hasUntrustedSourcesMarker(applied.copy) && !hasUntrustedSourcesMarker(copy)) {
     return finish('flagged', {
       initialViolations: initial, violations: initial, failureReason: 'rewrite_carried_sources_block', uncheckedLessonIds: reading.unanswered,
+    })
+  }
+  // A rewrite that adds a number or a name the copy never had is inventing, not editing: refused like
+  // a rewrite the model declined, so the piece keeps the writer's copy and waits for a person.
+  const invented = rewriteInventions(copy, applied.copy)
+  if (invented.length > 0) {
+    console.warn('[learning/lesson-check] rewrite refused: it added words the copy never had', { invented: invented.slice(0, 10) })
+    return finish('flagged', {
+      initialViolations: initial, violations: initial, failureReason: 'rewrite_refused', uncheckedLessonIds: reading.unanswered,
     })
   }
   // A rewrite may reintroduce a banned pattern; the bans run again on what will ship.

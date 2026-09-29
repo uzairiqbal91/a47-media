@@ -19,6 +19,7 @@ vi.mock('@/lib/ai/openrouter', () => ({
 import {
   bansWholeFormat,
   composeChangedLesson,
+  LESSON_CONDITION,
   distillRejectionToLessons,
   findDuplicateLesson,
   lessonKey,
@@ -229,6 +230,139 @@ describe('distillRejectionToLessons (ENG-892)', () => {
     // A client reviewer's own words are theirs to see.
     const [own] = await distillRejectionToLessons({ reason, piece: PIECE, reviewerIsStaff: false })
     expect(own.text).toContain('lazy work')
+  })
+})
+
+describe('a lesson transfers to the next story (staging 29 Sep: Bursa IPO → a UAE rail story)', () => {
+  const REASON = 'The caption just lists figures and ends flat. Open the caption with why this matters to a Malaysian business owner, and close with one plain line on what it means for them.'
+  const CONDITIONAL = 'For stories about Malaysian companies or markets: open the caption with why it matters to Malaysian business owners, and close with one plain line on what it means for them.'
+  const BURSA = { caption: 'Bursa Malaysia saw 12 IPOs this quarter, raising RM2.1 billion.', slides: [], snippet: '' }
+
+  it('asks for the general case, and an audience only as a condition; the conditional lesson survives both guards', async () => {
+    answer(
+      { lessons: [{ text: CONDITIONAL, targets: ['caption'], bans: [], failure_signature: 'flat_caption_no_relevance', same_as: null }] },
+      { results: [{ n: 1, faithful: true }] },
+    )
+
+    const lessons = await distillRejectionToLessons({ reason: REASON, piece: BURSA })
+
+    expect(lessons.map((lesson) => lesson.text)).toEqual([CONDITIONAL])
+    expect(bansWholeFormat(CONDITIONAL, REASON)).toBe(false)
+    const distill = String(callOpenRouterMock.mock.calls[0][0])
+    expect(distill).toContain('State the general case, never the rejected piece\'s own subject: no "this IPO", "this company", "this story", "this piece"')
+    expect(distill).toContain('keep it only as an explicit CONDITION at the start that says which stories it is for')
+    expect(distill).toContain('in ONE sentence that holds everything the condition governs')
+    expect(distill).toContain('"For stories about Malaysian companies or markets: open the caption with why it matters to Malaysian business owners')
+    // A ban applies to every piece, so a ban limited to some stories stays text (PR #1261 r1, 3).
+    expect(distill).toContain('A ban limited to some stories ("For Saudi stories: no emoji") stays in the lesson text with "bans": [] — "bans" are applied to every piece.')
+    const selfCheck = String(callOpenRouterMock.mock.calls[1][0])
+    expect(selfCheck).toContain('A lesson that limits itself to the kind of story the reviewer\'s audience or market belongs to')
+    expect(selfCheck).toContain('is faithful')
+  })
+
+  it('a global ban is kept whatever words open the lesson (PR #1261 r2, 1)', () => {
+    const [filed] = parseDistilledLessons({
+      lessons: [{ text: 'For all posts: never use hashtags.', targets: ['caption'], bans: [{ field: 'all', pattern: 'hashtags' }], failure_signature: 'h' }],
+    })
+    expect(filed.bans).toEqual([{ field: 'all', pattern: 'hashtags' }])
+    const [inferred] = parseDistilledLessons({ lessons: [{ text: 'For all posts: never use hashtags.', failure_signature: 'h' }] })
+    expect(inferred.bans).toEqual([{ field: 'all', pattern: 'hashtags' }])
+  })
+
+  it('a condition names a subject; "For all posts:", "For example:" or a bare format is none (PR #1261 r2, 3)', () => {
+    for (const condition of ['For stories about Malaysian companies or markets: open the caption.', 'For Malaysian stories: open the caption.']) {
+      expect(LESSON_CONDITION.test(condition), condition).toBe(true)
+    }
+    for (const plain of [
+      'For all posts: never use hashtags.', 'For every piece: no exclamation marks.', 'For each slide: one idea.', 'For any story: cite it.',
+      'For example: "RM", not "MYR".', 'For instance: name the CEO.', 'If in doubt: leave it out.', 'When writing captions: never use hashtags or emoji.',
+      'For captions: use two hashtags.', 'For slides: one font.',
+    ]) {
+      expect(LESSON_CONDITION.test(plain), plain).toBe(false)
+    }
+    // Not a condition, so a merge still splits it: the other instruction survives a hashtag change.
+    const changed = composeChangedLesson(
+      { text: 'For captions: use two brand hashtags, and end with a question.', bans: [], targets: ['caption'] },
+      { text: 'Never use hashtags.', targets: ['caption'], bans: [{ field: 'all', pattern: 'hashtags' }], failure_signature: 'h', same_as: 'rule-q' },
+    )
+    expect(changed.text).toBe('Never use hashtags. End with a question.')
+  })
+
+  it('a condition governs its whole sentence, semicolons included (PR #1261 r2, 4)', () => {
+    const SEMICOLON = 'For Malaysian stories: open with why it matters to Malaysian business owners; close with one plain line on what it means for them.'
+    const changed = composeChangedLesson(
+      { text: SEMICOLON, bans: [], targets: ['caption'] },
+      { text: 'Never use hashtags in the caption.', targets: ['caption'], bans: [{ field: 'caption', pattern: 'hashtags' }], failure_signature: 'h', same_as: 'rule-s' },
+    )
+    expect(changed.text).toBe(`Never use hashtags in the caption. ${SEMICOLON}`)
+    expect(changed.text).not.toMatch(/(?:^|[.!?]\s+)Close with/)
+  })
+
+  it('a conditional ban never lifts a global one: the ban and its sentence survive (PR #1261 r2, 5)', () => {
+    const changed = composeChangedLesson(
+      { text: 'No emoji in captions.', bans: [{ field: 'caption', pattern: 'emoji' }], targets: ['caption'] },
+      { text: 'For Saudi stories: no emoji in the caption.', targets: ['caption'], bans: [], failure_signature: 'e', same_as: 'rule-e' },
+    )
+    expect(changed.bans).toEqual([{ field: 'caption', pattern: 'emoji' }])
+    expect(changed.text).toBe('For Saudi stories: no emoji in the caption. No emoji in captions.')
+  })
+
+  it('a merge never detaches a clause from its condition (PR #1261 r1, 4a)', () => {
+    // The open conditional lesson, and a change of it that adds a caption hashtag ban.
+    const changed = composeChangedLesson(
+      { text: CONDITIONAL, bans: [], targets: ['caption'] },
+      {
+        text: 'For stories about Malaysian companies or markets: open the caption with why it matters to Malaysian business owners. Never use hashtags in the caption.',
+        targets: ['caption'], bans: [{ field: 'caption', pattern: 'hashtags' }], failure_signature: 'x', same_as: 'rule-c',
+      },
+    )
+    expect(changed.bans).toEqual([{ field: 'caption', pattern: 'hashtags' }])
+    // Before: "…Never use hashtags in the caption. Close with one plain line on what it means for them."
+    expect(changed.text).not.toMatch(/(?:^|[.!?]\s+)Close with/)
+    expect(changed.text).toContain(CONDITIONAL)
+    expect(changed.text.length).toBeLessThanOrEqual(400)
+  })
+
+  it('an unconditional restatement never replaces the conditional lesson it restates (PR #1261 r1, 4c)', async () => {
+    const UNCONDITIONAL = 'Open the caption with why it matters to Malaysian business owners, and close with one plain line on what it means for them.'
+    expect(losesSpecifics(CONDITIONAL, UNCONDITIONAL)).toBe(true)
+    // The same condition, reworded around it, is a fair restatement.
+    expect(losesSpecifics(CONDITIONAL, CONDITIONAL.replace('open the caption', 'begin the caption'))).toBe(false)
+
+    const updates: Array<Record<string, unknown>> = []
+    const client = {
+      from: () => {
+        const chain: Record<string, unknown> = {}
+        for (const method of ['eq', 'select']) chain[method] = () => chain
+        chain.update = (values: Record<string, unknown>) => { updates.push(values); return chain }
+        chain.then = (resolve: (value: unknown) => unknown) => resolve({ error: null, data: [{ id: 'rule-c' }] })
+        return chain
+      },
+    }
+    const row: OpenLessonRow = {
+      id: 'rule-c', status: 'applied', rule_text: CONDITIONAL, failure_signature: 'relevance', targets: ['caption'], check_spec: { bans: [] }, hit_count: 1,
+    }
+    const saved = await saveLesson(client as never, {
+      workspaceId: 'ws-1', contentOutputId: 'co', reason: REASON, createdBy: 'u', rejectionKey: 'co:u', open: open([row]),
+      lesson: { text: UNCONDITIONAL, targets: ['caption'], bans: [], failure_signature: 'relevance', same_as: null },
+    })
+    expect(saved).toEqual({ id: 'rule-c', merged: true })
+    expect(updates[0]).not.toHaveProperty('rule_text')
+    expect(updates[0]).toMatchObject({ hit_count: 2 })
+    expect(row.rule_text).toBe(CONDITIONAL)
+  })
+
+  it("a staff reviewer's neutral rephrase is held to the same general case", async () => {
+    callOpenRouterMock
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce(JSON.stringify({ text: CONDITIONAL }))
+
+    const [lesson] = await distillRejectionToLessons({ reason: REASON, piece: BURSA, reviewerIsStaff: true })
+
+    expect(lesson.text).toBe(CONDITIONAL)
+    const neutral = String(callOpenRouterMock.mock.calls[1][0])
+    expect(neutral).toContain('State the general case, never the rejected piece\'s own subject ("this IPO", "this company", "this story")')
+    expect(neutral).toContain('An audience or market the reviewer names is kept only as a condition at the start')
   })
 })
 

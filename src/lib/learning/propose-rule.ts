@@ -55,6 +55,9 @@ Return ONLY JSON: {"lessons": [{"text": "...", "targets": ["caption"], "bans": [
 Rules:
 - One lesson per distinct fault the reviewer named: 1 to 5 lessons. Never merge two faults into one lesson and never invent a fault the reviewer did not name.
 - "text": one or two imperative sentences, at most 400 characters, saying what to do on every future piece for this client. Keep the reviewer's concrete words (names, colours, fonts, counts). It must make sense to someone who never saw the rejected piece.
+- State the general case, never the rejected piece's own subject: no "this IPO", "this company", "this story", "this piece" or its particular event. The client covers other stories and markets too.
+- When the reviewer names an audience or market ("a Malaysian business owner"), keep it only as an explicit CONDITION at the start that says which stories it is for, taken from the rejected piece's market or subject, in ONE sentence that holds everything the condition governs: "For stories about Malaysian companies or markets: open the caption with why it matters to Malaysian business owners, and close with one plain line on what it means for them." Never make it a rule for every piece.
+- A ban limited to some stories ("For Saudi stories: no emoji") stays in the lesson text with "bans": [] — "bans" are applied to every piece.
 - Keep the reviewer's intent. Never turn a complaint about quality into a ban on the format: "the carousel failed completely" means make complete, working carousels, never "do not make carousels". Forbid a whole format only if the reviewer literally asked for that.
 - "targets": the parts of the work the lesson governs, from: copy (slide and article words), caption (the post caption), visual (pictures, fonts, colours, layout, design), topic (story choice), sourcing (sources and citations), format (format, slide count, length).
 - "bans": only the mechanical bans the reviewer asked for, each {"field": "caption" | "slides" | "all", "pattern": "hashtags" | "emoji" | "exclamation_marks"} — one entry per banned thing ("no hashtags or emojis" is two). A reviewer asking FOR hashtags or emoji ("don't forget the hashtags") is not a ban. Otherwise [].
@@ -69,6 +72,8 @@ For each numbered lesson, decide whether it is FAITHFUL to the reviewer's reason
 - forbids or reverses something the reviewer asked for;
 - bans a whole format, product or channel (carousels, videos, articles) that the reviewer did not ban;
 - states a fault the reviewer never named.
+
+A lesson that limits itself to the kind of story the reviewer's audience or market belongs to ("For stories about Malaysian companies or markets: …") is faithful: the condition keeps the reviewer's request where it applies, it adds no fault.
 
 Return ONLY JSON: {"results": [{"n": 1, "faithful": true, "why": "short reason"}]}`
 
@@ -105,6 +110,19 @@ const ONLY_OTHER_FORMAT = /\b(?:produce|generate|create|output|deliver|write)\s+
 export function bansWholeFormat(lessonText: string, reason: string): boolean {
   if (ONLY_OTHER_FORMAT.test(lessonText) && !ONLY_OTHER_FORMAT.test(reason)) return true
   return FORMAT_NOUNS.some((noun) => lessonBansFormat(noun).test(lessonText) && !reasonBansFormat(noun).test(reason))
+}
+
+/**
+ * A lesson sentence that opens with the stories it is for — "For stories about Malaysian companies or
+ * markets: …", "For Malaysian stories: …" (the distiller's conditional form). The condition governs
+ * the whole sentence. It names a subject: "For all posts:", "For example:", "When writing captions:"
+ * and a bare format ("For captions:") are not conditions. Exported for tests.
+ */
+export const LESSON_CONDITION = /^(?:for|when|if)\s+(?!(?:all|every|each|any|example|instance|in\s+doubt|writing)\b)[^:;.!?\n]{0,160}?\b(?:stor(?:y|ies)|news|markets?|compan(?:y|ies)|countr(?:y|ies)|sectors?|industr(?:y|ies)|about|covering)\b[^:;.!?\n]{0,160}:/iu
+
+/** A lesson's sentences, split at . ! ? and line breaks — never at ";", which a condition governs too. */
+function lessonSentences(text: string): string[] {
+  return text.split(/(?<=[.!?])\s+|\n+/u).map((sentence) => sentence.trim()).filter(Boolean)
 }
 
 /** No learning model call starts with less than this left before its deadline. */
@@ -205,6 +223,9 @@ export function parseDistilledLessons(parsed: unknown): DistilledLesson[] {
     lessons.push({
       text,
       targets: targets.length > 0 ? targets : inferLessonTargets(text),
+      // A ban the model files on a conditional lesson ("For Saudi stories: no emoji") is kept and applies
+      // to every piece: over-enforcing a limited ban is the safe direction. Reading bans out of the text
+      // instead deleted global ones ("For all posts: never use hashtags.").
       bans: modelBans(raw) ?? inferLessonBans(text),
       failure_signature: signature,
       same_as: typeof raw.same_as === 'string' && raw.same_as.trim() ? raw.same_as.trim() : null,
@@ -220,6 +241,7 @@ const NEUTRAL_SYSTEM = `You rewrite a reviewer's rejection note as ONE neutral, 
 
 - Keep every concrete requirement (names, counts, colours, fonts, bans). Drop emotion, blame, sarcasm and names of people.
 - Never invent a requirement, and never turn a complaint about quality into a ban on a format.
+- State the general case, never the rejected piece's own subject ("this IPO", "this company", "this story"). An audience or market the reviewer names is kept only as a condition at the start that says which stories it is for: "For stories about Malaysian companies or markets: …".
 - At most 400 characters, imperative, plain English.
 
 Return ONLY JSON: {"text": "..."}`
@@ -469,12 +491,18 @@ export function composeChangedLesson(
   old: { text: string; bans: LessonBan[]; targets: LessonTarget[] },
   next: DistilledLesson,
 ): { text: string; bans: LessonBan[]; targets: LessonTarget[] } {
+  // Only what the new lesson says for EVERY piece governs a banned thing: "For Saudi stories: no
+  // emoji" never lifts a global emoji ban.
+  const plainNext = lessonSentences(next.text).filter((sentence) => !LESSON_CONDITION.test(sentence)).join(' ')
   const governed = LESSON_BAN_PATTERNS.filter((pattern) =>
-    BAN_MENTION[pattern].test(next.text) || next.bans.some((ban) => ban.pattern === pattern))
+    BAN_MENTION[pattern].test(plainNext) || next.bans.some((ban) => ban.pattern === pattern))
   const keptBans = old.bans.filter((ban) => !governed.includes(ban.pattern))
   const keptClauses = unwrapVerbatimLesson(old.text)
-    .split(/[.!?;]+\s*|\n+/)
-    .flatMap((sentence) => sentence.split(/\s*,\s*(?:and\s+|but\s+)?|\s+(?:and|but|while|also)\s+/i))
+    .split(/[.!?]+\s*|\n+/)
+    // A sentence that opens with its condition is one clause: split, its later clauses would lose it.
+    .flatMap((sentence) => LESSON_CONDITION.test(sentence.trim())
+      ? [sentence]
+      : sentence.split(/\s*[,;]\s*(?:and\s+|but\s+)?|\s+(?:and|but|while|also)\s+/i))
     .map((clause) => clause.trim())
     .filter((clause) => clause
       && !governed.some((pattern) => BAN_MENTION[pattern].test(clause))
@@ -663,14 +691,21 @@ interface SaveParams {
 }
 
 /**
- * Specific facts a lesson's text carries: hex colours, numbers, quoted terms and names (a capitalised
- * word that does not start a sentence). A restatement that lacks one of the old text's specifics
- * ("Use the Aurum gold" for "Use the Aurum gold #C9A227") must not replace it.
+ * Specific facts a lesson's text carries: hex colours, numbers, quoted terms, names (a capitalised
+ * word that does not start a sentence) and conditions ("For stories about …:"). A restatement that
+ * lacks one of the old text's specifics ("Use the Aurum gold" for "Use the Aurum gold #C9A227") must
+ * not replace it.
  */
 function specificsOf(text: string): Set<string> {
   const found = new Set<string>()
   for (const match of text.matchAll(/#[0-9a-f]{3,8}\b|\d+(?:[.,:]\d+)*%?|"[^"]+"|“[^”]+”/giu)) found.add(match[0].toLowerCase())
   for (const match of text.matchAll(/(?<![.!?:;"“]\s{0,3})(?<=\s|\()\p{Lu}[\p{L}\p{M}'’-]+/gu)) found.add(match[0].toLowerCase())
+  // A condition ("For stories about Malaysian companies or markets:") is what keeps a lesson where it
+  // fits: an unconditional restatement must not replace it and apply the lesson everywhere again.
+  for (const sentence of lessonSentences(text)) {
+    const condition = LESSON_CONDITION.exec(sentence)?.[0]
+    if (condition) found.add(condition.toLowerCase())
+  }
   return found
 }
 
