@@ -186,6 +186,11 @@ export interface CarouselRenderInput {
    * is what stops the PROMPT from re-asserting it as authoritative colour and type guidance.
    */
   referenceLed?: boolean
+  /**
+   * ENG-892 — the client's visual corrections from rejected pieces (`targets ∋ visual`), the run's
+   * pinned lessons re-read from the table. The whole-slide painter states them as CLIENT CORRECTIONS.
+   */
+  lessons?: string[]
   slides: CarouselRenderSlide[]
 }
 

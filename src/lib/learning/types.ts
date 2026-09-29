@@ -1,32 +1,72 @@
 /**
- * ENG-39 · Workspace learning loop types.
+ * ENG-39 · Workspace learning loop types. ENG-892 · every rejection teaches.
  *
  * Single-table model: workspace_learning_rules holds the full lifecycle.
- * Rejection → proposed → operator approve → applied → agent prompt.
+ * Since ENG-892 a rejection is distilled into 1–5 lessons that are ACTIVE at once (`applied`);
+ * dismiss and revert are the undo. `proposed` survives only on rows written before ENG-892.
  */
 
 export type LearningRuleStatus = 'proposed' | 'applied' | 'dismissed' | 'reverted'
 
-export interface WorkspaceLearningRuleRow {
-  id: string
-  client_workspace_id: string
-  content_output_id: string | null
-  status: LearningRuleStatus
-  rule_text: string
-  origin_reason: string | null
-  failure_signature: string
-  created_by: string | null
-  created_at: string
-  resolved_by: string | null
-  resolved_at: string | null
+/** Which stage of the work a lesson is about — and so which stage is handed it. */
+export const LESSON_TARGETS = ['copy', 'caption', 'visual', 'topic', 'sourcing', 'format'] as const
+export type LessonTarget = (typeof LESSON_TARGETS)[number]
+
+/**
+ * The mechanical bans a lesson may carry, each mapped to a vetted pattern in `lesson-check.ts`.
+ * A closed list on purpose: a model-written regular expression would be run on every piece.
+ */
+export const LESSON_BAN_PATTERNS = ['hashtags', 'emoji', 'exclamation_marks'] as const
+export type LessonBanPattern = (typeof LESSON_BAN_PATTERNS)[number]
+
+/** One mechanical ban: a closed-list pattern, where it applies. */
+export interface LessonBan {
+  /** `slides` = every slide's visible text; `all` = caption and slides. */
+  field: 'caption' | 'slides' | 'all'
+  pattern: LessonBanPattern
 }
 
-export interface ProposedRuleResult {
-  rule_text: string
+/**
+ * Stored on `workspace_learning_rules.check_spec` as `{ "bans": [...] }`. An empty list is an explicit
+ * "no ban" (the model said so, or inference ran and found none); SQL NULL means never inferred.
+ */
+export interface LessonCheckSpec {
+  bans: LessonBan[]
+}
+
+/** One lesson as the distiller returns it, before it is stored. */
+export interface DistilledLesson {
+  text: string
+  targets: LessonTarget[]
+  bans: LessonBan[]
   failure_signature: string
+  /** The existing lesson this one restates or updates, as the distiller judged it (a listed id). */
+  same_as?: string | null
+}
+
+/** An active lesson as every reader receives it. */
+export interface WorkspaceLesson {
+  id: string
+  text: string
+  targets: LessonTarget[]
+  bans: LessonBan[]
+  failureSignature: string
+  hitCount: number
+}
+
+/** What the reviewer was looking at when they rejected — the distiller reads all of it. */
+export interface RejectedPieceContext {
+  caption: string
+  slides: Array<{ headline: string; body: string }>
+  /** Non-carousel pieces: a bounded preview of the body. */
+  snippet: string
 }
 
 export interface RejectionContext {
   reason: string
-  content_snippet: string
+  piece: RejectedPieceContext
+  /** The workspace's open lessons, so the distiller can say which one a new lesson restates. */
+  existing?: Array<{ id: string; text: string }>
+  /** The reviewer is A47 staff: their raw wording must not become client-visible lesson text. */
+  reviewerIsStaff?: boolean
 }

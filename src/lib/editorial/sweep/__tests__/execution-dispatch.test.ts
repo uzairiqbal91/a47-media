@@ -152,14 +152,16 @@ describe('the execution run (ENG-534)', () => {
     })
     // A reel never goes through an agent turn, so the settlement watch will never see it — the
     // approval has to be stamped here or the publish gate refuses it at its slot.
+    // ENG-892 — stamped, but recorded as nobody's review; the decider rides the event.
     expect(db.row('content_outputs', 'out-1')).toMatchObject({
       review_status: 'approved',
-      reviewed_by: OWNER,
+      reviewed_by: null,
     })
     expect(eventsOfType(db, 'approved_from_plan')[0].payload).toMatchObject({
       stamped: true,
       decision_kind: 'silence',
       auto_approved: true,
+      decided_by: OWNER,
     })
   })
 

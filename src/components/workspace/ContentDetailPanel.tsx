@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { AlertTriangle, ArrowLeft, CheckCircle2, ChevronDown, Download, Layers3, Loader2, Pencil, RefreshCw, Settings2, Sparkles } from 'lucide-react'
+import { ReviewChecksNotice, type LessonCheckDetail } from '@/components/workspace/ReviewChecksNotice'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -295,6 +296,10 @@ interface ContentDetail {
     failureReason?: string | null
   } | null
   sourcesGateReason?: string | null
+  /** ENG-892 — the client's lessons checked on this piece's copy; absent/null when never checked. */
+  lessonCheck?: LessonCheckDetail | null
+  /** ENG-892 — approved by the morning plan's stamp; no person reviewed it. */
+  approvedAutomatically?: boolean
 }
 
 type SeedreamSavedEdit = {
@@ -624,6 +629,8 @@ function DetailBody({
   const isCarousel = slides.length > 0 || detail.generatedImageUrls.length > 0
   if (isCarousel) {
     return (
+      <>
+      <ReviewChecksNotice lessonCheck={detail.lessonCheck} approvedAutomatically={detail.approvedAutomatically} />
       <CarouselDetail
         contentId={detail.id}
         slides={slides}
@@ -640,6 +647,7 @@ function DetailBody({
         // Canva/PPTX export would OCR words that are not carousel copy. The server refuses too.
         exportEnabled={detail.formatName !== 'Graphic'}
       />
+      </>
     )
   }
 
@@ -668,6 +676,7 @@ function DetailBody({
           (docs/solutions/ui-bugs/growing-textarea-in-fixed-height-panel-steals-the-sibling-scroll-region.md).
           Text pieces only: a carousel's coverage is the existing render-details panel, and mounting
           both would say the same thing twice in two different vocabularies (R3). */}
+      <ReviewChecksNotice lessonCheck={detail.lessonCheck} approvedAutomatically={detail.approvedAutomatically} />
       <AttentionPanel
         detail={detail}
         onEdit={() => setEditing(true)}

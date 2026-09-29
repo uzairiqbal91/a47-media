@@ -7,6 +7,7 @@ import {
 } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { applyPhotoTreatment, measurePhotoTreatment, takesReferenceTint, type CarouselPhotoTreatment } from '@/lib/content/carousel-photo-treatment'
+import { loadActiveVisualLessons } from '@/lib/learning/lessons'
 import { carouselPhotoAsk, photoPolicyPlacesPhotos, readFormatIntent, type CarouselPhotoPolicy } from '@/lib/content/format-intent'
 import { withPhotoAskPictureBoxes } from '@/lib/content/carousel-photo-ask-layout'
 import sharp from 'sharp'
@@ -1590,6 +1591,12 @@ export async function loadHtmlCarouselContext(
      */
     prewarmPainterReferences?: { referenceMode: CarouselAiReferenceMode }
     /**
+     * ENG-892 — the caller paints with a prompt, so it reads the client's current visual lessons
+     * (CLIENT CORRECTIONS). Only the whole-slide painter sets it: exports, the layered template and
+     * Canva paint no prompt and read no lessons.
+     */
+    withClientCorrections?: boolean
+    /**
      * ENG-891 — the caller paints photo windows: the PHOTO DESK (`carousel-photo-desk.ts`) chooses
      * the photos for every slide that needs a real image — every picture slide on a photo ask ("real
      * photos", "no illustrations", the operator's slide photos), and on any other deck each slide
@@ -1620,6 +1627,11 @@ export async function loadHtmlCarouselContext(
 
   const workspaceId = (run as { client_workspace_id?: string | null } | null)?.client_workspace_id ?? null
   if (expectedWorkspaceId != null && workspaceId !== expectedWorkspaceId) return null
+  // ENG-892 — the workspace's CURRENT visual lessons for the painter, read beside everything else
+  // below: a lesson learned by rejecting this very piece reaches its re-render and regenerated slides.
+  const visualLessonsPromise: Promise<string[]> = workspaceId && options.withClientCorrections
+    ? loadActiveVisualLessons(serviceClient, workspaceId).then((visual) => visual.texts).catch(() => [])
+    : Promise.resolve([])
 
   const carouselCopy = (contentOutput?.carousel_copy ?? {}) as StoredCarouselCopy
   const storedSlides = carouselCopy.slides ?? []
@@ -2037,6 +2049,7 @@ export async function loadHtmlCarouselContext(
         theme,
         styleProfile,
         referenceLed: adHocReferences.length > 0,
+        ...lessonsField(await visualLessonsPromise),
         slides,
       },
     }
@@ -2625,9 +2638,15 @@ export async function loadHtmlCarouselContext(
       theme,
       styleProfile,
       referenceLed: adHocReferences.length > 0,
+      ...lessonsField(await visualLessonsPromise),
       slides,
     },
   }
+}
+
+/** ENG-892 — the `lessons` key only when there are lessons, so an input without any is unchanged. */
+function lessonsField(lessons: string[]): Pick<CarouselRenderInput, 'lessons'> {
+  return lessons.length > 0 ? { lessons } : {}
 }
 
 async function saveSlideUrls(

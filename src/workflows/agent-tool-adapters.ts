@@ -42,6 +42,51 @@ export type ExecuteLocalWorkflowTool = (input: {
   conversationId: string | null
 }) => Promise<ToolExecutionResult>
 
+/** ENG-892 — a committed `review_content` rejection, for the workspace's lessons. */
+export interface AgentRejectionToLearn {
+  workspaceId: string
+  contentOutputId: string
+  actorUserId: string
+  reason: string
+}
+
+/** The rejection a finished local tool call committed, or null when it committed none. */
+export function rejectionToLearnFrom(
+  input: Parameters<ExecuteLocalWorkflowTool>[0],
+  result: ToolExecutionResult,
+): AgentRejectionToLearn | null {
+  if (input.toolName !== 'review_content' || !result?.success || input.args.action !== 'reject') return null
+  const reason = typeof input.args.reason === 'string' ? input.args.reason.trim() : ''
+  const contentOutputId = typeof input.args.content_output_id === 'string' ? input.args.content_output_id : ''
+  if (!reason || !contentOutputId) return null
+  return { workspaceId: input.workspaceId, contentOutputId, actorUserId: input.actorUserId, reason }
+}
+
+/**
+ * ENG-892 — the agent's `review_content` rejection teaches the workspace in its OWN step, after the
+ * review step has committed and returned: the distill and self-check model calls never run inside
+ * the review's 30-second local step, so they can never time it out. Learning is keyed per rejection
+ * (`recordRejectionLearning`), so a replay never counts one twice, and a learning failure never
+ * becomes the tool's result.
+ */
+export function withRejectionLearning(
+  execute: ExecuteLocalWorkflowTool,
+  learn: (rejection: AgentRejectionToLearn) => Promise<void>,
+): ExecuteLocalWorkflowTool {
+  return async (input) => {
+    const result = await execute(input)
+    const rejection = rejectionToLearnFrom(input, result)
+    if (rejection) {
+      try {
+        await learn(rejection)
+      } catch {
+        // Best-effort: the review is already committed and is the tool's answer.
+      }
+    }
+    return result
+  }
+}
+
 export type SendWorkflowEffectCommand = (
   command: AgentEffectCommand,
 ) => Promise<AgentEffectSuccessResponse>

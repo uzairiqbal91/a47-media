@@ -3,6 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { renderHtmlCarouselForRun } from '@/lib/content/render-html-carousel'
 import { recordCarouselRenderEvent } from '@/lib/content/carousel-render-events'
+import { refreshLessonCheckAfterRender } from '@/lib/learning/lesson-check'
 
 export const maxDuration = 300
 
@@ -55,6 +56,8 @@ export async function POST(
     co.client_workspace_id as string,
     { deadlineAt },
   )
+  // ENG-892 — re-check the client's current lesson bans on the copy this render stored.
+  await refreshLessonCheckAfterRender(service, { contentOutputId: co.id as string, workspaceId: co.client_workspace_id as string })
   if (result.qa && result.qaSnapshot) {
     await recordCarouselRenderEvent({
       client: service,

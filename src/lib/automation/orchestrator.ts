@@ -23,6 +23,7 @@ import {
 import { selectBestAngle } from './angle-selector'
 import { bindRunIntoComplianceGate } from '@/lib/compliance/gate-intake'
 import { resolveConfirmedFacts } from '@/lib/clients/confirmed-facts-resolver'
+import { deliverWorkspaceLessons, runLessonRefs } from '@/lib/learning/lessons'
 import { renderCarouselVariantsForRun } from '@/lib/content/render-carousel-variants'
 import type { CarouselQaSummary } from '@/lib/content/carousel-qa-snapshot'
 import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
@@ -707,6 +708,12 @@ export async function prepareRun(
       + `this client that is not here.\n\n${resolvedFacts.block}`,
     )
   }
+  // ENG-892 — every active lesson from this client's rejections rides the same cached block, so
+  // every writer that reads it (storyboard, carousel copy and caption, article, audio) is told, on
+  // the chat, automation and morning-editorial paths alike. Never throws: a failed read is stamped
+  // `lessons_unavailable` on the run below, never passed off as "no lessons".
+  const lessons = clientWorkspaceId ? await deliverWorkspaceLessons(client, clientWorkspaceId) : null
+  if (lessons?.block) brandContextParts.push(lessons.block)
   const brandContext = brandContextParts.join('\n\n')
 
   const runInsert: Record<string, unknown> = {
@@ -749,6 +756,10 @@ export async function prepareRun(
   // routine's settlement watch reads it back as `runs.metadata->>agent_task_id`; see
   // `PrepareRunInput.agentTaskId` for why the conversation id could not do this job.
   if (agentTaskId) metadata.agent_task_id = agentTaskId
+  // ENG-892 — which lessons this run was taught, so the painter and the output check apply exactly
+  // these (re-read from the table by id: `runs.metadata` is client-writable).
+  if (lessons && lessons.lessons.length > 0) metadata.lessons = runLessonRefs(lessons.lessons)
+  if (lessons && !lessons.ok) metadata.lessons_unavailable = true
   runInsert.metadata = metadata
 
   const { data: run, error: runError } = await client

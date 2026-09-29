@@ -20,10 +20,7 @@ import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { workspaceLanguageDirective } from '@/lib/i18n/resolve-generation-language'
 import { resolveConfirmedFacts } from '@/lib/clients/confirmed-facts-resolver'
 import { formatDateInTimezone, resolveTimezone } from '@/lib/ai/recency-window'
-import {
-  formatAppliedRulesForPrompt,
-  loadAppliedLearningRules,
-} from '@/lib/learning/rule-actions'
+import { deliverWorkspaceLessons, LESSONS_HEADING } from '@/lib/learning/lessons'
 import {
   formatChatPreferencesForPrompt,
   loadChatPreferences,
@@ -570,23 +567,25 @@ ${facts.block}`)
     inputs.absent('confirmed_facts', 'Confirmed company facts')
   }
 
-  const appliedRules = await loadAppliedLearningRules(client, workspaceId)
-  const rulesBlock = formatAppliedRulesForPrompt(appliedRules)
-  if (rulesBlock) {
+  // ENG-892 — the same loader, budget and consolidated sheet the pipeline writer reads through
+  // `brand_context_cache`, so the chat and the writer are told the same lessons.
+  const lessons = await deliverWorkspaceLessons(client, workspaceId)
+  if (lessons.block) {
+    const hash = hashPromptBlock(lessons.block)
     inputs.record({
       section: 'learned_rules',
-      label: 'Learned rules (operator-approved)',
+      label: `Lessons from this client's rejections (${lessons.lessons.length}${lessons.omitted > 0 ? ` of ${lessons.lessons.length + lessons.omitted}` : ''})`,
       sourceTable: 'workspace_learning_rules',
       sourceId: null,
-      contentHash: hashPromptBlock(rulesBlock),
+      contentHash: hash,
     })
-    sections.push(`## Learned rules (operator-approved)${stamp({ hash: hashPromptBlock(rulesBlock) })}
-
-These rules were distilled from prior rejections and explicitly approved by an operator. Follow them.
-
-${rulesBlock}`)
+    // The heading carries the provenance stamp, so it is re-attached to the block's own heading.
+    sections.push(lessons.block.replace(LESSONS_HEADING, `${LESSONS_HEADING}${stamp({ hash })}`))
   } else {
-    inputs.absent('learned_rules', 'Learned rules (operator-approved)')
+    inputs.absent(
+      'learned_rules',
+      lessons.ok ? "Lessons from this client's rejections" : "Lessons from this client's rejections (could not be read)",
+    )
   }
 
   const { data: recentContent } = await client

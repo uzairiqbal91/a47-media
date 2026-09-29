@@ -240,6 +240,7 @@ export const HELD_REASON_PHRASES: Record<string, string> = {
   pictures_pending: 'its pictures were still being made when its time came',
   // ENG-893 — the client's own copy, holding a claim no source backed, waited for a person.
   own_copy_claims_need_review: 'they were your own copy with claims no source could back, so they waited for you to check them',
+  checks_need_review: 'our checks flagged them, so they waited for a person instead of being approved automatically',
 }
 
 export function heldReasonPhrase(reason: string): string {

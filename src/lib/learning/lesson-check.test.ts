@@ -1,0 +1,570 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mocks = vi.hoisted(() => ({
+  callOpenRouter: vi.fn(),
+  loadWorkspaceLessons: vi.fn(),
+}))
+
+vi.mock('@/lib/ai/openrouter', () => ({
+  callOpenRouter: mocks.callOpenRouter,
+  HAIKU_MODEL: 'anthropic/claude-haiku-4.5',
+  parseAIResponse: (raw: string) => JSON.parse(raw),
+}))
+
+vi.mock('./lessons', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./lessons')>()),
+  loadWorkspaceLessons: mocks.loadWorkspaceLessons,
+}))
+
+import {
+  applyLessonBans,
+  applyLessonRewrite,
+  describeLessonCheck,
+  enforceLessonsOnCarouselCopy,
+  judgeableLessons,
+  lessonCheckBlocksAutoApproval,
+  lessonCopyFingerprint,
+  refreshedLessonCheck,
+  refreshLessonCheckAfterRender,
+  stripEmoji,
+  stripHashtags,
+  type LessonCheckRecord,
+} from './lesson-check'
+import { carouselCoverHeadline } from '@/lib/content/article-title'
+import type { WorkspaceLesson } from './types'
+
+// Production d7f22888 (22 Sep): instructions ended "No hashtags." and the caption still ended so.
+const SAQIB_CAPTION = [
+  'Gemini is rate-limiting production traffic, and teams are finding out the hard way.',
+  '',
+  '#AI #Gemini #ProductionAI #AITools #EnterpriseAI #RateLimits',
+].join('\n')
+
+function lesson(over: Partial<WorkspaceLesson> & Pick<WorkspaceLesson, 'id' | 'text'>): WorkspaceLesson {
+  return { targets: ['caption'], bans: [], failureSignature: 'x', hitCount: 1, ...over }
+}
+
+const HASHTAG_BAN = lesson({ id: 'l-hashtags', text: 'Never use hashtags', bans: [{ field: 'all', pattern: 'hashtags' }] })
+const NO_HASHTAGS_OR_EMOJI = lesson({
+  id: 'l-both', text: 'No hashtags or emojis.',
+  bans: [{ field: 'all', pattern: 'hashtags' }, { field: 'all', pattern: 'emoji' }],
+})
+const NO_EXCLAMATIONS = lesson({ id: 'l-bang', text: 'No exclamation marks.', targets: ['copy'], bans: [{ field: 'all', pattern: 'exclamation_marks' }] })
+const HASHTAGS_AND_LENGTH = lesson({
+  id: 'l-mixed', text: 'Never use hashtags and keep captions under three sentences', bans: [{ field: 'all', pattern: 'hashtags' }],
+})
+const NAME_THE_VENDOR = lesson({ id: 'l-vendor', text: 'Name the vendor in the caption’s first line.' })
+
+function carousel(caption = SAQIB_CAPTION) {
+  return {
+    caption,
+    slides: [
+      {
+        position: 1,
+        content: { headline: 'Rate limits bite #AI', highlight_phrase: 'bite #AI', body: 'Teams hit the ceiling within a week.' },
+        copy_policy: { headline: { max_words: 6 }, body: { max_words: 12 } },
+      },
+      { position: 2, content: { headline: 'What changed', body: 'Quotas were cut for the free tier.' } },
+    ],
+  }
+}
+
+function withLessons(lessons: WorkspaceLesson[]) {
+  mocks.loadWorkspaceLessons.mockResolvedValue({ ok: true, lessons })
+}
+
+beforeEach(() => {
+  mocks.callOpenRouter.mockReset()
+  mocks.loadWorkspaceLessons.mockReset()
+})
+
+describe('deterministic bans', () => {
+  it("strips Saqib's trailing hashtag block and keeps the caption's words", () => {
+    const result = stripHashtags(SAQIB_CAPTION, 'caption')
+    expect(result.removed).toBe(6)
+    expect(result.text).toBe('Gemini is rate-limiting production traffic, and teams are finding out the hard way.')
+  })
+
+  it('keeps the word of a tag inside a sentence; deletes only the block after the sentence (finding 9)', () => {
+    expect(stripHashtags('Join us in #Dubai', 'caption').text).toBe('Join us in Dubai')
+    expect(stripHashtags('Join us in #Dubai. #Travel #UAE', 'caption').text).toBe('Join us in Dubai.')
+    expect(stripHashtags('Big day. #AI #News', 'caption').text).toBe('Big day.')
+    expect(stripHashtags('The #MeToo movement is #1 in https://x.com/page#section today', 'caption').text)
+      .toBe('The MeToo movement is #1 in https://x.com/page#section today')
+  })
+
+  it('reads a tag in any script, and an emoji flag, keycap or joined family (finding 6)', () => {
+    expect(stripHashtags('زوروا دبي. #دبي #الإمارات', 'caption').text).toBe('زوروا دبي.')
+    expect(stripHashtags('Launch in #Dubai2026 now', 'slide').text).toBe('Launch in Dubai2026 now')
+    expect(stripEmoji('Proud to be here 🇦🇪 — step 1️⃣ done 👨‍👩‍👧 ✅').text).toBe('Proud to be here — step done')
+    expect(stripEmoji('Acme® Cloud™ © 2026, 1 of 3').text).toBe('Acme® Cloud™ © 2026, 1 of 3')
+  })
+
+  it('a trailing run of two or more tags goes whole whatever precedes it; one inline tag keeps its word (round 3, #10)', () => {
+    expect(stripHashtags('Big day for the region today #Dubai #Business #News', 'caption').text).toBe('Big day for the region today')
+    expect(stripHashtags('Launch recap\nWe shipped it #Launch #Product\nMore soon', 'caption').text).toBe('Launch recap\nWe shipped it\nMore soon')
+    expect(stripHashtags('Join us in #Dubai', 'caption').text).toBe('Join us in Dubai')
+    expect(stripHashtags('Join us in #Dubai for the launch', 'caption').text).toBe('Join us in Dubai for the launch')
+  })
+
+  it('an emoji touching one word leaves one space between words, and none at an edge (round 3, #2)', () => {
+    expect(stripEmoji('Big news🎉 today').text).toBe('Big news today')
+    expect(stripEmoji('Exciting update🚀 Check it out').text).toBe('Exciting update Check it out')
+    expect(stripEmoji('🎉 Big news').text).toBe('Big news')
+    expect(stripEmoji('news 🎉').text).toBe('news')
+    expect(stripEmoji('Big news 🎉, today').text).toBe('Big news, today')
+    expect(stripEmoji('Hello🎉world').text).toBe('Hello world')
+  })
+
+  it('removes only the emoji and the space it leaves: indentation, line breaks and joiners in words stay (round 2, #15)', () => {
+    expect(stripEmoji('  - 🚀 Launch\n    - ✅ Done\n\tTabbed 🎉').text).toBe('  - Launch\n    - Done\n\tTabbed')
+    // A zero-width joiner inside Devanagari, and a zero-width non-joiner in Persian, are not emoji.
+    const devanagari = 'क्\u200Dष परीक्षा'
+    const persian = 'می\u200Cخواهم'
+    expect(stripEmoji(devanagari)).toEqual({ text: devanagari, removed: 0 })
+    expect(stripEmoji(`${persian} 🚀`).text).toBe(persian)
+    expect(stripEmoji('Line one\n\nLine two 👍').text).toBe('Line one\n\nLine two')
+  })
+
+  it('keeps the Sources tail whole', () => {
+    const copy = { caption: `${SAQIB_CAPTION}\n\nSources: Reuters #1 ranking https://reuters.com/a#b`, slides: [] }
+    const { copy: out } = applyLessonBans(copy, [HASHTAG_BAN])
+    expect(out.caption).toBe(
+      'Gemini is rate-limiting production traffic, and teams are finding out the hard way.\n\nSources: Reuters #1 ranking https://reuters.com/a#b',
+    )
+  })
+
+  it('applies every ban a lesson carries — "No hashtags or emojis" strips both (finding 4)', () => {
+    const { copy } = applyLessonBans({ caption: 'Big news today 🚀 #AI', slides: [] }, [NO_HASHTAGS_OR_EMOJI])
+    expect(copy.caption).toBe('Big news today')
+  })
+
+  it('cleans slides too, and keeps the highlight a substring of its headline', () => {
+    const { copy, bans } = applyLessonBans(carousel(), [HASHTAG_BAN])
+    const slide = (copy.slides as Array<{ content: Record<string, string> }>)[0].content
+    expect(slide.headline).toBe('Rate limits bite AI')
+    expect(slide.headline).toContain(slide.highlight_phrase)
+    expect(bans).toEqual([{ lessonId: 'l-hashtags', pattern: 'hashtags', field: 'all', removed: 7 }])
+  })
+
+  it("never edits the operator's own words or a flagged own-copy slide, and flags the ban there (finding 12)", () => {
+    const copy = carousel('A calm caption.')
+    const slides = copy.slides as Array<Record<string, unknown>>
+    slides[0].content = { headline: 'We did it!', body: 'Our own story, told our way!' }
+    slides[0].copy_policy = { operator_fields: ['body'] }
+    slides[1].content = { headline: 'Hundreds hired!', body: 'We employ hundreds of people.' }
+    slides[1].copy_policy = { operator_claim_unsupported: ['employs hundreds of people'] }
+
+    const { copy: out, unapplied } = applyLessonBans(copy, [NO_EXCLAMATIONS])
+    const outSlides = out.slides as Array<{ content: Record<string, string> }>
+    expect(outSlides[0].content.headline).toBe('We did it.')
+    expect(outSlides[0].content.body).toBe('Our own story, told our way!')
+    expect(outSlides[1].content.headline).toBe('Hundreds hired!')
+    expect(unapplied).toEqual([{ lessonId: 'l-bang', lesson: 'No exclamation marks.', quote: '!', kind: 'ban' }])
+  })
+
+  it("strips the writer's copy too, so the copy-fit fallback and the piece's title never bring a ban back (round 2, #5)", () => {
+    const NO_EMOJI = lesson({ id: 'l-emoji', text: 'No emoji.', targets: ['copy'], bans: [{ field: 'all', pattern: 'emoji' }] })
+    const copy = {
+      caption: 'Calm caption.',
+      slides: [
+        {
+          position: 1,
+          content: { headline: 'Gold at a record', body: 'Prices rose.' },
+          // What the writer wrote before fitting: the ENG-866 fallback paints it, the Library titles by it.
+          source_content: { headline: 'Gold hits a record! 🚀', body: 'Prices rose fast!', highlight_phrase: 'record! 🚀' },
+        },
+        {
+          position: 2,
+          content: { headline: 'In our words', body: 'Our own line!' },
+          source_content: { headline: 'In our words', body: 'Our own line!' },
+          copy_policy: { operator_fields: ['body'] },
+        },
+      ],
+    }
+    const { copy: out } = applyLessonBans(copy, [NO_EXCLAMATIONS, NO_EMOJI])
+    const slides = out.slides as Array<{ content: Record<string, string>; source_content: Record<string, string> }>
+    expect(slides[0].source_content).toEqual({ headline: 'Gold hits a record.', body: 'Prices rose fast.', highlight_phrase: 'record.' })
+    expect(carouselCoverHeadline(out)).toBe('Gold hits a record.')
+    // The operator's own words stay as written, in both places.
+    expect(slides[1].source_content.body).toBe('Our own line!')
+    expect(slides[1].content.body).toBe('Our own line!')
+  })
+
+  it("strips a Graphic's PAINTED words and keeps its brief, word list and slide mirror as one text (finding 5)", () => {
+    const graphic = {
+      caption: 'Our week in one picture #growth',
+      picture_brief: { headline: 'Record week! #growth', elements: [{ text: '3 launches 🚀', anchor: 'a' }], visual_direction: 'poster', wordless: false },
+      painted_words: ['Record week! #growth', '3 launches 🚀'],
+      slides: [{ position: 1, content: { headline: 'Record week! #growth', body: '3 launches 🚀' }, source_content: { headline: 'Record week! #growth', body: '3 launches 🚀' } }],
+    }
+    const { copy, bans } = applyLessonBans(graphic, [NO_HASHTAGS_OR_EMOJI])
+    const brief = copy.picture_brief as { headline: string; elements: Array<{ text: string }> }
+    expect(brief.headline).toBe('Record week! growth')
+    expect(brief.elements[0].text).toBe('3 launches')
+    expect(copy.painted_words).toEqual(['Record week! growth', '3 launches'])
+    expect((copy.slides as Array<{ content: Record<string, string> }>)[0].content).toEqual({ headline: 'Record week! growth', body: '3 launches' })
+    expect(copy.caption).toBe('Our week in one picture growth')
+    expect(bans.every((ban) => ban.removed > 0)).toBe(true)
+    // The original is untouched.
+    expect(graphic.picture_brief.headline).toBe('Record week! #growth')
+  })
+})
+
+describe('the one rewrite is held to what already fitted', () => {
+  it('refuses a longer slide field or one over its word cap; keeps a shorter one', () => {
+    const out = applyLessonRewrite(carousel(), {
+      slides: [
+        { n: 1, headline: 'Rate limits bite hard now, very hard indeed', body: 'Teams hit it fast.' },
+        { n: 2, headline: 'What changed for teams this week' },
+      ],
+    }, { allowSlides: true })
+    const slides = out.copy.slides as Array<{ content: Record<string, string> }>
+    expect(slides[0].content.headline).toBe('Rate limits bite #AI')
+    expect(slides[0].content.body).toBe('Teams hit it fast.')
+    expect(slides[1].content.headline).toBe('What changed')
+    expect(out.slides).toEqual([1])
+  })
+
+  it("refuses a rewrite under the slot's minimum words, or one that breaks its text mode (round 2, #9)", () => {
+    const copy = carousel()
+    const slides = copy.slides as Array<Record<string, unknown>>
+    slides[0].copy_policy = {
+      headline: { min_words: 3, max_words: 6 },
+      body: { text_mode: 'complete_prose', max_words: 12 },
+    }
+    slides[1].copy_policy = { headline: { text_mode: 'exact' } }
+    const out = applyLessonRewrite(copy, {
+      slides: [
+        { n: 1, headline: 'Limits', body: 'Teams hit the' },
+        { n: 2, headline: 'Changed' },
+      ],
+    }, { allowSlides: true })
+    const outSlides = out.copy.slides as Array<{ content: Record<string, string> }>
+    expect(outSlides[0].content.headline).toBe('Rate limits bite #AI')
+    expect(outSlides[0].content.body).toBe('Teams hit the ceiling within a week.')
+    expect(outSlides[1].content.headline).toBe('What changed')
+    expect(out.slides).toEqual([])
+
+    // Within the minimum and complete: kept.
+    const kept = applyLessonRewrite(copy, { slides: [{ n: 1, headline: 'Rate limits bite', body: 'Teams hit it fast.' }] }, { allowSlides: true })
+    expect((kept.copy.slides as Array<{ content: Record<string, string> }>)[0].content).toMatchObject({ headline: 'Rate limits bite', body: 'Teams hit it fast.' })
+  })
+
+  it("leaves the operator's own words and a slide with a flagged own-copy claim alone", () => {
+    const copy = carousel()
+    const slides = copy.slides as Array<Record<string, unknown>>
+    slides[0].copy_policy = { ...(slides[0].copy_policy as object), operator_fields: ['body'] }
+    slides[1].copy_policy = { operator_claim_unsupported: ['employs hundreds of people'] }
+    const out = applyLessonRewrite(copy, {
+      slides: [{ n: 1, body: 'Teams hit it fast.' }, { n: 2, headline: 'Changed' }],
+    }, { allowSlides: true })
+    expect(out.slides).toEqual([])
+  })
+
+  it('never rewrites the slides of a single-picture graphic', () => {
+    const out = applyLessonRewrite(carousel(), { slides: [{ n: 2, headline: 'Changed' }] }, { allowSlides: false })
+    expect(out.slides).toEqual([])
+  })
+})
+
+describe('enforceLessonsOnCarouselCopy', () => {
+  const params = (copy: Record<string, unknown> = carousel(), metadata: unknown = {}) =>
+    ({ client: {} as never, workspaceId: 'ws-1', metadata, carouselCopy: copy })
+
+  it('records nothing for a workspace with no lesson', async () => {
+    withLessons([])
+    await expect(enforceLessonsOnCarouselCopy(params())).resolves.toBeNull()
+    expect(mocks.callOpenRouter).not.toHaveBeenCalled()
+  })
+
+  it('a ban alone needs no model: stripped, recorded as repaired', async () => {
+    withLessons([HASHTAG_BAN])
+    const result = await enforceLessonsOnCarouselCopy(params())
+    expect(result?.record.status).toBe('repaired')
+    expect(String(result?.carouselCopy.caption)).not.toContain('#')
+    expect(mocks.callOpenRouter).not.toHaveBeenCalled()
+  })
+
+  it('still sends what a lesson asks besides its ban to the judge (finding 4)', async () => {
+    withLessons([HASHTAG_BAN, HASHTAGS_AND_LENGTH])
+    expect(judgeableLessons([HASHTAG_BAN, HASHTAGS_AND_LENGTH]).map((l) => l.id)).toEqual(['l-mixed'])
+    mocks.callOpenRouter.mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: false, quote: '' }] }))
+    const result = await enforceLessonsOnCarouselCopy(params())
+    expect(mocks.callOpenRouter).toHaveBeenCalledOnce()
+    expect(String(mocks.callOpenRouter.mock.calls[0][1])).toContain('keep captions under three sentences')
+    expect(result?.record.status).toBe('repaired')
+  })
+
+  it('a broken lesson gets one rewrite and a recheck', async () => {
+    withLessons([HASHTAG_BAN, NAME_THE_VENDOR])
+    mocks.callOpenRouter
+      .mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: true, quote: 'Gemini is rate-limiting production traffic' }] }))
+      .mockResolvedValueOnce(JSON.stringify({ caption: 'Google’s Gemini is rate-limiting production traffic.' }))
+      .mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: false, quote: '' }] }))
+
+    const result = await enforceLessonsOnCarouselCopy(params())
+
+    expect(result?.record).toMatchObject({
+      status: 'repaired',
+      rewritten: { caption: true, slides: [] },
+      violations: [],
+      initialViolations: [{ lessonId: 'l-vendor', quote: 'Gemini is rate-limiting production traffic' }],
+    })
+    expect(result?.carouselCopy.caption).toBe('Google’s Gemini is rate-limiting production traffic.')
+    expect(String(mocks.callOpenRouter.mock.calls[0][1])).not.toContain('Never use hashtags')
+  })
+
+  it('re-judges EVERY lesson after the rewrite: one the rewrite broke is flagged (round 2, #10)', async () => {
+    const FREE_TIER = lesson({ id: 'l-free', text: 'Mention that the free tier is affected.' })
+    withLessons([NAME_THE_VENDOR, FREE_TIER])
+    mocks.callOpenRouter
+      .mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: true, quote: '' }, { n: 2, broken: false, quote: '' }] }))
+      .mockResolvedValueOnce(JSON.stringify({ caption: 'Google’s Gemini is rate-limiting production traffic.' }))
+      .mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: false, quote: '' }, { n: 2, broken: true, quote: 'Google’s Gemini is rate-limiting production traffic.' }] }))
+
+    const result = await enforceLessonsOnCarouselCopy(params(carousel('Gemini is rate-limiting production traffic; the free tier is hit.')))
+
+    const recheck = String(mocks.callOpenRouter.mock.calls[2][1])
+    expect(recheck).toContain(NAME_THE_VENDOR.text)
+    expect(recheck).toContain(FREE_TIER.text)
+    expect(result?.record).toMatchObject({
+      status: 'flagged',
+      judgedLessonIds: ['l-vendor', 'l-free'],
+      violations: [{ lessonId: 'l-free', quote: 'Google’s Gemini is rate-limiting production traffic.' }],
+    })
+  })
+
+  it("a verbatim ban-only lesson needs no model, so a judge that is down never holds the piece (round 2, #3)", async () => {
+    const verbatim = lesson({
+      id: 'l-verbatim', text: 'Reviewer\'s correction, in their words: "No hashtags"', bans: [{ field: 'all', pattern: 'hashtags' }],
+    })
+    withLessons([verbatim])
+    mocks.callOpenRouter.mockRejectedValue(new Error('timeout'))
+    expect(judgeableLessons([verbatim])).toEqual([])
+
+    const result = await enforceLessonsOnCarouselCopy(params())
+
+    expect(mocks.callOpenRouter).not.toHaveBeenCalled()
+    expect(result?.record.status).toBe('repaired')
+    expect(lessonCheckBlocksAutoApproval(result?.record, new Set(['l-verbatim']))).toBe(false)
+  })
+
+  it('drops a rewrite that brings in a Sources block, and keeps the piece (finding 3)', async () => {
+    withLessons([NAME_THE_VENDOR])
+    mocks.callOpenRouter
+      .mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: true, quote: '' }] }))
+      .mockResolvedValueOnce(JSON.stringify({ caption: 'Google’s Gemini is rate-limiting traffic.\n\nSources: Google blog, The Verge' }))
+
+    const result = await enforceLessonsOnCarouselCopy(params(carousel('Gemini is rate-limiting traffic.')))
+
+    expect(result?.record).toMatchObject({ status: 'flagged', failureReason: 'rewrite_carried_sources_block', rewritten: null })
+    expect(result?.carouselCopy.caption).toBe('Gemini is rate-limiting traffic.')
+    expect(mocks.callOpenRouter).toHaveBeenCalledTimes(2)
+  })
+
+  it('still broken after the rewrite: flagged for the reviewer', async () => {
+    withLessons([NAME_THE_VENDOR])
+    mocks.callOpenRouter
+      .mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: true, quote: 'not in the text' }] }))
+      .mockResolvedValueOnce(JSON.stringify({ caption: 'Still no vendor here.' }))
+      .mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: true, quote: 'Still no vendor here.' }] }))
+
+    const result = await enforceLessonsOnCarouselCopy(params())
+
+    expect(result?.record.status).toBe('flagged')
+    expect(result?.record.initialViolations[0].quote).toBeNull()
+    expect(result?.record.violations[0]).toMatchObject({ lesson: NAME_THE_VENDOR.text, quote: 'Still no vendor here.' })
+    expect(lessonCheckBlocksAutoApproval(result?.record)).toBe(true)
+  })
+
+  it('a ban it may not apply is flagged, never reported as repaired (finding 12)', async () => {
+    withLessons([NO_EXCLAMATIONS])
+    const copy = carousel('Calm caption.')
+    const slides = copy.slides as Array<Record<string, unknown>>
+    slides[0].content = { headline: 'We did it', body: 'Our own story!' }
+    slides[0].copy_policy = { operator_fields: ['body'] }
+    const result = await enforceLessonsOnCarouselCopy(params(copy))
+    expect(result?.record).toMatchObject({ status: 'flagged', violations: [{ lessonId: 'l-bang', quote: '!', kind: 'ban' }] })
+  })
+
+  it('with the seam nearly spent, no model call is made: the bans still run and the record is unchecked (round 3, #6)', async () => {
+    withLessons([HASHTAG_BAN, NAME_THE_VENDOR])
+    let clock = 1_000_000
+    const result = await enforceLessonsOnCarouselCopy({
+      ...params(),
+      deadlineAt: clock + 3_000,
+      now: () => clock,
+    })
+    expect(mocks.callOpenRouter).not.toHaveBeenCalled()
+    expect(result?.record).toMatchObject({ status: 'unchecked', failureReason: 'lesson_check_no_time', judgedLessonIds: ['l-vendor'] })
+    expect(String(result?.carouselCopy.caption)).not.toContain('#')
+    expect(lessonCheckBlocksAutoApproval(result?.record, new Set(['l-vendor']))).toBe(true)
+
+    // Time for the judge but not for a rewrite and its recheck: flagged, never rewritten blind.
+    mocks.callOpenRouter.mockImplementationOnce(async () => {
+      clock += 9_000
+      return JSON.stringify({ results: [{ n: 1, broken: true, quote: '' }] })
+    })
+    const late = await enforceLessonsOnCarouselCopy({ ...params(), deadlineAt: clock + 16_000, now: () => clock })
+    expect(mocks.callOpenRouter).toHaveBeenCalledOnce()
+    expect(late?.record).toMatchObject({ status: 'flagged', failureReason: 'rewrite_no_time' })
+  })
+
+  it('gives each model call a timeout within what is left of the budget (round 3, #6)', async () => {
+    withLessons([NAME_THE_VENDOR])
+    const clock = 5_000_000
+    mocks.callOpenRouter.mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: false, quote: '' }] }))
+    await enforceLessonsOnCarouselCopy({ ...params(), deadlineAt: clock + 9_000, now: () => clock })
+    const options = mocks.callOpenRouter.mock.calls[0][2] as { timeout: number }
+    expect(options.timeout).toBeLessThanOrEqual(8_000)
+    expect(options.timeout).toBeGreaterThanOrEqual(5_000)
+  })
+
+  it('lessons that could not be read, or a check that could not run, are "unchecked" and hold the plan (finding 7)', async () => {
+    mocks.loadWorkspaceLessons.mockResolvedValue({ ok: false, error: 'down' })
+    const unavailable = await enforceLessonsOnCarouselCopy(params())
+    expect(unavailable?.record).toMatchObject({ status: 'unchecked', failureReason: 'lessons_unavailable' })
+    expect(lessonCheckBlocksAutoApproval(unavailable?.record)).toBe(true)
+
+    withLessons([NAME_THE_VENDOR])
+    mocks.callOpenRouter.mockRejectedValue(new Error('timeout'))
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const judgeDown = await enforceLessonsOnCarouselCopy(params())
+    expect(judgeDown?.record).toMatchObject({ status: 'unchecked', failureReason: 'lesson_check_failed', judgedLessonIds: ['l-vendor'] })
+    expect(lessonCheckBlocksAutoApproval(judgeDown?.record)).toBe(true)
+  })
+
+  it('an undo lifts the hold it caused: flagged by an undone lesson, or unchecked on undone lessons (round 2, #4)', () => {
+    const flagged = { status: 'flagged', violations: [{ lessonId: 'l-vendor', lesson: 'Name the vendor.', quote: null }] }
+    expect(lessonCheckBlocksAutoApproval(flagged, new Set(['l-vendor']))).toBe(true)
+    expect(lessonCheckBlocksAutoApproval(flagged, new Set(['l-other']))).toBe(false)
+    expect(lessonCheckBlocksAutoApproval(flagged, null)).toBe(true)
+
+    const judgeDown = { status: 'unchecked', failureReason: 'lesson_check_failed', judgedLessonIds: ['l-vendor'], violations: [] }
+    expect(lessonCheckBlocksAutoApproval(judgeDown, new Set(['l-vendor', 'l-hashtags']))).toBe(true)
+    // Only a ban-only lesson is left: the bans need no model, so nothing is unchecked any more.
+    expect(lessonCheckBlocksAutoApproval(judgeDown, new Set(['l-hashtags']))).toBe(false)
+
+    const unreadable = { status: 'unchecked', failureReason: 'lessons_unavailable', violations: [] }
+    expect(lessonCheckBlocksAutoApproval(unreadable, new Set(['l-any']))).toBe(true)
+    expect(lessonCheckBlocksAutoApproval(unreadable, new Set())).toBe(false)
+
+    const view = describeLessonCheck({ ...flagged, copyFingerprint: 'x' }, carousel(), new Set(['l-other']))
+    expect(view).toMatchObject({ status: 'passed', violations: [] })
+  })
+
+  it('a writer that never saw the lessons is not a pass, even when the output checks clean (finding 7)', async () => {
+    withLessons([HASHTAG_BAN])
+    const result = await enforceLessonsOnCarouselCopy(params(carousel('Clean caption.'), { lessons_unavailable: true }))
+    expect(result?.record).toMatchObject({ status: 'unchecked', failureReason: 'lessons_unavailable_when_written' })
+    expect(lessonCheckBlocksAutoApproval(result?.record)).toBe(true)
+  })
+})
+
+describe('after the render stores its copy (findings 8 and 15)', () => {
+  function storedClient(row: Record<string, unknown>) {
+    const updates: Array<Record<string, unknown>> = []
+    const client = {
+      from: () => {
+        const chain: Record<string, unknown> = {}
+        chain.select = () => chain
+        chain.eq = () => chain
+        chain.maybeSingle = async () => ({ data: row, error: null })
+        chain.update = (values: Record<string, unknown>) => {
+          updates.push(values)
+          return { eq: async () => ({ error: null }) }
+        }
+        return chain
+      },
+    }
+    return { client: client as never, updates }
+  }
+
+  it('re-pins the record to the stored copy, so a copy-fit shortening is not "edited after this check"', async () => {
+    withLessons([HASHTAG_BAN])
+    const generated = carousel('Clean caption.')
+    const record = (await enforceLessonsOnCarouselCopy({ client: {} as never, workspaceId: 'ws-1', metadata: {}, carouselCopy: generated }))!.record
+    const fitted = { ...generated, slides: [{ ...generated.slides[0], content: { headline: 'Limits bite', body: 'Teams hit it.' } }, generated.slides[1]] }
+    expect(describeLessonCheck(record, fitted)?.describesCopy).toBe(false)
+
+    const { client, updates } = storedClient({ carousel_copy: fitted, lesson_check: record })
+    await refreshLessonCheckAfterRender(client, { contentOutputId: 'co-1', workspaceId: 'ws-1' })
+
+    const refreshed = updates[0].lesson_check as Record<string, unknown>
+    expect(describeLessonCheck(refreshed, fitted)).toMatchObject({ describesCopy: true, status: 'repaired' })
+    expect(refreshed.renderLessonIds).toEqual(['l-hashtags'])
+  })
+
+  it('flags a banned "!" a render-time rewrite brought back, and a lesson learned since generation', async () => {
+    withLessons([NO_EXCLAMATIONS])
+    const stored = carousel('Calm caption.')
+    ;(stored.slides as Array<{ content: Record<string, string> }>)[1].content.headline = 'What changed!'
+    const { client, updates } = storedClient({ carousel_copy: stored, lesson_check: null })
+    await refreshLessonCheckAfterRender(client, { contentOutputId: 'co-1', workspaceId: 'ws-1' })
+    expect(updates[0].lesson_check).toMatchObject({ status: 'flagged', violations: [{ lessonId: 'l-bang', quote: '!', kind: 'ban' }] })
+  })
+})
+
+describe('refreshing a record: an undo, an edit, a quote the render removed (round 2, #4)', () => {
+  const NOW = '2026-09-29T09:00:00.000Z'
+  function flaggedRecord(copy: Record<string, unknown>, violations: LessonCheckRecord['violations']): LessonCheckRecord {
+    return {
+      version: 1, status: 'flagged', checkedAt: '2026-09-29T08:00:00.000Z', lessonIds: ['l-vendor', 'l-free'], judgedLessonIds: ['l-vendor', 'l-free'],
+      bans: [], initialViolations: violations, violations, rewritten: null, notJudged: 0, failureReason: null,
+      copyFingerprint: lessonCopyFingerprint(copy),
+    }
+  }
+  const FREE_TIER = lesson({ id: 'l-free', text: 'Mention that the free tier is affected.' })
+
+  it('drops the violation of an undone lesson, and the hold with it', () => {
+    const copy = carousel('Gemini is rate-limiting traffic.')
+    const previous = flaggedRecord(copy, [{ lessonId: 'l-vendor', lesson: NAME_THE_VENDOR.text, quote: 'Gemini is', kind: 'judged' }])
+    const next = refreshedLessonCheck(previous, copy, [FREE_TIER], NOW)
+    expect(next).toMatchObject({ status: 'passed', violations: [] })
+    expect(lessonCheckBlocksAutoApproval(next, new Set(['l-free']))).toBe(false)
+  })
+
+  it('drops a judged violation whose quoted words were edited out, and re-pins to the new copy', () => {
+    const copy = carousel('Gemini is rate-limiting traffic.')
+    const previous = flaggedRecord(copy, [{ lessonId: 'l-vendor', lesson: NAME_THE_VENDOR.text, quote: 'Gemini is', kind: 'judged' }])
+    const edited = carousel('Google’s model is rate-limiting traffic.')
+    const next = refreshedLessonCheck(previous, edited, [NAME_THE_VENDOR, FREE_TIER], NOW)
+    expect(next).toMatchObject({ status: 'passed', violations: [] })
+    expect(next?.copyFingerprint).toBe(lessonCopyFingerprint(edited))
+  })
+
+  it('never re-pins over a judged violation nobody re-judged: it stays, and the panel withholds its vouching', () => {
+    const copy = carousel('Gemini is rate-limiting traffic.')
+    const previous = flaggedRecord(copy, [{ lessonId: 'l-free', lesson: FREE_TIER.text, quote: null, kind: 'judged' }])
+    const edited = carousel('Gemini is rate-limiting some traffic.')
+    const next = refreshedLessonCheck(previous, edited, [NAME_THE_VENDOR, FREE_TIER], NOW)
+    expect(next).toMatchObject({ status: 'flagged', violations: [{ lessonId: 'l-free' }] })
+    expect(next?.copyFingerprint).toBe(previous.copyFingerprint)
+    expect(describeLessonCheck(next, edited)?.describesCopy).toBe(false)
+  })
+
+  it('an unchecked record whose judged lessons were all undone is no longer unchecked', () => {
+    const copy = carousel('Calm caption.')
+    const previous: LessonCheckRecord = {
+      ...flaggedRecord(copy, []), status: 'unchecked', failureReason: 'lesson_check_failed', judgedLessonIds: ['l-vendor'],
+    }
+    expect(refreshedLessonCheck(previous, copy, [NO_EXCLAMATIONS], NOW)?.status).toBe('passed')
+    expect(refreshedLessonCheck(previous, copy, [NAME_THE_VENDOR], NOW)?.status).toBe('unchecked')
+  })
+})
+
+describe('what the reviewer sees', () => {
+  it('withholds the quote once the copy was edited after the check', () => {
+    const copy = carousel()
+    const record = {
+      status: 'flagged',
+      copyFingerprint: lessonCopyFingerprint(copy),
+      violations: [{ lessonId: 'l', lesson: 'Name the vendor.', quote: 'Gemini is' }],
+    }
+    expect(describeLessonCheck(record, copy)).toMatchObject({ describesCopy: true, violations: [{ quote: 'Gemini is' }] })
+    const edited = { ...copy, caption: 'Edited caption' }
+    expect(describeLessonCheck(record, edited)).toMatchObject({ describesCopy: false, violations: [{ lesson: 'Name the vendor.', quote: null }] })
+    expect(describeLessonCheck(null, copy)).toBeNull()
+  })
+})

@@ -133,6 +133,8 @@ import {
 } from '@/lib/lens/writer-constraints'
 import { clampAssembledLensHead } from '@/lib/lens/lens-brief'
 import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
+import { readRunLessonRefs } from '@/lib/learning/lessons'
+import { enforceLessonsOnCarouselCopy, persistLessonCheck, type LessonCheckRecord } from '@/lib/learning/lesson-check'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import { voiceCloneConfigFromStoredRow, type VoiceConfig } from '@/lib/ai/tts-provider'
 import { loadBrandIdentity, resolveWorkspaceBrandVoice } from '@/lib/brand/brand-identity'
@@ -913,7 +915,7 @@ IMPORTANT: Based on the FORMAT TYPE above, generate the appropriate format-speci
 - If TEXT: Generate "text_structure" with heading hierarchy, word counts
 - If GRAPHIC: Generate "graphic_structure" with slides/sections, visual specs, AND a "caption" field
   inside graphic_structure: the social post caption that will be published beside the finished
-  graphic — a hook line, then 3-6 relevant hashtags, under 2200 characters. Ground it in the article;
+  graphic — a hook line, then the caption body, under 2200 characters; hashtags only if the brand guideline or the client's lessons ask for them. Ground it in the article;
   never introduce a claim the sections do not already make.
 
 ---
@@ -1309,6 +1311,8 @@ export async function generateContentForRun(
   let writerDiagnosticsMetadata: Record<string, unknown> | undefined
   /** ENG-858 — the carousel copy writer was asked again for a Sources block; the funnel gate decides. */
   let carouselSourcesRetried = false
+  /** ENG-892 — the carousel seam's clock, shared by its slop filter and the lesson check. */
+  let carouselSeamDeadlineAt: number | undefined
   /**
    * §15 (U4/U5) — the verdict the publish gate reads, and the record behind it.
    *
@@ -1774,7 +1778,7 @@ ${carouselFormatGuidance}${carouselVoiceBlock ? `${carouselVoiceBlock}\n\n` : ''
     "body": "copy that follows this position's exact body contract",
     "secondary_body": "copy for this position's secondary_body contract when one is listed (rows separated by newlines, or one line), else an empty string"
   } ],
-  "caption": "post caption: a hook line, then 3-6 relevant hashtags"
+  "caption": "post caption: a hook line, then the caption body. Follow the brand guideline and the client's lessons; add hashtags only if they ask for them"
 }
 
 ## POSITION-SPECIFIC COPY CONTRACTS
@@ -1878,8 +1882,13 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
       ]),
       { value: String(parsed.caption ?? ''), charCap: CAROUSEL_CAPTION_CAP },
     ]
+    // ENG-892 — ONE allowance for the carousel seam: the slop filter spends from it, and the lesson
+    // check below runs inside what is left, so the copy is saved before the request runs out.
+    const carouselSeamBudget = createSeamBudget('carousel')
+    carouselSeamDeadlineAt = carouselSeamBudget.deadlineAt
     const carouselFiltered = await filterFieldsAtSeam(carouselFields, {
       seam: 'carousel',
+      budget: carouselSeamBudget,
       surface: 'written',
       workspaceId: run.client_workspace_id ?? null,
       language: recordedLanguage,
@@ -3420,6 +3429,28 @@ Transform this storyboard into publish-ready content that matches the creator's 
     }
   }
 
+  // ENG-892 (C) — the client's lessons, checked on the finished carousel or graphic copy BEFORE the
+  // Sources gate below, so a rewrite is held to that gate exactly like the writer's own answer. The
+  // record is written after the insert (`persistLessonCheck`) and never blocks it. Its model calls run
+  // inside the carousel seam's clock (and never more than 30 s): with too little left they are
+  // skipped, the record says `unchecked`, and the copy is still saved.
+  let lessonCheckRecord: LessonCheckRecord | null = null
+  if (insertPayload.carousel_copy && run.client_workspace_id) {
+    const enforced = await enforceLessonsOnCarouselCopy({
+      client,
+      workspaceId: run.client_workspace_id as string,
+      metadata: run.metadata,
+      carouselCopy: insertPayload.carousel_copy as Record<string, unknown>,
+      ...(carouselSeamDeadlineAt === undefined ? {} : { deadlineAt: carouselSeamDeadlineAt }),
+    })
+    if (enforced) {
+      insertPayload.carousel_copy = enforced.carouselCopy
+      nonCanonicalGeneratedPayload = enforced.carouselCopy
+      if (contentData?.carousel_copy) contentData = { ...contentData, carousel_copy: enforced.carouselCopy }
+      lessonCheckRecord = enforced.record
+    }
+  }
+
   // The generic branch validates its complete parsed payload before the canonical verified append.
   // These two branches append nothing, so scan their post-filter payload here at the shared write
   // funnel. This rejects both direct writer output and a marker introduced by a model-backed seam.
@@ -3631,7 +3662,8 @@ Transform this storyboard into publish-ready content that matches the creator's 
       contentHash: hashPromptBlock(recordedLanguage),
     })
   }
-  // ENG-459 — the six sections THIS surface does not read, stated rather than left to silence.
+  // ENG-459 — the sections THIS surface does not read, stated rather than left to silence. (Six until
+  // ENG-892, which moved `learned_rules` into the read set above.)
   //
   // The manifest declares ten sections; the article writer's prompt is built from four. Before
   // this, the other six were recorded neither present nor absent, so a reader of a pipeline
@@ -3650,7 +3682,25 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // and do NOT delete a line because the chat path records the same section.
   writerInputs.absent('brand_kit', 'Brand kit (not read by the article writer)')
   writerInputs.absent('visual_identity', 'Visual identity (not read by the article writer)')
-  writerInputs.absent('learned_rules', 'Learned rules (not read by the article writer)')
+  // ENG-892 — the client's lessons DO reach this writer now: `prepareRun` appends them to
+  // `brand_context_cache`, and the run records which ones were taught.
+  const runLessons = readRunLessonRefs(run.metadata)
+  if (runLessons.refs.length > 0) {
+    writerInputs.record({
+      section: 'learned_rules',
+      label: `Lessons from this client's rejections (${runLessons.refs.length})`,
+      sourceTable: 'workspace_learning_rules',
+      sourceId: null,
+      contentHash: hashPromptBlock(runLessons.refs.map((ref) => ref.id).join(',')),
+    })
+  } else {
+    writerInputs.absent(
+      'learned_rules',
+      runLessons.unavailable
+        ? "Lessons from this client's rejections (could not be read when this piece started)"
+        : "Lessons from this client's rejections (none active when this piece started)",
+    )
+  }
   writerInputs.absent(
     'recent_production',
     'Recent production and feedback (not read by the article writer)',
@@ -3766,6 +3816,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
       manifest: writerInputs.build(),
     })
   }
+  if (lessonCheckRecord) await persistLessonCheck(client, insertedRow.id as string, lessonCheckRecord)
 
   // ENG-126 U9/R17 — persist the filtered-at marker and the change record onto `runs.metadata`.
   //

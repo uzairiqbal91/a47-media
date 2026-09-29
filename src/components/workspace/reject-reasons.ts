@@ -1,8 +1,8 @@
 /**
  * The reasons a piece gets rejected (ENG-439 U11, R18).
  *
- * These exact words are what `recordRejectionLearning` reads: it runs `distillRejectionToRule` on
- * the stored `rejection_reason` and proposes a rule for the workspace from it. So this list is not
+ * These exact words are what `recordRejectionLearning` reads: it runs `distillRejectionToLessons` on
+ * the stored `rejection_reason` and the workspace starts following the lessons at once. So this list is not
  * UI garnish — it is the vocabulary the agent learns in. The six were chosen by the product owner
  * over a blunter four, because "too long" and "weak sources" are distinct, common problems that
  * would otherwise collapse into "something else" and teach the agent nothing.

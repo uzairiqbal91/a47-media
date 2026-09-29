@@ -43,6 +43,8 @@ export const HELD_REASON_NOTES: Record<HeldReason, string> = {
     'its pictures were still being made when its time came — publish it once they are in',
   [HELD_REASONS.ownCopyClaimsNeedReview]:
     'it is your own copy and some of its claims could not be backed by a source — check them and approve it',
+  [HELD_REASONS.checksNeedReview]:
+    'our checks flagged it, so it was not approved automatically — have a look before it goes out',
 }
 
 /** `<headline> — <why it is waiting>`, for a notification body. */

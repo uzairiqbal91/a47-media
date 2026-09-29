@@ -126,7 +126,6 @@ import {
 } from '@/lib/social/publish-headless'
 import type { SocialPlatform } from '@/lib/social/post-helpers'
 import { resolveArticleBody } from '@/lib/content/article-body'
-import { recordRejectionLearning } from '@/lib/learning/record-rejection'
 import { createStoryboardFeedItem, AGENT_VIDEO_STORYBOARD_KIND } from './media-bridge'
 import { loadBrandIdentity, loadApprovedEditorialGuideline } from '@/lib/brand/brand-identity'
 import { readCarouselStyleContractFromCopy } from '@/lib/content/carousel-style-contract'
@@ -2676,19 +2675,9 @@ async function executeReviewContent(
     return { success: false, error: 'Failed to update review status' }
   }
 
-  // Await on the agent path: `review_content` is local_cas inside a durable step (30s ceiling),
-  // and distill is capped at 15s. Bare `void` here was the same Vercel freeze bug as the HTTP
-  // review route — the step could settle before the proposed rule was written.
-  if (action === 'reject' && reason) {
-    await recordRejectionLearning({
-      client: serviceClient,
-      workspaceId: scoped.workspaceId,
-      contentOutputId,
-      createdBy: userId,
-      rejectionReason: reason,
-      content: contentOutput.content,
-    })
-  }
+  // ENG-892 — the rejection teaches the workspace in the workflow's NEXT step, after this one has
+  // committed and returned (`withRejectionLearning`, src/workflows/agent-tool-adapters.ts): its model
+  // calls never run inside this 30-second local step.
 
   return {
     success: true,

@@ -1,4 +1,5 @@
 import { resolveGenerationLanguage } from '@/lib/i18n/resolve-generation-language'
+import { recordRejectionLearning } from '@/lib/learning/record-rejection'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import {
@@ -342,6 +343,14 @@ export interface ContentEffectCapabilities {
       context: AgentEffectHandlerContext
     },
   ) => Promise<{ checkpoint: { contentOutputId: string; newStatus: string }; result: unknown }>
+  /**
+   * ENG-892 — a rejection's reason teaches the workspace. Run AFTER the review's checkpoint is
+   * recorded, never inside it, and idempotent on the rejection (`recordRejectionLearning`'s key), so a
+   * lease expiry or a retry can neither hold the review nor count the rejection twice. Never throws.
+   */
+  learnFromRejection?: (
+    input: { contentOutputId: string; reason: string; client: SupabaseClient; context: AgentEffectHandlerContext },
+  ) => Promise<void>
   editCarouselImage: (
     input: {
       contentOutputId: string
@@ -1394,6 +1403,15 @@ export function createContentEffectHandlers(
       })
       await context.effects.markSucceeded(reviewed.checkpoint)
       await context.effects.finalize(reviewed.result)
+      const reason = stringArg(context.command.args, 'reason')
+      if (action === 'reject' && reason) {
+        await capabilities.learnFromRejection?.({
+          contentOutputId: stringArg(context.command.args, 'content_output_id'),
+          reason,
+          client,
+          context,
+        }).catch(() => undefined)
+      }
       return { state: 'succeeded', result: reviewed.result }
     },
   }
@@ -2011,6 +2029,17 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           },
         },
       }
+    },
+    async learnFromRejection(input) {
+      // Scoped to the effect's workspace (the piece is re-read under it); keyed on the rejection.
+      await recordRejectionLearning({
+        client: input.client,
+        workspaceId: input.context.workspaceId,
+        contentOutputId: input.contentOutputId,
+        createdBy: input.context.actorUserId,
+        rejectionReason: input.reason,
+        refreshSheet: false,
+      })
     },
     async editCarouselImage(input) {
       const edit = await queueCarouselSeedreamImageEdit({

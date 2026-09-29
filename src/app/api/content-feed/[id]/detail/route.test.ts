@@ -98,6 +98,7 @@ vi.mock('@/lib/compliance/regulated', () => ({ isRegulatedWorkspace: vi.fn(async
 
 import { GET } from './route'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
+import { lessonCopyFingerprint } from '@/lib/learning/lesson-check'
 
 const params = Promise.resolve({ id: 'co-1' })
 
@@ -325,5 +326,44 @@ describe('the payload carries what the panel needs to decide who may act', () =>
 
   it('carries created_at — the R6 note reads it', async () => {
     expect((await payload()).createdAt).toBe(AFTER_MIGRATION)
+  })
+})
+
+describe('ENG-892 — the client lessons checked on this piece', () => {
+  const copy = { caption: 'Gemini rate-limits production. #AI', slides: [{ content: { headline: 'Rate limits', body: 'Teams hit it.' } }] }
+  const flagged = {
+    status: 'flagged',
+    copyFingerprint: lessonCopyFingerprint(copy),
+    violations: [{ lessonId: 'l-1', lesson: 'Never use hashtags in the caption.', quote: '#AI' }],
+  }
+
+  it('names the broken lesson and quotes the words that broke it', async () => {
+    row = baseRow({ carousel_copy: copy, lesson_check: flagged })
+    const body = await payload()
+    expect(body.lessonCheck).toEqual({
+      status: 'flagged',
+      describesCopy: true,
+      failureReason: null,
+      violations: [{ lesson: 'Never use hashtags in the caption.', quote: '#AI' }],
+    })
+  })
+
+  it('withholds the quote once the copy was edited after the check', async () => {
+    row = baseRow({ carousel_copy: { ...copy, caption: 'Edited by a person.' }, lesson_check: flagged })
+    const body = await payload()
+    expect(body.lessonCheck).toMatchObject({ describesCopy: false, violations: [{ quote: null }] })
+  })
+
+  it('still serves the piece before the lesson_check column exists', async () => {
+    absentColumns = ['lesson_check']
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const body = await payload()
+    expect(body.lessonCheck).toBeNull()
+    expect(selects[1]).not.toContain('lesson_check')
+  })
+
+  it('a piece nobody approved is never called auto-approved', async () => {
+    row = baseRow({ review_status: 'pending_review' })
+    expect((await payload()).approvedAutomatically).toBe(false)
   })
 })

@@ -418,6 +418,11 @@ export const HELD_REASONS = {
   connectionAmbiguous: 'connection_ambiguous',
   /** ENG-859. An article's cover / in-body pictures were still being made when its slot came. */
   picturesPending: 'pictures_pending',
+  /**
+   * ENG-892. The piece's own checks failed (a client lesson broken, a standing rule broken, a slide
+   * failed QA), so the plan did not approve it. Not broken — waiting for a person to look.
+   */
+  checksNeedReview: 'checks_need_review',
 } as const
 export type HeldReason = (typeof HELD_REASONS)[keyof typeof HELD_REASONS]
 

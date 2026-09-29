@@ -47,12 +47,16 @@ function pipelineCollectorBlock(): string {
   return src.slice(start, end)
 }
 
-/** The four this surface genuinely assembles. The other six it deliberately does not read. */
+/**
+ * The sections this surface genuinely assembles. The rest it deliberately does not read.
+ * ENG-892 added `learned_rules`: the client's lessons ride `brand_context_cache` into every writer.
+ */
 const READ_BY_PIPELINE_WRITER: WriterInputSection[] = [
   'language',
   'house_lens',
   'editorial_guideline',
   'confirmed_facts',
+  'learned_rules',
 ]
 
 describe('the pipeline writer accounts for every declared writer-input section', () => {
@@ -92,7 +96,7 @@ describe('the pipeline writer accounts for every declared writer-input section',
    * these entries to a model that answers "did my edit reach that piece?" — a bare "Brand kit /
    * not set" would have it send an operator to fill in a field that changes nothing here.
    */
-  it('marks the six it does not read as not read, rather than merely unset', () => {
+  it('marks the sections it does not read as not read, rather than merely unset', () => {
     const block = pipelineCollectorBlock()
     const notRead = WRITER_INPUT_SECTIONS.filter((s) => !READ_BY_PIPELINE_WRITER.includes(s))
 

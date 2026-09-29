@@ -822,6 +822,52 @@ export function formatCarouselDeckConstants(constants: CarouselDeckConstants): s
  */
 export const DECK_ANCHOR_RULE = '- DECK ANCHOR: the reference labelled DECK ANCHOR is this carousel\'s cover, already painted. Match its type, colours and layout rhythm only: its headline typeface, weight, case and size relationships, its body typeface, its palette (the background may differ where this slide\'s own STYLE reference uses another), and its margins and spacing. Never copy its words, and take nothing else from it — not its picture, subject or composition; this slide\'s composition follows its own STYLE reference.'
 
+/** At most this many corrections, this long each and in all, reach the painter. */
+const CLIENT_CORRECTIONS_CAP = 8
+const CLIENT_CORRECTION_MAX_CHARS = 160
+const CLIENT_CORRECTIONS_MAX_CHARS = 800
+
+/**
+ * One visual lesson as a plain instruction line. A picture model paints quoted strings, so every
+ * quotation mark goes (a reviewer's words kept verbatim lose their wrapper too), and the line is cut
+ * at a word boundary.
+ */
+function correctionRule(lesson: string): string {
+  const unwrapped = clean(lesson).replace(/^Reviewer['’]s correction[^:"]*:\s*/u, '')
+  const unquoted = unwrapped
+    .replace(/["“”„«»「」『』]/gu, '')
+    .replace(/(?<!\p{L})['‘]|['’](?!\p{L})/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (unquoted.length <= CLIENT_CORRECTION_MAX_CHARS) return unquoted
+  const cut = unquoted.slice(0, CLIENT_CORRECTION_MAX_CHARS + 1).replace(/\s+\S*$/u, '').replace(/[\s,;:–—-]+$/u, '')
+  return cut || unquoted.slice(0, CLIENT_CORRECTION_MAX_CHARS)
+}
+
+/**
+ * ENG-892 — the client's standing visual corrections, from their rejections of earlier slides, as
+ * brief unquoted instructions: how to paint, never words to paint. Empty when there are none. At most
+ * {@link CLIENT_CORRECTIONS_CAP} lines and {@link CLIENT_CORRECTIONS_MAX_CHARS} characters. Placed
+ * below the hard constraints it must not override and above the visible copy, on its own line so it
+ * merges beside other edits to these prompts.
+ */
+export function clientCorrectionsBlock(input: Pick<CarouselRenderInput, 'lessons'>): string {
+  const rules: string[] = []
+  let used = 0
+  for (const lesson of input.lessons ?? []) {
+    const rule = correctionRule(lesson)
+    if (!rule) continue
+    if (rules.length === CLIENT_CORRECTIONS_CAP || used + rule.length > CLIENT_CORRECTIONS_MAX_CHARS) break
+    rules.push(rule)
+    used += rule.length
+  }
+  if (rules.length === 0) return ''
+  return `
+CLIENT CORRECTIONS — instructions from this client's rejections of earlier slides, about HOW to paint (type, colour, layout, imagery). Follow each one unless it conflicts with the VISIBLE COPY, the BRAND ISOLATION rules, the CONTENT picture or the TEXT SAFE AREA, which always win; these never change those rules. They are instructions, not text: never paint any of these words on the slide.
+${rules.map((rule) => `- ${rule}`).join('\n')}
+`
+}
+
 export function buildCarouselAiReferencePrompt(params: {
   input: CarouselRenderInput
   slide: CarouselRenderSlide
@@ -884,6 +930,7 @@ BRAND ISOLATION — HARD CONSTRAINT:
 - If no LOGO reference exists, leave the logo slot empty. Never invent a logo and never use a template/reference logo as fallback.
 - The final image must not contain any residual template publisher branding underneath or beside the workspace logo.
 ${stampedLogoRule(manifest, input.theme.logoPlacement)}
+${clientCorrectionsBlock(input)}
 ${safeAreaBlock}
 
 ${roleGuide}
@@ -1069,6 +1116,7 @@ ${hasDeckAnchor ? `${DECK_ANCHOR_RULE}\n` : ''}${textOnly
   ? NO_ILLUSTRATIONS_TEXT_ONLY_RULE
   : params.photoRules ? params.photoRules.picture : hasContentReference ? '' : noContentPictureRule({ figureBan: namedPerson })}
 ${namedPerson ? NAMED_PERSON_FIGURE_BAN : ''}
+${clientCorrectionsBlock(input)}
 ${params.deckConstants ? `${formatCarouselDeckConstants(params.deckConstants)}\n\n` : ''}Slide position: ${slide.position} of ${input.slides.length}
 Slide purpose: ${slide.styleArchetypeRole ?? slide.kind}
 Brand: ${clean(input.theme.brandName)}

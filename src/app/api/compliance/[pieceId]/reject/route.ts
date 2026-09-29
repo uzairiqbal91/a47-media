@@ -5,7 +5,8 @@
  *
  * Body: { reason: string, expectedVersion?: number }
  */
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse, after } from 'next/server';
+import { recordRejectionLearning } from '@/lib/learning/record-rejection';
 import { createClient, createServiceClient } from '@/lib/supabase/server';
 import {
   gateErrorToHttp,
@@ -42,6 +43,16 @@ export async function POST(req: NextRequest, { params }: Params) {
       reason,
       expectedVersion,
     });
+    // ENG-892 — the gate had no learning hook, so a regulated client's rejections taught nothing.
+    after(() =>
+      recordRejectionLearning({
+        client: service,
+        workspaceId: piece.client_workspace_id,
+        contentOutputId: piece.content_output_id,
+        createdBy: session.userId,
+        rejectionReason: reason,
+      }),
+    );
     return NextResponse.json({ ok: true, result });
   } catch (e) {
     const { status, body: errBody } = gateErrorToHttp(e);

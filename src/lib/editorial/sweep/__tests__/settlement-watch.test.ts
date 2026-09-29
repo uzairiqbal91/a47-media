@@ -167,7 +167,7 @@ describe('the settlement watch (ENG-534)', () => {
     )
   })
 
-  it('stamps the approval FROM the plan row — the owner under silence, the client when they decided', async () => {
+  it('stamps the approval FROM the plan row — the owner under silence, the client when they decided — as nobody\'s review', async () => {
     const bySilence = buildDb({
       plans: [confirmed()],
       items: [making()],
@@ -176,14 +176,17 @@ describe('the settlement watch (ENG-534)', () => {
       contentOutputs: [carousel()],
     })
     await runSettlementWatch(await buildContext(bySilence))
+    // ENG-892 — nobody reviewed the finished piece, so no person is recorded as its reviewer. Who
+    // decided the story rides the event.
     expect(bySilence.row('content_outputs', 'out-1')).toMatchObject({
       review_status: 'approved',
-      reviewed_by: OWNER,
+      reviewed_by: null,
     })
     expect(eventsOfType(bySilence, 'approved_from_plan')[0].payload).toMatchObject({
       stamped: true,
       decision_kind: 'silence',
       auto_approved: true,
+      decided_by: OWNER,
     })
 
     const byHuman = buildDb({
@@ -196,10 +199,11 @@ describe('the settlement watch (ENG-534)', () => {
     await runSettlementWatch(await buildContext(byHuman))
     // The person who actually answered this pick, not the account the routine spends as. Recording
     // the owner would erase the one fact that makes a human confirmation different from silence.
-    expect(byHuman.row('content_outputs', 'out-1')).toMatchObject({ reviewed_by: CLIENT })
+    expect(byHuman.row('content_outputs', 'out-1')).toMatchObject({ reviewed_by: null })
     expect(eventsOfType(byHuman, 'approved_from_plan')[0].payload).toMatchObject({
       decision_kind: 'human',
       auto_approved: false,
+      decided_by: CLIENT,
     })
   })
 

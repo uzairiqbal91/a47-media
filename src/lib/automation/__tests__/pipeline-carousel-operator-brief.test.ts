@@ -16,13 +16,29 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const writerMock = vi.hoisted(() => vi.fn())
 const deckCopyMock = vi.hoisted(() => vi.fn())
+// ENG-892 round 3, #6 — the lesson check's model calls, its lessons, the seam clock and its record.
+const judgeMock = vi.hoisted(() => vi.fn())
+const lessonsLoadMock = vi.hoisted(() => vi.fn())
+const seamBudgetMock = vi.hoisted(() => vi.fn())
+const persistLessonCheckMock = vi.hoisted(() => vi.fn())
+const realOpenRouter = vi.hoisted(() => ({ call: null as null | ((...args: unknown[]) => unknown) }))
 
-vi.mock('@/lib/ai/openrouter', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/ai/openrouter')>()),
-  callOpenRouterWithFinishReason: writerMock,
+vi.mock('@/lib/ai/openrouter', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/lib/ai/openrouter')>()
+  realOpenRouter.call = original.callOpenRouter as (...args: unknown[]) => unknown
+  return { ...original, callOpenRouterWithFinishReason: writerMock, callOpenRouter: judgeMock }
+})
+vi.mock('@/lib/learning/lessons', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/learning/lessons')>()),
+  loadWorkspaceLessons: lessonsLoadMock,
+}))
+vi.mock('@/lib/learning/lesson-check', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/learning/lesson-check')>()),
+  persistLessonCheck: persistLessonCheckMock,
 }))
 vi.mock('@/lib/content/slop/seam', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/content/slop/seam')>()),
+  createSeamBudget: seamBudgetMock,
   filterAtSeam: vi.fn(async (text: string, context: { metadata: unknown }) => ({ text, changed: false, metadata: context.metadata, record: null, skipped: 'no-text' })),
   filterFieldsAtSeam: vi.fn(async (fields: Array<{ value: string }>, context: { metadata: unknown }) => ({
     values: fields.map((field) => field.value), metadata: context.metadata, records: [], skipped: null,
@@ -180,6 +196,14 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock)
   writerMock.mockReset()
   deckCopyMock.mockReset()
+  judgeMock.mockReset()
+  // Every other call keeps going to the real client (and so to the stubbed fetch), as before.
+  judgeMock.mockImplementation((...args: unknown[]) => realOpenRouter.call!(...args))
+  lessonsLoadMock.mockReset()
+  lessonsLoadMock.mockResolvedValue({ ok: true, lessons: [] })
+  seamBudgetMock.mockReset()
+  seamBudgetMock.mockImplementation(() => ({ remainingRewrites: 2, deadlineAt: undefined }))
+  persistLessonCheckMock.mockReset()
   insertedOutputs.length = 0
   deckCopyMock.mockImplementation(async ({ sources }: { sources: Array<Record<string, unknown>> }) => sources.map((source) => {
     const slot = { presence: 'optional', textMode: 'complete_prose', minWords: 1, maxWords: 40, targetLines: 2, maxLines: 4 }
@@ -540,5 +564,44 @@ describe('an origin story, profile, history or journey is a story deck, told in 
     fetchMock.mockResolvedValue(reply(JSON.stringify(STORYBOARD)))
     await generateStoryboardForRun(RUN_ID, fakeClient(withArticle(plainMetadata(), ownCopy) as never))
     expect(userPromptOnTheWire()).not.toContain('tell it in time order')
+  })
+})
+
+describe('ENG-892 round 3, #6 — the lesson check runs inside the carousel seam clock', () => {
+  const LESSON = {
+    id: 'lesson-1', text: 'Never use hashtags, and name the vendor in the first line.', targets: ['caption'],
+    bans: [{ field: 'all', pattern: 'hashtags' }], failureSignature: 'x', hitCount: 3,
+  }
+
+  it('with the seam nearly spent: no model call, the bans still apply, the piece is saved and its record says unchecked', async () => {
+    const slides = Array.from({ length: 5 }, (_, index) => ({ headline: `Slide ${index + 1} headline here`, body: 'A body line.', highlight_phrase: '' }))
+    writerMock.mockResolvedValue({ content: JSON.stringify({ slides, caption: 'Caption. #AI #News' }), finishReason: 'stop', model: 'm', usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } })
+    lessonsLoadMock.mockResolvedValue({ ok: true, lessons: [LESSON] })
+    seamBudgetMock.mockImplementation(() => ({ remainingRewrites: 2, deadlineAt: Date.now() + 2_000 }))
+    // A client workspace's run (the harness's own runs have none, so they skip the lesson check).
+    const run = { ...fakeRun(aurumMetadata), client_workspace_id: 'ws-892' } as unknown as ReturnType<typeof fakeRun>
+
+    await generateContentForRun(RUN_ID, fakeClient(run))
+
+    expect(judgeMock.mock.calls.filter((call) => (call[2] as { tag?: string } | undefined)?.tag === 'learning.lesson-check')).toHaveLength(0)
+    expect(insertedOutputs).toHaveLength(1)
+    expect((insertedOutputs[0].carousel_copy as { caption: string }).caption).not.toContain('#')
+    expect(persistLessonCheckMock).toHaveBeenCalledOnce()
+    expect(persistLessonCheckMock.mock.calls[0][2]).toMatchObject({ status: 'unchecked', failureReason: 'lesson_check_no_time' })
+  })
+
+  it('with time left, the judge runs with a timeout inside the budget', async () => {
+    const slides = Array.from({ length: 5 }, (_, index) => ({ headline: `Slide ${index + 1} headline here`, body: 'A body line.', highlight_phrase: '' }))
+    writerMock.mockResolvedValue({ content: JSON.stringify({ slides, caption: 'Caption.' }), finishReason: 'stop', model: 'm', usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } })
+    lessonsLoadMock.mockResolvedValue({ ok: true, lessons: [LESSON] })
+    seamBudgetMock.mockImplementation(() => ({ remainingRewrites: 2, deadlineAt: Date.now() + 12_000 }))
+    judgeMock.mockResolvedValue(JSON.stringify({ results: [{ n: 1, broken: false, quote: '' }] }))
+
+    await generateContentForRun(RUN_ID, fakeClient({ ...fakeRun(aurumMetadata), client_workspace_id: 'ws-892' } as unknown as ReturnType<typeof fakeRun>))
+
+    const judged = judgeMock.mock.calls.filter((call) => (call[2] as { tag?: string } | undefined)?.tag === 'learning.lesson-check')
+    expect(judged).toHaveLength(1)
+    expect((judged[0][2] as { timeout: number }).timeout).toBeLessThanOrEqual(11_000)
+    expect(insertedOutputs).toHaveLength(1)
   })
 })

@@ -275,7 +275,8 @@ describe('production agent turn', () => {
       [production.loadApprovalRequest, 'loadApprovalRequestFromDatabase'],
       [production.acquireComputeSlot, 'acquireComputeSlotFromStep'],
       [production.releaseComputeSlot, 'releaseComputeSlotFromStep'],
-      [production.executeLocalTool, 'executeLocalWorkflowToolFromStep'],
+      // ENG-892 — the local tool step, then (for a rejection) the learning step after it.
+      [production.executeLocalTool, 'executeLocalWorkflowToolThenLearn'],
       [production.sendEffectCommand, 'sendWorkflowEffectCommandFromStep'],
     ] as const
 

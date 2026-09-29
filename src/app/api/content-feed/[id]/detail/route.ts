@@ -27,6 +27,9 @@ import {
   type GuidelineCheckRecord,
 } from '@/lib/content/guideline-verdict'
 import type { ContentClass } from '@/lib/content/content-class'
+import { describeLessonCheck } from '@/lib/learning/lesson-check'
+import { isMissingLessonColumnError, loadActiveLessonIds } from '@/lib/learning/lessons'
+import { isPlanStampedApproval } from '@/lib/editorial/sweep/approve-from-plan'
 
 export const maxDuration = 30
 
@@ -74,6 +77,9 @@ interface DetailRow {
   /** Absent where ENG-371's migration has not been applied. Absent renders no length line (R3). */
   writing_rule_status?: string | null
   writing_rule_check?: WritingRuleCheck | null
+  /** ENG-892 — absent where its migration has not been applied; absent renders no lesson line. */
+  lesson_check?: unknown
+  reviewed_at?: string | null
   runs: unknown
 }
 
@@ -81,9 +87,9 @@ interface DetailRow {
  * ONE builder for every attempt. The attempts differ in the SELECT LIST alone, so a hand-written
  * fallback cannot drift from the primary — the same discipline the feed route's `feedSelect` keeps.
  */
-const detailSelect = (columns: { requirements: boolean; writingRule: boolean }) =>
+const detailSelect = (columns: { requirements: boolean; writingRule: boolean; lessonCheck: boolean }) =>
   [
-    'id, run_id, client_workspace_id, content, review_status, rejection_reason, created_at',
+    'id, run_id, client_workspace_id, content, review_status, rejection_reason, created_at, reviewed_at',
     'carousel_structure, carousel_copy, generated_image_urls',
     'audio_file, video_url, video_status, hero_image',
     // The sources-gate inputs. `created_at` above and `research_derived` here are load-bearing: the
@@ -93,6 +99,7 @@ const detailSelect = (columns: { requirements: boolean; writingRule: boolean }) 
     'guideline_verdict, guideline_check',
     ...(columns.requirements ? ['article_requirements_status, article_requirements_check'] : []),
     ...(columns.writingRule ? ['writing_rule_status, writing_rule_check'] : []),
+    ...(columns.lessonCheck ? ['lesson_check'] : []),
     'runs!inner ( publisher_id, metadata, format_specs!runs_format_spec_id_fkey ( spec_name, format ), news ( title, summary ) )',
   ].join(',\n      ')
 
@@ -126,10 +133,10 @@ export async function GET(
   // undefined_column error and the piece still opens — with no line for that check, which is the
   // honest rendering of "nothing was recorded" (R3, R7). Loud, because the state is invisible
   // from the UI otherwise.
-  const columns = { requirements: true, writingRule: true }
+  const columns = { requirements: true, writingRule: true, lessonCheck: true }
   let row: DetailRow | null = null
   let error: { code?: string | null; message?: string | null } | null = null
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
     const result = await service
       .from('content_outputs')
       .select(detailSelect(columns))
@@ -138,6 +145,11 @@ export async function GET(
     row = (result.data as unknown as DetailRow | null) ?? null
     error = result.error
     if (!error) break
+    if (columns.lessonCheck && isMissingLessonColumnError(error, ['lesson_check'])) {
+      console.warn(`[content-feed detail] lesson_check is missing — serving without the lesson lines: ${error.message}`)
+      columns.lessonCheck = false
+      continue
+    }
     if (columns.writingRule && isMissingWritingRuleColumn(error)) {
       console.warn(
         `[content-feed detail] writing_rule_* columns are missing — serving without the length lines: ${error.message}`,
@@ -436,6 +448,19 @@ export async function GET(
           failureReason: requirementsCheck.failureReason ?? null,
         }
       : null,
+    // ENG-892 — the client's lessons, checked on the copy this piece saved with.
+    // Read against the lessons active NOW: a violation of a lesson since undone is not shown.
+    lessonCheck: describeLessonCheck(
+      row.lesson_check,
+      row.carousel_copy,
+      row.lesson_check && row.client_workspace_id ? await loadActiveLessonIds(service, row.client_workspace_id) : null,
+    ),
+    // ENG-892 — approved by the morning plan's stamp, and no person approved it since.
+    approvedAutomatically: await isPlanStampedApproval(service, {
+      contentOutputId: row.id,
+      reviewStatus: row.review_status,
+      reviewedAt: row.reviewed_at ?? null,
+    }).catch(() => false),
     writingRuleStatus: row.writing_rule_status ?? null,
     writingRuleCheck: writingRuleCheck
       ? {

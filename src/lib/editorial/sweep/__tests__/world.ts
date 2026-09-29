@@ -139,6 +139,8 @@ export interface WorldSeed {
   contentOutputs?: FakeRow[]
   renderVariants?: FakeRow[]
   posts?: FakeRow[]
+  /** ENG-892 — the workspace's lessons (`workspace_learning_rules`). */
+  lessons?: FakeRow[]
   regulated?: boolean
 }
 
@@ -156,6 +158,7 @@ export function buildDb(seed: WorldSeed = {}): FakeSupabase {
     content_outputs: seed.contentOutputs ?? [],
     content_render_variants: seed.renderVariants ?? [],
     content_output_posts: seed.posts ?? [],
+    workspace_learning_rules: seed.lessons ?? [],
     compliance_workspace_config: seed.regulated
       ? [{ id: 'cfg-1', client_workspace_id: WS, jurisdiction: 'UAE' }]
       : [],

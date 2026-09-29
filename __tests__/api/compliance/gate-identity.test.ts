@@ -5,11 +5,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
 const getUser = vi.fn();
+const afterMock = vi.fn();
+const recordRejectionLearning = vi.fn(async (_params: unknown) => undefined);
 const rejectPiece = vi.fn(async () => ({ seq: 1, pieceVersion: 2 }));
 const retractPiece = vi.fn(async () => ({ retracted: true, channelOutcomes: [], stillLive: [] }));
 const loadPiece = vi.fn(async () => ({
   id: 'piece-1',
   client_workspace_id: 'ws-1',
+  content_output_id: 'out-1',
   status: 'in_approval_queue',
 }));
 const resolveActorContext = vi.fn(async () => ({
@@ -17,6 +20,16 @@ const resolveActorContext = vi.fn(async () => ({
   isApprover: true,
   isCreator: false,
   displayName: 'Kaho',
+}));
+
+vi.mock('next/server', async () => {
+  const actual = await vi.importActual<typeof import('next/server')>('next/server');
+  return { ...actual, after: (...args: unknown[]) => afterMock(...args) };
+});
+
+// ENG-892 — a compliance reject teaches the workspace too, after the response.
+vi.mock('@/lib/learning/record-rejection', () => ({
+  recordRejectionLearning: (params: unknown) => recordRejectionLearning(params),
 }));
 
 vi.mock('@/lib/supabase/server', () => ({
@@ -61,6 +74,7 @@ beforeEach(() => {
   loadPiece.mockResolvedValue({
     id: 'piece-1',
     client_workspace_id: 'ws-1',
+    content_output_id: 'out-1',
     status: 'in_approval_queue',
   });
   resolveActorContext.mockResolvedValue({
@@ -97,6 +111,16 @@ describe('compliance gate identity — session wins over request body', () => {
     const passed = rejectPiece.mock.calls[0][1] as Record<string, unknown>;
     expect(passed.userId).not.toBe('forged-actor');
     expect(passed.actorEmail).not.toBe('forged@evil.test');
+
+    // ENG-892 — the reason teaches the piece's own workspace, as the session user.
+    expect(afterMock).toHaveBeenCalledTimes(1);
+    await (afterMock.mock.calls[0][0] as () => Promise<void>)();
+    expect(recordRejectionLearning).toHaveBeenCalledWith(expect.objectContaining({
+      workspaceId: 'ws-1',
+      contentOutputId: 'out-1',
+      createdBy: 'session-user-id',
+      rejectionReason: 'off-brief',
+    }));
   });
 
   it('retract uses session uid/email even when the body forges actor fields', async () => {

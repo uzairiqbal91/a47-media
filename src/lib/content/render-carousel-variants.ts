@@ -24,6 +24,7 @@ import type { CarouselAiImageModel, CarouselAiReferenceMode } from '@/lib/conten
 import type { CarouselTypographyMode } from '@/lib/content/carousel-typography-mode'
 import { DEFAULT_CAROUSEL_RENDER_METHOD, GRAPHIC_SPEC_NAME } from '@/lib/content/format-intent'
 import { renderGraphicForRun } from '@/lib/content/render-graphic'
+import { refreshLessonCheckAfterRender } from '@/lib/learning/lesson-check'
 
 export interface RenderCarouselVariantsResult {
   ok: boolean
@@ -267,6 +268,10 @@ export async function renderCarouselVariantsForRun(params: {
         })
     if (ai.variant) await autoSelect(ai.variant.id, ai)
   }
+
+  // ENG-892 — re-check the client's current lesson bans on the copy the render stored, and re-pin the
+  // lesson record to it (a copy-fit edit is not "edited after this check"). Never throws.
+  await refreshLessonCheckAfterRender(params.client, { contentOutputId: output.id, workspaceId: output.workspaceId })
 
   const primary = method === 'ai_reference' ? ai : html?.result
   const variants = await listCarouselRenderVariants(params.client, output.id)

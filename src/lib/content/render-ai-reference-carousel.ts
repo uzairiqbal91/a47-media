@@ -702,6 +702,8 @@ export async function renderAiReferenceCarouselForRun(params: {
       ...(CAROUSEL_STORY_PICTURE_SETTINGS.resolution ? { contentAssetResolution: CAROUSEL_STORY_PICTURE_SETTINGS.resolution } : {}),
       deadlineAt: params.deadlineAt,
       prewarmPainterReferences: { referenceMode },
+      // ENG-892 — the client's current visual lessons, as CLIENT CORRECTIONS in the painter prompt.
+      withClientCorrections: true,
       // ENG-891 — a slide that needs a real image is painted with a photo window (raw mode), its photo
       // chosen by the desk: every picture slide of a photo ask, and any slide whose reference shows one.
       photoDesk: referenceMode === 'raw',

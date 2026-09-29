@@ -19,6 +19,7 @@ const WORKSPACE_A_ID = '11111111-1111-4111-8111-111111111111'
 const WORKSPACE_B_ID = '22222222-2222-4222-8222-222222222222'
 
 interface LearningRuleFixture {
+  id: string
   client_workspace_id: string
   status: string
   rule_text: string
@@ -72,6 +73,11 @@ function makeClient(state: TestState) {
       }),
       order: vi.fn(() => query),
       limit: vi.fn(async () => {
+        queries.push({ table, filters: { ...filters } })
+        return { data: rowsFor(table, filters), error: null }
+      }),
+      // The lesson loader pages every active lesson (ENG-892); one page answers here.
+      range: vi.fn(async () => {
         queries.push({ table, filters: { ...filters } })
         return { data: rowsFor(table, filters), error: null }
       }),
@@ -130,6 +136,7 @@ describe('workspace agent context platform-learning isolation', () => {
     const state: TestState = {
       workspaceRules: [
         {
+          id: '44444444-4444-4444-8444-444444444444',
           client_workspace_id: WORKSPACE_B_ID,
           status: 'applied',
           rule_text: 'Lead with the verified number.',
@@ -152,7 +159,9 @@ describe('workspace agent context platform-learning isolation', () => {
     const after = await buildAgentSystemPrompt(WORKSPACE_B_ID, 'actor-1', client)
 
     expect(after).toBe(before)
-    expect(after).toContain('Lead with the verified number. (buried_lead_number)')
+    // ENG-892 — the chat reads the same lessons block the pipeline writer does, tagged by target.
+    expect(after).toContain("## LESSONS FROM THIS CLIENT'S REJECTIONS (client preferences)")
+    expect(after).toContain('- "Lead with the verified number." (copy)')
     expect(after).not.toContain('workspace_a_private_cadence')
 
     const learningQueries = queries.filter((query) => query.table === 'workspace_learning_rules')
