@@ -1221,10 +1221,43 @@ describe('ENG-808 — references prepared ahead are taken, once, with identical 
     expect(result.referenceTrace[0].styleDescriptionFailed).toBeUndefined()
   })
 
-  it('a still-running preparation that then fails is that slide\'s one attempt: dropped, exactly as a failed fetch is', async () => {
+  // Staging, 29 Sep: the deck anchor's one prewarm fetch failed right after its upload, and the four
+  // slides that had joined it all painted without the anchor (a fifth, arriving later, loaded it).
+  it('a joined preparation that fails is not the slides\' own attempt: each slide that joined makes one', async () => {
+    const gate = deferred<Response>()
+    let styleFetches = 0
+    safeFetchMock.mockImplementation((url: unknown) => {
+      if (String(url) !== STYLE) return Promise.resolve(bytesResponse(`bytes of ${String(url)}`))
+      styleFetches += 1
+      return styleFetches === 1 ? gate.promise : Promise.resolve(bytesResponse(`bytes of ${STYLE}`))
+    })
+    const prewarm = createReferencePrewarm()
+    prewarm.warm([STYLE], 'style', { describeStyle: true })
+    const pending = Promise.all([paint(prewarm), paint(prewarm)])
+    await vi.waitFor(() => expect(fetchesOf(CONTENT)).toBe(2))
+    gate.resolve(new Response('nope', { status: 503 }))
+    // Not at once: a failure right after an upload can be a short window.
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(fetchesOf(STYLE)).toBe(1)
+    const [first, second] = await pending
+
+    // The shared fetch, then one of each slide's own.
+    expect(fetchesOf(STYLE)).toBe(3)
+    for (const result of [first, second]) {
+      expect(result.referenceTrace[0]).toMatchObject({
+        index: 0, label: 'style', status: 'loaded', styleDescribed: true, retriedAfterSharedDrop: true,
+      })
+    }
+    expect(sentOf(imageGenMock.mock.calls[0]).refs).toHaveLength(2)
+    expect(sentOf(imageGenMock.mock.calls[1]).refs).toHaveLength(2)
+  })
+
+  it('a joined preparation that fails, then the slide\'s own attempt fails: dropped, and the ladder carries on', async () => {
     const gate = deferred<Response>()
     safeFetchMock.mockImplementation((url: unknown) =>
-      String(url) === STYLE ? gate.promise : Promise.resolve(bytesResponse(`bytes of ${String(url)}`)))
+      String(url) === STYLE
+        ? fetchesOf(STYLE) === 1 ? gate.promise : Promise.resolve(new Response('still no', { status: 503 }))
+        : Promise.resolve(bytesResponse(`bytes of ${String(url)}`)))
     const prewarm = createReferencePrewarm()
     prewarm.warm([STYLE], 'style', { describeStyle: true })
     const pending = paint(prewarm)
@@ -1232,8 +1265,9 @@ describe('ENG-808 — references prepared ahead are taken, once, with identical 
     gate.resolve(new Response('nope', { status: 503 }))
     const result = await pending
 
-    expect(fetchesOf(STYLE)).toBe(1)
-    expect(result.referenceTrace[0]).toMatchObject({ index: 0, status: 'dropped', reason: 'fetch_failed' })
+    // Exactly one attempt of its own after the shared one — never a loop.
+    expect(fetchesOf(STYLE)).toBe(2)
+    expect(result.referenceTrace[0]).toMatchObject({ index: 0, status: 'dropped', reason: 'fetch_failed', retriedAfterSharedDrop: true })
     // The ladder carried on with what it had, as it always has.
     expect(sentOf(imageGenMock.mock.calls[0]).refs).toHaveLength(1)
   })
