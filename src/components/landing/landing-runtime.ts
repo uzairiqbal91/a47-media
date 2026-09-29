@@ -17,7 +17,7 @@ type WallGeometry = { R: number; P: number; step: number; max: number; px: numbe
 
 const BY_ID: Record<string, Example> = Object.fromEntries(EXAMPLES.map((e) => [e.id, e]))
 const hasMedia = (ex: Example) => ex.type === 'Voice' || !!EXAMPLE_MEDIA[ex.id]
-const hasClip = (ex: Example) => !!EXAMPLE_MEDIA[ex.id]?.clip
+const hasClip = (ex: Example) => ex.type !== 'Voice' && !!EXAMPLE_MEDIA[ex.id]?.clip
 const WALL = ['rooftop', 'kitchen', 'necklace', 'cat', 'launch', 'knafeh', 'run', 'perfume', 'flatlay', 'car', 'podcast', 'sneakerbox']
   .map((id) => BY_ID[id])
   .filter((ex): ex is Example => !!ex && hasMedia(ex))
@@ -42,7 +42,7 @@ const REEL: { id: string; size?: 'lg' | 'tall' }[] = [
 ]
 
 // Gallery: height as a share of the column width: [natural, least, most].
-const GALLERY_ORDER = ['knafeh', 'perfume', 'poster', 'kitchen', 'dune', 'necklace', 'podcast', 'cat', 'flatlay', 'run', 'sneakerbox', 'car', 'sprinkler', 'day', 'rooftop', 'launch', 'recipe', 'unboxing', 'pour', 'sneaker', 'desk', 'bakery', 'label']
+const GALLERY_ORDER = ['knafeh', 'perfume', 'poster', 'kitchen', 'dune', 'necklace', 'podcast', 'cat', 'flatlay', 'run', 'sneakerbox', 'car', 'sprinkler', 'day', 'rooftop', 'launch']
 const G_H: Record<Example['ratio'], [number, number, number]> = {
   '9:16': [16 / 9, 1.1, 16 / 9],
   '16:9': [9 / 16, 9 / 16, 0.8],
@@ -54,7 +54,9 @@ function posterLayers(ex: Example, { clip = true } = {}): string {
   if (ex.type === 'Voice') {
     const i = EXAMPLES.indexOf(ex)
     const bars = Array.from({ length: 16 }, (_, k) => `<b style="height:${18 + Math.round(Math.abs(Math.sin(k * 1.7 + i)) * 70)}%"></b>`).join('')
-    return `<span class="poster voice" aria-hidden="true"></span><span class="wave" aria-hidden="true">${bars}</span>`
+    const m = EXAMPLE_MEDIA[ex.id]
+    const audio = clip && m?.clip ? `<audio class="clip" src="${m.clip}" preload="none" aria-hidden="true"></audio>` : ''
+    return `<span class="poster voice" aria-hidden="true"></span><span class="wave" aria-hidden="true">${bars}</span>${audio}`
   }
   const m = EXAMPLE_MEDIA[ex.id]
   if (!m) return '<span class="poster" aria-hidden="true"></span>'
@@ -80,7 +82,7 @@ const SHOWCASE: { rail: RailId; id: string; sound?: boolean }[] = [
   { rail: 'ugc', id: 'kitchen' },
   { rail: 'product', id: 'perfume' },
   { rail: 'story', id: 'run' },
-  { rail: 'voice', id: 'sprinkler', sound: true },
+  { rail: 'voice', id: 'launch', sound: true },
 ]
 interface Feature {
   title: string
@@ -114,9 +116,10 @@ const ICON_SOUND = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stro
 function featureLayer(f: Feature): string {
   const cap = `<span class="fs-cap">${f.ex.title} · ${modelLine(f.ex)}</span>`
   const img = f.still ? `<img src="${f.still}" alt="" decoding="async" draggable="false">` : ''
-  const vid = f.clip ? `<video class="fs-vid" data-src="${f.clip}" poster="${f.still ?? ''}" muted loop playsinline preload="none" aria-hidden="true" tabindex="-1"></video>` : ''
+  const vid = f.clip && f.ex.type !== 'Voice' ? `<video class="fs-vid" data-src="${f.clip}" poster="${f.still ?? ''}" muted loop playsinline preload="none" aria-hidden="true" tabindex="-1"></video>` : ''
+  const voiceAudio = f.clip && f.ex.type === 'Voice' ? `<audio class="fs-vid" data-src="${f.clip}" muted loop preload="none" aria-hidden="true"></audio>` : ''
   if (f.fit === 'cover') return `<div class="fs-layer">${img}${vid}${cap}</div>`
-  const inner = f.ex.type === 'Voice' ? posterLayers(f.ex) : img + vid
+  const inner = f.ex.type === 'Voice' ? posterLayers(f.ex) + voiceAudio : img + vid
   const amb = f.still ? `<img class="fs-amb" src="${f.still}" alt="" decoding="async" draggable="false">` : ''
   return `<div class="fs-layer is-frame">${amb}<div class="fs-frame" style="aspect-ratio:${f.ratio}">${inner}${cap}</div></div>`
 }
@@ -189,14 +192,17 @@ export function initLanding(host: HTMLElement, { navigate }: LandingOptions): ()
   const finePointer = matchMedia('(hover: hover) and (pointer: fine)')
   let reduce = reduceMQ.matches
 
-  function playClip(el: Element | null) {
-    const v = el?.querySelector<HTMLVideoElement>('video.clip')
+  function playClip(el: Element | null, { audible = false } = {}) {
+    const v = el?.querySelector<HTMLMediaElement>('video.clip, audio.clip')
     if (!el || !v || reduce) return
+    // Voice stays quiet until the card is chosen. A passing hover should not start the read.
+    if (v instanceof HTMLAudioElement && !audible) return
+    if (v instanceof HTMLAudioElement) v.muted = false
     // Older engines return undefined from play(); wrap so both shapes settle the same way.
     Promise.resolve(v.play()).then(() => el.classList.add('playing')).catch(() => {})
   }
   function stopClip(el: Element | null) {
-    const v = el?.querySelector<HTMLVideoElement>('video.clip')
+    const v = el?.querySelector<HTMLMediaElement>('video.clip, audio.clip')
     if (!el || !v) return
     v.pause()
     el.classList.remove('playing')
@@ -372,7 +378,7 @@ export function initLanding(host: HTMLElement, { navigate }: LandingOptions): ()
     cards.forEach((c, k) => { c.classList.toggle('is-picked', k === wi); if (k !== wi) stopClip(c) })
     // A clicked wall card stops where it is; a pick from elsewhere on the page brings its card round.
     if (wi >= 0 && !reduce) { hold(); if (!fromWall) springTo(s + offset(wi), { response: 0.5 }) }
-    if (wi >= 0) playClip(cards[wi])
+    if (wi >= 0) playClip(cards[wi], { audible: true })
     setType(ex.type, true)
     source.hidden = false
     sourceText.textContent = `From “${ex.title}”`
@@ -619,7 +625,7 @@ export function initLanding(host: HTMLElement, { navigate }: LandingOptions): ()
   }
   fsMeasure()
   document.fonts?.ready.then(() => { if (!disposed) fsMeasure() })
-  const fsVid = (i: number) => fsLayers[i]?.querySelector<HTMLVideoElement>('video') ?? null
+  const fsVid = (i: number) => fsLayers[i]?.querySelector<HTMLMediaElement>('video.fs-vid, audio.fs-vid') ?? null
   function fsLoad(i: number) {
     const v = fsVid(i)
     if (!v || v.getAttribute('src') || reduce || !v.dataset.src) return

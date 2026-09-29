@@ -20,9 +20,11 @@ import {
   type HomeGenerateSuccess,
 } from '@/lib/dashboard/home-generate'
 import { getDefaultOptions } from '@/lib/ai/ai-video-models'
+import { EXAMPLE_MEDIA, EXAMPLES } from '@/components/landing/landing-data'
 import {
   inspirationCatalog,
   type InspirationItem,
+  type VideoInspirationItem,
 } from '@/lib/dashboard/inspiration-catalog'
 
 const STUDIO_ROUTES = {
@@ -49,6 +51,44 @@ function homeMode(type: HeroType): HomeGenerateMode {
   return type
 }
 
+function landingClip(id: string, rank: number): VideoInspirationItem {
+  const example = EXAMPLES.find((item) => item.id === id)
+  const media = EXAMPLE_MEDIA[id]
+  if (!example || !media?.poster) throw new Error(`Missing landing clip ${id}`)
+  return {
+    id: `home-${id}`,
+    title: example.title,
+    alt: example.title,
+    prompt: example.prompt,
+    type: 'video',
+    previewSrc: media.clip,
+    posterSrc: media.poster,
+    width: media.w,
+    height: media.h,
+    publishedAt: '2026-09-28T09:00:00.000Z',
+    rank,
+  }
+}
+
+const UGC_CLIPS: readonly VideoInspirationItem[] = [
+  landingClip('kitchen', 1),
+  landingClip('day', 2),
+  landingClip('rooftop', 3),
+  {
+    id: 'home-cafe',
+    title: 'Café rush',
+    alt: 'A handheld sweep through a busy café, with a barista and people at the tables',
+    prompt: 'Handheld-style sweeping move through a buzzing specialty café — barista working the machine, people laughing at tables, sunlight streaming through large windows, warm film tone, natural fast movement, lively and authentic atmosphere.',
+    type: 'video',
+    previewSrc: '/landing/cafe.mp4',
+    posterSrc: '/landing/cafe.jpg',
+    width: 960,
+    height: 540,
+    publishedAt: '2026-09-28T09:00:00.000Z',
+    rank: 4,
+  },
+]
+
 export function CreatorNewDirectionHome({
   publishedCards = [],
 }: {
@@ -68,7 +108,7 @@ export function CreatorNewDirectionHome({
     [],
   )
   const starters = [...publishedCards, ...images].slice(0, 4)
-  const ugc = images.slice(4, 8)
+  const ugc = UGC_CLIPS
 
   const createFromHero = ({ type, prompt }: { type: HeroType; prompt: string }) => {
     if (submittingRef.current) return
