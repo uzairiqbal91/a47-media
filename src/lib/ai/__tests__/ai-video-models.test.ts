@@ -73,17 +73,19 @@ describe('model family presentation', () => {
       },
     ])
     expect(groups.find(group => group.family === 'seedance')?.models).toEqual([
-      'seedance-2-0',
-      'seedance-2-0-fast',
-      'seedance-2-0-mini',
       'seedance-2-5',
+      'seedance-2-0',
     ])
   })
 
   it('does not expose hidden variants while retaining them in the registry', () => {
     const visible = getVisibleModelGroups().flatMap(group => group.models)
-    expect(visible).toContain('seedance-2-0-fast')
-    expect(visible).toContain('seedance-2-0-mini')
+    expect(visible).not.toContain('seedance-2-0-fast')
+    expect(visible).not.toContain('seedance-2-0-mini')
+    expect(visible).toContain('seedance-2-5')
+    expect(visible).toContain('seedance-2-0')
+    expect(isHiddenVideoModel('seedance-2-0-fast')).toBe(true)
+    expect(isHiddenVideoModel('seedance-2-0-mini')).toBe(true)
     expect(visible).not.toContain('happyhorse-1.0-t2v')
     expect(visible).not.toContain('wan2.7-t2v')
     expect(visible).not.toContain('wan2.7-i2v')
@@ -118,6 +120,10 @@ describe('model family presentation', () => {
   it('groups picker products by provider and collapses T2V/I2V/R2V', () => {
     const groups = getVisibleProviderGroups()
     expect(groups.map(group => group.provider)).toEqual(['byteplus', 'google', 'dashscope', 'kling'])
+    expect(groups.find(group => group.provider === 'byteplus')?.products.map(product => product.label)).toEqual([
+      'Seedance 2.5',
+      'Seedance 2.0',
+    ])
     expect(groups.find(group => group.provider === 'dashscope')?.products.map(product => product.label)).toEqual([
       'HappyHorse 1.1',
       'Wan 3.0',
@@ -329,10 +335,8 @@ describe('Kling registry entries (ENG-205)', () => {
     // The whole visible set, exactly — so no OTHER hidden model (seedance-1-5,
     // happyhorse-1.0-*) rode along on this un-hide.
     expect(visible).toEqual([
-      'seedance-2-0',
-      'seedance-2-0-fast',
-      'seedance-2-0-mini',
       'seedance-2-5',
+      'seedance-2-0',
       'gemini-omni-flash',
       'happyhorse-1.1-t2v',
       'happyhorse-1.1-i2v',

@@ -93,8 +93,7 @@ describe('Auto capability policy', () => {
   it('makes an explicit decision for every visible model', () => {
     expect(getVisibleModelGroups().flatMap(group => group.models).sort()).toEqual(Object.keys(AUTO_VIDEO_CAPABILITIES).sort())
     const fixtures = [
-      ['seedance-2-0', [], 'create'], ['seedance-2-0-fast', [], 'create'],
-      ['seedance-2-0-mini', [], 'create'], ['seedance-2-5', [], 'create'],
+      ['seedance-2-5', [], 'create'], ['seedance-2-0', [], 'create'],
       ['gemini-omni-flash', ['video'], 'edit_video'],
       ['happyhorse-1.1-t2v', [], 'create'], ['happyhorse-1.1-i2v', ['image'], 'animate_image'],
       ['happyhorse-1.1-r2v', ['image'], 'reference_guided'],
@@ -110,7 +109,7 @@ describe('Auto capability policy', () => {
 
   it('excludes hidden, unconfigured, unknown, prototype, and unready models', () => {
     expect(eligibleAutoVideoCapabilities(inputs(), noneAvailable)).toEqual([])
-    for (const model of ['seedance-1-5', 'happyhorse-1.0-t2v', 'wan2.7-t2v', 'invented', '__proto__', 'constructor']) {
+    for (const model of ['seedance-1-5', 'seedance-2-0-fast', 'seedance-2-0-mini', 'happyhorse-1.0-t2v', 'wan2.7-t2v', 'invented', '__proto__', 'constructor']) {
       expect(() => normalizeAutoVideoCandidate(candidate(model, 'create'), inputs(), allAvailable)).toThrow()
     }
     expect(() => normalizeAutoVideoCandidate(candidate('seedance-2-0', 'create'), inputs(), noneAvailable)).toThrow()

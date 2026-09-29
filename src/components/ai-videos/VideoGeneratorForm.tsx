@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, GENERATION_MODE_TOGGLE_LABELS, getDefaultOptions, calculateVideoCreditCost, generationModeOptions, getModelDurationBounds, getVideoModelSelection, isHiddenVideoModel, isSeedance2, isVideoGenerationMode, klingMotionCapSeconds, SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId, lockedRatioForReferences } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, DEFAULT_VIDEO_MODEL_ID, GENERATION_MODE_TOGGLE_LABELS, getDefaultOptions, calculateVideoCreditCost, generationModeOptions, getModelDurationBounds, getVideoModelSelection, isHiddenVideoModel, isSeedance2, isVideoGenerationMode, klingMotionCapSeconds, SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS, WAN3_REFERENCE_VIDEO_HOLD_SECONDS, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES, HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId, lockedRatioForReferences } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
 import { ReferenceUploadZone, type UploadedReference, type Seedance2Mode } from './ReferenceUploadZone'
 import { uploadVideoReferenceFile } from './VideoReferenceUploader'
@@ -224,12 +224,12 @@ function hasWanI2vVisualAnchor(media: WanI2vMedia[]): boolean {
 
 export const VideoGeneratorForm = forwardRef<VideoGeneratorFormHandle, VideoGeneratorFormProps>(
 function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = false, prefillData, availableSlots, onAutoSelect, newDirection = false }, ref) {
-  const [selectedModelId, setSelectedModelId] = useState<ModelId>('seedance-2-0')
+  const [selectedModelId, setSelectedModelId] = useState<ModelId>(DEFAULT_VIDEO_MODEL_ID)
   const [prompt, setPrompt] = useState('')
   const [cameraMode, setCameraMode] = useState<CameraMode>('static')
   const [cameraMoveKey, setCameraMoveKey] = useState<string | null>(null)
   const [negativePrompt, setNegativePrompt] = useState('')
-  const [options, setOptions] = useState<Record<string, unknown>>(getDefaultOptions('seedance-2-0'))
+  const [options, setOptions] = useState<Record<string, unknown>>(getDefaultOptions(DEFAULT_VIDEO_MODEL_ID))
   const [isEnhancing, setIsEnhancing] = useState(false)
   // Enhance undo + anti-compounding: snapshot the prompt BEFORE the first enhance,
   // and remember the last enhance output. Re-enhancing an UNEDITED enhanced prompt

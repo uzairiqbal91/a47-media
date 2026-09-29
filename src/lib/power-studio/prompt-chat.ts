@@ -3,6 +3,7 @@
  */
 
 import type { Edge } from '@xyflow/react'
+import { DEFAULT_VIDEO_MODEL_ID } from '@/lib/ai/ai-video-models'
 import {
   isReferenceHandle,
   NODE_OUTPUT_KIND,
@@ -136,7 +137,7 @@ export function resolvePromptChatTarget(
     if (target?.data.kind === 'videoGen') {
       return {
         kind: 'video',
-        modelId: 'seedance-2-0',
+        modelId: DEFAULT_VIDEO_MODEL_ID,
         references: collectPromptChatReferences(target.id, nodes, edges),
       }
     }

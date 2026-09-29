@@ -22,11 +22,16 @@ describe('ModelTabSelector', () => {
     expect(within(menu).getByRole('group', { name: 'Google' })).toBeInTheDocument()
     expect(within(menu).getByRole('group', { name: 'DashScope' })).toBeInTheDocument()
     expect(within(menu).getByRole('group', { name: 'Kling' })).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: /Seedance 2\.0 Fast.*faster generation/i })).toBeInTheDocument()
+    const byteplus = within(menu).getByRole('group', { name: 'BytePlus' })
+    const byteplusOptions = within(byteplus).getAllByRole('option')
+    expect(byteplusOptions[0]).toHaveAccessibleName(/Seedance 2\.5/i)
+    expect(byteplusOptions[1]).toHaveAccessibleName(/Seedance 2\.0/i)
+    expect(screen.queryByRole('option', { name: /Seedance 2\.0 Fast/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /Seedance 2\.0 Mini/i })).not.toBeInTheDocument()
     expect(screen.getByRole('option', { name: /Wan 3\.0.*text, image, or reference/i })).toBeInTheDocument()
     expect(screen.queryByRole('option', { name: /Wan 3\.0 I2V/i })).not.toBeInTheDocument()
     expect(screen.queryByRole('option', { name: /Wan 2\.7/i })).not.toBeInTheDocument()
-    expect(screen.getAllByRole('option')).toHaveLength(12)
+    expect(screen.getAllByRole('option')).toHaveLength(10)
   })
 
   it('selects the product default and closes the menu', () => {

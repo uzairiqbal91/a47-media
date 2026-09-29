@@ -184,7 +184,8 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     expect(screen.getByText('Quantity')).toBeInTheDocument()
     expect(screen.getByText('Output sound')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '720p' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('button', { name: 'Generate 1 video · 5 credits' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Choose video model' })).toHaveTextContent('Seedance 2.5')
+    expect(screen.getByRole('button', { name: 'Generate 1 video · 10 credits' })).toBeDisabled()
   })
 
   it('hides quantity when the selected model only supports one video', async () => {

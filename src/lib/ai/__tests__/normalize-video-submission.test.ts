@@ -13,13 +13,13 @@ describe('normalizeVideoSubmission', () => {
   it('normalizes Seedance prompt-only requests and resolution casing', () => {
     expect(normalize({
       prompt: 'A quiet tracking shot',
-      model: 'seedance-2-0-mini',
+      model: 'seedance-2-0',
       options: { duration: 5, resolution: '720P', ratio: '9:16', quantity: 1 },
     })).toEqual({
       ok: true,
       value: expect.objectContaining({
         prompt: 'A quiet tracking shot',
-        model: 'seedance-2-0-mini',
+        model: 'seedance-2-0',
         provider: 'byteplus',
         duration: 5,
         resolution: '720p',
@@ -72,7 +72,7 @@ describe('normalizeVideoSubmission', () => {
     }
   })
 
-  it.each(['seedance-2-0', 'seedance-2-0-fast', 'seedance-2-0-mini'] as const)('keeps the full reference-video hold for Manual and Auto %s despite a two-second claim', model => {
+  it.each(['seedance-2-0'] as const)('keeps the full reference-video hold for Manual and Auto %s despite a two-second claim', model => {
     const draft = {
       prompt: 'Animate the source clip',
       model,
@@ -185,7 +185,7 @@ describe('normalizeVideoSubmission', () => {
     expect(normalize({ prompt: 'A scene', model: 'wan3.0-i2v', options: {} })).toEqual({
       ok: false, code: 'invalid_media', message: 'An image is required for Image-to-Video',
     })
-    expect(normalize({ prompt: 'A scene', model: 'seedance-2-0-mini', options: { resolution: '1080p' } })).toEqual({
+    expect(normalize({ prompt: 'A scene', model: 'seedance-2-5', options: { resolution: '1080p' } })).toEqual({
       ok: false, code: 'invalid_resolution', message: 'Resolution must be one of: 720p',
     })
   })
@@ -219,7 +219,7 @@ describe('normalizeVideoSubmission', () => {
   })
 
   it('clamps quantity with the model-specific maximum', () => {
-    expect(normalize({ prompt: 'A scene', model: 'seedance-2-0-mini', options: { quantity: 99 } }))
+    expect(normalize({ prompt: 'A scene', model: 'seedance-2-0', options: { quantity: 99 } }))
       .toMatchObject({ ok: true, value: { quantity: 2 } })
   })
 })

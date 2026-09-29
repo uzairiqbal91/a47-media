@@ -222,7 +222,7 @@ describe('POST /api/ai-videos persisted options', () => {
 
   it('persists validated reference-video duration as estimate metadata', async () => {
     const options = await storedOptions({
-      model: 'seedance-2-0-mini',
+      model: 'seedance-2-0',
       options: {
         resolution: '720p',
         references: [{
@@ -356,7 +356,7 @@ describe('POST /api/ai-videos persisted options', () => {
     })
   })
 
-  it.each(['seedance-2-0', 'seedance-2-0-fast', 'seedance-2-0-mini', 'seedance-2-5'] as const)('rejects an Auto %s video plan before billing even with plausible client dimensions', async model => {
+  it.each(['seedance-2-0', 'seedance-2-5'] as const)('rejects an Auto %s video plan before billing even with plausible client dimensions', async model => {
     vi.stubEnv('AI_VIDEO_AUTO_ROUTER_ENABLED', 'true')
     const autoInputs: AutoVideoInputs = { prompt: 'Use the video as a reference', references: [
       { id: '00000000-0000-4000-8000-000000000001', type: 'video', url: OWN('reference.mp4'), durationSec: 2, width: 1280, height: 720 },
@@ -385,7 +385,7 @@ describe('POST /api/ai-videos persisted options', () => {
     expect(state.submitted).toEqual([])
   })
 
-  it.each([['seedance-2-0', 16], ['seedance-2-0-fast', 13], ['seedance-2-0-mini', 8]] as const)('reserves the full Manual %s reference-video hold despite a two-second claim', async (model, credits) => {
+  it.each([['seedance-2-0', 16]] as const)('reserves the full Manual %s reference-video hold despite a two-second claim', async (model, credits) => {
     const response = await POST(new NextRequest('http://localhost/api/ai-videos', { method: 'POST', body: JSON.stringify({
       prompt: 'Use the video as a reference', model, options: { duration: 5, resolution: '720p', quantity: 1,
         references: [{ type: 'video', role: 'reference_video', url: OWN('reference.mp4'), durationSec: 2 }],

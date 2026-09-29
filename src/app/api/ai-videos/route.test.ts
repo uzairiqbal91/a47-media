@@ -47,6 +47,8 @@ describe('POST /api/ai-videos model media validation', () => {
 
   it.each([
     'seedance-1-5',
+    'seedance-2-0-fast',
+    'seedance-2-0-mini',
     'happyhorse-1.0-t2v',
     'happyhorse-1.0-i2v',
     'happyhorse-1.0-r2v',
@@ -251,9 +253,9 @@ describe('POST /api/ai-videos model media validation', () => {
     expect(mockCreateServiceClient).not.toHaveBeenCalled()
   })
 
-  it.each(['480p', '1080p', '4k', 720])('rejects unsupported Mini resolution %j before credits', async (resolution) => {
+  it.each(['480p', '1080p', '4k', 720])('rejects unsupported Seedance 2.5 resolution %j before credits', async (resolution) => {
     const response = await POST(request({
-      model: 'seedance-2-0-mini',
+      model: 'seedance-2-5',
       options: { resolution },
     }))
 
@@ -275,11 +277,11 @@ describe('POST /api/ai-videos model media validation', () => {
     expect(mockCreateServiceClient).not.toHaveBeenCalled()
   })
 
-  it('accepts harmless resolution casing for Mini', async () => {
+  it('accepts harmless resolution casing for Seedance 2.5', async () => {
     mockCreateServiceClient.mockRejectedValue(new Error('SERVICE_CLIENT_REACHED'))
 
     const response = await POST(request({
-      model: 'seedance-2-0-mini',
+      model: 'seedance-2-5',
       options: { resolution: '720P' },
     }))
 
@@ -331,7 +333,7 @@ describe('POST /api/ai-videos model media validation', () => {
     'rejects unsafe reference-video duration metadata %j before credits',
     async (durationSec) => {
       const response = await POST(request({
-        model: 'seedance-2-0-mini',
+        model: 'seedance-2-0',
         options: {
           references: [{ type: 'video', role: 'reference_video', url: OWN_UPLOAD, durationSec }],
         },

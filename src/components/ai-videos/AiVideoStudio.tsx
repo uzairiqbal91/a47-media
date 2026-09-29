@@ -25,7 +25,7 @@ import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
 import { consumeCreationPrefill, importCreationReference, importInspirationReference, requestAnimateMotionPrompt, sanitizeVideoCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
-import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
+import { DEFAULT_VIDEO_MODEL_ID, type AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import type { VideoInspirationItem } from '@/lib/dashboard/inspiration-catalog'
 import { categorizeVideoError } from '@/lib/ai/video-error-categories'
 
@@ -151,7 +151,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
         }
         setCreationPrefill(nextPrefill)
         if (!sourceIsCreation || draft.prompt.trim()) return
-        const motion = await requestAnimateMotionPrompt(url, draft.model ?? 'seedance-2-0')
+        const motion = await requestAnimateMotionPrompt(url, draft.model ?? DEFAULT_VIDEO_MODEL_ID)
         if (cancelled) return
         if (motion) {
           setCreationPrefill({ ...nextPrefill, prompt: motion })

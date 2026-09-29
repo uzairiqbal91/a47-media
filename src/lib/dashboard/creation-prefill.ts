@@ -8,7 +8,7 @@ import {
   type AudioScenePromptPart,
   type AudioSceneReferenceSelection,
 } from '@/lib/ai/audio-scene-model'
-import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, DEFAULT_VIDEO_MODEL_ID } from '@/lib/ai/ai-video-models'
 import { ILMU_TTS_MODEL, maxCharsFor } from '@/lib/ai/ai-voice-models'
 import {
   CREATOR_ONBOARDING_PREFILL_STORAGE_KEY,
@@ -116,7 +116,7 @@ export function animateImageToVideoPrefill(sourceImageId: string): Extract<Onboa
   return { mode: 'video', prompt: '', sourceImageId }
 }
 
-export async function requestAnimateMotionPrompt(firstFrameUrl: string, model = 'seedance-2-0'): Promise<string | null> {
+export async function requestAnimateMotionPrompt(firstFrameUrl: string, model = DEFAULT_VIDEO_MODEL_ID): Promise<string | null> {
   const response = await fetch('/api/v1/ai-videos/enhance-prompt', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -265,7 +265,7 @@ export function sanitizeVideoCreationPrefill(value: unknown, ownerId?: string): 
   const draft = value as { mode?: unknown; prompt?: unknown; referenceUrl?: unknown; sourceImageId?: unknown; model?: unknown; negativePrompt?: unknown; options?: unknown }
   if (draft.mode !== 'video' || typeof draft.prompt !== 'string') return null
   const model = typeof draft.model === 'string' && draft.model in AI_VIDEO_MODELS ? draft.model as keyof typeof AI_VIDEO_MODELS : null
-  const maxPromptChars = model ? AI_VIDEO_MODELS[model].maxPromptChars : AI_VIDEO_MODELS['seedance-2-0'].maxPromptChars
+  const maxPromptChars = model ? AI_VIDEO_MODELS[model].maxPromptChars : AI_VIDEO_MODELS[DEFAULT_VIDEO_MODEL_ID].maxPromptChars
   if (draft.prompt.length > maxPromptChars) return null
   if (!model) return { mode: 'video', prompt: draft.prompt, ...(isInspirationReferenceUrl(draft.referenceUrl) && { referenceUrl: draft.referenceUrl }), ...(isSourceImageId(draft.sourceImageId) && { sourceImageId: draft.sourceImageId }) }
   if (draft.negativePrompt !== undefined && (typeof draft.negativePrompt !== 'string' || draft.negativePrompt.length > AI_VIDEO_MODELS[model].maxNegativePromptChars)) return null
