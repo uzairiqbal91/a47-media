@@ -267,13 +267,19 @@ export async function GET(
           // Copy the provider file into Supabase before handing the player a link.
           // The live-site cron does not run against staging, so this request is the copy.
           await saveProviderVideo(serviceClient, { id: row.id, reupload_status: 'pending', completed_at: new Date().toISOString() })
-          // Re-fetch the completed row to return fresh data to client
+          // Re-fetch the completed row, then swap our file for a one-hour signed link.
           const { data: completedRow } = await serviceClient
             .from('ai_video_generations')
             .select('*')
             .eq('id', row.id)
             .maybeSingle()
-          return NextResponse.json(completedRow ?? { ...row, status: 'completed', video_url: completionResult.videoUrl })
+          const playbackRow = completedRow ?? { ...row, status: 'completed', video_url: completionResult.videoUrl }
+          delete (playbackRow as Record<string, unknown>).account_index
+          const [signed] = await withPortraitReferencePreviews(
+            serviceClient,
+            await withStudioVideoPlayback(serviceClient, user, [playbackRow]),
+          )
+          return NextResponse.json(signed)
         }
 
         if (completionResult.retryable) {
