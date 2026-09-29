@@ -7,6 +7,7 @@ import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { mergeAiVideoMetadata, type AiVideoMetadataRow } from '@/lib/ai/ai-video-metadata'
 import { withPortraitReferencePreviews } from '@/lib/ai/byteplus-library'
 import { withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
+import { isCreatorNewDirectionEnabled } from '@/lib/dashboard/creator-new-direction'
 
 export const metadata = {
   title: 'AI Videos | A47 Media Workbench',
@@ -42,9 +43,13 @@ export default async function AiVideosPage() {
 
   const maxConcurrent = parseInt(process.env.MAX_USER_CONCURRENT_JOBS ?? '2', 10) || 2
 
+  // Creator New Direction (ENG-871/874): server-only flag; off on staging and production unless set.
+  const newDirection = isCreatorNewDirectionEnabled()
   return (
-    <div className="lg:flex lg:h-full lg:min-h-0 lg:flex-col">
-      <CreationModeNav />
+    <div className={newDirection
+      ? 'theme-creator theme-a47 flex h-full min-h-0 flex-col'
+      : 'lg:flex lg:h-full lg:min-h-0 lg:flex-col'}>
+      {newDirection ? <div className="bg-card lg:hidden"><CreationModeNav /></div> : <CreationModeNav />}
       <LowCreditBanner />
       <AiVideoStudio
         autoRouterEnabled={process.env.AI_VIDEO_AUTO_ROUTER_ENABLED === 'true'}
@@ -53,6 +58,7 @@ export default async function AiVideosPage() {
         initialHasMore={(totalCount ?? 0) > PAGE_SIZE}
         initialTotalCount={totalCount ?? 0}
         maxConcurrent={maxConcurrent}
+        {...(newDirection ? { newDirection } : {})}
       />
     </div>
   )

@@ -45,6 +45,11 @@ export interface CreationCardProps {
   /** Image, or a video's poster frame. Clips never autoplay here. */
   src?: string | null
   /**
+   * Video with no poster image (AI videos store none): the clip's first frame, drawn by a paused
+   * <video preload="metadata">. Never plays on the card. Ignored when `src` is set.
+   */
+  videoSrc?: string | null
+  /**
    * Generating only, 0–1. TBC (jobs API): no real progress yet. Until there is, pass
    * min(elapsed / estimate, 0.95) with the same estimate the meta line shows ("about 20 s").
    */
@@ -59,7 +64,7 @@ const stageFocus =
 
 const KIND_ICON = { image: ImageIcon, video: Video, audio: AudioWaveform } as const
 
-export function CreationCard({ id, state, title, meta, kind = 'image', src, progress, onOpen, onRetry, className }: CreationCardProps) {
+export function CreationCard({ id, state, title, meta, kind = 'image', src, videoSrc, progress, onOpen, onRetry, className }: CreationCardProps) {
   const text = (
     <>
       <span className="type-title-md block truncate text-stage-foreground">{title}</span>
@@ -128,6 +133,17 @@ export function CreationCard({ id, state, title, meta, kind = 'image', src, prog
         {src ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img src={src} alt="" loading="lazy" decoding="async" className="absolute inset-0 size-full object-cover" />
+        ) : videoSrc ? (
+          // #t=0.1 asks for the first frame; muted + no autoplay, and hidden from AT (the button names it).
+          <video
+            src={`${videoSrc}#t=0.1`}
+            muted
+            playsInline
+            preload="metadata"
+            aria-hidden="true"
+            tabIndex={-1}
+            className="pointer-events-none absolute inset-0 size-full object-cover"
+          />
         ) : (
           <span className="absolute inset-0 flex items-center justify-center text-stage-muted">
             <Icon aria-hidden="true" className="size-6" strokeWidth={1.75} />

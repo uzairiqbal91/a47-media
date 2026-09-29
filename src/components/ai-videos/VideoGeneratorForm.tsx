@@ -24,6 +24,9 @@ import { FrameUploadSlot } from './video-form/FrameUploadSlot'
 import { ImageDropZone } from './video-form/ImageDropZone'
 import { ToggleSwitch } from './video-form/ToggleSwitch'
 import { CameraMoveControl, type CameraMode } from './video-form/CameraMoveControl'
+import { NewDirectionCameraControl } from './video-form/NewDirectionCameraControl'
+import { GenerateButton } from '@/components/creation/generate-button'
+import { SliderRow } from '@/components/creation/slider-row'
 import { RatioSelector, DurationSlider, ResolutionPills, QuantityPills } from './video-form/OptionControls'
 import {
   applyCameraAssets,
@@ -51,10 +54,37 @@ interface VideoGeneratorFormProps {
   prefillData?: Partial<SubmitFormData> | null
   availableSlots: number
   onAutoSelect?: () => void
+  /** Creator New Direction (Video V01–V05): the A47 look. Default false = today's form, unchanged. */
+  newDirection?: boolean
+}
+
+/** What a template may set (V03 "Use template"). Only the prompt today: no catalog template carries settings. */
+export interface VideoTemplateFill {
+  prompt: string
+  model?: string
+  options?: Record<string, unknown>
+}
+
+/** The panel as it was before a template filled it, for the Applied banner's Undo (V04). */
+export interface VideoFormSnapshot {
+  prompt: string
+  model: ModelId
+  options: Record<string, unknown>
+  cameraMode: CameraMode
+  cameraMoveKey: string | null
+  /**
+   * Generate rewrites the prompt from the Camera control when this is true.
+   * Undo must restore it, or a pick made after the template is sent on the next Generate.
+   */
+  cameraTouched: boolean
 }
 
 export interface VideoGeneratorFormHandle {
   focusPrompt: () => void
+  /** Fills the panel from a template without generating. Returns what to restore on Undo. */
+  applyTemplate: (template: VideoTemplateFill) => VideoFormSnapshot
+  /** Undo for applyTemplate. Uploads are never touched by either. */
+  restoreSnapshot: (snapshot: VideoFormSnapshot) => void
 }
 
 export async function uploadHappyHorseReferenceImage(file: File): Promise<string> {
@@ -193,7 +223,7 @@ function hasWanI2vVisualAnchor(media: WanI2vMedia[]): boolean {
 // ── Main Component ───────────────────────────────────────────
 
 export const VideoGeneratorForm = forwardRef<VideoGeneratorFormHandle, VideoGeneratorFormProps>(
-function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = false, prefillData, availableSlots, onAutoSelect }, ref) {
+function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = false, prefillData, availableSlots, onAutoSelect, newDirection = false }, ref) {
   const [selectedModelId, setSelectedModelId] = useState<ModelId>('seedance-2-0')
   const [prompt, setPrompt] = useState('')
   const [cameraMode, setCameraMode] = useState<CameraMode>('static')
@@ -272,6 +302,37 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
 
   useImperativeHandle(ref, () => ({
     focusPrompt: () => textareaRef.current?.focus(),
+    applyTemplate: (template) => {
+      const snapshot: VideoFormSnapshot = {
+        prompt,
+        model: selectedModelId,
+        options: { ...options },
+        cameraMode,
+        cameraMoveKey,
+        cameraTouched: cameraTouchedRef.current,
+      }
+      if (template.model && template.model in AI_VIDEO_MODELS) handleModelChange(template.model as ModelId)
+      if (template.options) setOptions(previous => ({ ...previous, ...template.options }))
+      // Keep the Camera sentence the panel owns: the template replaces the words, not the camera pick.
+      const cameraKey = cameraMode === 'static' ? 'static' : cameraMoveKey
+      const phrase = cameraTouchedRef.current && cameraKey ? cameraPhrase(cameraKey) ?? null : null
+      setPrompt(phrase ? rewriteCameraPrompt(template.prompt, phrase) : template.prompt)
+      setOriginalPrompt(null)
+      setLastEnhanced(null)
+      return snapshot
+    },
+    restoreSnapshot: (snapshot) => {
+      // Set this before the camera state, so the prompt-rewrite effect does not
+      // put a later pick back into the restored prompt.
+      cameraTouchedRef.current = snapshot.cameraTouched
+      if (snapshot.model !== selectedModelId) handleModelChange(snapshot.model)
+      setOptions(snapshot.options)
+      setCameraMode(snapshot.cameraMode)
+      setCameraMoveKey(snapshot.cameraMoveKey)
+      setPrompt(snapshot.prompt)
+      setOriginalPrompt(null)
+      setLastEnhanced(null)
+    },
   }))
 
   const modelConfig = AI_VIDEO_MODELS[selectedModelId]
@@ -825,6 +886,13 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     if (phrase) setPrompt(current => rewriteCameraPrompt(current, phrase))
   }
 
+  /** New look: Move + a move in one step, from the picker (the switch alone never sets Move). */
+  function handleCameraPick(key: string) {
+    cameraTouchedRef.current = true
+    setCameraMode('move')
+    handleCameraMoveSelect(key)
+  }
+
   async function handleSubmit(e?: React.FormEvent, draftPreview = false) {
     e?.preventDefault()
     if (hiddenSelectedModel) {
@@ -1120,7 +1188,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           pushing the settings off the first screenful. */}
       <div className="flex-1 overflow-y-auto min-h-0">
       {/* ── Model Selector ── */}
-      <div className="px-4 pt-4 pb-2">
+      <div className={newDirection ? 'pb-2' : 'px-4 pt-4 pb-2'}>
         <ModelTabSelector
           selectedModel={selectedModelId}
           showAuto={Boolean(onAutoSelect)}
@@ -1131,7 +1199,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
 
       {/* Gemini: Generate | Edit video mode toggle */}
       {isGoogleModel && (
-        <div className="px-6 pt-3 -mb-1">
+        <div className={newDirection ? 'pt-3 -mb-1' : 'px-6 pt-3 -mb-1'}>
           <div className="flex w-fit gap-1 rounded-lg bg-muted p-0.5">
             {(['generate', 'edit'] as const).map(m => (
               <button
@@ -1151,7 +1219,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       )}
 
       {generationModeOptions(selectedModelId).length > 0 && (
-        <div className="px-6 pt-3 -mb-1">
+        <div className={newDirection ? 'pt-3 -mb-1' : 'px-6 pt-3 -mb-1'}>
           <div className="flex w-fit gap-1 rounded-lg bg-muted p-0.5" role="group" aria-label="Generation mode">
             {generationModeOptions(selectedModelId).map(choice => {
               const selected = getVideoModelSelection(selectedModelId).mode === choice.mode
@@ -1175,7 +1243,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       )}
 
       {/* ── Prompt ── */}
-      <div className="px-6 py-4 lg:border-b lg:border-border">
+      <div className={newDirection ? 'py-4' : 'px-6 py-4 lg:border-b lg:border-border'}>
         <div className="flex items-center justify-between mb-2">
           <label htmlFor="prompt" className="text-sm font-semibold text-foreground">
             {isGoogleEdit ? 'Describe the edit' : hasStartFrame ? 'Describe the motion' : isR2V ? 'Describe the scene' : klingMotion ? 'Describe outfit, scene & extras' : 'Describe your video'}
@@ -1288,7 +1356,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       </div>
 
       {/* ── Settings ── */}
-      <div className="px-6 py-5 space-y-4">
+      <div className={newDirection ? 'py-5 space-y-4' : 'px-6 py-5 space-y-4'}>
         {/* I2V: Image upload (required) — drag-and-drop */}
         {isI2V && hasWan27InputContract && (
           <WanI2vInputSection media={wanI2vMedia} onChange={setWanI2vMedia} uploads={wanUploads} />
@@ -1590,14 +1658,21 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           </>
         )}
 
-        {showCameraControl && (
+        {showCameraControl && (newDirection ? (
+          <NewDirectionCameraControl
+            mode={cameraMode}
+            moveKey={cameraMoveKey}
+            onStatic={() => handleCameraModeChange('static')}
+            onPick={handleCameraPick}
+          />
+        ) : (
           <CameraMoveControl
             mode={cameraMode}
             moveKey={cameraMoveKey}
             onModeChange={handleCameraModeChange}
             onMoveSelect={handleCameraMoveSelect}
           />
-        )}
+        ))}
 
         {/* Aspect ratio (icon-grid for Seedance, pill-group for Wan T2V) */}
         {hasRatio && (lockedRatio ? (
@@ -1632,11 +1707,34 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
             <span className="text-xs text-muted-foreground">follows your motion video</span>
           </div>
         )}
-        {hasDuration && !isGoogleModel && !klingMotion && (
+        {hasDuration && !isGoogleModel && !klingMotion && (newDirection ? (() => {
+          const durationOption = wanR2vDurationBounds ? { ...modelOptions.duration, ...wanR2vDurationBounds } : modelOptions.duration
+          return (
+            <SliderRow
+              label="Duration"
+              value={durationSec}
+              min={durationOption.min ?? 2}
+              max={durationOption.max ?? 10}
+              step={durationOption.step ?? 1}
+              onChange={(v) => handleOptionChange('duration', v)}
+              valueLabel={`${durationSec} s`}
+              valueText={`${durationSec} seconds`}
+            />
+          )
+        })() : (
           <DurationSlider
             option={wanR2vDurationBounds ? { ...modelOptions.duration, ...wanR2vDurationBounds } : modelOptions.duration}
             value={durationSec}
             onChange={(v) => handleOptionChange('duration', v)}
+          />
+        ))}
+
+        {/* New look (V01): Resolution sits with the main settings, not in Advanced. */}
+        {newDirection && hasResolution && (
+          <ResolutionPills
+            option={modelOptions.resolution}
+            value={resolution}
+            onChange={(value) => handleOptionChange('resolution', value)}
           />
         )}
 
@@ -1690,7 +1788,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                 </div>
               )}
 
-              {hasResolution && (
+              {hasResolution && !newDirection && (
                 <ResolutionPills
                   option={modelOptions.resolution}
                   value={resolution}
@@ -1789,9 +1887,16 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       {/* ── end of the scroll region ── */}
 
       {/* ── Pinned generate button ── */}
-      <div className="px-6 py-4 lg:border-t lg:border-border">
-        {/* Credit cost breakdown */}
-        {promptLength > 0 && (
+      <div className={newDirection ? 'pt-4' : 'px-6 py-4 lg:border-t lg:border-border'}>
+        {/* Credit cost breakdown. New look: the cost is on the Generate button; only the notes stay. */}
+        {newDirection && (isDashScopeModel || selectedModelId === 'seedance-2-5') && (
+          <p className="type-caption mb-2 text-muted-foreground">
+            {isDashScopeModel
+              ? 'DashScope models use more credits than Seedance'
+              : 'Final credits use provider token usage; a reference video selects the video-input rate.'}
+          </p>
+        )}
+        {!newDirection && promptLength > 0 && (
           <div className="mb-3 rounded-lg bg-muted/50 px-3 py-2">
             <div className="flex items-center justify-between text-xs">
               <span className="text-muted-foreground">
@@ -1845,6 +1950,15 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
             </p>
           </div>
         )}
+        {newDirection ? (
+          <GenerateButton
+            type="submit"
+            state={isSubmitting ? 'loading' : generateDisabled ? 'disabled' : 'default'}
+            label={quantity === 1 ? 'Generate' : `Generate ${quantity} videos`}
+            loadingLabel={isGoogleModel ? 'Generating (~30s)…' : 'Generating…'}
+            credits={`${selectedModelId === 'seedance-2-5' ? 'about ' : ''}${totalCreditCost} ${totalCreditCost === 1 ? 'credit' : 'credits'}`}
+          />
+        ) : (
         <Button
           type="submit"
           disabled={generateDisabled}
@@ -1862,6 +1976,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
             </>
           )}
         </Button>
+        )}
       </div>
     </form>
   )

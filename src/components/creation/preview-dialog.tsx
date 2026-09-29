@@ -154,7 +154,9 @@ export function PreviewDialog(props: PreviewDialogProps) {
       <DialogPortal>
         <DialogOverlay
           className={cn(
-            'bg-overlay',
+            // Portalled to <body>, outside the page's .theme-creator: carry the theme so --overlay resolves
+            // (without it `bg-overlay` is transparent and replaces ui/dialog's own bg-black/60).
+            'theme-creator theme-a47 bg-overlay',
             'data-[state=open]:[animation-duration:220ms] data-[state=open]:ease-out data-[state=closed]:duration-200 data-[state=closed]:[animation-timing-function:ease]',
           )}
         />
