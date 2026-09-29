@@ -163,11 +163,15 @@ export async function POST(req: NextRequest) {
     const reply = await callOpenRouterWithMessages(openRouterMessages, {
       model: modelId,
       temperature: 0.7,
-      maxTokens: 1200,
+      // Opus 5.5 thinks by default and that thinking spends this budget. At 1,200 it
+      // returned no text (finish_reason length). effort "none" is rejected: reasoning
+      // is mandatory. effort "low" is accepted. 4,000 leaves room for the visible reply.
+      maxTokens: 4000,
       timeout: 45_000,
       tag: 'power-studio.prompt-chat',
+      reasoning: { effort: 'low' },
     })
-    const trimmed = reply.trim()
+    const trimmed = typeof reply === 'string' ? reply.trim() : ''
     if (!trimmed) throw new Error('Empty model reply')
     return NextResponse.json({
       reply: trimmed,

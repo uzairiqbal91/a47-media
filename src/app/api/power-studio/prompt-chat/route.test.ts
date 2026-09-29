@@ -87,7 +87,11 @@ describe('/api/power-studio/prompt-chat', () => {
         expect.objectContaining({ role: 'system' }),
         expect.objectContaining({ role: 'user', content: 'make it cinematic' }),
       ]),
-      expect.objectContaining({ model: 'anthropic/claude-opus-5.5' }),
+      expect.objectContaining({
+        model: 'anthropic/claude-opus-5.5',
+        maxTokens: 4000,
+        reasoning: { effort: 'low' },
+      }),
     )
     expect(body.creditsCharged).toBe(1)
     expect(body.suggestedPrompt).toBe('A cinematic product still')

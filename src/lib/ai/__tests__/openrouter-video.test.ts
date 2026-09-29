@@ -188,8 +188,10 @@ describe('provider routing plumbed through existing helpers', () => {
     const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
     await callOpenRouterWithMessages([{ role: 'user', content: 'hi' }], {
       provider: { only: ['google-ai-studio'], allow_fallbacks: false },
+      reasoning: { effort: 'low' },
     })
     expect(firstPayload(fetchMock).provider).toEqual({ only: ['google-ai-studio'], allow_fallbacks: false })
+    expect(firstPayload(fetchMock).reasoning).toEqual({ effort: 'low' })
   })
 
   it('callOpenRouterVision includes provider when passed, omits it otherwise', async () => {
