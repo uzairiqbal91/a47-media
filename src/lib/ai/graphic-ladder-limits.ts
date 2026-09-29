@@ -32,6 +32,9 @@ export const MIN_LADDER_RUNG_MS = 20_000
  */
 export const FALLBACK_RUNG_RESERVE_MS = 45_000
 
+/** Per-reference byte ceiling. GPT Image 2 rejects references above ~4.5MB; downscale rather than drop. */
+export const MAX_REFERENCE_BYTES = 4_000_000
+
 /**
  * What the ladder reserves out of the primary's window for EACH of its named fallbacks: the room
  * the budget leaves above the primary's ceiling, shared among them, clamped between the start

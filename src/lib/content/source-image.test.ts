@@ -10,6 +10,8 @@ import { safeFetch } from '@/lib/net/safe-fetch'
 import { isUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import {
   parseOgImage,
+  parsePageText,
+  extractSourcePhoto,
   extractSourceImageUrl,
   resolveSourceImageUrl,
   resolveSourceImageUrls,
@@ -77,6 +79,11 @@ describe('parseOgImage', () => {
     const html = `<meta property="og:image" content="data:image/png;base64,AAAA">`
     expect(parseOgImage(html, 'https://site.com')).toBeNull()
   })
+
+  it('ENG-891 — decodes an HTML-escaped query string (Gulf News writes &amp;), so the photo downloads', () => {
+    const html = `<meta property="og:image" content="https://media.assettype.com/gulfnews%2Fx.jpg?w=1200&amp;ar=40%3A21&#38;auto=format">`
+    expect(parseOgImage(html, 'https://gulfnews.com/a')).toBe('https://media.assettype.com/gulfnews%2Fx.jpg?w=1200&ar=40%3A21&auto=format')
+  })
 })
 
 describe('looksLikeLogoUrl', () => {
@@ -96,6 +103,40 @@ describe('looksLikeLogoUrl', () => {
 
   it('returns false for a malformed URL', () => {
     expect(looksLikeLogoUrl('not a url')).toBe(false)
+  })
+})
+
+describe('ENG-891 — the page\'s own words about its photo', () => {
+  it('an out-of-range numeric entity is left as written, never thrown (review, 1 Oct)', () => {
+    const html = `<head><meta property="og:image:alt" content="Crowds &#99999999; at &#xD800; the &#8216;opening&#8217;"></head>`
+    expect(parsePageText(html)).toBe('Crowds &#99999999; at &#xD800; the \u2018opening\u2019')
+  })
+
+  it('reads a value to its own closing quote: a possessive does not cut it short (review, 1 Oct)', () => {
+    const html = `<head><title>UAE's President Sheikh Mohamed opens the Blue Line | The National</title>
+      <meta property="og:image:alt" content="UAE's President Sheikh Mohamed bin Zayed at the opening">
+      <meta property='og:description' content='Sheikh Mohamed &#8216;proud&#8217; of the line &amp; its riders'>
+      <meta property="og:title" content="UAE">
+    </head>`
+    // og:title is one word: the page's <title> says more, and is used.
+    expect(parsePageText(html)).toBe("UAE's President Sheikh Mohamed bin Zayed at the opening — UAE's President Sheikh Mohamed opens the Blue Line | The National — Sheikh Mohamed \u2018proud\u2019 of the line & its riders")
+    expect(parsePageText(`<meta content="Mohamed's visit" property="og:image:alt">`)).toBe("Mohamed's visit")
+  })
+
+  it('reads the image alt text, the title and the description from the head', () => {
+    const html = `<head><title>Ignored when og:title exists</title>
+      <meta property="og:title" content="Sheikh Mohammed opens the Blue Line">
+      <meta content="Sheikh Mohammed bin Rashid at Al Jadaf station on Tuesday" property="og:image:alt">
+      <meta name="description" content="The 30 km line links Mirdif &amp; Al Warqa.">
+    </head>`
+    expect(parsePageText(html)).toBe('Sheikh Mohammed bin Rashid at Al Jadaf station on Tuesday — Sheikh Mohammed opens the Blue Line — The 30 km line links Mirdif & Al Warqa.')
+    expect(parsePageText('<head><title>Only a title</title></head>')).toBe('Only a title')
+    expect(parsePageText('<head></head>')).toBe('')
+  })
+
+  it('extractSourcePhoto returns the page text beside the photo', async () => {
+    mockedFetch.mockResolvedValueOnce(htmlResponse(`<head><meta property="og:image" content="https://cdn/x.jpg"><meta property="og:image:alt" content="The minister at the podium"></head>`))
+    expect(await extractSourcePhoto('https://news.com/a')).toEqual({ imageUrl: 'https://cdn/x.jpg', pageText: 'The minister at the podium' })
   })
 })
 

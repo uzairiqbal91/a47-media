@@ -67,6 +67,15 @@ export function isCarouselPhotoPolicy(v: unknown): v is CarouselPhotoPolicy {
 export function photoPolicyPlacesPhotos(policy: CarouselPhotoPolicy | undefined): policy is 'real_photos' | 'real_photos_with_people' {
   return policy === 'real_photos' || policy === 'real_photos_with_people'
 }
+
+/**
+ * ENG-891 — did the operator ask for real photos? The ONE definition the context load, the photo
+ * desk and the painter share (review, 1 Oct): a policy that places photos, "no illustrations", or
+ * their own slide photos attached. Under it every placed photo keeps its real pixels.
+ */
+export function carouselPhotoAsk(params: { photoPolicy?: CarouselPhotoPolicy; noIllustrations?: boolean; operatorPhotoCount?: number }): boolean {
+  return photoPolicyPlacesPhotos(params.photoPolicy) || params.noIllustrations === true || (params.operatorPhotoCount ?? 0) > 0
+}
 /**
  * ENG-856 — does the text say "no illustrations"? The operator's words for it: "no illustrations",
  * "no drawings", "no AI images / pictures / art", "real photos only", "only real photos". A
@@ -121,16 +130,18 @@ export function resolveCarouselPhotoAsk(input: {
 export const MAX_OPERATOR_SLIDE_PHOTOS = 10
 
 /**
- * A real-photos ask renders on the layered path, the one that places the photo's own pixels. So
- * does a deck the operator handed photos to: the AI painter would only be shown them as content
- * references and repaint them, which is not what "put this photo on the slide" means.
+ * ENG-891 (Andre, 29 Sep) — every carousel is PAINTED, photo asks included. A real-photos ask, "no
+ * illustrations" and the operator's own slide photos used to render on the layered path (`html_css`)
+ * so the photo's own pixels were placed — but that layout copied the set's geometry and none of its
+ * design, and was retired as ugly. The painter now paints the designed slide with a PHOTO WINDOW and
+ * the untouched photo is composited into it (`carousel-photo-window.ts`); `html_css` stays as the
+ * terminal rescue for a slide the painter cannot finish, and for the editable export.
  */
 export function carouselRenderMethodForPhotoPolicy(
-  policy: CarouselPhotoPolicy | undefined,
-  hasOperatorPhotos = false,
+  _policy: CarouselPhotoPolicy | undefined,
+  _hasOperatorPhotos = false,
 ): CarouselRenderMethod {
-  // ENG-761 — an illustrations-only deck has no photo to place, so it keeps the painted default.
-  return photoPolicyPlacesPhotos(policy) || hasOperatorPhotos ? 'html_css' : DEFAULT_CAROUSEL_RENDER_METHOD
+  return DEFAULT_CAROUSEL_RENDER_METHOD
 }
 
 /**

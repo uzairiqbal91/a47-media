@@ -1,0 +1,385 @@
+import { describe, expect, it } from 'vitest'
+import sharp from 'sharp'
+
+import {
+  assignWithPhotoDesk,
+  checkPhotoForSlide,
+  dHashDistance,
+  duplicatePhotoGroups,
+  isPaidStockUrl,
+  measureCandidatePhoto,
+  PHOTO_DESK_DUPLICATE_HAMMING,
+  PHOTO_DESK_MIN_SHARPNESS,
+  photoDHash,
+  photoFitsWindow,
+  rightPersonCheck,
+  type CandidatePhotoMeasurement,
+} from '@/lib/content/carousel-photo-desk'
+import type { CarouselImageAnalysis, CarouselImageCandidate, CarouselSlideImageScore } from '@/lib/content/carousel-image-matcher'
+import type { CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
+
+/** A deterministic photo-like frame: fine texture over broad shapes, so it has real detail. */
+async function texturedPhoto(width: number, height: number, seed = 3): Promise<Buffer> {
+  let s = seed
+  const next = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff }
+  const raw = Buffer.alloc(width * height * 3)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const base = ((Math.floor(x / 40) + Math.floor(y / 40)) % 2) * 90 + 60
+      const p = (y * width + x) * 3
+      const n = (next() - 0.5) * 90
+      raw[p] = Math.max(0, Math.min(255, base + n))
+      raw[p + 1] = Math.max(0, Math.min(255, base * 0.8 + n))
+      raw[p + 2] = Math.max(0, Math.min(255, base * 0.6 + n))
+    }
+  }
+  return sharp(raw, { raw: { width, height, channels: 3 } }).jpeg({ quality: 92 }).toBuffer()
+}
+
+const WINDOW = { width: 1080, height: 950 }
+
+describe('ENG-891 — the photo desk\'s measurements', () => {
+  it('a sharp photo clears the sharpness bar at slide size; blurred it does not; blown up from 300 px it fails the size check, never stretched', async () => {
+    const sharpPhoto = await texturedPhoto(1600, 1200)
+    const measured = await measureCandidatePhoto(sharpPhoto, WINDOW)
+    expect(measured.sharpness).toBeGreaterThanOrEqual(PHOTO_DESK_MIN_SHARPNESS)
+    expect(measured.width).toBe(1600)
+    const blurred = await sharp(sharpPhoto).blur(4).jpeg().toBuffer()
+    expect((await measureCandidatePhoto(blurred, WINDOW)).sharpness).toBeLessThan(PHOTO_DESK_MIN_SHARPNESS)
+    const small = await sharp(sharpPhoto).resize(300).jpeg().toBuffer()
+    const upscaled = await measureCandidatePhoto(small, WINDOW)
+    // The TRUE scale the window needs is recorded; the photo is never enlarged past 2x, so it fails on size.
+    expect(upscaled.coverScale).toBeGreaterThan(3)
+    expect(photoFitsWindow(upscaled, WINDOW).pass).toBe(false)
+    expect(photoFitsWindow({ width: 700, height: 600 }, { width: 1600, height: 1400 })).toMatchObject({ pass: false, reason: 'upscale_past_2x' })
+  })
+
+  it('sharpness is measured at each window size of the deck, and each slide is checked at its own (review, 1 Oct)', async () => {
+    const photo = await texturedPhoto(1600, 1200)
+    const small = { width: 540, height: 400 }
+    const measured = await measureCandidatePhoto(photo, WINDOW, [WINDOW, small])
+    expect(Object.keys(measured.sharpnessByWindow ?? {}).sort()).toEqual(['1080x950', '540x400'])
+    expect(measured.sharpness).toBe(measured.sharpnessByWindow!['1080x950'])
+    // Read at the slide's own window: a verdict for the small window cites the small window's score.
+    const soft = { ...measured, sharpness: 10, sharpnessByWindow: { '1080x950': 10, '540x400': 500 } }
+    const verdict = (window: { width: number; height: number }) => checkPhotoForSlide({
+      slidePosition: 1,
+      candidate: { id: 'p', imageUrl: 'https://cdn.example/p.jpg', sourceUrl: 'https://news.example/p' },
+      score: { totalScore: 0.8, entityMatch: 0.3 },
+      analysis: undefined,
+      measurement: soft,
+      window,
+      requirement: undefined,
+      minScore: 0.5,
+    })
+    expect(verdict(small).checks.sharpness).toMatchObject({ score: 500, pass: true, window: '540x400' })
+    expect(verdict(WINDOW).checks.sharpness).toMatchObject({ score: 10, pass: false })
+  })
+
+  it('a 64-bit dHash sees the same photo re-encoded or resized as a duplicate, and another photo as not', async () => {
+    // A photo's broad light and shade: a few soft blobs over a gradient, with grain.
+    const scene = async (seed: number) => {
+      let s = seed
+      const next = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff }
+      const blobs = Array.from({ length: 5 }, () => ({ x: next() * 1200, y: next() * 800, r: 120 + next() * 200, v: next() * 160 - 60 }))
+      const raw = Buffer.alloc(1200 * 800 * 3)
+      for (let y = 0; y < 800; y++) {
+        for (let x = 0; x < 1200; x++) {
+          let v = 60 + (x / 1200) * 80
+          for (const blob of blobs) v += blob.v * Math.exp(-((x - blob.x) ** 2 + (y - blob.y) ** 2) / (2 * blob.r ** 2))
+          v = Math.max(0, Math.min(255, v + (next() - 0.5) * 20))
+          const p = (y * 1200 + x) * 3
+          raw[p] = v; raw[p + 1] = v * 0.9; raw[p + 2] = v * 0.8
+        }
+      }
+      return sharp(raw, { raw: { width: 1200, height: 800, channels: 3 } }).jpeg({ quality: 90 }).toBuffer()
+    }
+    const photo = await scene(5)
+    const reencoded = await sharp(photo).resize(900).jpeg({ quality: 60 }).toBuffer()
+    const other = await scene(11)
+    const [a, b, c] = await Promise.all([photoDHash(photo), photoDHash(reencoded), photoDHash(other)])
+    expect(a).toMatch(/^[0-9a-f]{16}\/[0-9a-f]{16}(?::[0-9a-f]{16}\/[0-9a-f]{16})*$/)
+    expect(dHashDistance(a, b)).toBeLessThanOrEqual(PHOTO_DESK_DUPLICATE_HAMMING)
+    expect(dHashDistance(a, c)).toBeGreaterThan(PHOTO_DESK_DUPLICATE_HAMMING)
+    expect(duplicatePhotoGroups([{ id: 'x', dhash: a }, { id: 'y', dhash: b }, { id: 'z', dhash: c }, { id: 'w' }]))
+      .toEqual(new Map([['x', 'x'], ['y', 'x'], ['z', 'z'], ['w', 'w']]))
+  })
+
+  it('a 10% crop of the same photo is a duplicate; a different photo of the same building is not', async () => {
+    // One street — a fixed skyline round a tower — under the sky of each shot's own day, framed
+    // from `left` at `zoom`. (Real photos of one place, 29 Sep: never under 14 bits apart.)
+    const street = async (params: { left: number; zoom: number; light: number; clouds: number }) => {
+      let s = params.clouds
+      const next = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff }
+      const clouds = Array.from({ length: 6 }, () => ({ x: next() * 1.4, y: next() * 0.4, r: 0.05 + next() * 0.12, v: 40 + next() * 60 }))
+      const skyline = Array.from({ length: 14 }, (_, i) => ({ x0: i * 0.1, x1: i * 0.1 + 0.08, top: 0.3 + ((i * 37) % 11) / 30, shade: 60 + ((i * 53) % 7) * 12 }))
+      const W = 1200, H = 800
+      const raw = Buffer.alloc(W * H * 3)
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          // World coordinates of this pixel under the framing.
+          const wx = params.left + (x / W) / params.zoom
+          const wy = (y / H) / params.zoom
+          let v = 175 - wy * 80
+          for (const c of clouds) v += c.v * Math.exp(-((wx - c.x) ** 2 + (wy - c.y) ** 2) / (2 * c.r ** 2))
+          const building = skyline.find((b) => wx >= b.x0 && wx < b.x1 && wy > b.top)
+          if (building) v = building.shade + ((Math.floor(wx * 90) + Math.floor(wy * 60)) % 2) * 25
+          if (wx > 0.52 && wx < 0.64 && wy > 0.12) v = 80 + ((Math.floor(wx * 60) + Math.floor(wy * 40)) % 2) * 45
+          if (wy > 0.8) v = 50 + wx * 25
+          v = Math.max(0, Math.min(255, v * params.light + (next() - 0.5) * 16))
+          const p = (y * W + x) * 3
+          raw[p] = v; raw[p + 1] = v * 0.95; raw[p + 2] = v * 0.9
+        }
+      }
+      return sharp(raw, { raw: { width: W, height: H, channels: 3 } }).jpeg({ quality: 90 }).toBuffer()
+    }
+    const original = await street({ left: 0, zoom: 1, light: 1, clouds: 3 })
+    // Re-published copies: 10% cropped off every edge, and 10% off one edge only.
+    const centreCrop = await sharp(original).extract({ left: 60, top: 40, width: 1080, height: 720 }).jpeg({ quality: 80 }).toBuffer()
+    const sideCrop = await sharp(original).extract({ left: 0, top: 0, width: 1080, height: 800 }).jpeg({ quality: 80 }).toBuffer()
+    // The same tower, other photographers: further along the street, closer in, another day.
+    const atDusk = await street({ left: 0.18, zoom: 1.35, light: 0.7, clouds: 9 })
+    const nextDay = await street({ left: 0.3, zoom: 1.2, light: 0.8, clouds: 21 })
+    const [o, c10, s10, dusk, day] = await Promise.all([original, centreCrop, sideCrop, atDusk, nextDay].map(photoDHash))
+    expect(dHashDistance(o, c10)).toBeLessThanOrEqual(PHOTO_DESK_DUPLICATE_HAMMING)
+    expect(dHashDistance(o, s10)).toBeLessThanOrEqual(PHOTO_DESK_DUPLICATE_HAMMING)
+    expect(dHashDistance(o, dusk)).toBeGreaterThan(PHOTO_DESK_DUPLICATE_HAMMING)
+    expect(dHashDistance(o, day)).toBeGreaterThan(PHOTO_DESK_DUPLICATE_HAMMING)
+    expect(duplicatePhotoGroups([{ id: 'original', dhash: o }, { id: 'crop', dhash: c10 }, { id: 'tower-at-dusk', dhash: dusk }]))
+      .toEqual(new Map([['original', 'original'], ['crop', 'original'], ['tower-at-dusk', 'tower-at-dusk']]))
+  })
+
+  it('a photo must be ≥ 70% of its window\'s width, ≥ 600 px on its short side, and never upscaled past 2x', () => {
+    expect(photoFitsWindow({ width: 1200, height: 800 }, WINDOW)).toEqual({ pass: true, coverScale: 1.19 })
+    // The standard 1200x630 og:image in a full-bleed window: 1.5x on its height, allowed.
+    expect(photoFitsWindow({ width: 1200, height: 630 }, { width: 1080, height: 945 })).toEqual({ pass: true, coverScale: 1.5 })
+    expect(photoFitsWindow({ width: 700, height: 700 }, WINDOW)).toMatchObject({ pass: false, reason: 'too_small_for_window' })
+    expect(photoFitsWindow({ width: 1000, height: 550 }, { width: 400, height: 300 })).toMatchObject({ pass: false, reason: 'short_side_below_600px' })
+    expect(photoFitsWindow({ width: 640, height: 640 }, { width: 1080, height: 1350 })).toMatchObject({ pass: false, reason: 'upscale_past_2x' })
+  })
+
+  it('refuses paid stock libraries', () => {
+    expect(isPaidStockUrl('https://media.gettyimages.com/id/123/photo.jpg')).toBe(true)
+    expect(isPaidStockUrl('https://www.shutterstock.com/image-photo/x')).toBe(true)
+    expect(isPaidStockUrl('https://upload.wikimedia.org/x.jpg')).toBe(false)
+    expect(isPaidStockUrl('https://www.thenationalnews.com/a.jpg')).toBe(false)
+  })
+})
+
+describe('ENG-891 — right person', () => {
+  const named: Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities'> = {
+    kind: 'named_person',
+    identityEntities: ['Sheikh Mohammed bin Rashid'],
+    protectedEntities: ['Sheikh Mohammed bin Rashid', 'Dubai'],
+  }
+  const withPerson = { entities: ['Sheikh Mohammed bin Rashid'], depictsIdentifiablePeople: true }
+
+  it('a photo of people is used on a named-person slide only when its page names them AND the matcher agrees', () => {
+    expect(rightPersonCheck({ requirement: named, analysis: withPerson, entityMatch: 0.86, pageText: 'Sheikh Mohammed bin Rashid inaugurates the Blue Line' }))
+      .toEqual({ pass: true, code: 'page_text_and_matcher_agree' })
+    expect(rightPersonCheck({ requirement: named, analysis: withPerson, entityMatch: 0.86, pageText: 'Crowds at the Blue Line opening' }))
+      .toEqual({ pass: false, code: 'page_text_does_not_name_person' })
+    expect(rightPersonCheck({ requirement: named, analysis: withPerson, entityMatch: 0.86 }))
+      .toEqual({ pass: false, code: 'page_text_does_not_name_person' })
+    expect(rightPersonCheck({ requirement: named, analysis: { entities: ['Hamdan'], depictsIdentifiablePeople: true }, entityMatch: 0.9, pageText: 'Sheikh Mohammed bin Rashid visits' }))
+      .toEqual({ pass: false, code: 'matcher_does_not_confirm_person' })
+    expect(rightPersonCheck({ requirement: named, analysis: withPerson, entityMatch: 0.5, pageText: 'Sheikh Mohammed bin Rashid visits' }))
+      .toEqual({ pass: false, code: 'matcher_does_not_confirm_person' })
+  })
+
+  it('a faceless related image (the building, the place) stands in; a slide naming nobody and the operator\'s own photo pass', () => {
+    expect(rightPersonCheck({ requirement: named, analysis: { entities: ['Dubai Metro'], depictsIdentifiablePeople: false }, entityMatch: 0.2 }))
+      .toEqual({ pass: true, code: 'faceless_related_image' })
+    expect(rightPersonCheck({ requirement: { kind: 'generic', protectedEntities: [] }, analysis: withPerson, entityMatch: 0 }))
+      .toEqual({ pass: true, code: 'no_person_named' })
+    expect(rightPersonCheck({ requirement: named, analysis: withPerson, entityMatch: 0, operatorSupplied: true }))
+      .toEqual({ pass: true, code: 'operator_supplied' })
+  })
+
+  it('ENG-889 — reads the classifier\'s identity names: an unsure name is held to the rule; a name it filed as a place is not a person in the frame', () => {
+    // "Al Maktoum" is not a confirmed person (no `personEntities`), but the classifier could not rule
+    // it out: the photo gate's identity set still carries it, so the rule still applies.
+    const unsure: Pick<CarouselSubjectRequirement, 'kind' | 'identityEntities' | 'entityKinds' | 'protectedEntities'> = {
+      kind: 'named_person',
+      identityEntities: ['Al Maktoum'],
+      entityKinds: { 'al maktoum': 'unsure' },
+      protectedEntities: ['Al Maktoum'],
+    }
+    expect(rightPersonCheck({ requirement: unsure, analysis: { entities: ['Al Maktoum'], depictsIdentifiablePeople: true }, entityMatch: 0.9, pageText: 'Crowds at the airport' }))
+      .toEqual({ pass: false, code: 'page_text_does_not_name_person' })
+    // The frame's only entity is filed as a place, and it shows no one: a faceless related image.
+    const placed = { ...unsure, entityKinds: { 'al maktoum': 'unsure' as const, 'al maktoum international': 'place' as const } }
+    expect(rightPersonCheck({ requirement: placed, analysis: { entities: ['Al Maktoum International'], depictsIdentifiablePeople: false }, entityMatch: 0.9 }))
+      .toEqual({ pass: true, code: 'faceless_related_image' })
+  })
+})
+
+describe('ENG-891 — the desk\'s checks and assignment', () => {
+  const measurement = (over: Partial<CandidatePhotoMeasurement> = {}): CandidatePhotoMeasurement => ({
+    width: 1600, height: 1067, dhash: '0f0f0f0f0f0f0f0f', sharpness: 800, window: WINDOW, coverScale: 0.89, ...over,
+  })
+  const analysis = (candidateId: string, over: Partial<CarouselImageAnalysis> = {}): CarouselImageAnalysis => ({
+    candidateId, visualSummary: '', subjects: ['train'], entities: [], depictsIdentifiablePeople: false,
+    textDensity: 0, editorialPhoto: true, cropSuitability: 0.8, watermarked: false, ...over,
+  })
+  const candidate = (id: string, over: Partial<CarouselImageCandidate> = {}): CarouselImageCandidate => ({
+    id, imageUrl: `https://cdn.example/${id}.jpg`, sourceUrl: `https://news.example/${id}`, ...over,
+  })
+  const score = (slidePosition: number, candidateId: string, totalScore: number): CarouselSlideImageScore => ({
+    slidePosition, candidateId, semanticRelevance: totalScore, entityMatch: 0.3, sameEvent: false, totalScore, rationale: '', reasonCodes: [],
+  })
+  const generic = (position: number): CarouselSubjectRequirement => ({ position, kind: 'generic', protectedEntities: [], storyEntities: [], requiresExactEvent: false, reasonCodes: [] })
+
+  it('names every check a photo failed: blurry, too small, a logo, watermarked, unsafe, paid stock, off-topic', () => {
+    const verdict = (over: { m?: Partial<CandidatePhotoMeasurement>; a?: Partial<CarouselImageAnalysis> & { unsafe?: boolean }; c?: Partial<CarouselImageCandidate>; total?: number }) => checkPhotoForSlide({
+      slidePosition: 2,
+      candidate: candidate('p', over.c),
+      score: { totalScore: over.total ?? 0.8, entityMatch: 0.3 },
+      analysis: { ...analysis('p'), ...over.a },
+      measurement: measurement(over.m),
+      window: WINDOW,
+      requirement: generic(2),
+      minScore: 0.5,
+    })
+    expect(verdict({})).toMatchObject({ pass: true, failed: [] })
+    expect(verdict({ m: { sharpness: 40 } }).failed).toEqual(['sharpness'])
+    expect(verdict({ m: { width: 600, height: 600 } }).failed).toEqual(['size'])
+    expect(verdict({ a: { editorialPhoto: false } }).failed).toEqual(['editorial_photo'])
+    expect(verdict({ a: { watermarked: true } }).failed).toEqual(['watermark'])
+    expect(verdict({ a: { unsafe: true } }).failed).toEqual(['unsafe'])
+    expect(verdict({ c: { imageUrl: 'https://media.gettyimages.com/x.jpg' } }).failed).toEqual(['paid_stock'])
+    expect(verdict({ total: 0.4 }).failed).toEqual(['relevance'])
+    const unmeasured = checkPhotoForSlide({ slidePosition: 2, candidate: candidate('p'), score: { totalScore: 0.8, entityMatch: 0 }, analysis: analysis('p'), measurement: undefined, requirement: generic(2), minScore: 0.5 })
+    expect(unmeasured.failed).toEqual(['measured'])
+    const operator = checkPhotoForSlide({ slidePosition: 2, candidate: candidate('p'), score: { totalScore: 0, entityMatch: 0 }, analysis: analysis('p'), measurement: measurement({ sharpness: 10 }), window: WINDOW, requirement: generic(2), minScore: 0, operatorSupplied: true })
+    expect(operator).toMatchObject({ pass: true, failed: ['sharpness'] })
+  })
+
+  it('two different skylines under the same clear sky are not the same photo: the flat sky is not compared (review, 1 Oct)', async () => {
+    // A skyline photo: three quarters clear sky (a smooth vertical gradient: no left-right step).
+    const raw = Buffer.alloc(1200 * 800 * 3)
+    const shades = [60, 200, 60, 200, 60, 200, 60, 200, 60]
+    for (let y = 0; y < 800; y++) {
+      for (let x = 0; x < 1200; x++) {
+        const v = y >= 600 ? shades[Math.min(8, Math.floor(x / (1200 / 9)))] : 150 + (y / 800) * 60
+        const p = (y * 1200 + x) * 3
+        raw[p] = v; raw[p + 1] = v; raw[p + 2] = Math.min(255, v + 20)
+      }
+    }
+    const skyline = await sharp(raw, { raw: { width: 1200, height: 800, channels: 3 } }).jpeg({ quality: 92 }).toBuffer()
+    const [whole] = (await photoDHash(skyline)).split(':')
+    // The sky's rows (the first five of eight) carry no confident bit: they are not compared.
+    expect(whole.split('/')[1].slice(0, 10)).toBe('0000000000')
+    // Two skylines: the same 48 sky bits, and 8 of their 16 skyline bits different.
+    const sky = '000000000000'
+    const one = `${sky}5555/${sky}ffff`
+    const other = `${sky}56aa/${sky}ffff`
+    expect(dHashDistance(one, other)).toBeGreaterThan(PHOTO_DESK_DUPLICATE_HAMMING)
+    // On every bit, as before, the shared sky made them one photo.
+    expect(dHashDistance(one.split('/')[0], other.split('/')[0])).toBeLessThanOrEqual(PHOTO_DESK_DUPLICATE_HAMMING)
+    // The same skyline, one skyline bit flipped by a re-encode: still the same photo.
+    expect(dHashDistance(one, `${sky}5554/${sky}ffff`)).toBeLessThanOrEqual(PHOTO_DESK_DUPLICATE_HAMMING)
+  })
+
+  it('the subject-repeat penalty only reorders: a sole passing photo at 0.55 keeps its slide with a 0.5 bar (review, 1 Oct)', () => {
+    const building = (id: string) => analysis(id, { entities: ['Toyota building'] })
+    const ids = ['t1', 't2', 't3']
+    const result = assignWithPhotoDesk({
+      slides: [1, 2, 3].map((position) => ({ position, headline: `s${position}` })),
+      candidates: ids.map((id) => candidate(id)),
+      eligible: [score(1, 't1', 0.9), score(2, 't2', 0.8), score(3, 't3', 0.55)],
+      analyses: ids.map(building),
+      measurements: new Map([['t1', measurement({ dhash: '0000000000000000' })], ['t2', measurement({ dhash: 'ffffffffffffffff' })], ['t3', measurement({ dhash: '0f0f0f0f0f0f0f0f' })]]),
+      windowFor: () => WINDOW,
+      requirements: [generic(1), generic(2), generic(3)],
+      minScore: 0.5,
+    })
+    // Three slides of one subject: the third is penalised (0.55 - 0.1 = 0.45), yet still placed.
+    expect(result.penalised.get(3)).toBe('toyota building')
+    expect(result.assignments.map((assignment) => [assignment.slidePosition, assignment.candidateId]).sort()).toEqual([[1, 't1'], [2, 't2'], [3, 't3']])
+    expect(result.assignments.find((assignment) => assignment.slidePosition === 3)?.totalScore).toBe(0.55)
+  })
+
+  it('a photo with no subject is never marked as a subject repeat (review, 1 Oct)', () => {
+    const faceless = (id: string) => analysis(id, { subjects: [], entities: [] })
+    const result = assignWithPhotoDesk({
+      slides: [{ position: 1, headline: 'a' }, { position: 2, headline: 'b' }],
+      candidates: [candidate('p1'), candidate('p2')],
+      eligible: [score(1, 'p1', 0.8), score(2, 'p2', 0.8)],
+      analyses: [faceless('p1'), faceless('p2')],
+      measurements: new Map([['p1', measurement({ dhash: '0000000000000000' })], ['p2', measurement({ dhash: 'ffffffffffffffff' })]]),
+      windowFor: () => WINDOW,
+      requirements: [generic(1), generic(2)],
+      minScore: 0.5,
+    })
+    expect(result.assignments).toHaveLength(2)
+    for (const record of result.records.values()) expect(record).not.toHaveProperty('subject_repeat_penalty')
+  })
+
+  it('one hero photo on two outlets\' pages is used once; the next slide takes a different photo', () => {
+    const result = assignWithPhotoDesk({
+      slides: [{ position: 1, headline: 'a' }, { position: 2, headline: 'b' }],
+      candidates: [candidate('gulfnews'), candidate('khaleej'), candidate('commons')],
+      eligible: [score(1, 'gulfnews', 0.86), score(2, 'khaleej', 0.86), score(2, 'commons', 0.7), score(1, 'commons', 0.6)],
+      analyses: [analysis('gulfnews'), analysis('khaleej'), analysis('commons')],
+      measurements: new Map([
+        ['gulfnews', measurement({ dhash: 'ffff0000ffff0000' })],
+        ['khaleej', measurement({ dhash: 'ffff0000ffff0001' })],
+        ['commons', measurement({ dhash: '0123456789abcdef' })],
+      ]),
+      windowFor: () => WINDOW,
+      requirements: [generic(1), generic(2)],
+      minScore: 0.5,
+    })
+    const used = result.assignments.map((assignment) => assignment.candidateId).sort()
+    expect(used).toContain('commons')
+    expect(used.filter((id) => id === 'gulfnews' || id === 'khaleej')).toHaveLength(1)
+    const placed = [...result.records.values()].find((record) => record.outcome === 'placed' && record.candidate_id !== 'commons')
+    expect(placed).toMatchObject({ duplicates: [expect.stringMatching(/gulfnews|khaleej/)] })
+  })
+
+  it('the same subject on four slides is marked down, so a close alternative takes the extra slides (soft)', () => {
+    const building = (id: string) => analysis(id, { entities: ['Toyota building'] })
+    const candidates = ['t1', 't2', 't3', 't4', 'o3', 'o4'].map((id) => candidate(id))
+    const measurements = new Map(candidates.map((c, i) => [c.id, measurement({ dhash: `${i}`.repeat(16).slice(0, 16).replace(/\d/g, (d) => 'fedcba98'[Number(d)] ?? 'f') })]))
+    // Distinct hashes so no two count as the same photo.
+    ;['0000000000000000', '00000000ffffffff', 'ffffffff00000000', 'ffffffffffffffff', '0f0f0f0f0f0f0f0f', 'f0f0f0f0f0f0f0f0'].forEach((hash, i) => measurements.set(candidates[i].id, measurement({ dhash: hash })))
+    const result = assignWithPhotoDesk({
+      slides: [1, 2, 3, 4].map((position) => ({ position, headline: `s${position}` })),
+      candidates,
+      eligible: [
+        score(1, 't1', 0.9), score(2, 't2', 0.88), score(3, 't3', 0.8), score(4, 't4', 0.78),
+        score(3, 'o3', 0.75), score(4, 'o4', 0.74),
+      ],
+      analyses: [building('t1'), building('t2'), building('t3'), building('t4'), analysis('o3', { entities: ['Metro'] }), analysis('o4', { entities: ['Marina'] })],
+      measurements,
+      windowFor: () => WINDOW,
+      requirements: [1, 2, 3, 4].map(generic),
+      minScore: 0.5,
+    })
+    const bySlide = Object.fromEntries(result.assignments.map((assignment) => [assignment.slidePosition, assignment.candidateId]))
+    expect(bySlide).toEqual({ 1: 't1', 2: 't2', 3: 'o3', 4: 'o4' })
+    // The recorded score is the matcher's own, not the penalised one.
+    expect(result.assignments.find((assignment) => assignment.slidePosition === 3)?.totalScore).toBe(0.75)
+    expect([...result.penalised.keys()].sort()).toEqual([3, 4])
+  })
+
+  it('a slide no photo passed for is recorded with what was tried and why it failed', () => {
+    const result = assignWithPhotoDesk({
+      slides: [{ position: 2, headline: 'x' }],
+      candidates: [candidate('blurry')],
+      eligible: [score(2, 'blurry', 0.9)],
+      analyses: [analysis('blurry')],
+      measurements: new Map([['blurry', measurement({ sharpness: 20 })]]),
+      windowFor: () => WINDOW,
+      requirements: [generic(2)],
+      minScore: 0.5,
+    })
+    expect(result.assignments).toEqual([])
+    expect(result.records.get(2)).toEqual({
+      outcome: 'no_photo_passed',
+      considered: 1,
+      rejected: [{ candidate_id: 'blurry', source_url: 'https://news.example/blurry', failed: ['sharpness'] }],
+    })
+  })
+})

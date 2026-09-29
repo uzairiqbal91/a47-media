@@ -473,7 +473,7 @@ describe('content effect handlers', () => {
     })
   })
 
-  it('ENG-757: a real-photos ask renders on the layered path and the policy rides the intent; a Graphic never takes it', async () => {
+  it('ENG-757 / ENG-891: a real-photos ask is painted (photo windows) and the policy rides the intent; a Graphic never takes it', async () => {
     const caps = capabilities()
     const api = effects({})
     const handlers = createContentEffectHandlers(caps)
@@ -489,7 +489,7 @@ describe('content effect handlers', () => {
     expect(vi.mocked(caps.prepare).mock.calls.at(-1)?.[0].formatIntent).toEqual({
       modality: 'carousel',
       description: 'A carousel with the real photos from the sources',
-      carouselRenderMethod: 'html_css',
+      carouselRenderMethod: 'ai_reference',
       photoPolicy: 'real_photos_with_people',
     })
 
@@ -557,19 +557,19 @@ describe('content effect handlers', () => {
       modality: 'carousel',
       description: 'A 5-slide Instagram carousel about the Paramount–Warner Bros. Discovery merger fight',
       slides: 5,
-      carouselRenderMethod: 'html_css',
+      carouselRenderMethod: 'ai_reference',
       photoPolicy: 'real_photos',
       noIllustrations: true,
     })
 
-    // The flag alone implies real photos (and so the layered path).
+    // The flag alone implies real photos (painted into photo windows, ENG-891).
     await handlers.generate_full_pipeline!(context('generate_full_pipeline', 'prepare', {
       ...base,
       format_description: 'A carousel on the merger',
       no_illustrations: true,
     }, api))
     expect(vi.mocked(caps.prepare).mock.calls.at(-1)?.[0].formatIntent).toMatchObject({
-      carouselRenderMethod: 'html_css',
+      carouselRenderMethod: 'ai_reference',
       photoPolicy: 'real_photos',
       noIllustrations: true,
     })
@@ -583,7 +583,7 @@ describe('content effect handlers', () => {
     expect(vi.mocked(caps.prepare).mock.calls.at(-1)?.[0].formatIntent).toEqual({
       modality: 'carousel',
       description: 'A carousel with real photos',
-      carouselRenderMethod: 'html_css',
+      carouselRenderMethod: 'ai_reference',
       photoPolicy: 'real_photos',
     })
 
@@ -595,7 +595,7 @@ describe('content effect handlers', () => {
     }, api))).rejects.toThrow(/contradict each other[\s\S]*NOT generated/)
   })
 
-  it('ENG-757 B: slide_photos ride the intent as {bucket}/{path}, force the layered path, and a sibling path refuses loudly', async () => {
+  it('ENG-757 B: slide_photos ride the intent as {bucket}/{path}, are painted into photo windows (ENG-891), and a sibling path refuses loudly', async () => {
     const caps = capabilities()
     const api = effects({})
     const handlers = createContentEffectHandlers(caps)
@@ -613,7 +613,7 @@ describe('content effect handlers', () => {
     expect(vi.mocked(caps.prepare).mock.calls.at(-1)?.[0].formatIntent).toEqual({
       modality: 'carousel',
       description: 'A carousel using the attached photos',
-      carouselRenderMethod: 'html_css',
+      carouselRenderMethod: 'ai_reference',
       operatorPhotos: [`agent-chat-attachments/${ws}/one.jpg`, `brand-kit-assets/${ws}/two.png`],
     })
 

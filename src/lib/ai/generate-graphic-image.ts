@@ -54,6 +54,7 @@ import { describeStyleReference } from './describe-style-reference'
 import type { CarouselAiImageModel } from '@/lib/content/carousel-ai-models'
 import {
   GRAPHIC_MODEL_SELECTED_CEILING_MS,
+  MAX_REFERENCE_BYTES,
   MIN_LADDER_RUNG_MS,
   namedFallbackReserveMs,
   type GraphicModel,
@@ -209,8 +210,6 @@ const DEFAULT_BUDGET_MS = 150_000
  *  is reserved (`FALLBACK_RUNG_RESERVE_MS`, `graphic-ladder-limits.ts`): the two are the same
  *  number today, and raising one must not silently retune the other. */
 const MAX_FALLBACK_RUNG_MS = 45_000
-/** Per-reference byte ceiling. GPT Image 2 rejects references above ~4.5MB; downscale rather than drop. */
-const MAX_REFERENCE_BYTES = 4_000_000
 
 /** Hard cap on how many references we will fetch. Four is GPT Image 2's practical limit. */
 export const MAX_REFERENCES = 4
@@ -384,7 +383,8 @@ async function prepareReference(
   }
 }
 
-type PreparedReference = Awaited<ReturnType<typeof prepareReference>>
+/** ENG-891 — exported so a caller can hand the ladder a reference it prepared itself (the photo window's pre-keyed STYLE). */
+export type PreparedReference = Awaited<ReturnType<typeof prepareReference>>
 
 /** The only thing a label changes about preparation: a style/layout reference is face-masked, and
  *  described when asked. Every other label (content, logo, none) is prepared the same way. */

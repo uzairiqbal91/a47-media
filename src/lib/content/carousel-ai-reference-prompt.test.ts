@@ -1027,3 +1027,32 @@ describe('ENG-889 — a small label is filled from the copy or left out, never a
     expect(prompt).toContain('fill it only with the Eyebrow above; leave any other such label out entirely.')
   })
 })
+
+describe('ENG-891 — the photo desk\'s picture rules take the no-content rule\'s place', () => {
+  const style = { version: 1 as const, slidePosition: 3, entries: [{ role: 'style' as const, url: 'https://storage.example/style.png' }] }
+
+  it('a window slide carries the PHOTO WINDOW block and its output rule, and nothing of the no-content rule', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({
+      input: baseInput(), slide: baseSlide(), manifest: style,
+      photoRules: { picture: 'PHOTO WINDOW — HARD CONSTRAINT:\n- test block', output: '- The PHOTO WINDOW is the only picture on this slide.' },
+    })
+    expect(prompt).toContain('PHOTO WINDOW — HARD CONSTRAINT:\n- test block')
+    expect(prompt).toContain('- The PHOTO WINDOW is the only picture on this slide.')
+    expect(prompt).not.toContain(NO_CONTENT_PICTURE_RULE)
+    expect(prompt).not.toContain('When no CONTENT reference is supplied')
+    expect(prompt).toContain('- CONTENT is the factual photographic source for this new slide.')
+  })
+
+  it('the redraw rules replace the CONTENT authority line too; without rules the prompt reads as before', () => {
+    const redraw = buildCarouselAiRawReferencePrompt({
+      input: baseInput(), slide: baseSlide(), manifest: style,
+      photoRules: { contentAuthority: '- CONTENT is to be REDRAWN.', picture: '- REDRAW rule.', output: '- Redrawn output.' },
+    })
+    expect(redraw).toContain('- CONTENT is to be REDRAWN.')
+    expect(redraw).not.toContain('Preserve its real subject, scene, identity')
+    const plain = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest: style })
+    expect(plain).toContain(NO_CONTENT_PICTURE_RULE)
+    expect(plain).toContain('- CONTENT is the factual photographic source for this new slide.')
+    expect(plain).toContain('When no CONTENT reference is supplied')
+  })
+})

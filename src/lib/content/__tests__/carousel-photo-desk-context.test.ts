@@ -1,0 +1,334 @@
+/**
+ * ENG-891 (Andre, 29 Sep) — on a photo ask the painter places photos in windows and the PHOTO DESK
+ * chooses them: a photo passes size, sharpness, "a photograph", right person and duplicate checks
+ * before it is placed, and a picture slide no photo passed for is left to the painter as ARTWORK —
+ * never a text-only slide, never a generated story picture.
+ *
+ * The context loader runs for real; the desk's search (sources, web, Commons, measurements) is faked.
+ */
+import sharp from 'sharp'
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
+
+const mocks = vi.hoisted(() => ({
+  generateGraphicImage: vi.fn(),
+  loadBrandIdentity: vi.fn(),
+  resolveSourceImageUrls: vi.fn(),
+  matchCarouselImages: vi.fn(),
+  discoverPerplexityVisualSources: vi.fn(),
+  fetchUsableSourcePhoto: vi.fn(),
+  runPhotoDeskSearch: vi.fn(),
+}))
+
+vi.mock('@/lib/ai/generate-graphic-image', async (original) => ({
+  ...(await original<typeof import('@/lib/ai/generate-graphic-image')>()),
+  generateGraphicImage: mocks.generateGraphicImage,
+}))
+vi.mock('@/lib/brand/brand-identity', async (original) => ({
+  ...(await original<typeof import('@/lib/brand/brand-identity')>()),
+  loadBrandIdentity: mocks.loadBrandIdentity,
+}))
+const PICTURE_PROFILE = {
+  ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+  slideArchetypes: DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes.map((archetype) =>
+    archetype.role === 'text_editorial' ? { ...archetype, mediaMode: 'inset_card' as const } : archetype),
+}
+let profile: typeof DEFAULT_CAROUSEL_STYLE_PROFILE = PICTURE_PROFILE
+vi.mock('@/lib/content/carousel-style-profile', async (original) => ({
+  ...(await original<typeof import('@/lib/content/carousel-style-profile')>()),
+  resolveCarouselStyleProfile: async () => profile,
+  loadSelectedStyleReferenceUrls: async () => [],
+}))
+vi.mock('@/lib/brand/workspace-font', async (original) => ({
+  ...(await original<typeof import('@/lib/brand/workspace-font')>()),
+  loadWorkspaceFont: async () => null,
+}))
+vi.mock('@/lib/content/carousel-font-registry', async (original) => ({
+  ...(await original<typeof import('@/lib/content/carousel-font-registry')>()),
+  loadApprovedCarouselFont: async () => { throw new Error('no fonts in this test') },
+}))
+vi.mock('@/lib/content/source-image', async (original) => ({
+  ...(await original<typeof import('@/lib/content/source-image')>()),
+  resolveSourceImageUrls: mocks.resolveSourceImageUrls,
+}))
+vi.mock('@/lib/content/source-photo-validation', async (original) => ({
+  ...(await original<typeof import('@/lib/content/source-photo-validation')>()),
+  fetchUsableSourcePhoto: mocks.fetchUsableSourcePhoto,
+}))
+vi.mock('@/lib/content/carousel-image-matcher', async (original) => ({
+  ...(await original<typeof import('@/lib/content/carousel-image-matcher')>()),
+  matchCarouselImages: mocks.matchCarouselImages,
+  extendCarouselImageMatch: async ({ previous }: { previous: unknown }) => previous,
+}))
+vi.mock('@/lib/content/perplexity-visual-search', async (original) => ({
+  ...(await original<typeof import('@/lib/content/perplexity-visual-search')>()),
+  discoverPerplexityVisualSources: mocks.discoverPerplexityVisualSources,
+}))
+vi.mock('@/lib/content/carousel-photo-desk-search', () => ({ runPhotoDeskSearch: mocks.runPhotoDeskSearch }))
+// ENG-889 — the deck's entity classifier is a model call: here it files every phrase as "other"
+// (no person anywhere), so the desk's right-person rule reads a slide that names nobody.
+vi.mock('@/lib/content/carousel-entity-classifier', () => ({
+  classifyCarouselEntities: async ({ phrases }: { phrases: string[] }) => {
+    const { carouselEntityKey } = await import('@/lib/content/carousel-subject-requirement')
+    return { status: 'classified', kinds: Object.fromEntries(phrases.map((phrase) => [carouselEntityKey(phrase), 'other'])) }
+  },
+}))
+vi.mock('@/lib/ai/seedream', async (original) => ({
+  ...(await original<typeof import('@/lib/ai/seedream')>()),
+  isSeedreamConfigured: () => false,
+}))
+
+import { loadHtmlCarouselContext, NO_REAL_PHOTO_TEXT_ONLY } from '@/lib/content/render-html-carousel'
+import { PHOTO_DESK_NO_PHOTO_ARTWORK, PHOTO_DESK_MIN_SHARPNESS } from '@/lib/content/carousel-photo-desk'
+
+function fakeClient(formatIntent: Record<string, unknown>): SupabaseClient {
+  const rows: Record<string, unknown> = {
+    content_outputs: {
+      id: 'output-1',
+      carousel_copy: { slides: [1, 2, 3, 4].map((n) => ({ content: { headline: `Headline ${n}`, body: `Body copy for slide ${n}.` } })) },
+    },
+    runs: {
+      client_workspace_id: null,
+      metadata: { format_intent: { modality: 'carousel', description: 'A 4-slide carousel', ...formatIntent } },
+      news: { title: 'Blue Line story', summary: 'The Blue Line opens.', date: '2026-09-20', sources: [] },
+    },
+  }
+  return {
+    from: (table: string) => {
+      const chain = { select: () => chain, eq: () => chain, single: async () => ({ data: rows[table] ?? null, error: null }) }
+      return chain
+    },
+  } as unknown as SupabaseClient
+}
+
+const score = (slidePosition: number, candidateId: string, totalScore: number) =>
+  ({ slidePosition, candidateId, semanticRelevance: totalScore, entityMatch: 0.2, sameEvent: false, totalScore, rationale: 'fits', reasonCodes: [] })
+const passed = (slidePosition: number, candidateId: string) =>
+  ({ slidePosition, candidateId, kind: 'generic', passed: true, reasonCodes: ['generic_imagery_permitted'] })
+const analysis = (candidateId: string) =>
+  ({ candidateId, visualSummary: '', subjects: [candidateId], entities: [], depictsIdentifiablePeople: false, textDensity: 0, editorialPhoto: true, cropSuitability: 0.8, watermarked: false })
+
+let sourcePhoto: Buffer
+beforeEach(async () => {
+  vi.clearAllMocks()
+  vi.stubEnv('OPENROUTER_API_KEY', 'test-key')
+  mocks.loadBrandIdentity.mockResolvedValue({
+    name: 'Test Brand', referenceImageUrls: [], adHocReferenceCount: 0, visualIdentity: {}, palette: [], colors: null,
+    paletteDirective: 'Navy and white.', lensVoiceBrief: null, logoPlacement: null,
+  })
+  mocks.resolveSourceImageUrls.mockResolvedValue([{ imageUrl: 'https://news.example/photo.jpg', sourceUrl: 'https://news.example/story', sourceName: 'News' }])
+  mocks.matchCarouselImages.mockResolvedValue({ model: 'test', status: 'matched', analyses: [], scores: [], gateResults: [], assignments: [] })
+  mocks.discoverPerplexityVisualSources.mockResolvedValue({ provider: 'openrouter', model: 'test', status: 'skipped', requestedImages: 0, candidatePages: [] })
+  sourcePhoto = await sharp({ create: { width: 1600, height: 1067, channels: 3, background: '#3366aa' } }).jpeg().toBuffer()
+  mocks.fetchUsableSourcePhoto.mockResolvedValue(sourcePhoto)
+  const drawn = await sharp({ create: { width: 40, height: 50, channels: 3, background: '#e88220' } }).png().toBuffer()
+  mocks.generateGraphicImage.mockResolvedValue({ bytes: drawn, contentType: 'image/png', model: 'gpt-image-2.5-flare', referenceTrace: [], fellBackFrom: [] })
+  // The desk's search: the cited source photo (sharp, big) and a web photo that is blurry.
+  const measurement = (sharpness: number, dhash: string) =>
+    ({ width: 1600, height: 1067, dhash, sharpness, window: { width: 1080, height: 945 }, coverScale: 0.89 })
+  const match = {
+    model: 'test',
+    status: 'matched',
+    analyses: [analysis('verified-source-image-1'), analysis('visual-search-image-1')],
+    scores: [score(1, 'verified-source-image-1', 0.9), score(2, 'visual-search-image-1', 0.85)],
+    gateResults: [passed(1, 'verified-source-image-1'), passed(2, 'visual-search-image-1')],
+    assignments: [],
+  }
+  mocks.runPhotoDeskSearch.mockImplementation(async (params: { verifiedCandidates: Array<{ id: string }> }) => ({
+    initialMatch: match,
+    imageMatch: match,
+    visualSearch: { provider: 'openrouter', model: 'test', status: 'completed', requestedImages: 3, candidatePages: [], searches: [{ focus: 'event', status: 'completed', pages: 1 }] },
+    commons: { status: 'completed', queries: ['Blue Line'], photos: [] },
+    searchedFor: [2, 3, 4],
+    candidates: [
+      ...params.verifiedCandidates,
+      { id: 'visual-search-image-1', imageUrl: 'https://web.example/blurry.jpg', sourceUrl: 'https://web.example/page', outlet: 'web.example' },
+    ],
+    measured: new Map([
+      ['verified-source-image-1', { bytes: sourcePhoto, measurement: measurement(900, '0000000000000000') }],
+      ['visual-search-image-1', { bytes: sourcePhoto, measurement: measurement(PHOTO_DESK_MIN_SHARPNESS - 40, 'ffffffffffffffff') }],
+    ]),
+  }))
+})
+
+afterEach(() => vi.unstubAllEnvs())
+
+describe('ENG-891 — the photo desk in the context load', () => {
+  it('places a photo that passed every check (with its record), and leaves a slide nothing passed for to the painter as artwork', async () => {
+    const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos' }), undefined, {
+      contentAssetModel: 'gpt-image-2.5-flare',
+      photoDesk: true,
+    })
+    expect(mocks.runPhotoDeskSearch).toHaveBeenCalledTimes(1)
+    expect(mocks.runPhotoDeskSearch.mock.calls[0][0]).toMatchObject({ eventDate: '2026-09-20', webIdPrefix: 'visual-search-image-' })
+    const [cover, second, third, fourth] = context!.input.slides
+    expect(cover.asset).toMatchObject({ assetType: 'real_photo', reasonCode: 'verified_source_relevant_image' })
+    expect(cover.asset.photoDesk).toMatchObject({
+      outcome: 'placed',
+      candidate_id: 'verified-source-image-1',
+      scores: { total: 0.9 },
+      checks: { sharpness: { score: 900, pass: true }, size: { pass: true }, right_person: 'no_person_named' },
+    })
+    expect(cover.asset.photoDesk && 'checks_passed' in cover.asset.photoDesk ? cover.asset.photoDesk.checks_passed : []).toContain('sharpness')
+    // The measured bytes were used; the photo was not downloaded again.
+    expect(mocks.fetchUsableSourcePhoto).not.toHaveBeenCalled()
+    // The blurry web photo was refused: slide 2 is artwork, with the refusal on its record.
+    expect(second.asset).toMatchObject({ assetType: 'typographic_fallback', reasonCodes: [PHOTO_DESK_NO_PHOTO_ARTWORK] })
+    expect(second.asset.photoDesk).toEqual({
+      outcome: 'no_photo_passed',
+      considered: 1,
+      rejected: [{ candidate_id: 'visual-search-image-1', source_url: 'https://web.example/page', failed: ['sharpness'] }],
+    })
+    for (const slide of [third, fourth]) expect(slide.asset.reasonCodes).toEqual([PHOTO_DESK_NO_PHOTO_ARTWORK])
+    // Never text-only, never a generated story picture.
+    for (const slide of context!.input.slides) expect(slide.asset.reasonCodes ?? []).not.toContain(NO_REAL_PHOTO_TEXT_ONLY)
+    expect(mocks.generateGraphicImage).not.toHaveBeenCalled()
+    expect(context!.contentStage).toBeUndefined()
+    expect(context!.photoDesk).toMatchObject({ candidates: 2, measured: 2, pairs_checked: 2, pairs_passed: 1, searched_for: [2, 3, 4], commons: { status: 'completed', queries: ['Blue Line'] } })
+    // The web and Commons are searched only for the slides the cited photos leave uncovered: the
+    // desk's coverage callback reads the cited photo as covering the cover, and nothing else.
+    const search = mocks.runPhotoDeskSearch.mock.calls[0][0] as {
+      coveredSlides: (verified: { match: unknown; measured: Map<string, unknown> }) => Set<number>
+    }
+    const initial = await mocks.runPhotoDeskSearch.mock.results[0].value as { initialMatch: unknown; measured: Map<string, unknown> }
+    expect([...search.coveredSlides({ match: initial.initialMatch, measured: initial.measured })]).toEqual([1])
+  })
+
+  it('ENG-856 — on a "no illustrations" ask, a slide no photo passed stays text-only (the operator\'s ask wins over artwork), with the desk\'s record', async () => {
+    const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos', noIllustrations: true }), undefined, {
+      contentAssetModel: 'gpt-image-2.5-flare',
+      photoDesk: true,
+    })
+    const [cover, second, third, fourth] = context!.input.slides
+    expect(cover.asset).toMatchObject({ assetType: 'real_photo' })
+    for (const slide of [second, third, fourth]) {
+      expect(slide.asset.reasonCodes).toContain(NO_REAL_PHOTO_TEXT_ONLY)
+      expect(slide.asset.reasonCodes ?? []).not.toContain(PHOTO_DESK_NO_PHOTO_ARTWORK)
+    }
+    expect(second.asset.photoDesk).toMatchObject({ outcome: 'no_photo_passed', rejected: [{ candidate_id: 'visual-search-image-1', failed: ['sharpness'] }] })
+    expect(mocks.generateGraphicImage).not.toHaveBeenCalled()
+  })
+
+  it('matcher down: a verified photo the desk refuses for a slide is passed over for the next one, and the record shows no false relevance failure (review, 1 Oct)', async () => {
+    mocks.resolveSourceImageUrls.mockResolvedValue([
+      { imageUrl: 'https://news.example/blurry.jpg', sourceUrl: 'https://news.example/one', sourceName: 'News' },
+      { imageUrl: 'https://news.example/sharp.jpg', sourceUrl: 'https://news.example/two', sourceName: 'News' },
+    ])
+    const down = { model: 'test', status: 'vision_unavailable', analyses: [], scores: [], gateResults: [], assignments: [] }
+    const measurement = (sharpness: number) => ({ width: 1600, height: 1067, dhash: sharpness > 100 ? 'ffffffffffffffff' : '0000000000000000', sharpness, window: { width: 1080, height: 945 }, coverScale: 0.89 })
+    mocks.runPhotoDeskSearch.mockImplementation(async (params: { verifiedCandidates: Array<{ id: string }> }) => ({
+      initialMatch: down,
+      imageMatch: down,
+      visualSearch: { provider: 'openrouter', model: 'test', status: 'skipped', requestedImages: 0, candidatePages: [] },
+      commons: { status: 'skipped', queries: [], photos: [] },
+      searchedFor: [],
+      candidates: params.verifiedCandidates,
+      measured: new Map([
+        ['verified-source-image-1', { bytes: sourcePhoto, measurement: measurement(10) }],
+        ['verified-source-image-2', { bytes: sourcePhoto, measurement: measurement(900) }],
+      ]),
+    }))
+    const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos' }), undefined, {
+      contentAssetModel: 'gpt-image-2.5-flare',
+      photoDesk: true,
+    })
+    const [cover] = context!.input.slides
+    expect(cover.asset).toMatchObject({ assetType: 'real_photo', candidateId: 'verified-source-image-2' })
+    expect(cover.asset.reasonCodes).toEqual(expect.arrayContaining(['source_order_fallback']))
+    const record = cover.asset.photoDesk as { outcome: string; checks_passed?: string[]; failed_checks?: string[] }
+    expect(record.outcome).toBe('placed')
+    expect(record.checks_passed).toContain('relevance')
+    expect(record.failed_checks ?? []).not.toContain('relevance')
+  })
+
+  it('a phone photo with an EXIF orientation is placed upright (review, 1 Oct)', async () => {
+    // 600 x 400 stored, Orientation 6: shown 400 wide by 600 tall.
+    const rotated = await sharp({ create: { width: 600, height: 400, channels: 3, background: '#3366aa' } }).jpeg().withMetadata({ orientation: 6 }).toBuffer()
+    const base = mocks.runPhotoDeskSearch.getMockImplementation()!
+    mocks.runPhotoDeskSearch.mockImplementation(async (params: { verifiedCandidates: Array<{ id: string }> }) => {
+      const result = await base(params) as { measured: Map<string, { bytes: Buffer; measurement: unknown }> }
+      const cover = result.measured.get('verified-source-image-1')!
+      result.measured.set('verified-source-image-1', { ...cover, bytes: rotated })
+      return result
+    })
+    const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos' }), undefined, {
+      contentAssetModel: 'gpt-image-2.5-flare',
+      photoDesk: true,
+    })
+    const placed = context!.input.slides[0].resolvedImageUrl!
+    const meta = await sharp(Buffer.from(placed.slice(placed.indexOf(',') + 1), 'base64')).metadata()
+    expect([meta.width, meta.height]).toEqual([400, 600])
+  })
+
+  it('the template renderer (no photoDesk option), and a deck with no photo ask whose set shows no photograph, keep today\'s path', async () => {
+    const layered = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos', noIllustrations: true }), undefined, { contentAssetModel: 'gpt-image-2.5-flare' })
+    expect(mocks.runPhotoDeskSearch).not.toHaveBeenCalled()
+    expect(layered!.input.slides.some((slide) => slide.asset.reasonCodes?.includes(NO_REAL_PHOTO_TEXT_ONLY))).toBe(true)
+    expect(layered!.photoDesk).toBeUndefined()
+    const noAsk = await loadHtmlCarouselContext('run-1', fakeClient({}), undefined, { contentAssetModel: 'gpt-image-2.5-flare', photoDesk: true })
+    expect(mocks.runPhotoDeskSearch).not.toHaveBeenCalled()
+    expect(noAsk!.photoDesk).toBeUndefined()
+  })
+
+  // Andre, 29 Sep: "where real images are needed, search the web instead of leaving them blank" —
+  // a slide whose style reference shows a photograph needs one, whether or not anyone asked.
+  it('a deck with no photo ask: the desk takes the slides whose reference shows a photo; the rest keep their story pictures', async () => {
+    const box = { x: 0, y: 0, width: 1, height: 0.6 }
+    const layout = (photo: boolean) => ({
+      mediaBox: box,
+      photoSpots: photo ? [{ box, overlayRoles: [] }] : [],
+      source: 'reconciled_component_analysis' as const,
+      confidence: 0.9,
+      warnings: [],
+    })
+    profile = {
+      ...PICTURE_PROFILE,
+      referenceKind: 'reference_set',
+      referenceCount: 2,
+      referenceSequence: [
+        { position: 1, archetypeId: PICTURE_PROFILE.slideArchetypes[0].id, slideClass: 'cover', layout: layout(true) },
+        // An illustrated picture box: a picture, but not a photograph.
+        { position: 2, archetypeId: PICTURE_PROFILE.slideArchetypes[1].id, slideClass: 'content', layout: layout(false) },
+      ],
+    }
+    mocks.loadBrandIdentity.mockResolvedValue({
+      name: 'Test Brand', referenceImageUrls: [], adHocReferenceCount: 0, visualIdentity: { style_reference_asset_ids: ['ref-1', 'ref-2'] },
+      palette: [], colors: null, paletteDirective: 'Navy and white.', lensVoiceBrief: null, logoPlacement: null,
+    })
+    try {
+      const context = await loadHtmlCarouselContext('run-1', fakeClient({}), undefined, { contentAssetModel: 'gpt-image-2.5-flare', photoDesk: true })
+      expect(mocks.runPhotoDeskSearch).toHaveBeenCalledTimes(1)
+      // Every picture slide is searched for, so the story pictures can use what the desk leaves.
+      expect((mocks.runPhotoDeskSearch.mock.calls[0][0] as { slides: unknown[] }).slides).toHaveLength(4)
+      expect(context!.photoDesk).toMatchObject({ scope: 'photo_spots', desk_slides: [1] })
+      const [cover, second, third] = context!.input.slides
+      // The cover's reference shows a photo: the desk placed the sharp source photo there, on record.
+      expect(cover.asset).toMatchObject({ assetType: 'real_photo', photoDesk: { outcome: 'placed', candidate_id: 'verified-source-image-1' } })
+      // Slide 2's reference is an illustration box, so it keeps today's path: the web photo that
+      // matched it (a content reference for the painter), with no desk record and no desk checks.
+      expect(second.asset).toMatchObject({ assetType: 'real_photo', candidateId: 'visual-search-image-1' })
+      expect(second.asset.photoDesk).toBeUndefined()
+      // Slides 3 and 4 matched nothing: generated story pictures, as before — not artwork.
+      expect(third.asset.assetType).toBe('ai_fallback')
+      for (const slide of context!.input.slides) expect(slide.asset.reasonCodes ?? []).not.toContain(PHOTO_DESK_NO_PHOTO_ARTWORK)
+      expect(mocks.generateGraphicImage).toHaveBeenCalledTimes(2)
+
+      // No photo passes for the cover (every candidate measures blurry): the set's picture as
+      // artwork — never blank — while slide 2 keeps its photo.
+      const search = mocks.runPhotoDeskSearch.getMockImplementation() as (params: unknown) => Promise<Record<string, unknown>>
+      mocks.runPhotoDeskSearch.mockImplementationOnce(async (params: unknown) => {
+        const result = await search(params)
+        const blurred = [...(result.measured as Map<string, { bytes: Buffer; measurement: Record<string, unknown> }>)]
+          .map(([id, entry]) => [id, { ...entry, measurement: { ...entry.measurement, sharpness: 10 } }] as const)
+        return { ...result, measured: new Map(blurred) }
+      })
+      const blurry = await loadHtmlCarouselContext('run-1', fakeClient({}), undefined, { contentAssetModel: 'gpt-image-2.5-flare', photoDesk: true })
+      expect(blurry!.input.slides[0].asset).toMatchObject({ assetType: 'typographic_fallback', reasonCodes: [PHOTO_DESK_NO_PHOTO_ARTWORK] })
+      expect(blurry!.input.slides[0].asset.photoDesk).toMatchObject({ outcome: 'no_photo_passed', rejected: [{ candidate_id: 'verified-source-image-1', failed: ['sharpness'] }] })
+      expect(blurry!.input.slides[1].asset.assetType).toBe('real_photo')
+    } finally {
+      profile = PICTURE_PROFILE
+    }
+  })
+})

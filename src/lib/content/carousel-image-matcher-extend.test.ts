@@ -158,6 +158,26 @@ describe('extendCarouselImageMatch', () => {
     expect(merged.gateResults).toHaveLength(joint.gateResults.length)
   })
 
+  it('ENG-891 — after a failed call 1, every photo is scored again IN BATCHES, not in one call (review, 1 Oct)', async () => {
+    visionMock.mockRejectedValueOnce(new Error('timeout'))
+    const failed = await callOne()
+    expect(failed.status).toBe('vision_unavailable')
+    visionMock.mockClear()
+    const merged = await extendCarouselImageMatch({ slides: SLIDES, previous: failed, previousCandidates: SOURCE, newCandidates: WEB, requirements: REQUIREMENTS, batchSize: 1 })
+    // Four photos, one per call — never one call of all of them.
+    expect(visionMock).toHaveBeenCalledTimes(SOURCE.length + WEB.length)
+    for (const call of visionMock.mock.calls) expect((call[1] as unknown[]).length).toBe(1)
+    expect(merged.status).toBe('matched')
+    expect(merged.analyses).toHaveLength(SOURCE.length + WEB.length)
+
+    // Every batch failing leaves call 1's failure standing.
+    visionMock.mockReset()
+    visionMock.mockRejectedValue(new Error('timeout'))
+    const still = await extendCarouselImageMatch({ slides: SLIDES, previous: failed, previousCandidates: SOURCE, newCandidates: WEB, requirements: REQUIREMENTS, batchSize: 1 })
+    expect(still.status).toBe('vision_unavailable')
+    expect(still.webPhotoMatch).toMatchObject({ status: 'vision_unavailable' })
+  })
+
   it('a failed second call leaves call 1’s match whole, assignments included, and records the failure', async () => {
     const first = await callOne()
     visionMock.mockRejectedValueOnce(new Error('OpenRouter 502'))
@@ -181,6 +201,26 @@ describe('extendCarouselImageMatch', () => {
     expect(sentUrls(1)).toEqual([...SOURCE, ...WEB].map((row) => row.sourceUrl))
     expect(merged.status).toBe('matched')
     expect(merged.webPhotoMatch).toBeUndefined()
+  })
+
+  it('ENG-891 — scores the new photos in parallel batches; a failed batch drops only its own photos', async () => {
+    const first = await callOne()
+    const batched = await extendCarouselImageMatch({ slides: SLIDES, previous: first, previousCandidates: SOURCE, newCandidates: WEB, requirements: REQUIREMENTS, batchSize: 1 })
+    const single = await extendCarouselImageMatch({ slides: SLIDES, previous: first, previousCandidates: SOURCE, newCandidates: WEB, requirements: REQUIREMENTS })
+    expect(batched.assignments).toEqual(single.assignments)
+    expect(batched.webPhotoMatch).toEqual({ status: 'matched', candidateCount: 2 })
+
+    visionMock.mockClear()
+    // The batches run in parallel, so which calls the model first is not fixed: the failure is
+    // tied to web-2's batch by its content, never by call order.
+    visionMock.mockImplementation(async (_system: string, _images: unknown, userText: string) => {
+      if (userText.includes('https://web/web-2')) throw new Error('timeout')
+      return answer(userText)
+    })
+    const partial = await extendCarouselImageMatch({ slides: SLIDES, previous: first, previousCandidates: SOURCE, newCandidates: WEB, requirements: REQUIREMENTS, batchSize: 1 })
+    expect(visionMock).toHaveBeenCalledTimes(2)
+    expect(partial.webPhotoMatch).toEqual({ status: 'matched', candidateCount: 1, error: '1 of 2 batches failed: timeout' })
+    expect(partial.analyses.map((row) => row.candidateId)).toEqual([...SOURCE.map((row) => row.id), 'visual-search-image-1'])
   })
 
   it('no new photos → no second call', async () => {

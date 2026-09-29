@@ -440,6 +440,18 @@ export const carouselReferenceLayoutSchema = z.object({
    * never measured for the reference's photo tint: there is no photo there to measure.
    */
   mediaBoxOrigin: z.literal('photo_ask').optional(),
+  /**
+   * ENG-891 — where the reference shows a PHOTOGRAPH (`carousel-photo-spots.ts`): its `media`
+   * components at confidence ≥ 0.75 and ≥ 3.5% of the slide, largest first, with what the reference
+   * sets over each and the edge it fades on. `mediaBox` is not this: it takes the most confident of
+   * media/figure/screenshot/document, which picked Aurum 9 Sep's pie chart and would call Design 13's
+   * line art a picture box. Empty = measured, no photo; absent = compiled before it existed.
+   */
+  photoSpots: z.array(z.object({
+    box: carouselNormalizedBoxSchema,
+    overlayRoles: z.array(z.string().max(32)).max(8).default([]),
+    fade: z.enum(['top', 'bottom']).optional(),
+  })).max(4).optional(),
   headlineSlot: textSlotContractSchema.optional(),
   /** Element-local evidence only. A badge or logo accent must not imply coloured headline text. */
   headlineHighlightMode: z.enum(['accent_text', 'accent_block', 'none']).optional(),
@@ -1988,7 +2000,9 @@ export async function resolveCarouselStyleProfile(
     // it already stores; no re-scan, nothing written back. Dynamic import: the compiler imports
     // this module's schema, as `compileDetailedReferenceLayouts` above already handles.
     const { attachSecondaryBodySlots } = await import('@/lib/content/compile-carousel-reference-layout')
-    return withWebsitePaletteEvidence(attachSecondaryBodySlots(cached.data), visual)
+    // ENG-891 — and its photo spots, the same way.
+    const { attachPhotoSpots } = await import('@/lib/content/carousel-photo-spots')
+    return withWebsitePaletteEvidence(attachPhotoSpots(attachSecondaryBodySlots(cached.data)), visual)
   }
 
   let profile = DEFAULT_CAROUSEL_STYLE_PROFILE

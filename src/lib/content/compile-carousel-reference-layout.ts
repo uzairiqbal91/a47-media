@@ -15,6 +15,7 @@ import {
   type CarouselStyleProfile,
   type CarouselTextSlotContract,
 } from '@/lib/content/carousel-style-profile'
+import { photoSpotsFromAnalysis } from '@/lib/content/carousel-photo-spots'
 
 const MEDIA_CONFIDENCE = 0.75
 const TEXT_CONFIDENCE = 0.7
@@ -512,6 +513,9 @@ function compileLayout(
 
   return {
     ...(mediaBox ? { mediaBox } : {}),
+    // ENG-891 — where the reference shows a photograph (the photo window's place), measured now.
+    // Cut at the reconciled solid panel, as mediaBox is above (review, 1 Oct).
+    photoSpots: photoSpotsFromAnalysis(slide, backgroundTreatment),
     ...(headlineSlot ? { headlineSlot } : {}),
     ...(headlineSlot
       ? { headlineHighlightMode: headlineSlot.colorSemantics?.emphasisColor ? 'accent_text' as const : 'none' as const }

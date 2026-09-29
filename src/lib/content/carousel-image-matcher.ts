@@ -52,10 +52,18 @@ export interface CarouselImageAnalysis {
    */
   watermarked?: boolean
   embeddedText?: string
+  /**
+   * ENG-891 — the frame shows something no client slide should carry: graphic injury or violence,
+   * gore, a body, nudity. Refused for every slide, like a watermark. Optional on the TYPE (stored
+   * analyses predate it); the matcher always writes it.
+   */
+  unsafe?: boolean
 }
 
 /** ENG-763 — the gate reason a watermarked candidate carries; never relaxed by any photo policy. */
 export const SOURCE_PHOTO_WATERMARKED = 'source_photo_watermarked'
+/** ENG-891 — the gate reason an unsafe candidate carries; never relaxed by any photo policy. */
+export const SOURCE_PHOTO_UNSAFE = 'source_photo_unsafe'
 
 export interface CarouselSlideImageScore {
   slidePosition: number
@@ -106,6 +114,8 @@ const responseSchema = z.object({
     // keeps today's behaviour for a model that omits the field, and `embedded_text` names the mark.
     watermarked: z.boolean().default(false),
     embedded_text: z.string().max(200).default(''),
+    // ENG-891 — defaulted like `watermarked`: an older reply shape keeps today's behaviour.
+    unsafe: z.boolean().default(false),
     slide_scores: z.array(z.object({
       slide_position: z.number().int().positive(),
       semantic_relevance: z.number().min(0).max(1),
@@ -136,6 +146,7 @@ Return ONLY JSON matching the requested schema.
   URL, a photo credit burned into the frame. Signage, banners and documents that are PART of the
   scene do not count. embedded_text: that printed mark verbatim (e.g. "South China Morning Post"),
   empty when none.
+- unsafe: true when the frame shows graphic injury or violence, gore, a dead body, or nudity.
 - Give low scores to generic topic imagery and unrelated people.
 - Never reward an image merely because its publisher article concerns the same broad story.
 - Keep rationales factual and concise.`
@@ -215,8 +226,16 @@ export function assignCarouselImages(
   candidates: CarouselImageCandidate[],
   scores: CarouselSlideImageScore[],
   threshold = MIN_IMAGE_MATCH_SCORE,
+  /**
+   * ENG-891 — candidates that are the same photo (the photo desk's dHash groups: one hero image on
+   * two outlets' pages), each mapped to its group's first id. A group is used once, like a candidate.
+   */
+  sameAs?: Map<string, string>,
 ): CarouselImageAssignment[] {
-  const candidateIndex = new Map(candidates.map((candidate, index) => [candidate.id, index]))
+  const ownIndex = new Map(candidates.map((candidate, index) => [candidate.id, index]))
+  const candidateIndex = sameAs
+    ? new Map(candidates.map((candidate) => [candidate.id, ownIndex.get(sameAs.get(candidate.id) ?? candidate.id) ?? ownIndex.get(candidate.id)!]))
+    : ownIndex
   const scoresBySlide = new Map<number, CarouselSlideImageScore[]>()
   for (const score of scores) {
     if (score.totalScore < threshold || !candidateIndex.has(score.candidateId)) continue
@@ -289,10 +308,18 @@ function scoreReasonCodes(
   })
 }
 
+/**
+ * ENG-891 — how a candidate's bytes are fetched. Default: the SSRF-safe validator. The photo desk
+ * passes its own, so each candidate is downloaded once for the matcher and its measurements.
+ */
+export type CarouselCandidatePhotoFetcher = (candidate: CarouselImageCandidate) => Promise<Buffer | null>
+const fetchCandidatePhoto: CarouselCandidatePhotoFetcher = (candidate) => fetchUsableSourcePhoto(candidate.imageUrl)
+
 /** One `carousel.image-matcher` call: fetch the candidates, ask the model, read its scores. */
 async function scoreCandidates(
   slides: CarouselImageMatchSlide[],
   candidates: CarouselImageCandidate[],
+  fetchPhoto: CarouselCandidatePhotoFetcher = fetchCandidatePhoto,
 ): Promise<ScoreOutcome> {
   if (slides.length === 0 || candidates.length === 0) return EMPTY_SCORED
 
@@ -300,7 +327,7 @@ async function scoreCandidates(
   // provider reject the entire multimodal request. Fetch through our SSRF-safe validator, normalize
   // to bounded JPEG bytes, and drop only the candidate that fails.
   const attached = (await Promise.all(candidates.map(async (candidate) => {
-    const raw = await fetchUsableSourcePhoto(candidate.imageUrl)
+    const raw = await fetchPhoto(candidate)
     if (!raw) return null
     try {
       const jpeg = await sharp(raw)
@@ -379,6 +406,7 @@ Return:
         cropSuitability: row.crop_suitability,
         watermarked: isWatermarked(row, candidate),
         ...(row.embedded_text.trim() ? { embeddedText: row.embedded_text.trim() } : {}),
+        ...(row.unsafe ? { unsafe: true } : {}),
       }
       analyses.push(analysis)
       for (const score of row.slide_scores) {
@@ -453,14 +481,15 @@ function gateAndAssign(
     }
     const analysis = analysisByCandidate.get(score.candidateId)
     // ENG-763 — a watermarked photo fails for every slide, before the subject gate and outside
-    // every relaxation: no policy admits a publisher's mark onto a client's slide.
-    if (analysis?.watermarked) {
+    // every relaxation: no policy admits a publisher's mark onto a client's slide. ENG-891 — nor
+    // an unsafe frame.
+    if (analysis?.watermarked || analysis?.unsafe) {
       const gate = {
         slidePosition: score.slidePosition,
         candidateId: score.candidateId,
         kind: requirement.kind,
         passed: false,
-        reasonCodes: [SOURCE_PHOTO_WATERMARKED],
+        reasonCodes: [analysis.watermarked ? SOURCE_PHOTO_WATERMARKED : SOURCE_PHOTO_UNSAFE],
       }
       gateResults.push(gate)
       score.reasonCodes.push(...gate.reasonCodes)
@@ -493,8 +522,9 @@ export async function matchCarouselImages(
   slides: CarouselImageMatchSlide[],
   candidates: CarouselImageCandidate[],
   requirements: CarouselSubjectRequirement[],
+  options: { fetchPhoto?: CarouselCandidatePhotoFetcher } = {},
 ): Promise<CarouselImageMatchResult> {
-  const scored = await scoreCandidates(slides, candidates)
+  const scored = await scoreCandidates(slides, candidates, options.fetchPhoto)
   if (!scored.ok) {
     return { ...emptyMatch(), status: 'vision_unavailable', error: scored.error }
   }
@@ -536,20 +566,51 @@ export async function extendCarouselImageMatch(params: {
   /** The web search's photos — never one of `previousCandidates`. */
   newCandidates: CarouselImageCandidate[]
   requirements: CarouselSubjectRequirement[]
+  /** ENG-891 — the photo desk's shared fetcher (one download per candidate). */
+  fetchPhoto?: CarouselCandidatePhotoFetcher
+  /**
+   * ENG-891 — score the new photos in parallel calls of at most this many. The photo desk hands the
+   * matcher up to ~15 web and Commons photos; in one call that timed out three times (45 s each) in
+   * its first real run. A failed batch drops only its own photos. Absent: one call, as before.
+   */
+  batchSize?: number
 }): Promise<CarouselImageMatchResult> {
   const previousIds = new Set(params.previousCandidates.map((candidate) => candidate.id))
   const newCandidates = params.newCandidates.filter((candidate) => !previousIds.has(candidate.id))
   if (params.previous.status !== 'matched') {
-    return matchCarouselImages(params.slides, [...params.previousCandidates, ...newCandidates], params.requirements)
+    const all = [...params.previousCandidates, ...newCandidates]
+    if (!params.batchSize || params.batchSize <= 0 || all.length <= params.batchSize) {
+      return matchCarouselImages(params.slides, all, params.requirements, { fetchPhoto: params.fetchPhoto })
+    }
+    // ENG-891 — call 1 failed: every photo is scored again, in batches too (one call of 16 photos
+    // timed out; review, 1 Oct). All batches failing leaves call 1's failure standing.
+    const batched = await extendCarouselImageMatch({
+      ...params,
+      previous: { model: CAROUSEL_IMAGE_MATCHER_MODEL, status: 'matched', analyses: [], scores: [], gateResults: [], assignments: [] },
+      previousCandidates: [],
+      newCandidates: all,
+    })
+    return batched.analyses.length === 0
+      ? { ...params.previous, webPhotoMatch: batched.webPhotoMatch ?? { status: 'vision_unavailable', candidateCount: all.length } }
+      : batched
   }
   if (newCandidates.length === 0) return params.previous
 
-  const scored = await scoreCandidates(params.slides, newCandidates)
-  if (!scored.ok) {
+  const size = params.batchSize && params.batchSize > 0 ? params.batchSize : newCandidates.length
+  const batches = Array.from({ length: Math.ceil(newCandidates.length / size) }, (_, index) => newCandidates.slice(index * size, (index + 1) * size))
+  const outcomes = await Promise.all(batches.map((batch) => scoreCandidates(params.slides, batch, params.fetchPhoto)))
+  const succeeded = outcomes.filter((outcome): outcome is Extract<ScoreOutcome, { ok: true }> => outcome.ok)
+  const failed = outcomes.filter((outcome): outcome is Extract<ScoreOutcome, { ok: false }> => !outcome.ok)
+  if (succeeded.length === 0) {
     return {
       ...params.previous,
-      webPhotoMatch: { status: 'vision_unavailable', candidateCount: newCandidates.length, error: scored.error },
+      webPhotoMatch: { status: 'vision_unavailable', candidateCount: newCandidates.length, error: failed[0]?.error },
     }
+  }
+  const scored = {
+    attachedCandidates: succeeded.flatMap((outcome) => outcome.attachedCandidates),
+    analyses: succeeded.flatMap((outcome) => outcome.analyses),
+    scores: succeeded.flatMap((outcome) => outcome.scores),
   }
   const analyses = [...params.previous.analyses, ...scored.analyses]
   const analysisByCandidate = new Map(analyses.map((analysis) => [analysis.candidateId, analysis]))
@@ -569,6 +630,10 @@ export async function extendCarouselImageMatch(params: {
       [...previousScores, ...scored.scores],
       params.requirements,
     ),
-    webPhotoMatch: { status: 'matched', candidateCount: scored.attachedCandidates.length },
+    webPhotoMatch: {
+      status: 'matched',
+      candidateCount: scored.attachedCandidates.length,
+      ...(failed.length > 0 ? { error: `${failed.length} of ${outcomes.length} batches failed: ${failed[0].error}` } : {}),
+    },
   }
 }

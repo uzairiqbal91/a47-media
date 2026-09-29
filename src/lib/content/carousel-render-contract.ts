@@ -82,6 +82,11 @@ export interface CarouselSlideAssetDecision {
    * class is also in `reasonCodes` as `picture_failed_<class>`. Recording only.
    */
   pictureFailure?: import('@/lib/ai/image-failure-class').PictureFailure
+  /**
+   * ENG-891 — the photo desk's record for a slide it chose a photo for: the photo it placed (source,
+   * outlet, scores, the checks it passed) or why none passed. Present only where the desk ran.
+   */
+  photoDesk?: import('@/lib/content/carousel-photo-desk').PhotoDeskRecord
 }
 
 /**

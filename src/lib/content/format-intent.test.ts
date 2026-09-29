@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  carouselPhotoAsk,
   descriptionAsksForSingleCard,
   extractSlideCountFromDescription,
   readFormatIntent,
@@ -46,5 +47,16 @@ describe('ENG-609 — readFormatIntent keeps endCard only on a carousel, and onl
     expect(intent({ modality: 'carousel', description: 'x', endCard: 'yes' })).not.toHaveProperty('endCard')
     expect(intent({ modality: 'carousel', description: 'x', endCard: 1 })).not.toHaveProperty('endCard')
     expect(intent({ modality: 'carousel', description: 'x' })).not.toHaveProperty('endCard')
+  })
+})
+
+describe('ENG-891 — one reading of "the operator asked for real photos"', () => {
+  it('is a policy that places photos, "no illustrations", or the operator\'s own photos', () => {
+    expect(carouselPhotoAsk({ photoPolicy: 'real_photos' })).toBe(true)
+    expect(carouselPhotoAsk({ photoPolicy: 'real_photos_with_people' })).toBe(true)
+    expect(carouselPhotoAsk({ noIllustrations: true })).toBe(true)
+    expect(carouselPhotoAsk({ operatorPhotoCount: 2 })).toBe(true)
+    expect(carouselPhotoAsk({ photoPolicy: 'illustrations_only' })).toBe(false)
+    expect(carouselPhotoAsk({})).toBe(false)
   })
 })

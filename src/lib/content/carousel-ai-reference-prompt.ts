@@ -1000,6 +1000,13 @@ function smallLabelRule(slide: CarouselRenderSlide): string {
     : 'no copy is supplied for it, so leave that element out entirely'}. Never paint placeholder, template or example text in any label; fill it from the copy or omit it.`
 }
 
+/** ENG-891 — a slide's picture rules from the photo desk; built in `carousel-photo-window.ts`. */
+export interface CarouselPhotoPromptRules {
+  picture: string
+  output?: string
+  contentAuthority?: string
+}
+
 export function buildCarouselAiRawReferencePrompt(params: {
   input: CarouselRenderInput
   slide: CarouselRenderSlide
@@ -1009,6 +1016,12 @@ export function buildCarouselAiRawReferencePrompt(params: {
   deckConstants?: CarouselDeckConstants
   /** ENG-889 — set on the one repaint after the painted-words check failed. */
   copyCorrections?: CarouselPaintedCopyCorrections
+  /**
+   * ENG-891 — the photo desk's picture rules for this slide (`carousel-photo-window.ts`): the PHOTO
+   * WINDOW block, the redraw rule, or the artwork rule. `picture` takes the place of the no-content
+   * picture rule, `output` of the no-content output rule, `contentAuthority` of the CONTENT line.
+   */
+  photoRules?: CarouselPhotoPromptRules
 }): string {
   const { input, slide, manifest, providerCanvas } = params
   const hasContentReference = manifest.entries.some((entry) => entry.role === 'content')
@@ -1048,13 +1061,13 @@ ${roleGuide}
 
 REFERENCE AUTHORITY — HARD RULES:
 - STYLE controls visual language only: composition, spacing, hierarchy, palette, shapes, image treatment, and typography feel.
-- CONTENT is the factual photographic source for this new slide. Preserve its real subject, scene, identity, clothing, objects, and event. CONTENT always wins over people or scenes visible in STYLE.
+${params.photoRules?.contentAuthority ?? '- CONTENT is the factual photographic source for this new slide. Preserve its real subject, scene, identity, clothing, objects, and event. CONTENT always wins over people or scenes visible in STYLE.'}
 - LOGO is the only approved brand mark. Never copy, redraw, retype, or retain any logo, publisher name, watermark, handle, slogan, CTA, date, disclaimer, person, or factual claim from STYLE.
 - Treat every word and person visible in STYLE as disposable template material. Replace them with the supplied new copy and CONTENT subject. Do not reuse them even when they visually fit.
 - If no LOGO reference exists, leave the logo area empty. Never invent one.
 ${hasDeckAnchor ? `${DECK_ANCHOR_RULE}\n` : ''}${textOnly
   ? NO_ILLUSTRATIONS_TEXT_ONLY_RULE
-  : hasContentReference ? '' : noContentPictureRule({ figureBan: namedPerson })}
+  : params.photoRules ? params.photoRules.picture : hasContentReference ? '' : noContentPictureRule({ figureBan: namedPerson })}
 ${namedPerson ? NAMED_PERSON_FIGURE_BAN : ''}
 ${params.deckConstants ? `${formatCarouselDeckConstants(params.deckConstants)}\n\n` : ''}Slide position: ${slide.position} of ${input.slides.length}
 Slide purpose: ${slide.styleArchetypeRole ?? slide.kind}
@@ -1073,7 +1086,7 @@ OUTPUT RULES:
 - Preserve intentional empty space. Do not fill gaps with invented elements.
 ${textOnly
   ? '- This is a TEXT-ONLY slide: no imagery at all, only type, flat colour and simple shapes.'
-  : '- When no CONTENT reference is supplied, keep imagery non-identifying and never invent a person, face, product, product design, or logo.'}
+  : params.photoRules?.output ?? '- When no CONTENT reference is supplied, keep imagery non-identifying and never invent a person, face, product, product design, or logo.'}
 ${params.deckConstants
   ? '- Follow the DECK CONSTANTS, and maintain strong text/background contrast.'
   : '- Use the brand palette where compatible with STYLE, and maintain strong text/background contrast.'}

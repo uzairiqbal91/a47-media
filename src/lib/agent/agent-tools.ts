@@ -1910,8 +1910,8 @@ async function executeGenerateFullPipeline(
     : undefined
   const carouselStyleMismatchAcknowledged = args.acknowledge_style_count_mismatch === true
   // Keep the legacy executor aligned with the durable workflow executor and the render UI.
-  // ENG-757 — a real-photos ask (carousel only) renders on the layered path, the one that places
-  // the photo's own pixels; every other carousel keeps the AI whole-slide default.
+  // ENG-891 — every carousel is painted; a real-photos ask places the photo's own pixels in a
+  // painted PHOTO WINDOW (it used to render on the retired layered path).
   // ENG-856 — mirrors the durable handler: "no illustrations" rides a photo-placing policy, and
   // beside illustrations_only it is a refusal here too.
   let photoPolicy: CarouselPhotoPolicy | undefined

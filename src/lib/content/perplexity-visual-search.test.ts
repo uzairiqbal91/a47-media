@@ -4,12 +4,12 @@ vi.mock('@/lib/ai/openrouter', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/ai/openrouter')>()
   return { ...actual, callOpenRouterWithCitations: vi.fn() }
 })
-vi.mock('@/lib/content/source-image', () => ({ extractSourceImageUrl: vi.fn() }))
+vi.mock('@/lib/content/source-image', () => ({ extractSourcePhoto: vi.fn() }))
 vi.mock('@/lib/content/source-photo-validation', () => ({ isUsableSourcePhoto: vi.fn() }))
 
 import { callOpenRouterWithCitations } from '@/lib/ai/openrouter'
-import { buildVisualSearchPrompt, discoverPerplexityVisualSources } from '@/lib/content/perplexity-visual-search'
-import { extractSourceImageUrl } from '@/lib/content/source-image'
+import { buildVisualSearchPrompt, discoverFocusedVisualSources, discoverPerplexityVisualSources } from '@/lib/content/perplexity-visual-search'
+import { extractSourcePhoto } from '@/lib/content/source-image'
 import { isUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 
 describe('discoverPerplexityVisualSources', () => {
@@ -26,8 +26,8 @@ describe('discoverPerplexityVisualSources', () => {
         { url: 'https://news.example/b', title: 'Report B' },
       ],
     })
-    vi.mocked(extractSourceImageUrl)
-      .mockResolvedValueOnce('https://cdn.example/a.jpg')
+    vi.mocked(extractSourcePhoto)
+      .mockResolvedValueOnce({ imageUrl: 'https://cdn.example/a.jpg' })
       .mockResolvedValueOnce(null)
     vi.mocked(isUsableSourcePhoto).mockResolvedValueOnce(true)
 
@@ -111,5 +111,64 @@ describe('buildVisualSearchPrompt', () => {
     expect(prompt).not.toContain('must depict these named subjects')
     expect(prompt).not.toContain('not the general topic')
     expect(prompt).toContain('Anthony Loke opens Penang Sentral')
+    expect(prompt).not.toContain('SEARCH ANGLE')
+  })
+
+  it('ENG-891 — each of the photo desk\'s angles says what to look for, and never a stock library', () => {
+    const event = buildVisualSearchPrompt({ ...base, focus: 'event', eventLabel: 'opening ceremony', eventDate: '2026-09-20' })
+    expect(event).toContain('SEARCH ANGLE: photographs of the exact occurrence — opening ceremony (2026-09-20)')
+    const entity = buildVisualSearchPrompt({ ...base, focus: 'entity', protectedEntities: ['Penang Sentral'] })
+    expect(entity).toContain('the named subjects themselves — Penang Sentral')
+    expect(entity).toContain('company press rooms')
+    expect(buildVisualSearchPrompt({ ...base, focus: 'broad' })).toContain('Wikimedia Commons')
+    expect(event).toContain('Never a stock-photo library')
+  })
+})
+
+describe('ENG-891 — the photo desk\'s web search', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    process.env.OPENROUTER_API_KEY = 'test-key'
+  })
+
+  it('searches three angles, asks each for every picture slide, and merges them in order without duplicates', async () => {
+    vi.mocked(callOpenRouterWithCitations)
+      .mockResolvedValueOnce({ content: '', citations: [{ url: 'https://a.example/event', title: 'Event' }] })
+      .mockResolvedValueOnce({ content: '', citations: [{ url: 'https://a.example/event', title: 'Event again' }, { url: 'https://gov.example/press', title: 'Press room' }] })
+      .mockRejectedValueOnce(new Error('broad search down'))
+    vi.mocked(extractSourcePhoto).mockImplementation(async (url: string) => ({ imageUrl: `${url}.jpg`, pageText: `text of ${url}` }))
+    vi.mocked(isUsableSourcePhoto).mockResolvedValue(true)
+    const result = await discoverFocusedVisualSources({ articleTitle: 'Blue Line opens', slides: [{ position: 1, headline: 'a' }, { position: 2, headline: 'b' }], requestedImages: 5 })
+    expect(callOpenRouterWithCitations).toHaveBeenCalledTimes(3)
+    const prompts = vi.mocked(callOpenRouterWithCitations).mock.calls.map((call) => call[1] as string)
+    expect(prompts.map((prompt) => prompt.match(/SEARCH ANGLE: \w+/)?.[0])).toEqual(['SEARCH ANGLE: photographs', 'SEARCH ANGLE: photographs', 'SEARCH ANGLE: broader'])
+    expect(prompts[0]).toContain('We need 5 additional distinct editorial photos')
+    expect(result.status).toBe('completed')
+    expect(result.candidatePages.map((page) => [page.pageUrl, page.focus, page.pageText])).toEqual([
+      ['https://a.example/event', 'event', 'text of https://a.example/event'],
+      ['https://gov.example/press', 'entity', 'text of https://gov.example/press'],
+    ])
+    expect(result.searches).toEqual([
+      { focus: 'event', status: 'completed', pages: 1 },
+      { focus: 'entity', status: 'completed', pages: 2 },
+      { focus: 'broad', status: 'failed', pages: 0, error: 'broad search down' },
+    ])
+  })
+
+  it('scales to the shortfall: one angle for one or two photos, and stops reading pages once it has enough (review, 1 Oct)', async () => {
+    vi.mocked(callOpenRouterWithCitations).mockReset()
+    vi.mocked(extractSourcePhoto).mockReset()
+    vi.mocked(callOpenRouterWithCitations).mockResolvedValue({
+      content: '',
+      citations: Array.from({ length: 9 }, (_, index) => ({ url: `https://news${index}.example/story`, title: `Story ${index}` })),
+    })
+    vi.mocked(extractSourcePhoto).mockImplementation(async (url: string) => ({ imageUrl: `${url}.jpg` }))
+    vi.mocked(isUsableSourcePhoto).mockResolvedValue(true)
+    const result = await discoverFocusedVisualSources({ articleTitle: 'Blue Line opens', slides: [{ position: 3, headline: 'c' }], requestedImages: 1 })
+    expect(callOpenRouterWithCitations).toHaveBeenCalledTimes(1)
+    expect(result.searches?.map((search) => search.focus)).toEqual(['event'])
+    // Two usable photos are enough for one slide: the first wave of three pages, not all nine.
+    expect(extractSourcePhoto).toHaveBeenCalledTimes(3)
+    expect(result.candidatePages).toHaveLength(3)
   })
 })

@@ -1,5 +1,5 @@
 import sharp from 'sharp'
-import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
+import { downloadImageAsBase64, MAX_IMAGE_SIZE, safeFetch } from '@/lib/net/safe-fetch'
 
 /**
  * Source-photo validation — decides whether a candidate `og:image` URL downloads to a REAL, hero-usable
@@ -48,18 +48,61 @@ export async function fetchUsableSourcePhoto(imageUrl: string): Promise<Buffer |
     if (downloaded.mime.includes('svg')) return null
 
     const raw = Buffer.from(downloaded.base64, 'base64')
-    const meta = await sharp(raw).metadata()
-    if (!meta.width || !meta.height) return null
-    if (meta.width < MIN_SOURCE_WIDTH || meta.height < MIN_SOURCE_HEIGHT) return null
-
-    // Reject a dimensionally-large-but-flat graphic (a masthead logo/placeholder the URL denylist
-    // missed): too few encoded bytes per pixel to be a real photo.
-    if (raw.length / (meta.width * meta.height) < MIN_PHOTO_BYTES_PER_PIXEL) return null
-
-    return raw
+    return (await photoRefusal(raw)) ? null : raw
   } catch {
     return null
   }
+}
+
+/** Why decoded bytes are not a usable photo (too small, a flat graphic, undecodable), or null. */
+async function photoRefusal(raw: Buffer): Promise<string | null> {
+  const meta = await sharp(raw).metadata().catch(() => null)
+  if (!meta?.width || !meta.height) return 'undecodable'
+  if (meta.width < MIN_SOURCE_WIDTH || meta.height < MIN_SOURCE_HEIGHT) return 'too_small'
+  // Reject a dimensionally-large-but-flat graphic (a masthead logo/placeholder the URL denylist
+  // missed): too few encoded bytes per pixel to be a real photo.
+  if (raw.length / (meta.width * meta.height) < MIN_PHOTO_BYTES_PER_PIXEL) return 'flat_graphic'
+  return null
+}
+
+/**
+ * ENG-891 — {@link fetchUsableSourcePhoto} that says WHY a photo was refused, and whether trying
+ * again could help: a timeout, a network error, a 429 or a 5xx may pass on a retry; a 4xx, a page
+ * that is not an image (an HTML block page), an SVG, an oversize file, or a photo too small or flat
+ * will not (review, 1 Oct: the desk retried those too). Same guards, same SSRF-safe fetch. Never throws.
+ */
+export async function fetchSourcePhotoDetailed(imageUrl: string): Promise<{ bytes: Buffer } | { failure: string; retryable: boolean }> {
+  let res: Response
+  try {
+    res = await safeFetch(imageUrl, { signal: AbortSignal.timeout(12_000) })
+  } catch (error) {
+    // An unsafe URL is refused for good; anything else (DNS, reset, timeout) may pass next time.
+    const message = error instanceof Error ? error.message : String(error)
+    return { failure: 'network', retryable: !/blocked|not allowed|private|invalid url|unsafe/i.test(message) }
+  }
+  if (!res.ok) return { failure: `http_${res.status}`, retryable: res.status === 408 || res.status === 429 || res.status >= 500 }
+  const type = res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? ''
+  if (type.startsWith('text/') || type.includes('json') || type.includes('xml') || type.includes('svg')) {
+    return { failure: 'not_a_photo', retryable: false }
+  }
+  const reader = res.body?.getReader()
+  if (!reader) return { failure: 'empty_body', retryable: true }
+  const chunks: Uint8Array[] = []
+  let size = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      size += value.length
+      if (size > MAX_IMAGE_SIZE) { await reader.cancel(); return { failure: 'too_large', retryable: false } }
+      chunks.push(value)
+    }
+  } catch {
+    return { failure: 'network', retryable: true }
+  }
+  const raw = Buffer.concat(chunks)
+  const refusal = await photoRefusal(raw)
+  return refusal ? { failure: refusal, retryable: false } : { bytes: raw }
 }
 
 /** True when the candidate URL downloads to a real, hero-usable article photo (see fetchUsableSourcePhoto). */

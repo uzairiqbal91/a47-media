@@ -65,6 +65,23 @@ describe('ENG-762 (6) — the reference photo tint', () => {
   })
 })
 
+describe('ENG-891 — a black-and-white photo spot (Archive Editorial)', () => {
+  it('is measured only when asked for, and applied as greyscale', async () => {
+    const grey = await gradient([20, 20, 20], [235, 235, 235])
+    expect((await measurePhotoTreatment(grey)).type).toBe('none')
+    const measured = await measurePhotoTreatment(grey, undefined, { monochrome: true })
+    expect(measured.type).toBe('monochrome')
+    expect((await measurePhotoTreatment(await quadrants(), undefined, { monochrome: true })).type).toBe('none')
+    const treated = await applyPhotoTreatment(await quadrants(), measured)
+    const { data, info } = await sharp(treated).raw().toBuffer({ resolveWithObject: true })
+    expect(info.channels).toBe(3)
+    for (let i = 0; i < data.length; i += 3) {
+      expect(data[i]).toBe(data[i + 1])
+      expect(data[i + 1]).toBe(data[i + 2])
+    }
+  })
+})
+
 describe('ENG-765 — which slides take the reference tint', () => {
   it('a real photo always; a generated picture only on a photographic deck; a text card never', async () => {
     const { takesReferenceTint } = await import('@/lib/content/carousel-photo-treatment')

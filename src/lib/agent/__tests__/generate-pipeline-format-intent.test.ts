@@ -582,7 +582,7 @@ describe('#369 resolution — long-form text is honored, not flattened', () => {
       WS, USER, makeClient(),
     )
     const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
-    expect(arg.formatIntent).toMatchObject({ carouselRenderMethod: 'html_css', photoPolicy: 'real_photos', noIllustrations: true })
+    expect(arg.formatIntent).toMatchObject({ carouselRenderMethod: 'ai_reference', photoPolicy: 'real_photos', noIllustrations: true })
 
     const refused = await executeAgentTool(
       'generate_full_pipeline',

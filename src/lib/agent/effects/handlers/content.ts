@@ -827,8 +827,8 @@ async function prepareInputFromArgs(
     ? args.carousel_fidelity_mode
     : undefined
   const carouselStyleMismatchAcknowledged = args.acknowledge_style_count_mismatch === true
-  // ENG-757 — a real-photos ask (carousel only) renders on the layered path, the one that places
-  // the photo's own pixels; every other carousel keeps the AI whole-slide default.
+  // ENG-891 — every carousel is painted; a real-photos ask places the photo's own pixels in a
+  // painted PHOTO WINDOW (it used to render on the retired layered path).
   // ENG-856 — "no illustrations" rides a photo-placing policy (real_photos when none was named);
   // with illustrations_only it is refused as a contradiction.
   const { photoPolicy, noIllustrations } = modality === 'carousel'
