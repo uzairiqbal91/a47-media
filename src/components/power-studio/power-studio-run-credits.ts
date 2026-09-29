@@ -62,7 +62,16 @@ export function estimateVideoRunCredits(
   const modelId = data.modelId
   if (!modelId || !(modelId in AI_VIDEO_MODELS)) return null
 
-  const quantity = 1
+  const quantityRaw =
+    typeof data.options.quantity === 'number' && Number.isFinite(data.options.quantity)
+      ? Math.floor(data.options.quantity)
+      : 1
+  const quantityMax =
+    typeof (AI_VIDEO_MODELS[modelId as ModelId].options as { quantity?: { max?: number } }).quantity
+      ?.max === 'number'
+      ? (AI_VIDEO_MODELS[modelId as ModelId].options as { quantity: { max: number } }).quantity.max
+      : 1
+  const quantity = Math.min(Math.max(quantityRaw, 1), quantityMax)
   const hasWiredVideo = opts?.hasWiredVideo === true
   const durationSec = videoDurationSec(data, modelId as ModelId)
 
@@ -71,18 +80,19 @@ export function estimateVideoRunCredits(
     const tier = hasWiredVideo ? 'with-reference-video' : 'without-reference-video'
     const referenceSeconds = hasWiredVideo ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : 0
     const billableResolution = draft ? '480p' : '720p'
-    const credits = calculateSeedance25ReservationCredits(
+    const perVideo = calculateSeedance25ReservationCredits(
       durationSec,
       tier,
       referenceSeconds,
       billableResolution,
     )
+    const credits = perVideo * quantity
     return {
       credits,
       label: creditLabel(credits),
       detail: draft
-        ? `Same as AI Videos Preview 480p — about ${creditLabel(credits)} held for a draft look. Promote to 1080p later in AI Videos if you keep it.`
-        : `Same as AI Videos — about ${creditLabel(credits)} held for 720p (unused credits refund after the job finishes when the provider reconciles).`,
+        ? `Same as AI Videos Preview 480p — about ${creditLabel(credits)} held for ${quantity === 1 ? 'a draft look' : `${quantity} draft videos`}. Promote to 1080p later in AI Videos if you keep it.`
+        : `Same as AI Videos — about ${creditLabel(credits)} held for ${quantity === 1 ? '720p' : `${quantity}× 720p`} (unused credits refund after the job finishes when the provider reconciles).`,
     }
   }
 
@@ -98,7 +108,7 @@ export function estimateVideoRunCredits(
   return {
     credits,
     label: creditLabel(credits),
-    detail: `Same as AI Videos — about ${creditLabel(credits)} held for this settings combo (unused credits refund after the job finishes when the provider reconciles).`,
+    detail: `Same as AI Videos — about ${creditLabel(credits)} held for this settings combo${quantity > 1 ? ` (${quantity} videos)` : ''} (unused credits refund after the job finishes when the provider reconciles).`,
   }
 }
 

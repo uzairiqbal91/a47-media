@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createClient } from '@/lib/supabase/server'
 import { DEFAULT_GRAPH_STATE, parseGraphStateInput } from '@/lib/power-studio/graph-state'
+import { extractProjectListInsights } from '@/lib/power-studio/project-list-insights'
 
 export const maxDuration = 30
 
@@ -22,7 +23,7 @@ export async function GET() {
 
   const { data, error } = await supabase
     .from('power_studio_projects')
-    .select('id, name, template_id, created_at, updated_at')
+    .select('id, name, template_id, graph_state, created_at, updated_at')
     .eq('publisher_id', user.id)
     .order('updated_at', { ascending: false })
 
@@ -32,13 +33,22 @@ export async function GET() {
   }
 
   return NextResponse.json({
-    projects: (data ?? []).map(row => ({
-      id: row.id,
-      name: row.name,
-      templateId: row.template_id,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-    })),
+    projects: (data ?? []).map(row => {
+      const insights = extractProjectListInsights(row.graph_state)
+      return {
+        id: row.id,
+        name: row.name,
+        templateId: row.template_id,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        preview: {
+          nodes: insights.nodes,
+          edges: insights.edges,
+          cubeCount: insights.cubeCount,
+        },
+        coverUrls: insights.coverUrls,
+      }
+    }),
   })
 }
 

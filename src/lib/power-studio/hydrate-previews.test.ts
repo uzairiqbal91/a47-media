@@ -21,10 +21,80 @@ function node(
 }
 
 describe('hydrateNodePreviews', () => {
+  it('attaches completed pendingGenerationIds after a mid-run refresh', async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/v1/ai-videos/pending-1') {
+        return {
+          ok: true,
+          json: async () => ({ status: 'completed', video_url: 'https://cdn/new-12s.mp4' }),
+        }
+      }
+      if (url === '/api/power-studio/resign-previews') {
+        return { ok: true, json: async () => ({ urls: {} }) }
+      }
+      return { ok: false, json: async () => ({}) }
+    })
+
+    const stuck: PowerStudioNode = {
+      id: 'v1',
+      type: 'videoGen',
+      position: { x: 0, y: 0 },
+      data: {
+        ...createPowerNodeData('videoGen'),
+        status: 'running',
+        pendingGenerationIds: ['pending-1'],
+        generationId: 'old-5s',
+        previewUrl: 'https://cdn/old-5s.mp4',
+        outputVersions: [{ generationId: 'old-5s', url: 'https://cdn/old-5s.mp4' }],
+      },
+    }
+
+    const result = await hydrateNodePreviews([stuck], fetchImpl as unknown as typeof fetch)
+    expect(result[0]?.data.status).toBe('done')
+    expect(result[0]?.data.pendingGenerationIds).toEqual([])
+    expect(result[0]?.data.generationId).toBe('pending-1')
+    expect(result[0]?.data.previewUrl).toBe('https://cdn/new-12s.mp4')
+    expect(result[0]?.data.outputRuns).toHaveLength(1)
+  })
+
+  it('clears stuck running status when there are no pending ids', async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/v1/ai-videos/old-5s') {
+        return {
+          ok: true,
+          json: async () => ({ status: 'completed', video_url: 'https://cdn/old-5s.mp4' }),
+        }
+      }
+      if (url === '/api/power-studio/resign-previews') {
+        return { ok: true, json: async () => ({ urls: {} }) }
+      }
+      return { ok: false, json: async () => ({}) }
+    })
+
+    const stuck: PowerStudioNode = {
+      id: 'v1',
+      type: 'videoGen',
+      position: { x: 0, y: 0 },
+      data: {
+        ...createPowerNodeData('videoGen'),
+        status: 'running',
+        pendingGenerationIds: [],
+        generationId: 'old-5s',
+        previewUrl: 'https://cdn/old-5s.mp4',
+        outputVersions: [{ generationId: 'old-5s', url: 'https://cdn/old-5s.mp4' }],
+      },
+    }
+
+    const result = await hydrateNodePreviews([stuck], fetchImpl as unknown as typeof fetch)
+    expect(result[0]?.data.status).toBe('done')
+  })
+
   it('refreshes image and video preview URLs from generation ids', async () => {
     const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
-      if (url === '/api/ai-images') {
+      if (url === '/api/v1/ai-images') {
         return {
           ok: true,
           json: async () => ({
@@ -32,7 +102,7 @@ describe('hydrateNodePreviews', () => {
           }),
         }
       }
-      if (url === '/api/ai-videos/vid-1') {
+      if (url === '/api/v1/ai-videos/vid-1') {
         return {
           ok: true,
           json: async () => ({ status: 'completed', video_url: 'https://cdn/fresh.mp4' }),
@@ -56,7 +126,7 @@ describe('hydrateNodePreviews', () => {
   it('leaves nodes alone when generation is missing', async () => {
     const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
-      if (url === '/api/ai-images') {
+      if (url === '/api/v1/ai-images') {
         return { ok: true, json: async () => ({ images: [] }) }
       }
       if (url === '/api/power-studio/resign-previews') {

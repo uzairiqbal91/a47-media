@@ -9,6 +9,23 @@ export type PowerNodeStatus = 'idle' | 'running' | 'done' | 'error'
 
 export type PowerNodeOptionValue = string | number | boolean
 
+/** One clip/image from a single Run (quantity N → N entries). */
+export type PowerOutputVersion = { generationId: string; url: string }
+
+/**
+ * One completed Run on a gen cube. Newest first in `outputRuns`.
+ * Switch with activeOutputRunId — does not delete other Runs.
+ */
+export type PowerOutputRun = {
+  id: string
+  /** ISO timestamp when the Run finished */
+  at: string
+  versions: PowerOutputVersion[]
+}
+
+/** Keep a short stack so graph_state stays under the byte budget. */
+export const MAX_OUTPUT_RUNS = 8
+
 export type PowerNodeData = {
   kind: PowerNodeKind
   label: string
@@ -21,6 +38,22 @@ export type PowerNodeData = {
   generationId: string | null
   /** Registry model id for imageGen / videoGen */
   modelId: string | null
+  /**
+   * Currently displayed Run outputs (video multi-quantity, or a single image).
+   * Mirrors the active entry in outputRuns; previewUrl / generationId mirror the first version.
+   */
+  outputVersions: PowerOutputVersion[]
+  /** How to lay out 2+ outputVersions on the cube. */
+  outputLayout: 'row' | 'square'
+  /** Past completed Runs on this cube (newest first), including the active one. */
+  outputRuns: PowerOutputRun[]
+  /** Which outputRuns entry is shown in the well. */
+  activeOutputRunId: string | null
+  /**
+   * Job ids from POST /api/v1/ai-videos that are still polling.
+   * Saved immediately after start so a refresh can resume and attach completed clips.
+   */
+  pendingGenerationIds: string[]
   /** Inspector knobs (video registry options, image quality/size, etc.) */
   options: Record<string, PowerNodeOptionValue>
   /** Active video generation mode when the product collapses T2V/I2V/R2V */
@@ -34,9 +67,49 @@ export type PowerNodeData = {
   referenceSlotCount: number
   /**
    * Measured length for uploadVideo (and optionally other media). Required by
-   * /api/ai-videos for Seedance reference_video (2–15s).
+   * /api/v1/ai-videos for Seedance reference_video (2–15s).
    */
   durationSec: number | null
+}
+
+export function newOutputRunId(): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `run-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
+}
+
+/** Prepend a finished Run and select it. Drops oldest beyond MAX_OUTPUT_RUNS. */
+export function prependOutputRun(
+  existing: PowerOutputRun[],
+  versions: PowerOutputVersion[],
+  at = new Date().toISOString(),
+): { runs: PowerOutputRun[]; activeRunId: string } {
+  const id = newOutputRunId()
+  const run: PowerOutputRun = { id, at, versions }
+  return { runs: [run, ...existing].slice(0, MAX_OUTPUT_RUNS), activeRunId: id }
+}
+
+export function findOutputRun(
+  runs: PowerOutputRun[],
+  activeRunId: string | null | undefined,
+): PowerOutputRun | null {
+  if (!runs.length) return null
+  return runs.find(run => run.id === activeRunId) ?? runs[0] ?? null
+}
+
+/** Patch fields when the user picks another Run in the well. */
+export function selectOutputRunPatch(
+  runs: PowerOutputRun[],
+  runId: string,
+): Partial<PowerNodeData> | null {
+  const run = runs.find(item => item.id === runId)
+  if (!run || run.versions.length === 0) return null
+  return {
+    activeOutputRunId: run.id,
+    outputVersions: run.versions,
+    previewUrl: run.versions[0]?.url ?? null,
+    generationId: run.versions[0]?.generationId ?? null,
+  }
 }
 
 export const POWER_NODE_KIND_LABEL: Record<PowerNodeKind, string> = {
@@ -93,6 +166,11 @@ export function createPowerNodeData(kind: PowerNodeKind, label?: string): PowerN
     previewUrl: null,
     generationId: null,
     modelId: null,
+    outputVersions: [],
+    outputLayout: 'row',
+    outputRuns: [],
+    activeOutputRunId: null,
+    pendingGenerationIds: [],
     options: {},
     mode: null,
     catalogId: null,

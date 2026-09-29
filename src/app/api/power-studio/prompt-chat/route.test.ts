@@ -89,7 +89,7 @@ describe('/api/power-studio/prompt-chat', () => {
       ]),
       expect.objectContaining({
         model: 'anthropic/claude-opus-5.5',
-        maxTokens: 4000,
+        maxTokens: 4096,
         reasoning: { effort: 'low' },
       }),
     )
@@ -121,6 +121,15 @@ describe('/api/power-studio/prompt-chat', () => {
     expect(system).toContain('blender motion')
     expect(system).toContain('SEEDANCE 2.5 OVERRIDE')
     expect(system).toContain('seedance_guide')
+    expect(system).toContain('Skip Step 0')
+    expect(system).toContain('improve pass')
+    expect(system).toContain('nothing after it')
+    expect(system).toContain('5000 characters')
+    expect(system).not.toContain('under 1500')
+    expect(mocks.callOpenRouterWithMessages).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ maxTokens: 4096, reasoning: { effort: 'low' } }),
+    )
   })
 
   it('charges 2 credits for Astra', async () => {

@@ -298,7 +298,7 @@ describe('Power Studio canvas', () => {
       ).toHaveAttribute('src', 'https://cdn/champ.png')
     })
     expect(fetchMock).toHaveBeenCalledWith(
-      '/api/ai-images/upload-reference',
+      '/api/v1/ai-images/upload-reference',
       expect.objectContaining({ method: 'POST' }),
     )
 
@@ -332,10 +332,53 @@ describe('Power Studio canvas', () => {
       expect(well.querySelector('img')).toHaveAttribute('src', 'https://cdn/drop.png')
     })
     expect(fetchMock).toHaveBeenCalledWith(
-      '/api/ai-images/upload-reference',
+      '/api/v1/ai-images/upload-reference',
       expect.objectContaining({ method: 'POST' }),
     )
 
+    vi.unstubAllGlobals()
+  })
+
+  it('offers a download control that fetches the media file', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:download')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+      const href = String(input)
+      if (href.includes('/api/v1/ai-images/upload-reference')) {
+        return { ok: true, json: async () => ({ url: 'https://cdn/full-quality.png' }) }
+      }
+      return {
+        ok: true,
+        blob: async () => new Blob(['png-bytes'], { type: 'image/png' }),
+      }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container } = render(<PowerStudioCanvas />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Tools' }))
+    fireEvent.click(screen.getByRole('button', { name: /Upload image/i }))
+
+    const well = container.querySelector(
+      '[data-node-id^="uploadImage-"] [data-media-well="image"]',
+    ) as HTMLElement
+    fireEvent.drop(well, {
+      dataTransfer: {
+        files: [new File(['img'], 'full.png', { type: 'image/png' })],
+        types: ['Files'],
+      },
+    })
+
+    await vi.waitFor(() => {
+      expect(well.querySelector('img')).toHaveAttribute('src', 'https://cdn/full-quality.png')
+    })
+    expect(within(well).getByRole('button', { name: 'Download image' })).toBeTruthy()
+    fireEvent.click(within(well).getByRole('button', { name: 'Download image' }))
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith('https://cdn/full-quality.png')
+    })
+
+    vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
 
@@ -344,7 +387,8 @@ describe('Power Studio canvas', () => {
 
     fireEvent.click(container.querySelector('[data-node-id="prompt-1"]')!)
     fireEvent.click(screen.getByRole('tab', { name: 'Tools' }))
-    fireEvent.click(screen.getByRole('button', { name: 'PromptWrite words on the board' }))
+    const catalog = screen.getByRole('complementary', { name: 'Power Studio catalog' })
+    fireEvent.click(within(catalog).getByRole('button', { name: /Write words on the board/i }))
 
     const added = [...container.querySelectorAll('[data-node-id]')].find(node => {
       const id = node.getAttribute('data-node-id')
@@ -455,7 +499,7 @@ describe('Power Studio canvas', () => {
 
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
-        '/api/ai-videos',
+        '/api/v1/ai-videos',
         expect.objectContaining({ method: 'POST' }),
       )
     })
@@ -491,7 +535,7 @@ describe('Power Studio canvas', () => {
 
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
-        '/api/ai-videos',
+        '/api/v1/ai-videos',
         expect.objectContaining({ method: 'POST' }),
       )
     })
@@ -619,7 +663,7 @@ describe('Power Studio canvas', () => {
     vi.unstubAllGlobals()
   })
 
-  it('shows Run Model on the image cube and posts to /api/ai-images', async () => {
+  it('shows Run Model on the image cube and posts to /api/v1/ai-images', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({
@@ -640,7 +684,7 @@ describe('Power Studio canvas', () => {
 
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
-        '/api/ai-images',
+        '/api/v1/ai-images',
         expect.objectContaining({ method: 'POST' }),
       )
     })
@@ -656,7 +700,7 @@ describe('Power Studio canvas', () => {
     vi.unstubAllGlobals()
   })
 
-  it('shows AI Videos credit estimate and posts to /api/ai-videos for a video cube', async () => {
+  it('shows AI Videos credit estimate and posts to /api/v1/ai-videos for a video cube', async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce({
@@ -675,6 +719,12 @@ describe('Power Studio canvas', () => {
     fireEvent.change(screen.getByLabelText('Node text'), { target: { value: 'a walking cat' } })
     const inspector = screen.getByLabelText('Node inspector')
     expect(within(inspector).getByLabelText('Run credit cost')).toHaveTextContent(/AI Videos/i)
+    const videosGroup = within(inspector).getByRole('group', { name: 'Videos' })
+    expect(within(videosGroup).queryByRole('slider')).toBeNull()
+    const twoVideos = within(videosGroup).getByRole('button', { name: '2' })
+    expect(twoVideos).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(twoVideos)
+    expect(twoVideos).toHaveAttribute('aria-pressed', 'true')
     const run = within(inspector).getByRole('button', { name: 'Run Model' })
     expect(run).not.toBeDisabled()
     expect(run).toHaveTextContent(/credit/i)
@@ -682,19 +732,21 @@ describe('Power Studio canvas', () => {
 
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
-        '/api/ai-videos',
+        '/api/v1/ai-videos',
         expect.objectContaining({ method: 'POST' }),
       )
     })
     const body = JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body) as {
       prompt: string
       model: string
+      options?: { quantity?: number }
     }
     expect(body.prompt).toBe('a walking cat')
     expect(body.model).toBe('seedance-2-5')
+    expect(body.options?.quantity).toBe(2)
 
     await vi.waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith('/api/ai-videos/vid-1')
+      expect(fetchMock).toHaveBeenCalledWith('/api/v1/ai-videos/vid-1')
     })
 
     vi.unstubAllGlobals()

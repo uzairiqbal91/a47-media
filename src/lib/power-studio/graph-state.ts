@@ -8,9 +8,12 @@ import {
 import {
   createPowerNodeData,
   DEFAULT_REFERENCE_SLOT_COUNT,
+  MAX_OUTPUT_RUNS,
+  newOutputRunId,
   type PowerNodeData,
   type PowerNodeKind,
   type PowerNodeOptionValue,
+  type PowerOutputRun,
   type PowerStudioNode,
 } from '@/components/power-studio/power-studio-graph'
 import { studioDurablePointer } from '@/lib/storage/studio-signed-playback'
@@ -32,6 +35,38 @@ const nodeDataSchema = z.object({
   previewUrl: z.string().max(4_000).nullable(),
   generationId: z.string().max(80).nullable().optional().default(null),
   modelId: z.string().max(120).nullable().optional().default(null),
+  outputVersions: z
+    .array(
+      z.object({
+        generationId: z.string().min(1).max(80),
+        url: z.string().min(1).max(4_000),
+      }),
+    )
+    .max(8)
+    .optional()
+    .default([]),
+  outputLayout: z.enum(['row', 'square']).optional().default('row'),
+  outputRuns: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(80),
+        at: z.string().min(1).max(40),
+        versions: z
+          .array(
+            z.object({
+              generationId: z.string().min(1).max(80),
+              url: z.string().min(1).max(4_000),
+            }),
+          )
+          .min(1)
+          .max(8),
+      }),
+    )
+    .max(MAX_OUTPUT_RUNS)
+    .optional()
+    .default([]),
+  activeOutputRunId: z.string().max(80).nullable().optional().default(null),
+  pendingGenerationIds: z.array(z.string().min(1).max(80)).max(8).optional().default([]),
   options: z.record(z.string().max(64), optionValueSchema).optional().default({}),
   mode: z.string().max(40).nullable().optional().default(null),
   catalogId: z.string().max(80).nullable().optional().default(null),
@@ -150,14 +185,24 @@ function normalizeNodeData(kind: PowerNodeKind, raw: Partial<PowerNodeData> | un
     if (kind === 'imageGen' || kind === 'videoGen') return DEFAULT_REFERENCE_SLOT_COUNT
     return 0
   })()
+  const runState = normalizeOutputRuns(raw)
+  const activeFirst = runState.outputVersions[0]
   return {
     kind,
     label: typeof raw?.label === 'string' && raw.label.trim() ? raw.label.trim().slice(0, 200) : base.label,
     text: typeof raw?.text === 'string' ? raw.text.slice(0, 20_000) : '',
     status: status === 'idle' || status === 'running' || status === 'done' || status === 'error' ? status : 'idle',
-    previewUrl: persistablePreviewUrl(typeof raw?.previewUrl === 'string' ? raw.previewUrl : null),
-    generationId: typeof raw?.generationId === 'string' ? raw.generationId.slice(0, 80) : null,
+    previewUrl:
+      persistablePreviewUrl(activeFirst?.url ?? (typeof raw?.previewUrl === 'string' ? raw.previewUrl : null)),
+    generationId:
+      activeFirst?.generationId ??
+      (typeof raw?.generationId === 'string' ? raw.generationId.slice(0, 80) : null),
     modelId: typeof raw?.modelId === 'string' ? raw.modelId.slice(0, 120) : null,
+    outputVersions: runState.outputVersions,
+    outputLayout: raw?.outputLayout === 'square' ? 'square' : 'row',
+    outputRuns: runState.outputRuns,
+    activeOutputRunId: runState.activeOutputRunId,
+    pendingGenerationIds: normalizePendingGenerationIds(raw?.pendingGenerationIds),
     options: coerceOptions(raw?.options),
     mode: typeof raw?.mode === 'string' ? raw.mode.slice(0, 40) : null,
     catalogId: typeof raw?.catalogId === 'string' ? raw.catalogId.slice(0, 80) : null,
@@ -167,6 +212,87 @@ function normalizeNodeData(kind: PowerNodeKind, raw: Partial<PowerNodeData> | un
         ? Math.min(600, raw.durationSec)
         : null,
   }
+}
+
+function normalizeOutputRuns(raw: Partial<PowerNodeData> | undefined): {
+  outputRuns: PowerOutputRun[]
+  activeOutputRunId: string | null
+  outputVersions: PowerNodeData['outputVersions']
+} {
+  const versions = normalizeOutputVersions(raw?.outputVersions, raw?.generationId, raw?.previewUrl)
+  const fromArray = Array.isArray(raw?.outputRuns)
+    ? raw.outputRuns
+        .filter(
+          (run): run is PowerOutputRun =>
+            !!run &&
+            typeof run === 'object' &&
+            typeof run.id === 'string' &&
+            run.id.trim().length > 0 &&
+            typeof run.at === 'string' &&
+            Array.isArray(run.versions) &&
+            run.versions.length > 0,
+        )
+        .map(run => ({
+          id: run.id.trim().slice(0, 80),
+          at: run.at.slice(0, 40),
+          versions: normalizeOutputVersions(run.versions, null, null),
+        }))
+        .filter(run => run.versions.length > 0)
+        .slice(0, MAX_OUTPUT_RUNS)
+    : []
+
+  let outputRuns = fromArray
+  if (outputRuns.length === 0 && versions.length > 0) {
+    const id = newOutputRunId()
+    outputRuns = [{ id, at: new Date().toISOString(), versions }]
+  }
+
+  const requested =
+    typeof raw?.activeOutputRunId === 'string' ? raw.activeOutputRunId.trim().slice(0, 80) : null
+  const active = outputRuns.find(run => run.id === requested) ?? outputRuns[0] ?? null
+  return {
+    outputRuns,
+    activeOutputRunId: active?.id ?? null,
+    outputVersions: active?.versions ?? versions,
+  }
+}
+
+function normalizePendingGenerationIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+    .map(id => id.trim().slice(0, 80))
+    .slice(0, 8)
+}
+
+function normalizeOutputVersions(
+  raw: PowerNodeData['outputVersions'] | undefined,
+  generationId: unknown,
+  previewUrl: unknown,
+): PowerNodeData['outputVersions'] {
+  const fromArray = Array.isArray(raw)
+    ? raw
+        .filter(
+          (item): item is { generationId: string; url: string } =>
+            !!item &&
+            typeof item === 'object' &&
+            typeof item.generationId === 'string' &&
+            item.generationId.trim().length > 0 &&
+            typeof item.url === 'string' &&
+            item.url.trim().length > 0 &&
+            !item.url.startsWith('blob:'),
+        )
+        .slice(0, 8)
+        .map(item => ({
+          generationId: item.generationId.trim().slice(0, 80),
+          url: (persistablePreviewUrl(item.url) ?? item.url.trim()).slice(0, 4_000),
+        }))
+    : []
+  if (fromArray.length > 0) return fromArray
+  const id = typeof generationId === 'string' ? generationId.trim().slice(0, 80) : ''
+  const url = persistablePreviewUrl(typeof previewUrl === 'string' ? previewUrl : null)
+  if (id && url) return [{ generationId: id, url }]
+  return []
 }
 
 /** Strip React Flow UI fields; keep only what we persist. */

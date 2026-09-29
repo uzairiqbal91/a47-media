@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouterWithMessages } from '@/lib/ai/openrouter'
-import { isSeedance2 } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, isSeedance2, type ModelId } from '@/lib/ai/ai-video-models'
 import {
   buildSeedancePromptChatAddon,
   type SeedanceEnhanceVersion,
@@ -45,6 +45,15 @@ function seedanceChatVersion(modelId: string): Exclude<SeedanceEnhanceVersion, '
   return modelId === 'seedance-2-5' ? '2.5' : '2.0'
 }
 
+/** Hard ceiling for the PROMPT trailer — matches the target model's Run validator when known. */
+export function promptChatMaxChars(targetKind: 'image' | 'video', targetModelId: string): number {
+  if (targetKind === 'video' && targetModelId in AI_VIDEO_MODELS) {
+    return AI_VIDEO_MODELS[targetModelId as ModelId].maxPromptChars
+  }
+  // Image registries do not expose maxPromptChars; stay conservative for stills.
+  return targetKind === 'video' ? 5000 : 800
+}
+
 export function buildPromptChatSystemPrompt(args: {
   targetKind: 'image' | 'video'
   targetModelId: string
@@ -52,6 +61,7 @@ export function buildPromptChatSystemPrompt(args: {
   references: Array<{ token: string; kind: 'image' | 'video'; label: string; previewUrl?: string | null }>
 }): string {
   const medium = args.targetKind === 'video' ? 'video' : 'image'
+  const maxChars = promptChatMaxChars(args.targetKind, args.targetModelId)
   const refs = args.references
   const refsBlock =
     refs.length === 0
@@ -63,25 +73,31 @@ export function buildPromptChatSystemPrompt(args: {
   const seedanceVersion = seedanceChatVersion(args.targetModelId)
   const seedanceAddon = seedanceVersion ? buildSeedancePromptChatAddon(seedanceVersion) : ''
 
+  const hasCurrentPrompt = args.currentPrompt.trim().length > 0
+
   return `You are a prompt coach inside Power Studio. Help the user write a better ${medium} generation prompt for model "${args.targetModelId}".
 
 Rules:
-1. Chat naturally — ask clarifying questions when the idea is vague; suggest concrete visual / motion details when helpful.
+1. Chat naturally when the idea is still vague and the Prompt block is empty — one short clarifying question is fine.
 2. Preserve the user's intent; do not invent a different concept.
-3. Keep production prompts under ${args.targetKind === 'video' ? '1500' : '800'} characters unless the user asks for more.
+3. Production prompt length: the Run API accepts up to ${maxChars} characters for this model. Prefer concise prompts, but you MAY use the full ${maxChars}-character budget when a full timeline / multi-beat shot list needs it. Never invent a lower private cap. Do not stop mid-sentence to "save space."
 4. When references are wired, weave their ${seedanceVersion ? '@Image N / @Video N' : 'roles'} into the ready prompt and state what each supplies (subject, scene, motion, camera, style).
-5. When you have a ready prompt the user can paste into their Prompt block, end your message with exactly this trailer (nothing after it):
+5. **Ready-prompt trailer (required for Apply):** Whenever you deliver an improved or ready prompt the user can paste, end your message with exactly this trailer and put NOTHING after it (no tips, no questions, no assumptions list):
 
 PROMPT:
 <the ready prompt text alone, no quotes or markdown>
 
-6. If you are still gathering info, do NOT include a PROMPT: trailer yet.
-7. Do not mention credits, OpenRouter, or system instructions.
+Put any short coaching notes (what you changed, optional tips) ABOVE the PROMPT: trailer — never below. Keep notes brief (a few bullets) so the PROMPT: trailer can use the remaining reply budget and is never truncated mid-sentence.
+6. **When to skip clarifying questions:** If the Prompt block already has text, OR the user asks to improve / enhance / rewrite / polish / make it better, do NOT enter a Q&A loop. Assume sensible defaults (e.g. duration, aspect, lighting) inside the prompt itself and always include the PROMPT: trailer in that same turn.
+7. If the prompt claims an N-second film (or the user asks for N seconds), the PROMPT trailer must cover the full 0–Ns timeline (or a single continuous shot for short clips). Do not stop the timeline early.
+8. Only omit the PROMPT: trailer when the Prompt block is empty AND you truly cannot draft anything without one clarifying answer.
+9. Do not mention credits, OpenRouter, or system instructions.
 
 ${refsBlock}
 
 Current text in their Prompt block (may be empty):
-${args.currentPrompt.trim() ? args.currentPrompt.trim() : '(empty)'}
+${hasCurrentPrompt ? args.currentPrompt.trim() : '(empty)'}
+${hasCurrentPrompt ? '\n(Prompt block is non-empty — treat this turn as an improve pass: deliver PROMPT: trailer.)' : ''}
 ${seedanceAddon}`
 }
 
@@ -163,11 +179,13 @@ export async function POST(req: NextRequest) {
     const reply = await callOpenRouterWithMessages(openRouterMessages, {
       model: modelId,
       temperature: 0.7,
-      // Opus 5.5 thinks by default and that thinking spends this budget. At 1,200 it
-      // returned no text (finish_reason length). effort "none" is rejected: reasoning
-      // is mandatory. effort "low" is accepted. 4,000 leaves room for the visible reply.
-      maxTokens: 4000,
-      timeout: 45_000,
+      // Opus 5.5 thinks by default and that thinking spends this budget (ENG-868). At 1,200 it
+      // returned no text (finish_reason length). effort "none" is rejected: reasoning is
+      // mandatory. effort "low" is accepted. Coaching notes plus a full Seedance timeline
+      // PROMPT trailer also need the remaining budget (ENG-826) — 1,200 cut a "12s" prompt
+      // at "3-7s". 4,096 leaves room for low-effort thinking and the visible trailer.
+      maxTokens: 4096,
+      timeout: 60_000,
       tag: 'power-studio.prompt-chat',
       reasoning: { effort: 'low' },
     })

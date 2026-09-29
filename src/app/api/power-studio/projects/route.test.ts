@@ -51,6 +51,22 @@ describe('/api/power-studio/projects', () => {
           id: '11111111-1111-4111-8111-111111111111',
           name: 'Demo',
           template_id: null,
+          graph_state: {
+            version: 1,
+            nodes: [
+              {
+                id: 'imageGen-1',
+                type: 'power',
+                position: { x: 0, y: 0 },
+                data: {
+                  kind: 'imageGen',
+                  previewUrl: 'https://cdn/demo.png',
+                  outputVersions: [{ generationId: 'g1', url: 'https://cdn/demo.png' }],
+                },
+              },
+            ],
+            edges: [],
+          },
           created_at: '2026-09-26T00:00:00Z',
           updated_at: '2026-09-26T01:00:00Z',
         },
@@ -64,6 +80,9 @@ describe('/api/power-studio/projects', () => {
     expect(res.status).toBe(200)
     expect(mocks.from).toHaveBeenCalledWith('power_studio_projects')
     expect(mocks.query.eq).toHaveBeenCalledWith('publisher_id', 'pub-1')
+    expect(mocks.query.select).toHaveBeenCalledWith(
+      'id, name, template_id, graph_state, created_at, updated_at',
+    )
     expect(body.projects).toEqual([
       {
         id: '11111111-1111-4111-8111-111111111111',
@@ -71,6 +90,22 @@ describe('/api/power-studio/projects', () => {
         templateId: null,
         createdAt: '2026-09-26T00:00:00Z',
         updatedAt: '2026-09-26T01:00:00Z',
+        preview: {
+          nodes: [
+            {
+              id: 'imageGen-1',
+              kind: 'imageGen',
+              label: 'Cube',
+              x: 0,
+              y: 0,
+              previewUrl: 'https://cdn/demo.png',
+              previewKind: 'image',
+            },
+          ],
+          edges: [],
+          cubeCount: 1,
+        },
+        coverUrls: ['https://cdn/demo.png'],
       },
     ])
   })

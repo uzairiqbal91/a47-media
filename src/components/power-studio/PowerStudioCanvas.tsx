@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -62,6 +63,8 @@ import {
   isValidPowerConnection,
   NODE_OUTPUT_KIND,
   POWER_NODE_KIND_LABEL,
+  prependOutputRun,
+  selectOutputRunPatch,
   type PowerNodeData,
   type PowerNodeKind,
   type PowerNodeOptionValue,
@@ -89,6 +92,7 @@ import {
 import {
   resolveVideoRunRequest,
   runVideoGeneration,
+  pollVideoGenerationIds,
   bridgeSeedanceImageReferences,
   readVideoDurationSecFromFile,
   readVideoDurationSecFromUrl,
@@ -101,7 +105,9 @@ import { persistablePreviewUrl } from '@/lib/power-studio/graph-state'
 import { uploadVideoReferenceFile } from '@/components/ai-videos/VideoReferenceUploader'
 import { resolvePromptChatTarget } from '@/lib/power-studio/prompt-chat'
 import { PowerStudioPromptChat } from './PowerStudioPromptChat'
+import { downloadFile } from '@/components/ai-videos/utils'
 import { ProviderMark } from '@/components/shared/ProviderMark'
+import { Download, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 export type { PowerStudioNode }
@@ -195,22 +201,262 @@ function optionChips(data: PowerNodeData): string | null {
   return parts.length ? parts.join(' · ') : null
 }
 
-function MediaWell({ kind, url }: { kind: 'image' | 'video'; url: string | null }) {
+function filenameForMedia(kind: 'image' | 'video', url: string, id: string): string {
+  const path = (url.split('?')[0] ?? url).split('#')[0] ?? url
+  const extMatch = path.match(/\.([a-zA-Z0-9]{2,5})$/)
+  const ext = extMatch?.[1]?.toLowerCase()
+  const allowed = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'mp4', 'mov', 'webm'])
+  const fallback = kind === 'video' ? 'mp4' : 'png'
+  const safeExt = ext && allowed.has(ext) ? ext : fallback
+  const slug = id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 8) || 'media'
+  return `power-studio-${slug}.${safeExt}`
+}
+
+function MediaDownloadButton({
+  kind,
+  url,
+  id,
+}: {
+  kind: 'image' | 'video'
+  url: string
+  id: string
+}) {
+  const [busy, setBusy] = useState(false)
+
+  return (
+    <button
+      type="button"
+      aria-label={kind === 'video' ? 'Download video' : 'Download image'}
+      title="Download"
+      disabled={busy}
+      className="nodrag nopan absolute right-1 top-1 z-10 flex h-6 w-6 items-center justify-center rounded bg-black/60 text-white hover:bg-black/80 disabled:opacity-60"
+      onClick={event => {
+        event.stopPropagation()
+        event.preventDefault()
+        if (busy) return
+        setBusy(true)
+        void downloadFile(url, filenameForMedia(kind, url, id)).finally(() => setBusy(false))
+      }}
+    >
+      {busy ? (
+        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+      ) : (
+        <Download className="h-3 w-3" aria-hidden="true" />
+      )}
+    </button>
+  )
+}
+
+function MediaWell({
+  kind,
+  url,
+  versions = [],
+  layout = 'row',
+  onLayoutChange,
+  runs = [],
+  activeRunId = null,
+  onSelectRun,
+}: {
+  kind: 'image' | 'video'
+  url: string | null
+  versions?: Array<{ generationId: string; url: string }>
+  layout?: 'row' | 'square'
+  onLayoutChange?: (layout: 'row' | 'square') => void
+  runs?: Array<{ id: string; at: string; versions: Array<{ generationId: string; url: string }> }>
+  activeRunId?: string | null
+  onSelectRun?: (runId: string) => void
+}) {
+  const runPickId = useId()
+  const items =
+    versions.length > 0
+      ? versions
+      : url
+        ? [{ generationId: 'preview', url }]
+        : []
+
+  const multi = items.length > 1
+  // row (1×2) = stack full-width previews (cube grows downward, same ratio as 1 video).
+  // square (2×2) = side-by-side / grid.
+  const stacked = multi && layout === 'row'
+  const gridClass = !multi ? 'grid-cols-1' : stacked ? 'grid-cols-1' : 'grid-cols-2'
+  const mediaMaxH =
+    kind === 'image'
+      ? multi && !stacked
+        ? 'max-h-44'
+        : 'max-h-[28rem]'
+      : multi && !stacked
+        ? 'max-h-52'
+        : 'max-h-72'
+
+  const activeIndex = Math.max(
+    0,
+    runs.findIndex(run => run.id === activeRunId),
+  )
+  const hasRunHistory = Boolean(onSelectRun && runs.length > 1)
+  const showToolbar = hasRunHistory || (multi && onLayoutChange)
+
   return (
     <div
       data-media-well={kind}
+      data-media-layout={multi ? layout : 'single'}
       aria-label={kind === 'video' ? 'Video output' : 'Image'}
       className="mt-2 overflow-hidden rounded-md bg-muted"
     >
-      {url && kind === 'image' ? (
-        // eslint-disable-next-line @next/next/no-img-element -- canvas preview, including local blob uploads
-        <img src={url} alt="" className="mx-auto block max-h-[28rem] w-full object-contain" />
-      ) : url && kind === 'video' ? (
-        <video
-          src={url}
-          controls
-          className="nodrag nopan nowheel mx-auto block max-h-72 w-full bg-black object-contain"
-        />
+      {showToolbar ? (
+        <div className="nodrag nopan flex flex-wrap items-center justify-end gap-1 border-b border-border/50 bg-background/70 px-2 py-1">
+          {hasRunHistory ? (
+            <div
+              className="mr-auto flex items-center gap-0.5"
+              role="group"
+              aria-label="Previous runs on this cube"
+            >
+              <button
+                type="button"
+                aria-label="Newer run"
+                title="Newer run"
+                disabled={activeIndex <= 0}
+                className="rounded px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-muted disabled:opacity-30"
+                onClick={event => {
+                  event.stopPropagation()
+                  const newer = runs[activeIndex - 1]
+                  if (newer) onSelectRun?.(newer.id)
+                }}
+              >
+                ‹
+              </button>
+              <span className="min-w-[4.5rem] text-center text-[10px] tabular-nums text-muted-foreground">
+                Run {activeIndex + 1} of {runs.length}
+                {activeIndex === 0 ? ' · latest' : ''}
+              </span>
+              <button
+                type="button"
+                aria-label="Older run"
+                title="Older run"
+                disabled={activeIndex >= runs.length - 1}
+                className="rounded px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-muted disabled:opacity-30"
+                onClick={event => {
+                  event.stopPropagation()
+                  const older = runs[activeIndex + 1]
+                  if (older) onSelectRun?.(older.id)
+                }}
+              >
+                ›
+              </button>
+              <label className="sr-only" htmlFor={runPickId}>
+                Jump to run
+              </label>
+              <select
+                id={runPickId}
+                aria-label="Jump to run"
+                className="max-w-[7.5rem] truncate rounded border border-border bg-background px-1 py-0.5 text-[10px] text-foreground"
+                value={activeRunId ?? runs[0]?.id ?? ''}
+                onClick={event => event.stopPropagation()}
+                onChange={event => {
+                  event.stopPropagation()
+                  onSelectRun?.(event.target.value)
+                }}
+              >
+                {runs.map((run, index) => {
+                  const when = (() => {
+                    const t = Date.parse(run.at)
+                    if (!Number.isFinite(t)) return `Run ${index + 1}`
+                    return new Date(t).toLocaleString(undefined, {
+                      month: 'short',
+                      day: 'numeric',
+                      hour: 'numeric',
+                      minute: '2-digit',
+                    })
+                  })()
+                  const n = run.versions.length
+                  return (
+                    <option key={run.id} value={run.id}>
+                      {index === 0 ? 'Latest' : when} · {n} clip{n === 1 ? '' : 's'}
+                    </option>
+                  )
+                })}
+              </select>
+            </div>
+          ) : (
+            <span className="mr-auto text-[10px] text-muted-foreground">
+              {items.length} version{items.length === 1 ? '' : 's'}
+            </span>
+          )}
+          {multi && onLayoutChange ? (
+            <>
+              {!hasRunHistory ? null : (
+                <span className="text-[10px] text-muted-foreground">
+                  {items.length} ver.
+                </span>
+              )}
+              <button
+                type="button"
+                aria-label="Show versions stacked"
+                aria-pressed={layout === 'row'}
+                title="Stack — each clip full width like a single Run"
+                className={cn(
+                  'rounded px-1.5 py-0.5 text-[10px] font-medium',
+                  layout === 'row' ? 'bg-primary/15 text-foreground' : 'text-muted-foreground hover:bg-muted',
+                )}
+                onClick={event => {
+                  event.stopPropagation()
+                  onLayoutChange('row')
+                }}
+              >
+                1×2
+              </button>
+              <button
+                type="button"
+                aria-label="Show versions in a square grid"
+                aria-pressed={layout === 'square'}
+                title="Side by side"
+                className={cn(
+                  'rounded px-1.5 py-0.5 text-[10px] font-medium',
+                  layout === 'square' ? 'bg-primary/15 text-foreground' : 'text-muted-foreground hover:bg-muted',
+                )}
+                onClick={event => {
+                  event.stopPropagation()
+                  onLayoutChange('square')
+                }}
+              >
+                2×2
+              </button>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+      {items.length > 0 ? (
+        <div className={cn('grid gap-2 p-1', gridClass)}>
+          {items.map((item, index) => (
+            <div
+              key={`${item.generationId}-${index}`}
+              className="relative min-w-0 overflow-hidden rounded-sm bg-black/80"
+            >
+              {multi ? (
+                <span className="absolute left-1 top-1 z-10 rounded bg-black/60 px-1 text-[9px] font-medium text-white">
+                  {index + 1}
+                </span>
+              ) : null}
+              <MediaDownloadButton kind={kind} url={item.url} id={item.generationId} />
+              {kind === 'image' ? (
+                // eslint-disable-next-line @next/next/no-img-element -- canvas preview, including local blob uploads
+                <img
+                  src={item.url}
+                  alt=""
+                  className={cn('mx-auto block w-full object-contain', mediaMaxH)}
+                />
+              ) : (
+                <video
+                  src={item.url}
+                  controls
+                  className={cn(
+                    'nodrag nopan nowheel mx-auto block w-full bg-black object-contain',
+                    mediaMaxH,
+                  )}
+                />
+              )}
+            </div>
+          ))}
+        </div>
       ) : (
         <div className="aspect-square min-h-48 w-full" />
       )}
@@ -274,8 +520,11 @@ function UploadImageWell({
       }}
     >
       {url ? (
-        // eslint-disable-next-line @next/next/no-img-element -- canvas preview, including local blob uploads
-        <img src={url} alt="" className="mx-auto block max-h-[28rem] w-full object-contain" />
+        <div className="relative">
+          {/* eslint-disable-next-line @next/next/no-img-element -- canvas preview, including local blob uploads */}
+          <img src={url} alt="" className="mx-auto block max-h-[28rem] w-full object-contain" />
+          <MediaDownloadButton kind="image" url={url} id="upload" />
+        </div>
       ) : (
         <button
           type="button"
@@ -370,11 +619,14 @@ function UploadVideoWell({
       }}
     >
       {url ? (
-        <video
-          src={url}
-          controls
-          className="nodrag nopan nowheel mx-auto block max-h-72 w-full bg-black object-contain"
-        />
+        <div className="relative">
+          <video
+            src={url}
+            controls
+            className="nodrag nopan nowheel mx-auto block max-h-72 w-full bg-black object-contain"
+          />
+          <MediaDownloadButton kind="video" url={url} id="upload" />
+        </div>
       ) : (
         <button
           type="button"
@@ -642,7 +894,27 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
             onFile={file => void applyLocalMediaFile(file)}
           />
         ) : mediaKind ? (
-          <MediaWell kind={mediaKind} url={data.previewUrl} />
+          <MediaWell
+            kind={mediaKind}
+            url={data.previewUrl}
+            versions={data.outputVersions}
+            layout={data.outputLayout}
+            runs={data.outputRuns}
+            activeRunId={data.activeOutputRunId}
+            onLayoutChange={
+              data.kind === 'videoGen' || data.kind === 'imageGen'
+                ? next => patchNode(id, { outputLayout: next })
+                : undefined
+            }
+            onSelectRun={
+              data.kind === 'videoGen' || data.kind === 'imageGen'
+                ? runId => {
+                    const next = selectOutputRunPatch(data.outputRuns, runId)
+                    if (next) patchNode(id, next)
+                  }
+                : undefined
+            }
+          />
         ) : null}
         {showRunModel ? (
           <div className="mt-2 flex items-center justify-between gap-2">
@@ -775,6 +1047,40 @@ function VideoOptionFields({
           )
         }
         if (spec.type === 'range' && typeof spec.min === 'number' && typeof spec.max === 'number') {
+          const step = spec.step ?? 1
+          const current =
+            typeof value === 'number' ? value : Number(spec.default ?? spec.min)
+          // Videos quantity is only 1–2 — buttons beat a tiny slider.
+          if (key === 'quantity') {
+            const choices: number[] = []
+            for (let n = spec.min; n <= spec.max + 1e-9; n += step) {
+              choices.push(Math.round(n * 1000) / 1000)
+            }
+            return (
+              <div key={key} className="grid gap-1 text-sm">
+                <span className="text-muted-foreground">{spec.label}</span>
+                <div role="group" aria-label={spec.label} className="flex gap-1.5">
+                  {choices.map(n => (
+                    <button
+                      key={n}
+                      type="button"
+                      aria-pressed={current === n}
+                      className={cn(
+                        'flex-1 rounded-md border px-2 py-1.5 text-sm font-medium transition-colors',
+                        current === n
+                          ? 'border-primary bg-primary/15 text-foreground'
+                          : 'border-border bg-background text-muted-foreground hover:bg-muted',
+                      )}
+                      onClick={() => onChange(key, n)}
+                    >
+                      {n}
+                      {spec.suffix ?? ''}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )
+          }
           return (
             <label key={key} className="grid gap-1 text-sm">
               <span className="text-muted-foreground">
@@ -786,8 +1092,8 @@ function VideoOptionFields({
                 aria-label={spec.label}
                 min={spec.min}
                 max={spec.max}
-                step={spec.step ?? 1}
-                value={typeof value === 'number' ? value : Number(spec.default ?? spec.min)}
+                step={step}
+                value={current}
                 onChange={event => onChange(key, Number(event.target.value))}
               />
             </label>
@@ -1271,6 +1577,7 @@ export function PowerStudioCanvas({
     flow: { x: number; y: number }
   } | null>(null)
   const clipboardRef = useRef<PowerStudioClipboard | null>(null)
+  const videoRunLockRef = useRef(new Set<string>())
   const flowApiRef = useRef<{
     screenToFlowPosition: (p: { x: number; y: number }) => { x: number; y: number }
   } | null>(null)
@@ -1551,10 +1858,15 @@ export function PowerStudioCanvas({
         toast.error(result.message)
         return
       }
+      const versions = [{ generationId: result.generationId, url: result.imageUrl }]
+      const { runs, activeRunId } = prependOutputRun(target.data.outputRuns ?? [], versions)
       patchNode(nodeId, {
         status: 'done',
         previewUrl: result.imageUrl,
         generationId: result.generationId,
+        outputVersions: versions,
+        outputRuns: runs,
+        activeOutputRunId: activeRunId,
       })
       toast.success('Image ready')
     },
@@ -1565,13 +1877,21 @@ export function PowerStudioCanvas({
     async (nodeId: string) => {
       const target = nodes.find(node => node.id === nodeId)
       if (!target || target.data.kind !== 'videoGen') return
-      if (target.data.status === 'running') return
+      if (target.data.status === 'running' || videoRunLockRef.current.has(nodeId)) return
+      videoRunLockRef.current.add(nodeId)
 
+      // Lock the cube immediately so bridge/duration prep cannot be double-clicked into
+      // multiple charged Runs.
+      patchNode(nodeId, { status: 'running' })
+
+      try {
       // Seedance needs durationSec on every reference_video. Older uploads may lack it —
       // probe the stored URL and patch the source cube before resolve.
-      let workingNodes = nodes
+      let workingNodes = nodes.map(node =>
+        node.id === nodeId ? { ...node, data: { ...node.data, status: 'running' as const } } : node,
+      )
       const durationPatches = new Map<string, number>()
-      for (const source of wiredMediaSources(nodeId, nodes, edges, 'video')) {
+      for (const source of wiredMediaSources(nodeId, workingNodes, edges, 'video')) {
         if (source.durationSec != null) continue
         if (source.url.startsWith('blob:')) continue
         const measured = await readVideoDurationSecFromUrl(source.url)
@@ -1580,7 +1900,7 @@ export function PowerStudioCanvas({
         patchNode(source.sourceId, { durationSec: measured })
       }
       if (durationPatches.size > 0) {
-        workingNodes = nodes.map(node => {
+        workingNodes = workingNodes.map(node => {
           const next = durationPatches.get(node.id)
           if (next == null) return node
           return { ...node, data: { ...node.data, durationSec: next } }
@@ -1589,6 +1909,7 @@ export function PowerStudioCanvas({
 
       const resolved = resolveVideoRunRequest(nodeId, workingNodes, edges)
       if (!resolved.ok) {
+        patchNode(nodeId, { status: 'idle' })
         toast.error(videoRunErrorMessage(resolved.error))
         return
       }
@@ -1596,26 +1917,108 @@ export function PowerStudioCanvas({
       const imageSources = wiredMediaSources(nodeId, workingNodes, edges, 'image')
       const bridged = await bridgeSeedanceImageReferences(resolved.request, imageSources)
       if (!bridged.ok) {
+        patchNode(nodeId, { status: 'idle' })
         toast.error(bridged.message)
         return
       }
 
-      patchNode(nodeId, { status: 'running' })
-      const result = await runVideoGeneration(bridged.request)
+      const result = await runVideoGeneration(bridged.request, {
+        onStarted: generationIds => {
+          // Persist job ids before polling so a refresh can resume / attach finished clips.
+          patchNode(nodeId, {
+            status: 'running',
+            pendingGenerationIds: generationIds,
+          })
+        },
+      })
       if (!result.ok) {
-        patchNode(nodeId, { status: 'error' })
+        patchNode(nodeId, {
+          status: target.data.outputVersions.length > 0 ? 'done' : 'error',
+          pendingGenerationIds: [],
+        })
         toast.error(result.message)
         return
       }
+      const versions = result.versions
+      const layout =
+        versions.length > 2 ? 'square' : versions.length === 2 ? 'row' : target.data.outputLayout
+      const { runs, activeRunId } = prependOutputRun(target.data.outputRuns ?? [], versions)
       patchNode(nodeId, {
         status: 'done',
-        previewUrl: result.videoUrl,
-        generationId: result.generationId,
+        previewUrl: versions[0]?.url ?? result.videoUrl,
+        generationId: versions[0]?.generationId ?? result.generationId,
+        outputVersions: versions,
+        outputLayout: layout,
+        outputRuns: runs,
+        activeOutputRunId: activeRunId,
+        pendingGenerationIds: [],
       })
-      toast.success(bridged.request.draftPreview ? '480p draft ready' : 'Video ready')
+      toast.success(
+        bridged.request.draftPreview
+          ? versions.length > 1
+            ? `${versions.length}× 480p drafts ready`
+            : '480p draft ready'
+          : versions.length > 1
+            ? `${versions.length} videos ready`
+            : 'Video ready',
+      )
+      } finally {
+        videoRunLockRef.current.delete(nodeId)
+      }
     },
     [edges, nodes, patchNode],
   )
+
+  /** After refresh: finish polling any job ids saved in pendingGenerationIds. */
+  const resumePendingKeysRef = useRef(new Set<string>())
+  useEffect(() => {
+    for (const node of nodes) {
+      if (node.data.kind !== 'videoGen') continue
+      if (node.data.status !== 'running') continue
+      const pending = (node.data.pendingGenerationIds ?? []).filter(Boolean)
+      if (pending.length === 0) continue
+      const key = `${node.id}:${pending.join(',')}`
+      if (resumePendingKeysRef.current.has(key)) continue
+      if (videoRunLockRef.current.has(node.id)) continue
+      resumePendingKeysRef.current.add(key)
+      videoRunLockRef.current.add(node.id)
+      const nodeId = node.id
+      const priorRuns = node.data.outputRuns ?? []
+      const priorLayout = node.data.outputLayout
+      void (async () => {
+        try {
+          const result = await pollVideoGenerationIds(pending)
+          if (!result.ok) {
+            patchNode(nodeId, {
+              status: priorRuns.length > 0 || (node.data.outputVersions?.length ?? 0) > 0 ? 'done' : 'error',
+              pendingGenerationIds: [],
+            })
+            toast.error(result.message)
+            return
+          }
+          const versions = result.versions
+          const layout =
+            versions.length > 2 ? 'square' : versions.length === 2 ? 'row' : priorLayout
+          const { runs, activeRunId } = prependOutputRun(priorRuns, versions)
+          patchNode(nodeId, {
+            status: 'done',
+            previewUrl: versions[0]?.url ?? result.videoUrl,
+            generationId: versions[0]?.generationId ?? result.generationId,
+            outputVersions: versions,
+            outputLayout: layout,
+            outputRuns: runs,
+            activeOutputRunId: activeRunId,
+            pendingGenerationIds: [],
+          })
+          toast.success(
+            versions.length > 1 ? `${versions.length} videos ready` : 'Video ready',
+          )
+        } finally {
+          videoRunLockRef.current.delete(nodeId)
+        }
+      })()
+    }
+  }, [nodes, patchNode])
 
   const copySelectedRef = useRef(copySelected)
   copySelectedRef.current = copySelected

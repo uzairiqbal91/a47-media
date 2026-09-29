@@ -1,9 +1,14 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { Plus } from 'lucide-react'
+import { timeAgo } from '@/components/ai-videos/utils'
 import { cn } from '@/lib/utils'
+import type {
+  ProjectPreviewEdge,
+  ProjectPreviewNode,
+} from '@/lib/power-studio/project-list-insights'
 
 const SHOWCASES = [
   {
@@ -61,6 +66,149 @@ type ProjectListItem = {
   templateId: string | null
   createdAt: string
   updatedAt: string
+  preview: {
+    nodes: ProjectPreviewNode[]
+    edges: ProjectPreviewEdge[]
+    cubeCount: number
+  }
+  coverUrls: string[]
+}
+
+/** Approximate on-canvas cube size so the miniature matches the real board. */
+const NODE_W = 220
+const NODE_H = 140
+const PAD = 48
+
+function CanvasMiniature({
+  nodes,
+  edges,
+  cubeCount,
+}: {
+  nodes: ProjectPreviewNode[]
+  edges: ProjectPreviewEdge[]
+  cubeCount: number
+}) {
+  const layout = useMemo(() => {
+    if (nodes.length === 0) return null
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    for (const node of nodes) {
+      minX = Math.min(minX, node.x)
+      minY = Math.min(minY, node.y)
+      maxX = Math.max(maxX, node.x + NODE_W)
+      maxY = Math.max(maxY, node.y + NODE_H)
+    }
+    const width = Math.max(maxX - minX + PAD * 2, 320)
+    const height = Math.max(maxY - minY + PAD * 2, 220)
+    const byId = new Map(nodes.map(node => [node.id, node]))
+    return { minX, minY, width, height, byId }
+  }, [nodes])
+
+  if (!layout || nodes.length === 0) {
+    return (
+      <div
+        aria-hidden
+        className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[radial-gradient(circle_at_1px_1px,hsl(var(--border))_1px,transparent_0)] bg-[length:12px_12px]"
+      >
+        <span className="rounded-md border border-dashed border-border bg-background/80 px-2 py-1 text-[11px] text-muted-foreground">
+          {cubeCount === 0 ? 'Empty canvas' : `${cubeCount} cubes`}
+        </span>
+      </div>
+    )
+  }
+
+  const { minX, minY, width, height, byId } = layout
+
+  return (
+    <div
+      aria-hidden
+      className="relative h-full w-full overflow-hidden bg-[radial-gradient(circle_at_1px_1px,hsl(var(--border))_1px,transparent_0)] bg-[length:14px_14px]"
+    >
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="absolute inset-0 h-full w-full"
+        preserveAspectRatio="xMidYMid meet"
+      >
+        {edges.map(edge => {
+          const source = byId.get(edge.source)
+          const target = byId.get(edge.target)
+          if (!source || !target) return null
+          const x1 = source.x - minX + PAD + NODE_W
+          const y1 = source.y - minY + PAD + NODE_H / 2
+          const x2 = target.x - minX + PAD
+          const y2 = target.y - minY + PAD + NODE_H / 2
+          const mid = (x1 + x2) / 2
+          return (
+            <path
+              key={edge.id}
+              d={`M ${x1} ${y1} C ${mid} ${y1}, ${mid} ${y2}, ${x2} ${y2}`}
+              fill="none"
+              stroke="hsl(var(--muted-foreground) / 0.45)"
+              strokeWidth={3}
+              strokeLinecap="round"
+            />
+          )
+        })}
+        {nodes.map(node => {
+          const x = node.x - minX + PAD
+          const y = node.y - minY + PAD
+          return (
+            <g key={node.id} transform={`translate(${x} ${y})`}>
+              <rect
+                width={NODE_W}
+                height={NODE_H}
+                rx={14}
+                fill="hsl(var(--background))"
+                stroke="hsl(var(--border))"
+                strokeWidth={2}
+              />
+              <text
+                x={12}
+                y={22}
+                className="fill-foreground"
+                style={{ fontSize: 16, fontWeight: 600 }}
+              >
+                {node.label.length > 18 ? `${node.label.slice(0, 17)}…` : node.label}
+              </text>
+              {node.previewUrl ? (
+                <foreignObject x={10} y={34} width={NODE_W - 20} height={NODE_H - 46}>
+                  <div className="h-full w-full overflow-hidden rounded-md bg-black/80">
+                    {node.previewKind === 'video' ? (
+                      <video
+                        src={node.previewUrl}
+                        muted
+                        playsInline
+                        preload="metadata"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      // eslint-disable-next-line @next/next/no-img-element -- signed CDN thumbs
+                      <img
+                        src={node.previewUrl}
+                        alt=""
+                        className="h-full w-full object-cover"
+                      />
+                    )}
+                  </div>
+                </foreignObject>
+              ) : (
+                <rect
+                  x={10}
+                  y={34}
+                  width={NODE_W - 20}
+                  height={NODE_H - 46}
+                  rx={8}
+                  fill="hsl(var(--muted))"
+                />
+              )}
+            </g>
+          )
+        })}
+      </svg>
+    </div>
+  )
 }
 
 export function PowerStudioLanding() {
@@ -86,7 +234,44 @@ export function PowerStudioLanding() {
       return
     }
     const body = (await res.json()) as { projects: ProjectListItem[] }
-    setProjects(body.projects)
+    const listed = body.projects.map(project => ({
+      ...project,
+      preview: project.preview ?? { nodes: [], edges: [], cubeCount: 0 },
+      coverUrls: Array.isArray(project.coverUrls) ? project.coverUrls : [],
+    }))
+    setProjects(listed)
+
+    const urls = [...new Set(listed.flatMap(project => project.coverUrls))].slice(0, 40)
+    if (urls.length === 0) return
+
+    try {
+      const resign = await fetch('/api/power-studio/resign-previews', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ urls }),
+      })
+      if (!resign.ok) return
+      const signed = (await resign.json()) as { urls?: Record<string, string> }
+      const map = signed.urls ?? {}
+      if (Object.keys(map).length === 0) return
+      setProjects(prev =>
+        prev
+          ? prev.map(project => ({
+              ...project,
+              coverUrls: project.coverUrls.map(url => map[url] ?? url),
+              preview: {
+                ...project.preview,
+                nodes: project.preview.nodes.map(node => ({
+                  ...node,
+                  previewUrl: node.previewUrl ? (map[node.previewUrl] ?? node.previewUrl) : null,
+                })),
+              },
+            }))
+          : prev,
+      )
+    } catch {
+      // Keep durable URLs if resign fails.
+    }
   }, [])
 
   useEffect(() => {
@@ -262,8 +447,9 @@ export function PowerStudioLanding() {
             {projects.map(project => {
               const busy = busyId === project.id
               const renaming = renamingId === project.id
+              const cubeCount = project.preview.cubeCount
               return (
-                <li key={project.id} className="flex flex-col gap-2">
+                <li key={project.id} className="group flex flex-col gap-2">
                   {renaming ? (
                     <form
                       className="flex flex-col gap-2 rounded-xl border border-border bg-card p-3"
@@ -307,27 +493,54 @@ export function PowerStudioLanding() {
                     <>
                       <a
                         href={`/dashboard/power-studio/${project.id}`}
-                        className="flex aspect-[4/3] flex-col justify-end rounded-xl border border-border bg-muted p-3 hover:bg-accent"
+                        className={cn(
+                          'block overflow-hidden rounded-xl border border-border bg-background',
+                          'transition-colors hover:border-foreground/25',
+                          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        )}
+                        aria-label={`Open project ${project.name}`}
                       >
-                        <span className="type-label-md line-clamp-2 text-foreground">{project.name}</span>
+                        <div className="aspect-[4/3] w-full overflow-hidden">
+                          <CanvasMiniature
+                            nodes={project.preview.nodes}
+                            edges={project.preview.edges}
+                            cubeCount={cubeCount}
+                          />
+                        </div>
                       </a>
-                      <div className="flex items-center gap-1 px-0.5">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          className="rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
-                          onClick={() => startRename(project)}
-                        >
-                          Rename
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          className="rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-destructive disabled:opacity-50"
-                          onClick={() => void deleteProject(project)}
-                        >
-                          Delete
-                        </button>
+                      <div className="flex min-w-0 items-start justify-between gap-2 px-0.5">
+                        <div className="min-w-0">
+                          <a
+                            href={`/dashboard/power-studio/${project.id}`}
+                            className="type-label-md block truncate text-foreground hover:underline"
+                          >
+                            {project.name}
+                          </a>
+                          <p className="mt-0.5 text-xs text-muted-foreground">
+                            Last edited {timeAgo(project.updatedAt)}
+                            {cubeCount > 0
+                              ? ` · ${cubeCount} cube${cubeCount === 1 ? '' : 's'}`
+                              : ''}
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            className="rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+                            onClick={() => startRename(project)}
+                          >
+                            Rename
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            className="rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-destructive disabled:opacity-50"
+                            onClick={() => void deleteProject(project)}
+                          >
+                            Delete
+                          </button>
+                        </div>
                       </div>
                     </>
                   )}

@@ -34,7 +34,7 @@ describe('normalizeVideoSubmission', () => {
     })
   })
 
-  it('forces a Seedance 2.5 preview to one 480p draft at the preview hold', () => {
+  it('forces a Seedance 2.5 preview to 480p draft pricing but keeps requested quantity', () => {
     const result = normalizeVideoSubmission({
       prompt: 'A bottle on a bathroom shelf',
       model: 'seedance-2-5',
@@ -43,10 +43,23 @@ describe('normalizeVideoSubmission', () => {
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.value.resolution).toBe('480p')
-    expect(result.value.quantity).toBe(1)
+    expect(result.value.quantity).toBe(2)
     expect(result.value.seedanceDraftRole).toBe('preview')
     expect(result.value.perVideoCost).toBe(calculateSeedance25ReservationCredits(5, 'without-reference-video', 0, '480p'))
+    expect(result.value.totalCost).toBe(result.value.perVideoCost * 2)
     expect(result.value.providerOptions).not.toHaveProperty('draft')
+  })
+
+  it('defaults Seedance 2.5 draft preview quantity to 1 when omitted', () => {
+    const result = normalizeVideoSubmission({
+      prompt: 'A bottle on a bathroom shelf',
+      model: 'seedance-2-5',
+      options: { duration: 5, resolution: '720p', ratio: '9:16' },
+    }, { pricingMode: 'manual', seedanceDraftPreview: true })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value.quantity).toBe(1)
+    expect(result.value.resolution).toBe('480p')
   })
 
   it('normalizes Seedance references and keeps runtime metadata out of stored options', () => {

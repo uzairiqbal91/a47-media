@@ -210,9 +210,9 @@ export function normalizeVideoSubmission(
       ? -1
       : Math.min(Math.max(Math.round(rawDuration), min), max)
   const maxQuantity = (modelConfig.options as Record<string, { max?: number }>).quantity?.max ?? 2
-  const quantity = seedanceDraftPreview
-    ? 1
-    : Math.min(Math.max(Number(options.quantity ?? 1), 1), maxQuantity)
+  // Draft Preview only forces 480p pricing/resolution — quantity still follows the request
+  // (Power Studio Videos 1–2, AI Videos Manual). Do not silently drop multi-draft Runs.
+  const quantity = Math.min(Math.max(Number(options.quantity ?? 1), 1), maxQuantity)
   const generateAudio = typeof options.generateAudio === 'boolean' ? options.generateAudio
     : typeof options.generate_audio === 'boolean' ? options.generate_audio
       : (getModelAudioDefault(model) ?? true)
