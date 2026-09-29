@@ -65,6 +65,7 @@ import {
 } from '@/lib/content/carousel-export-slide-issues'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { guidelineCheckNeverRan } from '@/lib/content/guideline-verdict'
+import { nameClaims, readClaimList, readOwnCopyClaims } from '@/lib/content/own-copy-claims'
 import { LayerDecompositionPanel } from '@/components/ai-images/LayerDecompositionPanel'
 import { CarouselSeedreamCanvaPanel } from './CarouselSeedreamCanvaPanel'
 import {
@@ -234,7 +235,7 @@ interface ContentDetail {
   reviewStatus: string
   rejectionReason: string | null
   content: unknown
-  carouselCopy: { slides?: DetailSlide[]; caption?: string; style_contract?: unknown } | null
+  carouselCopy: { slides?: DetailSlide[]; caption?: string; style_contract?: unknown; own_copy_claims?: unknown } | null
   /** ENG-526: `ai_reference` evidence arrives as the five-field SUMMARY — no `slides`, no
    *  `paletteStatus`. Anything reading this must narrow before touching either. */
   carouselQa: CarouselQaSnapshot | CarouselQaSummary | null
@@ -631,6 +632,7 @@ function DetailBody({
         photoCredits={detail.photoCredits ?? []}
         qaSnapshot={detail.carouselQa}
         styleContract={readCarouselStyleContract(detail.carouselCopy?.style_contract)}
+        ownCopyOffSlideClaims={readOwnCopyClaims(detail.carouselCopy)?.offSlides ?? []}
         renderVariants={detail.renderVariants ?? []}
         seedreamImageEdits={detail.seedreamImageEdits ?? []}
         renderRun={detail.renderRun ?? null}
@@ -1126,6 +1128,7 @@ function CarouselDetail({
   photoCredits = [],
   qaSnapshot,
   styleContract,
+  ownCopyOffSlideClaims = [],
   renderVariants,
   seedreamImageEdits,
   renderRun,
@@ -1139,6 +1142,8 @@ function CarouselDetail({
   photoCredits?: string[]
   qaSnapshot: CarouselQaSnapshot | CarouselQaSummary | null
   styleContract: CarouselStyleContract | null
+  /** ENG-893 — unsupported claims in the operator's draft that no slide carries (reworded or dropped). */
+  ownCopyOffSlideClaims?: string[]
   renderVariants: CarouselRenderVariant[]
   seedreamImageEdits: SeedreamSavedEdit[]
   renderRun: FeedRenderRunFacts | null
@@ -1686,6 +1691,12 @@ function CarouselDetail({
         <div className="space-y-4 border-t border-black/5 p-4">
       {styleContract && (
         <CarouselStyleContractNotice contract={styleContract} />
+      )}
+      {ownCopyOffSlideClaims.length > 0 && (
+        <p className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-[12px] font-medium text-amber-950">
+          The operator&apos;s draft says {nameClaims(ownCopyOffSlideClaims, 12)}, which no source backs. The slides reworded or dropped
+          {ownCopyOffSlideClaims.length === 1 ? ' it' : ' them'}; check before approving.
+        </p>
       )}
       <CarouselQaDetails qa={qa} slides={slides} retryingSlide={retryingSlide} onRetrySlide={retrySlide} />
       <div className="mx-auto max-w-[520px] space-y-6">
@@ -3425,9 +3436,8 @@ function CarouselCopyTrace({ slide }: { slide?: DetailSlide }) {
   const hasContract = typeof headline.max_words === 'number' || typeof body.max_words === 'number'
   // ENG-890 — the operator's own line kept as written, with a figure, name or date the research
   // does not contain: the reviewer checks it before approving.
-  const unsupportedClaims = Array.isArray(policy.operator_claim_unsupported)
-    ? policy.operator_claim_unsupported.filter((claim): claim is string => typeof claim === 'string').slice(0, 8)
-    : []
+  // ENG-893 — every flagged claim is named or counted; a long list is never cut off silently.
+  const unsupportedClaims = readClaimList(policy.operator_claim_unsupported)
   const notes = copyPolicyNotes(policy)
   if (!changed && !hasContract && unsupportedClaims.length === 0 && notes.length === 0) return null
 
@@ -3436,7 +3446,7 @@ function CarouselCopyTrace({ slide }: { slide?: DetailSlide }) {
       <summary className="cursor-pointer font-medium">Copy source and template capacity</summary>
       {unsupportedClaims.length > 0 && (
         <p className="mt-2 font-medium text-amber-700 dark:text-amber-400">
-          The operator&apos;s own line says {unsupportedClaims.join(', ')}, which the research does not mention. Check it before approving.
+          The operator&apos;s own line says {nameClaims(unsupportedClaims, 8)}, which the research does not mention. Check it before approving.
         </p>
       )}
       {notes.map((note) => (

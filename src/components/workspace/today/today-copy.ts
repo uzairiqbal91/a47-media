@@ -403,6 +403,8 @@ export const HELD_REASON_SENTENCES: Record<string, string> = {
     'Made, but held for you: the image tool would not draw one slide, so we used your template for it. Have a look before it goes out.',
   pictures_pending:
     'Made, but not posted: its pictures were still being made when its time came. Publish it once they are in.',
+  own_copy_claims_need_review:
+    'Made from your own copy, but held for you: some of its claims could not be backed by a source. Check the flagged slides and approve it.',
 }
 
 export function heldSentence(reason: string | null | undefined): string {

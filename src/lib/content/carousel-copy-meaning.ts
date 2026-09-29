@@ -143,6 +143,9 @@ const FUNCTION_WORDS = new Set([
   'off', 'down', 'again', 'still', 'now', 'just', 'more', 'most', 'less', 'first', 'new',
 ])
 
+/** ENG-893 — the same function-word list, for the own-copy subject and topic checks. */
+export const isFunctionWord = (word: string): boolean => FUNCTION_WORDS.has(word.toLocaleLowerCase())
+
 const AUXILIARIES = new Set([
   'is', 'are', 'was', 'were', 'be', 'been', 'being', 'am', 'has', 'have', 'had', 'will', 'would',
   'can', 'could', 'may', 'might', 'must', 'should', 'shall', 'do', 'does', 'did', "isn't", "aren't",
@@ -423,7 +426,7 @@ export function appearsUnquotedIn(passage: string, text: string): boolean {
   return normaliseForMatch(narration).includes(core)
 }
 
-const passageWords = (value: string): string[] => value
+export const passageWords = (value: string): string[] => value
   .toLocaleLowerCase()
   .replace(/[“”"«»‘’'`´]/g, '')
   .split(/[^\p{L}\p{N}%$£€]+/u)
@@ -465,6 +468,38 @@ function draftIndex(operatorCopy: string): DraftIndex {
 }
 
 /**
+ * The words of `text` (this file's passage tokenizer), each marked when it sits inside a run of at
+ * least `minRun` consecutive words `source` also has, and the longest such run. The ONE matcher for
+ * "these are the same words": a slide against the operator's draft, and (ENG-893) the draft against
+ * the operator's messages, or a message against the draft.
+ */
+export function wordsSharedWith(
+  text: string,
+  source: string,
+  minRun: number,
+): { words: string[]; shared: boolean[]; longest: number } {
+  const words = passageWords(text)
+  const index = draftIndex(source)
+  const shared = words.map(() => false)
+  let longest = 0
+  for (let start = 0; start < words.length; start++) {
+    let best = 0
+    for (const position of index.positions.get(words[start]) ?? []) {
+      let length = 0
+      while (
+        start + length < words.length
+        && position + length < index.words.length
+        && index.words[position + length] === words[start + length]
+      ) length++
+      best = Math.max(best, length)
+    }
+    longest = Math.max(longest, best)
+    if (best >= minRun) for (let at = start; at < start + best; at++) shared[at] = true
+  }
+  return { words, shared, longest }
+}
+
+/**
  * Review round 3, finding 2 — is this text the operator's own words? Yes when, matched word for word
  * against their draft (case, quotation marks, apostrophes and punctuation aside, never a substring of
  * a word), EITHER at least {@link OPERATOR_WORDS_RUN_MIN_WORDS} consecutive words come from it, OR at
@@ -474,25 +509,8 @@ function draftIndex(operatorCopy: string): DraftIndex {
  */
 export function isOperatorWordsText(text: string | undefined, operatorCopy: string | undefined): boolean {
   if (!text?.trim() || !operatorCopy?.trim()) return false
-  const words = passageWords(text)
+  const { words, shared: covered, longest } = wordsSharedWith(text, operatorCopy, OPERATOR_WORDS_PHRASE_MIN_WORDS)
   if (words.length === 0) return false
-  const draft = draftIndex(operatorCopy)
-  const covered = words.map(() => false)
-  let longest = 0
-  for (let start = 0; start < words.length; start++) {
-    let best = 0
-    for (const position of draft.positions.get(words[start]) ?? []) {
-      let length = 0
-      while (
-        start + length < words.length
-        && position + length < draft.words.length
-        && draft.words[position + length] === words[start + length]
-      ) length++
-      best = Math.max(best, length)
-    }
-    longest = Math.max(longest, best)
-    if (best >= OPERATOR_WORDS_PHRASE_MIN_WORDS) for (let index = start; index < start + best; index++) covered[index] = true
-  }
   const contentWords = words.filter((word, index) => covered[index] && !FUNCTION_WORDS.has(word)).length
   if (contentWords < OPERATOR_WORDS_MIN_CONTENT_WORDS) return false
   return longest >= OPERATOR_WORDS_RUN_MIN_WORDS
@@ -530,6 +548,13 @@ export function readOperatorWordFields(raw: unknown): OperatorWordsField[] {
 const MONTH = /^(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)$/i
 
 /**
+ * ENG-893 — a figure written as a word of scale ("employs hundreds of people", "two million
+ * customers") is as specific a claim as "300". A small spelled-out number ("three listed companies",
+ * "one of these companies") is left alone: it is how a story talks, not a statistic.
+ */
+const SCALE_WORD = /^(?:dozens|hundreds|thousands|millions|billions|hundred|thousand|million|billion|trillion)$/i
+
+/**
  * Review round 3, finding 5 — one spelling of a claim on BOTH sides (the draft's words and the
  * article's): case aside, every apostrophe the same, a possessive "'s" off, quotation marks gone. So
  * "Oiltek's" matches "Oiltek’s" and "Oiltek", and "I'm" matches "I’m".
@@ -545,13 +570,26 @@ function claimText(value: string): string {
 /** A draft word with its surrounding punctuation trimmed; its apostrophes stay inside it. */
 const claimToken = (word: string): string => word.replace(/^[^\p{L}\p{N}$£€]+|[^\p{L}\p{N}%]+$/gu, '')
 
+const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * ENG-893 — does the evidence (already `claimText`-spelled) contain this claim as a WHOLE token? Never
+ * inside a longer word or number: "3" is not in "2023" or "3.5", and "Bursa" is not in "Bursary".
+ */
+function evidenceHasClaim(evidence: string, claim: string): boolean {
+  const needle = claimText(claim)
+  if (!needle) return true
+  return new RegExp(`(?<![\\p{L}\\p{N}]|\\p{N}[.,])${escapeRegExp(needle)}(?![\\p{L}\\p{N}]|[.,]\\p{N})`, 'u').test(evidence)
+}
+
 /**
  * ENG-890 review, finding 12 (round 2, finding 6) — the specific claims (a figure, a name, a date)
  * the operator's DRAFT makes that the research article does not contain. Read from the draft itself,
  * never from rewritten slide text, and once per deck (round 3, finding 15). The deck keeps their
  * lines as written; each slide that carries one of these records `operator_claim_unsupported` so a
  * reviewer checks it. Only these three kinds of claim — a general sentence ("a local business that
- * survived the grind") is theirs to say, and "I'm" / "I've" are never a name.
+ * survived the grind") is theirs to say, and "I'm" / "I've" are never a name. A word of scale
+ * ("hundreds") counts as a figure (ENG-893).
  */
 export function operatorClaimsUnsupported(operatorCopy: string | undefined, article: string): string[] {
   if (!operatorCopy?.trim()) return []
@@ -563,15 +601,17 @@ export function operatorClaimsUnsupported(operatorCopy: string | undefined, arti
       const token = claimToken(word)
       if (!token) return
       const sentenceStart = index === 0 || /[.!?:—–-]$/.test(raw[index - 1])
-      const figure = /\d/.test(token)
+      const figure = /\d/.test(token) || SCALE_WORD.test(token)
       const date = MONTH.test(token) && /^\p{Lu}/u.test(token)
       const pronoun = /^i(?:['’`´]\p{L}+)?$/iu.test(token)
       const name = !sentenceStart && !pronoun && /^\p{Lu}/u.test(token) && token.length > 1
         && !FUNCTION_WORDS.has(token.toLocaleLowerCase())
-      if ((figure || date || name) && !haystack.includes(claimText(token)) && !claims.includes(token)) claims.push(token)
+      if ((figure || date || name) && !evidenceHasClaim(haystack, token) && !claims.includes(token)) claims.push(token)
     })
   }
-  return claims.slice(0, 12)
+  // ENG-893 — every claim, never the first twelve: a claim cut from this list is never flagged,
+  // never listed and never counted in the class. Bounded by the draft itself (6,000 characters).
+  return claims
 }
 
 /** The draft's unsupported claims that this slide's text actually carries (whole word, same spelling rule). */

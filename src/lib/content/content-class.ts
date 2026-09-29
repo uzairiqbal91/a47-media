@@ -9,6 +9,14 @@
  *  - `factual`             — research ran and produced verified sources. Gated: must carry them.
  *  - `factual_unverified`  — research ran but produced NO verified sources. A BLOCK state, never
  *                            creative (AE6) — this is the case the whole feature exists to catch.
+ *  - `own_copy`            — ENG-893: the brand's own copy (an operator's storytelling / opinion
+ *                            draft), grounded on a server-created `operator_copy` article. Cites the
+ *                            supporting sources research found; needs none when it found none.
+ *  - `own_copy_unsupported` — the same, but the draft makes a specific claim (a figure, a name, a
+ *                            date, a scale word) no found source supports. Never removed from the
+ *                            piece; the claim is flagged per slide, and the piece is never
+ *                            plan-approved or published by an unattended routine until a human
+ *                            approves it.
  *
  * The class is written at every `content_outputs` insert site (the automation pipeline funnel + the
  * two agent media-bridge sites) and read at every publish/gate select. A NULL class on a row created
@@ -18,7 +26,27 @@
 import { isSocialHost } from '@/lib/net/social-hosts'
 import { isVideoSourceClass } from '@/lib/content/sources'
 
-export type ContentClass = 'creative' | 'factual' | 'factual_unverified'
+export const CONTENT_CLASSES = [
+  'creative',
+  'factual',
+  'factual_unverified',
+  'own_copy',
+  'own_copy_unsupported',
+] as const
+
+export type ContentClass = (typeof CONTENT_CLASSES)[number]
+
+/** A stored class, or null for anything else — a reader must never widen an unknown string. */
+export function isContentClass(value: unknown): value is ContentClass {
+  return typeof value === 'string' && (CONTENT_CLASSES as readonly string[]).includes(value)
+}
+
+/**
+ * ENG-893 — `news.source_type` of the grounding article the server creates for an own-copy carousel.
+ * `news` has no client write policy, so only server code can mint a row of this type; the class
+ * below is derived from it, never from a request field or `runs.metadata`.
+ */
+export const OPERATOR_COPY_SOURCE_TYPE = 'operator_copy'
 
 /**
  * `news.source_type` values where a per-run research step was EXPECTED to produce sources (the user
@@ -74,7 +102,21 @@ export function derivePipelineContentClass(
    * land together.
    */
   hasNonSocialSource?: boolean,
+  /**
+   * ENG-893 — for a run grounded on an `operator_copy` article: how many specific claims in the
+   * operator's draft no found source supports. Omitted means "not counted", which reads as needing
+   * review — never as clean.
+   */
+  ownCopy?: { unsupportedClaims: number },
 ): ContentClass {
+  // ENG-893 — the brand's own copy is never `factual` (its claims are flagged for a reviewer, not
+  // judged against the sources) and never `creative` (a flagged claim must reach a human).
+  if (sourceType === OPERATOR_COPY_SOURCE_TYPE) {
+    const counted = typeof ownCopy?.unsupportedClaims === 'number' && Number.isFinite(ownCopy.unsupportedClaims)
+    // A supporting set that is only social posts supports nothing — review, as for a flagged claim.
+    const socialOnlySupport = hasSources && hasNonSocialSource === false
+    return counted && ownCopy!.unsupportedClaims === 0 && !socialOnlySupport ? 'own_copy' : 'own_copy_unsupported'
+  }
   // A social-only cited set BLOCKS. Never `creative` — the sources exist, they are just all posts,
   // and dropping to creative would publish it ungated, which is the fail-open direction.
   if (hasSources && hasNonSocialSource === false) return 'factual_unverified'

@@ -87,6 +87,28 @@ describe('derivePipelineContentClass', () => {
   })
 })
 
+describe('ENG-893 — the brand\'s own copy (an operator_copy grounding article)', () => {
+  it('is own_copy only when every specific claim in the draft was counted AND supported', () => {
+    expect(derivePipelineContentClass('operator_copy', false, false, { unsupportedClaims: 0 })).toBe('own_copy')
+    expect(derivePipelineContentClass('operator_copy', true, true, { unsupportedClaims: 0 })).toBe('own_copy')
+  })
+
+  it('a flagged claim, an uncounted draft, or social-only support needs a reviewer — never factual, never creative', () => {
+    expect(derivePipelineContentClass('operator_copy', false, false, { unsupportedClaims: 3 })).toBe('own_copy_unsupported')
+    expect(derivePipelineContentClass('operator_copy', false)).toBe('own_copy_unsupported')
+    expect(derivePipelineContentClass('operator_copy', true, false, { unsupportedClaims: 0 })).toBe('own_copy_unsupported')
+    for (const hasSources of [true, false]) {
+      expect(derivePipelineContentClass('operator_copy', hasSources, true)).not.toBe('factual')
+      expect(derivePipelineContentClass('operator_copy', hasSources, true)).not.toBe('creative')
+    }
+  })
+
+  it('a claim count on any OTHER article changes nothing', () => {
+    expect(derivePipelineContentClass('user_topic', false, undefined, { unsupportedClaims: 0 })).toBe('factual_unverified')
+    expect(derivePipelineContentClass('editorial', false, undefined, { unsupportedClaims: 0 })).toBe('creative')
+  })
+})
+
 // ─── 2. Agent media path: class from U10's server-side per-turn research outcome ───
 
 describe('ENG-176 U8 — a social-only cited set cannot publish as verified fact', () => {

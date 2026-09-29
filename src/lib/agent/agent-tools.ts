@@ -81,7 +81,14 @@ import {
 import { articleHasSources, normalizeSources, type Source } from '@/lib/content/sources'
 import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
 import type { ResearchPosture } from '@/lib/lens/writer-constraints'
-import { deriveMediaContentClass, type ContentClass } from '@/lib/content/content-class'
+import {
+  derivePipelineContentClass,
+  deriveMediaContentClass,
+  hasNonSocialSource,
+  OPERATOR_COPY_SOURCE_TYPE,
+  type ContentClass,
+} from '@/lib/content/content-class'
+import { ARTICLE_POOL_SOURCE_FILTER, isArticlePoolRow } from '@/lib/content/article-pool'
 import { lengthOverrideFields } from './length-override-notice'
 import { coverPictureFields } from './cover-picture-notice'
 import { articlePicturesRefusal } from '@/lib/content/article-pictures-state'
@@ -95,6 +102,15 @@ import {
   type ArticleIdRescue,
   type ArticleIdRescueAudit,
 } from './article-id-rescue'
+import {
+  decideOwnCopy,
+  ownCopyApprovalRefusal,
+  ownCopyFallbackRefusal,
+  ownCopyRefusalHint,
+  ownCopyUnresolvedRefusal,
+  persistOwnCopyArticle,
+} from './own-copy-grounding'
+import { ownCopyResultFields, ownCopyUnsupportedClaims, readOwnCopyArticle } from '@/lib/content/own-copy'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { recordPublishRefusal } from '@/lib/content/publish-refusals'
@@ -222,11 +238,44 @@ export interface TurnResearchState {
    * written before this field existed must keep loading (see `persistedTurnStateSchema`).
    */
   articleId?: string | null
+  /**
+   * ENG-893 — the operator chose an opinion reframe this turn: `reframe_as_opinion` ran with
+   * confirm=true. That tool is headless-forbidden, so this is only ever set on an attended turn. It
+   * lets the operator's own copy ground a carousel whose research found nothing, even when their
+   * request never said "storytelling" or "opinion". Declared in `persistedTurnStateSchema`.
+   */
+  opinionReframed?: boolean
+  /**
+   * ENG-893 — what the LATEST research call this turn found: its article, and whether it verified a
+   * non-social source. `outcome` is sticky toward 'factual' and `articleId` is written only on a
+   * success, so after "research A verified, research B found nothing" both still point at A. Only
+   * this says what the research for the piece being made found, so only this may back its facts.
+   * Declared in `persistedTurnStateSchema`.
+   */
+  latest?: { articleId: string | null; verified: boolean } | null
 }
 
 /** A fresh per-turn research state (starts with no recorded outcome and no researched article). */
 export function createTurnResearchState(): TurnResearchState {
   return { outcome: null, articleId: null }
+}
+
+/**
+ * ENG-893 — record what THIS research call found (never sticky; see `TurnResearchState.latest`).
+ * Every research result writes it, both producers alike: a failure of any kind records that the
+ * latest research backs nothing.
+ */
+export function recordLatestResearch(
+  state: TurnResearchState | null | undefined,
+  found: { articleId: string; verified: boolean } | null,
+): void {
+  if (!state) return
+  state.latest = found ? { articleId: found.articleId, verified: found.verified } : { articleId: null, verified: false }
+}
+
+/** The article this turn's LATEST research verified, or null — the only research that backs own copy. */
+export function latestVerifiedResearchArticleId(state: TurnResearchState | null | undefined): string | null {
+  return state?.latest?.verified === true ? state.latest.articleId ?? null : null
 }
 
 // ─── Per-turn URL resolution state (ENG-176 U6 / R13, R25-R27 / KTD14) ───────────────────────────
@@ -776,6 +825,10 @@ export async function executeAgentTool(
   context?: AgentToolContext
 ): Promise<ToolExecutionResult> {
   const registration = getAgentToolRegistration(toolName)
+  // ENG-893 — a research call backs nothing until it verifies, from its first moment: an invalid
+  // argument, a refusal or a throw below must never leave an EARLIER verified research standing as the
+  // turn's latest (the own-copy support). The research executor records a verified result itself.
+  if (toolName === 'research_topic') recordLatestResearch(context?.research, null)
   if (context?.agentTaskId) await assertWorkspaceExecutionTask(serviceClient, context.agentTaskId)
   try {
     if (!registration) return finalizeToolFailure(undefined, 'unknown_tool')
@@ -877,7 +930,7 @@ export async function executeAgentTool(
         return await executeGetWriterInputs(scoped)
 
       case 'review_content':
-        return await executeReviewContent(validatedArgs, userId, scoped, serviceClient)
+        return await executeReviewContent(validatedArgs, userId, scoped, serviceClient, context)
 
       case 'list_content_feed':
         return await executeListContentFeed(validatedArgs, scoped, conversationId)
@@ -889,7 +942,7 @@ export async function executeAgentTool(
         return await executeReorderVideoScenes(validatedArgs, scoped)
 
       case 'reframe_as_opinion':
-        return executeReframeAsOpinion(validatedArgs)
+        return executeReframeAsOpinion(validatedArgs, context)
 
       case 'read_image_url':
         return await executeReadImageUrl(validatedArgs, scoped, serviceClient, context)
@@ -1250,6 +1303,9 @@ async function executeResearchTopic(
    *  non-loop callers. */
   context?: AgentToolContext
 ): Promise<ToolExecutionResult> {
+  // ENG-893 — a research call that has STARTED backs nothing until it verifies: cleared before any
+  // exit (a short topic, a refusal, a throw), so an earlier verified research never backs this draft.
+  recordLatestResearch(context?.research, null)
   const topic = String(args.topic || '').trim()
 
   // ENG-176 U5 — the operator's own URLs, as URLs. Validated as strings here; the reader does the
@@ -1423,6 +1479,11 @@ async function executeResearchTopic(
     // outcome's stickiness protects a DIFFERENT thing — that an earlier verified article stays
     // publishable — and the two rules do not conflict, because a failed research writes no id at all.
     context.research.articleId = result.article.news_id
+    // ENG-893 — what THIS research found, for the own-copy support (never sticky).
+    recordLatestResearch(context.research, {
+      articleId: result.article.news_id,
+      verified: !socialOnly && result.article.sources.length > 0,
+    })
   }
 
   // ENG-335 — record how far back this call actually looked. MONOTONIC: a later call this turn may
@@ -1648,6 +1709,9 @@ async function executeSearchArticles(
       // single flattened `.or()` makes the source_type/publisher_id gate just one more disjunct, so a
       // foreign publisher's article would leak. Two separate `.or()` calls AND-combine.
       .or(`source_type.eq.editorial,publisher_id.eq.${userId}`)
+      // ENG-893 — the shared article-pool predicate, its own group: an own-copy row is never a
+      // library article and never takes a slot in a page.
+      .or(ARTICLE_POOL_SOURCE_FILTER)
       .gte('date', since)
     if (keywords.length > 0) {
       // A separate call, exactly like the privacy `.or()` above and for the same reason: this is a
@@ -1696,11 +1760,14 @@ async function executeSearchArticles(
       title: string
       summary?: string | null
       date?: string | null
+      source_type?: string | null
       sources?: unknown
     }[]
     scanned += rows.length
 
     for (const row of rows) {
+      // ENG-893 — the same pool predicate, in app code too: an own-copy row is never a library article.
+      if (!isArticlePoolRow(row)) continue
       // ENG-298 R1/KTD1 — the sourced-ness test, applied AFTER the fetch. Counting continues past the
       // result cap on purpose: the excluded number describes everything scanned, so a legacy-heavy
       // pool reports honestly instead of implying the matches were not there.
@@ -2019,25 +2086,56 @@ async function executeGenerateFullPipeline(
   //
   // This replaces `String(args.article_id)`, which turned an omitted value into the literal string
   // "undefined" and handed it to `prepareRun` as an article id.
-  const articleResolution = await resolveArticleIdWithRescue({
-    client: serviceClient,
-    suppliedArticleId: args.article_id != null ? String(args.article_id) : null,
-    recordedArticleId: context?.research?.articleId ?? null,
-    // ENG-389 — lets the rescue reach one scope wider when THIS turn recorded nothing: the last
-    // article this conversation produced, which is what "now make that one simpler" points at.
-    conversationId,
+  //
+  // ENG-893 — an own-copy carousel is grounded on the operator's draft FIRST, and never on an
+  // earlier article of this conversation. The durable handler (the path production chat runs) makes
+  // the same call in `resolveArticleIdForRun`.
+  const suppliedArticleId = args.article_id != null ? String(args.article_id) : null
+  const ownCopy = await decideOwnCopy(serviceClient, {
     actorUserId: userId,
-    toolName: 'generate_full_pipeline',
-    audit: {
-      taskId: context?.agentTaskId,
-      workspaceId,
-      toolCallId: context?.toolCallId,
-    },
+    workspaceId,
+    taskId: context?.agentTaskId,
+    conversationId,
+    modality,
+    operatorCopy,
+    opinionReframed: context?.research?.opinionReframed === true,
+    suppliedArticleId,
+    latestResearchArticleId: latestVerifiedResearchArticleId(context?.research),
   })
-  if (articleResolution.outcome === 'read_error' || articleResolution.outcome === 'unresolvable') {
+  // The own-copy row is written below, after the lens and language validations. Review round 3,
+  // finding 3 — when the own-copy check could not read, an article the rescue resolves is ENG-890's
+  // path (fail soft); with none, the retryable read error is returned.
+  const articleResolution = ownCopy.kind === 'own_copy'
+    ? { outcome: 'supplied' as const, articleId: '', rescue: null }
+    : await resolveArticleIdWithRescue({
+      client: serviceClient,
+      suppliedArticleId,
+      recordedArticleId: context?.research?.articleId ?? null,
+      // ENG-389 — lets the rescue reach one scope wider when THIS turn recorded nothing: the last
+      // article this conversation produced, which is what "now make that one simpler" points at.
+      conversationId,
+      actorUserId: userId,
+      toolName: 'generate_full_pipeline',
+      audit: {
+        taskId: context?.agentTaskId,
+        workspaceId,
+        toolCallId: context?.toolCallId,
+      },
+    })
+  if (articleResolution.outcome === 'read_error') {
     return { success: false, error: articleResolution.message }
   }
-  const articleId = articleResolution.articleId
+  if (articleResolution.outcome === 'unresolvable') {
+    if (ownCopy.kind === 'read_error') return { success: false, error: ownCopy.message }
+    // ENG-893 — they asked for their own copy and it could not be used: say exactly why.
+    return { success: false, error: ownCopyUnresolvedRefusal(ownCopy) ?? `${articleResolution.message}${ownCopyRefusalHint(ownCopy)}` }
+  }
+  let articleId = articleResolution.articleId
+  if (ownCopy.kind !== 'own_copy') {
+    // ENG-893 — copy that is not own copy never lands on an EARLIER own-copy piece.
+    const fallbackRefusal = await ownCopyFallbackRefusal(serviceClient, ownCopy, articleId, userId)
+    if (fallbackRefusal) return { success: false, error: fallbackRefusal.message }
+  }
 
   // The denormalized `client_workspaces.lens_id` pointer can disagree with the workspace's real
   // Master Lens row. Research posture and generation must bind to the same canonical row.
@@ -2063,6 +2161,13 @@ async function executeGenerateFullPipeline(
     return { success: false, error: pipelineLanguage.error }
   }
 
+  // ENG-893 — the own-copy grounding row, now that every free validation has passed; idempotent.
+  if (ownCopy.kind === 'own_copy') {
+    const persisted = await persistOwnCopyArticle(serviceClient, ownCopy.plan)
+    if (!persisted.ok) return { success: false, error: persisted.message }
+    articleId = persisted.articleNewsId
+  }
+
   // Run full pipeline via orchestrator
   const prepResult = await prepareRun(
     {
@@ -2080,6 +2185,8 @@ async function executeGenerateFullPipeline(
       agentTaskId: context?.agentTaskId ?? undefined,
       adHocReferences,
       language: pipelineLanguage.language,
+      // ENG-893 — read once by the own-copy check; prepare does not read it again.
+      ...(ownCopy.kind !== 'read_error' && ownCopy.operator ? { operatorBrief: ownCopy.operator } : {}),
     },
     serviceClient
   )
@@ -2119,15 +2226,16 @@ async function executeGenerateFullPipeline(
 
   // ENG-859 — the article's pictures are made after it is saved, so the model must be told when
   // they are still coming. A read failure costs only the notice, never the result.
-  let pictureRow: { hero_image?: unknown } | null = null
+  // ENG-893 — the same read carries the server-managed class, for the own-copy notice.
+  let pictureRow: { hero_image?: unknown; content_class?: unknown } | null = null
   try {
     const { data } = await serviceClient
       .from('content_outputs')
-      .select('hero_image')
+      .select('hero_image, content_class')
       .eq('run_id', prepResult.runId)
       .eq('is_current', true)
       .maybeSingle()
-    pictureRow = data as { hero_image?: unknown } | null
+    pictureRow = data as { hero_image?: unknown; content_class?: unknown } | null
   } catch (error) {
     console.warn('[generate_full_pipeline] picture state unreadable — no cover notice', {
       runId: prepResult.runId,
@@ -2169,6 +2277,8 @@ async function executeGenerateFullPipeline(
       // ENG-334 (R5): same idea, same style — when the server used a different article from the one
       // the arguments named, the model reads it as a field, not as prose it might compress away.
       ...(articleResolution.rescue ? articleIdRescueFields(articleResolution.rescue) : {}),
+      // ENG-893 — made from the operator's own copy; the SECOND producer is the durable finalize.
+      ...ownCopyResultFields(pictureRow?.content_class, contentResult.contentData?.carousel_copy),
     },
   }
 }
@@ -2468,7 +2578,8 @@ async function executeReviewContent(
   args: Record<string, unknown>,
   userId: string,
   scoped: WorkspaceActorSession,
-  serviceClient: SupabaseClient
+  serviceClient: SupabaseClient,
+  context?: AgentToolContext,
 ): Promise<ToolExecutionResult> {
   const contentOutputId = String(args.content_output_id)
   const action = String(args.action)
@@ -2495,7 +2606,7 @@ async function executeReviewContent(
   // Verify content belongs to this workspace
   const { data: contentOutput } = await scoped.client
     .from('content_outputs')
-    .select('id, review_status, client_workspace_id, content, hero_image')
+    .select('id, review_status, client_workspace_id, content, hero_image, content_class')
     .eq('id', contentOutputId)
     .eq('client_workspace_id', scoped.workspaceId)
     .single()
@@ -2510,6 +2621,12 @@ async function executeReviewContent(
     ? articlePicturesRefusal((contentOutput as { hero_image?: unknown }).hero_image, 'approve')
     : null
   if (picturesWait) return { success: false, error: picturesWait }
+
+  // ENG-893 — own copy with a claim no source backs is approved by a person, never by an unattended turn.
+  const ownCopyRefused = action === 'approve'
+    ? ownCopyApprovalRefusal((contentOutput as { content_class?: unknown }).content_class)
+    : null
+  if (ownCopyRefused) return { success: false, error: ownCopyRefused }
 
   const updates: Record<string, unknown> = {
     review_status: action === 'approve' ? 'approved' : 'rejected',
@@ -3284,17 +3401,15 @@ async function executeRememberDeskHabit(
  * up NO second generation mechanism. The enforced contract it returns — `research_derived: false`, empty
  * `sources` — is the load-bearing guarantee (R12): a reframed opinion piece carries no source list.
  *
- * NOTE (wiring limitation, surfaced deliberately): the only EXISTING source-less generation path is the
- * media path (`generate_video`, whose `article_id` is optional). `generate_full_pipeline`
- * REQUIRES an article (prepareRun throws without one; ENG-334 lets the ARGUMENT be omitted, but only
- * by substituting the turn's researched article — it never makes a run article-less), so a source-less *text* opinion piece has no
- * existing tool to produce it, and minting a synthetic article to feed it would be inventing a new
- * mechanism this unit must not. The reframe tool therefore records consent and enforces the no-sources
- * contract, and the model produces the piece through the source-less media path; it does not itself run
- * generation (which would also mean mocking the very throw that would fire in production — the anti-pattern
- * this plan's approval-void learning warns against).
+ * ENG-893 — the consent is also RECORDED on the turn (`research.opinionReframed`, server-side turn
+ * state that only this confirmed, attended call sets), and a CAROUSEL the operator wrote their own copy for is
+ * then made through `generate_full_pipeline` with that copy in `operator_copy`: the server grounds it
+ * on an `operator_copy` article built from the draft (`own-copy-grounding.ts`), attaches no sources
+ * (this turn's research verified none), and flags every specific claim for the reviewer. Without the
+ * operator's own copy there is still nothing to ground a written piece on, so the media path above
+ * remains the offer. The reframe itself generates nothing.
  */
-function executeReframeAsOpinion(args: Record<string, unknown>): ToolExecutionResult {
+function executeReframeAsOpinion(args: Record<string, unknown>, context?: AgentToolContext): ToolExecutionResult {
   if (args.confirm !== true) {
     return {
       success: false,
@@ -3307,9 +3422,10 @@ function executeReframeAsOpinion(args: Record<string, unknown>): ToolExecutionRe
     }
   }
 
-  // Consent recorded. The piece is now OPINION and must publish source-less (R12). Produce it through the
-  // existing source-less generation path (no article link → research_derived=false → no sources); do NOT
-  // stand up a second generation mechanism. The enforced contract below is the guarantee.
+  // Consent recorded — on the turn too, so `generate_full_pipeline` can ground the operator's own copy
+  // (ENG-893). The piece is now OPINION and must publish source-less (R12); the enforced contract below
+  // is the guarantee.
+  if (context?.research) context.research.opinionReframed = true
   return {
     success: true,
     data: {
@@ -3317,12 +3433,13 @@ function executeReframeAsOpinion(args: Record<string, unknown>): ToolExecutionRe
       research_derived: false,
       sources: [],
       instruction:
-        'Reframe confirmed — this piece is OPINION and must carry NO sources. Produce it through a ' +
-        'source-less MEDIA format (generate_video) with NO article_id, so it lands ' +
-        'research_derived=false with an empty source list; label it clearly as opinion/analysis rather ' +
-        'than reported fact. Do NOT call generate_full_pipeline for this — that tool REQUIRES an article ' +
-        'and will throw without one; a source-less TEXT opinion reframe is not yet supported, so offer ' +
-        'the operator a video/avatar opinion piece instead.',
+        'Reframe confirmed — this piece is OPINION and carries NO sources. If the operator wrote or ' +
+        'pasted their OWN copy for a carousel, call generate_full_pipeline now with modality "carousel", ' +
+        'that copy VERBATIM in operator_copy and NO article_id: it is made from their draft as the ' +
+        "brand's own copy, and every specific claim no source backs is flagged for their reviewer " +
+        '(never removed). Without their own copy there is nothing to ground a written piece on: offer a ' +
+        'source-less video/avatar opinion piece through generate_video with NO article_id instead. ' +
+        'Either way, label it clearly as opinion/analysis rather than reported fact.',
     },
   }
 }
@@ -3411,12 +3528,15 @@ export async function resolveArticleSources(
     : ''
   let sources: Source[] = []
   let unsourcedRefusal: string | null = null
+  // ENG-893 — the class of a media piece made from an own-copy grounding row; null for any other row.
+  let ownCopyClass: ContentClass | null = null
   if (effectiveArticleId) {
     const { data: article } = await serviceClient
       .from('news')
       // ENG-298 R7: `source_type` joins the projection so the refusal below can tell an EDITORIAL
       // row from a research article this actor created. Only the editorial lane is refused.
-      .select('sources, source_type')
+      // ENG-893: `article_detail_json` carries an own-copy row's draft and support.
+      .select('sources, source_type, article_detail_json')
       .eq('news_id', effectiveArticleId)
       .or(`source_type.eq.editorial,publisher_id.eq.${userId}`)
       .maybeSingle()
@@ -3435,6 +3555,36 @@ export async function resolveArticleSources(
     // land after the credits were spent and the operator had a finished piece to argue with.
     if (article && article.source_type === 'editorial' && !articleHasSources(article.sources)) {
       unsourcedRefusal = unsourcedArticleGuidance(effectiveArticleId)
+    }
+    // ENG-893 — a reel made from the operator's own copy is own copy too, by the SAME derivation the
+    // carousel gets: its draft's unsupported claims read against its supporting research and sources,
+    // so the plan stamp, the routine hold and the agent-approval refusal all apply to it. Never
+    // `factual` (its claims are the brand's, flagged, not judged) and never `creative` (a flagged
+    // claim must reach a person).
+    const ownCopy = readOwnCopyArticle(article as { source_type?: string | null; article_detail_json?: unknown } | null)
+    if (ownCopy) {
+      // Review round 3, finding 1 — clean `own_copy` only when THIS turn's own verified research is what
+      // backs the draft. Sources the row already carries (a conversation carry, an earlier turn) cost
+      // nothing to reach here, so on their own the claims are not counted: `own_copy_unsupported`, held.
+      const detail = (article?.article_detail_json as { own_copy?: { supporting_article_id?: unknown } } | null)?.own_copy
+      const supportingArticleId = typeof detail?.supporting_article_id === 'string' ? detail.supporting_article_id : null
+      const backedThisTurn = supportingArticleId !== null && supportingArticleId === latestVerifiedResearchArticleId(turnResearch)
+      const claims = backedThisTurn && ownCopy.draft ? ownCopyUnsupportedClaims(ownCopy, sources) : undefined
+      ownCopyClass = derivePipelineContentClass(
+        OPERATOR_COPY_SOURCE_TYPE,
+        sources.length > 0,
+        hasNonSocialSource(sources),
+        claims ? { unsupportedClaims: claims.length } : undefined,
+      )
+    }
+  }
+  if (ownCopyClass) {
+    return {
+      sources,
+      researchDerived: sources.length > 0,
+      contentClass: ownCopyClass,
+      articleIdRescue: resolved.rescue,
+      unsourcedRefusal,
     }
   }
   // WHETHER: server-side turn state wins. Research ran this turn → sources expected, whatever the args

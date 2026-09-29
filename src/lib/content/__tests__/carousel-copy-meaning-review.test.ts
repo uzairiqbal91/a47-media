@@ -146,7 +146,8 @@ describe('finding 6 — the operator\'s own words', () => {
       articleSummary: 'Butterfield plans to raise RM72 million.',
       meaning: { totalSlides: 1, painted: true, operatorCopy: draft },
     })
-    expect(slide.unsupportedOperatorClaims).toEqual(['1987', 'Klang'])
+    // ENG-893 — a word of scale is a figure: "employs hundreds" is a claim a reviewer checks.
+    expect(slide.unsupportedOperatorClaims).toEqual(['1987', 'Klang', 'hundreds'])
   })
 })
 

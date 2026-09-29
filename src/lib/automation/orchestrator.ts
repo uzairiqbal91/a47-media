@@ -36,8 +36,9 @@ import {
 // means. A miss at one layer that resolves at the other would silently skip the rescue.
 import { accessibleArticleFilter, articleNotFoundGuidance, unsourcedArticleGuidance } from '@/lib/agent/article-id-rescue'
 import { articleHasSources } from '@/lib/content/sources'
+import { OPERATOR_COPY_SOURCE_TYPE } from '@/lib/content/content-class'
 import { prefetchCarouselSourcePhotosForRun } from '@/lib/content/source-photo-prefetch'
-import { loadOperatorBrief } from '@/lib/content/operator-brief'
+import { loadOperatorBrief, type OperatorBriefLoaded } from '@/lib/content/operator-brief'
 
 export interface PrepareRunInput {
   publisherId: string
@@ -111,6 +112,11 @@ export interface PrepareRunInput {
    * before; live chat runs through the durable one.
    */
   agentTaskId?: string
+  /**
+   * ENG-893 — the operator's brief when the caller already read it (the own-copy check reads the
+   * operator's words before the run exists). Supplied, it is used as read; absent, it is loaded here.
+   */
+  operatorBrief?: OperatorBriefLoaded
 }
 
 export interface RunGenerationContext {
@@ -456,6 +462,11 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
  * Prepares a pipeline run: validates lens, selects article, creates run record,
  * fetches brand context. Used by both executeAutomation() and agent tool executors.
  */
+/** ENG-893 review round 3, finding 9 — the refusal for a non-carousel piece on an own-copy row. */
+export const OWN_COPY_CAROUSEL_ONLY = 'Not generated. That article is the operator\'s own copy, which is made into a carousel '
+  + 'only. For another format, research the topic (research_topic) and generate from that article; to use their '
+  + 'copy, make the carousel.'
+
 export async function prepareRun(
   input: PrepareRunInput,
   client: SupabaseClient
@@ -475,6 +486,7 @@ export async function prepareRun(
     adHocReferences,
     language,
     agentTaskId,
+    operatorBrief: suppliedOperatorBrief,
   } = input
 
   if (automationId) {
@@ -593,6 +605,12 @@ export async function prepareRun(
     ) {
       throw new Error(unsourcedArticleGuidance(articleNewsId))
     }
+    // ENG-893 review round 3, finding 9 — an own-copy grounding row is the operator's DRAFT, made into a
+    // carousel only. Any other piece that reaches it (the conversation carry, a pasted id) would be
+    // written from their draft as if it were a researched article. Both producers prepare through here.
+    if (existingArticle.source_type === OPERATOR_COPY_SOURCE_TYPE && formatIntent?.modality !== 'carousel') {
+      throw new Error(OWN_COPY_CAROUSEL_ONLY)
+    }
     article = existingArticle
   } else if (selectionCriteria) {
     // Auto-select article
@@ -653,7 +671,7 @@ export async function prepareRun(
   // handler and the legacy executor both pass `agentTaskId`), so neither can be the one that forgot.
   // Carousel only: the carousel writers are the ones that read it. Fail-soft inside the loader.
   const operatorBrief = agentTaskId && formatIntent?.modality === 'carousel'
-    ? await loadOperatorBrief(client, { taskId: agentTaskId, workspaceId: clientWorkspaceId, conversationId })
+    ? suppliedOperatorBrief ?? await loadOperatorBrief(client, { taskId: agentTaskId, workspaceId: clientWorkspaceId, conversationId })
     : { brief: null, context: null, plannedHeadline: null }
   const generationContext: RunGenerationContext = {
     protectedTopic,

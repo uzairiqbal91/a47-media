@@ -109,6 +109,9 @@ function condMatches(cond: string, row: NewsRow): boolean {
   const val = cond.slice(second + 1)
   const cell = (row as unknown as Record<string, unknown>)[col]
   if (op === 'eq') return String(cell ?? '') === val
+  // ENG-893 — the shared article-pool predicate: `is.null` and `neq` (NULL is never "not equal").
+  if (op === 'is') return val === 'null' ? cell == null : String(cell) === val
+  if (op === 'neq') return cell != null && String(cell) !== val
   if (op === 'ilike') return ilikeToRegex(val).test(String(cell ?? ''))
   throw new Error(`unhandled op ${op}`)
 }
@@ -210,6 +213,17 @@ describe('search_articles — light robust search', () => {
     // "rates" is only in the title, "inflation" only in the summary — the old title-only
     // `%rates inflation%` matched neither; tokenized OR across both fields finds it.
     expect((res.data as { articles: unknown[] }).articles).toHaveLength(1)
+  })
+
+  it('ENG-893 — an own-copy grounding row is never a library article, and a NULL source_type is still one', async () => {
+    const fixture = [
+      { news_id: 'own', title: 'Rates and inflation: our view', summary: 'rates inflation', date: TODAY, source_type: 'operator_copy', publisher_id: USER_ID, sources: SOURCED },
+      { news_id: 'legacy', title: 'Rates inflation legacy', summary: 'rates inflation', date: TODAY, source_type: null, publisher_id: USER_ID, sources: SOURCED },
+    ] as unknown as NewsRow[]
+    const client = makeClient(fixture)
+    const res = await executeAgentTool('search_articles', { keywords: 'rates inflation' }, WORKSPACE_ID, USER_ID, client)
+    expect(res.success).toBe(true)
+    expect((res.data as { articles: Array<{ id: string }> }).articles.map((article) => article.id)).toEqual(['legacy'])
   })
 
   it('preserves the privacy filter: a foreign publisher\'s matching non-editorial article never returns', async () => {

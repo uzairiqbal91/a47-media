@@ -11,6 +11,7 @@ import {
   composeOperatorContext,
   extractPlannedHeadline,
   loadOperatorBrief,
+  loadOperatorWords,
   operatorBriefPromptBlock,
   readOperatorBrief,
 } from '@/lib/content/operator-brief'
@@ -166,38 +167,55 @@ describe('operatorBriefPromptBlock', () => {
 describe('loadOperatorBrief — the request since the last piece, its answers, the turns before it', () => {
   function client(tables: {
     task?: { input: unknown; created_at: string } | null
+    taskError?: boolean
+    /** Oldest first, as they were given. */
     answers?: Array<{ content: string; task_id?: string }>
     earlier?: Array<{ id?: string; input: unknown; created_at?: string }>
     runs?: Array<{ created_at: string }>
     runsError?: boolean
     throwOn?: string
   }) {
-    const calls: Array<{ table: string; filters: Array<[string, unknown]> }> = []
+    const calls: Array<{ table: string; filters: Array<[string, unknown]>; columns: string }> = []
     const log: string[] = []
     const from = (table: string) => {
       if (tables.throwOn === table) throw new Error('boom')
       const filters: Array<[string, unknown]> = []
-      calls.push({ table, filters })
+      const call = { table, filters, columns: '' }
+      calls.push(call)
       log.push(`from:${table}`)
+      const value = (name: string) => filters.find(([column]) => column === name)?.[1]
+      // PostgREST's JSON-path select (`message:input->>message`): the message alone, never the input.
+      const project = (row: Record<string, unknown>) => (call.columns.includes('message:input->>message')
+        ? { id: row.id, created_at: row.created_at, message: (row.input as { message?: unknown } | null)?.message }
+        : row)
       const listResult = () => {
         if (table === 'runs') return { data: tables.runsError ? null : tables.runs ?? [], error: tables.runsError ? { message: 'denied' } : null }
         if (table === 'agent_messages') {
-          const ids = filters.find(([column]) => column === 'in:task_id')?.[1] as string[] | undefined
-          return { data: (tables.answers ?? []).filter((row) => !row.task_id || ids?.includes(row.task_id)), error: null }
+          const ids = value('in:task_id') as string[] | undefined
+          const prefix = String(value('like:content') ?? '').replace(/%$/, '')
+          const rows = (tables.answers ?? []).filter((row) => (!row.task_id || ids?.includes(row.task_id)) && row.content.startsWith(prefix))
+          const ordered = value('order:created_at') === 'desc' ? [...rows].reverse() : rows
+          return { data: ordered.slice(0, (value('limit') as number | undefined) ?? ordered.length), error: null }
         }
         return {
-          data: (tables.earlier ?? []).map((row, index) => ({ id: `earlier-${index}`, created_at: '2026-09-28T07:00:00Z', ...row })),
+          data: (tables.earlier ?? []).map((row, index) => project({ id: `earlier-${index}`, created_at: '2026-09-28T07:00:00Z', ...row })),
           error: null,
         }
       }
       const query: Record<string, unknown> = {
-        select: () => query,
+        select: (columns: string) => { call.columns = columns; return query },
         eq: (column: string, value: unknown) => { filters.push([column, value]); return query },
         in: (column: string, value: unknown) => { filters.push([`in:${column}`, value]); return query },
         lt: (column: string, value: unknown) => { filters.push([`lt:${column}`, value]); return query },
-        order: () => query,
-        limit: () => query,
-        maybeSingle: async () => ({ data: tables.task ?? null, error: null }),
+        like: (column: string, pattern: unknown) => { filters.push([`like:${column}`, pattern]); return query },
+        order: (column: string, options?: { ascending?: boolean }) => {
+          filters.push([`order:${column}`, options?.ascending === false ? 'desc' : 'asc'])
+          return query
+        },
+        limit: (count: number) => { filters.push(['limit', count]); return query },
+        maybeSingle: async () => (tables.taskError
+          ? { data: null, error: { message: 'offline' } }
+          : { data: tables.task ? project(tables.task) : null, error: null }),
         then: (resolve: (value: unknown) => unknown) => { log.push(`then:${table}`); return resolve(listResult()) },
       }
       return query
@@ -286,9 +304,91 @@ describe('loadOperatorBrief — the request since the last piece, its answers, t
     expect(loaded.brief).not.toContain('Bavuma')
   })
 
-  it('fail-soft: a read that throws costs the brief, never the run', async () => {
+  it('ENG-893 — the operator\'s own words, whole: every turn uncut, answers without the agent\'s questions', async () => {
+    const longDraft = AURUM_DRAFT.repeat(5)
+    const { client: db } = client({
+      task: {
+        input: { message: 'Retry the carousel', turnState: { urls: { urls: [], operatorFileTexts: ['A note reading: our founders started with one van.'] } } },
+        created_at: '2026-09-28T07:53:00Z',
+      },
+      answers: [{ content: 'Asked and answered:\n- Is this a storytelling piece? → No, it\'s a news report' }],
+      earlier: [{ input: { message: `Here is my copy:\n\n${longDraft}` }, created_at: '2026-09-28T07:40:00Z' }],
+      runs: [{ created_at: '2026-09-28T07:41:00Z' }],
+    })
+    const loaded = await loadOperatorWords(db, { taskId: 'task-27', workspaceId: 'ws-aurum', conversationId: 'conv-1' })
+    expect(loaded!.earlierMessages[0]).toContain(longDraft.trim())
+    expect(loaded!.requestAnswers).toEqual(["No, it's a news report"])
+    expect(loaded!.conversationAnswers).toEqual(["No, it's a news report"])
+    expect(loaded!.requestAnswers.join(' ')).not.toContain('storytelling')
+    // Review round 3, finding 2 — text the agent read out of an attachment is not the operator's words.
+    expect(loaded).not.toHaveProperty('operatorFiles')
+    expect(JSON.stringify(loaded)).not.toContain('our founders started with one van')
+    expect(loaded!.readFailed).toBe(false)
+  })
+
+  it('review round 3, finding 7 — over twenty answers: the NEWEST are kept (the draft in the latest one), in the order given', async () => {
+    const answers = Array.from({ length: 25 }, (_, index) => ({
+      content: index === 24
+        ? `Asked and answered:\n- Please paste your draft → ${AURUM_DRAFT}`
+        : `Asked and answered:\n- Question ${index}? → answer ${index}`,
+    }))
+    const { client: db, calls } = client({ task: { input: { message: 'go ahead' }, created_at: '2026-09-29T02:05:00Z' }, answers })
+    const loaded = await loadOperatorWords(db, { taskId: 'task-2', workspaceId: 'ws', conversationId: null })
+    expect(loaded!.conversationAnswers).toHaveLength(20)
+    expect(loaded!.conversationAnswers[0]).toBe('answer 5')
+    expect(loaded!.conversationAnswers[19]).toContain("You've probably driven past three listed companies")
+    expect(loaded!.requestAnswers).toHaveLength(6)
+    expect(loaded!.requestAnswers[5]).toContain("You've probably driven past three listed companies")
+    // Only transcript rows, newest first, filtered in the query itself.
+    for (const call of calls.filter((entry) => entry.table === 'agent_messages')) {
+      expect(call.filters).toEqual(expect.arrayContaining([['like:content', 'Asked and answered:%'], ['order:created_at', 'desc']]))
+    }
+  })
+
+  it('review round 3, finding 11 — each task read selects only the message out of `input`; the brief reads eight turns and no conversation-wide answers', async () => {
+    const tables = {
+      task: { input: { message: 'go ahead', turnState: { urls: { urls: [] } } }, created_at: '2026-09-29T02:05:00Z' },
+      earlier: [{ id: 'task-1', input: { message: 'Make me a storytelling carousel' }, created_at: '2026-09-29T02:00:00Z' }],
+      runs: [],
+    }
+    const brief = client(tables)
+    await loadOperatorBrief(brief.client, { taskId: 'task-2', workspaceId: 'ws', conversationId: 'conv' })
+    const taskReads = brief.calls.filter((call) => call.table === 'agent_tasks')
+    expect(taskReads.map((call) => call.columns)).toEqual(['created_at, message:input->>message', 'id, created_at, message:input->>message'])
+    expect(taskReads[1].filters).toContainEqual(['limit', 8])
+    expect(brief.calls.filter((call) => call.table === 'agent_messages').map((call) => call.filters.find(([name]) => name === 'limit')?.[1]))
+      .toEqual([6, 6])
+
+    const words = client(tables)
+    await loadOperatorWords(words.client, { taskId: 'task-2', workspaceId: 'ws', conversationId: 'conv' })
+    expect(words.calls.filter((call) => call.table === 'agent_tasks')[1].filters).toContainEqual(['limit', 20])
+    expect(words.calls.filter((call) => call.table === 'agent_messages').map((call) => call.filters.find(([name]) => name === 'limit')?.[1]))
+      .toContain(20)
+  })
+
+  it('review round 3, finding 3 — this turn\'s row failing to read is retryable (readFailed); a row that does not exist is not (null)', async () => {
+    const failed = await loadOperatorWords(client({ taskError: true }).client, { taskId: 't', workspaceId: 'w' })
+    expect(failed).toMatchObject({ readFailed: true, message: '' })
+    expect(await loadOperatorWords(client({ task: null }).client, { taskId: 't', workspaceId: 'w' })).toBeNull()
+    // The brief degrades softly either way.
+    expect((await loadOperatorBrief(client({ taskError: true }).client, { taskId: 't', workspaceId: 'w' })).brief).toBeNull()
+  })
+
+  it('ENG-893 — a read that fails is flagged, never read as "the operator said nothing" (the brief still degrades softly)', async () => {
+    const { client: db } = client({
+      task: { input: { message: 'yes go ahead' }, created_at: '2026-09-29T02:05:00Z' },
+      earlier: [{ input: { message: 'Open with the Monday-morning hook.' }, created_at: '2026-09-29T02:00:00Z' }],
+      runsError: true,
+    })
+    const loaded = await loadOperatorWords(db, { taskId: 'task-2', workspaceId: 'ws', conversationId: 'conv' })
+    expect(loaded!.readFailed).toBe(true)
+    expect((await loadOperatorBrief(db, { taskId: 'task-2', workspaceId: 'ws', conversationId: 'conv' })).brief).toBe("The operator's request:\nyes go ahead")
+  })
+
+  it('fail-soft: a read that throws costs the brief, never the run (and the own-copy check retries it)', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const { client: db } = client({ throwOn: 'agent_tasks' })
     await expect(loadOperatorBrief(db, { taskId: 't', workspaceId: 'w' })).resolves.toEqual({ brief: null, context: null, plannedHeadline: null })
+    expect((await loadOperatorWords(db, { taskId: 't', workspaceId: 'w' }))?.readFailed).toBe(true)
   })
 })

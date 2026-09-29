@@ -264,6 +264,17 @@ describe('RC2 — all three carousel prompts carry the operator brief, above the
     expect(params.newsDeck).toBe(false)
     expect((params.beats as string[])[0]).toContain('Hook')
   })
+
+  it('ENG-893 review round 3, finding 12 — "our take on today\'s Fed rate cut" is still a news deck', async () => {
+    const slides = Array.from({ length: 5 }, (_, index) => ({ headline: `Slide ${index + 1} headline here`, body: 'A body line.', highlight_phrase: '' }))
+    writerMock.mockResolvedValue({ content: JSON.stringify({ slides, caption: 'Caption.' }), finishReason: 'stop', model: 'm', usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } })
+    const fedMetadata = {
+      generation_context: { protectedTopic: PROTECTED_TOPIC, researchPosture: 'current_news' },
+      format_intent: { modality: 'carousel', description: 'A carousel', instructions: "Our take on today's Fed rate cut", slides: 5 },
+    }
+    await generateContentForRun(RUN_ID, fakeClient(fakeRun(fedMetadata)))
+    expect((deckCopyMock.mock.calls[0][0] as { newsDeck?: unknown }).newsDeck).toBe(true)
+  })
 })
 
 describe('what the deck pass persists for the layered render and the reviewer (findings 7, 12, 14, 15)', () => {
@@ -326,6 +337,8 @@ describe('asksForStorytelling (round 2, finding 14) — explicit asks only', () 
     'Tell it from a founder/CEO perspective',
     'Give the analyst opinion on the numbers',
     'Latest news on the secondary listing',
+    // ENG-893 review round 3, finding 12 — the own-copy check's wider test never reaches the news deck.
+    "Our take on today's Fed rate cut",
   ])('%s → not on its own', (instructions) => {
     expect(asksForStorytelling(intent(instructions))).toBe(false)
   })

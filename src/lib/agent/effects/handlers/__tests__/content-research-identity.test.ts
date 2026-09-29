@@ -323,6 +323,41 @@ describe('ENG-335 U7 — the recency window in the durable producer', () => {
     expect(researchTopicMock.mock.calls[1][0]).toMatchObject({ recency: { requestedDays: 7, effectiveDays: 30 } })
   })
 
+  it('ENG-893 — research A verified, then research B found nothing: the LATEST research backs nothing, the sticky outcome stays', async () => {
+    seedTurnState('write a piece on the malaysia DAP convention')
+    researchTopicMock.mockResolvedValueOnce(okResult())
+    await research()
+    expect(dbState.saved).toMatchObject({ research: { outcome: 'factual', articleId: RESEARCHED, latest: { articleId: RESEARCHED, verified: true } } })
+
+    researchTopicMock.mockResolvedValueOnce({ ok: false, reason: 'no_survivors', error: 'nothing verified', status: 422 })
+    await expect(research()).rejects.toThrow('nothing verified')
+    // Persisted through the STRICT turn-state schema — an undeclared key would have failed the save.
+    expect(dbState.saved).toMatchObject({ research: { outcome: 'factual', articleId: RESEARCHED, latest: { articleId: null, verified: false } } })
+  })
+
+  it('ENG-893 — every non-verified exit clears the latest research: a refusal before any fetch, and a throw', async () => {
+    const verified = () => {
+      seedTurnState('write a piece on the malaysia DAP convention')
+      ;(dbState.turnState as { research: Record<string, unknown> }).research = {
+        outcome: 'factual', articleId: RESEARCHED, latest: { articleId: RESEARCHED, verified: true },
+      }
+    }
+    // Refused before fetching: the operator's link is still an open question.
+    verified()
+    ;(dbState.turnState as { urls: Record<string, unknown> }).urls = { urls: [{ url: 'https://example.com/a', state: 'asked' }] }
+    await expect(research(['https://example.com/a'])).rejects.toThrow()
+    expect(researchTopicMock).not.toHaveBeenCalled()
+    expect(dbState.saved).toMatchObject({ research: { outcome: 'factual', articleId: RESEARCHED, latest: { articleId: null, verified: false } } })
+    // Only `latest` changed: the link is still an open question.
+    expect(dbState.saved).toMatchObject({ urls: { urls: [{ url: 'https://example.com/a', state: 'asked' }] } })
+
+    // A throw mid-research.
+    verified()
+    researchTopicMock.mockRejectedValueOnce(new Error('provider exploded'))
+    await expect(research()).rejects.toThrow('provider exploded')
+    expect(dbState.saved).toMatchObject({ research: { latest: { articleId: null, verified: false } } })
+  })
+
   it('ENG-848 — "latest" + a thin first search: the follow-up "all" is CLAMPED to a week, disclosed and recorded', async () => {
     seedTurnState('latest news on malaysia data-centre electricity tariffs')
     researchTopicMock.mockResolvedValueOnce({ ok: false, reason: 'no_survivors', error: 'nothing verified', status: 422 })

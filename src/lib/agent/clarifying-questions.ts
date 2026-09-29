@@ -168,6 +168,30 @@ export function formatProseInterviewForTranscript(message: string): string {
   return `${INTERVIEW_TRANSCRIPT_PREFIX}\n- ${message.trim()}`
 }
 
+/**
+ * ENG-893 — the OPERATOR'S side of a transcript body (the text after {@link INTERVIEW_TRANSCRIPT_PREFIX}):
+ * each answer, never the agent's question. `- <question> → <answer>` gives what follows the last arrow
+ * on its first line, plus any lines under it (a pasted draft spans lines); a prose reply (`- <message>`,
+ * no arrow) is all theirs. A skipped question is no answer. The agent's question words ("Is this a
+ * storytelling piece?") are never read as something the operator said.
+ */
+export function operatorAnswersFromTranscript(body: string): string[] {
+  const answers: string[] = []
+  let current: string | null = null
+  for (const line of body.split('\n')) {
+    const entry = /^- (.*)$/.exec(line)
+    if (entry && (entry[1].includes(' → ') || current === null)) {
+      if (current !== null) answers.push(current)
+      const arrow = entry[1].lastIndexOf(' → ')
+      current = arrow >= 0 ? entry[1].slice(arrow + ' → '.length) : entry[1]
+      continue
+    }
+    if (current !== null) current += `\n${line}`
+  }
+  if (current !== null) answers.push(current)
+  return answers.map((answer) => answer.trim()).filter((answer) => answer.length > 0 && answer !== 'skipped')
+}
+
 /** True when the operator left at least one question unanswered. Drives the "say what you assumed" copy. */
 export function hasSkippedAnswer(answers: readonly ClarifyingAnswer[]): boolean {
   return answers.some((answer) => answer.source === 'skipped')

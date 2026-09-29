@@ -188,6 +188,19 @@ describe('Bearer review and publish', () => {
     expect(chains.content_outputs.update).not.toHaveBeenCalled()
   })
 
+  it('ENG-893 review round 3, finding 8 — never approves own copy with a flagged claim (only a person, in the workspace)', async () => {
+    const { chains } = setTables({
+      content_outputs: { data: output({ content_class: 'own_copy_unsupported' }), error: null },
+      compliance_workspace_config: { data: null, error: null },
+    })
+    const res = await call(postReview, 'POST', 'http://localhost/api/v1/content/x/review', { action: 'approve' })
+    expect(res.status).toBe(403)
+    const body = await res.json() as { error: string; message: string }
+    expect(body.error).toBe('own_copy_person_approval_required')
+    expect(body.message).toMatch(/only a person may approve it, in the workspace/)
+    expect(chains.content_outputs.update).not.toHaveBeenCalled()
+  })
+
   it('reads eligibility without publishing or calling the compliance chokepoint', async () => {
     setTables({
       content_outputs: { data: output({ review_status: 'approved' }), error: null },

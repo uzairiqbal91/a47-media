@@ -558,15 +558,24 @@ export function buildProtectedTopicPrompt(input: {
    * evergreen carousels after #1222. Default true: every article prompt is byte-identical.
    */
   titleRule?: boolean
+  /**
+   * ENG-893 — a carousel built from the operator's OWN copy. The subject line stays (it is a neutral
+   * topic drawn from their draft), but "never copy it as a cover headline" must not reach the
+   * operator's lines: their opening line may well be the cover, kept as they wrote it.
+   */
+  operatorLinesAreCopy?: boolean
 }): string {
   const protectedTopic = input.protectedTopic.trim()
   if (!protectedTopic) return ''
+  const headlineRule = input.titleRule !== false
+    ? '\n- When the research posture is evergreen, use the exact protected-topic text as the title.'
+    : input.operatorLinesAreCopy
+      ? "\n- This is what the operator's own copy is about. Their lines are the copy: use them as written, including as the cover headline."
+      : '\n- This is the subject, not a headline: never copy it as a title or a cover headline.'
   return `## PROTECTED TOPIC
 ${protectedTopic}
 
 - This is the fixed subject.
 - Current events are supporting examples, never a replacement.
-- Research posture: ${input.posture}.${input.titleRule === false
-    ? '\n- This is the subject, not a headline: never copy it as a title or a cover headline.'
-    : '\n- When the research posture is evergreen, use the exact protected-topic text as the title.'}`
+- Research posture: ${input.posture}.${headlineRule}`
 }

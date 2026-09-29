@@ -9,6 +9,7 @@ import type { SelectionCriteria, NewsArticle } from '@/types/database'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai'
 import { lensPromptWithoutConstraints, NO_LENS_SENTINEL } from '@/lib/lens/writer-constraints'
 import { articleHasSources } from '@/lib/content/sources'
+import { ARTICLE_POOL_SOURCE_FILTER, isArticlePoolRow } from '@/lib/content/article-pool'
 
 const VELOCITY_RANK: Record<string, number> = {
   high: 3,
@@ -31,6 +32,8 @@ export async function selectArticle(
     .select('*')
     // Privacy filter: editorial articles visible to all, user_search only to owner
     .or(`source_type.eq.editorial,publisher_id.eq.${publisherId}`)
+    // ENG-893 — its own group, in the query: an own-copy row never takes a slot in the window.
+    .or(ARTICLE_POOL_SOURCE_FILTER)
     .eq('editor_approved', true)
 
   // Filter by categories
@@ -73,7 +76,9 @@ export async function selectArticle(
   // loosens (an editor approving a feed row, a filter relaxed for volume) this lane would start
   // auto-selecting unsourced articles with nobody in the loop, which is the exact shape of the
   // failure ENG-298 exists to close. The real test lives here, not in the proxy.
-  const typedArticles = (articles as NewsArticle[]).filter((a) => articleHasSources(a.sources))
+  const typedArticles = (articles as NewsArticle[]).filter(
+    (a) => articleHasSources(a.sources) && isArticlePoolRow(a as { source_type?: string | null }),
+  )
   if (typedArticles.length === 0) {
     return null
   }

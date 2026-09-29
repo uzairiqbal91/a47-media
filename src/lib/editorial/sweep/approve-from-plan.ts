@@ -38,6 +38,10 @@ import type { DailyPlanItemRow, DailyPlanRow, EditorialRoutineRow } from '@/type
  * left unapproved, and then HELD at its slot with `compliance_approval_required`, which is what the
  * client is told. The routine's own decision authorises PUBLISHING, never compliance.
  *
+ * ENG-893 narrows it once more: a piece of the client's own copy with a claim no source supports
+ * (`content_class = 'own_copy_unsupported'`) is not stamped either. The publish sweep holds it at its
+ * slot (`own_copy_claims_need_review`) until a person approves it.
+ *
  * ── The CAS is on the review status ──
  * Only `draft` and `pending_review` are stamped. A piece a person REJECTED must stay rejected — it
  * then fails the approval gate at publish time and the client is told the piece was refused, which
@@ -48,6 +52,11 @@ import type { DailyPlanItemRow, DailyPlanRow, EditorialRoutineRow } from '@/type
 export type ApprovalSkipReason =
   /** A regulated client. Its approver is a person, through the compliance gate. */
   | 'regulated'
+  /**
+   * ENG-893 — the client's own copy makes a claim no source supports (`own_copy_unsupported`). The
+   * plan decided which STORY runs, hours before anyone could see that claim, so a person approves it.
+   */
+  | 'claims_need_review'
   /** Already approved, already published, or explicitly rejected by a person. */
   | 'already_decided'
   | 'not_found'
@@ -87,6 +96,24 @@ export async function stampApprovalFromPlan(
   if (await isRegulatedWorkspace(service, plan.client_workspace_id)) {
     await recordApproval(service, params, { stamped: false, reason: 'regulated' })
     return { stamped: false, reason: 'regulated' }
+  }
+
+  // ENG-893 — read from the server-managed class (the trigger refuses a client write to it), never
+  // from the per-slide flags on `carousel_copy`, which the browser edits. Only a piece the CAS below
+  // would stamp is skipped for it; an already-decided one keeps its own, truer reason.
+  const { data: classRow, error: classError } = await service
+    .from('content_outputs')
+    .select('content_class, review_status')
+    .eq('id', contentOutputId)
+    .maybeSingle()
+  if (classError) throw new Error(`content_outputs class read failed: ${classError.message}`)
+  const classed = classRow as { content_class?: string | null; review_status?: string | null } | null
+  if (
+    classed?.content_class === 'own_copy_unsupported'
+    && (classed.review_status === 'draft' || classed.review_status === 'pending_review')
+  ) {
+    await recordApproval(service, params, { stamped: false, reason: 'claims_need_review' })
+    return { stamped: false, reason: 'claims_need_review' }
   }
 
   const reviewedBy = approverFor(item, plan, routine)

@@ -238,6 +238,8 @@ export const HELD_REASON_PHRASES: Record<string, string> = {
   // ENG-615 — a slide fell back to the brand template, so the mixed-look carousel waited for a look.
   template_fallback_needs_review: 'the image tool would not draw one slide, so we used your template and held it for a look',
   pictures_pending: 'its pictures were still being made when its time came',
+  // ENG-893 — the client's own copy, holding a claim no source backed, waited for a person.
+  own_copy_claims_need_review: 'they were your own copy with claims no source could back, so they waited for you to check them',
 }
 
 export function heldReasonPhrase(reason: string): string {

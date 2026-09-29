@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest'
 import {
   PLAN_CANCELLED_PUBLISH_MESSAGE,
   blockedByCancelledPlanItem,
+  stampApprovalFromPlan,
   withdrawApprovalFromPlan,
 } from '../approve-from-plan'
 import {
@@ -19,7 +20,9 @@ import {
   fakeClient,
   itemRow,
   planRow,
+  routineRow,
 } from './world'
+import type { DailyPlanItemRow, DailyPlanRow, EditorialRoutineRow } from '@/types/database'
 
 const OUTPUT = 'out-1'
 const STAMP_AT = '2026-09-06T09:30:01.000Z'
@@ -177,5 +180,41 @@ describe('blockedByCancelledPlanItem', () => {
 
   it('fails open when the client cannot query', async () => {
     await expect(blockedByCancelledPlanItem({} as never, OUTPUT)).resolves.toBeNull()
+  })
+})
+
+describe('ENG-893 — the client\'s own copy with a claim no source supports is never plan-approved', () => {
+  function stamp(contentClass: string) {
+    const plan = planRow({ status: 'confirmed', confirmation_kind: 'silence' })
+    const item = itemRow({ content_output_id: OUTPUT, execution_status: 'making' })
+    const db = buildDb({
+      plans: [plan],
+      items: [item],
+      contentOutputs: [{ id: OUTPUT, client_workspace_id: WS, review_status: 'pending_review', content_class: contentClass }],
+    })
+    const outcome = stampApprovalFromPlan(fakeClient(db), {
+      plan: plan as unknown as DailyPlanRow,
+      item: item as unknown as DailyPlanItemRow,
+      routine: routineRow() as unknown as EditorialRoutineRow,
+      contentOutputId: OUTPUT,
+    })
+    return { db, outcome }
+  }
+
+  it('own_copy_unsupported: not stamped, recorded, left for a person', async () => {
+    const { db, outcome } = stamp('own_copy_unsupported')
+    expect(await outcome).toEqual({ stamped: false, reason: 'claims_need_review' })
+    expect(db.row('content_outputs', OUTPUT)).toMatchObject({ review_status: 'pending_review' })
+    expect(eventsOfType(db, 'approved_from_plan')[0].payload).toMatchObject({
+      content_output_id: OUTPUT,
+      stamped: false,
+      skip_reason: 'claims_need_review',
+    })
+  })
+
+  it('own_copy (nothing flagged) is stamped like any other piece', async () => {
+    const { db, outcome } = stamp('own_copy')
+    expect(await outcome).toMatchObject({ stamped: true })
+    expect(db.row('content_outputs', OUTPUT)).toMatchObject({ review_status: 'approved' })
   })
 })

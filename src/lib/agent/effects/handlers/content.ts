@@ -50,8 +50,11 @@ import {
   markTurnUrl,
   recordEffectiveWindow,
   researchDeadlineMs,
+  latestVerifiedResearchArticleId,
+  recordLatestResearch,
   researchTopicRefusal,
   turnRecencyDetection,
+  type TurnResearchState,
 } from '@/lib/agent/agent-tools'
 import { claimResearchCall } from '@/lib/agent/durable/research-call-ledger'
 import {
@@ -65,6 +68,17 @@ import {
   resolveArticleIdWithRescue,
   type ArticleIdRescue,
 } from '@/lib/agent/article-id-rescue'
+import {
+  decideOwnCopy,
+  ownCopyApprovalRefusal,
+  ownCopyFallbackRefusal,
+  ownCopyRefusalHint,
+  ownCopyUnresolvedRefusal,
+  persistOwnCopyArticle,
+  type OwnCopyPlan,
+} from '@/lib/agent/own-copy-grounding'
+import type { OperatorBriefLoaded } from '@/lib/content/operator-brief'
+import { ownCopyResultFields } from '@/lib/content/own-copy'
 import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
 import {
   contentOutputIdFromValue,
@@ -671,25 +685,56 @@ function normalizeModality(args: Record<string, unknown>): string {
 async function resolveArticleIdForRun(
   context: AgentEffectHandlerContext,
   client: SupabaseClient,
-): Promise<{ articleNewsId: string; articleIdRescue: ArticleIdRescue | null }> {
-  const suppliedArticleId = stringArg(context.command.args, 'article_id')
+): Promise<{
+  articleNewsId: string
+  articleIdRescue: ArticleIdRescue | null
+  /** ENG-893 — an own-copy carousel's grounding, persisted only after the free validations. */
+  ownCopyPlan: OwnCopyPlan | null
+  /** ENG-893 — the operator's brief when the own-copy check already read it; prepare reuses it. */
+  operatorBrief: OperatorBriefLoaded | null
+}> {
+  const args = context.command.args
+  const suppliedArticleId = stringArg(args, 'article_id')
 
   // A turn-state read failure is retryable, never "no research ran". Swallowing it would turn a
   // rescuable typo into `article not found` and tell the model research never happened this turn —
   // the same false explanation the incident ended in.
-  let recordedArticleId: string | null = null
+  let turnResearch: TurnResearchState
   let blocked: ReturnType<typeof blockingUrls> = []
   try {
     const turnState = await loadAgentTurnState(client, context.task.id, context.workspaceId)
-    recordedArticleId = turnState.research.articleId ?? null
+    turnResearch = turnState.research
     blocked = blockingUrls(turnState.urls)
   } catch {
     throw new PrepareRunReadError('Agent turn state could not be read; retry the run')
   }
+  const recordedArticleId = turnResearch.articleId ?? null
   // ENG-714 — the pasted-link gate, on the path production chat actually runs. The inline executor
   // refused here; this handler never looked, so a piece could be written from another article while
   // the operator's link was an open question. Same words as the inline refusal, before any run row.
   if (blocked.length > 0) throw new Error(urlGateRefusal(blocked))
+
+  // ENG-893 — a carousel made from the operator's own copy is grounded on their draft, before (and
+  // instead of) the rescue below, whose conversation carry is how Aurum's retry became an IPO
+  // explainer. Reads only; the row is written after the free validations. The inline executor in
+  // `agent-tools.ts` makes the same calls.
+  const modality = normalizeModality(args)
+  const ownCopy = await decideOwnCopy(client, {
+    actorUserId: context.actorUserId,
+    workspaceId: context.workspaceId,
+    taskId: context.task.id,
+    conversationId: context.task.conversationId,
+    modality,
+    operatorCopy: modality === 'carousel' ? readOperatorCopy(args.operator_copy) : undefined,
+    opinionReframed: turnResearch.opinionReframed === true,
+    suppliedArticleId: suppliedArticleId || null,
+    latestResearchArticleId: latestVerifiedResearchArticleId(turnResearch),
+  })
+  if (ownCopy.kind === 'own_copy') {
+    return { articleNewsId: '', articleIdRescue: null, ownCopyPlan: ownCopy.plan, operatorBrief: ownCopy.operator }
+  }
+  // Review round 3, finding 3 — the own-copy check could not read: fail SOFT onto an article the rescue
+  // resolves (ENG-890's path); retried only when there is none, own copy being the only way.
 
   const resolution = await resolveArticleIdWithRescue({
     client,
@@ -707,8 +752,21 @@ async function resolveArticleIdForRun(
     },
   })
   if (resolution.outcome === 'read_error') throw new PrepareRunReadError(resolution.message)
-  if (resolution.outcome === 'unresolvable') throw new Error(resolution.message)
-  return { articleNewsId: resolution.articleId, articleIdRescue: resolution.rescue }
+  if (resolution.outcome === 'unresolvable') {
+    if (ownCopy.kind === 'read_error') throw new PrepareRunReadError(ownCopy.message)
+    // ENG-893 — they asked for their own copy and it could not be used: say exactly why.
+    throw new Error(ownCopyUnresolvedRefusal(ownCopy) ?? `${resolution.message}${ownCopyRefusalHint(ownCopy)}`)
+  }
+  // ENG-893 — this call's copy is not own copy, so it may never land on an EARLIER own-copy piece.
+  const fallbackRefusal = await ownCopyFallbackRefusal(client, ownCopy, resolution.articleId, context.actorUserId)
+  if (fallbackRefusal?.kind === 'read_error') throw new PrepareRunReadError(fallbackRefusal.message)
+  if (fallbackRefusal) throw new Error(fallbackRefusal.message)
+  return {
+    articleNewsId: resolution.articleId,
+    articleIdRescue: resolution.rescue,
+    ownCopyPlan: null,
+    operatorBrief: ownCopy.kind === 'not_own_copy' ? ownCopy.operator : null,
+  }
 }
 
 async function prepareInputFromArgs(
@@ -727,7 +785,7 @@ async function prepareInputFromArgs(
   const canQuery = typeof (client as { from?: unknown }).from === 'function'
   const article = canQuery
     ? await resolveArticleIdForRun(context, client)
-    : { articleNewsId: stringArg(args, 'article_id'), articleIdRescue: null }
+    : { articleNewsId: stringArg(args, 'article_id'), articleIdRescue: null, ownCopyPlan: null, operatorBrief: null }
   if (!lensId && canQuery) {
     lensId = await resolveGenerationLensId(client, context.workspaceId)
   }
@@ -944,12 +1002,23 @@ async function prepareInputFromArgs(
     language = resolved.language
   }
 
+  // ENG-893 — the own-copy grounding row, only now that every free validation has passed, so a
+  // refused call mints nothing; idempotent, so a retried prepare reuses the row it already made.
+  let articleNewsId = article.articleNewsId
+  if (article.ownCopyPlan) {
+    const persisted = await persistOwnCopyArticle(client, article.ownCopyPlan)
+    if (!persisted.ok) throw new PrepareRunReadError(persisted.message)
+    articleNewsId = persisted.articleNewsId
+  }
+
   return {
     publisherId: context.actorUserId,
     lensId,
     formatSpecId,
     formatIntent,
-    articleNewsId: article.articleNewsId,
+    articleNewsId,
+    // ENG-893 — read once by the own-copy check; prepare does not read it again.
+    ...(article.operatorBrief ? { operatorBrief: article.operatorBrief } : {}),
     clientWorkspaceId: context.workspaceId,
     conversationId: context.task.conversationId ?? undefined,
     // ENG-534 — the task-grained pointer from this turn to the piece it is about to make, stamped
@@ -1425,7 +1494,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         // was the auto-approve threshold, which no longer exists. `carousel_copy` is ENG-197's.
         // ENG-859 — `hero_image` rides the main select: it is a long-standing column, not a
         // hand-applied one, so it cannot trip the missing-column trap described above.
-        .select('content, carousel_copy, review_status, hero_image, runs(status, news(title), format_specs(spec_name))')
+        // ENG-893 — `content_class` is long-standing (July), so it rides the main select too.
+        .select('content, carousel_copy, review_status, hero_image, content_class, runs(status, news(title), format_specs(spec_name))')
         .eq('id', input.contentOutputId)
         .eq('is_current', true)
         .single()
@@ -1555,6 +1625,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             ...coverPictureFields(outputRecord?.hero_image),
             ...(carouselStyleContract ? { carouselStyleContract } : {}),
             ...(qaSummary ? { carouselQa: qaSummary } : {}),
+            // ENG-893 — made from the operator's own copy; the SECOND producer is the inline executor.
+            ...ownCopyResultFields(outputRecord?.content_class, carouselCopy),
           },
         },
       }
@@ -1565,6 +1637,14 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         input.context.task.id,
         input.context.workspaceId,
       )
+      // ENG-893 — a research call that has STARTED backs nothing until it verifies: cleared, and saved,
+      // before any exit below (a refusal, a throw), so an earlier verified research this turn never
+      // backs the next draft. Only this field changes, and only when an earlier research had set it:
+      // URLs and the outcome are untouched until the read, and a turn with nothing to clear is not written.
+      if (turnState.research.latest?.articleId) {
+        recordLatestResearch(turnState.research, null)
+        await saveAgentTurnState(input.client, input.context.task.id, input.context.workspaceId, turnState)
+      }
       // ENG-573 — the asked-URL refusal and the per-operator rate limit, BEFORE any outbound fetch
       // and before the posture's two lens reads, which a refused call would only throw away. Live
       // chat runs THIS handler, and for six months only the inline twin carried these guards.
@@ -1713,6 +1793,11 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       // branch above returns without a `news` row, so there is nothing to record and no rescue to
       // offer. Last successful research this turn wins (KD8).
       turnState.research.articleId = result.article.news_id
+      // ENG-893 — what THIS research found, for the own-copy support (never sticky).
+      recordLatestResearch(turnState.research, {
+        articleId: result.article.news_id,
+        verified: result.article.sources.length > 0 && !socialOnly,
+      })
       // ENG-335 — how far back this call actually looked, recorded monotonically for the turn.
       recordEffectiveWindow(turnState.recency, result.article.recency.effective_days)
       for (const url of result.article.pinned_urls) {
@@ -1815,10 +1900,14 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       if (input.action === 'approve') {
         const { data: output, error } = await input.client
           .from('content_outputs')
-          .select('carousel_copy, hero_image')
+          .select('carousel_copy, hero_image, content_class')
           .eq('id', input.contentOutputId)
           .single()
         if (error) throw new Error(`Could not verify carousel QA before approval: ${error.message}`)
+        // ENG-893 — the same rule as the local executor: own copy with a claim no source backs is
+        // approved by a person, never by an unattended turn.
+        const ownCopyRefused = ownCopyApprovalRefusal((output as { content_class?: unknown } | null)?.content_class)
+        if (ownCopyRefused) throw new Error(ownCopyRefused)
         // ENG-859 — the same wait as the human review route: not while the pictures are coming.
         const picturesWait = articlePicturesRefusal(output?.hero_image, 'approve')
         if (picturesWait) throw new Error(picturesWait)

@@ -13,6 +13,8 @@
  *                            the source set is empty (AE6) or (for non-text) won't fit the caption.
  *  - `factual_unverified`  → BLOCKED always: research ran and nothing verified — never publishes,
  *                            regardless of any sources on the row.
+ *  - `own_copy` / `own_copy_unsupported` → CITE-IF-ANY (ENG-893): the supporting sources are
+ *                            appended like a factual piece's; with none it publishes untouched.
  *  - NULL                  → the TIME-BOUNDED GRANDFATHER (KTD6): a genuine pre-migration row falls
  *                            back to the old `research_derived` behavior; a post-migration NULL (or a
  *                            row with a missing/unparseable `created_at`) is refused, because RLS lets
@@ -167,6 +169,13 @@ function classifyDisposition(output: SourcedOutput): PublishDisposition {
     case 'factual_unverified':
       // Research ran and nothing verified — a hard BLOCK, regardless of any sources on the row (AE6).
       return { kind: 'blocked', reason: BLOCKED_UNVERIFIED_REASON }
+    case 'own_copy':
+    case 'own_copy_unsupported':
+      // ENG-893 — the brand's own copy. The sources research found to back its facts ship with it
+      // exactly as a factual piece's do; with none found it publishes without (Andre, 29 Sep: "make
+      // it; back up facts where possible"). A flagged claim is the APPROVAL gate's business — the
+      // routine never approves or publishes `own_copy_unsupported` on its own — not a sources block.
+      return normalizeSources(output.sources).length > 0 ? { kind: 'needs-sources' } : { kind: 'free' }
     default: {
       // NULL class → the time-bounded grandfather (KTD6).
       const ts = output.created_at ? Date.parse(output.created_at) : NaN

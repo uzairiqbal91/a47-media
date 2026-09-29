@@ -2229,6 +2229,13 @@ export async function prepareCarouselDeckCopy(params: {
   meaning?: CarouselCopyMeaningPolicy
   beats?: ReadonlyArray<string | undefined>
   newsDeck?: boolean
+  /**
+   * ENG-893 — the draft's unsupported claims, already read against the evidence that backs them.
+   * An own-copy run's grounding article CONTAINS the draft, so reading the claims against the
+   * article would find every one "supported"; the pipeline reads them against the supporting
+   * research alone and hands the list in, so the slide flags and the piece's class agree.
+   */
+  operatorClaims?: readonly string[]
   /** For the log line only. */
   runId?: string
 }): Promise<PreparedCarouselCopy[]> {
@@ -2239,7 +2246,7 @@ export async function prepareCarouselDeckCopy(params: {
   })
   // Review round 3, finding 15 — the draft's unsupported claims, read once for the whole deck.
   const operatorClaims = params.meaning?.operatorCopy
-    ? operatorClaimsUnsupported(params.meaning.operatorCopy, `${params.articleTitle}\n${params.articleSummary}`)
+    ? params.operatorClaims ?? operatorClaimsUnsupported(params.meaning.operatorCopy, `${params.articleTitle}\n${params.articleSummary}`)
     : undefined
   const fit = (
     index: number,

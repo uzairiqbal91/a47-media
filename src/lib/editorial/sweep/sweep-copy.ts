@@ -41,6 +41,8 @@ export const HELD_REASON_NOTES: Record<HeldReason, string> = {
     'the image tool would not draw one slide, so we used your template for it — have a look before it goes out',
   [HELD_REASONS.picturesPending]:
     'its pictures were still being made when its time came — publish it once they are in',
+  [HELD_REASONS.ownCopyClaimsNeedReview]:
+    'it is your own copy and some of its claims could not be backed by a source — check them and approve it',
 }
 
 /** `<headline> — <why it is waiting>`, for a notification body. */

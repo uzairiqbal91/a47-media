@@ -155,6 +155,11 @@ export type PublishRefusalCode =
   | 'qa_gate'
   /** ENG-615 — an unattended routine publish of a carousel with a template-fallback slide; held for a human. */
   | 'template_fallback_review'
+  /**
+   * ENG-893 — an unattended routine publish of the client's own copy while a claim in it no source
+   * supports is flagged and no person has approved it. Not broken — waiting.
+   */
+  | 'claims_review'
   /** ENG-859 — an article whose cover / in-body pictures are still being made. Not broken — waiting. */
   | 'pictures_pending'
   | 'not_postable'
@@ -432,6 +437,30 @@ export async function preparePublish(
       `${platformName} is not available for this output format.`,
       { status: 422, body: { error: `${platformName} is not available for this output format.` } },
     )
+  }
+
+  // ─── ENG-893 — the client's own copy, with a claim no source supports ───
+  // The routine never approves it (`stampApprovalFromPlan` refuses), so without this the slot would
+  // meet the approval gate below and tell the client their piece was refused when nobody refused it.
+  // It is HELD for a person instead. Once a person has approved it in the workspace (the agent and
+  // the v1 API are refused that approval) it goes out like any approved piece, and a piece a person REJECTED still
+  // fails the approval gate below as refused; an operator publishing it from the workspace is not
+  // gated here — they are acting on the piece in front of them.
+  //
+  // A REGULATED client is not held here: its person is the compliance gate's independent approver,
+  // and `review_status` never becomes `approved` there, so this hold would strand the piece and block
+  // the very compliance request that is its approval. The compliance chokepoint below decides it.
+  if (
+    input.reason.kind === 'daily_routine'
+    && output.content_class === 'own_copy_unsupported'
+    && !['approved', 'published', 'rejected'].includes(output.review_status ?? '')
+    && !(gatedWorkspaceId && await isRegulatedWorkspace(service, gatedWorkspaceId))
+  ) {
+    const message = 'This piece is your own copy, and some of its claims could not be backed by a source — have a look and approve it before it publishes.'
+    return refuse('claims_review', 'approval', message, {
+      status: 409,
+      body: { error: message, code: 'claims_review' },
+    })
   }
 
   // ─── The editorial approval gate ───

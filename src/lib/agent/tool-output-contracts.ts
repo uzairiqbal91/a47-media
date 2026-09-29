@@ -198,6 +198,14 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     // carousel QA is available (or a synthetic unknown summary when it is not); either layer alone
     // strips it before the model sees it.
     carouselQa: carouselQaSummarySchema.optional(),
+    // ENG-893 — the piece was made from the operator's own copy, and which of its claims no source
+    // backed. Declared in BOTH layers, like every field here.
+    ownCopy: z.object({
+      claimsFlagged: z.array(z.string().max(200)).max(12),
+      claimsOffSlides: z.array(z.string().max(200)).max(12),
+      claimsNotNamed: z.number().int().min(0).max(10_000),
+      note: z.string().max(2_000),
+    }).optional(),
   })),
   edit_carousel_image: outputSchema(z.object({
     editId: z.string(),
@@ -838,6 +846,13 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
       expectedCount: safeCount,
       reasonCodes: safeArray(safeStatus, 50),
       safeSummary: safeText,
+    })),
+    // ENG-893 — declared HERE as well as in TOOL_OUTPUT_SCHEMAS; one layer alone deletes it.
+    ownCopy: safeOptional(safeObject({
+      claimsFlagged: safeArray(safeString(200), 12),
+      claimsOffSlides: safeArray(safeString(200), 12),
+      claimsNotNamed: safeCount,
+      note: safeString(2_000),
     })),
   })),
   edit_carousel_image: safeOutputContract(safeObject({

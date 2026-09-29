@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { wrapDocumentContent } from '@/lib/ai/prompt-safety'
-import { INTERVIEW_TRANSCRIPT_PREFIX } from '@/lib/agent/clarifying-questions'
+import { INTERVIEW_TRANSCRIPT_PREFIX, operatorAnswersFromTranscript } from '@/lib/agent/clarifying-questions'
 import { stripHeadlessOperatorBlock } from '@/lib/automation/client-visible-instruction'
 import { INTENT_BOUNDS } from '@/lib/content/format-intent'
 
@@ -192,6 +192,45 @@ ${wrapDocumentContent(OPERATOR_CONTEXT_TAG, context, OPERATOR_CONTEXT_MAX_CHARS)
   return blocks.length > 0 ? `${blocks.join('\n\n')}\n` : ''
 }
 
+/** Earlier turns read (newest first); the composed brief and context use only the first eight. */
+const OPERATOR_WORDS_EARLIER_TURNS = 20
+/** Clarifying-answer rows read across the whole conversation, for the operator's own words. */
+const OPERATOR_WORDS_ANSWER_ROWS = 20
+/** The brief's clarifying answers: the newest six. */
+const OPERATOR_BRIEF_ANSWER_ROWS = 6
+
+export interface OperatorBriefLoaded {
+  brief: string | null
+  context: string | null
+  plannedHeadline: string | null
+}
+
+/**
+ * ENG-893 — the brief, PLUS the operator's own words whole, for the own-copy check: every message they
+ * sent in this conversation, never cut, and their answers to the agent's questions (the ANSWER side
+ * only — never the agent's question). A 4.5k draft behind "Retry the carousel", or a draft given as an
+ * answer, is found in them. (Review round 3, finding 2: text the AGENT read out of an attachment is not
+ * the operator's words, so a draft sent only as a screenshot is not found.)
+ */
+export interface OperatorWordsLoaded extends OperatorBriefLoaded {
+  /** This turn's message, cleaned like the brief (standing orders and pick slots out), never cut. */
+  message: string
+  /** The request's earlier turns since the last piece (oldest first), cleaned, never cut. */
+  requestMessages: string[]
+  /** Every earlier turn of this conversation read, newest first, cleaned, never cut. */
+  earlierMessages: string[]
+  /** The operator's answers (answer side only) to this request's clarifying questions. */
+  requestAnswers: string[]
+  /** The operator's answers (answer side only) anywhere in this conversation. */
+  conversationAnswers: string[]
+  /**
+   * A read behind these words failed (this turn's row, the earlier turns, the last piece, the answers). The brief
+   * degrades softly as it always has; the own-copy check must not read a transient failure as
+   * "the operator never wrote this" — it retries instead.
+   */
+  readFailed: boolean
+}
+
 /**
  * Load this turn's brief. FAIL-SOFT: a read that fails costs the brief, never the run — generation
  * then works from the chat agent's paraphrase exactly as it did before this existed.
@@ -206,35 +245,87 @@ ${wrapDocumentContent(OPERATOR_CONTEXT_TAG, context, OPERATOR_CONTEXT_MAX_CHARS)
 export async function loadOperatorBrief(
   client: SupabaseClient,
   input: { taskId: string; workspaceId?: string | null; conversationId?: string | null },
-): Promise<{ brief: string | null; context: string | null; plannedHeadline: string | null }> {
-  const none = { brief: null, context: null, plannedHeadline: null }
+): Promise<OperatorBriefLoaded> {
+  // Review round 3, finding 11 — the brief alone reads what it shows: eight earlier turns and this
+  // request's answers, never the whole conversation the own-copy check reads.
+  const loaded = await readOperatorWords(client, input, 'brief')
+  return loaded
+    ? { brief: loaded.brief, context: loaded.context, plannedHeadline: loaded.plannedHeadline }
+    : { brief: null, context: null, plannedHeadline: null }
+}
+
+/**
+ * The reads behind {@link loadOperatorBrief}, keeping the operator's words whole beside the brief.
+ * Null ONLY when this turn's row does not exist (nothing to retry); a failed read — this turn's row
+ * included — sets `readFailed`.
+ */
+export async function loadOperatorWords(
+  client: SupabaseClient,
+  input: { taskId: string; workspaceId?: string | null; conversationId?: string | null },
+): Promise<OperatorWordsLoaded | null> {
+  return readOperatorWords(client, input, 'words')
+}
+
+const unreadWords = (): OperatorWordsLoaded => ({
+  brief: null,
+  context: null,
+  plannedHeadline: null,
+  message: '',
+  requestMessages: [],
+  earlierMessages: [],
+  requestAnswers: [],
+  conversationAnswers: [],
+  readFailed: true,
+})
+
+/**
+ * Review round 3, finding 11 — each `agent_tasks` read selects only the message out of `input`
+ * (`message:input->>message`), never the whole input with its turn state.
+ */
+const TASK_MESSAGE_COLUMNS = 'created_at, message:input->>message'
+const EARLIER_TASK_COLUMNS = 'id, created_at, message:input->>message'
+
+async function readOperatorWords(
+  client: SupabaseClient,
+  input: { taskId: string; workspaceId?: string | null; conversationId?: string | null },
+  scope: 'brief' | 'words',
+): Promise<OperatorWordsLoaded | null> {
   try {
-    let taskQuery = client.from('agent_tasks').select('input, created_at').eq('id', input.taskId)
+    let taskQuery = client.from('agent_tasks').select(TASK_MESSAGE_COLUMNS).eq('id', input.taskId)
     if (input.workspaceId) taskQuery = taskQuery.eq('workspace_id', input.workspaceId)
     const { data: task, error } = await taskQuery.maybeSingle()
-    if (error || !task) return none
-    const row = task as { input?: { message?: unknown } | null; created_at?: string | null }
-    const message = typeof row.input?.message === 'string' ? row.input.message : ''
+    // Review round 3, finding 3 — a failed read is retried; a turn that does not exist never is.
+    if (error) return unreadWords()
+    if (!task) return null
+    const row = task as { message?: unknown; created_at?: string | null }
+    const message = typeof row.message === 'string' ? row.message : ''
     const createdAt = row.created_at
     const inConversation = Boolean(input.conversationId && createdAt)
+    let readFailed = false
 
-    // The operator's answers to the clarifying questions asked in these turns. A bonus on top of the
-    // messages: losing them is not losing the brief.
-    const answersFor = async (taskIds: readonly string[]): Promise<string[]> => {
+    // The operator's answers to the clarifying questions asked in these turns (whole transcripts, as
+    // the brief shows them). A bonus on top of the messages: losing them is not losing the brief.
+    // Review round 3, finding 7 — only transcript rows are read, the NEWEST `limit` of them (a long
+    // conversation keeps its latest answer), then put back in the order they were given.
+    const answersFor = async (taskIds: readonly string[], limit: number): Promise<string[]> => {
       if (taskIds.length === 0) return []
       try {
-        const { data: rows } = await client
+        const { data: rows, error: answersError } = await client
           .from('agent_messages')
           .select('content')
           .in('task_id', [...taskIds])
           .eq('message_type', 'structured_choice')
-          .order('created_at', { ascending: true })
-          .limit(6)
+          .like('content', `${INTERVIEW_TRANSCRIPT_PREFIX}%`)
+          .order('created_at', { ascending: false })
+          .limit(limit)
+        if (answersError) readFailed = true
         return ((rows ?? []) as Array<{ content?: unknown }>)
           .map((entry) => (typeof entry.content === 'string' ? entry.content : ''))
           .filter((content) => content.startsWith(INTERVIEW_TRANSCRIPT_PREFIX))
           .map((content) => content.slice(INTERVIEW_TRANSCRIPT_PREFIX.length).trim())
+          .reverse()
       } catch {
+        readFailed = true
         return []
       }
     }
@@ -246,17 +337,23 @@ export async function loadOperatorBrief(
         try {
           let earlierQuery = client
             .from('agent_tasks')
-            .select('id, input, created_at')
+            .select(EARLIER_TASK_COLUMNS)
             .eq('conversation_id', input.conversationId!)
           if (input.workspaceId) earlierQuery = earlierQuery.eq('workspace_id', input.workspaceId)
-          const { data: rows } = await earlierQuery
+          const { data: rows, error: earlierError } = await earlierQuery
             .lt('created_at', createdAt!)
             .order('created_at', { ascending: false })
-            .limit(OPERATOR_BRIEF_EARLIER_MESSAGES * 2)
-          return ((rows ?? []) as Array<{ id?: unknown; input?: { message?: unknown } | null; created_at?: unknown }>)
-            .filter((entry) => typeof entry.input?.message === 'string' && typeof entry.created_at === 'string')
-            .map((entry) => ({ id: String(entry.id ?? ''), message: entry.input!.message as string, createdAt: entry.created_at as string }))
+            .limit(scope === 'brief' ? OPERATOR_BRIEF_EARLIER_MESSAGES * 2 : OPERATOR_WORDS_EARLIER_TURNS)
+          if (earlierError) readFailed = true
+          return ((rows ?? []) as Array<{ id?: unknown; message?: unknown; created_at?: unknown }>)
+            .filter((entry) => typeof entry.message === 'string' && typeof entry.created_at === 'string')
+            .map((entry) => ({
+              id: String(entry.id ?? ''),
+              message: entry.message as string,
+              createdAt: entry.created_at as string,
+            }))
         } catch {
+          readFailed = true
           return [] // Context, not the request.
         }
       })(),
@@ -270,25 +367,38 @@ export async function loadOperatorBrief(
             .lt('created_at', createdAt!)
             .order('created_at', { ascending: false })
             .limit(1)
-          if (runsError) return undefined
+          if (runsError) {
+            readFailed = true
+            return undefined
+          }
           const last = ((rows ?? []) as Array<{ created_at?: unknown }>)[0]?.created_at
           return typeof last === 'string' ? last : null
         } catch {
+          readFailed = true
           return undefined
         }
       })(),
-      answersFor([input.taskId]),
+      answersFor([input.taskId], OPERATOR_BRIEF_ANSWER_ROWS),
     ])
 
     // The request's own earlier turns: after the last piece (all of them when none was made yet).
-    // Unknown → none, and every earlier turn is context, exactly as before.
+    // Unknown → none, and every earlier turn is context, exactly as before. The brief reads the
+    // newest eight turns, as it always has; the rest are read only for the words kept whole below.
     const isRequestTurn = (entry: { createdAt: string }) =>
       lastPieceAt !== undefined && (lastPieceAt === null || Date.parse(entry.createdAt) > Date.parse(lastPieceAt))
-    const requestTurns = earlierTasks.filter(isRequestTurn)
-    const contextTurns = earlierTasks.filter((entry) => !isRequestTurn(entry)).slice(0, OPERATOR_BRIEF_EARLIER_MESSAGES)
+    const briefTurns = earlierTasks.slice(0, OPERATOR_BRIEF_EARLIER_MESSAGES * 2)
+    const requestTurns = briefTurns.filter(isRequestTurn)
+    const contextTurns = briefTurns.filter((entry) => !isRequestTurn(entry)).slice(0, OPERATOR_BRIEF_EARLIER_MESSAGES)
 
-    const earlierAnswers = await answersFor(requestTurns.map((entry) => entry.id).filter(Boolean))
-    const clarifyingAnswers = [...earlierAnswers, ...turnAnswers].slice(0, 6)
+    const [earlierAnswers, conversationAnswers] = await Promise.all([
+      answersFor(requestTurns.map((entry) => entry.id).filter(Boolean), OPERATOR_BRIEF_ANSWER_ROWS),
+      scope === 'brief'
+        ? Promise.resolve([])
+        : answersFor([input.taskId, ...earlierTasks.map((entry) => entry.id).filter(Boolean)], OPERATOR_WORDS_ANSWER_ROWS),
+    ])
+    // The newest six answers, in the order they were given (this turn's last).
+    const clarifyingAnswers = [...earlierAnswers, ...turnAnswers].slice(-OPERATOR_BRIEF_ANSWER_ROWS)
+    const answerSides = (transcripts: readonly string[]) => transcripts.flatMap(operatorAnswersFromTranscript).map(clean).filter(Boolean)
 
     return {
       brief: composeOperatorBrief({
@@ -298,9 +408,15 @@ export async function loadOperatorBrief(
       }),
       context: composeOperatorContext(contextTurns.map((entry) => entry.message)),
       plannedHeadline: extractPlannedHeadline(message),
+      message: clean(withoutPickSlots(message)),
+      requestMessages: [...earlierTasks.filter(isRequestTurn)].reverse().map((entry) => clean(withoutPickSlots(entry.message))).filter(Boolean),
+      earlierMessages: earlierTasks.map((entry) => clean(withoutPickSlots(entry.message))).filter(Boolean),
+      requestAnswers: answerSides(clarifyingAnswers),
+      conversationAnswers: answerSides(conversationAnswers),
+      readFailed,
     }
   } catch (error) {
     console.warn('[operator-brief] not loaded; the writers get the paraphrase only:', error instanceof Error ? error.message : String(error))
-    return none
+    return unreadWords()
   }
 }

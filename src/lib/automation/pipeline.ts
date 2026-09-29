@@ -92,6 +92,7 @@ import {
 } from '@/lib/content/carousel-copy-meaning'
 import { buildCarouselVoiceBlock } from '@/lib/lens/carousel-voice-block'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
+import { NO_SUPPORT_NOTE, ownCopyUnsupportedClaims, readOwnCopyArticle } from '@/lib/content/own-copy'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import {
   extractRedLines,
@@ -232,7 +233,12 @@ export function specNameStatesLength(specName: unknown): boolean {
 
 function protectedTopicContext(
   metadata: unknown,
-  article: { search_keyword?: string | null; title?: string | null } | null | undefined,
+  article: {
+    search_keyword?: string | null
+    title?: string | null
+    source_type?: string | null
+    article_detail_json?: unknown
+  } | null | undefined,
   /** ENG-890 (RC3) — false on a carousel: the topic is the subject, never the cover headline. */
   options: { titleRule?: boolean } = {},
 ) {
@@ -250,7 +256,13 @@ function protectedTopicContext(
   return {
     protectedTopic,
     posture,
-    prompt: buildProtectedTopicPrompt({ protectedTopic, posture, ...(options.titleRule === false ? { titleRule: false } : {}) }),
+    prompt: buildProtectedTopicPrompt({
+      protectedTopic,
+      posture,
+      ...(options.titleRule === false ? { titleRule: false } : {}),
+      // ENG-893 — an own-copy carousel: the operator's lines may be the cover, as they wrote them.
+      ...(options.titleRule === false && readOwnCopyArticle(article) ? { operatorLinesAreCopy: true } : {}),
+    }),
   } as const
 }
 
@@ -258,16 +270,33 @@ function protectedTopicContext(
  * ENG-890 (RC2) — the operator's brief and own copy as the governing block, for a carousel run.
  * Empty for every other run and for a carousel with neither, so those prompts are unchanged.
  */
-function carouselOperatorBlock(metadata: unknown, intent: ReturnType<typeof readFormatIntent>, isCarousel: boolean): string {
+function carouselOperatorBlock(
+  metadata: unknown,
+  intent: ReturnType<typeof readFormatIntent>,
+  isCarousel: boolean,
+  operatorCopy: string | undefined = intent?.operatorCopy,
+): string {
   if (!isCarousel) return ''
   const { brief, context } = readOperatorBrief(metadata)
   return operatorBriefPromptBlock({
     brief,
     context,
-    operatorCopy: intent?.operatorCopy,
+    operatorCopy,
     // Review round 2, finding 9 — one turn can ask for several pieces; this names the one being made.
     piece: intent ? { description: intent.description, instructions: intent.instructions } : undefined,
   })
+}
+
+/**
+ * ENG-893 — the operator copy a carousel is built from: an own-copy article's OWN stored draft
+ * (never a different `format_intent.operatorCopy`), else the intent's copy (ENG-890).
+ */
+function operatorCopyFor(
+  news: { source_type?: string | null; article_detail_json?: unknown } | null | undefined,
+  intent: ReturnType<typeof readFormatIntent>,
+): string | undefined {
+  const ownCopy = readOwnCopyArticle(news)
+  return ownCopy ? ownCopy.draft || undefined : intent?.operatorCopy
 }
 
 /**
@@ -278,6 +307,8 @@ function carouselOperatorBlock(metadata: unknown, intent: ReturnType<typeof read
 export function asksForStorytelling(intent: ReturnType<typeof readFormatIntent>): boolean {
   const text = `${intent?.description ?? ''} ${intent?.instructions ?? ''}`
   // Review round 2, finding 14 — explicit asks only; a bare "perspective" or "opinion" is not one.
+  // ENG-893 review round 3, finding 12 — deliberately NOT the own-copy check's wider test: "our take on
+  // today's Fed rate cut" is still a news deck here.
   return /\bstory[\s-]?telling\b|\bstory[\s-]led\b|\bnarrative\b|\bopinion[\s-]piece\b|\bnot (?:a )?news(?: story)?\b|\bpersonal story\b/i.test(text)
 }
 
@@ -418,7 +449,7 @@ export async function generateAnglesForRun(
     .select(`
       *,
       news!runs_news_id_fkey (
-        news_id, title, search_keyword, deep_research_article, sources, date
+        news_id, title, search_keyword, deep_research_article, sources, date, source_type, article_detail_json
       ),
       lens_versions!runs_lens_version_id_fkey (
         id, version_number, json_payload, is_definitive, lens_type,
@@ -454,7 +485,8 @@ export async function generateAnglesForRun(
   // ENG-890 (RC2) — the angle step never saw the request: n=8's automation asked for the latest
   // news and got the lens's favourite theme; n=28's hook reached only the caption. A carousel's
   // angles now answer the operator's own words, above the article.
-  const anglesOperatorBlock = carouselOperatorBlock(run.metadata, anglesIntent, anglesForCarousel)
+  // ENG-893 — an own-copy run is built from ITS article's stored draft, never another copy.
+  const anglesOperatorBlock = carouselOperatorBlock(run.metadata, anglesIntent, anglesForCarousel, operatorCopyFor(article, anglesIntent))
   const anglesRequest = anglesForCarousel && anglesIntent
     ? `\nRequested Format: ${anglesIntent.description}${anglesIntent.instructions ? `\nOperator Direction (how to write it — follow this): ${anglesIntent.instructions}` : ''}`
     : ''
@@ -551,7 +583,7 @@ export async function generateStoryboardForRun(
     .select(`
       *,
       news!runs_news_id_fkey (
-        news_id, title, search_keyword, deep_research_article, sources, date
+        news_id, title, search_keyword, deep_research_article, sources, date, source_type, article_detail_json
       ),
       lens_versions!runs_lens_version_id_fkey (
         id, version_number, json_payload, lens_type,
@@ -690,7 +722,7 @@ export async function generateStoryboardForRun(
     || (specNameStatesLength(format.spec_name) ? format.spec_name : null)
 
   // ENG-890 (RC2) — the storyboard reads the operator's own words too, not only the paraphrase.
-  const storyboardOperatorBlock = carouselOperatorBlock(run.metadata, storyboardIntent, storyboardForCarousel)
+  const storyboardOperatorBlock = carouselOperatorBlock(run.metadata, storyboardIntent, storyboardForCarousel, operatorCopyFor(article, storyboardIntent))
 
   const userPrompt = `
 ${storyboardOperatorBlock ? `${storyboardOperatorBlock}\n---\n\n` : ''}Base Article:
@@ -992,7 +1024,8 @@ export async function generateContentForRun(
         id, spec_name, format, spec_details
       ),
       news!runs_news_id_fkey (
-        id, title, search_keyword, summary, deep_research_article, image_scrape_url, sources, source_type
+        id, title, search_keyword, summary, deep_research_article, image_scrape_url, sources, source_type,
+        article_detail_json
       ),
       client_workspaces!runs_client_workspace_id_fkey (
         content_language, content_languages
@@ -1044,6 +1077,14 @@ export async function generateContentForRun(
   // freely. The multi-article audio branch UNIONs in the other covered articles' sources below.
   // Attached to the single insert funnel at the bottom, alongside client_workspace_id.
   let provenanceSources = normalizeSources(news?.sources)
+
+  // ENG-893 — a run grounded on the operator's own copy (a server-created `operator_copy` article):
+  // its draft and the research that backs it, kept apart, and the draft's unsupported claims read
+  // ONCE — against that research and the cited sources, never against the article, which contains
+  // the draft itself. The slides are flagged with this list and the class is derived from it.
+  const ownCopyArticle = readOwnCopyArticle(news)
+  // An own-copy row with no readable draft has nothing to check: no count, so its class needs review.
+  const ownCopyClaims = ownCopyArticle?.draft ? ownCopyUnsupportedClaims(ownCopyArticle, provenanceSources) : undefined
 
   const lensMarkdown = assembleLensText(lensVersion, NO_LENS_SENTINEL)
 
@@ -1438,7 +1479,9 @@ export async function generateContentForRun(
     // must answer: the operator's own words (RC2). One policy, read by the writer's contracts and by
     // the deck copy-fit below, so the words asked for and the words checked cannot disagree.
     const operatorBrief = readOperatorBrief(run.metadata)
-    const operatorCopy = intent?.operatorCopy
+    // ENG-893 — an own-copy run is built from ITS article's stored draft, whatever the intent carries
+    // (a later "make it shorter" reaches the same article through the conversation carry).
+    const operatorCopy = operatorCopyFor(news, intent)
     const carouselPainted = (intent?.carouselRenderMethod ?? DEFAULT_CAROUSEL_RENDER_METHOD) === 'ai_reference'
     const copyMeaning: CarouselCopyMeaningPolicy = {
       totalSlides: slideCount,
@@ -1447,10 +1490,14 @@ export async function generateContentForRun(
       ...(operatorBrief.plannedHeadline ? { plannedHeadline: operatorBrief.plannedHeadline } : {}),
       // ENG-890 review, finding 1 — the research query only, never the article title a good
       // headline naturally overlaps; the same texts the layered render reads back (finding 15).
-      topicTexts: carouselTopicTexts(
-        typeof generationContext.protectedTopic === 'string' ? generationContext.protectedTopic : null,
-        news?.search_keyword,
-      ),
+      // ENG-893 — none for own copy: its topic is a subject drawn from the draft, and the operator's
+      // own opening line as the cover is their copy, never "the research query painted as a cover".
+      topicTexts: ownCopyArticle
+        ? []
+        : carouselTopicTexts(
+          typeof generationContext.protectedTopic === 'string' ? generationContext.protectedTopic : null,
+          news?.search_keyword,
+        ),
       ...(operatorCopy ? { operatorCopy } : {}),
       // Review round 2, finding 1 — the deck's language: the English word lists run only on an
       // English deck, a CJK deck is counted in characters, and every rewrite is told the language.
@@ -1529,7 +1576,7 @@ export async function generateContentForRun(
     // ENG-890 (RC2) — the operator's own words govern, above the article; with their own copy the
     // deck is built from it and the article only checks its facts. (RC3) The protected topic is the
     // subject, never the cover. (RC8) The publisher's voice is the last thing read before the output.
-    const carouselBriefBlock = carouselOperatorBlock(run.metadata, intent, true)
+    const carouselBriefBlock = carouselOperatorBlock(run.metadata, intent, true, operatorCopy)
     const carouselVoiceBlock = buildCarouselVoiceBlock(lensVersion?.json_payload)
     // ENG-890 review, finding 2 — "15 words per story slide" only where the slots can carry it.
     const storySlideWordsRule = carouselStorySlideWordsRule(generationCopyContracts, copyMeaning)
@@ -1543,10 +1590,14 @@ ${carouselTask}
 
 ${carouselBriefBlock ? `${carouselBriefBlock}\n` : ''}${carouselTopicPrompt}
 
-## ${operatorCopy ? 'RESEARCH ARTICLE (for checking facts only)' : 'NEWS ARTICLE'}
+${ownCopyArticle
+  // ENG-893 — the grounding article holds the draft itself; the facts are checked against the
+  // research alone, or the writer would read the draft as its own evidence.
+  ? `## SUPPORTING RESEARCH (for checking the draft's facts only)\n${ownCopyArticle.supportingResearch || NO_SUPPORT_NOTE}`
+  : `## ${operatorCopy ? 'RESEARCH ARTICLE (for checking facts only)' : 'NEWS ARTICLE'}
 **Title:** ${news?.title || 'Untitled Article'}
 
-${news?.deep_research_article || news?.summary || '(No article content available)'}
+${news?.deep_research_article || news?.summary || '(No article content available)'}`}
 
 ## APPROVED STORYBOARD
 ${JSON.stringify(storyboard, null, 2)}
@@ -1727,6 +1778,7 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
       meaning: copyMeaning,
       ...(storyboardBeats.length > 0 ? { beats: storyboardBeats } : {}),
       newsDeck,
+      ...(ownCopyClaims ? { operatorClaims: ownCopyClaims } : {}),
       runId,
     })
 
@@ -1810,6 +1862,16 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
       // ENG-890 review, finding 15 — the meaning policy, resolved once here; the layered render and
       // its fallback compose read it back instead of rebuilding a different one.
       copy_meaning: serializeCarouselCopyMeaning(copyMeaning),
+      // ENG-893 — every claim the draft makes that no found source backs, and those no slide carries
+      // (reworded or dropped): the reviewer is shown both, so the class and the flags always agree.
+      ...(ownCopyClaims
+        ? {
+            own_copy_claims: {
+              unsupported: ownCopyClaims,
+              off_slides: ownCopyClaims.filter((claim) => !preparedSlides.some((prepared) => prepared.unsupportedOperatorClaims?.includes(claim))),
+            },
+          }
+        : {}),
     }
     nonCanonicalGeneratedPayload = carouselCopy
     const carouselStructure = {
@@ -3242,6 +3304,8 @@ Transform this storyboard into publish-ready content that matches the creator's 
     (news as { source_type?: string | null } | null)?.source_type,
     provenanceSources.length > 0,
     hasNonSocialSource(provenanceSources),
+    // ENG-893 — an own-copy piece: `own_copy`, or `own_copy_unsupported` while a claim is flagged.
+    ownCopyClaims ? { unsupportedClaims: ownCopyClaims.length } : undefined,
   )
 
   // ─── §15 verdict + judged-body hash, on the SAME insert (U5 · KTD13) ───

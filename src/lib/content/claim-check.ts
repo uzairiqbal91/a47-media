@@ -98,12 +98,19 @@ const BLOCKED_UNSUPPORTED_REASON =
 const BLOCKED_JUDGE_FAILED_REASON =
   'the publish-time claim check could not complete — the piece is held rather than published; retry, or ask an operator to disable the claim check if the judge provider is down'
 
+/** The classes whose claims are judged against their persisted sources (ENG-893 adds own copy). */
+const CLAIM_CHECKED_CLASSES: ReadonlySet<ContentClass | null> = new Set<ContentClass | null>([
+  'factual',
+  'own_copy',
+  'own_copy_unsupported',
+])
+
 export interface CheckClaimsArgs {
   /** The shipping text body (already resolved via resolveArticleBody). Semi-trusted model output. */
   body: string
   /** The persisted `content_outputs.sources` (verified survivors carry `excerpt` + `source_name`). */
   sources: unknown
-  /** The piece's content class — the check runs ONLY for `factual` (see below). */
+  /** The piece's content class — the check runs ONLY for `factual` and own copy (see below). */
   contentClass?: ContentClass | null
   /** Override the judge model. Takes precedence over the config's `model`. */
   model?: string
@@ -373,7 +380,10 @@ function logBlocked(fields: {
   score: number
   judgeFailed: boolean
 }): void {
-  console.warn('[claim-check] blocked', {
+  // ENG-893 review round 3, finding 4 — own copy with a flagged claim is never blocked here (see
+  // `checkClaims`); its verdict is still recorded, under its own label.
+  const label = fields.contentClass === 'own_copy_unsupported' ? '[claim-check] recorded, not blocked (own copy a person approved)' : '[claim-check] blocked'
+  console.warn(label, {
     outputId: fields.outputId ?? null,
     contentClass: fields.contentClass ?? null,
     sourceCount: fields.set.count,
@@ -446,7 +456,7 @@ async function runJudgeTrials(
 /**
  * Judge the shipping body against the piece's persisted verified excerpts. Returns ok/blocked.
  *
- * No-ops (returns ok) when: the kill switch is off; the class is not `factual`; there is no body to
+ * No-ops (returns ok) when: the kill switch is off; the class is not `factual` or own copy; there is no body to
  * check; no verified source carries an excerpt (nothing to judge against — a creative/legacy piece
  * has no claims-vs-sources contract); or every excerpt is PRE-FIX evidence (no `excerpt_v >= 2` —
  * ENG-135 KTD6). Otherwise runs the configured judgment (ONE call under the shipped config) and
@@ -468,8 +478,18 @@ export async function checkClaims(args: CheckClaimsArgs): Promise<ClaimCheckResu
 
   // Only `factual` pieces have a claims-vs-sources contract. `creative` has no claims to check;
   // `factual_unverified` and post-migration NULL are already BLOCKED by the sources gate; a genuine
-  // grandfathered NULL keeps its legacy behavior. So the claim check runs on `factual` alone.
-  if ((args.contentClass ?? null) !== 'factual') return { ok: true }
+  // grandfathered NULL keeps its legacy behavior. So the claim check runs on `factual` alone —
+  // and (ENG-893) on the brand's own copy when it carries the sources research found: those sources
+  // are cited, so its factual claims are judged against them exactly as a factual piece's are. Own
+  // copy with no sources has nothing to judge against (the no-excerpt skip below). An adverse
+  // verdict removes nothing: it holds the piece for the same human override a factual piece gets.
+  if (!CLAIM_CHECKED_CLASSES.has(args.contentClass ?? null)) return { ok: true }
+  // ENG-893 review round 3, finding 4 — `own_copy_unsupported` already says a claim is unbacked, and
+  // only a PERSON's approval moves it (the agent and the v1 API are refused it; the routine holds it
+  // for one): that approval is the acknowledgement. The judge still runs and its verdict is recorded
+  // for the audit, but it never blocks the piece a second time. Own copy WITH its claims backed
+  // (`own_copy`) is still held on an adverse verdict, like a factual piece.
+  const acknowledgedByApproval = args.contentClass === 'own_copy_unsupported'
 
   const body = typeof args.body === 'string' ? args.body.trim() : ''
   if (!body) return { ok: true }
@@ -512,6 +532,7 @@ export async function checkClaims(args: CheckClaimsArgs): Promise<ClaimCheckResu
       primaryJudgeFailed: result.diagnostics?.judgeFailed ?? true,
       shadow: await shadow,
     })
+    if (!result.ok && acknowledgedByApproval) return { ok: true, diagnostics: result.diagnostics }
     return result
   }
 

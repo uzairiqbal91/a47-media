@@ -11,7 +11,7 @@
 import { describe, it, expect } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { prepareRun } from '../orchestrator'
+import { OWN_COPY_CAROUSEL_ONLY, prepareRun } from '../orchestrator'
 
 const PUBLISHER = 'user-1'
 
@@ -122,5 +122,21 @@ describe('prepareRun — unsourced editorial article refusal (ENG-298 R7)', () =
     // different failure with a different remedy, and refusing it here would break it.
     const { client } = makeClient({ source_type: 'user_topic', sources: [] })
     await expect(prepareRun(BASE_INPUT, client)).resolves.toMatchObject({ skipped: false })
+  })
+})
+
+describe('prepareRun — an own-copy row is made into a carousel only (ENG-893 review round 3, finding 9)', () => {
+  it('refuses any other piece on an operator_copy row, before anything is created — for both producers, which prepare here', async () => {
+    const { client, inserted } = makeClient({ source_type: 'operator_copy', sources: [] })
+    await expect(prepareRun(BASE_INPUT, client)).rejects.toThrow(OWN_COPY_CAROUSEL_ONLY)
+    await expect(prepareRun({ ...BASE_INPUT, formatIntent: { modality: 'text', description: 'A LinkedIn post' } }, client))
+      .rejects.toThrow(/made into a carousel only/)
+    expect(inserted).toEqual([])
+  })
+
+  it('a carousel on it prepares', async () => {
+    const { client } = makeClient({ source_type: 'operator_copy', sources: [] })
+    await expect(prepareRun({ ...BASE_INPUT, formatIntent: { modality: 'carousel', description: 'Her story' } }, client))
+      .resolves.toMatchObject({ skipped: false })
   })
 })

@@ -21,12 +21,14 @@ function makeClient(
     b.is = () => b
     b.lt = () => b
     b.in = () => b
+    b.like = () => b
     b.order = () => b
     b.limit = () => b
     b.maybeSingle = async () => {
       if (table === 'agent_tasks') {
         if (opts.taskReadFails) return { data: null, error: { message: 'down' } }
-        return { data: { input: { message: opts.taskMessage ?? '' }, created_at: '2026-09-28T07:53:00Z' }, error: null }
+        // The loader selects `message:input->>message`: PostgREST returns the message alone.
+        return { data: { message: opts.taskMessage ?? '', created_at: '2026-09-28T07:53:00Z' }, error: null }
       }
       if (table === 'lens_versions') {
         return {
@@ -48,7 +50,7 @@ function makeClient(
     // carousel was generated from the pasted draft), so they are context, not the request.
     b.then = (resolve: (value: unknown) => unknown) => resolve({
       data: table === 'agent_tasks'
-        ? (opts.earlier ?? []).map((message, index) => ({ id: `earlier-${index}`, input: { message }, created_at: '2026-09-28T07:40:00Z' }))
+        ? (opts.earlier ?? []).map((message, index) => ({ id: `earlier-${index}`, message, created_at: '2026-09-28T07:40:00Z' }))
         : table === 'runs'
           ? [{ created_at: '2026-09-28T07:41:00Z' }]
           : [],

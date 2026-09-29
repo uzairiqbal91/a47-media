@@ -578,7 +578,7 @@ export function createAgentToolRegistry(
         + '- no_illustrations (optional, modality "carousel" only) — true when the operator says "no illustrations", "no AI images", "no drawings" or "real photos only" (pair it with photo_policy "real_photos" or "real_photos_with_people"). A slide with no real photo that passes the checks is then text-only, never a generated picture; tell the operator which slides those are (the result\'s carouselQa.safeSummary names them).\n'
         + '- slide_photos (optional, modality "carousel" only) — the attachment-manifest paths of photos the operator wants ON the slides (not as a style reference). The matcher places each on the slide it suits; the operator vouches for who is in them, so they are never refused for identity, and each such slide is marked for review. If the tool refuses a path, say which and ask them to attach it again — never retry without it.\n'
         + '- aspect_ratio (optional, modality "image" only) — OMIT unless the operator named a shape: "1:1" only for the word square, "9:16" only for story/vertical. Never infer one from the kind of picture.\n'
-        + '- operator_copy (optional, modality "carousel" only) — when the operator wrote or pasted their own copy for the piece, paste it here VERBATIM (every line, line breaks included; never summarised or reworded). The slides are built from it; the research only checks its facts.\n'
+        + '- operator_copy (optional, modality "carousel" only) — when the operator wrote or pasted their own copy for the piece, paste it here VERBATIM (every line, line breaks included; never summarised or reworded). The slides are built from it; the research only checks its facts. When they asked for a storytelling / opinion / own-experience carousel from that copy (or chose an opinion reframe), the copy is all the piece needs: research its factual claims first if you can, then call this with operator_copy EVEN WHEN RESEARCH FOUND NOTHING — the server builds it from their draft, cites any sources research found, and flags each claim no source backs for their reviewer. Never stop or call it unsupported. operator_copy is their DRAFT of the post (40+ words or 3+ sentences), never their request; if they gave no draft, ask for it.\n'
         + 'Optional fields the schema also accepts: article_id, language, reference_images, slide_photos, no_illustrations, operator_copy, carousel_fidelity_mode, acknowledge_style_count_mismatch. Any key NOT in the schema is rejected outright. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text".',
       inputSchema: currentPipelineInputSchema,
       executionClass: 'external_effect', approval: 'never', availability: 'default',
@@ -758,7 +758,7 @@ export function createAgentToolRegistry(
       name: 'review_content',
       label: 'Updating review',
       description:
-        'Approve or reject a content output. Use after reviewing content in the feed. action is "approve" or "reject"; when it is "reject" you MUST also pass reason.',
+        'Approve or reject a content output. Use after reviewing content in the feed. action is "approve" or "reject"; when it is "reject" you MUST also pass reason. You can never approve a piece of the client\'s own copy whose claims are flagged (own_copy_unsupported): only a person approves it, in the workspace.',
       // ENG-343 — "(required when rejecting)" lived only in prose, where nothing enforced it. The
       // if/then puts it in the serialized schema, so a reject with no reason is told which field is
       // missing. Wire-side only: no `superRefine`, so the executor decodes in-flight commands
@@ -882,7 +882,7 @@ export function createAgentToolRegistry(
       label: 'Reframing as opinion',
       headless: 'forbidden',
       description:
-        'After research returned a genuine no-survivors result, ask the attended operator whether to reframe the piece as clearly labelled opinion with no sources. Call only with confirm=true after explicit consent.',
+        'After research returned a genuine no-survivors result for a request for REPORTED FACT, ask the attended operator whether to reframe the piece as clearly labelled opinion with no sources. Call only with confirm=true after explicit consent; its result says how to make the piece. Not needed when the operator already asked for a storytelling / opinion / own-experience carousel from their own copy — call generate_full_pipeline with operator_copy directly.',
       inputSchema: z.object({
         confirm: z.literal(true).describe('True only after the operator explicitly chose an opinion reframe.'),
       }),
