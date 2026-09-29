@@ -7,12 +7,14 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { AuthLayout } from '@/components/auth/AuthLayout'
+import { useAuthLook } from '@/components/auth/auth-look'
 import { createClient } from '@/lib/supabase/client'
 import { Loader2, Eye, EyeOff } from 'lucide-react'
 import { trackEvent } from '@/lib/analytics/gtag'
 import { safeNextPath } from '@/lib/auth/safe-next-path'
 
 function LoginForm() {
+  const ui = useAuthLook()
   const router = useRouter()
   const searchParams = useSearchParams()
   const [email, setEmail] = useState('')
@@ -93,10 +95,10 @@ function LoginForm() {
     <AuthLayout>
       {/* Header */}
       <div className="mb-8 space-y-2">
-        <h1 className="font-display text-2xl font-bold tracking-tight text-foreground lg:text-3xl">
+        <h1 className={ui.title}>
           Welcome back
         </h1>
-        <p className="text-sm text-muted-foreground">
+        <p className={ui.subtitle}>
           Sign in to continue to your workspace
         </p>
       </div>
@@ -107,7 +109,7 @@ function LoginForm() {
         variant="outline"
         disabled={loading}
         onClick={handleGoogleSignIn}
-        className="mb-6 flex h-11 w-full items-center justify-center gap-2 rounded-sm border-border bg-card font-semibold text-foreground transition-all duration-200 hover:bg-muted/50"
+        className={ui.google}
       >
         <svg className="h-5 w-5" viewBox="0 0 24 24">
           <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4" />
@@ -124,7 +126,7 @@ function LoginForm() {
           <div className="h-px w-full bg-border" />
         </div>
         <div className="relative flex justify-center text-xs">
-          <span className="bg-background px-4 text-muted-foreground">or continue with email</span>
+          <span className={ui.dividerLabel}>or continue with email</span>
         </div>
       </div>
 
@@ -144,20 +146,20 @@ function LoginForm() {
 
       {/* Error banner */}
       {error && (
-        <div className="mb-6 flex items-start gap-3 rounded-sm border border-destructive/20 bg-destructive/5 p-4">
+        <div role={ui.nd ? 'alert' : undefined} className={ui.errorBox}>
           <div className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-destructive">
             <svg className="h-3 w-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
             </svg>
           </div>
-          <p className="text-sm text-destructive">{error}</p>
+          <p className={ui.errorText}>{error}</p>
         </div>
       )}
 
       {/* Form */}
       <form onSubmit={handleLogin} className="space-y-4">
         <div className="space-y-1.5">
-          <Label htmlFor="email" className="text-sm font-medium text-foreground">
+          <Label htmlFor="email" className={ui.label}>
             Email address
           </Label>
           <Input
@@ -167,18 +169,18 @@ function LoginForm() {
             onChange={(e) => setEmail(e.target.value)}
             placeholder="you@company.com"
             required
-            className="h-11 rounded-sm px-4 text-sm"
+            className={ui.input}
           />
         </div>
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
-            <Label htmlFor="password" className="text-sm font-medium text-foreground">
+            <Label htmlFor="password" className={ui.label}>
               Password
             </Label>
             <Link
               href="/auth/forgot-password"
-              className="text-xs font-semibold text-primary transition-colors hover:text-primary/80"
+              className={ui.smallLink}
             >
               Forgot password?
             </Link>
@@ -191,13 +193,13 @@ function LoginForm() {
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Enter your password"
               required
-              className="h-11 rounded-sm px-4 pr-11 text-sm"
+              className={ui.inputWithToggle}
             />
             <button
               type="button"
               onClick={() => setShowPassword(!showPassword)}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground transition-colors hover:text-foreground"
-              tabIndex={-1}
+              className={ui.toggle}
+              tabIndex={ui.nd ? undefined : -1}
               aria-label={showPassword ? 'Hide password' : 'Show password'}
             >
               {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -208,7 +210,7 @@ function LoginForm() {
         <Button
           type="submit"
           disabled={loading}
-          className="h-11 w-full rounded-sm bg-primary font-semibold text-primary-foreground transition-colors duration-150 hover:bg-primary/90 disabled:opacity-70"
+          className={ui.submit}
         >
           {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
           {loading ? 'Signing in...' : 'Sign in'}
@@ -216,11 +218,11 @@ function LoginForm() {
       </form>
 
       {/* Sign-up link */}
-      <p className="mt-8 text-center text-sm text-muted-foreground">
+      <p className={ui.footnote}>
         Don&apos;t have an account?{' '}
         <Link
           href="/auth/sign-up"
-          className="font-semibold text-primary transition-colors hover:text-primary/80"
+          className={ui.link}
         >
           Create account
         </Link>

@@ -1,12 +1,18 @@
 import { SettingsDialog } from './SettingsDialog'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
+import { isCreatorNewDirectionEnabled } from '@/lib/dashboard/creator-new-direction'
+import { NewDirectionSettingsPage, ReloadIntoSettingsPage } from './NewDirectionSettings'
 
 interface SettingsRouteContentProps {
   closeMode: 'back' | 'dashboard'
 }
 
 export async function SettingsRouteContent({ closeMode }: SettingsRouteContentProps) {
+  const newDirection = isCreatorNewDirectionEnabled()
+  // New look: Settings is a page. The intercepted (modal) route loads that page instead of a dialog.
+  if (newDirection && closeMode === 'back') return <ReloadIntoSettingsPage />
+
   const supabase = await createClient()
 
   const {
@@ -43,5 +49,9 @@ export async function SettingsRouteContent({ closeMode }: SettingsRouteContentPr
     })
   }
 
+  if (newDirection) {
+    return <NewDirectionSettingsPage user={user} publisher={publisher} hasPassword={passwordStatus}
+      preferredMode={(publisher as { preferred_creation_mode?: string | null }).preferred_creation_mode ?? null} />
+  }
   return <SettingsDialog user={user} publisher={publisher} hasPassword={passwordStatus} closeMode={closeMode} />
 }

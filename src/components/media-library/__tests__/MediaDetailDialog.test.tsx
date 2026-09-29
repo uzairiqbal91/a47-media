@@ -34,6 +34,20 @@ describe('MediaDetailDialog', () => {
     expect(onCreate).toHaveBeenCalledWith(item)
   })
 
+  it('copies music lyrics from the new-direction preview', async () => {
+    const user = userEvent.setup()
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const item: MediaLibraryItem = { ...voice, key: `voice:music:${voice.id}`, audioSourceKind: 'music',
+      title: 'New light', prompt: 'Warm indie pop', provider: 'google', modelLabel: 'Lyria 3.5',
+      musicTrackType: 'song', musicLength: 'full', musicLyrics: '[Verse]\nNew light', musicLyricsLabel: 'Lyrics', creditsCharged: 2 }
+    render(<MediaDetailDialog appearance="new-direction" open item={item} items={[item]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Make another' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Download MP3' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Copy lyrics' }))
+    expect(writeText).toHaveBeenCalledWith('[Verse]\nNew light')
+  })
+
   it('omits the lyrics panel for Music without verified or supplied lyrics', () => {
     const item: MediaLibraryItem = { ...voice, key: `voice:music:${voice.id}`, audioSourceKind: 'music',
       title: 'Piano bed', prompt: 'Gentle piano', musicTrackType: 'background', musicLyrics: null, musicLyricsLabel: null }

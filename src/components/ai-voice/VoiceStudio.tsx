@@ -32,6 +32,13 @@ import { VOICE_CLONE_COST, type StudioClonedVoice, type StudioVoiceSelection } f
 import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import { MediaDetailDialog } from '@/components/media-library/MediaDetailDialog'
 import { normalizeVoice } from '@/lib/media-library/normalize'
+import { StudioShell } from '@/components/shell/studio-shell'
+import { StageGrid, StageHeader, StagePanel } from '@/components/creation/stage-header'
+import { StudioIntro } from '@/components/creation/studio-intro'
+import { GenerateButton } from '@/components/creation/generate-button'
+import { AudioRow } from '@/components/creation/audio-row'
+import { VoiceCard } from '@/components/creation/audio-cards'
+import { useBlobDownload } from '@/components/creation/use-blob-download'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 
@@ -61,7 +68,12 @@ interface VoiceStudioProps {
   initialClones: StudioClonedVoice[]
   initialGenerations: AiVoiceGeneration[]
   initialDraft?: Extract<OnboardingDraft, { mode: 'voice' }>
+  /** Creator New Direction (flag on): the A47 studio layout (AU08 / AU10). */
+  newDirection?: boolean
 }
+
+/** The three voices on the empty Voiceover stage (AU08): real stock voices, Maia first. */
+const STARTER_VOICE_LABELS = ['Maia', 'Serena', 'Ethan']
 
 function safeVoice(value: unknown): value is StudioClonedVoice {
   if (!value || typeof value !== 'object') return false
@@ -92,7 +104,7 @@ function isAmbiguousCloneLifecycle(voice: StudioClonedVoice) {
 
 type PendingClone = { id: string; name: string; seenOnServer: boolean }
 
-export function VoiceStudio({ stockVoices, initialClones, initialGenerations, initialDraft, active = true, modeSwitcher }: VoiceStudioProps) {
+export function VoiceStudio({ stockVoices, initialClones, initialGenerations, initialDraft, active = true, modeSwitcher, newDirection = false }: VoiceStudioProps) {
   const { balance: availableCredits, refresh: refreshCredits } = useCreditBalance()
   const isPhone = useIsPhoneViewport()
   const firstStock = useMemo<StudioVoiceSelection>(() => ({
@@ -114,6 +126,8 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
   const [creationOpen, setCreationOpen] = useState(false)
   const [hasInitialCreationPrefill, setHasInitialCreationPrefill] = useState(false)
   const prefillAutoOpenedRef = useRef(false)
+  const [expiredVoiceovers, setExpiredVoiceovers] = useState<Record<string, boolean>>({})
+  const { download: downloadVoiceover, busyKey: downloadingKey, errors: downloadErrors } = useBlobDownload()
 
   useEffect(() => {
     if (!isPhone && voicePickerOpen) voicePickerDialogRef.current?.focus()
@@ -949,6 +963,156 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
   const backgroundVoiceLibrary = isPhone && !creationOpen && (
     <div hidden aria-hidden="true">{voiceLibrary}</div>
   )
+
+  if (newDirection) {
+    const listed = visibleGenerations.filter((generation) => generation.status !== 'failed')
+    const starterVoices = [
+      ...STARTER_VOICE_LABELS.map((label) => stockVoices.find((voice) => voice.label === label)),
+      ...stockVoices,
+    ].filter((voice, index, all): voice is VoiceWithSample => Boolean(voice) && all.indexOf(voice) === index).slice(0, 3)
+    const creditsLabel = creditCost === null
+      ? 'Pricing unavailable'
+      : creditCost > 0 ? `${creditCost} credit${creditCost === 1 ? '' : 's'}` : '— credits'
+    const panel = <>
+      {modeSwitcher}
+      <section className="flex flex-col gap-2">
+        <button
+          type="button"
+          onClick={() => setVoicePickerOpen((current) => !current)}
+          aria-label={`Choose voice. ${selectedVoiceLabel} selected`}
+          aria-expanded={voicePickerOpen}
+          aria-controls="voice-picker"
+          className="a47-press flex min-h-[60px] w-full items-center gap-3 rounded-control bg-muted px-4 py-2 text-left hover-fine:bg-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
+        >
+          {selectedStockVoice ? (
+            <ProviderMark provider={stockVoiceProviderMark(selectedStockVoice)} className="size-9" />
+          ) : (
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-pill bg-card text-foreground">
+              <AudioLines className="size-4" aria-hidden="true" />
+            </span>
+          )}
+          <span className="min-w-0 flex-1">
+            <span className="type-caption block text-muted-foreground">Voice</span>
+            <span className="type-label-md block truncate text-foreground">{selectedVoiceLabel}</span>
+            <span className="type-caption block truncate text-muted-foreground">{selectedVoiceKind}</span>
+          </span>
+          <ChevronDown className={`size-[18px] shrink-0 text-foreground transition-transform motion-reduce:transition-none ${voicePickerOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
+        </button>
+        {voicePicker}
+      </section>
+      <section className="flex flex-col gap-2">
+        <label htmlFor="voiceover-script" className="type-label-md text-foreground">Script</label>
+        <Textarea
+          id="voiceover-script"
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+          placeholder="Paste or write the script to voice — Bahasa Melayu, English, or both…"
+          minRows={8}
+          maxRows={24}
+          expandLabel="Edit script"
+          className="type-body-md rounded-control border-0 bg-muted placeholder:text-placeholder"
+        />
+        <div className="type-caption flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-muted-foreground">
+          <span className={overCap ? 'text-destructive' : ''}>
+            {wordCount.toLocaleString()} words · {characterCount.toLocaleString()} of {maxChars.toLocaleString()} characters{overCap && ' — over the model limit'}
+          </span>
+          <span data-testid="credit-cost" className="text-foreground">{creditsLabel}</span>
+        </div>
+      </section>
+      <div className="flex flex-col gap-2">
+        <GenerateButton
+          state={currentPayloadBusy ? 'loading' : canSubmit ? 'default' : 'disabled'}
+          credits={creditsLabel}
+          label="Generate voiceover"
+          loadingLabel="Generating…"
+          onClick={() => void generateAndToast()}
+        />
+        {currentPayloadBusy && <p className="type-caption text-muted-foreground">Long scripts can take a few minutes.</p>}
+        {activeVoiceovers > 0 && <p className="type-caption text-muted-foreground">{activeVoiceovers} of {MAX_ACTIVE_VOICEOVERS} voiceovers running</p>}
+      </div>
+    </>
+    const stage = (
+      <Tabs value="creations" className="flex min-h-0 flex-1 flex-col">
+        <StageHeader tab="creations" count={listed.length} noun="voiceover" templatesLabel={null} sort={resultSort} onSortChange={setResultSort} />
+        <StagePanel value="creations">
+          {listed.length === 0 ? (
+            <div className="mx-auto flex w-full max-w-5xl flex-col items-center gap-10 py-6">
+              <StudioIntro as="h1" title="Audio Studio" subtitle="Find your voice. Hear each one before you pick." />
+              <StageGrid label="Starter voices">
+                {starterVoices.map((voice) => {
+                  const voiceModelId = stockVoiceModelId(voice)
+                  return (
+                    <VoiceCard
+                      key={`${voiceModelId}:${voice.id}`}
+                      name={voice.label}
+                      descriptor={voice.characteristics}
+                      picked={selection.type === 'stock' && selection.model === voiceModelId && selection.voiceId === voice.id}
+                      onPick={() => selectStock(voice)}
+                      onPlay={voice.sampleUrl ? () => toggleSample(voice) : undefined}
+                      playing={playingSample === voice.id}
+                    />
+                  )
+                })}
+              </StageGrid>
+            </div>
+          ) : (
+            <ul role="list" aria-label="Voiceover library" className="flex flex-col gap-3">
+              {listed.map((generation) => {
+                const working = generation.status === 'pending' || generation.status === 'processing'
+                const format = generation.audio_format === 'wav' ? 'WAV' : 'MP3'
+                const title = voiceoverMetadata[generation.id]?.title
+                const voiceLabel = generation.voice_label ?? stockVoices.find((voice) => voice.id === generation.voice_id)?.label ?? generation.voice_id
+                const characters = generation.char_count ?? Array.from(generation.input_text.trim()).length
+                const key = `voice:${generation.id}`
+                return (
+                  <li key={generation.id}>
+                    <AudioRow
+                      mediaKey={key}
+                      title={title ?? generation.input_text}
+                      description={title ? generation.input_text : null}
+                      meta={[
+                        voiceLabel,
+                        `${characters.toLocaleString()} characters`,
+                        `${generation.credits_charged} credit${generation.credits_charged === 1 ? '' : 's'}`,
+                        generation.duration_sec ? `~${Math.round(generation.duration_sec)} s` : null,
+                        generation.audio_format ? format : null,
+                        new Date(generation.created_at).toLocaleString(),
+                      ].filter(Boolean).join(' · ')}
+                      openLabel={`Open voiceover: ${generation.input_text}`}
+                      onOpen={() => setOpenVoiceoverId(generation.id)}
+                      state={working ? 'working' : 'ready'}
+                      statusLabel="Generating…"
+                      note={expiredVoiceovers[generation.id] ? 'This playback link has expired. Refresh the page to get a fresh one.' : null}
+                      audioUrl={generation.status === 'completed' && !expiredVoiceovers[generation.id] ? generation.audioUrl ?? null : null}
+                      active={active}
+                      durationHint={generation.duration_sec}
+                      onAudioError={() => setExpiredVoiceovers((value) => ({ ...value, [generation.id]: true }))}
+                      download={generation.status === 'completed' && generation.audioUrl ? {
+                        label: `Download ${format}`,
+                        busy: downloadingKey === key,
+                        error: downloadErrors[key] ?? null,
+                        onDownload: () => void downloadVoiceover(key, generation.audioUrl!, `voiceover-${generation.id.slice(0, 8)}.${format.toLowerCase()}`),
+                      } : undefined}
+                      onDelete={working ? undefined : () => void handleDeleteGeneration(generation.id)}
+                      deleteLabel="Delete generation"
+                      extra={generation.sourceLabel ? <p className="type-caption text-stage-muted">{generation.sourceLabel}</p> : undefined}
+                    />
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </StagePanel>
+      </Tabs>
+    )
+    return (
+      <>
+        <StudioShell responsive panelLabel="Voice creation controls" stageLabel="Voice creations library" panel={panel} stage={stage} />
+        {backgroundVoiceLibrary}
+        <MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={mediaItems} onOpenChange={open => { if (!open) setOpenVoiceoverId(null) }} onOpenItem={item => setOpenVoiceoverId(item.id)} onUpdate={updateVoiceoverMetadata} onDelete={async item => { await handleDeleteGeneration(item.id) }} onCreate={item => { setText(item.prompt ?? ''); setOpenVoiceoverId(null) }} />
+      </>
+    )
+  }
 
   if (isPhone) {
     return (

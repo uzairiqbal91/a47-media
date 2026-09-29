@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { AuthLayout } from '@/components/auth/AuthLayout'
+import { useAuthLook } from '@/components/auth/auth-look'
 import { createClient } from '@/lib/supabase/client'
 import { Loader2, Eye, EyeOff, CheckCircle2 } from 'lucide-react'
 import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
@@ -14,6 +15,7 @@ import { trackEvent } from '@/lib/analytics/gtag'
 import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
 
 export default function SignUpPage() {
+  const ui = useAuthLook()
   const router = useRouter()
   const [displayName, setDisplayName] = useState('')
   const [email, setEmail] = useState('')
@@ -110,14 +112,14 @@ export default function SignUpPage() {
           <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-full bg-emerald-50">
             <CheckCircle2 className="h-8 w-8 text-emerald-500" />
           </div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-foreground lg:text-3xl">
+          <h1 className={ui.title}>
             Account created
           </h1>
-          <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
+          <p className={ui.body}>
             Check your email to confirm your account, or you&apos;ll be redirected to the dashboard shortly.
           </p>
           <Link href="/auth/login" className="mt-8 w-full">
-            <Button className="h-11 w-full rounded-sm font-semibold transition-colors duration-150 hover:bg-primary/90">
+            <Button className={ui.primaryCta}>
               Go to login
             </Button>
           </Link>
@@ -130,13 +132,13 @@ export default function SignUpPage() {
     <AuthLayout>
       {/* Header */}
       <div className="mb-8 space-y-2">
-        <h1 className="font-display text-2xl font-bold tracking-tight text-foreground lg:text-3xl">
+        <h1 className={ui.title}>
           Create an account
         </h1>
-        <p className="text-sm text-muted-foreground">
+        <p className={ui.subtitle}>
           Enter your details to get started
         </p>
-        <p className="text-sm text-muted-foreground">
+        <p className={ui.subtitle}>
           Start creating with {DEFAULT_CREDIT_BALANCE} free credits.
         </p>
       </div>
@@ -147,7 +149,7 @@ export default function SignUpPage() {
         variant="outline"
         disabled={loading}
         onClick={handleGoogleSignIn}
-        className="mb-6 flex h-11 w-full items-center justify-center gap-2 rounded-sm border-border bg-card font-semibold text-foreground transition-all duration-200 hover:bg-muted/50"
+        className={ui.google}
       >
         <svg className="h-5 w-5" viewBox="0 0 24 24">
           <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4" />
@@ -164,26 +166,26 @@ export default function SignUpPage() {
           <div className="h-px w-full bg-border" />
         </div>
         <div className="relative flex justify-center text-xs">
-          <span className="bg-background px-4 text-muted-foreground">or continue with email</span>
+          <span className={ui.dividerLabel}>or continue with email</span>
         </div>
       </div>
 
       {/* Error banner */}
       {error && (
-        <div className="mb-6 flex items-start gap-3 rounded-sm border border-destructive/20 bg-destructive/5 p-4">
+        <div role={ui.nd ? 'alert' : undefined} className={ui.errorBox}>
           <div className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-destructive">
             <svg className="h-3 w-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
             </svg>
           </div>
-          <p className="text-sm text-destructive">{error}</p>
+          <p className={ui.errorText}>{error}</p>
         </div>
       )}
 
       {/* Form */}
       <form onSubmit={handleSignUp} className="space-y-4">
         <div className="space-y-1.5">
-          <Label htmlFor="name" className="text-sm font-medium text-foreground">
+          <Label htmlFor="name" className={ui.label}>
             Full name
           </Label>
           <Input
@@ -193,12 +195,12 @@ export default function SignUpPage() {
             onChange={(e) => setDisplayName(e.target.value)}
             placeholder="Your name"
             required
-            className="h-11 rounded-sm px-4 text-sm"
+            className={ui.input}
           />
         </div>
 
         <div className="space-y-1.5">
-          <Label htmlFor="email" className="text-sm font-medium text-foreground">
+          <Label htmlFor="email" className={ui.label}>
             Email address
           </Label>
           <Input
@@ -208,12 +210,12 @@ export default function SignUpPage() {
             onChange={(e) => setEmail(e.target.value)}
             placeholder="you@company.com"
             required
-            className="h-11 rounded-sm px-4 text-sm"
+            className={ui.input}
           />
         </div>
 
         <div className="space-y-1.5">
-          <Label htmlFor="password" className="text-sm font-medium text-foreground">
+          <Label htmlFor="password" className={ui.label}>
             Password
           </Label>
           <div className="relative">
@@ -224,13 +226,13 @@ export default function SignUpPage() {
               onChange={(e) => setPassword(e.target.value)}
               placeholder="At least 6 characters"
               required
-              className="h-11 rounded-sm px-4 pr-11 text-sm"
+              className={ui.inputWithToggle}
             />
             <button
               type="button"
               onClick={() => setShowPassword(!showPassword)}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground transition-colors hover:text-foreground"
-              tabIndex={-1}
+              className={ui.toggle}
+              tabIndex={ui.nd ? undefined : -1}
               aria-label={showPassword ? 'Hide password' : 'Show password'}
             >
               {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -239,7 +241,7 @@ export default function SignUpPage() {
         </div>
 
         <div className="space-y-1.5">
-          <Label htmlFor="confirmPassword" className="text-sm font-medium text-foreground">
+          <Label htmlFor="confirmPassword" className={ui.label}>
             Confirm password
           </Label>
           <div className="relative">
@@ -250,13 +252,13 @@ export default function SignUpPage() {
               onChange={(e) => setConfirmPassword(e.target.value)}
               placeholder="Re-enter password"
               required
-              className="h-11 rounded-sm px-4 pr-11 text-sm"
+              className={ui.inputWithToggle}
             />
             <button
               type="button"
               onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground transition-colors hover:text-foreground"
-              tabIndex={-1}
+              className={ui.toggle}
+              tabIndex={ui.nd ? undefined : -1}
               aria-label={showConfirmPassword ? 'Hide password' : 'Show password'}
             >
               {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -267,7 +269,7 @@ export default function SignUpPage() {
         <Button
           type="submit"
           disabled={loading}
-          className="h-11 w-full rounded-sm bg-primary font-semibold text-primary-foreground transition-colors duration-150 hover:bg-primary/90 disabled:opacity-70"
+          className={ui.submit}
         >
           {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
           {loading ? 'Creating account...' : 'Create account'}
@@ -275,11 +277,11 @@ export default function SignUpPage() {
       </form>
 
       {/* Login link */}
-      <p className="mt-8 text-center text-sm text-muted-foreground">
+      <p className={ui.footnote}>
         Already have an account?{' '}
         <Link
           href="/auth/login"
-          className="font-semibold text-primary transition-colors hover:text-primary/80"
+          className={ui.link}
         >
           Sign in
         </Link>

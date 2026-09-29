@@ -51,12 +51,17 @@ export type PreviewAction = {
 
 export type PreviewSetting = { label: string; value: string }
 
+/** What the dialog shows. Audio (sound scene, voiceover, music) passes its player through `media`. */
+export type PreviewNoun = 'image' | 'video' | 'audio'
+
+const VIEWER_LABEL: Record<PreviewNoun, string> = { image: 'Image viewer', video: 'Video viewer', audio: 'Audio viewer' }
+
 export interface PreviewDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   /** The item shown. Resets the panel's local state and finds the card to return focus to. */
   itemKey: string
-  noun: 'image' | 'video'
+  noun: PreviewNoun
   title: string
   /** "Image · Completed" */
   status: string
@@ -172,7 +177,7 @@ export function PreviewDialog(props: PreviewDialogProps) {
           )}
         >
           {/* ── Media ── */}
-          <div role="group" aria-label={`${noun === 'image' ? 'Image' : 'Video'} viewer`} className="flex min-w-0 flex-1 flex-col items-center justify-center gap-6 bg-stage-card px-4 py-6">
+          <div role="group" aria-label={VIEWER_LABEL[noun]} className="flex min-w-0 flex-1 flex-col items-center justify-center gap-6 bg-stage-card px-4 py-6">
             <div className="flex w-full items-center justify-center gap-4">
               <Button
                 type="button"
@@ -331,7 +336,7 @@ function ToolButton({ action }: { action: PreviewAction }) {
 
 /** Same flow as PreviewDeleteControl (shared/PreviewDialogShell.tsx): ask, then delete; errors stay in the panel.
  *  Keyed by item, so moving ← → resets it. */
-function DeleteControl({ noun, onDelete }: { noun: 'image' | 'video'; onDelete: () => Promise<void> }) {
+function DeleteControl({ noun, onDelete }: { noun: PreviewNoun; onDelete: () => Promise<void> }) {
   const [confirming, setConfirming] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)

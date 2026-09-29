@@ -751,7 +751,7 @@
 
     /* Borders */
     --border: 214 14% 90%;           /* border/default       #E2E5E9 */
-    --input: 213 10% 82%;            /* border/control       #CDD1D6 */
+    --input: 215 5.5% 57.3%;         /* border/control       #8C9198 (changed 28 Sep: 3:1 on white, WCAG 1.4.11; was #CDD1D6 at 1.5:1) */
     --stage-border: 210 14.3% 97.3%; /* border/on-stage      #F7F8F9 @ 8% (changed 25 Sep) */
     --stage-border-alpha: 0.08;
     --stage-input: 210 14.3% 97.3%;  /* border/on-stage-control #F7F8F9 @ 40% */

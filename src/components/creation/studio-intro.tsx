@@ -19,8 +19,8 @@ export interface StudioIntroProps {
   title: string
   /** "Start with an idea, or make one your own." */
   subtitle: string
-  /** Decorative (alt=""). */
-  illustrationSrc: string
+  /** Decorative (alt=""). Omit for no illustration (Audio Studio, AU07/AU08: none is drawn). */
+  illustrationSrc?: string
   /** The studio page's heading level. Default h2 (the page's h1 is TBC: none is drawn). */
   as?: 'h1' | 'h2'
   className?: string
@@ -29,8 +29,10 @@ export interface StudioIntroProps {
 export function StudioIntro({ title, subtitle, illustrationSrc, as: Heading = 'h2', className }: StudioIntroProps) {
   return (
     <div className={cn('flex flex-col items-center gap-3 text-center', className)}>
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src={illustrationSrc} alt="" width={166} height={120} className="h-[120px] w-[166px] object-contain" />
+      {illustrationSrc && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={illustrationSrc} alt="" width={166} height={120} className="h-[120px] w-[166px] object-contain" />
+      )}
       <Heading className="type-display-lg text-stage-foreground">{title}</Heading>
       <p className="type-body-lg text-stage-foreground">{subtitle}</p>
     </div>
