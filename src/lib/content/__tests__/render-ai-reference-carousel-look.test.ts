@@ -28,7 +28,18 @@ const mocks = vi.hoisted(() => ({
   figure: vi.fn(),
   words: vi.fn(),
   download: vi.fn(),
+  anchorPlan: vi.fn(),
 }))
+
+vi.mock('@/lib/content/carousel-ai-models', async (original) => {
+  const actual = await original<typeof import('@/lib/content/carousel-ai-models')>()
+  return {
+    ...actual,
+    // A test may set the anchor's wait; otherwise the real plan.
+    carouselDeckAnchorPlan: (...args: Parameters<typeof actual.carouselDeckAnchorPlan>) =>
+      mocks.anchorPlan(...args) ?? actual.carouselDeckAnchorPlan(...args),
+  }
+})
 
 vi.mock('@/lib/content/render-html-carousel', () => ({
   loadHtmlCarouselContext: (...args: unknown[]) => mocks.loadContext(...args),
@@ -204,6 +215,7 @@ function paintTaking(options: PaintOptions, ms: number, model = 'gpt-image-2', h
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.anchorPlan.mockReset()
   // The judge and the probes are mocked; the key only lets the renderer call them.
   vi.stubEnv('OPENROUTER_API_KEY', 'test-key')
   mocks.createVariant.mockResolvedValue({ id: 'variant-l', status: 'rendering' })
@@ -320,6 +332,46 @@ describe('ENG-889 — deck constants and the deck anchor', () => {
     expect(slides[0]).toMatchObject({ word_check: { repaint: { kept: 'repaint' } } })
     expect((slides[0].reference_manifest as { entries: Array<Record<string, unknown>> }).entries)
       .not.toContainEqual(expect.objectContaining({ deck_anchor: true }))
+  })
+
+  it('a cover whose repaint lands inside the wait anchors slides 2..n, however long the repaint took', async () => {
+    deck(3)
+    mocks.anchorPlan.mockReturnValue({ use: true, waitMs: 5_000, spareMs: 5_000 })
+    mocks.words
+      .mockResolvedValueOnce(mismatch({ missing: [BODY] }))
+      .mockResolvedValue(CLEAN)
+    mocks.generate.mockImplementation(async (options: PaintOptions) => {
+      if (options.usageTag === CAROUSEL_COPY_REPAINT_USAGE_TAG) await new Promise((resolve) => setTimeout(resolve, 250))
+      return painted()
+    })
+    const { completed } = await render()
+
+    for (const call of firstPaints().slice(1)) expect(optionsOf(call).referenceImageUrls).toContain(ANCHOR_URL)
+    expect(completed.renderMetadata.deck_anchor).toMatchObject({
+      used: true, cover_ready: true, anchored_slides: 2, wait_ms: 5_000, spare_ms: 5_000,
+      source: { position: 1, paint: 'repaint', word_check: 'match' },
+    })
+  })
+
+  it('a cover still working when the wait runs out: slides 2..n paint without it, and the record says why', async () => {
+    deck(3)
+    mocks.anchorPlan.mockReturnValue({ use: true, waitMs: 40, spareMs: 40 })
+    mocks.words
+      .mockResolvedValueOnce(mismatch({ missing: [BODY] }))
+      .mockResolvedValue(CLEAN)
+    // The cover's repaint finishes only once slides 2..n have started — after the wait ran out.
+    let slidesStarted!: () => void
+    const started = new Promise<void>((resolve) => { slidesStarted = resolve })
+    let plainPaints = 0
+    mocks.generate.mockImplementation(async (options: PaintOptions) => {
+      if (options.usageTag === CAROUSEL_COPY_REPAINT_USAGE_TAG) await started
+      else if (!options.usageTag && ++plainPaints > 1) slidesStarted()
+      return painted()
+    })
+    const { completed } = await render()
+
+    for (const call of firstPaints().slice(1)) expect(optionsOf(call).referenceImageUrls).not.toContain(ANCHOR_URL)
+    expect(completed.renderMetadata.deck_anchor).toMatchObject({ used: false, cover_ready: false, anchored_slides: 0, reason: 'cover_not_ready', wait_ms: 40 })
   })
 
   it.each([

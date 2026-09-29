@@ -11,7 +11,6 @@ import {
   CAROUSEL_AI_MAX_CONCURRENCY,
   CAROUSEL_AI_PAINT_CONCURRENCY,
   CAROUSEL_DECK_ANCHOR_ENABLED,
-  CAROUSEL_DECK_ANCHOR_MAX_WAIT_MS,
   carouselDeckAnchorPlan,
   carouselAiSlideBudgetMs,
 } from '@/lib/content/carousel-ai-models'
@@ -263,7 +262,7 @@ describe('ENG-889 — the deck anchor plan', () => {
     const five = carouselAiSlidePlan(5, 'gpt-image-2')
     expect(five.budgetMs).toBe(180_000)
     expect(carouselDeckAnchorPlan({ referenceMode: 'raw', slideCount: 5, slideBudgetMs: five.budgetMs }))
-      .toEqual({ use: true, waitMs: CAROUSEL_DECK_ANCHOR_MAX_WAIT_MS })
+      .toEqual({ use: true, waitMs: 60_000, spareMs: 60_000 })
     // Nine slides, no deadline: 120 s a slide and two waves after the cover fill the 240 s window —
     // no wait fits, so the deck paints at once rather than run past the window it was sized to.
     const nine = carouselAiSlidePlan(9, 'gpt-image-2')
@@ -280,10 +279,10 @@ describe('ENG-889 — the deck anchor plan', () => {
       referenceMode: 'raw', slideCount, slideBudgetMs: plan.budgetMs, deadlineAt: NOW + deadlineMs, now: NOW,
     })
     // 8 or 9 slides after the cover on 7 workers: two waves, 240 s owed. 360 s left is 300 s above
-    // the route's 60 s headroom: the cover may take its full minute first.
-    expect(anchor(360_000)).toEqual({ use: true, waitMs: 60_000 })
+    // the route's 60 s headroom: 60 s to spare, and the wait is bound by it.
+    expect(anchor(360_000)).toEqual({ use: true, waitMs: 60_000, spareMs: 60_000 })
     // 340 s: 280 s above headroom, 240 s owed — a 40 s wait.
-    expect(anchor(340_000)).toEqual({ use: true, waitMs: 40_000 })
+    expect(anchor(340_000)).toEqual({ use: true, waitMs: 40_000, spareMs: 40_000 })
     // 300 s: nothing to spare. (Counted on all eight workers, a 9-slide deck's eight later slides were
     // one wave and this deadline "had" a full minute — the wait its second wave then paid for.)
     expect(anchor(300_000)).toEqual({ use: false, reason: 'no_time_to_wait' })
@@ -296,7 +295,22 @@ describe('ENG-889 — the deck anchor plan', () => {
     expect(carouselDeckAnchorPlan({ referenceMode: 'raw', slideCount: 8, slideBudgetMs: plan.budgetMs, deadlineAt: NOW + 300_000, now: NOW }))
       .toEqual({ use: false, reason: 'no_time_to_wait' })
     expect(carouselDeckAnchorPlan({ referenceMode: 'raw', slideCount: 8, slideBudgetMs: plan.budgetMs, deadlineAt: NOW + 345_000, now: NOW }))
-      .toEqual({ use: true, waitMs: 60_000 })
+      .toEqual({ use: true, waitMs: 60_000, spareMs: 60_000 })
+  })
+
+  it('waits as long as the cover itself may take (its word repaint included), never past what the deadline spares', () => {
+    const plan = carouselAiSlidePlan(8, 'gpt-image-2', { windowMs: 240_000 })
+    expect(plan.budgetMs).toBe(225_000)
+    const anchor = (deadlineMs: number, startedMs = 0) => carouselDeckAnchorPlan({
+      referenceMode: 'raw', slideCount: 8, slideBudgetMs: plan.budgetMs, deadlineAt: NOW + deadlineMs, now: NOW + startedMs,
+    })
+    // 375 s: 315 s above headroom, 225 s owed — the wait is the 90 s spare.
+    expect(anchor(375_000)).toEqual({ use: true, waitMs: 90_000, spareMs: 90_000 })
+    // A render effect's lease (600 s) at the painter's start: the cover's whole budget, 225 s (a
+    // cover needing its repaint, ~85 s, is well inside it; the cover settles the wait when decided).
+    expect(anchor(600_000)).toEqual({ use: true, waitMs: 225_000, spareMs: 315_000 })
+    // The same lease after a content stage that took 270 s: 45 s spare — recorded, and the wait.
+    expect(anchor(600_000, 270_000)).toEqual({ use: true, waitMs: 45_000, spareMs: 45_000 })
   })
 
   it('is off when switched off, in structured mode, and on a one-slide piece', () => {

@@ -126,6 +126,8 @@ export const CAROUSEL_AI_MAX_CONCURRENCY = 5
  * slide and is now one wave of up to the model's cap plus its fallback (225 s) — the same 240 s
  * ceiling, reached sooner. The story-picture stage's half of the lease is computed from its own
  * concurrency and is untouched, so the ENG-722 split between the two stages does not move.
+ * (ENG-889's deck anchor puts the cover's wait in front of that wave, and the wait is only ever what
+ * the deadline spares after slides 2..n's budgets, so the painter still ends inside the deadline.)
  *
  * Why 8 and not more: GPT Image 2 goes through OpenRouter (and its availability fallback, Nano
  * Banana Pro, straight to Google). Both retry a 429 (`callOpenRouterImageGen`, `callGeminiImageGen`),
@@ -332,21 +334,24 @@ export function carouselAiSlidePlan(
  * at once, as before. The render records whether the anchor was used and why not.
  */
 export const CAROUSEL_DECK_ANCHOR_ENABLED = true
-/**
- * The longest slides 2..n wait for the cover before painting without it. GPT Image 2 paints a slide
- * in 36 s at the median (fastest 20 s, ENG-860's 30-day read), so a minute catches most covers; one
- * that is slower keeps painting and the others start without it.
- */
-export const CAROUSEL_DECK_ANCHOR_MAX_WAIT_MS = 60_000
 /** A wait shorter than this cannot hold a cover paint; the deck paints at once instead. */
 export const CAROUSEL_DECK_ANCHOR_MIN_WAIT_MS = 30_000
 
 export type CarouselDeckAnchorPlan =
-  | { use: true; waitMs: number }
+  /** `spareMs`: what the deadline (or window) spares after slides 2..n's own budgets — recorded. */
+  | { use: true; waitMs: number; spareMs: number }
   | { use: false; reason: 'disabled' | 'structured_mode' | 'single_slide' | 'no_time_to_wait' }
 
 /**
  * ENG-889 — whether this render paints its cover first, and how long the rest may wait for it.
+ *
+ * The wait is as long as the cover itself may take — its own slide budget, its word repaint
+ * included — within what is spare: the anchor is only ever a paint that PASSED its word check, and
+ * the cover settles the wait the moment it is decided on every path (an anchor, or none: refused,
+ * off the safe area, failed its words), so slides 2..n never idle past the cover's own answer. A
+ * fixed minute missed every cover that needed its repaint (Torchlight 10, 29 Sep: 34 s paint + 38 s
+ * repaint + checks = 84 s; the deck split between two headline fonts) and every slow first paint
+ * (8 of 32 GPT paints ran past 60 s, ENG-860).
  *
  * Slides 2..n keep their WHOLE per-slide plan budget (the primary's cap and, when the plan names
  * one, the fallback's reserve on top): the anchor never shortens a paint. The wait comes out of what
@@ -373,9 +378,10 @@ export function carouselDeckAnchorPlan(opts: {
     ? CAROUSEL_AI_PROVIDER_WINDOW_MS
     : carouselAiRemainingMs(opts.deadlineAt, opts.now ?? Date.now())
   const owedMs = opts.slideBudgetMs * carouselAiWaves(opts.slideCount - 1, CAROUSEL_AI_PAINT_CONCURRENCY - 1)
-  const waitMs = Math.min(CAROUSEL_DECK_ANCHOR_MAX_WAIT_MS, leftMs - owedMs)
+  const spareMs = leftMs - owedMs
+  const waitMs = Math.min(opts.slideBudgetMs, spareMs)
   if (waitMs < CAROUSEL_DECK_ANCHOR_MIN_WAIT_MS) return { use: false, reason: 'no_time_to_wait' }
-  return { use: true, waitMs }
+  return { use: true, waitMs, spareMs }
 }
 
 /**

@@ -173,6 +173,9 @@ const STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS = 5_000
 /** ENG-889 — the workspace logo is read at this long edge for its wordmark (OCR, once per render). */
 const LOGO_WORDMARK_LONG_EDGE_PX = 1024
 
+/** ENG-889 — the deck anchor's upload; slides 2..n wait on it. */
+const DECK_ANCHOR_UPLOAD_TIMEOUT_MS = 15_000
+
 /** ENG-889 — `render_metadata.deck_anchor`: whether slides 2..n were painted against the cover. */
 interface DeckAnchorRecord {
   enabled: boolean
@@ -182,6 +185,8 @@ interface DeckAnchorRecord {
   waited_ms?: number
   cover_ready?: boolean
   anchored_slides?: number
+  /** What the deadline spared after slides 2..n's own budgets: the most the wait could have been. */
+  spare_ms?: number
   /** Which paint of the cover the anchor is: always one that passed its word check, and shipped. */
   source?: { position: number; paint: 'first' | 'hedge' | 'repaint'; word_check: 'match' }
 }
@@ -879,7 +884,7 @@ export async function renderAiReferenceCarouselForRun(params: {
       deadlineAt: params.deadlineAt,
     })
     deckAnchor = anchorPlan.use
-      ? { enabled: true, used: false, wait_ms: anchorPlan.waitMs }
+      ? { enabled: true, used: false, wait_ms: anchorPlan.waitMs, spare_ms: anchorPlan.spareMs }
       : { enabled: false, used: false, reason: anchorPlan.reason }
     let anchorUrl: string | undefined
     /** Which paint of the cover the anchor is; or why the cover is none. */
@@ -891,8 +896,13 @@ export async function renderAiReferenceCarouselForRun(params: {
     /** The painted cover, unstamped, where slides 2..n's painter can fetch it. Undefined on failure. */
     const uploadDeckAnchor = async (png: Buffer): Promise<string | undefined> => {
       const anchorPath = `CarouselVariants/${params.runId}/${variant.id}/references/deck-anchor.png`
+      let uploadTimer: ReturnType<typeof setTimeout> | undefined
       try {
-        const { error } = await params.serviceClient.storage.from('A47').upload(anchorPath, png, { contentType: 'image/png', upsert: true })
+        // Slides 2..n wait on this upload: a stalled one is no anchor, never a held deck.
+        const { error } = await Promise.race([
+          params.serviceClient.storage.from('A47').upload(anchorPath, png, { contentType: 'image/png', upsert: true }),
+          new Promise<never>((_, reject) => { uploadTimer = setTimeout(() => reject(new Error('deck anchor upload timed out')), DECK_ANCHOR_UPLOAD_TIMEOUT_MS) }),
+        ])
         if (error) throw new Error(error.message)
         const url = params.serviceClient.storage.from('A47').getPublicUrl(anchorPath).data.publicUrl
         // Prepared (fetched, face-masked, described) once, before slides 2..n ask for it.
@@ -902,6 +912,8 @@ export async function renderAiReferenceCarouselForRun(params: {
         // No anchor is a deck painted as before, never a failed cover.
         console.warn('[ai-reference-carousel] deck anchor upload failed', { runId: params.runId, error: error instanceof Error ? error.message : String(error) })
         return undefined
+      } finally {
+        clearTimeout(uploadTimer)
       }
     }
     /** How many of slides 2..n were painted with the anchor in their references. */
