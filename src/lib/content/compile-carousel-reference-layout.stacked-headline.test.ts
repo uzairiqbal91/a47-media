@@ -17,6 +17,7 @@ import { describe, expect, it } from 'vitest'
 import { compileCarouselReferenceLayouts } from '@/lib/content/compile-carousel-reference-layout'
 import type { ReferenceCarouselAnalysis } from '@/lib/content/eval/carousel-reference-analysis'
 import {
+  carouselStyleProfileSchema,
   DEFAULT_CAROUSEL_STYLE_PROFILE,
   type CarouselStyleProfile,
 } from '@/lib/content/carousel-style-profile'
@@ -362,6 +363,52 @@ describe('ENG-762 — the reference\'s SECOND text block gets its own slot', () 
       maxLines: 6,
     })
     expect(layout?.secondaryBodySlot?.typography?.color).toBe('#111111')
+  })
+
+  it('a secondary block measured with more lines than the body allows keeps its measured rows (staging 7bd4c0d9)', () => {
+    // The vision read a nine-line block where the body archetype allows six: the target was nine
+    // and the ceiling six, the whole profile failed its parse, and the render failed outright.
+    const tall = STAT_CARD.map((component) => component.componentId === 'card_body_specs'
+      ? { ...component, lineCount: 9, box: { ...component.box, height: 0.3 } }
+      : component)
+    const slot = compileCarouselReferenceLayouts(profile, analysisWith(tall)).referenceSequence[0].layout?.secondaryBodySlot
+    expect(slot).toMatchObject({ presence: 'optional', targetLines: 9, maxLines: 9 })
+    expect(slot!.minLines).toBeLessThanOrEqual(slot!.targetLines)
+  })
+
+  it('a secondary block on a slide whose body the archetype forbids keeps a word range of its own', () => {
+    const forbiddenBody: CarouselStyleProfile = {
+      ...profile,
+      slideArchetypes: profile.slideArchetypes.map((archetype) => ({
+        ...archetype,
+        slots: { ...archetype.slots, body: { ...archetype.slots.body, presence: 'forbidden' as const, minWords: 0, maxWords: 0, minLines: 0, targetLines: 0, maxLines: 0 } },
+      })),
+    }
+    const slot = compileCarouselReferenceLayouts(forbiddenBody, analysisWith(STAT_CARD)).referenceSequence[0].layout?.secondaryBodySlot
+    expect(slot).toBeDefined()
+    expect(slot!.maxWords).toBeGreaterThan(0)
+    expect(slot!.minWords).toBeLessThanOrEqual(slot!.maxWords)
+    expect(slot!.targetLines).toBeGreaterThanOrEqual(1)
+    expect(slot!.targetLines).toBeLessThanOrEqual(slot!.maxLines)
+  })
+
+  it('stacked parts whose summed counts pass the analysis caps are capped, and the profile still parses', () => {
+    // Three seven-line, 60-word paragraphs one line apart merge into 21 lines / 180 words: over the
+    // analysis schema's 20 / 160, which failed the whole profile's parse.
+    const paragraph = (index: number) => ({
+      role: 'body' as const,
+      componentId: `para_${index}`,
+      text: 'word '.repeat(60).trim(),
+      box: { x: 0.1, y: 0.2 + index * 0.1, width: 0.8, height: 0.09 },
+      evidence: { source: 'reconciled' as const, confidence: 0.95 },
+      align: 'left' as const, lineCount: 7, wordCount: 60, textPresent: true,
+      typography: { family: 'sans' as const, sizePx: 16, weight: 400, lineHeight: 1.3, letterSpacingEm: 0 },
+    })
+    const compiled = compileCarouselReferenceLayouts(profile, analysisWith([paragraph(0), paragraph(1), paragraph(2)]))
+    for (const component of compiled.referenceAnalysis?.slides[0].components ?? []) {
+      expect(component.lineCount ?? 0).toBeLessThanOrEqual(20)
+      expect(component.wordCount ?? 0).toBeLessThanOrEqual(160)
+    }
   })
 
   it('a slide with one text block has no secondary slot', () => {

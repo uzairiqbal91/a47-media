@@ -7,6 +7,7 @@ import {
   carouselStyleProfileSchema,
   carouselSlideClassForArchetypeRole,
   ensureRequiredSlotHasRoom,
+  observedWordRange,
   MAX_LAYOUT_WARNING_CHARS,
   MAX_LAYOUT_WARNING_COUNT,
   RECOVERED_COVER_HEADLINE_WARNING,
@@ -194,8 +195,9 @@ function mergeStackedTextComponents(
     }
     open.joined = true
     previous.box = unionBox(previous.box, component.box)
-    previous.lineCount = (previous.lineCount ?? 1) + (component.lineCount ?? 1)
-    previous.wordCount = (previous.wordCount ?? 0) + (component.wordCount ?? 0)
+    // Capped at the analysis schema's own limits: an over-cap merge failed the whole profile's parse.
+    previous.lineCount = Math.min(MAX_ANALYSED_LINES, (previous.lineCount ?? 1) + (component.lineCount ?? 1))
+    previous.wordCount = Math.min(MAX_ANALYSED_WORDS, (previous.wordCount ?? 0) + (component.wordCount ?? 0))
     const text = [previous.text, component.text].filter(Boolean).join(' ').trim()
     if (text) previous.text = text.slice(0, MAX_OBSERVED_TEXT_CHARS)
     // The join is only as trustworthy as its weaker half.
@@ -304,6 +306,36 @@ function resolveAnalysedSlot(
   return analysisHasText ? { ...base, presence: 'forbidden' } : undefined
 }
 
+/** The analysis schema's caps on a component's counts (`referenceComponentSchema`). */
+const MAX_ANALYSED_LINES = 20
+const MAX_ANALYSED_WORDS = 160
+
+/**
+ * A text slot's lines in the order the schema demands (min ≤ target ≤ max). Every producer above
+ * is meant to write them so; this is the net at the one parse every compiled profile goes through,
+ * so a reading no producer anticipated degrades one slot's line target instead of failing the whole
+ * profile, and with it every carousel render in the workspace (staging 7bd4c0d9).
+ */
+function slotLinesInRange<T extends { minLines: number; targetLines: number; maxLines: number }>(slot: T): T {
+  const maxLines = Math.max(slot.minLines, slot.maxLines)
+  const targetLines = Math.max(slot.minLines, Math.min(maxLines, slot.targetLines))
+  return maxLines === slot.maxLines && targetLines === slot.targetLines ? slot : { ...slot, maxLines, targetLines }
+}
+
+function withSlotLinesInRange<E extends { layout?: CarouselReferenceLayout }>(entry: E): E {
+  const layout = entry.layout
+  if (!layout) return entry
+  return {
+    ...entry,
+    layout: {
+      ...layout,
+      ...(layout.headlineSlot ? { headlineSlot: slotLinesInRange(layout.headlineSlot) } : {}),
+      ...(layout.bodySlot ? { bodySlot: slotLinesInRange(layout.bodySlot) } : {}),
+      ...(layout.secondaryBodySlot ? { secondaryBodySlot: slotLinesInRange(layout.secondaryBodySlot) } : {}),
+    },
+  }
+}
+
 /** ENG-762 — see the call in `compileLayout`. Shared with the backfill for stored profiles. */
 function secondaryBodySlotFor(
   archetype: CarouselSlideArchetype,
@@ -324,15 +356,28 @@ function secondaryBodySlotFor(
   if (!override || !secondary) return undefined
   // The block's measured line count bounds it: three rows in the cover's one-line title box ran
   // down into the byline (staging 91fd94d6).
-  const lines = Math.max(1, secondary.lineCount ?? override.targetLines)
+  const lines = Math.max(1, Math.min(12, secondary.lineCount ?? override.targetLines))
+  // A block read with more lines than the body allows (nine rows against a six-line body) keeps its
+  // measured rows: the box and type were measured for them, and a target over the ceiling failed the
+  // whole profile's parse (staging 7bd4c0d9). Below the ceiling, the measured count still bounds it.
+  const maxLines = Math.max(lines, Math.min(override.maxLines, lines + 1))
+  // Its words come from the block itself where the body archetype's range cannot hold it: a body the
+  // archetype forbids (0–0 words would drop the title the reference shows), or a block outside the
+  // body's range (a one-line title told to write 12–22 words).
+  const observed = override.observedWords
+  const words = observed != null && (override.maxWords === 0 || observed < override.minWords || observed > override.maxWords)
+    ? observedWordRange(observed)
+    : {}
   return {
     ...override,
+    ...words,
     presence: 'optional' as const,
     targetLines: lines,
     minLines: Math.min(override.minLines, lines),
-    maxLines: Math.max(1, Math.min(override.maxLines, lines + 1)),
+    maxLines,
   }
 }
+
 
 /**
  * ENG-762 — give a profile compiled before the second slot existed its `secondaryBodySlot`s from
@@ -725,7 +770,7 @@ export function compileCarouselReferenceLayouts(
     ...profile,
     layoutAnalysisVersion: hasAnalysedReference ? 8 : profile.layoutAnalysisVersion,
     ...(semanticStyleSystem ? { semanticStyleSystem } : {}),
-    referenceSequence,
+    referenceSequence: referenceSequence.map(withSlotLinesInRange),
     referenceAnalysis: analysis,
   })
 }
