@@ -13,12 +13,6 @@ import { ImageLightbox } from '@/components/ai-images/ImageLightbox'
 import type { VideoPreviewItem } from '@/components/shared/VideoPreviewDialog'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 
-vi.mock('@/components/ai-images/LayerDecompositionPanel', () => ({
-  LayerDecompositionPanel: ({ startEndpoint }: { startEndpoint: string }) => (
-    <div data-testid="layer-decomposition-panel">{startEndpoint}</div>
-  ),
-}))
-
 const video = {
   key: 'video:vid-1',
   id: 'vid-1',
@@ -82,24 +76,30 @@ describe('R11 — every remaining viewer closes through a control with an access
     expect(screen.getByRole('button', { name: 'Close image viewer' })).toBeInTheDocument()
   })
 
-  it('keeps layer decomposition available in the shared image preview', () => {
-    render(
-      <ImageLightbox
-        images={[image]}
-        currentIndex={0}
-        onClose={vi.fn()}
-        onDelete={vi.fn()}
-        onCreateVariation={vi.fn()}
-        onRegenerate={vi.fn()}
-        onAnimate={vi.fn()}
-        onUpdate={vi.fn().mockResolvedValue(undefined)}
-        onEditReady={vi.fn().mockResolvedValue(undefined)}
-      />
-    )
+  it('hides split into layers on the image preview and keeps edit image', () => {
+    const props = {
+      images: [image],
+      currentIndex: 0,
+      onClose: vi.fn(),
+      onDelete: vi.fn(),
+      onCreateVariation: vi.fn(),
+      onRegenerate: vi.fn(),
+      onAnimate: vi.fn(),
+      onUpdate: vi.fn().mockResolvedValue(undefined),
+      onEditReady: vi.fn().mockResolvedValue(undefined),
+    }
+    const { unmount } = render(<ImageLightbox {...props} />)
+    expect(screen.getByRole('button', { name: 'Edit image' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Split into layers' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Hide layers' })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('layer-decomposition-panel')).not.toBeInTheDocument()
+    unmount()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Split into layers' }))
-    expect(screen.getByTestId('layer-decomposition-panel')).toHaveTextContent('/api/v1/ai-images/img-1/decompositions')
-    expect(screen.getByRole('button', { name: 'Hide layers' })).toBeInTheDocument()
+    render(<ImageLightbox {...props} appearance="new-direction" />)
+    expect(screen.getByRole('button', { name: 'Edit image' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Split into layers' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Hide layers' })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('layer-decomposition-panel')).not.toBeInTheDocument()
   })
 
   it('reopens a saved AI image edit with its original and result', async () => {
