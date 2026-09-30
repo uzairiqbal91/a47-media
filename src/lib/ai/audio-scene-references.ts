@@ -197,9 +197,15 @@ export async function resolveAndSnapshotAudioSceneInputs(input: {
   sourceMode: AudioSceneSourceMode
   references: AudioSceneReferenceSelection[]
   imageAssetId: string | null
+  /** Set only after the caller already proved this publisher, for example with an API key. */
+  actorAlreadyAuthorized?: boolean
 }): Promise<{ safeManifest: unknown[]; snapshotPaths: string[] }> {
   const { userId, generationId, sourceMode, imageAssetId, references } = input
-  await requireAudioSceneActor(userId)
+  if (input.actorAlreadyAuthorized) {
+    if (!isAudioSceneId(userId)) throw new AudioSceneReferenceError()
+  } else {
+    await requireAudioSceneActor(userId)
+  }
   if (!isAudioSceneId(generationId) || !Array.isArray(references) || references.length > 100
     || !['text', 'image'].includes(sourceMode) || (sourceMode === 'text' && imageAssetId !== null)
     || (sourceMode === 'image' && (!isAudioSceneId(imageAssetId) || references.length > 0))) throw new AudioSceneReferenceError()

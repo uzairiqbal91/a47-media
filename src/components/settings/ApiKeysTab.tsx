@@ -5,16 +5,12 @@
  * Goes to: src/components/settings/ApiKeysTab.tsx. NewDirectionSettings renders it for `?tab=api`.
  *
  * Built from the team's docs:
- *   ENG-369 Slice A    keys only for now: mint / list / revoke in Settings, the key shown once, signing out
- *                      doesn't revoke it. Generating over MCP (Slice B) comes after launch.
- *   PR #990 (closed)   the contract this calls. Its routes + migration are not on staging (ENG-369, Haris):
- *                        GET  /api/api-keys             → { keys }
- *                        POST /api/api-keys { name }    → { key, secret }   (secret only in this response)
- *                        POST /api/api-keys/:id/revoke  → { key }
- *   ENG-745, PR #1267  /api/mcp over streamable HTTP with `Authorization: Bearer <key>`; three read-only tools.
- *
- * TBC (Haris): the MCP path (#1267 `/api/mcp`, ENG-369 `/mcp`); the scopes a Settings key gets (#990 mints
- * images:* videos:* credits:read, #1267 opens only with media:read); the prefix (`a47_live_`; the dev script mints `a47_`).
+ *   ENG-369            mint / list / revoke in Settings. The raw key is shown once.
+ *                      GET  /api/api-keys             → { keys }
+ *                      POST /api/api-keys { name }    → { key, secret }
+ *                      POST /api/api-keys/:id/revoke  → { key }
+ *   ENG-745            /api/mcp with Authorization: Bearer. A Settings key has media:read and media:write,
+ *                      so chat can look files up and start an image, video, or sound scene.
  */
 
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
@@ -23,13 +19,14 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Segmented } from '@/components/creation/segmented'
 import type { StudioApiKeyPublic } from '@/lib/api-keys/types'
+import { a47SkillFile, MCP_PUBLIC_TOOLS, type McpHarness } from '@/lib/mcp/public-tools'
 import { cn } from '@/lib/utils'
 
 export const MCP_PATH = '/api/mcp'
 export const KEY_ENV = 'A47_API_KEY'
 const NAME_MAX = 80
 
-export type McpClient = 'claude' | 'cursor' | 'codex'
+export type McpClient = McpHarness
 
 const CLIENTS: ReadonlyArray<{ value: McpClient; label: string }> = [
   { value: 'claude', label: 'Claude Code' },
@@ -65,15 +62,15 @@ export function mcpSetup(client: McpClient, serverUrl: string): { where: string;
   }
 }
 
-/** #1267's tools. Read only: none of them spends credits. */
-const TOOLS_NOW = [
-  { name: 'list_library_links', line: 'Links to your newest images, videos and audio.' },
-  { name: 'get_generation_link', line: 'The link to one image, video or audio clip.' },
-  { name: 'get_video_job_link', line: 'The link to a video once it’s ready.' },
-] as const
-
-/** ENG-369 Slice B, after launch. */
-const TOOLS_LATER = ['generate_image', 'generate_video', 'get_credits'] as const
+function downloadSkill(client: McpClient) {
+  const file = a47SkillFile(client)
+  const url = URL.createObjectURL(new Blob([file.body], { type: 'text/markdown' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = file.filename
+  link.click()
+  URL.revokeObjectURL(url)
+}
 
 const formatDate = (value: string) => new Date(value).toLocaleDateString('en-US', {
   month: 'short',
@@ -191,6 +188,7 @@ export function ApiKeysTab() {
   // The server URL follows the environment (stg., localhost, production).
   useEffect(() => { setOrigin(window.location.origin) }, [])
   const serverUrl = `${origin}${MCP_PATH}`
+  const skill = a47SkillFile(client)
 
   const loadKeys = useCallback(async () => {
     setLoadState((current) => (current === 'ready' ? current : 'loading'))
@@ -465,6 +463,16 @@ export function ApiKeysTab() {
             <CodeBlock id={`setup-${client}`} code={setup.code} caption={setup.caption} label={`the ${CLIENTS.find((item) => item.value === client)?.label} setup`} copyState={copyState} />
           </div>
 
+          <div className="flex flex-col gap-3">
+            <StepLabel n={3}>Download the A47 Generate skill</StepLabel>
+            <p className="type-body-sm text-muted-foreground">
+              Save the file as <code className="font-mono text-[0.8125rem] text-foreground">{skill.path}</code>. In a new chat, type <code className="font-mono text-[0.8125rem] text-foreground">/a47-generate</code>. For an image, Cursor and Claude open choice cards for shape, model, quality, and how many. Codex asks those same options as text.
+            </p>
+            <Button type="button" variant="outline" className="a47-press h-8 w-fit rounded-control bg-card" onClick={() => downloadSkill(client)}>
+              Download a47-generate skill
+            </Button>
+          </div>
+
           <div className="flex items-center gap-3 border-t border-border pt-4">
             <div className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-3">
               <span className="type-label-md shrink-0 text-muted-foreground">Server URL</span>
@@ -480,21 +488,17 @@ export function ApiKeysTab() {
         <div>
           <h3 id="mcp-tools-heading" className="type-title-lg text-foreground">What it can do</h3>
           <p className="type-body-sm mt-1 text-muted-foreground">
-            For now it reads your media and gives back links. Reading costs no credits. Try asking: “Give me links to my last three videos.”
+            Looking files up is free. Making an image, video, or sound scene spends the same credits as the app. After the skill is installed, try: “/a47-generate Make an image of a blue ball.”
           </p>
         </div>
         <ul role="list" aria-label="MCP tools" className="divide-y divide-border rounded-card border border-border bg-card">
-          {TOOLS_NOW.map((tool) => (
+          {MCP_PUBLIC_TOOLS.map((tool) => (
             <li key={tool.name} className="flex flex-col gap-0.5 px-5 py-3.5 sm:flex-row sm:items-baseline sm:gap-4">
               <code className="shrink-0 font-mono text-[0.8125rem] text-foreground sm:w-52">{tool.name}</code>
               <span className="type-body-sm text-muted-foreground">{tool.line}</span>
             </li>
           ))}
         </ul>
-        <p className="type-body-sm text-muted-foreground">
-          <span className="type-label-md text-foreground">Coming after launch:</span> make images and video from chat
-          (<span className="font-mono text-[0.8125rem]">{TOOLS_LATER.join(', ')}</span>), for the same credits as the app.
-        </p>
       </section>
 
       <p role="status" className="sr-only">{announcement}</p>

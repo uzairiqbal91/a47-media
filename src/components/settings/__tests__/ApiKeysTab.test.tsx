@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { a47SkillFile, MCP_PUBLIC_TOOLS } from '@/lib/mcp/public-tools'
 import { ApiKeysTab, mcpSetup } from '../ApiKeysTab'
 import type { StudioApiKeyPublic } from '@/lib/api-keys/types'
 
@@ -112,6 +113,9 @@ describe('ApiKeysTab', () => {
     expect(screen.getByText(/bearer_token_env_var = "A47_API_KEY"/)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('radio', { name: 'Cursor' }))
     expect(screen.getByText('Add this to ~/.cursor/mcp.json, then restart Cursor.')).toBeInTheDocument()
+    expect(screen.getByText('~/.cursor/skills/a47-generate/SKILL.md')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Download a47-generate skill' })).toBeInTheDocument()
+    expect(screen.getByText('Download the A47 Generate skill')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Copy the Cursor setup' })).toBeInTheDocument()
   })
 })
@@ -125,5 +129,27 @@ describe('mcpSetup', () => {
       mcpServers: { a47: { url, headers: { Authorization: 'Bearer ${env:A47_API_KEY}' } } },
     })
     expect(mcpSetup('codex', url).code).toBe(`[mcp_servers.a47]\nurl = "${url}"\nbearer_token_env_var = "A47_API_KEY"`)
+  })
+})
+
+describe('a47 skill download', () => {
+  it('names every live tool and a different folder per app', () => {
+    const cursor = a47SkillFile('cursor')
+    const claude = a47SkillFile('claude')
+    const codex = a47SkillFile('codex')
+    for (const tool of MCP_PUBLIC_TOOLS) {
+      expect(cursor.body).toContain(tool.name)
+    }
+    expect(cursor.path).toBe('~/.cursor/skills/a47-generate/SKILL.md')
+    expect(claude.path).toBe('~/.claude/skills/a47-generate/SKILL.md')
+    expect(codex.path).toBe('~/.codex/skills/a47-generate/SKILL.md')
+    expect(cursor.filename).toBe('SKILL.md')
+    expect(cursor.body).toContain('name: a47-generate')
+    expect(cursor.body).toContain('AskQuestion')
+    expect(claude.body).toContain('AskUserQuestion')
+    expect(codex.body).toContain('Codex has no choice card')
+    expect(cursor.body).toContain('Start every requested job in the same turn')
+    expect(cursor.body).toContain('Show each finished file as soon as that one is ready')
+    expect(cursor.body).toContain('Check link')
   })
 })

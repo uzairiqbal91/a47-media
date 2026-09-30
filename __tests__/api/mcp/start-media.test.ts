@@ -1,0 +1,146 @@
+/**
+ * @vitest-environment node
+ */
+import { NextResponse } from 'next/server'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createServiceClient } from '@/lib/supabase/server'
+import { CANNOT_SPEND, getSoundSceneLink, startImage, startSoundScene, startVideo } from '@/lib/mcp/start-media'
+import { PUBLISHER_ID, makeChain } from '../v1/test-helpers'
+
+vi.mock('@/app/api/v1/ai-images/route', () => ({
+  runPublisherImagePost: vi.fn(),
+}))
+vi.mock('@/app/api/v1/ai-videos/route', () => ({
+  runPublisherVideoPost: vi.fn(),
+}))
+vi.mock('@/app/api/audio-scenes/route', () => ({
+  runPublisherAudioScenePost: vi.fn(),
+}))
+vi.mock('@/lib/supabase/server', () => ({
+  createServiceClient: vi.fn(),
+}))
+vi.mock('@/lib/ai/audio-scene-api', () => ({
+  publicAudioScene: vi.fn(async (_client, _publisherId, row: { id: string; status: string }) => ({
+    id: row.id,
+    status: row.status,
+    outputUrl: row.status === 'completed' ? 'https://signed.example/scene.mp3' : null,
+    errorMessage: row.status === 'failed' ? 'The sound scene failed.' : null,
+  })),
+}))
+
+import { runPublisherAudioScenePost } from '@/app/api/audio-scenes/route'
+import { runPublisherImagePost } from '@/app/api/v1/ai-images/route'
+import { runPublisherVideoPost } from '@/app/api/v1/ai-videos/route'
+
+const IMAGE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const VIDEO_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const SCENE_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  process.env.STUDIO_SIGNED_PLAYBACK = '0'
+})
+
+describe('start media', () => {
+  it('spends one credit and returns the finished image link', async () => {
+    vi.mocked(runPublisherImagePost).mockResolvedValue(NextResponse.json({
+      images: [{ id: IMAGE_ID, status: 'completed', image_url: 'https://cdn.example/image.png' }],
+    }))
+    vi.mocked(createServiceClient).mockResolvedValue({
+      from: () => makeChain({
+        data: {
+          id: IMAGE_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          image_url: 'https://cdn.example/image.png',
+          created_at: '2026-09-30T00:00:00Z',
+          error_message: null,
+        },
+        error: null,
+      }),
+    } as never)
+
+    const text = await startImage(PUBLISHER_ID, 'a red paper boat')
+    expect(text).toBe(
+      `Started. This spent 1 credit.\nImage ready\nhttps://cdn.example/image.png\nid: ${IMAGE_ID}`,
+    )
+    expect(runPublisherImagePost).toHaveBeenCalledWith(
+      expect.anything(),
+      PUBLISHER_ID,
+    )
+  })
+
+  it('passes the chosen shape, model, and quality', async () => {
+    vi.mocked(runPublisherImagePost).mockResolvedValue(NextResponse.json({
+      images: [{ id: IMAGE_ID, status: 'completed', image_url: 'https://cdn.example/image.png' }],
+    }))
+    vi.mocked(createServiceClient).mockResolvedValue({
+      from: () => makeChain({
+        data: {
+          id: IMAGE_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          image_url: 'https://cdn.example/image.png',
+          created_at: '2026-09-30T00:00:00Z',
+          error_message: null,
+        },
+        error: null,
+      }),
+    } as never)
+
+    await startImage(PUBLISHER_ID, {
+      prompt: 'a red paper boat',
+      model: 'gpt-image-2',
+      shape: '16:9',
+      quality: 'high',
+      count: 1,
+    })
+    const request = vi.mocked(runPublisherImagePost).mock.calls[0][0] as NextRequest
+    await expect(request.json()).resolves.toMatchObject({
+      model: 'gpt-image-2',
+      gpt_size: '16:9',
+      quality: 'high',
+      count: 1,
+    })
+  })
+
+  it('returns the video id without a link', async () => {
+    vi.mocked(runPublisherVideoPost).mockResolvedValue(NextResponse.json(
+      { ids: [VIDEO_ID], status: 'pending' },
+      { status: 202 },
+    ))
+    const text = await startVideo(PUBLISHER_ID, 'a red paper boat')
+    expect(text).toContain('Video started. This spent 3 credits.')
+    expect(text).toContain(`id: ${VIDEO_ID}`)
+    expect(text).not.toContain('http')
+  })
+
+  it('starts a sound scene and returns its id', async () => {
+    vi.mocked(runPublisherAudioScenePost).mockImplementation(async () => NextResponse.json(
+      { generation: { id: SCENE_ID } },
+      { status: 202 },
+    ))
+    const text = await startSoundScene(PUBLISHER_ID, 'rain on a tin roof')
+    expect(text).toContain('Sound scene started. This spent 1 credit.')
+    expect(text).toContain('id: ')
+    expect(text).not.toContain('http')
+  })
+
+  it('returns a ready sound scene link for the owner', async () => {
+    vi.mocked(createServiceClient).mockResolvedValue({
+      from: () => makeChain({
+        data: { id: SCENE_ID, publisher_id: PUBLISHER_ID, status: 'completed' },
+        error: null,
+      }),
+    } as never)
+    await expect(getSoundSceneLink(PUBLISHER_ID, SCENE_ID)).resolves.toBe(
+      `Sound scene ready\nhttps://signed.example/scene.mp3\nid: ${SCENE_ID}`,
+    )
+  })
+})
+
+describe('spend scope', () => {
+  it('keeps the cannot-spend sentence stable', () => {
+    expect(CANNOT_SPEND).toMatch(/cannot spend credits/)
+  })
+})

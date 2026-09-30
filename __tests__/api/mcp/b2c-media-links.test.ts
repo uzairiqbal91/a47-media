@@ -1,0 +1,598 @@
+/**
+ * @vitest-environment node
+ */
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
+import { createServiceClient } from '@/lib/supabase/server'
+import { POST } from '@/app/api/mcp/route'
+import { authenticatePersonalApiKey } from '@/lib/api/v1/api-key-auth'
+import { MCP_PUBLIC_TOOLS } from '@/lib/mcp/public-tools'
+import {
+  getGenerationLink,
+  getVideoJobLink,
+  libraryCheckUrl,
+  LINK_NONE,
+  LINK_NOT_FOUND,
+  LINK_NOT_READY,
+  listLibraryLinks,
+  MCP_REPLY_GUIDE,
+  MediaLinkUnavailable,
+} from '@/lib/mcp/b2c-media-links'
+import {
+  ACTOR_ID,
+  JOB_ID,
+  PUBLISHER_ID,
+  VALID_TOKEN,
+  makeChain,
+  type Resolved,
+} from '../v1/test-helpers'
+
+vi.mock('@/lib/supabase/server', () => ({
+  createServiceClient: vi.fn(),
+}))
+
+vi.mock('@/app/api/v1/ai-images/route', () => ({
+  runPublisherImagePost: vi.fn(),
+}))
+
+vi.mock('@/app/api/v1/ai-videos/route', () => ({
+  runPublisherVideoPost: vi.fn(),
+}))
+
+vi.mock('@/app/api/audio-scenes/route', () => ({
+  runPublisherAudioScenePost: vi.fn(),
+}))
+
+const RAW_KEY = 'personal-key-personal-key-personal'
+const KEY_HASH = createHash('sha256').update(RAW_KEY).digest('hex')
+const OTHER_PUBLISHER = ACTOR_ID
+const IMAGE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const VIDEO_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const VOICE_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+const EMPTY_IMAGE_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+
+function signedStorage() {
+  return {
+    from: vi.fn(() => ({
+      createSignedUrls: vi.fn(async (paths: string[]) => ({
+        data: paths.map((path) => ({ path, signedUrl: `https://signed.example/${path}`, error: null })),
+        error: null,
+      })),
+    })),
+  }
+}
+
+function installClient(
+  tables: Record<string, ReturnType<typeof makeChain>>,
+  rpcResult: { data: null; error: unknown } = { data: null, error: null },
+) {
+  const rpc = vi.fn(async () => rpcResult)
+  vi.mocked(createServiceClient).mockImplementation(async () => ({
+    from: (name: string) => {
+      const chain = tables[name]
+      if (!chain) throw new Error(`unexpected table ${name}`)
+      return chain
+    },
+    rpc,
+    storage: signedStorage(),
+  }) as never)
+  return { rpc }
+}
+
+function keyRow(overrides: Record<string, unknown> = {}) {
+  return makeChain({
+    data: {
+      publisher_id: PUBLISHER_ID,
+      scopes: ['media:read'],
+      revoked_at: null,
+      ...overrides,
+    },
+    error: null,
+  })
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  delete process.env.MASTER_LENS_EXPORT_TOKEN
+  process.env.STUDIO_SIGNED_PLAYBACK = '0'
+})
+
+afterEach(() => {
+  delete process.env.MASTER_LENS_EXPORT_TOKEN
+  delete process.env.STUDIO_SIGNED_PLAYBACK
+})
+
+describe('authenticatePersonalApiKey', () => {
+  it('rejects a missing bearer without reading the database', async () => {
+    await expect(authenticatePersonalApiKey(undefined)).resolves.toBeNull()
+    expect(createServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('rejects MASTER_LENS_EXPORT_TOKEN without reading the database', async () => {
+    process.env.MASTER_LENS_EXPORT_TOKEN = VALID_TOKEN
+    await expect(authenticatePersonalApiKey(VALID_TOKEN)).resolves.toBeNull()
+    expect(createServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('rejects an unknown key', async () => {
+    const chain = makeChain({ data: null, error: null })
+    installClient({ api_keys: chain })
+    await expect(authenticatePersonalApiKey(RAW_KEY)).resolves.toBeNull()
+    expect(chain.eq).toHaveBeenCalledWith('key_hash', KEY_HASH)
+    expect(chain.is).toHaveBeenCalledWith('revoked_at', null)
+  })
+
+  it('rejects a revoked key', async () => {
+    installClient({
+      api_keys: makeChain({
+        data: { publisher_id: PUBLISHER_ID, scopes: ['media:read'], revoked_at: '2026-09-01T00:00:00Z' },
+        error: null,
+      }),
+    })
+    await expect(authenticatePersonalApiKey(RAW_KEY)).resolves.toBeNull()
+  })
+
+  it('rejects a key that does not include media:read', async () => {
+    const { rpc } = installClient({
+      api_keys: keyRow({ scopes: ['videos:read', 'videos:write'] }),
+    })
+    await expect(authenticatePersonalApiKey(RAW_KEY)).resolves.toBeNull()
+    expect(rpc).not.toHaveBeenCalled()
+  })
+
+  it('returns the publisher id for a live media:read key', async () => {
+    const chain = keyRow()
+    const { rpc } = installClient({ api_keys: chain })
+    await expect(authenticatePersonalApiKey(RAW_KEY)).resolves.toEqual({
+      publisherId: PUBLISHER_ID,
+      scopes: ['media:read'],
+      keyHash: KEY_HASH,
+    })
+    expect(chain.eq).toHaveBeenCalledWith('key_hash', KEY_HASH)
+    expect(rpc).toHaveBeenCalledWith('touch_api_key_last_used', { p_key_hash: KEY_HASH })
+  })
+
+  it('still returns the publisher id when the last-used update fails', async () => {
+    installClient({ api_keys: keyRow() }, { data: null, error: { message: 'touch failed' } })
+    await expect(authenticatePersonalApiKey(RAW_KEY)).resolves.toMatchObject({
+      publisherId: PUBLISHER_ID,
+    })
+  })
+})
+
+describe('b2c media links', () => {
+  function libraryTables(rows?: { images?: unknown[]; videos?: unknown[]; voices?: unknown[] }) {
+    return {
+      ai_image_generations: makeChain({ data: rows?.images ?? [], error: null } as Resolved),
+      ai_video_generations: makeChain({ data: rows?.videos ?? [], error: null }),
+      ai_voice_generations: makeChain({ data: rows?.voices ?? [], error: null }),
+    }
+  }
+
+  it('lists newest links and skips an empty url', async () => {
+    installClient(libraryTables({
+      images: [
+        {
+          id: IMAGE_ID,
+          publisher_id: PUBLISHER_ID,
+          prompt: 'A bright skyline',
+          created_at: '2026-08-01T00:00:00Z',
+          status: 'completed',
+          image_url: 'https://example.com/image.png',
+          storage_path: null,
+          model: 'gpt-image-2',
+          source: null,
+          deleted_at: null,
+        },
+        {
+          id: EMPTY_IMAGE_ID,
+          publisher_id: PUBLISHER_ID,
+          prompt: 'Not ready',
+          created_at: '2026-08-04T00:00:00Z',
+          status: 'pending',
+          image_url: null,
+          storage_path: null,
+          model: 'gpt-image-2',
+          source: null,
+          deleted_at: null,
+        },
+      ],
+      videos: [
+        {
+          id: VIDEO_ID,
+          publisher_id: PUBLISHER_ID,
+          prompt: 'A quiet street',
+          negative_prompt: null,
+          options: { duration: 5 },
+          created_at: '2026-08-02T00:00:00Z',
+          status: 'completed',
+          video_url: 'https://example.com/video.mp4',
+          storage_path: null,
+          storage_provider: null,
+          duration_sec: 5,
+          credits_refunded: false,
+          model: 'seedance-2-0',
+          source: null,
+        },
+      ],
+      voices: [
+        {
+          id: VOICE_ID,
+          input_text: 'Hello from the desk',
+          created_at: '2026-08-03T00:00:00Z',
+          status: 'completed',
+          storage_path: `${PUBLISHER_ID}/voice.mp3`,
+          duration_sec: 3,
+          credits_refunded: false,
+          model: 'qwen-tts',
+          voice_id: 'alloy',
+          voice_label: 'Alloy',
+        },
+      ],
+    }))
+
+    const text = await listLibraryLinks(PUBLISHER_ID, {})
+    expect(text).toBe(
+      [
+        'Ready files: 3',
+        `Voice\nhttps://signed.example/${PUBLISHER_ID}/voice.mp3\nid: ${VOICE_ID}`,
+        `Video\nhttps://example.com/video.mp4\nid: ${VIDEO_ID}`,
+        `Image\nhttps://example.com/image.png\nid: ${IMAGE_ID}`,
+      ].join('\n\n'),
+    )
+    expect(text).not.toContain(EMPTY_IMAGE_ID)
+  })
+
+  it('returns none when every url is empty', async () => {
+    installClient(libraryTables())
+    await expect(listLibraryLinks(PUBLISHER_ID, { limit: 10 })).resolves.toBe(LINK_NONE)
+  })
+
+  it('returns a generation link for the key owner', async () => {
+    installClient({
+      ai_image_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          image_url: 'https://cdn.example/image.png',
+          created_at: '2026-09-23T05:00:00.000Z',
+          error_message: null,
+        },
+        error: null,
+      }),
+    })
+    await expect(getGenerationLink(PUBLISHER_ID, { kind: 'image', id: JOB_ID })).resolves.toBe(
+      `Image ready\nhttps://cdn.example/image.png\nid: ${JOB_ID}`,
+    )
+  })
+
+  it('returns not found for another publisher generation', async () => {
+    installClient({
+      ai_image_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: OTHER_PUBLISHER,
+          image_url: 'https://cdn.example/secret.png',
+          created_at: '2026-09-23T05:00:00.000Z',
+          error_message: null,
+        },
+        error: null,
+      }),
+    })
+    await expect(getGenerationLink(PUBLISHER_ID, { kind: 'image', id: JOB_ID })).resolves.toBe(LINK_NOT_FOUND)
+  })
+
+  it('returns not found for a missing generation', async () => {
+    installClient({
+      ai_image_generations: makeChain({ data: null, error: null }),
+    })
+    await expect(getGenerationLink(PUBLISHER_ID, { kind: 'image', id: JOB_ID })).resolves.toBe(LINK_NOT_FOUND)
+  })
+
+  it('signs a voice file when the row stores a path and no audio url', async () => {
+    installClient({
+      ai_voice_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          audio_url: null,
+          storage_path: `${PUBLISHER_ID}/voice.mp3`,
+          created_at: '2026-09-23T05:00:00.000Z',
+          completed_at: null,
+          error_message: null,
+        },
+        error: null,
+      }),
+    })
+    await expect(getGenerationLink(PUBLISHER_ID, { kind: 'voice', id: JOB_ID })).resolves.toBe(
+      `Voice ready\nhttps://signed.example/${PUBLISHER_ID}/voice.mp3\nid: ${JOB_ID}`,
+    )
+  })
+
+  it('returns not ready when the generation has no url', async () => {
+    installClient({
+      ai_image_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'pending',
+          publisher_id: PUBLISHER_ID,
+          image_url: null,
+          created_at: '2026-09-23T05:00:00.000Z',
+          error_message: null,
+        },
+        error: null,
+      }),
+    })
+    await expect(getGenerationLink(PUBLISHER_ID, { kind: 'image', id: JOB_ID })).resolves.toBe(LINK_NOT_READY)
+  })
+
+  it('returns a video job link for the key owner', async () => {
+    installClient({
+      ai_video_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          video_url: 'https://cdn.example/video.mp4',
+          created_at: '2026-09-20T12:00:00Z',
+          completed_at: '2026-09-20T12:05:00Z',
+          error_message: null,
+          model: 'seedance',
+          provider: 'byteplus',
+        },
+        error: null,
+      }),
+    })
+    await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toBe(
+      `Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`,
+    )
+  })
+
+  it('returns not found when the video job belongs to someone else', async () => {
+    installClient({
+      ai_video_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: OTHER_PUBLISHER,
+          video_url: 'https://cdn.example/secret.mp4',
+          created_at: '2026-09-20T12:00:00Z',
+          completed_at: '2026-09-20T12:05:00Z',
+          error_message: null,
+          model: 'seedance',
+          provider: 'byteplus',
+        },
+        error: null,
+      }),
+    })
+    await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toBe(LINK_NOT_FOUND)
+  })
+
+  it('returns not ready when the video job has no url', async () => {
+    installClient({
+      ai_video_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'pending',
+          publisher_id: PUBLISHER_ID,
+          video_url: null,
+          created_at: '2026-09-20T12:00:00Z',
+          completed_at: null,
+          error_message: null,
+          model: 'seedance',
+          provider: 'byteplus',
+        },
+        error: null,
+      }),
+    })
+    await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toBe(LINK_NOT_READY)
+  })
+
+  it('throws when the generation lookup fails', async () => {
+    installClient({
+      ai_image_generations: makeChain({ data: null, error: { message: 'db down' } }),
+    })
+    await expect(getGenerationLink(PUBLISHER_ID, { kind: 'image', id: JOB_ID })).rejects.toBeInstanceOf(
+      MediaLinkUnavailable,
+    )
+  })
+})
+
+describe('POST /api/mcp', () => {
+  async function post(headers: Record<string, string>, body: unknown) {
+    return POST(new Request('http://localhost:3000/api/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        ...headers,
+      },
+      body: JSON.stringify(body),
+    }))
+  }
+
+  function toolCall(name: string, args: Record<string, unknown>) {
+    return {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    }
+  }
+
+  async function rpcPayload(res: Response) {
+    const raw = await res.text()
+    const dataLines = raw
+      .split('\n')
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice('data:'.length).trim())
+      .filter((line) => line && line !== '[DONE]')
+    const jsonLine = dataLines.at(-1) ?? raw
+    return JSON.parse(jsonLine) as {
+      result?: {
+        content?: { text?: string }[]
+        isError?: boolean
+        tools?: { name: string; description?: string }[]
+      }
+      error?: { message?: string }
+    }
+  }
+
+  async function toolText(res: Response) {
+    const payload = await rpcPayload(res)
+    return payload.result?.content?.map((part) => part.text).join('\n') ?? ''
+  }
+
+  it('returns 401 for a missing bearer', async () => {
+    const res = await post({}, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
+    expect(res.status).toBe(401)
+    expect(createServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('returns 401 for the machine token', async () => {
+    process.env.MASTER_LENS_EXPORT_TOKEN = VALID_TOKEN
+    const res = await post(
+      { Authorization: `Bearer ${VALID_TOKEN}` },
+      { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+    )
+    expect(res.status).toBe(401)
+    expect(createServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('ignores X-Actor-Id and a publisher id in the tool arguments', async () => {
+    installClient({
+      api_keys: keyRow(),
+      ai_image_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: OTHER_PUBLISHER,
+          image_url: 'https://cdn.example/secret.png',
+          created_at: '2026-09-23T05:00:00.000Z',
+          error_message: null,
+        },
+        error: null,
+      }),
+    })
+
+    const res = await post(
+      {
+        Authorization: `Bearer ${RAW_KEY}`,
+        'X-Actor-Id': OTHER_PUBLISHER,
+      },
+      toolCall('get_generation_link', { kind: 'image', id: JOB_ID, publisher_id: OTHER_PUBLISHER }),
+    )
+    expect(res.status).toBe(200)
+    await expect(toolText(res)).resolves.toBe(LINK_NOT_FOUND)
+  })
+
+  it('returns the owner link from the key even when a header names someone else', async () => {
+    installClient({
+      api_keys: keyRow(),
+      ai_video_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          video_url: 'https://cdn.example/video.mp4',
+          created_at: '2026-09-20T12:00:00Z',
+          completed_at: '2026-09-20T12:05:00Z',
+          error_message: null,
+          model: 'seedance',
+          provider: 'byteplus',
+        },
+        error: null,
+      }),
+    })
+
+    const res = await post(
+      {
+        Authorization: `Bearer ${RAW_KEY}`,
+        'X-Actor-Id': OTHER_PUBLISHER,
+      },
+      toolCall('get_video_job_link', { id: JOB_ID }),
+    )
+    expect(res.status).toBe(200)
+    await expect(toolText(res)).resolves.toBe(`Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`)
+  })
+
+  it('puts the reply guide on every tool', async () => {
+    installClient({ api_keys: keyRow() })
+    const res = await post(
+      { Authorization: `Bearer ${RAW_KEY}` },
+      { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
+    )
+    expect(res.status).toBe(200)
+    const tools = (await rpcPayload(res)).result?.tools ?? []
+    expect(tools.map((tool) => tool.name).sort()).toEqual(
+      [...MCP_PUBLIC_TOOLS].map((tool) => tool.name).sort(),
+    )
+    for (const tool of tools) {
+      expect(tool.description).toContain(MCP_REPLY_GUIDE)
+    }
+  })
+
+  it('lists ready files through list_library_links', async () => {
+    installClient({
+      api_keys: keyRow(),
+      ai_image_generations: makeChain({
+        data: [{
+          id: IMAGE_ID,
+          publisher_id: PUBLISHER_ID,
+          prompt: 'A bright skyline',
+          created_at: '2026-08-01T00:00:00Z',
+          status: 'completed',
+          image_url: 'https://example.com/image.png',
+          storage_path: null,
+          model: 'gpt-image-2',
+          source: null,
+          deleted_at: null,
+        }],
+        error: null,
+      } as Resolved),
+      ai_video_generations: makeChain({ data: [], error: null }),
+      ai_voice_generations: makeChain({ data: [], error: null }),
+    })
+
+    const res = await post(
+      { Authorization: `Bearer ${RAW_KEY}` },
+      toolCall('list_library_links', { type: 'image', limit: 3 }),
+    )
+    expect(res.status).toBe(200)
+    await expect(toolText(res)).resolves.toBe(
+      `Ready files: 1\n\nImage\nhttps://example.com/image.png\nid: ${IMAGE_ID}`,
+    )
+  })
+})
+
+describe('library check link', () => {
+  it('uses the host the request arrived on', () => {
+    expect(libraryCheckUrl(new Headers({ host: 'localhost:3000' }), JOB_ID)).toBe(
+      `http://localhost:3000/dashboard/library?item=${JOB_ID}`,
+    )
+    expect(libraryCheckUrl(new Headers({
+      host: 'stg.a47media.com',
+      'x-forwarded-proto': 'https',
+    }), JOB_ID)).toBe(`https://stg.a47media.com/dashboard/library?item=${JOB_ID}`)
+    expect(libraryCheckUrl(new Headers({ host: 'localhost:3000' }), 'not-an-id')).toBeNull()
+  })
+})
+
+describe('agent skill', () => {
+  it('repeats the reply guide the tools send', () => {
+    const router = readFileSync('.claude/skills/a47/SKILL.md', 'utf8')
+    const media = readFileSync('.claude/skills/a47/media-links.md', 'utf8')
+    expect(router).toContain('name: a47')
+    expect(router).toContain('media-links.md')
+    expect(router).toContain('a47-ecosystem')
+    for (const line of MCP_REPLY_GUIDE.split(/(?<=[.:]) /)) {
+      expect(media).toContain(line)
+    }
+    expect(media).toContain('docs/runbooks/mcp-media-links.md')
+    expect(media).toContain('list_library_links')
+  })
+})

@@ -5,7 +5,8 @@
 
 export const STUDIO_API_KEY_PREFIX = 'a47_live_'
 export const STUDIO_API_KEY_DISPLAY_PREFIX_LENGTH = 12
-export const STUDIO_API_KEY_SCOPES = ['images:*', 'videos:*', 'credits:read'] as const
+/** `media:read` opens /api/mcp. `media:write` is what lets that key spend credits. */
+export const STUDIO_API_KEY_SCOPES = ['media:read', 'media:write'] as const
 
 export type StudioApiKeyScope = (typeof STUDIO_API_KEY_SCOPES)[number]
 

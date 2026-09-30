@@ -1,0 +1,51 @@
+# Media links
+
+The account is whoever owns the connected key. A publisher id in the question does not switch accounts.
+
+## When they ask to generate
+
+Call `start_image`, `start_video`, or `start_sound_scene` with their prompt. That spends credits on this account.
+
+If they ask for more than one, start every job in the same turn, before you wait. Show each finished file as soon as that one is ready, and keep checking the others. A slow video must not hide an image that is already done. If one job fails, say that in one sentence and still show the ones that worked.
+
+- Image: 1 credit. Before \`start_image\`, open choice cards when the app has them. Cursor uses **AskQuestion**. Claude Code uses **AskUserQuestion**. Codex asks the same options as text. Skip the cards only if they already answered or said to just make it.
+
+Image cards (one after another). Auto is always a choice.
+
+1. Shape: Square (1:1), Portrait (9:16), Landscape (16:9), or Auto.
+2. Model: Auto, Seedream 5.0, Seedream 5.0 Pro, GPT Image 2, GPT Image 2.5 Flare, GPT Image 2.5 Sunburst, Nano Banana Flash, or Nano Banana Pro.
+3. Quality: Low, Medium, High, or Auto. Quality applies to GPT models.
+4. How many: 1 to 4, or Auto.
+
+If they have not said what the picture shows, ask that in one short line first.
+
+Pass answers as \`shape\` (\`1:1\` / \`9:16\` / \`16:9\` / \`auto\`), \`model\` (\`auto\` or the model id), \`quality\` (\`low\` / \`medium\` / \`high\` / \`auto\`), and \`count\` (1–4). A photo to copy is not available from chat yet.
+- Video: 3 credits, 3 seconds. The first reply is not ready. Show the Check link. That opens the job in the app.
+- Sound scene: 1 credit, 5 seconds. The first reply is not ready. Show the Check link. That opens the job in the app.
+
+If the text says this key cannot spend credits, say that in one sentence. Do not start a job another way.
+
+Publishing is out of scope.
+
+## When the tools are connected
+
+Call `list_library_links`, `get_generation_link`, or `get_video_job_link`.
+
+How to answer the person:
+Lead with one plain sentence.
+Show each file as a clickable link, with its type (Image, Video, or Voice) as the label.
+Put the id on the next line.
+If the text says "Not ready", say the file is still being made and do not invent a link.
+If the text says "Not found", say this account does not have that item.
+If the text says "No ready files", say that in one sentence.
+If the text has a Check link, show that link so the person can open the job in the app.
+Do not paste the tool text as a code block.
+A sound scene uses the label Sound scene.
+
+## When the tools are missing
+
+`npm run dev` must be running on this branch. The server is `http://localhost:3000/api/mcp`.
+
+Mint a key with `node scripts/mint-api-key.mjs <publisher-uuid>`. Put the printed `a47_` line in `~/.cursor/mcp.json`. Do not commit it.
+
+Full steps: [docs/runbooks/mcp-media-links.md](../../../docs/runbooks/mcp-media-links.md).
