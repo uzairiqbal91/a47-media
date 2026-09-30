@@ -49,6 +49,7 @@ describe('resolveWorkspaceActor — folded onboarding gate (#361)', () => {
     const res = await resolveWorkspaceActor('ws-1', 'someone-else', {
       from: () => ({ select: () => ({ eq: () => ({ is: () => ({ single: async () => ({ data: workspace('in_progress'), error: null }) }) }) }) }),
       rpc: async () => ({ data: false, error: null }),
+      auth: { admin: { getUserById: async () => ({ data: { user: null }, error: null }) } },
     } as unknown as SupabaseClient, { requireOnboarded: true })
     expect(res.ok).toBe(false)
     if (res.ok) throw new Error('expected failure')

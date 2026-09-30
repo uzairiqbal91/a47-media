@@ -50,6 +50,9 @@ interface Fixture {
   workspaces?: Array<Record<string, unknown>>
   workspacesError?: { message: string }
   definitiveLensIds?: string[]
+  email?: string | null
+  allowlisted?: Array<{ workspace_id: string }>
+  allowlistError?: { message: string }
 }
 
 function makeService(fx: Fixture) {
@@ -80,10 +83,26 @@ function makeService(fx: Fixture) {
 
   return {
     from: (table: string) => build(table),
-    rpc: vi.fn().mockResolvedValue({
-      data: fx.isStaff === undefined ? true : fx.isStaff,
-      error: fx.staffError ?? null,
+    rpc: vi.fn().mockImplementation((name: string) => {
+      if (name === 'is_staff') {
+        return Promise.resolve({
+          data: fx.isStaff === undefined ? true : fx.isStaff,
+          error: fx.staffError ?? null,
+        })
+      }
+      if (name === 'get_allowlisted_workspaces') {
+        return Promise.resolve({ data: fx.allowlisted ?? [], error: fx.allowlistError ?? null })
+      }
+      return Promise.resolve({ data: null, error: null })
     }),
+    auth: {
+      admin: {
+        getUserById: vi.fn().mockResolvedValue({
+          data: { user: fx.email === null ? null : { email: fx.email ?? 'client@example.com' } },
+          error: null,
+        }),
+      },
+    },
   }
 }
 
@@ -163,7 +182,7 @@ describe('listStaffClientWorkspaces', () => {
 
     const result = await listStaffClientWorkspaces(USER)
 
-    expect(result).toEqual({ isStaff: true, workspaces: [] })
+    expect(result).toEqual({ isStaff: true, isExternal: false, workspaces: [], allowlistedIds: [] })
   })
 
   it('returns isStaff true when no client has gone live yet', async () => {
@@ -175,14 +194,45 @@ describe('listStaffClientWorkspaces', () => {
     })
     vi.mocked(createServiceClient).mockResolvedValue(service as never)
 
-    expect(await listStaffClientWorkspaces(USER)).toEqual({ isStaff: true, workspaces: [] })
+    expect(await listStaffClientWorkspaces(USER)).toEqual({
+      isStaff: true,
+      isExternal: false,
+      workspaces: [],
+      allowlistedIds: [],
+    })
   })
 
   it('returns isStaff false for a non-staff caller, and no workspaces', async () => {
     const service = makeService({ isStaff: false })
     vi.mocked(createServiceClient).mockResolvedValue(service as never)
 
-    expect(await listStaffClientWorkspaces(USER)).toEqual({ isStaff: false, workspaces: [] })
+    expect(await listStaffClientWorkspaces(USER)).toEqual({
+      isStaff: false,
+      isExternal: false,
+      workspaces: [],
+      allowlistedIds: [],
+    })
+  })
+
+  it('lets an external user see every live client, and act only on allowlisted ids', async () => {
+    const service = makeService({
+      isStaff: false,
+      email: 'client@example.com',
+      allowlisted: [{ workspace_id: 'w-mine' }],
+      workspaces: [
+        ws({ id: 'w-mine', name: 'Mine', slug: 'mine' }),
+        ws({ id: 'w-other', name: 'Other', slug: 'other' }),
+        ws({ id: 'w-draft', name: 'Draft', slug: 'draft', onboarding_status: 'onboarding' }),
+      ],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(service as never)
+
+    const result = await listStaffClientWorkspaces(USER)
+
+    expect(result.isStaff).toBe(false)
+    expect(result.isExternal).toBe(true)
+    expect(result.allowlistedIds).toEqual(['w-mine'])
+    expect(result.workspaces.map((row) => row.id)).toEqual(['w-mine', 'w-other'])
   })
 
   it('fails CLOSED when the is_staff RPC errors', async () => {
@@ -190,7 +240,12 @@ describe('listStaffClientWorkspaces', () => {
     const service = makeService({ isStaff: null, staffError: { message: 'connection reset' } })
     vi.mocked(createServiceClient).mockResolvedValue(service as never)
 
-    expect(await listStaffClientWorkspaces(USER)).toEqual({ isStaff: false, workspaces: [] })
+    expect(await listStaffClientWorkspaces(USER)).toEqual({
+      isStaff: false,
+      isExternal: false,
+      workspaces: [],
+      allowlistedIds: [],
+    })
   })
 
   it('keeps isStaff true when the client query fails — staffness was already established', async () => {
@@ -199,7 +254,12 @@ describe('listStaffClientWorkspaces', () => {
     const service = makeService({ workspacesError: { message: 'timeout' } })
     vi.mocked(createServiceClient).mockResolvedValue(service as never)
 
-    expect(await listStaffClientWorkspaces(USER)).toEqual({ isStaff: true, workspaces: [] })
+    expect(await listStaffClientWorkspaces(USER)).toEqual({
+      isStaff: true,
+      isExternal: false,
+      workspaces: [],
+      allowlistedIds: [],
+    })
   })
 
   it('asks the is_staff question exactly once', async () => {

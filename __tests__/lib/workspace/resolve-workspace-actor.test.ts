@@ -33,6 +33,9 @@ type MockOpts = {
   workspaceError?: { code?: string; message?: string } | null
   isStaff?: boolean | null
   isStaffError?: { message: string } | null
+  email?: string | null
+  allowlisted?: boolean
+  allowlistedWorkspaces?: Array<{ workspace_id: string }>
 }
 
 /** Mirrors the helper's call chain: from().select().eq().is().single() and rpc('is_staff'). */
@@ -50,11 +53,28 @@ function makeMockClient(opts: MockOpts) {
   const eq = vi.fn().mockReturnValue({ is })
   const select = vi.fn().mockReturnValue({ eq })
   const from = vi.fn().mockReturnValue({ select })
-  const rpc = vi.fn().mockResolvedValue({
-    data: opts.isStaff ?? false,
-    error: opts.isStaffError ?? null,
+  const rpc = vi.fn().mockImplementation((fn: string) => {
+    if (fn === 'is_staff') {
+      return Promise.resolve({ data: opts.isStaff ?? false, error: opts.isStaffError ?? null })
+    }
+    if (fn === 'is_workspace_allowlisted') {
+      return Promise.resolve({ data: opts.allowlisted ?? false, error: null })
+    }
+    if (fn === 'get_allowlisted_workspaces') {
+      return Promise.resolve({ data: opts.allowlistedWorkspaces ?? [], error: null })
+    }
+    return Promise.resolve({ data: null, error: null })
   })
-  return { from, rpc, _spies: { rpc, single } }
+  const getUserById = vi.fn().mockResolvedValue({
+    data: { user: opts.email === null ? null : { email: opts.email ?? 'outsider@example.com' } },
+    error: null,
+  })
+  return {
+    from,
+    rpc,
+    auth: { admin: { getUserById } },
+    _spies: { rpc, single, getUserById },
+  }
 }
 
 beforeEach(() => vi.clearAllMocks())
@@ -104,13 +124,37 @@ describe('resolveWorkspaceActor', () => {
     }
   })
 
-  it('rejects a non-staff non-creator', async () => {
-    const mock = makeMockClient({ isStaff: false })
+  it('rejects a non-staff non-creator who is not on the allowlist', async () => {
+    const mock = makeMockClient({ isStaff: false, allowlistedWorkspaces: [] })
     vi.mocked(createServiceClient).mockResolvedValue(mock as never)
 
     const result = await resolveWorkspaceActor(WORKSPACE_ID, OUTSIDER_ID)
 
     expect(result).toEqual({ ok: false, reason: 'not_authorized' })
+  })
+
+  it('authorizes an allowlisted external as allowlist on their own workspace', async () => {
+    const mock = makeMockClient({
+      isStaff: false,
+      allowlisted: true,
+      email: 'client@example.com',
+      allowlistedWorkspaces: [{ workspace_id: WORKSPACE_ID }],
+    })
+    const result = await resolveWorkspaceActor(WORKSPACE_ID, OUTSIDER_ID, mock as never)
+    expect(result.ok).toBe(true)
+    if (result.ok) expect(result.via).toBe('allowlist')
+  })
+
+  it('authorizes an allowlisted external as viewer on another workspace', async () => {
+    const mock = makeMockClient({
+      isStaff: false,
+      allowlisted: false,
+      email: 'client@example.com',
+      allowlistedWorkspaces: [{ workspace_id: '99999999-9999-9999-9999-999999999999' }],
+    })
+    const result = await resolveWorkspaceActor(WORKSPACE_ID, OUTSIDER_ID, mock as never)
+    expect(result.ok).toBe(true)
+    if (result.ok) expect(result.via).toBe('viewer')
   })
 
   it('rejects an archived workspace for creator and staff alike', async () => {
