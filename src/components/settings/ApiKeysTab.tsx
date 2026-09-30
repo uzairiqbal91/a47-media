@@ -464,12 +464,12 @@ export function ApiKeysTab() {
           </div>
 
           <div className="flex flex-col gap-3">
-            <StepLabel n={3}>Download the A47 skill</StepLabel>
+            <StepLabel n={3}>Download the A47 Generate skill</StepLabel>
             <p className="type-body-sm text-muted-foreground">
-              Save the file as <code className="font-mono text-[0.8125rem] text-foreground">{skill.path}</code>. It tells that app how to show links and when a job spends credits.
+              Save the file as <code className="font-mono text-[0.8125rem] text-foreground">{skill.path}</code>. In a new chat, type <code className="font-mono text-[0.8125rem] text-foreground">/a47-generate</code>. For an image, Cursor and Claude open choice cards for shape, model, quality, and how many. Codex asks those same options as text.
             </p>
             <Button type="button" variant="outline" className="a47-press h-8 w-fit rounded-control bg-card" onClick={() => downloadSkill(client)}>
-              Download skill
+              Download a47-generate skill
             </Button>
           </div>
 
@@ -488,7 +488,7 @@ export function ApiKeysTab() {
         <div>
           <h3 id="mcp-tools-heading" className="type-title-lg text-foreground">What it can do</h3>
           <p className="type-body-sm mt-1 text-muted-foreground">
-            Looking files up is free. Making an image, video, or sound scene spends the same credits as the app. Try: “Make an image of a blue ball.”
+            Looking files up is free. Making an image, video, or sound scene spends the same credits as the app. After the skill is installed, try: “/a47-generate Make an image of a blue ball.”
           </p>
         </div>
         <ul role="list" aria-label="MCP tools" className="divide-y divide-border rounded-card border border-border bg-card">
