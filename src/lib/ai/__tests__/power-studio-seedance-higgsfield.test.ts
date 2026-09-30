@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const higgsfield = vi.hoisted(() => ({
   getGenerationStatus: vi.fn(),
   submitGeneration: vi.fn(),
+  uploadInputFile: vi.fn(),
 }))
 
 vi.mock('@/lib/studio/higgsfield-client', async (importOriginal) => {
@@ -11,6 +12,7 @@ vi.mock('@/lib/studio/higgsfield-client', async (importOriginal) => {
     ...actual,
     getGenerationStatus: higgsfield.getGenerationStatus,
     submitGeneration: higgsfield.submitGeneration,
+    uploadInputFile: higgsfield.uploadInputFile,
   }
 })
 
@@ -136,7 +138,33 @@ describe('higgsfieldSubmissionFromPublisherOptions', () => {
 describe('submitPowerStudioHiggsfieldJobs', () => {
   beforeEach(() => {
     higgsfield.submitGeneration.mockReset()
+    higgsfield.uploadInputFile.mockReset()
   })
+
+  const pictureUrl = 'https://proj.supabase.co/storage/v1/object/sign/ai_videos/pub/uploads/product.webp?token=abc'
+  const clipUrl = 'https://proj.supabase.co/storage/v1/object/public/ai_videos/pub/uploads/clip.mp4'
+  const higgsfieldPicture = 'https://cdn.higgsfield.ai/pic.webp'
+  const higgsfieldClip = 'https://cdn.higgsfield.ai/clip.mp4'
+
+  function clientWithDownload(
+    download: (bucket: string, path: string) => Promise<{ data: Blob | null; error: { message: string } | null }>,
+  ) {
+    const recorded = clientRecording()
+    const rpc = vi.fn(async () => ({ data: 10, error: null }))
+    recorded.client.rpc = rpc
+    return {
+      ...recorded,
+      rpc,
+      client: {
+        ...recorded.client,
+        storage: {
+          from: (bucket: string) => ({
+            download: (path: string) => download(bucket, path),
+          }),
+        },
+      },
+    }
+  }
 
   it('stores the Higgsfield request id and does not refund a clean submit', async () => {
     higgsfield.submitGeneration.mockResolvedValue({ requestId: 'req-9', statusUrl: '', cancelUrl: '' })
@@ -150,6 +178,7 @@ describe('submitPowerStudioHiggsfieldJobs', () => {
     expect(updates[0]).toMatchObject({ status: 'processing', external_task_id: 'req-9' })
     expect(client.rpc).toBeDefined()
     expect(updates.some(update => update.status === 'failed')).toBe(false)
+    expect(higgsfield.uploadInputFile).not.toHaveBeenCalled()
   })
 
   it('refunds a validation refusal and holds the credit when the submit may have landed', async () => {
@@ -181,6 +210,114 @@ describe('submitPowerStudioHiggsfieldJobs', () => {
     })
     expect(updates.at(-1)?.external_task_id).toBeUndefined()
     expect(rpc).not.toHaveBeenCalled()
+  })
+
+  it('sends Higgsfield its own file link instead of our storage link', async () => {
+    const downloads: Array<{ bucket: string; path: string }> = []
+    const { client } = clientWithDownload(async (bucket, path) => {
+      downloads.push({ bucket, path })
+      return { data: new Blob([Uint8Array.from([1, 2, 3])]), error: null }
+    })
+    higgsfield.uploadInputFile.mockImplementation(async (_bytes: Buffer, contentType: string) => {
+      if (contentType === 'image/webp') return higgsfieldPicture
+      if (contentType === 'video/mp4') return higgsfieldClip
+      throw new Error(`unexpected ${contentType}`)
+    })
+    higgsfield.submitGeneration.mockResolvedValue({ requestId: 'req-pic', statusUrl: '', cancelUrl: '' })
+    await submitPowerStudioHiggsfieldJobs(client as never, {
+      rowIds: ['row-1', 'row-2'],
+      publisherId: 'pub',
+      perVideoCost: 15,
+      submission: {
+        endpoint: 'bytedance/seedance-2.5/reference-to-video',
+        body: {
+          prompt: 'a shampoo clip',
+          image_urls: [pictureUrl],
+          video_urls: [clipUrl],
+        },
+      },
+    })
+    expect(downloads).toEqual([
+      { bucket: 'ai_videos', path: 'pub/uploads/product.webp' },
+      { bucket: 'ai_videos', path: 'pub/uploads/clip.mp4' },
+    ])
+    expect(higgsfield.uploadInputFile).toHaveBeenCalledTimes(2)
+    expect(higgsfield.submitGeneration).toHaveBeenCalledTimes(2)
+    expect(higgsfield.submitGeneration).toHaveBeenCalledWith(
+      'bytedance/seedance-2.5/reference-to-video',
+      expect.objectContaining({
+        image_urls: [higgsfieldPicture],
+        video_urls: [higgsfieldClip],
+      }),
+    )
+    const sent = JSON.stringify(higgsfield.submitGeneration.mock.calls)
+    expect(sent).not.toContain('supabase.co')
+    expect(sent).not.toContain('token=')
+  })
+
+  it('refunds and does not submit when our file cannot be read', async () => {
+    const { client, updates, rpc } = clientWithDownload(async () => ({ data: null, error: { message: 'missing' } }))
+    await submitPowerStudioHiggsfieldJobs(client as never, {
+      rowIds: ['row-1'],
+      publisherId: 'pub',
+      perVideoCost: 15,
+      submission: {
+        endpoint: 'bytedance/seedance-2.5/reference-to-video',
+        body: { prompt: 'a shampoo clip', image_urls: [pictureUrl] },
+      },
+    })
+    expect(higgsfield.submitGeneration).not.toHaveBeenCalled()
+    expect(higgsfield.uploadInputFile).not.toHaveBeenCalled()
+    expect(updates.at(-1)).toMatchObject({
+      status: 'failed',
+      error_message: 'The picture could not be sent.',
+    })
+    expect(rpc).toHaveBeenCalled()
+  })
+
+  it('refunds a Higgsfield storage failure instead of leaving the job uncertain', async () => {
+    const { client, updates, rpc } = clientWithDownload(async () => ({
+      data: new Blob([Uint8Array.from([1])]),
+      error: null,
+    }))
+    higgsfield.uploadInputFile.mockRejectedValue(new HiggsfieldError('Upload to Higgsfield storage failed (500).', 500, 'server'))
+    await submitPowerStudioHiggsfieldJobs(client as never, {
+      rowIds: ['row-1'],
+      publisherId: 'pub',
+      perVideoCost: 15,
+      submission: {
+        endpoint: 'bytedance/seedance-2.5/reference-to-video',
+        body: { prompt: 'a shampoo clip', image_urls: [pictureUrl] },
+      },
+    })
+    expect(higgsfield.submitGeneration).not.toHaveBeenCalled()
+    expect(updates.at(-1)).toMatchObject({
+      status: 'failed',
+      error_message: 'The picture could not be sent.',
+    })
+    expect(updates.some(update => update.status === 'processing')).toBe(false)
+    expect(rpc).toHaveBeenCalled()
+  })
+
+  it('does not download a file that belongs to someone else', async () => {
+    const download = vi.fn()
+    const { client, updates, rpc } = clientWithDownload(download)
+    await submitPowerStudioHiggsfieldJobs(client as never, {
+      rowIds: ['row-1'],
+      publisherId: 'pub',
+      perVideoCost: 15,
+      submission: {
+        endpoint: 'bytedance/seedance-2.5/image-to-video',
+        body: {
+          prompt: 'a shampoo clip',
+          image_url: 'https://proj.supabase.co/storage/v1/object/public/ai_videos/someone-else/uploads/pic.png',
+        },
+      },
+    })
+    expect(download).not.toHaveBeenCalled()
+    expect(higgsfield.submitGeneration).not.toHaveBeenCalled()
+    expect(updates.at(-1)?.status).toBe('failed')
+    expect(rpc).toHaveBeenCalled()
   })
 })
 

@@ -7,22 +7,28 @@
  * to turn it off sooner. Jobs already submitted to Higgsfield still finish after the cutoff.
  *
  * Publisher credits are still reserved up front and refunded when Higgsfield refuses or
- * the render fails. An uncertain submit is left in processing and is not refunded or resent.
+ * the render fails. Pictures, clips, and audio are copied onto Higgsfield before submit;
+ * a failed copy refunds and does not start a generation. An uncertain submit is left in
+ * processing and is not refunded or resent.
  * Higgsfield does not return BytePlus token usage, so a finished job keeps the reserved
  * credits (usage_reconciliation_status no-adjustment) and is not settled by the BytePlus poller.
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { STORAGE_BUCKET as AI_IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { reportProviderQuotaExhausted } from '@/lib/ops/report-provider-quota'
 import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
+import { parseSupabaseVideoUrl } from '@/lib/storage/parseSupabaseVideoUrl'
+import { AI_VIDEO_BUCKET } from '@/lib/storage/studio-signed-playback'
 import { uploadVideoToStorage } from '@/lib/storage/upload-video'
 import {
   getGenerationStatus,
   HiggsfieldError,
   isAmbiguousSubmitFailure,
   submitGeneration,
+  uploadInputFile,
   type HiggsfieldStatusResult,
 } from '@/lib/studio/higgsfield-client'
 import {
@@ -35,6 +41,24 @@ import {
 const HIGGSFIELD_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'] as const
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024
 const STALE_COPY_MS = 90_000
+/** Shown on the job when our file never reached Higgsfield. A generation was not submitted. */
+const FILE_SEND_FAILURE = 'The picture could not be sent.'
+const MEDIA_URL_FIELDS = ['image_url', 'end_image_url', 'last_image_url', 'image_urls', 'video_urls', 'audio_urls'] as const
+const CONTENT_TYPE_BY_EXT: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  ogg: 'audio/ogg',
+}
 /** New Power Studio Seedance 2.5 runs use BytePlus from this instant. Same clock as the Kling price change. */
 const POWER_STUDIO_HIGGSFIELD_ENDS_AT = Date.UTC(2026, 9, 1)
 
@@ -105,6 +129,121 @@ export function higgsfieldSubmissionFromPublisherOptions(
   }, inputs)
 }
 
+function ownedStudioObject(url: string, publisherId: string): { bucket: string; path: string } | null {
+  if (!publisherId || !url) return null
+  const { bucket, path } = parseSupabaseVideoUrl(url)
+  if (bucket !== AI_VIDEO_BUCKET && bucket !== AI_IMAGE_BUCKET) return null
+  if (!path || path === url) return null
+  let decoded: string
+  try {
+    decoded = path.split('/').map((segment) => decodeURIComponent(segment)).join('/')
+  } catch {
+    return null
+  }
+  const segments = decoded.split('/').filter(Boolean)
+  if (segments.length < 2 || segments[0] !== publisherId) return null
+  if (segments.some((segment) => segment === '.' || segment === '..')) return null
+  return { bucket, path: segments.join('/') }
+}
+
+function contentTypeForPath(path: string): string | null {
+  const base = path.split('/').pop() ?? ''
+  const dot = base.lastIndexOf('.')
+  if (dot < 0) return null
+  return CONTENT_TYPE_BY_EXT[base.slice(dot + 1).toLowerCase()] ?? null
+}
+
+async function uploadOwnedStudioObject(
+  client: SupabaseClient,
+  located: { bucket: string; path: string },
+): Promise<string> {
+  const contentType = contentTypeForPath(located.path)
+  if (!contentType) throw new Error(FILE_SEND_FAILURE)
+  const { data, error } = await client.storage.from(located.bucket).download(located.path)
+  if (error || !data) {
+    console.error('[ai-videos] Could not read Power Studio file', located.bucket, located.path, error?.message)
+    throw new Error(FILE_SEND_FAILURE)
+  }
+  const bytes = Buffer.from(await data.arrayBuffer())
+  if (bytes.byteLength === 0 || bytes.byteLength > MAX_VIDEO_BYTES) throw new Error(FILE_SEND_FAILURE)
+  return uploadInputFile(bytes, contentType)
+}
+
+/**
+ * Copy picture, clip, and audio inputs onto Higgsfield before submit.
+ * Text-only bodies are unchanged. Higgsfield's links stay in memory: the saved row
+ * already holds our durable pointer, and Higgsfield's files expire.
+ */
+async function rehostPowerStudioMedia(
+  client: SupabaseClient,
+  publisherId: string,
+  body: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  let sawMedia = false
+  for (const field of MEDIA_URL_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(body, field)) continue
+    const value = body[field]
+    if (value == null) continue
+    if (typeof value === 'string') {
+      if (!value) throw new Error(FILE_SEND_FAILURE)
+      sawMedia = true
+      continue
+    }
+    if (Array.isArray(value)) {
+      if (value.length > 0) sawMedia = true
+      continue
+    }
+    throw new Error(FILE_SEND_FAILURE)
+  }
+  if (!sawMedia) return body
+
+  assertLiveVendorCallsAllowed('higgsfield')
+  const cache = new Map<string, Promise<string>>()
+  const rehostUrl = (url: string): Promise<string> => {
+    const located = ownedStudioObject(url, publisherId)
+    if (!located) return Promise.reject(new Error(FILE_SEND_FAILURE))
+    const key = `${located.bucket}/${located.path}`
+    let pending = cache.get(key)
+    if (!pending) {
+      pending = uploadOwnedStudioObject(client, located)
+      cache.set(key, pending)
+    }
+    return pending
+  }
+
+  const next: Record<string, unknown> = { ...body }
+  for (const field of MEDIA_URL_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(body, field)) continue
+    const value = body[field]
+    if (typeof value === 'string' && value) {
+      next[field] = await rehostUrl(value)
+    } else if (Array.isArray(value) && value.length > 0) {
+      next[field] = await Promise.all(value.map(async (item) => {
+        if (typeof item !== 'string' || !item) throw new Error(FILE_SEND_FAILURE)
+        return rehostUrl(item)
+      }))
+    }
+  }
+  return next
+}
+
+async function failPowerStudioHiggsfieldRow(
+  client: SupabaseClient,
+  rowId: string,
+  publisherId: string,
+  perVideoCost: number,
+  errMsg: string,
+): Promise<void> {
+  const { data: claimed } = await client
+    .from('ai_video_generations')
+    .update({ status: 'failed', error_message: errMsg })
+    .eq('id', rowId)
+    .eq('status', 'pending')
+    .select('id')
+    .maybeSingle()
+  if (claimed) await refundVideoCredits(client, rowId, publisherId, perVideoCost, errMsg)
+}
+
 export async function submitPowerStudioHiggsfieldJobs(
   client: SupabaseClient,
   args: {
@@ -114,10 +253,30 @@ export async function submitPowerStudioHiggsfieldJobs(
     submission: Submission
   },
 ): Promise<void> {
+  let submission = args.submission
+  try {
+    submission = {
+      ...args.submission,
+      body: await rehostPowerStudioMedia(client, args.publisherId, args.submission.body),
+    }
+  } catch (err) {
+    // File copy happens before submitGeneration. A storage 500 is a definite miss, not an
+    // uncertain generation, so the credit comes back and nothing is sent again.
+    console.error('[ai-videos] Power Studio file was not copied onto Higgsfield', err)
+    await Promise.allSettled(args.rowIds.map((rowId) => failPowerStudioHiggsfieldRow(
+      client,
+      rowId,
+      args.publisherId,
+      args.perVideoCost,
+      FILE_SEND_FAILURE,
+    )))
+    return
+  }
+
   await Promise.allSettled(args.rowIds.map(async (rowId) => {
     try {
       assertLiveVendorCallsAllowed('higgsfield')
-      const submitted = await submitGeneration(args.submission.endpoint, args.submission.body)
+      const submitted = await submitGeneration(submission.endpoint, submission.body)
       const { error } = await client
         .from('ai_video_generations')
         .update({
@@ -149,14 +308,7 @@ export async function submitPowerStudioHiggsfieldJobs(
         await reportProviderQuotaExhausted(client, 'higgsfield', message)
       }
       const errMsg = `Failed to submit: ${message}`.slice(0, 200)
-      const { data: claimed } = await client
-        .from('ai_video_generations')
-        .update({ status: 'failed', error_message: errMsg })
-        .eq('id', rowId)
-        .eq('status', 'pending')
-        .select('id')
-        .maybeSingle()
-      if (claimed) await refundVideoCredits(client, rowId, args.publisherId, args.perVideoCost, errMsg)
+      await failPowerStudioHiggsfieldRow(client, rowId, args.publisherId, args.perVideoCost, errMsg)
     }
   }))
 }
