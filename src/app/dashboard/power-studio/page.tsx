@@ -1,4 +1,3 @@
-import { CreationModeNav } from '@/components/creation/CreationModeNav'
 import { PowerStudioLanding } from '@/components/power-studio/PowerStudioLanding'
 
 export const metadata = {
@@ -8,7 +7,6 @@ export const metadata = {
 export default function PowerStudioPage() {
   return (
     <div className="flex h-full min-h-[36rem] flex-col">
-      <CreationModeNav />
       <PowerStudioLanding />
     </div>
   )

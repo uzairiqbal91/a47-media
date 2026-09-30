@@ -128,23 +128,30 @@ describe('power-studio graph_state helpers', () => {
   })
 
   it('drops blob preview URLs and durable-ifies signed Studio URLs on serialize', () => {
-    const { nodes, edges } = deserializeGraphState(DEFAULT_GRAPH_STATE)
-    const signed =
-      'https://proj.supabase.co/storage/v1/object/sign/ai-generated-images/user-1/ref.jpg?token=abc'
-    const withMedia = nodes.map(node =>
-      node.id === 'imageGen-1'
-        ? { ...node, data: { ...node.data, previewUrl: signed, status: 'done' as const } }
-        : node.id === 'videoGen-1'
-          ? {
-              ...node,
-              data: { ...node.data, previewUrl: 'blob:http://localhost/1', status: 'done' as const },
-            }
-          : node,
-    )
-    const serialized = serializeGraphState(withMedia, edges)
-    expect(serialized.nodes.find(n => n.id === 'imageGen-1')?.data.previewUrl).toBe(
-      'https://proj.supabase.co/storage/v1/object/public/ai-generated-images/user-1/ref.jpg',
-    )
-    expect(serialized.nodes.find(n => n.id === 'videoGen-1')?.data.previewUrl).toBeNull()
+    const previousSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
+    try {
+      const { nodes, edges } = deserializeGraphState(DEFAULT_GRAPH_STATE)
+      const signed =
+        'https://proj.supabase.co/storage/v1/object/sign/ai-generated-images/user-1/ref.jpg?token=abc'
+      const withMedia = nodes.map(node =>
+        node.id === 'imageGen-1'
+          ? { ...node, data: { ...node.data, previewUrl: signed, status: 'done' as const } }
+          : node.id === 'videoGen-1'
+            ? {
+                ...node,
+                data: { ...node.data, previewUrl: 'blob:http://localhost/1', status: 'done' as const },
+              }
+            : node,
+      )
+      const serialized = serializeGraphState(withMedia, edges)
+      expect(serialized.nodes.find(n => n.id === 'imageGen-1')?.data.previewUrl).toBe(
+        'https://proj.supabase.co/storage/v1/object/public/ai-generated-images/user-1/ref.jpg',
+      )
+      expect(serialized.nodes.find(n => n.id === 'videoGen-1')?.data.previewUrl).toBeNull()
+    } finally {
+      if (previousSupabaseUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL
+      else process.env.NEXT_PUBLIC_SUPABASE_URL = previousSupabaseUrl
+    }
   })
 })

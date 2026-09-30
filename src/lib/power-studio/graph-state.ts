@@ -67,6 +67,9 @@ const nodeDataSchema = z.object({
     .default([]),
   activeOutputRunId: z.string().max(80).nullable().optional().default(null),
   pendingGenerationIds: z.array(z.string().min(1).max(80)).max(8).optional().default([]),
+  runStartedAt: z.string().max(40).nullable().optional().default(null),
+  runProblem: z.enum(['lost', 'failed']).nullable().optional().default(null),
+  uploadError: z.string().max(180).nullable().optional().default(null),
   options: z.record(z.string().max(64), optionValueSchema).optional().default({}),
   mode: z.string().max(40).nullable().optional().default(null),
   catalogId: z.string().max(80).nullable().optional().default(null),
@@ -203,6 +206,18 @@ function normalizeNodeData(kind: PowerNodeKind, raw: Partial<PowerNodeData> | un
     outputRuns: runState.outputRuns,
     activeOutputRunId: runState.activeOutputRunId,
     pendingGenerationIds: normalizePendingGenerationIds(raw?.pendingGenerationIds),
+    runStartedAt:
+      status === 'running' && typeof raw?.runStartedAt === 'string' && raw.runStartedAt.trim()
+        ? raw.runStartedAt.trim().slice(0, 40)
+        : null,
+    runProblem:
+      status === 'error' && (raw?.runProblem === 'lost' || raw?.runProblem === 'failed')
+        ? raw.runProblem
+        : null,
+    uploadError:
+      typeof raw?.uploadError === 'string' && raw.uploadError.trim()
+        ? raw.uploadError.trim().slice(0, 180)
+        : null,
     options: coerceOptions(raw?.options),
     mode: typeof raw?.mode === 'string' ? raw.mode.slice(0, 40) : null,
     catalogId: typeof raw?.catalogId === 'string' ? raw.catalogId.slice(0, 80) : null,

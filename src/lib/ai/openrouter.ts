@@ -81,9 +81,13 @@ export const FONT_VISION_MODEL = 'qwen/qwen3-vl-235b-a22b-instruct'
 const MAX_RETRIES = 3
 const RETRY_DELAY = 1000 // 1 second
 
+export type OpenRouterTextPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
+
 export interface OpenRouterMessage {
   role: 'system' | 'user' | 'assistant'
-  content: string
+  content: string | OpenRouterTextPart[]
 }
 
 type VisionContentPart =

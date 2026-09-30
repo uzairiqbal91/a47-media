@@ -6,6 +6,7 @@ import {
   looksLikeAiVideoUploadUrl,
   resolveVideoRunRequest,
   runVideoGeneration,
+  videoBlockShowsCamera,
   videoRunErrorMessage,
 } from './power-studio-run-video'
 import type { PowerNodeData } from './power-studio-graph'
@@ -33,6 +34,9 @@ function node(id: string, partial: Partial<PowerNodeData> & Pick<PowerNodeData, 
       outputRuns: [],
       activeOutputRunId: null,
       pendingGenerationIds: [],
+      runStartedAt: null,
+      runProblem: null,
+      uploadError: null,
       ...partial,
     },
   }
@@ -49,9 +53,27 @@ describe('resolveVideoRunRequest', () => {
     if (!resolved.ok) return
     expect(resolved.request.model).toBe('seedance-2-5')
     expect(resolved.request.prompt).toBe('a cat walks')
+    expect(resolved.request.options.cameraMode).toBeUndefined()
+    expect(resolved.request.options.cameraMove).toBeUndefined()
     expect(resolved.request.draftPreview).toBe(true)
     expect(resolved.request.options.quantity).toBe(1)
     expect(resolved.request.options.resolution).toBeDefined()
+  })
+
+  it('writes one camera line when a video block picks a move', () => {
+    const entry = findCatalogEntry('video-seedance-2-5')!
+    const data = createDataFromCatalogEntry(entry)
+    data.text = 'a cat walks'
+    data.options = { ...data.options, cameraMode: 'move', cameraMove: 'slow_push_in' }
+    const resolved = resolveVideoRunRequest('v', [node('v', data)], [])
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.request.prompt).toContain('a cat walks')
+    expect(resolved.request.prompt).toContain('Camera: a slow, almost imperceptible push in')
+    expect(resolved.request.options.cameraMode).toBeUndefined()
+    expect(resolved.request.options.cameraMove).toBeUndefined()
+    expect(videoBlockShowsCamera('seedance-2-5')).toBe(true)
+    expect(videoBlockShowsCamera('kling-3-0-motion')).toBe(false)
   })
 
   it('marks Seedance 2.5 draftPreview when resolution is 480p', () => {

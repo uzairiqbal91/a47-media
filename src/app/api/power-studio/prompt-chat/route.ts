@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { callOpenRouterWithMessages } from '@/lib/ai/openrouter'
+import { callOpenRouterVideo, callOpenRouterWithMessages, OPENROUTER_PROVIDER_GOOGLE_VERTEX } from '@/lib/ai/openrouter'
 import { AI_VIDEO_MODELS, isSeedance2, type ModelId } from '@/lib/ai/ai-video-models'
 import {
   buildSeedancePromptChatAddon,
@@ -14,8 +14,9 @@ import {
   isPromptChatModelId,
 } from '@/lib/power-studio/prompt-models'
 import { extractSuggestedPrompt } from '@/lib/power-studio/prompt-chat'
+import { promptChatTurnContent, readPromptChatMedia } from '@/lib/power-studio/prompt-chat-media'
 
-export const maxDuration = 60
+export const maxDuration = 90
 
 const INSUFFICIENT_CREDITS_ERROR = 'Insufficient credits'
 
@@ -52,6 +53,33 @@ export function promptChatMaxChars(targetKind: 'image' | 'video', targetModelId:
   }
   // Image registries do not expose maxPromptChars; stay conservative for stills.
   return targetKind === 'video' ? 5000 : 800
+}
+
+async function watchPromptChatClip(
+  bytes: Uint8Array,
+  mime: string,
+  token: string,
+  label: string,
+): Promise<string | null> {
+  try {
+    const text = await callOpenRouterVideo(
+      'Describe this reference clip for someone writing a video prompt. A few sentences: what is on screen, how it moves, and how it is cut.',
+      { base64: Buffer.from(bytes).toString('base64'), mimeType: mime },
+      `${token} (${label})`,
+      {
+        provider: { only: [OPENROUTER_PROVIDER_GOOGLE_VERTEX], allow_fallbacks: false },
+        reasoning: { effort: 'low', exclude: true },
+        timeout: 25_000,
+        maxTokens: 800,
+        maxRetries: 1,
+        tag: 'power-studio.prompt-chat.watch',
+      },
+    )
+    return typeof text === 'string' ? text.trim() || null : null
+  } catch (error) {
+    console.error('[power-studio] prompt-chat watch failed:', error instanceof Error ? error.message : 'watch failed')
+    return null
+  }
 }
 
 export function buildPromptChatSystemPrompt(args: {
@@ -170,9 +198,33 @@ export async function POST(req: NextRequest) {
     currentPrompt,
     references,
   })
+  const media = await readPromptChatMedia({
+    userId: user.id,
+    references,
+    download: async (bucket, path) => {
+      try {
+        const { data, error } = await serviceClient.storage.from(bucket).download(path)
+        if (error || !data) return null
+        const bytes = new Uint8Array(await data.arrayBuffer())
+        return bytes.byteLength > 0 ? bytes : null
+      } catch {
+        return null
+      }
+    },
+    watchVideo: watchPromptChatClip,
+  })
   const openRouterMessages = [
     { role: 'system' as const, content: systemPrompt },
-    ...messages.map(m => ({ role: m.role, content: m.content })),
+    ...messages.map((message, index) => ({
+      role: message.role,
+      content: index === messages.length - 1
+        ? promptChatTurnContent({
+          userText: message.content,
+          images: media.images,
+          videos: media.videos,
+        })
+        : message.content,
+    })),
   ]
 
   try {

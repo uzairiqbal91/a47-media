@@ -91,6 +91,34 @@ describe('hydrateNodePreviews', () => {
     expect(result[0]?.data.status).toBe('done')
   })
 
+  it('marks a missing job as lost instead of leaving it running', async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/v1/ai-videos/gone') {
+        return { ok: false, status: 404, json: async () => ({}) }
+      }
+      return { ok: true, json: async () => ({ urls: {} }) }
+    })
+
+    const stuck: PowerStudioNode = {
+      id: 'v1',
+      type: 'videoGen',
+      position: { x: 0, y: 0 },
+      data: {
+        ...createPowerNodeData('videoGen'),
+        status: 'running',
+        pendingGenerationIds: ['gone'],
+        generationId: null,
+        previewUrl: null,
+      },
+    }
+
+    const result = await hydrateNodePreviews([stuck], fetchImpl as unknown as typeof fetch)
+    expect(result[0]?.data.status).toBe('error')
+    expect(result[0]?.data.runProblem).toBe('lost')
+    expect(result[0]?.data.pendingGenerationIds).toEqual([])
+  })
+
   it('refreshes image and video preview URLs from generation ids', async () => {
     const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)

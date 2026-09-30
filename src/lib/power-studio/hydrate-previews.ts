@@ -95,7 +95,13 @@ async function resolvePendingVideoNode(
     if (node.data.status === 'running' && (node.data.outputVersions?.length ?? 0) > 0) {
       return {
         ...node,
-        data: { ...node.data, status: 'done', pendingGenerationIds: [] },
+        data: { ...node.data, status: 'done', pendingGenerationIds: [], runStartedAt: null },
+      }
+    }
+    if (node.data.status === 'running') {
+      return {
+        ...node,
+        data: { ...node.data, status: 'error', runProblem: 'lost', pendingGenerationIds: [], runStartedAt: null },
       }
     }
     return node
@@ -110,6 +116,8 @@ async function resolvePendingVideoNode(
         ...node.data,
         status: 'done',
         pendingGenerationIds: [],
+        runProblem: null,
+        runStartedAt: null,
         outputVersions: peeked.versions,
         outputRuns: runs,
         activeOutputRunId: activeRunId,
@@ -118,13 +126,16 @@ async function resolvePendingVideoNode(
       },
     }
   }
-  if (peeked.state === 'failed') {
+  if (peeked.state === 'failed' || peeked.state === 'lost') {
+    const keepDone = peeked.state === 'failed' && (node.data.outputVersions?.length ?? 0) > 0
     return {
       ...node,
       data: {
         ...node.data,
-        status: (node.data.outputVersions?.length ?? 0) > 0 ? 'done' : 'error',
+        status: keepDone ? 'done' : 'error',
+        runProblem: keepDone ? null : peeked.state,
         pendingGenerationIds: [],
+        runStartedAt: null,
       },
     }
   }
@@ -170,7 +181,7 @@ export async function hydrateNodePreviews(
   const fromGenerations = await Promise.all(
     withPending.map(async node => {
       const generationId = node.data.generationId
-      if (!generationId) return node
+      if (!generationId || node.data.runProblem === 'lost') return node
       // Pending video resume owns status for in-flight Runs.
       if (node.data.kind === 'videoGen' && (node.data.pendingGenerationIds?.length ?? 0) > 0) {
         return node

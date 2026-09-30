@@ -7,6 +7,9 @@ export type PowerNodeKind = 'prompt' | 'uploadImage' | 'uploadVideo' | 'imageGen
 
 export type PowerNodeStatus = 'idle' | 'running' | 'done' | 'error'
 
+/** Why a finished attempt is not a clip. `lost` is a missing job after reopen. */
+export type PowerRunProblem = 'lost' | 'failed'
+
 export type PowerNodeOptionValue = string | number | boolean
 
 /** One clip/image from a single Run (quantity N → N entries). */
@@ -54,6 +57,15 @@ export type PowerNodeData = {
    * Saved immediately after start so a refresh can resume and attach completed clips.
    */
   pendingGenerationIds: string[]
+  /**
+   * ISO time the current image/video generation started.
+   * After 10 minutes the cube stays Running and switches to the long-run line.
+   */
+  runStartedAt: string | null
+  /** Set when a run fails or the saved job cannot be found. Cleared on the next Run. */
+  runProblem: PowerRunProblem | null
+  /** Filename left on an upload cube after the file was rejected. */
+  uploadError: string | null
   /** Inspector knobs (video registry options, image quality/size, etc.) */
   options: Record<string, PowerNodeOptionValue>
   /** Active video generation mode when the product collapses T2V/I2V/R2V */
@@ -144,6 +156,23 @@ export function isReferenceHandle(handle: string | null | undefined): boolean {
   return typeof handle === 'string' && REFERENCE_HANDLE_RE.test(handle)
 }
 
+/** Measured length of the video wired into a block, when that block is extending a clip. */
+export function wiredVideoDurationSec(
+  nodeId: string,
+  nodes: PowerStudioNode[],
+  edges: { source: string; target: string; targetHandle?: string | null }[],
+): number | null {
+  for (const edge of edges) {
+    if (edge.target !== nodeId) continue
+    if (edge.targetHandle !== 'video' && !isReferenceHandle(edge.targetHandle)) continue
+    const source = nodes.find(node => node.id === edge.source)
+    if (!source || NODE_OUTPUT_KIND[source.data.kind] !== 'video') continue
+    const seconds = source.data.durationSec
+    if (typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0) return seconds
+  }
+  return null
+}
+
 export function referenceHandleId(slot: number): string {
   return `ref-${slot}`
 }
@@ -156,6 +185,14 @@ export function parseReferenceSlot(handle: string | null | undefined): number | 
 
 /** Default reference slots when creating a gen cube (Motion ignores this). */
 export const DEFAULT_REFERENCE_SLOT_COUNT = 1
+
+/** Fish PS-09: a slow job is still running. Copy changes; the job is not failed. */
+export const LONG_RUNNING_AFTER_MS = 10 * 60 * 1000
+
+export function isLongRunning(startedAt: string | null | undefined, now = Date.now()): boolean {
+  const started = startedAt ? Date.parse(startedAt) : Number.NaN
+  return Number.isFinite(started) && now - started >= LONG_RUNNING_AFTER_MS
+}
 
 export function createPowerNodeData(kind: PowerNodeKind, label?: string): PowerNodeData {
   return {
@@ -171,6 +208,9 @@ export function createPowerNodeData(kind: PowerNodeKind, label?: string): PowerN
     outputRuns: [],
     activeOutputRunId: null,
     pendingGenerationIds: [],
+    runStartedAt: null,
+    runProblem: null,
+    uploadError: null,
     options: {},
     mode: null,
     catalogId: null,

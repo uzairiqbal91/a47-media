@@ -186,6 +186,13 @@ describe('seedance2OptionsFromStored', () => {
       watermark: false,
     })
   })
+
+  it('keeps a stored extend task so a replay still tells BytePlus to extend', () => {
+    expect(seedance2OptionsFromStored({ omni_reference_task_type: 'extend', ratio: 'adaptive' })).toMatchObject({
+      omniReferenceTaskType: 'extend',
+      ratio: 'adaptive',
+    })
+  })
 })
 
 describe('withSeedanceRuntimeOptions', () => {

@@ -145,7 +145,7 @@ export type ImageGenerationApiResult = {
 
 export type RunImageGenerationResult =
   | { ok: true; imageUrl: string; generationId: string }
-  | { ok: false; message: string }
+  | { ok: false; message: string; code?: 'insufficient_credits'; required?: number }
 
 /** POST /api/v1/ai-images for one Power Studio image cube. */
 export async function runImageGeneration(
@@ -177,6 +177,9 @@ export async function runImageGeneration(
     }
 
     if (!res.ok) {
+      if (res.status === 402) {
+        return { ok: false, message: body.error || 'Insufficient credits', code: 'insufficient_credits' }
+      }
       return { ok: false, message: body.error || 'Image generation failed' }
     }
 

@@ -14,6 +14,7 @@ import {
   type ModelId,
 } from '@/lib/ai/ai-video-models'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
+import { seedanceExtendCredits } from '@/lib/power-studio/video-extend'
 import type { PowerNodeData } from './power-studio-graph'
 import { isSeedance25DraftResolution } from './power-studio-run-video'
 
@@ -57,7 +58,7 @@ function videoDurationSec(data: PowerNodeData, modelId: ModelId): number {
  */
 export function estimateVideoRunCredits(
   data: PowerNodeData,
-  opts?: { hasWiredVideo?: boolean },
+  opts?: { hasWiredVideo?: boolean; sourceSeconds?: number | null },
 ): RunCreditEstimate | null {
   const modelId = data.modelId
   if (!modelId || !(modelId in AI_VIDEO_MODELS)) return null
@@ -75,6 +76,19 @@ export function estimateVideoRunCredits(
   const hasWiredVideo = opts?.hasWiredVideo === true
   const durationSec = videoDurationSec(data, modelId as ModelId)
 
+  if (modelId === 'seedance-2-5' && data.options.extendTask === true) {
+    const sourceSeconds = opts?.sourceSeconds
+    if (typeof sourceSeconds !== 'number' || sourceSeconds <= 0) return null
+    const resolution = data.options.resolution === '720p' ? '720p' : '480p'
+    const credits = seedanceExtendCredits(durationSec, sourceSeconds, resolution) * quantity
+    const clip = Math.round(sourceSeconds)
+    return {
+      credits,
+      label: creditLabel(credits),
+      detail: `Extend — ${creditLabel(credits)} for ${durationSec} new seconds at ${resolution}, counting the ${clip}s clip as input. Same Seedance 2.5 reservation as AI Videos.`,
+    }
+  }
+
   if (modelId === 'seedance-2-5') {
     const draft = isSeedance25DraftResolution(data.options.resolution)
     const tier = hasWiredVideo ? 'with-reference-video' : 'without-reference-video'
@@ -91,7 +105,7 @@ export function estimateVideoRunCredits(
       credits,
       label: creditLabel(credits),
       detail: draft
-        ? `Same as AI Videos Preview 480p — about ${creditLabel(credits)} held for ${quantity === 1 ? 'a draft look' : `${quantity} draft videos`}. Promote to 1080p later in AI Videos if you keep it.`
+        ? `Same as AI Videos Preview 480p — about ${creditLabel(credits)} held for ${quantity === 1 ? 'a draft look' : `${quantity} draft videos`}. Convert this to 1080p keeps this take.`
         : `Same as AI Videos — about ${creditLabel(credits)} held for ${quantity === 1 ? '720p' : `${quantity}× 720p`} (unused credits refund after the job finishes when the provider reconciles).`,
     }
   }
@@ -126,7 +140,7 @@ export function estimateSeedance25DraftPreviewCredits(
 
 export function estimateRunCredits(
   data: PowerNodeData,
-  opts?: { hasWiredVideo?: boolean },
+  opts?: { hasWiredVideo?: boolean; sourceSeconds?: number | null },
 ): RunCreditEstimate | null {
   if (data.kind === 'imageGen') return estimateImageRunCredits()
   if (data.kind === 'videoGen') return estimateVideoRunCredits(data, opts)

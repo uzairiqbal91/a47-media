@@ -93,7 +93,7 @@ function stringArrayOption(options: Record<string, unknown>, key: string): strin
   return Array.isArray(options[key]) ? options[key].filter((value): value is string => typeof value === 'string') : []
 }
 
-function normalizeSeedanceReferences(options: Record<string, unknown>): VideoNormalizationResult | Seedance2Reference[] {
+function normalizeSeedanceReferences(options: Record<string, unknown>, extend = false): VideoNormalizationResult | Seedance2Reference[] {
   if (!Array.isArray(options.references)) return []
 
   const refs = options.references as unknown[]
@@ -117,8 +117,11 @@ function normalizeSeedanceReferences(options: Record<string, unknown>): VideoNor
     const expectedType = role === 'reference_video' ? 'video' : role === 'reference_audio' ? 'audio' : 'image'
     if (ref.type !== expectedType) return invalid('invalid_media', 'Reference type does not match its role')
     if (role === 'reference_video' && (
-      typeof ref.durationSec !== 'number' || !Number.isFinite(ref.durationSec) || ref.durationSec < 2 || ref.durationSec > 15
-    )) return invalid('invalid_media', 'Reference video duration must be between 2 and 15 seconds')
+      typeof ref.durationSec !== 'number' || !Number.isFinite(ref.durationSec)
+      || ref.durationSec < (extend ? 4 : 2) || ref.durationSec > (extend ? 30 : 15)
+    )) return invalid('invalid_media', extend
+      ? 'The clip to extend must be between 4 and 30 seconds'
+      : 'Reference video duration must be between 2 and 15 seconds')
 
     if (role === 'first_frame' || role === 'last_frame') hasFirstLastFrame = true
     if (role === 'reference_image' || role === 'reference_video' || role === 'reference_audio') hasReferenceRoles = true
@@ -137,7 +140,7 @@ function normalizeSeedanceReferences(options: Record<string, unknown>): VideoNor
   if (audioCount > 3) return invalid('invalid_media', 'Maximum 3 reference audio files allowed')
   if (refs.length > 12) return invalid('invalid_media', 'Maximum 12 total references allowed')
   const totalVideoSeconds = normalized.reduce((sum, ref) => ref.role === 'reference_video' ? sum + (ref.durationSec ?? 0) : sum, 0)
-  if (totalVideoSeconds > 15) return invalid('invalid_media', 'Combined reference video duration must not exceed 15 seconds')
+  if (!extend && totalVideoSeconds > 15) return invalid('invalid_media', 'Combined reference video duration must not exceed 15 seconds')
   if (audioCount > 0 && imageCount === 0 && videoCount === 0) return invalid('invalid_media', 'Audio references require at least one image or video')
   return normalized
 }
@@ -190,7 +193,8 @@ export function normalizeVideoSubmission(
   }
 
   const isSeedance2Model = isSeedance2(model)
-  const referencesResult = isSeedance2Model ? normalizeSeedanceReferences(options) : []
+  const extend = options.omniReferenceTaskType === 'extend'
+  const referencesResult = isSeedance2Model ? normalizeSeedanceReferences(options, extend) : []
   if (!Array.isArray(referencesResult)) return referencesResult
   const references = referencesResult
   const seedanceDraftPreview = context.seedanceDraftPreview === true && model === 'seedance-2-5'
@@ -221,10 +225,12 @@ export function normalizeVideoSubmission(
   let providerOptions: Record<string, unknown>
   if (modelConfig.provider === 'byteplus' && isSeedance2Model) {
     const validRatios = ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive']
-    const requestedRatio = validRatios.includes(options.ratio as string) ? options.ratio as string : 'adaptive'
+    const requestedRatio = extend ? 'adaptive' : (validRatios.includes(options.ratio as string) ? options.ratio as string : 'adaptive')
     providerOptions = {
-      ratio: resolveStrictFrameRatio(model, requestedRatio, references), duration, resolution,
+      ratio: extend ? 'adaptive' : resolveStrictFrameRatio(model, requestedRatio, references),
+      duration, resolution,
       generate_audio: generateAudio, watermark: false, references,
+      ...(extend ? { omni_reference_task_type: 'extend' } : {}),
     }
     referencedUploads.push(...references.map(({ url, type, durationSec }) => ({ url, type, ...(durationSec !== undefined && { durationSec }) })))
   } else if (modelConfig.provider === 'byteplus') {

@@ -100,13 +100,13 @@ describe('POST /api/power-studio/extend-canvas', () => {
     expect(mocks.copy).not.toHaveBeenCalled()
   })
 
-  it('rejects a clip outside 2 to 15 seconds before copying', async () => {
+  it('rejects a clip outside 4 to 30 seconds before copying', async () => {
     mocks.maybeSingle.mockResolvedValue({
       data: {
         id: GENERATION_ID,
         publisher_id: 'user-1',
         status: 'completed',
-        duration_sec: 20,
+        duration_sec: 31,
         storage_path: 'user-1/outputs/clip.mp4',
         storage_provider: 'supabase',
       },

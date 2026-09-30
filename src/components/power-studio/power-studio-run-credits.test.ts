@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { IMAGE_CREDITS_PER_IMAGE } from '@/lib/ai/ai-image-models'
+import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
 import { createDataFromCatalogEntry, findCatalogEntry } from './power-studio-catalog'
 import { estimateImageRunCredits, estimateRunCredits, estimateSeedance25DraftPreviewCredits, estimateVideoRunCredits } from './power-studio-run-credits'
 
@@ -39,6 +40,15 @@ describe('estimateVideoRunCredits', () => {
     const without = estimateVideoRunCredits(data, { hasWiredVideo: false })!
     const withVid = estimateVideoRunCredits(data, { hasWiredVideo: true })!
     expect(withVid.credits).toBeGreaterThanOrEqual(without.credits)
+  })
+
+  it('prices an extend from the source clip plus the new seconds', () => {
+    const entry = findCatalogEntry('video-seedance-2-5')!
+    const data = createDataFromCatalogEntry(entry)
+    data.options = { ...data.options, extendTask: true, duration: 5, resolution: '480p' }
+    const estimate = estimateVideoRunCredits(data, { sourceSeconds: 12 })
+    expect(estimate?.credits).toBe(calculateSeedance25ReservationCredits(5, 'with-reference-video', 12, '480p'))
+    expect(estimate?.detail).toMatch(/12s clip/)
   })
 })
 

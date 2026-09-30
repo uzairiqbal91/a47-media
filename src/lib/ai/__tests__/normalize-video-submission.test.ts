@@ -121,6 +121,30 @@ describe('normalizeVideoSubmission', () => {
     }
   })
 
+  it('accepts a 4–30s clip when the task is extend and forces adaptive', () => {
+    const result = normalize({
+      prompt: 'What happens next',
+      model: 'seedance-2-5',
+      options: {
+        duration: 5,
+        resolution: '720p',
+        ratio: '9:16',
+        omniReferenceTaskType: 'extend',
+        references: [{ type: 'video', role: 'reference_video', url: OWN('clip.mp4'), durationSec: 12 }],
+      },
+    })
+    expect(result).toMatchObject({ ok: true })
+    if (!result.ok) return
+    expect(result.value.providerOptions).toMatchObject({
+      ratio: 'adaptive',
+      duration: 5,
+      omni_reference_task_type: 'extend',
+    })
+    expect(result.value.perVideoCost).toBe(
+      calculateSeedance25ReservationCredits(5, 'with-reference-video', 12, '720p'),
+    )
+  })
+
   it('keeps Seedance 2.5 output duration up to 30s and still clamps 2.0 at 15s', () => {
     expect(normalize({
       prompt: 'A long tracking shot',

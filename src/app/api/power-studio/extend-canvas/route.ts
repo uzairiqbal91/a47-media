@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import {
   EXTEND_TEMPLATE_ID,
+  applyExtendBoard,
   buildExtendGraph,
   extendClipError,
   isExtendLength,
+  parseExtendPositions,
 } from '@/lib/power-studio/extend-graph'
+import { parseGraphStateInput } from '@/lib/power-studio/graph-state'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import {
   AI_VIDEO_BUCKET,
@@ -41,6 +44,8 @@ export async function POST(request: NextRequest) {
     generationId?: unknown
     addedSeconds?: unknown
     prompt?: unknown
+    positions?: unknown
+    graph?: unknown
   } | null
   const generationId = typeof body?.generationId === 'string' ? body.generationId : ''
   const addedSeconds = body?.addedSeconds
@@ -108,13 +113,22 @@ export async function POST(request: NextRequest) {
     )
   }
 
-  const graphState = buildExtendGraph({
+  const clip = {
     clipUrl: studioPublicObjectUrl(AI_VIDEO_BUCKET, destPath),
     durationSec,
     generationId: row.id,
     addedSeconds,
     prompt: body?.prompt,
-  })
+    positions: parseExtendPositions(body?.positions),
+  }
+  let graphState = buildExtendGraph(clip)
+  if (body?.graph != null) {
+    const parsed = parseGraphStateInput(body.graph)
+    if (!parsed.ok) {
+      return NextResponse.json({ error: parsed.error }, { status: parsed.status })
+    }
+    graphState = applyExtendBoard(parsed.state, clip)
+  }
 
   const { data: project, error: insertError } = await supabase
     .from('power_studio_projects')

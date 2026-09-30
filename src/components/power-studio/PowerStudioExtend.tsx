@@ -1,305 +1,386 @@
 'use client'
 
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import dynamic from 'next/dynamic'
+import type { Edge } from '@xyflow/react'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import {
   EXTEND_LENGTHS,
   EXTEND_PROMPT,
+  EXTEND_TEMPLATE_ID,
+  EXTEND_TEMPLATE_NAME,
+  extendBoardGraph,
   extendClipError,
   type ExtendLength,
 } from '@/lib/power-studio/extend-graph'
+import { deserializeGraphState } from '@/lib/power-studio/graph-state'
 import { cn } from '@/lib/utils'
+import { CatalogSidebar } from './CatalogSidebar'
+import type { CatalogCategory, CatalogEntry } from './power-studio-catalog'
+import type { PowerStudioNode } from './power-studio-graph'
 
-type FinishedClip = {
+const PowerStudioCanvas = dynamic(
+  () => import('./PowerStudioCanvas').then(module => module.PowerStudioCanvas),
+  { ssr: false, loading: () => <p className="p-4 text-sm text-muted-foreground">Opening the blocks…</p> },
+)
+
+type RailTab = 'fill' | 'blocks'
+
+type ProjectClip = {
   id: string
-  status: string
-  prompt: string
-  display_name?: string | null
-  duration_sec?: number | null
-  video_url?: string | null
+  label: string
+  previewUrl: string
+  durationSec: number | null
 }
 
-function clipTitle(clip: FinishedClip): string {
-  const named = clip.display_name?.trim()
-  if (named) return named
-  const prompt = clip.prompt.trim()
-  return prompt ? prompt.slice(0, 80) : 'Finished clip'
+/** Clips sitting on this project's Upload video blocks. Not the account-wide finished-video list. */
+function uploadedClips(nodes: PowerStudioNode[] | undefined): ProjectClip[] {
+  if (!nodes) return []
+  const clips: ProjectClip[] = []
+  for (const node of nodes) {
+    if (node.data.kind !== 'uploadVideo') continue
+    const previewUrl = node.data.previewUrl?.trim() ?? ''
+    if (!previewUrl) continue
+    const durationSec = node.data.durationSec
+    clips.push({
+      id: node.id,
+      label: node.data.label.trim() || 'Uploaded clip',
+      previewUrl,
+      durationSec: typeof durationSec === 'number' && Number.isFinite(durationSec) ? durationSec : null,
+    })
+  }
+  return clips
 }
 
-export function PowerStudioExtend() {
+function lengthLabel(seconds: number | null | undefined): string {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds)) return 'No length'
+  return `${Math.round(seconds)} s`
+}
+
+function railFromNodes(nodes: PowerStudioNode[] | undefined) {
+  const promptNode = nodes?.find(node => node.id === 'prompt-1')
+  const video = nodes?.find(node => node.id === 'video-1')
+  const text = promptNode?.data.text
+  const rawDuration = video?.data.options?.duration
+  const duration = typeof rawDuration === 'number' ? rawDuration : Number(rawDuration)
+  const knownLength = duration === 5 || duration === 10
+  return {
+    prompt: typeof text === 'string' && text.trim() ? text : EXTEND_PROMPT,
+    addedSeconds: (duration === 10 ? 10 : 5) as ExtendLength,
+    pushDuration: rawDuration == null || knownLength,
+  }
+}
+
+export function PowerStudioExtend({
+  projectId,
+  embedded = false,
+  initialNodes,
+  initialEdges,
+  onGraphChange,
+}: {
+  projectId?: string
+  /** Project page already shows the name and Saved line. */
+  embedded?: boolean
+  initialNodes?: PowerStudioNode[]
+  initialEdges?: Edge[]
+  onGraphChange?: (nodes: PowerStudioNode[], edges: Edge[]) => void
+} = {}) {
+  const [seed] = useState(() => railFromNodes(initialNodes))
+  const [projectClips, setProjectClips] = useState(() => uploadedClips(initialNodes))
+  const [addedSeconds, setAddedSeconds] = useState<ExtendLength>(seed.addedSeconds)
+  const [pushDuration, setPushDuration] = useState(seed.pushDuration)
+  const [prompt, setPrompt] = useState(seed.prompt)
+  const [runToken, setRunToken] = useState(0)
+  const [tab, setTab] = useState<RailTab>('fill')
+  const [catalogCategory, setCatalogCategory] = useState<CatalogCategory>('tools')
+  const [catalogAdd, setCatalogAdd] = useState<{ token: number; entry: CatalogEntry } | null>(null)
+  const catalogToken = useRef(0)
+  const promptRef = useRef(seed.prompt)
+  /** Text the rail last wrote onto the prompt block. A late graph event still carrying the old line must not pull the rail backwards. */
+  const echoedPrompt = useRef(seed.prompt)
+  const seenNodePrompt = useRef<string | null>(seed.prompt)
+  const fallbackBoard = useMemo(() => deserializeGraphState(extendBoardGraph()), [])
+  const boardNodes = initialNodes ?? fallbackBoard.nodes
+  const boardEdges = initialEdges ?? fallbackBoard.edges
+
+  const title = projectClips[0]
+    ? `Extend +${addedSeconds} · ${projectClips[0].label}`
+    : `Extend +${addedSeconds}`
+  promptRef.current = prompt
+  echoedPrompt.current = prompt
+
+  const boardSync = useMemo(
+    () => ({
+      token: `${pushDuration ? addedSeconds : 'keep'}|${prompt}|extend`,
+      patches: [
+        { id: 'prompt-1', data: { text: prompt } },
+        {
+          id: 'video-1',
+          data: {
+            options: {
+              extendTask: true,
+              ...(pushDuration ? { duration: addedSeconds } : {}),
+            },
+          },
+        },
+      ],
+    }),
+    [addedSeconds, prompt, pushDuration],
+  )
+
+  return (
+    <form
+      aria-label="Extend a clip"
+      className="flex min-h-0 flex-1 flex-col bg-background"
+      onSubmit={event => {
+        event.preventDefault()
+        if (projectId) setRunToken(token => token + 1)
+      }}
+    >
+      {embedded ? null : (
+        <header className="flex min-h-14 items-center gap-3 border-b border-border px-4">
+          <Link href="/dashboard/power-studio" className="type-label-sm text-muted-foreground hover:text-foreground">
+            ‹ Power Studio
+          </Link>
+          <h1 className="type-label-md min-w-0 truncate text-foreground">{title}</h1>
+        </header>
+      )}
+
+      <div className="grid min-h-0 flex-1 lg:grid-cols-[18rem_minmax(0,1fr)]">
+        <aside className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto border-border p-4 lg:border-r">
+          <div className="flex gap-4 border-b border-border">
+            <button
+              type="button"
+              aria-pressed={tab === 'fill'}
+              className={cn(
+                'type-label-sm -mb-px border-b-2 pb-2',
+                tab === 'fill' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground',
+              )}
+              onClick={() => setTab('fill')}
+            >
+              Fill in
+            </button>
+            <button
+              type="button"
+              aria-pressed={tab === 'blocks'}
+              className={cn(
+                'type-label-sm -mb-px border-b-2 pb-2',
+                tab === 'blocks' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground',
+              )}
+              onClick={() => setTab('blocks')}
+            >
+              Add blocks
+            </button>
+          </div>
+
+          {tab === 'blocks' ? (
+            <CatalogSidebar
+              bare
+              category={catalogCategory}
+              onCategoryChange={setCatalogCategory}
+              onAdd={entry => {
+                catalogToken.current += 1
+                setCatalogAdd({ token: catalogToken.current, entry })
+              }}
+            />
+          ) : (
+            <>
+              <p className="text-sm text-muted-foreground">
+                {projectId
+                  ? 'This board saves on its own. Reload this page, or open it from Power Studio, and the blocks are still here.'
+                  : 'Pick a finished clip. It shows on the Upload video block. Drag the blocks. Nothing runs until this opens as a saved canvas.'}
+              </p>
+
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="type-label-sm text-foreground">1 · Your clip</p>
+                  <span className="type-label-sm text-muted-foreground">Required</span>
+                </div>
+                {projectClips.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">
+                    No clip on this project yet. Drop a video on the Upload video block and it shows up here.
+                  </p>
+                ) : (
+                  <ul aria-label="Clips on this project" className="flex max-h-52 flex-col gap-1 overflow-auto">
+                    {projectClips.map(clip => {
+                      const reason = extendClipError(clip.durationSec)
+                      return (
+                        <li key={clip.id} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left">
+                          <span className="h-10 w-10 shrink-0 overflow-hidden rounded-md bg-muted" aria-hidden>
+                            <video src={clip.previewUrl} muted playsInline preload="metadata" className="h-full w-full object-cover" />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm text-foreground">{clip.label}</span>
+                            {reason ? <span className="block text-xs text-muted-foreground">{reason}</span> : null}
+                          </span>
+                          <span className="shrink-0 text-xs text-muted-foreground">{lengthLabel(clip.durationSec)}</span>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
+                <p className="text-xs text-muted-foreground">The clip on the Upload video block in this project. It needs to be 4 to 30 seconds.</p>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <p className="type-label-sm text-foreground">2 · New clip length</p>
+                <div className="flex gap-2" role="group" aria-label="New seconds">
+                  {EXTEND_LENGTHS.map(seconds => {
+                    const on = pushDuration && addedSeconds === seconds
+                    return (
+                      <button
+                        key={seconds}
+                        type="button"
+                        aria-pressed={on}
+                        onClick={() => {
+                          setAddedSeconds(seconds)
+                          setPushDuration(true)
+                        }}
+                        className={cn(
+                          'type-label-sm min-h-10 flex-1 rounded-lg border',
+                          on ? 'border-primary bg-primary/10 text-primary' : 'border-border text-foreground',
+                        )}
+                      >
+                        +{seconds} s
+                      </button>
+                    )
+                  })}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Seedance continues this clip. The result is your original plus {addedSeconds} new seconds.
+                </p>
+              </div>
+
+              <label className="flex flex-col gap-1.5">
+                <span className="type-label-sm text-foreground">3 · What happens next</span>
+                <textarea
+                  value={prompt}
+                  maxLength={5000}
+                  rows={4}
+                  onChange={event => setPrompt(event.target.value)}
+                  className="w-full resize-none rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground"
+                />
+              </label>
+            </>
+          )}
+          <button
+            type="submit"
+            disabled={!projectId}
+            className="type-label-md flex min-h-12 w-full items-center justify-center rounded-xl bg-primary text-primary-foreground disabled:opacity-50"
+          >
+            Run Model
+          </button>
+        </aside>
+
+        <div className="flex min-h-[28rem] min-w-0 flex-col lg:min-h-0">
+          <PowerStudioCanvas
+            initialNodes={boardNodes}
+            initialEdges={boardEdges}
+            hideRail
+            templateId={projectId ? EXTEND_TEMPLATE_ID : null}
+            boardSync={boardSync}
+            catalogAdd={catalogAdd}
+            runRequest={projectId ? { token: runToken } : null}
+            onGraphChange={(nodes, edges) => {
+              const nextClips = uploadedClips(nodes)
+              setProjectClips(prev => (JSON.stringify(prev) === JSON.stringify(nextClips) ? prev : nextClips))
+              const text = nodes.find(node => node.id === 'prompt-1')?.data.text
+              if (typeof text === 'string') {
+                if (text === echoedPrompt.current) {
+                  seenNodePrompt.current = text
+                } else if (text !== seenNodePrompt.current) {
+                  seenNodePrompt.current = text
+                  echoedPrompt.current = text
+                  promptRef.current = text
+                  setPrompt(text)
+                }
+              }
+              onGraphChange?.(nodes, edges)
+            }}
+          />
+        </div>
+      </div>
+    </form>
+  )
+}
+
+let pendingExtendProject: Promise<string> | null = null
+
+/** Lets tests start a fresh lookup. A live visit reuses one in-flight open. */
+export function clearExtendEntryCache() {
+  pendingExtendProject = null
+}
+
+/**
+ * `/extend` has no project of its own. Reopen the latest Extend project, or
+ * create one, then leave this address for `/dashboard/power-studio/{id}`.
+ */
+function startExtendProject(): Promise<string> {
+  if (pendingExtendProject) return pendingExtendProject
+  const run = (async () => {
+    const listed = await fetch('/api/power-studio/projects')
+    if (listed.ok) {
+      const body = (await listed.json()) as { projects?: Array<{ id?: string; templateId?: string | null }> }
+      const latest = body.projects?.find(project => project.templateId === EXTEND_TEMPLATE_ID && project.id)
+      if (latest?.id) return latest.id
+    }
+    const res = await fetch('/api/power-studio/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ templateId: EXTEND_TEMPLATE_ID, name: EXTEND_TEMPLATE_NAME }),
+    })
+    const body = (await res.json().catch(() => null)) as { error?: string; project?: { id: string } } | null
+    if (!res.ok || !body?.project?.id) {
+      throw new Error(body?.error ?? 'Could not save this Extend')
+    }
+    return body.project.id
+  })()
+  pendingExtendProject = run
+  void run.catch(() => {
+    if (pendingExtendProject === run) pendingExtendProject = null
+  })
+  return run
+}
+
+export function PowerStudioExtendEntry() {
   const router = useRouter()
-  const [clips, setClips] = useState<FinishedClip[] | null>(null)
-  const [loadError, setLoadError] = useState<string | null>(null)
-  const [actionError, setActionError] = useState<string | null>(null)
-  const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [addedSeconds, setAddedSeconds] = useState<ExtendLength>(5)
-  const [prompt, setPrompt] = useState(EXTEND_PROMPT)
-  const [opening, setOpening] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     let cancelled = false
-    async function load() {
-      const res = await fetch('/api/v1/ai-videos?offset=0&sort=newest')
-      if (!res.ok) {
-        if (!cancelled) {
-          setLoadError(res.status === 401 ? 'Sign in to extend a clip' : 'Could not load finished clips')
-          setClips([])
-        }
-        return
-      }
-      const body = (await res.json()) as { videos?: FinishedClip[] }
-      const finished = (body.videos ?? []).filter(clip => clip.status === 'completed' && clip.video_url)
-      if (!cancelled) setClips(finished)
-    }
-    void load().catch(() => {
-      if (!cancelled) {
-        setLoadError('Could not load finished clips')
-        setClips([])
-      }
-    })
+    startExtendProject()
+      .then(id => {
+        if (!cancelled) router.replace(`/dashboard/power-studio/${id}`)
+      })
+      .catch(err => {
+        if (!cancelled) setError(err instanceof Error ? err.message : 'Could not save this Extend')
+      })
     return () => {
       cancelled = true
     }
-  }, [])
-
-  const selected = clips?.find(clip => clip.id === selectedId) ?? null
-  const selectedError = selected ? extendClipError(selected.duration_sec) : null
-  const previewUrl = selected && !selectedError ? selected.video_url : null
-
-  async function openCanvas() {
-    if (!selected || selectedError) return
-    setOpening(true)
-    setActionError(null)
-    try {
-      const res = await fetch('/api/power-studio/extend-canvas', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ generationId: selected.id, addedSeconds, prompt }),
-      })
-      const body = (await res.json().catch(() => null)) as { error?: string; project?: { id: string } } | null
-      if (!res.ok || !body?.project?.id) {
-        setActionError(body?.error ?? 'Could not open this clip on the canvas')
-        return
-      }
-      router.push(`/dashboard/power-studio/${body.project.id}`)
-    } finally {
-      setOpening(false)
-    }
-  }
+  }, [attempt, router])
 
   return (
-    <section aria-label="Extend a clip" className="grid items-start gap-6 lg:grid-cols-[19rem_minmax(0,1fr)]">
-      <form
-        className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-3"
-        onSubmit={event => {
-          event.preventDefault()
-          void openCanvas()
-        }}
-      >
-        <div className="overflow-hidden rounded-xl bg-muted">
-          {previewUrl ? (
-            <div className="relative aspect-video">
-              <video src={previewUrl} muted playsInline className="h-full w-full object-cover" />
-              <button
-                type="button"
-                onClick={() => setSelectedId(null)}
-                className="absolute right-2 top-2 rounded-full bg-card/90 px-2.5 py-1 text-xs text-foreground"
-              >
-                Change
-              </button>
-            </div>
-          ) : (
-            <div className="flex aspect-video items-end p-3">
-              <p className="type-label-sm text-muted-foreground">Seedance 2.5</p>
-            </div>
-          )}
-        </div>
-
-        <div className="rounded-xl border border-dashed border-border p-3">
-          <p className="type-label-md text-foreground">Add a video to extend</p>
-          <p className="mt-0.5 text-xs text-muted-foreground">Exactly one finished clip. 2 to 15 seconds.</p>
-          {loadError ? <p className="mt-2 text-sm text-destructive">{loadError}</p> : null}
-          {clips === null ? (
-            <p className="mt-3 text-sm text-muted-foreground">Loading finished clips…</p>
-          ) : clips.length === 0 ? (
-            <p className="mt-3 text-sm text-muted-foreground">
-              No finished clips yet.{' '}
-              <a href="/dashboard/ai-videos" className="text-foreground underline">
-                Make one in Video
-              </a>
-              .
-            </p>
-          ) : (
-            <ul className="mt-3 flex max-h-44 flex-col gap-1.5 overflow-auto">
-              {clips.map(clip => {
-                const reason = extendClipError(clip.duration_sec)
-                const on = clip.id === selectedId
-                const seconds = typeof clip.duration_sec === 'number' ? `${clip.duration_sec}s` : 'No length'
-                return (
-                  <li key={clip.id}>
-                    <button
-                      type="button"
-                      aria-pressed={on}
-                      disabled={Boolean(reason)}
-                      onClick={() => setSelectedId(clip.id)}
-                      className={cn(
-                        'flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left',
-                        on ? 'border-primary bg-background' : 'border-transparent hover:bg-muted',
-                        reason && 'cursor-not-allowed opacity-60',
-                      )}
-                    >
-                      <span className="min-w-0">
-                        <span className="block truncate text-sm text-foreground">{clipTitle(clip)}</span>
-                        {reason ? <span className="block text-xs text-muted-foreground">{reason}</span> : null}
-                      </span>
-                      <span className="shrink-0 text-xs text-muted-foreground">{seconds}</span>
-                    </button>
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-        </div>
-
-        <label className="flex flex-col gap-1.5">
-          <span className="type-label-sm text-muted-foreground">Prompt</span>
-          <textarea
-            value={prompt}
-            maxLength={5000}
-            rows={4}
-            onChange={event => setPrompt(event.target.value)}
-            className="w-full resize-none rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground"
-          />
-        </label>
-
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-border px-3 py-2.5">
-          <span className="text-xs text-muted-foreground">Model</span>
-          <span className="type-label-sm text-foreground">Seedance 2.5</span>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <div className="flex flex-1 gap-1 rounded-xl border border-border p-1" role="group" aria-label="New seconds">
-            {EXTEND_LENGTHS.map(seconds => {
-              const on = addedSeconds === seconds
-              return (
-                <button
-                  key={seconds}
-                  type="button"
-                  aria-pressed={on}
-                  onClick={() => setAddedSeconds(seconds)}
-                  className={cn(
-                    'type-label-sm min-h-10 flex-1 rounded-lg',
-                    on ? 'bg-primary text-primary-foreground' : 'text-foreground hover:bg-muted',
-                  )}
-                >
-                  +{seconds}
-                </button>
-              )
-            })}
-          </div>
-          <span className="type-label-sm rounded-xl border border-border px-3 py-2.5 text-foreground">720p</span>
-        </div>
-
-        {actionError ? <p className="text-sm text-destructive">{actionError}</p> : null}
-
-        <button
-          type="submit"
-          disabled={!selected || Boolean(selectedError) || opening}
-          className="type-label-md flex min-h-12 w-full items-center justify-center rounded-xl bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-50"
-        >
-          {opening ? 'Opening…' : 'Open on canvas'}
-        </button>
-      </form>
-
-      <div className="flex min-w-0 flex-col gap-5 pt-1">
-        <div>
-          <p className="type-label-sm uppercase tracking-[0.08em] text-muted-foreground">How it works</p>
-          <h2 className="type-heading-md mt-2 text-foreground">Add the next seconds in one step</h2>
-          <p className="type-body-md mt-2 max-w-xl text-muted-foreground">
-            One finished clip. Five or ten new seconds. The board opens with Seedance already wired. Run on the board spends the credits.
-          </p>
-        </div>
-        <ol className="grid gap-3 md:grid-cols-3">
-          <StepCard
-            index="1"
-            title="Add a clip"
-            line="A video you already finished, between 2 and 15 seconds."
-            art={<ClipArt />}
-          />
-          <StepCard
-            index="2"
-            title="Choose a length"
-            line="Five or ten new seconds, at 720p."
-            art={<LengthArt selected={addedSeconds} />}
-          />
-          <StepCard
-            index="3"
-            title="Open the canvas"
-            line="The clip and your prompt are already connected. Press Run there."
-            art={<CanvasArt />}
-          />
-        </ol>
-      </div>
-    </section>
-  )
-}
-
-function StepCard({
-  index,
-  title,
-  line,
-  art,
-}: {
-  index: string
-  title: string
-  line: string
-  art: ReactNode
-}) {
-  return (
-    <li className="flex flex-col overflow-hidden rounded-2xl border border-border bg-card">
-      <div className="relative aspect-[4/3] bg-muted" aria-hidden>
-        {art}
-      </div>
-      <div className="flex flex-col gap-1 p-3">
-        <p className="type-label-sm text-muted-foreground">{index}</p>
-        <p className="type-label-md text-foreground">{title}</p>
-        <p className="text-sm text-muted-foreground">{line}</p>
-      </div>
-    </li>
-  )
-}
-
-function ClipArt() {
-  return (
-    <span className="absolute inset-0 bg-[linear-gradient(160deg,hsl(var(--accent))_0%,hsl(var(--muted))_70%)]">
-      <span className="absolute left-[18%] top-[22%] h-[56%] w-[64%] rounded-lg border border-border bg-card shadow-sm" />
-    </span>
-  )
-}
-
-function LengthArt({ selected }: { selected: ExtendLength }) {
-  return (
-    <span className="absolute inset-0 flex items-center justify-center gap-3 bg-muted">
-      {EXTEND_LENGTHS.map(seconds => (
-        <span
-          key={seconds}
-          className={cn(
-            'flex h-24 w-16 items-end justify-center rounded-lg pb-2 text-xs',
-            seconds === selected ? 'bg-primary text-primary-foreground' : 'bg-card text-muted-foreground shadow-sm',
-          )}
-        >
-          +{seconds}
-        </span>
-      ))}
-    </span>
-  )
-}
-
-function CanvasArt() {
-  return (
-    <span className="absolute inset-0 flex items-center justify-center gap-2 bg-[linear-gradient(180deg,hsl(var(--muted))_0%,hsl(var(--card))_100%)] px-4">
-      <span className="h-14 w-12 rounded-md border border-border bg-card" />
-      <span className="h-10 w-10 rounded-md bg-primary/80" />
-    </span>
+    <div className="flex flex-1 flex-col gap-3 p-4">
+      {error ? (
+        <>
+          <p className="text-sm text-destructive">{error}</p>
+          <button
+            type="button"
+            className="type-label-md w-fit rounded-xl bg-primary px-4 py-2 text-primary-foreground"
+            onClick={() => {
+              setError(null)
+              setAttempt(value => value + 1)
+            }}
+          >
+            Try again
+          </button>
+        </>
+      ) : (
+        <p className="text-sm text-muted-foreground">Opening your Extend project…</p>
+      )}
+    </div>
   )
 }

@@ -24,6 +24,8 @@ vi.mock('@/lib/supabase/server', () => ({
 
 import { GET, POST } from './route'
 import { DEFAULT_GRAPH_STATE } from '@/lib/power-studio/graph-state'
+import { UGC_AD_GRAPH_STATE, UGC_AD_TEMPLATE_ID } from '@/lib/power-studio/templates'
+import { EXTEND_TEMPLATE_ID } from '@/lib/power-studio/extend-graph'
 
 describe('/api/power-studio/projects', () => {
   beforeEach(() => {
@@ -174,5 +176,132 @@ describe('/api/power-studio/projects', () => {
     expect(body.project.id).toBe('22222222-2222-4222-8222-222222222222')
     expect(body.project.name).toBe('Untitled project')
     expect(body.project.graphState.version).toBe(1)
+  })
+
+  it('POST seeds ugc_ad template graph when templateId is set', async () => {
+    mocks.getUser.mockResolvedValue({ data: { user: { id: 'pub-1' } } })
+    let inserted: Record<string, unknown> | null = null
+    let call = 0
+    mocks.from.mockImplementation(() => {
+      call += 1
+      if (call === 1) {
+        return {
+          select: vi.fn(() => ({
+            eq: vi.fn(async () => ({ count: 0, error: null })),
+          })),
+        }
+      }
+      return {
+        insert: vi.fn((row: Record<string, unknown>) => {
+          inserted = row
+          return {
+            select: vi.fn(() => ({
+              single: vi.fn(async () => ({
+                data: {
+                  id: '33333333-3333-4333-8333-333333333333',
+                  name: row.name,
+                  template_id: row.template_id,
+                  graph_state: row.graph_state,
+                  created_at: '2026-09-26T00:00:00Z',
+                  updated_at: '2026-09-26T00:00:00Z',
+                },
+                error: null,
+              })),
+            })),
+          }
+        }),
+      }
+    })
+
+    const res = await POST(
+      new NextRequest('http://localhost/api/power-studio/projects', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ templateId: UGC_AD_TEMPLATE_ID }),
+      }),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(201)
+    expect(body.project.name).toBe('UGC Ad')
+    expect(body.project.templateId).toBe(UGC_AD_TEMPLATE_ID)
+    expect(body.project.graphState.nodes).toHaveLength(UGC_AD_GRAPH_STATE.nodes.length)
+    expect(inserted).toMatchObject({
+      publisher_id: 'pub-1',
+      template_id: UGC_AD_TEMPLATE_ID,
+      name: 'UGC Ad',
+    })
+  })
+
+  it('POST seeds the extend board when templateId is extend', async () => {
+    mocks.getUser.mockResolvedValue({ data: { user: { id: 'pub-1' } } })
+    let inserted: Record<string, unknown> | null = null
+    let call = 0
+    mocks.from.mockImplementation(() => {
+      call += 1
+      if (call === 1) {
+        return {
+          select: vi.fn(() => ({
+            eq: vi.fn(async () => ({ count: 0, error: null })),
+          })),
+        }
+      }
+      return {
+        insert: vi.fn((row: Record<string, unknown>) => {
+          inserted = row
+          return {
+            select: vi.fn(() => ({
+              single: vi.fn(async () => ({
+                data: {
+                  id: '44444444-4444-4444-8444-444444444444',
+                  name: row.name,
+                  template_id: row.template_id,
+                  graph_state: row.graph_state,
+                  created_at: '2026-09-26T00:00:00Z',
+                  updated_at: '2026-09-26T00:00:00Z',
+                },
+                error: null,
+              })),
+            })),
+          }
+        }),
+      }
+    })
+
+    const res = await POST(
+      new NextRequest('http://localhost/api/power-studio/projects', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ templateId: EXTEND_TEMPLATE_ID }),
+      }),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(201)
+    expect(body.project.name).toBe('Extend +5')
+    expect(body.project.templateId).toBe('extend')
+    expect(body.project.graphState.nodes.map((node: { id: string }) => node.id)).toEqual([
+      'prompt-1',
+      'upload-1',
+      'video-1',
+    ])
+    expect(inserted).toMatchObject({
+      publisher_id: 'pub-1',
+      template_id: 'extend',
+      name: 'Extend +5',
+    })
+  })
+
+  it('POST rejects unknown templateId', async () => {
+    mocks.getUser.mockResolvedValue({ data: { user: { id: 'pub-1' } } })
+    const res = await POST(
+      new NextRequest('http://localhost/api/power-studio/projects', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ templateId: 'not-a-real-template' }),
+      }),
+    )
+    expect(res.status).toBe(400)
+    expect(mocks.from).not.toHaveBeenCalled()
   })
 })
