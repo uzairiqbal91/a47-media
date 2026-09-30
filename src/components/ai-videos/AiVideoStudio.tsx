@@ -4,13 +4,11 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import { toast } from 'sonner'
 
 import { VideoGeneratorForm, type VideoFormSnapshot, type VideoGeneratorFormHandle } from './VideoGeneratorForm'
-import { UgcAdPanel } from './UgcAdPanel'
 import { AutoVideoGeneratorForm, type OptimisticVideoDraft, type VideoGenerationEnvelope } from './AutoVideoGeneratorForm'
-import { ProductHeroPanel } from './ProductHeroPanel'
 import { manualVideoPrefillFromAutoPlan } from './auto-video-manual-prefill'
 import { VideoHistoryList } from './VideoHistoryList'
 import { NewDirectionVideoStage } from './NewDirectionVideoStage'
-import { NewDirectionAppliedBanner, NewDirectionUseCaseTools, VideoTemplatePreview } from './NewDirectionVideoParts'
+import { NewDirectionAppliedBanner, VideoTemplatePreview } from './NewDirectionVideoParts'
 import {
   CreationResultsToolbar,
   type CreationResultSort,
@@ -63,13 +61,12 @@ interface AiVideoStudioProps {
   initialTotalCount?: number
   maxConcurrent: number
   autoRouterEnabled?: boolean
-  soundSceneEnabled?: boolean
   initialDraft?: Extract<OnboardingDraft, { mode: 'video' }>
   /** Creator New Direction (Video V01–V05, ENG-871/874). Server-only flag, read by the page. Default false. */
   newDirection?: boolean
 }
 
-export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTotalCount = initialVideos.length, maxConcurrent, initialDraft, autoRouterEnabled = false, soundSceneEnabled = false, newDirection = false }: AiVideoStudioProps) {
+export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTotalCount = initialVideos.length, maxConcurrent, initialDraft, autoRouterEnabled = false, newDirection = false }: AiVideoStudioProps) {
   const isPhone = useIsPhoneViewport()
   const [creationMode, setCreationMode] = useState<'auto' | 'manual'>(autoRouterEnabled && !initialDraft ? 'auto' : 'manual')
   const [autoPrompt, setAutoPrompt] = useState('')
@@ -244,29 +241,6 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
     } finally {
       abortMapRef.current.delete(id)
     }
-  }
-
-  function adoptUgcVideo(row: { id: string; prompt: string }) {
-    const now = new Date().toISOString()
-    setVideos(prev => {
-      if (prev.some(video => video.id === row.id)) return prev
-      return [{
-        id: row.id,
-        publisher_id: '',
-        status: 'processing' as const,
-        prompt: row.prompt,
-        negative_prompt: null,
-        model: 'seedance-2-5',
-        options: {},
-        created_at: now,
-        updated_at: now,
-        credit_cost: 0,
-        credits_refunded: false,
-        storage_provider: 'supabase',
-      }, ...prev]
-    })
-    setTotalVideoCount(count => count + 1)
-    if (!abortMapRef.current.has(row.id)) pollJob(row.id)
   }
 
   // Resume polling for any in-progress videos on mount (handles page refresh)
@@ -595,27 +569,14 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
 
     return (
       <div className="flex h-full min-h-0 flex-col">
-        {newDirection ? (
-          <>
-            {appliedTemplate && (
-              <NewDirectionAppliedBanner
-                title={appliedTemplate.title}
-                onUndo={() => {
-                  formRef.current?.restoreSnapshot(appliedTemplate.snapshot)
-                  setAppliedTemplate(null)
-                }}
-              />
-            )}
-            {/* Not in V01–V05: kept, behind one row (design gap, Fish to confirm). */}
-            <NewDirectionUseCaseTools>
-              <ProductHeroPanel />
-              <UgcAdPanel soundSceneEnabled={soundSceneEnabled} videos={videos} onVideoStarted={adoptUgcVideo} />
-            </NewDirectionUseCaseTools>
-          </>
-        ) : (
-          <div className="max-h-[45%] shrink-0 overflow-y-auto">
-            <ProductHeroPanel />
-          </div>
+        {newDirection && appliedTemplate && (
+          <NewDirectionAppliedBanner
+            title={appliedTemplate.title}
+            onUndo={() => {
+              formRef.current?.restoreSnapshot(appliedTemplate.snapshot)
+              setAppliedTemplate(null)
+            }}
+          />
         )}
         {creationMode === 'auto' ? (
           <div className={newDirection ? 'min-h-0 flex-1 overflow-y-auto py-5' : 'min-h-0 flex-1 overflow-y-auto px-6 py-5'}>
@@ -632,15 +593,6 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
           </div>
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto">
-            {!newDirection && (
-              <div className="px-6 pt-4">
-                <UgcAdPanel
-                  soundSceneEnabled={soundSceneEnabled}
-                  videos={videos}
-                  onVideoStarted={adoptUgcVideo}
-                />
-              </div>
-            )}
             <VideoGeneratorForm ref={formRef} onSubmit={data => generate({ mode: 'manual', body: data }, data)}
               isSubmitting={isSubmitting} isImportingReference={isImportingReference}
               prefillData={retryData ?? creationPrefill} availableSlots={availableSlots}

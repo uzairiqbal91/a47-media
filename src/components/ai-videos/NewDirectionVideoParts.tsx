@@ -3,17 +3,14 @@
 /**
  * A47 New Direction · Video Studio pieces used by AiVideoStudio's new-look branch (ENG-871).
  *   NewDirectionAppliedBanner  V04 "Template applied: Morning routine" + Undo, top of the create panel.
- *   NewDirectionUseCaseTools   Product link + UGC ad, which V01–V05 don't draw, kept behind one row.
  *   VideoTemplatePreview       V03: the template's clip + Template panel (creation/template-preview-dialog).
  */
 
-import { useId, useState, type ReactNode } from 'react'
-import { CircleCheck, Minus, Plus } from 'lucide-react'
+import { CircleCheck } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { a47Button } from '@/components/creation/button-types'
 import { TemplatePreviewDialog } from '@/components/creation/template-preview-dialog'
 import type { VideoInspirationItem } from '@/lib/dashboard/inspiration-catalog'
-import { cn } from '@/lib/utils'
 
 /**
  * V04 Applied banner: accent/wash, radius/control, 48 high. A polite status, so the fill is announced.
@@ -28,30 +25,6 @@ export function NewDirectionAppliedBanner({ title, onUndo }: { title: string; on
       <Button type="button" onClick={onUndo} className={a47Button({ type: 'ghost' })}>
         Undo
       </Button>
-    </div>
-  )
-}
-
-/** One row, closed by default, styled like V01's "Advanced settings" row. Design gap: Fish to place these. */
-export function NewDirectionUseCaseTools({ children }: { children: ReactNode }) {
-  const [open, setOpen] = useState(false)
-  const contentId = useId()
-  const Icon = open ? Minus : Plus
-  return (
-    <div className="mb-2 shrink-0">
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls={contentId}
-        onClick={() => setOpen(previous => !previous)}
-        className="type-label-md flex h-10 w-full items-center justify-between rounded-control text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        Start from a product link
-        <Icon aria-hidden="true" className="size-5" strokeWidth={1.75} />
-      </button>
-      <div id={contentId} hidden={!open} className={cn(open && 'max-h-[45vh] overflow-y-auto')}>
-        {children}
-      </div>
     </div>
   )
 }

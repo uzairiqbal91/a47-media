@@ -8,8 +8,6 @@ vi.mock('sonner', () => ({ toast: { info: vi.fn(), error: vi.fn(), success: vi.f
 vi.mock('@/components/credits/CreditBalanceProvider', () => ({ useCreditBalance: () => ({ balance: 100 }) }))
 vi.mock('@/hooks/useIsPhoneViewport', () => ({ useIsPhoneViewport: () => false }))
 vi.mock('@/components/shared/FloatingProcessingIndicator', () => ({ FloatingProcessingIndicator: () => null }))
-vi.mock('./ProductHeroPanel', () => ({ ProductHeroPanel: () => <p>Product link panel</p> }))
-vi.mock('./UgcAdPanel', () => ({ UgcAdPanel: () => <p>UGC ad panel</p> }))
 vi.mock('@/components/shared/VideoPreviewDialog', () => ({
   VideoPreviewDialog: ({ item }: { item: { title?: string; prompt?: string } }) => <div role="dialog" aria-label="Video preview">{item.prompt}</div>,
 }))
@@ -39,6 +37,18 @@ const prompt = () => screen.getByRole('textbox', { name: 'Describe your video' }
 const cameraGroup = () => screen.getByRole('radiogroup', { name: 'Camera' })
 
 describe('AiVideoStudio · Creator New Direction', () => {
+  it('does not offer product-link or UGC starts on AI Videos', () => {
+    const { unmount } = renderStudio()
+    expect(screen.queryByRole('link', { name: 'Power Studio' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/product link/i)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Start from a product link' })).not.toBeInTheDocument()
+    unmount()
+
+    render(<AiVideoStudio initialVideos={[]} maxConcurrent={2} />)
+    expect(screen.queryByRole('link', { name: 'Power Studio' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/product link/i)).not.toBeInTheDocument()
+  })
+
   beforeEach(() => { vi.stubGlobal('fetch', vi.fn()) })
   afterEach(() => { vi.unstubAllGlobals() })
 

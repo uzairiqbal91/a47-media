@@ -53,7 +53,6 @@ export default async function AiVideosPage() {
       <LowCreditBanner />
       <AiVideoStudio
         autoRouterEnabled={process.env.AI_VIDEO_AUTO_ROUTER_ENABLED === 'true'}
-        soundSceneEnabled={process.env.AUDIO_STUDIO_SOUND_SCENE_ENABLED === 'true'}
         initialVideos={mergeAiVideoMetadata(videoRows, (metadataRows ?? []) as AiVideoMetadataRow[])}
         initialHasMore={(totalCount ?? 0) > PAGE_SIZE}
         initialTotalCount={totalCount ?? 0}
