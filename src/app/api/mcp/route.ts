@@ -1,17 +1,25 @@
 import type { AuthInfo } from '@modelcontextprotocol/server'
 import { createMcpHandler, withMcpAuth } from 'mcp-handler'
 import { z } from 'zod'
-import { authenticatePersonalApiKey, MEDIA_READ_SCOPE } from '@/lib/api/v1/api-key-auth'
+import { authenticatePersonalApiKey, MEDIA_READ_SCOPE, MEDIA_WRITE_SCOPE } from '@/lib/api/v1/api-key-auth'
 import {
   getGenerationLink,
   getVideoJobLink,
   LINK_NOT_FOUND,
   listLibraryLinks,
+  MCP_REPLY_GUIDE,
   MediaLinkUnavailable,
 } from '@/lib/mcp/b2c-media-links'
+import {
+  CANNOT_SPEND,
+  getSoundSceneLink,
+  startImage,
+  startSoundScene,
+  startVideo,
+} from '@/lib/mcp/start-media'
 
 export const dynamic = 'force-dynamic'
-export const maxDuration = 30
+export const maxDuration = 300
 
 const mediaTypeSchema = z.enum(['image', 'video', 'voice'])
 
@@ -21,8 +29,7 @@ const handler = createMcpHandler(
       'list_library_links',
       {
         title: 'List library links',
-        description:
-          'List this person\'s newest image, video, and voice links. One line per item: id, type, and link. Items without a link are skipped.',
+        description: `List this person's newest image, video, and voice files. Items without a file are skipped. ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({
           type: mediaTypeSchema.optional(),
           limit: z.number().int().min(1).max(10).optional(),
@@ -40,7 +47,7 @@ const handler = createMcpHandler(
       'get_generation_link',
       {
         title: 'Get generation link',
-        description: 'Return one image, video, or voice generation link. The words "not ready" mean it has no link yet. The words "not found" mean this person has no such generation.',
+        description: `Return one image, video, or voice file for this account. ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({
           kind: mediaTypeSchema,
           id: z.uuid(),
@@ -58,7 +65,7 @@ const handler = createMcpHandler(
       'get_video_job_link',
       {
         title: 'Get video job link',
-        description: 'Return one video job link. The words "not ready" mean it has no link yet. The words "not found" mean this person has no such job.',
+        description: `Return one video job file for this account. ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({
           id: z.uuid(),
         }),
@@ -70,6 +77,69 @@ const handler = createMcpHandler(
         return readText(getVideoJobLink(publisherId, id))
       },
     )
+
+    server.registerTool(
+      'start_image',
+      {
+        title: 'Start an image',
+        description: `Spend 1 credit and make one image for this account. The call waits until the file is ready. ${MCP_REPLY_GUIDE}`,
+        inputSchema: z.object({ prompt: z.string().trim().min(1).max(4000) }),
+        annotations: { readOnlyHint: false },
+      },
+      async ({ prompt }, ctx) => {
+        const actor = actorFromAuth(ctx.http?.authInfo)
+        if (!actor) return textResult(LINK_NOT_FOUND)
+        if (!actor.canSpend) return textResult(CANNOT_SPEND)
+        return readText(startImage(actor.publisherId, prompt))
+      },
+    )
+
+    server.registerTool(
+      'start_video',
+      {
+        title: 'Start a video',
+        description: `Spend 3 credits and start a 3-second video for this account. The file is not ready in this reply. Poll get_video_job_link with the id. ${MCP_REPLY_GUIDE}`,
+        inputSchema: z.object({ prompt: z.string().trim().min(1).max(2500) }),
+        annotations: { readOnlyHint: false },
+      },
+      async ({ prompt }, ctx) => {
+        const actor = actorFromAuth(ctx.http?.authInfo)
+        if (!actor) return textResult(LINK_NOT_FOUND)
+        if (!actor.canSpend) return textResult(CANNOT_SPEND)
+        return readText(startVideo(actor.publisherId, prompt))
+      },
+    )
+
+    server.registerTool(
+      'start_sound_scene',
+      {
+        title: 'Start a sound scene',
+        description: `Spend 1 credit and start a 5-second sound scene for this account. The file is not ready in this reply. Poll get_sound_scene_link with the id. ${MCP_REPLY_GUIDE}`,
+        inputSchema: z.object({ prompt: z.string().trim().min(1).max(3000) }),
+        annotations: { readOnlyHint: false },
+      },
+      async ({ prompt }, ctx) => {
+        const actor = actorFromAuth(ctx.http?.authInfo)
+        if (!actor) return textResult(LINK_NOT_FOUND)
+        if (!actor.canSpend) return textResult(CANNOT_SPEND)
+        return readText(startSoundScene(actor.publisherId, prompt))
+      },
+    )
+
+    server.registerTool(
+      'get_sound_scene_link',
+      {
+        title: 'Get sound scene link',
+        description: `Return one sound scene file for this account. ${MCP_REPLY_GUIDE}`,
+        inputSchema: z.object({ id: z.uuid() }),
+        annotations: { readOnlyHint: true },
+      },
+      async ({ id }, ctx) => {
+        const actor = actorFromAuth(ctx.http?.authInfo)
+        if (!actor) return textResult(LINK_NOT_FOUND)
+        return readText(getSoundSceneLink(actor.publisherId, id))
+      },
+    )
   },
   {
     serverInfo: { name: 'a47', version: '0.1.0' },
@@ -77,12 +147,19 @@ const handler = createMcpHandler(
 )
 
 function publisherIdFromAuth(authInfo: AuthInfo | undefined): string | null {
+  return actorFromAuth(authInfo)?.publisherId ?? null
+}
+
+function actorFromAuth(authInfo: AuthInfo | undefined): { publisherId: string; canSpend: boolean } | null {
   if (!authInfo) return null
   const publisherId = authInfo.extra?.publisherId
   if (typeof publisherId !== 'string') return null
   if (!z.uuid().safeParse(publisherId).success) return null
   if (authInfo.clientId !== publisherId) return null
-  return publisherId
+  return {
+    publisherId,
+    canSpend: authInfo.scopes.includes(MEDIA_WRITE_SCOPE),
+  }
 }
 
 function textResult(text: string) {

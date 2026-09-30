@@ -1,12 +1,26 @@
 import { readPublisherMediaJob } from '@/lib/api/v1/desk-reads'
 import { readPublisherGeneration } from '@/lib/api/v1/generation-status'
 import { readPublisherMediaLibrary } from '@/lib/api/v1/read-publisher-media-library'
+import { AI_VOICE_BUCKET } from '@/lib/ai/ai-voice-models'
 import type { MediaType } from '@/lib/media-library/types'
 import { createServiceClient } from '@/lib/supabase/server'
+import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
 
-export const LINK_NOT_FOUND = 'not found'
-export const LINK_NOT_READY = 'not ready'
-export const LINK_NONE = 'none'
+export const LINK_NOT_FOUND = 'Not found. This account has no item with that id.'
+export const LINK_NOT_READY = 'Not ready. The file is not available yet.'
+export const LINK_NONE = 'No ready files.'
+
+/** Shown to the calling agent in every tool description. */
+export const MCP_REPLY_GUIDE = [
+  'How to answer the person:',
+  'Lead with one plain sentence.',
+  'Show each file as a clickable link, with its type (Image, Video, or Voice) as the label.',
+  'Put the id on the next line.',
+  'If the text says "Not ready", say the file is still being made and do not invent a link.',
+  'If the text says "Not found", say this account does not have that item.',
+  'If the text says "No ready files", say that in one sentence.',
+  'Do not paste the tool text as a code block.',
+].join(' ')
 
 export class MediaLinkUnavailable extends Error {
   constructor() {
@@ -20,9 +34,49 @@ function listLimit(value: number | undefined): number {
   return Math.min(10, Math.max(1, Math.floor(value)))
 }
 
-function readyLink(url: string | null): string {
-  if (!url || !url.trim()) return LINK_NOT_READY
-  return url
+function typeLabel(type: string): string {
+  switch (type) {
+    case 'image':
+      return 'Image'
+    case 'video':
+      return 'Video'
+    case 'voice':
+      return 'Voice'
+    default:
+      return 'File'
+  }
+}
+
+function formatFile(type: string, id: string, url: string, readyWord: boolean): string {
+  const title = readyWord ? `${typeLabel(type)} ready` : typeLabel(type)
+  return `${title}\n${url}\nid: ${id}`
+}
+
+async function openable(url: string): Promise<string> {
+  try {
+    return await studioUrlForVendorFetch(url)
+  } catch {
+    return url
+  }
+}
+
+async function voiceStorageUrl(
+  supabase: Awaited<ReturnType<typeof createServiceClient>>,
+  publisherId: string,
+  id: string,
+): Promise<string | null> {
+  const { data, error } = await supabase
+    .from('ai_voice_generations')
+    .select('publisher_id, storage_path')
+    .eq('id', id)
+    .maybeSingle()
+  if (error || !data || data.publisher_id !== publisherId) return null
+  const path = typeof data.storage_path === 'string' ? data.storage_path.trim() : ''
+  if (!path) return null
+  const { data: signed } = await supabase.storage.from(AI_VOICE_BUCKET).createSignedUrls([path], 3600)
+  const item = signed?.[0]
+  if (!item?.signedUrl || item.error) return null
+  return item.signedUrl
 }
 
 export async function listLibraryLinks(
@@ -40,10 +94,15 @@ export async function listLibraryLinks(
     return LINK_NOT_FOUND
   }
 
-  const lines = result.data.items
-    .filter((item) => typeof item.mediaUrl === 'string' && item.mediaUrl.trim().length > 0)
-    .map((item) => `${item.id} ${item.type} ${item.mediaUrl}`)
-  return lines.length ? lines.join('\n') : LINK_NONE
+  const ready = result.data.items.filter(
+    (item) => typeof item.mediaUrl === 'string' && item.mediaUrl.trim().length > 0,
+  )
+  if (!ready.length) return LINK_NONE
+  const blocks = await Promise.all(ready.map(async (item) => {
+    const url = await openable(item.mediaUrl as string)
+    return formatFile(item.type, item.id, url, false)
+  }))
+  return `Ready files: ${blocks.length}\n\n${blocks.join('\n\n')}`
 }
 
 export async function getGenerationLink(
@@ -57,7 +116,12 @@ export async function getGenerationLink(
     return LINK_NOT_FOUND
   }
   if (result.data.publisher_id !== publisherId) return LINK_NOT_FOUND
-  return readyLink(result.data.output_url)
+  let url = result.data.output_url?.trim() ?? ''
+  if (!url && input.kind === 'voice') {
+    url = (await voiceStorageUrl(supabase, publisherId, input.id)) ?? ''
+  }
+  if (!url) return LINK_NOT_READY
+  return formatFile(input.kind, input.id, await openable(url), true)
 }
 
 export async function getVideoJobLink(publisherId: string, id: string): Promise<string> {
@@ -68,5 +132,7 @@ export async function getVideoJobLink(publisherId: string, id: string): Promise<
     return LINK_NOT_FOUND
   }
   if (result.data.publisher_id !== publisherId) return LINK_NOT_FOUND
-  return readyLink(result.data.video_url)
+  const url = result.data.video_url?.trim() ?? ''
+  if (!url) return LINK_NOT_READY
+  return formatFile('video', id, await openable(url), true)
 }

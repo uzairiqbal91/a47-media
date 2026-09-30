@@ -4,6 +4,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { AUDIO_SCENE_MODEL, AUDIO_SCENE_MAX_PROMPT_CHARS, calculateAudioSceneCredits } from '@/lib/ai/audio-scene-model'
 import { AudioSceneReferenceError, resolveAndSnapshotAudioSceneInputs, cleanupAudioSceneInputSnapshots } from '@/lib/ai/audio-scene-references'
 import { dispatchAudioSceneGeneration } from '@/lib/ai/audio-scene-dispatch'
+import { getAudioSceneFeature } from '@/lib/ai/audio-scene-feature'
 import { audioSceneActor, audioSceneResponse, audioSceneError, AudioSceneRequestError, publicAudioScene, type AudioSceneRow } from '@/lib/ai/audio-scene-api'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
@@ -56,35 +57,51 @@ async function balance(service: Awaited<ReturnType<typeof createServiceClient>>,
   const { data, error } = await service.from('credits').select('balance').eq('publisher_id', userId).maybeSingle()
   return !error && typeof data?.balance === 'number' ? data.balance : null
 }
+/** Cookie route. The publisher id is the signed-in person, and that person is charged. */
 export async function POST(request: Request) {
   try {
-    const { user, feature } = await audioSceneActor()
+    const { user } = await audioSceneActor()
     const externalDenial = await forbidExternalUser(user.id)
     if (externalDenial) return externalDenial
+    return await runPublisherAudioScenePost(request, user.id)
+  } catch (error) {
+    return audioSceneError(error)
+  }
+}
+
+/** Shared by the cookie route and MCP. `publisherId` is the human who is charged. */
+export async function runPublisherAudioScenePost(
+  request: Request,
+  publisherId: string,
+  options?: { actorAlreadyAuthorized?: boolean },
+) {
+  try {
+    const feature = getAudioSceneFeature()
+    if (!feature.soundScene) throw new AudioSceneRequestError('Not found', 404)
     const parsed = requestSchema.safeParse(await request.json().catch(() => null))
     if (!parsed.success) invalidRequest()
     const input = parsed.data
     const references = orderedReferences(input, feature.imageMode, feature.timing)
     const service = await createServiceClient()
-    const { data: existing, error: lookupError } = await service.from('audio_scene_generations').select('*').eq('id', input.generationId).eq('publisher_id', user.id).maybeSingle()
+    const { data: existing, error: lookupError } = await service.from('audio_scene_generations').select('*').eq('id', input.generationId).eq('publisher_id', publisherId).maybeSingle()
     if (lookupError) throw new Error('Lookup failed')
     if (existing) {
-      if (existing.publisher_id !== user.id || !sameSubmission(existing as AudioSceneRow, input, references)) throw new AudioSceneRequestError('That generation ID is already in use.', 409)
-      return audioSceneResponse({ generation: await publicAudioScene(service, user.id, existing as AudioSceneRow), balance: await balance(service, user.id) })
+      if (existing.publisher_id !== publisherId || !sameSubmission(existing as AudioSceneRow, input, references)) throw new AudioSceneRequestError('That generation ID is already in use.', 409)
+      return audioSceneResponse({ generation: await publicAudioScene(service, publisherId, existing as AudioSceneRow), balance: await balance(service, publisherId) })
     }
-    const snapshots = await resolveAndSnapshotAudioSceneInputs({ userId: user.id, generationId: input.generationId, sourceMode: input.sourceMode, references, imageAssetId: input.imageAssetId })
+    const snapshots = await resolveAndSnapshotAudioSceneInputs({ userId: publisherId, generationId: input.generationId, sourceMode: input.sourceMode, references, imageAssetId: input.imageAssetId, actorAlreadyAuthorized: options?.actorAlreadyAuthorized === true })
     const labels = z.array(z.object({ referenceKey: z.string().optional(), label: z.string().max(255) })).safeParse(snapshots.safeManifest)
     const rendered = labels.success ? input.promptParts.map(part => part.type === 'text' ? part.text : part.type === 'reference'
       ? `@${labels.data.find(item => item.referenceKey === part.referenceKey)?.label ?? ''}` : '').join('') : ''
     if (!rendered.trim() || rendered.length > AUDIO_SCENE_MAX_PROMPT_CHARS
       || !labels.success || references.some(reference => !labels.data.some(item => item.referenceKey === reference.referenceKey))) {
-      await cleanupAudioSceneInputSnapshots(user.id, input.generationId, snapshots.snapshotPaths)
+      await cleanupAudioSceneInputSnapshots(publisherId, input.generationId, snapshots.snapshotPaths)
       invalidRequest()
     }
     let accepted: { data: unknown; error: { message?: string; code?: string } | null }
     try {
       accepted = await service.rpc('create_audio_scene_generation', {
-        p_generation_id: input.generationId, p_publisher_id: user.id, p_media_request_id: input.generationId,
+        p_generation_id: input.generationId, p_publisher_id: publisherId, p_media_request_id: input.generationId,
         p_source_mode: input.sourceMode, p_prompt: rendered, p_prompt_parts: input.promptParts,
         p_requested_duration_sec: input.requestedDurationSeconds, p_reference_manifest: snapshots.safeManifest,
         p_output_config: input.config, p_model: AUDIO_SCENE_MODEL, p_provider_request_id: input.generationId,
@@ -92,15 +109,15 @@ export async function POST(request: Request) {
       })
     } catch { throw new AudioSceneRequestError('Submission is being checked. Refresh before trying again.', 503) }
     if (accepted.error?.code === 'P0001' && accepted.error.message === 'Insufficient credits') {
-      await cleanupAudioSceneInputSnapshots(user.id, input.generationId, snapshots.snapshotPaths)
-      return audioSceneResponse({ error: 'Insufficient credits', balance: await balance(service, user.id) }, 402)
+      await cleanupAudioSceneInputSnapshots(publisherId, input.generationId, snapshots.snapshotPaths)
+      return audioSceneResponse({ error: 'Insufficient credits', balance: await balance(service, publisherId) }, 402)
     }
     if (accepted.error?.message === 'Sound Scene idempotency conflict') throw new AudioSceneRequestError('That generation ID is already in use.', 409)
     // An uncertain acceptance must retain its snapshots; the row may already exist.
     if (accepted.error || !accepted.data) throw new AudioSceneRequestError('Submission is being checked. Refresh before trying again.', 503)
     const row = (Array.isArray(accepted.data) ? accepted.data[0] : accepted.data) as AudioSceneRow
     try { await dispatchAudioSceneGeneration(service, row.id) } catch { /* The queued-row reaper owns recovery. */ }
-    return audioSceneResponse({ generation: await publicAudioScene(service, user.id, row), balance: await balance(service, user.id) }, 202)
+    return audioSceneResponse({ generation: await publicAudioScene(service, publisherId, row), balance: await balance(service, publisherId) }, 202)
   } catch (error) {
     if (error instanceof AudioSceneReferenceError) return audioSceneResponse({ error: 'That reference is unavailable.' }, 400)
     return audioSceneError(error)

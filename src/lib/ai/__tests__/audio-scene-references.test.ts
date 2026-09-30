@@ -64,6 +64,11 @@ describe('audio scene reference ownership', () => {
     await expect(listAudioSceneReferences(USER, '')).rejects.toThrow()
     await expect(resolveAndSnapshotAudioSceneInputs({ userId: USER, generationId: GENERATION, sourceMode: 'text', references: [], imageAssetId: null })).rejects.toThrow()
   })
+  it('accepts a text scene when the caller already authorized this publisher', async () => {
+    mocks.store.state.user = GENERATION
+    const result = await resolveAndSnapshotAudioSceneInputs({ userId: USER, generationId: GENERATION, sourceMode: 'text', references: [], imageAssetId: null, actorAlreadyAuthorized: true })
+    expect(result).toEqual({ safeManifest: [], snapshotPaths: [] })
+  })
   it('snapshots unique sources in first appearance order and never copies client labels', async () => {
     const selections = [{ referenceKey: `upload:${ID}`, clipStartSeconds: 5, clipDurationSeconds: 20 }, { referenceKey: 'stock-voice:ilmu-female-1', clipStartSeconds: 0, clipDurationSeconds: 10 }]
     const result = await resolveAndSnapshotAudioSceneInputs({ userId: USER, generationId: GENERATION, sourceMode: 'text', references: [...selections, selections[0]], imageAssetId: null })

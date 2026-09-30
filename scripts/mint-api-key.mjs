@@ -6,7 +6,8 @@
  *
  * Uses NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY, the same
  * pair the app uses. Loads .env.local when those are not already set.
- * The key's scopes are media:read. Older videos:read keys do not open MCP.
+ * The key's scopes are media:read and media:write. Older videos:read keys do not open MCP.
+ * media:write is what lets a harness spend credits.
  */
 
 import { createHash, randomBytes } from 'node:crypto'
@@ -70,7 +71,7 @@ const { error } = await supabase.from('api_keys').insert({
   name: 'mcp-dev',
   prefix,
   key_hash: keyHash,
-  scopes: ['media:read'],
+  scopes: ['media:read', 'media:write'],
 })
 
 if (error) {

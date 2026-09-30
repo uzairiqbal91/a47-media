@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { createServiceClient } from '@/lib/supabase/server'
 
 export const MEDIA_READ_SCOPE = 'media:read'
+export const MEDIA_WRITE_SCOPE = 'media:write'
 
 export type PersonalApiKey = {
   publisherId: string

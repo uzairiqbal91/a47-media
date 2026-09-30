@@ -2,10 +2,12 @@
  * @vitest-environment node
  */
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { createServiceClient } from '@/lib/supabase/server'
 import { POST } from '@/app/api/mcp/route'
 import { authenticatePersonalApiKey } from '@/lib/api/v1/api-key-auth'
+import { MCP_PUBLIC_TOOLS } from '@/lib/mcp/public-tools'
 import {
   getGenerationLink,
   getVideoJobLink,
@@ -13,6 +15,7 @@ import {
   LINK_NOT_FOUND,
   LINK_NOT_READY,
   listLibraryLinks,
+  MCP_REPLY_GUIDE,
   MediaLinkUnavailable,
 } from '@/lib/mcp/b2c-media-links'
 import {
@@ -26,6 +29,18 @@ import {
 
 vi.mock('@/lib/supabase/server', () => ({
   createServiceClient: vi.fn(),
+}))
+
+vi.mock('@/app/api/v1/ai-images/route', () => ({
+  runPublisherImagePost: vi.fn(),
+}))
+
+vi.mock('@/app/api/v1/ai-videos/route', () => ({
+  runPublisherVideoPost: vi.fn(),
+}))
+
+vi.mock('@/app/api/audio-scenes/route', () => ({
+  runPublisherAudioScenePost: vi.fn(),
 }))
 
 const RAW_KEY = 'personal-key-personal-key-personal'
@@ -219,10 +234,11 @@ describe('b2c media links', () => {
     const text = await listLibraryLinks(PUBLISHER_ID, {})
     expect(text).toBe(
       [
-        `${VOICE_ID} voice https://signed.example/${PUBLISHER_ID}/voice.mp3`,
-        `${VIDEO_ID} video https://example.com/video.mp4`,
-        `${IMAGE_ID} image https://example.com/image.png`,
-      ].join('\n'),
+        'Ready files: 3',
+        `Voice\nhttps://signed.example/${PUBLISHER_ID}/voice.mp3\nid: ${VOICE_ID}`,
+        `Video\nhttps://example.com/video.mp4\nid: ${VIDEO_ID}`,
+        `Image\nhttps://example.com/image.png\nid: ${IMAGE_ID}`,
+      ].join('\n\n'),
     )
     expect(text).not.toContain(EMPTY_IMAGE_ID)
   })
@@ -247,7 +263,7 @@ describe('b2c media links', () => {
       }),
     })
     await expect(getGenerationLink(PUBLISHER_ID, { kind: 'image', id: JOB_ID })).resolves.toBe(
-      'https://cdn.example/image.png',
+      `Image ready\nhttps://cdn.example/image.png\nid: ${JOB_ID}`,
     )
   })
 
@@ -273,6 +289,27 @@ describe('b2c media links', () => {
       ai_image_generations: makeChain({ data: null, error: null }),
     })
     await expect(getGenerationLink(PUBLISHER_ID, { kind: 'image', id: JOB_ID })).resolves.toBe(LINK_NOT_FOUND)
+  })
+
+  it('signs a voice file when the row stores a path and no audio url', async () => {
+    installClient({
+      ai_voice_generations: makeChain({
+        data: {
+          id: JOB_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          audio_url: null,
+          storage_path: `${PUBLISHER_ID}/voice.mp3`,
+          created_at: '2026-09-23T05:00:00.000Z',
+          completed_at: null,
+          error_message: null,
+        },
+        error: null,
+      }),
+    })
+    await expect(getGenerationLink(PUBLISHER_ID, { kind: 'voice', id: JOB_ID })).resolves.toBe(
+      `Voice ready\nhttps://signed.example/${PUBLISHER_ID}/voice.mp3\nid: ${JOB_ID}`,
+    )
   })
 
   it('returns not ready when the generation has no url', async () => {
@@ -309,7 +346,9 @@ describe('b2c media links', () => {
         error: null,
       }),
     })
-    await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toBe('https://cdn.example/video.mp4')
+    await expect(getVideoJobLink(PUBLISHER_ID, JOB_ID)).resolves.toBe(
+      `Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`,
+    )
   })
 
   it('returns not found when the video job belongs to someone else', async () => {
@@ -384,7 +423,7 @@ describe('POST /api/mcp', () => {
     }
   }
 
-  async function toolText(res: Response) {
+  async function rpcPayload(res: Response) {
     const raw = await res.text()
     const dataLines = raw
       .split('\n')
@@ -392,10 +431,18 @@ describe('POST /api/mcp', () => {
       .map((line) => line.slice('data:'.length).trim())
       .filter((line) => line && line !== '[DONE]')
     const jsonLine = dataLines.at(-1) ?? raw
-    const payload = JSON.parse(jsonLine) as {
-      result?: { content?: { text?: string }[]; isError?: boolean }
+    return JSON.parse(jsonLine) as {
+      result?: {
+        content?: { text?: string }[]
+        isError?: boolean
+        tools?: { name: string; description?: string }[]
+      }
       error?: { message?: string }
     }
+  }
+
+  async function toolText(res: Response) {
+    const payload = await rpcPayload(res)
     return payload.result?.content?.map((part) => part.text).join('\n') ?? ''
   }
 
@@ -469,6 +516,69 @@ describe('POST /api/mcp', () => {
       toolCall('get_video_job_link', { id: JOB_ID }),
     )
     expect(res.status).toBe(200)
-    await expect(toolText(res)).resolves.toBe('https://cdn.example/video.mp4')
+    await expect(toolText(res)).resolves.toBe(`Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`)
+  })
+
+  it('puts the reply guide on every tool', async () => {
+    installClient({ api_keys: keyRow() })
+    const res = await post(
+      { Authorization: `Bearer ${RAW_KEY}` },
+      { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
+    )
+    expect(res.status).toBe(200)
+    const tools = (await rpcPayload(res)).result?.tools ?? []
+    expect(tools.map((tool) => tool.name).sort()).toEqual(
+      [...MCP_PUBLIC_TOOLS].map((tool) => tool.name).sort(),
+    )
+    for (const tool of tools) {
+      expect(tool.description).toContain(MCP_REPLY_GUIDE)
+    }
+  })
+
+  it('lists ready files through list_library_links', async () => {
+    installClient({
+      api_keys: keyRow(),
+      ai_image_generations: makeChain({
+        data: [{
+          id: IMAGE_ID,
+          publisher_id: PUBLISHER_ID,
+          prompt: 'A bright skyline',
+          created_at: '2026-08-01T00:00:00Z',
+          status: 'completed',
+          image_url: 'https://example.com/image.png',
+          storage_path: null,
+          model: 'gpt-image-2',
+          source: null,
+          deleted_at: null,
+        }],
+        error: null,
+      } as Resolved),
+      ai_video_generations: makeChain({ data: [], error: null }),
+      ai_voice_generations: makeChain({ data: [], error: null }),
+    })
+
+    const res = await post(
+      { Authorization: `Bearer ${RAW_KEY}` },
+      toolCall('list_library_links', { type: 'image', limit: 3 }),
+    )
+    expect(res.status).toBe(200)
+    await expect(toolText(res)).resolves.toBe(
+      `Ready files: 1\n\nImage\nhttps://example.com/image.png\nid: ${IMAGE_ID}`,
+    )
+  })
+})
+
+describe('agent skill', () => {
+  it('repeats the reply guide the tools send', () => {
+    const router = readFileSync('.claude/skills/a47/SKILL.md', 'utf8')
+    const media = readFileSync('.claude/skills/a47/media-links.md', 'utf8')
+    expect(router).toContain('name: a47')
+    expect(router).toContain('media-links.md')
+    expect(router).toContain('a47-ecosystem')
+    for (const line of MCP_REPLY_GUIDE.split(/(?<=[.:]) /)) {
+      expect(media).toContain(line)
+    }
+    expect(media).toContain('docs/runbooks/mcp-media-links.md')
+    expect(media).toContain('list_library_links')
   })
 })
