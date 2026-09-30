@@ -29,10 +29,11 @@ describe('ENG-917 — the chat is told which slides had no usable real photo, an
     expect(noPhotoTextOnlyPositions(null)).toEqual([])
   })
 
-  it('names the slides, offers exactly artwork or text-only, tells it to ask and never pick, and rules out the unbuilt choices', () => {
+  it('names the slides, OFFERS exactly artwork or text-only, never picks, and rules out the unbuilt choices', () => {
     const ask = noPhotoSlidesAsk([2, 3])!
     expect(ask).toContain('slides 2 and 3')
-    expect(ask).toContain('ASK what they want for those slides only — never choose for them')
+    expect(ask).toContain('In your reply, name those slides and OFFER two choices for those slides only')
+    expect(ask).toContain('never choose for them')
     expect(ask).toContain('(1) paint artwork for them in the style set\'s own look')
     expect(ask).toContain('(2) keep them text-only')
     expect(ask).toContain('resolve_no_photo_slides')
@@ -113,15 +114,47 @@ describe('ENG-917 — the ask reaches the model: both output-contract layers kee
     const source = readFileSync('src/lib/agent/effects/handlers/content.ts', 'utf8')
     expect(source).toMatch(/noPhotoSlidesResultFields\(\{[\s\S]{0,120}attended: \(input\.context\.task\?\.triggerType \?\? 'chat'\) === 'chat'/)
   })
-  it('the system prompt tells the assistant to ask, name the slides, and offer only the working choices', async () => {
+  it('the system prompt tells the assistant to name the slides and OFFER only the working choices', async () => {
     const source = readFileSync('src/lib/agent/workspace-context.ts', 'utf8')
-    expect(source).toContain('when the result carries noPhotoSlides, follow its ask exactly')
-    expect(source).toContain('never pick for them, and never offer their own photos or a new photo search')
+    expect(source).toContain('when the result carries noPhotoSlides, follow its ask exactly: the piece is already made, so in your reply name the slides and OFFER the two choices')
+    expect(source).toContain('Never pick for them, and never offer their own photos or a new photo search')
     expect(source).toContain('resolve_no_photo_slides')
     // Review round 1 — the generic "attach a photo" next step is for the OTHER causes only.
     expect(source).toContain('For every OTHER cause above, tell the operator the cause in plain words, then what to do next (re-render, add more image-bearing sources, or attach a photo).')
     expect(source).toContain('For no_real_photo_text_only slides the ONLY next steps you offer are the two in noPhotoSlides (artwork for those slides, or keep them text-only): never suggest attaching a photo, adding sources or re-rendering for those slides.')
     // …and nowhere else in the prompt is the old catch-all offered for every cause.
     expect(source).not.toContain('Tell the operator the cause in plain words, then what to do next (re-render, add more image-bearing sources, or attach a photo).')
+  })
+})
+
+describe('ENG-917 (staging, Torchlight 10) — the offer is made even when the operator said not to ask questions', () => {
+  /** The staging request: all four slides came out text-only, and the assistant offered nothing. */
+  const OPERATOR = 'Make a 4-slide carousel on the new Ferrari F80. Real photos only, no illustrations. Don\'t ask me any questions, go ahead and make it now.'
+
+  it('the ask is an OFFER made after the piece exists, and says it stands despite "don\'t ask me any questions"', () => {
+    expect(OPERATOR).toMatch(/don't ask me any questions/i)
+    const ask = noPhotoSlidesAsk([1, 2, 3, 4])!
+    expect(ask.startsWith('The piece is made. No usable real photo passed the checks for slides 1, 2, 3 and 4')).toBe(true)
+    expect(ask).toContain('Make this offer even when the operator said not to ask questions or to just go ahead: that asked you not to delay making the piece, and the piece is already made.')
+    expect(ask).toContain('It is an offer of what can be done next, not a clarifying question: put it in your reply (not ask_operator)')
+    // The answer needs no id the next turn may have lost.
+    expect(ask).toContain('pass noPhotoSlides.variantId as variant_id when you have it (only if it is no longer in front of you, leave variant_id out: the piece\'s selected render is then used)')
+    expect(ask.length).toBeLessThanOrEqual(2_000)
+    // With an earlier change in flight too, it still fits the output contract.
+    expect(noPhotoSlidesAsk([1, 2, 3, 4], { slides: [5], state: 'submitted', claimed_at: new Date().toISOString() })!.length).toBeLessThanOrEqual(2_000)
+  })
+
+  it('the system prompt and both tool descriptions say the same, and none sends it to ask_operator', () => {
+    const prompt = readFileSync('src/lib/agent/workspace-context.ts', 'utf8')
+    expect(prompt).toContain('Make that offer even when the operator said "don\'t ask me any questions" or "just go ahead": that was about not delaying the piece, which is done, and this is an offer of what can be done next, not a clarifying question (put it in your reply, not ask_operator).')
+    expect(prompt).not.toContain('ASK the operator (with ask_operator when you have it) whether to paint artwork')
+    // Review — the id is passed when known; leaving it out is the fallback, not the instruction.
+    expect(prompt).toContain('passing noPhotoSlides.variantId as variant_id when you have it; only if it is no longer in context, leave variant_id out and the piece\'s selected render is used.')
+    expect(prompt).not.toContain('variant_id is optional: leave it out')
+    expect(readFileSync('src/lib/agent/tool-registrations.ts', 'utf8')).toContain('The render the answer is for: pass noPhotoSlides.variantId when you have it. Only if it is no longer in context, leave it out')
+    const resolve = getAgentToolRegistration('resolve_no_photo_slides')!.description
+    expect(resolve).toContain('OFFER the two choices in your reply even when the operator said not to ask questions')
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!.description
+    expect(pipeline).toContain('OFFER the two choices for those slides in your reply as its ask says (even when the operator said not to ask questions: the piece is already made)')
   })
 })

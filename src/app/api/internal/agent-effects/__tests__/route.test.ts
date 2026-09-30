@@ -30,6 +30,7 @@ import {
 } from '@/lib/agent/effects/command-contracts'
 import { AgentEffectOidcError } from '@/lib/agent/effects/oidc'
 import { RENDER_CAROUSEL_LEASE_SECONDS } from '@/lib/agent/effects/render-carousel-lease'
+import { PreconditionRefusal } from '@/lib/agent/effects/precondition-refusal'
 import { handleAgentEffectRequest, maxDuration } from '../route'
 import { handleAgentEffectHealthRequest } from '../health/route'
 
@@ -579,6 +580,74 @@ describe('executeAgentEffectCommand', () => {
     expect(claim).toHaveBeenLastCalledWith(expect.not.objectContaining({ leaseSeconds: expect.anything() }))
   })
 
+  it('ENG-917 (staging) — a precondition refusal on a fresh effect settles the EFFECT failed too, never left claimed, and the refusal text reaches the caller', async () => {
+    const refusal = 'Variant 00000000-0000-0000-0000-000000000000 is not a completed AI render of piece e3f75de8 in this workspace.'
+    const handler = vi.fn(async (context: { effects: { markFailed: (error: unknown) => Promise<void> } }) => {
+      const error = new PreconditionRefusal(refusal)
+      await context.effects.markFailed(error)
+      throw error
+    })
+    const current = executorDeps({ handlers: { research_topic: handler as never } })
+    await expect(executeAgentEffectCommand(researchCommand, current.dependencies))
+      .rejects.toMatchObject({ code: 'EXECUTION_FAILED', message: expect.stringContaining(refusal) })
+    // The operation: a definite failure with the readable error.
+    expect(current.effectLedger.completeOperation).toHaveBeenCalledWith(expect.objectContaining({
+      newState: 'failed',
+      safeError: expect.objectContaining({ code: 'EXECUTION_FAILED', message: refusal }),
+    }))
+    // The effect: settled failed with the same error, from `claimed`, with its claim token.
+    expect(current.effectLedger.markEffectFailed).toHaveBeenCalledWith(expect.objectContaining({
+      expectedState: 'claimed',
+      claimOwner: 'executor',
+      safeError: expect.objectContaining({ message: refusal }),
+    }))
+    expect(current.effectLedger.markEffectIndeterminate).not.toHaveBeenCalled()
+  })
+
+  it('ENG-917 (review) — a failure before submission that is NOT a precondition refusal (a throw after a provider call) leaves the effect as it is', async () => {
+    const handler = vi.fn(async (context: { effects: { markFailed: (error: unknown) => Promise<void> } }) => {
+      // e.g. the TTS provider answered, then saving its audio threw: no submission flag, not a refusal.
+      const error = new Error('audio upload failed after synthesis')
+      await context.effects.markFailed(error)
+      throw error
+    })
+    const current = executorDeps({ handlers: { research_topic: handler as never } })
+    await expect(executeAgentEffectCommand(researchCommand, current.dependencies)).rejects.toMatchObject({ code: 'EXECUTION_FAILED' })
+    expect(current.effectLedger.completeOperation).toHaveBeenCalledWith(expect.objectContaining({ newState: 'failed' }))
+    expect(current.effectLedger.markEffectFailed).not.toHaveBeenCalled()
+  })
+
+  it('ENG-917 (review) — a precondition refusal on a LATER operation (an earlier one succeeded) leaves the effect as it is', async () => {
+    const handler = vi.fn(async (context: { effects: { markFailed: (error: unknown) => Promise<void> } }) => {
+      const error = new PreconditionRefusal('refused after research had already run')
+      await context.effects.markFailed(error)
+      throw error
+    })
+    // research_topic's second operation (`persist_article`): its first (`research`) already succeeded.
+    const current = executorDeps({ handlers: { research_topic: handler as never } })
+    const claim = current.effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>
+    const second = commandResult(claimed()) as { operation: Record<string, unknown> }
+    claim.mockReset()
+    claim.mockResolvedValue({ ...second, operation: { ...second.operation, operationKey: 'persist_article' } })
+    await expect(executeAgentEffectCommand({ ...researchCommand, operationKey: 'persist_article' }, current.dependencies)).rejects.toMatchObject({ code: 'EXECUTION_FAILED' })
+    expect(handler).toHaveBeenCalledTimes(1)
+    expect(current.effectLedger.completeOperation).toHaveBeenCalledWith(expect.objectContaining({ newState: 'failed' }))
+    expect(current.effectLedger.markEffectFailed).not.toHaveBeenCalled()
+  })
+
+  it('ENG-917 (staging) — a failure AFTER the submission began is never settled failed on the effect (its outcome is unknown)', async () => {
+    const handler = vi.fn(async (context: { effects: { beginSubmission: () => Promise<void>; markFailed: (error: unknown) => Promise<void> } }) => {
+      await context.effects.beginSubmission()
+      const error = new Error('connection reset')
+      await context.effects.markFailed(error)
+      throw error
+    })
+    const current = executorDeps({ handlers: { research_topic: handler as never } })
+    await expect(executeAgentEffectCommand(researchCommand, current.dependencies)).rejects.toMatchObject({ code: 'EXECUTION_FAILED' })
+    expect(current.effectLedger.completeOperation).toHaveBeenCalledWith(expect.objectContaining({ newState: 'indeterminate' }))
+    expect(current.effectLedger.markEffectFailed).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['unsupported tool version', { ...researchCommand, toolVersion: 2 }],
     ['unsupported operation', { ...researchCommand, operationKey: 'not-registered' }],
@@ -952,8 +1021,9 @@ describe('executeAgentEffectCommand', () => {
       'deadlineAt',
     ])
     // …and it IS the claim lease's end (the fixture leases at "now"): a real instant, not a bound.
-    expect(typeof captured?.operation.deadlineAt).toBe('number')
-    expect(Math.abs((captured?.operation.deadlineAt as number) - Date.now())).toBeLessThan(60_000)
+    const capturedOperation = captured?.operation as { deadlineAt?: unknown } | undefined
+    expect(typeof capturedOperation?.deadlineAt).toBe('number')
+    expect(Math.abs((capturedOperation?.deadlineAt as number) - Date.now())).toBeLessThan(60_000)
     for (const surface of [
       captured,
       captured?.effect,

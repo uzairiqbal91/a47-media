@@ -97,6 +97,19 @@ describe('ENG-917 — resolve_no_photo_slides through the effect ledger', () => 
     })
   })
 
+  it('ENG-917 (staging) — no variant_id, or the nil UUID, reaches the check as none (the piece\'s selected render is used)', async () => {
+    for (const variant of [undefined, '00000000-0000-0000-0000-000000000000']) {
+      const api = effects()
+      const check = vi.fn(async () => target('text_only'))
+      const { variant_id: _omit, ...rest } = args('text_only')
+      await handlerWith({ checkNoPhotoSlides: check, claimNoPhotoSlides: claimInto(api), applyNoPhotoSlides: vi.fn(async () => ({ status: 'recorded' as const, note: 'Recorded.' })) }, api)(
+        context(variant ? { ...rest, variant_id: variant } : rest, api),
+      )
+      expect(check).toHaveBeenCalledWith(expect.objectContaining({ contentOutputId: OUTPUT_ID, variantId: undefined }))
+      expect(api.finalize).toHaveBeenCalledWith({ success: true, data: expect.objectContaining({ sourceVariantId: VARIANT_ID, status: 'recorded' }) })
+    }
+  })
+
   it('text-only: the choice is recorded and nothing is submitted', async () => {
     const api = effects()
     const apply = vi.fn(async () => ({ status: 'recorded' as const, note: 'Recorded.' }))

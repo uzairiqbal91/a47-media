@@ -77,8 +77,9 @@ function client() {
       },
       maybeSingle: async () => {
         if (table === 'content_outputs') return { data: { carousel_copy: store.copy }, error: null }
-        if (eqs.get('is_selected') === true) return { data: { id: [...store.rows].find(([, row]) => row.selected)?.[0] }, error: null }
-        const id = String(eqs.get('id'))
+        const id = eqs.get('is_selected') === true
+          ? String([...store.rows].find(([, row]) => row.selected)?.[0])
+          : String(eqs.get('id'))
         const row = store.rows.get(id)
         return { data: row ? { id, run_id: 'run-1', is_selected: row.selected, render_metadata: row.metadata } : null, error: null }
       },
@@ -89,7 +90,7 @@ function client() {
 }
 
 const db = () => client().client
-const ask = (slides: number[], choice: 'artwork' | 'text_only', owner = 'effect-1', variantId = VARIANT, now?: number) =>
+const ask = (slides: number[], choice: 'artwork' | 'text_only', owner = 'effect-1', variantId: string | undefined = VARIANT, now?: number) =>
   checkNoPhotoSlidesChoice(db(), { workspaceId: 'ws-1', contentOutputId: 'out-1', variantId, slides, choice, owner, ...(now ? { now } : {}) })
 const claim = (target: Awaited<ReturnType<typeof ask>>, owner = 'effect-1', now?: number) =>
   claimNoPhotoSlidesChoice(db(), target, { workspaceId: 'ws-1', actorUserId: 'actor-1', owner, ...(now ? { now } : {}) })
@@ -136,12 +137,30 @@ describe('ENG-917 — the choice is checked against the render before anything i
     expect(scoped.filters).toEqual(expect.arrayContaining([['id', VARIANT], ['content_output_id', 'out-1'], ['client_workspace_id', 'ws-1'], ['method', 'ai_reference']]))
   })
 
+  it('ENG-917 (staging) — no variant_id, or the nil UUID a model invents, uses the piece\'s selected render, with every check', async () => {
+    const scoped = client()
+    const target = await checkNoPhotoSlidesChoice(scoped.client, { workspaceId: 'ws-1', contentOutputId: 'out-1', slides: [2, 1 + 1], choice: 'artwork', owner: 'effect-1' })
+    expect(target).toEqual({ runId: 'run-1', contentOutputId: 'out-1', variantId: VARIANT, slides: [2], choice: 'artwork' })
+    // Read from the piece in this workspace, as its selected AI render — never by a guessed id.
+    expect(scoped.filters).toEqual(expect.arrayContaining([['content_output_id', 'out-1'], ['client_workspace_id', 'ws-1'], ['method', 'ai_reference'], ['is_selected', true]]))
+    expect(scoped.filters.some(([column, value]) => column === 'id' && value === VARIANT)).toBe(false)
+    await expect(ask([3], 'text_only', 'effect-1', '00000000-0000-0000-0000-000000000000')).resolves.toMatchObject({ variantId: VARIANT, slides: [3] })
+    // The same checks: a slide that is not text-only is still refused.
+    // (An empty id is the same as none.)
+    await expect(ask([1], 'artwork', 'effect-1', '')).rejects.toThrow(/Slide 1 is not text-only/)
+  })
+
+  it('ENG-917 (staging) — a piece with no selected AI render says so plainly', async () => {
+    row().selected = false
+    await expect(ask([2], 'artwork', 'effect-1', '')).rejects.toThrow('Piece out-1 has no selected, completed AI render in this workspace, so there are no text-only slides to choose for.')
+  })
+
   it('refuses a slide that is not text-only for want of a photo: the answer acts on those slides only', async () => {
     await expect(ask([1, 2], 'artwork')).rejects.toThrow('Slide 1 is not text-only for want of a real photo on that render; only slides 2 and 3 can be chosen for.')
   })
 
   it('refuses a render from another workspace (not found)', async () => {
-    await expect(ask([2], 'artwork', 'effect-1', 'someone-elses')).rejects.toThrow(/not a completed AI render of piece out-1 in this workspace/)
+    await expect(ask([2], 'artwork', 'effect-1', 'someone-elses')).rejects.toThrow(/not a completed AI render of piece out-1 in this workspace\. Call again without variant_id/)
   })
 
   it('refuses a stale render: one no longer selected, naming the selected one', async () => {

@@ -178,11 +178,13 @@ export function noPhotoSlidesAsk(positions: readonly number[], inFlight?: Pick<N
   const them = list.count === 1 ? 'it' : 'them'
   const those = list.count === 1 ? 'that slide' : 'those slides'
   return checking
-    + `No usable real photo passed the checks for ${list.label}, so ${list.count === 1 ? 'it is' : 'they are'} text-only (the operator asked for no illustrations). `
-    + `Tell the operator which ${list.count === 1 ? 'slide' : 'slides'}, and ASK what they want for ${those} only — never choose for them: `
+    + `The piece is made. No usable real photo passed the checks for ${list.label}, so ${list.count === 1 ? 'it is' : 'they are'} text-only (the operator asked for no illustrations). `
+    + `In your reply, name ${list.count === 1 ? 'that slide' : 'those slides'} and OFFER two choices for ${those} only: `
     + `(1) paint artwork for ${them} in the style set's own look (this overrides "no illustrations" for ${those} only; the artwork never looks like a photo), `
     + `or (2) keep ${them} text-only. `
-    + `Then call resolve_no_photo_slides with this piece's content_output_id and variant_id, the slide numbers, and their choice; the rest of the deck is not touched. `
+    + `Make this offer even when the operator said not to ask questions or to just go ahead: that asked you not to delay making the piece, and the piece is already made. `
+    + `It is an offer of what can be done next, not a clarifying question: put it in your reply (not ask_operator), and never choose for them. `
+    + `When they answer, call resolve_no_photo_slides with this piece's content_output_id, the slide numbers and their choice, and pass noPhotoSlides.variantId as variant_id when you have it (only if it is no longer in front of you, leave variant_id out: the piece's selected render is then used); the rest of the deck is not touched. `
     + (busy ? `Only once the earlier change has finished can a new answer be taken; if a call is refused for that, wait and try again. ` : '')
     + `Using their own photos for ${those}, or searching again for real photos, is not available yet: if they ask, say so plainly and offer the two choices above.`
 }

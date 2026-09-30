@@ -980,7 +980,7 @@ export async function executeAgentTool(
         const target = await checkNoPhotoSlidesChoice(scoped.client, {
           workspaceId: scoped.workspaceId,
           contentOutputId: String(validatedArgs.content_output_id ?? ''),
-          variantId: String(validatedArgs.variant_id ?? ''),
+          variantId: typeof validatedArgs.variant_id === 'string' ? validatedArgs.variant_id : undefined,
           slides: (validatedArgs.slides as number[]) ?? [],
           choice: validatedArgs.choice === 'artwork' ? 'artwork' : 'text_only',
           owner,

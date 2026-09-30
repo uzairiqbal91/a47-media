@@ -151,6 +151,7 @@ import {
   applyNoPhotoSlidesChoice,
   checkNoPhotoSlidesChoice,
   claimNoPhotoSlidesChoice,
+  givenVariantId,
   markNoPhotoClaimSubmitted,
   markNoPhotoClaimSubmitting,
   markNoPhotoClaimUnresolved,
@@ -367,7 +368,7 @@ export interface ContentEffectCapabilities {
    * before anything is spent, then carried out. Optional: absent, the real implementation runs.
    */
   checkNoPhotoSlides?: (
-    input: { client: SupabaseClient; context: AgentEffectHandlerContext; contentOutputId: string; variantId: string; slides: number[]; choice: NoPhotoSlideChoice },
+    input: { client: SupabaseClient; context: AgentEffectHandlerContext; contentOutputId: string; variantId?: string; slides: number[]; choice: NoPhotoSlideChoice },
   ) => Promise<NoPhotoSlidesTarget>
   /**
    * Before anything is spent: records a text-only answer at once, or takes the render's one in-flight
@@ -1411,7 +1412,8 @@ export function createContentEffectHandlers(
       const client = serviceClientFromContext(context)
       const args = context.command.args
       const contentOutputId = stringArg(args, 'content_output_id')
-      const variantId = stringArg(args, 'variant_id')
+      // ENG-917 (staging) — optional: absent (or the nil UUID), the piece's selected render.
+      const variantId = givenVariantId(args.variant_id)
       const slides = Array.isArray(args.slides) ? args.slides.map(Number) : []
       const choice: NoPhotoSlideChoice = stringArg(args, 'choice') === 'artwork' ? 'artwork' : 'text_only'
       // ENG-917 (review round 2) — the claim's owner is this effect: stable across its replays, so a

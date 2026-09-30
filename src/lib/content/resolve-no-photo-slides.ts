@@ -22,6 +22,7 @@ import {
 } from '@/lib/content/carousel-render-variants'
 import { slideListLabel } from '@/lib/content/carousel-qa-snapshot'
 import { renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
+import { PreconditionRefusal } from '@/lib/agent/effects/precondition-refusal'
 
 /**
  * ENG-917 — the operator's answer about a "no illustrations" carousel's text-only slides, acted on
@@ -47,8 +48,11 @@ export interface NoPhotoSlidesTarget {
   choice: NoPhotoSlideChoice
 }
 
-/** A refusal the operator can be told as it is (never an unknown effect: nothing was spent). */
-export class NoPhotoSlidesRefusal extends Error {
+/**
+ * A refusal the operator can be told as it is (never an unknown effect: nothing was spent). Every one
+ * is raised before any provider is touched, so it is a `PreconditionRefusal` the executor may settle.
+ */
+export class NoPhotoSlidesRefusal extends PreconditionRefusal {
   constructor(message: string) {
     super(message)
     this.name = 'NoPhotoSlidesRefusal'
@@ -116,21 +120,40 @@ async function copyChangedSinceRender(client: SupabaseClient, input: { workspace
 
 const COPY_CHANGED = 'The carousel\'s words were edited after this render was painted, so repainting some of its slides would leave the others showing the old words. Re-render the carousel first; its text-only slides can then be chosen for again.'
 
+/** The nil UUID a model writes when it has no id to give: the same as giving none. */
+const NIL_UUID = '00000000-0000-0000-0000-000000000000'
+
+/**
+ * ENG-917 (staging, 30 Sep) — the render an answer is for. The model lost the earlier turn's variant
+ * id and sent the nil UUID; the id is optional now, and without one (or with the nil UUID) the piece's
+ * SELECTED completed AI render is used, read here from the piece in this workspace. Every check after
+ * this (selected, copy unchanged, its text-only slides, nothing in flight) is the same either way.
+ */
+export function givenVariantId(value: unknown): string | undefined {
+  const id = typeof value === 'string' ? value.trim() : ''
+  return id && id !== NIL_UUID ? id : undefined
+}
+
 export async function checkNoPhotoSlidesChoice(
   client: SupabaseClient,
-  input: { workspaceId: string; contentOutputId: string; variantId: string; slides: readonly number[]; choice: NoPhotoSlideChoice; owner: string; now?: number },
+  input: { workspaceId: string; contentOutputId: string; variantId?: string; slides: readonly number[]; choice: NoPhotoSlideChoice; owner: string; now?: number },
 ): Promise<NoPhotoSlidesTarget> {
-  const { data, error } = await client.from('content_render_variants')
+  const variantId = givenVariantId(input.variantId)
+  let query = client.from('content_render_variants')
     .select('id,run_id,is_selected,render_metadata')
-    .eq('id', input.variantId)
     .eq('content_output_id', input.contentOutputId)
     .eq('client_workspace_id', input.workspaceId)
     .eq('method', 'ai_reference')
     .in('status', ['pass', 'needs_review'])
-    .maybeSingle()
+  query = variantId ? query.eq('id', variantId) : query.eq('is_selected', true)
+  const { data, error } = await query.maybeSingle()
   if (error) throw new Error(`Could not read the carousel render: ${error.message}`)
   const row = data as { id: string; run_id: string; is_selected?: boolean; render_metadata: unknown } | null
-  if (!row) throw new NoPhotoSlidesRefusal(`Variant ${input.variantId} is not a completed AI render of piece ${input.contentOutputId} in this workspace.`)
+  if (!row) {
+    throw new NoPhotoSlidesRefusal(variantId
+      ? `Variant ${variantId} is not a completed AI render of piece ${input.contentOutputId} in this workspace. Call again without variant_id to use the piece's selected render.`
+      : `Piece ${input.contentOutputId} has no selected, completed AI render in this workspace, so there are no text-only slides to choose for.`)
+  }
   if (row.is_selected !== true) {
     const { data: selected } = await client.from('content_render_variants')
       .select('id')
