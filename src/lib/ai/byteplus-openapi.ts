@@ -64,16 +64,22 @@ export function signArkRequest(input: {
   }
 }
 
-export function arkCredentials(): { accessKey: string; secretKey: string } {
+export type ArkCredentials = { accessKey: string; secretKey: string }
+
+export function arkCredentials(): ArkCredentials {
   const accessKey = process.env.BYTEPLUS_AK || process.env.TOS_ACCESS_KEY
   const secretKey = process.env.BYTEPLUS_SK || process.env.TOS_SECRET_KEY
   if (!accessKey || !secretKey) throw new BytePlusArkError('MissingCredentials', 'BytePlus access key is not configured')
   return { accessKey, secretKey }
 }
 
-export async function callArk<T>(action: string, payload: Record<string, unknown>): Promise<T> {
+export async function callArk<T>(
+  action: string,
+  payload: Record<string, unknown>,
+  credentials?: ArkCredentials,
+): Promise<T> {
   const body = JSON.stringify(payload)
-  const signed = signArkRequest({ ...arkCredentials(), action, body })
+  const signed = signArkRequest({ ...(credentials ?? arkCredentials()), action, body })
   const response = await fetch(signed.url, { method: 'POST', headers: signed.headers, body })
   const text = await response.text()
   let parsed: { ResponseMetadata?: { Error?: { Code?: string; Message?: string } }; Result?: T } = {}
@@ -128,28 +134,28 @@ export function decideScanSave(input: {
   return 'waiting'
 }
 
-export async function listAigcAssetGroups(): Promise<{ id: string; name: string }[]> {
+export async function listAigcAssetGroups(credentials?: ArkCredentials): Promise<{ id: string; name: string }[]> {
   const result = await callArk<{ Items?: { Id?: string; Name?: string }[] }>('ListAssetGroups', {
     Filter: { GroupType: 'AIGC' },
     PageNumber: 1,
     PageSize: 20,
     ProjectName: 'default',
-  })
+  }, credentials)
   return (result?.Items ?? []).flatMap(item => (item.Id ? [{ id: item.Id, name: item.Name || '' }] : []))
 }
 
-export async function createAigcAssetGroup(name: string): Promise<string> {
+export async function createAigcAssetGroup(name: string, credentials?: ArkCredentials): Promise<string> {
   const result = await callArk<{ Id?: string }>('CreateAssetGroup', {
     Name: name,
     GroupType: 'AIGC',
     ProjectName: 'default',
-  })
+  }, credentials)
   if (!result?.Id) throw new BytePlusArkError('MissingGroup', 'BytePlus did not return a virtual portrait group')
   return result.Id
 }
 
-export async function deleteArkAsset(assetId: string): Promise<void> {
-  await callArk('DeleteAsset', { Id: assetId, ProjectName: 'default' })
+export async function deleteArkAsset(assetId: string, credentials?: ArkCredentials): Promise<void> {
+  await callArk('DeleteAsset', { Id: assetId, ProjectName: 'default' }, credentials)
 }
 
 export function arkAssetAlreadyGone(err: unknown): boolean {
@@ -157,19 +163,24 @@ export function arkAssetAlreadyGone(err: unknown): boolean {
   return /not.?found|not.?exist|invalidparameter\.id|404/i.test(`${err.code} ${err.message}`)
 }
 
-export async function createArkAsset(groupId: string, url: string, assetType: 'Image' | 'Video' | 'Audio'): Promise<string> {
+export async function createArkAsset(
+  groupId: string,
+  url: string,
+  assetType: 'Image' | 'Video' | 'Audio',
+  credentials?: ArkCredentials,
+): Promise<string> {
   const result = await callArk<{ Id?: string }>('CreateAsset', {
     GroupId: groupId,
     URL: url,
     AssetType: assetType,
     ProjectName: 'default',
-  })
+  }, credentials)
   if (!result?.Id) throw new BytePlusArkError('MissingAsset', 'BytePlus did not return an asset id')
   return result.Id
 }
 
-export async function getArkAssetStatus(assetId: string): Promise<'processing' | 'active' | 'failed'> {
-  const result = await callArk<{ Status?: string }>('GetAsset', { Id: assetId, ProjectName: 'default' })
+export async function getArkAssetStatus(assetId: string, credentials?: ArkCredentials): Promise<'processing' | 'active' | 'failed'> {
+  const result = await callArk<{ Status?: string }>('GetAsset', { Id: assetId, ProjectName: 'default' }, credentials)
   const status = (result?.Status || '').toLowerCase()
   if (status === 'active') return 'active'
   if (status === 'failed') return 'failed'

@@ -15,7 +15,7 @@ import { AI_VIDEO_MODELS, isValidModelId, isHiddenVideoModel, HIDDEN_VIDEO_MODEL
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
-import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount } from '@/lib/ai/byteplus-accounts'
+import { accountForSeedanceJob, getAccountCount, getAccountCounts, getKeyForAccount, pickLeastLoadedAccount, portraitAccountCandidates } from '@/lib/ai/byteplus-accounts'
 import { getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
 import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, type KlingModelId } from '@/lib/ai/kling-video-provider'
 import { FalKlingApiError, attachKlingExecutionMetadata, inspectFalMotionVideoDuration, submitFalKlingJob, useFalForNewKlingJobs, validateFalKlingImageAspectRatios } from '@/lib/ai/fal-kling-video-provider'
@@ -32,8 +32,8 @@ import { checkRateLimit } from '@/lib/api/rate-limit'
 import { previewMp4Buffer } from '@/lib/ops/preview-media-fixtures'
 import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 import { uploadVideoToStorage } from '@/lib/storage/upload-video'
-import { prepareStaffSeedanceReferences } from '@/lib/ai/byteplus-library'
-import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits } from '@/lib/ai/seedance-face-portrait'
+import { existingPortraitAccount, prepareStaffSeedanceReferences } from '@/lib/ai/byteplus-library'
+import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits, uploadScannedPortraits } from '@/lib/ai/seedance-face-portrait'
 import { claimSeedanceFaceSlot, falSeedanceOverflowCredits, releaseSeedanceFaceClaim } from '@/lib/ai/seedance-face-route'
 import {
   higgsfieldSubmissionFromPublisherOptions,
@@ -836,6 +836,8 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   // A Seedance 2.0 / 2.5 image or video with a real face is registered as a virtual portrait,
   // then swapped for asset:// before we charge. No face stays a normal URL. Audio is never a portrait.
   // A file still being checked stays pending and keeps the credit. A rejected file stops here.
+  let pinnedPortraitAccount: number | null = null
+  let deferPortraitUpload = false
   // Higgsfield cannot fetch asset:// portraits, so Power Studio skips that swap.
   if (!useHiggsfield && provider === 'byteplus' && isSeedance2Model && Array.isArray(submission.providerOptions.references)) {
     const references = submission.providerOptions.references as Seedance2Reference[]
@@ -878,11 +880,30 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           }
           prepared = { references, pending: false, rejected: null }
           registered = scanned
-        } else {
-          registered = await registerDetectedFacePortraits(serviceClient, publisherId, references)
-          if (registered.rejected) {
-            return NextResponse.json({ error: registered.rejected }, { status: 400 })
+        } else if (hasFace) {
+          const existingAccount = await existingPortraitAccount(serviceClient, publisherId, references)
+          const portraitCounts = await getAccountCounts(serviceClient)
+          const accountIndex = accountForSeedanceJob({
+            counts: portraitCounts,
+            hasPortrait: true,
+            existingPortraitAccount: existingAccount,
+            portraitCandidates: portraitAccountCandidates(getAccountCount()),
+          })
+          if (accountIndex === null) {
+            deferPortraitUpload = true
+            prepared = { references, pending: false, rejected: null }
+            registered = scanned
+          } else {
+            pinnedPortraitAccount = accountIndex
+            const uploaded = await uploadScannedPortraits(serviceClient, publisherId, references, scanned.scans, accountIndex)
+            if (uploaded.rejected) {
+              return NextResponse.json({ error: uploaded.rejected }, { status: 400 })
+            }
+            registered = { rejected: null, scans: scanned.scans }
+            prepared = await prepareStaffSeedanceReferences(serviceClient, publisherId, references, accountIndex)
           }
+        } else {
+          registered = scanned
           prepared = await prepareStaffSeedanceReferences(serviceClient, publisherId, references)
         }
       } catch (err) {
@@ -896,9 +917,9 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
       submission.providerOptions = {
         ...submission.providerOptions,
         references: prepared.references,
-        facePortraitChecked: true,
+        facePortraitChecked: !deferPortraitUpload,
         referenceFaceScans: registered.scans,
-        ...(prepared.pending ? { byteplusLibraryPending: true } : {}),
+        ...(prepared.pending && !deferPortraitUpload ? { byteplusLibraryPending: true } : {}),
         ...(holdsPortrait ? { virtualPortraitRelease: 'pending' } : {}),
       }
     }
@@ -1132,6 +1153,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     options: studioDurableValue(providerOpts),
     status: 'pending' as const,
     credit_cost: perVideoCost,
+    ...(pinnedPortraitAccount !== null ? { account_index: pinnedPortraitAccount } : {}),
     media_request_id: mediaRequest.id,
     ...(seedance25Tier && {
       billing_input_tier: seedance25Tier,
@@ -1226,7 +1248,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   }
 
   if (provider === 'byteplus') {
-    if (shouldQueue || providerOpts.byteplusLibraryPending === true) {
+    if (shouldQueue || providerOpts.byteplusLibraryPending === true || deferPortraitUpload) {
       console.log(providerOpts.byteplusLibraryPending === true
         ? `[ai-videos] Face library still checking, queuing ${rowIds.length} job(s)`
         : `[ai-videos] Provider queue active (byteplus ${providerActiveCount}/${providerCap}), queuing ${rowIds.length} job(s)`)
@@ -1236,7 +1258,9 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     // BytePlus: multi-account key rotation
     const accountCounts = await getAccountCounts(serviceClient)
     const assignments = rowIds.map((rowId) => {
-      const accountIndex = pickLeastLoadedAccount(accountCounts)
+      const accountIndex = pinnedPortraitAccount !== null
+        ? pickLeastLoadedAccount(accountCounts, { only: [pinnedPortraitAccount] })
+        : pickLeastLoadedAccount(accountCounts)
       if (accountIndex !== null) {
         accountCounts.set(accountIndex, (accountCounts.get(accountIndex) || 0) + 1)
       }
@@ -1281,13 +1305,17 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
         } catch (err) {
           console.error('[ai-videos] Seedance submission error for row', rowId, ':', err)
           const errDetail = err instanceof Error ? err.message : 'Unknown error'
-          if (isSeedance2Model && (errDetail.includes('PrivacyInformation') || errDetail.includes('InputImageSensitiveContentDetected'))) {
+          if (
+            accountIndex !== null
+            && isSeedance2Model
+            && (errDetail.includes('PrivacyInformation') || errDetail.includes('InputImageSensitiveContentDetected'))
+          ) {
             try {
-              const recovered = await retrySeedanceReferencesAsPortraits(serviceClient, publisherId, providerOpts)
+              const recovered = await retrySeedanceReferencesAsPortraits(serviceClient, publisherId, providerOpts, accountIndex)
               if (recovered.ok) {
                 await serviceClient
                   .from('ai_video_generations')
-                  .update({ status: 'pending', error_message: null, options: recovered.options })
+                  .update({ status: 'pending', account_index: accountIndex, error_message: null, options: recovered.options })
                   .eq('id', rowId)
                 console.log(`[ai-videos] real-person block on ${rowId}; queued the virtual portrait retry`)
                 return

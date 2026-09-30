@@ -24,9 +24,9 @@ import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, typ
 import { FalKlingApiError, falKlingEndpointFromStored, getKlingTransport, submitFalKlingJob } from '@/lib/ai/fal-kling-video-provider'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { attemptModerationFallback, type FallbackRow } from '@/lib/ai/moderation-fallback'
-import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount } from '@/lib/ai/byteplus-accounts'
-import { prepareStaffSeedanceReferences, settlePendingLibraryOptions } from '@/lib/ai/byteplus-library'
-import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits } from '@/lib/ai/seedance-face-portrait'
+import { accountForSeedanceJob, getAccountCount, getAccountCounts, getKeyForAccount, pickLeastLoadedAccount, portraitAccountCandidates } from '@/lib/ai/byteplus-accounts'
+import { existingPortraitAccount, portraitAssetIds, prepareStaffSeedanceReferences, settlePendingLibraryOptions } from '@/lib/ai/byteplus-library'
+import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits, uploadScannedPortraits } from '@/lib/ai/seedance-face-portrait'
 import { isFaceBlockError } from '@/lib/story-studio/model-routing'
 import { countActiveByProvider, getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
 import { countByteplusSeedanceSlots, countHiggsfieldActive, HIGGSFIELD_SHARED_SLOTS, overflowCreditReturn, seedanceFaceVendor, staffFaceJobsFirst, storedByteplusCreditCost } from '@/lib/ai/seedance-face-route'
@@ -155,7 +155,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
   // 3. Oldest pending rows that have not been submitted. A long BytePlus line must not hide
   // a Higgsfield or fal video behind the 50-row window, so those two are fetched again
   // for the slots they still have.
-  const pendingColumns = 'id, publisher_id, media_request_id, prompt, negative_prompt, model, provider, options, credit_cost, fallback_stage, seedance_draft_role, seedance_draft_task_id'
+  const pendingColumns = 'id, publisher_id, media_request_id, prompt, negative_prompt, model, provider, options, credit_cost, fallback_stage, seedance_draft_role, seedance_draft_task_id, account_index'
   const { data: oldestPending, error } = await client
     .from('ai_video_generations')
     .select(pendingColumns)
@@ -248,19 +248,14 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         continue
       }
 
-      // BytePlus: least-loaded account selection
-      const accountIndex = pickLeastLoadedAccount(accountCounts)
-      if (accountIndex === null) {
-        console.log('[drain] All BytePlus accounts at capacity, skipping remaining BytePlus jobs')
-        result.skipped++
-        continue
-      }
-
-      const apiKey = getKeyForAccount(accountIndex)
-
       const storedOptions = (row.options && typeof row.options === 'object')
         ? { ...(row.options as Record<string, unknown>) }
         : {}
+      const pinnedAccount = typeof (row as { account_index?: unknown }).account_index === 'number'
+        ? (row as { account_index: number }).account_index
+        : null
+      let portraitAccount = pinnedAccount
+
       if (
         isSeedance2(row.model)
         && storedOptions.facePortraitChecked !== true
@@ -274,10 +269,30 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
             const ref = entry as Seedance2Reference
             return typeof ref.url === 'string' && (ref.type === 'image' || ref.type === 'video' || ref.type === 'audio')
           })
-          const registered = await registerDetectedFacePortraits(client, row.publisher_id, references)
+          const scanned = await registerDetectedFacePortraits(client, row.publisher_id, references, undefined, false)
+          const hasFace = scanned.scans.some(scan => scan.verdict === 'portrait')
+          if (hasFace && portraitAccount === null) {
+            portraitAccount = await existingPortraitAccount(client, row.publisher_id, references)
+          }
+          const chosen = accountForSeedanceJob({
+            counts: accountCounts,
+            hasPortrait: hasFace,
+            existingPortraitAccount: hasFace ? portraitAccount : null,
+            pinnedAccount,
+            portraitCandidates: portraitAccountCandidates(getAccountCount()),
+          })
+          if (chosen === null) {
+            console.log('[drain] All BytePlus accounts at capacity, skipping remaining BytePlus jobs')
+            result.skipped++
+            continue
+          }
+          portraitAccount = chosen
+          const registered = hasFace
+            ? await uploadScannedPortraits(client, row.publisher_id, references, scanned.scans, chosen)
+            : { rejected: null as string | null }
           const prepared = registered.rejected
             ? null
-            : await prepareStaffSeedanceReferences(client, row.publisher_id, references)
+            : await prepareStaffSeedanceReferences(client, row.publisher_id, references, hasFace ? chosen : 0)
           const rejected = registered.rejected ?? prepared?.rejected ?? null
           if (rejected) {
             const { data: failed } = await client
@@ -301,7 +316,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
               ...storedOptions,
               references: prepared.references,
               facePortraitChecked: true,
-              referenceFaceScans: registered.scans,
+              referenceFaceScans: scanned.scans,
               ...(prepared.pending ? { byteplusLibraryPending: true } : {}),
               ...(holdsPortrait ? { virtualPortraitRelease: 'pending' } : {}),
             }
@@ -310,7 +325,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
             row.options = storedOptions as typeof row.options
             await client
               .from('ai_video_generations')
-              .update({ options: storedOptions as typeof row.options })
+              .update({ options: storedOptions as typeof row.options, account_index: portraitAccount })
               .eq('id', row.id)
               .eq('status', 'pending')
           }
@@ -321,7 +336,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
       if (storedOptions.byteplusLibraryPending === true) {
         let settled: Awaited<ReturnType<typeof settlePendingLibraryOptions>>
         try {
-          settled = await settlePendingLibraryOptions(client, row.publisher_id, storedOptions)
+          settled = await settlePendingLibraryOptions(client, row.publisher_id, storedOptions, portraitAccount ?? 0)
         } catch (err) {
           console.error(`[drain] Face library check failed for ${row.id}:`, err)
           result.skipped++
@@ -354,6 +369,24 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           .eq('id', row.id)
           .eq('status', 'pending')
       }
+
+      if (
+        portraitAccount === null
+        && (portraitAssetIds(storedOptions).length > 0
+          || storedOptions.virtualPortraitRelease === 'pending'
+          || storedOptions.byteplusLibraryPending === true)
+      ) {
+        portraitAccount = 0
+      }
+      const accountIndex = portraitAccount !== null
+        ? pickLeastLoadedAccount(accountCounts, { only: [portraitAccount] })
+        : pickLeastLoadedAccount(accountCounts)
+      if (accountIndex === null) {
+        console.log('[drain] All BytePlus accounts at capacity, skipping remaining BytePlus jobs')
+        result.skipped++
+        continue
+      }
+      const apiKey = getKeyForAccount(accountIndex)
 
       // CAS guard: claim the row by transitioning pending → processing + set account_index
       // If another drain call already claimed it, this returns null
@@ -442,9 +475,10 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         const is429 = message.includes('429')
 
         if (is429) {
+          const holdsPortrait = portraitAssetIds(opts).length > 0 || opts.virtualPortraitRelease === 'pending'
           await client
             .from('ai_video_generations')
-            .update({ status: 'pending', account_index: null })
+            .update({ status: 'pending', account_index: holdsPortrait ? accountIndex : null })
             .eq('id', row.id)
           accountCounts.set(accountIndex, Infinity)
           result.skipped++
@@ -454,13 +488,13 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         let portraitGiveUp = false
         if (isSeedance2(row.model) && isFaceBlockError(message)) {
           try {
-            const recovered = await retrySeedanceReferencesAsPortraits(client, row.publisher_id, opts)
+            const recovered = await retrySeedanceReferencesAsPortraits(client, row.publisher_id, opts, accountIndex)
             if (recovered.ok) {
               await client
                 .from('ai_video_generations')
                 .update({
                   status: 'pending',
-                  account_index: null,
+                  account_index: accountIndex,
                   processing_started_at: null,
                   error_message: null,
                   options: recovered.options,

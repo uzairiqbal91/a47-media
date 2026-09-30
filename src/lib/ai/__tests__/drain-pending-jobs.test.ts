@@ -53,9 +53,31 @@ vi.mock('@/lib/ai/higgsfield-seedance-video', () => ({
 vi.mock('@/lib/ai/fal-seedance-video', () => ({ submitFalSeedanceFace }))
 vi.mock('@/lib/credits/refund-video-credits', () => ({ refundVideoCredits }))
 vi.mock('@/lib/ai/moderation-fallback', () => ({ attemptModerationFallback }))
-vi.mock('@/lib/ai/byteplus-library', () => ({ settlePendingLibraryOptions }))
+vi.mock('@/lib/ai/byteplus-library', () => ({
+  settlePendingLibraryOptions,
+  existingPortraitAccount: vi.fn(async () => null),
+  isBytePlusAssetUri: (url: string) => typeof url === 'string' && url.startsWith('asset://'),
+  prepareStaffSeedanceReferences: vi.fn(async (_client: unknown, _publisherId: unknown, references: unknown[]) => ({
+    references,
+    pending: false,
+    rejected: null,
+  })),
+  portraitAssetIds: (options: unknown) => {
+    if (!options || typeof options !== 'object') return []
+    const references = (options as { references?: unknown }).references
+    if (!Array.isArray(references)) return []
+    return references.flatMap(entry => {
+      if (!entry || typeof entry !== 'object') return []
+      const url = (entry as { url?: unknown }).url
+      return typeof url === 'string' && url.startsWith('asset://') ? [url.slice('asset://'.length)] : []
+    })
+  },
+}))
 vi.mock('@/lib/ai/byteplus-accounts', () => ({
   getAccountCounts: vi.fn(async () => new Map([[0, 0]])),
+  getAccountCount: vi.fn(() => 1),
+  portraitAccountCandidates: vi.fn(() => [0]),
+  accountForSeedanceJob: vi.fn(() => 0),
   pickLeastLoadedAccount: vi.fn(() => 0),
   getKeyForAccount: vi.fn(() => 'bp-key'),
   getMaxGlobalConcurrent: vi.fn(() => 200),
@@ -215,7 +237,7 @@ describe('drainPendingJobs — provider-scoped admission (KTD1)', () => {
     const row = {
       ...seedanceRow('s1'),
       media_request_id: 'request-1',
-      options: { duration: 5, references: [{ url: 'https://example.test/frame.png', role: 'first_frame' }] },
+      options: { duration: 5, references: [{ type: 'image', url: 'https://example.test/frame.png', role: 'first_frame' }] },
     }
     submitSeedance2Job.mockRejectedValueOnce(new Error('InputImageSensitiveContentDetected.PrivacyInformation'))
     const { client, updates } = makeClient({
@@ -231,12 +253,12 @@ describe('drainPendingJobs — provider-scoped admission (KTD1)', () => {
     }), expect.any(String))
     if (routingMode === 'auto') {
       expect(result).toEqual({ submitted: 0, failed: 1, skipped: 0 })
-      expect(updates.map(update => update.payload.status)).toEqual(['processing', 'failed'])
+      expect(updates.map(update => update.payload.status).filter(status => status !== undefined)).toEqual(['processing', 'failed'])
       expect(updates.every(update => !('model' in update.payload) && !('provider' in update.payload))).toBe(true)
       expect(refundVideoCredits).toHaveBeenCalledExactlyOnceWith(client, 's1', row.publisher_id, 5, 'queue submission failed')
     } else {
       expect(result).toEqual({ submitted: 0, failed: 0, skipped: 1 })
-      expect(updates[1].payload).toMatchObject({ status: 'pending', provider: 'dashscope', fallback_stage: 1 })
+      expect(updates.find(update => update.payload.status === 'pending')?.payload).toMatchObject({ status: 'pending', provider: 'dashscope', fallback_stage: 1 })
       expect(refundVideoCredits).not.toHaveBeenCalled()
     }
   })
@@ -265,7 +287,7 @@ describe('drainPendingJobs — provider-scoped admission (KTD1)', () => {
       model: 'seedance-2-5',
       seedance_draft_role: 'preview',
       media_request_id: 'request-1',
-      options: { duration: 5, resolution: '720p', references: [{ url: 'https://example.test/frame.png', role: 'first_frame' }] },
+      options: { duration: 5, resolution: '720p', references: [{ type: 'image', url: 'https://example.test/frame.png', role: 'first_frame' }] },
     }
     const { client, updates } = makeClient({
       pending: [row],
@@ -277,7 +299,7 @@ describe('drainPendingJobs — provider-scoped admission (KTD1)', () => {
     expect(submitSeedance2Job.mock.calls[0][2]).toMatchObject({ draft: true, resolution: '480p' })
     expect(attemptModerationFallback).not.toHaveBeenCalled()
     expect(result).toEqual({ submitted: 0, failed: 1, skipped: 0 })
-    expect(updates.map(update => update.payload.status)).toEqual(['processing', 'failed'])
+    expect(updates.map(update => update.payload.status).filter(status => status !== undefined)).toEqual(['processing', 'failed'])
     expect(refundVideoCredits).toHaveBeenCalledOnce()
   })
 
@@ -289,7 +311,7 @@ describe('drainPendingJobs — provider-scoped admission (KTD1)', () => {
       prompt: 'do not send this prompt',
       seedance_draft_role: 'final',
       seedance_draft_task_id: 'cgt-preview-1',
-      options: { duration: 5, resolution: '1080p', ratio: '16:9', references: [{ url: 'https://example.test/frame.png', role: 'first_frame' }] },
+      options: { duration: 5, resolution: '1080p', ratio: '16:9', references: [{ type: 'image', url: 'https://example.test/frame.png', role: 'first_frame' }] },
     }
     const { client } = makeClient({ pending: [row] })
 
@@ -483,7 +505,10 @@ describe('drainPendingJobs — Kling failure handling', () => {
     const result = await drainPendingJobs(client)
     expect(result).toEqual({ submitted: 0, failed: 0, skipped: 1 })
     expect(submitSeedance2Job).not.toHaveBeenCalled()
-    expect(updates).toEqual([])
+    expect(updates).toHaveLength(1)
+    expect(updates[0].payload).toMatchObject({ account_index: 0 })
+    expect(updates[0].payload).not.toHaveProperty('status')
+    expect(updates[0].payload.options).toMatchObject({ byteplusLibraryPending: true, facePortraitChecked: true })
     expect(refundVideoCredits).not.toHaveBeenCalled()
   })
 

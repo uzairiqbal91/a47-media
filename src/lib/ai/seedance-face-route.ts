@@ -1,6 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-/** Real BytePlus Seedance face slots on staging until ENG-676's 20 and 10 account stops land. */
+/**
+ * Face overflow still uses one pool of 10.
+ * Per-account stops (20 and 10) live in byteplus-accounts.
+ * A full line goes to Higgsfield, then fal.
+ */
 export const BYTEPLUS_SEEDANCE_FACE_SLOTS = 10
 
 /** Higgsfield jobs at once, shared with staff Studio. Customer overflow uses only the room left. */
