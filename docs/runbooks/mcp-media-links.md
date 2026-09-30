@@ -22,7 +22,7 @@ node scripts/mint-api-key.mjs 429f22b4-d2b8-49b5-a38f-a2d797d15ced
 
 For anyone else, the argument is their `publishers.id`.
 
-In the app, open Settings → API & MCP (`/dashboard/settings?tab=api`). Create key shows the `a47_live_` line once. That key has `media:read` and `media:write`. The same page has the Claude Code, Cursor, and Codex setup, a skill file to download for that app, and the server URL follows the site you are on. The skill lists the same tools the server registers.
+In the app, open Settings → API & MCP (`/dashboard/settings?tab=api`). Create key shows the `a47_live_` line once. That key has `media:read` and `media:write`. The same page has the Claude Code, Cursor, and Codex setup, a skill file to download for that app (`a47-generate`), and the server URL follows the site you are on. The skill lists the same tools the server registers. Save it as `~/.cursor/skills/a47-generate/SKILL.md` (or the Claude / Codex path shown on the page).
 
 The script below is the local stand-in. It inserts a live `api_keys` row named `mcp-dev` with the same two scopes. An older `videos:read` key does not open this server.
 

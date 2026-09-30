@@ -70,6 +70,40 @@ describe('start media', () => {
     )
   })
 
+  it('passes the chosen shape, model, and quality', async () => {
+    vi.mocked(runPublisherImagePost).mockResolvedValue(NextResponse.json({
+      images: [{ id: IMAGE_ID, status: 'completed', image_url: 'https://cdn.example/image.png' }],
+    }))
+    vi.mocked(createServiceClient).mockResolvedValue({
+      from: () => makeChain({
+        data: {
+          id: IMAGE_ID,
+          status: 'completed',
+          publisher_id: PUBLISHER_ID,
+          image_url: 'https://cdn.example/image.png',
+          created_at: '2026-09-30T00:00:00Z',
+          error_message: null,
+        },
+        error: null,
+      }),
+    } as never)
+
+    await startImage(PUBLISHER_ID, {
+      prompt: 'a red paper boat',
+      model: 'gpt-image-2',
+      shape: '16:9',
+      quality: 'high',
+      count: 1,
+    })
+    const request = vi.mocked(runPublisherImagePost).mock.calls[0][0] as NextRequest
+    await expect(request.json()).resolves.toMatchObject({
+      model: 'gpt-image-2',
+      gpt_size: '16:9',
+      quality: 'high',
+      count: 1,
+    })
+  })
+
   it('returns the video id without a link', async () => {
     vi.mocked(runPublisherVideoPost).mockResolvedValue(NextResponse.json(
       { ids: [VIDEO_ID], status: 'pending' },

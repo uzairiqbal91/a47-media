@@ -1,8 +1,10 @@
+import { headers } from 'next/headers'
 import { readPublisherMediaJob } from '@/lib/api/v1/desk-reads'
 import { readPublisherGeneration } from '@/lib/api/v1/generation-status'
 import { readPublisherMediaLibrary } from '@/lib/api/v1/read-publisher-media-library'
 import { AI_VOICE_BUCKET } from '@/lib/ai/ai-voice-models'
 import type { MediaType } from '@/lib/media-library/types'
+import { getRequestHost } from '@/lib/net/request-host'
 import { createServiceClient } from '@/lib/supabase/server'
 import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
 
@@ -19,6 +21,7 @@ export const MCP_REPLY_GUIDE = [
   'If the text says "Not ready", say the file is still being made and do not invent a link.',
   'If the text says "Not found", say this account does not have that item.',
   'If the text says "No ready files", say that in one sentence.',
+  'If the text has a Check link, show that link so the person can open the job in the app.',
   'Do not paste the tool text as a code block.',
 ].join(' ')
 
@@ -44,6 +47,29 @@ function typeLabel(type: string): string {
       return 'Voice'
     default:
       return 'File'
+  }
+}
+
+const ITEM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+/** App page for this job. Opens the library with that item when the person is signed in. */
+export function libraryCheckUrl(headerStore: Headers, id: string): string | null {
+  if (!ITEM_ID.test(id)) return null
+  const host = getRequestHost(headerStore)
+  if (!host || host.includes(',') || /[\s\\/]/.test(host)) return null
+  const forwarded = headerStore.get('x-forwarded-proto')?.split(',')[0]?.trim()
+  const proto = forwarded === 'http' || forwarded === 'https'
+    ? forwarded
+    : host.startsWith('localhost') || host.startsWith('127.0.0.1') ? 'http' : 'https'
+  return `${proto}://${host}/dashboard/library?item=${id}`
+}
+
+export async function withCheckLink(text: string, id: string): Promise<string> {
+  try {
+    const url = libraryCheckUrl(await headers(), id)
+    return url ? `${text}\nCheck: ${url}` : text
+  } catch {
+    return text
   }
 }
 
@@ -120,8 +146,8 @@ export async function getGenerationLink(
   if (!url && input.kind === 'voice') {
     url = (await voiceStorageUrl(supabase, publisherId, input.id)) ?? ''
   }
-  if (!url) return LINK_NOT_READY
-  return formatFile(input.kind, input.id, await openable(url), true)
+  if (!url) return withCheckLink(LINK_NOT_READY, input.id)
+  return withCheckLink(formatFile(input.kind, input.id, await openable(url), true), input.id)
 }
 
 export async function getVideoJobLink(publisherId: string, id: string): Promise<string> {
@@ -133,6 +159,6 @@ export async function getVideoJobLink(publisherId: string, id: string): Promise<
   }
   if (result.data.publisher_id !== publisherId) return LINK_NOT_FOUND
   const url = result.data.video_url?.trim() ?? ''
-  if (!url) return LINK_NOT_READY
-  return formatFile('video', id, await openable(url), true)
+  if (!url) return withCheckLink(LINK_NOT_READY, id)
+  return withCheckLink(formatFile('video', id, await openable(url), true), id)
 }

@@ -3,12 +3,22 @@ import { NextRequest, NextResponse } from 'next/server'
 import { runPublisherAudioScenePost } from '@/app/api/audio-scenes/route'
 import { runPublisherImagePost } from '@/app/api/v1/ai-images/route'
 import { runPublisherVideoPost } from '@/app/api/v1/ai-videos/route'
-import { IMAGE_CREDITS_PER_IMAGE } from '@/lib/ai/ai-image-models'
+import { deterministicAutoImagePlan } from '@/lib/ai/ai-image-auto-plan'
+import {
+  IMAGE_CREDITS_PER_IMAGE,
+  VALID_GPT_QUALITIES,
+  VALID_GPT_SIZES,
+  VALID_MODELS,
+  isGptImageModelId,
+  maxBatchFor,
+  type ImageModelId,
+} from '@/lib/ai/ai-image-models'
+import { isSeedreamConfigured } from '@/lib/ai/seedream'
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { publicAudioScene, type AudioSceneRow } from '@/lib/ai/audio-scene-api'
 import { calculateAudioSceneCredits } from '@/lib/ai/audio-scene-model'
 import { createServiceClient } from '@/lib/supabase/server'
-import { getGenerationLink, LINK_NOT_FOUND, LINK_NOT_READY } from '@/lib/mcp/b2c-media-links'
+import { getGenerationLink, LINK_NOT_FOUND, LINK_NOT_READY, withCheckLink } from '@/lib/mcp/b2c-media-links'
 
 export const CANNOT_SPEND = 'This key can look up files but cannot spend credits.'
 
@@ -44,14 +54,89 @@ function errorText(body: Record<string, unknown> | null): string | null {
   return typeof error === 'string' && error.length > 0 ? error : null
 }
 
-export async function startImage(publisherId: string, prompt: string): Promise<string> {
-  const started = await runPublisherImagePost(requestFor({
-    prompt,
-    model: IMAGE_MODEL,
-    count: 1,
-    quality: 'low',
-    gpt_size: '1:1',
-  }), publisherId)
+export type ImageStart = {
+  prompt: string
+  model?: string
+  shape?: string
+  quality?: string
+  count?: number
+}
+
+function imageAvailability() {
+  const seedream = isSeedreamConfigured()
+  const gemini = Boolean(process.env.GEMINI_API_KEY)
+  const openrouter = Boolean(process.env.OPENROUTER_API_KEY)
+  return {
+    seedream,
+    'seedream-pro': seedream,
+    'gpt-image-2': openrouter,
+    'gpt-image-2.5-flare': openrouter,
+    'gpt-image-2.5-sunburst': openrouter,
+    'nano-banana-flash': gemini,
+    'nano-banana-pro': gemini,
+  }
+}
+
+function chosen(value: string | undefined): string | null {
+  const text = value?.trim()
+  if (!text || text === 'auto') return null
+  return text
+}
+
+function imageRequest(input: ImageStart): { error: string } | { body: Record<string, unknown> } {
+  const count = Math.min(4, Math.max(1, Math.floor(input.count ?? 1)))
+  const shape = chosen(input.shape)
+  const quality = chosen(input.quality)
+  const askedModel = chosen(input.model)
+  if (shape && !(VALID_GPT_SIZES as readonly string[]).includes(shape)) {
+    return { error: 'Shape must be Square (1:1), Portrait (9:16), Landscape (16:9), or Auto.' }
+  }
+  if (quality && !(VALID_GPT_QUALITIES as readonly string[]).includes(quality)) {
+    return { error: 'Quality must be Low, Medium, High, or Auto.' }
+  }
+  if (askedModel && !(VALID_MODELS as readonly string[]).includes(askedModel)) {
+    return { error: 'That model is not a choice. Use Auto or one of the listed models.' }
+  }
+
+  let model: ImageModelId = IMAGE_MODEL
+  let gptSize = shape ?? '1:1'
+  let gptQuality = quality ?? 'low'
+  if (!askedModel && input.model === 'auto') {
+    try {
+      const plan = deterministicAutoImagePlan(
+        { prompt: input.prompt, referenceImages: [], imageCount: count },
+        imageAvailability(),
+      )
+      model = plan.model
+      if (!shape && (VALID_GPT_SIZES as readonly string[]).includes(plan.aspectRatio)) gptSize = plan.aspectRatio
+      if (!quality && (VALID_GPT_QUALITIES as readonly string[]).includes(plan.quality)) gptQuality = plan.quality
+    } catch {
+      model = IMAGE_MODEL
+    }
+  } else if (askedModel) {
+    model = askedModel as ImageModelId
+  }
+
+  const usesAspect = isGptImageModelId(model) || model === 'nano-banana-pro' || model === 'nano-banana-flash'
+  const body: Record<string, unknown> = {
+    prompt: input.prompt,
+    model,
+    count: Math.min(count, maxBatchFor(model)),
+  }
+  if (usesAspect) {
+    body.gpt_size = shape ?? gptSize
+    if (isGptImageModelId(model)) body.quality = quality ?? gptQuality
+  } else {
+    body.size = '2K'
+  }
+  return { body }
+}
+
+export async function startImage(publisherId: string, promptOrInput: string | ImageStart): Promise<string> {
+  const input = typeof promptOrInput === 'string' ? { prompt: promptOrInput } : promptOrInput
+  const request = imageRequest(input)
+  if ('error' in request) return request.error
+  const started = await runPublisherImagePost(requestFor(request.body), publisherId)
   const { status, body } = await readResponse(started)
   if (status >= 400) return errorText(body) ?? 'The image did not start.'
   const images = Array.isArray(body?.images) ? body.images : []
@@ -86,7 +171,7 @@ export async function startVideo(publisherId: string, prompt: string): Promise<s
   const ids = Array.isArray(body?.ids) ? body.ids.filter((id): id is string => typeof id === 'string') : []
   const id = ids[0]
   if (!id) return 'The video did not start.'
-  return `Video started. This spent ${creditPhrase(credits)}.\n${LINK_NOT_READY}\nid: ${id}`
+  return withCheckLink(`Video started. This spent ${creditPhrase(credits)}.\n${LINK_NOT_READY}\nid: ${id}`, id)
 }
 
 export async function startSoundScene(publisherId: string, prompt: string): Promise<string> {
@@ -107,7 +192,7 @@ export async function startSoundScene(publisherId: string, prompt: string): Prom
   const generation = body?.generation
   const id = generation && typeof generation === 'object' ? (generation as { id?: unknown }).id : null
   if (typeof id !== 'string') return 'The sound scene did not start.'
-  return `Sound scene started. This spent ${creditPhrase(credits)}.\n${LINK_NOT_READY}\nid: ${id}`
+  return withCheckLink(`Sound scene started. This spent ${creditPhrase(credits)}.\n${LINK_NOT_READY}\nid: ${id}`, id)
 }
 
 export async function getSoundSceneLink(publisherId: string, id: string): Promise<string> {
@@ -120,7 +205,7 @@ export async function getSoundSceneLink(publisherId: string, id: string): Promis
   if (error) return LINK_NOT_FOUND
   if (!data || data.publisher_id !== publisherId) return LINK_NOT_FOUND
   const scene = await publicAudioScene(supabase, publisherId, data as AudioSceneRow)
-  if (scene.outputUrl) return `Sound scene ready\n${scene.outputUrl}\nid: ${id}`
-  if (scene.status === 'failed') return scene.errorMessage ?? LINK_NOT_READY
-  return `${LINK_NOT_READY}\nid: ${id}`
+  if (scene.outputUrl) return withCheckLink(`Sound scene ready\n${scene.outputUrl}\nid: ${id}`, id)
+  if (scene.status === 'failed') return withCheckLink(scene.errorMessage ?? LINK_NOT_READY, id)
+  return withCheckLink(`${LINK_NOT_READY}\nid: ${id}`, id)
 }

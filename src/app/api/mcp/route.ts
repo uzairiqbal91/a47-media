@@ -82,15 +82,21 @@ const handler = createMcpHandler(
       'start_image',
       {
         title: 'Start an image',
-        description: `Spend 1 credit and make one image for this account. The call waits until the file is ready. ${MCP_REPLY_GUIDE}`,
-        inputSchema: z.object({ prompt: z.string().trim().min(1).max(4000) }),
+        description: `Spend 1 credit and make one image for this account. Ask first, unless they already answered or said to just make it. Questions: what it shows; shape Square, Portrait, Landscape, or Auto; model Auto or a listed model; quality Low, Medium, High, or Auto; how many from 1 to 4. Pass auto when they choose Auto. The call waits until the file is ready. ${MCP_REPLY_GUIDE}`,
+        inputSchema: z.object({
+          prompt: z.string().trim().min(1).max(4000),
+          model: z.string().trim().min(1).max(40).optional(),
+          shape: z.string().trim().min(1).max(20).optional(),
+          quality: z.string().trim().min(1).max(20).optional(),
+          count: z.number().int().min(1).max(4).optional(),
+        }),
         annotations: { readOnlyHint: false },
       },
-      async ({ prompt }, ctx) => {
+      async ({ prompt, model, shape, quality, count }, ctx) => {
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return textResult(LINK_NOT_FOUND)
         if (!actor.canSpend) return textResult(CANNOT_SPEND)
-        return readText(startImage(actor.publisherId, prompt))
+        return readText(startImage(actor.publisherId, { prompt, model, shape, quality, count }))
       },
     )
 

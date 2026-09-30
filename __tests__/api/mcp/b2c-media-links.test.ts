@@ -11,6 +11,7 @@ import { MCP_PUBLIC_TOOLS } from '@/lib/mcp/public-tools'
 import {
   getGenerationLink,
   getVideoJobLink,
+  libraryCheckUrl,
   LINK_NONE,
   LINK_NOT_FOUND,
   LINK_NOT_READY,
@@ -565,6 +566,19 @@ describe('POST /api/mcp', () => {
     await expect(toolText(res)).resolves.toBe(
       `Ready files: 1\n\nImage\nhttps://example.com/image.png\nid: ${IMAGE_ID}`,
     )
+  })
+})
+
+describe('library check link', () => {
+  it('uses the host the request arrived on', () => {
+    expect(libraryCheckUrl(new Headers({ host: 'localhost:3000' }), JOB_ID)).toBe(
+      `http://localhost:3000/dashboard/library?item=${JOB_ID}`,
+    )
+    expect(libraryCheckUrl(new Headers({
+      host: 'stg.a47media.com',
+      'x-forwarded-proto': 'https',
+    }), JOB_ID)).toBe(`https://stg.a47media.com/dashboard/library?item=${JOB_ID}`)
+    expect(libraryCheckUrl(new Headers({ host: 'localhost:3000' }), 'not-an-id')).toBeNull()
   })
 })
 
