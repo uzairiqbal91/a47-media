@@ -90,6 +90,12 @@ export function higgsfieldSubmissionFromPublisherOptions(
     ? options.ratio!
     : '16:9'
   const duration = options.duration === -1 || !options.duration ? 5 : options.duration
+  if (options.resolution === '1080p') {
+    return {
+      submission: null,
+      error: 'Seedance 2.5 at 1080p is not available on this route. Choose 480p or 720p.',
+    }
+  }
   const resolution = options.resolution === '480p' ? '480p' : '720p'
   return buildSubmission(SEEDANCE_25, prompt, {
     aspect_ratio: ratio,

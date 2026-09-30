@@ -88,7 +88,11 @@ export const AI_VIDEO_MODELS = {
         default: 'adaptive',
       },
       duration: { label: 'Duration', type: 'range' as const, min: 4, max: 30, step: 1, default: 5, suffix: 's' },
-      resolution: { label: 'Resolution', type: 'pill-group' as const, choices: ['720p'] as const, default: '720p' },
+      // BytePlus model list for dreamina-seedance-2-5-260628: 480p, 720p, 1080p. No 4K.
+      // These pills are finished clips. Preview is still the separate 480p draft that can
+      // be promoted to the same take at 1080p. Default is 480p so the first generate
+      // holds the smaller credit amount (6 credits for 5s, not 10).
+      resolution: { label: 'Resolution', type: 'pill-group' as const, choices: ['480p', '720p', '1080p'] as const, default: '480p' },
       quantity: { label: 'Videos', type: 'range' as const, min: 1, max: 2, step: 1, default: 1, suffix: '' },
       generateAudio: {
         label: 'Output sound',

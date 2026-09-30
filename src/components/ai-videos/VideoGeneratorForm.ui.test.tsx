@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -183,9 +183,18 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     expect(screen.getByText('Resolution')).toBeInTheDocument()
     expect(screen.getByText('Quantity')).toBeInTheDocument()
     expect(screen.getByText('Output sound')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '720p' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('button', { name: 'Choose video model' })).toHaveTextContent('Seedance 2.5')
+    const resolution = screen.getByText('Resolution').parentElement!
+    expect(within(resolution).getByRole('button', { name: '480p' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(resolution).getByRole('button', { name: '720p' })).toHaveAttribute('aria-pressed', 'false')
+    expect(within(resolution).getByRole('button', { name: '1080p' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('button', { name: 'Generate 1 video · 6 credits' })).toBeDisabled()
+
+    await user.click(within(resolution).getByRole('button', { name: '720p' }))
     expect(screen.getByRole('button', { name: 'Generate 1 video · 10 credits' })).toBeDisabled()
+
+    await user.click(within(resolution).getByRole('button', { name: '1080p' }))
+    expect(screen.getByRole('button', { name: 'Generate 1 video · 31 credits' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Choose video model' })).toHaveTextContent('Seedance 2.5')
   })
 
   it('hides quantity when the selected model only supports one video', async () => {

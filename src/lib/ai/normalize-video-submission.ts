@@ -27,6 +27,7 @@ import {
 } from '@/lib/ai/ai-video-providers'
 import {
   calculateSeedance25ReservationCredits,
+  seedance25BillableResolution,
   type Seedance25InputTier,
 } from '@/lib/ai/seedance-2-5-pricing'
 import type { WanOptions } from '@/lib/ai/dashscope-video-provider'
@@ -337,7 +338,7 @@ export function normalizeVideoSubmission(
       billableDuration,
       seedance25Tier,
       context.pricingMode === 'auto_conservative' && seedance25Tier === 'with-reference-video' ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : referenceVideoDuration,
-      seedanceDraftPreview ? '480p' : '720p',
+      seedance25BillableResolution(resolution),
     )
     : calculateVideoCreditCost(model, billableDuration, resolution, holdSeconds)
   const estimateKind: NormalizedVideoSubmission['estimateKind'] = model === 'seedance-2-5'

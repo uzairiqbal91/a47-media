@@ -1365,8 +1365,8 @@ function VideoOptionFields({
               </select>
               {isSeedance25Resolution ? (
                 <span className="text-xs text-muted-foreground">
-                  480p runs as a draft (same as AI Videos Preview). 720p is a full paid Run. Convert
-                  this to 1080p keeps this exact take.
+                  480p runs as a draft (same as AI Videos Preview). 720p and 1080p are full paid
+                  Runs. Convert a finished draft to 1080p keeps that exact take.
                 </span>
               ) : null}
               {isSeedance25Resolution && promote1080 ? (

@@ -50,6 +50,23 @@ describe('normalizeVideoSubmission', () => {
     expect(result.value.providerOptions).not.toHaveProperty('draft')
   })
 
+  it('prices a finished Seedance 2.5 clip at the chosen resolution and does not mark it as a draft', () => {
+    for (const resolution of ['480p', '720p', '1080p'] as const) {
+      const result = normalize({
+        prompt: 'A bottle on a bathroom shelf',
+        model: 'seedance-2-5',
+        options: { duration: 5, resolution, quantity: 1, ratio: '9:16' },
+      })
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(result.value.resolution).toBe(resolution)
+      expect(result.value.seedanceDraftRole).toBeUndefined()
+      expect(result.value.perVideoCost).toBe(
+        calculateSeedance25ReservationCredits(5, 'without-reference-video', 0, resolution),
+      )
+    }
+  })
+
   it('defaults Seedance 2.5 draft preview quantity to 1 when omitted', () => {
     const result = normalizeVideoSubmission({
       prompt: 'A bottle on a bathroom shelf',
@@ -115,8 +132,9 @@ describe('normalizeVideoSubmission', () => {
 
     expect(result).toMatchObject({ ok: true })
     if (result.ok) {
+      expect(result.value.resolution).toBe('480p')
       expect(result.value.perVideoCost).toBe(
-        calculateSeedance25ReservationCredits(5, 'with-reference-video', referenceSeconds),
+        calculateSeedance25ReservationCredits(5, 'with-reference-video', referenceSeconds, '480p'),
       )
     }
   })
@@ -222,8 +240,8 @@ describe('normalizeVideoSubmission', () => {
     expect(normalize({ prompt: 'A scene', model: 'wan3.0-i2v', options: {} })).toEqual({
       ok: false, code: 'invalid_media', message: 'An image is required for Image-to-Video',
     })
-    expect(normalize({ prompt: 'A scene', model: 'seedance-2-5', options: { resolution: '1080p' } })).toEqual({
-      ok: false, code: 'invalid_resolution', message: 'Resolution must be one of: 720p',
+    expect(normalize({ prompt: 'A scene', model: 'seedance-2-5', options: { resolution: '4k' } })).toEqual({
+      ok: false, code: 'invalid_resolution', message: 'Resolution must be one of: 480p, 720p, 1080p',
     })
   })
 

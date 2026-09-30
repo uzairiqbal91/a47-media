@@ -665,7 +665,7 @@ describe('Power Studio canvas', () => {
     expect(within(inspector).getByLabelText('Aspect Ratio')).toBeInTheDocument()
     const resolution = within(inspector).getByLabelText('Resolution') as HTMLSelectElement
     expect(resolution).toHaveValue('480p')
-    expect([...resolution.options].map(o => o.value)).toEqual(['480p', '720p'])
+    expect([...resolution.options].map(o => o.value)).toEqual(['480p', '720p', '1080p'])
     expect(within(inspector).getByText(/480p runs as a draft/i)).toBeInTheDocument()
     expect(within(inspector).queryByRole('button', { name: 'Preview 480p' })).not.toBeInTheDocument()
     expect(within(inspector).getByRole('button', { name: 'Run Model' })).toBeInTheDocument()

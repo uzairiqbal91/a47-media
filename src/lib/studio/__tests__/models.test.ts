@@ -231,9 +231,9 @@ describe('Grok Imagine Video (ENG-834)', () => {
 
   it('sends text in the chosen shape, a start picture in its own shape, and references in the chosen shape', () => {
     const text = buildSubmission(GROK_VIDEO_15, 'waves', opts, none)
-    expect(text.submission).toEqual({ endpoint: 'xai/grok-imagine-video/v1.5/reference-to-video', body: { prompt: 'waves', duration: 5, resolution: '720p', aspect_ratio: '16:9' } })
+    expect(text.submission).toEqual({ endpoint: 'xai/grok-imagine-video/v1.5/reference-to-video', body: { prompt: 'waves', duration: 5, resolution: '480p', aspect_ratio: '16:9' } })
     const start = buildSubmission(GROK_VIDEO_15, 'waves', opts, { ...none, startUrl: 'https://x/s.jpg' })
-    expect(start.submission?.body).toEqual({ prompt: 'waves', duration: 5, resolution: '720p', image_url: 'https://x/s.jpg' })
+    expect(start.submission?.body).toEqual({ prompt: 'waves', duration: 5, resolution: '480p', image_url: 'https://x/s.jpg' })
     const refs = buildSubmission(GROK_VIDEO_15, 'waves', { ...opts, aspect_ratio: '9:16', resolution: '480p' }, { ...none, referenceUrls: ['https://x/1.jpg'] })
     expect(refs.submission?.body).toEqual({ prompt: 'waves', duration: 5, resolution: '480p', aspect_ratio: '9:16', image_urls: ['https://x/1.jpg'] })
   })
@@ -256,12 +256,13 @@ describe('Grok Imagine Video (ENG-834)', () => {
 
   it('prices by the second and resolution, a cent a reference picture, the sound free', () => {
     // Higgsfield's estimate, 2026-09-26: $0.40 (480p) and $0.70 (720p) for 5 s; $0.71 with one picture.
-    expect(previewUsd(GROK_VIDEO_15, { ...opts, resolution: '480p' }, [])).toBe(0.4)
-    expect(previewUsd(GROK_VIDEO_15, opts, [])).toBe(0.7)
-    expect(previewUsd(GROK_VIDEO_15, { ...opts, duration: 10 }, [])).toBe(1.4)
-    expect(previewUsd(GROK_VIDEO_15, opts, [{ assetId: 'a', role: 'reference' }, { assetId: 'b', role: 'reference' }], { referencePictures: 1 })).toBe(0.71)
+    // The composer opens on 480p, the cheaper rate.
+    expect(previewUsd(GROK_VIDEO_15, opts, [])).toBe(0.4)
+    expect(previewUsd(GROK_VIDEO_15, { ...opts, resolution: '720p' }, [])).toBe(0.7)
+    expect(previewUsd(GROK_VIDEO_15, { ...opts, resolution: '720p', duration: 10 }, [])).toBe(1.4)
+    expect(previewUsd(GROK_VIDEO_15, { ...opts, resolution: '720p' }, [{ assetId: 'a', role: 'reference' }, { assetId: 'b', role: 'reference' }], { referencePictures: 1 })).toBe(0.71)
     // A start picture costs the same cent ($0.71 with image_url in the estimate).
-    expect(previewUsd(GROK_VIDEO_15, opts, [{ assetId: 's', role: 'start' }])).toBe(0.71)
+    expect(previewUsd(GROK_VIDEO_15, { ...opts, resolution: '720p' }, [{ assetId: 's', role: 'start' }])).toBe(0.71)
   })
 
   it('takes the start picture’s shape, which the shape setting then does not change', () => {

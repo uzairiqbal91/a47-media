@@ -117,6 +117,15 @@ describe('higgsfieldSubmissionFromPublisherOptions', () => {
     })
   })
 
+  it('refuses 1080p because Higgsfield only accepts 480p and 720p', () => {
+    const built = higgsfieldSubmissionFromPublisherOptions('a walking cat', {
+      duration: 5,
+      resolution: '1080p',
+    })
+    expect(built.submission).toBeNull()
+    expect(built.error).toMatch(/1080p/)
+  })
+
   it('refuses a prompt Higgsfield will not accept', () => {
     const built = higgsfieldSubmissionFromPublisherOptions('x'.repeat(2001), { duration: 5, resolution: '720p' })
     expect(built.submission).toBeNull()

@@ -23,6 +23,16 @@ describe('estimateVideoRunCredits', () => {
     expect(estimate?.detail).toMatch(/Preview 480p|draft/i)
   })
 
+  it('prices Seedance 2.5 1080p with the 1080p reservation', () => {
+    const entry = findCatalogEntry('video-seedance-2-5')!
+    const data = createDataFromCatalogEntry(entry)
+    data.options = { ...data.options, resolution: '1080p', duration: 5 }
+    const estimate = estimateVideoRunCredits(data)
+    expect(estimate?.credits).toBe(calculateSeedance25ReservationCredits(5, 'without-reference-video', 0, '1080p'))
+    expect(estimate?.detail).toMatch(/1080p/)
+    expect(estimate?.detail).not.toMatch(/draft/i)
+  })
+
   it('prices Seedance 2.5 720p with the reservation path', () => {
     const entry = findCatalogEntry('video-seedance-2-5')!
     const data = createDataFromCatalogEntry(entry)

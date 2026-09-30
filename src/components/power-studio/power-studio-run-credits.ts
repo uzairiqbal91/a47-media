@@ -13,7 +13,7 @@ import {
   WAN3_REFERENCE_VIDEO_HOLD_SECONDS,
   type ModelId,
 } from '@/lib/ai/ai-video-models'
-import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
+import { calculateSeedance25ReservationCredits, seedance25BillableResolution } from '@/lib/ai/seedance-2-5-pricing'
 import { seedanceExtendCredits } from '@/lib/power-studio/video-extend'
 import type { PowerNodeData } from './power-studio-graph'
 import { isSeedance25DraftResolution } from './power-studio-run-video'
@@ -79,7 +79,7 @@ export function estimateVideoRunCredits(
   if (modelId === 'seedance-2-5' && data.options.extendTask === true) {
     const sourceSeconds = opts?.sourceSeconds
     if (typeof sourceSeconds !== 'number' || sourceSeconds <= 0) return null
-    const resolution = data.options.resolution === '720p' ? '720p' : '480p'
+    const resolution = seedance25BillableResolution(data.options.resolution)
     const credits = seedanceExtendCredits(durationSec, sourceSeconds, resolution) * quantity
     const clip = Math.round(sourceSeconds)
     return {
@@ -93,7 +93,7 @@ export function estimateVideoRunCredits(
     const draft = isSeedance25DraftResolution(data.options.resolution)
     const tier = hasWiredVideo ? 'with-reference-video' : 'without-reference-video'
     const referenceSeconds = hasWiredVideo ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : 0
-    const billableResolution = draft ? '480p' : '720p'
+    const billableResolution = seedance25BillableResolution(draft ? '480p' : data.options.resolution)
     const perVideo = calculateSeedance25ReservationCredits(
       durationSec,
       tier,
@@ -106,7 +106,7 @@ export function estimateVideoRunCredits(
       label: creditLabel(credits),
       detail: draft
         ? `Same as AI Videos Preview 480p — about ${creditLabel(credits)} held for ${quantity === 1 ? 'a draft look' : `${quantity} draft videos`}. Convert this to 1080p keeps this take.`
-        : `Same as AI Videos — about ${creditLabel(credits)} held for ${quantity === 1 ? '720p' : `${quantity}× 720p`} (unused credits refund after the job finishes when the provider reconciles).`,
+        : `Same as AI Videos — about ${creditLabel(credits)} held for ${quantity === 1 ? billableResolution : `${quantity}× ${billableResolution}`} (unused credits refund after the job finishes when the provider reconciles).`,
     }
   }
 

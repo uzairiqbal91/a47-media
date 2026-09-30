@@ -21,7 +21,7 @@ import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, typ
 import { FalKlingApiError, attachKlingExecutionMetadata, inspectFalMotionVideoDuration, submitFalKlingJob, useFalForNewKlingJobs, validateFalKlingImageAspectRatios } from '@/lib/ai/fal-kling-video-provider'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { reportProviderQuotaExhausted } from '@/lib/ops/report-provider-quota'
-import { calculateSeedance25ReservationCredits, SEEDANCE_25_PRICING_POLICY_VERSION } from '@/lib/ai/seedance-2-5-pricing'
+import { calculateSeedance25ReservationCredits, seedance25PolicyVersionForResolution } from '@/lib/ai/seedance-2-5-pricing'
 import { mergeAiVideoMetadata, type AiVideoMetadataRow } from '@/lib/ai/ai-video-metadata'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { normalizeVideoSubmission } from '@/lib/ai/normalize-video-submission'
@@ -807,7 +807,9 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
 
   // Power Studio Seedance 2.5 temporarily executes on Higgsfield. The registry provider stays
   // byteplus so AI Videos is unchanged; only this request's executionProvider flips.
+  // Higgsfield accepts 480p and 720p. 1080p stays on BytePlus.
   const useHiggsfield = powerStudioUsesHiggsfieldSeedance(raw.client_source, model)
+    && submission.resolution !== '1080p'
   let higgsfieldJob: { endpoint: string; body: Record<string, unknown> } | null = null
   if (useHiggsfield) {
     if (!isHiggsfieldConfigured()) {
@@ -1133,7 +1135,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     media_request_id: mediaRequest.id,
     ...(seedance25Tier && {
       billing_input_tier: seedance25Tier,
-      billing_policy_version: SEEDANCE_25_PRICING_POLICY_VERSION,
+      billing_policy_version: seedance25PolicyVersionForResolution(resolution),
       usage_reconciliation_status: 'pending',
     }),
     ...(submission.seedanceDraftRole === 'preview' && { seedance_draft_role: 'preview' }),

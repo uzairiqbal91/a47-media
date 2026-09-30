@@ -253,14 +253,14 @@ describe('POST /api/ai-videos model media validation', () => {
     expect(mockCreateServiceClient).not.toHaveBeenCalled()
   })
 
-  it.each(['480p', '1080p', '4k', 720])('rejects unsupported Seedance 2.5 resolution %j before credits', async (resolution) => {
+  it.each(['4k', 720])('rejects unsupported Seedance 2.5 resolution %j before credits', async (resolution) => {
     const response = await POST(request({
       model: 'seedance-2-5',
       options: { resolution },
     }))
 
     expect(response.status).toBe(400)
-    expect(await response.json()).toEqual({ error: 'Resolution must be one of: 720p' })
+    expect(await response.json()).toEqual({ error: 'Resolution must be one of: 480p, 720p, 1080p' })
     expect(mockCreateServiceClient).not.toHaveBeenCalled()
   })
 

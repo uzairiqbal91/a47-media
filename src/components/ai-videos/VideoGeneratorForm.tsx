@@ -39,7 +39,7 @@ import {
 import { WanI2vInputSection, type WanInputUploads } from './video-form/WanI2vInputSection'
 import { WanR2vInputSection } from './video-form/WanR2vInputSection'
 import { getWanR2vDurationBounds, parseWan27Media, type WanI2vMedia, type WanR2vMedia } from '@/lib/ai/wan-video-inputs'
-import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
+import { calculateSeedance25ReservationCredits, seedance25BillableResolution } from '@/lib/ai/seedance-2-5-pricing'
 import { classifySeedance25InputTier } from '@/lib/ai/ai-video-providers'
 
 interface VideoGeneratorFormProps {
@@ -1130,7 +1130,12 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     0,
   )
   const perVideoCost = seedance25Tier
-    ? calculateSeedance25ReservationCredits(estimateDurationSec, seedance25Tier, seedance25ReferenceSeconds)
+    ? calculateSeedance25ReservationCredits(
+      estimateDurationSec,
+      seedance25Tier,
+      seedance25ReferenceSeconds,
+      seedance25BillableResolution(resolution),
+    )
     : calculateVideoCreditCost(
         selectedModelId,
         estimateDurationSec,

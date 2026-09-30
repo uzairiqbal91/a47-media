@@ -28,10 +28,14 @@ export type ResolvedVideoRun = {
   draftPreview?: boolean
 }
 
-/** Canvas-only resolution choices for Seedance 2.5 (registry stays 720p; 480p is draftPreview). */
+/**
+ * Seedance 2.5 resolutions on the canvas. 480p stays a draft (Preview). 720p and 1080p
+ * are finished clips, same pills as AI Videos.
+ */
 export const SEEDANCE_25_CANVAS_RESOLUTIONS = [
   { value: '480p', label: '480p — draft' },
   { value: '720p', label: '720p' },
+  { value: '1080p', label: '1080p' },
 ] as const
 
 export function isSeedance25DraftResolution(resolution: unknown): boolean {
@@ -358,7 +362,8 @@ export function resolveVideoRunRequest(
     (opts?.draftPreview === true || isSeedance25DraftResolution(node.data.options.resolution))
 
   if (draftPreview) {
-    // API only accepts registry resolutions unless draftPreview is set; server then forces 480p.
+    // 480p on the canvas is a draft, not a finished 480p clip. The server forces 480p
+    // when draftPreview is set, and the stored options stay on a registry resolution.
     options.resolution = '720p'
   }
 
