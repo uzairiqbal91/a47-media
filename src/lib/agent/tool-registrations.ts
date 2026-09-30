@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { NO_PHOTO_SLIDE_CHOICES } from '@/lib/content/carousel-no-photo-slides'
 import { CONTENT_LANGUAGES } from '@/lib/i18n/content-languages'
 
 import { WIDEN_TOKENS } from '@/lib/ai/recency-window'
@@ -594,7 +595,7 @@ export function createAgentToolRegistry(
         + '- target_words / target_slides / target_seconds (optional) — numeric targets. For carousel counts use target_slides only; never use carousel_slide_count.\n'
         + '- end_card (optional, carousels only) — true when the last slide is the brand end card (logo, a follow / call-to-action question, no facts). Only for a "single card" the operator asked for in those words; a "one image" / "single image" ask is modality "image".\n'
         + '- photo_policy (optional, modality "carousel" only) — "real_photos" when the operator asks for real/actual photos rather than illustrations; "real_photos_with_people" when they also want the real people shown; "illustrations_only" when they ask for illustrations/drawings/artwork or say no real photos — then no photo is placed and every slide is illustrated. An explicit operator ask wins: never refuse it or call it impossible. A real-photos deck renders on the layered path, so it edits via the Canva/PPTX export rather than edit_carousel_image — say so if they ask for a targeted edit.\n'
-        + '- no_illustrations (optional, modality "carousel" only) — true when the operator says "no illustrations", "no AI images", "no drawings" or "real photos only" (pair it with photo_policy "real_photos" or "real_photos_with_people"). A slide with no real photo that passes the checks is then text-only, never a generated picture; tell the operator which slides those are (the result\'s carouselQa.safeSummary names them).\n'
+        + '- no_illustrations (optional, modality "carousel" only) — true when the operator says "no illustrations", "no AI images", "no drawings" or "real photos only" (pair it with photo_policy "real_photos" or "real_photos_with_people"). A slide with no real photo that passes the checks is then text-only, never a generated picture; tell the operator which slides those are (the result\'s carouselQa.safeSummary names them) and, when the result carries noPhotoSlides, ask them what they want for those slides as its ask says, then call resolve_no_photo_slides with their answer.\n'
         + '- slide_photos (optional, modality "carousel" only) — the attachment-manifest paths of photos the operator wants ON the slides (not as a style reference). The matcher places each on the slide it suits; the operator vouches for who is in them, so they are never refused for identity, and each such slide is marked for review. If the tool refuses a path, say which and ask them to attach it again — never retry without it.\n'
         + '- aspect_ratio (optional, modality "image" only) — OMIT unless the operator named a shape: "1:1" only for the word square, "9:16" only for story/vertical. Never infer one from the kind of picture.\n'
         + '- operator_copy (optional, modality "carousel" only) — when the operator wrote or pasted their own copy for the piece, paste it here VERBATIM (every line, line breaks included; never summarised or reworded). The slides are built from it; the research only checks its facts. When they asked for a storytelling / opinion / own-experience carousel from that copy (or chose an opinion reframe), the copy is all the piece needs: research its factual claims first if you can, then call this with operator_copy EVEN WHEN RESEARCH FOUND NOTHING — the server builds it from their draft, cites any sources research found, and flags each claim no source backs for their reviewer. Never stop or call it unsupported. operator_copy is their DRAFT of the post (40+ words or 3+ sentences), never their request; if they gave no draft, ask for it.\n'
@@ -707,6 +708,33 @@ export function createAgentToolRegistry(
       executionClass: 'async_effect', approval: 'never', availability: 'default',
       maxCredits: 1, timeoutMs: 30_000, retry: 'proven_pre_submit_only',
       operationKeys: ['edit_image'],
+    }),
+    register({
+      name: 'resolve_no_photo_slides',
+      label: 'Acting on your choice for the text-only slides',
+      // ENG-917 (Andre, 30 Sep, Option D) — the description IS the contract: two choices, both carried
+      // out here; the operator's own photos and a fresh photo search are not built, and never offered.
+      description:
+        'Act on the OPERATOR\'S answer about the text-only slides of a "no illustrations" carousel — the slides generate_full_pipeline\'s result lists under noPhotoSlides (no usable real photo passed the checks). Call it only after the operator chose; never choose for them. It acts on the named slides only; every other slide keeps its image and copy. '
+        + 'choice "artwork": those slides are repainted as artwork in the style set\'s own look (this overrides "no illustrations" for those slides only; the artwork never passes for a photo, and a named person gets no likeness) into a new render that is selected for review. Only the named slides are painted: no new photo search, and every other slide is kept as it is. It takes up to five minutes; say it is being painted, and report the result when it returns. '
+        + 'choice "text_only": nothing is re-rendered; their choice is recorded. '
+        + 'One answer per carousel is carried out at a time: a call made while an earlier artwork change is still running (or still being checked) is refused with a message saying so; tell the operator, and try again once it has finished. '
+        + 'The operator sending their own photos for those slides, or a new search for real photos, is NOT available: never offer or promise either.',
+      inputSchema: z.object({
+        content_output_id: id('The carousel content output ID (generate_full_pipeline\'s contentOutputId)'),
+        variant_id: workflowUuid('The render whose text-only slides these are (noPhotoSlides.variantId)'),
+        slides: z.array(z.number().int().min(1).max(20)).min(1).max(20).describe(
+          'The one-based slide numbers the operator chose for — only slides listed in noPhotoSlides.slides.',
+        ),
+        choice: z.enum(NO_PHOTO_SLIDE_CHOICES).describe(
+          '"artwork" (paint those slides as artwork in the set\'s look) or "text_only" (keep them text-only) — the operator\'s answer.',
+        ),
+      }),
+      executionClass: 'external_effect', approval: 'never', availability: 'default',
+      // The tool call's limit (five minutes, as the description says); the effect's lease is the
+      // carousel render lease (executor), which the repaint's painter window sits well inside.
+      maxCredits: 1, timeoutMs: 300_000, retry: 'proven_pre_submit_only',
+      operationKeys: ['resolve'],
     }),
     register({
       name: 'decompose_carousel_image',

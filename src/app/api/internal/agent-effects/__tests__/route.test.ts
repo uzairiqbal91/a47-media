@@ -558,6 +558,27 @@ describe('executeAgentEffectCommand', () => {
     )
   })
 
+  it('ENG-917 — the artwork repaint of resolve_no_photo_slides claims the carousel render lease; a text-only choice keeps the default', async () => {
+    const current = executorDeps({ handlers: { resolve_no_photo_slides: vi.fn() } })
+    const claim = current.effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>
+    claim.mockReset()
+    claim.mockRejectedValue(new Error('stop after observing claim input'))
+    const command = (choice: 'artwork' | 'text_only'): AgentEffectCommand => ({
+      version: AGENT_EFFECT_PROTOCOL_VERSION,
+      taskId: TASK_ID,
+      toolCallId: `no-photo-${choice}`,
+      toolName: 'resolve_no_photo_slides',
+      toolVersion: 1,
+      operationKey: 'resolve',
+      args: { content_output_id: 'output-1', variant_id: '00000000-0000-4000-8000-000000000001', slides: [2], choice },
+    })
+    await expect(executeAgentEffectCommand(command('artwork'), current.dependencies)).rejects.toMatchObject({ code: 'LEDGER_UNAVAILABLE' })
+    expect(claim).toHaveBeenLastCalledWith(expect.objectContaining({ toolName: 'resolve_no_photo_slides', leaseSeconds: RENDER_CAROUSEL_LEASE_SECONDS }))
+    claim.mockClear()
+    await expect(executeAgentEffectCommand(command('text_only'), current.dependencies)).rejects.toMatchObject({ code: 'LEDGER_UNAVAILABLE' })
+    expect(claim).toHaveBeenLastCalledWith(expect.not.objectContaining({ leaseSeconds: expect.anything() }))
+  })
+
   it.each([
     ['unsupported tool version', { ...researchCommand, toolVersion: 2 }],
     ['unsupported operation', { ...researchCommand, operationKey: 'not-registered' }],

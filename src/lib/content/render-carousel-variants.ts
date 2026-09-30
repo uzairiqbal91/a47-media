@@ -65,6 +65,8 @@ async function renderHtmlVariant(params: {
   workspaceId: string
   /** ENG-890 — the caller's deadline; the layered render starts no copy rewrite too close to it. */
   deadlineAt?: number
+  /** ENG-917 — no operator in chat (see `renderCarouselVariantsForRun`). */
+  unattended?: boolean
 }): Promise<{ result: Awaited<ReturnType<typeof renderHtmlCarouselForRun>>; variant: CarouselRenderVariant | null }> {
   let pending: CarouselRenderVariant | null = null
   try {
@@ -80,7 +82,7 @@ async function renderHtmlVariant(params: {
   }
   let result: Awaited<ReturnType<typeof renderHtmlCarouselForRun>>
   try {
-    result = await renderHtmlCarouselForRun(params.runId, params.client, params.workspaceId, { deadlineAt: params.deadlineAt })
+    result = await renderHtmlCarouselForRun(params.runId, params.client, params.workspaceId, { deadlineAt: params.deadlineAt, ...(params.unattended ? { unattended: true } : {}) })
   } catch (error) {
     // A renderer CRASH (e.g. Puppeteer's "Could not find Chrome" on 2026-08-13) previously left
     // the variant row frozen at 'rendering' forever — settle it as failed before rethrowing so
@@ -190,6 +192,12 @@ export async function renderCarouselVariantsForRun(params: {
   referenceMode?: CarouselAiReferenceMode
   /** ENG-616 — the caller's route deadline (epoch ms), when it knows it; sizes the AI slide plan. */
   deadlineAt?: number
+  /**
+   * ENG-917 — the run has no operator in chat (automation, the morning editorial): a "no
+   * illustrations" slide no real photo passed for is painted as artwork, with a review note naming
+   * it, since nobody can be asked. Absent (chat, the Render button): text-only, and the chat asks.
+   */
+  unattended?: boolean
 }): Promise<RenderCarouselVariantsResult> {
   const output = await loadOutput(params.client, params.runId)
   if (params.expectedWorkspaceId != null && output.workspaceId !== params.expectedWorkspaceId) {
@@ -244,6 +252,7 @@ export async function renderCarouselVariantsForRun(params: {
       contentOutputId: output.id,
       workspaceId: output.workspaceId,
       deadlineAt: params.deadlineAt,
+      ...(params.unattended ? { unattended: true } : {}),
     })
     if (html.variant) await autoSelect(html.variant.id, html.result)
   }
@@ -265,6 +274,7 @@ export async function renderCarouselVariantsForRun(params: {
           typographyMode: params.typographyMode,
           referenceMode: params.referenceMode,
           deadlineAt: params.deadlineAt,
+          ...(params.unattended ? { unattended: true } : {}),
         })
     if (ai.variant) await autoSelect(ai.variant.id, ai)
   }

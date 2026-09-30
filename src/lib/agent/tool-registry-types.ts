@@ -12,6 +12,8 @@ export const EXPECTED_AGENT_TOOLS = [
   'search_articles',
   'generate_full_pipeline',
   'edit_carousel_image',
+  // ENG-917 — the operator's answer about a "no illustrations" carousel's text-only slides.
+  'resolve_no_photo_slides',
   'decompose_carousel_image',
   'get_carousel_layer_decompositions',
   'get_workspace_status',

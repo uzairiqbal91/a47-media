@@ -282,6 +282,10 @@ async function startRender(
     client: supabase,
     expectedWorkspaceId: target.workspaceId,
     actorUserId,
+    // ENG-917 — a machine start has no operator in chat to ask: a "no illustrations" slide no real
+    // photo passed for is painted as artwork with a review note, as automation's are. Decided by
+    // this route, never by a request field.
+    unattended: true,
     imageModel,
     referenceMode,
     deadlineAt: Date.now() + maxDurationSeconds * 1_000,
@@ -316,6 +320,8 @@ async function startSlide(
 ): Promise<NextResponse> {
   const result = await renderHtmlCarouselForRun(target.runId, supabase, target.workspaceId, {
     deadlineAt: Date.now() + maxDurationSeconds * 1_000,
+    // ENG-917 — as `startRender`: no operator in chat, so artwork with a review note.
+    unattended: true,
   })
   if (result.qa && result.qaSnapshot) {
     await recordCarouselRenderEvent({

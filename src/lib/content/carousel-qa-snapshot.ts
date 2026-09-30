@@ -323,6 +323,27 @@ export function noRealPhotoTextOnlyNote(positions: readonly number[]): string | 
   return `No suitable real photo for ${list.label}, so ${list.count === 1 ? 'it is' : 'they are'} text-only (no illustrations, as asked).`
 }
 
+/**
+ * ENG-917 (Andre, 30 Sep) — a "no illustrations" slide no real photo passed for, painted as artwork in
+ * the style set's look anyway: on an UNATTENDED run (automation, the morning editorial — nobody in chat
+ * to ask), or because the operator chose artwork for that slide in chat. Both keep every artwork guard
+ * (never reads as a photo, a confirmed person gets no likeness).
+ */
+export const NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE = 'no_real_photo_artwork_unattended'
+export const NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE = 'no_real_photo_artwork_chosen'
+
+/** Who let a "no illustrations" slide be painted as artwork. */
+export type NoPhotoArtworkBy = 'unattended' | 'operator'
+
+/** ENG-917 — the review note naming the slides painted as artwork on a "no illustrations" deck. */
+export function noRealPhotoArtworkNote(positions: readonly number[], by: NoPhotoArtworkBy): string | undefined {
+  const list = slideListLabel(positions)
+  if (!list) return undefined
+  return by === 'unattended'
+    ? `No real photo passed for ${list.label}; painted as artwork in the set's style (no operator to ask).`
+    : `No real photo passed for ${list.label}; painted as artwork in the set's style, as the operator chose.`
+}
+
 /** "slide 2", "slides 2 and 3", "slides 1, 3 and 4" — undefined for none. */
 export function slideListLabel(positions: readonly number[]): { label: string; count: number } | undefined {
   const sorted = Array.from(new Set(positions)).sort((a, b) => a - b)
@@ -502,6 +523,12 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
     if (decision.asset_type === 'typographic_fallback' && decision.reason_code !== 'layout_has_no_picture') {
       reasons.push(textOnlyByRequest ? NO_REAL_PHOTO_TEXT_ONLY_CODE : 'typographic_fallback_used')
     }
+    // ENG-917 — a "no illustrations" slide given a picture anyway is a review note, by name.
+    if (Array.isArray(decision.reason_codes)) {
+      for (const code of [NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE]) {
+        if (decision.reason_codes.includes(code)) reasons.push(code)
+      }
+    }
     if (Array.isArray(decision.reason_codes)) {
       reasons.push(...decision.reason_codes.filter(
         (reason): reason is string => typeof reason === 'string' && ADVERSE_ASSET_REASON_CODES.has(reason),
@@ -622,6 +649,12 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
             noRealPhotoTextOnlyNote(slides
               .filter((slide) => slide.reasonCodes.includes(NO_REAL_PHOTO_TEXT_ONLY_CODE))
               .map((slide) => slide.position)),
+            noRealPhotoArtworkNote(slides
+              .filter((slide) => slide.reasonCodes.includes(NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE))
+              .map((slide) => slide.position), 'unattended'),
+            noRealPhotoArtworkNote(slides
+              .filter((slide) => slide.reasonCodes.includes(NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE))
+              .map((slide) => slide.position), 'operator'),
           ].filter(Boolean).join(' ') || undefined,
     ),
     paletteStatus,

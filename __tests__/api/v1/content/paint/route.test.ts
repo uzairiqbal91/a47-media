@@ -304,6 +304,8 @@ describe('POST /api/v1/content/:id/render', () => {
       imageModel: 'seedream',
       referenceMode: 'structured',
       typographyMode: 'adapt_brand_to_reference',
+      // ENG-917 — set by the route (a machine start has no operator to ask), never by the body.
+      unattended: true,
     }))
     expect(renderHtmlCarouselForRun).not.toHaveBeenCalled()
   })
@@ -422,7 +424,8 @@ describe('POST /api/v1/content/:id/render/slides', () => {
       slide_regen: { status: 'ready', variant_id: VARIANT_ID },
     })
     // ENG-890 review round 3, finding 9 — the retry hands the render its deadline.
-    expect(renderHtmlCarouselForRun).toHaveBeenCalledWith(RUN_ID, expect.anything(), WORKSPACE_ID, { deadlineAt: expect.any(Number) })
+    // ENG-917 — and a machine start is unattended: artwork for "no illustrations" slides with no photo.
+    expect(renderHtmlCarouselForRun).toHaveBeenCalledWith(RUN_ID, expect.anything(), WORKSPACE_ID, { deadlineAt: expect.any(Number), unattended: true })
     expect(renderCarouselVariantsForRun).not.toHaveBeenCalled()
   })
 
