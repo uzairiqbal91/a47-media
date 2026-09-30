@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import {
   calculateSeedance25ReservationCredits,

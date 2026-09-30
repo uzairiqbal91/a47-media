@@ -6,7 +6,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
-import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { BRAND_KIT_BUCKET, persistAsset } from '@/lib/ingest/mirror-images'
 import { scoreUploadedBrandAsset } from '@/lib/ingest/score-brand-asset'
 import { dropStyleReferences, restoreVisualIdentity, roleLabel, StyleReferenceConflictError } from '@/lib/ingest/style-reference-roles'
@@ -128,7 +128,8 @@ export async function GET(
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const actor = await resolveWorkspaceActor(workspaceId, user.id)
+  // Read-only GET: an external Mission Control viewer may look (ENG-914). The mutations below do not opt in.
+  const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, { allowViewer: true })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
   const { client } = actor // service client — authorization already done
 

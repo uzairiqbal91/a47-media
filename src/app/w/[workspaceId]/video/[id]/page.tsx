@@ -19,7 +19,8 @@ export default async function VideoAssemblyPage({
   // routes use), NOT the raw user RLS client. content_outputs_select_own is publisher_id=auth.uid()
   // with no is_staff arm, so a staff member routed here from the (service-role-rendered) feed would
   // 404 on their colleague's storyboard — the list-vs-detail access split the workspace rule forbids.
-  const actor = await resolveWorkspaceActor(workspaceId, user.id)
+  // Read-only: an external Mission Control viewer may look (ENG-914).
+  const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, { allowViewer: true })
   if (!actor.ok) notFound()
   const { client } = actor
 

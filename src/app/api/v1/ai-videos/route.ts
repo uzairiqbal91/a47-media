@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { forbidIfLimited } from '@/lib/workspace/mc-capabilities'
+import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 import { classifySeedance25InputTier, seedance2OptionsFromStored, submitSeedanceJob, submitSeedance2Job, withSeedanceRuntimeOptions } from '@/lib/ai/ai-video-providers'
 import { withConstraintTail, foldNegativeIntoPrompt } from '@/lib/ai/seedance-prompt-kit'
 import type { Seedance2Options, Seedance2Reference, Seedance2ReferenceRole } from '@/lib/ai/ai-video-providers'

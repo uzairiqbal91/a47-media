@@ -48,7 +48,8 @@ export async function GET(_request: NextRequest, { params }: Params) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const actor = await resolveWorkspaceActor(workspaceId, user.id)
+  // Read-only: an external Mission Control viewer may look (ENG-914).
+  const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, { allowViewer: true })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
   const { client, actorUserId, workspace } = actor
 

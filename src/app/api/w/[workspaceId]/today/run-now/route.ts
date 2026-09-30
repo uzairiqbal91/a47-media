@@ -12,7 +12,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
-import { assertCanGenerate } from '@/lib/workspace/mc-capabilities'
+import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 
 /**
  * POST /api/w/[workspaceId]/today/run-now — ENG-532. Plan today's card NOW.

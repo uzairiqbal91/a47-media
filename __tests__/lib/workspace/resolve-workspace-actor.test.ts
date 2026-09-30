@@ -145,16 +145,56 @@ describe('resolveWorkspaceActor', () => {
     if (result.ok) expect(result.via).toBe('allowlist')
   })
 
-  it('authorizes an allowlisted external as viewer on another workspace', async () => {
-    const mock = makeMockClient({
-      isStaff: false,
-      allowlisted: false,
-      email: 'client@example.com',
-      allowlistedWorkspaces: [{ workspace_id: '99999999-9999-9999-9999-999999999999' }],
+  // ENG-914 follow-up — deny by default. A viewer is an external Mission Control user looking at a
+  // workspace they are NOT allowlisted for. Nearly a hundred callers treat `ok: true` as permission
+  // to act, so the viewer arm only opens for a read-only caller that asks for it.
+  describe('external viewer (another workspace)', () => {
+    const viewerMock = () =>
+      makeMockClient({
+        isStaff: false,
+        allowlisted: false,
+        email: 'client@example.com',
+        allowlistedWorkspaces: [{ workspace_id: '99999999-9999-9999-9999-999999999999' }],
+      })
+
+    it('is refused by default', async () => {
+      const mock = viewerMock()
+      expect(await resolveWorkspaceActor(WORKSPACE_ID, OUTSIDER_ID, mock as never))
+        .toEqual({ ok: false, reason: 'not_authorized' })
     })
-    const result = await resolveWorkspaceActor(WORKSPACE_ID, OUTSIDER_ID, mock as never)
-    expect(result.ok).toBe(true)
-    if (result.ok) expect(result.via).toBe('viewer')
+
+    it('is refused with requireOnboarded (the side-effecting shape)', async () => {
+      const mock = viewerMock()
+      expect(await resolveWorkspaceActor(WORKSPACE_ID, OUTSIDER_ID, mock as never, { requireOnboarded: true }))
+        .toEqual({ ok: false, reason: 'not_authorized' })
+    })
+
+    it('is let through as viewer only when the caller passes allowViewer', async () => {
+      const mock = viewerMock()
+      const result = await resolveWorkspaceActor(WORKSPACE_ID, OUTSIDER_ID, mock as never, { allowViewer: true })
+      expect(result.ok).toBe(true)
+      if (result.ok) {
+        expect(result.via).toBe('viewer')
+        expect(result.actorUserId).toBe(OUTSIDER_ID)
+      }
+    })
+
+    it('allowViewer does not admit a non-external stranger', async () => {
+      const mock = makeMockClient({ isStaff: false, allowlistedWorkspaces: [] })
+      expect(await resolveWorkspaceActor(WORKSPACE_ID, OUTSIDER_ID, mock as never, { allowViewer: true }))
+        .toEqual({ ok: false, reason: 'not_authorized' })
+    })
+
+    it.each([
+      ['owner', CREATOR_ID, { isStaff: false }],
+      ['staff', OTHER_STAFF_ID, { isStaff: true }],
+      ['allowlist', OUTSIDER_ID, { isStaff: false, allowlisted: true, allowlistedWorkspaces: [{ workspace_id: WORKSPACE_ID }] }],
+    ] as Array<[string, string, MockOpts]>)('allowViewer leaves the %s arm unchanged', async (via, actor, opts) => {
+      const withOpt = await resolveWorkspaceActor(WORKSPACE_ID, actor, makeMockClient(opts) as never, { allowViewer: true })
+      const without = await resolveWorkspaceActor(WORKSPACE_ID, actor, makeMockClient(opts) as never)
+      expect(withOpt.ok && withOpt.via).toBe(via)
+      expect(without.ok && without.via).toBe(via)
+    })
   })
 
   it('rejects an archived workspace for creator and staff alike', async () => {

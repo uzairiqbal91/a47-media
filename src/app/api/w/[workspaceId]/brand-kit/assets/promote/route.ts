@@ -5,7 +5,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
-import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import {
   resolveWorkspaceReference,
   TRANSIENT_ATTACHMENT_BUCKET,

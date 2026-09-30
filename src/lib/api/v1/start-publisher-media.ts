@@ -24,7 +24,7 @@ import {
   startPublisherVoiceInputSchema,
 } from '@/lib/api/v1/publisher-media-start-schemas'
 import { createServiceClient } from '@/lib/supabase/server'
-import { forbidIfLimited } from '@/lib/workspace/mc-capabilities'
+import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 
 type ServiceClient = Awaited<ReturnType<typeof createServiceClient>>
 

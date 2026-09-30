@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse, after } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
-import { assertCanReview } from '@/lib/workspace/mc-capabilities'
+import { assertCanReview } from '@/lib/workspace/mc-capability-gates'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { recordRejectionLearning } from '@/lib/learning/record-rejection'
 import {

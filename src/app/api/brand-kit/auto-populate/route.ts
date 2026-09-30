@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { forbidIfLimited } from '@/lib/workspace/mc-capabilities'
+import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 import { resolvePersonalBrandKit, getOrCreatePersonalBrandKitId } from '@/lib/brand/personal-brand-kit'
 import type { BrandColors } from '@/types/brand-kit'
 import { DEFAULT_BRAND_COLORS } from '@/types/brand-kit'

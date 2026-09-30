@@ -3,7 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { callOpenRouter } from '@/lib/ai'
 import { factDiff } from '@/lib/content/fact-diff'
-import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 
 export const maxDuration = 60
 

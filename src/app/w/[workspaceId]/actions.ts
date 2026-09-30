@@ -13,7 +13,7 @@
 
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
-import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import {
   TRANSIENT_ATTACHMENT_BUCKET,
   transientAttachmentPath,

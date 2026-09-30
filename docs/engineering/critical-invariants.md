@@ -20,7 +20,7 @@ Code, database schemas, and tests remain authoritative. Do not add a rule here w
 
 ## Authorization and publishing
 
-- Workspace access uses one predicate: `created_by = actor OR is_staff(actor)`, resolved by `resolveWorkspaceActor()`. Side-effecting tools re-verify the actor and never act as the service identity.
+- Workspace access uses one predicate: `created_by = actor OR is_staff(actor)`, resolved by `resolveWorkspaceActor()`. Side-effecting tools re-verify the actor and never act as the service identity. An external Mission Control user looking at a workspace they are not allowlisted for (`via: 'viewer'`) is refused unless the caller passes `{ allowViewer: true }`; only read-only GET handlers and read-only pages may pass it, never a mutation, server action, agent turn, effect executor, automation, publish or paid call.
 - Client-section `SECURITY DEFINER` RPCs must revoke access from `authenticated` and `PUBLIC`, then grant only `service_role`.
 - Every publish surface must call `blockedByApprovalGate` using server-owned `output.client_workspace_id`, never a request field.
 - An article's cover and in-body pictures are made AFTER it is saved, by `articlePicturesWorkflow` (ENG-859), and tracked on `content_outputs.hero_image` (`status: 'generating'`, then `body_images: 'pending'`). The approval hash binds `hero_image` and the body, so every approval and publish surface (review route, agent `review_content`, v1 review and publish eligibility, compliance submit and approve, `publishContentOutputHeadless`, the content-feed publish route) refuses while `articlePicturesPending` is true; a new surface must ask it too. A `failed` cover is finished, not pending. `/api/cron/article-pictures-sweep` fails a job that stopped moving, so pending always ends.

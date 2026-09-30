@@ -15,7 +15,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
-import { assertCanGenerate } from '@/lib/workspace/mc-capabilities'
+import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 
 export const maxDuration = 300
 export const dynamic = 'force-dynamic'

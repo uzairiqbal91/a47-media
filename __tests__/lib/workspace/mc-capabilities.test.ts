@@ -1,14 +1,16 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
-  assertCanGenerate,
-  assertCanReview,
   canReviewWorkspace,
   canUserGenerate,
-  forbidIfExternal,
-  forbidIfLimited,
   getMcCapabilities,
   type McCapabilities,
 } from '@/lib/workspace/mc-capabilities'
+import {
+  assertCanGenerate,
+  assertCanReview,
+  forbidIfExternal,
+  forbidIfLimited,
+} from '@/lib/workspace/mc-capability-gates'
 
 const USER = 'user-1'
 const OWN = 'workspace-own'

@@ -6,7 +6,7 @@ import { createApprovalStore } from '@/lib/agent/durable/approval-store'
 import { resumeTaskAfterInput } from '@/lib/agent/durable/waits'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
-import { assertCanGenerate } from '@/lib/workspace/mc-capabilities'
+import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'

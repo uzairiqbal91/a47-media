@@ -27,7 +27,8 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
   // Workspace authorization: created_by === actor OR is_staff — the canonical owner-OR-staff gate the
   // sibling status/scene/reorder routes use. Reading via the service-role `client` it returns also
   // fixes the false-404 a non-owner staffer hit here under plain user-JWT RLS.
-  const actor = await resolveWorkspaceActor(workspaceId, user.id)
+  // Read-only: an external Mission Control viewer may look (ENG-914).
+  const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, { allowViewer: true })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
   const { client } = actor
 

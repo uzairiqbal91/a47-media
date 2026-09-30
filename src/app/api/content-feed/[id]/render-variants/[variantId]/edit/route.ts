@@ -8,7 +8,7 @@ import {
 import { listCarouselSeedreamImageEdits, queueCarouselSeedreamImageEdit } from '@/lib/ai/seedream-image-edit-jobs'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
-import { assertCanGenerate } from '@/lib/workspace/mc-capabilities'
+import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 
 export const maxDuration = 300
 

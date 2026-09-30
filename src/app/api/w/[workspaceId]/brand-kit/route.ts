@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
-import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import type { BrandKitUpdateRequest, BrandColors } from '@/types/brand-kit'
 import { DEFAULT_BRAND_COLORS, MAX_TEMPLATES, MAX_GUIDELINES_LENGTH } from '@/types/brand-kit'
 import {
@@ -32,7 +32,8 @@ export async function GET(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const actor = await resolveWorkspaceActor(workspaceId, user.id)
+    // Read-only GET: an external Mission Control viewer may look (ENG-914). The mutations below do not opt in.
+    const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, { allowViewer: true })
     if (!actor.ok) return workspaceActorErrorResponse(actor)
     const { client } = actor
 

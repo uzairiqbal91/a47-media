@@ -12,6 +12,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 const getUserMock = vi.fn()
 vi.mock('@/lib/supabase/server', () => ({
   createClient: async () => ({ auth: { getUser: getUserMock } }),
+  // ENG-912 external gates (forbidIfExternal / assertCanGenerate) ask for a service client. A bare
+  // stub has no `rpc`, so getMcCapabilities reports kind 'none': a regular creator, not external.
+  createServiceClient: async () => ({}),
 }))
 vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
   const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()
@@ -179,7 +182,8 @@ describe('GET /today', () => {
     expect(res.status).toBe(200)
     // The O6 gate's own contract: "a workspace that has not gone live must not be DRIVEN … Read
     // surfaces are NOT gated."
-    expect(vi.mocked(resolveWorkspaceActor).mock.calls[0][3]).toBeUndefined()
+    // ENG-914: the read opts viewers in, and still does not fold the onboarding gate.
+    expect(vi.mocked(resolveWorkspaceActor).mock.calls[0][3]).toEqual({ allowViewer: true })
   })
 
   it('passes a valid ?date= through to the loader', async () => {

@@ -54,7 +54,7 @@ import { confirmPlan } from '@/lib/editorial/plan-store'
 import { getRoutineForWorkspace } from '@/lib/editorial/routine-store'
 import { notifyRoutine } from '@/lib/editorial/notify'
 import { todayHref } from '@/components/workspace/today/today-date-param'
-import { assertCanGenerate } from '@/lib/workspace/mc-capabilities'
+import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'

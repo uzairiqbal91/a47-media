@@ -10,7 +10,7 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', async (importOriginal) => ({
 }))
 
 import { createServiceClient } from '@/lib/supabase/server'
-import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
 
 const USER = 'user-1'
@@ -67,6 +67,53 @@ describe('authorizeAutomationById (client-scoped)', () => {
     expect(res.ok).toBe(false)
     if (res.ok) return
     expect(res.response.status).toBe(403)
+  })
+
+  // ENG-914 follow-up — run-now, toggle, rename and delete all come through here. An external
+  // Mission Control user looking at a workspace they are not allowlisted for must be refused, so this
+  // runs the REAL resolver (no allowViewer) against a service client that says exactly that.
+  it('an external viewer of another workspace is refused like any stranger', async () => {
+    const actual = await vi.importActual<typeof import('@/lib/workspace/resolve-workspace-actor')>(
+      '@/lib/workspace/resolve-workspace-actor',
+    )
+    vi.mocked(resolveWorkspaceActor).mockImplementation(actual.resolveWorkspaceActor)
+    vi.mocked(workspaceActorErrorResponse).mockImplementation(actual.workspaceActorErrorResponse)
+    const workspaceRow = {
+      id: WS, workspace_kind: 'standard', name: 'Client', slug: 'client', created_by: OWNER,
+      lens_id: null, brand_kit_id: null, agent_config: null, archived_at: null,
+      onboarding_status: 'onboarded', content_language: null, content_languages: null,
+    }
+    const svc = {
+      from: (table: string) => ({
+        select: () => ({
+          eq: () => ({
+            single: async () => ({
+              data: table === 'automations'
+                ? { id: 'a1', publisher_id: OWNER, client_workspace_id: WS }
+                : workspaceRow,
+              error: null,
+            }),
+            is: () => ({ single: async () => ({ data: workspaceRow, error: null }) }),
+          }),
+        }),
+      }),
+      rpc: vi.fn(async (fn: string) => {
+        if (fn === 'is_staff') return { data: false, error: null }
+        if (fn === 'is_workspace_allowlisted') return { data: false, error: null }
+        if (fn === 'get_allowlisted_workspaces') return { data: [{ workspace_id: 'other-ws' }], error: null }
+        return { data: null, error: null }
+      }),
+      auth: { admin: { getUserById: async () => ({ data: { user: { email: 'client@example.com' } }, error: null }) } },
+    }
+    vi.mocked(createServiceClient).mockResolvedValue(svc as never)
+
+    for (const opts of [undefined, { requireOnboarded: true }]) {
+      const res = await authorizeAutomationById('a1', USER, opts)
+      expect(res.ok).toBe(false)
+      if (res.ok) return
+      expect(res.response.status).toBe(403)
+      expect(await res.response.json()).toEqual({ error: 'Workspace not found or access denied' })
+    }
   })
 
   it('legacy null-workspace row: the creator may access it', async () => {

@@ -5,7 +5,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
-import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import {
   createReferenceSet,
   defaultUploadSetName,
@@ -51,7 +51,7 @@ type Actor = { client: SupabaseClient; workspaceId: string }
 
 async function authorise(
   params: Promise<{ workspaceId: string }>,
-  write = false,
+  readOnly = false,
 ): Promise<{ ok: true; actor: Actor } | { ok: false; response: Response }> {
   const { workspaceId } = await params
   const supabase = await createClient()
@@ -59,9 +59,13 @@ async function authorise(
     data: { user },
   } = await supabase.auth.getUser()
   if (!user) return { ok: false, response: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
-  const actor = await resolveWorkspaceActor(workspaceId, user.id)
+  // Only the read path (GET passes `readOnly = true`) lets an external Mission Control viewer look
+  // (ENG-914). The default is a write: a new caller that forgets the argument is denied, never admitted.
+  const actor = readOnly
+    ? await resolveWorkspaceActor(workspaceId, user.id, undefined, { allowViewer: true })
+    : await resolveWorkspaceActor(workspaceId, user.id)
   if (!actor.ok) return { ok: false, response: workspaceActorErrorResponse(actor) }
-  if (write) {
+  if (!readOnly) {
     const capabilityDenial = await forbidIfExternal(actor.client, user.id)
     if (capabilityDenial) return { ok: false, response: capabilityDenial }
   }
@@ -89,7 +93,7 @@ export async function GET(
   _request: NextRequest,
   { params }: { params: Promise<{ workspaceId: string }> },
 ) {
-  const auth = await authorise(params)
+  const auth = await authorise(params, true)
   if (!auth.ok) return auth.response
   try {
     const sets = await loadReferenceSets(auth.actor.client, auth.actor.workspaceId)
@@ -103,7 +107,7 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ workspaceId: string }> },
 ) {
-  const auth = await authorise(params, true)
+  const auth = await authorise(params)
   if (!auth.ok) return auth.response
   const { client, workspaceId } = auth.actor
   const body = (await request.json().catch(() => ({}))) as Record<string, unknown>
@@ -168,7 +172,7 @@ export async function PATCH(
   request: NextRequest,
   { params }: { params: Promise<{ workspaceId: string }> },
 ) {
-  const auth = await authorise(params, true)
+  const auth = await authorise(params)
   if (!auth.ok) return auth.response
   const { client, workspaceId } = auth.actor
   const body = (await request.json().catch(() => ({}))) as Record<string, unknown>
@@ -239,7 +243,7 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ workspaceId: string }> },
 ) {
-  const auth = await authorise(params, true)
+  const auth = await authorise(params)
   if (!auth.ok) return auth.response
   const body = (await request.json().catch(() => ({}))) as Record<string, unknown>
   if (!isUuid(body.set_id)) return NextResponse.json({ error: 'set_id is required' }, { status: 400 })

@@ -7,7 +7,7 @@ import { isMissingArticleRequirementsColumn } from '@/lib/content/article-requir
 import { isMissingWritingRuleColumn } from '@/lib/content/writing-rule-flag'
 import { guidelineVerdictAfterBodyChange } from '@/lib/content/guideline-verdict'
 import { onContentEdited } from '@/lib/compliance/gate'
-import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 
 export const maxDuration = 30
 

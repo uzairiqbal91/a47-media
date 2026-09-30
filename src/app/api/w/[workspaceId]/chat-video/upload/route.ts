@@ -37,7 +37,7 @@ import {
 } from '@/lib/workspace/workspace-references'
 import { chatVideoExtension, MAX_CHAT_VIDEO_BYTES, uploadFailureMessage } from '@/lib/agent/chat-attachments'
 import { WORKSPACE_LOCKED_REFUSAL } from '@/lib/clients/onboarding-copy'
-import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'

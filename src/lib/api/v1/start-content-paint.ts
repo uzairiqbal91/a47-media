@@ -42,7 +42,7 @@ import {
   resolveWorkspaceActor,
   type WorkspaceActorResult,
 } from '@/lib/workspace/resolve-workspace-actor'
-import { forbidIfLimited } from '@/lib/workspace/mc-capabilities'
+import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 
 type ServiceClient = Awaited<ReturnType<typeof createServiceClient>>
 

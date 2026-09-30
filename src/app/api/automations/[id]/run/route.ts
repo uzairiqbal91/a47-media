@@ -15,7 +15,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
 import { runWorkspaceAgentTurn } from '@/lib/automation/agent-runner'
 import { notifyAutomationOutcome } from '@/lib/automation/notify'
-import { assertCanGenerate } from '@/lib/workspace/mc-capabilities'
+import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 
 export const maxDuration = 300
 

@@ -6,7 +6,7 @@ import {
   setWorkspaceConnectContext,
 } from '@/lib/social/workspace-connect-context'
 import { VALID_SOCIAL_PLATFORMS } from '@/lib/social/posting-registry'
-import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 
 /**
  * POST /api/social/connect

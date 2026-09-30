@@ -134,7 +134,8 @@ export async function GET(req: NextRequest) {
 
   // The same authorization boundary the feed itself uses: the query below runs on the actor's
   // service-role client, so this call IS the check, not a formality.
-  const actor = await resolveWorkspaceActor(workspaceId, user.id)
+  // Read-only: an external Mission Control viewer may look (ENG-914).
+  const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, { allowViewer: true })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
 
   // BELOW the actor check. Answering `200 {"ready":{}}` for a workspace the caller has no rights on

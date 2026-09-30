@@ -42,7 +42,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
-import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import { recordEvent, transitionItemExecution } from '@/lib/editorial/plan-store'
 import { withdrawApprovalFromPlan } from '@/lib/editorial/sweep/approve-from-plan'

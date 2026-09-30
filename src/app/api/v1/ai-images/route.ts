@@ -53,7 +53,7 @@ import {
 import { isOwnAiImageReferenceUrl } from '@/lib/ai/upload-url-guard'
 import { previewPngBuffer } from '@/lib/ops/preview-media-fixtures'
 import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
-import { forbidIfLimited } from '@/lib/workspace/mc-capabilities'
+import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 
 const AutoImagePlanSchema = z.object({
   version: z.literal(1),

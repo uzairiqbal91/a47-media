@@ -51,7 +51,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
-import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import { getRoutineForWorkspace, setRoutineStatus } from '@/lib/editorial/routine-store'
 import {

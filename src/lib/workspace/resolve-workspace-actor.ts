@@ -7,9 +7,17 @@ import { getMcCapabilities } from './mc-capabilities'
 /**
  * Resolves the human acting on a workspace, and whether they may.
  *
- * Authorization is `created_by = actor OR is_staff(actor) OR is_workspace_allowlisted(actor_email, workspaceId)`
- * OR (ENG-885) an allowlisted external viewing any other Mission Control workspace as `viewer`.
- * Viewer is read-only: approve/reject still requires the allowlist (`assertCanReview`).
+ * Authorization is `created_by = actor OR is_staff(actor) OR is_workspace_allowlisted(actor_email, workspaceId)`.
+ *
+ * ─── Viewers are refused unless the caller opts in (ENG-914 follow-up) ───
+ *
+ * An allowlisted external user may LOOK at any other Mission Control workspace (`via: 'viewer'`),
+ * but may not act there. Nearly a hundred callers treat `ok: true` as permission to act, so the
+ * viewer arm is deny-by-default: it resolves to `not_authorized` unless the caller passes
+ * `{ allowViewer: true }`. Only handlers with no side effects (GET routes, pages that only read)
+ * may pass it. Never pass it from a mutation, a server action, the agent effect executor, an agent
+ * turn, an automation, a publish, or anything that spends money. The return type only includes
+ * `'viewer'` for callers that opted in, so a new mutating caller cannot see a viewer by accident.
  *
  * ─── Why this exists ───
  *
@@ -32,7 +40,7 @@ import { getMcCapabilities } from './mc-capabilities'
  * mid-turn must take effect at the next call, not the next task.
  */
 
-export interface WorkspaceActorSession {
+export interface WorkspaceActorSession<Via extends WorkspaceViewerVia = WorkspaceActorVia> {
   /** The verified workspace record. */
   workspace: WorkspaceActorRow
   /** The Supabase service client (RLS bypassed — authorization already verified). */
@@ -41,12 +49,19 @@ export interface WorkspaceActorSession {
   workspaceId: string
   /** The human this work executes as — never the workspace creator by default. */
   actorUserId: string
-  /** Which arm of the predicate authorized this actor. */
-  via: 'owner' | 'staff' | 'allowlist' | 'viewer'
+  /** Which arm of the predicate authorized this actor. `'viewer'` only reaches callers that passed
+   *  `{ allowViewer: true }` — see {@link WorkspaceViewerActorResult}. */
+  via: Via
 }
 
-export type WorkspaceActorResult =
-  | ({ ok: true } & WorkspaceActorSession)
+/** The arms that may act on a workspace. */
+export type WorkspaceActorVia = 'owner' | 'staff' | 'allowlist'
+
+/** An external user looking at a workspace they are not allowlisted for. Read-only. */
+export type WorkspaceViewerVia = WorkspaceActorVia | 'viewer'
+
+export type WorkspaceActorResult<Via extends WorkspaceViewerVia = WorkspaceActorVia> =
+  | ({ ok: true } & WorkspaceActorSession<Via>)
   | { ok: false; reason: 'not_authorized' }
   | { ok: false; reason: 'workspace_not_found' }
   | { ok: false; reason: 'infra_error'; error: string }
@@ -55,12 +70,23 @@ export type WorkspaceActorResult =
   // emit the same 403 the standalone {@link requireOnboarded} does.
   | { ok: false; reason: 'not_onboarded'; workspace: WorkspaceActorRow }
 
+/** What a read-only caller that passed `{ allowViewer: true }` gets back. */
+export type WorkspaceViewerActorResult = WorkspaceActorResult<WorkspaceViewerVia>
+
 /** Options for {@link resolveWorkspaceActor}. */
 export interface ResolveWorkspaceActorOptions {
   /** Fold the O6 onboarding gate into the resolve so a side-effecting route can't forget it (#361).
    *  When true, an authorized actor on a not-yet-onboarded workspace resolves to
    *  `{ ok: false, reason: 'not_onboarded' }` — defense-in-depth over the opt-in standalone call. */
   requireOnboarded?: boolean
+  /** Let an external Mission Control user who is not allowlisted for this workspace through as
+   *  `via: 'viewer'`. Default: refused as `not_authorized`. READ-ONLY callers only (see the header). */
+  allowViewer?: false
+}
+
+/** Options for a read-only caller that lets viewers through. */
+export interface ResolveWorkspaceViewerOptions extends Omit<ResolveWorkspaceActorOptions, 'allowViewer'> {
+  allowViewer: true
 }
 
 export interface WorkspaceActorRow {
@@ -89,7 +115,9 @@ const WORKSPACE_COLUMNS =
 /**
  * @returns
  *   - `{ ok: true, ... }` — actor is the creator, is staff, or is allowlisted for this workspace
- *   - `{ ok: false, reason: 'not_authorized' }` — none of the above
+ *   - `{ ok: true, via: 'viewer' }` — ONLY with `{ allowViewer: true }`: an external Mission Control
+ *     user looking at a workspace they are not allowlisted for (read-only)
+ *   - `{ ok: false, reason: 'not_authorized' }` — none of the above (including a viewer, by default)
  *   - `{ ok: false, reason: 'workspace_not_found' }` — missing or archived
  *   - `{ ok: false, reason: 'infra_error', error }` — the lookup or RPC failed
  *
@@ -100,9 +128,21 @@ const WORKSPACE_COLUMNS =
 export async function resolveWorkspaceActor(
   workspaceId: string,
   actorUserId: string,
+  injectedClient: SupabaseClient | undefined,
+  options: ResolveWorkspaceViewerOptions,
+): Promise<WorkspaceViewerActorResult>
+export async function resolveWorkspaceActor(
+  workspaceId: string,
+  actorUserId: string,
   injectedClient?: SupabaseClient,
   options?: ResolveWorkspaceActorOptions,
-): Promise<WorkspaceActorResult> {
+): Promise<WorkspaceActorResult>
+export async function resolveWorkspaceActor(
+  workspaceId: string,
+  actorUserId: string,
+  injectedClient?: SupabaseClient,
+  options?: ResolveWorkspaceActorOptions | ResolveWorkspaceViewerOptions,
+): Promise<WorkspaceViewerActorResult> {
   const client = injectedClient ?? (await createServiceClient())
 
   const { data: workspace, error } = await client
@@ -136,7 +176,7 @@ export async function resolveWorkspaceActor(
 
   // Owner path first: it needs no RPC, and it is the common case for the
   // self-serve workspaces auto-created at signup.
-  let via: 'owner' | 'staff' | 'allowlist' | 'viewer'
+  let via: WorkspaceViewerVia
   if (row.created_by === actorUserId) {
     via = 'owner'
   } else {
@@ -174,6 +214,10 @@ export async function resolveWorkspaceActor(
         via = 'allowlist'
       } else {
         // An external user may *look* at any other Mission Control workspace, but cannot act there.
+        // Deny by default: only a read-only caller that opted in sees a viewer at all.
+        if (options?.allowViewer !== true) {
+          return { ok: false, reason: 'not_authorized' }
+        }
         const capabilities = await getMcCapabilities(client, actorUserId)
         if (capabilities.kind !== 'external') {
           return { ok: false, reason: 'not_authorized' }
@@ -245,7 +289,7 @@ export function requireOnboarded(
  * 500 — a transient DB failure must not read as "you don't have permission".
  */
 export function workspaceActorErrorResponse(
-  result: Exclude<WorkspaceActorResult, { ok: true }>,
+  result: Exclude<WorkspaceViewerActorResult, { ok: true }>,
 ): Response {
   if (result.reason === 'infra_error') {
     console.error('[resolve-workspace-actor] infra error surfacing as 500', {

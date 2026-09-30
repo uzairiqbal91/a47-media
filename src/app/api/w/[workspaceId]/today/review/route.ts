@@ -65,7 +65,8 @@ export async function GET(req: NextRequest, { params }: Params) {
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const actor = await resolveWorkspaceActor(workspaceId, user.id)
+  // Read-only: an external Mission Control viewer may look (ENG-914).
+  const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, { allowViewer: true })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
 
   // `searchParams.get` returns the FIRST of a repeated param. `getAll` is what lets the reader see

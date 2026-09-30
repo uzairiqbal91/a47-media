@@ -4,7 +4,7 @@ import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/worksp
 import { renderHtmlCarouselForRun } from '@/lib/content/render-html-carousel'
 import { recordCarouselRenderEvent } from '@/lib/content/carousel-render-events'
 import { refreshLessonCheckAfterRender } from '@/lib/learning/lesson-check'
-import { assertCanGenerate } from '@/lib/workspace/mc-capabilities'
+import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 
 export const maxDuration = 300
 

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
-import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import {
   getWordPressConnection,
   saveWordPressConnection,
@@ -42,10 +42,16 @@ export async function GET(
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-    const actor = await resolveWorkspaceActor(workspaceId, user.id)
+    // Read-only GET: an external Mission Control viewer may look (ENG-914). The mutations below do not opt in.
+    const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, { allowViewer: true })
     if (!actor.ok) return workspaceActorErrorResponse(actor)
 
     const connection = await getWordPressConnection(workspaceId)
+    // An external viewer looking at another client's workspace sees the status and site only: never
+    // the WordPress login name or the last error (which can carry server details) (ENG-914 review).
+    if (connection && actor.via === 'viewer') {
+      return NextResponse.json({ success: true, connection: { ...connection, username: '', lastError: null } })
+    }
     return NextResponse.json({ success: true, connection })
   } catch (error) {
     console.error('[wordpress connector GET]', error)

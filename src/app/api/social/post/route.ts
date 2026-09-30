@@ -3,7 +3,7 @@ import { after } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import type { SocialPlatform } from '@/lib/social/post-helpers'
 import { workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
-import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { preparePublish, submitPublish } from '@/lib/social/publish-headless'
 
 export const maxDuration = 120

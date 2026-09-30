@@ -46,7 +46,7 @@ import {
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import { setItemDecision } from '@/lib/editorial/plan-store'
 import { itemDecisionSchema } from '@/lib/editorial/types'
-import { assertCanGenerate } from '@/lib/workspace/mc-capabilities'
+import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'

@@ -34,8 +34,11 @@ export type AuthorizeAutomationResult =
  * The `automations` RLS is creator-scoped, so the app authorizes here and then acts with a SERVICE-role
  * client — the repo's standard workspace pattern (`resolveWorkspaceActor` hands back a service client
  * in both arms of the predicate; the workspace + publisher filters are the real boundaries). Legacy
- * rows with no workspace fall back to creator-only. Both denial paths collapse to a 404 so automation
- * ids stay unenumerable.
+ * rows with no workspace fall back to creator-only.
+ *
+ * Denials: a missing automation, or a legacy row the caller did not create, is a 404. A workspace row
+ * the caller may not act on (a stranger, or an external Mission Control viewer, since this does not
+ * pass `allowViewer`) gets {@link workspaceActorErrorResponse}'s 403, and an infra failure its 500.
  *
  * @param opts.requireOnboarded fold the onboarding gate in (side-effecting run-now); omit for plain
  *   management (pause/rename/delete must work regardless of onboarding state).
@@ -63,7 +66,9 @@ export async function authorizeAutomationById(
   const ownerUserId = automation.publisher_id as string
 
   if (workspaceId) {
-    const actor = await resolveWorkspaceActor(workspaceId, userId, service, opts)
+    // Only the onboarding gate is forwarded — never a caller's options object as-is, so no call site
+    // can widen this to an external viewer (ENG-914: management is never open to a viewer).
+    const actor = await resolveWorkspaceActor(workspaceId, userId, service, opts?.requireOnboarded ? { requireOnboarded: true } : undefined)
     if (!actor.ok) return { ok: false, response: workspaceActorErrorResponse(actor) }
     return { ok: true, client: actor.client, ownerUserId, workspaceId, via: actor.via }
   }

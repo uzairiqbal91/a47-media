@@ -15,7 +15,7 @@ import {
 } from '@/lib/power-studio/prompt-models'
 import { extractSuggestedPrompt } from '@/lib/power-studio/prompt-chat'
 import { promptChatTurnContent, readPromptChatMedia } from '@/lib/power-studio/prompt-chat-media'
-import { forbidIfLimited } from '@/lib/workspace/mc-capabilities'
+import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 
 export const maxDuration = 90
 

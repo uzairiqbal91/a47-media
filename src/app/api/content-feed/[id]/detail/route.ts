@@ -177,7 +177,8 @@ export async function GET(
     | { publisher_id?: string; metadata?: unknown; format_specs?: unknown; news?: unknown }
     | undefined
   if (row.client_workspace_id) {
-    const actor = await resolveWorkspaceActor(row.client_workspace_id as string, user.id)
+    // Read-only: an external Mission Control viewer may look (ENG-914).
+    const actor = await resolveWorkspaceActor(row.client_workspace_id as string, user.id, undefined, { allowViewer: true })
     if (!actor.ok) return workspaceActorErrorResponse(actor)
   } else if (run?.publisher_id !== user.id) {
     return NextResponse.json({ error: 'Not authorized' }, { status: 403 })
