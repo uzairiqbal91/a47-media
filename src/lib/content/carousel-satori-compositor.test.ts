@@ -9,6 +9,7 @@ import {
   layoutSatoriSlideText,
   legibilityTreatmentsFor,
   resolveArchetypeRenderTheme,
+  withoutBareEllipsis,
 } from './carousel-satori-compositor'
 import { registerUploadedHeadingFont } from './carousel-satori-fonts'
 import { FRAUNCES_SERIF_FACE } from '@/lib/content/carousel-font-registry'
@@ -548,5 +549,24 @@ describe('ENG-762 (4) — a fade is painted only where text sits on the photo', 
       bodySlot: slot({ box: { x: 0.09, y: 0.722, width: 0.81, height: 0.19 } }),
     })
     expect(noPanel.map((treatment) => treatment.type)).toEqual(['linear_fade'])
+  })
+})
+
+describe('ENG-916 — a clamp never shows a lone "…" where a line of copy was', () => {
+  it('prod 4045779e: the body joined onto the headline ends on the headline\'s sentence, not "NAME. …"', () => {
+    expect(withoutBareEllipsis(['Trump\'s “Super Intelligence”', 'order tells federal agencies, not', 'companies, to use the new name. …']))
+      .toEqual(['Trump\'s “Super Intelligence”', 'order tells federal agencies, not', 'companies, to use the new name.'])
+  })
+  it('a clipped start of the next sentence goes with the ellipsis', () => {
+    expect(withoutBareEllipsis(['companies, to use the new name. The X…'])).toEqual(['companies, to use the new name.'])
+  })
+  it('a line that is only "…" is dropped', () => {
+    expect(withoutBareEllipsis(['A full headline.', '…'])).toEqual(['A full headline.'])
+    expect(withoutBareEllipsis(['…'])).toEqual([])
+  })
+  it('a clamp inside one sentence keeps its ellipsis, and an early abbreviation is not a sentence end', () => {
+    expect(withoutBareEllipsis(['The order tells federal agen…'])).toEqual(['The order tells federal agen…'])
+    expect(withoutBareEllipsis(['U.S. Agencies must adopt the new name within thirty days of the or…'])).toEqual(['U.S. Agencies must adopt the new name within thirty days of the or…'])
+    expect(withoutBareEllipsis(['No clamp here'])).toEqual(['No clamp here'])
   })
 })

@@ -29,6 +29,7 @@ import {
   PRIVATE_VOICE_CLONE_BUCKET,
 } from '@/lib/ai/voice-clone-storage'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 const PROVIDER_BUDGET_MS = 100_000
 const SAMPLE_UPLOAD_LEASE_MS = 5 * 60 * 1000
@@ -223,6 +224,8 @@ export async function POST(request: Request) {
   const auth = await createClient()
   const { data: { user }, error: authError } = await auth.auth.getUser()
   if (authError || !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const externalDenial = await forbidExternalUser(user.id)
+  if (externalDenial) return externalDenial
 
   let form: FormData
   try { form = await request.formData() } catch {

@@ -44,7 +44,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
@@ -54,6 +54,7 @@ import { confirmPlan } from '@/lib/editorial/plan-store'
 import { getRoutineForWorkspace } from '@/lib/editorial/routine-store'
 import { notifyRoutine } from '@/lib/editorial/notify'
 import { todayHref } from '@/components/workspace/today/today-date-param'
+import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -80,6 +81,13 @@ export async function POST(req: NextRequest, { params }: Params) {
     requireOnboarded: true,
   })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+
+  // External Mission Control users are blocked. Regular creators and staff can.
+  // Confirms and queues the daily content generation plan
+  {
+    const capabilityDenial = await assertCanGenerate(await createServiceClient(), user.id)
+    if (capabilityDenial) return capabilityDenial
+  }
 
   const parsed = confirmSchema.safeParse(await req.json().catch(() => null))
   if (!parsed.success) return NextResponse.json({ error: 'Malformed request.' }, { status: 400 })

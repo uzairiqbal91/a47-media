@@ -146,6 +146,18 @@ import type {
 } from '../executor'
 import { AgentEffectExecutorError, clientForAgentEffectHandler } from '../executor'
 import { runBackgroundGuard } from '@/lib/agent/background-guard'
+import { noPhotoSlidesResultFields, type NoPhotoSlideChoice } from '@/lib/content/carousel-no-photo-slides'
+import {
+  applyNoPhotoSlidesChoice,
+  checkNoPhotoSlidesChoice,
+  claimNoPhotoSlidesChoice,
+  givenVariantId,
+  markNoPhotoClaimSubmitted,
+  markNoPhotoClaimSubmitting,
+  markNoPhotoClaimUnresolved,
+  type NoPhotoSlidesOutcome,
+  type NoPhotoSlidesTarget,
+} from '@/lib/content/resolve-no-photo-slides'
 import {
   backgroundNotResearchedFields,
   loadReplacedArticle,
@@ -351,6 +363,30 @@ export interface ContentEffectCapabilities {
   learnFromRejection?: (
     input: { contentOutputId: string; reason: string; client: SupabaseClient; context: AgentEffectHandlerContext },
   ) => Promise<void>
+  /**
+   * ENG-917 — the operator's choice for a "no illustrations" carousel's text-only slides: checked
+   * before anything is spent, then carried out. Optional: absent, the real implementation runs.
+   */
+  checkNoPhotoSlides?: (
+    input: { client: SupabaseClient; context: AgentEffectHandlerContext; contentOutputId: string; variantId?: string; slides: number[]; choice: NoPhotoSlideChoice },
+  ) => Promise<NoPhotoSlidesTarget>
+  /**
+   * Before anything is spent: records a text-only answer at once, or takes the render's one in-flight
+   * claim for an artwork answer (owned by this effect, so a replay takes it again). Refuses otherwise.
+   */
+  claimNoPhotoSlides?: (
+    input: { client: SupabaseClient; context: AgentEffectHandlerContext; target: NoPhotoSlidesTarget },
+  ) => Promise<void>
+  /**
+   * Moves the effect's claim on: `submitting` before the submission (refuses when the claim is no
+   * longer this effect's), `submitted` once the repaint began, `unresolved` when its outcome is unknown.
+   */
+  moveNoPhotoClaim?: (
+    input: { client: SupabaseClient; context: AgentEffectHandlerContext; target: NoPhotoSlidesTarget; to: 'submitting' | 'submitted' | 'unresolved' },
+  ) => Promise<void>
+  applyNoPhotoSlides?: (
+    input: { client: SupabaseClient; context: AgentEffectHandlerContext; target: NoPhotoSlidesTarget; deadlineAt?: number },
+  ) => Promise<NoPhotoSlidesOutcome>
   editCarouselImage: (
     input: {
       contentOutputId: string
@@ -1109,7 +1145,7 @@ function withArticleIdRescueDisclosure(result: unknown, rescue: ArticleIdRescue 
 
 export function createContentEffectHandlers(
   capabilities: ContentEffectCapabilities,
-): Partial<Record<'generate_full_pipeline' | 'edit_carousel_image' | 'decompose_carousel_image' | 'research_topic' | 'review_content', AgentEffectHandler>> {
+): Partial<Record<'generate_full_pipeline' | 'edit_carousel_image' | 'resolve_no_photo_slides' | 'decompose_carousel_image' | 'research_topic' | 'review_content', AgentEffectHandler>> {
   return {
     async generate_full_pipeline(context) {
       const client = serviceClientFromContext(context)
@@ -1368,6 +1404,85 @@ export function createContentEffectHandlers(
       }
     },
 
+    // ENG-917 — the operator's answer for the text-only slides, on those slides only. The executor has
+    // already re-authorized the human actor and the workspace's tool policy. The choice is checked
+    // BEFORE any spend (a wrong slide or render is a definite refusal); only the artwork repaint is a
+    // paid submission, so a failure after it starts is settled `indeterminate`, never retried blind.
+    async resolve_no_photo_slides(context) {
+      const client = serviceClientFromContext(context)
+      const args = context.command.args
+      const contentOutputId = stringArg(args, 'content_output_id')
+      // ENG-917 (staging) — optional: absent (or the nil UUID), the piece's selected render.
+      const variantId = givenVariantId(args.variant_id)
+      const slides = Array.isArray(args.slides) ? args.slides.map(Number) : []
+      const choice: NoPhotoSlideChoice = stringArg(args, 'choice') === 'artwork' ? 'artwork' : 'text_only'
+      // ENG-917 (review round 2) — the claim's owner is this effect: stable across its replays, so a
+      // replay after a crash between the claim and the submission takes its own claim again.
+      const move = capabilities.moveNoPhotoClaim
+        ?? ((input) => (input.to === 'submitting'
+          ? markNoPhotoClaimSubmitting(input.client, input.target, input.context.effect.id)
+          : input.to === 'submitted'
+            ? markNoPhotoClaimSubmitted(input.client, input.target, input.context.effect.id)
+            : markNoPhotoClaimUnresolved(input.client, input.target, input.context.effect.id)))
+      let submitted: NoPhotoSlidesTarget | null = null
+      try {
+        const check = capabilities.checkNoPhotoSlides
+          ?? ((input) => checkNoPhotoSlidesChoice(input.client, { workspaceId: input.context.workspaceId, contentOutputId: input.contentOutputId, variantId: input.variantId, slides: input.slides, choice: input.choice, owner: input.context.effect.id }))
+        const target = await check({ client, context, contentOutputId, variantId, slides, choice })
+        // ENG-917 (review rounds 1, 2) — before anything is spent. A refused claim is a definite failure.
+        const claim = capabilities.claimNoPhotoSlides
+          ?? (async (input) => {
+            await claimNoPhotoSlidesChoice(input.client, input.target, { workspaceId: input.context.workspaceId, actorUserId: input.context.actorUserId, owner: input.context.effect.id })
+          })
+        await claim({ client, context, target })
+        if (target.choice === 'artwork') {
+          // Review round 3 — still this effect's claim, checked in one owner-checked write BEFORE the
+          // submission: a stale owner whose claim was taken over is refused here, nothing spent.
+          await move({ client, context, target, to: 'submitting' })
+          await context.effects.beginSubmission()
+          submitted = target
+          // From here the claim never expires: only its settlement (or a person) releases it.
+          await move({ client, context, target, to: 'submitted' })
+        }
+        const apply = capabilities.applyNoPhotoSlides
+          ?? ((input) => applyNoPhotoSlidesChoice(input.client, input.target, {
+            workspaceId: input.context.workspaceId,
+            actorUserId: input.context.actorUserId,
+            owner: input.context.effect.id,
+            ...(input.deadlineAt === undefined ? {} : { deadlineAt: input.deadlineAt }),
+          }))
+        const deadlineAt = context.operation.deadlineAt
+        const outcome = await apply({ client, context, target, ...(deadlineAt === undefined ? {} : { deadlineAt }) })
+        const resultVariantId = outcome.status === 'recorded' ? undefined : outcome.variantId
+        const data = {
+          contentOutputId: target.contentOutputId,
+          sourceVariantId: target.variantId,
+          slides: target.slides,
+          choice: target.choice,
+          status: outcome.status,
+          ...(resultVariantId ? { variantId: resultVariantId } : {}),
+          ...(outcome.status === 'recorded' ? {} : { renderedCount: outcome.renderedCount, expectedCount: outcome.expectedCount }),
+          note: outcome.note,
+        }
+        const result = { success: true, data }
+        await context.effects.markSucceeded({
+          contentOutputId: target.contentOutputId,
+          sourceVariantId: target.variantId,
+          status: outcome.status,
+          ...(resultVariantId ? { resultVariantId } : {}),
+        })
+        await context.effects.finalize(result)
+        return { state: 'succeeded', result }
+      } catch (error) {
+        // After the submission began the repaint's outcome is unknown (the ledger settles it
+        // `indeterminate`): the slides stay locked and the render's review note says so. Best effort —
+        // the claim itself (`submitted`) already holds them and the chat already explains it.
+        if (submitted) await move({ client, context, target: submitted, to: 'unresolved' }).catch(() => undefined)
+        await context.effects.markFailed(error)
+        throw error
+      }
+    },
+
     async decompose_carousel_image(context) {
       const client = serviceClientFromContext(context)
       const args = context.command.args
@@ -1458,6 +1573,9 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           ...input,
           isCarousel: input.isCarousel
             ?? isCarouselRenderedModality(normalizeModality(input.context.command.args)),
+          // ENG-917 — the same "unattended" as the `ask_operator` refusal (`triggerType !== 'chat'`):
+          // a run that cannot ask gets artwork on its "no illustrations" slides with no photo.
+          unattended: (input.context.task.triggerType ?? 'chat') !== 'chat',
         })
         if (result.qa) {
           await appendTaskEvent({
@@ -1627,15 +1745,18 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       // reach edit_carousel_image without a read tool the model does not have. Best effort: a
       // piece with no selected variant (text, audio, a failed render) simply omits it.
       let selectedVariantId: string | undefined
+      // ENG-917 — the selected render's per-slide record, for the text-only slides the chat must ask about.
+      let selectedRenderMetadata: unknown
       if (hasCarousel) {
         try {
           const { data: selected } = await input.client
             .from('content_render_variants')
-            .select('id')
+            .select('id,render_metadata')
             .eq('content_output_id', input.contentOutputId)
             .eq('is_selected', true)
             .maybeSingle()
           if (typeof selected?.id === 'string') selectedVariantId = selected.id
+          selectedRenderMetadata = (selected as { render_metadata?: unknown } | null)?.render_metadata
         } catch {
           // Unit-test doubles model only the tables their test names; the id is optional.
         }
@@ -1670,6 +1791,14 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             ...coverPictureFields(outputRecord?.hero_image),
             ...(carouselStyleContract ? { carouselStyleContract } : {}),
             ...(qaSummary ? { carouselQa: qaSummary } : {}),
+            // ENG-917 — a chat-made "no illustrations" carousel's text-only slides: the chat names them
+            // and asks the operator (never an unattended run: nobody to ask, and it paints artwork).
+            ...noPhotoSlidesResultFields({
+              // Unit-test stubs omit the task; a real finalize always has it.
+              attended: (input.context.task?.triggerType ?? 'chat') === 'chat',
+              variantId: selectedVariantId,
+              renderMetadata: selectedRenderMetadata,
+            }),
             // ENG-893 — made from the operator's own copy; the SECOND producer is the inline executor.
             ...ownCopyResultFields(outputRecord?.content_class, carouselCopy),
           },

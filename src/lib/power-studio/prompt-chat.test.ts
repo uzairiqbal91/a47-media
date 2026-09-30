@@ -26,6 +26,14 @@ describe('prompt-chat helpers', () => {
     expect(extractSuggestedPrompt('Still need more detail.')).toBeNull()
   })
 
+  it('strips coaching that leaked after the PROMPT trailer', () => {
+    expect(
+      extractSuggestedPrompt(
+        'Improved the motion.\n\nPROMPT:\nA photoreal F1 car at Sepang, drone flyby.\n\nA few things you might want to adjust:\n1. Duration',
+      ),
+    ).toBe('A photoreal F1 car at Sepang, drone flyby.')
+  })
+
   it('resolves wired image gen as the chat target', () => {
     const nodes = [
       { id: 'p1', data: { kind: 'prompt', modelId: null } },

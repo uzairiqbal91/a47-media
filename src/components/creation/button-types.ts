@@ -40,7 +40,7 @@ export const a47Button = cva('a47-press gap-2 py-0 disabled:opacity-40 [&_svg]:s
       link: `type-title-md h-6 rounded-control bg-transparent px-0 text-stage-accent hover:bg-transparent hover:text-stage-accent ${focusStage}`,
       /** Delete (text only). TBC: hover (none drawn). */
       destructive: `type-label-md h-10 rounded-control bg-transparent px-4 text-destructive hover:bg-transparent hover:text-destructive ${focusLight}`,
-      /** Edit image / Split into layers. TBC: hover; surface/field as for secondary. */
+      /** Edit image. TBC: hover; surface/field as for secondary. */
       ghost: `type-label-md h-10 rounded-control bg-transparent px-3 text-foreground hover:bg-transparent hover:text-foreground hover-fine:bg-muted ${focusLight}`,
     },
   },

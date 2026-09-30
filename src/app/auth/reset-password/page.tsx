@@ -7,10 +7,12 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { AuthLayout } from '@/components/auth/AuthLayout'
+import { useAuthLook } from '@/components/auth/auth-look'
 import { createClient } from '@/lib/supabase/client'
 import { Loader2, Eye, EyeOff, AlertTriangle, ArrowLeft } from 'lucide-react'
 
 export default function ResetPasswordPage() {
+  const ui = useAuthLook()
   const router = useRouter()
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -78,22 +80,22 @@ export default function ResetPasswordPage() {
           <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-full bg-amber-50">
             <AlertTriangle className="h-8 w-8 text-amber-500" />
           </div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-foreground lg:text-3xl">
+          <h1 className={ui.title}>
             Invalid reset link
           </h1>
-          <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
+          <p className={ui.body}>
             {error}
           </p>
           <div className="mt-8 flex w-full flex-col gap-3">
             <Link href="/auth/forgot-password" className="w-full">
-              <Button className="h-11 w-full rounded-sm font-semibold transition-colors duration-150 hover:bg-primary/90">
+              <Button className={ui.primaryCta}>
                 Request New Reset Link
               </Button>
             </Link>
             <Link href="/auth/login" className="w-full">
               <Button
                 variant="outline"
-                className="h-11 w-full rounded-sm border-border font-semibold"
+                className={ui.outlineCta}
               >
                 Back to Login
               </Button>
@@ -109,7 +111,7 @@ export default function ResetPasswordPage() {
       {/* Back link */}
       <Link
         href="/auth/login"
-        className="mb-8 inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
+        className={ui.backLink}
       >
         <ArrowLeft className="h-4 w-4" />
         Back to Login
@@ -117,30 +119,30 @@ export default function ResetPasswordPage() {
 
       {/* Header */}
       <div className="mb-8 space-y-2">
-        <h1 className="font-display text-2xl font-bold tracking-tight text-foreground lg:text-3xl">
+        <h1 className={ui.title}>
           Create new password
         </h1>
-        <p className="text-sm text-muted-foreground">
+        <p className={ui.subtitle}>
           Enter your new password below
         </p>
       </div>
 
       {/* Error banner */}
       {error && (
-        <div className="mb-6 flex items-start gap-3 rounded-lg border border-destructive/20 bg-destructive/5 p-4">
+        <div role={ui.nd ? 'alert' : undefined} className={ui.errorBoxReset}>
           <div className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-destructive">
             <svg className="h-3 w-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
             </svg>
           </div>
-          <p className="text-sm text-destructive">{error}</p>
+          <p className={ui.errorText}>{error}</p>
         </div>
       )}
 
       {/* Form */}
       <form onSubmit={handleResetPassword} className="space-y-4">
         <div className="space-y-1.5">
-          <Label htmlFor="password" className="text-sm font-medium text-foreground">
+          <Label htmlFor="password" className={ui.label}>
             New Password
           </Label>
           <div className="relative">
@@ -152,13 +154,13 @@ export default function ResetPasswordPage() {
               placeholder="Enter new password"
               required
               minLength={8}
-              className="h-11 rounded-lg px-4 pr-11 text-sm"
+              className={ui.inputWithToggleReset}
             />
             <button
               type="button"
               onClick={() => setShowPassword(!showPassword)}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground transition-colors hover:text-foreground"
-              tabIndex={-1}
+              className={ui.toggle}
+              tabIndex={ui.nd ? undefined : -1}
               aria-label={showPassword ? 'Hide password' : 'Show password'}
             >
               {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -170,7 +172,7 @@ export default function ResetPasswordPage() {
         </div>
 
         <div className="space-y-1.5">
-          <Label htmlFor="confirmPassword" className="text-sm font-medium text-foreground">
+          <Label htmlFor="confirmPassword" className={ui.label}>
             Confirm Password
           </Label>
           <div className="relative">
@@ -182,13 +184,13 @@ export default function ResetPasswordPage() {
               placeholder="Confirm new password"
               required
               minLength={8}
-              className="h-11 rounded-lg px-4 pr-11 text-sm"
+              className={ui.inputWithToggleReset}
             />
             <button
               type="button"
               onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground transition-colors hover:text-foreground"
-              tabIndex={-1}
+              className={ui.toggle}
+              tabIndex={ui.nd ? undefined : -1}
               aria-label={showConfirmPassword ? 'Hide password' : 'Show password'}
             >
               {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -199,7 +201,7 @@ export default function ResetPasswordPage() {
         <Button
           type="submit"
           disabled={loading || !validSession}
-          className="h-11 w-full rounded-sm bg-primary font-semibold text-primary-foreground transition-colors duration-150 hover:bg-primary/90 disabled:opacity-70"
+          className={ui.submit}
         >
           {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
           {loading ? 'Resetting...' : 'Reset Password'}

@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server'
 import { start } from 'workflow/api'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 import {
   CAROUSEL_EDITABLE_RECONSTRUCTION_VERSION,
   carouselEditableReconstructionIsActive,
@@ -51,6 +52,12 @@ async function loadRequestContext(params: Promise<{ id: string; variantId: strin
   }
   const actor = await resolveWorkspaceActor(String(output.client_workspace_id), user.id)
   if (!actor.ok) return { response: workspaceActorErrorResponse(actor) }
+
+  // External Mission Control users cannot prepare a Canva export. Regular creators and staff can.
+  {
+    const capabilityDenial = await assertCanGenerate(service, user.id)
+    if (capabilityDenial) return { response: capabilityDenial }
+  }
 
   const { data: row } = await service
     .from('content_render_variants')

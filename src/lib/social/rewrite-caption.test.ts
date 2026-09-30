@@ -1,5 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
+// ENG-925: the external (review-only) gate is tested in __tests__/security/external-review-only.test.ts.
+// Here the caller is a regular creator, so the gate lets them through without touching the stubs.
+vi.mock('@/lib/workspace/mc-capability-gates', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/workspace/mc-capability-gates')>()),
+  forbidIfExternal: vi.fn(async () => null),
+  forbidExternalUser: vi.fn(async () => null),
+}))
+
 const routeMocks = vi.hoisted(() => ({
   getUser: vi.fn(),
   checkRateLimit: vi.fn(),

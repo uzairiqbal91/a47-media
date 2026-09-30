@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { previewActor, previewError, previewErrorResponse, previewSnapshotResponse } from '@/lib/mission-control/preview/api'
 import { commitPreviewPatch, resolvePreviewSession } from '@/lib/mission-control/preview/session-store'
 import { PreviewSessionPatchSchema } from '@/lib/mission-control/preview/types'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -28,6 +29,8 @@ export async function GET(_request: Request, { params }: Context) {
 export async function PATCH(request: Request, { params }: Context) {
   const actor = await previewActor()
   if (!actor) return previewError('UNAUTHORIZED', 'Unauthorized', 401)
+  const externalDenial = await forbidExternalUser(actor)
+  if (externalDenial) return externalDenial
   const { sessionId } = await params
   if (!z.uuid().safeParse(sessionId).success) return previewError('PREVIEW_INVALID_REQUEST', 'Invalid session id', 400)
   try {

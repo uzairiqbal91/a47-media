@@ -1324,9 +1324,11 @@ function carouselMeaningReasons(
     if (english && headlineIsFragmented(headline)) reasons.push('headline_fragmented')
   }
   // ENG-890 follow-up — the cover's headline is held to the stricter cover rule: an absence of any
-  // kind, attributed or not, is no cover (`isCaveatCopy` with `cover`).
+  // kind, attributed or not, is no cover (`isCaveatCopy` with `cover`). Every slide, the cover too, is
+  // read against OUR sources by name (staging d82c2c5d: "UzDaily.uz provides no project values…").
   const coverHeadline = slide.position === 1 && !isQuotationHeadline(headline)
-  if (english && ((!operatorHeadline && isCaveatCopy(headline, { cover: coverHeadline })) || (!operatorBody && isCaveatCopy(body)))) {
+  const sourceNames = meaning.sourceNames
+  if (english && ((!operatorHeadline && isCaveatCopy(headline, { cover: coverHeadline, sourceNames })) || (!operatorBody && isCaveatCopy(body, { sourceNames })))) {
     reasons.push('caveat_slide')
   }
   const story = isCarouselStorySlide({ position: slide.position, kind: slide.kind, styleArchetypeRole: slide.styleArchetypeRole ?? slots.archetype.role }, meaning)
@@ -1450,7 +1452,7 @@ function carouselMeaningRewriteNotes(reasons: readonly CarouselCopyFitReason[]):
     notes.push('- headline_fragmented: the cover headline is a run of short dramatic fragments ("X listed. Now what?"). Write ONE complete headline.')
   }
   if (reasons.includes('caveat_slide')) {
-    notes.push('- caveat_slide: the slide spends its words on what is NOT known — what the sources do not say, or the writer\'s own hedge ("is not quantified", "is not actual output", "cannot establish", "read X alongside Y, not as Z"). Replace it with what the article DOES say on this beat — a dated figure, a named fact, what the company said — and leave unknowns out entirely. Never "does not establish", "remains unclear", "not a forecast" or "not quantified". On the cover, the headline says what happened, never what is missing.')
+    notes.push('- caveat_slide: the slide spends its words on what is NOT known — what the sources do not say (however it names them: "the supplied report", "the account", "the article", or the outlet itself, "UzDaily.uz provides no…"), or the writer\'s own hedge ("is not quantified", "is not actual output", "cannot establish", "read X alongside Y, not as Z"). Replace it with what the article DOES say on this beat — a dated figure, a named fact, what the company said — and leave unknowns out entirely. Never "does not establish", "remains unclear", "not a forecast" or "not quantified". On the cover, the headline says what happened, never what is missing.')
   }
   if (reasons.includes('story_underfilled')) {
     notes.push(`- story_underfilled: this story slide says too little to stand on its own. Give it at least ${STORY_SLIDE_MIN_WORDS} words across headline and body, with the context a reader needs from the article (who, what, why it matters) — facts from the article only, no filler.`)
@@ -2512,7 +2514,8 @@ export function coverHeadlineIsCaveat(
   meaning: CarouselCopyMeaningPolicy | undefined,
 ): boolean {
   if (slide.position !== 1 || !meaning || !isEnglishDeck(meaning) || isOperatorWordsField(meaning, 'headline')) return false
-  return reasons.includes('caveat_slide') && !isQuotationHeadline(slide.headline) && isCaveatCopy(slide.headline, { cover: true })
+  return reasons.includes('caveat_slide') && !isQuotationHeadline(slide.headline)
+    && isCaveatCopy(slide.headline, { cover: true, sourceNames: meaning.sourceNames })
 }
 
 /** Does the candidate's verdict carry a FIT reason (not a meaning note) the current one did not? */

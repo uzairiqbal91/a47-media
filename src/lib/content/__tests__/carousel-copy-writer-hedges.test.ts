@@ -94,7 +94,9 @@ describe('the writer\'s own hedges are caveats (staging ffaf47da)', () => {
     'Revenue was not affected, the company said',
     // ENG-890 review round 3 already held these to be news; the new family must not undo that.
     'How the agent got in remains unclear.',
-    'The report does not establish whether company proceeds will create local jobs or expand supply chains.',
+    // PR #1266 review, finding 1 — its present tense ("The report does not establish…") is prod
+    // 5014be91's caveat about our own source; the past tense narrates somebody else's report.
+    'The report did not establish whether company proceeds will create local jobs or expand supply chains.',
     'Analysts said installed capacity is not the same as output, according to the note.',
     'The target is an aspiration, not a forecast, the chief executive said.',
     // PR #1247 review, finding 6 — facts, not the writer's hedges.

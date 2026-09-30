@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { IMAGE_CREDITS_PER_IMAGE } from '@/lib/ai/ai-image-models'
+import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
 import { createDataFromCatalogEntry, findCatalogEntry } from './power-studio-catalog'
 import { estimateImageRunCredits, estimateRunCredits, estimateSeedance25DraftPreviewCredits, estimateVideoRunCredits } from './power-studio-run-credits'
 
@@ -22,6 +23,16 @@ describe('estimateVideoRunCredits', () => {
     expect(estimate?.detail).toMatch(/Preview 480p|draft/i)
   })
 
+  it('prices Seedance 2.5 1080p with the 1080p reservation', () => {
+    const entry = findCatalogEntry('video-seedance-2-5')!
+    const data = createDataFromCatalogEntry(entry)
+    data.options = { ...data.options, resolution: '1080p', duration: 5 }
+    const estimate = estimateVideoRunCredits(data)
+    expect(estimate?.credits).toBe(calculateSeedance25ReservationCredits(5, 'without-reference-video', 0, '1080p'))
+    expect(estimate?.detail).toMatch(/1080p/)
+    expect(estimate?.detail).not.toMatch(/draft/i)
+  })
+
   it('prices Seedance 2.5 720p with the reservation path', () => {
     const entry = findCatalogEntry('video-seedance-2-5')!
     const data = createDataFromCatalogEntry(entry)
@@ -39,6 +50,15 @@ describe('estimateVideoRunCredits', () => {
     const without = estimateVideoRunCredits(data, { hasWiredVideo: false })!
     const withVid = estimateVideoRunCredits(data, { hasWiredVideo: true })!
     expect(withVid.credits).toBeGreaterThanOrEqual(without.credits)
+  })
+
+  it('prices an extend from the source clip plus the new seconds', () => {
+    const entry = findCatalogEntry('video-seedance-2-5')!
+    const data = createDataFromCatalogEntry(entry)
+    data.options = { ...data.options, extendTask: true, duration: 5, resolution: '480p' }
+    const estimate = estimateVideoRunCredits(data, { sourceSeconds: 12 })
+    expect(estimate?.credits).toBe(calculateSeedance25ReservationCredits(5, 'with-reference-video', 12, '480p'))
+    expect(estimate?.detail).toMatch(/12s clip/)
   })
 })
 

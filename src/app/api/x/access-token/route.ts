@@ -3,6 +3,7 @@ import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
 import { NextRequest, NextResponse } from "next/server"
 import { cookies } from "next/headers"
 import { SOCIAL_CONNECTION_CONFLICT } from "@/lib/social/connection-scope"
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 /**
  * POST /api/x/access-token — finish X's OAuth 2.0 + PKCE handshake.
@@ -98,6 +99,8 @@ export async function POST(req: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
     }
+    const externalDenial = await forbidExternalUser(user.id)
+    if (externalDenial) return externalDenial
 
     // 2. Validate CSRF state and PKCE verifier
     const cookieStore = await cookies()

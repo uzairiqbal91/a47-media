@@ -80,7 +80,7 @@ export function ugcBriefSystemPrompt(seedanceSystemPrompt: string): string {
 Ignore the instruction above that says to return only a video prompt. This job returns JSON the app turns into that prompt.
 Use only the product page text in the user message. Do not invent a second product and do not assume facts the page does not support.
 Pick one reason the page supports: it saves time, it removes a pain, or another reason that is actually on the page.
-Write one ${UGC_AD_DURATION_MIN}–${UGC_AD_DURATION_MAX} second phone UGC story: the pain, then this person using the product. One camera move per time slice. About ${UGC_SPOKEN_WORDS_PER_SECOND} spoken words per second.
+Write one ${UGC_AD_DURATION_MIN}–${UGC_AD_DURATION_MAX} second phone UGC story: the pain, then this person using the product. One camera move per time slice. About ${UGC_SPOKEN_WORDS_PER_SECOND} spoken words per second. Hard cap: the spoken lines together may have at most durationSec × ${UGC_SPOKEN_WORD_CAP_PER_SECOND} + 4 words. A 12 second clip may have at most ${spokenWordBudget(12)} spoken words. Shorten the lines to fit. Do not raise durationSec to make room.
 The person is not a named celebrity. Outfit comes from how they would use this product.
 
 Return one JSON object and nothing else:
@@ -142,7 +142,6 @@ function slicesFrom(value: unknown, durationSec: number): UgcAdSlice[] | null {
   if (!Array.isArray(value) || value.length === 0 || value.length > 4) return null
   const slices: UgcAdSlice[] = []
   let cursor = 0
-  let words = 0
   for (const entry of value) {
     if (!entry || typeof entry !== 'object') return null
     const row = entry as Record<string, unknown>
@@ -151,7 +150,6 @@ function slicesFrom(value: unknown, durationSec: number): UgcAdSlice[] | null {
     const line = text(row.line)
     const camera = text(row.camera)
     if (startSec !== cursor || endSec <= startSec || endSec > durationSec || !line || !camera) return null
-    words += line.split(' ').length
     slices.push({
       startSec,
       endSec,
@@ -164,8 +162,12 @@ function slicesFrom(value: unknown, durationSec: number): UgcAdSlice[] | null {
     })
     cursor = endSec
   }
-  if (cursor !== durationSec || words > spokenWordBudget(durationSec)) return null
+  if (cursor !== durationSec) return null
   return slices
+}
+
+function spokenWords(slices: UgcAdSlice[]): number {
+  return slices.reduce((sum, slice) => sum + slice.line.split(' ').length, 0)
 }
 
 function characterFrom(value: unknown, reason: string): UgcCharacter | null {
@@ -254,7 +256,7 @@ function briefFromRecord(row: Record<string, unknown>): UgcAdBrief | null {
   const durationSec = clampUgcDuration(Number(row.durationSec))
   const slices = slicesFrom(row.slices, durationSec)
   const character = characterFrom(row.character, reason)
-  if (!slices || !character) return null
+  if (!slices || !character || spokenWords(slices) > spokenWordBudget(durationSec)) return null
   const draft: UgcAdBriefDraft = {
     reason,
     durationSec,
@@ -284,8 +286,8 @@ export function promptFromDraft(draft: UgcAdBriefDraft): string {
   return buildUgcAdPrompt(input)
 }
 
-export function parseUgcAdBrief(raw: string): UgcAdBrief | null {
-  if (typeof raw !== 'string') return null
+function jsonRecords(raw: string): Record<string, unknown>[] {
+  if (typeof raw !== 'string') return []
   const textBody = raw.trim()
   const candidates = [textBody]
   const fenced = textBody.match(/```(?:json)?\s*([\s\S]*?)```/)
@@ -293,17 +295,65 @@ export function parseUgcAdBrief(raw: string): UgcAdBrief | null {
   const start = textBody.indexOf('{')
   const end = textBody.lastIndexOf('}')
   if (start >= 0 && end > start) candidates.push(textBody.slice(start, end + 1))
+  const records: Record<string, unknown>[] = []
   for (const candidate of candidates) {
     try {
       const parsed = JSON.parse(candidate) as unknown
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue
-      const brief = briefFromRecord(parsed as Record<string, unknown>)
-      if (brief) return brief
+      records.push(parsed as Record<string, unknown>)
     } catch {
       // try the next candidate
     }
   }
+  return records
+}
+
+function wordCapReason(row: Record<string, unknown>): string | null {
+  const reason = text(row.reason)
+  const productName = text(row.productName)
+  const personName = text(row.personName)
+  if (!reason || !productName || !personName) return null
+  const durationSec = clampUgcDuration(Number(row.durationSec))
+  const slices = slicesFrom(row.slices, durationSec)
+  const character = characterFrom(row.character, reason)
+  if (!slices || !character) return null
+  const words = spokenWords(slices)
+  const budget = spokenWordBudget(durationSec)
+  if (words <= budget) return null
+  return `The spoken lines have ${words} words. A ${durationSec} second clip can have at most ${budget}. Shorten the lines. Do not make the clip longer.`
+}
+
+export function parseUgcAdBrief(raw: string): UgcAdBrief | null {
+  for (const row of jsonRecords(raw)) {
+    const brief = briefFromRecord(row)
+    if (brief) return brief
+  }
   return null
+}
+
+/** Why a finished reply cannot become a script. Empty when the reply parses. */
+export function ugcBriefRejectionReason(raw: string): string {
+  if (parseUgcAdBrief(raw)) return ''
+  for (const row of jsonRecords(raw)) {
+    const wordCap = wordCapReason(row)
+    if (wordCap) return wordCap
+  }
+  if (jsonRecords(raw).length === 0) return 'It was not one JSON object.'
+  return 'It did not match the script shape. Slices must start at 0, meet with no gaps, and end at durationSec. Spoken lines must stay within the word cap. The character needs five colors and five expressions, starting with Neutral and Soft smile.'
+}
+
+export function ugcBriefRepairUserPrompt(
+  page: { title: string; excerpt: string },
+  rejected: string,
+  reason: string,
+): string {
+  return `${ugcBriefUserPrompt(page)}
+
+The last JSON was rejected: ${reason}
+Fix that and return one JSON object and nothing else.
+
+Rejected JSON:
+${rejected.trim().slice(0, 4000)}`
 }
 
 export function ugcVideoRequest(input: {

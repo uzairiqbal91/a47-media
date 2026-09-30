@@ -25,7 +25,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
@@ -37,6 +37,7 @@ import {
 } from '@/lib/workspace/workspace-references'
 import { chatVideoExtension, MAX_CHAT_VIDEO_BYTES, uploadFailureMessage } from '@/lib/agent/chat-attachments'
 import { WORKSPACE_LOCKED_REFUSAL } from '@/lib/clients/onboarding-copy'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -59,6 +60,12 @@ export async function POST(
       data: { user },
     } = await supabase.auth.getUser()
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+    // External Mission Control users are blocked. Regular creators and staff can.
+    {
+      const capabilityDenial = await forbidIfExternal(await createServiceClient(), user.id)
+      if (capabilityDenial) return capabilityDenial
+    }
 
     // The same gate the chat route and the image upload use: a workspace still in onboarding is not
     // driven, and its storage is not a free CDN. Before the rate limiter, so a locked workspace's

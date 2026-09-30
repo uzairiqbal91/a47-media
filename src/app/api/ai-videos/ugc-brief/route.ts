@@ -5,10 +5,18 @@ import { PROMPT_ENHANCER_MODEL } from '@/lib/ai/text-models'
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import { readOperatorUrl } from '@/lib/ai/read-operator-url'
 import { buildSeedanceEnhanceSystemPrompt } from '@/lib/ai/seedance-enhance-prompt'
-import { parseUgcAdBrief, ugcBriefSystemPrompt, ugcBriefUserPrompt, ugcReadFailureMessage } from '@/lib/ai/ugc-ad-brief'
+import {
+  parseUgcAdBrief,
+  ugcBriefRejectionReason,
+  ugcBriefRepairUserPrompt,
+  ugcBriefSystemPrompt,
+  ugcBriefUserPrompt,
+  ugcReadFailureMessage,
+} from '@/lib/ai/ugc-ad-brief'
 import { extractSourceImageUrl } from '@/lib/content/source-image'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { studioSignedResponseUrl, VIDEO_SIGNED_TTL_SECONDS } from '@/lib/storage/studio-signed-playback'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 export const maxDuration = 60
 
@@ -63,6 +71,8 @@ export async function POST(request: NextRequest) {
     const supabase = await createClient()
     const { data: { user }, error: authError } = await supabase.auth.getUser()
     if (authError || !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const externalDenial = await forbidExternalUser(user.id)
+    if (externalDenial) return externalDenial
 
     const body = await request.json().catch(() => null) as { url?: unknown } | null
     const url = typeof body?.url === 'string' ? body.url.trim() : ''
@@ -86,18 +96,32 @@ export async function POST(request: NextRequest) {
     }
 
     const title = read.source.candidate.title || read.source.candidate.source_name || 'Product page'
+    const page = { title, excerpt }
+    const system = ugcBriefSystemPrompt(buildSeedanceEnhanceSystemPrompt('2.5'))
+    const write = (user: string) => callOpenRouter(system, user, {
+      model: PROMPT_ENHANCER_MODEL,
+      temperature: 0.2,
+      maxTokens: 1800,
+      timeout: 30_000,
+      tag: 'ugc.brief',
+    })
     let raw: string
     try {
-      raw = await callOpenRouter(
-        ugcBriefSystemPrompt(buildSeedanceEnhanceSystemPrompt('2.5')),
-        ugcBriefUserPrompt({ title, excerpt }),
-        { model: PROMPT_ENHANCER_MODEL, temperature: 0.2, maxTokens: 1800, timeout: 45_000, tag: 'ugc.brief' },
-      )
+      raw = await write(ugcBriefUserPrompt(page))
     } catch {
       return NextResponse.json({ error: 'The page was read, but the ad script could not be written. Nothing was charged.' }, { status: 502 })
     }
 
-    const brief = parseUgcAdBrief(raw)
+    let brief = parseUgcAdBrief(raw)
+    if (!brief) {
+      const reason = ugcBriefRejectionReason(raw)
+      try {
+        raw = await write(ugcBriefRepairUserPrompt(page, raw, reason))
+      } catch {
+        return NextResponse.json({ error: 'The page was read, but the ad script could not be written. Nothing was charged.' }, { status: 502 })
+      }
+      brief = parseUgcAdBrief(raw)
+    }
     if (!brief) {
       return NextResponse.json({ error: 'The page was read, but it did not produce a short ad script. Nothing was charged.' }, { status: 422 })
     }

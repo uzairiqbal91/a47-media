@@ -79,7 +79,7 @@ describe('home generate APIs', () => {
     })
     expect(getDefaultOptions(HOME_VIDEO_MODEL)).toMatchObject({
       duration: 5,
-      resolution: '720p',
+      resolution: '480p',
       generateAudio: true,
       ratio: 'adaptive',
       quantity: 1,

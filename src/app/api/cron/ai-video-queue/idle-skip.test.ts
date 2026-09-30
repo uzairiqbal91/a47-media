@@ -2,12 +2,14 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { NextRequest } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-const { createServiceClient, drainPendingJobs, submitGoogleFallbackJobs, recoverStuckGoogleJobs } =
+const { createServiceClient, drainPendingJobs, submitGoogleFallbackJobs, recoverStuckGoogleJobs, pollHiggsfieldCustomerVideos, advanceHiggsfieldPublisherJobs } =
   vi.hoisted(() => ({
     createServiceClient: vi.fn(),
     drainPendingJobs: vi.fn(),
     submitGoogleFallbackJobs: vi.fn(),
     recoverStuckGoogleJobs: vi.fn(),
+    pollHiggsfieldCustomerVideos: vi.fn(async () => ({ checked: 0, completed: 0, failed: 0 })),
+    advanceHiggsfieldPublisherJobs: vi.fn(async () => ({ polled: 0, completed: 0, failed: 0 })),
   }))
 
 vi.mock('@/lib/supabase/server', () => ({ createServiceClient }))
@@ -16,6 +18,11 @@ vi.mock('@/lib/ai/drain-pending-jobs', () => ({
   recoverStuckGoogleJobs,
 }))
 vi.mock('@/lib/ai/submit-google-fallback', () => ({ submitGoogleFallbackJobs }))
+vi.mock('@/lib/ai/higgsfield-customer-settle', () => ({ pollHiggsfieldCustomerVideos }))
+vi.mock('@/lib/ai/power-studio-seedance-higgsfield', () => ({
+  advanceHiggsfieldPublisherJobs,
+  hasHiggsfieldPublisherWork: vi.fn(async () => false),
+}))
 
 import { GET } from './route'
 
@@ -78,6 +85,7 @@ describe('GET ai-video-queue idle skip (ENG-624)', () => {
     expect(drainPendingJobs).not.toHaveBeenCalled()
     expect(submitGoogleFallbackJobs).not.toHaveBeenCalled()
     expect(recoverStuckGoogleJobs).not.toHaveBeenCalled()
+    expect(pollHiggsfieldCustomerVideos).not.toHaveBeenCalled()
     expect(selects.every((s) => s.startsWith('id:1'))).toBe(true)
   })
 
@@ -105,5 +113,6 @@ describe('GET ai-video-queue idle skip (ENG-624)', () => {
     expect(res.status).toBe(200)
     await expect(res.json()).resolves.toMatchObject({ success: true, skipped_idle: false, submitted: 1 })
     expect(drainPendingJobs).toHaveBeenCalledTimes(1)
+    expect(pollHiggsfieldCustomerVideos).toHaveBeenCalledTimes(1)
   })
 })

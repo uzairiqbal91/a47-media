@@ -1,3 +1,5 @@
+'use client'
+
 /**
  * A47 New Direction · Studio shell body (Figma template 28:2 minus the Rail, which AppShell renders):
  * the white create panel on the left and the charcoal stage on the right.
@@ -15,10 +17,21 @@
  * Below 1024 this renders nothing (`hidden lg:flex`), same guard as AiImageStudio's desktop branch;
  * the studio's existing phone branch (useIsPhoneViewport) stays as it is.
  * At 1024–1279 the panel stays 432 and the stage grid drops to 2-up by itself (StageGrid, min 240).
+ *
+ * Stage overlay (batch 3, Video V05): a layer over the stage, below its header, for panels the create panel
+ * opens ON the stage (the Camera movement picker). The panel's control keeps its own state and renders the
+ * overlay content through a portal: `createPortal(node, useStageOverlay())`. Empty = nothing drawn, no hit area.
  */
 
-import type { ReactNode } from 'react'
+import { createContext, useContext, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
+
+const StageOverlayContext = createContext<HTMLElement | null>(null)
+
+/** The stage overlay element inside a StudioShell, or null (outside a shell, or before it mounts). */
+export function useStageOverlay() {
+  return useContext(StageOverlayContext)
+}
 
 export interface StudioShellProps {
   /** The create panel: media tabs → model → prompt → options → Generate (focus order, README › A11y). */
@@ -38,23 +51,28 @@ export interface StudioShellProps {
 }
 
 export function StudioShell({ panel, stage, panelLabel, stageLabel, className, responsive = false }: StudioShellProps) {
+  const [overlay, setOverlay] = useState<HTMLElement | null>(null)
   return (
-    <div className={cn(
-      responsive ? 'flex h-full min-h-0 w-full flex-col lg:flex-row' : 'hidden h-full min-h-0 w-full lg:flex',
-      className,
-    )}>
-      <section
-        aria-label={panelLabel}
-        className={cn(
-          'flex shrink-0 flex-col gap-6 overflow-y-auto bg-card p-6',
-          responsive ? 'max-h-[70vh] w-full lg:h-full lg:max-h-none lg:w-[432px]' : 'w-[432px]',
-        )}
-      >
-        {panel}
-      </section>
-      <section aria-label={stageLabel} className="stage-surface flex min-h-[28rem] min-w-0 flex-1 flex-col overflow-hidden px-4 pt-8 lg:min-h-0">
-        {stage}
-      </section>
-    </div>
+    <StageOverlayContext.Provider value={overlay}>
+      <div className={cn(
+        responsive ? 'flex h-full min-h-0 w-full flex-col lg:flex-row' : 'hidden h-full min-h-0 w-full lg:flex',
+        className,
+      )}>
+        <section
+          aria-label={panelLabel}
+          className={cn(
+            'flex shrink-0 flex-col gap-6 overflow-y-auto bg-card p-6',
+            responsive ? 'max-h-[70vh] w-full lg:h-full lg:max-h-none lg:w-[432px]' : 'w-[432px]',
+          )}
+        >
+          {panel}
+        </section>
+        <section aria-label={stageLabel} className="stage-surface relative flex min-h-[28rem] min-w-0 flex-1 flex-col overflow-hidden px-4 pt-8 lg:min-h-0">
+          {stage}
+          {/* Below the stage header (pt-8 + 64): the overlay never covers the tabs. */}
+          <div ref={setOverlay} className="pointer-events-none absolute inset-x-0 bottom-0 top-24 flex items-center px-6 empty:hidden" />
+        </section>
+      </div>
+    </StageOverlayContext.Provider>
   )
 }

@@ -5,6 +5,7 @@ import { PRICING_TIERS } from '@/lib/credits/constants'
 import { getStripe, getStripePriceId } from '@/lib/stripe'
 import { getRequestHost } from '@/lib/net/request-host'
 import { previewCheckoutAllowed, stripeSecretMode } from '@/lib/ops/preview-vendor-safety'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 function getSiteUrl(req: Request): string {
   // Return to the host the user is actually browsing. Supabase auth cookies are
@@ -34,6 +35,8 @@ export async function POST(req: Request) {
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+    const externalDenial = await forbidExternalUser(user.id)
+    if (externalDenial) return externalDenial
 
     // Parse and validate tier
     const body = await req.json()

@@ -5,6 +5,8 @@ const mocks = vi.hoisted(() => ({
   getUser: vi.fn(),
   rpc: vi.fn(),
   callOpenRouterWithMessages: vi.fn(),
+  callOpenRouterVideo: vi.fn(),
+  download: vi.fn(),
   previewVendorsMustMock: vi.fn(() => false),
   reportRefundFailure: vi.fn(),
 }))
@@ -15,11 +17,14 @@ vi.mock('@/lib/supabase/server', () => ({
   })),
   createServiceClient: vi.fn(async () => ({
     rpc: mocks.rpc,
+    storage: { from: () => ({ download: mocks.download }) },
   })),
 }))
 
 vi.mock('@/lib/ai/openrouter', () => ({
   callOpenRouterWithMessages: mocks.callOpenRouterWithMessages,
+  callOpenRouterVideo: mocks.callOpenRouterVideo,
+  OPENROUTER_PROVIDER_GOOGLE_VERTEX: 'google-vertex',
 }))
 
 vi.mock('@/lib/ops/preview-vendor-safety', () => ({
@@ -87,7 +92,11 @@ describe('/api/power-studio/prompt-chat', () => {
         expect.objectContaining({ role: 'system' }),
         expect.objectContaining({ role: 'user', content: 'make it cinematic' }),
       ]),
-      expect.objectContaining({ model: 'anthropic/claude-opus-5.5' }),
+      expect.objectContaining({
+        model: 'anthropic/claude-opus-5.5',
+        maxTokens: 4096,
+        reasoning: { effort: 'low' },
+      }),
     )
     expect(body.creditsCharged).toBe(1)
     expect(body.suggestedPrompt).toBe('A cinematic product still')
@@ -117,6 +126,74 @@ describe('/api/power-studio/prompt-chat', () => {
     expect(system).toContain('blender motion')
     expect(system).toContain('SEEDANCE 2.5 OVERRIDE')
     expect(system).toContain('seedance_guide')
+    expect(system).toContain('Skip Step 0')
+    expect(system).toContain('improve pass')
+    expect(system).toContain('nothing after it')
+    expect(system).toContain('5000 characters')
+    expect(system).not.toContain('under 1500')
+    expect(mocks.callOpenRouterWithMessages).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ maxTokens: 4096, reasoning: { effort: 'low' } }),
+    )
+  })
+
+  it('sends an owned photo and a watched clip with the user message', async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
+    mocks.getUser.mockResolvedValue({ data: { user: { id: 'pub-1' } } })
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    mocks.download.mockImplementation(async (path: string) => {
+      const bytes = String(path).endsWith('.png') ? png : new Uint8Array([0, 1, 2, 3])
+      return { data: new Blob([bytes]), error: null }
+    })
+    mocks.callOpenRouterVideo.mockResolvedValue('A hand holds the bottle.')
+
+    const res = await POST(req({
+      modelId: 'anthropic/claude-opus-5.5',
+      messages: [{ role: 'user', content: 'match the sheet' }],
+      targetKind: 'video',
+      targetModelId: 'seedance-2-5',
+      references: [
+        {
+          token: '@Image 1',
+          kind: 'image',
+          label: 'sheet',
+          previewUrl: 'https://proj.supabase.co/storage/v1/object/sign/ai-generated-images/pub-1/sheet.png?token=abc',
+        },
+        {
+          token: '@Video 1',
+          kind: 'video',
+          label: 'clip',
+          previewUrl: 'https://proj.supabase.co/storage/v1/object/sign/ai_videos/pub-1/uploads/clip.mp4?token=abc',
+        },
+      ],
+    }))
+
+    expect(res.status).toBe(200)
+    const messages = mocks.callOpenRouterWithMessages.mock.calls[0]?.[0] as Array<{ content: unknown }>
+    const last = messages[messages.length - 1]?.content as Array<{ type: string; text?: string; image_url?: { url: string } }>
+    expect(last[0]).toEqual({ type: 'text', text: '@Image 1 (sheet):' })
+    expect(last[1]?.image_url?.url).toMatch(/^data:image\/png;base64,/)
+    expect(last.some(part => part.text?.includes('A hand holds the bottle.'))).toBe(true)
+    expect(mocks.callOpenRouterVideo).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ mimeType: 'video/mp4' }),
+      '@Video 1 (clip)',
+      expect.objectContaining({ provider: { only: ['google-vertex'], allow_fallbacks: false } }),
+    )
+  })
+
+  it('does not download a photo stored somewhere else', async () => {
+    mocks.getUser.mockResolvedValue({ data: { user: { id: 'pub-1' } } })
+    const res = await POST(req({
+      modelId: 'anthropic/claude-opus-5.5',
+      messages: [{ role: 'user', content: 'look' }],
+      references: [
+        { token: '@Image 1', kind: 'image', label: 'remote', previewUrl: 'https://cdn.example/car.png' },
+      ],
+    }))
+    expect(res.status).toBe(200)
+    expect(mocks.download).not.toHaveBeenCalled()
+    expect(mocks.callOpenRouterVideo).not.toHaveBeenCalled()
   })
 
   it('charges 2 credits for Astra', async () => {
@@ -135,7 +212,10 @@ describe('/api/power-studio/prompt-chat', () => {
 
   it('returns 402 when credits are insufficient', async () => {
     mocks.getUser.mockResolvedValue({ data: { user: { id: 'pub-1' } } })
-    mocks.rpc.mockResolvedValue({ data: null, error: { message: 'Insufficient credits' } })
+    // The access gate's is_staff answers first; a failed lookup there would be a 503 (ENG-925).
+    mocks.rpc
+      .mockResolvedValueOnce({ data: true, error: null })
+      .mockResolvedValue({ data: null, error: { message: 'Insufficient credits' } })
     const res = await POST(
       req({
         modelId: 'anthropic/claude-opus-5.5',
@@ -150,6 +230,7 @@ describe('/api/power-studio/prompt-chat', () => {
     mocks.getUser.mockResolvedValue({ data: { user: { id: 'pub-1' } } })
     mocks.callOpenRouterWithMessages.mockRejectedValue(new Error('timeout'))
     mocks.rpc
+      .mockResolvedValueOnce({ data: true, error: null })
       .mockResolvedValueOnce({ data: 10, error: null })
       .mockResolvedValueOnce({ data: 11, error: null })
     const res = await POST(
@@ -159,6 +240,7 @@ describe('/api/power-studio/prompt-chat', () => {
       }),
     )
     expect(res.status).toBe(500)
-    expect(mocks.rpc).toHaveBeenNthCalledWith(2, 'refund_credits', expect.objectContaining({ p_amount: 1 }))
+    expect(mocks.rpc).toHaveBeenNthCalledWith(1, 'is_staff', { uid: 'pub-1' })
+    expect(mocks.rpc).toHaveBeenNthCalledWith(3, 'refund_credits', expect.objectContaining({ p_amount: 1 }))
   })
 })

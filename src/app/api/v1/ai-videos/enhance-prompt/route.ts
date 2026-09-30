@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, callOpenRouterVision, GEMINI_FLASH_MODEL } from '@/lib/ai/openrouter'
-import { PROMPT_ENHANCER_MODEL } from '@/lib/ai/text-models'
+import { VIDEO_ENHANCE_CREDIT_COST, VIDEO_PROMPT_ENHANCER_MODEL } from '@/lib/ai/text-models'
+import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
+import { buildHappyHorseEnhanceSystemPrompt } from '@/lib/ai/happyhorse-enhance-prompt'
 import { buildKlingEnhanceSystemPrompt } from '@/lib/ai/kling-enhance-prompt'
 import { buildSeedanceEnhanceSystemPrompt } from '@/lib/ai/seedance-enhance-prompt'
+import { buildWanEnhanceSystemPrompt } from '@/lib/ai/wan-enhance-prompt'
 import { AI_VIDEO_MODELS, getModelProvider, getModelAudioDefault, isValidModelId, isHiddenVideoModel, HIDDEN_VIDEO_MODEL_UNAVAILABLE, type ModelId } from '@/lib/ai/ai-video-models'
 import { condensePromptIfNeeded } from '@/lib/ai/condense-prompt'
 import { needsWebSearch } from '@/lib/ai/topic-classifier'
@@ -11,35 +14,51 @@ import { searchTopicContext } from '@/lib/ai/search-topic-context'
 import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
 import { refToken } from '@/lib/ai/seedance-prompt-kit'
 import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 export const maxDuration = 60
 
-function isValidImageUrl(url: string | undefined, userId: string): boolean {
-  return !url || isOwnSupabaseUpload(url, userId)
+const INSUFFICIENT_CREDITS_ERROR = 'Insufficient credits'
+
+async function refundVideoEnhanceCredit(
+  serviceClient: Awaited<ReturnType<typeof createServiceClient>>,
+  userId: string,
+  dedupeId: string,
+): Promise<void> {
+  try { // rpc-trycatch-ok: best-effort refund — { error } checked below; try guards a network throw
+    const { error: refundError } = await serviceClient.rpc('refund_credits', {
+      p_publisher_id: userId,
+      p_amount: VIDEO_ENHANCE_CREDIT_COST,
+      p_description: 'Video Enhance refund — rewrite failed — 1 credit',
+      p_related_id: undefined,
+      p_video_gen_id: undefined,
+      p_media_request_id: undefined,
+    })
+    if (refundError) {
+      console.error('[enhance-video] refund failed:', refundError)
+      await reportRefundFailure(serviceClient, {
+        dedupeKey: dedupeId,
+        message: 'Video Enhance refund of 1 credit FAILED',
+        context: { rpc: 'refund_credits', publisherId: userId, amount: VIDEO_ENHANCE_CREDIT_COST, error: refundError.message },
+      })
+    }
+  } catch (refundErr) {
+    console.error('[enhance-video] refund threw:', refundErr)
+    await reportRefundFailure(serviceClient, {
+      dedupeKey: dedupeId,
+      message: 'Video Enhance refund of 1 credit THREW',
+      context: {
+        rpc: 'refund_credits',
+        publisherId: userId,
+        amount: VIDEO_ENHANCE_CREDIT_COST,
+        error: refundErr instanceof Error ? refundErr.message : String(refundErr),
+      },
+    })
+  }
 }
 
-function buildWanEnhanceSystemPrompt(model: string, charLimit: number): string {
-  const modelLabel = model === 'wan2.7-i2v' ? 'Wan 2.7 Image-to-Video'
-    : model === 'wan2.7-r2v' ? 'Wan 2.7 Reference-to-Video'
-    : 'Wan 2.7 Text-to-Video'
-
-  return `You are an expert video prompt engineer for ${modelLabel} by Alibaba DashScope.
-
-Your job is to take a user's basic video idea and enhance it into a detailed, production-quality prompt.
-
-## Enhancement Rules
-1. **Subject & Motion**: Describe who/what appears and how they move. Be specific about actions.
-2. **Camera Work**: Specify ONE camera movement per shot using professional terminology.
-3. **Shot Size**: Use standard shot grammar (wide, medium, close-up, etc).
-4. **Scene Details**: Describe environment, lighting, time of day, weather, atmosphere.
-5. **Style**: Add aesthetic references when helpful (cinematic, anime, documentary, etc).
-6. **Preserve intent**: Enhance what's there — don't completely rewrite the user's idea.
-7. **Length**: Keep the enhanced prompt under ${charLimit} characters. Be detailed but not excessive.
-${model === 'wan2.7-i2v' ? '8. **Image-to-Video**: The user has uploaded a source image. Focus on describing MOTION and ANIMATION — what should move and how. Do NOT re-describe the image content in detail.' : ''}
-${model === 'wan2.7-r2v' ? '8. **Character Consistency**: The user has uploaded reference images. Focus on scene, actions, and narrative while maintaining character appearance from the references.' : ''}
-
-## Output
-Return ONLY the enhanced prompt text. No explanations, no markdown, no quotes.`
+function isValidImageUrl(url: string | undefined, userId: string): boolean {
+  return !url || isOwnSupabaseUpload(url, userId)
 }
 
 function buildGenericVideoEnhanceSystemPrompt(model: string, charLimit: number, i2v = false): string {
@@ -62,6 +81,8 @@ export async function POST(request: NextRequest) {
   if (!user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
+  const externalDenial = await forbidExternalUser(user.id)
+  if (externalDenial) return externalDenial
 
   let body: unknown
   try {
@@ -80,6 +101,7 @@ export async function POST(request: NextRequest) {
   }
   const modelStr = typeof model === 'string' ? model : 'seedance-2-0'
   const isWanModel = modelStr.startsWith('wan')
+  const isHappyHorseModel = modelStr.startsWith('happyhorse')
   const isSeedanceModel = modelStr.startsWith('seedance')
   const isSeedance25 = modelStr === 'seedance-2-5'
   const isSeedance2 = modelStr.startsWith('seedance-2-0')
@@ -123,28 +145,48 @@ export async function POST(request: NextRequest) {
   if (rawPrompt.length > charLimit + 100) {
     return NextResponse.json({ error: 'Prompt too long' }, { status: 400 })
   }
-  if (previewVendorsMustMock()) {
-    return NextResponse.json({ enhancedPrompt: rawPrompt.slice(0, charLimit) })
-  }
-  const inputPrompt = rawPrompt ? await condensePromptIfNeeded(rawPrompt, charLimit) : ''
   if (!isValidImageUrl(ffu, user.id) || !isValidImageUrl(lfu, user.id) || !isValidImageUrl(riu, user.id)
     || !isValidImageUrl(miu, user.id) || klingRefUrls.some(u => !isValidImageUrl(u, user.id))) {
     return NextResponse.json({ error: 'Image URLs must be uploaded through the upload endpoint' }, { status: 400 })
   }
+  if (previewVendorsMustMock()) {
+    return NextResponse.json({ enhancedPrompt: rawPrompt.slice(0, charLimit) })
+  }
+
+  const serviceClient = await createServiceClient()
+  const dedupeId = crypto.randomUUID()
+  const { error: deductError } = await serviceClient.rpc('deduct_credits', {
+    p_publisher_id: user.id,
+    p_amount: VIDEO_ENHANCE_CREDIT_COST,
+    p_description: 'Video Enhance — 1 credit',
+    p_related_id: undefined,
+    p_dedupe_id: dedupeId,
+    p_media_request_id: undefined,
+  })
+  if (deductError) {
+    if (deductError.message?.includes(INSUFFICIENT_CREDITS_ERROR)) {
+      return NextResponse.json({ error: 'Insufficient credits. You need 1 credit.' }, { status: 402 })
+    }
+    console.error('[enhance-video] deduct failed:', deductError)
+    return NextResponse.json({ error: 'Credit deduction failed' }, { status: 500 })
+  }
 
   try {
+    const inputPrompt = rawPrompt ? await condensePromptIfNeeded(rawPrompt, charLimit) : ''
     const systemPrompt = isKlingModel
       ? buildKlingEnhanceSystemPrompt(modelStr, charLimit)
       : isWanModel
         ? buildWanEnhanceSystemPrompt(modelStr, charLimit)
         : isSeedanceModel
           ? buildSeedanceEnhanceSystemPrompt(isSeedance25 ? '2.5' : isSeedance2 ? '2.0' : '1.5', { i2v })
-          : buildGenericVideoEnhanceSystemPrompt(modelStr, charLimit, i2v)
+          : isHappyHorseModel
+            ? buildHappyHorseEnhanceSystemPrompt(modelStr, charLimit, i2v)
+            : buildGenericVideoEnhanceSystemPrompt(modelStr, charLimit, i2v)
 
     // Wan models: off-the-shelf — just pass the raw prompt, no pre-passes
     let userPrompt: string
     if (isWanModel) {
-      userPrompt = `User's video idea:\n${inputPrompt}`
+      userPrompt = `User's video idea:\n${inputPrompt}\n\nVideo duration: ${videoDuration}s. Keep the action inside that length.`
     } else {
       // Kling contexts diverge from Seedance's: we submit multi_shot:false, so "multi-shot
       // structure OK" would coach the exact grammar the submission disables; Turbo's audio
@@ -262,20 +304,24 @@ export async function POST(request: NextRequest) {
     }
     let enhanced = await callOpenRouter(systemPrompt, userPrompt, {
       temperature: 0.7,
-      maxTokens: isWanModel || isKlingModel ? 800 : 600,
-      timeout: 25_000,
+      // 600 cut Opus off mid-sentence on 15 of 20 real ideas (2026-09-28). 2,000 leaves room
+      // for its short thinking pass and a finished shot list. Over-long text is condensed below.
+      maxTokens: 2_000,
+      timeout: 45_000,
       tag: 'utility.enhance-video-prompt',
-      model: PROMPT_ENHANCER_MODEL,
+      model: VIDEO_PROMPT_ENHANCER_MODEL,
     })
 
     // Condense if the AI overshot the model's char limit (charLimit hoisted above).
     enhanced = await condensePromptIfNeeded(enhanced.trim(), charLimit)
+    if (!enhanced.trim()) throw new Error('Empty enhance result')
 
-    return NextResponse.json({ enhancedPrompt: enhanced })
+    return NextResponse.json({ enhancedPrompt: enhanced, creditsCharged: VIDEO_ENHANCE_CREDIT_COST })
   } catch (error) {
     console.error('Enhance prompt error:', error)
+    await refundVideoEnhanceCredit(serviceClient, user.id, dedupeId)
     return NextResponse.json(
-      { error: 'Failed to enhance prompt. Please try again.' },
+      { error: 'Failed to enhance prompt. The credit was refunded when possible.' },
       { status: 500 }
     )
   }

@@ -167,7 +167,8 @@ describe('MediaLibrary', () => {
     expect(within(imageCard!).getByRole('img')).toHaveClass('object-cover')
     const video = screen.getByRole('button', { name: 'Open video: Ocean passage' }).querySelector('video')
     expect(video).toHaveClass('object-cover')
-    expect(video).toHaveAttribute('preload', 'auto')
+    expect(video).not.toHaveAttribute('src')
+    expect(video).toHaveAttribute('preload', 'none')
   })
 
   it('uses the creations loading animation for processing visual items', async () => {

@@ -18,6 +18,10 @@ describe('Seedance enhance prompt dispatch', () => {
     expect(prompt).toContain('upload order')
     expect(prompt).toContain('subject, voice, action, scene, motion, camera, lighting, or style')
     expect(prompt).toContain('Negative constraints are reliable for subtitle and audio control')
+    expect(prompt).toContain('Seedance 2.5 prompt guide')
+    expect(prompt).toContain('multi-view')
+    expect(prompt).not.toContain('Seedance 2.0 Prompt Optimizer')
+    expect(prompt).not.toContain('eight core elements')
   })
 
   it('does not apply the 2.5 override to Seedance 2.0', () => {
@@ -35,6 +39,9 @@ describe('Seedance enhance prompt dispatch', () => {
     expect(addon).toContain('seedance_guide')
     expect(addon).toContain('SEEDANCE 2.5 OVERRIDE')
     expect(addon).toContain('@Image N / @Video N')
+    expect(addon).toContain('Skip Step 0')
+    expect(addon).toContain('Skip Step 3')
+    expect(addon).toContain('PROMPT:')
     expect(addon).not.toContain('Return ONLY the optimized prompt text')
   })
 })

@@ -5,6 +5,7 @@ import { AUDIO_SCENE_MODEL, AUDIO_SCENE_MAX_PROMPT_CHARS, calculateAudioSceneCre
 import { AudioSceneReferenceError, resolveAndSnapshotAudioSceneInputs, cleanupAudioSceneInputSnapshots } from '@/lib/ai/audio-scene-references'
 import { dispatchAudioSceneGeneration } from '@/lib/ai/audio-scene-dispatch'
 import { audioSceneActor, audioSceneResponse, audioSceneError, AudioSceneRequestError, publicAudioScene, type AudioSceneRow } from '@/lib/ai/audio-scene-api'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 export const runtime = 'nodejs'
 export const maxDuration = 120
@@ -58,6 +59,8 @@ async function balance(service: Awaited<ReturnType<typeof createServiceClient>>,
 export async function POST(request: Request) {
   try {
     const { user, feature } = await audioSceneActor()
+    const externalDenial = await forbidExternalUser(user.id)
+    if (externalDenial) return externalDenial
     const parsed = requestSchema.safeParse(await request.json().catch(() => null))
     if (!parsed.success) invalidRequest()
     const input = parsed.data

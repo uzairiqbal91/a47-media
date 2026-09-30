@@ -279,7 +279,7 @@ export function UgcAdPanel({
   }
 
   return (
-    <section className="mb-4 rounded-md border border-dashed border-neutral-300 px-3 py-3 text-sm dark:border-neutral-700">
+    <section id="ugc-ad" className="mb-4 scroll-mt-24 rounded-md border border-dashed border-neutral-300 px-3 py-3 text-sm dark:border-neutral-700">
       <h2 className="font-medium">UGC ad from a product link</h2>
       <p className="mt-1 text-neutral-600 dark:text-neutral-400">
         Reading the page is free. The character, the voice, and the video each wait for a yes.

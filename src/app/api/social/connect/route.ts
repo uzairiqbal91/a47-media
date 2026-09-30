@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { getAuthUrl } from '@/lib/social/postforme-client'
 import {
   safeReturnTo,
   setWorkspaceConnectContext,
 } from '@/lib/social/workspace-connect-context'
 import { VALID_SOCIAL_PLATFORMS } from '@/lib/social/posting-registry'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 
 /**
  * POST /api/social/connect
@@ -28,6 +29,12 @@ export async function POST(req: NextRequest) {
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
+    // External Mission Control users are blocked. Regular creators and staff can.
+    {
+      const capabilityDenial = await forbidIfExternal(await createServiceClient(), user.id)
+      if (capabilityDenial) return capabilityDenial
     }
 
     const body = await req.json()

@@ -19,6 +19,7 @@ import {
 } from "@/lib/social/post-helpers"
 import { truncateCommentaryForLinkedIn } from "@/lib/social/linkedin-commentary-limit"
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 export const maxDuration = 300
 
@@ -190,6 +191,8 @@ export async function POST(req: NextRequest) {
     const supabase = await createClient()
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+    const externalDenial = await forbidExternalUser(user.id)
+    if (externalDenial) return externalDenial
 
     const { content_output_id, text, visibility } = await req.json()
     if (!content_output_id) {

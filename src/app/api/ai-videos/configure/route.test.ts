@@ -2,6 +2,14 @@ import { NextRequest } from 'next/server'
 import sharp from 'sharp'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+// ENG-925: the external (review-only) gate is tested in __tests__/security/external-review-only.test.ts.
+// Here the caller is a regular creator, so the gate lets them through without touching the stubs.
+vi.mock('@/lib/workspace/mc-capability-gates', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/workspace/mc-capability-gates')>()),
+  forbidIfExternal: vi.fn(async () => null),
+  forbidExternalUser: vi.fn(async () => null),
+}))
+
 const mocks = vi.hoisted(() => ({
   getUser: vi.fn(), createClient: vi.fn(), createServiceClient: vi.fn(),
   info: vi.fn(), download: vi.fn(), from: vi.fn(), rpc: vi.fn(),

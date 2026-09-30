@@ -30,6 +30,7 @@ import type { CarouselReferenceLayout, CarouselStyleProfile } from '@/lib/conten
 import { bodyPanelPadding } from '@/lib/content/compile-carousel-reference-layout'
 import { buildRawCarouselReferenceManifests, type CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
 import {
+  buildPhotoSpotBlock,
   buildPhotoWindowBlock,
   choosePhotoWindowKey,
   compositePhotoWindows,
@@ -42,6 +43,8 @@ import {
   PHOTO_REDRAW_CONTENT_AUTHORITY,
   PHOTO_REDRAW_OUTPUT_RULE,
   PHOTO_REDRAW_RULE,
+  PHOTO_SPOT_CLOSING_NOTE,
+  PHOTO_SPOT_OUTPUT_RULE,
   PHOTO_WINDOW_KEYS,
   PHOTO_WINDOW_OUTPUT_RULE,
   photoWindowGate,
@@ -138,6 +141,11 @@ export const PHOTO_WINDOW_CODES = {
    * for (the painter set the copy large and shortened the window to fit it): a review note.
    */
   short: 'photo_window_short',
+  /**
+   * ENG-916 — the window reference could not be prepared (even after one retry), so the slide was
+   * painted with the photo's area left plain and the untouched photo pasted over it: a review note.
+   */
+  spotComposite: 'photo_spot_composite',
 } as const
 
 const CUTOUT_TREATMENT = /\bcut[\s-]?outs?\b|\bcollage\b/i
@@ -660,6 +668,60 @@ export async function preparePhotoWindow(params: {
   }
 }
 
+/**
+ * ENG-916 — which condition left a window slide with no pre-keyed reference. Production (30 Sep, 4 of
+ * 8 window slides) recorded only `window_reference_unreadable`, which named none of them.
+ */
+export type PhotoWindowUnpreparedReason =
+  | 'describe_timeout'
+  | 'face_scan_failed'
+  | 'no_spots'
+  | 'no_style_reference'
+  | 'no_photo_bytes'
+  | 'prepare_failed'
+
+export function photoWindowUnpreparedReason(params: {
+  plan: Pick<PhotoSlidePlan, 'spots' | 'styleUrl'>
+  reference: DescribedStyleReference | undefined
+  /** The window reference was prepared (the photo's bytes are what is missing). */
+  prepared: boolean
+  photo: boolean
+}): PhotoWindowUnpreparedReason {
+  if (params.prepared && !params.photo) return 'no_photo_bytes'
+  if (!params.plan.styleUrl) return 'no_style_reference'
+  if (!params.plan.spots?.length) return 'no_spots'
+  if (params.reference?.faceScanFailed) return 'face_scan_failed'
+  // `describePhotoSpotReferences` answers an unreadable reference with no image: in production the
+  // references prewarm took 101 s for six, so the 25 s wait ran out.
+  if (!params.reference?.image) return 'describe_timeout'
+  return 'prepare_failed'
+}
+
+/**
+ * ENG-916 — the conditions one more preparation can cure: a slow or failed read of the reference (the
+ * slide's own attempt, as #1260's shared-drop retry). The rest are facts of the slide and never change.
+ */
+export function isRetryablePhotoWindowReason(reason: PhotoWindowUnpreparedReason): boolean {
+  return reason === 'describe_timeout' || reason === 'face_scan_failed' || reason === 'prepare_failed'
+}
+
+/**
+ * ENG-916 — the painter's rules for a slide whose photo is pasted into its spot with no key window: the
+ * spot left as one plain panel, the copy set outside it, said again after the STYLE description.
+ */
+export function photoSpotPromptRules(params: {
+  spots: CarouselPhotoSpot[]
+  slide: { width: number; height: number }
+  cropPx: number
+}): CarouselPhotoPromptRules {
+  const canvas = { width: params.slide.width, height: params.slide.height + 2 * params.cropPx }
+  return {
+    picture: buildPhotoSpotBlock({ boxes: params.spots.map((spot) => providerWindowBox(spot.box, params.slide, params.cropPx)), canvas }),
+    output: PHOTO_SPOT_OUTPUT_RULE,
+    closingNote: PHOTO_SPOT_CLOSING_NOTE,
+  }
+}
+
 /** The render's prewarm, plus the pre-keyed references it serves by their synthetic URLs. */
 export function photoWindowPrewarm(base: ReferencePrewarm | undefined, windows: () => Iterable<PreparedPhotoWindow>): ReferencePrewarm {
   const fallback = base ?? createReferencePrewarm()
@@ -970,6 +1032,84 @@ export async function hardCompositeApprovedPhoto(params: {
   }
 }
 
+/** ENG-916 — gap kept between a pasted photo and the painted copy it was trimmed away from. */
+const SPOT_COPY_MARGIN_PX = 16
+/** ENG-916 — the least of its spot's height a photo trimmed clear of the copy may keep. */
+const SPOT_MIN_KEPT_SHARE = 0.4
+
+/**
+ * ENG-916 — the untouched photo pasted into the slide's photo spot on a paint that was never keyed
+ * (its window reference was not ready): the spot read off the reference's pixels, on this paint's
+ * canvas. Where the painter set copy inside the spot anyway, the paste stops short of it — from the
+ * edge that keeps the most of the spot — and is refused only when less than 40% of the spot is left.
+ */
+export async function compositePhotoIntoSpot(params: {
+  png: Buffer
+  spots: CarouselPhotoSpot[]
+  photo: Buffer
+  textBoxes: Array<{ x: number; y: number; width: number; height: number }>
+  treatment: { treatment: CarouselPhotoTreatment | null; applied: boolean }
+  cropPx: number
+  offsetPx: number
+  ocrUnavailable?: boolean
+}): Promise<PhotoWindowFinish | { refused: string }> {
+  // No word boxes: the paste could cover the copy unseen (the hard composite's own rule).
+  if (params.ocrUnavailable) return { refused: 'ocr_unavailable' }
+  const spot = params.spots[0]
+  if (!spot) return { refused: 'empty_box' }
+  const { data, info } = await sharp(params.png).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+  const slide = { width: info.width, height: info.height }
+  const requested = slideWindowBox(providerWindowBox(spot.box, slide, params.cropPx), slide, params.offsetPx)
+  const box = spotBoxClearOfCopy(requested, params.textBoxes, slide)
+  if (!box) return { refused: 'covers_copy' }
+  const treated = params.treatment.applied && params.treatment.treatment
+    ? await applyPhotoTreatment(params.photo, params.treatment.treatment).catch(() => params.photo)
+    : params.photo
+  const result = await hardCompositePhoto({
+    painted: data,
+    width: info.width,
+    height: info.height,
+    box,
+    photo: treated,
+    // Unkeyed: the key only names the colour the panel sample ignores; nothing is checked against it.
+    key: 'magenta',
+    textBoxes: params.textBoxes,
+    unkeyed: true,
+  })
+  if ('refused' in result) return { refused: result.refused }
+  const trimmed = box.y0 !== requested.y0 || box.y1 !== requested.y1
+  return {
+    png: result.png,
+    record: {
+      placed_boxes: [box],
+      requested_box: requested,
+      ...(trimmed ? { trimmed_for_copy: true } : {}),
+      edits: [...result.edits, ...(params.treatment.applied && params.treatment.treatment ? [`photo_treatment:${params.treatment.treatment.type}`] : [])],
+    },
+  }
+}
+
+/**
+ * ENG-916 — the spot, shortened from its top or its foot so no painted word falls inside it (the
+ * choice that keeps more of the spot), or null when what is left is under 40% of its height.
+ */
+export function spotBoxClearOfCopy(
+  box: PixelBox,
+  textBoxes: Array<{ x: number; y: number; width: number; height: number }>,
+  slide: { width: number; height: number },
+): PixelBox | null {
+  const inside = textBoxes
+    .map((t) => ({ x0: t.x * slide.width, y0: t.y * slide.height, x1: (t.x + t.width) * slide.width, y1: (t.y + t.height) * slide.height }))
+    .filter((t) => Math.min(t.x1, box.x1) > Math.max(t.x0, box.x0) && Math.min(t.y1, box.y1) > Math.max(t.y0, box.y0))
+  if (inside.length === 0) return box
+  const height = box.y1 - box.y0
+  // Above the highest word, or below the lowest.
+  const above = { ...box, y1: Math.floor(Math.min(...inside.map((t) => t.y0)) - SPOT_COPY_MARGIN_PX) }
+  const below = { ...box, y0: Math.ceil(Math.max(...inside.map((t) => t.y1)) + SPOT_COPY_MARGIN_PX) }
+  const best = above.y1 - above.y0 >= below.y1 - below.y0 ? above : below
+  return best.y1 - best.y0 >= SPOT_MIN_KEPT_SHARE * height ? best : null
+}
+
 /** The numbers a window check records, per attempt. */
 export function photoWindowAttemptRecord(check: PhotoWindowCheck, attempt: 'first' | 'repaint' | 'height_repaint'): Record<string, unknown> {
   const round = (value: number) => Math.round(value * 1000) / 1000
@@ -1011,8 +1151,13 @@ export function photoWindowReasonCodes(record: Record<string, unknown> | null): 
     case 'hard_composite': return [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.hardComposite, PHOTO_WINDOW_CODES.gateFailed]
     // The chain's last paint: the photo redrawn in the set's medium (a DESK photo only).
     case 'redraw': return [PHOTO_WINDOW_CODES.redrawn, PHOTO_WINDOW_CODES.gateFailed]
-    // A photo that must stay real, with no window: the template placed it untouched.
-    case 'template': return [PHOTO_WINDOW_CODES.inTemplate, PHOTO_WINDOW_CODES.gateFailed]
+    // ENG-916 — no window reference: painted with the spot left plain, the untouched photo pasted in.
+    case 'spot_composite': return [PHOTO_WINDOW_CODES.spotComposite]
+    // A photo that must stay real, with no window: the template placed it untouched. After a photo
+    // spot's paste was refused no window gate ran, so none failed.
+    case 'template': return record.mode === 'spot_composite'
+      ? [PHOTO_WINDOW_CODES.inTemplate]
+      : [PHOTO_WINDOW_CODES.inTemplate, PHOTO_WINDOW_CODES.gateFailed]
     default: return []
   }
 }
@@ -1020,6 +1165,7 @@ export function photoWindowReasonCodes(record: Record<string, unknown> | null): 
 /** The photo outcomes lifted onto the variant's summary for the reviewer. */
 export const PHOTO_WINDOW_SUMMARY_CODES: string[] = [
   PHOTO_WINDOW_CODES.short,
+  PHOTO_WINDOW_CODES.spotComposite,
   PHOTO_WINDOW_CODES.hardComposite,
   PHOTO_WINDOW_CODES.inTemplate,
   PHOTO_WINDOW_CODES.redrawn,

@@ -27,6 +27,23 @@ export function seedance25ResolutionForPolicy(version: string | null | undefined
   return version === SEEDANCE_25_1080P_POLICY_VERSION ? '1080p' : '720p'
 }
 
+/** Registry resolution → the rate table. Unknown values stay on the 720p hold. */
+export function seedance25BillableResolution(resolution: unknown): Seedance25BillableResolution {
+  const value = typeof resolution === 'string' ? resolution.toLowerCase() : ''
+  if (value === '480p' || value === '720p' || value === '1080p') return value
+  return '720p'
+}
+
+/**
+ * 1080p settles on its own token rate. 480p and 720p share a rate, so both stay on
+ * {@link SEEDANCE_25_PRICING_POLICY_VERSION}.
+ */
+export function seedance25PolicyVersionForResolution(resolution: unknown): string {
+  return seedance25BillableResolution(resolution) === '1080p'
+    ? SEEDANCE_25_1080P_POLICY_VERSION
+    : SEEDANCE_25_PRICING_POLICY_VERSION
+}
+
 export function parseSeedance25TotalTokens(payload: unknown): number | undefined {
   if (!payload || typeof payload !== 'object') return undefined
   const usage = (payload as Record<string, unknown>).usage

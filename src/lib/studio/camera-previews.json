@@ -1,0 +1,50 @@
+{
+  "slow_push_in": {
+    "still": "/studio/camera/slow_push_in.jpg",
+    "animated": "/studio/camera/slow_push_in.webp"
+  },
+  "slow_pull_out": {
+    "still": "/studio/camera/slow_pull_out.jpg",
+    "animated": "/studio/camera/slow_pull_out.webp"
+  },
+  "slow_drift": {
+    "still": "/studio/camera/slow_drift.jpg",
+    "animated": "/studio/camera/slow_drift.webp"
+  },
+  "whip_pan": {
+    "still": "/studio/camera/whip_pan.jpg",
+    "animated": "/studio/camera/whip_pan.webp"
+  },
+  "crash_zoom_in": {
+    "still": "/studio/camera/crash_zoom_in.jpg",
+    "animated": "/studio/camera/crash_zoom_in.webp"
+  },
+  "low_tracking": {
+    "still": "/studio/camera/low_tracking.jpg",
+    "animated": "/studio/camera/low_tracking.webp"
+  },
+  "orbit_cw": {
+    "still": "/studio/camera/orbit_cw.jpg",
+    "animated": "/studio/camera/orbit_cw.webp"
+  },
+  "arc_right": {
+    "still": "/studio/camera/arc_right.jpg",
+    "animated": "/studio/camera/arc_right.webp"
+  },
+  "drone_push_in": {
+    "still": "/studio/camera/drone_push_in.jpg",
+    "animated": "/studio/camera/drone_push_in.webp"
+  },
+  "crane_up": {
+    "still": "/studio/camera/crane_up.jpg",
+    "animated": "/studio/camera/crane_up.webp"
+  },
+  "tilt_shift": {
+    "still": "/studio/camera/tilt_shift.jpg",
+    "animated": "/studio/camera/tilt_shift.webp"
+  },
+  "infinite_zoom": {
+    "still": "/studio/camera/infinite_zoom.jpg",
+    "animated": "/studio/camera/infinite_zoom.webp"
+  }
+}

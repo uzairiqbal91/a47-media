@@ -8,6 +8,7 @@ import {
 } from '@/lib/ai/voice-clones'
 import { deleteVoiceCloneSample, PRIVATE_VOICE_CLONE_BUCKET } from '@/lib/ai/voice-clone-storage'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 const MAX_NAME_LENGTH = 100
 // `provider_adapter` is load-bearing twice over, and omitting it fails SILENTLY both times: DELETE
@@ -69,6 +70,8 @@ export async function PATCH(
 ) {
   const user = await actor()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const externalDenial = await forbidExternalUser(user.id)
+  if (externalDenial) return externalDenial
   const { id } = await params
   const body = await request.json().catch(() => null)
   const name = typeof body?.name === 'string' ? body.name.trim() : ''
@@ -111,6 +114,8 @@ export async function DELETE(
 ) {
   const user = await actor()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const externalDenial = await forbidExternalUser(user.id)
+  if (externalDenial) return externalDenial
   const { id } = await params
   const service = await createServiceClient()
   // Read by id alone, then authorize in TypeScript. ENG-481 PR 2 gave a clone a second owner —

@@ -1,4 +1,3 @@
-import { CreationModeNav } from '@/components/creation/CreationModeNav'
 import { PowerStudioWorkspace } from '@/components/power-studio/PowerStudioWorkspace'
 
 export const metadata = {
@@ -13,7 +12,6 @@ export default async function PowerStudioProjectPage({
   const { projectId } = await params
   return (
     <div className="flex h-full min-h-[36rem] flex-col">
-      <CreationModeNav />
       <PowerStudioWorkspace projectId={projectId} />
     </div>
   )

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createHash } from 'node:crypto'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { mapCarouselRenderVariant } from '@/lib/content/carousel-render-variants'
 import { loadHtmlCarouselContext } from '@/lib/content/render-html-carousel'
 import { buildEditableCarouselDocument } from '@/lib/content/build-editable-carousel-document'
@@ -141,6 +142,7 @@ function isAssetSizeLimitFailure(error: unknown): boolean {
 async function prepareExport(
   request: NextRequest,
   { params }: { params: Promise<{ id: string; variantId: string }> },
+  access: 'read' | 'write',
 ) {
   const { id, variantId } = await params
   const supabase = await createClient()
@@ -156,6 +158,11 @@ async function prepareExport(
   if (!output?.client_workspace_id) return { response: NextResponse.json({ error: 'Content not found' }, { status: 404 }) }
   const actor = await resolveWorkspaceActor(String(output.client_workspace_id), user.id)
   if (!actor.ok) return { response: workspaceActorErrorResponse(actor) }
+  // Writing the export file is a side effect an external (review-only) user may not trigger (ENG-925).
+  if (access === 'write') {
+    const externalDenial = await forbidIfExternal(service, user.id)
+    if (externalDenial) return { response: externalDenial }
+  }
 
   const { data: row } = await service
     .from('content_render_variants')
@@ -193,7 +200,7 @@ export async function GET(
   routeContext: { params: Promise<{ id: string; variantId: string }> },
 ) {
   const { id, variantId } = await routeContext.params
-  const prepared = await prepareExport(request, routeContext)
+  const prepared = await prepareExport(request, routeContext, 'read')
   if (prepared.response) return prepared.response
   const resolveAsset = createWorkspaceCarouselAssetResolver({
     serviceClient: prepared.service,
@@ -263,7 +270,7 @@ export async function POST(
   routeContext: { params: Promise<{ id: string; variantId: string }> },
 ) {
   const { id, variantId } = await routeContext.params
-  const prepared = await prepareExport(request, routeContext)
+  const prepared = await prepareExport(request, routeContext, 'write')
   if (prepared.response) return prepared.response
   const { document, context, variant, service, positions } = prepared
   const seedreamLayers = preparedPerSlide(variant, positions)

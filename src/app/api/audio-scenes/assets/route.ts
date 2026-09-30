@@ -5,6 +5,7 @@ import { getAudioSceneFeature } from '@/lib/ai/audio-scene-feature'
 import { AUDIO_SCENE_MAX_REFERENCE_BYTES } from '@/lib/ai/audio-scene-model'
 import { AudioSceneMediaError, inspectAudioSource, inspectImageSource, normalizeAudioUpload, type RawPcmDescriptor } from '@/lib/ai/audio-scene-media'
 import { AUDIO_SCENE_BUCKET } from '@/lib/ai/audio-scene-references'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 export const runtime = 'nodejs'
 export const maxDuration = 120
@@ -47,6 +48,8 @@ export async function POST(request: NextRequest) {
     const client = await createClient()
     const { data: { user }, error } = await client.auth.getUser()
     if (error || !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const externalDenial = await forbidExternalUser(user.id)
+    if (externalDenial) return externalDenial
     const feature = getAudioSceneFeature()
     if (!feature.soundScene) return NextResponse.json({ error: 'Not found' }, { status: 404 })
     let form: FormData

@@ -5,6 +5,7 @@ import { readOperatorUrl } from '@/lib/ai/read-operator-url'
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import { isSocialHost } from '@/lib/net/social-hosts'
 import { createClient } from '@/lib/supabase/server'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 export const maxDuration = 30
 
@@ -17,6 +18,8 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Sign in required.' }, { status: 401 })
+  const externalDenial = await forbidExternalUser(user.id)
+  if (externalDenial) return externalDenial
 
   const parsed = bodySchema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return NextResponse.json({ error: 'Paste one product URL.' }, { status: 400 })

@@ -42,6 +42,7 @@ import {
   resolveWorkspaceActor,
   type WorkspaceActorResult,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 
 type ServiceClient = Awaited<ReturnType<typeof createServiceClient>>
 
@@ -123,6 +124,12 @@ export async function handleV1ContentPaintStart(
       const response = actorFailure(actor)
       log(response.status)
       return response
+    }
+    
+    // ENG-885: Content render forbids limited/external but allows regular creators
+    {
+      const capabilityDenial = await forbidIfLimited(supabase, actorId)
+      if (capabilityDenial) return capabilityDenial
     }
 
     const raw = await readJsonBody(req)
@@ -275,6 +282,10 @@ async function startRender(
     client: supabase,
     expectedWorkspaceId: target.workspaceId,
     actorUserId,
+    // ENG-917 — a machine start has no operator in chat to ask: a "no illustrations" slide no real
+    // photo passed for is painted as artwork with a review note, as automation's are. Decided by
+    // this route, never by a request field.
+    unattended: true,
     imageModel,
     referenceMode,
     deadlineAt: Date.now() + maxDurationSeconds * 1_000,
@@ -307,9 +318,10 @@ async function startSlide(
   slideIndex: number,
   maxDurationSeconds: number,
 ): Promise<NextResponse> {
-  // ENG-890 review round 3, finding 9 — no copy rewrite starts too close to the route's own end.
   const result = await renderHtmlCarouselForRun(target.runId, supabase, target.workspaceId, {
     deadlineAt: Date.now() + maxDurationSeconds * 1_000,
+    // ENG-917 — as `startRender`: no operator in chat, so artwork with a review note.
+    unattended: true,
   })
   if (result.qa && result.qaSnapshot) {
     await recordCarouselRenderEvent({

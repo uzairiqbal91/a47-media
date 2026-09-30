@@ -21,6 +21,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/supabase/server', () => ({
   createClient: vi.fn(async () => ({ auth: { getUser: mocks.getUser } })),
+  createServiceClient: vi.fn(async () => ({
+    rpc: vi.fn(async () => ({ data: true, error: null })),
+  })),
 }))
 vi.mock('@/lib/workspace/resolve-workspace-actor', async () => {
   const actual = await vi.importActual<typeof import('@/lib/workspace/resolve-workspace-actor')>(

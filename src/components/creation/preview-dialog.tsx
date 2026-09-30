@@ -8,7 +8,7 @@
  *           DialogDescription, DialogClose) + Radix Content directly, as PreviewDialogShell already does:
  *           ui's DialogContent hard-codes its own close button, padding and width.
  * Wired by: src/components/media-library/LibraryImagePreview.tsx (rename, favourite, delete, actions) and
- *           src/components/ai-images/ImageLightbox.tsx (Edit image, Split into layers, edit status → `details`).
+ *           src/components/ai-images/ImageLightbox.tsx (Edit image, edit status → `details`).
  *           Swap its <ImagePreviewDialog> for this; the props map 1:1 (CODE.md › Preview).
  *
  * 952 wide (fits 1024 − 2 × 32), centred over surface/overlay, radius/card, shadow/overlay, clipped.
@@ -18,7 +18,7 @@
  *     "Image · Completed" (body/sm, muted) · hairline
  *     PROMPT (eyebrow) + field box (body/sm) · SETTINGS (eyebrow) + field box of label/value rows
  *     Create variation (Primary, the one rust button) · Regenerate / Download / Animate in Video (Secondary)
- *     hairline · Edit image / Split into layers (Ghost) · hairline · Delete (Destructive, asks to confirm)
+ *     hairline · Edit image (Ghost) · hairline · Delete (Destructive, asks to confirm)
  * A11y: role=dialog, aria-modal, labelled by the title, described by the status line. Radix traps focus.
  *   Focus returns to the card of the item being shown (it can change with ← →): the card carries
  *   data-media-key, the app's existing convention (creation-card.tsx; LibraryImagePreview does the same). ← → step through items unless focus is in a text field.
@@ -31,7 +31,7 @@
  *   452 box so people's work is never cropped in the preview.
  * TBC: ← / → at the ends. Drawn always visible; here they're disabled (40%) when there's nothing that way.
  * TBC: the favourite "on" look isn't drawn: filled heart in accent/brand, as today's LibraryImagePreview.
- * TBC: Edit image / Split into layers ship on 30 Sep? (README open question 3). Pass no `toolActions` to hide the row.
+ * Split into layers is hidden on the B2C image page (ENG-908). Edit image stays. Pass no `toolActions` to hide the row.
  */
 
 import { useEffect, useState, type ComponentPropsWithoutRef, type ReactNode } from 'react'
@@ -51,12 +51,17 @@ export type PreviewAction = {
 
 export type PreviewSetting = { label: string; value: string }
 
+/** What the dialog shows. Audio (sound scene, voiceover, music) passes its player through `media`. */
+export type PreviewNoun = 'image' | 'video' | 'audio'
+
+const VIEWER_LABEL: Record<PreviewNoun, string> = { image: 'Image viewer', video: 'Video viewer', audio: 'Audio viewer' }
+
 export interface PreviewDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   /** The item shown. Resets the panel's local state and finds the card to return focus to. */
   itemKey: string
-  noun: 'image' | 'video'
+  noun: PreviewNoun
   title: string
   /** "Image · Completed" */
   status: string
@@ -77,7 +82,7 @@ export interface PreviewDialogProps {
   primaryAction: PreviewAction
   /** Regenerate, Download, Animate in Video. */
   secondaryActions: PreviewAction[]
-  /** Edit image, Split into layers. */
+  /** Edit image. Split into layers is hidden on the B2C image page (ENG-908). */
   toolActions?: PreviewAction[]
   favourite: boolean
   onFavouriteChange: (next: boolean) => void
@@ -149,7 +154,9 @@ export function PreviewDialog(props: PreviewDialogProps) {
       <DialogPortal>
         <DialogOverlay
           className={cn(
-            'bg-overlay',
+            // Portalled to <body>, outside the page's .theme-creator: carry the theme so --overlay resolves
+            // (without it `bg-overlay` is transparent and replaces ui/dialog's own bg-black/60).
+            'theme-creator theme-a47 bg-overlay',
             'data-[state=open]:[animation-duration:220ms] data-[state=open]:ease-out data-[state=closed]:duration-200 data-[state=closed]:[animation-timing-function:ease]',
           )}
         />
@@ -172,7 +179,7 @@ export function PreviewDialog(props: PreviewDialogProps) {
           )}
         >
           {/* ── Media ── */}
-          <div role="group" aria-label={`${noun === 'image' ? 'Image' : 'Video'} viewer`} className="flex min-w-0 flex-1 flex-col items-center justify-center gap-6 bg-stage-card px-4 py-6">
+          <div role="group" aria-label={VIEWER_LABEL[noun]} className="flex min-w-0 flex-1 flex-col items-center justify-center gap-6 bg-stage-card px-4 py-6">
             <div className="flex w-full items-center justify-center gap-4">
               <Button
                 type="button"
@@ -319,7 +326,7 @@ function PanelDivider() {
   return <div aria-hidden="true" className="h-px w-full shrink-0 bg-border" />
 }
 
-/** Edit image / Split into layers: Button › Ghost. */
+/** Edit image: Button › Ghost. */
 function ToolButton({ action }: { action: PreviewAction }) {
   return (
     <Button type="button" disabled={action.disabled} onClick={action.onSelect} className={a47Button({ type: 'ghost' })}>
@@ -331,7 +338,7 @@ function ToolButton({ action }: { action: PreviewAction }) {
 
 /** Same flow as PreviewDeleteControl (shared/PreviewDialogShell.tsx): ask, then delete; errors stay in the panel.
  *  Keyed by item, so moving ← → resets it. */
-function DeleteControl({ noun, onDelete }: { noun: 'image' | 'video'; onDelete: () => Promise<void> }) {
+function DeleteControl({ noun, onDelete }: { noun: PreviewNoun; onDelete: () => Promise<void> }) {
   const [confirming, setConfirming] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)

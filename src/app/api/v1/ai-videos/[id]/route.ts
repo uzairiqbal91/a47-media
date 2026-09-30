@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { pollSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { pollWanJob, getDashScopeUserMessage } from '@/lib/ai/dashscope-video-provider'
 import { pollKlingJob } from '@/lib/ai/kling-video-provider'
@@ -10,35 +11,21 @@ import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { deleteVideoFromStorage, type StorageProvider } from '@/lib/storage/upload-video'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
-import { persistProviderVideo, providerVideoStillSaveable } from '@/lib/storage/persist-provider-video'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import { reconcileGenerationFailure } from '@/lib/ai/reconcile-generation-failure'
 import { reconcileSeedance25Completion } from '@/lib/ai/seedance-2-5-reconcile'
 import { reconcileWan3Completion } from '@/lib/ai/wan3-reconcile'
 import { withPortraitReferencePreviews } from '@/lib/ai/byteplus-library'
+import { advanceHiggsfieldPublisherJob } from '@/lib/ai/power-studio-seedance-higgsfield'
+import { cancelGeneration } from '@/lib/studio/higgsfield-client'
 import { withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
 
 function isStorageProvider(v: unknown): v is StorageProvider {
   return v === 'supabase' || v === 'tos'
 }
 
-/** Copy a finished provider file into Supabase before the temporary link dies. */
-async function saveProviderVideo(
-  serviceClient: Awaited<ReturnType<typeof createServiceClient>>,
-  row: { id: string; reupload_status?: string | null; completed_at?: string | null },
-): Promise<void> {
-  if (row.reupload_status !== 'pending' && row.reupload_status !== 'uploading') return
-  if (!providerVideoStillSaveable(row.completed_at ?? null)) return
-  try {
-    await persistProviderVideo(serviceClient, row.id)
-  } catch (err) {
-    console.error('[ai-videos] provider video save failed', row.id, err instanceof Error ? err.message : err)
-  }
-}
-
-// The poll that sees a finished clip also copies it into Supabase. Staging has no
-// reupload cron, so this request is the copy. The download needs the longer budget.
-export const maxDuration = 120
+// No longer downloading/uploading in poll — just DB writes + external API poll. Keep 30s.
+export const maxDuration = 30
 
 // GET /api/ai-videos/[id] — poll status; marks completed with CDN URL on success
 export async function GET(
@@ -68,24 +55,9 @@ export async function GET(
   // Terminal statuses — return immediately, no external API call needed
   if (['completed', 'failed', 'cancelled'].includes(row.status)) {
     if (row.status === 'completed') {
-      const needsSave = row.reupload_status === 'pending' || row.reupload_status === 'uploading'
-      await saveProviderVideo(serviceClient, row)
-      let playbackRow = row
-      if (needsSave) {
-        const { data: stored } = await serviceClient
-          .from('ai_video_generations')
-          .select('*')
-          .eq('id', row.id)
-          .eq('publisher_id', user.id)
-          .maybeSingle()
-        if (stored) {
-          delete (stored as Record<string, unknown>).account_index
-          playbackRow = stored
-        }
-      }
       const [signed] = await withPortraitReferencePreviews(
         serviceClient,
-        await withStudioVideoPlayback(serviceClient, user, [playbackRow]),
+        await withStudioVideoPlayback(serviceClient, user, [row]),
       )
       return NextResponse.json(signed)
     }
@@ -120,6 +92,44 @@ export async function GET(
       .lte('created_at', current.created_at)
 
     return NextResponse.json({ ...current, queue_position: position ?? 0 })
+  }
+
+  // Power Studio Seedance 2.5 on Higgsfield. Copy the file here: its CDN host is not on the
+  // BytePlus allowlist, so the shared completion helper would refund a finished render.
+  if (row.provider === 'higgsfield' && row.external_task_id && (row.status === 'processing' || row.status === 'downloading')) {
+    const higgsfieldUpdated = new Date(row.updated_at).getTime()
+    const higgsfieldAgeSec = (Date.now() - higgsfieldUpdated) / 1000
+    const staleCopy = row.status === 'downloading' && higgsfieldAgeSec >= 90
+    if (row.status === 'processing' && higgsfieldAgeSec < 10) return NextResponse.json(row)
+    if (row.status === 'downloading' && !staleCopy) return NextResponse.json(row)
+    try {
+      await advanceHiggsfieldPublisherJob(serviceClient, {
+        id: row.id,
+        publisher_id: row.publisher_id,
+        credit_cost: row.credit_cost,
+        external_task_id: row.external_task_id,
+        status: row.status,
+        updated_at: row.updated_at,
+      }, { downloadTimeoutMs: 20_000 })
+    } catch (err) {
+      console.error('[ai-videos] Higgsfield poll failed:', row.id, err instanceof Error ? err.message : err)
+    }
+    const { data: fresh } = await serviceClient
+      .from('ai_video_generations')
+      .select('*')
+      .eq('id', row.id)
+      .eq('publisher_id', user.id)
+      .maybeSingle()
+    const current = fresh ?? row
+    delete (current as Record<string, unknown>).account_index
+    if (current.status === 'completed') {
+      const [signed] = await withPortraitReferencePreviews(
+        serviceClient,
+        await withStudioVideoPlayback(serviceClient, user, [current]),
+      )
+      return NextResponse.json(signed)
+    }
+    return NextResponse.json(current)
   }
 
   // If webhook is currently downloading, don't interfere — return current state
@@ -264,22 +274,13 @@ export async function GET(
           drainPendingJobs(serviceClient).catch(err =>
             console.error('[ai-videos] Background drain failed:', err)
           )
-          // Copy the provider file into Supabase before handing the player a link.
-          // The live-site cron does not run against staging, so this request is the copy.
-          await saveProviderVideo(serviceClient, { id: row.id, reupload_status: 'pending', completed_at: new Date().toISOString() })
-          // Re-fetch the completed row, then swap our file for a one-hour signed link.
+          // Re-fetch the completed row to return fresh data to client
           const { data: completedRow } = await serviceClient
             .from('ai_video_generations')
             .select('*')
             .eq('id', row.id)
             .maybeSingle()
-          const playbackRow = completedRow ?? { ...row, status: 'completed', video_url: completionResult.videoUrl }
-          delete (playbackRow as Record<string, unknown>).account_index
-          const [signed] = await withPortraitReferencePreviews(
-            serviceClient,
-            await withStudioVideoPlayback(serviceClient, user, [playbackRow]),
-          )
-          return NextResponse.json(signed)
+          return NextResponse.json(completedRow ?? { ...row, status: 'completed', video_url: completionResult.videoUrl })
         }
 
         if (completionResult.retryable) {
@@ -336,7 +337,12 @@ export async function DELETE(
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
+  // External Mission Control users cannot delete a video. Regular creators and staff can.
   const serviceClient = await createServiceClient()
+  {
+    const capabilityDenial = await forbidIfExternal(serviceClient, user.id)
+    if (capabilityDenial) return capabilityDenial
+  }
 
   // Fetch row with double ownership guard (serviceClient + .eq publisher_id)
   const { data: row, error } = await serviceClient
@@ -350,6 +356,17 @@ export async function DELETE(
 
   // In-progress: soft-cancel to prevent orphaned completion handler + refund credits
   if (['pending', 'processing', 'downloading'].includes(row.status)) {
+    if (row.provider === 'higgsfield' && row.external_task_id) {
+      try {
+        const cancelled = await cancelGeneration(row.external_task_id)
+        if (!cancelled) {
+          return NextResponse.json({ error: 'This video already started. Refresh its status before cancelling.' }, { status: 409 })
+        }
+      } catch (cancelError) {
+        console.error('[ai-videos] Higgsfield cancellation failed:', cancelError)
+        return NextResponse.json({ error: 'Unable to confirm cancellation with the video provider. No credits were refunded.' }, { status: 502 })
+      }
+    }
     if (row.provider === 'fal' && row.external_task_id) {
       try {
         const outcome = await cancelFalKlingJob(row.external_task_id)

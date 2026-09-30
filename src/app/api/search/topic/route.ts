@@ -8,6 +8,7 @@ import {
   operatorWindowLadderCeiling,
   studioSearchWindowDays,
 } from '@/lib/ai/recency-window'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 /**
  * Route budget. The research fan-out cap that used to sit here is `checkResearchTopicRateLimit`
@@ -61,6 +62,8 @@ export async function POST(request: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+    const externalDenial = await forbidExternalUser(user.id)
+    if (externalDenial) return externalDenial
 
     const body = await request.json()
     if (!body.topic || typeof body.topic !== 'string') {

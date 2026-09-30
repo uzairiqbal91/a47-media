@@ -12,8 +12,9 @@
  * not-onboarded workspace), attribution to the authenticated human.
  */
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { acceptPartialAndStitch, type AcceptPartialMode } from '@/lib/agent/video/accept-partial'
 
 type RouteParams = { params: Promise<{ workspaceId: string; id: string }> }
@@ -26,6 +27,12 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 
   const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, { requireOnboarded: true })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+
+  // External Mission Control users are blocked. Regular creators and staff can.
+  {
+    const capabilityDenial = await forbidIfExternal(await createServiceClient(), user.id)
+    if (capabilityDenial) return capabilityDenial
+  }
 
   // Review F5 — an unknown action must never fall through to the destructive default: only the two
   // exact values proceed (a missing action means the plain accept the button sends).

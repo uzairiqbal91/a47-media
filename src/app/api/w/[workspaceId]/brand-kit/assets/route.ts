@@ -6,6 +6,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { BRAND_KIT_BUCKET, persistAsset } from '@/lib/ingest/mirror-images'
 import { scoreUploadedBrandAsset } from '@/lib/ingest/score-brand-asset'
 import { dropStyleReferences, restoreVisualIdentity, roleLabel, StyleReferenceConflictError } from '@/lib/ingest/style-reference-roles'
@@ -457,6 +458,10 @@ export async function POST(
 
     const actor = await resolveWorkspaceActor(workspaceId, user.id)
     if (!actor.ok) return workspaceActorErrorResponse(actor)
+    {
+      const capabilityDenial = await forbidIfExternal(actor.client, user.id)
+      if (capabilityDenial) return capabilityDenial
+    }
     const { client } = actor // service client — authorization already done
 
     const formData = await request.formData()
@@ -658,6 +663,10 @@ export async function DELETE(
 
     const actor = await resolveWorkspaceActor(workspaceId, user.id)
     if (!actor.ok) return workspaceActorErrorResponse(actor)
+    {
+      const capabilityDenial = await forbidIfExternal(actor.client, user.id)
+      if (capabilityDenial) return capabilityDenial
+    }
     const { client } = actor
 
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>
@@ -1191,6 +1200,10 @@ export async function PATCH(
 
     const actor = await resolveWorkspaceActor(workspaceId, user.id)
     if (!actor.ok) return workspaceActorErrorResponse(actor)
+    {
+      const capabilityDenial = await forbidIfExternal(actor.client, user.id)
+      if (capabilityDenial) return capabilityDenial
+    }
     const { client } = actor
 
     const body = await request.json().catch(() => ({}))

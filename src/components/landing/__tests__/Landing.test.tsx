@@ -47,7 +47,7 @@ describe('Landing — signed-out homepage', () => {
     const { container } = render(<Landing />)
     const tiles = [...container.querySelectorAll<HTMLElement>('#reelGrid .rt')]
     expect(tiles.map((t) => t.dataset.id)).toEqual(['kitchen', 'flatlay', 'rooftop', 'launch', 'day', 'sprinkler', 'necklace', 'car'])
-    expect(tiles.map((t) => t.querySelector('.tag')?.textContent)).toEqual(['Video', 'Image', 'Image', 'Voice', 'Image', 'Video', 'Image', 'Image'])
+    expect(tiles.map((t) => t.querySelector('.tag')?.textContent)).toEqual(['Video', 'Video', 'Video', 'Voice', 'Video', 'Video', 'Video', 'Video'])
     expect(within(container.querySelector<HTMLElement>('#reel')!).getByRole('button', { name: 'Pause videos' })).toBeInTheDocument()
     expect(container.querySelector('#how')).toBeNull()
   })
@@ -55,7 +55,7 @@ describe('Landing — signed-out homepage', () => {
   it("puts a use case's recipe in the prompt box", () => {
     const { container } = render(<Landing />)
     fireEvent.click(container.querySelector('.fs-item.on .fs-cta')!)
-    expect(container.querySelector('#sourceText')).toHaveTextContent('From “Dune at sunrise”')
+    expect(container.querySelector('#sourceText')).toHaveTextContent('From “Marina at dusk”')
     expect(screen.getByRole('radio', { name: 'Video' })).toHaveAttribute('aria-checked', 'true')
   })
 

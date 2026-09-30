@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyProductHeroEdits, planProductHero } from '@/lib/ai/product-hero-brief'
+import { applyProductHeroEdits, planProductHero, starterProductHeroPlan } from '@/lib/ai/product-hero-brief'
 
 const RAYBAN_PAGE = `
 RAY BAN SP 3016 W0365 size:51 Sunglasses
@@ -48,6 +48,14 @@ describe('planProductHero', () => {
     expect('error' in plan).toBe(false)
     if ('error' in plan) return
     expect(plan.surface).toBe('a dark studio surface')
+  })
+
+  it('starts from a pack-shot template when there is no page', () => {
+    const plan = starterProductHeroPlan()
+    expect(plan.productName).toBe('the product')
+    expect(plan.prompt).toContain('Vertical 9:16')
+    expect(plan.prompt).toContain('@Image 1')
+    expect(plan.prompt).toContain('No hands')
   })
 
   it('refuses a page that has nothing to read', () => {

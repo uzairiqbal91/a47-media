@@ -35,6 +35,7 @@ import {
   totalBytesFromContentRange,
 } from '@/lib/agent/chat-video-upload'
 import { WORKSPACE_LOCKED_REFUSAL } from '@/lib/clients/onboarding-copy'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -65,6 +66,8 @@ export async function POST(
         ? NextResponse.json({ error: WORKSPACE_LOCKED_REFUSAL }, { status: 403 })
         : workspaceActorErrorResponse(actor)
     }
+    const externalDenial = await forbidIfExternal(actor.client, user.id)
+    if (externalDenial) return externalDenial
 
     const body = (await req.json().catch(() => null)) as Record<string, unknown> | null
     const objectPath = parseUploadObjectPath(body?.objectPath, workspaceId)

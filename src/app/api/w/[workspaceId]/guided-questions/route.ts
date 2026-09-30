@@ -23,6 +23,7 @@ import {
   type InterviewSectionKey,
 } from '@/lib/clients/interview-sections'
 import { checkRateLimit } from '@/lib/api/rate-limit'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 
 /**
  * POST /api/w/[workspaceId]/guided-questions — ENG-485.
@@ -100,6 +101,8 @@ export async function POST(req: NextRequest, { params }: Params) {
 
   const actor = await resolveWorkspaceActor(workspaceId, user.id)
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+  const externalDenial = await forbidIfExternal(actor.client, user.id)
+  if (externalDenial) return externalDenial
 
   const body = (await req.json().catch(() => ({}))) as {
     surface?: unknown

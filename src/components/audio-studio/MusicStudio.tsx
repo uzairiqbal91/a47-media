@@ -14,12 +14,21 @@ import { MediaDetailDialog } from '@/components/media-library/MediaDetailDialog'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
 import type { MusicStudioSlotProps } from './AudioStudio'
 import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
+import { Tabs } from '@/components/ui/tabs'
+import { StudioShell } from '@/components/shell/studio-shell'
+import { StageHeader, StagePanel } from '@/components/creation/stage-header'
+import { StudioIntro } from '@/components/creation/studio-intro'
+import { GenerateButton } from '@/components/creation/generate-button'
+import { Segmented } from '@/components/creation/segmented'
+import { AudioRow } from '@/components/creation/audio-row'
+import { useBlobDownload } from '@/components/creation/use-blob-download'
+import { AudioModeSegmented } from './AudioModeSegmented'
 
 const pending = (generation: PublicMusicGeneration) => ['queued', 'generating', 'indeterminate'].includes(generation.status)
 const shouldPoll = (generation: PublicMusicGeneration) => pending(generation)
   || (generation.status === 'failed' && !generation.creditsRefunded)
 
-export function MusicStudio({ active, mode, onModeChange, availableModes, initialGenerations }: MusicStudioSlotProps) {
+export function MusicStudio({ active, mode, onModeChange, availableModes, initialGenerations, newDirection = false }: MusicStudioSlotProps) {
   const { balance, refresh } = useCreditBalance()
   const [trackType, setTrackType] = useState<MusicTrackType>('song')
   const [length, setLength] = useState<MusicLength>('clip')
@@ -34,6 +43,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [musicMetadata, setMusicMetadata] = useState<Record<string, { title?: string; isFavorite?: boolean }>>({})
   const submitLock = useRef(false)
+  const { download: downloadTrack, busyKey: downloadingKey, errors: downloadErrors } = useBlobDownload()
   const cost = musicCredits(length)
   const canGenerate = active && !submitting && !!brief.trim() && brief.trim().length <= 2000
     && (trackType === 'background' || lyricMode === 'generated' || (!!providedLyrics.trim() && providedLyrics.trim().length <= 5000))
@@ -166,6 +176,97 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
     const body = await response.json().catch(() => ({})) as { error?: string; metadata?: { displayName?: string; isFavorite?: boolean } }
     if (!response.ok) throw new Error(body.error ?? 'Could not save creation details.')
     setMusicMetadata(current => ({ ...current, [item.id]: { title: body.metadata?.displayName ?? update.title ?? current[item.id]?.title, isFavorite: body.metadata?.isFavorite ?? update.isFavorite ?? current[item.id]?.isFavorite } }))
+  }
+
+  if (newDirection) {
+    const creditsLabel = `${cost} credit${cost === 1 ? '' : 's'}`
+    const fieldClass = 'type-body-md rounded-control border-0 bg-muted placeholder:text-placeholder'
+    const panel = <>
+      <AudioModeSegmented mode={mode} onChange={onModeChange} availableModes={availableModes} />
+      <div className="flex flex-col gap-2">
+        <span className="type-label-md text-foreground">Track type</span>
+        <Segmented label="Track type" options={[{ value: 'song', label: 'Song' }, { value: 'background', label: 'Background music' }] as const} value={trackType} onChange={setTrackType} />
+        {trackType === 'background' && <p className="type-caption text-muted-foreground">Instrumental only, with no vocals or lyrics.</p>}
+      </div>
+      <div className="flex flex-col gap-2">
+        <span className="type-label-md text-foreground">Track length</span>
+        <Segmented label="Track length" options={[{ value: 'clip', label: '30-second clip · 1 credit' }, { value: 'full', label: 'Longer track · 2 credits' }] as const} value={length} onChange={setLength} />
+        {length === 'full' && <p className="type-caption text-muted-foreground">The duration is approximate and may vary.</p>}
+      </div>
+      <label className="flex flex-col gap-2">
+        <span className="type-label-md text-foreground">Describe your music</span>
+        <Textarea value={brief} onChange={event => setBrief(event.target.value)} maxLength={2000} rows={5} placeholder="Mood, genre, instruments, and musical direction" className={fieldClass} />
+        <span className="type-caption flex justify-between gap-3 text-muted-foreground">
+          <a href="https://ai.google.dev/gemini-api/docs/lyria-prompt-guide" target="_blank" rel="noopener noreferrer" className="text-primary underline underline-offset-2">Google’s Lyria prompt guide ↗</a>
+          <span>{brief.length.toLocaleString()} / 2,000 characters</span>
+        </span>
+      </label>
+      {trackType === 'song' && <div className="flex flex-col gap-2">
+        <span className="type-label-md text-foreground">Lyrics</span>
+        <Segmented label="Lyrics" options={[{ value: 'generated', label: 'Lyria writes them' }, { value: 'provided', label: 'I’ll provide them' }] as const} value={lyricMode} onChange={setLyricMode} />
+        {lyricMode === 'provided' && <label className="flex flex-col gap-2">
+          <span className="sr-only">Lyrics</span>
+          <Textarea value={providedLyrics} onChange={event => setProvidedLyrics(event.target.value)} maxLength={5000} rows={5} className={fieldClass} />
+          <span className="type-caption text-muted-foreground">A 30-second clip may not fit every line.</span>
+        </label>}
+      </div>}
+      {error && <p role="alert" className="type-body-sm text-destructive">{error}</p>}
+      <div className="flex flex-col gap-2">
+        <GenerateButton state={submitting ? 'loading' : canGenerate ? 'default' : 'disabled'} credits={creditsLabel} label="Generate music" onClick={() => void generate()} />
+        {balance !== null && balance < cost && <p className="type-body-sm text-muted-foreground">You need {cost} credits. Your balance is {balance}.</p>}
+        {balance === null && <p className="type-body-sm text-muted-foreground">Checking your credit balance…</p>}
+      </div>
+    </>
+    const stage = <Tabs value="creations" className="flex min-h-0 flex-1 flex-col">
+      <StageHeader tab="creations" count={generations.length} noun="track" templatesLabel={null} />
+      <StagePanel value="creations">
+        {generations.length === 0 ? <div className="mx-auto flex w-full max-w-5xl flex-col items-center py-6">
+          <StudioIntro as="h1" title="Audio Studio" subtitle="Make a song or a background track, then download its MP3." />
+        </div> : <ul role="list" aria-label="Music creations" className="flex flex-col gap-3">
+          {generations.map(generation => {
+            const working = pending(generation)
+            const deletable = generation.status === 'completed' || (generation.status === 'failed' && generation.creditsRefunded)
+            const title = musicMetadata[generation.id]?.title
+            const key = `voice:music:${generation.id}`
+            return <li key={generation.id}><AudioRow
+              mediaKey={key}
+              title={title ?? generation.brief}
+              description={title ? generation.brief : null}
+              meta={`${generation.trackType === 'song' ? 'Song' : 'Background music'} · ${generation.outputDurationSeconds ? `${Math.round(generation.outputDurationSeconds)} s` : generation.length === 'clip' ? '30-second clip' : 'Longer track'} · MP3 · ${generation.creditsCharged} credit${generation.creditsCharged === 1 ? '' : 's'} · ${new Date(generation.createdAt).toLocaleString()}`}
+              openLabel={`Open music: ${generation.brief}`}
+              onOpen={() => setOpenMusicId(generation.id)}
+              state={generation.status === 'completed' ? 'ready' : generation.status === 'failed' ? 'failed' : 'working'}
+              statusLabel={generation.status === 'queued' ? 'Queued' : generation.status === 'indeterminate' ? 'Checking generation' : 'Generating…'}
+              note={generation.status === 'indeterminate'
+                ? 'We’re checking whether this track finished. The request is saved; check back later.'
+                : generation.status === 'failed'
+                  ? `${generation.errorMessage ?? 'Music generation failed.'} ${generation.creditsRefunded ? `${generation.creditsCharged} credit${generation.creditsCharged === 1 ? '' : 's'} refunded.` : 'Your refund is being checked.'}`
+                  : generation.status === 'completed' && !generation.outputUrl ? 'Playback link unavailable. Refresh for a new link.' : null}
+              audioUrl={generation.status === 'completed' && active ? generation.outputUrl : null}
+              active={active}
+              durationHint={generation.outputDurationSeconds}
+              download={generation.status === 'completed' && generation.outputUrl ? {
+                label: 'Download MP3',
+                busy: downloadingKey === key,
+                error: downloadErrors[key] ?? null,
+                onDownload: () => void downloadTrack(key, generation.outputUrl!, `music-${generation.id.slice(0, 8)}.mp3`),
+              } : undefined}
+              onDelete={deletable && !working ? () => void deleteGeneration(generation.id).catch(() => {}) : undefined}
+              deleteLabel="Delete music"
+              deleting={deletingId === generation.id}
+              deleteDisabled={!!deletingId}
+            /></li>
+          })}
+        </ul>}
+      </StagePanel>
+    </Tabs>
+    return <>
+      <StudioShell responsive panelLabel="Music creation controls" stageLabel="Music creations library" panel={panel} stage={stage} />
+      <MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={mediaItems}
+        onOpenChange={open => { if (!open) setOpenMusicId(null) }} onOpenItem={item => setOpenMusicId(item.id)}
+        onUpdate={updateMetadata} onDelete={async item => { await deleteGeneration(item.id) }}
+        onCreate={item => { const generation = generations.find(candidate => candidate.id === item.id); if (generation) makeAnother(generation) }} />
+    </>
   }
 
   return <div className="flex min-h-0 flex-1 flex-col lg:overflow-hidden lg:bg-background lg:px-3 lg:pb-3 lg:pt-1 xl:px-5 xl:pb-5">

@@ -15,6 +15,8 @@ export interface AuthorizedAutomation {
   ownerUserId: string
   /** The automation's client workspace, or null for a legacy row. */
   workspaceId: string | null
+  /** How the actor was authorized: 'owner' | 'staff' | 'allowlist'. ENG-885. */
+  via: 'owner' | 'staff' | 'allowlist' | null
 }
 
 export type AuthorizeAutomationResult =
@@ -32,8 +34,11 @@ export type AuthorizeAutomationResult =
  * The `automations` RLS is creator-scoped, so the app authorizes here and then acts with a SERVICE-role
  * client — the repo's standard workspace pattern (`resolveWorkspaceActor` hands back a service client
  * in both arms of the predicate; the workspace + publisher filters are the real boundaries). Legacy
- * rows with no workspace fall back to creator-only. Both denial paths collapse to a 404 so automation
- * ids stay unenumerable.
+ * rows with no workspace fall back to creator-only.
+ *
+ * Denials: a missing automation, or a legacy row the caller did not create, is a 404. A workspace row
+ * the caller may not act on (a stranger, or an external Mission Control user who is not allowlisted for
+ * it) gets {@link workspaceActorErrorResponse}'s 403, and an infra failure its 500.
  *
  * @param opts.requireOnboarded fold the onboarding gate in (side-effecting run-now); omit for plain
  *   management (pause/rename/delete must work regardless of onboarding state).
@@ -63,7 +68,7 @@ export async function authorizeAutomationById(
   if (workspaceId) {
     const actor = await resolveWorkspaceActor(workspaceId, userId, service, opts)
     if (!actor.ok) return { ok: false, response: workspaceActorErrorResponse(actor) }
-    return { ok: true, client: actor.client, ownerUserId, workspaceId }
+    return { ok: true, client: actor.client, ownerUserId, workspaceId, via: actor.via }
   }
 
   // Legacy row with no workspace — creator-only (same 404 body so ids stay unenumerable).
@@ -73,5 +78,5 @@ export async function authorizeAutomationById(
       response: NextResponse.json({ error: 'Automation not found' }, { status: 404 }),
     }
   }
-  return { ok: true, client: service, ownerUserId, workspaceId: null }
+  return { ok: true, client: service, ownerUserId, workspaceId: null, via: null }
 }

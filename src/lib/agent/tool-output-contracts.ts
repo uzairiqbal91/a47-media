@@ -205,6 +205,14 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     // carousel QA is available (or a synthetic unknown summary when it is not); either layer alone
     // strips it before the model sees it.
     carouselQa: carouselQaSummarySchema.optional(),
+    // ENG-917 — a chat-made "no illustrations" carousel's text-only slides, and the choices the chat
+    // offers for them. Declared in BOTH layers, like every field here.
+    noPhotoSlides: z.object({
+      variantId: z.string(),
+      slides: z.array(z.number().int().min(1).max(20)).max(20),
+      choices: z.array(z.enum(['artwork', 'text_only'])).max(2),
+      ask: z.string().max(2_000),
+    }).optional(),
     // ENG-893 — the piece was made from the operator's own copy, and which of its claims no source
     // backed. Declared in BOTH layers, like every field here.
     ownCopy: z.object({
@@ -222,6 +230,17 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     status: z.literal('queued'),
     reservedCredits: z.literal(1),
     model: z.literal('seedream-pro'),
+    note: z.string().max(1_000),
+  })),
+  resolve_no_photo_slides: outputSchema(z.object({
+    contentOutputId: z.string(),
+    sourceVariantId: z.string(),
+    slides: z.array(z.number().int().min(1).max(20)).max(20),
+    choice: z.enum(['artwork', 'text_only']),
+    status: z.enum(['recorded', 'rendered', 'failed']),
+    variantId: z.string().optional(),
+    renderedCount: z.number().int().nonnegative().optional(),
+    expectedCount: z.number().int().nonnegative().optional(),
     note: z.string().max(1_000),
   })),
   decompose_carousel_image: outputSchema(z.object({
@@ -859,6 +878,13 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
       reasonCodes: safeArray(safeStatus, 50),
       safeSummary: safeText,
     })),
+    // ENG-917 — declared HERE as well as in TOOL_OUTPUT_SCHEMAS; one layer alone deletes it.
+    noPhotoSlides: safeOptional(safeObject({
+      variantId: safeId,
+      slides: safeArray(safeValue(z.number().int().min(1).max(20)), 20),
+      choices: safeArray(safeStatus, 2),
+      ask: safeString(2_000),
+    })),
     // ENG-893 — declared HERE as well as in TOOL_OUTPUT_SCHEMAS; one layer alone deletes it.
     ownCopy: safeOptional(safeObject({
       claimsFlagged: safeArray(safeString(200), 12),
@@ -875,6 +901,17 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     status: safeValue(z.literal('queued')),
     reservedCredits: safeValue(z.literal(1)),
     model: safeValue(z.literal('seedream-pro')),
+    note: safeShortText,
+  })),
+  resolve_no_photo_slides: safeOutputContract(safeObject({
+    contentOutputId: safeId,
+    sourceVariantId: safeId,
+    slides: safeArray(safeValue(z.number().int().min(1).max(20)), 20),
+    choice: safeStatus,
+    status: safeStatus,
+    variantId: safeOptional(safeId),
+    renderedCount: safeOptional(safeCount),
+    expectedCount: safeOptional(safeCount),
     note: safeShortText,
   })),
   decompose_carousel_image: safeOutputContract(safeObject({

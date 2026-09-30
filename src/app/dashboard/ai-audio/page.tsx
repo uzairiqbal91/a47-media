@@ -22,6 +22,7 @@ import {
   LEGACY_VOICE_CLONE_BUCKET,
   PRIVATE_VOICE_CLONE_BUCKET,
 } from '@/lib/ai/voice-clone-storage'
+import { isCreatorNewDirectionEnabled } from '@/lib/dashboard/creator-new-direction'
 
 export const metadata = {
   title: 'Audio Studio | A47 Media Workbench',
@@ -164,14 +165,19 @@ export default async function AiAudioPage() {
       : null,
   ))
 
+  // Creator New Direction: same wrapper and phone mode nav as the Image studio page (batch 1).
+  const newDirection = isCreatorNewDirectionEnabled()
   return (
-    <div className="lg:flex lg:h-full lg:min-h-0 lg:flex-col">
-      <CreationModeNav />
+    <div className={newDirection
+      ? 'theme-creator theme-a47 flex h-full min-h-0 flex-col'
+      : 'lg:flex lg:h-full lg:min-h-0 lg:flex-col'}>
+      {newDirection ? <div className="bg-card lg:hidden"><CreationModeNav /></div> : <CreationModeNav />}
       <LowCreditBanner />
       <AudioStudio feature={feature}
         voiceover={{ stockVoices: voices, initialClones: clones, initialGenerations: generations }}
         soundScene={{ initialGenerations: scenes }}
-        music={{ enabled: musicEnabled, initialGenerations: musicGenerations }} />
+        music={{ enabled: musicEnabled, initialGenerations: musicGenerations }}
+        {...(newDirection ? { newDirection } : {})} />
     </div>
   )
 }

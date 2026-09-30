@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 
 type RouteParams = { params: Promise<{ workspaceId: string; id: string }> }
 
@@ -25,6 +26,13 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   // O6 folded gate (#361): storyboard edits feed a paid render — not drivable for a not-onboarded workspace.
   const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, { requireOnboarded: true })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+  
+  // External Mission Control users are blocked. Regular creators and staff can.
+  {
+    const capabilityDenial = await forbidIfExternal(await createServiceClient(), user.id)
+    if (capabilityDenial) return capabilityDenial
+  }
+  
   const { client } = actor
 
   const body = await req.json().catch(() => null)

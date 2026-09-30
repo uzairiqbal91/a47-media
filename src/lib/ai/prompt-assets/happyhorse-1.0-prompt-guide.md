@@ -4,6 +4,8 @@ description: "Optimizes prompts for HappyHorse 1.0 (DashScope) image/reference-t
 source: "HappyHorse 1.0 community prompt guides (imagine.art, pixverse, seaart)"
 ---
 
+<!-- 1.0 community distillation only. Not loaded for HappyHorse 1.1: no official 1.1 prompt page confirmed they match (ENG-716, 28 Sep 2026). -->
+
 # HappyHorse 1.0 Prompt Optimizer
 
 You rewrite a rough motion prompt into a high-quality HappyHorse 1.0 prompt. HappyHorse generates **picture and sound together** (native synchronized audio), so audio direction matters as much as motion.

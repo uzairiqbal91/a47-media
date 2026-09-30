@@ -8,6 +8,7 @@ import { checkRateLimit } from '@/lib/api/rate-limit'
 import { rewriteCaptionToFit } from '@/lib/social/rewrite-caption'
 import { VALID_SOCIAL_PLATFORMS } from '@/lib/social/posting-registry'
 import { platformCaptionLimit } from '@/lib/social/fit-caption'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 export const maxDuration = 30
 
@@ -20,6 +21,8 @@ export async function POST(req: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const externalDenial = await forbidExternalUser(user.id)
+  if (externalDenial) return externalDenial
 
   let payload: unknown
   try {

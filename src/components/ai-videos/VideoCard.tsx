@@ -170,6 +170,12 @@ function CompletedCard({ video, onClick, view }: { video: AiVideoGeneration; onC
   const [pinnedUrl] = useState(() => video.video_url)
   const [previewFailed, setPreviewFailed] = useState(false)
 
+  // Create → Video server-renders these cards. A dead link can fail before hydration,
+  // so the error event is already gone and only the media element's error remains.
+  useEffect(() => {
+    if (thumbRef.current?.error) setPreviewFailed(true)
+  }, [])
+
   if (!pinnedUrl) return null
 
   if (previewFailed) {

@@ -7,6 +7,7 @@ import {
   SEEDREAM_LAYER_MAX_RESERVED_CREDITS,
   type SeedreamLayerJobSize,
 } from '@/lib/ai/seedream-layer-jobs'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
@@ -45,6 +46,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const supabase = await createClient()
     const { data: { user }, error: authError } = await supabase.auth.getUser()
     if (authError || !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const externalDenial = await forbidExternalUser(user.id)
+    if (externalDenial) return externalDenial
 
     const body = await request.json().catch(() => ({})) as {
       prompt?: unknown

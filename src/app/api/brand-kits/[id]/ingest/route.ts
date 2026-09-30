@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
 import { isApifyConfigured, normalizeInstagramUsername, startIngest } from '@/lib/ingest/apify'
 import { extractWebsiteBrand, type WebsiteBrandSignal } from '@/lib/ingest/website'
@@ -135,6 +136,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   }
 
   const service = await createServiceClient()
+  const externalDenial = await forbidIfExternal(service, user.id)
+  if (externalDenial) return externalDenial
 
   const { data: kit } = await service
     .from('brand_kits')

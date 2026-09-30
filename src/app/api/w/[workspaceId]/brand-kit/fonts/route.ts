@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { validateFontFile } from '@/lib/brand/font-file'
 
 export const runtime = 'nodejs'
@@ -13,18 +14,24 @@ function parseFontRole(value: unknown): FontRole | null {
   return typeof value === 'string' && FONT_ROLES.includes(value as FontRole) ? value as FontRole : null
 }
 
-async function authorize(workspaceId: string) {
+async function authorize(workspaceId: string, readOnly = false) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { response: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
   const actor = await resolveWorkspaceActor(workspaceId, user.id)
   if (!actor.ok) return { response: workspaceActorErrorResponse(actor) }
+  // The default is a write: only GET passes `readOnly = true` to skip the external-user refusal, so
+  // a new handler that forgets the argument is refused for an external user, never admitted.
+  if (!readOnly) {
+    const capabilityDenial = await forbidIfExternal(actor.client, user.id)
+    if (capabilityDenial) return { response: capabilityDenial }
+  }
   return { client: actor.client, user }
 }
 
 export async function GET(_request: NextRequest, { params }: { params: Promise<{ workspaceId: string }> }) {
   const { workspaceId } = await params
-  const auth = await authorize(workspaceId)
+  const auth = await authorize(workspaceId, true)
   if ('response' in auth) return auth.response
   const [{ data, error }, { data: catalog }, { data: selection }] = await Promise.all([
     auth.client.from('brand_kit_fonts')

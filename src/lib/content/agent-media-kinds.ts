@@ -26,3 +26,17 @@ export const AGENT_VIDEO_STORYBOARD_KIND = 'agent_video_storyboard'
  * exactly as it already does for a storyboard.
  */
 export const CLIP_REEL_KIND = 'clip_reel'
+
+/**
+ * Does APPROVING this row start paid work? An approved agent-video storyboard is picked up by the
+ * `agent-video-drain` cron (the same `content->>kind` predicate) and rendered scene by scene, which
+ * spends credits. So approving one is not a pure review: an external (review-only) user may reject it
+ * but not approve it (ENG-925).
+ */
+export function approvalStartsPaidRender(content: unknown): boolean {
+  return (
+    !!content &&
+    typeof content === 'object' &&
+    (content as { kind?: unknown }).kind === AGENT_VIDEO_STORYBOARD_KIND
+  )
+}

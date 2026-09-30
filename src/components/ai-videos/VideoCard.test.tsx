@@ -1,4 +1,6 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { hydrateRoot, type Root } from 'react-dom/client'
+import { renderToString } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { VideoCard } from './VideoCard'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
@@ -79,6 +81,35 @@ describe('VideoCard unplayable preview', () => {
 
     expect(screen.getByText('Preview unavailable')).toBeVisible()
     expect(screen.getByText(video.prompt)).toBeVisible()
+  })
+
+  it('shows Preview unavailable when a server-rendered video already failed before the page finished loading', async () => {
+    const markup = renderToString(<VideoCard video={video} onClick={vi.fn()} view="grid" />)
+    const host = document.createElement('div')
+    host.innerHTML = markup
+    document.body.appendChild(host)
+
+    const preview = host.querySelector('[data-testid="video-preview"]')
+    if (!(preview instanceof HTMLVideoElement)) throw new Error('server render did not include a video preview')
+    // jsdom does not reflect the muted attribute onto the property, which would be a hydration mismatch.
+    preview.muted = true
+    // The browser already fired error while the page was still loading, so there is no event left to hear.
+    Object.defineProperty(preview, 'error', { configurable: true, get: () => ({ code: 4 }) })
+
+    let root: Root | undefined
+    try {
+      await act(async () => {
+        root = hydrateRoot(host, <VideoCard video={video} onClick={vi.fn()} view="grid" />)
+      })
+
+      expect(screen.queryByTestId('video-preview')).not.toBeInTheDocument()
+      expect(screen.getByText('Preview unavailable')).toBeVisible()
+    } finally {
+      await act(async () => {
+        root?.unmount()
+      })
+      host.remove()
+    }
   })
 })
 

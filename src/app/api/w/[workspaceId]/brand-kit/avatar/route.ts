@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { MAX_AVATAR_SIZE, ALLOWED_AVATAR_TYPES } from '@/types/brand-kit'
 
 export const maxDuration = 30
@@ -21,6 +22,10 @@ export async function POST(
 
     const actor = await resolveWorkspaceActor(workspaceId, user.id)
     if (!actor.ok) return workspaceActorErrorResponse(actor)
+    {
+      const capabilityDenial = await forbidIfExternal(actor.client, user.id)
+      if (capabilityDenial) return capabilityDenial
+    }
     const { client } = actor
 
     const formData = await request.formData()
@@ -158,6 +163,10 @@ export async function DELETE(
 
     const actor = await resolveWorkspaceActor(workspaceId, user.id)
     if (!actor.ok) return workspaceActorErrorResponse(actor)
+    {
+      const capabilityDenial = await forbidIfExternal(actor.client, user.id)
+      if (capabilityDenial) return capabilityDenial
+    }
     const { client } = actor
 
     const { data: workspace } = await client

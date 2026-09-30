@@ -12,6 +12,9 @@ import type { NextRequest } from 'next/server'
 const getUserMock = vi.fn()
 vi.mock('@/lib/supabase/server', () => ({
   createClient: async () => ({ auth: { getUser: getUserMock } }),
+  createServiceClient: async () => ({
+    rpc: async () => ({ data: true, error: null }),
+  }),
 }))
 vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
   const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()

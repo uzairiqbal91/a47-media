@@ -210,7 +210,7 @@ describe('every live publishing surface refuses an unapproved client piece', () 
     // And the CAS claim was never reached, so no content_output_posts row is
     // stranded at 'uploading' -- which would 409 every later legitimate publish
     // of this output. The other five routes assert this via tryClaimPostUpload.
-    expect(svc.rpc).not.toHaveBeenCalled()
+    expect(svc.rpc).not.toHaveBeenCalledWith('try_claim_post_upload', expect.anything())
   })
 })
 

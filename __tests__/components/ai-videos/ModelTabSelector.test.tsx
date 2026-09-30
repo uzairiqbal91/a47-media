@@ -10,7 +10,9 @@ describe('ModelTabSelector', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Choose video model' }))
 
     const models = screen.getByRole('listbox', { name: 'Video models' })
-    expect(within(models).getAllByRole('option')).toHaveLength(12)
+    expect(within(models).getAllByRole('option')).toHaveLength(10)
+    const byteplus = within(models).getByRole('group', { name: 'BytePlus' })
+    expect(within(byteplus).getAllByRole('option')[0]).toHaveAccessibleName(/Seedance 2\.5/i)
     fireEvent.click(within(models).getByRole('option', { name: /HappyHorse 1\.1/i }))
 
     expect(onSelect).toHaveBeenCalledWith('happyhorse-1.1-t2v')

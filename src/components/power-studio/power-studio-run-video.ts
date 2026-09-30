@@ -1,5 +1,5 @@
 /**
- * Resolve graph inputs and POST/poll /api/ai-videos for a videoGen cube.
+ * Resolve graph inputs and POST/poll /api/v1/ai-videos for a videoGen cube.
  */
 
 import {
@@ -8,6 +8,8 @@ import {
   isSeedance2,
   type ModelId,
 } from '@/lib/ai/ai-video-models'
+import { applyCameraPhrase, cameraPhrase } from '@/lib/ai/seedance-prompt-kit'
+import { seedanceExtendPrompt } from '@/lib/power-studio/video-extend'
 import type { Edge } from '@xyflow/react'
 import {
   isReferenceHandle,
@@ -26,10 +28,14 @@ export type ResolvedVideoRun = {
   draftPreview?: boolean
 }
 
-/** Canvas-only resolution choices for Seedance 2.5 (registry stays 720p; 480p is draftPreview). */
+/**
+ * Seedance 2.5 resolutions on the canvas. 480p stays a draft (Preview). 720p and 1080p
+ * are finished clips, same pills as AI Videos.
+ */
 export const SEEDANCE_25_CANVAS_RESOLUTIONS = [
   { value: '480p', label: '480p — draft' },
   { value: '720p', label: '720p' },
+  { value: '1080p', label: '1080p' },
 ] as const
 
 export function isSeedance25DraftResolution(resolution: unknown): boolean {
@@ -45,6 +51,24 @@ export type ResolveVideoRunError =
   | { code: 'missing_references' }
   | { code: 'missing_video_duration' }
   | { code: 'video_duration_out_of_range' }
+  | { code: 'extend_length' }
+  | { code: 'no_camera_move' }
+
+/** Camera chips stay off models that already take their motion from a reference video. */
+export function videoBlockShowsCamera(modelId: string | null | undefined): boolean {
+  if (!modelId || !(modelId in AI_VIDEO_MODELS)) return false
+  const model = AI_VIDEO_MODELS[modelId as ModelId]
+  return !('motionControl' in model && model.motionControl)
+}
+
+function cameraLineForOptions(options: Record<string, unknown>): string | null | 'missing' {
+  if (options.cameraMode !== 'static' && options.cameraMode !== 'move') return null
+  if (options.cameraMode === 'static') return cameraPhrase('static') ?? null
+  const key = typeof options.cameraMove === 'string' ? options.cameraMove : ''
+  const phrase = key ? cameraPhrase(key) : undefined
+  if (!phrase || key === 'static') return 'missing'
+  return phrase
+}
 
 /** Collect wired media by source output kind (Image/Video ports + Reference slots). */
 export function wiredMediaSources(
@@ -89,9 +113,9 @@ export function wiredMediaSources(
 }
 
 /**
- * /api/ai-videos only accepts assets already in ai_videos/{user}/uploads/
- * (same guard as AI Videos Manual). Image Gen + /api/ai-images/upload-reference
- * land in ai-generated-images — bridge via existing /api/ai-videos/upload-frame.
+ * /api/v1/ai-videos only accepts assets already in ai_videos/{user}/uploads/
+ * (same guard as AI Videos Manual). Image Gen + /api/v1/ai-images/upload-reference
+ * land in ai-generated-images — bridge via existing /api/v1/ai-videos/upload-frame.
  */
 export function looksLikeAiVideoUploadUrl(url: string): boolean {
   try {
@@ -123,7 +147,7 @@ export async function ensureAiVideoReferenceImageUrl(
   const generationId = args.generationId?.trim() || null
 
   if (generationId) {
-    const res = await fetchImpl('/api/ai-videos/upload-frame', {
+    const res = await fetchImpl('/api/v1/ai-videos/upload-frame', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sourceImageId: generationId }),
@@ -149,7 +173,7 @@ export async function ensureAiVideoReferenceImageUrl(
     const form = new FormData()
     const ext = asset.type.includes('png') ? 'png' : asset.type.includes('webp') ? 'webp' : 'jpg'
     form.append('file', new File([asset], `power-studio-ref.${ext}`, { type: asset.type || 'image/jpeg' }))
-    const uploadResponse = await fetchImpl('/api/ai-videos/upload-frame', {
+    const uploadResponse = await fetchImpl('/api/v1/ai-videos/upload-frame', {
       method: 'POST',
       body: form,
     })
@@ -172,7 +196,7 @@ export async function ensureAiVideoReferenceImageUrl(
 }
 
 /**
- * Rewrite Seedance image reference URLs so they pass /api/ai-videos ownership
+ * Rewrite Seedance image reference URLs so they pass /api/v1/ai-videos ownership
  * (reuse upload-frame; leave source cubes on ai-generated-images for Image Gen).
  */
 export async function bridgeSeedanceImageReferences(
@@ -286,6 +310,10 @@ export function resolveVideoRunRequest(
   const needsPrompt = !model.requiresImage && !model.requiresReferences && !('motionControl' in model && model.motionControl)
   if (needsPrompt && !prompt) return { ok: false, error: { code: 'no_prompt' } }
 
+  const cameraLine = cameraLineForOptions(node.data.options)
+  if (cameraLine === 'missing') return { ok: false, error: { code: 'no_camera_move' } }
+  const runPrompt = cameraLine ? applyCameraPhrase(prompt, cameraLine) : prompt
+
   if (model.requiresImage && imageUrls.length === 0) {
     return { ok: false, error: { code: 'missing_image' } }
   }
@@ -294,10 +322,39 @@ export function resolveVideoRunRequest(
   }
 
   const defaults = getDefaultOptions(modelId as ModelId)
+  const quantityMax =
+    typeof (model.options as { quantity?: { max?: number } }).quantity?.max === 'number'
+      ? (model.options as { quantity: { max: number } }).quantity.max
+      : 1
+  const requestedQuantity =
+    typeof node.data.options.quantity === 'number' && Number.isFinite(node.data.options.quantity)
+      ? Math.floor(node.data.options.quantity)
+      : 1
+  const quantity = Math.min(Math.max(requestedQuantity, 1), quantityMax)
+
+  const nodeOptions = { ...node.data.options }
+  delete nodeOptions.cameraMode
+  delete nodeOptions.cameraMove
+
+  let outboundPrompt = runPrompt
+  if (node.data.options.extendTask === true) {
+    const source = videoSources[0]
+    if (!source || source.durationSec == null || source.durationSec < 4 || source.durationSec > 30) {
+      return { ok: false, error: { code: 'extend_length' } }
+    }
+    const newSeconds = typeof node.data.options.duration === 'number' ? Math.round(node.data.options.duration) : 5
+    if (newSeconds < 4 || newSeconds > 30) return { ok: false, error: { code: 'extend_length' } }
+    nodeOptions.duration = newSeconds
+    nodeOptions.ratio = 'adaptive'
+    nodeOptions.omniReferenceTaskType = 'extend'
+    delete nodeOptions.extendTask
+    outboundPrompt = seedanceExtendPrompt(runPrompt)
+  }
+
   const options: Record<string, unknown> = {
     ...defaults,
-    ...node.data.options,
-    quantity: 1,
+    ...nodeOptions,
+    quantity,
   }
 
   const draftPreview =
@@ -305,7 +362,8 @@ export function resolveVideoRunRequest(
     (opts?.draftPreview === true || isSeedance25DraftResolution(node.data.options.resolution))
 
   if (draftPreview) {
-    // API only accepts registry resolutions unless draftPreview is set; server then forces 480p.
+    // 480p on the canvas is a draft, not a finished 480p clip. The server forces 480p
+    // when draftPreview is set, and the stored options stay on a registry resolution.
     options.resolution = '720p'
   }
 
@@ -318,7 +376,12 @@ export function resolveVideoRunRequest(
       durationSec: number
     }> = []
     for (const [index, source] of videoSources.entries()) {
-      const durationSec = seedanceVideoReferenceDurationSec(source.durationSec)
+      const extending = options.omniReferenceTaskType === 'extend'
+      const durationSec = extending
+        ? (typeof source.durationSec === 'number' && source.durationSec >= 4 && source.durationSec <= 30
+          ? source.durationSec
+          : null)
+        : seedanceVideoReferenceDurationSec(source.durationSec)
       if (source.durationSec == null) {
         return { ok: false, error: { code: 'missing_video_duration' } }
       }
@@ -355,7 +418,7 @@ export function resolveVideoRunRequest(
   return {
     ok: true,
     request: {
-      prompt,
+        prompt: outboundPrompt,
       model: modelId as ModelId,
       options,
       ...(draftPreview ? { draftPreview: true } : {}),
@@ -381,109 +444,256 @@ export function videoRunErrorMessage(error: ResolveVideoRunError): string {
       return 'Re-upload the reference video so we can read its length (2–15s)'
     case 'video_duration_out_of_range':
       return 'Reference video must be between 2 and 15 seconds'
+    case 'extend_length':
+      return 'Seedance can extend a clip between 4 and 30 seconds, and it needs a length on the file.'
+    case 'no_camera_move':
+      return 'Pick a camera shot, or switch Camera back to Static.'
     default:
       return 'Cannot run video'
   }
 }
 
 export type RunVideoGenerationResult =
-  | { ok: true; videoUrl: string; generationId: string }
-  | { ok: false; message: string }
+  | {
+      ok: true
+      videoUrl: string
+      generationId: string
+      versions: Array<{ generationId: string; url: string }>
+    }
+  | { ok: false; message: string; code?: 'insufficient_credits' | 'lost'; required?: number }
 
 export type VideoPollDeps = {
   fetchImpl?: typeof fetch
   sleep?: (ms: number) => Promise<void>
   intervalMs?: number
   maxAttempts?: number
+  /** Fired as soon as /api/v1/ai-videos returns job ids — persist these before polling. */
+  onStarted?: (generationIds: string[]) => void
 }
 
 const DEFAULT_POLL_MS = 5_000
-const DEFAULT_MAX_ATTEMPTS = 120 // ~10 minutes at 5s
+// Keep checking. Ten minutes changes the card copy; it does not fail or refund the job.
+const DEFAULT_MAX_ATTEMPTS = 1_440 // ~2 hours at 5s
 
 async function defaultSleep(ms: number): Promise<void> {
   await new Promise(resolve => setTimeout(resolve, ms))
 }
 
-/** POST /api/ai-videos then poll until completed / failed. */
-export async function runVideoGeneration(
-  request: ResolvedVideoRun,
+type PollRow = {
+  status?: string
+  video_url?: string | null
+  error_message?: string | null
+}
+
+async function pollOneVideo(
+  generationId: string,
+  fetchImpl: typeof fetch,
+  sleep: (ms: number) => Promise<void>,
+  intervalMs: number,
+  maxAttempts: number,
+): Promise<{ ok: true; url: string } | { ok: false; message: string; code?: 'lost' }> {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const poll = await fetchImpl(`/api/v1/ai-videos/${generationId}`)
+    if (poll.status === 401) {
+      return { ok: false, message: 'Session expired. Sign in again.' }
+    }
+    if (poll.status === 404) {
+      return { ok: false, message: 'We lost track of this run.', code: 'lost' }
+    }
+    if (!poll.ok) {
+      if (attempt + 1 >= maxAttempts) {
+        return { ok: false, message: 'Video status check failed' }
+      }
+      await sleep(intervalMs)
+      continue
+    }
+
+    const row = (await poll.json().catch(() => null)) as PollRow | null
+    if (!row) {
+      await sleep(intervalMs)
+      continue
+    }
+
+    if (row.status === 'completed') {
+      if (!row.video_url) {
+        return { ok: false, message: 'Video completed without a playback URL' }
+      }
+      return { ok: true, url: row.video_url }
+    }
+    if (row.status === 'failed' || row.status === 'cancelled') {
+      return { ok: false, message: row.error_message || 'Video generation failed' }
+    }
+
+    await sleep(intervalMs)
+  }
+  return { ok: false, message: 'Video generation timed out — check AI Videos / Library' }
+}
+
+/** Poll known job ids until completed / failed (used by Run and by resume-after-refresh). */
+export async function pollVideoGenerationIds(
+  generationIds: string[],
   deps: VideoPollDeps = {},
 ): Promise<RunVideoGenerationResult> {
   const fetchImpl = deps.fetchImpl ?? fetch
   const sleep = deps.sleep ?? defaultSleep
   const intervalMs = deps.intervalMs ?? DEFAULT_POLL_MS
   const maxAttempts = deps.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
+  const ids = generationIds.map(id => id.trim()).filter(Boolean)
+  if (ids.length === 0) {
+    return { ok: false, message: 'No video job id to poll' }
+  }
+
+  const versions: Array<{ generationId: string; url: string }> = []
+  let lastError = 'Video generation failed'
+  let lastCode: 'lost' | undefined
+  for (const generationId of ids) {
+    const polled = await pollOneVideo(generationId, fetchImpl, sleep, intervalMs, maxAttempts)
+    if (!polled.ok) {
+      lastError = polled.message
+      if (polled.code === 'lost') lastCode = 'lost'
+      continue
+    }
+    versions.push({ generationId, url: polled.url })
+  }
+
+  if (versions.length === 0) {
+    return { ok: false, message: lastError, code: lastCode }
+  }
+
+  return {
+    ok: true,
+    videoUrl: versions[0].url,
+    generationId: versions[0].generationId,
+    versions,
+  }
+}
+
+/** One-shot status check — attach already-finished jobs on project load without a long wait. */
+export async function peekVideoGenerationIds(
+  generationIds: string[],
+  fetchImpl: typeof fetch = fetch,
+): Promise<
+  | { state: 'completed'; versions: Array<{ generationId: string; url: string }> }
+  | { state: 'failed'; message: string }
+  | { state: 'lost' }
+  | { state: 'pending' }
+> {
+  const ids = generationIds.map(id => id.trim()).filter(Boolean)
+  if (ids.length === 0) return { state: 'pending' }
+
+  const versions: Array<{ generationId: string; url: string }> = []
+  let anyPending = false
+  let anyLost = false
+  let anyFailed = false
+  let lastError = 'Video generation failed'
+
+  for (const generationId of ids) {
+    const poll = await fetchImpl(`/api/v1/ai-videos/${generationId}`)
+    if (poll.status === 401) {
+      return { state: 'failed', message: 'Session expired. Sign in again.' }
+    }
+    if (poll.status === 404) {
+      anyLost = true
+      continue
+    }
+    const row = (await poll.json().catch(() => null)) as PollRow | null
+    if (!poll.ok || !row) {
+      lastError = row?.error_message || 'Video status check failed'
+      anyPending = true
+      continue
+    }
+    if (row.status === 'completed' && row.video_url) {
+      versions.push({ generationId, url: row.video_url })
+      continue
+    }
+    if (row.status === 'failed' || row.status === 'cancelled') {
+      lastError = row.error_message || 'Video generation failed'
+      anyFailed = true
+      continue
+    }
+    anyPending = true
+  }
+
+  if (anyPending) return { state: 'pending' }
+  if (versions.length > 0) return { state: 'completed', versions }
+  if (anyFailed) return { state: 'failed', message: lastError }
+  if (anyLost) return { state: 'lost' }
+  return { state: 'failed', message: lastError }
+}
+
+/** POST /api/v1/ai-videos then poll every returned id until completed / failed. */
+export async function runVideoGeneration(
+  request: ResolvedVideoRun,
+  deps: VideoPollDeps = {},
+): Promise<RunVideoGenerationResult> {
+  const fetchImpl = deps.fetchImpl ?? fetch
 
   try {
-    const res = await fetchImpl('/api/ai-videos', {
+    let requestBody: Record<string, unknown> = {
+      prompt: request.prompt,
+      model: request.model,
+      options: request.options,
+      client_source: 'power-studio',
+      ...(request.draftPreview ? { draftPreview: true } : {}),
+    }
+    let res = await fetchImpl('/api/v1/ai-videos', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        prompt: request.prompt,
-        model: request.model,
-        options: request.options,
-        ...(request.draftPreview ? { draftPreview: true } : {}),
-      }),
+      body: JSON.stringify(requestBody),
     })
+    if (res.status === 409 && typeof window !== 'undefined') {
+      const quote = await res.clone().json().catch(() => null) as {
+        needsOverflowConfirm?: boolean
+        credits?: number
+        vendor?: 'higgsfield' | 'fal'
+      } | null
+      if (
+        quote?.needsOverflowConfirm === true
+        && typeof quote.credits === 'number'
+        && (quote.vendor === 'higgsfield' || quote.vendor === 'fal')
+        && window.confirm(`BytePlus is full. This video is ${quote.credits} credits on ${quote.vendor === 'higgsfield' ? 'Higgsfield' : 'fal'}. Continue only if that price is OK.`)
+      ) {
+        requestBody = { ...requestBody, confirmOverflowCredits: quote.credits }
+        res = await fetchImpl('/api/v1/ai-videos', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(requestBody),
+        })
+      }
+    }
 
     const body = (await res.json().catch(() => ({}))) as {
       error?: string
+      required?: number
       ids?: string[]
       id?: string
     }
 
     if (!res.ok) {
+      const required = typeof body.required === 'number' ? body.required : undefined
+      if (res.status === 402) {
+        return {
+          ok: false,
+          message: body.error || 'Insufficient credits',
+          code: 'insufficient_credits',
+          required,
+        }
+      }
       return { ok: false, message: body.error || 'Video generation failed to start' }
     }
 
-    const generationId =
-      Array.isArray(body.ids) && typeof body.ids[0] === 'string'
-        ? body.ids[0]
-        : typeof body.id === 'string'
-          ? body.id
-          : null
-    if (!generationId) {
+    const generationIds =
+      Array.isArray(body.ids) && body.ids.every(id => typeof id === 'string')
+        ? body.ids.filter(id => id.trim().length > 0)
+        : typeof body.id === 'string' && body.id.trim()
+          ? [body.id.trim()]
+          : []
+    if (generationIds.length === 0) {
       return { ok: false, message: 'No video job id returned' }
     }
 
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      const poll = await fetchImpl(`/api/ai-videos/${generationId}`)
-      if (poll.status === 401) {
-        return { ok: false, message: 'Session expired. Sign in again.' }
-      }
-      if (!poll.ok) {
-        if (attempt + 1 >= maxAttempts) {
-          return { ok: false, message: 'Video status check failed' }
-        }
-        await sleep(intervalMs)
-        continue
-      }
-
-      const row = (await poll.json().catch(() => null)) as {
-        status?: string
-        video_url?: string | null
-        error_message?: string | null
-      } | null
-
-      if (!row) {
-        await sleep(intervalMs)
-        continue
-      }
-
-      if (row.status === 'completed') {
-        if (!row.video_url) {
-          return { ok: false, message: 'Video completed without a playback URL' }
-        }
-        return { ok: true, videoUrl: row.video_url, generationId }
-      }
-      if (row.status === 'failed' || row.status === 'cancelled') {
-        return { ok: false, message: row.error_message || 'Video generation failed' }
-      }
-
-      await sleep(intervalMs)
-    }
-
-    return { ok: false, message: 'Video generation timed out — check AI Videos / Library' }
+    deps.onStarted?.(generationIds)
+    return pollVideoGenerationIds(generationIds, deps)
   } catch {
     return { ok: false, message: 'Video generation failed' }
   }

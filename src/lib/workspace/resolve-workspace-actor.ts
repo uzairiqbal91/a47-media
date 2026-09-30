@@ -2,13 +2,18 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { createServiceClient } from '@/lib/supabase/service'
 import { isWorkspaceUnlocked, type OnboardingStatus } from './workspace-types'
 import { WORKSPACE_LOCKED_REFUSAL } from '@/lib/clients/onboarding-copy'
+import { allowlistEmail } from './allowlist-email'
 
 /**
  * Resolves the human acting on a workspace, and whether they may.
  *
- * Authorization is `created_by = actor OR is_staff(actor)`. This is the single
- * predicate every workspace surface should gate on — the chat route, the agent's
- * tool executors, the Mission Control queue and its detail pages.
+ * Authorization is `created_by = actor OR is_staff(actor) OR is_workspace_allowlisted(actor_email, workspaceId)`.
+ *
+ * ─── External users see only their allowlisted workspaces (ENG-914, Andre 30 Sep) ───
+ *
+ * An external Mission Control user reaches a workspace only through the allowlist arm. There is no
+ * read-only "viewer" arm: a workspace they are not allowlisted for resolves to `not_authorized`
+ * for reads and writes alike, so they never see another client's brand kit, feeds or content.
  *
  * ─── Why this exists ───
  *
@@ -41,8 +46,11 @@ export interface WorkspaceActorSession {
   /** The human this work executes as — never the workspace creator by default. */
   actorUserId: string
   /** Which arm of the predicate authorized this actor. */
-  via: 'owner' | 'staff'
+  via: WorkspaceActorVia
 }
+
+/** The arms of the predicate that admit an actor to a workspace. */
+export type WorkspaceActorVia = 'owner' | 'staff' | 'allowlist'
 
 export type WorkspaceActorResult =
   | ({ ok: true } & WorkspaceActorSession)
@@ -87,8 +95,9 @@ const WORKSPACE_COLUMNS =
 
 /**
  * @returns
- *   - `{ ok: true, ... }` — actor is the creator, or is staff
- *   - `{ ok: false, reason: 'not_authorized' }` — neither
+ *   - `{ ok: true, ... }` — actor is the creator, is staff, or is allowlisted for this workspace
+ *   - `{ ok: false, reason: 'not_authorized' }` — none of the above, including an external Mission
+ *     Control user on a workspace they are not allowlisted for
  *   - `{ ok: false, reason: 'workspace_not_found' }` — missing or archived
  *   - `{ ok: false, reason: 'infra_error', error }` — the lookup or RPC failed
  *
@@ -135,7 +144,7 @@ export async function resolveWorkspaceActor(
 
   // Owner path first: it needs no RPC, and it is the common case for the
   // self-serve workspaces auto-created at signup.
-  let via: 'owner' | 'staff'
+  let via: WorkspaceActorVia
   if (row.created_by === actorUserId) {
     via = 'owner'
   } else {
@@ -149,10 +158,36 @@ export async function resolveWorkspaceActor(
         error: rpcErr.message ?? 'is_staff RPC failed',
       }
     }
-    if (staffCheck !== true) {
-      return { ok: false, reason: 'not_authorized' }
+    if (staffCheck === true) {
+      via = 'staff'
+    } else {
+      // Not owner, not staff — check allowlist (ENG-885)
+      const { data: userData, error: userErr } = await client.auth.admin.getUserById(actorUserId)
+      // An unconfirmed email grants no allowlist access (ENG-925): anyone can sign up with a
+      // client's address, so the allowlist trusts only an address its owner has proved.
+      const email = userErr ? null : allowlistEmail(userData?.user)
+      if (!email) {
+        return { ok: false, reason: 'not_authorized' }
+      }
+
+      const { data: allowlistCheck, error: allowlistErr } = await client.rpc('is_workspace_allowlisted', {
+        p_email: email,
+        p_workspace_id: workspaceId,
+      })
+      if (allowlistErr) {
+        return {
+          ok: false,
+          reason: 'infra_error',
+          error: allowlistErr.message ?? 'allowlist RPC failed',
+        }
+      }
+      if (allowlistCheck !== true) {
+        // Not owner, staff or allowlisted: refused, reads included. An external user allowlisted for
+        // some OTHER workspace is not let in here (ENG-914).
+        return { ok: false, reason: 'not_authorized' }
+      }
+      via = 'allowlist'
     }
-    via = 'staff'
   }
 
   // Folded O6 gate (#361): applied AFTER authorization (an unauthorized actor gets the same 403 either

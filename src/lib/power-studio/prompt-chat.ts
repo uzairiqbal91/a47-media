@@ -3,6 +3,7 @@
  */
 
 import type { Edge } from '@xyflow/react'
+import { DEFAULT_VIDEO_MODEL_ID } from '@/lib/ai/ai-video-models'
 import {
   isReferenceHandle,
   NODE_OUTPUT_KIND,
@@ -136,7 +137,7 @@ export function resolvePromptChatTarget(
     if (target?.data.kind === 'videoGen') {
       return {
         kind: 'video',
-        modelId: 'seedance-2-0',
+        modelId: DEFAULT_VIDEO_MODEL_ID,
         references: collectPromptChatReferences(target.id, nodes, edges),
       }
     }
@@ -146,12 +147,19 @@ export function resolvePromptChatTarget(
 
 /**
  * Pull a ready prompt from an assistant turn.
- * Looks for a trailing `PROMPT:` block (case-insensitive).
+ * Looks for the last `PROMPT:` marker (case-insensitive). Strips trailing coaching
+ * that models sometimes append after the trailer despite instructions.
  */
 export function extractSuggestedPrompt(assistantText: string): string | null {
-  const match = assistantText.match(/(?:^|\n)\s*PROMPT:\s*\n?([\s\S]+)$/i)
+  const match = assistantText.match(/(?:^|\n)\s*PROMPT:\s*\n?([\s\S]*)$/i)
   if (!match?.[1]) return null
-  const body = match[1].trim()
+  let body = match[1].trim()
   if (!body) return null
-  return body.replace(/^```(?:prompt|text)?\n?/i, '').replace(/\n?```$/i, '').trim() || null
+  body = body.replace(/^```(?:prompt|text)?\n?/i, '').replace(/\n?```$/i, '').trim()
+  // Cut off post-trailer Q&A / tip sections if the model ignored "nothing after PROMPT:".
+  const trailingCoach = body.search(
+    /\n\n(?:A few things|Would you like|Let me know|Do you want|Questions?:|I assumed|Anything else)/i,
+  )
+  if (trailingCoach >= 0) body = body.slice(0, trailingCoach).trim()
+  return body || null
 }

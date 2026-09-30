@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createClient } from '@/lib/supabase/server'
 import { DEFAULT_GRAPH_STATE, parseGraphStateInput } from '@/lib/power-studio/graph-state'
+import { extractProjectListInsights } from '@/lib/power-studio/project-list-insights'
+import { resolvePowerStudioTemplate } from '@/lib/power-studio/templates'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 export const maxDuration = 30
 
@@ -22,7 +25,7 @@ export async function GET() {
 
   const { data, error } = await supabase
     .from('power_studio_projects')
-    .select('id, name, template_id, created_at, updated_at')
+    .select('id, name, template_id, graph_state, created_at, updated_at')
     .eq('publisher_id', user.id)
     .order('updated_at', { ascending: false })
 
@@ -32,13 +35,22 @@ export async function GET() {
   }
 
   return NextResponse.json({
-    projects: (data ?? []).map(row => ({
-      id: row.id,
-      name: row.name,
-      templateId: row.template_id,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-    })),
+    projects: (data ?? []).map(row => {
+      const insights = extractProjectListInsights(row.graph_state)
+      return {
+        id: row.id,
+        name: row.name,
+        templateId: row.template_id,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        preview: {
+          nodes: insights.nodes,
+          edges: insights.edges,
+          cubeCount: insights.cubeCount,
+        },
+        coverUrls: insights.coverUrls,
+      }
+    }),
   })
 }
 
@@ -48,6 +60,8 @@ export async function POST(req: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const externalDenial = await forbidExternalUser(user.id)
+  if (externalDenial) return externalDenial
 
   const body = await req.json().catch(() => null)
   const parsed = createProjectSchema.safeParse(body)
@@ -58,7 +72,16 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  let graphState = DEFAULT_GRAPH_STATE
+  const requestedTemplateId = parsed.data.templateId ?? null
+  const templateSeed =
+    requestedTemplateId && parsed.data.graphState === undefined
+      ? resolvePowerStudioTemplate(requestedTemplateId)
+      : null
+  if (requestedTemplateId && parsed.data.graphState === undefined && !templateSeed) {
+    return NextResponse.json({ error: `Unknown template: ${requestedTemplateId}` }, { status: 400 })
+  }
+
+  let graphState = templateSeed?.graphState ?? DEFAULT_GRAPH_STATE
   if (parsed.data.graphState !== undefined) {
     const graph = parseGraphStateInput(parsed.data.graphState)
     if (!graph.ok) return NextResponse.json({ error: graph.error }, { status: graph.status })
@@ -76,13 +99,13 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  const name = parsed.data.name?.trim() || 'Untitled project'
+  const name = parsed.data.name?.trim() || templateSeed?.name || 'Untitled project'
   const { data: project, error } = await supabase
     .from('power_studio_projects')
     .insert({
       publisher_id: user.id,
       name,
-      template_id: parsed.data.templateId ?? null,
+      template_id: requestedTemplateId,
       graph_state: graphState,
     })
     .select('id, name, template_id, graph_state, created_at, updated_at')

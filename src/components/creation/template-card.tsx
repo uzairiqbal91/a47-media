@@ -36,10 +36,12 @@ export interface TemplateCardProps {
   href?: string
   onOpen?: () => void
   linkLabel?: string
+  /** Rendered as data-template-id, so a template preview can hand focus back to this card. */
+  templateId?: string
   className?: string
 }
 
-export function TemplateCard({ kind, title, detail, coverSrc, href, onOpen, linkLabel = 'View template', className }: TemplateCardProps) {
+export function TemplateCard({ kind, title, detail, coverSrc, href, onOpen, linkLabel = 'View template', templateId, className }: TemplateCardProps) {
   const starter = kind === 'starter'
   const classes = cn(
     'a47-press group flex w-full flex-col overflow-hidden rounded-card border border-stage-border bg-stage-card text-left',
@@ -72,13 +74,13 @@ export function TemplateCard({ kind, title, detail, coverSrc, href, onOpen, link
 
   if (href) {
     return (
-      <Link href={href} className={classes}>
+      <Link href={href} data-template-id={templateId} className={classes}>
         {content}
       </Link>
     )
   }
   return (
-    <button type="button" onClick={onOpen} className={classes}>
+    <button type="button" onClick={onOpen} data-template-id={templateId} className={classes}>
       {content}
     </button>
   )

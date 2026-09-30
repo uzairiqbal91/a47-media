@@ -11,6 +11,7 @@ import {
   sessionActorFromUser,
   submitForApproval,
 } from '@/lib/compliance/gate';
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates';
 
 type Params = { params: Promise<{ pieceId: string }> };
 
@@ -23,6 +24,9 @@ export async function POST(_req: NextRequest, { params }: Params) {
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   const service = await createServiceClient();
+  // An external (review-only) user may approve or reject, not submit or retract (ENG-925).
+  const externalDenial = await forbidIfExternal(service, user.id);
+  if (externalDenial) return externalDenial;
   try {
     const piece = await loadPiece(service, pieceId);
     const session = sessionActorFromUser(user);

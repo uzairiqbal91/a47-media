@@ -50,6 +50,11 @@ interface Fixture {
   workspaces?: Array<Record<string, unknown>>
   workspacesError?: { message: string }
   definitiveLensIds?: string[]
+  email?: string | null
+  /** Defaults to confirmed. `null` = the address was never confirmed. */
+  emailConfirmedAt?: string | null
+  allowlisted?: Array<{ workspace_id: string }>
+  allowlistError?: { message: string }
 }
 
 function makeService(fx: Fixture) {
@@ -60,7 +65,7 @@ function makeService(fx: Fixture) {
     b.select = chain
     b.is = chain
     b.order = chain
-    b.in = chain
+    b.in = (column: string, values: unknown[]) => { rows = rows.filter((row) => values.includes(row[column])); return b }
     b.eq = (column: string, value: unknown) => { rows = rows.filter((row) => row[column] === value); return b }
     b.then = (resolve: (v: unknown) => unknown) => {
       if (table === 'client_workspaces') {
@@ -80,10 +85,26 @@ function makeService(fx: Fixture) {
 
   return {
     from: (table: string) => build(table),
-    rpc: vi.fn().mockResolvedValue({
-      data: fx.isStaff === undefined ? true : fx.isStaff,
-      error: fx.staffError ?? null,
+    rpc: vi.fn().mockImplementation((name: string) => {
+      if (name === 'is_staff') {
+        return Promise.resolve({
+          data: fx.isStaff === undefined ? true : fx.isStaff,
+          error: fx.staffError ?? null,
+        })
+      }
+      if (name === 'get_allowlisted_workspaces') {
+        return Promise.resolve({ data: fx.allowlisted ?? [], error: fx.allowlistError ?? null })
+      }
+      return Promise.resolve({ data: null, error: null })
     }),
+    auth: {
+      admin: {
+        getUserById: vi.fn().mockResolvedValue({
+          data: { user: fx.email === null ? null : { email: fx.email ?? 'client@example.com', email_confirmed_at: fx.emailConfirmedAt === undefined ? '2026-09-01T00:00:00Z' : fx.emailConfirmedAt } },
+          error: null,
+        }),
+      },
+    },
   }
 }
 
@@ -163,7 +184,7 @@ describe('listStaffClientWorkspaces', () => {
 
     const result = await listStaffClientWorkspaces(USER)
 
-    expect(result).toEqual({ isStaff: true, workspaces: [] })
+    expect(result).toEqual({ isStaff: true, isExternal: false, workspaces: [], allowlistedIds: [] })
   })
 
   it('returns isStaff true when no client has gone live yet', async () => {
@@ -175,14 +196,91 @@ describe('listStaffClientWorkspaces', () => {
     })
     vi.mocked(createServiceClient).mockResolvedValue(service as never)
 
-    expect(await listStaffClientWorkspaces(USER)).toEqual({ isStaff: true, workspaces: [] })
+    expect(await listStaffClientWorkspaces(USER)).toEqual({
+      isStaff: true,
+      isExternal: false,
+      workspaces: [],
+      allowlistedIds: [],
+    })
   })
 
   it('returns isStaff false for a non-staff caller, and no workspaces', async () => {
     const service = makeService({ isStaff: false })
     vi.mocked(createServiceClient).mockResolvedValue(service as never)
 
-    expect(await listStaffClientWorkspaces(USER)).toEqual({ isStaff: false, workspaces: [] })
+    expect(await listStaffClientWorkspaces(USER)).toEqual({
+      isStaff: false,
+      isExternal: false,
+      workspaces: [],
+      allowlistedIds: [],
+    })
+  })
+
+  // ENG-914 (Andre, 30 Sep) — overrides ENG-885's "see the full roster". An external user must not
+  // even see another client's name in the sidebar.
+  it('shows an external user ONLY their allowlisted live workspaces', async () => {
+    const service = makeService({
+      isStaff: false,
+      email: 'client@example.com',
+      allowlisted: [{ workspace_id: 'w-mine' }],
+      workspaces: [
+        ws({ id: 'w-mine', name: 'Mine', slug: 'mine' }),
+        ws({ id: 'w-other', name: 'Other', slug: 'other' }),
+        ws({ id: 'w-draft', name: 'Draft', slug: 'draft', onboarding_status: 'onboarding' }),
+      ],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(service as never)
+
+    const result = await listStaffClientWorkspaces(USER)
+
+    expect(result.isStaff).toBe(false)
+    expect(result.isExternal).toBe(true)
+    expect(result.allowlistedIds).toEqual(['w-mine'])
+    expect(result.workspaces.map((row) => row.id)).toEqual(['w-mine'])
+  })
+
+  it('keeps the live rule for an external user: an allowlisted client still onboarding is not listed', async () => {
+    const service = makeService({
+      isStaff: false,
+      allowlisted: [{ workspace_id: 'w-mine' }, { workspace_id: 'w-draft' }],
+      workspaces: [
+        ws({ id: 'w-mine', name: 'Mine', slug: 'mine' }),
+        ws({ id: 'w-draft', name: 'Draft', slug: 'draft', onboarding_status: 'onboarding' }),
+        ws({ id: 'w-other', name: 'Other', slug: 'other' }),
+      ],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(service as never)
+
+    const result = await listStaffClientWorkspaces(USER)
+
+    expect(result.workspaces.map((row) => row.id)).toEqual(['w-mine'])
+    expect(result.allowlistedIds).toEqual(['w-mine', 'w-draft'])
+  })
+
+  it('shows an allowlisted email that was never confirmed nothing (ENG-925)', async () => {
+    const service = makeService({
+      isStaff: false,
+      email: 'client@example.com',
+      emailConfirmedAt: null,
+      allowlisted: [{ workspace_id: 'w-mine' }],
+      workspaces: [ws({ id: 'w-mine', name: 'Mine', slug: 'mine' })],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(service as never)
+
+    const result = await listStaffClientWorkspaces(USER)
+
+    expect(result).toEqual({ isStaff: false, isExternal: false, workspaces: [], allowlistedIds: [] })
+    expect(service.rpc).not.toHaveBeenCalledWith('get_allowlisted_workspaces', expect.anything())
+  })
+
+  it('still shows staff every live client', async () => {
+    const service = makeService({
+      isStaff: true,
+      workspaces: [ws({ id: 'w-a' }), ws({ id: 'w-b', name: 'B', slug: 'b' })],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(service as never)
+
+    expect((await listStaffClientWorkspaces(USER)).workspaces.map((row) => row.id)).toEqual(['w-a', 'w-b'])
   })
 
   it('fails CLOSED when the is_staff RPC errors', async () => {
@@ -190,7 +288,12 @@ describe('listStaffClientWorkspaces', () => {
     const service = makeService({ isStaff: null, staffError: { message: 'connection reset' } })
     vi.mocked(createServiceClient).mockResolvedValue(service as never)
 
-    expect(await listStaffClientWorkspaces(USER)).toEqual({ isStaff: false, workspaces: [] })
+    expect(await listStaffClientWorkspaces(USER)).toEqual({
+      isStaff: false,
+      isExternal: false,
+      workspaces: [],
+      allowlistedIds: [],
+    })
   })
 
   it('keeps isStaff true when the client query fails — staffness was already established', async () => {
@@ -199,7 +302,12 @@ describe('listStaffClientWorkspaces', () => {
     const service = makeService({ workspacesError: { message: 'timeout' } })
     vi.mocked(createServiceClient).mockResolvedValue(service as never)
 
-    expect(await listStaffClientWorkspaces(USER)).toEqual({ isStaff: true, workspaces: [] })
+    expect(await listStaffClientWorkspaces(USER)).toEqual({
+      isStaff: true,
+      isExternal: false,
+      workspaces: [],
+      allowlistedIds: [],
+    })
   })
 
   it('asks the is_staff question exactly once', async () => {

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { studioPublicObjectUrl } from '@/lib/storage/studio-signed-playback'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 /**
  * Video upload for Seedance 2.0 multimodal references.
@@ -47,6 +48,8 @@ export async function POST(request: NextRequest) {
     const supabase = await createClient()
     const { data: { user }, error: authError } = await supabase.auth.getUser()
     if (authError || !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const externalDenial = await forbidExternalUser(user.id)
+    if (externalDenial) return externalDenial
 
     if (!checkRateLimit(user.id)) {
       return NextResponse.json(

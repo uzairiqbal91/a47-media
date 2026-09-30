@@ -1,0 +1,107 @@
+import { describe, expect, it } from 'vitest'
+import { parseGraphStateInput } from '@/lib/power-studio/graph-state'
+import {
+  UGC_AD_GRAPH_STATE,
+  UGC_AD_TEMPLATE_ID,
+  buildUgcAdGraphState,
+  createProjectFromUgcSnapshot,
+  ugcAdStarterPromptText,
+} from './ugc-ad'
+import { resolvePowerStudioTemplate } from './index'
+
+describe('UGC Ad template seed', () => {
+  it('registers ugc_ad and parses as valid graph_state', () => {
+    const seed = resolvePowerStudioTemplate(UGC_AD_TEMPLATE_ID)
+    expect(seed?.name).toBe('UGC Ad')
+    const parsed = parseGraphStateInput(UGC_AD_GRAPH_STATE)
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.state.nodes).toHaveLength(4)
+    expect(parsed.state.edges).toHaveLength(3)
+  })
+
+  it('wires person → ref-1, product → ref-2, prompt → text on Seedance', () => {
+    const graph = buildUgcAdGraphState()
+    const kinds = Object.fromEntries(graph.nodes.map(n => [n.id, n.data.kind]))
+    expect(kinds).toMatchObject({
+      'uploadImage-product': 'uploadImage',
+      'uploadVideo-ugc': 'uploadVideo',
+      'prompt-ugc': 'prompt',
+      'videoGen-ugc': 'videoGen',
+    })
+
+    const image = graph.nodes.find(n => n.id === 'uploadImage-product')!
+    const clip = graph.nodes.find(n => n.id === 'uploadVideo-ugc')!
+    const prompt = graph.nodes.find(n => n.id === 'prompt-ugc')!
+    expect(image.data.label).toBe('Upload image')
+    expect(image.data.previewUrl).toBeNull()
+    expect(image.data.status).toBe('idle')
+    expect(clip.data.label).toBe('Upload video')
+    expect(clip.data.previewUrl).toBeNull()
+    expect(clip.data.status).toBe('idle')
+    expect(prompt.data.label).toBe('Prompt')
+    expect(prompt.data.text).toBe('')
+
+    const video = graph.nodes.find(n => n.id === 'videoGen-ugc')!
+    expect(video.data.modelId).toBe('seedance-2-5')
+    expect(video.data.referenceSlotCount).toBe(2)
+    expect(video.data.options).toMatchObject({
+      ratio: '9:16',
+      duration: 12,
+      resolution: '480p',
+      quantity: 1,
+    })
+
+    expect(graph.edges).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          source: 'prompt-ugc',
+          target: 'videoGen-ugc',
+          targetHandle: 'text',
+        }),
+        expect.objectContaining({
+          source: 'uploadImage-product',
+          target: 'videoGen-ugc',
+          sourceHandle: 'image',
+          targetHandle: 'ref-1',
+        }),
+        expect.objectContaining({
+          source: 'uploadVideo-ugc',
+          target: 'videoGen-ugc',
+          sourceHandle: 'video',
+          targetHandle: 'ref-2',
+        }),
+      ]),
+    )
+  })
+
+  it('seeds locked UGC prompt shape with @Image 1 / @Image 2', () => {
+    const text = ugcAdStarterPromptText(12)
+    expect(text).toContain('Vertical 9:16')
+    expect(text).toContain('@Image 1')
+    expect(text).toContain('@Image 2')
+    expect(text).toContain('No subtitles.')
+  })
+
+  it('rejects unknown template ids', () => {
+    expect(resolvePowerStudioTemplate('nope')).toBeNull()
+  })
+
+  it('createProjectFromUgcSnapshot hydrates person/product previews', () => {
+    const graph = createProjectFromUgcSnapshot({
+      personPreviewUrl: 'https://cdn.example/person.png',
+      productPreviewUrl: 'https://cdn.example/product.png',
+      promptText: 'custom prompt',
+      durationSec: 10,
+    })
+    const person = graph.nodes.find(n => n.id === 'uploadVideo-ugc')!
+    const product = graph.nodes.find(n => n.id === 'uploadImage-product')!
+    const prompt = graph.nodes.find(n => n.id === 'prompt-ugc')!
+    const video = graph.nodes.find(n => n.id === 'videoGen-ugc')!
+    expect(person.data.previewUrl).toBe('https://cdn.example/person.png')
+    expect(person.data.status).toBe('done')
+    expect(product.data.previewUrl).toBe('https://cdn.example/product.png')
+    expect(prompt.data.text).toBe('custom prompt')
+    expect(video.data.options.duration).toBe(10)
+  })
+})

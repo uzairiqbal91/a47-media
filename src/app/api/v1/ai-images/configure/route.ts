@@ -17,6 +17,7 @@ import { routeAutoImagePlan } from '@/lib/ai/ai-image-auto-router'
 import { isOwnAiImageReferenceUrl } from '@/lib/ai/upload-url-guard'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
 import { MAX_PROMPT_LENGTH, MAX_REFERENCE_IMAGES } from '@/lib/ai/ai-image-models'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 // Covers the worst-case sequential per-reference timeout plus the single bounded router attempt.
 export const maxDuration = 90
@@ -78,6 +79,8 @@ export async function POST(request: NextRequest) {
     logConfigureRejection(startedAt, 'authentication_rejected')
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
+  const externalDenial = await forbidExternalUser(user.id)
+  if (externalDenial) return externalDenial
 
   let payload: unknown
   try {

@@ -99,7 +99,7 @@ export const SEEDANCE_25: StudioModel = {
   options: {
     aspect_ratio: { type: 'choice', label: 'Shape', choices: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'], default: '16:9' },
     duration: { type: 'range', label: 'Length', min: 4, max: 30, step: 1, default: 5, suffix: 's' },
-    resolution: { type: 'choice', label: 'Quality', choices: ['480p', '720p'], default: '720p' },
+    resolution: { type: 'choice', label: 'Quality', choices: ['480p', '720p'], default: '480p' },
     generate_audio: { type: 'boolean', label: 'Sound', default: true, help: 'Dialogue, ambience and effects generated with the picture' },
   },
   priceNote: 'About $2.30 per 5 s at 720p, $1.00 at 480p (list price)',
@@ -169,7 +169,7 @@ export const GROK_VIDEO_15: StudioModel = {
   options: {
     aspect_ratio: { type: 'choice', label: 'Shape', choices: ['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3'], default: '16:9' },
     duration: { type: 'range', label: 'Length', min: 1, max: 15, step: 1, default: 5, suffix: 's' },
-    resolution: { type: 'choice', label: 'Quality', choices: ['480p', '720p'], default: '720p' },
+    resolution: { type: 'choice', label: 'Quality', choices: ['480p', '720p'], default: '480p' },
   },
   priceNote: '$0.40 per 5 s at 480p, $0.70 at 720p',
 }

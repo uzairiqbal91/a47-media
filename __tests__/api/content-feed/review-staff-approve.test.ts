@@ -61,10 +61,16 @@ function makeService(cfg: { regulated: boolean; onUpdate?: () => void; carouselC
   }
   b.select = () => b
   b.eq = () => b
+  b.is = () => b
   b.update = () => {
     op = 'update'
     cfg.onUpdate?.()
     return b
+  }
+  b.rpc = async (name: string) => {
+    if (name === 'is_staff') return { data: true, error: null }
+    if (name === 'get_allowlisted_workspaces') return { data: [], error: null }
+    return { data: null, error: null }
   }
   b.maybeSingle = () =>
     Promise.resolve({ data: cfg.regulated ? { jurisdiction: 'AE' } : null, error: null })

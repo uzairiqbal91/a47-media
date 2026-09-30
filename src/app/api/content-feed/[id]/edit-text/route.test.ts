@@ -19,6 +19,10 @@ const editedCalls: Array<[unknown, string, string | null]> = []
 vi.mock('@/lib/supabase/server', () => ({
   createClient: async () => ({ auth: { getUser: async () => ({ data: { user: currentUser } }) } }),
   createServiceClient: async () => ({
+    rpc: async (name: string) => {
+      if (name === 'is_staff') return { data: true, error: null }
+      return { data: [], error: null }
+    },
     from: () => {
       const state = { op: 'select', vals: null as Record<string, unknown> | null, filters: {} as Record<string, unknown> }
       const b: Record<string, unknown> = {}

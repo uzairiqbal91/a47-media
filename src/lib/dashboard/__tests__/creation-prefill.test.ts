@@ -151,7 +151,7 @@ describe('creation prefill', () => {
       method: 'POST',
       body: JSON.stringify({
         prompt: '',
-        model: 'seedance-2-0',
+        model: 'seedance-2-5',
         animateFromImage: true,
         firstFrameUrl,
         references: [{ type: 'image', role: 'first_frame', url: firstFrameUrl }],

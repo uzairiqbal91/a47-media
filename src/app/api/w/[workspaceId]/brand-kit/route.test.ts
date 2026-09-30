@@ -44,7 +44,20 @@ function makeQuery(table: string) {
   return q
 }
 
+let actorStaff = true
+let actorAllowlisted: Array<{ workspace_id: string }> = []
+
 const actorClient = {
+  rpc: async (name: string) => {
+    if (name === 'is_staff') return { data: actorStaff, error: null }
+    if (name === 'get_allowlisted_workspaces') return { data: actorAllowlisted, error: null }
+    return { data: null, error: null }
+  },
+  auth: {
+    admin: {
+      getUserById: async () => ({ data: { user: { email: 'client@example.com', email_confirmed_at: '2026-09-01T00:00:00Z' } }, error: null }),
+    },
+  },
   from: (table: string) => {
     if (table === 'cloned_voices') throw new Error('workspace actor client must not read raw cloned voices')
     return makeQuery(table)
@@ -74,8 +87,18 @@ beforeEach(() => {
   lastUpdate = null
   storedVideoConfig = {}
   storedReadError = null
+  actorStaff = true
+  actorAllowlisted = []
   mockGetUser.mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null })
   mockResolveActor.mockResolvedValue({ ok: true, client: actorClient, actorUserId: 'user-1', workspaceId: 'workspace-1', via: 'owner' })
+})
+
+it('returns 403 for an allowlisted external writer instead of a 500', async () => {
+  actorStaff = false
+  actorAllowlisted = [{ workspace_id: 'workspace-1' }]
+  const response = await POST(request('clone-1'), context)
+  expect(response.status).toBe(403)
+  expect(lastUpdate).toBeNull()
 })
 
 describe('workspace cloned voice link', () => {

@@ -6,10 +6,12 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { AuthLayout } from '@/components/auth/AuthLayout'
+import { useAuthLook } from '@/components/auth/auth-look'
 import { createClient } from '@/lib/supabase/client'
 import { Loader2, Mail, ArrowLeft } from 'lucide-react'
 
 export default function ForgotPasswordPage() {
+  const ui = useAuthLook()
   const [email, setEmail] = useState('')
   const [error, setError] = useState('')
   const [success, setSuccess] = useState(false)
@@ -51,16 +53,16 @@ export default function ForgotPasswordPage() {
           <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-full bg-emerald-50">
             <Mail className="h-8 w-8 text-emerald-500" />
           </div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-foreground lg:text-3xl">
+          <h1 className={ui.title}>
             Check your email
           </h1>
-          <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
+          <p className={ui.body}>
             We&apos;ve sent a password reset link to{' '}
             <strong className="font-semibold text-foreground">{email}</strong>.
             Click the link in the email to reset your password.
           </p>
           <Link href="/auth/login" className="mt-8 w-full">
-            <Button className="h-11 w-full rounded-sm font-semibold transition-colors duration-150 hover:bg-primary/90">
+            <Button className={ui.primaryCta}>
               Back to login
             </Button>
           </Link>
@@ -77,7 +79,7 @@ export default function ForgotPasswordPage() {
       {/* Back link */}
       <Link
         href="/auth/login"
-        className="mb-8 inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
+        className={ui.backLink}
       >
         <ArrowLeft className="h-4 w-4" />
         Back to login
@@ -85,30 +87,30 @@ export default function ForgotPasswordPage() {
 
       {/* Header */}
       <div className="mb-8 space-y-2">
-        <h1 className="font-display text-2xl font-bold tracking-tight text-foreground lg:text-3xl">
+        <h1 className={ui.title}>
           Reset password
         </h1>
-        <p className="text-sm text-muted-foreground">
+        <p className={ui.subtitle}>
           Enter your email and we&apos;ll send you a reset link
         </p>
       </div>
 
       {/* Error banner */}
       {error && (
-        <div className="mb-6 flex items-start gap-3 rounded-sm border border-destructive/20 bg-destructive/5 p-4">
+        <div role={ui.nd ? 'alert' : undefined} className={ui.errorBox}>
           <div className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-destructive">
             <svg className="h-3 w-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
             </svg>
           </div>
-          <p className="text-sm text-destructive">{error}</p>
+          <p className={ui.errorText}>{error}</p>
         </div>
       )}
 
       {/* Form */}
       <form onSubmit={handleResetRequest} className="space-y-4">
         <div className="space-y-1.5">
-          <Label htmlFor="email" className="text-sm font-medium text-foreground">
+          <Label htmlFor="email" className={ui.label}>
             Email address
           </Label>
           <Input
@@ -118,14 +120,14 @@ export default function ForgotPasswordPage() {
             onChange={(e) => setEmail(e.target.value)}
             placeholder="you@company.com"
             required
-            className="h-11 rounded-sm px-4 text-sm"
+            className={ui.input}
           />
         </div>
 
         <Button
           type="submit"
           disabled={loading}
-          className="h-11 w-full rounded-sm bg-primary font-semibold text-primary-foreground transition-colors duration-150 hover:bg-primary/90 disabled:opacity-70"
+          className={ui.submit}
         >
           {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
           {loading ? 'Sending...' : 'Send reset link'}

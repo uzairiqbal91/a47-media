@@ -5,6 +5,7 @@ import { previewActor, previewChatEnabled, previewError, previewErrorResponse } 
 import { createMissionControlPreviewTurn } from '@/lib/mission-control/preview/agent-task-store'
 import { resolvePreviewSession } from '@/lib/mission-control/preview/session-store'
 import { PREVIEW_CLIENT_SLUGS } from '@/lib/mission-control/preview/types'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -19,6 +20,8 @@ const chatRequest = z.strictObject({
 export async function POST(request: Request, { params }: { params: Promise<{ sessionId: string; clientSlug: string }> }) {
   const actor = await previewActor()
   if (!actor) return previewError('UNAUTHORIZED', 'Unauthorized', 401)
+  const externalDenial = await forbidExternalUser(actor)
+  if (externalDenial) return externalDenial
   const { sessionId, clientSlug } = await params
   if (!z.uuid().safeParse(sessionId).success) return previewError('PREVIEW_INVALID_REQUEST', 'Invalid session id', 400)
   if (!previewChatEnabled()) return previewError('PREVIEW_CHAT_DISABLED', 'Preview chat is currently disabled', 503)

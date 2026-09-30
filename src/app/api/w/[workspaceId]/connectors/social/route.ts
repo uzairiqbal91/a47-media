@@ -4,6 +4,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { disconnectAccount } from '@/lib/social/postforme-client'
 import { VALID_SOCIAL_PLATFORMS } from '@/lib/social/posting-registry'
 
@@ -52,6 +53,10 @@ export async function DELETE(
     const { workspaceId } = await params
     const result = await getActor(workspaceId)
     if ('response' in result) return result.response
+    {
+      const capabilityDenial = await forbidIfExternal(result.actor.client, result.actor.actorUserId)
+      if (capabilityDenial) return capabilityDenial
+    }
 
     const body = await req.json().catch(() => ({}))
     const platform = typeof body.platform === 'string' ? body.platform : ''
@@ -92,6 +97,7 @@ export async function DELETE(
 
     return NextResponse.json({ success: true })
   } catch (error) {
+    if (error instanceof Response) return error
     console.error('[workspace social connector DELETE]', error)
     return NextResponse.json({ error: 'Failed to disconnect social account' }, { status: 500 })
   }

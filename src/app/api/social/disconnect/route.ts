@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { disconnectAccount } from '@/lib/social/postforme-client'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 /**
  * DELETE /api/social/disconnect
@@ -15,6 +16,8 @@ export async function DELETE(req: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+    const externalDenial = await forbidExternalUser(user.id)
+    if (externalDenial) return externalDenial
 
     const { platform } = await req.json()
     if (!platform) {

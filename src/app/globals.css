@@ -628,6 +628,7 @@
   .theme-creator .type-display-lg { font-family: var(--font-heading); font-feature-settings: var(--font-heading-features); font-weight: 400; font-size: 3.25rem;   line-height: 3.625rem; letter-spacing: -0.015em; }
   .theme-creator .type-heading-lg { font-family: var(--font-heading); font-feature-settings: var(--font-heading-features); font-weight: 400; font-size: 2.5rem;    line-height: 2.875rem; letter-spacing: -0.01em; }
   .theme-creator .type-heading-md { font-family: var(--font-heading); font-feature-settings: var(--font-heading-features); font-weight: 400; font-size: 1.875rem;  line-height: 2.25rem;  letter-spacing: -0.01em; }
+  .theme-creator .type-heading-sm { font-family: var(--font-heading); font-feature-settings: var(--font-heading-features); font-weight: 400; font-size: 1.5rem;    line-height: 1.875rem; letter-spacing: -0.005em; }
   .theme-creator .type-title-lg   { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 600; font-size: 1.125rem;  line-height: 1.5rem;   letter-spacing: -0.005em; }
   .theme-creator .type-title-md   { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 600; font-size: 0.9375rem; line-height: 1.25rem;  letter-spacing: -0.002em; }
   .theme-creator .type-body-lg    { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 400; font-size: 1.0625rem; line-height: 1.625rem; letter-spacing: 0; }
@@ -751,7 +752,7 @@
 
     /* Borders */
     --border: 214 14% 90%;           /* border/default       #E2E5E9 */
-    --input: 213 10% 82%;            /* border/control       #CDD1D6 */
+    --input: 215 5.5% 57.3%;         /* border/control       #8C9198 (changed 28 Sep: 3:1 on white, WCAG 1.4.11; was #CDD1D6 at 1.5:1) */
     --stage-border: 210 14.3% 97.3%; /* border/on-stage      #F7F8F9 @ 8% (changed 25 Sep) */
     --stage-border-alpha: 0.08;
     --stage-input: 210 14.3% 97.3%;  /* border/on-stage-control #F7F8F9 @ 40% */

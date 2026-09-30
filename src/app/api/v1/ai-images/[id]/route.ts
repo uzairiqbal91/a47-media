@@ -11,6 +11,7 @@ import {
   resolveOwnAiImageDeletePath,
   scrubReferenceImageUrlColumn,
 } from '@/lib/ai/ai-image-delete-cleanup'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 export async function DELETE(
   _request: NextRequest,
@@ -23,6 +24,8 @@ export async function DELETE(
     if (authError || !user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+    const externalDenial = await forbidExternalUser(user.id)
+    if (externalDenial) return externalDenial
 
     const { data: image, error: fetchError } = await supabase
       .from('ai_image_generations')
