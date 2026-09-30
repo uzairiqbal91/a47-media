@@ -11,9 +11,9 @@
  * TBC (Ken/Fish): where staff reach Mission Control from once this ships (mobile "More" tab still has it).
  */
 
-import { Compass, Image as ImageIcon, Music, SquarePlay, type LucideIcon } from 'lucide-react'
+import { Compass, Image as ImageIcon, Music, SquarePlay, Workflow, type LucideIcon } from 'lucide-react'
 import { navItems } from '@/lib/dashboard/nav-items'
-import { isDashboardRouteActive } from '@/lib/dashboard/routes'
+import { isCreateRoute, isDashboardRouteActive } from '@/lib/dashboard/routes'
 
 export type ShellNavEntry = {
   label: string
@@ -34,23 +34,34 @@ export const EXPLORE_HREF = '/dashboard/explore'
 export function shellNavItems(explore = false): ShellNavEntry[] {
   const items: ShellNavEntry[] = navItems.map(({ label, href, icon }) => ({ label, href, icon }))
   if (!explore) return items
-  const createIndex = items.findIndex((item) => item.href === '/dashboard/ai-images')
+  const createIndex = items.findIndex(isCreateNavItem)
   items.splice(createIndex + 1, 0, { label: 'Explore', href: EXPLORE_HREF, icon: Compass })
   return items
 }
 
-/** Sidebar TOOLS: each opens that studio. Same routes as DashboardCreatorHome's STUDIO_ROUTES. */
+/** The Create item: its tools nest under it in the Sidebar and the Rail. */
+export function isCreateNavItem(item: ShellNavEntry): boolean {
+  return isCreateRoute(item.href)
+}
+
+/**
+ * Create's tools: each opens that studio. They sit under Create in the Sidebar (rows) and the Rail
+ * (icons, name on hover). Fish, 30 Sep: always open, in the media-tab order Video / Image / Audio /
+ * Power (decisions.md, 29 Sep). Power is the only desktop link to Power Studio: the studio pills
+ * (CreationModeNav) are phone only. TBC (Fish): Power's icon; lucide Workflow stands in for the canvas.
+ */
 export const SHELL_TOOLS: readonly ShellNavEntry[] = [
   { label: 'Video', href: '/dashboard/ai-videos', icon: SquarePlay },
   { label: 'Image', href: '/dashboard/ai-images', icon: ImageIcon },
   { label: 'Audio', href: '/dashboard/ai-audio', icon: Music },
+  { label: 'Power', href: '/dashboard/power-studio', icon: Workflow },
 ]
 
 export function isNavActive(pathname: string | null, href: string): boolean {
   return isDashboardRouteActive(pathname, href)
 }
 
-/** A tool is "current" only on its own studio (Create stays active on all three). */
+/** A tool is "current" only on its own studio and its sub-pages (Create stays active on all four). */
 export function isToolActive(pathname: string | null, href: string): boolean {
   return Boolean(pathname && (pathname === href || pathname.startsWith(`${href}/`)))
 }

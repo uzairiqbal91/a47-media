@@ -11,14 +11,18 @@
  *     Active = sidebar/primary tile + text/on-action icon.
  *   - label: nav/md (Row) or label/sm (Tile). Active = sidebar/primary, default = sidebar/foreground.
  *   - aria-current="page" on the active one (README › States).
- * Tool item: 24 px icon in sidebar/primary + nav/md label, 40 high, 8 px left inset. Opens that studio.
+ * Tool item: one of Create's tools (Video / Image / Audio / Power). Opens that studio.
+ *   - row  (Sidebar, under Create): 36 high, 20 px icon in sidebar/primary + nav/md label.
+ *   - icon (Rail, under Create): 36 × 36, 20 px icon, no label; the name is the aria-label and a tooltip.
+ *   - current (Fish, 30 Sep): accent/wash tint + accent/brand label/icon, as the picked segmented option.
+ *     Create keeps its own active tile. Hover: surface/field on fine pointers.
  *
- * TBC: hover. The spec says "hover changes colour only" but draws no nav hover colour, so there is none.
- * TBC: a visible "current" state for tools (none drawn); only aria-current is set.
+ * TBC: nav item hover. The spec says "hover changes colour only" but draws no nav hover colour, so there is none.
  */
 
 import Link from 'next/link'
 import type { LucideIcon } from 'lucide-react'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 
 export type NavItemLayout = 'row' | 'tile'
@@ -72,25 +76,49 @@ export function NavItem({ href, label, icon: Icon, layout = 'row', active = fals
   )
 }
 
+export type ToolItemLayout = 'row' | 'icon'
+
 export interface ToolItemProps {
   href: string
   label: string
   icon: LucideIcon
+  layout?: ToolItemLayout
   current?: boolean
   onNavigate?: () => void
   className?: string
 }
 
-export function ToolItem({ href, label, icon: Icon, current = false, onNavigate, className }: ToolItemProps) {
-  return (
+/** Icon layout needs a <TooltipProvider> above it (the Rail has one). */
+export function ToolItem({ href, label, icon: Icon, layout = 'row', current = false, onNavigate, className }: ToolItemProps) {
+  const isRow = layout === 'row'
+  const link = (
     <Link
       href={href}
       onClick={onNavigate}
       aria-current={current ? 'page' : undefined}
-      className={cn('flex h-10 w-full items-center gap-4 rounded-control pl-2', focusRing, className)}
+      aria-label={isRow ? undefined : label}
+      className={cn(
+        'flex items-center rounded-control transition-colors',
+        isRow ? 'h-9 w-full gap-3 px-2' : 'size-9 justify-center',
+        current ? 'bg-accent' : 'hover-fine:bg-sidebar-accent',
+        focusRing,
+        className,
+      )}
     >
-      <Icon aria-hidden="true" className="size-6 shrink-0 text-sidebar-primary" strokeWidth={1.75} />
-      <span className="type-nav-md whitespace-nowrap text-sidebar-foreground">{label}</span>
+      <Icon aria-hidden="true" className="size-5 shrink-0 text-sidebar-primary" strokeWidth={1.75} />
+      {isRow && (
+        <span className={cn('type-nav-md whitespace-nowrap', current ? 'text-sidebar-primary' : 'text-sidebar-foreground')}>
+          {label}
+        </span>
+      )}
     </Link>
+  )
+  if (isRow) return link
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{link}</TooltipTrigger>
+      <TooltipContent side="right">{label}</TooltipContent>
+    </Tooltip>
   )
 }
