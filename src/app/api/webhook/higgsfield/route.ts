@@ -21,6 +21,9 @@
  * Higgsfield calls again; nothing that may be a paid render is ever answered with a final refusal.
  * A row that never learnt its request id asks about the job-set's own `id` instead, and saves it
  * once Higgsfield's status endpoint has answered for it (ENG-836).
+ *
+ * `kind=video` is a customer Seedance overflow row (`ai_video_generations`), not Studio.
+ * That branch settles on its own and does not read `studio_generations`.
  */
 
 import { timingSafeEqual } from 'crypto'
@@ -93,6 +96,11 @@ export async function POST(req: NextRequest) {
   const token = req.nextUrl.searchParams.get('token')
   if (!jobId || !token || !/^[0-9a-f-]{36}$/i.test(jobId)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+
+  if (req.nextUrl.searchParams.get('kind') === 'video') {
+    const { handleHiggsfieldCustomerCallback } = await import('@/lib/ai/higgsfield-customer-settle')
+    return handleHiggsfieldCustomerCallback(req)
   }
 
   const service = await createServiceClient()

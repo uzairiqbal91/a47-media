@@ -624,17 +624,38 @@ export async function runVideoGeneration(
   const fetchImpl = deps.fetchImpl ?? fetch
 
   try {
-    const res = await fetchImpl('/api/v1/ai-videos', {
+    let requestBody: Record<string, unknown> = {
+      prompt: request.prompt,
+      model: request.model,
+      options: request.options,
+      client_source: 'power-studio',
+      ...(request.draftPreview ? { draftPreview: true } : {}),
+    }
+    let res = await fetchImpl('/api/v1/ai-videos', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        prompt: request.prompt,
-        model: request.model,
-        options: request.options,
-        client_source: 'power-studio',
-        ...(request.draftPreview ? { draftPreview: true } : {}),
-      }),
+      body: JSON.stringify(requestBody),
     })
+    if (res.status === 409 && typeof window !== 'undefined') {
+      const quote = await res.clone().json().catch(() => null) as {
+        needsOverflowConfirm?: boolean
+        credits?: number
+        vendor?: 'higgsfield' | 'fal'
+      } | null
+      if (
+        quote?.needsOverflowConfirm === true
+        && typeof quote.credits === 'number'
+        && (quote.vendor === 'higgsfield' || quote.vendor === 'fal')
+        && window.confirm(`BytePlus is full. This video is ${quote.credits} credits on ${quote.vendor === 'higgsfield' ? 'Higgsfield' : 'fal'}. Continue only if that price is OK.`)
+      ) {
+        requestBody = { ...requestBody, confirmOverflowCredits: quote.credits }
+        res = await fetchImpl('/api/v1/ai-videos', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(requestBody),
+        })
+      }
+    }
 
     const body = (await res.json().catch(() => ({}))) as {
       error?: string

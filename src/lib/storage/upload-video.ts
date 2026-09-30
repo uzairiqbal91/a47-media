@@ -23,6 +23,7 @@ export async function uploadVideoToStorage(
   publisherId: string,
   rowId: string,
   serviceClient: SupabaseClient,
+  upsert = false,
 ): Promise<UploadResult> {
   const provider = getStorageProvider()
   const storagePath = `${publisherId}/${rowId}.mp4`
@@ -46,7 +47,7 @@ export async function uploadVideoToStorage(
     .from(SUPABASE_BUCKET)
     .upload(storagePath, videoBuffer, {
       contentType: 'video/mp4',
-      upsert: false,
+      upsert,
     })
   if (error) throw error
 
@@ -77,6 +78,8 @@ export interface DownloadAndUploadParams {
   publisherId: string
   rowId: string
   serviceClient: SupabaseClient
+  /** Replace the object for this same row. Off so a second caller cannot overwrite someone else's file. */
+  upsert?: boolean
 }
 
 export type DownloadAndUploadResult =
@@ -119,6 +122,6 @@ export async function downloadAndUploadVideo(
     return { ok: false, reason: 'Video file too large (>100MB)' }
   }
 
-  const result = await uploadVideoToStorage(videoBuffer, publisherId, rowId, serviceClient)
+  const result = await uploadVideoToStorage(videoBuffer, publisherId, rowId, serviceClient, params.upsert === true)
   return { ok: true, ...result, fileSizeBytes: videoBuffer.byteLength }
 }

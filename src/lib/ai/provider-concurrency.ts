@@ -54,6 +54,7 @@ export function getProviderConcurrencyCap(provider: string): number | null {
   switch (provider) {
     case 'byteplus': return getMaxGlobalConcurrent()
     case 'fal': return getFalKlingMaxConcurrent()
+    case 'higgsfield': return 20
     case 'kling': return getKlingMaxConcurrent()
     case 'dashscope': return getMaxGlobalConcurrent()
     default: return null

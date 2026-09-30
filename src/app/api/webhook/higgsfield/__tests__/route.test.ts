@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   finishJob: vi.fn(),
   drainQueue: vi.fn(),
   getGenerationStatus: vi.fn(),
+  handleHiggsfieldCustomerCallback: vi.fn(),
   // The completion after the response, collected so a test can wait for it (and see it throw).
   afterWork: [] as Promise<void>[],
   after: vi.fn(),
@@ -29,6 +30,9 @@ vi.mock('next/server', async (importOriginal) => {
   const actual = await importOriginal<typeof import('next/server')>()
   return { ...actual, after: mocks.after }
 })
+vi.mock('@/lib/ai/higgsfield-customer-settle', () => ({
+  handleHiggsfieldCustomerCallback: mocks.handleHiggsfieldCustomerCallback,
+}))
 
 const ROW = { id: '11111111-1111-1111-1111-111111111111', created_by: 'u1', kind: 'video', status: 'rendering', webhook_secret: 'sekrit', higgsfield_request_id: 'r1' as string | null }
 
@@ -80,6 +84,18 @@ describe('POST /api/webhook/higgsfield', () => {
     mocks.getGenerationStatus.mockReset().mockResolvedValue({ status: 'completed', outputUrls: ['https://cdn/v.mp4'], error: null })
     mocks.after.mockClear()
     mocks.afterWork.length = 0
+    mocks.handleHiggsfieldCustomerCallback.mockReset()
+  })
+
+  it('sends a customer overflow callback to the video settler, not Studio', async () => {
+    const { NextResponse } = await import('next/server')
+    mocks.handleHiggsfieldCustomerCallback.mockResolvedValue(NextResponse.json({ received: true }))
+    const { POST } = await import('../route')
+    const res = await POST(post(`?job=${ROW.id}&token=abc&kind=video`, { status: 'completed', payload: { video: { url: 'https://evil.example/v.mp4' } } }))
+    expect(res.status).toBe(200)
+    expect(mocks.handleHiggsfieldCustomerCallback).toHaveBeenCalledOnce()
+    expect(mocks.finishJob).not.toHaveBeenCalled()
+    expect(mocks.createServiceClient).not.toHaveBeenCalled()
   })
 
   it('rejects a wrong per-job token with 401 and does no work', async () => {

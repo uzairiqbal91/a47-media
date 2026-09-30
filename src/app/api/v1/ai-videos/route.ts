@@ -34,7 +34,7 @@ import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 import { uploadVideoToStorage } from '@/lib/storage/upload-video'
 import { prepareStaffSeedanceReferences } from '@/lib/ai/byteplus-library'
 import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits } from '@/lib/ai/seedance-face-portrait'
-import { countByteplusSeedanceSlots, falSeedanceOverflowCredits, seedanceFaceVendor } from '@/lib/ai/seedance-face-route'
+import { claimSeedanceFaceSlot, falSeedanceOverflowCredits, releaseSeedanceFaceClaim } from '@/lib/ai/seedance-face-route'
 import {
   higgsfieldSubmissionFromPublisherOptions,
   powerStudioUsesHiggsfieldSeedance,
@@ -223,6 +223,7 @@ export async function POST(req: NextRequest) {
 
 /** Shared by the cookie route and Bearer `/api/v1`. `publisherId` is the human who is charged. */
 export async function runPublisherVideoPost(req: NextRequest, publisherId: string) {
+  let releaseFaceClaim: (() => Promise<void>) | null = null
   try { // rpc-trycatch-ok: handler-wide error boundary; the deduct_credits inside checks { error }
 
   let body: unknown
@@ -842,28 +843,36 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
       try {
         const scanned = await registerDetectedFacePortraits(serviceClient, publisherId, references, undefined, false)
         const hasFace = scanned.scans.some(scan => scan.verdict === 'portrait')
-        const slots = hasFace ? await countByteplusSeedanceSlots(serviceClient) : null
-        const { data: isStaff } = hasFace
-          ? await serviceClient.rpc('is_staff', { uid: publisherId })
-          : { data: false }
-        const faceVendor = hasFace && slots
-          ? seedanceFaceVendor({
-              hasFace,
-              isStaff: isStaff === true,
-              activeSeedanceJobs: slots.activeSeedanceJobs,
-              activeStaffSeedanceJobs: slots.activeStaffSeedanceJobs,
-            })
-          : 'byteplus'
-        if (faceVendor === 'fal') {
-          executionProvider = 'fal'
-          perVideoCost = falSeedanceOverflowCredits(model, duration, resolution)
+        const claimed = hasFace ? await claimSeedanceFaceSlot(serviceClient, publisherId, quantity) : null
+        if (hasFace && !claimed) {
+          return NextResponse.json({ error: 'Could not check the video line. Try again.' }, { status: 503 })
+        }
+        if (claimed?.claimId) {
+          const claimId = claimed.claimId
+          releaseFaceClaim = () => releaseSeedanceFaceClaim(serviceClient, claimId)
+        }
+        const faceVendor = claimed?.vendor ?? 'byteplus'
+        if (faceVendor === 'higgsfield' || faceVendor === 'fal') {
+          const quoted = falSeedanceOverflowCredits(model, duration, resolution)
+          const byteplusCreditCost = perVideoCost
+          if (raw.confirmOverflowCredits !== quoted) {
+            return NextResponse.json({
+              error: 'BytePlus is full. Confirm the higher price to continue.',
+              needsOverflowConfirm: true,
+              credits: quoted,
+              vendor: faceVendor,
+            }, { status: 409 })
+          }
+          executionProvider = faceVendor
+          perVideoCost = quoted
           totalCost = perVideoCost * quantity
           submission.providerOptions = {
             ...submission.providerOptions,
             references,
             facePortraitChecked: true,
             referenceFaceScans: scanned.scans,
-            seedanceFaceVendor: 'fal',
+            seedanceFaceVendor: faceVendor,
+            byteplusCreditCost,
           }
           prepared = { references, pending: false, rejected: null }
           registered = scanned
@@ -1210,7 +1219,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     return NextResponse.json({ ids: rowIds, status: 'pending' }, { status: 202 })
   }
 
-  if (executionProvider === 'fal' && isSeedance2Model) {
+  if ((executionProvider === 'fal' || executionProvider === 'higgsfield') && isSeedance2Model) {
     return NextResponse.json({ ids: rowIds, status: 'pending' }, { status: 202 })
   }
 
@@ -1519,5 +1528,13 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   } catch (err: unknown) {
     console.error('[ai-videos] Unhandled POST error:', err instanceof Error ? err.stack : err)
     return NextResponse.json({ error: err instanceof Error ? err.message : 'Internal server error' }, { status: 500 })
+  } finally {
+    if (releaseFaceClaim) {
+      try {
+        await releaseFaceClaim()
+      } catch (releaseErr) {
+        console.error('[ai-videos] face claim release failed:', releaseErr)
+      }
+    }
   }
 }

@@ -289,6 +289,7 @@ export async function advanceHiggsfieldPublisherJobs(
     .from('ai_video_generations')
     .select('id, publisher_id, credit_cost, external_task_id, status, updated_at')
     .eq('provider', 'higgsfield')
+    .eq('options->>executionRoute', 'higgsfield')
     .in('status', ['processing', 'downloading'])
     .not('external_task_id', 'is', null)
     .order('updated_at', { ascending: true })
@@ -322,6 +323,7 @@ export async function hasHiggsfieldPublisherWork(client: SupabaseClient): Promis
     .from('ai_video_generations')
     .select('id')
     .eq('provider', 'higgsfield')
+    .eq('options->>executionRoute', 'higgsfield')
     .in('status', ['processing', 'downloading'])
     .limit(1)
   if (error) return true

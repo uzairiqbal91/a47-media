@@ -29,8 +29,11 @@ import { prepareStaffSeedanceReferences, settlePendingLibraryOptions } from '@/l
 import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits } from '@/lib/ai/seedance-face-portrait'
 import { isFaceBlockError } from '@/lib/story-studio/model-routing'
 import { countActiveByProvider, getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
-import { countByteplusSeedanceSlots, seedanceFaceVendor, staffFaceJobsFirst } from '@/lib/ai/seedance-face-route'
+import { countByteplusSeedanceSlots, countHiggsfieldActive, HIGGSFIELD_SHARED_SLOTS, overflowCreditReturn, seedanceFaceVendor, staffFaceJobsFirst, storedByteplusCreditCost } from '@/lib/ai/seedance-face-route'
 import { submitFalSeedanceFace } from '@/lib/ai/fal-seedance-video'
+import { higgsfieldCustomerCallbackUrl, submitHiggsfieldSeedanceFace } from '@/lib/ai/higgsfield-seedance-video'
+import { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
+import { HiggsfieldError, isAmbiguousSubmitFailure } from '@/lib/studio/higgsfield-client'
 import { hasGoogleNonterminalJobs, hasPendingUnsubmittedJobs } from '@/lib/ai/video-generation-idle'
 import { studioDurableValue } from '@/lib/storage/studio-signed-playback'
 
@@ -99,7 +102,19 @@ export async function recoverStuckGoogleJobs(serviceClient: SupabaseClient): Pro
 // Max concurrent DashScope submissions per drain cycle to avoid rate limits
 const MAX_DASHSCOPE_PER_DRAIN = 3
 
-const DRAINED_PROVIDERS = ['byteplus', 'dashscope', 'kling', 'fal'] as const
+const DRAINED_PROVIDERS = ['byteplus', 'dashscope', 'kling', 'fal', 'higgsfield'] as const
+
+/** Higgsfield and fal fetch the portrait themselves. The ai_videos bucket is private, so the
+ *  public object link 404s. A one-hour signed link is enough for them to copy the file. */
+async function fetchableReferenceUrl(client: SupabaseClient, publisherId: string, imageUrl: string): Promise<string> {
+  const path = ownAiVideoStoragePath(imageUrl, publisherId)
+  if (!path) return imageUrl
+  const { data, error } = await client.storage.from('ai_videos').createSignedUrl(path, 60 * 60)
+  if (error || !data?.signedUrl) {
+    throw new Error('Could not prepare the reference image for the overflow vendor.')
+  }
+  return data.signedUrl
+}
 
 export async function drainPendingJobs(client: SupabaseClient): Promise<DrainResult> {
   const result: DrainResult = { submitted: 0, failed: 0, skipped: 0 }
@@ -124,6 +139,11 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
     const cap = getProviderConcurrencyCap(p)
     remaining.set(p, Math.max(0, (cap ?? 0) - (activeByProvider.get(p) ?? 0)))
   }
+  const higgsfieldActive = await countHiggsfieldActive(client)
+  remaining.set(
+    'higgsfield',
+    higgsfieldActive === null ? 0 : Math.max(0, HIGGSFIELD_SHARED_SLOTS - higgsfieldActive),
+  )
   const totalSlots = Array.from(remaining.values()).reduce((a, b) => a + b, 0)
   if (totalSlots <= 0) {
     return result
@@ -132,18 +152,44 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
   // 2. Get per-account active counts for BytePlus least-loaded selection
   const accountCounts = await getAccountCounts(client)
 
-  // 3. Fetch oldest pending rows that haven't been submitted yet (ALL providers, FIFO).
-  // The fetch is bounded but not provider-partitioned; a row whose provider is out of
-  // slots is skipped below and stays pending for the next cycle.
-  const { data: pendingRows, error } = await client
+  // 3. Oldest pending rows that have not been submitted. A long BytePlus line must not hide
+  // a Higgsfield or fal video behind the 50-row window, so those two are fetched again
+  // for the slots they still have.
+  const pendingColumns = 'id, publisher_id, media_request_id, prompt, negative_prompt, model, provider, options, credit_cost, fallback_stage, seedance_draft_role, seedance_draft_task_id'
+  const { data: oldestPending, error } = await client
     .from('ai_video_generations')
-    .select('id, publisher_id, media_request_id, prompt, negative_prompt, model, provider, options, credit_cost, fallback_stage, seedance_draft_role, seedance_draft_task_id')
+    .select(pendingColumns)
     .eq('status', 'pending')
     .is('external_task_id', null)
     .order('created_at', { ascending: true })
     .limit(Math.min(totalSlots, 50))
 
-  if (error || !pendingRows || pendingRows.length === 0) {
+  if (error || !oldestPending) {
+    return result
+  }
+
+  const pendingRows = [...oldestPending]
+  const seenPending = new Set(pendingRows.map(row => row.id))
+  for (const provider of ['higgsfield', 'fal'] as const) {
+    const room = remaining.get(provider) ?? 0
+    if (room <= 0) continue
+    const { data: overflowPending, error: overflowError } = await client
+      .from('ai_video_generations')
+      .select(pendingColumns)
+      .eq('status', 'pending')
+      .eq('provider', provider)
+      .is('external_task_id', null)
+      .order('created_at', { ascending: true })
+      .limit(room)
+    if (overflowError || !overflowPending) continue
+    for (const row of overflowPending) {
+      if (seenPending.has(row.id)) continue
+      seenPending.add(row.id)
+      pendingRows.push(row)
+    }
+  }
+
+  if (pendingRows.length === 0) {
     return result
   }
 
@@ -196,7 +242,8 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         isStaff: staffPublishers.has(row.publisher_id),
         activeSeedanceJobs: faceSlots.activeSeedanceJobs,
         activeStaffSeedanceJobs: faceSlots.activeStaffSeedanceJobs,
-      }) === 'fal') {
+        higgsfieldActive: higgsfieldActive ?? HIGGSFIELD_SHARED_SLOTS,
+      }) !== 'byteplus') {
         result.skipped++
         continue
       }
@@ -524,6 +571,130 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         result.failed++
         console.error(`[drain] Failed DashScope job ${row.id}:`, message)
       }
+    } else if (rowProvider === 'higgsfield' && isSeedance2(row.model)) {
+      const opts = (row.options && typeof row.options === 'object') ? row.options as Record<string, unknown> : {}
+      const scans = Array.isArray(opts.referenceFaceScans) ? opts.referenceFaceScans as { verdict?: string }[] : []
+      const hasFace = scans.some(scan => scan?.verdict === 'portrait')
+      const cheap = storedByteplusCreditCost(opts)
+      const premium = overflowCreditReturn(row.credit_cost, cheap)
+      const byteplusFree = hasFace && premium != null && faceSlots != null && seedanceFaceVendor({
+        hasFace: true,
+        isStaff: staffPublishers.has(row.publisher_id),
+        activeSeedanceJobs: faceSlots.activeSeedanceJobs,
+        activeStaffSeedanceJobs: faceSlots.activeStaffSeedanceJobs,
+        higgsfieldActive: higgsfieldActive ?? HIGGSFIELD_SHARED_SLOTS,
+      }) === 'byteplus'
+      if (byteplusFree && faceSlots) {
+        // Claim the row back only while it is still pending, then return the extra
+        // credits in that same transaction. A row already sent to Higgsfield is not
+        // refunded. The return uses its own dedupe id and leaves adjust_ai_video_credits
+        // free for the later Seedance token reconcile.
+        let movedBack = false
+        if (premium > 0) {
+          const { data: returned, error: returnError } = await client.rpc('return_seedance_overflow_to_byteplus', {
+            p_publisher_id: row.publisher_id,
+            p_video_gen_id: row.id,
+            p_amount: premium,
+          })
+          if (returnError) {
+            console.error(`[drain] Could not return overflow credits for ${row.id}:`, returnError.message)
+          }
+          movedBack = !returnError && returned !== -1 && returned != null
+        } else {
+          const { data: moved } = await client
+            .from('ai_video_generations')
+            .update({ provider: 'byteplus' })
+            .eq('id', row.id)
+            .eq('provider', 'higgsfield')
+            .eq('status', 'pending')
+            .is('external_task_id', null)
+            .select('id')
+            .maybeSingle()
+          movedBack = !!moved
+        }
+        if (movedBack) {
+          faceSlots.activeSeedanceJobs += 1
+          if (staffPublishers.has(row.publisher_id)) faceSlots.activeStaffSeedanceJobs += 1
+        }
+        result.skipped++
+        continue
+      }
+
+      const { data: claimed } = await client
+        .from('ai_video_generations')
+        .update({ status: 'processing', processing_started_at: new Date().toISOString() })
+        .eq('id', row.id)
+        .eq('provider', 'higgsfield')
+        .eq('status', 'pending')
+        .select('id')
+        .maybeSingle()
+      if (!claimed) {
+        result.skipped++
+        continue
+      }
+      const references = Array.isArray(opts.references) ? opts.references as { url?: string }[] : []
+      const storedImageUrl = references.find(reference => typeof reference.url === 'string' && !reference.url.startsWith('asset://'))?.url
+      const faceArgs = {
+        model: row.model,
+        prompt: row.prompt,
+        imageUrl: storedImageUrl ?? '',
+        duration: typeof opts.duration === 'number' ? opts.duration : 5,
+        resolution: typeof opts.resolution === 'string' ? opts.resolution : '720p',
+      }
+      try {
+        if (!storedImageUrl) throw new Error(`Seedance Higgsfield row ${row.id} has no image url`)
+        faceArgs.imageUrl = await fetchableReferenceUrl(client, row.publisher_id, storedImageUrl)
+        // A missing public host still submits. The minute check finishes the file.
+        let webhookUrl: string | undefined
+        try {
+          webhookUrl = higgsfieldCustomerCallbackUrl(row.id)
+        } catch (callbackError) {
+          console.warn(`[drain] No Higgsfield callback URL for ${row.id}; the minute check will finish it`, callbackError instanceof Error ? callbackError.message : callbackError)
+        }
+        const taskId = await submitHiggsfieldSeedanceFace({ ...faceArgs, webhookUrl })
+        await client.from('ai_video_generations').update({ external_task_id: taskId }).eq('id', row.id)
+        result.submitted++
+        remaining.set('higgsfield', (remaining.get('higgsfield') ?? 1) - 1)
+      } catch (err) {
+        if (isAmbiguousSubmitFailure(err)) {
+          await client.from('ai_video_generations').update({
+            options: studioDurableValue({ ...opts, higgsfieldSubmissionIndeterminate: true }),
+          }).eq('id', row.id)
+          console.error(`[drain] Higgsfield submit for ${row.id} is indeterminate; not refunding or sending it again`)
+          result.skipped++
+          continue
+        }
+        if (err instanceof HiggsfieldError) {
+          const falRoom = remaining.get('fal') ?? 0
+          if (falRoom <= 0) {
+            await client.from('ai_video_generations').update({ status: 'pending', provider: 'fal' }).eq('id', row.id)
+            result.skipped++
+            continue
+          }
+          try {
+            if (!faceArgs.imageUrl) throw new Error(`Seedance fal row ${row.id} has no image url`)
+            const taskId = await submitFalSeedanceFace(faceArgs)
+            await client.from('ai_video_generations').update({ provider: 'fal', external_task_id: taskId }).eq('id', row.id)
+            remaining.set('fal', falRoom - 1)
+            result.submitted++
+          } catch (falErr) {
+            const message = falErr instanceof Error ? falErr.message : String(falErr)
+            await client.from('ai_video_generations').update({
+              status: 'failed',
+              provider: 'fal',
+              error_message: message.slice(0, 200),
+            }).eq('id', row.id)
+            await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, 'queue submission failed')
+            result.failed++
+          }
+          continue
+        }
+        const message = err instanceof Error ? err.message : String(err)
+        await client.from('ai_video_generations').update({ status: 'failed', error_message: message.slice(0, 200) }).eq('id', row.id)
+        await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, 'queue submission failed')
+        result.failed++
+      }
+      continue
     } else if (rowProvider === 'fal' && isSeedance2(row.model)) {
       const { data: claimed } = await client
         .from('ai_video_generations')
@@ -538,9 +709,10 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
       }
       const opts = (row.options && typeof row.options === 'object') ? row.options as Record<string, unknown> : {}
       const references = Array.isArray(opts.references) ? opts.references as { url?: string }[] : []
-      const imageUrl = references.find(reference => typeof reference.url === 'string' && !reference.url.startsWith('asset://'))?.url
+      const storedImageUrl = references.find(reference => typeof reference.url === 'string' && !reference.url.startsWith('asset://'))?.url
       try {
-        if (!imageUrl) throw new Error(`Seedance fal row ${row.id} has no image url`)
+        if (!storedImageUrl) throw new Error(`Seedance fal row ${row.id} has no image url`)
+        const imageUrl = await fetchableReferenceUrl(client, row.publisher_id, storedImageUrl)
         const taskId = await submitFalSeedanceFace({
           model: row.model,
           prompt: row.prompt,

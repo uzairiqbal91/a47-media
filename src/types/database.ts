@@ -7201,6 +7201,22 @@ export type Database = {
           retry_after_sec: number
         }[]
       }
+      claim_seedance_face_slot: {
+        Args: {
+          p_publisher_id: string
+          p_quantity: number
+          p_byteplus_cap: number
+          p_higgsfield_cap: number
+        }
+        Returns: {
+          vendor: string
+          claim_id: string | null
+        }[]
+      }
+      release_seedance_face_claim: {
+        Args: { p_claim_id: string }
+        Returns: undefined
+      }
       add_credits: {
         Args: {
           p_amount: number
@@ -7383,6 +7399,14 @@ export type Database = {
         Args: {
           p_amount: number
           p_description?: string
+          p_publisher_id: string
+          p_video_gen_id: string
+        }
+        Returns: number
+      }
+      return_seedance_overflow_to_byteplus: {
+        Args: {
+          p_amount: number
           p_publisher_id: string
           p_video_gen_id: string
         }

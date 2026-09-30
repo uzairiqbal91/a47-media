@@ -26,6 +26,7 @@ import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 import { DEFAULT_VIDEO_MODEL_ID, type AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import type { VideoInspirationItem } from '@/lib/dashboard/inspiration-catalog'
 import { categorizeVideoError } from '@/lib/ai/video-error-categories'
+import { overflowConfirmCopy } from '@/lib/ai/seedance-face-route'
 
 export interface SubmitFormData {
   prompt: string
@@ -303,13 +304,39 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
     setTotalVideoCount(previous => previous + optimisticVideos.length)
 
     try {
-      const res = await fetch('/api/v1/ai-videos', {
+      let payload: unknown = envelope.mode === 'manual' && meta?.parentVideoId
+        ? { ...envelope.body, parentVideoId: meta.parentVideoId }
+        : envelope.body
+      const postVideo = () => fetch('/api/v1/ai-videos', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(envelope.mode === 'manual' && meta?.parentVideoId
-          ? { ...envelope.body, parentVideoId: meta.parentVideoId }
-          : envelope.body),
+        body: JSON.stringify(payload),
       })
+      let res = await postVideo()
+      let refusedQuote: { error?: string } | null = null
+      if (res.status === 409) {
+        const quote = await res.json().catch(() => null) as {
+          needsOverflowConfirm?: boolean
+          credits?: number
+          vendor?: string
+          error?: string
+        } | null
+        if (
+          quote?.needsOverflowConfirm === true
+          && typeof quote.credits === 'number'
+          && (quote.vendor === 'higgsfield' || quote.vendor === 'fal')
+        ) {
+          const accepted = window.confirm(overflowConfirmCopy(quote.credits, quote.vendor))
+          if (!accepted) {
+            removeOptimisticVideos()
+            return submitRefused('The higher price was not confirmed.')
+          }
+          payload = { ...(payload as Record<string, unknown>), confirmOverflowCredits: quote.credits }
+          res = await postVideo()
+        } else {
+          refusedQuote = quote
+        }
+      }
 
       if (res.status === 402) {
         const { error, required, code } = await res.json()
@@ -342,7 +369,8 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
       }
 
       if (!res.ok) {
-        const { error, code } = await res.json().catch(() => ({ error: 'Unknown error' }))
+        const parsed = refusedQuote ?? await res.json().catch(() => ({ error: 'Unknown error' }))
+        const { error, code } = parsed as { error?: string; code?: string }
         removeOptimisticVideos()
         return submitRefused(error ?? 'Failed to start generation', undefined, code)
       }

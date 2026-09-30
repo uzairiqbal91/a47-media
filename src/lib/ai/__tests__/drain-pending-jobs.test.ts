@@ -8,12 +8,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-const { submitKlingJob, submitSeedanceJob, submitSeedance2Job, submitSeedance25DraftFinal, submitWanJob, refundVideoCredits, attemptModerationFallback, withSeedanceRuntimeOptions, settlePendingLibraryOptions } = vi.hoisted(() => ({
+const { submitKlingJob, submitSeedanceJob, submitSeedance2Job, submitSeedance25DraftFinal, submitWanJob, submitHiggsfieldSeedanceFace, submitFalSeedanceFace, refundVideoCredits, attemptModerationFallback, withSeedanceRuntimeOptions, settlePendingLibraryOptions } = vi.hoisted(() => ({
   submitKlingJob: vi.fn<(...args: unknown[]) => Promise<string>>(),
   submitSeedanceJob: vi.fn(),
   submitSeedance2Job: vi.fn(),
   submitSeedance25DraftFinal: vi.fn<(...args: unknown[]) => Promise<string>>(),
   submitWanJob: vi.fn(),
+  submitHiggsfieldSeedanceFace: vi.fn<(...args: unknown[]) => Promise<string>>(async () => 'hf-task-1'),
+  submitFalSeedanceFace: vi.fn<(...args: unknown[]) => Promise<string>>(async () => 'fal-task-1'),
   refundVideoCredits: vi.fn<(...args: unknown[]) => Promise<boolean>>(async () => true),
   attemptModerationFallback: vi.fn<typeof import('@/lib/ai/moderation-fallback').attemptModerationFallback>(),
   withSeedanceRuntimeOptions: (options: Record<string, unknown>, publisherId: string, callbackUrl?: string) => ({
@@ -43,6 +45,12 @@ vi.mock('@/lib/ai/dashscope-video-provider', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/ai/dashscope-video-provider')>()),
   submitWanJob,
 }))
+vi.mock('@/lib/ai/higgsfield-seedance-video', () => ({
+  submitHiggsfieldSeedanceFace,
+  higgsfieldCustomerCallbackUrl: (jobId: string) =>
+    `https://app.test/api/webhook/higgsfield?job=${jobId}&token=abc&kind=video`,
+}))
+vi.mock('@/lib/ai/fal-seedance-video', () => ({ submitFalSeedanceFace }))
 vi.mock('@/lib/credits/refund-video-credits', () => ({ refundVideoCredits }))
 vi.mock('@/lib/ai/moderation-fallback', () => ({ attemptModerationFallback }))
 vi.mock('@/lib/ai/byteplus-library', () => ({ settlePendingLibraryOptions }))
@@ -55,19 +63,26 @@ vi.mock('@/lib/ai/byteplus-accounts', () => ({
 
 import { drainPendingJobs, recoverStuckGoogleJobs } from '@/lib/ai/drain-pending-jobs'
 import { KlingApiError, KLING_OVER_LIMIT_MESSAGE } from '@/lib/ai/kling-video-provider'
+import { HiggsfieldError } from '@/lib/studio/higgsfield-client'
 
 interface Scenario {
   /** Rows returned for the active-by-provider count (one entry per active row). */
   active?: Array<{ provider: string }>
   /** Pending queue rows, oldest first. */
   pending?: Array<Record<string, unknown>>
+  /** Running BytePlus Seedance rows for the face-slot count. */
+  runningSeedance?: Array<{ provider: string; model: string; publisher_id: string }>
+  publishers?: Array<{ id: string; is_staff: boolean }>
   /** Row ids whose CAS claim should LOSE (another drain already claimed them). */
   casLosers?: string[]
+  /** Overflow return finds the row already processing and refunds nothing. */
+  overflowReturnLost?: boolean
   receipt?: { id: string; publisher_id: string; settings: unknown }
 }
 
 function makeClient(scenario: Scenario) {
   const updates: Array<{ payload: Record<string, unknown>; eqs: Record<string, unknown> }> = []
+  const rpcs: Array<{ fn: string; args: Record<string, unknown> }> = []
 
   function builder(table: string) {
     const state = {
@@ -76,6 +91,7 @@ function makeClient(scenario: Scenario) {
       payload: null as Record<string, unknown> | null,
       eqs: {} as Record<string, unknown>,
       ins: {} as Record<string, unknown>,
+      limitN: null as number | null,
     }
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const b: any = {}
@@ -87,15 +103,24 @@ function makeClient(scenario: Scenario) {
           )
           return { data: matches ? { settings: scenario.receipt?.settings } : null, error: null }
         }
+        if (table === 'publishers') return { data: scenario.publishers ?? [], error: null }
         if (state.selectArg === 'provider') return { data: scenario.active ?? [], error: null }
+        if (state.selectArg.includes('publisher_id') && Array.isArray(state.ins.status)) {
+          return { data: scenario.runningSeedance ?? [], error: null }
+        }
         if (state.eqs.status === 'pending') {
+          let rows = scenario.pending ?? []
+          if (typeof state.eqs.provider === 'string') {
+            rows = rows.filter(row => row.provider === state.eqs.provider)
+          }
+          if (state.limitN != null) rows = rows.slice(0, state.limitN)
           const columns = state.selectArg.split(',').map(column => column.trim())
           return {
-            data: (scenario.pending ?? []).map(row => Object.fromEntries(columns.map(column => [column, row[column]]))),
+            data: rows.map(row => Object.fromEntries(columns.map(column => [column, row[column]]))),
             error: null,
           }
         }
-        return { data: [], error: null }
+        return { data: [], error: null, count: 0 }
       }
       // update
       updates.push({ payload: state.payload!, eqs: { ...state.eqs } })
@@ -111,15 +136,29 @@ function makeClient(scenario: Scenario) {
     b.in = (c: string, v: unknown) => { state.ins[c] = v; return b }
     b.not = () => b
     b.order = () => b
-    b.limit = () => b
+    b.limit = (n?: number) => { if (typeof n === 'number') state.limitN = n; return b }
     b.maybeSingle = async () => resolve()
     b.then = (onF: (v: unknown) => unknown) => Promise.resolve(resolve()).then(onF)
     void table
     return b
   }
 
-  const client = { from: (table: string) => builder(table) } as unknown as SupabaseClient
-  return { client, updates }
+  const client = {
+    from: (table: string) => builder(table),
+    rpc: async (fn: string, args: Record<string, unknown>) => {
+      rpcs.push({ fn, args })
+      if (fn === 'return_seedance_overflow_to_byteplus' && scenario.overflowReturnLost) {
+        return { data: -1, error: null }
+      }
+      return { data: 10, error: null }
+    },
+    storage: {
+      from: () => ({
+        createSignedUrl: async () => ({ data: { signedUrl: 'https://signed.test/face.jpg' }, error: null }),
+      }),
+    },
+  } as unknown as SupabaseClient
+  return { client, updates, rpcs }
 }
 
 const klingRow = (id: string, over: Record<string, unknown> = {}) => ({
@@ -156,6 +195,8 @@ beforeEach(async () => {
   submitSeedance2Job.mockReset()
   submitSeedance25DraftFinal.mockReset()
   submitWanJob.mockReset()
+  submitHiggsfieldSeedanceFace.mockReset().mockResolvedValue('hf-task-1')
+  submitFalSeedanceFace.mockReset().mockResolvedValue('fal-task-1')
   refundVideoCredits.mockClear()
   settlePendingLibraryOptions.mockReset().mockImplementation(async (...args: unknown[]) => ({
     state: 'ready' as const,
@@ -475,5 +516,190 @@ describe('drainPendingJobs — Kling failure handling', () => {
     expect(submitSeedance2Job.mock.calls[0][2]).toMatchObject({
       references: [{ url: 'asset://Asset-1' }],
     })
+  })
+
+  const faceOptions = {
+    duration: 5,
+    resolution: '720p',
+    byteplusCreditCost: 5,
+    referenceFaceScans: [{ verdict: 'portrait' }],
+    references: [{ type: 'image', role: 'reference_image', url: 'https://example.test/face.png' }],
+  }
+  const fullSeedance = () => Array.from({ length: 10 }, (_, index) => ({
+    provider: 'byteplus',
+    model: 'seedance-2-0',
+    publisher_id: `runner-${index}`,
+  }))
+
+  it('sends a confirmed face to Higgsfield when BytePlus is full, and records the task on that row', async () => {
+    const row = {
+      ...seedanceRow('hf-1'),
+      provider: 'higgsfield',
+      credit_cost: 13,
+      options: faceOptions,
+    }
+    const { client, updates } = makeClient({ pending: [row], runningSeedance: fullSeedance() })
+    const result = await drainPendingJobs(client)
+    expect(result.submitted).toBe(1)
+    expect(submitHiggsfieldSeedanceFace).toHaveBeenCalledOnce()
+    expect(submitHiggsfieldSeedanceFace.mock.calls[0][0]).toMatchObject({
+      imageUrl: 'https://example.test/face.png',
+      webhookUrl: 'https://app.test/api/webhook/higgsfield?job=hf-1&token=abc&kind=video',
+    })
+    expect(submitFalSeedanceFace).not.toHaveBeenCalled()
+    expect(updates.some(update => update.payload.external_task_id === 'hf-task-1')).toBe(true)
+  })
+
+  it('signs a private portrait before Higgsfield fetches it', async () => {
+    const publisherId = '123e4567-e89b-12d3-a456-426614174000'
+    const previous = process.env.NEXT_PUBLIC_SUPABASE_URL
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
+    try {
+      const row = {
+        ...seedanceRow('hf-signed'),
+        provider: 'higgsfield',
+        credit_cost: 13,
+        options: {
+          ...faceOptions,
+          references: [{
+            type: 'image',
+            role: 'reference_image',
+            url: `https://proj.supabase.co/storage/v1/object/public/ai_videos/${publisherId}/uploads/face.jpg`,
+          }],
+        },
+      }
+      const { client } = makeClient({ pending: [row], runningSeedance: fullSeedance() })
+      const result = await drainPendingJobs(client)
+      expect(result.submitted).toBe(1)
+      expect(submitHiggsfieldSeedanceFace.mock.calls[0][0]).toMatchObject({
+        imageUrl: 'https://signed.test/face.jpg',
+      })
+    } finally {
+      if (previous === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL
+      else process.env.NEXT_PUBLIC_SUPABASE_URL = previous
+    }
+    expect(refundVideoCredits).not.toHaveBeenCalled()
+  })
+
+  it('moves a Higgsfield video back to BytePlus and returns the extra credits when a slot is free', async () => {
+    const row = {
+      ...seedanceRow('hf-back'),
+      provider: 'higgsfield',
+      credit_cost: 13,
+      options: faceOptions,
+    }
+    const { client, rpcs } = makeClient({ pending: [row], runningSeedance: [] })
+    const result = await drainPendingJobs(client)
+    expect(result.submitted).toBe(0)
+    expect(submitHiggsfieldSeedanceFace).not.toHaveBeenCalled()
+    expect(rpcs.map(call => call.fn)).toEqual(['return_seedance_overflow_to_byteplus'])
+    expect(rpcs[0]).toMatchObject({
+      fn: 'return_seedance_overflow_to_byteplus',
+      args: { p_video_gen_id: 'hf-back', p_amount: 8 },
+    })
+    expect(rpcs.some(call => call.fn === 'adjust_ai_video_credits')).toBe(false)
+  })
+
+  it('does not refund when the row is no longer a pending Higgsfield job', async () => {
+    const row = {
+      ...seedanceRow('hf-gone'),
+      provider: 'higgsfield',
+      credit_cost: 13,
+      options: faceOptions,
+    }
+    const { client, rpcs } = makeClient({ pending: [row], runningSeedance: [], overflowReturnLost: true })
+    const result = await drainPendingJobs(client)
+    expect(result.submitted).toBe(0)
+    expect(submitHiggsfieldSeedanceFace).not.toHaveBeenCalled()
+    expect(rpcs.map(call => call.fn)).toEqual(['return_seedance_overflow_to_byteplus'])
+    expect(refundVideoCredits).not.toHaveBeenCalled()
+  })
+
+  it('signs a private portrait before fal fetches a job that started on fal', async () => {
+    const publisherId = '123e4567-e89b-12d3-a456-426614174000'
+    const previous = process.env.NEXT_PUBLIC_SUPABASE_URL
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
+    try {
+      const row = {
+        ...seedanceRow('fal-signed'),
+        provider: 'fal',
+        credit_cost: 13,
+        options: {
+          ...faceOptions,
+          references: [{
+            type: 'image',
+            role: 'reference_image',
+            url: `https://proj.supabase.co/storage/v1/object/public/ai_videos/${publisherId}/uploads/face.jpg`,
+          }],
+        },
+      }
+      const { client } = makeClient({ pending: [row], runningSeedance: fullSeedance() })
+      const result = await drainPendingJobs(client)
+      expect(result.submitted).toBe(1)
+      expect(submitFalSeedanceFace).toHaveBeenCalledOnce()
+      expect(submitFalSeedanceFace.mock.calls[0][0]).toMatchObject({
+        imageUrl: 'https://signed.test/face.jpg',
+      })
+      expect(submitHiggsfieldSeedanceFace).not.toHaveBeenCalled()
+    } finally {
+      if (previous === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL
+      else process.env.NEXT_PUBLIC_SUPABASE_URL = previous
+    }
+  })
+
+  it('sends a refused Higgsfield job to fal at the same credit cost', async () => {
+    submitHiggsfieldSeedanceFace.mockRejectedValueOnce(new HiggsfieldError('Model is disabled', 503, 'unavailable'))
+    const row = {
+      ...seedanceRow('hf-no'),
+      provider: 'higgsfield',
+      credit_cost: 13,
+      options: faceOptions,
+    }
+    const { client, updates } = makeClient({ pending: [row], runningSeedance: fullSeedance() })
+    const result = await drainPendingJobs(client)
+    expect(result.submitted).toBe(1)
+    expect(submitFalSeedanceFace).toHaveBeenCalledOnce()
+    expect(updates.some(update => update.payload.provider === 'fal' && update.payload.external_task_id === 'fal-task-1')).toBe(true)
+    expect(refundVideoCredits).not.toHaveBeenCalled()
+  })
+
+  it('does not refund or resend when Higgsfield may already have accepted the job', async () => {
+    submitHiggsfieldSeedanceFace.mockRejectedValueOnce(new HiggsfieldError('Higgsfield did not answer in time.', 0, 'network'))
+    const row = {
+      ...seedanceRow('hf-maybe'),
+      provider: 'higgsfield',
+      credit_cost: 13,
+      options: faceOptions,
+    }
+    const { client, updates } = makeClient({ pending: [row], runningSeedance: fullSeedance() })
+    const result = await drainPendingJobs(client)
+    expect(result.submitted).toBe(0)
+    expect(submitFalSeedanceFace).not.toHaveBeenCalled()
+    expect(refundVideoCredits).not.toHaveBeenCalled()
+    expect(updates.some(update => {
+      const options = update.payload.options as { higgsfieldSubmissionIndeterminate?: boolean } | undefined
+      return options?.higgsfieldSubmissionIndeterminate === true
+    })).toBe(true)
+  })
+
+  it('still sends a Higgsfield video waiting behind a long BytePlus line', async () => {
+    const byteplusFaces = Array.from({ length: 50 }, (_, index) => ({
+      ...seedanceRow(`bp-${index}`),
+      options: { ...faceOptions, facePortraitChecked: true },
+    }))
+    const higgsfield = {
+      ...seedanceRow('hf-behind'),
+      provider: 'higgsfield',
+      credit_cost: 13,
+      options: faceOptions,
+    }
+    const { client } = makeClient({
+      pending: [...byteplusFaces, higgsfield],
+      runningSeedance: fullSeedance(),
+    })
+    const result = await drainPendingJobs(client)
+    expect(submitHiggsfieldSeedanceFace).toHaveBeenCalledOnce()
+    expect(submitHiggsfieldSeedanceFace.mock.calls[0][0]).toMatchObject({ prompt: 'a quiet street' })
+    expect(result.submitted).toBe(1)
   })
 })

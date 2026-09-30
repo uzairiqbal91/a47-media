@@ -13,8 +13,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { drainPendingJobs, recoverStuckGoogleJobs } from '@/lib/ai/drain-pending-jobs'
 import { submitGoogleFallbackJobs } from '@/lib/ai/submit-google-fallback'
-import { hasGoogleNonterminalJobs, hasPendingUnsubmittedJobs } from '@/lib/ai/video-generation-idle'
+import { pollHiggsfieldCustomerVideos } from '@/lib/ai/higgsfield-customer-settle'
 import { advanceHiggsfieldPublisherJobs, hasHiggsfieldPublisherWork } from '@/lib/ai/power-studio-seedance-higgsfield'
+import { hasGoogleNonterminalJobs, hasHiggsfieldCopyInFlight, hasPendingUnsubmittedJobs, hasProviderProcessingPolls } from '@/lib/ai/video-generation-idle'
 
 // 300s (was 120): the stage-2 Gemini Omni fallback renders synchronously in-request (~generate +
 // reupload), like the AI-videos route (also 300). CAS claims mean overlapping cron runs never
@@ -33,8 +34,12 @@ export async function GET(request: NextRequest) {
   const client = await createServiceClient()
   const hasPending = await hasPendingUnsubmittedJobs(client)
   const hasGoogle = await hasGoogleNonterminalJobs(client)
-  const hasHiggsfield = await hasHiggsfieldPublisherWork(client)
-  if (!hasPending && !hasGoogle && !hasHiggsfield) {
+  // Power Studio rows carry executionRoute=higgsfield. Customer overflow rows do not.
+  // A processing overflow row has a task id, so the pending probe does not see it.
+  const hasPublisherHiggsfield = await hasHiggsfieldPublisherWork(client)
+  const hasCustomerHiggsfield = (await hasProviderProcessingPolls(client, ['higgsfield']))
+    || (await hasHiggsfieldCopyInFlight(client))
+  if (!hasPending && !hasGoogle && !hasPublisherHiggsfield && !hasCustomerHiggsfield) {
     console.log('[ai-video-queue] skipped_idle')
     return NextResponse.json({
       success: true,
@@ -46,6 +51,7 @@ export async function GET(request: NextRequest) {
       googleFallbackFailed: 0,
       googleRecovered: 0,
       higgsfieldPolled: 0,
+      higgsfieldChecked: 0,
       higgsfieldCompleted: 0,
       higgsfieldFailed: 0,
     })
@@ -70,11 +76,20 @@ export async function GET(request: NextRequest) {
     ? await recoverStuckGoogleJobs(client)
     : { recovered: 0 }
 
-  const higgsfield = hasHiggsfield
+  const publisherHiggsfield = hasPublisherHiggsfield
     ? await advanceHiggsfieldPublisherJobs(client)
     : { polled: 0, completed: 0, failed: 0 }
+  const customerHiggsfield = hasCustomerHiggsfield
+    ? await pollHiggsfieldCustomerVideos(client)
+    : { checked: 0, completed: 0, failed: 0 }
 
-  console.log('[ai-video-queue] Cron drain complete:', { ...result, ...googleFallback, ...googleRecovery, ...higgsfield })
+  console.log('[ai-video-queue] Cron drain complete:', {
+    ...result,
+    ...googleFallback,
+    ...googleRecovery,
+    publisherHiggsfield,
+    customerHiggsfield,
+  })
 
   return NextResponse.json({
     success: true,
@@ -83,8 +98,9 @@ export async function GET(request: NextRequest) {
     googleFallbackRendered: googleFallback.rendered,
     googleFallbackFailed: googleFallback.failed,
     googleRecovered: googleRecovery.recovered,
-    higgsfieldPolled: higgsfield.polled,
-    higgsfieldCompleted: higgsfield.completed,
-    higgsfieldFailed: higgsfield.failed,
+    higgsfieldPolled: publisherHiggsfield.polled,
+    higgsfieldChecked: customerHiggsfield.checked,
+    higgsfieldCompleted: publisherHiggsfield.completed + customerHiggsfield.completed,
+    higgsfieldFailed: publisherHiggsfield.failed + customerHiggsfield.failed,
   })
 }
