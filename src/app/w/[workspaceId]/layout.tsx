@@ -55,9 +55,7 @@ export default async function WorkspaceLayout({
     redirect('/auth/login')
   }
 
-  // Read-only shell: an external Mission Control viewer may look at this workspace (ENG-914).
-  // Every action inside it is refused by its own route, which does not opt in.
-  const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, { allowViewer: true })
+  const actor = await resolveWorkspaceActor(workspaceId, user.id)
   if (!actor.ok) {
     if (actor.reason === 'infra_error') throw new Error('Unable to verify workspace access')
     notFound()

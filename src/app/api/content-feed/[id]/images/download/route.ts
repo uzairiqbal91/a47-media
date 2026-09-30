@@ -65,8 +65,7 @@ export async function GET(
     if (!output) return NextResponse.json({ error: 'Content not found' }, { status: 404 })
 
     if (output.clientWorkspaceId) {
-      // Read-only: an external Mission Control viewer may look (ENG-914).
-      const actor = await resolveWorkspaceActor(output.clientWorkspaceId, user.id, undefined, { allowViewer: true })
+      const actor = await resolveWorkspaceActor(output.clientWorkspaceId, user.id)
       if (!actor.ok) return workspaceActorErrorResponse(actor)
     } else if (output.publisherId !== user.id) {
       return NextResponse.json({ error: 'Not authorized' }, { status: 403 })

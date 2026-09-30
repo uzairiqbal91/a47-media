@@ -18,12 +18,10 @@ async function authorize(workspaceId: string, readOnly = false) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { response: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
-  // Only the read path (GET passes `readOnly = true`) lets an external Mission Control viewer look
-  // (ENG-914). The default is a write: a new caller that forgets the argument is denied, never admitted.
-  const actor = readOnly
-    ? await resolveWorkspaceActor(workspaceId, user.id, undefined, { allowViewer: true })
-    : await resolveWorkspaceActor(workspaceId, user.id)
+  const actor = await resolveWorkspaceActor(workspaceId, user.id)
   if (!actor.ok) return { response: workspaceActorErrorResponse(actor) }
+  // The default is a write: only GET passes `readOnly = true` to skip the external-user refusal, so
+  // a new handler that forgets the argument is refused for an external user, never admitted.
   if (!readOnly) {
     const capabilityDenial = await forbidIfExternal(actor.client, user.id)
     if (capabilityDenial) return { response: capabilityDenial }

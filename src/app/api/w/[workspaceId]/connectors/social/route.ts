@@ -8,7 +8,7 @@ import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { disconnectAccount } from '@/lib/social/postforme-client'
 import { VALID_SOCIAL_PLATFORMS } from '@/lib/social/posting-registry'
 
-async function getActor(workspaceId: string, readOnly = false) {
+async function getActor(workspaceId: string) {
   const supabase = await createClient()
   const {
     data: { user },
@@ -16,10 +16,7 @@ async function getActor(workspaceId: string, readOnly = false) {
   if (!user) {
     return { response: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) } as const
   }
-  // Only the read path (GET) lets an external Mission Control viewer look (ENG-914).
-  const actor = readOnly
-    ? await resolveWorkspaceActor(workspaceId, user.id, undefined, { allowViewer: true })
-    : await resolveWorkspaceActor(workspaceId, user.id)
+  const actor = await resolveWorkspaceActor(workspaceId, user.id)
   if (!actor.ok) return { response: workspaceActorErrorResponse(actor) } as const
   return { actor } as const
 }
@@ -31,7 +28,7 @@ export async function GET(
 ) {
   try {
     const { workspaceId } = await params
-    const result = await getActor(workspaceId, true)
+    const result = await getActor(workspaceId)
     if ('response' in result) return result.response
 
     const { data, error } = await result.actor.client

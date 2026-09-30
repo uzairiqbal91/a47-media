@@ -490,17 +490,17 @@ describe('executeAgentEffectCommand', () => {
     }))
   })
 
-  // ENG-914 follow-up — the executor's reauthorization runs the REAL resolver here (no injected
-  // resolveActor). The actor is an external Mission Control user who is allowlisted for some OTHER
-  // workspace, i.e. a viewer of this one. A viewer may look, never act: no claim, no handler.
-  it('refuses an external viewer before the ledger claim', async () => {
+  // ENG-914 — the executor's reauthorization runs the REAL resolver here (no injected resolveActor).
+  // The actor is an external Mission Control user who is allowlisted for some OTHER workspace, so
+  // this one is not theirs: no claim, no handler.
+  it('refuses an external user allowlisted for another workspace before the ledger claim', async () => {
     const workspaceRow = {
       id: WORKSPACE_ID, workspace_kind: 'standard', name: 'Client', slug: 'client',
       created_by: '99999999-0000-4000-8000-000000000099', lens_id: null, brand_kit_id: null,
       agent_config: null, archived_at: null, onboarding_status: 'onboarded',
       content_language: null, content_languages: null,
     }
-    const viewerClient = {
+    const externalClient = {
       from: () => ({
         select: () => ({
           eq: () => ({ is: () => ({ single: async () => ({ data: workspaceRow, error: null }) }) }),
@@ -517,7 +517,7 @@ describe('executeAgentEffectCommand', () => {
       auth: { admin: { getUserById: async () => ({ data: { user: { email: 'client@example.com' } }, error: null }) } },
     }
     const { dependencies, effectLedger, handler } = executorDeps({
-      client: viewerClient as never,
+      client: externalClient as never,
       resolveActor: undefined,
     })
 

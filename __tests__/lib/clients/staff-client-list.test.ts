@@ -63,7 +63,7 @@ function makeService(fx: Fixture) {
     b.select = chain
     b.is = chain
     b.order = chain
-    b.in = chain
+    b.in = (column: string, values: unknown[]) => { rows = rows.filter((row) => values.includes(row[column])); return b }
     b.eq = (column: string, value: unknown) => { rows = rows.filter((row) => row[column] === value); return b }
     b.then = (resolve: (v: unknown) => unknown) => {
       if (table === 'client_workspaces') {
@@ -214,7 +214,9 @@ describe('listStaffClientWorkspaces', () => {
     })
   })
 
-  it('lets an external user see every live client, and act only on allowlisted ids', async () => {
+  // ENG-914 (Andre, 30 Sep) — overrides ENG-885's "see the full roster". An external user must not
+  // even see another client's name in the sidebar.
+  it('shows an external user ONLY their allowlisted live workspaces', async () => {
     const service = makeService({
       isStaff: false,
       email: 'client@example.com',
@@ -232,7 +234,35 @@ describe('listStaffClientWorkspaces', () => {
     expect(result.isStaff).toBe(false)
     expect(result.isExternal).toBe(true)
     expect(result.allowlistedIds).toEqual(['w-mine'])
-    expect(result.workspaces.map((row) => row.id)).toEqual(['w-mine', 'w-other'])
+    expect(result.workspaces.map((row) => row.id)).toEqual(['w-mine'])
+  })
+
+  it('keeps the live rule for an external user: an allowlisted client still onboarding is not listed', async () => {
+    const service = makeService({
+      isStaff: false,
+      allowlisted: [{ workspace_id: 'w-mine' }, { workspace_id: 'w-draft' }],
+      workspaces: [
+        ws({ id: 'w-mine', name: 'Mine', slug: 'mine' }),
+        ws({ id: 'w-draft', name: 'Draft', slug: 'draft', onboarding_status: 'onboarding' }),
+        ws({ id: 'w-other', name: 'Other', slug: 'other' }),
+      ],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(service as never)
+
+    const result = await listStaffClientWorkspaces(USER)
+
+    expect(result.workspaces.map((row) => row.id)).toEqual(['w-mine'])
+    expect(result.allowlistedIds).toEqual(['w-mine', 'w-draft'])
+  })
+
+  it('still shows staff every live client', async () => {
+    const service = makeService({
+      isStaff: true,
+      workspaces: [ws({ id: 'w-a' }), ws({ id: 'w-b', name: 'B', slug: 'b' })],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(service as never)
+
+    expect((await listStaffClientWorkspaces(USER)).workspaces.map((row) => row.id)).toEqual(['w-a', 'w-b'])
   })
 
   it('fails CLOSED when the is_staff RPC errors', async () => {

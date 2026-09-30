@@ -91,8 +91,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  // Read-only GET: an external Mission Control viewer may look (ENG-914). The mutations below do not opt in.
-  const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, { allowViewer: true })
+  const actor = await resolveWorkspaceActor(workspaceId, user.id)
   if (!actor.ok) return workspaceActorErrorResponse(actor)
 
   try {

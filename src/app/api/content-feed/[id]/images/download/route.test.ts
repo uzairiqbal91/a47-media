@@ -79,7 +79,7 @@ describe('Mission Control image download route', () => {
     ), context)
 
     expect(response.status).toBe(200)
-    expect(mocks.resolveWorkspaceActor).toHaveBeenCalledWith('workspace-1', 'user-1', undefined, { allowViewer: true })
+    expect(mocks.resolveWorkspaceActor).toHaveBeenCalledWith('workspace-1', 'user-1')
     expect(mocks.resolveOutputImageReferences).toHaveBeenCalledWith(expect.objectContaining({
       output: mocks.output,
       kind: 'carousel',

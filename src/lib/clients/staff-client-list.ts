@@ -10,8 +10,8 @@ export interface StaffClientWorkspace {
 
 export interface StaffClientList {
   /**
-   * User role: staff see all workspaces and may act on them; external users see the same live
-   * roster as view-only, and may approve/reject only on `allowlistedIds`.
+   * User role: staff see all live workspaces and may act on them; external users see ONLY the live
+   * workspaces they are allowlisted for (ENG-914), and approve/reject only there.
    *
    * Returned rather than thrown away because an empty `workspaces` cannot stand in for it: a staff
    * member with no Definitive-lens clients gets `[]` too, and an external user with no allowlist
@@ -19,14 +19,15 @@ export interface StaffClientList {
    * tab bar pins Mission Control) would otherwise ask the database the same question a second time
    * in the same request. Fails CLOSED — an RPC error reports both false.
    *
-   * ENG-885: Both staff AND external users can access Mission Control. Staff act on all workspaces;
-   * external users view all live clients and act only on allowlisted ones.
+   * ENG-885: Both staff AND external users can access Mission Control. Staff see and act on all
+   * workspaces; external users see and act on their allowlisted ones only (ENG-914).
    */
   isStaff: boolean
   isExternal: boolean
   /**
    * ENG-885: Live workspaces for the sidebar and launchpad.
-   * Staff and external: all live workspaces. Regular users: empty.
+   * Staff: all live workspaces. External: only their allowlisted live workspaces (ENG-914).
+   * Regular users: empty.
    */
   workspaces: StaffClientWorkspace[]
   /**
@@ -55,15 +56,21 @@ function toLiveClientList(
     }))
 }
 
-async function loadAllLiveStandardWorkspaces(
+/**
+ * Live standard workspaces, newest first. `onlyIds` narrows the query to those ids (an external
+ * user's allowlist); omit it only for staff.
+ */
+async function loadLiveStandardWorkspaces(
   service: Awaited<ReturnType<typeof createServiceClient>>,
+  onlyIds?: string[],
 ): Promise<{ rows: Array<Record<string, unknown>> | null; error: { message?: string } | null }> {
-  const { data: rows, error } = await service
+  let query = service
     .from('client_workspaces')
     .select('id, name, slug, lens_id, onboarding_status, is_personal, is_test')
     .eq('workspace_kind', 'standard')
     .is('archived_at', null)
-    .order('created_at', { ascending: false })
+  if (onlyIds) query = query.in('id', onlyIds)
+  const { data: rows, error } = await query.order('created_at', { ascending: false })
   return { rows: rows as Array<Record<string, unknown>> | null, error }
 }
 
@@ -71,8 +78,9 @@ async function loadAllLiveStandardWorkspaces(
  * Client list for Mission Control: staff and external users.
  *
  * Staff users (`is_staff = true`) see ALL live client workspaces and may act on them.
- * External users (non-staff with allowlist entries) see the SAME live roster as view-only,
- * and may approve/reject only on allowlisted workspaces.
+ * External users (non-staff with allowlist entries) see ONLY the live workspaces they are
+ * allowlisted for — never another client's name, brand kit, feeds or content (ENG-914, Andre
+ * 30 Sep, overriding ENG-885's "see the full roster").
  * Regular users (non-staff, no allowlist) see nothing.
  *
  * ─── Why liveness and not the Definitive lens (ENG-477) ───
@@ -123,7 +131,7 @@ export async function listStaffClientWorkspaces(
   }
 
   if (isStaff === true) {
-    const { rows, error } = await loadAllLiveStandardWorkspaces(service)
+    const { rows, error } = await loadLiveStandardWorkspaces(service)
     if (error) {
       console.error('[staff-client-list] client_workspaces query failed:', error)
       return { isStaff: true, isExternal: false, workspaces: [], allowlistedIds: [] }
@@ -158,8 +166,8 @@ export async function listStaffClientWorkspaces(
     return { isStaff: false, isExternal: false, workspaces: [], allowlistedIds: [] }
   }
 
-  // Same live roster staff see — action gating uses allowlistedIds, not this list.
-  const { rows, error } = await loadAllLiveStandardWorkspaces(service)
+  // Only the workspaces this external user is allowlisted for — never the full roster (ENG-914).
+  const { rows, error } = await loadLiveStandardWorkspaces(service, workspaceIds)
   if (error) {
     console.error('[staff-client-list] client_workspaces query for external user failed:', error)
     return { isStaff: false, isExternal: true, workspaces: [], allowlistedIds: workspaceIds }

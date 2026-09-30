@@ -69,10 +69,10 @@ describe('authorizeAutomationById (client-scoped)', () => {
     expect(res.response.status).toBe(403)
   })
 
-  // ENG-914 follow-up — run-now, toggle, rename and delete all come through here. An external
-  // Mission Control user looking at a workspace they are not allowlisted for must be refused, so this
-  // runs the REAL resolver (no allowViewer) against a service client that says exactly that.
-  it('an external viewer of another workspace is refused like any stranger', async () => {
+  // ENG-914 — run-now, toggle, rename and delete all come through here. An external Mission Control
+  // user on a workspace they are not allowlisted for must be refused, so this runs the REAL resolver
+  // against a service client that says exactly that.
+  it('an external user allowlisted for another workspace is refused like any stranger', async () => {
     const actual = await vi.importActual<typeof import('@/lib/workspace/resolve-workspace-actor')>(
       '@/lib/workspace/resolve-workspace-actor',
     )

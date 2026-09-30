@@ -182,8 +182,7 @@ describe('GET /today', () => {
     expect(res.status).toBe(200)
     // The O6 gate's own contract: "a workspace that has not gone live must not be DRIVEN … Read
     // surfaces are NOT gated."
-    // ENG-914: the read opts viewers in, and still does not fold the onboarding gate.
-    expect(vi.mocked(resolveWorkspaceActor).mock.calls[0][3]).toEqual({ allowViewer: true })
+    expect(vi.mocked(resolveWorkspaceActor).mock.calls[0][3]).toBeUndefined()
   })
 
   it('passes a valid ?date= through to the loader', async () => {

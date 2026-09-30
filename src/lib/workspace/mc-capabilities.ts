@@ -3,14 +3,14 @@
  *
  * Determines what a user can do in Mission Control based on their role:
  * - **Staff**: Full access (all workspaces, generate, setup/config)
- * - **External**: Can *see* the full A47 Mission Control roster, but may only approve/reject on
- *   allowlisted workspace(s). Everything else is view-only. No generate, chat, or automations.
- *   Brand Setup and Connectors are visible read-only.
+ * - **External**: Sees ONLY their allowlisted workspace(s) (ENG-914, Andre 30 Sep — overrides
+ *   ENG-885's "see the full roster"), and may only approve/reject there. No generate, chat, or
+ *   automations. Every other workspace is refused by `resolveWorkspaceActor`, reads included.
  * - **None**: No Mission Control access
  *
- * PURE: no `next/server` import. `resolveWorkspaceActor` imports this module, and the agent turn
- * workflow imports that, so anything here lands in the Workflow DevKit bundle. The route helpers that
- * return a `NextResponse` live in `mc-capability-gates.ts`.
+ * PURE: no `next/server` import. Agent code (`agent-tools.ts`) imports this module, so keep it safe
+ * for the Workflow DevKit bundle. The route helpers that return a `NextResponse` live in
+ * `mc-capability-gates.ts`.
  *
  * CRITICAL: This module exists because `resolveWorkspaceActor.via` short-circuits on `created_by`
  * (ENG-539). An external user who owns a workspace would get `via: 'owner'` and bypass
@@ -30,7 +30,7 @@ export interface McCapabilities {
    * - External: allowlisted workspace IDs only
    * - None: empty array
    *
-   * Externals still *view* the rest of Mission Control; this list is the action gate, not visibility.
+   * For an external user this is also the whole of what they may see (ENG-914).
    */
   workspaceIds: string[]
 }

@@ -151,8 +151,7 @@ export async function GET(req: NextRequest) {
   // the service-role `actor.client` (RLS bypassed). Gating the feed on the creator alone
   // showed a colleague's client an empty feed forever — the list-vs-detail disagreement this
   // codebase has shipped before.
-  // Read-only: an external Mission Control viewer may look (ENG-914).
-  const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, { allowViewer: true })
+  const actor = await resolveWorkspaceActor(workspaceId, user.id)
   if (!actor.ok) return workspaceActorErrorResponse(actor)
 
   // #399: a regulated workspace decides content through the compliance gate, so the review route
