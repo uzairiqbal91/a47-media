@@ -9,7 +9,7 @@ interface FrameUploadSlotProps {
   label: string
   url: string | null
   isUploading: boolean
-  onUpload: (file: File) => Promise<void>
+  onUpload: (file: File) => void | Promise<unknown>
   onClear: () => void
   accept?: string
   helpText?: string

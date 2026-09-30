@@ -98,4 +98,13 @@ describe('ModelTabSelector', () => {
     expect(klingRow.querySelector('img')).toHaveAttribute('src', '/provider-marks/kling.svg')
     expect(klingRow).not.toHaveTextContent(/^Kling 3\.0 OmniKling/)
   })
+
+  it('hides the vendor on the closed row when the new panel asks', () => {
+    render(<ModelTabSelector selectedModel="seedance-2-5" onSelect={vi.fn()} hideProvider />)
+
+    const trigger = screen.getByRole('button', { name: 'Choose video model' })
+    expect(trigger).toHaveTextContent('Seedance 2.5')
+    expect(trigger).not.toHaveTextContent('BytePlus')
+    expect(trigger.querySelector('img')).not.toBeInTheDocument()
+  })
 })
