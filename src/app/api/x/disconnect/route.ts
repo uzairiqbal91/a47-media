@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
 import { OAUTH_TOKENS_BUCKET, downloadTokenData } from "@/lib/social/oauth-tokens-storage"
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 export async function DELETE() {
   try {
@@ -9,6 +10,8 @@ export async function DELETE() {
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
     }
+    const externalDenial = await forbidExternalUser(user.id)
+    if (externalDenial) return externalDenial
 
     const serviceClient = await createServiceClient()
 

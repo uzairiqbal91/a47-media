@@ -51,6 +51,8 @@ interface Fixture {
   workspacesError?: { message: string }
   definitiveLensIds?: string[]
   email?: string | null
+  /** Defaults to confirmed. `null` = the address was never confirmed. */
+  emailConfirmedAt?: string | null
   allowlisted?: Array<{ workspace_id: string }>
   allowlistError?: { message: string }
 }
@@ -98,7 +100,7 @@ function makeService(fx: Fixture) {
     auth: {
       admin: {
         getUserById: vi.fn().mockResolvedValue({
-          data: { user: fx.email === null ? null : { email: fx.email ?? 'client@example.com' } },
+          data: { user: fx.email === null ? null : { email: fx.email ?? 'client@example.com', email_confirmed_at: fx.emailConfirmedAt === undefined ? '2026-09-01T00:00:00Z' : fx.emailConfirmedAt } },
           error: null,
         }),
       },
@@ -253,6 +255,22 @@ describe('listStaffClientWorkspaces', () => {
 
     expect(result.workspaces.map((row) => row.id)).toEqual(['w-mine'])
     expect(result.allowlistedIds).toEqual(['w-mine', 'w-draft'])
+  })
+
+  it('shows an allowlisted email that was never confirmed nothing (ENG-925)', async () => {
+    const service = makeService({
+      isStaff: false,
+      email: 'client@example.com',
+      emailConfirmedAt: null,
+      allowlisted: [{ workspace_id: 'w-mine' }],
+      workspaces: [ws({ id: 'w-mine', name: 'Mine', slug: 'mine' })],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(service as never)
+
+    const result = await listStaffClientWorkspaces(USER)
+
+    expect(result).toEqual({ isStaff: false, isExternal: false, workspaces: [], allowlistedIds: [] })
+    expect(service.rpc).not.toHaveBeenCalledWith('get_allowlisted_workspaces', expect.anything())
   })
 
   it('still shows staff every live client', async () => {

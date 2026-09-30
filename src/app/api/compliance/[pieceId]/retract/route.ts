@@ -15,6 +15,7 @@ import {
   resolveActorContext,
   sessionActorFromUser,
 } from '@/lib/compliance/gate';
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates';
 import { retractPiece } from '@/lib/compliance/publish-state';
 
 type Params = { params: Promise<{ pieceId: string }> };
@@ -38,6 +39,9 @@ export async function POST(req: NextRequest, { params }: Params) {
   }
 
   const service = await createServiceClient();
+  // An external (review-only) user may approve or reject, not submit or retract (ENG-925).
+  const externalDenial = await forbidIfExternal(service, user.id);
+  if (externalDenial) return externalDenial;
   try {
     const piece = await loadPiece(service, pieceId);
     const actor = await resolveActorContext(service, piece, session.userId);

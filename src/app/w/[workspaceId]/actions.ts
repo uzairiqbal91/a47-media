@@ -13,7 +13,7 @@
 
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
-import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
+import { ACCESS_CHECK_UNAVAILABLE_MESSAGE, EXTERNAL_REVIEW_ONLY_MESSAGE, forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import {
   TRANSIENT_ATTACHMENT_BUCKET,
   transientAttachmentPath,
@@ -44,7 +44,12 @@ export async function uploadChatAttachment(
 
     {
       const capabilityDenial = await forbidIfExternal(await createServiceClient(), user.id)
-      if (capabilityDenial) return { ok: false, error: 'This operation is not available for limited access users' }
+      if (capabilityDenial) {
+        return {
+          ok: false,
+          error: capabilityDenial.status === 503 ? ACCESS_CHECK_UNAVAILABLE_MESSAGE : EXTERNAL_REVIEW_ONLY_MESSAGE,
+        }
+      }
     }
 
     // Same gate as the chat route (O6 folded): a still-onboarding workspace is not driven, and

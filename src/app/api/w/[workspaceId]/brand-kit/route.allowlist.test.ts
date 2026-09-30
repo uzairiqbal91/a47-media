@@ -56,7 +56,7 @@ function externalServiceClient(allowlistedHere: boolean) {
     }
     return { data: null, error: null }
   })
-  const getUserById = vi.fn(async () => ({ data: { user: { email: 'client@example.com' } }, error: null }))
+  const getUserById = vi.fn(async () => ({ data: { user: { email: 'client@example.com', email_confirmed_at: '2026-09-01T00:00:00Z' } }, error: null }))
   return { from, rpc, auth: { admin: { getUserById } }, readBrandKit }
 }
 

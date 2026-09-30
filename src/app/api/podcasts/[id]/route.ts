@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import type { PodcastEpisode } from '@/types/podcast'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 /**
  * GET /api/podcasts/:id
@@ -91,6 +92,8 @@ export async function DELETE(
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+    const externalDenial = await forbidExternalUser(user.id)
+    if (externalDenial) return externalDenial
 
     const { data: episode } = await supabase
       .from('podcast_episodes')

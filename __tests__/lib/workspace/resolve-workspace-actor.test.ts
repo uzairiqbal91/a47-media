@@ -34,6 +34,8 @@ type MockOpts = {
   isStaff?: boolean | null
   isStaffError?: { message: string } | null
   email?: string | null
+  /** Defaults to confirmed. `null` = the address was never confirmed. */
+  emailConfirmedAt?: string | null
   allowlisted?: boolean
   allowlistedWorkspaces?: Array<{ workspace_id: string }>
 }
@@ -66,7 +68,16 @@ function makeMockClient(opts: MockOpts) {
     return Promise.resolve({ data: null, error: null })
   })
   const getUserById = vi.fn().mockResolvedValue({
-    data: { user: opts.email === null ? null : { email: opts.email ?? 'outsider@example.com' } },
+    data: {
+      user:
+        opts.email === null
+          ? null
+          : {
+              email: opts.email ?? 'outsider@example.com',
+              email_confirmed_at:
+                opts.emailConfirmedAt === undefined ? '2026-09-01T00:00:00Z' : opts.emailConfirmedAt,
+            },
+    },
     error: null,
   })
   return {
@@ -143,6 +154,35 @@ describe('resolveWorkspaceActor', () => {
     const result = await resolveWorkspaceActor(WORKSPACE_ID, OUTSIDER_ID, mock as never)
     expect(result.ok).toBe(true)
     if (result.ok) expect(result.via).toBe('allowlist')
+    expect(mock.rpc).toHaveBeenCalledWith('is_workspace_allowlisted', {
+      p_email: 'client@example.com',
+      p_workspace_id: WORKSPACE_ID,
+    })
+  })
+
+  // ENG-925 — anyone can sign up with a client's address. Until they confirm it, the allowlist
+  // grants nothing: the allowlist arm refuses before it even asks the database.
+  it('refuses an allowlisted email that was never confirmed', async () => {
+    const mock = makeMockClient({
+      isStaff: false,
+      allowlisted: true,
+      email: 'client@example.com',
+      emailConfirmedAt: null,
+      allowlistedWorkspaces: [{ workspace_id: WORKSPACE_ID }],
+    })
+    const result = await resolveWorkspaceActor(WORKSPACE_ID, OUTSIDER_ID, mock as never)
+    expect(result).toEqual({ ok: false, reason: 'not_authorized' })
+    expect(mock.rpc).not.toHaveBeenCalledWith('is_workspace_allowlisted', expect.anything())
+  })
+
+  it('still admits the owner and staff whatever their email confirmation', async () => {
+    const owner = makeMockClient({ emailConfirmedAt: null })
+    const ownerResult = await resolveWorkspaceActor(WORKSPACE_ID, CREATOR_ID, owner as never)
+    expect(ownerResult.ok && ownerResult.via).toBe('owner')
+
+    const staff = makeMockClient({ isStaff: true, emailConfirmedAt: null })
+    const staffResult = await resolveWorkspaceActor(WORKSPACE_ID, OTHER_STAFF_ID, staff as never)
+    expect(staffResult.ok && staffResult.via).toBe('staff')
   })
 
   // ENG-914 (Andre, 30 Sep) — an external Mission Control user sees ONLY the workspaces they are

@@ -1,0 +1,180 @@
+/**
+ * ENG-925 — every side-effecting entry point is classified for external (review-only) users.
+ *
+ * Andre, 30 Sep: an external Mission Control user may LOOK and APPROVE/REJECT on their allowlisted
+ * workspace, nothing else. This test walks every route handler that exports POST/PUT/PATCH/DELETE
+ * (following `export { POST } from '...'` re-exports) and every `'use server'` file, and requires
+ * each one to either call a gate that refuses external users or be listed below with its reason.
+ *
+ * It is an inventory, not proof: a gate token in the file does not show the gate runs before the
+ * effect. The behaviour tests (`external-review-only.test.ts`) prove that for representative routes.
+ * Its job is to make a NEW ungated mutating route fail here until someone classifies it.
+ */
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import path from 'node:path'
+import { describe, expect, it } from 'vitest'
+
+const ROOT = path.resolve(__dirname, '../..')
+const APP = path.join(ROOT, 'src/app')
+
+/** Calls that refuse an external user (kind `external`). */
+const EXTERNAL_GATE = /\b(forbidIfExternal|forbidExternalUser|forbidIfLimited|assertCanGenerate|refuseExternalV1Actor)\(/
+/** Staff-only sessions: an external user is never staff, so these refuse them too. */
+const STAFF_GATE = /\b(requireStudioStaff|createStaffWorkspaceSession)\(/
+
+/** (a) Approve / reject — ALLOWED for an external user on their own allowlisted workspace. */
+const REVIEW: Record<string, string> = {
+  'api/content-feed/[id]/review/route.ts': 'approve/reject a piece (assertCanReview); an external may not approve an agent-video storyboard (paid render)',
+  'api/agent/[workspaceId]/approvals/[approvalId]/decision/route.ts': 'reject an agent approval request (assertCanReview); an external APPROVE is refused because every gated tool publishes or spends',
+  'api/compliance/[pieceId]/approve/route.ts': 'compliance approve (configured approvers only)',
+  'api/compliance/[pieceId]/reject/route.ts': 'compliance reject (configured approvers only)',
+  'api/v1/compliance/[pieceId]/approve/route.ts': 'Bearer twin of compliance approve',
+  'api/v1/compliance/[pieceId]/reject/route.ts': 'Bearer twin of compliance reject',
+  'api/v1/content/[id]/review/route.ts': 'Bearer twin of content-feed review',
+}
+
+/** Allowed: the caller's own account housekeeping, or a POST that only reads. No content, money, accounts or publishing. */
+const HOUSEKEEPING: Record<string, string> = {
+  'api/notifications/[id]/read/route.ts': 'mark a notification read',
+  'api/notifications/mark-all-read/route.ts': 'mark notifications read',
+  'api/onboarding/complete/route.ts': 'dismiss the consumer onboarding picker (own preference)',
+  'api/saved-articles/route.ts': 'own bookmarks',
+  'api/saved-articles/[articleId]/route.ts': 'own bookmarks',
+  'api/settings/avatar/route.ts': 'own profile picture',
+  'api/power-studio/resign-previews/route.ts': 'read-only: re-signs URLs of objects the caller owns',
+}
+
+/** Refused for an external user by an inline staff/admin check (an external user is never staff). */
+const STAFF_ONLY: Record<string, string> = {
+  'api/clients/[workspaceId]/archive/route.ts': 'publishers.is_staff',
+  'api/clients/[workspaceId]/unarchive/route.ts': 'publishers.is_staff',
+  'api/mission-control/ops-alerts/[id]/route.ts': 'is_staff RPC',
+  'api/workspaces/route.ts': 'is_staff RPC',
+  'api/workspaces/migrate/route.ts': 'is_staff RPC',
+  'api/ae-templates/route.ts': 'ADMIN_USER_IDS',
+  'api/ae-templates/upload-url/route.ts': 'ADMIN_USER_IDS',
+  'api/w/[workspaceId]/today/review/run-now/route.ts': 'isStaffActor',
+}
+
+/** Refused inside a shared handler module; the module must carry the gate. */
+const DELEGATED: Record<string, string> = {
+  'api/v1/compliance/[pieceId]/submit/route.ts': 'src/lib/api/v1/compliance-decision.ts',
+  'api/v1/content/[id]/publish/social/route.ts': 'src/lib/api/v1/publish-social.ts',
+  'api/v1/content/[id]/publish/wordpress/route.ts': 'src/lib/api/v1/publish-wordpress.ts',
+  'api/v1/content/[id]/publish/workbench/route.ts': 'src/lib/api/v1/publish-workbench.ts',
+  'api/v1/content/[id]/render/route.ts': 'src/lib/api/v1/start-content-paint.ts',
+  'api/v1/content/[id]/render/slides/route.ts': 'src/lib/api/v1/start-content-paint.ts',
+  'api/v1/publishers/[publisherId]/ai-images/route.ts': 'src/lib/api/v1/start-publisher-media.ts',
+  'api/v1/publishers/[publisherId]/ai-videos/route.ts': 'src/lib/api/v1/start-publisher-media.ts',
+  'api/v1/publishers/[publisherId]/ai-voice/route.ts': 'src/lib/api/v1/start-publisher-media.ts',
+  'api/clients/[workspaceId]/learning/rules/[id]/approve/route.ts': 'src/lib/learning/rule-route.ts',
+  'api/clients/[workspaceId]/learning/rules/[id]/dismiss/route.ts': 'src/lib/learning/rule-route.ts',
+  'api/clients/[workspaceId]/learning/rules/[id]/revert/route.ts': 'src/lib/learning/rule-route.ts',
+}
+
+/** No user session: provider webhooks and the internal effect executor authenticate a machine. */
+const MACHINE: Record<string, string> = {
+  'api/webhook/apify/route.ts': 'provider webhook',
+  'api/webhook/byteplus-video/route.ts': 'provider webhook',
+  'api/webhook/fal-kling-video/route.ts': 'provider webhook',
+  'api/webhook/higgsfield/route.ts': 'provider webhook',
+  'api/webhook/kling-video/route.ts': 'provider webhook',
+  'api/webhook/stripe/route.ts': 'provider webhook',
+  'api/social/webhook/route.ts': 'provider webhook',
+  'api/internal/agent-effects/route.ts': 'internal signed request',
+}
+
+/** `'use server'` files that are not workspace actions. */
+const SERVER_ACTIONS_EXEMPT: Record<string, string> = {
+  '(marketing)/investors/actions.ts': 'public marketing enquiry form',
+  'dashboard/showcase-review/actions.ts': 'staff only (is_staff RPC)',
+}
+
+const MUTATING_EXPORT =
+  /export\s+(?:async\s+function\s+|const\s+)(POST|PUT|PATCH|DELETE)\b|export\s*\{[^}]*\b(POST|PUT|PATCH|DELETE)\b[^}]*\}/
+
+function walk(dir: string, out: string[] = []): string[] {
+  for (const name of readdirSync(dir)) {
+    const full = path.join(dir, name)
+    if (statSync(full).isDirectory()) walk(full, out)
+    else if (/\.(ts|tsx)$/.test(name) && !/\.test\.tsx?$/.test(name)) out.push(full)
+  }
+  return out
+}
+
+/** The route file's source plus the sources of any modules it re-exports handlers from. */
+function sourceWithReexports(file: string): string {
+  const src = readFileSync(file, 'utf8')
+  const targets = [...src.matchAll(/export\s*\{[^}]*\}\s*from\s*['"](\.[^'"]+)['"]/g)].map((m) => m[1])
+  return [src, ...targets.map((t) => readFileSync(path.resolve(path.dirname(file), `${t}.ts`), 'utf8'))].join('\n')
+}
+
+const rel = (file: string) => path.relative(APP, file).split(path.sep).join('/')
+const allFiles = walk(APP)
+const mutatingRoutes = allFiles.filter((f) => f.endsWith('route.ts') && MUTATING_EXPORT.test(readFileSync(f, 'utf8')))
+const serverActionFiles = allFiles.filter((f) => /^\s*['"]use server['"]/.test(readFileSync(f, 'utf8')))
+const classified = { ...REVIEW, ...HOUSEKEEPING, ...STAFF_ONLY, ...DELEGATED, ...MACHINE }
+
+describe('ENG-925 external review-only inventory', () => {
+  it('finds the route surface (guards the walker itself)', () => {
+    expect(mutatingRoutes.length).toBeGreaterThan(150)
+    expect(mutatingRoutes.map(rel)).toContain('api/brand-kits/[id]/ingest/route.ts')
+    expect(mutatingRoutes.map(rel)).toContain('api/ai-images/route.ts') // a re-export
+  })
+
+  it('every mutating route refuses external users or is classified', () => {
+    const unclassified = mutatingRoutes
+      .map((file) => ({ file, key: rel(file), src: sourceWithReexports(file) }))
+      .filter(({ key, src }) => !(key in classified) && !EXTERNAL_GATE.test(src) && !STAFF_GATE.test(src))
+      .map(({ key }) => key)
+    expect(unclassified).toEqual([])
+  })
+
+  it('every approve/reject route authorizes a REVIEWER', () => {
+    // Listed as review, a route must still check who may review (the workspace review gate, a
+    // configured compliance approver, or the shared Bearer handler that does).
+    const REVIEW_AUTH = /\bassertCanReview\(|\bisApprover\b|\bhandleV1ComplianceDecision\(|\bhandleV1ReviewDecision\(/
+    for (const key of Object.keys(REVIEW)) {
+      expect(REVIEW_AUTH.test(sourceWithReexports(path.join(APP, key))), key).toBe(true)
+    }
+  })
+
+  it('WordPress publish refuses before its paid claim check, beginPublishing and the claim row (ENG-925 F2)', () => {
+    // Textual order stands in for run order inside the one shared function (cookie route and Bearer
+    // `/api/v1` both call it). The behaviour test proves the same thing by running it.
+    const src = readFileSync(path.join(APP, 'api/social/wordpress/publish/route.ts'), 'utf8')
+    const body = src.slice(src.indexOf('export async function executeWordPressPublish('))
+    const at = (pattern: RegExp) => {
+      const index = body.search(pattern)
+      expect(index, String(pattern)).toBeGreaterThan(-1)
+      return index
+    }
+    const gate = at(/forbidIfExternal\(service, actorUserId\)/)
+    expect(gate).toBeGreaterThan(at(/resolveWorkspaceActor\(/))
+    expect(gate).toBeLessThan(at(/checkClaims\(\{/))
+    expect(gate).toBeLessThan(at(/beginPublishing\(service/))
+    expect(gate).toBeLessThan(at(/rpc\('try_claim_post_upload'/))
+  })
+
+  it('every delegated module carries the external gate', () => {
+    for (const [key, module] of Object.entries(DELEGATED)) {
+      expect(EXTERNAL_GATE.test(readFileSync(path.join(ROOT, module), 'utf8')), `${key} -> ${module}`).toBe(true)
+    }
+  })
+
+  it('every classified entry still exists and still mutates (no stale exemptions)', () => {
+    const live = new Set(mutatingRoutes.map(rel))
+    const stale = Object.keys(classified).filter((key) => !live.has(key))
+    expect(stale).toEqual([])
+    for (const key of Object.keys(SERVER_ACTIONS_EXEMPT)) expect(existsSync(path.join(APP, key)), key).toBe(true)
+  })
+
+  it("every 'use server' file refuses external users or is classified", () => {
+    const unclassified = serverActionFiles
+      .map((file) => ({ key: rel(file), src: readFileSync(file, 'utf8') }))
+      .filter(({ key, src }) => !(key in SERVER_ACTIONS_EXEMPT) && !EXTERNAL_GATE.test(src))
+      .map(({ key }) => key)
+    expect(unclassified).toEqual([])
+    expect(serverActionFiles.map(rel)).toContain('w/[workspaceId]/actions.ts')
+  })
+})

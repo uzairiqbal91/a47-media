@@ -27,7 +27,7 @@ vi.mock('@/lib/supabase/server', () => ({
     auth: {
       admin: {
         getUserById: vi.fn(async () => ({
-          data: { user: mocks.email ? { email: mocks.email } : null },
+          data: { user: mocks.email ? { email: mocks.email, email_confirmed_at: '2026-09-01T00:00:00Z' } : null },
           error: null,
         })),
       },

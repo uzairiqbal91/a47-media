@@ -212,7 +212,10 @@ describe('/api/power-studio/prompt-chat', () => {
 
   it('returns 402 when credits are insufficient', async () => {
     mocks.getUser.mockResolvedValue({ data: { user: { id: 'pub-1' } } })
-    mocks.rpc.mockResolvedValue({ data: null, error: { message: 'Insufficient credits' } })
+    // The access gate's is_staff answers first; a failed lookup there would be a 503 (ENG-925).
+    mocks.rpc
+      .mockResolvedValueOnce({ data: true, error: null })
+      .mockResolvedValue({ data: null, error: { message: 'Insufficient credits' } })
     const res = await POST(
       req({
         modelId: 'anthropic/claude-opus-5.5',

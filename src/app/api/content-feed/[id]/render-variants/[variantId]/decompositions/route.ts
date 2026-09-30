@@ -5,6 +5,7 @@ import {
   workspaceActorErrorResponse,
   type WorkspaceActorSession,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import {
   listSeedreamLayerJobs,
   queueCarouselSlideLayerJob,
@@ -102,6 +103,8 @@ export async function POST(
   const authorized = await authorizedWorkspace(id, user.id)
   if (!authorized.ok) return authorized.response
   const { actor } = authorized
+  const externalDenial = await forbidIfExternal(actor.client, user.id)
+  if (externalDenial) return externalDenial
 
   try {
     const job = await queueCarouselSlideLayerJob({

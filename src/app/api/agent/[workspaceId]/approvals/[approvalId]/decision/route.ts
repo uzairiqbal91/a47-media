@@ -5,10 +5,19 @@ import { createApprovalStore } from '@/lib/agent/durable/approval-store'
 import { resumeApprovalAfterDecision } from '@/lib/agent/durable/waits'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
-import { assertCanReview } from '@/lib/workspace/mc-capability-gates'
+import { assertCanReview, forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
+
+/**
+ * ENG-925 — approval action types an external (review-only) user may APPROVE. Deliberately empty:
+ * every gated agent tool publishes or spends when approved (`publish_content` posts to the client's
+ * channels; `resolve_partial_video.accept_partial` irreversibly stitches a partial video; see
+ * `resolveAgentEffectApprovalAction`). A new approval type is refused for externals until someone
+ * decides it is a pure review and lists it here. Rejecting is always allowed.
+ */
+const EXTERNAL_APPROVABLE_ACTION_TYPES: ReadonlySet<string> = new Set<string>()
 
 export const approvalDecisionSchema = z
   .object({
@@ -41,7 +50,7 @@ export async function POST(
 
   const { data: approval, error } = await service
     .from('agent_approval_requests')
-    .select('id, workspace_id, task_id, tool_call_id, requested_by, action_hash')
+    .select('id, workspace_id, task_id, tool_call_id, requested_by, action_hash, action_type')
     .eq('id', approvalId)
     .eq('workspace_id', workspaceId)
     .maybeSingle()
@@ -49,6 +58,14 @@ export async function POST(
   if (!approval) return Response.json({ error: 'Approval request not found' }, { status: 404 })
   if (approval.requested_by === user.id) {
     return Response.json({ error: 'Approval requires a different human approver' }, { status: 403 })
+  }
+  // The released action is read from the persisted approval row, never from the request.
+  if (
+    parsed.data.decision === 'approved'
+    && !EXTERNAL_APPROVABLE_ACTION_TYPES.has(String(approval.action_type ?? ''))
+  ) {
+    const externalDenial = await forbidIfExternal(service, user.id)
+    if (externalDenial) return externalDenial
   }
   const { data: task, error: taskError } = await service
     .from('agent_tasks')

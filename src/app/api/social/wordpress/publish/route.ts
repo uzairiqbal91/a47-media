@@ -133,6 +133,12 @@ export async function executeWordPressPublish(
     const actor = await resolveWorkspaceActor(workspaceId, actorUserId, service, { requireOnboarded: true })
     if (!actor.ok) return workspaceActorErrorResponse(actor)
 
+    // ENG-925 — refuse an external (review-only) user, or anyone whose access cannot be checked (503),
+    // BEFORE anything below: the claim check is a paid model call, and beginPublishing and the
+    // try_claim_post_upload row are writes. Nothing may be claimed for a caller who is then refused.
+    const capabilityDenial = await forbidIfExternal(service, actorUserId)
+    if (capabilityDenial) return capabilityDenial
+
     // Load the workspace's WordPress connection (decrypted, server-only).
     const creds = await getWordPressCredentials(workspaceId)
     if (!creds) {
@@ -359,11 +365,6 @@ export async function executeWordPressPublish(
     // thumbnail. Non-fatal — a missing or failed image still publishes the text.
     const imageUrl = extractWordPressImageUrl(details)
     const featuredImage = imageUrl ? await fetchFeaturedImage(imageUrl, wpContent.title) : null
-
-    {
-      const capabilityDenial = await forbidIfExternal(service, actorUserId)
-      if (capabilityDenial) return capabilityDenial
-    }
 
     try {
       const result = await publishToWordPress({

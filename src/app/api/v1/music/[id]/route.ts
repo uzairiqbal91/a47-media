@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { createServiceClient } from '@/lib/supabase/server'
 import { musicActor, musicError, musicResponse, MusicRequestError, publicMusic } from '@/lib/ai/music-api'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 
 type Context = { params: Promise<{ id: string }> }
 
@@ -27,6 +28,8 @@ export async function GET(_request: Request, context: Context) {
 export async function DELETE(_request: Request, context: Context) {
   try {
     const { user, service, row } = await ownedGeneration(context)
+    const externalDenial = await forbidIfExternal(service, user.id)
+    if (externalDenial) return externalDenial
     if (row.status !== 'completed' && !(row.status === 'failed' && row.credits_refunded)) {
       throw new MusicRequestError('This track must finish being checked before it can be deleted.', 409)
     }

@@ -514,7 +514,7 @@ describe('executeAgentEffectCommand', () => {
         }
         return { data: null, error: null }
       }),
-      auth: { admin: { getUserById: async () => ({ data: { user: { email: 'client@example.com' } }, error: null }) } },
+      auth: { admin: { getUserById: async () => ({ data: { user: { email: 'client@example.com', email_confirmed_at: '2026-09-01T00:00:00Z' } }, error: null }) } },
     }
     const { dependencies, effectLedger, handler } = executorDeps({
       client: externalClient as never,

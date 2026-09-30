@@ -22,6 +22,7 @@ import {
   handlePostFailure,
   boundedParallel,
 } from "@/lib/social/post-helpers"
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 export const maxDuration = 300
 
@@ -108,6 +109,8 @@ export async function POST(req: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
     }
+    const externalDenial = await forbidExternalUser(user.id)
+    if (externalDenial) return externalDenial
 
     const { content_output_id, tweet_text } = await req.json()
 

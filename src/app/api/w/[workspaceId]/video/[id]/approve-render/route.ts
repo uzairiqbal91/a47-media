@@ -24,6 +24,7 @@ import { AGENT_VIDEO_STORYBOARD_KIND } from '@/lib/agent/media-bridge'
 import { renderApprovedScenes } from '@/lib/agent/video/render-scenes'
 import type { StoryboardSection } from '@/lib/agent/video/build-storyboard'
 import type { StoryAspectRatio, VisualStyle } from '@/types/story-studio'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 
 // Keyframe generation runs inline for the first batch → allow room (Vercel default would cut it short).
 export const maxDuration = 300
@@ -48,6 +49,8 @@ export async function POST(_req: NextRequest, { params }: RouteParams) {
   // already-gated chat today).
   const actor = await resolveWorkspaceActor(workspaceId, user.id, undefined, { requireOnboarded: true })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+  const externalDenial = await forbidIfExternal(actor.client, user.id)
+  if (externalDenial) return externalDenial
   const { client } = actor
 
   const { data: co } = await client

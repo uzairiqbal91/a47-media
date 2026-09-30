@@ -103,7 +103,7 @@ describe('authorizeAutomationById (client-scoped)', () => {
         if (fn === 'get_allowlisted_workspaces') return { data: [{ workspace_id: 'other-ws' }], error: null }
         return { data: null, error: null }
       }),
-      auth: { admin: { getUserById: async () => ({ data: { user: { email: 'client@example.com' } }, error: null }) } },
+      auth: { admin: { getUserById: async () => ({ data: { user: { email: 'client@example.com', email_confirmed_at: '2026-09-01T00:00:00Z' } }, error: null }) } },
     }
     vi.mocked(createServiceClient).mockResolvedValue(svc as never)
 

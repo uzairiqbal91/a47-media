@@ -61,6 +61,7 @@ function makeService(cfg: { regulated: boolean; onUpdate?: () => void; carouselC
   }
   b.select = () => b
   b.eq = () => b
+  b.is = () => b
   b.update = () => {
     op = 'update'
     cfg.onUpdate?.()

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { mediaTypes, type MediaType, type AudioSourceKind } from '@/lib/media-library/types'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 const tables: Record<MediaType, string> = { image: 'ai_image_generations', video: 'ai_video_generations', voice: 'ai_voice_generations' }
 const AUDIO_OWNER_TABLE = {
   voiceover: 'ai_voice_generations',
@@ -17,6 +18,8 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   if (type === 'voice' && (typeof audioSourceKind !== 'string' || !Object.hasOwn(AUDIO_OWNER_TABLE, audioSourceKind))) return NextResponse.json({ error: 'Invalid audio source' }, { status: 400 })
   if ((displayName !== undefined && (typeof displayName !== 'string' || !displayName.trim() || displayName.trim().length > 120)) || (isFavorite !== undefined && typeof isFavorite !== 'boolean') || (displayName === undefined && isFavorite === undefined)) return NextResponse.json({ error: 'Invalid metadata' }, { status: 400 })
   const supabase = await createClient(); const { data: { user } } = await supabase.auth.getUser(); if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const externalDenial = await forbidExternalUser(user.id)
+  if (externalDenial) return externalDenial
   const ownerTable = type === 'voice' ? AUDIO_OWNER_TABLE[audioSourceKind as AudioSourceKind] : tables[type as MediaType]
   const { data: generation } = await (supabase.from(ownerTable as never) as any).select('id').eq('id', id).eq('publisher_id', user.id).maybeSingle()
   if (!generation) return NextResponse.json({ error: 'Not found' }, { status: 404 })

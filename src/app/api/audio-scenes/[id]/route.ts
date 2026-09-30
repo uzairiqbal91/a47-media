@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { createServiceClient } from '@/lib/supabase/server'
 import { AUDIO_SCENE_BUCKET } from '@/lib/ai/audio-scene-references'
 import { audioSceneActor, audioSceneResponse, audioSceneError, AudioSceneRequestError, publicAudioScene, type AudioSceneRow } from '@/lib/ai/audio-scene-api'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 
 type Context = { params: Promise<{ id: string }> }
 async function ownedGeneration(context: Context) {
@@ -24,6 +25,8 @@ export async function GET(_request: Request, context: Context) {
 export async function DELETE(_request: Request, context: Context) {
   try {
     const { service, user, row } = await ownedGeneration(context)
+    const externalDenial = await forbidIfExternal(service, user.id)
+    if (externalDenial) return externalDenial
     if (row.status !== 'completed' && !(row.status === 'failed' && row.credits_refunded)) throw new AudioSceneRequestError('This audio scene must finish being checked before it can be deleted.', 409)
     const prefix = `${user.id}/generations/${row.id}`
     const bucket = service.storage.from(AUDIO_SCENE_BUCKET)

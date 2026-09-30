@@ -14,6 +14,7 @@ import {
   studioPublicObjectUrl,
   videoObjectPathForSign,
 } from '@/lib/storage/studio-signed-playback'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 export const maxDuration = 30
 
@@ -39,6 +40,8 @@ export async function POST(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const externalDenial = await forbidExternalUser(user.id)
+  if (externalDenial) return externalDenial
 
   const body = (await request.json().catch(() => null)) as {
     generationId?: unknown

@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse, after } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
-import { assertCanReview } from '@/lib/workspace/mc-capability-gates'
+import { assertCanReview, forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
+import { approvalStartsPaidRender } from '@/lib/content/agent-media-kinds'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { recordRejectionLearning } from '@/lib/learning/record-rejection'
 import {
@@ -93,6 +94,13 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     if ((run as Record<string, unknown>)?.publisher_id !== user.id) {
       return NextResponse.json({ error: 'Not authorized' }, { status: 403 })
     }
+  }
+
+  // ENG-925 — approving an agent-video storyboard starts its paid render (the agent-video-drain cron
+  // picks up approved storyboards). An external reviewer may reject one but not approve it.
+  if (action === 'approve' && approvalStartsPaidRender(contentOutput.content)) {
+    const externalDenial = await forbidIfExternal(serviceClient, user.id)
+    if (externalDenial) return externalDenial
   }
 
   if (action === 'approve') {

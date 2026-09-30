@@ -6,6 +6,7 @@ import { searchTopicContext } from '@/lib/ai/search-topic-context'
 import { AI_IMAGE_MODELS, isImageModelId } from '@/lib/ai/ai-image-models'
 import { PROMPT_ENHANCER_MODEL } from '@/lib/ai/text-models'
 import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 export const maxDuration = 60
 
@@ -77,6 +78,8 @@ export async function POST(request: NextRequest) {
   if (!user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
+  const externalDenial = await forbidExternalUser(user.id)
+  if (externalDenial) return externalDenial
 
   let body: unknown
   try {

@@ -4,6 +4,7 @@ import { STORAGE_BUCKET as IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
 import { ownAiImageStoragePath } from '@/lib/ai/upload-url-guard'
 import { HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB } from '@/lib/ai/ai-video-models'
 import { studioPublicObjectUrl, studioSignedResponseUrl, VIDEO_SIGNED_TTL_SECONDS } from '@/lib/storage/studio-signed-playback'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 const BUCKET = 'ai_videos'
 const MAX_FILE_SIZE = 4 * 1024 * 1024   // FormData arm — Vercel body limit
@@ -44,6 +45,8 @@ export async function POST(request: NextRequest) {
     const supabase = await createClient()
     const { data: { user }, error: authError } = await supabase.auth.getUser()
     if (authError || !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const externalDenial = await forbidExternalUser(user.id)
+    if (externalDenial) return externalDenial
 
     if (request.headers.get('content-type')?.includes('application/json')) {
       const body = await request.json().catch(() => null) as Record<string, unknown> | null

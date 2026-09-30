@@ -55,7 +55,7 @@ const actorClient = {
   },
   auth: {
     admin: {
-      getUserById: async () => ({ data: { user: { email: 'client@example.com' } }, error: null }),
+      getUserById: async () => ({ data: { user: { email: 'client@example.com', email_confirmed_at: '2026-09-01T00:00:00Z' } }, error: null }),
     },
   },
   from: (table: string) => {

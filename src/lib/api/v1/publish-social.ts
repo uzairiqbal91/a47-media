@@ -6,6 +6,7 @@ import {
   invalidRequest,
   jsonOut,
   openV1Actor,
+  refuseExternalV1Actor,
   readJsonBody,
   serverErrorResponse,
 } from '@/lib/api/v1/v1-actor'
@@ -28,6 +29,8 @@ export async function handleV1SocialPublish(
     resourceField: 'content_output_id',
   })
   if (!opened.ok) return opened.response
+  const externalDenial = await refuseExternalV1Actor(opened)
+  if (externalDenial) return externalDenial
 
   const parsed = socialPublishInputSchema.safeParse(await readJsonBody(req))
   if (!parsed.success) {

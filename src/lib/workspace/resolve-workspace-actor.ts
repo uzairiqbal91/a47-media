@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { createServiceClient } from '@/lib/supabase/service'
 import { isWorkspaceUnlocked, type OnboardingStatus } from './workspace-types'
 import { WORKSPACE_LOCKED_REFUSAL } from '@/lib/clients/onboarding-copy'
+import { allowlistEmail } from './allowlist-email'
 
 /**
  * Resolves the human acting on a workspace, and whether they may.
@@ -162,12 +163,15 @@ export async function resolveWorkspaceActor(
     } else {
       // Not owner, not staff — check allowlist (ENG-885)
       const { data: userData, error: userErr } = await client.auth.admin.getUserById(actorUserId)
-      if (userErr || !userData?.user?.email) {
+      // An unconfirmed email grants no allowlist access (ENG-925): anyone can sign up with a
+      // client's address, so the allowlist trusts only an address its owner has proved.
+      const email = userErr ? null : allowlistEmail(userData?.user)
+      if (!email) {
         return { ok: false, reason: 'not_authorized' }
       }
 
       const { data: allowlistCheck, error: allowlistErr } = await client.rpc('is_workspace_allowlisted', {
-        p_email: userData.user.email,
+        p_email: email,
         p_workspace_id: workspaceId,
       })
       if (allowlistErr) {
@@ -299,94 +303,4 @@ export async function isStaffActor(
     return false
   }
   return data === true
-}
-
-/**
- * Is this user an external user with workspace allowlist entries?
- * 
- * ENG-885. External users are authenticated non-staff users who have at least one
- * workspace allowlist entry. They can access Mission Control but only see workspaces
- * they're allowlisted for, and cannot generate content (view/approve/publish only).
- * 
- * Returns false for staff (staff bypass allowlist), false for users with no allowlist
- * entries, and true only for non-staff users who have allowlist entries.
- * 
- * @param client - Service client (needs auth.admin access for email lookup)
- * @param actorUserId - The user ID to check
- */
-export async function isExternalUser(
-  client: SupabaseClient,
-  actorUserId: string,
-): Promise<boolean> {
-  // Staff users are not external
-  const isStaff = await isStaffActor(client, actorUserId)
-  if (isStaff) {
-    return false
-  }
-
-  // Get user's email
-  const { data: userData, error: userErr } = await client.auth.admin.getUserById(actorUserId)
-  if (userErr || !userData?.user?.email) {
-    console.error('[resolve-workspace-actor] failed to get user email for external check', { 
-      error: userErr?.message 
-    })
-    return false
-  }
-
-  // Check if email has any allowlist entries
-  const { data, error } = await client.rpc('get_allowlisted_workspaces', {
-    p_email: userData.user.email,
-  })
-  if (error) {
-    console.error('[resolve-workspace-actor] get_allowlisted_workspaces RPC failed', { 
-      error: error.message 
-    })
-    return false
-  }
-
-  return Array.isArray(data) && data.length > 0
-}
-
-/**
- * Get all workspace IDs that an external user is allowlisted for.
- * 
- * ENG-885. Returns empty array for staff (they see all workspaces via is_staff),
- * or for users with no allowlist entries. Only returns workspace IDs for non-staff
- * users with allowlist entries.
- * 
- * @param client - Service client
- * @param actorUserId - The user ID to check
- * @returns Array of workspace IDs the user can access via allowlist
- */
-export async function getAllowlistedWorkspaces(
-  client: SupabaseClient,
-  actorUserId: string,
-): Promise<string[]> {
-  // Staff see all workspaces, not filtered by allowlist
-  const isStaff = await isStaffActor(client, actorUserId)
-  if (isStaff) {
-    return []
-  }
-
-  // Get user's email
-  const { data: userData, error: userErr } = await client.auth.admin.getUserById(actorUserId)
-  if (userErr || !userData?.user?.email) {
-    console.error('[resolve-workspace-actor] failed to get user email for allowlist lookup', { 
-      error: userErr?.message 
-    })
-    return []
-  }
-
-  // Get allowlisted workspaces
-  const { data, error } = await client.rpc('get_allowlisted_workspaces', {
-    p_email: userData.user.email,
-  })
-  if (error) {
-    console.error('[resolve-workspace-actor] get_allowlisted_workspaces RPC failed', { 
-      error: error.message 
-    })
-    return []
-  }
-
-  return Array.isArray(data) ? data.map((row: { workspace_id: string }) => row.workspace_id) : []
 }

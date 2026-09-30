@@ -4,9 +4,11 @@
  * Determines what a user can do in Mission Control based on their role:
  * - **Staff**: Full access (all workspaces, generate, setup/config)
  * - **External**: Sees ONLY their allowlisted workspace(s) (ENG-914, Andre 30 Sep — overrides
- *   ENG-885's "see the full roster"), and may only approve/reject there. No generate, chat, or
- *   automations. Every other workspace is refused by `resolveWorkspaceActor`, reads included.
- * - **None**: No Mission Control access
+ *   ENG-885's "see the full roster"), and may only look and approve/reject there (ENG-925): nothing
+ *   that creates, edits, renders, spends, connects accounts or publishes, on any surface. Every
+ *   other workspace is refused by `resolveWorkspaceActor`, reads included. Only a CONFIRMED email
+ *   is matched against the allowlist (`allowlistEmail`).
+ * - **None**: No Mission Control access (a regular creator, including an unconfirmed allowlisted email)
  *
  * PURE: no `next/server` import. Agent code (`agent-tools.ts`) imports this module, so keep it safe
  * for the Workflow DevKit bundle. The route helpers that return a `NextResponse` live in
@@ -18,8 +20,14 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { allowlistEmail } from './allowlist-email'
 
-export type McCapabilityKind = 'staff' | 'external' | 'none'
+/**
+ * `unknown` (ENG-925): the lookup failed (a database blip, or no service client), so we cannot tell
+ * an external user from anyone else. It is never `none`: every MUTATION gate refuses `unknown` with a
+ * retryable 503, so a blip can never let an external user write.
+ */
+export type McCapabilityKind = 'staff' | 'external' | 'none' | 'unknown'
 
 export interface McCapabilities {
   /** The user's Mission Control role */
@@ -28,15 +36,19 @@ export interface McCapabilities {
    * Workspace IDs the user may **act** on (approve / reject).
    * - Staff: empty array (staff may act on every workspace via is_staff)
    * - External: allowlisted workspace IDs only
-   * - None: empty array
+   * - None / unknown: empty array
    *
    * For an external user this is also the whole of what they may see (ENG-914).
    */
   workspaceIds: string[]
 }
 
+const unknownCapabilities = (): McCapabilities => ({ kind: 'unknown', workspaceIds: [] })
+
 /**
  * Determine a user's Mission Control capabilities.
+ *
+ * Returns `unknown` when any lookup fails; callers that gate a write must refuse it.
  *
  * @param client - Service-role Supabase client. Allowlist RPCs are not granted to anon or authenticated.
  * @param userId - User ID to check
@@ -54,8 +66,13 @@ export async function getMcCapabilities(
   client: SupabaseClient,
   userId: string,
 ): Promise<McCapabilities> {
-  // Allowlist RPCs are service_role-only. A client that cannot call them cannot
-  // tell an external user from a regular creator, so callers must pass a service client.
+  // Allowlist RPCs are service_role-only, so callers must pass a service client.
+  //
+  // What fails CLOSED (`unknown`) is every way a real client reports a failed lookup: an RPC or
+  // `getUserById` that returns `{ error }` (supabase-js returns network and permission failures that
+  // way; it does not throw). The three shape checks below (no `rpc`, no `auth.admin`, an RPC that
+  // resolves to nothing) cannot happen with a typed `SupabaseClient`; they exist for partial test
+  // doubles, which answer `none` as before.
   if (!client || typeof client.rpc !== 'function') {
     console.error('[getMcCapabilities] service client required', { userId })
     return { kind: 'none', workspaceIds: [] }
@@ -70,7 +87,7 @@ export async function getMcCapabilities(
   
   if (staffError) {
     console.error('[getMcCapabilities] staff check failed', { userId, error: staffError })
-    return { kind: 'none', workspaceIds: [] }
+    return unknownCapabilities()
   }
 
   if (isStaff === true) {
@@ -86,13 +103,15 @@ export async function getMcCapabilities(
     return { kind: 'none', workspaceIds: [] }
   }
   const { data: userData, error: userError } = await adminAuth.getUserById(userId)
-  const emailRaw = typeof userData?.user?.email === 'string' ? userData.user.email.trim() : ''
-  const email = emailRaw.toLowerCase()
-
-  if (userError || !email) {
+  if (userError) {
     console.error('[getMcCapabilities] user lookup failed', { userId, error: userError })
-    return { kind: 'none', workspaceIds: [] }
+    return unknownCapabilities()
   }
+  // No such auth user: nothing to match against the allowlist.
+  if (!userData?.user) return { kind: 'none', workspaceIds: [] }
+  // An unconfirmed email matches no allowlist entry (ENG-925): the account is a regular creator.
+  const email = allowlistEmail(userData.user)
+  if (!email) return { kind: 'none', workspaceIds: [] }
 
   const { data: allowlistedWorkspaces, error: allowlistError } = await client.rpc(
     'get_allowlisted_workspaces',
@@ -100,8 +119,8 @@ export async function getMcCapabilities(
   )
 
   if (allowlistError) {
-    console.error('[getMcCapabilities] allowlist check failed', { userId, email, error: allowlistError })
-    return { kind: 'none', workspaceIds: [] }
+    console.error('[getMcCapabilities] allowlist check failed', { userId, error: allowlistError })
+    return unknownCapabilities()
   }
 
   if (allowlistedWorkspaces && allowlistedWorkspaces.length > 0) {
@@ -119,7 +138,10 @@ export async function getMcCapabilities(
   return { kind: 'none', workspaceIds: [] }
 }
 
-/** Staff may review any workspace. Externals may review only their allowlisted workspace(s). */
+/**
+ * The role half of the review rule: staff may review any workspace, externals only their allowlisted
+ * workspace(s). The workspace OWNER may also review theirs; `assertCanReview` checks that from the row.
+ */
 export function canReviewWorkspace(capabilities: McCapabilities, workspaceId: string): boolean {
   if (capabilities.kind === 'staff') return true
   if (capabilities.kind === 'external') return capabilities.workspaceIds.includes(workspaceId)
@@ -127,7 +149,8 @@ export function canReviewWorkspace(capabilities: McCapabilities, workspaceId: st
 }
 
 /**
- * Staff and regular dashboard creators can generate. Allowlisted non-staff (external) cannot.
+ * Staff and regular dashboard creators can generate. Allowlisted non-staff (external) cannot, and
+ * neither can anyone whose capabilities could not be looked up (`unknown` fails closed, ENG-925).
  *
  * @param client - Service-role Supabase client. Allowlist RPCs are not granted to anon or authenticated.
  * @param userId - User ID to check
@@ -137,7 +160,7 @@ export async function canUserGenerate(
   userId: string,
 ): Promise<boolean> {
   const capabilities = await getMcCapabilities(client, userId)
-  return capabilities.kind !== 'external'
+  return capabilities.kind === 'staff' || capabilities.kind === 'none'
 }
 
 /**

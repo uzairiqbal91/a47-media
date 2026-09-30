@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { getAccount } from '@/lib/social/postforme-client'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import {
   FACEBOOK_CHOOSE_ONE_PAGE_ERROR,
   SOCIAL_CONNECTION_CONFLICT,
@@ -69,6 +70,13 @@ export async function GET(req: NextRequest) {
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) {
       settingsUrl.searchParams.set('error', 'not_authenticated')
+      return redirectAndClear(settingsUrl)
+    }
+    // Connecting an account is refused for an external (review-only) user (ENG-925). The connect
+    // POST already refuses them; this closes the callback leg too.
+    const externalDenial = await forbidExternalUser(user.id)
+    if (externalDenial) {
+      settingsUrl.searchParams.set('error', externalDenial.status === 503 ? 'try_again' : 'limited_access')
       return redirectAndClear(settingsUrl)
     }
 

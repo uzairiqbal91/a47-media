@@ -323,7 +323,7 @@ describe('WordPress publish route — source gate', () => {
 
     expect(res.status).toBe(422)
     await expect(res.json()).resolves.toMatchObject({ code: 'sources_required' })
-    expect((svc as unknown as { rpc: ReturnType<typeof vi.fn> }).rpc).not.toHaveBeenCalled()
+    expect((svc as unknown as { rpc: ReturnType<typeof vi.fn> }).rpc).not.toHaveBeenCalledWith('try_claim_post_upload', expect.anything())
     expect(publishToWordPress).not.toHaveBeenCalled()
   })
 
@@ -415,7 +415,7 @@ describe('WordPress publish route — source gate', () => {
 
     expect(res.status).toBe(422)
     await expect(res.json()).resolves.toMatchObject({ code: 'claim_check_failed' })
-    expect((svc as unknown as { rpc: ReturnType<typeof vi.fn> }).rpc).not.toHaveBeenCalled()
+    expect((svc as unknown as { rpc: ReturnType<typeof vi.fn> }).rpc).not.toHaveBeenCalledWith('try_claim_post_upload', expect.anything())
     expect(publishToWordPress).not.toHaveBeenCalled()
   })
 

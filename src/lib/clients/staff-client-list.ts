@@ -1,5 +1,6 @@
 import { createServiceClient } from '@/lib/supabase/server'
 import { isLiveClientWorkspace } from '@/lib/workspace/workspace-types'
+import { allowlistEmail } from '@/lib/workspace/allowlist-email'
 
 export interface StaffClientWorkspace {
   id: string
@@ -145,11 +146,12 @@ export async function listStaffClientWorkspaces(
   }
 
   const { data: userData, error: userErr } = await service.auth.admin.getUserById(userId)
-  if (userErr || !userData?.user?.email) {
+  // An unconfirmed email matches no allowlist entry (ENG-925).
+  const email = userErr ? null : allowlistEmail(userData?.user)
+  if (!email) {
     return { isStaff: false, isExternal: false, workspaces: [], allowlistedIds: [] }
   }
 
-  const email = userData.user.email.trim().toLowerCase()
   const { data: allowlistedIds, error: allowlistErr } = await service.rpc('get_allowlisted_workspaces', {
     p_email: email,
   })
