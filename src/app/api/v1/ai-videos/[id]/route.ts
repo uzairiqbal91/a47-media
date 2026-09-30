@@ -16,6 +16,8 @@ import { reconcileGenerationFailure } from '@/lib/ai/reconcile-generation-failur
 import { reconcileSeedance25Completion } from '@/lib/ai/seedance-2-5-reconcile'
 import { reconcileWan3Completion } from '@/lib/ai/wan3-reconcile'
 import { withPortraitReferencePreviews } from '@/lib/ai/byteplus-library'
+import { advanceHiggsfieldPublisherJob } from '@/lib/ai/power-studio-seedance-higgsfield'
+import { cancelGeneration } from '@/lib/studio/higgsfield-client'
 import { withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
 
 function isStorageProvider(v: unknown): v is StorageProvider {
@@ -90,6 +92,44 @@ export async function GET(
       .lte('created_at', current.created_at)
 
     return NextResponse.json({ ...current, queue_position: position ?? 0 })
+  }
+
+  // Power Studio Seedance 2.5 on Higgsfield. Copy the file here: its CDN host is not on the
+  // BytePlus allowlist, so the shared completion helper would refund a finished render.
+  if (row.provider === 'higgsfield' && row.external_task_id && (row.status === 'processing' || row.status === 'downloading')) {
+    const higgsfieldUpdated = new Date(row.updated_at).getTime()
+    const higgsfieldAgeSec = (Date.now() - higgsfieldUpdated) / 1000
+    const staleCopy = row.status === 'downloading' && higgsfieldAgeSec >= 90
+    if (row.status === 'processing' && higgsfieldAgeSec < 10) return NextResponse.json(row)
+    if (row.status === 'downloading' && !staleCopy) return NextResponse.json(row)
+    try {
+      await advanceHiggsfieldPublisherJob(serviceClient, {
+        id: row.id,
+        publisher_id: row.publisher_id,
+        credit_cost: row.credit_cost,
+        external_task_id: row.external_task_id,
+        status: row.status,
+        updated_at: row.updated_at,
+      }, { downloadTimeoutMs: 20_000 })
+    } catch (err) {
+      console.error('[ai-videos] Higgsfield poll failed:', row.id, err instanceof Error ? err.message : err)
+    }
+    const { data: fresh } = await serviceClient
+      .from('ai_video_generations')
+      .select('*')
+      .eq('id', row.id)
+      .eq('publisher_id', user.id)
+      .maybeSingle()
+    const current = fresh ?? row
+    delete (current as Record<string, unknown>).account_index
+    if (current.status === 'completed') {
+      const [signed] = await withPortraitReferencePreviews(
+        serviceClient,
+        await withStudioVideoPlayback(serviceClient, user, [current]),
+      )
+      return NextResponse.json(signed)
+    }
+    return NextResponse.json(current)
   }
 
   // If webhook is currently downloading, don't interfere — return current state
@@ -316,6 +356,17 @@ export async function DELETE(
 
   // In-progress: soft-cancel to prevent orphaned completion handler + refund credits
   if (['pending', 'processing', 'downloading'].includes(row.status)) {
+    if (row.provider === 'higgsfield' && row.external_task_id) {
+      try {
+        const cancelled = await cancelGeneration(row.external_task_id)
+        if (!cancelled) {
+          return NextResponse.json({ error: 'This video already started. Refresh its status before cancelling.' }, { status: 409 })
+        }
+      } catch (cancelError) {
+        console.error('[ai-videos] Higgsfield cancellation failed:', cancelError)
+        return NextResponse.json({ error: 'Unable to confirm cancellation with the video provider. No credits were refunded.' }, { status: 502 })
+      }
+    }
     if (row.provider === 'fal' && row.external_task_id) {
       try {
         const outcome = await cancelFalKlingJob(row.external_task_id)

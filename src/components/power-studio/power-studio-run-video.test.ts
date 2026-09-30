@@ -366,8 +366,10 @@ describe('runVideoGeneration', () => {
     )
     const postBody = JSON.parse((fetchImpl.mock.calls[0][1] as { body: string }).body) as {
       draftPreview?: boolean
+      client_source?: string
     }
     expect(postBody.draftPreview).toBeUndefined()
+    expect(postBody.client_source).toBe('power-studio')
     expect(fetchImpl).toHaveBeenCalledWith('/api/v1/ai-videos/vid-1')
     expect(sleep).toHaveBeenCalled()
   })

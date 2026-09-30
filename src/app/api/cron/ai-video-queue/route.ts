@@ -14,6 +14,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { drainPendingJobs, recoverStuckGoogleJobs } from '@/lib/ai/drain-pending-jobs'
 import { submitGoogleFallbackJobs } from '@/lib/ai/submit-google-fallback'
 import { hasGoogleNonterminalJobs, hasPendingUnsubmittedJobs } from '@/lib/ai/video-generation-idle'
+import { advanceHiggsfieldPublisherJobs, hasHiggsfieldPublisherWork } from '@/lib/ai/power-studio-seedance-higgsfield'
 
 // 300s (was 120): the stage-2 Gemini Omni fallback renders synchronously in-request (~generate +
 // reupload), like the AI-videos route (also 300). CAS claims mean overlapping cron runs never
@@ -32,7 +33,8 @@ export async function GET(request: NextRequest) {
   const client = await createServiceClient()
   const hasPending = await hasPendingUnsubmittedJobs(client)
   const hasGoogle = await hasGoogleNonterminalJobs(client)
-  if (!hasPending && !hasGoogle) {
+  const hasHiggsfield = await hasHiggsfieldPublisherWork(client)
+  if (!hasPending && !hasGoogle && !hasHiggsfield) {
     console.log('[ai-video-queue] skipped_idle')
     return NextResponse.json({
       success: true,
@@ -43,6 +45,9 @@ export async function GET(request: NextRequest) {
       googleFallbackRendered: 0,
       googleFallbackFailed: 0,
       googleRecovered: 0,
+      higgsfieldPolled: 0,
+      higgsfieldCompleted: 0,
+      higgsfieldFailed: 0,
     })
   }
 
@@ -65,7 +70,11 @@ export async function GET(request: NextRequest) {
     ? await recoverStuckGoogleJobs(client)
     : { recovered: 0 }
 
-  console.log('[ai-video-queue] Cron drain complete:', { ...result, ...googleFallback, ...googleRecovery })
+  const higgsfield = hasHiggsfield
+    ? await advanceHiggsfieldPublisherJobs(client)
+    : { polled: 0, completed: 0, failed: 0 }
+
+  console.log('[ai-video-queue] Cron drain complete:', { ...result, ...googleFallback, ...googleRecovery, ...higgsfield })
 
   return NextResponse.json({
     success: true,
@@ -74,5 +83,8 @@ export async function GET(request: NextRequest) {
     googleFallbackRendered: googleFallback.rendered,
     googleFallbackFailed: googleFallback.failed,
     googleRecovered: googleRecovery.recovered,
+    higgsfieldPolled: higgsfield.polled,
+    higgsfieldCompleted: higgsfield.completed,
+    higgsfieldFailed: higgsfield.failed,
   })
 }

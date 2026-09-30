@@ -631,6 +631,7 @@ export async function runVideoGeneration(
         prompt: request.prompt,
         model: request.model,
         options: request.options,
+        client_source: 'power-studio',
         ...(request.draftPreview ? { draftPreview: true } : {}),
       }),
     })

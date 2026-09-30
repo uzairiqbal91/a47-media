@@ -35,6 +35,12 @@ import { uploadVideoToStorage } from '@/lib/storage/upload-video'
 import { prepareStaffSeedanceReferences } from '@/lib/ai/byteplus-library'
 import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits } from '@/lib/ai/seedance-face-portrait'
 import { countByteplusSeedanceSlots, falSeedanceOverflowCredits, seedanceFaceVendor } from '@/lib/ai/seedance-face-route'
+import {
+  higgsfieldSubmissionFromPublisherOptions,
+  powerStudioUsesHiggsfieldSeedance,
+  submitPowerStudioHiggsfieldJobs,
+} from '@/lib/ai/power-studio-seedance-higgsfield'
+import { isHiggsfieldConfigured } from '@/lib/studio/higgsfield-client'
 
 // 300s: Gemini Omni Flash is SYNCHRONOUS — the request blocks for the full generation
 // (~34s measured) + up to a 60s file-poll. generateGeminiVideo self-bounds to OVERALL_BUDGET_MS
@@ -798,10 +804,37 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   perVideoCost = submission.perVideoCost
   totalCost = submission.totalCost
 
+  // Power Studio Seedance 2.5 temporarily executes on Higgsfield. The registry provider stays
+  // byteplus so AI Videos is unchanged; only this request's executionProvider flips.
+  const useHiggsfield = powerStudioUsesHiggsfieldSeedance(raw.client_source, model)
+  let higgsfieldJob: { endpoint: string; body: Record<string, unknown> } | null = null
+  if (useHiggsfield) {
+    if (!isHiggsfieldConfigured()) {
+      return NextResponse.json({ error: 'Power Studio video is temporarily sent through Higgsfield, and that connection is not set up.' }, { status: 503 })
+    }
+    const references = Array.isArray(submission.providerOptions.references)
+      ? submission.providerOptions.references as Array<{ url?: unknown; role?: unknown; type?: unknown }>
+      : []
+    const built = higgsfieldSubmissionFromPublisherOptions(prompt.trim(), {
+      ratio: typeof submission.providerOptions.ratio === 'string' ? submission.providerOptions.ratio : undefined,
+      duration: submission.duration,
+      resolution: submission.resolution,
+      generateAudio: submission.providerOptions.generate_audio === true,
+      references,
+    })
+    if (!built.submission) {
+      return NextResponse.json({ error: built.error }, { status: 400 })
+    }
+    higgsfieldJob = built.submission
+    executionProvider = 'higgsfield'
+    submission.seedanceDraftRole = undefined
+  }
+
   // A Seedance 2.0 / 2.5 image or video with a real face is registered as a virtual portrait,
   // then swapped for asset:// before we charge. No face stays a normal URL. Audio is never a portrait.
   // A file still being checked stays pending and keeps the credit. A rejected file stops here.
-  if (provider === 'byteplus' && isSeedance2Model && Array.isArray(submission.providerOptions.references)) {
+  // Higgsfield cannot fetch asset:// portraits, so Power Studio skips that swap.
+  if (!useHiggsfield && provider === 'byteplus' && isSeedance2Model && Array.isArray(submission.providerOptions.references)) {
     const references = submission.providerOptions.references as Seedance2Reference[]
     if (references.length > 0) {
       let prepared: Awaited<ReturnType<typeof prepareStaffSeedanceReferences>>
@@ -1070,6 +1103,13 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   providerOpts = provider === 'kling'
     ? attachKlingExecutionMetadata(submission.providerOptions, model, klingUsesFal)
     : submission.providerOptions
+  if (higgsfieldJob) {
+    providerOpts = {
+      ...providerOpts,
+      executionRoute: 'higgsfield',
+      higgsfieldEndpoint: higgsfieldJob.endpoint,
+    }
+  }
 
   // Insert rows
   const rows = Array.from({ length: quantity }, () => ({
@@ -1160,6 +1200,16 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   }
 
   // Submit to provider
+  if (executionProvider === 'higgsfield' && higgsfieldJob) {
+    await submitPowerStudioHiggsfieldJobs(serviceClient, {
+      rowIds,
+      publisherId,
+      perVideoCost,
+      submission: higgsfieldJob,
+    })
+    return NextResponse.json({ ids: rowIds, status: 'pending' }, { status: 202 })
+  }
+
   if (executionProvider === 'fal' && isSeedance2Model) {
     return NextResponse.json({ ids: rowIds, status: 'pending' }, { status: 202 })
   }

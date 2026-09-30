@@ -54,7 +54,7 @@ function homeMode(type: HeroType): HomeGenerateMode {
 function landingClip(id: string, rank: number): VideoInspirationItem {
   const example = EXAMPLES.find((item) => item.id === id)
   const media = EXAMPLE_MEDIA[id]
-  if (!example || !media?.poster) throw new Error(`Missing landing clip ${id}`)
+  if (!example || !media?.poster || !media.clip) throw new Error(`Missing landing clip ${id}`)
   return {
     id: `home-${id}`,
     title: example.title,

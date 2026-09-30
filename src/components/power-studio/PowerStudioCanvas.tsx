@@ -3043,7 +3043,10 @@ export function PowerStudioCanvas({
                     : null
                 }
                 onStatic={() => {
-                  const next = { ...selected.data.options, cameraMode: 'static' }
+                  const next: Record<string, PowerNodeOptionValue> = {
+                    ...selected.data.options,
+                    cameraMode: 'static',
+                  }
                   delete next.cameraMove
                   const targetId = cameraPromptNodeId(selected.id, nodes, edges)
                   const target = nodes.find(node => node.id === targetId)
