@@ -109,6 +109,7 @@ import { CatalogSidebar } from './CatalogSidebar'
 import { uploadVideoReferenceFile } from '@/components/ai-videos/VideoReferenceUploader'
 import { resolvePromptChatTarget } from '@/lib/power-studio/prompt-chat'
 import { PowerStudioPromptChat } from './PowerStudioPromptChat'
+import { PromptChatSessionProvider } from './power-studio-prompt-chat-session'
 import { downloadFile } from '@/components/ai-videos/utils'
 import { CameraMoveField } from './CameraMoveField'
 import { applyCameraPhrase, cameraPhrase, stripCameraPhrase } from '@/lib/ai/seedance-prompt-kit'
@@ -2621,6 +2622,7 @@ export function PowerStudioCanvas({
   }, [])
 
   return (
+    <PromptChatSessionProvider>
     <div className="flex min-h-0 flex-1 flex-col gap-3 lg:flex-row">
       {hideRail ? null : railMode === 'collapsed' ? (
         <aside
@@ -3003,6 +3005,7 @@ export function PowerStudioCanvas({
             )}
             {selected.data.kind === 'prompt' ? (
               <PowerStudioPromptChat
+                nodeId={selected.id}
                 currentPrompt={selected.data.text}
                 target={resolvePromptChatTarget(selected.id, nodes, edges)}
                 onApplyPrompt={text => {
@@ -3188,5 +3191,6 @@ export function PowerStudioCanvas({
         )}
       </aside>
     </div>
+    </PromptChatSessionProvider>
   )
 }

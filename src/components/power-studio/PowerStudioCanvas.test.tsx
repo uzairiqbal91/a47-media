@@ -915,6 +915,50 @@ describe('Power Studio canvas', () => {
     vi.unstubAllGlobals()
   })
 
+  it('keeps a prompt chat reply after the prompt block is deselected', async () => {
+    let finish: (value: {
+      ok: boolean
+      json: () => Promise<{ reply: string; creditsCharged: number; suggestedPrompt: string }>
+    }) => void = () => {}
+    const fetchMock = vi.fn().mockImplementation(
+      () =>
+        new Promise(resolve => {
+          finish = resolve
+        }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container } = render(<PowerStudioCanvas />)
+    fireEvent.click(container.querySelector('[data-node-id="prompt-1"]')!)
+    const inspector = screen.getByLabelText('Node inspector')
+    fireEvent.change(within(inspector).getByLabelText('Prompt chat message'), {
+      target: { value: 'make it cinematic' },
+    })
+    fireEvent.click(within(inspector).getByRole('button', { name: 'Send prompt chat' }))
+    expect(within(inspector).getByRole('button', { name: 'Send prompt chat' })).toHaveTextContent(/Sending/i)
+
+    fireEvent.click(container.querySelector('[data-node-id="imageGen-1"]')!)
+    expect(screen.queryByLabelText('Prompt chat')).not.toBeInTheDocument()
+
+    await act(async () => {
+      finish({
+        ok: true,
+        json: async () => ({
+          reply: 'Here you go.\n\nPROMPT:\nA detailed cinematic cat portrait',
+          creditsCharged: 1,
+          suggestedPrompt: 'A detailed cinematic cat portrait',
+        }),
+      })
+    })
+
+    fireEvent.click(container.querySelector('[data-node-id="prompt-1"]')!)
+    const chat = within(screen.getByLabelText('Node inspector')).getByLabelText('Prompt chat')
+    expect(await within(chat).findByText(/Ready prompt/i)).toBeInTheDocument()
+    expect(within(chat).getByText('A detailed cinematic cat portrait')).toBeInTheDocument()
+
+    vi.unstubAllGlobals()
+  })
+
   it('shows Run Model on the image cube and posts to /api/v1/ai-images', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
