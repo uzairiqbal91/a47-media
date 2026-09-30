@@ -12,11 +12,12 @@
  *   · filter chips (the one that's on is solid rust, "Filter · on") · Today / Earlier labels · items.
  * List (L12): Library rows, hairline between. The row opens the preview; the heart is its own button.
  * Grid (L12b): square tiles, 4 columns at 1440. Audio uses the decorative wave cover; videos show a poster
- *   or their first frame (preload="metadata", muted, never autoplay).
+ *   or their first frame. A first-frame tile gets a file address only when it is on screen, and only
+ *   until that frame is painted (muted, never autoplay).
  * Not drawn, so left out: the "15 creations" count (the API returns no total; Build note).
  */
 
-import type { ReactNode } from 'react'
+import { type ReactNode } from 'react'
 import { AudioWaveform, ChevronRight, Heart, ImageIcon, Search, Video } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { a47Button } from '@/components/creation/button-types'
@@ -26,6 +27,7 @@ import { imageModelDisplay } from '@/lib/ai/ai-image-models'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
 import { cn } from '@/lib/utils'
 import type { LibraryFilters } from './LibraryToolbar'
+import { useLibraryVideoTile } from './use-library-video-tile'
 
 const stageFocus =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent focus-visible:ring-offset-2 focus-visible:ring-offset-stage'
@@ -58,6 +60,8 @@ function itemSpec(item: MediaLibraryItem) {
 
 function Thumb({ item, className }: { item: MediaLibraryItem; className?: string }) {
   const Icon = item.type === 'video' ? Video : item.type === 'voice' ? AudioWaveform : ImageIcon
+  const showVideo = item.type === 'video' && Boolean(item.mediaUrl) && item.status === 'completed' && !item.posterUrl
+  const videoTile = useLibraryVideoTile(showVideo ? item.mediaUrl : null)
   return (
     <span className={cn('relative block overflow-hidden bg-stage-card', className)}>
       {item.type === 'voice' ? (
@@ -69,8 +73,11 @@ function Thumb({ item, className }: { item: MediaLibraryItem; className?: string
       ) : item.type === 'video' && item.posterUrl ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img src={item.posterUrl} alt="" loading="lazy" decoding="async" className="absolute inset-0 size-full object-cover" />
-      ) : item.type === 'video' && item.mediaUrl && item.status === 'completed' ? (
-        <video src={item.mediaUrl} muted playsInline preload="metadata" aria-hidden="true" className="absolute inset-0 size-full object-cover" />
+      ) : videoTile.frame ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={videoTile.frame} alt="" className="absolute inset-0 size-full object-cover" />
+      ) : showVideo ? (
+        <video ref={videoTile.ref} crossOrigin="anonymous" src={videoTile.src} muted playsInline preload={videoTile.preload} aria-hidden="true" className="absolute inset-0 size-full object-cover" />
       ) : (
         <span className="absolute inset-0 flex items-center justify-center text-stage-muted">
           <Icon aria-hidden="true" className="size-6" strokeWidth={1.75} />
