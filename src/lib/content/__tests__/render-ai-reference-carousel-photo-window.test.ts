@@ -65,6 +65,11 @@ vi.mock('@/lib/ai/describe-style-reference', async (original) => ({
   ...(await original<typeof import('@/lib/ai/describe-style-reference')>()),
   describeStyleReference: (...args: unknown[]) => mocks.describe(...args),
 }))
+// ENG-916 — the window reference's retry masks faces locally: no detector in this file.
+vi.mock('@/lib/ai/mask-reference-faces', async (original) => ({
+  ...(await original<typeof import('@/lib/ai/mask-reference-faces')>()),
+  maskReferenceFaces: async (bytes: Buffer, mimeType: string) => ({ bytes, mimeType, facesDetected: 0, facesMasked: 0 }),
+}))
 vi.mock('@/lib/content/generated-figure-check', async (original) => ({
   ...(await original<typeof import('@/lib/content/generated-figure-check')>()),
   checkGeneratedFigure: (...args: unknown[]) => mocks.figure(...args),
@@ -160,6 +165,10 @@ function setup(options: {
   styleUrls?: string[]
   /** The brand has a mark and has NOT placed it (no `logo_placement`): the painter places it. */
   logoUnplaced?: true
+  /** ENG-916 — the STYLE reference's shared preparation never became ready (prod, 30 Sep). */
+  referenceNotReady?: true
+  /** ENG-917 — further reason codes on the artwork slide 2 (why it may be artwork on a "no illustrations" deck). */
+  secondCodes?: string[]
 }) {
   const photoData = `data:image/png;base64,${PHOTO.toString('base64')}`
   const slides = [
@@ -175,7 +184,7 @@ function setup(options: {
     {
       position: 2, kind: 'body', headline: 'Built for riders', body: 'Body copy for slide 2.',
       asset: options.second === 'artwork'
-        ? { assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match', reasonCodes: [PHOTO_DESK_NO_PHOTO_ARTWORK], ...(options.secondFigureBan ? { figureBan: 'slide' } : {}) }
+        ? { assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match', reasonCodes: [PHOTO_DESK_NO_PHOTO_ARTWORK, ...(options.secondCodes ?? [])], ...(options.secondFigureBan ? { figureBan: 'slide' } : {}) }
         : { assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' },
     },
   ] as unknown as CarouselRenderSlide[]
@@ -214,7 +223,7 @@ function setup(options: {
     photoDesk: { scope: options.noAsk ? 'photo_spots' : 'photo_ask', desk_slides: [1], windows: {}, candidates: 3, measured: 3, web_searches: [], commons: { status: 'completed', queries: [], photos: 1 }, pairs_checked: 3, pairs_passed: 1, duplicate_groups: 0, subject_repeat_penalties: [] },
     referencePrewarm: {
       warm: () => {},
-      take: (url: string) => (styleUrls.includes(url) ? Promise.resolve(prepared) : undefined),
+      take: (url: string) => (styleUrls.includes(url) && !options.referenceNotReady ? Promise.resolve(prepared) : undefined),
       snapshot: () => ({ references: 1, startedAt: null, finishedAt: null }),
     },
   })
@@ -1352,5 +1361,178 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
     expect(slides[0].photo_window).toMatchObject({ outcome: 'window_height_repainted' })
     expect(slides[0]).toMatchObject({ model: 'nano-banana-pro', requested_model: 'gpt-image-2', fell_back_from: fellBack })
     expect(slides[0].reason_codes).toContain('provider_fallback')
+  })
+})
+
+describe('ENG-916 — a window slide whose style reference is not ready is retried, then never the plain template', () => {
+  /** The reference download: fails `failures` times, then serves the reference. */
+  const referenceDownloads = (failures: number) => {
+    let calls = 0
+    mocks.download.mockImplementation(async (url: string) => {
+      if (url === LOGO_URL) return { base64: LOGO.toString('base64'), mime: 'image/png' }
+      if (url !== STYLE_URL) return null
+      calls += 1
+      return calls > failures ? { base64: REFERENCE.toString('base64'), mime: 'image/png' } : null
+    })
+    return () => calls
+  }
+
+  it('a retry that reads the reference gives the slide its normal photo window, and the record says what fired', async () => {
+    setup({ referenceNotReady: true })
+    const downloads = referenceDownloads(1)
+    const { slides } = await render()
+    // The setup's read, then the slide's one retry.
+    expect(downloads()).toBe(2)
+    const [first] = coverCalls()
+    expect(promptOf(first)).toContain('PHOTO WINDOW — HARD CONSTRAINT')
+    expect(slides[0].photo_window).toMatchObject({
+      mode: 'window', outcome: 'window', unprepared_reason: 'describe_timeout', retry: 'prepared', photo_pixels_untouched: true,
+    })
+    expect(slides[0].reason_codes).toContain('photo_window')
+    expect(slides[0].reason_codes).not.toContain('html_fallback')
+    expect(mocks.composeFallback).not.toHaveBeenCalled()
+  })
+
+  it('a retry that fails paints the slide in the set\'s look with the spot left plain, and pastes the untouched photo in — never the template', async () => {
+    setup({ referenceNotReady: true })
+    const downloads = referenceDownloads(Infinity)
+    const { slides, uploaded } = await render()
+    // One retry, never a loop.
+    expect(downloads()).toBe(2)
+    const [first] = coverCalls()
+    const prompt = promptOf(first)
+    expect(prompt).toContain('PHOTO SPOT — HARD CONSTRAINT')
+    expect(prompt).not.toContain('PHOTO WINDOW — HARD CONSTRAINT')
+    expect(prompt).toContain('x 0 to 1080 px and y 0 to 855 px of your 1080 x 1440 canvas')
+    // No CONTENT reference: the photo is never handed to the painter to repaint.
+    expect(optionsOf(first).referenceLabels).not.toContain('content')
+    expect(slides[0].photo_window).toMatchObject({
+      mode: 'spot_composite',
+      outcome: 'spot_composite',
+      reason: 'window_reference_unreadable',
+      unprepared_reason: 'describe_timeout',
+      retry: 'failed',
+      retry_reason: 'describe_timeout',
+      keep_real: true,
+    })
+    expect(slides[0].model).not.toBe('html')
+    expect(slides[0].reason_codes).toContain('photo_spot_composite')
+    expect(slides[0].reason_codes).not.toContain('html_fallback')
+    expect(slides[0].reason_codes).not.toContain('photo_placed_in_template')
+    expect(mocks.composeFallback).not.toHaveBeenCalled()
+    expect(slides[0].content_asset).toMatchObject({ asset_type: 'real_photo', credit: 'Photo: news.example' })
+    // The photo is in the spot; the painted panel below it is the paint's.
+    const shipped = uploaded(0)!
+    expect(await pixel(shipped, 200, 200)).not.toEqual([18, 18, 22])
+    expect(await pixel(shipped, 540, 1200)).toEqual([18, 18, 22])
+  })
+
+  it('a paste that would cover the copy stops short of it, from the edge that keeps more of the spot', async () => {
+    setup({ referenceNotReady: true })
+    referenceDownloads(Infinity)
+    // OCR reads words across the spot's middle rows: the paste goes below them, never over them.
+    mocks.recognize.mockResolvedValue(wordsInWindow())
+    const { slides } = await render()
+    const record = slides[0].photo_window as { outcome: string; trimmed_for_copy?: boolean; placed_boxes: Array<{ y0: number; y1: number }>; requested_box: { y0: number; y1: number } }
+    expect(record.outcome).toBe('spot_composite')
+    expect(record.trimmed_for_copy).toBe(true)
+    expect(record.placed_boxes[0].y0).toBeGreaterThan(record.requested_box.y0)
+    expect(record.placed_boxes[0].y1).toBe(record.requested_box.y1)
+    expect(mocks.composeFallback).not.toHaveBeenCalled()
+  })
+
+  it('a window whose gate and hard composite both fail records gate_failed as why it went to the template', async () => {
+    setup({})
+    mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+    mocks.recognize.mockResolvedValue(wordsInWindow())
+    const { slides } = await render()
+    expect(slides[0].photo_window).toMatchObject({ outcome: 'template', fallback_reason: 'gate_failed' })
+  })
+})
+
+describe('ENG-917 — "no illustrations" slides with no photo: unattended artwork, and the operator\'s artwork repaint of named slides only', () => {
+  const SOURCE_VARIANT = '90000000-0000-4000-8000-000000000009'
+  const SOURCE_URLS = ['https://storage.example/source/slide-1.png', 'https://storage.example/source/slide-2.png']
+  const sourceRecords = [
+    { position: 1, status: 'needs_review', model: 'gpt-image-2', reason_codes: ['ai_generated_whole_slide', 'photo_window'] },
+    { position: 2, status: 'needs_review', model: 'gpt-image-2', reason_codes: ['ai_generated_whole_slide', 'no_real_photo_text_only'] },
+  ]
+
+  /** A service client whose only table is the source render (read by the repaint), plus storage. */
+  function repaintClient(row: Record<string, unknown> | null) {
+    const storageApi = {
+      upload: vi.fn().mockResolvedValue({ error: null }),
+      getPublicUrl: vi.fn().mockImplementation((path: string) => ({ data: { publicUrl: `https://storage.example/${path}` } })),
+      createSignedUrl: vi.fn().mockResolvedValue({ data: { signedUrl: CONTENT_URL }, error: null }),
+    }
+    const filters: Array<[string, unknown]> = []
+    const query = {
+      select: () => query,
+      eq: (column: string, value: unknown) => { filters.push([column, value]); return query },
+      in: () => query,
+      maybeSingle: async () => ({ data: row, error: null }),
+    }
+    const client = { storage: { from: () => storageApi }, from: () => query } as unknown as SupabaseClient
+    return { client, storageApi, filters }
+  }
+
+  it('an unattended run asks the context load for artwork, and the review note names the slide and why', async () => {
+    setup({ second: 'artwork', secondCodes: ['no_real_photo_artwork_unattended'] })
+    const storage = repaintClient(null)
+    await renderAiReferenceCarouselForRun({ runId: 'run-w', serviceClient: storage.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw', deckAnchor: false, unattended: true })
+    expect(mocks.loadContext.mock.calls[0][3]).toMatchObject({ noPhotoArtwork: { by: 'unattended' } })
+    const completed = mocks.completeVariant.mock.calls.at(-1)![0] as { qaSnapshot: { safeSummary: string; reasonCodes: string[] }; renderMetadata: { slides: Array<Record<string, unknown>> } }
+    expect(completed.qaSnapshot.safeSummary).toContain('No real photo passed for slide 2; painted as artwork in the set\'s style (no operator to ask).')
+    expect(completed.renderMetadata.slides[1].reason_codes).toContain('no_real_photo_artwork_unattended')
+    // Painted as the desk's artwork: its rule and last word, never a photograph.
+    const artworkCall = mocks.generate.mock.calls.find((call) => promptOf(call).includes('Built for riders'))!
+    expect(promptOf(artworkCall)).toContain('PAINTED ARTWORK, NOT A PHOTOGRAPH')
+  })
+
+  it('a chat run leaves the context load as it was (text-only, and the chat asks)', async () => {
+    setup({})
+    await render()
+    expect(mocks.loadContext.mock.calls[0][3]).not.toHaveProperty('noPhotoArtwork')
+  })
+
+  it('the operator\'s artwork choice repaints ONLY slide 2; slide 1 keeps its image and record untouched', async () => {
+    setup({ second: 'artwork', secondCodes: ['no_real_photo_artwork_chosen'] })
+    const storage = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { slides: sourceRecords } })
+    const result = await renderAiReferenceCarouselForRun({
+      runId: 'run-w', serviceClient: storage.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw', deckAnchor: true,
+      repaint: { sourceVariantId: SOURCE_VARIANT, positions: [2], artwork: true },
+    })
+    // The source was read in THIS run and workspace, as an AI render.
+    expect(storage.filters).toEqual(expect.arrayContaining([['id', SOURCE_VARIANT], ['run_id', 'run-w'], ['client_workspace_id', 'workspace-w'], ['method', 'ai_reference']]))
+    // Only the repainted slide is searched for or pictured by the context load.
+    expect(mocks.loadContext.mock.calls[0][3]).toMatchObject({ noPhotoArtwork: { by: 'operator', positions: [2] }, repaintOnly: [2] })
+    // Only slide 2 was painted: no paint of the cover, no deck anchor.
+    expect(coverCalls()).toHaveLength(0)
+    expect(mocks.generate.mock.calls.every((call) => promptOf(call).includes('Built for riders'))).toBe(true)
+    expect(storage.storageApi.upload.mock.calls.some((call) => String(call[0]).endsWith('/slide-1.png'))).toBe(false)
+    expect(storage.storageApi.upload.mock.calls.some((call) => String(call[0]).includes('deck-anchor'))).toBe(false)
+    expect(result.ok).toBe(true)
+    expect(result.imageUrls[0]).toBe(SOURCE_URLS[0])
+    expect(result.imageUrls[1]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-2.png')
+    const completed = mocks.completeVariant.mock.calls.at(-1)![0] as { qaSnapshot: { safeSummary: string }; renderMetadata: Record<string, unknown> & { slides: Array<Record<string, unknown>> } }
+    expect(completed.renderMetadata.slides[0]).toEqual({ ...sourceRecords[0], kept_from_variant: SOURCE_VARIANT })
+    expect(completed.renderMetadata.slides[1].reason_codes).toEqual(expect.arrayContaining([PHOTO_DESK_NO_PHOTO_ARTWORK, 'no_real_photo_artwork_chosen']))
+    expect(completed.renderMetadata.repaint_of).toEqual({ variant_id: SOURCE_VARIANT, positions: [2], artwork: true })
+    expect(completed.qaSnapshot.safeSummary).toContain('No real photo passed for slide 2; painted as artwork in the set\'s style, as the operator chose.')
+    expect(completed.qaSnapshot.safeSummary).not.toContain('text-only')
+  })
+
+  it('a source render that is missing, or missing a slide, repaints nothing and spends nothing', async () => {
+    setup({ second: 'artwork' })
+    for (const row of [null, { id: SOURCE_VARIANT, image_urls: [SOURCE_URLS[0], ''], render_metadata: { slides: sourceRecords } }]) {
+      mocks.loadContext.mockClear()
+      mocks.createVariant.mockClear()
+      const storage = repaintClient(row)
+      const result = await renderAiReferenceCarouselForRun({ runId: 'run-w', serviceClient: storage.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw', repaint: { sourceVariantId: SOURCE_VARIANT, positions: [2], artwork: true } })
+      expect(result.ok).toBe(false)
+      expect(mocks.loadContext).not.toHaveBeenCalled()
+      expect(mocks.createVariant).not.toHaveBeenCalled()
+    }
+    expect(mocks.generate).not.toHaveBeenCalled()
   })
 })

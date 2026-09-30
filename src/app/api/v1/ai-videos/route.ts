@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 import { classifySeedance25InputTier, seedance2OptionsFromStored, submitSeedanceJob, submitSeedance2Job, withSeedanceRuntimeOptions } from '@/lib/ai/ai-video-providers'
 import { withConstraintTail, foldNegativeIntoPrompt } from '@/lib/ai/seedance-prompt-kit'
 import type { Seedance2Options, Seedance2Reference, Seedance2ReferenceRole } from '@/lib/ai/ai-video-providers'
@@ -14,13 +15,13 @@ import { AI_VIDEO_MODELS, isValidModelId, isHiddenVideoModel, HIDDEN_VIDEO_MODEL
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
-import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount } from '@/lib/ai/byteplus-accounts'
+import { accountForSeedanceJob, getAccountCount, getAccountCounts, getKeyForAccount, pickLeastLoadedAccount, portraitAccountCandidates } from '@/lib/ai/byteplus-accounts'
 import { getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
 import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, type KlingModelId } from '@/lib/ai/kling-video-provider'
 import { FalKlingApiError, attachKlingExecutionMetadata, inspectFalMotionVideoDuration, submitFalKlingJob, useFalForNewKlingJobs, validateFalKlingImageAspectRatios } from '@/lib/ai/fal-kling-video-provider'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { reportProviderQuotaExhausted } from '@/lib/ops/report-provider-quota'
-import { calculateSeedance25ReservationCredits, SEEDANCE_25_PRICING_POLICY_VERSION } from '@/lib/ai/seedance-2-5-pricing'
+import { calculateSeedance25ReservationCredits, seedance25PolicyVersionForResolution } from '@/lib/ai/seedance-2-5-pricing'
 import { mergeAiVideoMetadata, type AiVideoMetadataRow } from '@/lib/ai/ai-video-metadata'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { normalizeVideoSubmission } from '@/lib/ai/normalize-video-submission'
@@ -31,9 +32,15 @@ import { checkRateLimit } from '@/lib/api/rate-limit'
 import { previewMp4Buffer } from '@/lib/ops/preview-media-fixtures'
 import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 import { uploadVideoToStorage } from '@/lib/storage/upload-video'
-import { prepareStaffSeedanceReferences } from '@/lib/ai/byteplus-library'
-import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits } from '@/lib/ai/seedance-face-portrait'
-import { countByteplusSeedanceSlots, falSeedanceOverflowCredits, seedanceFaceVendor } from '@/lib/ai/seedance-face-route'
+import { existingPortraitAccount, prepareStaffSeedanceReferences } from '@/lib/ai/byteplus-library'
+import { registerDetectedFacePortraits, retrySeedanceReferencesAsPortraits, uploadScannedPortraits } from '@/lib/ai/seedance-face-portrait'
+import { claimSeedanceFaceSlot, falSeedanceOverflowCredits, releaseSeedanceFaceClaim } from '@/lib/ai/seedance-face-route'
+import {
+  higgsfieldSubmissionFromPublisherOptions,
+  powerStudioUsesHiggsfieldSeedance,
+  submitPowerStudioHiggsfieldJobs,
+} from '@/lib/ai/power-studio-seedance-higgsfield'
+import { isHiggsfieldConfigured } from '@/lib/studio/higgsfield-client'
 
 // 300s: Gemini Omni Flash is SYNCHRONOUS — the request blocks for the full generation
 // (~34s measured) + up to a 60s file-poll. generateGeminiVideo self-bounds to OVERALL_BUDGET_MS
@@ -210,11 +217,13 @@ export async function POST(req: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
   return runPublisherVideoPost(req, user.id)
 }
 
 /** Shared by the cookie route and Bearer `/api/v1`. `publisherId` is the human who is charged. */
 export async function runPublisherVideoPost(req: NextRequest, publisherId: string) {
+  let releaseFaceClaim: (() => Promise<void>) | null = null
   try { // rpc-trycatch-ok: handler-wide error boundary; the deduct_credits inside checks { error }
 
   let body: unknown
@@ -661,6 +670,13 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     } catch { return autoPlanStale() }
   }
 
+  // External Mission Control users cannot generate. After storage checks so a stale
+  // upload is refused before the allowlist lookup, and before any credit charge.
+  {
+    const capabilityDenial = await forbidIfLimited(serviceClient, publisherId)
+    if (capabilityDenial) return capabilityDenial
+  }
+
   // Clean up stale jobs
   await cleanupStaleJobs(publisherId, serviceClient)
 
@@ -789,10 +805,41 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   perVideoCost = submission.perVideoCost
   totalCost = submission.totalCost
 
+  // Power Studio Seedance 2.5 temporarily executes on Higgsfield. The registry provider stays
+  // byteplus so AI Videos is unchanged; only this request's executionProvider flips.
+  // Higgsfield accepts 480p and 720p. 1080p stays on BytePlus.
+  const useHiggsfield = powerStudioUsesHiggsfieldSeedance(raw.client_source, model)
+    && submission.resolution !== '1080p'
+  let higgsfieldJob: { endpoint: string; body: Record<string, unknown> } | null = null
+  if (useHiggsfield) {
+    if (!isHiggsfieldConfigured()) {
+      return NextResponse.json({ error: 'Power Studio video is temporarily sent through Higgsfield, and that connection is not set up.' }, { status: 503 })
+    }
+    const references = Array.isArray(submission.providerOptions.references)
+      ? submission.providerOptions.references as Array<{ url?: unknown; role?: unknown; type?: unknown }>
+      : []
+    const built = higgsfieldSubmissionFromPublisherOptions(prompt.trim(), {
+      ratio: typeof submission.providerOptions.ratio === 'string' ? submission.providerOptions.ratio : undefined,
+      duration: submission.duration,
+      resolution: submission.resolution,
+      generateAudio: submission.providerOptions.generate_audio === true,
+      references,
+    })
+    if (!built.submission) {
+      return NextResponse.json({ error: built.error }, { status: 400 })
+    }
+    higgsfieldJob = built.submission
+    executionProvider = 'higgsfield'
+    submission.seedanceDraftRole = undefined
+  }
+
   // A Seedance 2.0 / 2.5 image or video with a real face is registered as a virtual portrait,
   // then swapped for asset:// before we charge. No face stays a normal URL. Audio is never a portrait.
   // A file still being checked stays pending and keeps the credit. A rejected file stops here.
-  if (provider === 'byteplus' && isSeedance2Model && Array.isArray(submission.providerOptions.references)) {
+  let pinnedPortraitAccount: number | null = null
+  let deferPortraitUpload = false
+  // Higgsfield cannot fetch asset:// portraits, so Power Studio skips that swap.
+  if (!useHiggsfield && provider === 'byteplus' && isSeedance2Model && Array.isArray(submission.providerOptions.references)) {
     const references = submission.providerOptions.references as Seedance2Reference[]
     if (references.length > 0) {
       let prepared: Awaited<ReturnType<typeof prepareStaffSeedanceReferences>>
@@ -800,36 +847,63 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
       try {
         const scanned = await registerDetectedFacePortraits(serviceClient, publisherId, references, undefined, false)
         const hasFace = scanned.scans.some(scan => scan.verdict === 'portrait')
-        const slots = hasFace ? await countByteplusSeedanceSlots(serviceClient) : null
-        const { data: isStaff } = hasFace
-          ? await serviceClient.rpc('is_staff', { uid: publisherId })
-          : { data: false }
-        const faceVendor = hasFace && slots
-          ? seedanceFaceVendor({
-              hasFace,
-              isStaff: isStaff === true,
-              activeSeedanceJobs: slots.activeSeedanceJobs,
-              activeStaffSeedanceJobs: slots.activeStaffSeedanceJobs,
-            })
-          : 'byteplus'
-        if (faceVendor === 'fal') {
-          executionProvider = 'fal'
-          perVideoCost = falSeedanceOverflowCredits(model, duration, resolution)
+        const claimed = hasFace ? await claimSeedanceFaceSlot(serviceClient, publisherId, quantity) : null
+        if (hasFace && !claimed) {
+          return NextResponse.json({ error: 'Could not check the video line. Try again.' }, { status: 503 })
+        }
+        if (claimed?.claimId) {
+          const claimId = claimed.claimId
+          releaseFaceClaim = () => releaseSeedanceFaceClaim(serviceClient, claimId)
+        }
+        const faceVendor = claimed?.vendor ?? 'byteplus'
+        if (faceVendor === 'higgsfield' || faceVendor === 'fal') {
+          const quoted = falSeedanceOverflowCredits(model, duration, resolution)
+          const byteplusCreditCost = perVideoCost
+          if (raw.confirmOverflowCredits !== quoted) {
+            return NextResponse.json({
+              error: 'BytePlus is full. Confirm the higher price to continue.',
+              needsOverflowConfirm: true,
+              credits: quoted,
+              vendor: faceVendor,
+            }, { status: 409 })
+          }
+          executionProvider = faceVendor
+          perVideoCost = quoted
           totalCost = perVideoCost * quantity
           submission.providerOptions = {
             ...submission.providerOptions,
             references,
             facePortraitChecked: true,
             referenceFaceScans: scanned.scans,
-            seedanceFaceVendor: 'fal',
+            seedanceFaceVendor: faceVendor,
+            byteplusCreditCost,
           }
           prepared = { references, pending: false, rejected: null }
           registered = scanned
-        } else {
-          registered = await registerDetectedFacePortraits(serviceClient, publisherId, references)
-          if (registered.rejected) {
-            return NextResponse.json({ error: registered.rejected }, { status: 400 })
+        } else if (hasFace) {
+          const existingAccount = await existingPortraitAccount(serviceClient, publisherId, references)
+          const portraitCounts = await getAccountCounts(serviceClient)
+          const accountIndex = accountForSeedanceJob({
+            counts: portraitCounts,
+            hasPortrait: true,
+            existingPortraitAccount: existingAccount,
+            portraitCandidates: portraitAccountCandidates(getAccountCount()),
+          })
+          if (accountIndex === null) {
+            deferPortraitUpload = true
+            prepared = { references, pending: false, rejected: null }
+            registered = scanned
+          } else {
+            pinnedPortraitAccount = accountIndex
+            const uploaded = await uploadScannedPortraits(serviceClient, publisherId, references, scanned.scans, accountIndex)
+            if (uploaded.rejected) {
+              return NextResponse.json({ error: uploaded.rejected }, { status: 400 })
+            }
+            registered = { rejected: null, scans: scanned.scans }
+            prepared = await prepareStaffSeedanceReferences(serviceClient, publisherId, references, accountIndex)
           }
+        } else {
+          registered = scanned
           prepared = await prepareStaffSeedanceReferences(serviceClient, publisherId, references)
         }
       } catch (err) {
@@ -843,9 +917,9 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
       submission.providerOptions = {
         ...submission.providerOptions,
         references: prepared.references,
-        facePortraitChecked: true,
+        facePortraitChecked: !deferPortraitUpload,
         referenceFaceScans: registered.scans,
-        ...(prepared.pending ? { byteplusLibraryPending: true } : {}),
+        ...(prepared.pending && !deferPortraitUpload ? { byteplusLibraryPending: true } : {}),
         ...(holdsPortrait ? { virtualPortraitRelease: 'pending' } : {}),
       }
     }
@@ -1061,6 +1135,13 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   providerOpts = provider === 'kling'
     ? attachKlingExecutionMetadata(submission.providerOptions, model, klingUsesFal)
     : submission.providerOptions
+  if (higgsfieldJob) {
+    providerOpts = {
+      ...providerOpts,
+      executionRoute: 'higgsfield',
+      higgsfieldEndpoint: higgsfieldJob.endpoint,
+    }
+  }
 
   // Insert rows
   const rows = Array.from({ length: quantity }, () => ({
@@ -1072,10 +1153,11 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     options: studioDurableValue(providerOpts),
     status: 'pending' as const,
     credit_cost: perVideoCost,
+    ...(pinnedPortraitAccount !== null ? { account_index: pinnedPortraitAccount } : {}),
     media_request_id: mediaRequest.id,
     ...(seedance25Tier && {
       billing_input_tier: seedance25Tier,
-      billing_policy_version: SEEDANCE_25_PRICING_POLICY_VERSION,
+      billing_policy_version: seedance25PolicyVersionForResolution(resolution),
       usage_reconciliation_status: 'pending',
     }),
     ...(submission.seedanceDraftRole === 'preview' && { seedance_draft_role: 'preview' }),
@@ -1151,12 +1233,22 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   }
 
   // Submit to provider
-  if (executionProvider === 'fal' && isSeedance2Model) {
+  if (executionProvider === 'higgsfield' && higgsfieldJob) {
+    await submitPowerStudioHiggsfieldJobs(serviceClient, {
+      rowIds,
+      publisherId,
+      perVideoCost,
+      submission: higgsfieldJob,
+    })
+    return NextResponse.json({ ids: rowIds, status: 'pending' }, { status: 202 })
+  }
+
+  if ((executionProvider === 'fal' || executionProvider === 'higgsfield') && isSeedance2Model) {
     return NextResponse.json({ ids: rowIds, status: 'pending' }, { status: 202 })
   }
 
   if (provider === 'byteplus') {
-    if (shouldQueue || providerOpts.byteplusLibraryPending === true) {
+    if (shouldQueue || providerOpts.byteplusLibraryPending === true || deferPortraitUpload) {
       console.log(providerOpts.byteplusLibraryPending === true
         ? `[ai-videos] Face library still checking, queuing ${rowIds.length} job(s)`
         : `[ai-videos] Provider queue active (byteplus ${providerActiveCount}/${providerCap}), queuing ${rowIds.length} job(s)`)
@@ -1166,7 +1258,9 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
     // BytePlus: multi-account key rotation
     const accountCounts = await getAccountCounts(serviceClient)
     const assignments = rowIds.map((rowId) => {
-      const accountIndex = pickLeastLoadedAccount(accountCounts)
+      const accountIndex = pinnedPortraitAccount !== null
+        ? pickLeastLoadedAccount(accountCounts, { only: [pinnedPortraitAccount] })
+        : pickLeastLoadedAccount(accountCounts)
       if (accountIndex !== null) {
         accountCounts.set(accountIndex, (accountCounts.get(accountIndex) || 0) + 1)
       }
@@ -1211,13 +1305,17 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
         } catch (err) {
           console.error('[ai-videos] Seedance submission error for row', rowId, ':', err)
           const errDetail = err instanceof Error ? err.message : 'Unknown error'
-          if (isSeedance2Model && (errDetail.includes('PrivacyInformation') || errDetail.includes('InputImageSensitiveContentDetected'))) {
+          if (
+            accountIndex !== null
+            && isSeedance2Model
+            && (errDetail.includes('PrivacyInformation') || errDetail.includes('InputImageSensitiveContentDetected'))
+          ) {
             try {
-              const recovered = await retrySeedanceReferencesAsPortraits(serviceClient, publisherId, providerOpts)
+              const recovered = await retrySeedanceReferencesAsPortraits(serviceClient, publisherId, providerOpts, accountIndex)
               if (recovered.ok) {
                 await serviceClient
                   .from('ai_video_generations')
-                  .update({ status: 'pending', error_message: null, options: recovered.options })
+                  .update({ status: 'pending', account_index: accountIndex, error_message: null, options: recovered.options })
                   .eq('id', rowId)
                 console.log(`[ai-videos] real-person block on ${rowId}; queued the virtual portrait retry`)
                 return
@@ -1460,5 +1558,13 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   } catch (err: unknown) {
     console.error('[ai-videos] Unhandled POST error:', err instanceof Error ? err.stack : err)
     return NextResponse.json({ error: err instanceof Error ? err.message : 'Internal server error' }, { status: 500 })
+  } finally {
+    if (releaseFaceClaim) {
+      try {
+        await releaseFaceClaim()
+      } catch (releaseErr) {
+        console.error('[ai-videos] face claim release failed:', releaseErr)
+      }
+    }
   }
 }

@@ -311,10 +311,35 @@ function layoutSlot(
   }
   let truncated = lines.some((line) => line.endsWith('…'))
   if (lines.length > maxLines) {
-    lines = wrapAndClampLines(text, widthPx, sizePx, overlayWt, maxLines)
+    lines = withoutBareEllipsis(wrapAndClampLines(text, widthPx, sizePx, overlayWt, maxLines))
     truncated = true
   }
   return { lines, sizePx, fitScale: sizePx / baseSizePx, truncated }
+}
+
+/**
+ * ENG-916 — a clamp never shows a lone "…" where a line of copy was. Production 4045779e (30 Sep): the
+ * template's cover has no body slot, so the body was joined onto the headline, and the clamp ended the
+ * headline's last line "…NEW NAME. …": the ellipsis stood in for the whole summary line. A clamp whose
+ * last line holds a finished sentence ends on that sentence (the clipped start of the next one goes
+ * with the "…"), and a line that is only "…" is dropped. The slot still records `truncated`, so the
+ * review sees that copy was cut.
+ */
+export function withoutBareEllipsis(lines: string[]): string[] {
+  if (lines.length === 0) return lines
+  const last = lines[lines.length - 1]
+  if (!last.endsWith('…')) return lines
+  const kept = last.slice(0, -1).trimEnd()
+  if (!kept) return withoutBareEllipsis(lines.slice(0, -1))
+  if (/[.!?]["”’)]?$/u.test(kept)) return [...lines.slice(0, -1), kept]
+  // A sentence end followed by a new sentence; one early in the line ("U.S. agencies…") is an
+  // abbreviation as often as not, so the line keeps its clamp unless the sentence fills half of it.
+  const sentenceEnds = [...kept.matchAll(/[.!?]["”’)]?(?=\s+\p{Lu})/gu)]
+  const lastEnd = sentenceEnds.at(-1)
+  if (lastEnd?.index === undefined) return lines
+  const end = lastEnd.index + lastEnd[0].length
+  if (end < kept.length / 2) return lines
+  return [...lines.slice(0, -1), kept.slice(0, end)]
 }
 
 function slotBoxPx(

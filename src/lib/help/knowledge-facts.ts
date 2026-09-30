@@ -209,8 +209,9 @@ export function renderVideoCapabilities(): string {
       } else if ('supportsAudio' in model && model.supportsAudio === true) {
         details.push('Native audio is always on; optional custom audio track')
       }
+      // Wan's form shows DashScope Prompt Extend and hides the Sparkles Enhance button.
       if (options.promptExtend) details.push('Prompt Extend available')
-      details.push('Prompt enhancement available')
+      else details.push('Prompt enhancement available')
       return `- ${model.label} (${PROVIDER_LABELS[model.provider]}) — ${details.join('; ')}`
     })
     .join('\n')

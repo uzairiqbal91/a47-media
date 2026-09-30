@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
+import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 
 // POST - Toggle automation status (active/paused)
 export async function POST(
@@ -19,6 +20,13 @@ export async function POST(
     // Client-scoped: anyone authorized for the automation's workspace (creator OR staff) may toggle it.
     const auth = await authorizeAutomationById(id, user.id)
     if (!auth.ok) return auth.response
+    
+    // External Mission Control users are blocked. Regular creators and staff can.
+    {
+      const capabilityDenial = await assertCanGenerate(await createServiceClient(), user.id)
+      if (capabilityDenial) return capabilityDenial
+    }
+    
     const { client } = auth
 
     // Get current status, the instruction, and the legacy completeness/lens-archive fields in one query.

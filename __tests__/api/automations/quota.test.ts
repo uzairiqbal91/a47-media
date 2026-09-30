@@ -11,7 +11,15 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
 
-vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }))
+vi.mock('@/lib/supabase/server', () => ({
+  createClient: vi.fn(),
+  createServiceClient: vi.fn(async () => ({
+    rpc: async (name: string) => {
+      if (name === 'is_staff') return { data: true, error: null }
+      return { data: [], error: null }
+    },
+  })),
+}))
 vi.mock('@/lib/workspace/resolve-workspace-actor', async (importOriginal) => ({
   // Keep the REAL requireOnboarded; stub only the lookup + error mapper.
   ...(await importOriginal<typeof import('@/lib/workspace/resolve-workspace-actor')>()),

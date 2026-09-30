@@ -146,6 +146,17 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     model: 'seedream-pro',
     note: 'The targeted edit is queued in the background. It is not ready yet.',
   },
+  resolve_no_photo_slides: {
+    contentOutputId: 'content-1',
+    sourceVariantId: '00000000-0000-4000-8000-000000000001',
+    slides: [2],
+    choice: 'artwork',
+    status: 'rendered',
+    variantId: '00000000-0000-4000-8000-000000000005',
+    renderedCount: 3,
+    expectedCount: 3,
+    note: 'Slide 2 was painted as artwork in the style set\'s look, as the operator chose.',
+  },
   decompose_carousel_image: {
     decompositionId: '00000000-0000-4000-8000-000000000003',
     contentOutputId: 'content-1',
@@ -709,6 +720,14 @@ describe('production agent tool registry', () => {
           contentOutputId: 'content-1',
           sourceVariantId: 'variant-1',
           slideNumber: 1,
+        },
+      },
+      resolve_no_photo_slides: {
+        resolve: {
+          contentOutputId: 'content-1',
+          sourceVariantId: 'variant-1',
+          status: 'rendered',
+          resultVariantId: 'variant-2',
         },
       },
       decompose_carousel_image: {

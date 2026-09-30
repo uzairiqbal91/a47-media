@@ -73,17 +73,19 @@ describe('model family presentation', () => {
       },
     ])
     expect(groups.find(group => group.family === 'seedance')?.models).toEqual([
-      'seedance-2-0',
-      'seedance-2-0-fast',
-      'seedance-2-0-mini',
       'seedance-2-5',
+      'seedance-2-0',
     ])
   })
 
   it('does not expose hidden variants while retaining them in the registry', () => {
     const visible = getVisibleModelGroups().flatMap(group => group.models)
-    expect(visible).toContain('seedance-2-0-fast')
-    expect(visible).toContain('seedance-2-0-mini')
+    expect(visible).not.toContain('seedance-2-0-fast')
+    expect(visible).not.toContain('seedance-2-0-mini')
+    expect(visible).toContain('seedance-2-5')
+    expect(visible).toContain('seedance-2-0')
+    expect(isHiddenVideoModel('seedance-2-0-fast')).toBe(true)
+    expect(isHiddenVideoModel('seedance-2-0-mini')).toBe(true)
     expect(visible).not.toContain('happyhorse-1.0-t2v')
     expect(visible).not.toContain('wan2.7-t2v')
     expect(visible).not.toContain('wan2.7-i2v')
@@ -118,6 +120,10 @@ describe('model family presentation', () => {
   it('groups picker products by provider and collapses T2V/I2V/R2V', () => {
     const groups = getVisibleProviderGroups()
     expect(groups.map(group => group.provider)).toEqual(['byteplus', 'google', 'dashscope', 'kling'])
+    expect(groups.find(group => group.provider === 'byteplus')?.products.map(product => product.label)).toEqual([
+      'Seedance 2.5',
+      'Seedance 2.0',
+    ])
     expect(groups.find(group => group.provider === 'dashscope')?.products.map(product => product.label)).toEqual([
       'HappyHorse 1.1',
       'Wan 3.0',
@@ -222,7 +228,7 @@ describe('model family presentation', () => {
     }
   })
 
-  it('registers Seedance 2.5 as a ready 720p-only Seedance variant', () => {
+  it('registers Seedance 2.5 with the BytePlus resolutions 480p, 720p, and 1080p', () => {
     expect(AI_VIDEO_MODELS['seedance-2-5'].options.duration.max).toBe(30)
     expect(AI_VIDEO_MODELS['seedance-2-5'].modelId).toBe('dreamina-seedance-2-5-260628')
     expect(getVideoModelSelection('seedance-2-5')).toMatchObject({
@@ -230,9 +236,12 @@ describe('model family presentation', () => {
       version: '2.5',
       mode: 'multimodal',
     })
-    expect(getModelResolutionChoices('seedance-2-5')).toEqual(['720p'])
+    expect(getModelResolutionChoices('seedance-2-5')).toEqual(['480p', '720p', '1080p'])
+    expect(getModelResolutionDefault('seedance-2-5')).toBe('480p')
     expect(resolveModelResolution('seedance-2-5', '720P')).toBe('720p')
-    expect(resolveModelResolution('seedance-2-5', '1080p')).toBeNull()
+    expect(resolveModelResolution('seedance-2-5', '1080p')).toBe('1080p')
+    expect(resolveModelResolution('seedance-2-5', '480p')).toBe('480p')
+    expect(resolveModelResolution('seedance-2-5', '4k')).toBeNull()
     expect(isSeedance2('seedance-2-5')).toBe(true)
     expect(isModelReadyForSubmission('seedance-2-5')).toBe(true)
     expect(getVisibleModelGroups().flatMap(group => group.models)).toContain('seedance-2-5')
@@ -286,7 +295,7 @@ describe('Kling registry entries (ENG-205)', () => {
     expect(AI_VIDEO_MODELS['seedance-2-0'].options.resolution.choices).toEqual(['720p', '1080p', '4k'])
     expect(AI_VIDEO_MODELS['seedance-2-0-fast'].options.resolution.choices).toEqual(['720p'])
     expect(AI_VIDEO_MODELS['seedance-2-0-mini'].options.resolution.choices).toEqual(['720p'])
-    expect(AI_VIDEO_MODELS['seedance-2-5'].options.resolution.choices).toEqual(['720p'])
+    expect(AI_VIDEO_MODELS['seedance-2-5'].options.resolution.choices).toEqual(['480p', '720p', '1080p'])
     expect(resolveModelResolution('seedance-2-0', '4K')).toBe('4k')
     expect(resolveModelResolution('seedance-2-0-mini', '4k')).toBeNull()
     expect(resolveModelResolution('kling-3-0-turbo', '4k')).toBeNull()
@@ -329,10 +338,8 @@ describe('Kling registry entries (ENG-205)', () => {
     // The whole visible set, exactly — so no OTHER hidden model (seedance-1-5,
     // happyhorse-1.0-*) rode along on this un-hide.
     expect(visible).toEqual([
-      'seedance-2-0',
-      'seedance-2-0-fast',
-      'seedance-2-0-mini',
       'seedance-2-5',
+      'seedance-2-0',
       'gemini-omni-flash',
       'happyhorse-1.1-t2v',
       'happyhorse-1.1-i2v',
@@ -433,7 +440,7 @@ describe('registry-derived bounds match the pre-refactor route behaviour (ENG-20
     ['seedance-2-0',       { min: 4, max: 15, resDefault: '720p', audio: true }],
     ['seedance-2-0-fast',  { min: 4, max: 15, resDefault: '720p', audio: true }],
     ['seedance-2-0-mini',  { min: 4, max: 15, resDefault: '720p', audio: true }],
-    ['seedance-2-5',       { min: 4, max: 30, resDefault: '720p', audio: true }],
+    ['seedance-2-5',       { min: 4, max: 30, resDefault: '480p', audio: true }],
     ['gemini-omni-flash',  { min: 10, max: 10, resDefault: '720p', audio: undefined }],
     ['happyhorse-1.0-t2v', { min: 2, max: 15, resDefault: '720P', audio: undefined }],
     ['happyhorse-1.0-i2v', { min: 2, max: 15, resDefault: '720P', audio: undefined }],

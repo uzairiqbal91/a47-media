@@ -6,7 +6,7 @@
  * Rendered by SettingsRouteContent for /dashboard/settings when the flag is on.
  *
  * Same sections and URL contract as SettingsForm (`?tab=profile|security|credits|usage`, `billing` →
- * credits), plus Preferences (new). Left: Settings nav (aria-current); phone: a scrolling row. Right: the
+ * credits), plus Preferences (new) and API & MCP (`?tab=api`, ApiKeysTab, Fish 30 Sep). Left: Settings nav (aria-current); phone: a scrolling row. Right: the
  * section title + line, then the tab. Profile, Security and Usage keep their own components (they take
  * the A47 tokens from this wrapper); Plan & credits uses BillingTab's new look (S4–S6).
  */
@@ -14,7 +14,7 @@
 import { useEffect } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import type { User } from '@supabase/supabase-js'
-import { ChartNoAxesColumnIncreasing, CreditCard, LockKeyhole, SlidersHorizontal, UserRound, type LucideIcon } from 'lucide-react'
+import { ChartNoAxesColumnIncreasing, CreditCard, KeyRound, LockKeyhole, SlidersHorizontal, UserRound, type LucideIcon } from 'lucide-react'
 import type { Publisher } from '@/types/database'
 import { cn } from '@/lib/utils'
 import { ProfileTab } from './ProfileTab'
@@ -22,8 +22,9 @@ import { AccountSecurityTab } from './AccountSecurityTab'
 import { BillingTab } from './BillingTab'
 import { UsageTab } from './UsageTab'
 import { PreferencesTab } from './PreferencesTab'
+import { ApiKeysTab } from './ApiKeysTab'
 
-type Section = 'profile' | 'security' | 'preferences' | 'credits' | 'usage'
+type Section = 'profile' | 'security' | 'preferences' | 'credits' | 'usage' | 'api'
 
 const SECTIONS: ReadonlyArray<{ value: Section; label: string; description: string; icon: LucideIcon }> = [
   { value: 'profile', label: 'Profile', description: 'How you appear in A47.', icon: UserRound },
@@ -31,6 +32,7 @@ const SECTIONS: ReadonlyArray<{ value: Section; label: string; description: stri
   { value: 'preferences', label: 'Preferences', description: 'Choose how A47 works for you.', icon: SlidersHorizontal },
   { value: 'credits', label: 'Plan & credits', description: 'Your balance, packs and where credits go.', icon: CreditCard },
   { value: 'usage', label: 'Usage', description: 'Every credit in and out.', icon: ChartNoAxesColumnIncreasing },
+  { value: 'api', label: 'API & MCP', description: 'Use A47 from Claude, Cursor or Codex.', icon: KeyRound },
 ]
 
 function resolveSection(tab: string | null): Section {
@@ -91,6 +93,7 @@ export function NewDirectionSettingsPage({ user, publisher, hasPassword, preferr
             {section === 'preferences' && <PreferencesTab initialMode={preferredMode} />}
             {section === 'credits' && <BillingTab appearance="new-direction" />}
             {section === 'usage' && <UsageTab />}
+            {section === 'api' && <ApiKeysTab />}
           </section>
         </div>
       </div>

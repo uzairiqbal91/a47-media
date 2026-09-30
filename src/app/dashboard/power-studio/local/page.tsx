@@ -5,11 +5,16 @@ export const metadata = {
   title: 'Power Studio (local) | A47 Media Workbench',
 }
 
-export default function PowerStudioLocalPage() {
+export default async function PowerStudioLocalPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ template?: string }>
+}) {
+  const { template } = await searchParams
   return (
     <div className="flex h-full min-h-[36rem] flex-col">
       <CreationModeNav />
-      <PowerStudioWorkspace />
+      <PowerStudioWorkspace seedTemplate={template === 'ugc_ad' ? 'ugc_ad' : null} />
     </div>
   )
 }

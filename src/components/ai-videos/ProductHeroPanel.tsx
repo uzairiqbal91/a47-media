@@ -60,7 +60,7 @@ export function ProductHeroPanel() {
   }
 
   return (
-    <section aria-label="Product link" className="space-y-3 border-b border-border px-4 py-4">
+    <section id="product-hero" aria-label="Product link" className="scroll-mt-24 space-y-3 border-b border-border px-4 py-4">
       <div>
         <h3 className="text-sm font-medium text-foreground">Product link</h3>
         <p className="mt-0.5 text-xs text-muted-foreground">One product page. The shot plan is free.</p>

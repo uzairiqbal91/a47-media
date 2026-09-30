@@ -12,6 +12,7 @@ import {
 } from '@/lib/api/v1/machine-auth'
 import { createServiceClient } from '@/lib/supabase/server'
 import type { WorkspaceActorResult } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 
 export { forbiddenResponse, notFoundResponse, serverErrorResponse, unauthorizedResponse }
 
@@ -70,6 +71,17 @@ export async function openV1Actor(
     log(500)
     return { ok: false, response: serverErrorResponse() }
   }
+}
+
+/**
+ * ENG-925 — an external (allowlisted, non-staff) `X-Actor-Id` may approve or reject, nothing else.
+ * Call on every side-effecting Bearer route that is not a review decision.
+ */
+export async function refuseExternalV1Actor(opened: OpenedActor): Promise<NextResponse | null> {
+  const denial = await forbidIfExternal(opened.supabase, opened.actorId)
+  if (!denial) return null
+  opened.log(403)
+  return denial
 }
 
 export function jsonOut<T>(schema: ZodType<T>, data: T, status = 200): NextResponse {

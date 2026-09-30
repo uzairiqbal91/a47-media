@@ -13,13 +13,13 @@ describe('normalizeVideoSubmission', () => {
   it('normalizes Seedance prompt-only requests and resolution casing', () => {
     expect(normalize({
       prompt: 'A quiet tracking shot',
-      model: 'seedance-2-0-mini',
+      model: 'seedance-2-0',
       options: { duration: 5, resolution: '720P', ratio: '9:16', quantity: 1 },
     })).toEqual({
       ok: true,
       value: expect.objectContaining({
         prompt: 'A quiet tracking shot',
-        model: 'seedance-2-0-mini',
+        model: 'seedance-2-0',
         provider: 'byteplus',
         duration: 5,
         resolution: '720p',
@@ -34,7 +34,7 @@ describe('normalizeVideoSubmission', () => {
     })
   })
 
-  it('forces a Seedance 2.5 preview to one 480p draft at the preview hold', () => {
+  it('forces a Seedance 2.5 preview to 480p draft pricing but keeps requested quantity', () => {
     const result = normalizeVideoSubmission({
       prompt: 'A bottle on a bathroom shelf',
       model: 'seedance-2-5',
@@ -43,10 +43,40 @@ describe('normalizeVideoSubmission', () => {
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.value.resolution).toBe('480p')
-    expect(result.value.quantity).toBe(1)
+    expect(result.value.quantity).toBe(2)
     expect(result.value.seedanceDraftRole).toBe('preview')
     expect(result.value.perVideoCost).toBe(calculateSeedance25ReservationCredits(5, 'without-reference-video', 0, '480p'))
+    expect(result.value.totalCost).toBe(result.value.perVideoCost * 2)
     expect(result.value.providerOptions).not.toHaveProperty('draft')
+  })
+
+  it('prices a finished Seedance 2.5 clip at the chosen resolution and does not mark it as a draft', () => {
+    for (const resolution of ['480p', '720p', '1080p'] as const) {
+      const result = normalize({
+        prompt: 'A bottle on a bathroom shelf',
+        model: 'seedance-2-5',
+        options: { duration: 5, resolution, quantity: 1, ratio: '9:16' },
+      })
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(result.value.resolution).toBe(resolution)
+      expect(result.value.seedanceDraftRole).toBeUndefined()
+      expect(result.value.perVideoCost).toBe(
+        calculateSeedance25ReservationCredits(5, 'without-reference-video', 0, resolution),
+      )
+    }
+  })
+
+  it('defaults Seedance 2.5 draft preview quantity to 1 when omitted', () => {
+    const result = normalizeVideoSubmission({
+      prompt: 'A bottle on a bathroom shelf',
+      model: 'seedance-2-5',
+      options: { duration: 5, resolution: '720p', ratio: '9:16' },
+    }, { pricingMode: 'manual', seedanceDraftPreview: true })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value.quantity).toBe(1)
+    expect(result.value.resolution).toBe('480p')
   })
 
   it('normalizes Seedance references and keeps runtime metadata out of stored options', () => {
@@ -72,7 +102,7 @@ describe('normalizeVideoSubmission', () => {
     }
   })
 
-  it.each(['seedance-2-0', 'seedance-2-0-fast', 'seedance-2-0-mini'] as const)('keeps the full reference-video hold for Manual and Auto %s despite a two-second claim', model => {
+  it.each(['seedance-2-0'] as const)('keeps the full reference-video hold for Manual and Auto %s despite a two-second claim', model => {
     const draft = {
       prompt: 'Animate the source clip',
       model,
@@ -102,10 +132,35 @@ describe('normalizeVideoSubmission', () => {
 
     expect(result).toMatchObject({ ok: true })
     if (result.ok) {
+      expect(result.value.resolution).toBe('480p')
       expect(result.value.perVideoCost).toBe(
-        calculateSeedance25ReservationCredits(5, 'with-reference-video', referenceSeconds),
+        calculateSeedance25ReservationCredits(5, 'with-reference-video', referenceSeconds, '480p'),
       )
     }
+  })
+
+  it('accepts a 4–30s clip when the task is extend and forces adaptive', () => {
+    const result = normalize({
+      prompt: 'What happens next',
+      model: 'seedance-2-5',
+      options: {
+        duration: 5,
+        resolution: '720p',
+        ratio: '9:16',
+        omniReferenceTaskType: 'extend',
+        references: [{ type: 'video', role: 'reference_video', url: OWN('clip.mp4'), durationSec: 12 }],
+      },
+    })
+    expect(result).toMatchObject({ ok: true })
+    if (!result.ok) return
+    expect(result.value.providerOptions).toMatchObject({
+      ratio: 'adaptive',
+      duration: 5,
+      omni_reference_task_type: 'extend',
+    })
+    expect(result.value.perVideoCost).toBe(
+      calculateSeedance25ReservationCredits(5, 'with-reference-video', 12, '720p'),
+    )
   })
 
   it('keeps Seedance 2.5 output duration up to 30s and still clamps 2.0 at 15s', () => {
@@ -185,8 +240,8 @@ describe('normalizeVideoSubmission', () => {
     expect(normalize({ prompt: 'A scene', model: 'wan3.0-i2v', options: {} })).toEqual({
       ok: false, code: 'invalid_media', message: 'An image is required for Image-to-Video',
     })
-    expect(normalize({ prompt: 'A scene', model: 'seedance-2-0-mini', options: { resolution: '1080p' } })).toEqual({
-      ok: false, code: 'invalid_resolution', message: 'Resolution must be one of: 720p',
+    expect(normalize({ prompt: 'A scene', model: 'seedance-2-5', options: { resolution: '4k' } })).toEqual({
+      ok: false, code: 'invalid_resolution', message: 'Resolution must be one of: 480p, 720p, 1080p',
     })
   })
 
@@ -219,7 +274,7 @@ describe('normalizeVideoSubmission', () => {
   })
 
   it('clamps quantity with the model-specific maximum', () => {
-    expect(normalize({ prompt: 'A scene', model: 'seedance-2-0-mini', options: { quantity: 99 } }))
+    expect(normalize({ prompt: 'A scene', model: 'seedance-2-0', options: { quantity: 99 } }))
       .toMatchObject({ ok: true, value: { quantity: 2 } })
   })
 })

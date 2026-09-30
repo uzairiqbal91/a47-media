@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { getWordPressCredentials } from '@/lib/social/wordpress/wordpress-connection-store'
 import { publishToWordPress, type WordPressFeaturedImage } from '@/lib/social/wordpress/wordpress-client'
 import { extractWordPressContent, extractWordPressImageUrl } from '@/lib/social/wordpress/wordpress-content'
@@ -131,6 +132,12 @@ export async function executeWordPressPublish(
     // Authorize the actor against the workspace and enforce the onboarding gate.
     const actor = await resolveWorkspaceActor(workspaceId, actorUserId, service, { requireOnboarded: true })
     if (!actor.ok) return workspaceActorErrorResponse(actor)
+
+    // ENG-925 — refuse an external (review-only) user, or anyone whose access cannot be checked (503),
+    // BEFORE anything below: the claim check is a paid model call, and beginPublishing and the
+    // try_claim_post_upload row are writes. Nothing may be claimed for a caller who is then refused.
+    const capabilityDenial = await forbidIfExternal(service, actorUserId)
+    if (capabilityDenial) return capabilityDenial
 
     // Load the workspace's WordPress connection (decrypted, server-only).
     const creds = await getWordPressCredentials(workspaceId)

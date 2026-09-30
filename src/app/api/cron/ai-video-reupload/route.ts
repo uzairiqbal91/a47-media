@@ -111,7 +111,7 @@ export async function GET(request: NextRequest) {
 
   const { data: rows } = await serviceClient
     .from('ai_video_generations')
-    .select('id, publisher_id, provider_video_url, credit_cost, completed_at, client_workspace_id, options')
+    .select('id, publisher_id, provider_video_url, credit_cost, completed_at, client_workspace_id, options, account_index')
     .eq('reupload_status', 'pending')
     .order('completed_at', { ascending: true })
     .limit(BATCH_SIZE)
@@ -218,7 +218,7 @@ export async function GET(request: NextRequest) {
         }
         processed++
       }
-      await releaseVirtualPortraits(serviceClient, row.publisher_id, row.id, row.options)
+      await releaseVirtualPortraits(serviceClient, row.publisher_id, row.id, row.options, row.account_index ?? 0)
         .catch(err => console.error('[reupload] virtual portrait release failed:', row.id, err instanceof Error ? err.message : err))
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'
@@ -323,13 +323,13 @@ export async function GET(request: NextRequest) {
 
   const { data: heldPortraits } = await serviceClient
     .from('ai_video_generations')
-    .select('id, publisher_id, options')
+    .select('id, publisher_id, options, account_index')
     .eq('status', 'completed')
     .eq('reupload_status', 'completed')
     .contains('options', { virtualPortraitRelease: 'pending' })
     .limit(5)
   for (const held of heldPortraits ?? []) {
-    await releaseVirtualPortraits(serviceClient, held.publisher_id, held.id, held.options)
+    await releaseVirtualPortraits(serviceClient, held.publisher_id, held.id, held.options, held.account_index ?? 0)
       .catch(err => console.error('[reupload] virtual portrait release failed:', held.id, err instanceof Error ? err.message : err))
   }
 

@@ -101,12 +101,16 @@ import {
 import { isNamedPersonSlideAsset, type CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 import { composeHtmlFallbackSlide, loadHtmlCarouselContext, type CarouselContentStageRecord } from '@/lib/content/render-html-carousel'
 import { referencePrewarmTimings } from '@/lib/content/carousel-reference-prewarm'
+import { carouselCopyFingerprint } from '@/lib/content/carousel-no-photo-slides'
 import { pictureFailureRecord } from '@/lib/ai/image-failure-class'
 import { brandLogoOverlay } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { serializeCarouselSemanticAssignments } from '@/lib/content/carousel-semantic-assignment'
 import {
+  NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE,
+  NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE,
   NO_REAL_PHOTO_TEXT_ONLY_CODE,
+  noRealPhotoArtworkNote,
   noRealPhotoTextOnlyNote,
   paintedSlideReviewNote,
   withTextOnlyNote,
@@ -137,14 +141,17 @@ import {
   approvedPhotoBytes,
   checkPhotoWindow,
   compositeApprovedPhoto,
+  compositePhotoIntoSpot,
   describePhotoSpotReferences,
   hardCompositeApprovedPhoto,
   isCutoutTreatment,
+  isRetryablePhotoWindowReason,
   otherPhotoWindowKey,
   photoArtworkPromptRules,
   PHOTO_REDRAW_PROMPT_RULES,
   PHOTO_WINDOW_CODES,
   PHOTO_WINDOW_SUMMARY_CODES,
+  photoSpotPromptRules,
   photoWindowAttemptRecord,
   photoWindowFit,
   photoWindowPrewarm,
@@ -152,6 +159,7 @@ import {
   photoWindowReach,
   photoWindowReasonCodes,
   photoWindowTreatment,
+  photoWindowUnpreparedReason,
   planPhotoSlides,
   planStructuredPhotoSlides,
   preparePhotoWindow,
@@ -245,6 +253,13 @@ export const PHOTO_WINDOW_CONTENT_USAGE_TAG = 'carousel.photo-window-content'
 export const PHOTO_WINDOW_HEIGHT_REPAINT_USAGE_TAG = 'carousel.photo-window-height-repaint'
 /** ENG-891 — the most the deck waits for its window slides' STYLE references to be described (usually prewarmed). */
 const PHOTO_WINDOW_DESCRIBE_TIMEOUT_MS = 25_000
+/**
+ * ENG-916 — the one retry of a window reference that was not ready (prod 30 Sep: the references
+ * prewarm took 101 s for six, and the 25 s wait above ran out on 4 of 8 window slides). Bounded, and
+ * taken out of the slide's own budget; never started with less than the painter's floor left after it.
+ */
+const PHOTO_WINDOW_RETRY_TIMEOUT_MS = 15_000
+const PHOTO_WINDOW_RETRY_MIN_MS = 3_000
 /** ENG-889 — one media probe (reference or paint); Gemini Flash reads a 768 px JPEG in a few seconds. */
 const STYLE_MEDIA_PROBE_TIMEOUT_MS = 15_000
 const STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS = 5_000
@@ -458,7 +473,8 @@ export function paintedTextReasonCodes(geometry: PaintedTextGeometry): string[] 
 // ENG-761 — `illustrations_by_request` is informational, lifted so the panel says WHY there is no photo.
 // ENG-856 — so is `no_real_photo_text_only`: the operator said no illustrations and no photo passed.
 // ENG-891 — and `photo_desk_no_photo_artwork`: no photo passed the desk, the set's picture is artwork.
-const CONTENT_ASSET_REVIEW_CODES = new Set(['generated_figure_refused', 'generated_figure_redrawn', 'generated_figure_redraw_failed', 'generated_incidental_figure_kept', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE, PHOTO_DESK_NO_PHOTO_ARTWORK])
+// ENG-917 — and the two that say a "no illustrations" slide was painted as artwork anyway, and why.
+const CONTENT_ASSET_REVIEW_CODES = new Set(['generated_figure_refused', 'generated_figure_redrawn', 'generated_figure_redraw_failed', 'generated_incidental_figure_kept', 'generated_figure_check_unavailable', 'content_picture_out_of_time', 'illustrations_by_request', NO_REAL_PHOTO_TEXT_ONLY_CODE, PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE])
 /**
  * ENG-891 — thrown inside a slide's paint to send it to the template: its real photo has no window
  * to go in (or the window failed), and a real photo is never repainted. The catch places it untouched.
@@ -727,6 +743,49 @@ export async function materializeResolvedContentReferences(params: {
   }))
 }
 
+/** ENG-917 — the render a slide repaint keeps its other slides from. */
+interface RepaintSource {
+  variantId: string
+  positions: Set<number>
+  imageUrls: string[]
+  slides: Array<Record<string, unknown> & { position: number }>
+  layoutMetrics: Array<{ position: number; backgroundUrl: string }>
+}
+
+/**
+ * ENG-917 — the source of a slide repaint: a completed AI render of THIS run in THIS workspace, with
+ * every slide present (a kept slide must have its image), and positions that are its own.
+ */
+export async function loadRepaintSource(
+  client: SupabaseClient,
+  input: { runId: string; workspaceId: string | null; sourceVariantId: string; positions: readonly number[] },
+): Promise<{ ok: true; source: RepaintSource } | { ok: false; error: string }> {
+  if (!input.workspaceId) return { ok: false, error: 'Workspace is required' }
+  const { data, error } = await client.from('content_render_variants')
+    .select('id,image_urls,render_metadata')
+    .eq('id', input.sourceVariantId)
+    .eq('run_id', input.runId)
+    .eq('client_workspace_id', input.workspaceId)
+    .eq('method', 'ai_reference')
+    .in('status', ['pass', 'needs_review'])
+    .maybeSingle()
+  if (error) return { ok: false, error: `Could not read the carousel render: ${error.message}` }
+  const row = data as { id: string; image_urls?: unknown; render_metadata?: unknown } | null
+  if (!row) return { ok: false, error: `Variant ${input.sourceVariantId} is not a completed AI render of this carousel.` }
+  const imageUrls = Array.isArray(row.image_urls) ? row.image_urls.map((url) => (typeof url === 'string' ? url : '')) : []
+  if (imageUrls.length === 0 || imageUrls.some((url) => !url)) return { ok: false, error: 'That render is missing a slide, so its other slides cannot be kept as they are.' }
+  const positions = new Set(input.positions)
+  if (positions.size === 0 || [...positions].some((position) => !Number.isInteger(position) || position < 1 || position > imageUrls.length)) {
+    return { ok: false, error: `Slides must be between 1 and ${imageUrls.length}.` }
+  }
+  const metadata = (row.render_metadata && typeof row.render_metadata === 'object' ? row.render_metadata : {}) as Record<string, unknown>
+  const slides = (Array.isArray(metadata.slides) ? metadata.slides : [])
+    .filter((entry): entry is Record<string, unknown> & { position: number } => Boolean(entry) && typeof (entry as { position?: unknown }).position === 'number')
+  const layoutMetrics = (Array.isArray(metadata.layout_metrics) ? metadata.layout_metrics : [])
+    .filter((entry): entry is { position: number; backgroundUrl: string } => typeof (entry as { position?: unknown })?.position === 'number' && typeof (entry as { backgroundUrl?: unknown })?.backgroundUrl === 'string')
+  return { ok: true, source: { variantId: row.id, positions, imageUrls, slides, layoutMetrics } }
+}
+
 export interface RenderAiReferenceCarouselResult {
   ok: boolean
   skipped?: boolean
@@ -753,9 +812,36 @@ export async function renderAiReferenceCarouselForRun(params: {
   deadlineAt?: number
   /** ENG-889 — paint the cover first as slides 2..n's DECK ANCHOR. Absent: `CAROUSEL_DECK_ANCHOR_ENABLED`. */
   deckAnchor?: boolean
+  /**
+   * ENG-917 — the run has no operator in chat (automation, the morning editorial): on a "no
+   * illustrations" deck, a slide no real photo passed for is painted as artwork, with a review note
+   * naming it, instead of shipping text-only for a question nobody can answer.
+   */
+  unattended?: boolean
+  /**
+   * ENG-917 — repaint ONLY these slides of an existing render: every other slide keeps that render's
+   * image and record, untouched, in a new variant. With `artwork`, the named slides are painted as
+   * artwork in the set's look (the operator's choice in chat overrides "no illustrations" for them).
+   */
+  repaint?: { sourceVariantId: string; positions: readonly number[]; artwork: boolean }
 }): Promise<RenderAiReferenceCarouselResult> {
   const contextStartedAt = Date.now()
   const referenceMode = params.referenceMode ?? DEFAULT_CAROUSEL_AI_REFERENCE_MODE
+  const noPhotoArtwork = params.repaint?.artwork
+    ? { by: 'operator' as const, positions: params.repaint.positions }
+    : params.unattended ? { by: 'unattended' as const } : undefined
+  // ENG-917 — the render the repaint keeps its other slides from, checked before anything is spent.
+  let repaintSource: RepaintSource | undefined
+  if (params.repaint) {
+    const loaded = await loadRepaintSource(params.serviceClient, {
+      runId: params.runId,
+      workspaceId: params.expectedWorkspaceId ?? null,
+      sourceVariantId: params.repaint.sourceVariantId,
+      positions: params.repaint.positions,
+    })
+    if (!loaded.ok) return { ok: false, rendered: 0, total: 0, imageUrls: [], error: loaded.error }
+    repaintSource = loaded.source
+  }
   const context = await loadHtmlCarouselContext(
     params.runId,
     params.serviceClient,
@@ -777,6 +863,9 @@ export async function renderAiReferenceCarouselForRun(params: {
       // ENG-891 — a slide that needs a real image is painted with a photo window (raw mode), its photo
       // chosen by the desk: every picture slide of a photo ask, and any slide whose reference shows one.
       photoDesk: referenceMode === 'raw',
+      ...(noPhotoArtwork ? { noPhotoArtwork } : {}),
+      // ENG-917 (review round 1) — a repaint searches and pictures only the slides it paints.
+      ...(params.repaint ? { repaintOnly: params.repaint.positions } : {}),
     },
   )
   // ENG-722 — what the context load cost, on the record beside the painter's window.
@@ -800,6 +889,13 @@ export async function renderAiReferenceCarouselForRun(params: {
   const promptVersion = referenceMode === 'raw'
     ? CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION
     : CAROUSEL_AI_REFERENCE_PROMPT_VERSION
+  // ENG-917 — a repaint paints only its named slides; the rest are the source render's, as they were.
+  const repaintIndexes = repaintSource
+    ? context.input.slides.flatMap((slide, index) => (repaintSource!.positions.has(slide.position) ? [index] : []))
+    : undefined
+  if (repaintSource && (repaintSource.imageUrls.length !== context.input.slides.length || repaintIndexes!.length !== repaintSource.positions.size)) {
+    return { ok: false, rendered: 0, total: context.input.slides.length, imageUrls: [], error: 'The carousel changed since that render: its slides no longer line up, so no slide was repainted.' }
+  }
   const variant = await createCarouselRenderVariant({
     client: params.serviceClient,
     contentOutputId: context.input.contentOutputId,
@@ -812,7 +908,7 @@ export async function renderAiReferenceCarouselForRun(params: {
   const paintProgress = createPaintProgressReporter({
     client: params.serviceClient,
     variantId: variant.id,
-    total: context.input.slides.length,
+    total: repaintIndexes?.length ?? context.input.slides.length,
   })
   // ENG-806 — the render's own clock: `content_render_variants.updated_at` keeps moving after the
   // render (selection, edits), so it cannot say how long the render took.
@@ -835,11 +931,25 @@ export async function renderAiReferenceCarouselForRun(params: {
   }
   const urls = new Array<string>(context.input.slides.length).fill('')
   const slideMetadata = new Array<Record<string, unknown>>(context.input.slides.length)
+  // ENG-917 — the kept slides: the source render's image and record, marked as kept.
+  const keptLayoutMetrics: Array<{ position: number; backgroundUrl: string }> = []
+  if (repaintSource) {
+    context.input.slides.forEach((slide, index) => {
+      if (repaintSource!.positions.has(slide.position)) return
+      urls[index] = repaintSource!.imageUrls[index]
+      const record = repaintSource!.slides.find((entry) => entry.position === slide.position)
+      slideMetadata[index] = { ...(record ?? { position: slide.position, status: 'needs_review', reason_codes: [] }), kept_from_variant: repaintSource!.variantId }
+      const metric = repaintSource!.layoutMetrics.find((entry) => entry.position === slide.position)
+      if (metric) keptLayoutMetrics.push(metric)
+    })
+  }
   const models = new Set<string>()
+  // ENG-917 — a kept slide still names the model that painted it.
+  for (const record of slideMetadata) if (typeof record?.model === 'string') models.add(record.model)
   // ENG-615 — clean text-free backgrounds for the slides that fell back to the template, so the
   // Canva export layers editable text on these instead of OCR-reconstructing one from a composite
   // that already has the text baked in. Read off `render_metadata.layout_metrics[position].backgroundUrl`.
-  const fallbackLayoutMetrics: Array<{ position: number; backgroundUrl: string }> = []
+  const fallbackLayoutMetrics: Array<{ position: number; backgroundUrl: string }> = [...keptLayoutMetrics]
   let manifests: CarouselReferenceManifest[] = []
   const requestedModel = params.imageModel ?? (
     referenceMode === 'raw'
@@ -937,7 +1047,9 @@ export async function renderAiReferenceCarouselForRun(params: {
           modes: photoPlans.map((plan, index) => ({ position: context.input.slides[index].position, mode: plan.mode, reason: plan.reason })),
         }
       }
-    } else if (context.photoDesk) {
+    } else if (context.photoDesk || (repaintSource && referenceMode === 'raw')) {
+      // ENG-917 — a repaint of artwork slides ran no photo desk (nothing to search), but its slides
+      // are still planned: an artwork slide paints with the artwork rules.
       setupStage = 'photo_windows'
       const requirements = context.subjectRequirements.map((requirement) => ({ position: requirement.position, kind: requirement.kind }))
       const firstPlans = planPhotoSlides({ input: context.input, manifests, analyses: context.imageMatch.analyses, requirements, cutoutDeck: false, photoAsk })
@@ -957,6 +1069,8 @@ export async function renderAiReferenceCarouselForRun(params: {
       }
       photoPlans.forEach((plan, index) => {
         if (plan.mode !== 'window') return
+        // ENG-917 — a kept slide is not painted: its window is not prepared.
+        if (repaintIndexes && !repaintIndexes.includes(index)) return
         firstWindows.set(index, preparePhotoWindow({
           slidePosition: context.input.slides[index].position,
           manifest: manifests[index],
@@ -970,7 +1084,7 @@ export async function renderAiReferenceCarouselForRun(params: {
     }
     setupStage = 'render_slides'
     providerWindowMs = carouselAiProviderWindowMs({ deadlineAt: params.deadlineAt })
-    const plan = carouselAiSlidePlan(context.input.slides.length, requestedModel, { windowMs: providerWindowMs })
+    const plan = carouselAiSlidePlan(repaintIndexes?.length ?? context.input.slides.length, requestedModel, { windowMs: providerWindowMs })
     slidePlan = plan
     // Out of time before a single slide is painted: a FAILED variant that says so, not a deck of
     // template slides that reads as complete and gets selected.
@@ -1097,7 +1211,8 @@ export async function renderAiReferenceCarouselForRun(params: {
     // the cover paints first to become slides 2..n's DECK ANCHOR.
     deckConstants = referenceMode === 'raw' ? buildCarouselDeckConstants(context.input) : undefined
     const anchorPlan = carouselDeckAnchorPlan({
-      enabled: params.deckAnchor,
+      // ENG-917 — a repaint of named slides paints no cover to anchor on: the kept slides stand as they are.
+      enabled: repaintSource ? false : params.deckAnchor,
       referenceMode,
       slideCount: context.input.slides.length,
       slideBudgetMs: plan.budgetMs,
@@ -1211,6 +1326,34 @@ export async function renderAiReferenceCarouselForRun(params: {
      * Each read comes out of the slide's own budget. An unreadable probe flags nothing: "could not
      * check" is not "no picture" — the made-picture record says it went unread.
      */
+    /**
+     * ENG-916 — one more read of a window slide's STYLE reference, made by the slide itself (never the
+     * shared preparation that already failed, as #1260's shared-drop retry), shared by every slide the
+     * reference is routed to, then that slide's pre-keyed window. Never a loop.
+     */
+    const windowReferenceRetries = new Map<string, Promise<DescribedStyleReference | undefined>>()
+    const retryPhotoWindow = async (index: number, photoPlan: PhotoSlidePlan, timeoutMs: number): Promise<{ prepared: PreparedPhotoWindow | null; reference: DescribedStyleReference | undefined }> => {
+      const styleUrl = photoPlan.styleUrl
+      if (!styleUrl) return { prepared: null, reference: undefined }
+      let pending = windowReferenceRetries.get(styleUrl)
+      if (!pending) {
+        pending = describePhotoSpotReferences({ urls: [styleUrl], timeoutMs })
+          .then((described) => described.get(styleUrl))
+          .catch(() => undefined)
+        windowReferenceRetries.set(styleUrl, pending)
+      }
+      const reference = await pending
+      if (!reference?.image || reference.faceScanFailed) return { prepared: null, reference }
+      photoReferences.set(styleUrl, reference)
+      const prepared = await preparePhotoWindow({
+        slidePosition: context.input.slides[index].position,
+        manifest: manifests[index],
+        plan: photoPlan,
+        reference,
+      }).catch(() => null)
+      if (prepared) preparedWindows.push(prepared)
+      return { prepared, reference }
+    }
     const referenceMedia = new Map<string, Promise<CarouselSlideMediaProbe>>()
     const probeReference = (url: string): Promise<CarouselSlideMediaProbe> => {
       let pending = referenceMedia.get(url)
@@ -1294,16 +1437,61 @@ export async function renderAiReferenceCarouselForRun(params: {
       // ENG-891 — this slide's photo mode. A window slide paints against its pre-keyed STYLE with no
       // CONTENT (so the photo cannot be redrawn); an artwork slide never carries the photo either.
       const photoPlan = photoPlans?.[index]
-      const firstWindow = photoPlan?.mode === 'window' ? await firstWindows.get(index) ?? null : null
-      const approvedPhoto = firstWindow ? approvedPhotoBytes(slide) : null
+      let firstWindow = photoPlan?.mode === 'window' ? await firstWindows.get(index) ?? null : null
+      const approvedPhoto = photoPlan?.mode === 'window' ? approvedPhotoBytes(slide) : null
+      // ENG-916 — a window slide whose pre-keyed reference is not ready: which condition fired, on the
+      // record, and ONE retry of the reference when that can cure it and the slide's budget allows.
+      let windowPreparation: Record<string, unknown> | null = null
+      let windowRetryMs = 0
+      if (photoPlan?.mode === 'window' && (!firstWindow || !approvedPhoto)) {
+        const reason = photoWindowUnpreparedReason({
+          plan: photoPlan,
+          reference: photoPlan.styleUrl ? photoReferences.get(photoPlan.styleUrl) : undefined,
+          prepared: Boolean(firstWindow),
+          photo: Boolean(approvedPhoto),
+        })
+        windowPreparation = { unprepared_reason: reason }
+        if (isRetryablePhotoWindowReason(reason)) {
+          const retryBudgetMs = Math.min(
+            PHOTO_WINDOW_RETRY_TIMEOUT_MS,
+            carouselAiSlideBudgetMs({ planBudgetMs: plan.budgetMs, deadlineAt: params.deadlineAt }) - MIN_LADDER_RUNG_MS - WORD_CHECK_MIN_TIMEOUT_MS,
+          )
+          if (retryBudgetMs < PHOTO_WINDOW_RETRY_MIN_MS) {
+            windowPreparation = { ...windowPreparation, retry: 'skipped_no_time' }
+          } else {
+            const retryStartedAt = Date.now()
+            const retried = await retryPhotoWindow(index, photoPlan, retryBudgetMs)
+            windowRetryMs = Date.now() - retryStartedAt
+            firstWindow = retried.prepared
+            windowPreparation = retried.prepared
+              ? { ...windowPreparation, retry: 'prepared', retry_ms: windowRetryMs }
+              : {
+                  ...windowPreparation,
+                  retry: 'failed',
+                  retry_ms: windowRetryMs,
+                  retry_reason: photoWindowUnpreparedReason({ plan: photoPlan, reference: retried.reference, prepared: false, photo: Boolean(approvedPhoto) }),
+                }
+          }
+        }
+      }
       const windowPlan = firstWindow && approvedPhoto && photoPlan?.spots?.length ? { window: firstWindow, photo: approvedPhoto, spots: photoPlan.spots } : null
       // ENG-891 (staging run 51373c39) — the type sizes of the STYLE reference this window slide is painted
       // from: the prompt's TYPE SIZE line states them; the height repaint's line only refers to them.
       const windowTypeSizes = windowPlan ? referenceTypeSizes(context.input.styleProfile, photoPlan?.stylePosition) : undefined
       const withAnchor = (base: CarouselReferenceManifest) => (index > 0 && anchorUrl ? withDeckAnchor(base, anchorUrl) : base)
+      // ENG-891 — a window slide whose pre-keyed reference could not be prepared: a DESK photo is
+      // redrawn in the set's medium. ENG-916 — a photo that must stay real (or a named person's) is no
+      // longer sent to the plain template: the slide is painted in the set's look with its photo spot
+      // left plain, and the untouched photo is pasted over the spot (`spotPlan`).
+      const windowUnprepared = photoPlan?.mode === 'window' && !windowPlan
+      const keepRealPhoto = photoPlan?.keepReal === true || photoPlan?.namedPersonWithPeople === true
+        || photoPlan?.shareAlike === true || photoPlan?.notDeskApproved === true
+      const spotPlan = windowUnprepared && keepRealPhoto && approvedPhoto && photoPlan?.spots?.length
+        ? { photo: approvedPhoto, spots: photoPlan.spots }
+        : null
       const baseManifest = windowPlan
         ? windowPlan.window.manifest
-        : photoPlan?.mode === 'artwork'
+        : photoPlan?.mode === 'artwork' || spotPlan
           ? { ...manifests[index], entries: manifests[index].entries.filter((entry) => entry.role !== 'content') }
           : manifests[index]
       // ENG-889 — slides 2..n carry the painted cover as their DECK ANCHOR once there is one.
@@ -1327,20 +1515,17 @@ export async function renderAiReferenceCarouselForRun(params: {
           ...(reference && reference.status !== 'unavailable' ? { stylePicture: slideMediaIsPicture(reference) } : {}),
         }
       }
-      // ENG-891 — a window slide whose pre-keyed reference could not be prepared: a photo that must
-      // stay real (or a named person's) goes to the template; a DESK photo is redrawn in the set's medium.
-      const windowUnprepared = photoPlan?.mode === 'window' && !windowPlan
-      const keepRealPhoto = photoPlan?.keepReal === true || photoPlan?.namedPersonWithPeople === true
-        || photoPlan?.shareAlike === true || photoPlan?.notDeskApproved === true
       const slidePhotoRules = photoPlan?.mode === 'redraw' || (windowUnprepared && !keepRealPhoto)
         ? PHOTO_REDRAW_PROMPT_RULES
         // An artwork slide (no photo passed the desk) keeps ENG-889's figure ban for a CONFIRMED person.
         : photoPlan?.mode === 'artwork' ? photoArtworkPromptRules({ figureBan: isNamedPersonSlideAsset(slide.asset) }) : undefined
       let photoWindowRecord: Record<string, unknown> | null = photoPlan && photoPlan.mode !== 'standard'
         ? {
-            mode: windowUnprepared ? (keepRealPhoto ? 'template' : 'redraw') : photoPlan.mode,
+            mode: windowUnprepared ? (spotPlan ? 'spot_composite' : keepRealPhoto ? 'template' : 'redraw') : photoPlan.mode,
             reason: windowUnprepared ? 'window_reference_unreadable' : photoPlan.reason,
             ...(photoPlan.keepReal ? { keep_real: true } : {}),
+            // ENG-916 — which condition fired, and the one retry's outcome.
+            ...(windowPreparation ?? {}),
           }
         : null
       /** ENG-891 — the manifest the shipped paint was painted from (the redraw's carries the photo as CONTENT). */
@@ -1348,7 +1533,11 @@ export async function renderAiReferenceCarouselForRun(params: {
       // ENG-889 — the slide's whole plan budget (the anchor's wait came out of the deadline), never
       // past the deadline's headroom for a worker's later slide. The review steps after the paint —
       // the word check, its one repaint, the picture checks — come out of it too.
-      const slideBudgetMs = carouselAiSlideBudgetMs({ planBudgetMs: plan.budgetMs, deadlineAt: params.deadlineAt })
+      // ENG-916 — a window reference's retry came out of this slide's plan budget.
+      const slideBudgetMs = Math.min(
+        carouselAiSlideBudgetMs({ planBudgetMs: plan.budgetMs, deadlineAt: params.deadlineAt }),
+        plan.budgetMs - windowRetryMs,
+      )
       const expectedLines = carouselPaintedCopyLines(slide)
       const typographyResolution = referenceMode === 'structured'
         ? resolveCarouselHeadingTypography({
@@ -1436,7 +1625,9 @@ export async function renderAiReferenceCarouselForRun(params: {
               ...(windowTypeSizes ? { typeSizes: windowTypeSizes } : {}),
               ...(options.windowShort ? { short: options.windowShort } : {}),
             })
-          : options.contentReference ? PHOTO_REDRAW_PROMPT_RULES : slidePhotoRules
+          : options.contentReference
+            ? PHOTO_REDRAW_PROMPT_RULES
+            : spotPlan ? photoSpotPromptRules({ spots: spotPlan.spots, slide: { width: WIDTH, height: HEIGHT }, cropPx: cropPxFor(model) }) : slidePhotoRules
         // Review, round 3 — a slide whose own STYLE shows no picture is never told its picture is
         // artwork: its last word is that it has none.
         const noPicture = pictureSubject?.stylePicture === false && !window && !options.contentReference
@@ -1747,8 +1938,11 @@ export async function renderAiReferenceCarouselForRun(params: {
           // A SHORT window does not hold the anchor back (review, round 1): slides 2..n take this paint
           // (every slide's TYPE SIZE line gives the scale), and a kept height repaint only replaces the
           // cover that ships.
-          const windowAnchorLater = index === 0 && anchorPlan.use && Boolean(windowPlan) && wordCheck.status === 'match'
-            && !(await checkWindowOf(normalized, windowPlan!.window, result.model)).gate.usable
+          // ENG-916 — a photo-spot cover anchors with its paste too, never the plain panel.
+          const windowAnchorLater = index === 0 && anchorPlan.use && wordCheck.status === 'match' && (
+            Boolean(spotPlan)
+            || (Boolean(windowPlan) && !(await checkWindowOf(normalized, windowPlan!.window, result.model)).gate.usable)
+          )
           if (index === 0 && anchorPlan.use && !windowAnchorLater) {
             coverAnchorTried = true
             if (wordCheck.status === 'match') {
@@ -1774,8 +1968,36 @@ export async function renderAiReferenceCarouselForRun(params: {
         // Out of time before the last paint, the slide goes to the template (the terminal rescue).
         // A paint whose words left the safe area goes to the template below: no window is placed on
         // it, and its record says so (review, 1 Oct: it read `outcome: 'window'` on a rescued slide).
-        if (windowPlan && photoWindowRecord && normalized.verdict?.status === 'outside_safe_area') {
+        if ((windowPlan || spotPlan) && photoWindowRecord && normalized.verdict?.status === 'outside_safe_area') {
           photoWindowRecord = { ...photoWindowRecord, outcome: 'template', rescued_by: 'text_outside_safe_area' }
+        } else if (spotPlan && photoWindowRecord) {
+          // ENG-916 — no key window was painted: the untouched photo is pasted over the spot the painter
+          // left plain, clear of the copy. Its words are read again; a paste that covers or changes the
+          // copy, or finds no room beside it, sends the photo to the template (the terminal rescue).
+          const spotFinish = await compositePhotoIntoSpot({
+            png: normalized.png,
+            spots: spotPlan.spots,
+            photo: spotPlan.photo,
+            textBoxes: normalized.textBoxes,
+            treatment: await windowTreatmentOf(spotPlan.spots[0]),
+            cropPx: cropPxFor(result.model),
+            offsetPx: normalized.geometry.crop_offset_px,
+            ocrUnavailable: normalized.geometry.status === 'unmeasured',
+          })
+          if ('refused' in spotFinish) {
+            photoWindowRecord = { ...photoWindowRecord, outcome: 'template', spot_refused: spotFinish.refused }
+            throw new PhotoPlacedInTemplate(`the photo spot paste was refused (${spotFinish.refused})`)
+          }
+          const pasted = await checkWords({ ...normalized, png: spotFinish.png })
+          recordWordAttempt('hard_composite', pasted)
+          if (pasted.check.status === 'mismatch' && (pasted.check.missing.length > 0 || pasted.check.misspelled.length > 0)) {
+            photoWindowRecord = { ...photoWindowRecord, outcome: 'template', spot_refused: 'words_after_paste' }
+            throw new PhotoPlacedInTemplate('the photo spot paste covered or changed the copy')
+          }
+          if (pasted.check.status !== 'mismatch') wordCheck = pasted.check
+          wordChecked = normalized
+          windowFinish = spotFinish
+          photoWindowRecord = { ...photoWindowRecord, outcome: 'spot_composite', ...spotFinish.record }
         } else if (windowPlan && photoWindowRecord) {
           const chainStartedAt = Date.now()
           const treatment = await windowTreatmentOf(windowPlan.spots[0])
@@ -1918,7 +2140,7 @@ export async function renderAiReferenceCarouselForRun(params: {
                 recordWordAttempt('hard_composite', pasted)
                 if (pasted.check.status === 'mismatch' && (pasted.check.missing.length > 0 || pasted.check.misspelled.length > 0)) {
                   attempts.push({ attempt: 'hard_composite', refused: 'words_after_paste' })
-                  photoWindowRecord = { ...photoWindowRecord, outcome: 'template', attempts, key: windowPlan.window.key }
+                  photoWindowRecord = { ...photoWindowRecord, outcome: 'template', fallback_reason: 'gate_failed', attempts, key: windowPlan.window.key }
                   throw new PhotoPlacedInTemplate('the hard composite covered or changed the copy')
                 }
               }
@@ -1939,7 +2161,7 @@ export async function renderAiReferenceCarouselForRun(params: {
                 // never repainted: the template places it untouched. So does a slide with no time for
                 // the redraw AND its word check (review, 1 Oct).
                 if (keepRealPhoto || contentLeftMs < FALLBACK_RUNG_RESERVE_MS + WORD_CHECK_MIN_TIMEOUT_MS) {
-                  photoWindowRecord = { ...photoWindowRecord, outcome: 'template', attempts, key: windowPlan.window.key }
+                  photoWindowRecord = { ...photoWindowRecord, outcome: 'template', fallback_reason: 'gate_failed', attempts, key: windowPlan.window.key }
                   throw new PhotoPlacedInTemplate(keepRealPhoto
                     ? `photo window failed (${firstCheck.gate.reasons.join(', ')}); a real photo is never repainted`
                     : `photo window failed (${firstCheck.gate.reasons.join(', ')}) and ${contentLeftMs} ms is too little for the redraw`)
@@ -2242,7 +2464,7 @@ export async function renderAiReferenceCarouselForRun(params: {
       recordTiming()
     }
     paintingStartedAt = Date.now()
-    const allIndexes = context.input.slides.map((_, index) => index)
+    const allIndexes = repaintIndexes ?? context.input.slides.map((_, index) => index)
     // One queue for every worker. With the anchor the cover is not in it: its own worker paints it
     // first, then joins the queue, so the fan-out stays CAROUSEL_AI_PAINT_CONCURRENCY throughout.
     const queue = anchorPlan.use ? allIndexes.slice(1) : allIndexes
@@ -2360,6 +2582,12 @@ export async function renderAiReferenceCarouselForRun(params: {
   if (!slidePlan) throw new Error('ai_reference render reached completion without a slide plan')
   const plannedSlides = slidePlan
   const complete = rendered === context.input.slides.length
+  // A slide's asset code, read off the slide this render painted, or off a kept slide's own record.
+  const slidesCarrying = (code: string): number[] => context.input.slides
+    .filter((slide, index) => (repaintSource && !repaintSource.positions.has(slide.position)
+      ? Array.isArray(slideMetadata[index]?.reason_codes) && (slideMetadata[index].reason_codes as string[]).includes(code)
+      : slide.asset?.reasonCodes?.includes(code) === true))
+    .map((slide) => slide.position)
   // ENG-712 — the summary says what the per-slide text gate found, so the publish gate and the QA
   // panel can read it without opening every slide: pending only while some slide is unmeasured,
   // inside only when every painted slide measured inside, outside when any word left the area.
@@ -2429,9 +2657,10 @@ export async function renderAiReferenceCarouselForRun(params: {
           ? 'AI-reference slides rendered. Compare visually and verify exact copy before selecting.'
           : `AI-reference render produced ${rendered}/${context.input.slides.length} slides.`,
         [
-          noRealPhotoTextOnlyNote(context.input.slides
-            .filter((slide) => slide.asset?.reasonCodes?.includes(NO_REAL_PHOTO_TEXT_ONLY_CODE))
-            .map((slide) => slide.position)),
+          noRealPhotoTextOnlyNote(slidesCarrying(NO_REAL_PHOTO_TEXT_ONLY_CODE)),
+          // ENG-917 — the "no illustrations" slides painted as artwork anyway, by name and why.
+          noRealPhotoArtworkNote(slidesCarrying(NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE), 'unattended'),
+          noRealPhotoArtworkNote(slidesCarrying(NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE), 'operator'),
           paintedSlideReviewNote({
             styleTextOnly: slidePositionsWith(slideMetadata, STYLE_TEXT_ONLY_SLIDE_CODE),
             paintedTextMismatch: slidePositionsWith(slideMetadata, PAINTED_TEXT_MISMATCH_CODE),
@@ -2458,6 +2687,13 @@ export async function renderAiReferenceCarouselForRun(params: {
       photo_policy: context.photoPolicy ?? null,
       // ENG-856 — and whether they said "no illustrations".
       no_illustrations: context.noIllustrations === true,
+      // ENG-917 (review round 1) — the stored copy this render was painted from, so a later repaint of
+      // some of its slides can refuse once the copy has been edited (its kept slides would be stale).
+      copy_fingerprint: carouselCopyFingerprint(context.carouselCopy),
+      // ENG-917 — the "no illustrations" slides painted as artwork anyway, and who allowed it.
+      ...(context.noPhotoArtwork ? { no_photo_artwork: context.noPhotoArtwork } : {}),
+      // ENG-917 — a repaint of named slides: which render the others were kept from.
+      ...(repaintSource ? { repaint_of: { variant_id: repaintSource.variantId, positions: [...repaintSource.positions].sort((a, b) => a - b), artwork: params.repaint?.artwork === true } } : {}),
       style_reference_asset_ids: context.styleReferenceAssetIds,
       reference_policy: referenceMode === 'raw'
         ? 'raw_style_content_workspace_logo_brand_isolated'

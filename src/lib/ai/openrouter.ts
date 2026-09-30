@@ -81,9 +81,13 @@ export const FONT_VISION_MODEL = 'qwen/qwen3-vl-235b-a22b-instruct'
 const MAX_RETRIES = 3
 const RETRY_DELAY = 1000 // 1 second
 
+export type OpenRouterTextPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
+
 export interface OpenRouterMessage {
   role: 'system' | 'user' | 'assistant'
-  content: string
+  content: string | OpenRouterTextPart[]
 }
 
 type VisionContentPart =
@@ -572,9 +576,11 @@ export async function callOpenRouterWithMessages(
     provider?: OpenRouterProviderRouting
     /** ENG-571 — the job name recorded on the usage meter ('writer.article', 'judge.red-line', …). */
     tag?: string | null
+    /** ENG-571 — see {@link OpenRouterReasoning}. Omitted entirely when not set. */
+    reasoning?: OpenRouterReasoning
   } = {}
 ): Promise<string> {
-  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, provider, tag } = options
+  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, provider, tag, reasoning } = options
 
   const payload = {
     model: model || MODEL,
@@ -584,6 +590,7 @@ export async function callOpenRouterWithMessages(
     stream: false,
     ...(responseFormat && { response_format: responseFormat }),
     ...(provider && { provider }),
+    ...(reasoning && { reasoning }),
   }
 
   return callOpenRouterBase(payload, timeout, 'Messages API', undefined, tag)

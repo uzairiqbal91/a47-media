@@ -14,6 +14,7 @@ import { deleteVoiceCloneSample, PRIVATE_VOICE_CLONE_BUCKET } from '@/lib/ai/voi
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 const REJECTION_CLAIM_LEASE_MS = 5 * 60 * 1000
 
@@ -196,6 +197,8 @@ export async function POST(
   const auth = await createClient()
   const { data: { user }, error: authError } = await auth.auth.getUser()
   if (authError || !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const externalDenial = await forbidExternalUser(user.id)
+  if (externalDenial) return externalDenial
 
   const { id } = await params
   const service = await createServiceClient()

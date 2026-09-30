@@ -11,6 +11,7 @@ import {
 } from '@/lib/ai/ai-video-auto-plan'
 import { ownAiVideoStoragePath, prepareAutoVideoRouterMedia } from '@/lib/ai/ai-video-auto-media'
 import { routeAutoVideoPlan, type AutoVideoRouterMedia } from '@/lib/ai/ai-video-auto-router'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 // Up to twelve sequential five-second media reads plus the eight-second router attempt.
 export const maxDuration = 90
@@ -65,6 +66,8 @@ export async function POST(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user }, error: authError } = await supabase.auth.getUser()
   if (authError || !user) return reject('Unauthorized', 401, 'authentication_rejected')
+  const externalDenial = await forbidExternalUser(user.id)
+  if (externalDenial) return externalDenial
 
   let payload: unknown
   try { payload = await readBoundedJson(request) }

@@ -43,47 +43,47 @@ export interface ExampleMedia {
 export const EXAMPLES: Example[] = [
   {
     "id": "rooftop",
-    "title": "Rooftop golden hour",
-    "type": "Image",
-    "rail": "posts",
-    "tag": "Post",
-    "len": "16:9",
-    "ratio": "16:9",
-    "model": "Seedream 5.0 Pro",
-    "prompt": "Editorial photoreal rooftop café at golden hour. Glass of milky tea with visible steam, hazy modern Asian city skyline beyond the railing. Soft natural light, calm, low contrast, no people, no logos, no text."
-  },
-  {
-    "id": "kitchen",
-    "title": "Kitchen taste test",
-    "type": "Video",
-    "rail": "ugc",
-    "tag": "UGC ad",
-    "len": "0:06",
-    "ratio": "9:16",
-    "model": "Kling 3.0",
-    "prompt": "Editorial photoreal someone at a kitchen counter mid-bite from an unbranded snack bag. Soft daylight, calm lifestyle, realistic person, no logos, no text. Slow gentle camera motion suitable for a landing-page loop. Keep soft natural light, calm, no logos, no text."
-  },
-  {
-    "id": "necklace",
-    "title": "Necklace macro",
-    "type": "Image",
-    "rail": "product",
-    "tag": "Product hero",
-    "len": "1:1",
-    "ratio": "1:1",
-    "model": "Nano Banana Pro",
-    "prompt": "Editorial photoreal macro of a thin gold necklace on black velvet, one soft light. Calm luxury product still, no logos, no text."
-  },
-  {
-    "id": "cat",
-    "title": "Cat, movie star",
+    "title": "Gallery walk",
     "type": "Video",
     "rail": "posts",
     "tag": "Post",
     "len": "0:05",
     "ratio": "9:16",
-    "model": "Kling 3.0 Turbo",
-    "prompt": "Editorial photoreal grey cat wearing tiny sunglasses on a sun lounger, empty negative space at the top of frame. Soft daylight, playful calm, no people, no logos, no text. Slow gentle camera motion suitable for a landing-page loop. Keep soft natural light, calm, no logos, no text."
+    "model": "Seedance 2.0",
+    "prompt": "Global settings: Create a 5-second single-shot, photorealistic interior gallery scene at real walking speed. Wide 35mm lens perspective, muted true-to-life color, fine film grain, low golden-hour sunlight. A furnished gallery is seen through a doorway: dark pillars frame both left and right edges; a printed armchair with its pattern locked and stable, a plum sofa, marble tables, busts, urns, books with fixed readable lettering, olive branches, and two lit candles. Preserve the exact arrangement and rigid geometry of all furniture and decor.\n\n0–5s: The camera performs one slow, steady forward walk through the doorway into the gallery, with subtle natural handheld sway only. The dark foreground pillars slide past the frame edges, creating strong foreground parallax. All furniture remains completely stationary: the printed armchair pattern does not shift, the plum sofa, marble tables, busts, urns, books, and wall sunbeam patterns remain fixed. Both candle flames flicker gently; the olive branches make one brief, light stir, then become still. Calm documentary pacing, no cuts, no transitions, no additional actions.\n\nSound design: quiet interior room tone, soft distant outdoor ambience, faint footsteps on the gallery floor synchronized to the forward walk, subtle fabric and floor creaks, delicate candle-flame crackle, and a very restrained warm ambient musical bed with no vocals or dialogue. 4K HD, realistic material detail, stable exposure, natural golden-hour shadows, crisp but organic texture. Maintain stable architecture and object placement; no warping, melting, flickering furniture, shifting patterns, changing book text, duplicated objects, object clipping, distorted perspective, or unstable camera motion."
+  },
+  {
+    "id": "kitchen",
+    "title": "Plated dish",
+    "type": "Video",
+    "rail": "ugc",
+    "tag": "UGC ad",
+    "len": "0:05",
+    "ratio": "16:9",
+    "model": "Seedance 2.0",
+    "prompt": "45-degree close-up of a chef's hands placing a final micro-garnish on a beautifully plated dish with tweezers, thin wisps of steam curling upward, warm ambient restaurant light, rich appetizing colours, shallow depth of field, slow motion, fine-dining mood."
+  },
+  {
+    "id": "necklace",
+    "title": "Tea leaves",
+    "type": "Video",
+    "rail": "product",
+    "tag": "Product hero",
+    "len": "0:07",
+    "ratio": "9:16",
+    "model": "Seedance 2.0",
+    "prompt": "Tea Leaves tumble in ultra slow motion through the light shaft, rotating gently, some catching light and glinting. Camera drifts laterally, macro focus pulls softly between leaves."
+  },
+  {
+    "id": "cat",
+    "title": "Gold gown",
+    "type": "Video",
+    "rail": "posts",
+    "tag": "Post",
+    "len": "0:08",
+    "ratio": "9:16",
+    "model": "Kling 3.0",
+    "prompt": "She takes two slow, poised steps toward the camera — unhurried old-Hollywood runway pacing, her hips and shoulders swaying gently with the gown's rhythm — and settles her weight elegantly on the second step, coming to a graceful stop. Her face stays completely stable throughout: gaze held steadily off to her left exactly as it is, chin level, expression unchanged, no turn toward the lens, no blink until the final moment — one slow blink as she stops. The satin gown performs: sheens traveling down the fabric with each step, the skirt swaying and settling, the small beaded clutch swinging gently at her hand and stilling as she stops. Behind her, the porter with the brass luggage cart continues walking slowly away down the corridor, receding into the warm depth, the cart's brass catching one glint. The art-deco sconces stay fixed, breathing softly in brightness, their starburst flares pulsing gently once as she passes the nearest pair; the framed pictures, patterned carpet, and elevator remain locked. A faint warmth of golden haze drifts almost imperceptibly through the corridor's depth. No camera movement — locked frame, letting her approach fill it. Stately, magnetic, entrance-scene pacing. No warping of her face, hands, the gown, or the clutch; no color shifts; no new objects."
   },
   {
     "id": "launch",
@@ -91,67 +91,65 @@ export const EXAMPLES: Example[] = [
     "type": "Voice",
     "rail": "voice",
     "tag": "Voice",
-    "len": "0:15",
+    "len": "0:06",
     "ratio": "Audio",
     "model": "Seed Audio 1.0",
-    "prompt": "Warm, upbeat voice, unhurried: “The new flavour drops Friday. Bright, a little sour, and very cold.”"
+    "prompt": "A close product spot. No music. Ice shifts in a glass, one short pour, then quiet.\n\nA woman in her late twenties, clear American accent, bright, close to the mic, smiling, says it in one breath at a natural commercial pace: \"The new flavour drops Friday. Bright, a little sour, and very cold.\"\nTarget duration: 6 seconds."
   },
   {
     "id": "knafeh",
-    "title": "Cheese pull",
-    "type": "Image",
+    "title": "Camp tea",
+    "type": "Video",
     "rail": "posts",
     "tag": "Post",
-    "len": "9:16",
+    "len": "0:05",
     "ratio": "9:16",
-    "model": "GPT Image 2.5",
-    "prompt": "Editorial photoreal knafeh dessert lifted from a tray with a long cheese pull and glossy syrup. Soft warm light, appetizing calm, no people, no logos, no text."
+    "model": "Seedance 2.0",
+    "prompt": "Slow cinematic push-in past drifting ember sparks in the near foreground: fire flames breathe, steam curls from the tea as the glass fills, the mare shifts once and stills at the camp's edge, distant villa lights shimmer across the lagoon, stars steady overhead. Silhouettes never resolve into faces. Preserve everything exactly. Gentle 7-second push. Edit: longest hold in the film. After the sprint and the ascent, this stillness is the luxury."
   },
   {
     "id": "run",
-    "title": "Night run",
+    "title": "Polo strike",
     "type": "Video",
     "rail": "story",
     "tag": "Story-style ad",
     "len": "0:05",
     "ratio": "9:16",
-    "model": "To confirm",
-    "todo": true,
-    "prompt": "A runner pushes through a rain-soaked city street at night, neon bokeh behind, the camera slowly closing in on a determined face."
+    "model": "Seedance 2.0",
+    "prompt": "High-speed feel close-up, mallet swings through and strikes the ball which rockets out of frame, turf fragments and golden dust bursting and hanging in backlit air, slight speed-ramp sensation from impact, 2 seconds, motion strength high (0.7). One clean strike only, ball exits frame right."
   },
   {
     "id": "perfume",
-    "title": "Perfume macro",
+    "title": "Liquid metal",
     "type": "Video",
     "rail": "product",
     "tag": "Product hero",
-    "len": "0:08",
-    "ratio": "9:16",
-    "model": "To confirm",
-    "todo": true,
-    "prompt": "Macro of a faceted glass perfume bottle on dark fabric, warm light glinting through the glass, a slow reveal from a close-up to the full bottle."
+    "len": "0:05",
+    "ratio": "16:9",
+    "model": "Seedance 2.0",
+    "prompt": "Abstract flowing liquid-metal shapes morphing and folding in on themselves, glossy chrome with crisp HDRI studio reflections, dark seamless background, slow elegant motion, premium 3D motion-design aesthetic, high contrast."
   },
   {
     "id": "flatlay",
-    "title": "Café flat lay",
-    "type": "Image",
+    "title": "Lemon and salt",
+    "type": "Video",
     "rail": "posts",
     "tag": "Post",
-    "len": "9:16",
+    "len": "0:05",
     "ratio": "9:16",
-    "model": "GPT Image 2.5",
-    "prompt": "Editorial photoreal top-down flat lay: iced coffee, croissant, folded newspaper on marble. Soft natural light, calm café morning, no people, no logos, no readable newspaper headlines, no text overlays."
+    "model": "Seedance 2.0",
+    "prompt": "A thin stream of crystal-clear water pours down onto a mound of coarse pink Himalayan salt surrounded by fresh mint leaves and bright yellow lemon slices on a rustic wooden surface. Water droplets splash and bounce off the mint, causing the leaves to quiver gently from the impact. Tiny droplets scatter into the air, catching warm golden sunlight streaming from the upper left, creating soft lens flare and sparkling highlights. The water flows in realistic high-speed motion with visible surface tension and micro-splashes. Camera executes a very slow dolly-in toward the salt mound, maintaining shallow depth of field with the background softly blurred. Lighting is natural and warm, evoking fresh morning sunlight. The atmosphere is organic, alive, and radiant. SFX: gentle trickling water sound, soft splashing as droplets hit the leaves, subtle ambient nature tones. 4K UHD, photorealistic textures, rich color saturation, sharp macro detail on water droplets and salt crystals, no distortion, stable framing, no clipping artifacts."
   },
   {
     "id": "car",
-    "title": "Serum in the car",
-    "type": "Image",
+    "title": "Palm ride",
+    "type": "Video",
     "rail": "ugc",
     "tag": "UGC ad",
-    "len": "9:16",
+    "len": "0:05",
     "ratio": "9:16",
-    "model": "Nano Banana Pro",
-    "prompt": "Editorial photoreal passenger-seat POV. A hand holds an unbranded serum bottle toward camera inside a car. Soft daylight through windshield, calm beauty UGC feel, no face, no logos, no text."
+    "model": "Seedance 2.0",
+    "prompt": "Ground-skimming tracking shot at riding speed, spokes spinning with motion blur, palm shadow stripes strobing rhythmically over wheel and path, pedal stroke cycling smoothly, path texture streaming beneath, 2 seconds, motion strength high (0.7). Wheel rotation direction must match travel direction."
   },
   {
     "id": "podcast",
@@ -159,144 +157,65 @@ export const EXAMPLES: Example[] = [
     "type": "Voice",
     "rail": "voice",
     "tag": "Voice",
-    "len": "0:10",
+    "len": "0:07",
     "ratio": "Audio",
     "model": "Seed Audio 1.0",
-    "prompt": "Calm, low voice introducing a weekly design podcast. Relaxed pace, a small smile in the delivery."
+    "prompt": "[A soft, low piano bed under the whole piece, quieter than the voice.]\n\nA man in his thirties, low calm voice, clear American accent, close to the mic, no laugh, says:\n[0.4s:3.0s] \"You're listening to Studio Notes.\"\n[3.2s:6.6s] \"Each week, one design idea, told without the rush.\"\nTarget duration: 7 seconds."
   },
   {
     "id": "sneakerbox",
-    "title": "Sneaker reveal",
+    "title": "Sneaker pivot",
     "type": "Video",
     "rail": "product",
     "tag": "Product hero",
     "len": "0:05",
     "ratio": "9:16",
-    "model": "To confirm",
-    "todo": true,
-    "prompt": "Hands lift a black sneaker out of its box under a single spotlight in a dark studio, slow push-in."
+    "model": "Seedance 2.0",
+    "prompt": "The lower body completes a sharp spin pivot, fabric wrapping around the waist then releasing and settling with a whip, sneaker squeaking through the pivot point, dust kicking through the floodlight beam. Camera static on the ground, the rotation does everything."
   },
   {
     "id": "dune",
-    "title": "Dune at sunrise",
+    "title": "Marina at dusk",
     "type": "Video",
     "rail": "posts",
     "tag": "Post",
-    "len": "0:06",
+    "len": "0:10",
     "ratio": "16:9",
     "model": "Seedance 2.5",
-    "prompt": "Editorial photoreal wide aerial sunrise: white 4x4 cresting a red sand dune. Soft golden light, calm adventure travel, no people visible, no logos, no text. Slow gentle camera motion suitable for a landing-page loop. Keep soft natural light, calm, no logos, no text."
+    "prompt": "A slow, smooth push-in camera movement toward a serene evening city skyline. The entire scene maintains a calm, prosperous, unhurried evening rhythm with a stable sky gradient and perfectly rigid, unmoving buildings. At the lower right, traffic flows steadily along the highway lanes, with headlights and taillights gliding continuously in their respective lanes without multiplying. At mid-left, a single boat glides slowly forward, leaving a gently lengthening wake behind it while water reflections shimmer softly in place. All docked boats remain securely pinned in their berths, holding their exact shapes and positions. Throughout the shot, scattered tower windows brighten gradually, with brightness being the only changing property.\n\nAudio: Ambient city hum mixed with the gentle lapping of water against boat hulls, faint distant traffic drones, and a soft, low-frequency evening musical drone.\n\n4K HD, cinematic lighting, photorealistic, rich details, stable architecture, natural water physics, no flickering, no visual artifacts."
   },
   {
     "id": "day",
-    "title": "Opening up",
-    "type": "Image",
+    "title": "Terrace door",
+    "type": "Video",
     "rail": "story",
     "tag": "Story-style ad",
-    "len": "9:16",
+    "len": "0:05",
     "ratio": "9:16",
-    "model": "Nano Banana Pro",
-    "prompt": "Editorial photoreal early morning: café owner unlocking a small shop door on a quiet street in an Asian or Gulf city. Soft dawn light, calm, realistic person, face can be visible but not celebrity lookalike, no logos, no text."
+    "model": "Seedance 2.0",
+    "prompt": "Handheld observational shot from inside the room, the father slides the glass door fully open in one smooth motion and steps one pace onto the terrace, sheer curtain stirs in the incoming breeze, blue light intensity rises slightly on the marble floor, camera holds position with gentle handheld sway, no pan, 4 seconds, quiet domestic realism."
   },
   {
     "id": "sprinkler",
-    "title": "Sprinkler afternoon",
+    "title": "Desert resort",
     "type": "Video",
     "rail": "posts",
     "tag": "Post",
-    "len": "0:07",
-    "ratio": "1:1",
-    "model": "To confirm",
-    "todo": true,
-    "prompt": "Two kids run through a garden sprinkler at golden hour, the spray backlit, handheld and warm."
+    "len": "0:05",
+    "ratio": "16:9",
+    "model": "Seedance 2.0",
+    "prompt": "Cinematic aerial drone shot, opening skimming just above glassy turquoise water as the low sun scatters gold across gentle ripples. Sleek white yachts and traditional wooden dhows rest at anchor, long reflections stretching across the calm sea. The drone glides into a smooth forward push and gentle rising arc — water gives way to pristine white sand, then reveals a sweeping modern minimalist resort: clean architectural lines, infinity pools spilling toward the shore, palm-lined boardwalks, sun loungers catching warm light. Beyond it, ochre desert dunes roll to the horizon where two safari jeeps trail soft plumes of dust. Golden hour light rakes across everything, casting long soft shadows and glowing highlights. Teal-and-amber cinematic grade, anamorphic lens with subtle flare, light atmospheric haze, rich depth of field. Movement is fluid and weightless, the reveal unfolding gracefully. Aspirational, expansive, quietly luxurious — a destination that feels both untouched and effortlessly refined. Shot on cinema camera, photorealistic, ultra-detailed, 24fps."
   },
   {
     "id": "poster",
-    "title": "Summer poster",
-    "type": "Image",
+    "title": "Markhor",
+    "type": "Video",
     "rail": "posts",
     "tag": "Post",
-    "len": "9:16",
-    "ratio": "9:16",
-    "model": "Nano Banana Pro",
-    "prompt": "Editorial photoreal single watermelon slice on pale blue linen, generous empty space at the top. Soft natural light, calm minimal food still, no people, no logos, no text."
-  },
-  {
-    "id": "recipe",
-    "title": "Recipe narration",
-    "type": "Voice",
-    "rail": "voice",
-    "tag": "Voice",
-    "len": "0:30",
-    "ratio": "Audio",
-    "model": "Seed Audio 1.0",
-    "prompt": "Friendly, bright voice reading a three-step recipe for a 30-second cooking video. Short pauses between the steps."
-  },
-  {
-    "id": "unboxing",
-    "title": "Unboxing reveal",
-    "type": "Image",
-    "rail": "ugc",
-    "tag": "UGC ad",
-    "len": "9:16",
-    "ratio": "9:16",
-    "model": "GPT Image 2.5",
-    "prompt": "Editorial photoreal vertical shot. A hand holding a plain kraft cardboard box toward camera over a kitchen counter, lid half open. Soft daylight, calm, no face, no logos, no text."
-  },
-  {
-    "id": "pour",
-    "title": "Pour over ice",
-    "type": "Image",
-    "rail": "product",
-    "tag": "Product hero",
-    "len": "9:16",
-    "ratio": "9:16",
-    "model": "Seedream 5.0 Pro",
-    "prompt": "Editorial photoreal cold brew coffee pouring over ice in a tall glass, backlit, dark background. Soft highlights, calm, no people, no logos, no text."
-  },
-  {
-    "id": "sneaker",
-    "title": "Sneaker turntable",
-    "type": "Image",
-    "rail": "product",
-    "tag": "Product hero",
-    "len": "1:1",
-    "ratio": "1:1",
-    "model": "Seedream 5.0 Pro",
-    "prompt": "Editorial photoreal plain white sneaker on a turntable, soft peach backdrop. Soft studio light, calm product shot, no logos, no text."
-  },
-  {
-    "id": "desk",
-    "title": "Tidy desk",
-    "type": "Image",
-    "rail": "posts",
-    "tag": "Post",
-    "len": "16:9",
+    "len": "0:10",
     "ratio": "16:9",
-    "model": "Seedream 5.0",
-    "prompt": "Editorial photoreal tidy wooden desk with one laptop, a plant, and a lamp in bright daylight. Soft calm work-from-home still, no people, no logos, no readable screen text."
-  },
-  {
-    "id": "bakery",
-    "title": "Sold out by noon",
-    "type": "Image",
-    "rail": "story",
-    "tag": "Story-style ad",
-    "len": "9:16",
-    "ratio": "9:16",
-    "model": "GPT Image 2.5",
-    "prompt": "Editorial photoreal queue outside a small neighborhood bakery, handwritten sold out sign. Soft morning light, calm street scene, realistic people mostly from side or back, no logos of real brands, no other text besides the handmade sign."
-  },
-  {
-    "id": "label",
-    "title": "Label close-up",
-    "type": "Image",
-    "rail": "product",
-    "tag": "Product hero",
-    "len": "1:1",
-    "ratio": "1:1",
-    "model": "Seedream 5.0 Pro",
-    "prompt": "Editorial photoreal blank matte label on an amber glass bottle, grey backdrop. Soft product still, calm, no logos, no text on label."
+    "model": "Seedance 2.0",
+    "prompt": "Establishing shot of a colossal MARKHOR (wild mountain goat with massive curved horns) in profile, walking slowly from left to right across frame. The markhor is IMPOSSIBLY LARGE—its body is the size of a mountain itself. Its hooves touch the peaks below it. The creature moves with deliberate, powerful strides. Cool slate blue and cyan color grading. The markhor's dark silhouette is edged with cool highlights. Misty clouds swirl around its massive frame. The sky is deep blue transitioning to lighter cyan. Golden light breaks through clouds in the distance, catching the texture of the markhor's fur and horns. Extremely cinematic, godly scale, majestic energy. Camera is static or very slowly pushes forward as the creature walks. 8K quality, cool tones throughout."
   }
 ]
 
@@ -379,58 +298,82 @@ export const FAQS: Faq[] = [
 
 // id → still + optional clip (written by the prototype's build-media.py).
 export const EXAMPLE_MEDIA: Record<string, ExampleMedia> = {
+  "launch": {
+    "poster": "",
+    "clip": "/landing/launch.mp3",
+    "w": 1,
+    "h": 1,
+    "dur": 6
+  },
+  "podcast": {
+    "poster": "",
+    "clip": "/landing/podcast.mp3",
+    "w": 1,
+    "h": 1,
+    "dur": 7
+  },
   "rooftop": {
     "poster": "/landing/rooftop.jpg",
-    "w": 1000,
-    "h": 563
+    "clip": "/landing/rooftop.mp4",
+    "w": 540,
+    "h": 960,
+    "dur": 5.1
   },
   "kitchen": {
     "poster": "/landing/kitchen.jpg",
     "clip": "/landing/kitchen.mp4",
-    "w": 540,
-    "h": 960,
-    "dur": 6
+    "w": 960,
+    "h": 540,
+    "dur": 5.1
   },
   "necklace": {
     "poster": "/landing/necklace.jpg",
-    "w": 1000,
-    "h": 1000
+    "clip": "/landing/necklace.mp4",
+    "w": 540,
+    "h": 960,
+    "dur": 7
   },
   "cat": {
     "poster": "/landing/cat.jpg",
     "clip": "/landing/cat.mp4",
     "w": 540,
     "h": 960,
-    "dur": 5
+    "dur": 8
   },
   "knafeh": {
     "poster": "/landing/knafeh.jpg",
-    "w": 562,
-    "h": 1000
+    "clip": "/landing/knafeh.mp4",
+    "w": 540,
+    "h": 960,
+    "dur": 5.1
   },
   "run": {
     "poster": "/landing/run.jpg",
     "clip": "/landing/run.mp4",
     "w": 540,
     "h": 960,
-    "dur": 5
+    "dur": 5.1
   },
   "perfume": {
     "poster": "/landing/perfume.jpg",
     "clip": "/landing/perfume.mp4",
-    "w": 540,
-    "h": 960,
-    "dur": 8.1
+    "w": 960,
+    "h": 540,
+    "dur": 5.1
   },
   "flatlay": {
     "poster": "/landing/flatlay.jpg",
-    "w": 562,
-    "h": 1000
+    "clip": "/landing/flatlay.mp4",
+    "w": 540,
+    "h": 960,
+    "dur": 5.1
   },
   "car": {
     "poster": "/landing/car.jpg",
-    "w": 558,
-    "h": 1000
+    "clip": "/landing/car.mp4",
+    "w": 540,
+    "h": 960,
+    "dur": 5.1
   },
   "sneakerbox": {
     "poster": "/landing/sneakerbox.jpg",
@@ -444,23 +387,27 @@ export const EXAMPLE_MEDIA: Record<string, ExampleMedia> = {
     "clip": "/landing/dune.mp4",
     "w": 960,
     "h": 540,
-    "dur": 6.1
+    "dur": 10
   },
   "day": {
     "poster": "/landing/day.jpg",
-    "w": 558,
-    "h": 1000
+    "clip": "/landing/day.mp4",
+    "w": 540,
+    "h": 960,
+    "dur": 5.1
   },
   "sprinkler": {
     "poster": "/landing/sprinkler.jpg",
     "clip": "/landing/sprinkler.mp4",
     "w": 960,
-    "h": 960,
-    "dur": 7
+    "h": 540,
+    "dur": 5.1
   },
   "poster": {
     "poster": "/landing/poster.jpg",
-    "w": 558,
-    "h": 1000
+    "clip": "/landing/poster.mp4",
+    "w": 960,
+    "h": 540,
+    "dur": 10
   }
 }

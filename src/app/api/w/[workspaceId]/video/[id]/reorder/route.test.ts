@@ -7,6 +7,9 @@ let currentUser: { id: string } | null = { id: 'human-1' }
 let requestBody: unknown = {}
 vi.mock('@/lib/supabase/server', () => ({
   createClient: async () => ({ auth: { getUser: async () => ({ data: { user: currentUser } }) } }),
+  // ENG-912 external gates (forbidIfExternal / assertCanGenerate) ask for a service client. A bare
+  // stub has no `rpc`, so getMcCapabilities reports kind 'none': a regular creator, not external.
+  createServiceClient: async () => ({}),
 }))
 vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
   const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()

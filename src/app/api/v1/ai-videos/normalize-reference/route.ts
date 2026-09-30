@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
 import { normalizeOwnedReferenceVideo } from '@/lib/ai/normalize-reference-video'
 import { createClient } from '@/lib/supabase/server'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 export const maxDuration = 120
 
@@ -10,6 +11,8 @@ export async function POST(request: NextRequest) {
     const supabase = await createClient()
     const { data: { user }, error: authError } = await supabase.auth.getUser()
     if (authError || !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const externalDenial = await forbidExternalUser(user.id)
+    if (externalDenial) return externalDenial
 
     const body = await request.json().catch(() => null) as { url?: unknown } | null
     if (!body || typeof body.url !== 'string') {

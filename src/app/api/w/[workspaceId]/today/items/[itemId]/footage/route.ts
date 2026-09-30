@@ -59,6 +59,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import { supplyItemFootage } from '@/lib/editorial/footage-supply'
 import {
@@ -126,6 +127,10 @@ export async function POST(req: NextRequest, { params }: Params) {
     requireOnboarded: true,
   })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+  {
+    const capabilityDenial = await forbidIfExternal(actor.client, user.id)
+    if (capabilityDenial) return capabilityDenial
+  }
 
   const limit = checkRateLimit(`today-footage:${user.id}`, FOOTAGE_MAX_PER_WINDOW, FOOTAGE_WINDOW_MS)
   if (!limit.allowed) {

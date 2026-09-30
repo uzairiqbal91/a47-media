@@ -92,29 +92,66 @@ describe('power-studio graph_state helpers', () => {
       previewUrl: 'https://cdn.example/out.png',
       options: { quality: 'medium', size: '1:1' },
     })
+    expect(image?.data.outputRuns?.length).toBe(1)
+    expect(image?.data.activeOutputRunId).toBeTruthy()
     const video = serialized.nodes.find(n => n.id === 'videoGen-1')
     expect(video?.data.catalogId).toBe('video-seedance-2-5')
     expect(video?.data.modelId).toBe('seedance-2-5')
   })
 
-  it('drops blob preview URLs and durable-ifies signed Studio URLs on serialize', () => {
+  it('seeds outputRuns from legacy outputVersions on serialize', () => {
     const { nodes, edges } = deserializeGraphState(DEFAULT_GRAPH_STATE)
-    const signed =
-      'https://proj.supabase.co/storage/v1/object/sign/ai-generated-images/user-1/ref.jpg?token=abc'
-    const withMedia = nodes.map(node =>
-      node.id === 'imageGen-1'
-        ? { ...node, data: { ...node.data, previewUrl: signed, status: 'done' as const } }
-        : node.id === 'videoGen-1'
-          ? {
-              ...node,
-              data: { ...node.data, previewUrl: 'blob:http://localhost/1', status: 'done' as const },
-            }
-          : node,
+    const withVersions = nodes.map(node =>
+      node.id === 'videoGen-1'
+        ? {
+            ...node,
+            data: {
+              ...node.data,
+              status: 'done' as const,
+              previewUrl: 'https://cdn.example/a.mp4',
+              generationId: 'vid-a',
+              outputVersions: [
+                { generationId: 'vid-a', url: 'https://cdn.example/a.mp4' },
+                { generationId: 'vid-b', url: 'https://cdn.example/b.mp4' },
+              ],
+              outputRuns: [],
+              activeOutputRunId: null,
+            },
+          }
+        : node,
     )
-    const serialized = serializeGraphState(withMedia, edges)
-    expect(serialized.nodes.find(n => n.id === 'imageGen-1')?.data.previewUrl).toBe(
-      'https://proj.supabase.co/storage/v1/object/public/ai-generated-images/user-1/ref.jpg',
-    )
-    expect(serialized.nodes.find(n => n.id === 'videoGen-1')?.data.previewUrl).toBeNull()
+    const serialized = serializeGraphState(withVersions, edges)
+    const video = serialized.nodes.find(n => n.id === 'videoGen-1')?.data
+    expect(video?.outputRuns).toHaveLength(1)
+    expect(video?.outputRuns?.[0]?.versions).toHaveLength(2)
+    expect(video?.activeOutputRunId).toBe(video?.outputRuns?.[0]?.id)
+  })
+
+  it('drops blob preview URLs and durable-ifies signed Studio URLs on serialize', () => {
+    const previousSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
+    try {
+      const { nodes, edges } = deserializeGraphState(DEFAULT_GRAPH_STATE)
+      const signed =
+        'https://proj.supabase.co/storage/v1/object/sign/ai-generated-images/user-1/ref.jpg?token=abc'
+      const withMedia = nodes.map(node =>
+        node.id === 'imageGen-1'
+          ? { ...node, data: { ...node.data, previewUrl: signed, status: 'done' as const } }
+          : node.id === 'videoGen-1'
+            ? {
+                ...node,
+                data: { ...node.data, previewUrl: 'blob:http://localhost/1', status: 'done' as const },
+              }
+            : node,
+      )
+      const serialized = serializeGraphState(withMedia, edges)
+      expect(serialized.nodes.find(n => n.id === 'imageGen-1')?.data.previewUrl).toBe(
+        'https://proj.supabase.co/storage/v1/object/public/ai-generated-images/user-1/ref.jpg',
+      )
+      expect(serialized.nodes.find(n => n.id === 'videoGen-1')?.data.previewUrl).toBeNull()
+    } finally {
+      if (previousSupabaseUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL
+      else process.env.NEXT_PUBLIC_SUPABASE_URL = previousSupabaseUrl
+    }
   })
 })

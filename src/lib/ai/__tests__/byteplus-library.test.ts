@@ -1,10 +1,11 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Seedance2Reference } from '@/lib/ai/ai-video-providers'
 import {
   applyLibraryToReferences,
   byteplusAssetUri,
   isBytePlusAssetUri,
   prepareStaffSeedanceReferences,
+  registerOwnedVirtualPortrait,
   registrationDecision,
   releaseVirtualPortraits,
   settlePendingLibraryOptions,
@@ -14,10 +15,13 @@ import {
 vi.mock('@/lib/ai/byteplus-openapi', () => ({
   getArkAssetStatus: vi.fn(async () => 'active'),
   deleteArkAsset: vi.fn(async () => undefined),
+  createArkAsset: vi.fn(async () => 'Asset-new'),
+  listAigcAssetGroups: vi.fn(async () => []),
+  createAigcAssetGroup: vi.fn(async () => 'group-1'),
   arkAssetAlreadyGone: vi.fn(() => false),
 }))
 
-import { deleteArkAsset, getArkAssetStatus } from '@/lib/ai/byteplus-openapi'
+import { createAigcAssetGroup, createArkAsset, deleteArkAsset, getArkAssetStatus, listAigcAssetGroups } from '@/lib/ai/byteplus-openapi'
 
 const USER = 'user-1'
 const OWN = (name: string) =>
@@ -209,12 +213,102 @@ describe('releaseVirtualPortraits', () => {
       virtualPortraitRelease: 'pending',
       references: [{ type: 'image', role: 'reference_image', url: 'asset://Asset-1' }],
     })
-    expect(deleteArkAsset).toHaveBeenCalledWith('Asset-1')
+    expect(vi.mocked(deleteArkAsset).mock.calls[0]?.[0]).toBe('Asset-1')
     expect(updates).toEqual([{
       options: {
         virtualPortraitRelease: 'done',
         references: [{ type: 'image', role: 'reference_image', url: 'asset://Asset-1' }],
       },
     }])
+  })
+
+  it('uploads and deletes a position 1 portrait with the second key pair', async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    process.env.BYTEPLUS_ACCOUNT_AKS = 'ak-0,ak-1'
+    process.env.BYTEPLUS_ACCOUNT_SKS = 'sk-0,sk-1'
+    const pair = { accessKey: 'ak-1', secretKey: 'sk-1' }
+    vi.mocked(createArkAsset).mockClear()
+    vi.mocked(deleteArkAsset).mockClear()
+    vi.mocked(listAigcAssetGroups).mockClear()
+    vi.mocked(createAigcAssetGroup).mockClear()
+
+    const queues: Record<string, Array<{ data?: unknown; error: unknown }>> = {
+      byteplus_library_people: [
+        { data: null, error: null },
+        { data: { id: 'person-1' }, error: null },
+      ],
+      byteplus_library_assets: [
+        { data: null, error: null },
+        { data: { id: 'row-1' }, error: null },
+        { error: null },
+      ],
+    }
+    const client = {
+      from(table: string) {
+        const queue = queues[table] ?? []
+        const take = () => queue.shift() ?? { data: null, error: null }
+        const builder: Record<string, unknown> = {}
+        const passthrough = () => builder
+        for (const name of ['select', 'eq', 'in', 'insert', 'update', 'delete']) builder[name] = passthrough
+        builder.maybeSingle = async () => take()
+        builder.single = async () => take()
+        builder.then = (onFulfilled: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) =>
+          Promise.resolve(take()).then(onFulfilled, onRejected)
+        return builder
+      },
+    }
+
+    await registerOwnedVirtualPortrait(client as never, USER, OWN('face.png'), 'image', 1)
+    expect(listAigcAssetGroups).toHaveBeenCalledWith(pair)
+    expect(createAigcAssetGroup).toHaveBeenCalledWith('a47-virtual-portraits', pair)
+    expect(createArkAsset).toHaveBeenCalledWith('group-1', OWN('face.png'), 'Image', pair)
+    expect(getArkAssetStatus).toHaveBeenCalledWith('Asset-new', pair)
+
+    const releaseClient = {
+      from(table: string) {
+        if (table === 'byteplus_library_people') {
+          return {
+            select: () => ({
+              eq: () => ({
+                eq: () => ({
+                  maybeSingle: async () => ({ data: { group_id: 'group-1' }, error: null }),
+                }),
+              }),
+            }),
+          }
+        }
+        if (table === 'byteplus_library_assets') {
+          return {
+            select: () => ({
+              eq: () => ({
+                eq: () => ({
+                  maybeSingle: async () => ({ data: { id: 'row-1', group_id: 'group-1' }, error: null }),
+                }),
+              }),
+            }),
+            delete: () => ({ eq: () => ({ eq: async () => ({ error: null }) }) }),
+          }
+        }
+        return {
+          select: () => ({
+            eq: () => ({
+              in: () => ({
+                neq: () => ({
+                  limit: async () => ({ data: [], error: null }),
+                }),
+              }),
+            }),
+          }),
+          update: () => ({ eq: () => ({ eq: async () => ({ error: null }) }) }),
+        }
+      },
+    }
+    await releaseVirtualPortraits(releaseClient as never, USER, 'job-1', {
+      virtualPortraitRelease: 'pending',
+      references: [{ type: 'image', role: 'reference_image', url: 'asset://Asset-1' }],
+    }, 1)
+    expect(deleteArkAsset).toHaveBeenCalledWith('Asset-1', pair)
+    delete process.env.BYTEPLUS_ACCOUNT_AKS
+    delete process.env.BYTEPLUS_ACCOUNT_SKS
   })
 })

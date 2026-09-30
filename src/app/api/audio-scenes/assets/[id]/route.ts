@@ -2,12 +2,15 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { getAudioSceneFeature } from '@/lib/ai/audio-scene-feature'
 import { AUDIO_SCENE_BUCKET, isAudioSceneId, isOwnedAudioSceneAssetPath } from '@/lib/ai/audio-scene-references'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 export async function DELETE(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const client = await createClient()
     const { data: { user }, error: authError } = await client.auth.getUser()
     if (authError || !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const externalDenial = await forbidExternalUser(user.id)
+    if (externalDenial) return externalDenial
     if (!getAudioSceneFeature().soundScene) return NextResponse.json({ error: 'Not found' }, { status: 404 })
     const { id } = await params
     if (!isAudioSceneId(id)) return NextResponse.json({ error: 'Invalid reference.' }, { status: 400 })

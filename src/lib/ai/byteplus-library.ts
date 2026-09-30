@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Seedance2Reference } from '@/lib/ai/ai-video-providers'
 import { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
 import { AI_VIDEO_BUCKET, signStudioObjectUrls, VIDEO_SIGNED_TTL_SECONDS } from '@/lib/storage/studio-signed-playback'
+import { portraitCredentialsForAccount, type PortraitCredentials } from '@/lib/ai/byteplus-accounts'
 import {
   arkAssetAlreadyGone,
   createAigcAssetGroup,
@@ -9,14 +10,32 @@ import {
   deleteArkAsset,
   getArkAssetStatus,
   listAigcAssetGroups,
+  type ArkCredentials,
 } from '@/lib/ai/byteplus-openapi'
 
 export type LibraryAssetStatus = 'processing' | 'active' | 'failed'
 
 export const VIRTUAL_PORTRAIT_GROUP_NAME = 'a47-virtual-portraits'
 
-export function virtualPortraitToken(publisherId: string): string {
-  return `virtual:${publisherId}`
+export function virtualPortraitToken(publisherId: string, accountIndex = 0): string {
+  if (accountIndex <= 0) return `virtual:${publisherId}`
+  return `virtual:${publisherId}:${accountIndex}`
+}
+
+/** Position stored in the portrait token. The original account has no suffix. */
+export function accountIndexFromPortraitToken(token: string, publisherId: string): number | null {
+  const base = `virtual:${publisherId}`
+  if (token === base) return 0
+  const prefix = `${base}:`
+  if (!token.startsWith(prefix)) return null
+  const suffix = token.slice(prefix.length)
+  if (!/^[1-9]\d*$/.test(suffix)) return null
+  return Number(suffix)
+}
+
+function credentialsFor(accountIndex: number): ArkCredentials | undefined {
+  const pair: PortraitCredentials | null = portraitCredentialsForAccount(accountIndex)
+  return pair ?? undefined
 }
 
 export interface LibraryAssetRow {
@@ -100,12 +119,14 @@ export async function loadLibraryAssets(
   return (data ?? []) as LibraryAssetRow[]
 }
 
-/** One AIGC group per staff member. Real-person scan groups are never created or reused. */
+/** One AIGC group per person per BytePlus account. Real-person scan groups are never created or reused. */
 export async function ensureVirtualPortraitGroup(
   client: LibraryClient,
   publisherId: string,
+  accountIndex = 0,
 ): Promise<{ personId: string; groupId: string }> {
-  const token = virtualPortraitToken(publisherId)
+  const token = virtualPortraitToken(publisherId, accountIndex)
+  const credentials = credentialsFor(accountIndex)
   const { data: existing, error } = await client
     .from('byteplus_library_people' as never)
     .select('id, group_id')
@@ -116,9 +137,9 @@ export async function ensureVirtualPortraitGroup(
   const row = existing as { id: string; group_id: string | null } | null
   if (row?.group_id) return { personId: row.id, groupId: row.group_id }
 
-  const groups = await listAigcAssetGroups()
+  const groups = await listAigcAssetGroups(credentials)
   const named = groups.find(group => group.name === VIRTUAL_PORTRAIT_GROUP_NAME)
-  const groupId = named?.id ?? await createAigcAssetGroup(VIRTUAL_PORTRAIT_GROUP_NAME)
+  const groupId = named?.id ?? await createAigcAssetGroup(VIRTUAL_PORTRAIT_GROUP_NAME, credentials)
   const saved = row
     ? await client
       .from('byteplus_library_people' as never)
@@ -147,11 +168,11 @@ function arkAssetType(assetType: 'image' | 'video' | 'audio'): 'Image' | 'Video'
   return 'Image'
 }
 
-async function pollCreatedAsset(assetId: string): Promise<LibraryAssetStatus> {
+async function pollCreatedAsset(assetId: string, credentials?: ArkCredentials): Promise<LibraryAssetStatus> {
   let status: LibraryAssetStatus = 'processing'
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
-      status = await getArkAssetStatus(assetId)
+      status = await getArkAssetStatus(assetId, credentials)
     } catch {
       return 'processing'
     }
@@ -170,10 +191,12 @@ export async function registerOwnedVirtualPortrait(
   publisherId: string,
   url: string,
   assetType: 'image' | 'video' | 'audio',
+  accountIndex = 0,
 ): Promise<{ id: string; status: LibraryAssetStatus; reused: boolean; rejected: boolean }> {
   const sourcePath = ownAiVideoStoragePath(url, publisherId)
   if (!sourcePath) throw new Error('Upload the file through AI Videos first.')
-  const personRow = await ensureVirtualPortraitGroup(client, publisherId)
+  const credentials = credentialsFor(accountIndex)
+  const personRow = await ensureVirtualPortraitGroup(client, publisherId, accountIndex)
   const { data: existing, error: existingError } = await client
     .from('byteplus_library_assets' as never)
     .select('id, status, byteplus_asset_id, group_id')
@@ -217,7 +240,7 @@ export async function registerOwnedVirtualPortrait(
 
   if (existingRow && !sameGroup && existingRow.byteplus_asset_id) {
     try {
-      await deleteArkAsset(existingRow.byteplus_asset_id)
+      await deleteArkAsset(existingRow.byteplus_asset_id, credentials)
     } catch (err) {
       if (!arkAssetAlreadyGone(err)) console.error('[byteplus-library] old asset release failed')
     }
@@ -225,12 +248,12 @@ export async function registerOwnedVirtualPortrait(
 
   let assetId: string
   try {
-    assetId = await createArkAsset(personRow.groupId, url, arkAssetType(assetType))
+    assetId = await createArkAsset(personRow.groupId, url, arkAssetType(assetType), credentials)
   } catch (err) {
     await client.from('byteplus_library_assets' as never).delete().eq('id', insertedRow.id).eq('publisher_id', publisherId)
     throw err
   }
-  const status = await pollCreatedAsset(assetId)
+  const status = await pollCreatedAsset(assetId, credentials)
   const { error: updateError } = await client
     .from('byteplus_library_assets' as never)
     .update({ byteplus_asset_id: assetId, status, updated_at: new Date().toISOString() } as never)
@@ -240,12 +263,12 @@ export async function registerOwnedVirtualPortrait(
   return { id: insertedRow.id, status, reused: false, rejected: status === 'failed' }
 }
 
-async function virtualPortraitGroupId(client: LibraryClient, publisherId: string): Promise<string | null> {
+async function virtualPortraitGroupId(client: LibraryClient, publisherId: string, accountIndex = 0): Promise<string | null> {
   const { data, error } = await client
     .from('byteplus_library_people' as never)
     .select('group_id')
     .eq('publisher_id', publisherId)
-    .eq('byted_token', virtualPortraitToken(publisherId))
+    .eq('byted_token', virtualPortraitToken(publisherId, accountIndex))
     .maybeSingle()
   if (error) throw new Error(error.message)
   const groupId = (data as { group_id: string | null } | null)?.group_id
@@ -257,17 +280,23 @@ export async function prepareStaffSeedanceReferences(
   client: LibraryClient,
   publisherId: string,
   references: Seedance2Reference[],
+  accountIndex = 0,
 ): Promise<{ references: Seedance2Reference[]; pending: boolean; rejected: string | null }> {
   const paths = references.flatMap(reference => {
     const path = ownAiVideoStoragePath(reference.url, publisherId)
     return path ? [path] : []
   })
-  const groupId = await virtualPortraitGroupId(client, publisherId)
+  const groupId = await virtualPortraitGroupId(client, publisherId, accountIndex)
   const rows = (await loadLibraryAssets(client, publisherId, paths)).filter(row => row.group_id === groupId)
   return applyLibraryToReferences(references, rows, url => ownAiVideoStoragePath(url, publisherId))
 }
 
-async function refreshProcessingRows(client: LibraryClient, publisherId: string, rows: LibraryAssetRow[]): Promise<LibraryAssetRow[]> {
+async function refreshProcessingRows(
+  client: LibraryClient,
+  publisherId: string,
+  rows: LibraryAssetRow[],
+  credentials?: ArkCredentials,
+): Promise<LibraryAssetRow[]> {
   const refreshed: LibraryAssetRow[] = []
   for (const row of rows) {
     if (row.status !== 'processing' || !row.byteplus_asset_id) {
@@ -275,7 +304,7 @@ async function refreshProcessingRows(client: LibraryClient, publisherId: string,
       continue
     }
     try {
-      const status = await getArkAssetStatus(row.byteplus_asset_id)
+      const status = await getArkAssetStatus(row.byteplus_asset_id, credentials)
       if (status !== row.status) {
         await client
           .from('byteplus_library_assets' as never)
@@ -299,6 +328,7 @@ export async function settlePendingLibraryOptions(
   client: LibraryClient,
   publisherId: string,
   options: Record<string, unknown>,
+  accountIndex = 0,
 ): Promise<{ state: 'ready'; options: Record<string, unknown> } | { state: 'wait' } | { state: 'failed'; message: string }> {
   if (options.byteplusLibraryPending !== true || !Array.isArray(options.references)) {
     return { state: 'ready', options }
@@ -312,9 +342,13 @@ export async function settlePendingLibraryOptions(
     const path = ownAiVideoStoragePath(reference.url, publisherId)
     return path ? [path] : []
   })
-  const groupId = await virtualPortraitGroupId(client, publisherId)
-  const rows = (await refreshProcessingRows(client, publisherId, await loadLibraryAssets(client, publisherId, paths)))
-    .filter(row => row.group_id === groupId)
+  const groupId = await virtualPortraitGroupId(client, publisherId, accountIndex)
+  const rows = (await refreshProcessingRows(
+    client,
+    publisherId,
+    await loadLibraryAssets(client, publisherId, paths),
+    credentialsFor(accountIndex),
+  )).filter(row => row.group_id === groupId)
   const prepared = applyLibraryToReferences(references, rows, url => ownAiVideoStoragePath(url, publisherId))
   if (prepared.rejected) return { state: 'failed', message: prepared.rejected }
   if (prepared.pending) return { state: 'wait' }
@@ -413,17 +447,53 @@ export async function withPortraitReferencePreviews<T extends { publisher_id: st
 
 const OPEN_GENERATION = ['pending', 'processing', 'downloading']
 
+/**
+ * Account that already holds a reusable portrait for one of these files.
+ * That video stays on this position. Unknown legacy groups stay on position 0.
+ */
+export async function existingPortraitAccount(
+  client: LibraryClient,
+  publisherId: string,
+  references: { url: string }[],
+): Promise<number | null> {
+  const paths = references.flatMap(reference => {
+    const path = ownAiVideoStoragePath(reference.url, publisherId)
+    return path ? [path] : []
+  })
+  if (paths.length === 0) return null
+  const reusable = (await loadLibraryAssets(client, publisherId, paths))
+    .filter(row => row.group_id && registrationDecision(row.status) === 'reuse')
+  if (reusable.length === 0) return null
+  const groupIds = [...new Set(reusable.flatMap(row => row.group_id ? [row.group_id] : []))]
+  const { data, error } = await client
+    .from('byteplus_library_people' as never)
+    .select('group_id, byted_token')
+    .eq('publisher_id', publisherId)
+    .in('group_id', groupIds)
+  if (error) throw new Error(error.message)
+  const accounts = ((data ?? []) as { byted_token?: string }[])
+    .flatMap(row => {
+      if (typeof row.byted_token !== 'string') return []
+      const index = accountIndexFromPortraitToken(row.byted_token, publisherId)
+      return index === null ? [] : [index]
+    })
+  if (accounts.length === 0) return 0
+  return Math.min(...accounts)
+}
+
 /** Delete virtual portraits for a finished video once no other open job still needs them. */
 export async function releaseVirtualPortraits(
   client: LibraryClient,
   publisherId: string,
   generationId: string,
   options: unknown,
+  accountIndex = 0,
 ): Promise<void> {
   if (!options || typeof options !== 'object') return
   const record = options as Record<string, unknown>
   if (record.virtualPortraitRelease !== 'pending') return
-  const groupId = await virtualPortraitGroupId(client, publisherId)
+  const credentials = credentialsFor(accountIndex)
+  const groupId = await virtualPortraitGroupId(client, publisherId, accountIndex)
   const ids = portraitAssetIds(record)
   let held = false
   for (const assetId of ids) {
@@ -450,7 +520,8 @@ export async function releaseVirtualPortraits(
       continue
     }
     try {
-      await deleteArkAsset(assetId)
+      if (credentials) await deleteArkAsset(assetId, credentials)
+      else await deleteArkAsset(assetId)
     } catch (err) {
       if (!arkAssetAlreadyGone(err)) {
         held = true

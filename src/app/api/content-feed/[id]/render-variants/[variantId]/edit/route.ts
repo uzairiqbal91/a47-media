@@ -8,6 +8,7 @@ import {
 import { listCarouselSeedreamImageEdits, queueCarouselSeedreamImageEdit } from '@/lib/ai/seedream-image-edit-jobs'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 
 export const maxDuration = 300
 
@@ -78,6 +79,12 @@ export async function POST(
   const workspaceId = String(output.client_workspace_id)
   const actor = await resolveWorkspaceActor(workspaceId, user.id, service, { requireOnboarded: true })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+
+  // External Mission Control users are blocked. Regular creators and staff can.
+  {
+    const capabilityDenial = await assertCanGenerate(service, user.id)
+    if (capabilityDenial) return capabilityDenial
+  }
 
   try {
     const edit = await queueCarouselSeedreamImageEdit({

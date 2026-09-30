@@ -17,6 +17,7 @@ import {
   resolveWorkspaceActor,
   type WorkspaceActorSession,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { canUserGenerate } from '@/lib/workspace/mc-capabilities'
 import { assertToolEnabled, ToolNotEnabledError } from './tool-policy'
 import { getAgentToolRegistration } from './tool-registry'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
@@ -113,6 +114,8 @@ import {
   persistOwnCopyArticle,
 } from './own-copy-grounding'
 import { ownCopyResultFields, ownCopyUnsupportedClaims, readOwnCopyArticle } from '@/lib/content/own-copy'
+import { applyNoPhotoSlidesChoice, checkNoPhotoSlidesChoice, claimNoPhotoSlidesChoice, markNoPhotoClaimSubmitted, markNoPhotoClaimSubmitting } from '@/lib/content/resolve-no-photo-slides'
+import { noPhotoSlidesResultFields } from '@/lib/content/carousel-no-photo-slides'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { recordPublishRefusal } from '@/lib/content/publish-refusals'
@@ -969,6 +972,39 @@ export async function executeAgentTool(
 
       case 'complete_task':
         return { success: true, completed: true, data: { summary: validatedArgs.summary } }
+
+      // ENG-917 — the direct (non-durable) caller's path; live chat runs the effect handler, with the ledger.
+      case 'resolve_no_photo_slides': {
+        // No effect row on this path: the claim's owner is this one call.
+        const owner = context?.toolCallId ?? randomUUID()
+        const target = await checkNoPhotoSlidesChoice(scoped.client, {
+          workspaceId: scoped.workspaceId,
+          contentOutputId: String(validatedArgs.content_output_id ?? ''),
+          variantId: typeof validatedArgs.variant_id === 'string' ? validatedArgs.variant_id : undefined,
+          slides: (validatedArgs.slides as number[]) ?? [],
+          choice: validatedArgs.choice === 'artwork' ? 'artwork' : 'text_only',
+          owner,
+        })
+        await claimNoPhotoSlidesChoice(scoped.client, target, { workspaceId: scoped.workspaceId, actorUserId: scoped.actorUserId, owner })
+        if (target.choice === 'artwork') {
+          await markNoPhotoClaimSubmitting(scoped.client, target, owner)
+          await markNoPhotoClaimSubmitted(scoped.client, target, owner)
+        }
+        const outcome = await applyNoPhotoSlidesChoice(scoped.client, target, { workspaceId: scoped.workspaceId, actorUserId: scoped.actorUserId, owner })
+        return {
+          success: true,
+          data: {
+            contentOutputId: target.contentOutputId,
+            sourceVariantId: target.variantId,
+            slides: target.slides,
+            choice: target.choice,
+            status: outcome.status,
+            ...(outcome.status !== 'recorded' && outcome.variantId ? { variantId: outcome.variantId } : {}),
+            ...(outcome.status === 'recorded' ? {} : { renderedCount: outcome.renderedCount, expectedCount: outcome.expectedCount }),
+            note: outcome.note,
+          },
+        }
+      }
 
       default:
         return { success: false, error: `Unknown tool: ${toolName}` }
@@ -1859,6 +1895,14 @@ async function executeGenerateFullPipeline(
   conversationId?: string | null,
   context?: AgentToolContext
 ): Promise<ToolExecutionResult> {
+  const canGenerate = await canUserGenerate(serviceClient, userId)
+  if (!canGenerate) {
+    return {
+      success: false,
+      error: 'Content generation is not available for your account. External users can view, approve, and publish existing content.',
+    }
+  }
+
   // #369: free-form format. The agent infers a MODALITY (which machinery runs)
   // and describes the exact format the operator asked for. We no longer match
   // a free string against 22 fixed specs (which collapsed every text request to
@@ -2255,15 +2299,27 @@ async function executeGenerateFullPipeline(
   // ENG-859 — the article's pictures are made after it is saved, so the model must be told when
   // they are still coming. A read failure costs only the notice, never the result.
   // ENG-893 — the same read carries the server-managed class, for the own-copy notice.
-  let pictureRow: { hero_image?: unknown; content_class?: unknown } | null = null
+  let pictureRow: { id?: unknown; hero_image?: unknown; content_class?: unknown } | null = null
+  // ENG-917 (review round 1) — the SECOND producer of `noPhotoSlides` (the first is the durable
+  // finalize): the selected render's per-slide record, read beside the picture state.
+  let selectedRender: { id?: unknown; render_metadata?: unknown } | null = null
   try {
     const { data } = await serviceClient
       .from('content_outputs')
-      .select('hero_image, content_class')
+      .select('id, hero_image, content_class')
       .eq('run_id', prepResult.runId)
       .eq('is_current', true)
       .maybeSingle()
-    pictureRow = data as { hero_image?: unknown; content_class?: unknown } | null
+    pictureRow = data as { id?: unknown; hero_image?: unknown; content_class?: unknown } | null
+    if (typeof pictureRow?.id === 'string' && contentResult.contentData?.carousel_copy) {
+      const { data: selected } = await serviceClient
+        .from('content_render_variants')
+        .select('id,render_metadata')
+        .eq('content_output_id', pictureRow.id)
+        .eq('is_selected', true)
+        .maybeSingle()
+      selectedRender = selected as { id?: unknown; render_metadata?: unknown } | null
+    }
   } catch (error) {
     console.warn('[generate_full_pipeline] picture state unreadable — no cover notice', {
       runId: prepResult.runId,
@@ -2307,6 +2363,16 @@ async function executeGenerateFullPipeline(
       ...(articleResolution.rescue ? articleIdRescueFields(articleResolution.rescue) : {}),
       // ENG-893 — made from the operator's own copy; the SECOND producer is the durable finalize.
       ...ownCopyResultFields(pictureRow?.content_class, contentResult.contentData?.carousel_copy),
+      // ENG-917 — the piece and its selected render, so the choice for its text-only slides can be
+      // acted on; and those slides, asked about only when a chat conversation drives this call (a
+      // caller with no conversation has no operator to ask).
+      ...(typeof pictureRow?.id === 'string' ? { contentOutputId: pictureRow.id } : {}),
+      ...(typeof selectedRender?.id === 'string' ? { variantId: selectedRender.id } : {}),
+      ...noPhotoSlidesResultFields({
+        attended: Boolean(conversationId),
+        variantId: typeof selectedRender?.id === 'string' ? selectedRender.id : undefined,
+        renderMetadata: selectedRender?.render_metadata,
+      }),
     },
   }
 }
@@ -2531,6 +2597,14 @@ async function executeEditCarouselImage(
   args: Record<string, unknown>,
   scoped: WorkspaceActorSession,
 ): Promise<ToolExecutionResult> {
+  const canGenerate = await canUserGenerate(scoped.client, scoped.actorUserId)
+  if (!canGenerate) {
+    return {
+      success: false,
+      error: 'Content editing is not available for your account. External users can view, approve, and publish existing content.',
+    }
+  }
+
   const contentOutputId = String(args.content_output_id ?? '')
   const sourceVariantId = String(args.variant_id ?? '')
   const slideNumber = Number(args.slide_number)
@@ -2572,6 +2646,14 @@ async function executeDecomposeCarouselImage(
   args: Record<string, unknown>,
   scoped: WorkspaceActorSession,
 ): Promise<ToolExecutionResult> {
+  const canGenerate = await canUserGenerate(scoped.client, scoped.actorUserId)
+  if (!canGenerate) {
+    return {
+      success: false,
+      error: 'Content decomposition is not available for your account. External users can view, approve, and publish existing content.',
+    }
+  }
+
   const contentOutputId = String(args.content_output_id ?? '')
   const sourceVariantId = String(args.variant_id ?? '')
   const slideNumber = Number(args.slide_number)
@@ -3133,6 +3215,14 @@ async function executeReorderVideoScenes(
   args: Record<string, unknown>,
   scoped: WorkspaceActorSession
 ): Promise<ToolExecutionResult> {
+  const canGenerate = await canUserGenerate(scoped.client, scoped.actorUserId)
+  if (!canGenerate) {
+    return {
+      success: false,
+      error: 'Video editing is not available for your account. External users can view, approve, and publish existing content.',
+    }
+  }
+
   const assemblyId = String(args.assemblyId)
   const expectedVersion = Number(args.expectedVersion)
   const orderedSceneIds = args.orderedSceneIds as string[]
@@ -3156,6 +3246,14 @@ async function executeRenderVideo(
   scoped: WorkspaceActorSession,
   serviceClient: SupabaseClient
 ): Promise<ToolExecutionResult> {
+  const canGenerate = await canUserGenerate(scoped.client, scoped.actorUserId)
+  if (!canGenerate) {
+    return {
+      success: false,
+      error: 'Video rendering is not available for your account. External users can view, approve, and publish existing content.',
+    }
+  }
+
   const contentOutputId = String(args.content_output_id)
 
   const { data: contentOutput } = await scoped.client
@@ -3235,6 +3333,14 @@ async function executeResolvePartialVideo(
   serviceClient: SupabaseClient,
   context?: AgentToolContext
 ): Promise<ToolExecutionResult> {
+  const canGenerate = await canUserGenerate(scoped.client, scoped.actorUserId)
+  if (!canGenerate) {
+    return {
+      success: false,
+      error: 'Video resolution is not available for your account. External users can view, approve, and publish existing content.',
+    }
+  }
+
   const contentOutputId = String(args.content_output_id || '')
   const action = String(args.action || '')
   if (!contentOutputId) return { success: false, error: 'content_output_id is required' }
@@ -3626,6 +3732,14 @@ async function executeGenerateVideo(
   conversationId?: string | null,
   context?: AgentToolContext
 ): Promise<ToolExecutionResult> {
+  const canGenerate = await canUserGenerate(serviceClient, userId)
+  if (!canGenerate) {
+    return {
+      success: false,
+      error: 'Content generation is not available for your account. External users can view, approve, and publish existing content.',
+    }
+  }
+
   const workspaceId = scoped.workspaceId
   const prompt = args.prompt != null ? String(args.prompt).trim() : ''
   if (!prompt) return { success: false, error: 'prompt is required' }

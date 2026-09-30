@@ -8,13 +8,17 @@
  *           Keeps using: useCreditBalance (via AppShell), DashboardAccountMenu (via the `account` slot).
  *
  * 216 wide, full height, 1 px right border (sidebar/border), padding 16 / 12, gap 12.
- * Order: logo + « collapse · workspace switcher · Home, Create, (Explore), Library · divider · TOOLS
- * (Video, Image, Audio) · spacer · divider · credits · account (avatar + name) + settings.
+ * Order: logo + « collapse · workspace switcher · Home, Create (+ its tools: Video, Image, Audio, Power),
+ * (Explore), Library · divider · credits · account (avatar + name) + settings.
+ * Create's tools (Fish, 30 Sep): always open, nested under Create on a guide line from the centre of its
+ * tile, icons in line with its label. They replace the separate TOOLS list.
+ * Fits a 1280 × 720 screen (about 595 px of page): only the nav list scrolls, so credits and the account
+ * stay put, and at 720 px tall or less the gap is 8 and the workspace row 48.
  * Props from Figma: Explore (bool, off), Credits, Name. Active comes from the route.
  * Mission Control never appears here (see shell-nav.ts).
  */
 
-import { forwardRef, useId, type ButtonHTMLAttributes, type ReactNode } from 'react'
+import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { ChevronDown, ChevronsLeft, CircleUserRound, Settings } from 'lucide-react'
@@ -28,6 +32,7 @@ import {
   SETTINGS_HREF,
   SHELL_TOOLS,
   formatCredits,
+  isCreateNavItem,
   isNavActive,
   isToolActive,
   shellNavItems,
@@ -57,17 +62,16 @@ export interface SidebarProps {
 
 export function Sidebar({ credits, explore = false, account, workspace, onCollapse, onNavigate, className }: SidebarProps) {
   const pathname = usePathname()
-  const toolsLabelId = useId()
 
   return (
     <nav
       aria-label="Main navigation"
       className={cn(
-        'flex h-full w-[216px] shrink-0 flex-col gap-3 overflow-y-auto border-r border-sidebar-border bg-sidebar px-3 py-4',
+        'flex h-full w-[216px] shrink-0 flex-col gap-3 overflow-hidden border-r border-sidebar-border bg-sidebar px-3 py-4 [@media(max-height:720px)]:gap-2',
         className,
       )}
     >
-      <div className="flex items-center justify-between py-1 pl-2">
+      <div className="flex shrink-0 items-center justify-between py-1 pl-2">
         <Link href={DEFAULT_DASHBOARD_ROUTE} aria-label="A47 Media, Home" onClick={onNavigate} className={cn('rounded-control', shellFocusRing)}>
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={LOGO_SRC} alt="" width={120} height={19} className="block h-[18.89px] w-[120px]" />
@@ -81,33 +85,32 @@ export function Sidebar({ credits, explore = false, account, workspace, onCollap
 
       {workspace ?? <WorkspaceSwitcher />}
 
-      <ul role="list" className="flex flex-col gap-2 pt-2">
-        {shellNavItems(explore).map((item) => (
-          <li key={item.href}>
-            <NavItem {...item} layout="row" active={isNavActive(pathname, item.href)} onNavigate={onNavigate} />
-          </li>
-        ))}
-      </ul>
+      {/* The only part that scrolls. -mx-1 px-1 pb-1 leaves room for the focus rings. */}
+      <div className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1 pb-1">
+        <ul role="list" className="flex flex-col gap-2 pt-2">
+          {shellNavItems(explore).map((item) => (
+            <li key={item.href}>
+              <NavItem {...item} layout="row" active={isNavActive(pathname, item.href)} onNavigate={onNavigate} />
+              {isCreateNavItem(item) && (
+                // Guide line at x 21–22 (the centre of Create's 44 tile); rows start at 52, so icons sit at 60, in line with "Create".
+                <ul role="list" aria-label="Create tools" className="ml-[21px] mt-1 flex flex-col gap-0.5 border-l border-sidebar-border pl-[30px]">
+                  {SHELL_TOOLS.map((tool) => (
+                    <li key={tool.href}>
+                      <ToolItem {...tool} layout="row" current={isToolActive(pathname, tool.href)} onNavigate={onNavigate} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </li>
+          ))}
+        </ul>
+      </div>
 
-      <ShellDivider />
-
-      <p id={toolsLabelId} className="type-eyebrow text-muted-foreground">
-        Tools
-      </p>
-      <ul role="list" aria-labelledby={toolsLabelId} className="flex flex-col gap-1">
-        {SHELL_TOOLS.map((tool) => (
-          <li key={tool.href}>
-            <ToolItem {...tool} current={isToolActive(pathname, tool.href)} onNavigate={onNavigate} />
-          </li>
-        ))}
-      </ul>
-
-      <div aria-hidden="true" className="min-h-0 flex-1" />
       <ShellDivider />
 
       <CreditsBalance balance={credits} align="left" />
 
-      <div className="flex items-center gap-3">
+      <div className="flex shrink-0 items-center gap-3">
         <div className="flex min-w-0 flex-1">{account}</div>
         <Button asChild size="icon" className={a47IconButton({ style: 'ghost' })}>
           <Link href={SETTINGS_HREF} aria-label="Settings" onClick={onNavigate}>
@@ -130,7 +133,7 @@ export function ShellDivider() {
  */
 export function WorkspaceSwitcher({ label = 'Personal workspace' }: { label?: string }) {
   return (
-    <div className="flex h-14 w-full shrink-0 items-center gap-3 rounded-control bg-sidebar-accent px-3">
+    <div className="flex h-14 w-full shrink-0 items-center gap-3 rounded-control bg-sidebar-accent px-3 [@media(max-height:720px)]:h-12">
       <CircleUserRound aria-hidden="true" className="size-5 shrink-0 text-foreground" strokeWidth={1.75} />
       <span className="type-label-md min-w-0 flex-1 text-foreground">{label}</span>
       <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-foreground" strokeWidth={1.75} />

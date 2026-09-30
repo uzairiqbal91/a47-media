@@ -43,6 +43,7 @@ import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { reportProviderQuotaExhausted } from '@/lib/ops/report-provider-quota'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 // Must match the RAISE EXCEPTION text in deduct_credits()
 const INSUFFICIENT_CREDITS_ERROR = 'Insufficient credits'
@@ -216,6 +217,8 @@ export async function POST(request: NextRequest) {
   if (authError || !user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
+  const externalDenial = await forbidExternalUser(user.id)
+  if (externalDenial) return externalDenial
   return runPublisherVoicePost(request, user.id)
 }
 

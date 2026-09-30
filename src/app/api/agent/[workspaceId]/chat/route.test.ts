@@ -6,6 +6,9 @@ const mocks = vi.hoisted(() => ({
   createAgentTurn: vi.fn(),
   dispatchAgentTask: vi.fn(),
   getRun: vi.fn(),
+  isStaff: true,
+  allowlisted: [] as Array<{ workspace_id: string }>,
+  email: 'owner@example.com' as string | null,
   served: null as ReadableStream<unknown> | null,
   createUIMessageStreamResponse: vi.fn((input: { headers?: HeadersInit, stream?: ReadableStream }) => {
     mocks.served = input.stream ?? null
@@ -15,6 +18,21 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/supabase/server', () => ({
   createClient: vi.fn(async () => ({ auth: { getUser: mocks.getUser } })),
+  createServiceClient: vi.fn(async () => ({
+    rpc: vi.fn(async (name: string) => {
+      if (name === 'is_staff') return { data: mocks.isStaff, error: null }
+      if (name === 'get_allowlisted_workspaces') return { data: mocks.allowlisted, error: null }
+      return { data: null, error: null }
+    }),
+    auth: {
+      admin: {
+        getUserById: vi.fn(async () => ({
+          data: { user: mocks.email ? { email: mocks.email, email_confirmed_at: '2026-09-01T00:00:00Z' } : null },
+          error: null,
+        })),
+      },
+    },
+  })),
 }))
 vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
   resolveWorkspaceActor: mocks.resolveWorkspaceActor,
@@ -74,6 +92,9 @@ describe('production agent chat route', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.served = null
+    mocks.isStaff = true
+    mocks.allowlisted = []
+    mocks.email = 'owner@example.com'
     mocks.getUser.mockResolvedValue({ data: { user: { id: actorUserId } } })
     mocks.resolveWorkspaceActor.mockResolvedValue({
       ok: true,
@@ -140,6 +161,28 @@ describe('production agent chat route', () => {
     })
     expect(mocks.createAgentTurn).not.toHaveBeenCalled()
     expect(mocks.dispatchAgentTask).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 for an allowlisted external user and still chats for a regular creator', async () => {
+    mocks.isStaff = false
+    mocks.email = 'client@example.com'
+    mocks.allowlisted = [{ workspace_id: workspaceId }]
+
+    const blocked = await POST(
+      new Request('http://localhost/api', { method: 'POST', body: JSON.stringify(body()) }),
+      { params: Promise.resolve({ workspaceId }) },
+    )
+    expect(blocked.status).toBe(403)
+    expect(mocks.createAgentTurn).not.toHaveBeenCalled()
+
+    mocks.allowlisted = []
+    mocks.email = 'creator@example.com'
+    const allowed = await POST(
+      new Request('http://localhost/api', { method: 'POST', body: JSON.stringify(body()) }),
+      { params: Promise.resolve({ workspaceId }) },
+    )
+    expect(allowed.status).toBe(200)
+    expect(mocks.createAgentTurn).toHaveBeenCalled()
   })
 
   it('persists an idempotent durable turn, dispatches it, and returns the A47 task id as the public run handle', async () => {

@@ -1,6 +1,7 @@
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { getOrCreatePersonalBrandKitId } from '@/lib/brand/personal-brand-kit'
 import { NextResponse } from 'next/server'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 /**
  * PATCH /api/voices/[id]/link — Link or unlink a cloned voice to the user's brand kit
@@ -17,6 +18,8 @@ export async function PATCH(
   if (!user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
+  const externalDenial = await forbidExternalUser(user.id)
+  if (externalDenial) return externalDenial
 
   const { linked } = await request.json()
   if (typeof linked !== 'boolean') {

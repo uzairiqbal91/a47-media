@@ -38,6 +38,17 @@ describe('Settings · Creator New Direction', () => {
     expect(replace).toHaveBeenCalledWith('/dashboard/settings?tab=preferences', { scroll: false })
   })
 
+  it('opens API & MCP from ?tab=api', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ keys: [] }), { status: 200 })))
+    search.value = 'tab=api'
+    render(<NewDirectionSettingsPage user={user} publisher={publisher} hasPassword={false} />)
+
+    const nav = screen.getByRole('navigation', { name: 'Settings sections' })
+    expect(within(nav).getByRole('button', { name: 'API & MCP' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('heading', { level: 2, name: 'API & MCP' })).toBeInTheDocument()
+    expect(await screen.findByText(/No keys yet/)).toBeInTheDocument()
+  })
+
   it('shows every pack with its per-credit rate and reviews before checkout', async () => {
     render(<BillingTab appearance="new-direction" />)
     const packs = screen.getByRole('list', { name: 'Credit packages' })

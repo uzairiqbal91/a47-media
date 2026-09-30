@@ -205,6 +205,17 @@ describe('retrySeedanceReferencesAsPortraits', () => {
     expect(prepareStaffSeedanceReferences).toHaveBeenCalled()
   })
 
+  it('uploads the privacy retry on the account that refused the photo', async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    registeredUrls.clear()
+    vi.mocked(registerOwnedVirtualPortrait).mockClear()
+    await retrySeedanceReferencesAsPortraits(staffClient() as never, USER, {
+      references: [ref('reference_image', 'image', 'face.jpg')],
+    }, 1)
+    expect(vi.mocked(registerOwnedVirtualPortrait).mock.calls[0][4]).toBe(1)
+    expect(vi.mocked(prepareStaffSeedanceReferences).mock.calls.at(-1)?.[3]).toBe(1)
+  })
+
   it('leaves a picture the scan already cleared as a normal link', async () => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
     registeredUrls.clear()

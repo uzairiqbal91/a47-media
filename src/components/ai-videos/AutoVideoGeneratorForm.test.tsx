@@ -70,7 +70,7 @@ describe('AutoVideoGeneratorForm', () => {
     const { user } = setup()
     fireEvent.change(screen.getByRole('textbox', { name: 'Prompt' }), { target: { value: 'A forest' } })
 
-    await user.click(screen.getByRole('button', { name: 'Enhance prompt' }))
+    await user.click(screen.getByRole('button', { name: 'Enhance prompt · 1 credit' }))
 
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Prompt' })).toHaveValue('A cinematic tracking shot through a misty forest'))
     expect(fetchMock).toHaveBeenCalledWith('/api/v1/ai-videos/enhance-prompt', expect.objectContaining({

@@ -118,6 +118,7 @@ export async function GET(request: NextRequest) {
       .from('ai_video_generations')
       .select('id, publisher_id, model, external_task_id, account_index, credit_cost, billing_input_tier, billing_policy_version')
       .eq('model', 'seedance-2-5')
+      .eq('provider', 'byteplus')
       .eq('status', 'completed')
       .in('usage_reconciliation_status', ['pending', 'missing-usage', 'retryable-error'])
       .not('external_task_id', 'is', null)

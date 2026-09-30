@@ -77,6 +77,13 @@ export function MediaLibrary({ newDirection = false }: { newDirection?: boolean 
   }, [])
 
   useEffect(() => { void load(requestFilters); return () => controllerRef.current?.abort() }, [load, requestFilters])
+  useEffect(() => {
+    if (state !== 'ready') return
+    const itemId = new URLSearchParams(window.location.search).get('item')
+    if (!itemId) return
+    const match = items.find((item) => item.id === itemId)
+    if (match) setOpenKey(match.key)
+  }, [items, state])
   const changeFilters = (next: LibraryFilters) => { setFilters(next); if (next.query === filters.query) setDebouncedQuery(next.query) }
   const retry = () => void load(requestFilters)
   const toggleFavorite = async (item: MediaLibraryItem) => {

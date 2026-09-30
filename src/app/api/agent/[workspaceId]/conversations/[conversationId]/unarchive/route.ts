@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { unarchiveConversation } from '@/lib/agent/archive-conversation'
+import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 
 /**
  * POST /api/agent/[workspaceId]/conversations/[conversationId]/unarchive
@@ -26,6 +27,12 @@ export async function POST(_req: NextRequest, { params }: Params) {
 
   const actor = await resolveWorkspaceActor(workspaceId, user.id)
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+
+  // External Mission Control users are blocked. Regular creators and staff can.
+  {
+    const capabilityDenial = await assertCanGenerate(await createServiceClient(), user.id)
+    if (capabilityDenial) return capabilityDenial
+  }
 
   const result = await unarchiveConversation(actor.client, {
     workspaceId: actor.workspaceId,

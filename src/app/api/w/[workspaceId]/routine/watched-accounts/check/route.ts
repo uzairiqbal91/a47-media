@@ -47,6 +47,7 @@ import { checkWatchedAccount } from '@/lib/editorial/watched-account-check-servi
 import { watchedAccountInputRefusal } from '@/lib/editorial/watched-account-check-copy'
 import { WATCHED_ACCOUNT_PLATFORMS } from '@/lib/editorial/types'
 import { parseWatchedAccountRef } from '@/lib/editorial/watched-account-ref'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -82,6 +83,8 @@ export async function POST(req: NextRequest, { params }: Params) {
 
   const actor = await resolveWorkspaceActor(workspaceId, user.id)
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+  const externalDenial = await forbidIfExternal(actor.client, user.id)
+  if (externalDenial) return externalDenial
 
   const limit = checkRateLimit(`watched-account-check:${user.id}`, CHECK_MAX_PER_WINDOW, CHECK_WINDOW_MS)
   if (!limit.allowed) {

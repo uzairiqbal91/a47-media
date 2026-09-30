@@ -21,7 +21,9 @@ export type ProductHeroPlan = {
   prompt: string
 }
 
-export type ProductHeroEdits = Partial<Pick<ProductHeroPlan, 'surface' | 'light' | 'cameraMove' | 'hand' | 'ratio'>>
+export type ProductHeroEdits = Partial<
+  Pick<ProductHeroPlan, 'productName' | 'surface' | 'light' | 'cameraMove' | 'hand' | 'ratio'>
+>
 
 const DURATION_SECONDS = 5
 
@@ -95,10 +97,25 @@ export function writeProductHeroPrompt(plan: Omit<ProductHeroPlan, 'prompt'>): s
   ].join('\n\n')
 }
 
+/** Pack-shot template used when the product page cannot be read. */
+export function starterProductHeroPlan(): ProductHeroPlan {
+  const plan: Omit<ProductHeroPlan, 'prompt'> = {
+    productName: 'the product',
+    marks: [],
+    surface: GENERIC_FAMILY.surface,
+    light: DEFAULT_LIGHT,
+    cameraMove: GENERIC_FAMILY.cameraMove,
+    hand: false,
+    ratio: '9:16',
+    durationSeconds: DURATION_SECONDS,
+  }
+  return { ...plan, prompt: writeProductHeroPrompt(plan) }
+}
+
 /** Apply an edit and rebuild the prompt. Duration stays one 5 second slice. */
 export function applyProductHeroEdits(plan: ProductHeroPlan, edits: ProductHeroEdits): ProductHeroPlan {
   const next: Omit<ProductHeroPlan, 'prompt'> = {
-    productName: plan.productName,
+    productName: edits.productName !== undefined ? edits.productName : plan.productName,
     marks: plan.marks,
     surface: edits.surface !== undefined ? edits.surface : plan.surface,
     light: edits.light !== undefined ? edits.light : plan.light,

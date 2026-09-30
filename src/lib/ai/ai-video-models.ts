@@ -61,6 +61,47 @@ export const AI_VIDEO_MODELS = {
       },
     },
   },
+  'seedance-2-5': {
+    label: 'Seedance 2.5',
+    provider: 'byteplus' as const,
+    modelId: 'dreamina-seedance-2-5-260628',
+    description: 'BytePlus — multimodal references (images, video, audio), native audio',
+    maxPromptChars: 5000,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    supportsMultimodalRefs: true,
+    supportsFirstLastFrame: true,
+    // BytePlus rejects an explicit ratio on strict-frame generation (a request pinning
+    // first_frame and/or last_frame) with InvalidParameter.TaskTypeConstraint — the output
+    // must inherit the frame's aspect ratio, so `adaptive` is the only accepted value.
+    // ENG-356: nine live 9:16 first+last requests failed this way before it was declared here.
+    // Config-driven (R12) rather than a modelId comparison, so the dated provider id above
+    // stays the single place it is written and a second constrained model is one line here.
+    strictFrameRatio: 'adaptive',
+    options: {
+      ratio: {
+        label: 'Aspect Ratio',
+        type: 'icon-grid' as const,
+        choices: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive'] as const,
+        labels: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'Smart'] as const,
+        default: 'adaptive',
+      },
+      duration: { label: 'Duration', type: 'range' as const, min: 4, max: 30, step: 1, default: 5, suffix: 's' },
+      // BytePlus model list for dreamina-seedance-2-5-260628: 480p, 720p, 1080p. No 4K.
+      // These pills are finished clips. Preview is still the separate 480p draft that can
+      // be promoted to the same take at 1080p. Default is 480p so the first generate
+      // holds the smaller credit amount (6 credits for 5s, not 10).
+      resolution: { label: 'Resolution', type: 'pill-group' as const, choices: ['480p', '720p', '1080p'] as const, default: '480p' },
+      quantity: { label: 'Videos', type: 'range' as const, min: 1, max: 2, step: 1, default: 1, suffix: '' },
+      generateAudio: {
+        label: 'Output sound',
+        type: 'boolean' as const,
+        default: true,
+        help: 'AI-generated sound effects, voice, and background music',
+      },
+    },
+  },
   'seedance-2-0': {
     label: 'Seedance 2.0',
     provider: 'byteplus' as const,
@@ -112,9 +153,12 @@ export const AI_VIDEO_MODELS = {
       },
     },
   },
+  // Hidden as of ENG-882. Seedance 2.5 and Seedance 2.0 stay in the picker.
+  // Keep these rows so a video already made, or still rendering, can finish and play.
   'seedance-2-0-fast': {
     label: 'Seedance 2.0 Fast',
     provider: 'byteplus' as const,
+    hidden: true as const,
     modelId: 'dreamina-seedance-2-0-fast-260128',
     description: 'BytePlus — faster generation, ~20% cheaper',
     maxPromptChars: 5000,
@@ -166,6 +210,7 @@ export const AI_VIDEO_MODELS = {
   'seedance-2-0-mini': {
     label: 'Seedance 2.0 Mini',
     provider: 'byteplus' as const,
+    hidden: true as const,
     modelId: 'dreamina-seedance-2-0-mini-260615',
     description: 'BytePlus — cost-efficient multimodal generation with native audio',
     maxPromptChars: 5000,
@@ -183,43 +228,6 @@ export const AI_VIDEO_MODELS = {
         default: 'adaptive',
       },
       duration: { label: 'Duration', type: 'range' as const, min: 4, max: 15, step: 1, default: 5, suffix: 's' },
-      resolution: { label: 'Resolution', type: 'pill-group' as const, choices: ['720p'] as const, default: '720p' },
-      quantity: { label: 'Videos', type: 'range' as const, min: 1, max: 2, step: 1, default: 1, suffix: '' },
-      generateAudio: {
-        label: 'Output sound',
-        type: 'boolean' as const,
-        default: true,
-        help: 'AI-generated sound effects, voice, and background music',
-      },
-    },
-  },
-  'seedance-2-5': {
-    label: 'Seedance 2.5',
-    provider: 'byteplus' as const,
-    modelId: 'dreamina-seedance-2-5-260628',
-    description: 'BytePlus — multimodal references (images, video, audio), native audio',
-    maxPromptChars: 5000,
-    maxNegativePromptChars: 500,
-    requiresImage: false as const,
-    requiresReferences: false as const,
-    supportsMultimodalRefs: true,
-    supportsFirstLastFrame: true,
-    // BytePlus rejects an explicit ratio on strict-frame generation (a request pinning
-    // first_frame and/or last_frame) with InvalidParameter.TaskTypeConstraint — the output
-    // must inherit the frame's aspect ratio, so `adaptive` is the only accepted value.
-    // ENG-356: nine live 9:16 first+last requests failed this way before it was declared here.
-    // Config-driven (R12) rather than a modelId comparison, so the dated provider id above
-    // stays the single place it is written and a second constrained model is one line here.
-    strictFrameRatio: 'adaptive',
-    options: {
-      ratio: {
-        label: 'Aspect Ratio',
-        type: 'icon-grid' as const,
-        choices: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive'] as const,
-        labels: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'Smart'] as const,
-        default: 'adaptive',
-      },
-      duration: { label: 'Duration', type: 'range' as const, min: 4, max: 30, step: 1, default: 5, suffix: 's' },
       resolution: { label: 'Resolution', type: 'pill-group' as const, choices: ['720p'] as const, default: '720p' },
       quantity: { label: 'Videos', type: 'range' as const, min: 1, max: 2, step: 1, default: 1, suffix: '' },
       generateAudio: {
@@ -1033,6 +1041,9 @@ export const AI_VIDEO_MODELS = {
 } as const
 
 export type ModelId = keyof typeof AI_VIDEO_MODELS
+
+/** Default model when AI Videos opens with no saved choice (ENG-882). */
+export const DEFAULT_VIDEO_MODEL_ID = 'seedance-2-5' satisfies ModelId
 export type Provider = (typeof AI_VIDEO_MODELS)[ModelId]['provider']
 export type VideoModelFamily = 'seedance' | 'wan' | 'happyhorse' | 'kling' | 'gemini'
 export type VideoGenerationMode = 't2v' | 'i2v' | 'r2v' | 'multimodal' | 'motion'

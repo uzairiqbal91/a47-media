@@ -34,6 +34,52 @@ const page = {
   },
 }
 
+const briefJson = JSON.stringify({
+  reason: 'It cuts the morning rush.',
+  durationSec: 8,
+  productName: 'Rush soap',
+  personName: 'Mina',
+  whyFilming: 'She is late.',
+  tone: 'Plain',
+  personCard: '32, grey hoodie, chipped nail',
+  room: 'A small bathroom',
+  slices: [
+    {
+      startSec: 0,
+      endSec: 4,
+      camera: 'Phone on the sink',
+      action: 'She rushes',
+      line: 'Mornings run long.',
+      emotion: 'rushed',
+      tone: 'flat',
+      pace: 'quick',
+    },
+    {
+      startSec: 4,
+      endSec: 8,
+      camera: 'Closer phone',
+      action: 'She holds it',
+      line: 'This soap ends it.',
+      emotion: 'relieved',
+      tone: 'warm',
+      pace: 'easy',
+    },
+  ],
+  character: {
+    age: '32',
+    skin: 'warm medium skin',
+    hair: 'dark hair tied up',
+    mark: 'a chipped nail',
+    accessory: 'a hair tie',
+    occupation: 'nurse',
+    personality: 'direct',
+    outfit: 'a grey hoodie',
+    palette: ['grey', 'white', 'brown', 'steel', 'blue'],
+    expressions: ['Neutral', 'Soft smile', 'rushed', 'relieved', 'talking'],
+    note: 'Mornings run long.',
+  },
+})
+
 function request(url = 'https://shop.example/soap') {
   return new NextRequest('http://localhost/api/ai-videos/ugc-brief', {
     method: 'POST',
@@ -99,6 +145,33 @@ describe('POST /api/ai-videos/ugc-brief', () => {
     expect(body.productPhotoUrl).toBeNull()
     expect(body.productPhotoError).toMatch(/no product photo/)
     expect(mocks.chat).toHaveBeenCalledTimes(1)
+    expect(mocks.upload).not.toHaveBeenCalled()
+  })
+
+  it('asks once more when the spoken lines are too long', async () => {
+    mocks.read.mockResolvedValue(page)
+    const long = JSON.parse(briefJson) as { slices: Array<{ line: string }> }
+    long.slices[0].line = 'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twentyone twentytwo twentythree twentyfour twentyfive twentysix'
+    mocks.chat.mockResolvedValueOnce(JSON.stringify(long)).mockResolvedValueOnce(briefJson)
+
+    const response = await POST(request())
+    expect(response.status).toBe(200)
+    expect(mocks.chat).toHaveBeenCalledTimes(2)
+    const repair = String(mocks.chat.mock.calls[1]?.[1])
+    expect(repair).toMatch(/at most 28/)
+    expect(repair).toMatch(/Shorten the lines/)
+  })
+
+  it('still reports no script when the second reply is also unusable', async () => {
+    mocks.read.mockResolvedValue(page)
+    mocks.chat.mockResolvedValue('not json')
+
+    const response = await POST(request())
+    expect(response.status).toBe(422)
+    expect(await response.json()).toEqual({
+      error: 'The page was read, but it did not produce a short ad script. Nothing was charged.',
+    })
+    expect(mocks.chat).toHaveBeenCalledTimes(2)
     expect(mocks.upload).not.toHaveBeenCalled()
   })
 

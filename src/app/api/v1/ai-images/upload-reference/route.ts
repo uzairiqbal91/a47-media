@@ -7,6 +7,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { MAX_REFERENCE_IMAGE_SIZE, ACCEPTED_IMAGE_TYPES, STORAGE_BUCKET } from '@/lib/ai/ai-image-models'
 import { ownAiImageStoragePath } from '@/lib/ai/upload-url-guard'
 import { IMAGE_SIGNED_TTL_SECONDS, studioSignedResponseUrl } from '@/lib/storage/studio-signed-playback'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 export async function POST(request: NextRequest) {
   try {
@@ -15,6 +16,8 @@ export async function POST(request: NextRequest) {
     if (authError || !user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+    const externalDenial = await forbidExternalUser(user.id)
+    if (externalDenial) return externalDenial
 
     if (request.headers.get('content-type')?.includes('application/json')) {
       const body = await request.json().catch(() => null) as { sourceImageId?: unknown } | null

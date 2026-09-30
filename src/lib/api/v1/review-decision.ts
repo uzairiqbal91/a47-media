@@ -15,6 +15,7 @@ import {
   jsonOut,
   openV1Actor,
   readJsonBody,
+  refuseExternalV1Actor,
   type ServiceClient,
 } from '@/lib/api/v1/v1-actor'
 import {
@@ -23,6 +24,7 @@ import {
   readCarouselQaFromCarouselCopy,
 } from '@/lib/content/carousel-qa-snapshot'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
+import { approvalStartsPaidRender } from '@/lib/content/agent-media-kinds'
 import { ownCopyApprovalRefusal } from '@/lib/agent/own-copy-grounding'
 import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesPending } from '@/lib/content/article-pictures-state'
 import { recordRejectionLearning } from '@/lib/learning/record-rejection'
@@ -124,6 +126,13 @@ export async function handleV1ReviewDecision(req: NextRequest, contentOutputId: 
     if (await isRegulatedWorkspace(opened.supabase, row.client_workspace_id)) {
       opened.log(403)
       return NextResponse.json(COMPLIANCE_REQUIRED, { status: 403 })
+    }
+
+    // ENG-925 — approving an agent-video storyboard starts its paid render (agent-video-drain). An
+    // external reviewer may reject one but not approve it.
+    if (parsed.data.action === 'approve' && approvalStartsPaidRender(row.content)) {
+      const externalDenial = await refuseExternalV1Actor(opened)
+      if (externalDenial) return externalDenial
     }
 
     // ENG-893 review round 3, finding 8 — the client's own copy with a claim no source backs is approved

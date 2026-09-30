@@ -104,8 +104,9 @@ export function AutoVideoGeneratorForm({ onGenerate, onPromptChange, isSubmittin
       })
       const body: unknown = await response.json()
       if (!mounted.current || revision.current !== requestRevision) return
+      const apiError = body && typeof body === 'object' && 'error' in body && typeof body.error === 'string' ? body.error : null
       if (!response.ok || !body || typeof body !== 'object' || !('enhancedPrompt' in body) || typeof body.enhancedPrompt !== 'string') {
-        throw new Error('Could not enhance this prompt. Try again.')
+        throw new Error(apiError ?? 'Could not enhance this prompt. Try again.')
       }
       setPrompt(body.enhancedPrompt)
     } catch (cause) {
@@ -211,7 +212,7 @@ export function AutoVideoGeneratorForm({ onGenerate, onPromptChange, isSubmittin
           <div className="flex justify-end">
             <Button type="button" variant="outline" size="sm" onClick={() => void enhancePrompt()}
               disabled={locked || isConfiguring || isUploading} className="gap-1 text-[10px] h-6 px-1.5 text-primary border-primary/30 hover:bg-primary/10 hover:text-primary">
-              {isEnhancing ? <><Spinner className="h-3 w-3" />Enhancing...</> : <><Sparkles className="h-3 w-3" />Enhance prompt</>}
+              {isEnhancing ? <><Spinner className="h-3 w-3" />Enhancing...</> : <><Sparkles className="h-3 w-3" />Enhance prompt · 1 credit</>}
             </Button>
           </div>
         )}

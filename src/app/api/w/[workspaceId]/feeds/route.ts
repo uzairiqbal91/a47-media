@@ -36,11 +36,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import { FEED_TIERS } from '@/lib/feed/sources'
 import { addWorkspaceFeed, listWorkspaceFeeds, recordFeedAddRefusal } from '@/lib/feed/workspace-feeds'
@@ -119,6 +120,12 @@ export async function POST(req: NextRequest, { params }: Params) {
     requireOnboarded: true,
   })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+
+  // External Mission Control users are blocked. Regular creators and staff can.
+  {
+    const capabilityDenial = await forbidIfExternal(await createServiceClient(), user.id)
+    if (capabilityDenial) return capabilityDenial
+  }
 
   const parsed = addFeedSchema.safeParse(await req.json().catch(() => null))
   if (!parsed.success) {

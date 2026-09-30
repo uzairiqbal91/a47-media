@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 import { resolvePersonalBrandKit, getOrCreatePersonalBrandKitId } from '@/lib/brand/personal-brand-kit'
 import { MAX_AVATAR_SIZE, ALLOWED_AVATAR_TYPES } from '@/types/brand-kit'
 import { sniffRasterImage } from '@/lib/agent/chat-attachments'
@@ -11,6 +12,10 @@ export async function POST(request: NextRequest) {
 
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+    {
+      const capabilityDenial = await forbidIfLimited(await createServiceClient(), user.id)
+      if (capabilityDenial) return capabilityDenial
     }
 
     const formData = await request.formData()
@@ -88,6 +93,10 @@ export async function DELETE() {
 
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+    {
+      const capabilityDenial = await forbidIfLimited(await createServiceClient(), user.id)
+      if (capabilityDenial) return capabilityDenial
     }
 
     // #344 — the brand kit resolves workspace-first (personal workspace) with a legacy fallback.

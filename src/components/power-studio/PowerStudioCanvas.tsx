@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -46,7 +47,6 @@ import { AI_VIDEO_MODELS, type ModelId } from '@/lib/ai/ai-video-models'
 import { cn } from '@/lib/utils'
 import {
   CATALOG_CATEGORY_LABEL,
-  CATALOG_CATEGORY_SUBTITLE,
   catalogByCategory,
   catalogEntriesForAcceptedPorts,
   catalogEntriesThatAcceptPort,
@@ -58,10 +58,14 @@ import {
   type CatalogEntry,
 } from './power-studio-catalog'
 import {
+  isLongRunning,
   isReferenceHandle,
   isValidPowerConnection,
   NODE_OUTPUT_KIND,
   POWER_NODE_KIND_LABEL,
+  prependOutputRun,
+  selectOutputRunPatch,
+  wiredVideoDurationSec,
   type PowerNodeData,
   type PowerNodeKind,
   type PowerNodeOptionValue,
@@ -89,20 +93,33 @@ import {
 import {
   resolveVideoRunRequest,
   runVideoGeneration,
+  pollVideoGenerationIds,
   bridgeSeedanceImageReferences,
   readVideoDurationSecFromFile,
   readVideoDurationSecFromUrl,
   SEEDANCE_25_CANVAS_RESOLUTIONS,
+  videoBlockShowsCamera,
   videoRunErrorMessage,
   wiredMediaSources,
 } from './power-studio-run-video'
-import { estimateRunCredits } from './power-studio-run-credits'
+import { estimateRunCredits, estimateSeedance25DraftPreviewCredits } from './power-studio-run-credits'
+import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { persistablePreviewUrl } from '@/lib/power-studio/graph-state'
+import { CatalogSidebar } from './CatalogSidebar'
 import { uploadVideoReferenceFile } from '@/components/ai-videos/VideoReferenceUploader'
 import { resolvePromptChatTarget } from '@/lib/power-studio/prompt-chat'
 import { PowerStudioPromptChat } from './PowerStudioPromptChat'
+import { PromptChatSessionProvider } from './power-studio-prompt-chat-session'
+import { downloadFile } from '@/components/ai-videos/utils'
+import { CameraMoveField } from './CameraMoveField'
+import { applyCameraPhrase, cameraPhrase, stripCameraPhrase } from '@/lib/ai/seedance-prompt-kit'
+import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
+import { SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS } from '@/lib/ai/ai-video-models'
 import { ProviderMark } from '@/components/shared/ProviderMark'
+import { Download, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
+import type { UgcAdBrief } from '@/lib/ai/ugc-ad-brief'
+import { UGC_AD_TEMPLATE_ID, UGC_SAMPLE_PERSON_URL } from '@/lib/power-studio/templates/ugc-ad'
 
 export type { PowerStudioNode }
 
@@ -195,22 +212,341 @@ function optionChips(data: PowerNodeData): string | null {
   return parts.length ? parts.join(' · ') : null
 }
 
-function MediaWell({ kind, url }: { kind: 'image' | 'video'; url: string | null }) {
+function isVideoMediaUrl(url: string): boolean {
+  const path = url.split('?')[0]?.split('#')[0]?.toLowerCase() ?? ''
+  return path.endsWith('.mp4') || path.endsWith('.mov') || path.endsWith('.webm')
+}
+
+function filenameForMedia(kind: 'image' | 'video', url: string, id: string): string {
+  const path = (url.split('?')[0] ?? url).split('#')[0] ?? url
+  const extMatch = path.match(/\.([a-zA-Z0-9]{2,5})$/)
+  const ext = extMatch?.[1]?.toLowerCase()
+  const allowed = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'mp4', 'mov', 'webm'])
+  const fallback = kind === 'video' ? 'mp4' : 'png'
+  const safeExt = ext && allowed.has(ext) ? ext : fallback
+  const slug = id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 8) || 'media'
+  return `power-studio-${slug}.${safeExt}`
+}
+
+function MediaDownloadButton({
+  kind,
+  url,
+  id,
+}: {
+  kind: 'image' | 'video'
+  url: string
+  id: string
+}) {
+  const [busy, setBusy] = useState(false)
+
+  return (
+    <button
+      type="button"
+      aria-label={kind === 'video' ? 'Download video' : 'Download image'}
+      title="Download"
+      disabled={busy}
+      className="nodrag nopan absolute right-1 top-1 z-10 flex h-6 w-6 items-center justify-center rounded bg-black/60 text-white hover:bg-black/80 disabled:opacity-60"
+      onClick={event => {
+        event.stopPropagation()
+        event.preventDefault()
+        if (busy) return
+        setBusy(true)
+        void downloadFile(url, filenameForMedia(kind, url, id)).finally(() => setBusy(false))
+      }}
+    >
+      {busy ? (
+        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+      ) : (
+        <Download className="h-3 w-3" aria-hidden="true" />
+      )}
+    </button>
+  )
+}
+
+type CanvasTake = { id: string; url: string; label: string; inUse: boolean; runId: string | null; generationId: string | null }
+
+/** Oldest finished clip is Take 1. A new run adds a take. It does not replace one. */
+function takesForNode(data: PowerNodeData): CanvasTake[] {
+  const runs = data.outputRuns ?? []
+  if (runs.length > 0) {
+    const ordered = [...runs].reverse()
+    const activeId = data.activeOutputRunId ?? runs[0]?.id ?? null
+    return ordered.flatMap((run, runIndex) => {
+      const versions = run.versions.filter(version => version.url)
+      return versions.map((version, versionIndex) => ({
+        id: `${run.id}:${version.generationId}`,
+        url: version.url,
+        label: versions.length > 1 ? `Take ${runIndex + 1}.${versionIndex + 1}` : `Take ${runIndex + 1}`,
+        inUse: run.id === activeId && version.generationId === (data.generationId ?? versions[0]?.generationId),
+        runId: run.id,
+        generationId: version.generationId,
+      }))
+    })
+  }
+  const versions = (data.outputVersions ?? []).filter(version => version.url)
+  if (versions.length > 0) {
+    return versions.map((version, index) => ({
+      id: version.generationId,
+      url: version.url,
+      label: `Take ${index + 1}`,
+      inUse: version.generationId === data.generationId || (index === 0 && !data.generationId),
+      runId: null,
+      generationId: version.generationId,
+    }))
+  }
+  if (data.status === 'done' && data.previewUrl) {
+    return [{
+      id: 'preview',
+      url: data.previewUrl,
+      label: 'Take 1',
+      inUse: true,
+      runId: null,
+      generationId: data.generationId,
+    }]
+  }
+  return []
+}
+
+function GenerationWait({
+  kind,
+  startedAt,
+}: {
+  kind: 'image' | 'video'
+  startedAt: string | null
+}) {
+  const [now, setNow] = useState(() => Date.now())
+  const longRun = isLongRunning(startedAt, now)
+  useEffect(() => {
+    if (longRun) return
+    const timer = window.setInterval(() => setNow(Date.now()), 15_000)
+    return () => window.clearInterval(timer)
+  }, [longRun, startedAt])
   return (
     <div
       data-media-well={kind}
-      aria-label={kind === 'video' ? 'Video output' : 'Image'}
-      className="mt-2 overflow-hidden rounded-md bg-muted"
+      aria-label={kind === 'video' ? 'Video generating' : 'Image generating'}
+      className="mt-2 flex min-h-48 flex-col items-center justify-center gap-3 rounded-md bg-stage-deep px-4 py-8 text-center"
     >
-      {url && kind === 'image' ? (
-        // eslint-disable-next-line @next/next/no-img-element -- canvas preview, including local blob uploads
-        <img src={url} alt="" className="mx-auto block max-h-[28rem] w-full object-contain" />
-      ) : url && kind === 'video' ? (
-        <video
-          src={url}
-          controls
-          className="nodrag nopan nowheel mx-auto block max-h-72 w-full bg-black object-contain"
-        />
+      <Loader2 className="h-6 w-6 animate-spin text-stage-accent" aria-hidden />
+      <p className="text-xs text-stage-muted">
+        {longRun
+          ? "Still going. It's here and in Library when it's done."
+          : 'Running... you can keep working'}
+      </p>
+    </div>
+  )
+}
+
+function MediaWell({
+  kind,
+  url,
+  versions = [],
+  layout = 'row',
+  onLayoutChange,
+  runs = [],
+  activeRunId = null,
+  onSelectRun,
+}: {
+  kind: 'image' | 'video'
+  url: string | null
+  versions?: Array<{ generationId: string; url: string }>
+  layout?: 'row' | 'square'
+  onLayoutChange?: (layout: 'row' | 'square') => void
+  runs?: Array<{ id: string; at: string; versions: Array<{ generationId: string; url: string }> }>
+  activeRunId?: string | null
+  onSelectRun?: (runId: string) => void
+}) {
+  const runPickId = useId()
+  const items =
+    versions.length > 0
+      ? versions
+      : url
+        ? [{ generationId: 'preview', url }]
+        : []
+
+  const multi = items.length > 1
+  // row (1×2) = stack full-width previews (cube grows downward, same ratio as 1 video).
+  // square (2×2) = side-by-side / grid.
+  const stacked = multi && layout === 'row'
+  const gridClass = !multi ? 'grid-cols-1' : stacked ? 'grid-cols-1' : 'grid-cols-2'
+  const mediaMaxH =
+    kind === 'image'
+      ? multi && !stacked
+        ? 'max-h-44'
+        : 'max-h-[28rem]'
+      : multi && !stacked
+        ? 'max-h-52'
+        : 'max-h-72'
+
+  const activeIndex = Math.max(
+    0,
+    runs.findIndex(run => run.id === activeRunId),
+  )
+  const hasRunHistory = Boolean(onSelectRun && runs.length > 1)
+  const showToolbar = hasRunHistory || (multi && onLayoutChange)
+
+  return (
+    <div
+      data-media-well={kind}
+      data-media-layout={multi ? layout : 'single'}
+      aria-label={kind === 'video' ? 'Video output' : 'Image'}
+      className="mt-2 overflow-hidden rounded-md bg-stage-deep"
+    >
+      {showToolbar ? (
+        <div className="nodrag nopan flex flex-wrap items-center justify-end gap-1 border-b border-stage-border bg-stage-card px-2 py-1">
+          {hasRunHistory ? (
+            <div
+              className="mr-auto flex items-center gap-0.5"
+              role="group"
+              aria-label="Previous runs on this cube"
+            >
+              <button
+                type="button"
+                aria-label="Newer run"
+                title="Newer run"
+                disabled={activeIndex <= 0}
+                className="rounded px-1.5 py-0.5 text-[11px] font-medium text-stage-muted hover:bg-white/10 disabled:opacity-30"
+                onClick={event => {
+                  event.stopPropagation()
+                  const newer = runs[activeIndex - 1]
+                  if (newer) onSelectRun?.(newer.id)
+                }}
+              >
+                ‹
+              </button>
+              <span className="min-w-[4.5rem] text-center text-[10px] tabular-nums text-stage-muted">
+                Run {activeIndex + 1} of {runs.length}
+                {activeIndex === 0 ? ' · latest' : ''}
+              </span>
+              <button
+                type="button"
+                aria-label="Older run"
+                title="Older run"
+                disabled={activeIndex >= runs.length - 1}
+                className="rounded px-1.5 py-0.5 text-[11px] font-medium text-stage-muted hover:bg-white/10 disabled:opacity-30"
+                onClick={event => {
+                  event.stopPropagation()
+                  const older = runs[activeIndex + 1]
+                  if (older) onSelectRun?.(older.id)
+                }}
+              >
+                ›
+              </button>
+              <label className="sr-only" htmlFor={runPickId}>
+                Jump to run
+              </label>
+              <select
+                id={runPickId}
+                aria-label="Jump to run"
+                className="max-w-[7.5rem] truncate rounded border border-stage-border bg-stage-deep px-1 py-0.5 text-[10px] text-stage-foreground"
+                value={activeRunId ?? runs[0]?.id ?? ''}
+                onClick={event => event.stopPropagation()}
+                onChange={event => {
+                  event.stopPropagation()
+                  onSelectRun?.(event.target.value)
+                }}
+              >
+                {runs.map((run, index) => {
+                  const when = (() => {
+                    const t = Date.parse(run.at)
+                    if (!Number.isFinite(t)) return `Run ${index + 1}`
+                    return new Date(t).toLocaleString(undefined, {
+                      month: 'short',
+                      day: 'numeric',
+                      hour: 'numeric',
+                      minute: '2-digit',
+                    })
+                  })()
+                  const n = run.versions.length
+                  return (
+                    <option key={run.id} value={run.id}>
+                      {index === 0 ? 'Latest' : when} · {n} clip{n === 1 ? '' : 's'}
+                    </option>
+                  )
+                })}
+              </select>
+            </div>
+          ) : (
+            <span className="mr-auto text-[10px] text-stage-muted">
+              {items.length} version{items.length === 1 ? '' : 's'}
+            </span>
+          )}
+          {multi && onLayoutChange ? (
+            <>
+              {!hasRunHistory ? null : (
+                <span className="text-[10px] text-stage-muted">
+                  {items.length} ver.
+                </span>
+              )}
+              <button
+                type="button"
+                aria-label="Show versions stacked"
+                aria-pressed={layout === 'row'}
+                title="Stack — each clip full width like a single Run"
+                className={cn(
+                  'rounded px-1.5 py-0.5 text-[10px] font-medium',
+                  layout === 'row' ? 'bg-white/15 text-stage-foreground' : 'text-stage-muted hover:bg-white/10',
+                )}
+                onClick={event => {
+                  event.stopPropagation()
+                  onLayoutChange('row')
+                }}
+              >
+                1×2
+              </button>
+              <button
+                type="button"
+                aria-label="Show versions in a square grid"
+                aria-pressed={layout === 'square'}
+                title="Side by side"
+                className={cn(
+                  'rounded px-1.5 py-0.5 text-[10px] font-medium',
+                  layout === 'square' ? 'bg-white/15 text-stage-foreground' : 'text-stage-muted hover:bg-white/10',
+                )}
+                onClick={event => {
+                  event.stopPropagation()
+                  onLayoutChange('square')
+                }}
+              >
+                2×2
+              </button>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+      {items.length > 0 ? (
+        <div className={cn('grid gap-2 p-1', gridClass)}>
+          {items.map((item, index) => (
+            <div
+              key={`${item.generationId}-${index}`}
+              className="relative min-w-0 overflow-hidden rounded-sm bg-black/80"
+            >
+              {multi ? (
+                <span className="absolute left-1 top-1 z-10 rounded bg-black/60 px-1 text-[9px] font-medium text-white">
+                  {index + 1}
+                </span>
+              ) : null}
+              <MediaDownloadButton kind={kind} url={item.url} id={item.generationId} />
+              {kind === 'image' ? (
+                // eslint-disable-next-line @next/next/no-img-element -- canvas preview, including local blob uploads
+                <img
+                  src={item.url}
+                  alt=""
+                  className={cn('mx-auto block w-full object-contain', mediaMaxH)}
+                />
+              ) : (
+                <video
+                  src={item.url}
+                  controls
+                  className={cn(
+                    'nodrag nopan nowheel mx-auto block w-full bg-black object-contain',
+                    mediaMaxH,
+                  )}
+                />
+              )}
+            </div>
+          ))}
+        </div>
       ) : (
         <div className="aspect-square min-h-48 w-full" />
       )}
@@ -222,10 +558,12 @@ function MediaWell({ kind, url }: { kind: 'image' | 'video'; url: string | null 
 function UploadImageWell({
   url,
   uploading,
+  uploadError,
   onFile,
 }: {
   url: string | null
   uploading: boolean
+  uploadError: string | null
   onFile: (file: File) => void
 }) {
   const inputRef = useRef<HTMLInputElement>(null)
@@ -247,7 +585,7 @@ function UploadImageWell({
       aria-label="Upload image drop zone"
       className={cn(
         'nodrag nopan nowheel mt-2 overflow-hidden rounded-md border-2 border-dashed transition-colors',
-        dragging ? 'border-primary bg-primary/5' : 'border-transparent bg-muted',
+        dragging ? 'border-stage-accent bg-stage-accent/10' : 'border-transparent bg-stage-deep',
         uploading && 'pointer-events-none opacity-60',
       )}
       onDragEnter={event => {
@@ -273,30 +611,44 @@ function UploadImageWell({
         if (file) onFile(file)
       }}
     >
-      {url ? (
-        // eslint-disable-next-line @next/next/no-img-element -- canvas preview, including local blob uploads
-        <img src={url} alt="" className="mx-auto block max-h-[28rem] w-full object-contain" />
+      {url && isVideoMediaUrl(url) ? (
+        <div className="relative">
+          <video
+            src={url}
+            controls
+            playsInline
+            preload="metadata"
+            className="nodrag nopan nowheel mx-auto block max-h-[28rem] w-[240px] bg-black object-contain"
+          />
+          <MediaDownloadButton kind="video" url={url} id="upload" />
+        </div>
+      ) : url ? (
+        <div className="relative">
+          {/* eslint-disable-next-line @next/next/no-img-element -- canvas preview, including local blob uploads */}
+          <img src={url} alt="" className="mx-auto block max-h-[28rem] w-full object-contain" />
+          <MediaDownloadButton kind="image" url={url} id="upload" />
+        </div>
       ) : (
         <button
           type="button"
           className="flex aspect-square min-h-48 w-full flex-col items-center justify-center gap-1 px-3 text-center"
           onClick={() => inputRef.current?.click()}
         >
-          <span className="text-[11px] font-medium text-foreground">
-            {dragging ? 'Drop image' : 'Drop image here'}
+          <span className="text-[11px] font-medium text-stage-foreground">
+            {uploadError ? `Couldn't upload ${uploadError}` : dragging ? 'Drop image' : 'Drop image here'}
           </span>
-          <span className="text-[10px] text-muted-foreground">or click to browse</span>
+          <span className="text-[10px] text-stage-muted">or click to browse</span>
         </button>
       )}
-      <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-background/80 px-2 py-1.5">
+      <div className="flex items-center justify-between gap-2 border-t border-stage-border bg-stage-card px-2 py-1.5">
         <button
           type="button"
-          className="text-[10px] text-muted-foreground hover:text-foreground"
+          className="text-[10px] text-stage-muted hover:text-stage-foreground"
           onClick={() => inputRef.current?.click()}
         >
           {url ? 'Replace image' : 'Add image'}
         </button>
-        {uploading ? <span className="text-[10px] text-muted-foreground">Uploading…</span> : null}
+        {uploading ? <span className="text-[10px] text-stage-muted">Uploading…</span> : null}
       </div>
       <input
         ref={inputRef}
@@ -318,10 +670,12 @@ function UploadImageWell({
 function UploadVideoWell({
   url,
   uploading,
+  uploadError,
   onFile,
 }: {
   url: string | null
   uploading: boolean
+  uploadError: string | null
   onFile: (file: File) => void
 }) {
   const inputRef = useRef<HTMLInputElement>(null)
@@ -343,7 +697,7 @@ function UploadVideoWell({
       aria-label="Upload video drop zone"
       className={cn(
         'nodrag nopan nowheel mt-2 overflow-hidden rounded-md border-2 border-dashed transition-colors',
-        dragging ? 'border-primary bg-primary/5' : 'border-transparent bg-muted',
+        dragging ? 'border-stage-accent bg-stage-accent/10' : 'border-transparent bg-stage-deep',
         uploading && 'pointer-events-none opacity-60',
       )}
       onDragEnter={event => {
@@ -370,32 +724,35 @@ function UploadVideoWell({
       }}
     >
       {url ? (
-        <video
-          src={url}
-          controls
-          className="nodrag nopan nowheel mx-auto block max-h-72 w-full bg-black object-contain"
-        />
+        <div className="relative">
+          <video
+            src={url}
+            controls
+            className="nodrag nopan nowheel mx-auto block max-h-72 w-full bg-black object-contain"
+          />
+          <MediaDownloadButton kind="video" url={url} id="upload" />
+        </div>
       ) : (
         <button
           type="button"
           className="flex aspect-square min-h-48 w-full flex-col items-center justify-center gap-1 px-3 text-center"
           onClick={() => inputRef.current?.click()}
         >
-          <span className="text-[11px] font-medium text-foreground">
-            {dragging ? 'Drop video' : 'Drop video here'}
+          <span className="text-[11px] font-medium text-stage-foreground">
+            {uploadError ? `Couldn't upload ${uploadError}` : dragging ? 'Drop video' : 'Drop video here'}
           </span>
-          <span className="text-[10px] text-muted-foreground">or click to browse</span>
+          <span className="text-[10px] text-stage-muted">or click to browse</span>
         </button>
       )}
-      <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-background/80 px-2 py-1.5">
+      <div className="flex items-center justify-between gap-2 border-t border-stage-border bg-stage-card px-2 py-1.5">
         <button
           type="button"
-          className="text-[10px] text-muted-foreground hover:text-foreground"
+          className="text-[10px] text-stage-muted hover:text-stage-foreground"
           onClick={() => inputRef.current?.click()}
         >
           {url ? 'Replace video' : 'Add video'}
         </button>
-        {uploading ? <span className="text-[10px] text-muted-foreground">Uploading…</span> : null}
+        {uploading ? <span className="text-[10px] text-stage-muted">Uploading…</span> : null}
       </div>
       <input
         ref={inputRef}
@@ -442,7 +799,35 @@ const STATUS_LABEL: Record<PowerNodeData['status'], string> = {
   idle: 'Ready',
   running: 'Running',
   done: 'Done',
-  error: 'Error',
+  error: "Didn't work",
+}
+
+function cameraPromptNodeId(
+  nodeId: string,
+  nodes: Array<{ id: string; data: PowerNodeData }>,
+  edges: Edge[],
+): string {
+  const self = nodes.find(node => node.id === nodeId)
+  if (!self || self.data.text.trim()) return nodeId
+  const textEdge = edges.find(edge => edge.target === nodeId && edge.targetHandle === 'text')
+  return textEdge?.source ?? nodeId
+}
+
+function needsPrompt(
+  node: { id: string; data: PowerNodeData },
+  nodes: Array<{ id: string; data: PowerNodeData }>,
+  edges: Edge[],
+): boolean {
+  if (node.data.status === 'running' || node.data.runProblem) return false
+  if (node.data.kind === 'imageGen') {
+    const resolved = resolveImageRunRequest(node.id, nodes, edges)
+    return !resolved.ok && resolved.error.code === 'no_prompt'
+  }
+  if (node.data.kind === 'videoGen') {
+    const resolved = resolveVideoRunRequest(node.id, nodes, edges)
+    return !resolved.ok && resolved.error.code === 'no_prompt'
+  }
+  return false
 }
 
 function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
@@ -480,12 +865,12 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
       const uploaded = await uploadImageReference(file)
       if (!uploaded.ok) {
         if (localUrl.startsWith('blob:')) URL.revokeObjectURL(localUrl)
-        patchNode(id, { previewUrl: null, status: 'error' })
+        patchNode(id, { previewUrl: null, status: 'error', uploadError: file.name })
         toast.error(uploaded.message)
         return
       }
       // Keep the signed playback URL for the live session; autosave converts to a durable pointer.
-      patchNode(id, { previewUrl: uploaded.url, status: 'done' })
+      patchNode(id, { previewUrl: uploaded.url, status: 'done', uploadError: null })
       if (localUrl.startsWith('blob:')) URL.revokeObjectURL(localUrl)
       return
     }
@@ -498,6 +883,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
           previewUrl: durable,
           status: 'done',
           durationSec: null,
+          uploadError: null,
         })
         if (localUrl.startsWith('blob:')) URL.revokeObjectURL(localUrl)
         // Duration is required for Seedance reference_video — measure after the durable URL is set
@@ -508,7 +894,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
         })
       } catch (error) {
         if (localUrl.startsWith('blob:')) URL.revokeObjectURL(localUrl)
-        patchNode(id, { previewUrl: null, status: 'error', durationSec: null })
+        patchNode(id, { previewUrl: null, status: 'error', durationSec: null, uploadError: file.name })
         toast.error(error instanceof Error ? error.message : 'Video upload failed')
       }
       return
@@ -535,15 +921,48 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
     const source = flowNodes.find(node => node.id === edge.source)
     return source ? NODE_OUTPUT_KIND[(source.data as PowerNodeData).kind] === 'video' : false
   })
-  const creditEstimate = estimateRunCredits(data, { hasWiredVideo })
+  const sourceSeconds = data.options.extendTask === true ? wiredVideoDurationSec(id, flowNodes, edges) : null
+  const creditEstimate = estimateRunCredits(data, { hasWiredVideo, sourceSeconds })
   const canRunImage = data.kind === 'imageGen'
   const canRunVideo = data.kind === 'videoGen'
   const canRun = canRunImage || canRunVideo
+  const missingPrompt = needsPrompt({ id, data }, flowNodes, edges)
+  const runVerb =
+    data.runProblem === 'failed' || data.status === 'error'
+      ? 'Try again'
+      : data.status === 'done'
+        ? 'Run again'
+        : 'Run Model'
+  const statusText = data.uploadError
+    ? "Couldn't upload"
+    : data.runProblem === 'lost'
+      ? 'Lost track'
+      : missingPrompt
+        ? 'Needs a prompt'
+        : STATUS_LABEL[data.status]
+  const pendingJobId = data.pendingGenerationIds?.[0] ?? ''
+  useEffect(() => {
+    if (!runBusy || data.runStartedAt || data.kind !== 'videoGen' || !pendingJobId) return
+    let cancel = false
+    void fetch(`/api/v1/ai-videos/${pendingJobId}`)
+      .then(response => response.json().catch(() => null))
+      .then(row => {
+        if (cancel) return
+        const created = typeof row?.created_at === 'string' ? row.created_at : new Date().toISOString()
+        patchNode(id, { runStartedAt: created })
+      })
+      .catch(() => {
+        if (!cancel) patchNode(id, { runStartedAt: new Date().toISOString() })
+      })
+    return () => {
+      cancel = true
+    }
+  }, [data.kind, data.runStartedAt, id, patchNode, pendingJobId, runBusy])
   const runLabel = runBusy
     ? 'Running…'
     : creditEstimate
-      ? `Run Model · ${creditEstimate.label}`
-      : 'Run Model'
+      ? `${runVerb} · ${creditEstimate.label}`
+      : runVerb
 
   const faceTitle = faceTitleFor(data)
 
@@ -582,7 +1001,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
           maxLength={200}
           placeholder="Add a note…"
           title="Title shown above this block"
-          className="nodrag nopan w-full truncate border-0 bg-transparent px-0 py-0 text-xs font-medium text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-0"
+          className="nodrag nopan w-full truncate border-0 bg-transparent px-0 py-0 text-xs font-medium text-stage-foreground placeholder:text-stage-muted focus:outline-none focus:ring-0"
           onChange={event => patchNode(id, { label: event.target.value.slice(0, 200) })}
           onClick={event => event.stopPropagation()}
           onMouseDown={event => event.stopPropagation()}
@@ -594,35 +1013,36 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
       </div>
       <div
         className={cn(
-          'overflow-hidden rounded-md border bg-background px-3 py-2 shadow-none',
-          selected ? 'border-primary ring-1 ring-primary/30' : 'border-border',
+          'overflow-hidden rounded-md border bg-stage-card px-3 py-2 text-stage-foreground shadow-none',
+          selected ? 'border-stage-accent ring-1 ring-stage-accent/40' : 'border-stage-border',
         )}
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5">
             {provider ? <ProviderMark provider={provider} className="h-5 w-5" /> : null}
-            <p className="truncate text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+            <p className="truncate text-[10px] font-semibold uppercase tracking-[0.08em] text-stage-muted">
               {faceTitle}
             </p>
           </div>
-          <p className="shrink-0 text-[10px] text-muted-foreground" title={data.status}>
-            {STATUS_LABEL[data.status]}
+          <p className="inline-flex shrink-0 items-center gap-1 text-[10px] text-stage-muted" title={data.status}>
+            {runBusy ? <span className="h-1.5 w-1.5 rounded-full bg-stage-accent" aria-hidden /> : null}
+            {statusText}
           </p>
         </div>
-        {chips ? <p className="mt-1 text-[10px] text-muted-foreground">{chips}</p> : null}
+        {chips ? <p className="mt-1 text-[10px] text-stage-muted">{chips}</p> : null}
         {data.kind === 'prompt' ? (
           <textarea
             aria-label="Prompt text"
             value={data.text}
             placeholder="Write the prompt in this block"
             onChange={event => patchNode(id, { text: event.target.value })}
-            className="nodrag nopan nowheel mt-2 max-h-56 min-h-36 w-full resize-none overflow-auto break-words rounded-md border border-input bg-muted/40 px-2 py-1.5 text-xs leading-snug text-foreground"
+            className="nodrag nopan nowheel mt-2 max-h-56 min-h-36 w-full resize-none overflow-auto break-words rounded-md border border-stage-border bg-stage-deep px-2 py-1.5 text-xs leading-snug text-stage-foreground placeholder:text-stage-muted"
           />
         ) : null}
-        {data.kind !== 'prompt' && (data.text || promptFromWire) ? (
-          <div className="mt-2 max-h-24 overflow-auto break-words text-xs leading-snug text-foreground">
+        {data.kind !== 'prompt' && !runBusy && (data.text || promptFromWire) ? (
+          <div className="mt-2 max-h-24 overflow-auto break-words text-xs leading-snug text-stage-foreground">
             {promptFromWire ? (
-              <p className="mb-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+              <p className="mb-0.5 text-[10px] font-medium uppercase tracking-wide text-stage-muted">
                 From connected Prompt
               </p>
             ) : null}
@@ -633,24 +1053,98 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
           <UploadImageWell
             url={data.previewUrl}
             uploading={data.status === 'running'}
+            uploadError={data.uploadError}
             onFile={file => void applyLocalMediaFile(file)}
           />
         ) : data.kind === 'uploadVideo' ? (
           <UploadVideoWell
             url={data.previewUrl}
             uploading={data.status === 'running'}
+            uploadError={data.uploadError}
             onFile={file => void applyLocalMediaFile(file)}
           />
+        ) : data.runProblem || missingPrompt ? (
+          <div
+            className="mt-2 flex min-h-48 flex-col items-center justify-center px-4 text-center"
+            aria-label={data.runProblem === 'lost' ? 'Lost track' : missingPrompt ? 'Needs a prompt' : "Didn't work"}
+          >
+            <p className="text-xs text-stage-muted">
+              {data.runProblem === 'lost'
+                ? 'We lost track of this run. Check Library before you run it again.'
+                : missingPrompt
+                  ? 'Connect a Prompt, or type one in the Inspector.'
+                  : "Didn't work. Try again."}
+            </p>
+          </div>
+        ) : showRunModel && runBusy && mediaKind ? (
+          <GenerationWait kind={mediaKind} startedAt={data.runStartedAt} />
         ) : mediaKind ? (
-          <MediaWell kind={mediaKind} url={data.previewUrl} />
+          <MediaWell
+            kind={mediaKind}
+            url={data.previewUrl}
+            versions={data.outputVersions}
+            layout={data.outputLayout}
+            runs={data.outputRuns}
+            activeRunId={data.activeOutputRunId}
+            onLayoutChange={
+              data.kind === 'videoGen' || data.kind === 'imageGen'
+                ? next => patchNode(id, { outputLayout: next })
+                : undefined
+            }
+            onSelectRun={
+              data.kind === 'videoGen' || data.kind === 'imageGen'
+                ? runId => {
+                    const next = selectOutputRunPatch(data.outputRuns, runId)
+                    if (next) patchNode(id, next)
+                  }
+                : undefined
+            }
+          />
         ) : null}
-        {showRunModel ? (
+        {data.runProblem === 'lost' ? (
+          <a
+            href="/dashboard/library"
+            className="nodrag nopan mt-2 flex w-full items-center justify-center rounded-md bg-stage-accent px-3 py-2 text-xs font-medium text-white"
+          >
+            Check Library
+          </a>
+        ) : showRunModel && runBusy ? (
+          <div className="mt-2 flex flex-col gap-2">
+            {requirements.canAddReferenceSlot ? (
+              <button
+                type="button"
+                aria-label="Add another input"
+                className="nodrag nopan inline-flex w-fit items-center gap-1 rounded px-1 py-1 text-[11px] font-medium text-stage-muted hover:bg-white/10 hover:text-stage-foreground"
+                onClick={event => {
+                  event.stopPropagation()
+                  const next = Math.max(1, data.referenceSlotCount || 1) + 1
+                  patchNode(id, { referenceSlotCount: next })
+                }}
+              >
+                <span aria-hidden>+</span>
+                Add another input
+              </button>
+            ) : null}
+            <button
+              type="button"
+              disabled
+              aria-label="Running"
+              className="nodrag nopan flex w-full items-center justify-between rounded-md bg-stage-accent px-3 py-2 text-xs font-medium text-white"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+                Running...
+              </span>
+              {creditEstimate ? <span>{creditEstimate.label}</span> : null}
+            </button>
+          </div>
+        ) : showRunModel ? (
           <div className="mt-2 flex items-center justify-between gap-2">
             {requirements.canAddReferenceSlot ? (
               <button
                 type="button"
                 aria-label="Add another input"
-                className="nodrag nopan inline-flex items-center gap-1 rounded px-1 py-1 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+                className="nodrag nopan inline-flex items-center gap-1 rounded px-1 py-1 text-[11px] font-medium text-stage-muted hover:bg-white/10 hover:text-stage-foreground"
                 onClick={event => {
                   event.stopPropagation()
                   const next = Math.max(1, data.referenceSlotCount || 1) + 1
@@ -665,10 +1159,10 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
             )}
             <button
               type="button"
-              aria-label="Run Model"
+              aria-label={runVerb}
               title={creditEstimate?.detail}
-              className="nodrag nopan inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-muted disabled:opacity-50"
-              disabled={runBusy || !canRun}
+              className="nodrag nopan inline-flex items-center gap-1.5 rounded-md bg-stage-accent px-2.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+              disabled={runBusy || !canRun || missingPrompt}
               onClick={event => {
                 event.stopPropagation()
                 if (canRunImage) runImageNode(id)
@@ -736,10 +1230,12 @@ function VideoOptionFields({
   modelId,
   options,
   onChange,
+  promote1080,
 }: {
   modelId: string
   options: Record<string, PowerNodeOptionValue>
   onChange: (key: string, value: PowerNodeOptionValue) => void
+  promote1080?: { label: string; busy: boolean; onClick: () => void } | null
 }) {
   if (!(modelId in AI_VIDEO_MODELS)) return null
   const specs = AI_VIDEO_MODELS[modelId as ModelId].options as Record<
@@ -775,6 +1271,40 @@ function VideoOptionFields({
           )
         }
         if (spec.type === 'range' && typeof spec.min === 'number' && typeof spec.max === 'number') {
+          const step = spec.step ?? 1
+          const current =
+            typeof value === 'number' ? value : Number(spec.default ?? spec.min)
+          // Videos quantity is only 1–2 — buttons beat a tiny slider.
+          if (key === 'quantity') {
+            const choices: number[] = []
+            for (let n = spec.min; n <= spec.max + 1e-9; n += step) {
+              choices.push(Math.round(n * 1000) / 1000)
+            }
+            return (
+              <div key={key} className="grid gap-1 text-sm">
+                <span className="text-muted-foreground">{spec.label}</span>
+                <div role="group" aria-label={spec.label} className="flex gap-1.5">
+                  {choices.map(n => (
+                    <button
+                      key={n}
+                      type="button"
+                      aria-pressed={current === n}
+                      className={cn(
+                        'flex-1 rounded-md border px-2 py-1.5 text-sm font-medium transition-colors',
+                        current === n
+                          ? 'border-primary bg-primary/15 text-foreground'
+                          : 'border-border bg-background text-muted-foreground hover:bg-muted',
+                      )}
+                      onClick={() => onChange(key, n)}
+                    >
+                      {n}
+                      {spec.suffix ?? ''}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )
+          }
           return (
             <label key={key} className="grid gap-1 text-sm">
               <span className="text-muted-foreground">
@@ -786,8 +1316,8 @@ function VideoOptionFields({
                 aria-label={spec.label}
                 min={spec.min}
                 max={spec.max}
-                step={spec.step ?? 1}
-                value={typeof value === 'number' ? value : Number(spec.default ?? spec.min)}
+                step={step}
+                value={current}
                 onChange={event => onChange(key, Number(event.target.value))}
               />
             </label>
@@ -836,9 +1366,19 @@ function VideoOptionFields({
               </select>
               {isSeedance25Resolution ? (
                 <span className="text-xs text-muted-foreground">
-                  480p runs as a draft (same as AI Videos Preview). 720p is a full paid Run. 1080p
-                  promote is available later in AI Videos after a draft finishes.
+                  480p runs as a draft (same as AI Videos Preview). 720p and 1080p are full paid
+                  Runs. Convert a finished draft to 1080p keeps that exact take.
                 </span>
+              ) : null}
+              {isSeedance25Resolution && promote1080 ? (
+                <button
+                  type="button"
+                  className="mt-1 inline-flex items-center justify-center rounded-md border border-border bg-background px-3 py-2 text-sm font-medium text-foreground hover:bg-muted disabled:opacity-50"
+                  disabled={promote1080.busy}
+                  onClick={promote1080.onClick}
+                >
+                  {promote1080.busy ? 'Starting 1080p…' : promote1080.label}
+                </button>
               ) : null}
             </label>
           )
@@ -900,103 +1440,216 @@ function ImageOptionFields({
   )
 }
 
-function CatalogSidebar({
-  category,
-  onCategoryChange,
-  onAdd,
+function UgcFillPanel({
+  nodes,
+  onPatch,
 }: {
-  category: CatalogCategory
-  onCategoryChange: (category: CatalogCategory) => void
-  onAdd: (entry: CatalogEntry) => void
+  nodes: PowerStudioNode[]
+  onPatch: (id: string, patch: Partial<PowerNodeData>) => void
 }) {
-  const [query, setQuery] = useState('')
-  const entries = catalogByCategory(category).filter(entry => {
-    if (!query.trim()) return true
-    const q = query.toLowerCase()
-    return (
-      entry.title.toLowerCase().includes(q) ||
-      (entry.subtitle?.toLowerCase().includes(q) ?? false) ||
-      (entry.provider?.toLowerCase().includes(q) ?? false)
-    )
-  })
+  const image = nodes.find(node => node.id === 'uploadImage-product') ?? nodes.find(node => node.data.kind === 'uploadImage')
+  const clip = nodes.find(node => node.id === 'uploadVideo-ugc') ?? nodes.find(node => node.data.kind === 'uploadVideo')
+  const prompt = nodes.find(node => node.id === 'prompt-ugc') ?? nodes.find(node => node.data.kind === 'prompt')
+  const [uploading, setUploading] = useState<'image' | 'video' | null>(null)
+  const [pageUrl, setPageUrl] = useState('')
+  const [reading, setReading] = useState(false)
+  const [pageError, setPageError] = useState<string | null>(null)
+
+  async function addImage(file: File) {
+    if (!image) return
+    setUploading('image')
+    const uploaded = await uploadImageReference(file)
+    setUploading(null)
+    if (!uploaded.ok) {
+      onPatch(image.id, { uploadError: file.name, status: 'error', previewUrl: null })
+      toast.error(uploaded.message)
+      return
+    }
+    onPatch(image.id, { previewUrl: uploaded.url, status: 'done', uploadError: null })
+  }
+
+  async function addVideo(file: File) {
+    if (!clip) return
+    setUploading('video')
+    try {
+      const uploaded = await uploadVideoReferenceFile(file, 'video')
+      const durable = persistablePreviewUrl(uploaded.url) ?? uploaded.url
+      onPatch(clip.id, { previewUrl: durable, status: 'done', durationSec: null, uploadError: null })
+      void readVideoDurationSecFromFile(file).then(durationSec => {
+        if (durationSec == null || !Number.isFinite(durationSec) || durationSec <= 0) return
+        onPatch(clip.id, { durationSec })
+      })
+    } catch (error) {
+      onPatch(clip.id, { uploadError: file.name, status: 'error', previewUrl: null })
+      toast.error(error instanceof Error ? error.message : 'Video upload failed')
+    } finally {
+      setUploading(null)
+    }
+  }
+
+  function useSamples() {
+    if (clip) onPatch(clip.id, { previewUrl: UGC_SAMPLE_PERSON_URL, status: 'done' })
+  }
+
+  async function readPage() {
+    setReading(true)
+    setPageError(null)
+    try {
+      const response = await fetch('/api/ai-videos/ugc-brief', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: pageUrl.trim() }),
+      })
+      const body = (await response.json().catch(() => null)) as {
+        error?: string
+        brief?: UgcAdBrief
+        productPhotoUrl?: string | null
+        productPhotoError?: string | null
+      } | null
+      if (!response.ok || !body?.brief) {
+        setPageError(body?.error || 'That page could not be read.')
+        return
+      }
+      if (image && body.productPhotoUrl) {
+        onPatch(image.id, { previewUrl: body.productPhotoUrl, status: 'done' })
+      } else if (body.productPhotoError) {
+        setPageError(body.productPhotoError)
+      }
+      if (prompt && body.brief.prompt) onPatch(prompt.id, { text: body.brief.prompt })
+    } catch {
+      setPageError('That page could not be read.')
+    } finally {
+      setReading(false)
+    }
+  }
 
   return (
-    <aside
-      className="flex w-full shrink-0 flex-col gap-3 border-r border-border bg-background lg:w-72"
-      aria-label="Power Studio catalog"
-    >
-      <div className="flex gap-1 p-2" role="tablist" aria-label="Catalog categories">
-        {(['tools', 'image', 'video'] as CatalogCategory[]).map(item => (
+    <div className="flex flex-col gap-4 p-3">
+      <p className="text-sm text-muted-foreground">
+        Add these and the canvas fills in. Nothing runs yet.
+      </p>
+      <button type="button" className="type-label-sm w-fit text-primary" onClick={useSamples}>
+        Try it with sample photos →
+      </button>
+
+      <PhotoSlot
+        index="1"
+        title="Upload image"
+        hint="Drop a picture into the graph."
+        goesTo="Goes into the UGC clip."
+        accept="image/jpeg,image/png,image/webp,image/*"
+        emptyLabel="Drop image here"
+        previewUrl={image?.data.previewUrl ?? null}
+        uploadError={image?.data.uploadError ?? null}
+        busy={uploading === 'image'}
+        onFile={file => void addImage(file)}
+      />
+      <PhotoSlot
+        index="2"
+        title="Upload video"
+        hint="Drop a clip into the graph."
+        goesTo="Goes into the UGC clip."
+        accept="video/mp4,video/quicktime,video/*"
+        emptyLabel="Drop video here"
+        previewUrl={clip?.data.previewUrl ?? null}
+        uploadError={clip?.data.uploadError ?? null}
+        busy={uploading === 'video'}
+        onFile={file => void addVideo(file)}
+      />
+
+      <div className="flex flex-col gap-1.5">
+        <span className="type-label-sm text-muted-foreground">Or paste a product page</span>
+        <div className="flex gap-2">
+          <input
+            aria-label="Product page link"
+            value={pageUrl}
+            onChange={event => setPageUrl(event.target.value)}
+            placeholder="Product page link"
+            className="min-w-0 flex-1 rounded-lg border border-border bg-background px-2 py-1.5 text-sm"
+          />
           <button
-            key={item}
             type="button"
-            role="tab"
-            aria-selected={category === item}
-            className={cn(
-              'flex-1 rounded-md px-2 py-1.5 text-xs font-medium',
-              category === item ? 'bg-muted text-foreground' : 'text-muted-foreground hover:bg-muted/60',
-            )}
-            onClick={() => onCategoryChange(item)}
+            className="type-label-sm shrink-0 rounded-lg border border-border px-2"
+            disabled={reading || !pageUrl.trim()}
+            onClick={() => void readPage()}
           >
-            {CATALOG_CATEGORY_LABEL[item]}
+            {reading ? 'Reading…' : 'Read'}
           </button>
-        ))}
-      </div>
-      <div className="grid gap-2 px-3">
-        <input
-          aria-label="Search catalog"
-          className={fieldClass}
-          placeholder="Search"
-          value={query}
-          onChange={event => setQuery(event.target.value)}
-        />
-        <div>
-          <h2 className="text-sm font-semibold text-foreground">
-            {category === 'tools' ? 'Tools' : category === 'image' ? 'Image models' : 'Video models'}
-          </h2>
-          <p className="text-xs text-muted-foreground">{CATALOG_CATEGORY_SUBTITLE[category]}</p>
         </div>
+        {pageError ? <p className="text-xs text-destructive">{pageError}</p> : null}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
-        {category === 'tools' ? (
-          <ul className="grid gap-2">
-            {entries.map(entry => (
-              <li key={entry.id}>
-                <button
-                  type="button"
-                  className="w-full rounded-md border border-border bg-background px-3 py-2 text-left text-sm hover:bg-muted"
-                  onClick={() => onAdd(entry)}
-                >
-                  <span className="font-medium text-foreground">{entry.title}</span>
-                  {entry.subtitle ? (
-                    <span className="mt-0.5 block text-xs text-muted-foreground">{entry.subtitle}</span>
-                  ) : null}
-                </button>
-              </li>
-            ))}
-          </ul>
+
+      <label className="flex flex-col gap-1.5">
+        <span className="type-label-sm text-foreground">3 · What happens</span>
+        <span className="text-xs text-muted-foreground">Suggested. This is the prompt on the canvas.</span>
+        <textarea
+          aria-label="What happens"
+          value={prompt?.data.text ?? ''}
+          rows={5}
+          onChange={event => {
+            if (prompt) onPatch(prompt.id, { text: event.target.value })
+          }}
+          className="w-full resize-none rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground"
+        />
+      </label>
+    </div>
+  )
+}
+
+function PhotoSlot({
+  index,
+  title,
+  hint,
+  goesTo,
+  accept,
+  emptyLabel,
+  previewUrl,
+  uploadError,
+  busy,
+  onFile,
+}: {
+  index: string
+  title: string
+  hint: string
+  goesTo: string
+  accept: string
+  emptyLabel: string
+  previewUrl: string | null
+  uploadError: string | null
+  busy: boolean
+  onFile: (file: File) => void
+}) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <p className="type-label-sm text-foreground">{index} · {title}</p>
+      <label className="flex min-h-24 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-border px-3 py-3 text-center hover:bg-muted">
+        {previewUrl ? (
+          previewUrl.includes('.mp4') ? (
+            <video src={previewUrl} muted playsInline className="h-16 w-full rounded-md object-cover" />
+          ) : (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={previewUrl} alt="" className="h-16 w-full rounded-md object-cover" />
+          )
         ) : (
-          <div className="grid grid-cols-2 gap-2">
-            {entries.map(entry => (
-              <button
-                key={entry.id}
-                type="button"
-                className="flex flex-col gap-2 rounded-md border border-border bg-background p-2 text-left hover:bg-muted"
-                onClick={() => onAdd(entry)}
-              >
-                {entry.provider ? (
-                  <ProviderMark provider={entry.provider} className="h-8 w-8" />
-                ) : null}
-                <span className="block text-xs font-medium leading-snug text-foreground">{entry.title}</span>
-                {entry.provider ? (
-                  <span className="block text-[10px] text-muted-foreground">{entry.provider}</span>
-                ) : null}
-              </button>
-            ))}
-          </div>
+          <span className="text-sm text-foreground">
+            {busy ? 'Adding…' : uploadError ? `Couldn't upload ${uploadError}` : emptyLabel}
+          </span>
         )}
-      </div>
-    </aside>
+        <input
+          type="file"
+          accept={accept}
+          className="sr-only"
+          aria-label={title}
+          onChange={event => {
+            const file = event.target.files?.[0]
+            if (file) onFile(file)
+            event.target.value = ''
+          }}
+        />
+      </label>
+      <p className="text-xs text-muted-foreground">{hint}</p>
+      <p className="text-xs text-muted-foreground">{goesTo}</p>
+    </div>
   )
 }
 
@@ -1251,15 +1904,48 @@ export function PowerStudioCanvas({
   initialNodes,
   initialEdges,
   onGraphChange,
+  templateId = null,
+  hideRail = false,
+  boardSync = null,
+  onRequestRun,
+  catalogAdd = null,
+  runRequest = null,
 }: {
   initialNodes?: PowerStudioNode[]
   initialEdges?: Edge[]
   onGraphChange?: (nodes: PowerStudioNode[], edges: Edge[]) => void
+  templateId?: string | null
+  /** Extend draws its own fill-in rail, so the catalog rail stays off. */
+  hideRail?: boolean
+  /** Push clip, prompt, and length into the existing blocks without moving them. */
+  boardSync?: {
+    token: string
+    patches: Array<{ id: string; data: Partial<PowerNodeData> }>
+    /** Library clip only. A duration or prompt change must not rewrite the upload. */
+    clipToken?: string
+    clipPatch?: { id: string; data: Partial<PowerNodeData> } | null
+  } | null
+  /** When set, Run on a block uses this instead of starting a generation. */
+  onRequestRun?: () => void
+  /** Add blocks tab: place this catalog entry on the board. */
+  catalogAdd?: { token: number; entry: CatalogEntry } | null
+  /** Extend's left Run Model. Token 0 does not start a job. */
+  runRequest?: { token: number } | null
 } = {}) {
   const [nodes, setNodes] = useState<PowerStudioNode[]>(initialNodes ?? INITIAL_NODES)
   const [edges, setEdges] = useState<Edge[]>(initialEdges ?? INITIAL_EDGES)
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [videoReadyHidden, setVideoReadyHidden] = useState(false)
   const [category, setCategory] = useState<CatalogCategory>('image')
+  const [fillTab, setFillTab] = useState<'fill' | 'blocks'>('fill')
+  const { balance } = useCreditBalance()
+  const [shortfall, setShortfall] = useState<{ name: string; required: number; draft: number | null } | null>(null)
+  const [promoting1080, setPromoting1080] = useState(false)
+  const [railMode, setRailMode] = useState<'collapsed' | 'open'>(() =>
+    (initialNodes ?? []).some(node => node.data.kind === 'videoGen' && node.data.status === 'done')
+      ? 'collapsed'
+      : 'open',
+  )
   const [menu, setMenu] = useState<{ screen: { x: number; y: number }; flow: { x: number; y: number } } | null>(
     null,
   )
@@ -1271,6 +1957,7 @@ export function PowerStudioCanvas({
     flow: { x: number; y: number }
   } | null>(null)
   const clipboardRef = useRef<PowerStudioClipboard | null>(null)
+  const videoRunLockRef = useRef(new Set<string>())
   const flowApiRef = useRef<{
     screenToFlowPosition: (p: { x: number; y: number }) => { x: number; y: number }
   } | null>(null)
@@ -1302,9 +1989,42 @@ export function PowerStudioCanvas({
     setEdges(prev => applyEdgeChanges(changes, prev))
   }, [])
 
+  const onGraphChangeRef = useRef(onGraphChange)
+  onGraphChangeRef.current = onGraphChange
   useEffect(() => {
-    onGraphChange?.(nodes, edges)
-  }, [nodes, edges, onGraphChange])
+    onGraphChangeRef.current?.(nodes, edges)
+  }, [nodes, edges])
+
+  const boardSyncToken = useRef<string | null>(null)
+  const clipSyncToken = useRef<string | null>(null)
+  useEffect(() => {
+    if (!boardSync) return
+    const settingsChanged = boardSync.token !== boardSyncToken.current
+    const clipChanged = (boardSync.clipToken ?? '') !== (clipSyncToken.current ?? '')
+    if (!settingsChanged && !clipChanged) return
+    boardSyncToken.current = boardSync.token
+    clipSyncToken.current = boardSync.clipToken ?? ''
+    const patches = [
+      ...(settingsChanged ? boardSync.patches : []),
+      ...(clipChanged && boardSync.clipPatch ? [boardSync.clipPatch] : []),
+    ]
+    if (patches.length === 0) return
+    setNodes(prev => {
+      let changed = false
+      const next = prev.map(node => {
+        const patch = patches.find(item => item.id === node.id)
+        if (!patch) return node
+        const options = patch.data.options
+          ? { ...node.data.options, ...patch.data.options }
+          : node.data.options
+        const data = { ...node.data, ...patch.data, options }
+        if (JSON.stringify(node.data) === JSON.stringify(data)) return node
+        changed = true
+        return { ...node, data }
+      })
+      return changed ? next : prev
+    })
+  }, [boardSync])
 
   const isValidConnection = useCallback<IsValidConnection>(
     connection => {
@@ -1380,7 +2100,11 @@ export function PowerStudioCanvas({
 
   function addCatalogEntry(entry: CatalogEntry, position?: { x: number; y: number }) {
     const slot = Math.max(0, nodes.length - INITIAL_NODES.length)
-    const pos = position ?? { x: 40 + (slot % 4) * 240, y: 360 + Math.floor(slot / 4) * 140 }
+    const bottom = nodes.reduce((max, node) => Math.max(max, node.position.y), 0)
+    const pos = position ?? {
+      x: 40 + (slot % 4) * 240,
+      y: Math.max(360, bottom + 200),
+    }
     const node = createNodeFromEntry(
       entry,
       pos,
@@ -1389,6 +2113,13 @@ export function PowerStudioCanvas({
     setNodes(prev => [...prev.map(n => ({ ...n, selected: false })), node])
     setSelectedId(node.id)
   }
+
+  const catalogAddSeen = useRef(0)
+  useEffect(() => {
+    if (!catalogAdd || catalogAdd.token === catalogAddSeen.current) return
+    catalogAddSeen.current = catalogAdd.token
+    addCatalogEntry(catalogAdd.entry)
+  }, [catalogAdd])
 
   function addPortSource(
     entry: CatalogEntry,
@@ -1518,6 +2249,47 @@ export function PowerStudioCanvas({
     setSelectedId(null)
   }
 
+  async function promoteSelectedTo1080p() {
+    if (!selected || promoting1080) return
+    const generationId = selected.data.generationId
+    if (!generationId || selected.data.modelId !== 'seedance-2-5') return
+    setPromoting1080(true)
+    try {
+      const res = await fetch(`/api/v1/ai-videos/${generationId}/promote`, { method: 'POST' })
+      const body = (await res.json().catch(() => null)) as {
+        error?: string
+        id?: string
+        required?: number
+        already?: boolean
+      } | null
+      if (res.status === 402) {
+        noteCreditShortfall(selected, body?.required)
+        return
+      }
+      if (!res.ok) {
+        toast.error(body?.error || 'Could not start the 1080p video.')
+        return
+      }
+      if (body?.already) toast.message('This take is already being made at 1080p.')
+      const nextId = typeof body?.id === 'string' ? body.id : null
+      patchNode(selected.id, {
+        options: { ...selected.data.options, convertedTo1080: true },
+        ...(nextId && !body?.already
+          ? {
+              status: 'running' as const,
+              pendingGenerationIds: [nextId],
+              runStartedAt: new Date().toISOString(),
+              runProblem: null,
+            }
+          : {}),
+      })
+    } catch {
+      toast.error('Could not start the 1080p video.')
+    } finally {
+      setPromoting1080(false)
+    }
+  }
+
   function patchSelectedOption(key: string, value: PowerNodeOptionValue) {
     if (!selectedId || !selected) return
     patchNode(selectedId, { options: { ...selected.data.options, [key]: value } })
@@ -1532,6 +2304,18 @@ export function PowerStudioCanvas({
     })
   }
 
+  const noteCreditShortfall = useCallback((node: PowerStudioNode, required: number | undefined) => {
+    const estimate = estimateRunCredits(node.data)
+    const need = required ?? estimate?.credits
+    if (need == null) return
+    const draftEstimate =
+      node.data.modelId === 'seedance-2-5' && node.data.options.resolution !== '480p'
+        ? estimateSeedance25DraftPreviewCredits(node.data)
+        : null
+    const draft = draftEstimate && draftEstimate.credits < need ? draftEstimate.credits : null
+    setShortfall({ name: node.data.label.trim() || 'This clip', required: need, draft })
+  }, [])
+
   const runImageNode = useCallback(
     async (nodeId: string) => {
       const target = nodes.find(node => node.id === nodeId)
@@ -1544,34 +2328,63 @@ export function PowerStudioCanvas({
         return
       }
 
-      patchNode(nodeId, { status: 'running' })
+      patchNode(nodeId, {
+        status: 'running',
+        runStartedAt: new Date().toISOString(),
+        runProblem: null,
+        options: { ...target.data.options, convertedTo1080: false },
+      })
       const result = await runImageGeneration(resolved.request)
       if (!result.ok) {
-        patchNode(nodeId, { status: 'error' })
+        if (result.code === 'insufficient_credits') {
+          patchNode(nodeId, { status: 'idle', runStartedAt: null, runProblem: null })
+          noteCreditShortfall(target, result.required)
+          return
+        }
+        patchNode(nodeId, { status: 'error', runStartedAt: null, runProblem: 'failed' })
         toast.error(result.message)
         return
       }
+      const versions = [{ generationId: result.generationId, url: result.imageUrl }]
+      const { runs, activeRunId } = prependOutputRun(target.data.outputRuns ?? [], versions)
       patchNode(nodeId, {
         status: 'done',
         previewUrl: result.imageUrl,
         generationId: result.generationId,
+        outputVersions: versions,
+        outputRuns: runs,
+        activeOutputRunId: activeRunId,
+        runStartedAt: null,
       })
       toast.success('Image ready')
     },
-    [edges, nodes, patchNode],
+    [edges, nodes, noteCreditShortfall, patchNode],
   )
 
   const runVideoNode = useCallback(
     async (nodeId: string) => {
       const target = nodes.find(node => node.id === nodeId)
       if (!target || target.data.kind !== 'videoGen') return
-      if (target.data.status === 'running') return
+      if (target.data.status === 'running' || videoRunLockRef.current.has(nodeId)) return
+      videoRunLockRef.current.add(nodeId)
 
+      // Lock the cube immediately so bridge/duration prep cannot be double-clicked into
+      // multiple charged Runs.
+      patchNode(nodeId, {
+        status: 'running',
+        runStartedAt: new Date().toISOString(),
+        runProblem: null,
+        options: { ...target.data.options, convertedTo1080: false },
+      })
+
+      try {
       // Seedance needs durationSec on every reference_video. Older uploads may lack it —
       // probe the stored URL and patch the source cube before resolve.
-      let workingNodes = nodes
+      let workingNodes = nodes.map(node =>
+        node.id === nodeId ? { ...node, data: { ...node.data, status: 'running' as const } } : node,
+      )
       const durationPatches = new Map<string, number>()
-      for (const source of wiredMediaSources(nodeId, nodes, edges, 'video')) {
+      for (const source of wiredMediaSources(nodeId, workingNodes, edges, 'video')) {
         if (source.durationSec != null) continue
         if (source.url.startsWith('blob:')) continue
         const measured = await readVideoDurationSecFromUrl(source.url)
@@ -1580,7 +2393,7 @@ export function PowerStudioCanvas({
         patchNode(source.sourceId, { durationSec: measured })
       }
       if (durationPatches.size > 0) {
-        workingNodes = nodes.map(node => {
+        workingNodes = workingNodes.map(node => {
           const next = durationPatches.get(node.id)
           if (next == null) return node
           return { ...node, data: { ...node.data, durationSec: next } }
@@ -1589,6 +2402,7 @@ export function PowerStudioCanvas({
 
       const resolved = resolveVideoRunRequest(nodeId, workingNodes, edges)
       if (!resolved.ok) {
+        patchNode(nodeId, { status: 'idle', runStartedAt: null })
         toast.error(videoRunErrorMessage(resolved.error))
         return
       }
@@ -1596,26 +2410,139 @@ export function PowerStudioCanvas({
       const imageSources = wiredMediaSources(nodeId, workingNodes, edges, 'image')
       const bridged = await bridgeSeedanceImageReferences(resolved.request, imageSources)
       if (!bridged.ok) {
+        patchNode(nodeId, { status: 'idle', runStartedAt: null })
         toast.error(bridged.message)
         return
       }
 
-      patchNode(nodeId, { status: 'running' })
-      const result = await runVideoGeneration(bridged.request)
+      const result = await runVideoGeneration(bridged.request, {
+        onStarted: generationIds => {
+          // Persist job ids before polling so a refresh can resume / attach finished clips.
+          patchNode(nodeId, {
+            status: 'running',
+            pendingGenerationIds: generationIds,
+          })
+        },
+      })
       if (!result.ok) {
-        patchNode(nodeId, { status: 'error' })
+        if (result.code === 'insufficient_credits') {
+          patchNode(nodeId, { status: 'idle', pendingGenerationIds: [], runStartedAt: null, runProblem: null })
+          noteCreditShortfall(target, result.required)
+          return
+        }
+        if (result.code === 'lost') {
+          patchNode(nodeId, {
+            status: 'error',
+            pendingGenerationIds: [],
+            runStartedAt: null,
+            runProblem: 'lost',
+          })
+          return
+        }
+        patchNode(nodeId, {
+          status: target.data.outputVersions.length > 0 ? 'done' : 'error',
+          pendingGenerationIds: [],
+          runStartedAt: null,
+          runProblem: target.data.outputVersions.length > 0 ? null : 'failed',
+        })
         toast.error(result.message)
         return
       }
+      const versions = result.versions
+      const layout =
+        versions.length > 2 ? 'square' : versions.length === 2 ? 'row' : target.data.outputLayout
+      const { runs, activeRunId } = prependOutputRun(target.data.outputRuns ?? [], versions)
       patchNode(nodeId, {
         status: 'done',
-        previewUrl: result.videoUrl,
-        generationId: result.generationId,
+        previewUrl: versions[0]?.url ?? result.videoUrl,
+        generationId: versions[0]?.generationId ?? result.generationId,
+        outputVersions: versions,
+        outputLayout: layout,
+        outputRuns: runs,
+        activeOutputRunId: activeRunId,
+        pendingGenerationIds: [],
+        runStartedAt: null,
       })
-      toast.success(bridged.request.draftPreview ? '480p draft ready' : 'Video ready')
+      toast.success(
+        bridged.request.draftPreview
+          ? versions.length > 1
+            ? `${versions.length}× 480p drafts ready`
+            : '480p draft ready'
+          : versions.length > 1
+            ? `${versions.length} videos ready`
+            : 'Video ready',
+      )
+      } finally {
+        videoRunLockRef.current.delete(nodeId)
+      }
     },
-    [edges, nodes, patchNode],
+    [edges, nodes, noteCreditShortfall, patchNode],
   )
+
+  /** After refresh: finish polling any job ids saved in pendingGenerationIds. */
+  const resumePendingKeysRef = useRef(new Set<string>())
+  useEffect(() => {
+    for (const node of nodes) {
+      if (node.data.kind !== 'videoGen') continue
+      if (node.data.status !== 'running') continue
+      const pending = (node.data.pendingGenerationIds ?? []).filter(Boolean)
+      if (pending.length === 0) continue
+      const key = `${node.id}:${pending.join(',')}`
+      if (resumePendingKeysRef.current.has(key)) continue
+      if (videoRunLockRef.current.has(node.id)) continue
+      resumePendingKeysRef.current.add(key)
+      videoRunLockRef.current.add(node.id)
+      const nodeId = node.id
+      const priorRuns = node.data.outputRuns ?? []
+      const priorLayout = node.data.outputLayout
+      void (async () => {
+        try {
+          const result = await pollVideoGenerationIds(pending)
+          if (!result.ok) {
+            const keepDone =
+              result.code !== 'lost' && (priorRuns.length > 0 || (node.data.outputVersions?.length ?? 0) > 0)
+            patchNode(nodeId, {
+              status: keepDone ? 'done' : 'error',
+              pendingGenerationIds: [],
+              runStartedAt: null,
+              runProblem: keepDone ? null : result.code === 'lost' ? 'lost' : 'failed',
+            })
+            if (result.code !== 'lost') toast.error(result.message)
+            return
+          }
+          const versions = result.versions
+          const layout =
+            versions.length > 2 ? 'square' : versions.length === 2 ? 'row' : priorLayout
+          const { runs, activeRunId } = prependOutputRun(priorRuns, versions)
+          patchNode(nodeId, {
+            status: 'done',
+            previewUrl: versions[0]?.url ?? result.videoUrl,
+            generationId: versions[0]?.generationId ?? result.generationId,
+            outputVersions: versions,
+            outputLayout: layout,
+            outputRuns: runs,
+            activeOutputRunId: activeRunId,
+            pendingGenerationIds: [],
+            runStartedAt: null,
+          })
+          toast.success(
+            versions.length > 1 ? `${versions.length} videos ready` : 'Video ready',
+          )
+        } finally {
+          videoRunLockRef.current.delete(nodeId)
+        }
+      })()
+    }
+  }, [nodes, patchNode])
+
+  const runRequestSeen = useRef(0)
+  const runVideoNodeRef = useRef(runVideoNode)
+  runVideoNodeRef.current = runVideoNode
+  useEffect(() => {
+    if (!runRequest || runRequest.token === runRequestSeen.current) return
+    runRequestSeen.current = runRequest.token
+    void runVideoNodeRef.current('video-1')
+  }, [runRequest])
 
   const copySelectedRef = useRef(copySelected)
   copySelectedRef.current = copySelected
@@ -1695,12 +2622,95 @@ export function PowerStudioCanvas({
   }, [])
 
   return (
+    <PromptChatSessionProvider>
     <div className="flex min-h-0 flex-1 flex-col gap-3 lg:flex-row">
-      <CatalogSidebar category={category} onCategoryChange={setCategory} onAdd={entry => addCatalogEntry(entry)} />
+      {hideRail ? null : railMode === 'collapsed' ? (
+        <aside
+          className="order-3 flex w-full shrink-0 flex-row items-center gap-4 border-border bg-background px-3 py-2 lg:order-none lg:w-14 lg:flex-col lg:border-r lg:px-0 lg:py-3"
+          aria-label="Canvas rail"
+        >
+          {templateId === UGC_AD_TEMPLATE_ID ? (
+            <button
+              type="button"
+              className="type-label-sm text-muted-foreground lg:[writing-mode:vertical-rl]"
+              onClick={() => {
+                setFillTab('fill')
+                setRailMode('open')
+              }}
+            >
+              Fill in
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="type-label-sm text-foreground"
+            onClick={() => {
+              setFillTab('blocks')
+              setRailMode('open')
+            }}
+          >
+            + Blocks
+          </button>
+        </aside>
+      ) : templateId === UGC_AD_TEMPLATE_ID ? (
+        <aside className="order-3 flex max-h-52 w-full shrink-0 flex-col overflow-y-auto border-border bg-background lg:order-none lg:max-h-none lg:w-72 lg:border-r" aria-label="Fill in">
+          <div className="flex gap-4 border-b border-border px-3 pt-3">
+            <button
+              type="button"
+              aria-pressed={fillTab === 'fill'}
+              className={cn(
+                'type-label-sm -mb-px border-b-2 pb-2',
+                fillTab === 'fill' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground',
+              )}
+              onClick={() => setFillTab('fill')}
+            >
+              Fill in
+            </button>
+            <button
+              type="button"
+              aria-pressed={fillTab === 'blocks'}
+              className={cn(
+                'type-label-sm -mb-px border-b-2 pb-2',
+                fillTab === 'blocks' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground',
+              )}
+              onClick={() => setFillTab('blocks')}
+            >
+              Add blocks
+            </button>
+          </div>
+          {fillTab === 'fill' ? (
+            <UgcFillPanel nodes={nodes} onPatch={patchNode} />
+          ) : (
+            <CatalogSidebar
+              bare
+              category={category}
+              onCategoryChange={setCategory}
+              onAdd={entry => addCatalogEntry(entry)}
+            />
+          )}
+        </aside>
+      ) : (
+        <CatalogSidebar category={category} onCategoryChange={setCategory} onAdd={entry => addCatalogEntry(entry)} />
+      )}
 
-      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col gap-2">
+      <div className="relative order-1 flex min-h-0 min-w-0 flex-1 flex-col gap-2 lg:order-none">
+        {shortfall ? (
+          <div
+            className="rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+            aria-label="Not enough credits"
+          >
+            <p className="font-medium">Not enough credits</p>
+            <p className="text-muted-foreground">
+              {shortfall.name} needs {shortfall.required} credits. You have {balance ?? 0}.{' '}
+              <a href="/dashboard/settings?tab=billing" className="underline">
+                Buy a pack
+              </a>
+              {shortfall.draft != null ? `, or switch to 480p for ${shortfall.draft} credits` : ''}.
+            </p>
+          </div>
+        ) : null}
         <div
-          className="flex flex-wrap items-center gap-3 px-1 text-[11px] text-muted-foreground"
+          className="hidden flex-wrap items-center gap-3 px-1 text-[11px] text-muted-foreground lg:flex"
           aria-label="Port colour key"
         >
           {PORT_LEGEND.map(item => (
@@ -1720,11 +2730,11 @@ export function PowerStudioCanvas({
         </div>
         <div
           ref={paneRef}
-          className="relative min-h-[28rem] min-w-0 flex-1 overflow-hidden rounded-md border border-border bg-muted/30 lg:min-h-0"
+          className="theme-creator theme-a47 stage-surface relative min-h-[22rem] min-w-0 flex-1 overflow-hidden rounded-md border border-border lg:min-h-0"
         >
           <patchNodeContext.Provider value={patchNode}>
-            <runImageNodeContext.Provider value={id => void runImageNode(id)}>
-              <runVideoNodeContext.Provider value={id => void runVideoNode(id)}>
+              <runImageNodeContext.Provider value={onRequestRun ? () => onRequestRun() : id => void runImageNode(id)}>
+              <runVideoNodeContext.Provider value={onRequestRun ? () => onRequestRun() : id => void runVideoNode(id)}>
                 <openPortMenuContext.Provider value={openPortMenuFromHandle}>
                   <ReactFlow
                     nodes={nodes}
@@ -1773,7 +2783,7 @@ export function PowerStudioCanvas({
                     nodesDraggable
                     elementsSelectable
                   >
-                    <Background variant={BackgroundVariant.Dots} gap={20} size={1} />
+                    <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="rgba(255,255,255,0.28)" />
                     <Controls showInteractive={false} />
                     <FlowPositionCapture flowApiRef={flowApiRef} />
                   </ReactFlow>
@@ -1813,14 +2823,33 @@ export function PowerStudioCanvas({
               }}
             />
           ) : null}
+          {nodes.some(node => node.data.kind === 'videoGen' && node.data.status === 'done') && !videoReadyHidden ? (
+            <div
+              role="status"
+              className="absolute bottom-3 left-3 right-3 z-10 flex items-start gap-3 rounded-xl border border-stage-border bg-stage-card px-3 py-2 text-sm text-stage-foreground sm:right-auto sm:max-w-sm"
+            >
+              <p>
+                <span className="font-medium">Video ready.</span> This take is in Library too.{' '}
+                <a href="/dashboard/library" className="underline">View in Library</a>
+              </p>
+              <button
+                type="button"
+                aria-label="Dismiss video ready"
+                className="text-stage-muted"
+                onClick={() => setVideoReadyHidden(true)}
+              >
+                ×
+              </button>
+            </div>
+          ) : null}
         </div>
-        <p className="px-1 text-[11px] text-muted-foreground">
+        <p className="hidden px-1 text-[11px] text-muted-foreground lg:block">
           ⌘/Ctrl+C copy · ⌘/Ctrl+V paste · click or drag an empty port into space to add a matching
           block
         </p>
       </div>
 
-      <aside className="flex w-full shrink-0 flex-col gap-3 lg:w-80" aria-label="Node inspector">
+      <aside className="order-2 flex w-full shrink-0 flex-col gap-3 lg:order-none lg:w-80" aria-label="Node inspector">
         <div>
           <h2 className="text-sm font-semibold text-foreground">Inspector</h2>
           <p className="mt-1 text-sm text-muted-foreground">
@@ -1831,7 +2860,63 @@ export function PowerStudioCanvas({
           <div className="grid gap-3">
             <p className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">
               {faceTitleFor(selected.data)}
+              {selected.data.status === 'done' ? ' · Done' : ''}
             </p>
+            {(() => {
+              const takes = takesForNode(selected.data)
+              if (takes.length === 0) return null
+              const mediaKind = selected.data.kind === 'videoGen' || selected.data.kind === 'uploadVideo' ? 'video' : 'image'
+              return (
+                <div className="grid gap-2" aria-label="Takes">
+                  <p className="text-xs text-muted-foreground">Takes</p>
+                  <div className="flex gap-2 overflow-x-auto">
+                    {takes.map(take => (
+                      <button
+                        key={take.id}
+                        type="button"
+                        aria-pressed={take.inUse}
+                        className={cn(
+                          'w-24 shrink-0 overflow-hidden rounded-lg border text-left',
+                          take.inUse ? 'border-primary' : 'border-border',
+                        )}
+                        onClick={() => {
+                          if (!take.runId) {
+                            if (take.generationId) {
+                              patchNode(selected.id, {
+                                previewUrl: take.url,
+                                generationId: take.generationId,
+                              })
+                            }
+                            return
+                          }
+                          const patch = selectOutputRunPatch(selected.data.outputRuns, take.runId)
+                          if (!patch) return
+                          patchNode(selected.id, {
+                            ...patch,
+                            previewUrl: take.url,
+                            generationId: take.generationId,
+                          })
+                        }}
+                      >
+                        {mediaKind === 'video' ? (
+                          <video src={take.url} muted playsInline className="aspect-video w-full object-cover" />
+                        ) : (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={take.url} alt="" className="aspect-video w-full object-cover" />
+                        )}
+                        <span className="block px-1.5 py-1 text-[10px] text-foreground">
+                          {take.label}
+                          {take.inUse ? ' · in use' : ''}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    A new run adds a take. It never replaces one.
+                  </p>
+                </div>
+              )
+            })()}
             {selectedRequirements ? (
               <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm" aria-label="Run needs">
                 <p className="text-xs font-semibold text-foreground">To run</p>
@@ -1920,6 +3005,7 @@ export function PowerStudioCanvas({
             )}
             {selected.data.kind === 'prompt' ? (
               <PowerStudioPromptChat
+                nodeId={selected.id}
                 currentPrompt={selected.data.text}
                 target={resolvePromptChatTarget(selected.id, nodes, edges)}
                 onApplyPrompt={text => {
@@ -1950,11 +3036,78 @@ export function PowerStudioCanvas({
                 </select>
               </label>
             ) : null}
+            {selected.data.kind === 'videoGen' && videoBlockShowsCamera(selected.data.modelId) ? (
+              <CameraMoveField
+                mode={selected.data.options.cameraMode === 'move' ? 'move' : 'static'}
+                moveKey={
+                  selected.data.options.cameraMode === 'move' &&
+                  typeof selected.data.options.cameraMove === 'string'
+                    ? selected.data.options.cameraMove
+                    : null
+                }
+                onStatic={() => {
+                  const next: Record<string, PowerNodeOptionValue> = {
+                    ...selected.data.options,
+                    cameraMode: 'static',
+                  }
+                  delete next.cameraMove
+                  const targetId = cameraPromptNodeId(selected.id, nodes, edges)
+                  const target = nodes.find(node => node.id === targetId)
+                  const text = stripCameraPhrase(target?.data.text ?? '')
+                  if (targetId === selected.id) patchNode(selected.id, { text, options: next })
+                  else {
+                    patchNode(targetId, { text })
+                    patchNode(selected.id, { options: next })
+                  }
+                }}
+                onPick={key => {
+                  const phrase = cameraPhrase(key)
+                  const targetId = cameraPromptNodeId(selected.id, nodes, edges)
+                  const target = nodes.find(node => node.id === targetId)
+                  const text = phrase ? applyCameraPhrase(target?.data.text ?? '', phrase) : (target?.data.text ?? '')
+                  const options = { ...selected.data.options, cameraMode: 'move', cameraMove: key }
+                  if (targetId === selected.id) patchNode(selected.id, { text, options })
+                  else {
+                    patchNode(targetId, { text })
+                    patchNode(selected.id, { options })
+                  }
+                }}
+              />
+            ) : null}
             {selected.data.kind === 'videoGen' && selected.data.modelId ? (
               <VideoOptionFields
                 modelId={selected.data.modelId}
                 options={selected.data.options}
                 onChange={patchSelectedOption}
+                promote1080={(() => {
+                  const draftDone =
+                    selected.data.modelId === 'seedance-2-5' &&
+                    selected.data.status === 'done' &&
+                    selected.data.options.resolution === '480p' &&
+                    selected.data.options.convertedTo1080 !== true &&
+                    Boolean(selected.data.generationId)
+                  if (!draftDone) return null
+                  const wired = edges.some(edge => {
+                    if (edge.target !== selected.id) return false
+                    if (edge.targetHandle === 'video') return true
+                    if (!isReferenceHandle(edge.targetHandle)) return false
+                    const source = nodes.find(node => node.id === edge.source)
+                    return source ? NODE_OUTPUT_KIND[source.data.kind] === 'video' : false
+                  })
+                  const duration =
+                    typeof selected.data.options.duration === 'number' ? selected.data.options.duration : 5
+                  const credits = calculateSeedance25ReservationCredits(
+                    duration,
+                    wired ? 'with-reference-video' : 'without-reference-video',
+                    wired ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : 0,
+                    '1080p',
+                  )
+                  return {
+                    label: `Convert this to 1080p · ${credits} credits`,
+                    busy: promoting1080,
+                    onClick: () => void promoteSelectedTo1080p(),
+                  }
+                })()}
               />
             ) : null}
             {selected.data.kind === 'imageGen' && selected.data.modelId ? (
@@ -1972,29 +3125,49 @@ export function PowerStudioCanvas({
                 const source = nodes.find(node => node.id === edge.source)
                 return source ? NODE_OUTPUT_KIND[source.data.kind] === 'video' : false
               })
-              const credits = estimateRunCredits(selected.data, { hasWiredVideo })
+              const sourceSeconds = selected.data.options.extendTask === true
+                ? wiredVideoDurationSec(selected.id, nodes, edges)
+                : null
+              const credits = estimateRunCredits(selected.data, { hasWiredVideo, sourceSeconds })
               if (!credits) return null
               const isImage = selected.data.kind === 'imageGen'
               const isVideo = selected.data.kind === 'videoGen'
               const busy = selected.data.status === 'running'
+              const missingPrompt = needsPrompt({ id: selected.id, data: selected.data }, nodes, edges)
+              const lost = selected.data.runProblem === 'lost'
+              const runVerb =
+                selected.data.runProblem === 'failed' || selected.data.status === 'error'
+                  ? 'Try again'
+                  : selected.data.status === 'done'
+                    ? 'Run again'
+                    : 'Run Model'
               return (
                 <div className="grid gap-2 rounded-md border border-border bg-muted/30 p-3">
                   <p className="text-xs text-muted-foreground" aria-label="Run credit cost">
                     {credits.detail}
                   </p>
+                  {lost ? (
+                    <a
+                      href="/dashboard/library"
+                      className="inline-flex items-center justify-center rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground"
+                    >
+                      Check Library
+                    </a>
+                  ) : (
                   <button
                     type="button"
-                    aria-label="Run Model"
+                    aria-label={runVerb}
                     className="inline-flex items-center justify-center gap-1.5 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
-                    disabled={busy || (!isImage && !isVideo)}
+                    disabled={busy || missingPrompt || (!isImage && !isVideo)}
                     onClick={() => {
                       if (isImage) void runImageNode(selected.id)
                       else if (isVideo) void runVideoNode(selected.id)
                     }}
                   >
                     <span aria-hidden>→</span>
-                    {busy ? 'Running…' : `Run Model · ${credits.label}`}
+                    {busy ? 'Running…' : `${runVerb} · ${credits.label}`}
                   </button>
+                  )}
                   {isVideo ? (
                     <p className="text-xs text-muted-foreground">
                       Charges through AI Videos — estimate above already uses that pricing.
@@ -2018,5 +3191,6 @@ export function PowerStudioCanvas({
         )}
       </aside>
     </div>
+    </PromptChatSessionProvider>
   )
 }

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { fetchRun, isApifyConfigured } from '@/lib/ingest/apify'
 import { finalizeClaimedIngestRun } from '@/lib/ingest/finalize-run'
 
@@ -28,6 +29,10 @@ export async function POST(
 
   const actor = await resolveWorkspaceActor(workspaceId, user.id)
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+  {
+    const capabilityDenial = await forbidIfExternal(actor.client, user.id)
+    if (capabilityDenial) return capabilityDenial
+  }
   if (!isApifyConfigured()) {
     return NextResponse.json({ error: 'Ingestion is not configured' }, { status: 503 })
   }

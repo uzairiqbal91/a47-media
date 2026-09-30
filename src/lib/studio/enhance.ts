@@ -2,8 +2,8 @@
  * "Enhance my prompt" (ENG-721, rebuilt in ENG-829): one vision rewrite per model that SEES the
  * attached pictures and knows every setting, and says back what it understood.
  *
- * Seedance and Kling reuse the dashboard's wrappers around their shared guides (the raw Seedance
- * guide is an interactive chat skill that asks questions and adds "4K HD"); Grok Imagine has its
+ * Seedance and Kling reuse the dashboard's wrappers around their guides (Seedance 2.5 loads its
+ * own prompt guide; the 2.0 file is the interactive optimizer and is not used here); Grok Imagine has its
  * own Studio-only guide. On top, Studio adds what the guides cannot know: which picture does which
  * job, what the shape, length and sound settings mean for the writing, and a JSON answer carrying a
  * short note for the person, so a wrong reading shows before anyone pays for it.

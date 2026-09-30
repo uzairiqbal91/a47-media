@@ -11,6 +11,8 @@ import {
   type PowerGraphState,
 } from '@/lib/power-studio/graph-state'
 import { hydrateNodePreviews } from '@/lib/power-studio/hydrate-previews'
+import { EXTEND_TEMPLATE_ID, UGC_AD_GRAPH_STATE } from '@/lib/power-studio/templates'
+import { PowerStudioExtend } from './PowerStudioExtend'
 import type { PowerStudioNode } from './power-studio-graph'
 
 const PowerStudioCanvas = dynamic(
@@ -128,10 +130,10 @@ function NameAutosave({
   return null
 }
 
-function LocalCanvasWorkspace() {
-  // Stabilize once — re-deserializing DEFAULT_GRAPH_STATE every render remounted the
+function LocalCanvasWorkspace({ graph }: { graph: PowerGraphState }) {
+  // Stabilize once — re-deserializing the seed every render remounted the
   // dynamic canvas after parent credit/nav updates and felt like a full page reload.
-  const [seed] = useState(() => deserializeGraphState(DEFAULT_GRAPH_STATE))
+  const [seed] = useState(() => deserializeGraphState(graph))
   return (
     <section aria-label="Power Studio canvas" className="flex min-h-0 flex-1 flex-col gap-3">
       <div>
@@ -146,7 +148,13 @@ function LocalCanvasWorkspace() {
   )
 }
 
-export function PowerStudioWorkspace({ projectId }: { projectId?: string }) {
+export function PowerStudioWorkspace({
+  projectId,
+  seedTemplate,
+}: {
+  projectId?: string
+  seedTemplate?: 'ugc_ad' | null
+}) {
   const [project, setProject] = useState<ProjectPayload | null>(null)
   const [draftName, setDraftName] = useState('')
   const [initialNodes, setInitialNodes] = useState<PowerStudioNode[] | null>(null)
@@ -208,7 +216,8 @@ export function PowerStudioWorkspace({ projectId }: { projectId?: string }) {
   }, [])
 
   if (!projectId) {
-    return <LocalCanvasWorkspace />
+    const graph = seedTemplate === 'ugc_ad' ? UGC_AD_GRAPH_STATE : DEFAULT_GRAPH_STATE
+    return <LocalCanvasWorkspace graph={graph} />
   }
 
   if (loadError) {
@@ -228,35 +237,32 @@ export function PowerStudioWorkspace({ projectId }: { projectId?: string }) {
 
   return (
     <section aria-label="Power Studio canvas" className="flex min-h-0 flex-1 flex-col gap-3">
-      <div className="flex flex-wrap items-end justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <p className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">Canvas</p>
-          <label className="mt-0.5 block">
-            <span className="sr-only">Project name</span>
-            <input
-              type="text"
-              value={draftName}
-              maxLength={100}
-              aria-label="Project name"
-              className="w-full max-w-xl border-0 bg-transparent p-0 text-xl font-semibold tracking-[-0.02em] text-foreground outline-none ring-0 placeholder:text-muted-foreground focus-visible:underline"
-              placeholder="Untitled project"
-              onChange={event => setDraftName(event.target.value)}
-              onBlur={() => {
-                if (!draftName.trim()) setDraftName(project.name)
-              }}
-            />
-          </label>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Wire prompt, upload, image, and video nodes. Name and graph autosave.
-          </p>
-        </div>
-        <p className="text-xs text-muted-foreground" aria-live="polite">
+      <header className="flex min-h-12 items-center gap-3">
+        <a href="/dashboard/power-studio" className="type-label-sm shrink-0 text-muted-foreground hover:text-foreground">
+          ‹ Power Studio
+        </a>
+        <label className="min-w-0 flex-1">
+          <span className="sr-only">Project name</span>
+          <input
+            type="text"
+            value={draftName}
+            maxLength={100}
+            aria-label="Project name"
+            className="w-full max-w-xl truncate border-0 bg-transparent p-0 text-sm font-medium text-foreground outline-none ring-0 placeholder:text-muted-foreground focus-visible:underline"
+            placeholder="Untitled project"
+            onChange={event => setDraftName(event.target.value)}
+            onBlur={() => {
+              if (!draftName.trim()) setDraftName(project.name)
+            }}
+          />
+        </label>
+        <p className="type-label-sm shrink-0 text-muted-foreground" aria-live="polite">
           {saveStatus === 'saving' && 'Saving…'}
           {saveStatus === 'saved' && 'Saved'}
-          {saveStatus === 'error' && 'Save failed — retry by editing again'}
-          {saveStatus === 'idle' && '\u00a0'}
+          {saveStatus === 'error' && 'Save failed'}
+          {saveStatus === 'idle' && 'Saved'}
         </p>
-      </div>
+      </header>
       <NameAutosave
         key={`${projectId}-name`}
         projectId={projectId}
@@ -272,11 +278,22 @@ export function PowerStudioWorkspace({ projectId }: { projectId?: string }) {
         onStatus={setSaveStatus}
         onSaved={onSaved}
       />
-      <PowerStudioCanvas
-        initialNodes={initialNodes}
-        initialEdges={initialEdges}
-        onGraphChange={onGraphChange}
-      />
+      {project.templateId === EXTEND_TEMPLATE_ID ? (
+        <PowerStudioExtend
+          embedded
+          projectId={projectId}
+          initialNodes={initialNodes}
+          initialEdges={initialEdges}
+          onGraphChange={onGraphChange}
+        />
+      ) : (
+        <PowerStudioCanvas
+          initialNodes={initialNodes}
+          initialEdges={initialEdges}
+          onGraphChange={onGraphChange}
+          templateId={project.templateId}
+        />
+      )}
     </section>
   )
 }

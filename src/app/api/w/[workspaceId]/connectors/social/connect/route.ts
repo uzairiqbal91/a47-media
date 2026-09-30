@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { getAuthUrl } from '@/lib/social/postforme-client'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import {
   safeReturnTo,
   setWorkspaceConnectContext,
@@ -32,6 +33,12 @@ export async function POST(
 
     const actor = await resolveWorkspaceActor(workspaceId, user.id)
     if (!actor.ok) return workspaceActorErrorResponse(actor)
+
+    // External Mission Control users are blocked. Regular creators and staff can.
+    {
+      const capabilityDenial = await forbidIfExternal(await createServiceClient(), user.id)
+      if (capabilityDenial) return capabilityDenial
+    }
 
     const body = await req.json().catch(() => ({}))
     const platform = typeof body.platform === 'string' ? body.platform : ''

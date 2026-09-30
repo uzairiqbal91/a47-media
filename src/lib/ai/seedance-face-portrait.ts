@@ -108,6 +108,7 @@ export async function registerDetectedFacePortraits(
   references: Seedance2Reference[],
   hasFace: (bytes: Buffer, kind: 'image' | 'video') => Promise<boolean> = referenceHasRealFace,
   registerPortraits = true,
+  accountIndex = 0,
 ): Promise<{ rejected: string | null; scans: ReferenceFaceScan[] }> {
   const candidates = references.filter(reference =>
     seedanceReferenceCarriesLikeness(reference) && !isBytePlusAssetUri(reference.url))
@@ -126,12 +127,35 @@ export async function registerDetectedFacePortraits(
     const reference = candidates.find(entry => entry.url === scan.url)
     if (!reference) continue
     const assetType = reference.type === 'video' ? 'video' : 'image'
-    const saved = await registerOwnedVirtualPortrait(client, publisherId, reference.url, assetType)
+    const saved = await registerOwnedVirtualPortrait(client, publisherId, reference.url, assetType, accountIndex)
     if (saved.rejected) {
       return { rejected: 'BytePlus did not accept that virtual portrait. Use a different image.', scans }
     }
   }
   return { rejected: null, scans }
+}
+
+/** Upload portraits already marked by a scan. The video account is chosen before this runs. */
+export async function uploadScannedPortraits(
+  client: SupabaseClient,
+  publisherId: string,
+  references: Seedance2Reference[],
+  scans: ReferenceFaceScan[],
+  accountIndex: number,
+): Promise<{ rejected: string | null }> {
+  const candidates = references.filter(reference =>
+    seedanceReferenceCarriesLikeness(reference) && !isBytePlusAssetUri(reference.url))
+  for (const scan of scans) {
+    if (scan.verdict !== 'portrait') continue
+    const reference = candidates.find(entry => entry.url === scan.url)
+    if (!reference) continue
+    const assetType = reference.type === 'video' ? 'video' : 'image'
+    const saved = await registerOwnedVirtualPortrait(client, publisherId, reference.url, assetType, accountIndex)
+    if (saved.rejected) {
+      return { rejected: 'BytePlus did not accept that virtual portrait. Use a different image.' }
+    }
+  }
+  return { rejected: null }
 }
 
 function storedReferences(options: Record<string, unknown>): Seedance2Reference[] {
@@ -154,6 +178,7 @@ export async function retrySeedanceReferencesAsPortraits(
   client: SupabaseClient,
   publisherId: string,
   options: Record<string, unknown>,
+  accountIndex = 0,
 ): Promise<{ ok: true; options: Record<string, unknown> } | { ok: false; giveUp: boolean }> {
   if (options.portraitRetry === true) return { ok: false, giveUp: true }
 
@@ -174,11 +199,12 @@ export async function retrySeedanceReferencesAsPortraits(
       publisherId,
       reference.url,
       reference.type === 'video' ? 'video' : 'image',
+      accountIndex,
     )
     if (saved.rejected) return { ok: false, giveUp: true }
   }
 
-  const prepared = await prepareStaffSeedanceReferences(client, publisherId, references)
+  const prepared = await prepareStaffSeedanceReferences(client, publisherId, references, accountIndex)
   if (prepared.rejected) return { ok: false, giveUp: true }
   const holdsPortrait = prepared.references.some(reference => isBytePlusAssetUri(reference.url))
   if (!holdsPortrait && !prepared.pending) return { ok: false, giveUp: true }

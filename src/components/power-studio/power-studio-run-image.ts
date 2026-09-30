@@ -1,5 +1,5 @@
 /**
- * Resolve graph inputs and POST /api/ai-images for an imageGen cube.
+ * Resolve graph inputs and POST /api/v1/ai-images for an imageGen cube.
  */
 
 import {
@@ -145,15 +145,15 @@ export type ImageGenerationApiResult = {
 
 export type RunImageGenerationResult =
   | { ok: true; imageUrl: string; generationId: string }
-  | { ok: false; message: string }
+  | { ok: false; message: string; code?: 'insufficient_credits'; required?: number }
 
-/** POST /api/ai-images for one Power Studio image cube. */
+/** POST /api/v1/ai-images for one Power Studio image cube. */
 export async function runImageGeneration(
   request: ResolvedImageRun,
   fetchImpl: typeof fetch = fetch,
 ): Promise<RunImageGenerationResult> {
   try {
-    const res = await fetchImpl('/api/ai-images', {
+    const res = await fetchImpl('/api/v1/ai-images', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -177,6 +177,9 @@ export async function runImageGeneration(
     }
 
     if (!res.ok) {
+      if (res.status === 402) {
+        return { ok: false, message: body.error || 'Insufficient credits', code: 'insufficient_credits' }
+      }
       return { ok: false, message: body.error || 'Image generation failed' }
     }
 
@@ -202,7 +205,7 @@ export async function uploadImageReference(
   try {
     const form = new FormData()
     form.append('file', file)
-    const res = await fetchImpl('/api/ai-images/upload-reference', {
+    const res = await fetchImpl('/api/v1/ai-images/upload-reference', {
       method: 'POST',
       body: form,
     })

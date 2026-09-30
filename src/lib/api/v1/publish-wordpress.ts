@@ -5,6 +5,7 @@ import {
   invalidRequest,
   jsonOut,
   openV1Actor,
+  refuseExternalV1Actor,
   readJsonBody,
   serverErrorResponse,
   v1ErrorFromCookie,
@@ -24,6 +25,8 @@ export async function handleV1WordPressPublish(
     resourceField: 'content_output_id',
   })
   if (!opened.ok) return opened.response
+  const externalDenial = await refuseExternalV1Actor(opened)
+  if (externalDenial) return externalDenial
 
   const parsed = wordpressPublishInputSchema.safeParse(await readJsonBody(req))
   if (!parsed.success) {

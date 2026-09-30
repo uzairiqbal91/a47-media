@@ -374,6 +374,38 @@ export function buildPhotoWindowBlock(params: {
 export const PHOTO_WINDOW_OUTPUT_RULE = '- The PHOTO WINDOW is the only picture on this slide. Paint no photograph, illustration, figure or scene anywhere else.'
 
 /**
+ * ENG-916 — the PHOTO SPOT block: the slide's STYLE reference could not be pre-keyed (it was not ready
+ * in time, even after one retry), so no key window is asked for. The painter paints the set's look with
+ * the photo's area left as one plain panel, and the real photo is pasted over it untouched afterwards.
+ */
+export function buildPhotoSpotBlock(params: {
+  /** The spot(s) on the painter's own canvas (`providerWindowBox`). */
+  boxes: PixelBox[]
+  canvas: { width: number; height: number }
+}): string {
+  const plural = params.boxes.length > 1
+  const where = params.boxes.map((b, i) =>
+    `${plural ? `Spot ${i + 1}: ` : ''}x ${b.x0} to ${b.x1} px and y ${b.y0} to ${b.y1} px of your ${params.canvas.width} x ${params.canvas.height} canvas — ${describeBox(b, params.canvas)}`).join('\n  ')
+  return [
+    'PHOTO SPOT — HARD CONSTRAINT:',
+    `- This slide's real news photograph is placed by the renderer AFTER you paint, over ${plural ? 'the areas' : 'the area'} below. Do not paint the photograph or any picture yourself.`,
+    `- Where the STYLE reference shows its ${plural ? 'photographs' : 'main photograph'}, paint ${plural ? 'each area' : 'that area'} as ONE plain flat panel in a colour from STYLE's palette.`,
+    `- ${where}.`,
+    `- Keep ${plural ? 'each area' : 'that area'} empty and simple: no text, headline, pill, logo, figure, scene, pattern, texture or gradient inside it. Set all of the copy OUTSIDE it, in the space STYLE gives the copy; set the type smaller if it does not fit there.`,
+    '- The STYLE description\'s image treatment (photographic, black-and-white, grain, duotone, cut-out) describes the photograph placed there later. Do not apply it to the panel.',
+  ].join('\n')
+}
+
+/** ENG-916 — the output rule on a photo-spot slide, in place of the no-content one. */
+export const PHOTO_SPOT_OUTPUT_RULE = '- The PHOTO SPOT is the only picture on this slide, and you leave it as a plain panel. Paint no photograph, illustration, figure or scene anywhere.'
+
+/**
+ * ENG-916 — the spot rule again after the STYLE description, whose photographic treatment line would
+ * otherwise have the last word and invite a painted photograph in the spot.
+ */
+export const PHOTO_SPOT_CLOSING_NOTE = 'THE PHOTO SPOT STAYS A PLAIN FLAT PANEL WITH NO TEXT IN IT: whatever treatment the STYLE description above names, paint no photograph or picture there — the real photograph is placed over it afterwards. Keep everything else from STYLE: palette, typography, light and composition.'
+
+/**
  * ENG-891 — the REDRAW rules (code_visual.md §4.4, Andre 29 Sep): the style set has no photo spot
  * (an illustrated or line-art set) or builds its pictures from cut-outs (Aurum), so the approved
  * photo goes to the painter as CONTENT to be redrawn in the set's own medium — never as a
@@ -1298,6 +1330,11 @@ export async function hardCompositePhoto(params: {
   key: PhotoWindowKey
   /** Where the painted words are (normalised), so the paste never covers the copy. */
   textBoxes?: NormalizedBox[]
+  /**
+   * ENG-916 — the paint was never asked for a key window (its STYLE reference could not be pre-keyed):
+   * no key can be left outside the box, and a key-coloured accent the painter chose is not a leak.
+   */
+  unkeyed?: true
 }): Promise<{ png: Buffer; edits: string[] } | { refused: 'covers_copy' | 'key_outside_box' | 'empty_box' }> {
   const { box, width: W, height: H } = params
   const bw = box.x1 - box.x0, bh = box.y1 - box.y0
@@ -1314,7 +1351,7 @@ export async function hardCompositePhoto(params: {
   // Key left OUTSIDE the box would show once the photo covers only the box.
   const keyLab = labOf(...PHOTO_WINDOW_KEYS[params.key].rgb)
   let outside = 0
-  for (let y = 0; y < H; y++) {
+  for (let y = 0; y < (params.unkeyed ? 0 : H); y++) {
     for (let x = 0; x < W; x++) {
       if (x >= box.x0 && x < box.x1 && y >= box.y0 && y < box.y1) continue
       const p = y * W + x

@@ -11,15 +11,18 @@ import {
   checkPhotoWindow,
   compositeApprovedPhoto,
   isCutoutTreatment,
+  isRetryablePhotoWindowReason,
   isShareAlikePhoto,
   parseStyleSummary,
   photoArtworkPromptRules,
   photoSpotFades,
+  photoSpotPromptRules,
   photoWindowPromptRules,
   photoWindowReach,
   preparePhotoWindow,
   photoWindowReasonCodes,
   photoWindowTreatment,
+  photoWindowUnpreparedReason,
   planPhotoSlides,
   planStructuredPhotoSlides,
   photoSpotCopyLimits,
@@ -27,6 +30,7 @@ import {
   decodeReferenceForReading,
   readRoutedPhotoSpots,
   redrawnContentAssetRecord,
+  spotBoxClearOfCopy,
   withPixelReadPhotoSpots,
 } from '@/lib/content/carousel-photo-window-render'
 import { photoWindowSizes, referencePhotoSpots } from '@/lib/content/carousel-photo-spots'
@@ -590,5 +594,55 @@ describe('staging 29 Sep — the photo spots read off the routed references\' pi
     expect((await photoWindowTreatment(reference, lengthened)).treatment?.type).toBe('monochrome')
     // Measured over the lengthened box, the tail would have hidden the black-and-white treatment.
     expect((await photoWindowTreatment(reference, { box: lengthened.box, overlayRoles: [] })).treatment?.type).not.toBe('monochrome')
+  })
+})
+
+describe('ENG-916 — why a window reference was not ready, and the photo spot kept clear of the copy', () => {
+  const plan = { spots: [{ box: { x: 0, y: 0, width: 1, height: 0.6 }, overlayRoles: [] }], styleUrl: 'https://storage.example/style.png' }
+  const image = { base64: 'aGk=', mimeType: 'image/png' }
+
+  it('names each condition', () => {
+    expect(photoWindowUnpreparedReason({ plan, reference: { url: plan.styleUrl, palette: [], image }, prepared: true, photo: false })).toBe('no_photo_bytes')
+    expect(photoWindowUnpreparedReason({ plan: { ...plan, styleUrl: undefined }, reference: undefined, prepared: false, photo: true })).toBe('no_style_reference')
+    expect(photoWindowUnpreparedReason({ plan: { ...plan, spots: [] }, reference: undefined, prepared: false, photo: true })).toBe('no_spots')
+    expect(photoWindowUnpreparedReason({ plan, reference: { url: plan.styleUrl, palette: [], faceScanFailed: true }, prepared: false, photo: true })).toBe('face_scan_failed')
+    expect(photoWindowUnpreparedReason({ plan, reference: { url: plan.styleUrl, palette: [] }, prepared: false, photo: true })).toBe('describe_timeout')
+    expect(photoWindowUnpreparedReason({ plan, reference: undefined, prepared: false, photo: true })).toBe('describe_timeout')
+    expect(photoWindowUnpreparedReason({ plan, reference: { url: plan.styleUrl, palette: [], image }, prepared: false, photo: true })).toBe('prepare_failed')
+  })
+
+  it('retries only what one more read can cure', () => {
+    expect(isRetryablePhotoWindowReason('describe_timeout')).toBe(true)
+    expect(isRetryablePhotoWindowReason('face_scan_failed')).toBe(true)
+    expect(isRetryablePhotoWindowReason('prepare_failed')).toBe(true)
+    expect(isRetryablePhotoWindowReason('no_spots')).toBe(false)
+    expect(isRetryablePhotoWindowReason('no_style_reference')).toBe(false)
+    expect(isRetryablePhotoWindowReason('no_photo_bytes')).toBe(false)
+  })
+
+  it('keeps the spot whole with no copy in it, trims it clear of copy, and refuses when under 40% is left', () => {
+    const slide = { width: 1000, height: 1000 }
+    const box = { x0: 0, x1: 1000, y0: 0, y1: 800 }
+    expect(spotBoxClearOfCopy(box, [{ x: 0.1, y: 0.85, width: 0.5, height: 0.05 }], slide)).toEqual(box)
+    // A headline at the spot's foot: the photo stops above it.
+    expect(spotBoxClearOfCopy(box, [{ x: 0.1, y: 0.7, width: 0.5, height: 0.05 }], slide)).toEqual({ ...box, y1: 684 })
+    // Words across the middle, both sides under 40% of the spot: refused.
+    expect(spotBoxClearOfCopy(box, [{ x: 0.1, y: 0.3, width: 0.5, height: 0.3 }], slide)).toBeNull()
+  })
+
+  it('tells the painter to leave the spot plain, with the copy outside it, and says it again last', () => {
+    const rules = photoSpotPromptRules({ spots: plan.spots, slide: { width: 1080, height: 1350 }, cropPx: 45 })
+    expect(rules.picture).toContain('PHOTO SPOT — HARD CONSTRAINT')
+    expect(rules.picture).toContain('x 0 to 1080 px and y 0 to 855 px of your 1080 x 1440 canvas')
+    expect(rules.picture).toContain('Set all of the copy OUTSIDE it')
+    expect(rules.picture).not.toMatch(/#[0-9A-F]{6}/)
+    expect(rules.closingNote).toContain('PHOTO SPOT STAYS A PLAIN FLAT PANEL')
+    expect(rules.window).toBeUndefined()
+  })
+
+  it('records a spot composite, and a spot refused to the template without a gate failure it never had', () => {
+    expect(photoWindowReasonCodes({ mode: 'spot_composite', outcome: 'spot_composite' })).toEqual(['photo_spot_composite'])
+    expect(photoWindowReasonCodes({ mode: 'spot_composite', outcome: 'template' })).toEqual(['photo_placed_in_template'])
+    expect(photoWindowReasonCodes({ mode: 'window', outcome: 'template' })).toEqual(['photo_placed_in_template', 'photo_window_gate_failed'])
   })
 })

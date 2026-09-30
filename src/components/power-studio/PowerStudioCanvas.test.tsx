@@ -2,6 +2,12 @@ import { useEffect } from 'react'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
+const { creditState } = vi.hoisted(() => ({ creditState: { balance: 20 as number | null } }))
+
+vi.mock('@/components/credits/CreditBalanceProvider', () => ({
+  useCreditBalance: () => ({ balance: creditState.balance, refresh: async () => {} }),
+}))
+
 type MockNode = { id: string; type: string; selected?: boolean; data: Record<string, unknown> }
 type MockEdge = { id: string; source: string; target: string }
 type MockChange = { type?: string; id?: string; selected?: boolean }
@@ -145,11 +151,12 @@ vi.mock('@xyflow/react', () => ({
 vi.mock('@xyflow/react/dist/style.css', () => ({}))
 
 vi.mock('sonner', () => ({
-  toast: { error: vi.fn(), success: vi.fn() },
+  toast: { error: vi.fn(), success: vi.fn(), message: vi.fn() },
 }))
 
 import { getPowerStudioCatalog, catalogByCategory } from './power-studio-catalog'
 import { PowerStudioCanvas, portMenuFromConnectEnd } from './PowerStudioCanvas'
+import { createPowerNodeData } from './power-studio-graph'
 import { isValidPowerConnection } from './power-studio-graph'
 
 describe('isValidPowerConnection', () => {
@@ -200,13 +207,202 @@ describe('power studio catalog', () => {
     ])
     expect(catalogByCategory('image')).toHaveLength(7)
     expect(catalogByCategory('image').some(e => e.modelId === 'gpt-image-2')).toBe(true)
-    expect(catalogByCategory('video').length).toBeGreaterThanOrEqual(11)
-    expect(catalogByCategory('video').some(e => e.title === 'Seedance 2.5')).toBe(true)
+    const videos = catalogByCategory('video')
+    expect(videos).toHaveLength(9)
+    expect(videos[0]?.title).toBe('Seedance 2.5')
+    expect(videos.map(entry => entry.title)).toEqual(expect.arrayContaining(['Seedance 2.5', 'Seedance 2.0']))
+    expect(videos.map(entry => entry.title)).not.toContain('Seedance 2.0 Fast')
+    expect(videos.map(entry => entry.title)).not.toContain('Seedance 2.0 Mini')
     expect(catalog.some(e => e.title.toLowerCase().includes('flux'))).toBe(false)
   })
 })
 
 describe('Power Studio canvas', () => {
+  it('shows the UGC fill rail on a UGC project', () => {
+    render(<PowerStudioCanvas templateId="ugc_ad" initialNodes={[]} initialEdges={[]} />)
+
+    expect(screen.getByRole('complementary', { name: 'Fill in' })).toBeInTheDocument()
+    expect(screen.getByText(/Upload image/)).toBeInTheDocument()
+    expect(screen.getByText(/Upload video/)).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'What happens' })).toBeInTheDocument()
+    expect(screen.queryByRole('complementary', { name: 'Power Studio catalog' })).not.toBeInTheDocument()
+  })
+
+  it('shows the generating screen on an image or video that is still running', () => {
+    const { container } = render(
+      <PowerStudioCanvas
+        initialNodes={[
+          {
+            id: 'imageGen-wait',
+            type: 'imageGen',
+            position: { x: 0, y: 0 },
+            data: {
+              ...createPowerNodeData('imageGen', 'Still'),
+              status: 'running',
+              modelId: 'gpt-image-2',
+            },
+          },
+          {
+            id: 'videoGen-wait',
+            type: 'videoGen',
+            position: { x: 360, y: 0 },
+            data: {
+              ...createPowerNodeData('videoGen', 'UGC clip'),
+              status: 'running',
+              modelId: 'seedance-2-5',
+              catalogId: 'video-seedance-2-5',
+              runStartedAt: new Date(Date.now() - 11 * 60 * 1000).toISOString(),
+            },
+          },
+        ]}
+        initialEdges={[]}
+      />,
+    )
+
+    expect(screen.getByLabelText('Image generating')).toHaveTextContent('Running... you can keep working')
+    expect(screen.getByLabelText('Video generating')).toHaveTextContent(
+      "Still going. It's here and in Library when it's done.",
+    )
+    expect(screen.getAllByRole('button', { name: 'Running' })).toHaveLength(2)
+    const video = container.querySelector('[data-node-id="videoGen-wait"]') as HTMLElement
+    expect(within(video).queryByRole('button', { name: /target Reference 2/i })).toBeNull()
+    fireEvent.click(within(video).getByRole('button', { name: 'Add another input' }))
+    expect(within(video).getByRole('button', { name: /target Reference 2 empty/i })).toBeInTheDocument()
+  })
+
+  it('shows lost track, a failed retry, a missing prompt, and a failed upload', () => {
+    const { container } = render(
+      <PowerStudioCanvas
+        initialNodes={[
+          {
+            id: 'video-lost',
+            type: 'videoGen',
+            position: { x: 0, y: 0 },
+            data: {
+              ...createPowerNodeData('videoGen', 'UGC clip'),
+              status: 'error',
+              modelId: 'seedance-2-5',
+              runProblem: 'lost',
+            },
+          },
+          {
+            id: 'image-failed',
+            type: 'imageGen',
+            position: { x: 360, y: 0 },
+            data: {
+              ...createPowerNodeData('imageGen', 'Still'),
+              status: 'error',
+              modelId: 'gpt-image-2',
+              text: 'a red bicycle',
+              runProblem: 'failed',
+            },
+          },
+          {
+            id: 'video-empty',
+            type: 'videoGen',
+            position: { x: 720, y: 0 },
+            data: {
+              ...createPowerNodeData('videoGen', 'Seedance 2.5'),
+              status: 'idle',
+              modelId: 'seedance-2-5',
+            },
+          },
+          {
+            id: 'upload-failed',
+            type: 'uploadImage',
+            position: { x: 1080, y: 0 },
+            data: {
+              ...createPowerNodeData('uploadImage', 'Photo'),
+              status: 'error',
+              uploadError: 'maya.heic',
+              previewUrl: null,
+            },
+          },
+        ]}
+        initialEdges={[]}
+      />,
+    )
+
+    const lost = container.querySelector('[data-node-id="video-lost"]') as HTMLElement
+    expect(within(lost).getByText('Lost track')).toBeInTheDocument()
+    expect(lost).toHaveTextContent('We lost track of this run. Check Library before you run it again.')
+    expect(within(lost).getByRole('link', { name: 'Check Library' })).toHaveAttribute('href', '/dashboard/library')
+
+    const failed = container.querySelector('[data-node-id="image-failed"]') as HTMLElement
+    expect(failed).toHaveTextContent("Didn't work. Try again.")
+    expect(within(failed).getByRole('button', { name: 'Try again' })).toBeEnabled()
+
+    const empty = container.querySelector('[data-node-id="video-empty"]') as HTMLElement
+    expect(within(empty).getByText('Needs a prompt')).toBeInTheDocument()
+    expect(empty).toHaveTextContent('Connect a Prompt, or type one in the Inspector.')
+    expect(within(empty).getByRole('button', { name: 'Run Model' })).toBeDisabled()
+
+    const upload = container.querySelector('[data-node-id="upload-failed"]') as HTMLElement
+    expect(upload).toHaveTextContent("Couldn't upload maya.heic")
+  })
+
+  it('shows a credit shortfall instead of marking the run failed', async () => {
+    creditState.balance = 6
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 402,
+      json: async () => ({ error: 'Insufficient credits', required: 10 }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container } = render(
+      <PowerStudioCanvas
+        initialNodes={[
+          {
+            id: 'video-short',
+            type: 'videoGen',
+            position: { x: 0, y: 0 },
+            data: {
+              ...createPowerNodeData('videoGen', 'UGC clip'),
+              status: 'idle',
+              modelId: 'seedance-2-5',
+              catalogId: 'video-seedance-2-5',
+              text: 'a striped shirt',
+              options: { resolution: '720p', duration: 5, ratio: '9:16', quantity: 1, generateAudio: false },
+            },
+          },
+        ]}
+        initialEdges={[]}
+      />,
+    )
+
+    fireEvent.click(within(container.querySelector('[data-node-id="video-short"]') as HTMLElement).getByRole('button', { name: 'Run Model' }))
+
+    const panel = await screen.findByLabelText('Not enough credits')
+    expect(panel).toHaveTextContent('UGC clip needs 10 credits. You have 6.')
+    expect(panel).toHaveTextContent('Buy a pack')
+    expect(panel).toHaveTextContent('switch to 480p')
+    expect(within(container.querySelector('[data-node-id="video-short"]') as HTMLElement).queryByText("Didn't work. Try again.")).toBeNull()
+
+    creditState.balance = 20
+    vi.unstubAllGlobals()
+  })
+
+  it('folds the model list when a clip is already done', () => {
+    render(
+      <PowerStudioCanvas
+        initialNodes={[
+          {
+            id: 'videoGen-done',
+            type: 'videoGen',
+            position: { x: 0, y: 0 },
+            data: { ...createPowerNodeData('videoGen', 'Seedance 2.5'), status: 'done' },
+          },
+        ]}
+        initialEdges={[]}
+      />,
+    )
+
+    expect(screen.getByRole('complementary', { name: 'Canvas rail' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '+ Blocks' })).toBeInTheDocument()
+    expect(screen.queryByRole('complementary', { name: 'Power Studio catalog' })).not.toBeInTheDocument()
+  })
+
   it('shows the catalog and titles starter nodes from the registries', () => {
     render(<PowerStudioCanvas />)
 
@@ -237,7 +433,7 @@ describe('Power Studio canvas', () => {
     const { container } = render(<PowerStudioCanvas />)
     const imageNode = container.querySelector('[data-node-id="imageGen-1"]')
     expect(imageNode?.querySelector('img')).toHaveAttribute('src', '/provider-marks/openai.svg')
-    expect(imageNode).toHaveTextContent('Ready')
+    expect(imageNode).toHaveTextContent('Needs a prompt')
   })
 
   it('shows an editable title above each box and keeps the model name inside', () => {
@@ -281,6 +477,8 @@ describe('Power Studio canvas', () => {
     expect(screen.getByLabelText('Prompt text')).toHaveValue('A cedar soap close-up')
 
     expect(container.querySelector('[data-node-id="imageGen-1"] [data-media-well="image"]')).toBeTruthy()
+    fireEvent.click(container.querySelector('[data-node-id="videoGen-1"]')!)
+    fireEvent.change(screen.getByLabelText('Node text'), { target: { value: 'A short clip' } })
     expect(container.querySelector('[data-node-id="videoGen-1"] [data-media-well="video"]')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('tab', { name: 'Tools' }))
@@ -294,7 +492,7 @@ describe('Power Studio canvas', () => {
       ).toHaveAttribute('src', 'https://cdn/champ.png')
     })
     expect(fetchMock).toHaveBeenCalledWith(
-      '/api/ai-images/upload-reference',
+      '/api/v1/ai-images/upload-reference',
       expect.objectContaining({ method: 'POST' }),
     )
 
@@ -328,10 +526,53 @@ describe('Power Studio canvas', () => {
       expect(well.querySelector('img')).toHaveAttribute('src', 'https://cdn/drop.png')
     })
     expect(fetchMock).toHaveBeenCalledWith(
-      '/api/ai-images/upload-reference',
+      '/api/v1/ai-images/upload-reference',
       expect.objectContaining({ method: 'POST' }),
     )
 
+    vi.unstubAllGlobals()
+  })
+
+  it('offers a download control that fetches the media file', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:download')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+      const href = String(input)
+      if (href.includes('/api/v1/ai-images/upload-reference')) {
+        return { ok: true, json: async () => ({ url: 'https://cdn/full-quality.png' }) }
+      }
+      return {
+        ok: true,
+        blob: async () => new Blob(['png-bytes'], { type: 'image/png' }),
+      }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container } = render(<PowerStudioCanvas />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Tools' }))
+    fireEvent.click(screen.getByRole('button', { name: /Upload image/i }))
+
+    const well = container.querySelector(
+      '[data-node-id^="uploadImage-"] [data-media-well="image"]',
+    ) as HTMLElement
+    fireEvent.drop(well, {
+      dataTransfer: {
+        files: [new File(['img'], 'full.png', { type: 'image/png' })],
+        types: ['Files'],
+      },
+    })
+
+    await vi.waitFor(() => {
+      expect(well.querySelector('img')).toHaveAttribute('src', 'https://cdn/full-quality.png')
+    })
+    expect(within(well).getByRole('button', { name: 'Download image' })).toBeTruthy()
+    fireEvent.click(within(well).getByRole('button', { name: 'Download image' }))
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith('https://cdn/full-quality.png')
+    })
+
+    vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
 
@@ -340,7 +581,8 @@ describe('Power Studio canvas', () => {
 
     fireEvent.click(container.querySelector('[data-node-id="prompt-1"]')!)
     fireEvent.click(screen.getByRole('tab', { name: 'Tools' }))
-    fireEvent.click(screen.getByRole('button', { name: 'PromptWrite words on the board' }))
+    const catalog = screen.getByRole('complementary', { name: 'Power Studio catalog' })
+    fireEvent.click(within(catalog).getByRole('button', { name: /Write words on the board/i }))
 
     const added = [...container.querySelectorAll('[data-node-id]')].find(node => {
       const id = node.getAttribute('data-node-id')
@@ -423,10 +665,67 @@ describe('Power Studio canvas', () => {
     expect(within(inspector).getByLabelText('Aspect Ratio')).toBeInTheDocument()
     const resolution = within(inspector).getByLabelText('Resolution') as HTMLSelectElement
     expect(resolution).toHaveValue('480p')
-    expect([...resolution.options].map(o => o.value)).toEqual(['480p', '720p'])
+    expect([...resolution.options].map(o => o.value)).toEqual(['480p', '720p', '1080p'])
     expect(within(inspector).getByText(/480p runs as a draft/i)).toBeInTheDocument()
     expect(within(inspector).queryByRole('button', { name: 'Preview 480p' })).not.toBeInTheDocument()
     expect(within(inspector).getByRole('button', { name: 'Run Model' })).toBeInTheDocument()
+    expect(within(inspector).queryByRole('button', { name: /Convert this to 1080p/ })).not.toBeInTheDocument()
+    expect(within(inspector).getByRole('button', { name: 'Static' })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(within(inspector).getByRole('button', { name: 'Move' }))
+    const picker = screen.getByRole('dialog', { name: 'Camera movement' })
+    const slowPush = within(picker).getByRole('button', { name: 'Slow push-in' })
+    expect(slowPush.querySelector('img')).toHaveAttribute('src', '/studio/camera/slow_push_in.jpg')
+    expect(slowPush.querySelector('source')).toHaveAttribute('srcset', '/studio/camera/slow_push_in.webp')
+    fireEvent.click(slowPush)
+    expect(screen.queryByRole('dialog', { name: 'Camera movement' })).not.toBeInTheDocument()
+    expect(within(inspector).getByText('Slow push-in')).toBeInTheDocument()
+    expect(within(inspector).getByRole('button', { name: 'Change' })).toBeInTheDocument()
+    expect(within(inspector).getByLabelText('Node text')).toHaveValue(
+      'Camera: a slow, almost imperceptible push in toward the subject.',
+    )
+  })
+
+  it('converts a finished 480p draft to 1080p from under the resolution dropdown', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 202,
+      json: async () => ({ id: 'hd-1', status: 'pending' }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container } = render(
+      <PowerStudioCanvas
+        initialNodes={[
+          {
+            id: 'video-draft',
+            type: 'videoGen',
+            position: { x: 0, y: 0 },
+            data: {
+              ...createPowerNodeData('videoGen', 'Seedance 2.5'),
+              status: 'done',
+              modelId: 'seedance-2-5',
+              catalogId: 'video-seedance-2-5',
+              generationId: 'draft-1',
+              previewUrl: 'https://cdn/draft.mp4',
+              options: { resolution: '480p', duration: 5, ratio: '9:16', quantity: 1 },
+            },
+          },
+        ]}
+        initialEdges={[]}
+      />,
+    )
+
+    fireEvent.click(container.querySelector('[data-node-id="video-draft"]')!)
+    const inspector = screen.getByLabelText('Node inspector')
+    const convert = within(inspector).getByRole('button', { name: /Convert this to 1080p/ })
+    fireEvent.click(convert)
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith('/api/v1/ai-videos/draft-1/promote', { method: 'POST' })
+      expect(within(container.querySelector('[data-node-id="video-draft"]') as HTMLElement).getByRole('button', { name: 'Running' })).toBeInTheDocument()
+    })
+
+    vi.unstubAllGlobals()
   })
 
   it('posts draftPreview when Seedance 2.5 resolution is 480p draft', async () => {
@@ -451,7 +750,7 @@ describe('Power Studio canvas', () => {
 
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
-        '/api/ai-videos',
+        '/api/v1/ai-videos',
         expect.objectContaining({ method: 'POST' }),
       )
     })
@@ -487,7 +786,7 @@ describe('Power Studio canvas', () => {
 
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
-        '/api/ai-videos',
+        '/api/v1/ai-videos',
         expect.objectContaining({ method: 'POST' }),
       )
     })
@@ -535,6 +834,7 @@ describe('Power Studio canvas', () => {
     const needs = screen.getByLabelText('Run needs')
     expect(needs).toHaveTextContent(/prompt text is required/i)
     expect(needs).toHaveTextContent(/Reference 1 \(optional\)/i)
+    expect(screen.queryByRole('group', { name: 'Camera' })).not.toBeInTheDocument()
   })
 
   it('shows connected Prompt text on the image cube and in the inspector', () => {
@@ -615,7 +915,51 @@ describe('Power Studio canvas', () => {
     vi.unstubAllGlobals()
   })
 
-  it('shows Run Model on the image cube and posts to /api/ai-images', async () => {
+  it('keeps a prompt chat reply after the prompt block is deselected', async () => {
+    let finish: (value: {
+      ok: boolean
+      json: () => Promise<{ reply: string; creditsCharged: number; suggestedPrompt: string }>
+    }) => void = () => {}
+    const fetchMock = vi.fn().mockImplementation(
+      () =>
+        new Promise(resolve => {
+          finish = resolve
+        }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container } = render(<PowerStudioCanvas />)
+    fireEvent.click(container.querySelector('[data-node-id="prompt-1"]')!)
+    const inspector = screen.getByLabelText('Node inspector')
+    fireEvent.change(within(inspector).getByLabelText('Prompt chat message'), {
+      target: { value: 'make it cinematic' },
+    })
+    fireEvent.click(within(inspector).getByRole('button', { name: 'Send prompt chat' }))
+    expect(within(inspector).getByRole('button', { name: 'Send prompt chat' })).toHaveTextContent(/Sending/i)
+
+    fireEvent.click(container.querySelector('[data-node-id="imageGen-1"]')!)
+    expect(screen.queryByLabelText('Prompt chat')).not.toBeInTheDocument()
+
+    await act(async () => {
+      finish({
+        ok: true,
+        json: async () => ({
+          reply: 'Here you go.\n\nPROMPT:\nA detailed cinematic cat portrait',
+          creditsCharged: 1,
+          suggestedPrompt: 'A detailed cinematic cat portrait',
+        }),
+      })
+    })
+
+    fireEvent.click(container.querySelector('[data-node-id="prompt-1"]')!)
+    const chat = within(screen.getByLabelText('Node inspector')).getByLabelText('Prompt chat')
+    expect(await within(chat).findByText(/Ready prompt/i)).toBeInTheDocument()
+    expect(within(chat).getByText('A detailed cinematic cat portrait')).toBeInTheDocument()
+
+    vi.unstubAllGlobals()
+  })
+
+  it('shows Run Model on the image cube and posts to /api/v1/ai-images', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({
@@ -636,7 +980,7 @@ describe('Power Studio canvas', () => {
 
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
-        '/api/ai-images',
+        '/api/v1/ai-images',
         expect.objectContaining({ method: 'POST' }),
       )
     })
@@ -652,7 +996,7 @@ describe('Power Studio canvas', () => {
     vi.unstubAllGlobals()
   })
 
-  it('shows AI Videos credit estimate and posts to /api/ai-videos for a video cube', async () => {
+  it('shows AI Videos credit estimate and posts to /api/v1/ai-videos for a video cube', async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce({
@@ -671,6 +1015,12 @@ describe('Power Studio canvas', () => {
     fireEvent.change(screen.getByLabelText('Node text'), { target: { value: 'a walking cat' } })
     const inspector = screen.getByLabelText('Node inspector')
     expect(within(inspector).getByLabelText('Run credit cost')).toHaveTextContent(/AI Videos/i)
+    const videosGroup = within(inspector).getByRole('group', { name: 'Videos' })
+    expect(within(videosGroup).queryByRole('slider')).toBeNull()
+    const twoVideos = within(videosGroup).getByRole('button', { name: '2' })
+    expect(twoVideos).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(twoVideos)
+    expect(twoVideos).toHaveAttribute('aria-pressed', 'true')
     const run = within(inspector).getByRole('button', { name: 'Run Model' })
     expect(run).not.toBeDisabled()
     expect(run).toHaveTextContent(/credit/i)
@@ -678,19 +1028,21 @@ describe('Power Studio canvas', () => {
 
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
-        '/api/ai-videos',
+        '/api/v1/ai-videos',
         expect.objectContaining({ method: 'POST' }),
       )
     })
     const body = JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body) as {
       prompt: string
       model: string
+      options?: { quantity?: number }
     }
     expect(body.prompt).toBe('a walking cat')
     expect(body.model).toBe('seedance-2-5')
+    expect(body.options?.quantity).toBe(2)
 
     await vi.waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith('/api/ai-videos/vid-1')
+      expect(fetchMock).toHaveBeenCalledWith('/api/v1/ai-videos/vid-1')
     })
 
     vi.unstubAllGlobals()

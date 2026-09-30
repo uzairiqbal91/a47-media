@@ -6,6 +6,7 @@ import {
   looksLikeAiVideoUploadUrl,
   resolveVideoRunRequest,
   runVideoGeneration,
+  videoBlockShowsCamera,
   videoRunErrorMessage,
 } from './power-studio-run-video'
 import type { PowerNodeData } from './power-studio-graph'
@@ -28,6 +29,14 @@ function node(id: string, partial: Partial<PowerNodeData> & Pick<PowerNodeData, 
       catalogId: null,
       referenceSlotCount: partial.kind === 'imageGen' || partial.kind === 'videoGen' ? 1 : 0,
       durationSec: null,
+      outputVersions: [],
+      outputLayout: 'row',
+      outputRuns: [],
+      activeOutputRunId: null,
+      pendingGenerationIds: [],
+      runStartedAt: null,
+      runProblem: null,
+      uploadError: null,
       ...partial,
     },
   }
@@ -44,9 +53,27 @@ describe('resolveVideoRunRequest', () => {
     if (!resolved.ok) return
     expect(resolved.request.model).toBe('seedance-2-5')
     expect(resolved.request.prompt).toBe('a cat walks')
+    expect(resolved.request.options.cameraMode).toBeUndefined()
+    expect(resolved.request.options.cameraMove).toBeUndefined()
     expect(resolved.request.draftPreview).toBe(true)
     expect(resolved.request.options.quantity).toBe(1)
     expect(resolved.request.options.resolution).toBeDefined()
+  })
+
+  it('writes one camera line when a video block picks a move', () => {
+    const entry = findCatalogEntry('video-seedance-2-5')!
+    const data = createDataFromCatalogEntry(entry)
+    data.text = 'a cat walks'
+    data.options = { ...data.options, cameraMode: 'move', cameraMove: 'slow_push_in' }
+    const resolved = resolveVideoRunRequest('v', [node('v', data)], [])
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.request.prompt).toContain('a cat walks')
+    expect(resolved.request.prompt).toContain('Camera: a slow, almost imperceptible push in')
+    expect(resolved.request.options.cameraMode).toBeUndefined()
+    expect(resolved.request.options.cameraMove).toBeUndefined()
+    expect(videoBlockShowsCamera('seedance-2-5')).toBe(true)
+    expect(videoBlockShowsCamera('kling-3-0-motion')).toBe(false)
   })
 
   it('marks Seedance 2.5 draftPreview when resolution is 480p', () => {
@@ -162,6 +189,19 @@ describe('resolveVideoRunRequest', () => {
     ])
   })
 
+  it('honors Videos quantity from the cube options (Seedance max 2)', () => {
+    const entry = findCatalogEntry('video-seedance-2-5')!
+    const data = createDataFromCatalogEntry(entry)
+    data.text = 'two takes'
+    data.options = { ...data.options, quantity: 2 }
+    const resolved = resolveVideoRunRequest('v', [node('v', data)], [])
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.request.options.quantity).toBe(2)
+    // 480p draft must still carry quantity — server used to force qty 1 on draftPreview.
+    expect(resolved.request.draftPreview).toBe(true)
+  })
+
   it('requires a prompt for multimodal T2V', () => {
     const entry = findCatalogEntry('video-seedance-2-5')!
     const data = createDataFromCatalogEntry(entry)
@@ -186,7 +226,7 @@ describe('Seedance image URL bridge (reuse upload-frame)', () => {
     ).toBe(false)
   })
 
-  it('copies ai-generated images through /api/ai-videos/upload-frame', async () => {
+  it('copies ai-generated images through /api/v1/ai-videos/upload-frame', async () => {
     const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
       if (url.includes('ai-generated-images')) {
@@ -195,7 +235,7 @@ describe('Seedance image URL bridge (reuse upload-frame)', () => {
           blob: async () => new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }),
         }
       }
-      if (url === '/api/ai-videos/upload-frame') {
+      if (url === '/api/v1/ai-videos/upload-frame') {
         expect(init?.method).toBe('POST')
         expect(init?.body).toBeInstanceOf(FormData)
         return {
@@ -220,7 +260,7 @@ describe('Seedance image URL bridge (reuse upload-frame)', () => {
 
   it('prefers sourceImageId import on upload-frame when generationId is present', async () => {
     const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      expect(String(input)).toBe('/api/ai-videos/upload-frame')
+      expect(String(input)).toBe('/api/v1/ai-videos/upload-frame')
       expect(init?.headers).toMatchObject({ 'Content-Type': 'application/json' })
       expect(JSON.parse(String(init?.body))).toEqual({ sourceImageId: 'gen-1' })
       return {
@@ -313,18 +353,60 @@ describe('runVideoGeneration', () => {
       { fetchImpl: fetchImpl as unknown as typeof fetch, sleep, intervalMs: 1, maxAttempts: 5 },
     )
 
-    expect(result).toEqual({ ok: true, videoUrl: 'https://cdn/out.mp4', generationId: 'vid-1' })
+    expect(result).toEqual({
+      ok: true,
+      videoUrl: 'https://cdn/out.mp4',
+      generationId: 'vid-1',
+      versions: [{ generationId: 'vid-1', url: 'https://cdn/out.mp4' }],
+    })
     expect(fetchImpl).toHaveBeenNthCalledWith(
       1,
-      '/api/ai-videos',
+      '/api/v1/ai-videos',
       expect.objectContaining({ method: 'POST' }),
     )
     const postBody = JSON.parse((fetchImpl.mock.calls[0][1] as { body: string }).body) as {
       draftPreview?: boolean
+      client_source?: string
     }
     expect(postBody.draftPreview).toBeUndefined()
-    expect(fetchImpl).toHaveBeenCalledWith('/api/ai-videos/vid-1')
+    expect(postBody.client_source).toBe('power-studio')
+    expect(fetchImpl).toHaveBeenCalledWith('/api/v1/ai-videos/vid-1')
     expect(sleep).toHaveBeenCalled()
+  })
+
+  it('calls onStarted with job ids before polling finishes', async () => {
+    const onStarted = vi.fn()
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 202,
+        json: async () => ({ ids: ['vid-a', 'vid-b'] }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ status: 'completed', video_url: 'https://cdn/a.mp4' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ status: 'completed', video_url: 'https://cdn/b.mp4' }),
+      })
+
+    await runVideoGeneration(
+      {
+        prompt: 'go',
+        model: 'seedance-2-5',
+        options: { duration: 5, resolution: '720p', quantity: 2 },
+      },
+      {
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        sleep: async () => {},
+        intervalMs: 1,
+        onStarted,
+      },
+    )
+
+    expect(onStarted).toHaveBeenCalledWith(['vid-a', 'vid-b'])
   })
 
   it('POSTs draftPreview for Seedance 2.5 preview runs', async () => {

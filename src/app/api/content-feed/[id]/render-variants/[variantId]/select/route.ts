@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { selectCarouselRenderVariant } from '@/lib/content/carousel-render-variants'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 
 export const maxDuration = 30
 
@@ -23,6 +24,8 @@ export async function POST(
   if (!output?.client_workspace_id) return NextResponse.json({ error: 'Content not found' }, { status: 404 })
   const actor = await resolveWorkspaceActor(String(output.client_workspace_id), user.id)
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+  const externalDenial = await forbidIfExternal(actor.client, user.id)
+  if (externalDenial) return externalDenial
 
   const { data: variant } = await service
     .from('content_render_variants')

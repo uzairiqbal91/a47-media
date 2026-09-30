@@ -135,6 +135,9 @@ const nextConfig = {
       bodySizeLimit: '100mb',
     },
     proxyClientMaxBodySize: '100mb',
+    // Next 16 leaves this on. The page will not paint until a dev-only debug
+    // stream closes, and that close often never arrives, so the hero stays empty.
+    reactDebugChannel: false,
   },
   async redirects() {
     // Marketing site IA migration (May 2026). All old URLs 301 to their new

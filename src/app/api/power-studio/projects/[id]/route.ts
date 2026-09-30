@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createClient } from '@/lib/supabase/server'
 import { parseGraphStateInput } from '@/lib/power-studio/graph-state'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 export const maxDuration = 30
 
@@ -69,6 +70,8 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     data: { user },
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const externalDenial = await forbidExternalUser(user.id)
+  if (externalDenial) return externalDenial
 
   const body = await req.json().catch(() => null)
   const parsed = patchProjectSchema.safeParse(body)
@@ -113,6 +116,8 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
     data: { user },
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const externalDenial = await forbidExternalUser(user.id)
+  if (externalDenial) return externalDenial
 
   const { data, error } = await supabase
     .from('power_studio_projects')

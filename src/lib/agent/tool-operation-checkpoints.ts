@@ -220,6 +220,14 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
       slideNumber: z.number().int().min(1).max(20),
     }).strict(),
   },
+  resolve_no_photo_slides: {
+    resolve: z.object({
+      contentOutputId: checkpointId,
+      sourceVariantId: checkpointId,
+      status: z.enum(['recorded', 'rendered', 'failed']),
+      resultVariantId: checkpointId.optional(),
+    }).strict(),
+  },
   decompose_carousel_image: {
     queue_decomposition: z.object({
       decompositionId: checkpointId,

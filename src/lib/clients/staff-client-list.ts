@@ -1,5 +1,6 @@
 import { createServiceClient } from '@/lib/supabase/server'
 import { isLiveClientWorkspace } from '@/lib/workspace/workspace-types'
+import { allowlistEmail } from '@/lib/workspace/allowlist-email'
 
 export interface StaffClientWorkspace {
   id: string
@@ -10,20 +11,78 @@ export interface StaffClientWorkspace {
 
 export interface StaffClientList {
   /**
-   * Whether the caller is staff — the answer this function already had to compute.
+   * User role: staff see all live workspaces and may act on them; external users see ONLY the live
+   * workspaces they are allowlisted for (ENG-914), and approve/reject only there.
    *
    * Returned rather than thrown away because an empty `workspaces` cannot stand in for it: a staff
-   * member with no Definitive-lens clients gets `[]` too. Callers that need the flag (the shells,
-   * to decide whether the bottom tab bar pins Mission Control) would otherwise ask the database the
-   * same question a second time in the same request. Fails CLOSED — an RPC error reports `false`.
+   * member with no Definitive-lens clients gets `[]` too, and an external user with no allowlist
+   * entries also gets `[]`. Callers that need the flag (the shells, to decide whether the bottom
+   * tab bar pins Mission Control) would otherwise ask the database the same question a second time
+   * in the same request. Fails CLOSED — an RPC error reports both false.
+   *
+   * ENG-885: Both staff AND external users can access Mission Control. Staff see and act on all
+   * workspaces; external users see and act on their allowlisted ones only (ENG-914).
    */
   isStaff: boolean
+  isExternal: boolean
+  /**
+   * ENG-885: Live workspaces for the sidebar and launchpad.
+   * Staff: all live workspaces. External: only their allowlisted live workspaces (ENG-914).
+   * Regular users: empty.
+   */
   workspaces: StaffClientWorkspace[]
+  /**
+   * ENG-885: Workspace IDs this external user may approve/reject on.
+   * Empty for staff. Empty for users with no allowlist.
+   */
+  allowlistedIds: string[]
+}
+
+function toLiveClientList(
+  rows: Array<Record<string, unknown>> | null,
+): StaffClientWorkspace[] {
+  return (rows ?? [])
+    .filter((w) =>
+      isLiveClientWorkspace({
+        onboarding_status: (w as { onboarding_status?: string | null }).onboarding_status,
+        is_personal: (w as { is_personal?: boolean | null }).is_personal,
+        is_test: (w as { is_test?: boolean | null }).is_test,
+      }),
+    )
+    .map((w) => ({
+      id: w.id as string,
+      name: w.name as string,
+      slug: w.slug as string,
+      lens_id: (w.lens_id as string | null) ?? null,
+    }))
 }
 
 /**
- * Cross-staff client list for the sidebar: every `is_staff` user sees every
- * non-archived client workspace that has GONE LIVE.
+ * Live standard workspaces, newest first. `onlyIds` narrows the query to those ids (an external
+ * user's allowlist); omit it only for staff.
+ */
+async function loadLiveStandardWorkspaces(
+  service: Awaited<ReturnType<typeof createServiceClient>>,
+  onlyIds?: string[],
+): Promise<{ rows: Array<Record<string, unknown>> | null; error: { message?: string } | null }> {
+  let query = service
+    .from('client_workspaces')
+    .select('id, name, slug, lens_id, onboarding_status, is_personal, is_test')
+    .eq('workspace_kind', 'standard')
+    .is('archived_at', null)
+  if (onlyIds) query = query.in('id', onlyIds)
+  const { data: rows, error } = await query.order('created_at', { ascending: false })
+  return { rows: rows as Array<Record<string, unknown>> | null, error }
+}
+
+/**
+ * Client list for Mission Control: staff and external users.
+ *
+ * Staff users (`is_staff = true`) see ALL live client workspaces and may act on them.
+ * External users (non-staff with allowlist entries) see ONLY the live workspaces they are
+ * allowlisted for — never another client's name, brand kit, feeds or content (ENG-914, Andre
+ * 30 Sep, overriding ENG-885's "see the full roster").
+ * Regular users (non-staff, no allowlist) see nothing.
  *
  * ─── Why liveness and not the Definitive lens (ENG-477) ───
  *
@@ -53,10 +112,11 @@ export interface StaffClientList {
  * Its history is in
  * `docs/solutions/integration-issues/mission-control-clients-definitive-lens-visibility.md`.
  *
- * Returns no workspaces for non-staff (the Clients section is staff-only) or on infra
- * failure. Uses the service client AFTER an `is_staff` check, which preserves
- * the single-owner RLS invariant on `client_workspaces` — the staff bypass
- * stays at the verified service-client boundary (see `staff-workspace-client.ts`).
+ * ─── ENG-885: External user allowlist ───
+ *
+ * Uses the service client AFTER an `is_staff` check or allowlist lookup, which preserves the
+ * single-owner RLS invariant on `client_workspaces` — the staff bypass stays at the verified
+ * service-client boundary (see `staff-workspace-client.ts`).
  */
 export async function listStaffClientWorkspaces(
   userId: string,
@@ -68,37 +128,57 @@ export async function listStaffClientWorkspaces(
   })
   if (staffErr) {
     console.error('[staff-client-list] is_staff RPC failed:', staffErr)
-    return { isStaff: false, workspaces: [] }
+    return { isStaff: false, isExternal: false, workspaces: [], allowlistedIds: [] }
   }
-  if (isStaff !== true) return { isStaff: false, workspaces: [] }
 
-  const { data: rows, error } = await service
-    .from('client_workspaces')
-    .select('id, name, slug, lens_id, onboarding_status, is_personal, is_test')
-    .eq('workspace_kind', 'standard')
-    .is('archived_at', null)
-    .order('created_at', { ascending: false })
+  if (isStaff === true) {
+    const { rows, error } = await loadLiveStandardWorkspaces(service)
+    if (error) {
+      console.error('[staff-client-list] client_workspaces query failed:', error)
+      return { isStaff: true, isExternal: false, workspaces: [], allowlistedIds: [] }
+    }
+    return {
+      isStaff: true,
+      isExternal: false,
+      workspaces: toLiveClientList(rows),
+      allowlistedIds: [],
+    }
+  }
 
+  const { data: userData, error: userErr } = await service.auth.admin.getUserById(userId)
+  // An unconfirmed email matches no allowlist entry (ENG-925).
+  const email = userErr ? null : allowlistEmail(userData?.user)
+  if (!email) {
+    return { isStaff: false, isExternal: false, workspaces: [], allowlistedIds: [] }
+  }
+
+  const { data: allowlistedIds, error: allowlistErr } = await service.rpc('get_allowlisted_workspaces', {
+    p_email: email,
+  })
+  if (allowlistErr) {
+    console.error('[staff-client-list] get_allowlisted_workspaces RPC failed:', allowlistErr)
+    return { isStaff: false, isExternal: false, workspaces: [], allowlistedIds: [] }
+  }
+
+  const workspaceIds = Array.isArray(allowlistedIds)
+    ? allowlistedIds.map((row: { workspace_id: string }) => row.workspace_id)
+    : []
+
+  if (workspaceIds.length === 0) {
+    return { isStaff: false, isExternal: false, workspaces: [], allowlistedIds: [] }
+  }
+
+  // Only the workspaces this external user is allowlisted for — never the full roster (ENG-914).
+  const { rows, error } = await loadLiveStandardWorkspaces(service, workspaceIds)
   if (error) {
-    console.error('[staff-client-list] client_workspaces query failed:', error)
-    return { isStaff: true, workspaces: [] }
+    console.error('[staff-client-list] client_workspaces query for external user failed:', error)
+    return { isStaff: false, isExternal: true, workspaces: [], allowlistedIds: workspaceIds }
   }
 
   return {
-    isStaff: true,
-    workspaces: (rows ?? [])
-      .filter((w) =>
-        isLiveClientWorkspace({
-          onboarding_status: (w as { onboarding_status?: string | null }).onboarding_status,
-          is_personal: (w as { is_personal?: boolean | null }).is_personal,
-          is_test: (w as { is_test?: boolean | null }).is_test,
-        }),
-      )
-      .map((w) => ({
-        id: w.id as string,
-        name: w.name as string,
-        slug: w.slug as string,
-        lens_id: (w.lens_id as string | null) ?? null,
-      })),
+    isStaff: false,
+    isExternal: true,
+    workspaces: toLiveClientList(rows),
+    allowlistedIds: workspaceIds,
   }
 }

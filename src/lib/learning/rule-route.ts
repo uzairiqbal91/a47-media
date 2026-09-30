@@ -6,6 +6,7 @@ import {
   workspaceActorErrorResponse,
   type WorkspaceActorSession,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { fetchActiveLessonRows, isMissingLessonColumnError, refreshLessonSheet } from './lessons'
 import { lessonKey } from './propose-rule'
 import { approveLearningRule, dismissLearningRule, revertLearningRule } from './rule-actions'
@@ -166,6 +167,10 @@ export async function runLearningRuleAction(
 ): Promise<Response> {
   const actor = await resolveActor(workspaceId)
   if (!actor.ok) return actor.response
+  // Approving, dismissing or undoing a lesson changes how the writer works; an external
+  // (review-only) user may read the lessons but not change them (ENG-925).
+  const externalDenial = await forbidIfExternal(actor.session.client, actor.session.actorUserId)
+  if (externalDenial) return externalDenial
   const result = await ACTIONS[action](actor.session.client, {
     ruleId,
     workspaceId,

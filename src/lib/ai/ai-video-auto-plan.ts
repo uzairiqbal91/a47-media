@@ -46,8 +46,7 @@ const imageReferences: OperationUses = { reference_guided: ['visual_reference', 
 // an explicit decision for new entries. Priorities express creative preference, never prices.
 export const AUTO_VIDEO_CAPABILITIES = {
   'seedance-2-0': { operations: multimodal, creativePriority: 20 },
-  'seedance-2-0-fast': { operations: multimodal, creativePriority: 30 },
-  'seedance-2-0-mini': { operations: multimodal, creativePriority: 40 },
+  // Seedance 2.0 Fast and Mini are hidden (ENG-882). Hidden entries have no Auto policy.
   'seedance-2-5': { operations: multimodal, creativePriority: 10 },
   'gemini-omni-flash': { operations: { create: [], ...imageReferences, edit_video: ['edit_video'] }, creativePriority: 50 },
   'happyhorse-1.1-t2v': { operations: { create: [] }, creativePriority: 60 },

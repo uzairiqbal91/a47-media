@@ -7,31 +7,25 @@ import {
   getPromptChatModel,
   type PromptChatModelId,
 } from '@/lib/power-studio/prompt-models'
-import {
-  promptChatSendLabel,
-  sendPromptChatTurn,
-  type PromptChatMessage,
-  type PromptChatTarget,
-} from './power-studio-prompt-chat'
+import { promptChatSendLabel, type PromptChatTarget } from './power-studio-prompt-chat'
+import { usePromptChatSession } from './power-studio-prompt-chat-session'
 import { ProviderMark } from '@/components/shared/ProviderMark'
 import { cn } from '@/lib/utils'
 
 export function PowerStudioPromptChat({
+  nodeId,
   currentPrompt,
   target,
   onApplyPrompt,
 }: {
+  nodeId: string
   currentPrompt: string
   target: PromptChatTarget
   onApplyPrompt: (text: string) => void
 }) {
-  const [modelId, setModelId] = useState<PromptChatModelId>('anthropic/claude-opus-5.5')
+  const { session, patch, send: sendTurn } = usePromptChatSession(nodeId)
+  const { modelId, messages, draft, busy, error, lastSuggested } = session
   const [menuOpen, setMenuOpen] = useState(false)
-  const [messages, setMessages] = useState<PromptChatMessage[]>([])
-  const [draft, setDraft] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [lastSuggested, setLastSuggested] = useState<string | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const listboxId = useId()
 
@@ -54,32 +48,11 @@ export function PowerStudioPromptChat({
     }
   }, [menuOpen])
 
-  async function send() {
+  function send() {
     const text = draft.trim()
     if (!text || busy) return
     setMenuOpen(false)
-    const nextMessages: PromptChatMessage[] = [...messages, { role: 'user', content: text }]
-    setMessages(nextMessages)
-    setDraft('')
-    setBusy(true)
-    setError(null)
-    setLastSuggested(null)
-    try {
-      const result = await sendPromptChatTurn({
-        modelId,
-        messages: nextMessages,
-        currentPrompt,
-        target,
-      })
-      if (!result.ok) {
-        setError(result.message)
-        return
-      }
-      setMessages(prev => [...prev, { role: 'assistant', content: result.reply }])
-      setLastSuggested(result.suggestedPrompt)
-    } finally {
-      setBusy(false)
-    }
+    void sendTurn({ currentPrompt, target })
   }
 
   return (
@@ -136,7 +109,7 @@ export function PowerStudioPromptChat({
                     selected ? 'bg-primary/10 text-foreground' : 'text-foreground hover:bg-muted',
                   )}
                   onClick={() => {
-                    setModelId(item.id)
+                    patch({ modelId: item.id as PromptChatModelId })
                     setMenuOpen(false)
                   }}
                 >
@@ -164,7 +137,7 @@ export function PowerStudioPromptChat({
           : ''}
       </p>
 
-      <div className="max-h-56 space-y-2 overflow-y-auto rounded-md border border-border bg-background p-2">
+      <div className="max-h-72 space-y-2 overflow-y-auto rounded-md border border-border bg-background p-2">
         {messages.length === 0 ? (
           <p className="text-xs text-muted-foreground">
             Example: “Make this more cinematic for a product hero still.”
@@ -197,7 +170,12 @@ export function PowerStudioPromptChat({
       {lastSuggested ? (
         <div className="rounded-md border border-primary/30 bg-primary/5 p-2">
           <p className="text-[10px] font-medium uppercase tracking-wide text-primary">Ready prompt</p>
-          <p className="mt-1 max-h-20 overflow-auto text-xs text-foreground/80">{lastSuggested}</p>
+          <p className="mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-xs leading-snug text-foreground/80">
+            {lastSuggested}
+          </p>
+          <p className="mt-1 text-[10px] text-muted-foreground">
+            {lastSuggested.length.toLocaleString()} characters — scroll if needed; Use applies the full text.
+          </p>
           <button
             type="button"
             className="mt-2 w-full rounded-md bg-primary px-2 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90"
@@ -218,7 +196,7 @@ export function PowerStudioPromptChat({
           value={draft}
           placeholder="Ask for a better prompt…"
           disabled={busy}
-          onChange={event => setDraft(event.target.value)}
+          onChange={event => patch({ draft: event.target.value })}
           onKeyDown={event => {
             if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
               event.preventDefault()

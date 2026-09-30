@@ -21,6 +21,8 @@ interface ModelTabSelectorProps {
   onSelect: (model: VideoModelSelection) => void
   showAuto?: boolean
   autoEnabled?: boolean
+  /** New Direction closed row: product name only. Fish's panel has no vendor mark. */
+  hideProvider?: boolean
 }
 
 const PROVIDER_GROUPS = getVisibleProviderGroups()
@@ -32,7 +34,7 @@ const AUTO_MODEL = {
   description: 'Chooses the model and settings for you.',
 }
 
-export function ModelTabSelector({ selectedModel, onSelect, showAuto = true, autoEnabled = true }: ModelTabSelectorProps) {
+export function ModelTabSelector({ selectedModel, onSelect, showAuto = true, autoEnabled = true, hideProvider = false }: ModelTabSelectorProps) {
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
 
@@ -81,13 +83,13 @@ export function ModelTabSelector({ selectedModel, onSelect, showAuto = true, aut
         )}
       >
         <div className="flex items-center gap-2 min-w-0">
-          {selectedModel === 'auto'
+          {!hideProvider && (selectedModel === 'auto'
             ? <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-sm border border-border bg-card"><Sparkles className="h-4 w-4 text-primary" aria-hidden="true" /></span>
-            : <ProviderMark provider={selected.provider} />}
+            : <ProviderMark provider={selected.provider} />)}
           <span className="text-sm font-medium text-foreground truncate">
             {selectedLabel}
           </span>
-          {(selectedModel === 'auto' ? selected.provider : providerLabel(selected.provider)) && (
+          {!hideProvider && (selectedModel === 'auto' ? selected.provider : providerLabel(selected.provider)) && (
             <span className="shrink-0 text-[10px] font-medium text-muted-foreground">
               {selectedModel === 'auto' ? selected.provider : providerLabel(selected.provider)}
             </span>

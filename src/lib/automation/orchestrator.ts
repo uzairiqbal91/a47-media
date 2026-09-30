@@ -290,6 +290,11 @@ export interface RenderCarouselOperationInput extends PostContentOperationInput 
   isCarousel: boolean
   /** ENG-616 — the caller's deadline (epoch ms) when it knows one; sizes the AI slide plan. */
   deadlineAt?: number
+  /**
+   * ENG-917 — no operator is in chat to ask (an automation or cron task): a "no illustrations" slide
+   * no real photo passed for is painted as artwork with a review note, never left text-only.
+   */
+  unattended?: boolean
 }
 
 export type ArtifactOperationOutput =
@@ -416,7 +421,7 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
         gatedForApproval: intake.created,
       }
     },
-    async renderCarousel({ runId, client, contentOutputId, isCarousel, deadlineAt }) {
+    async renderCarousel({ runId, client, contentOutputId, isCarousel, deadlineAt, unattended }) {
       if (!isCarousel) return { runId, contentOutputId, skipped: true }
       const { data: run } = await client.from('runs').select('metadata').eq('id', runId).single()
       const intent = readFormatIntent((run as { metadata?: unknown } | null)?.metadata)
@@ -427,6 +432,8 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
         method,
         imageModel: intent?.carouselImageModel,
         deadlineAt,
+        // ENG-917 — no operator in chat: "no illustrations" slides with no photo are painted as artwork.
+        ...(unattended ? { unattended: true } : {}),
       })
       if (render.ok) {
         console.log(`[Orchestrator] rendered ${render.rendered}/${render.total} carousel slides with ${method} for run ${runId}`)

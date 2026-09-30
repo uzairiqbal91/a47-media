@@ -8,6 +8,7 @@ import {
   jsonOut,
   openV1Actor,
   readJsonBody,
+  refuseExternalV1Actor,
   type ServiceClient,
 } from '@/lib/api/v1/v1-actor'
 import {
@@ -41,6 +42,11 @@ export async function handleV1ComplianceDecision(
     resourceField: 'piece_id',
   })
   if (!opened.ok) return opened.response
+  // Approve and reject are the review an external user may do; submit is not (ENG-925).
+  if (action === 'submit') {
+    const externalDenial = await refuseExternalV1Actor(opened)
+    if (externalDenial) return externalDenial
+  }
 
   const parsed = schema.safeParse(await readJsonBody(req))
   if (!parsed.success) {

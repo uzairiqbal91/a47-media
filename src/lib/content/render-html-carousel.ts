@@ -90,7 +90,10 @@ import {
 import { resolveCarouselSafeAreaContract } from '@/lib/content/carousel-safe-areas'
 import {
   buildCarouselQaSnapshot,
+  NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE,
+  NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE,
   NO_REAL_PHOTO_TEXT_ONLY_CODE,
+  type NoPhotoArtworkBy,
   summarizeCarouselQa,
   type CarouselQaSnapshot,
   type CarouselQaSummary,
@@ -238,6 +241,11 @@ export interface HtmlCarouselContext {
   photoPolicy?: CarouselPhotoPolicy
   /** ENG-856 — the operator said "no illustrations": a slide no real photo covered is text-only. */
   noIllustrations?: true
+  /**
+   * ENG-917 — on a "no illustrations" deck, the slides no real photo covered that were painted as
+   * artwork anyway, and who allowed it (an unattended run, or the operator's choice in chat).
+   */
+  noPhotoArtwork?: { by: NoPhotoArtworkBy; positions: number[] }
   /** Durable per-position photo decision the exports replay instead of re-deriving. */
   semanticAssignments: CarouselSemanticAssignmentRecord[]
   /**
@@ -1617,6 +1625,19 @@ export async function loadHtmlCarouselContext(
      * omits it.
      */
     photoDesk?: boolean
+    /**
+     * ENG-917 (Andre, 30 Sep) — on a "no illustrations" deck, a slide no real photo passed for may be
+     * painted as artwork after all: every such slide on an UNATTENDED run (automation, the morning
+     * editorial — nobody in chat to ask), or the slides the operator CHOSE artwork for in chat (those
+     * are artwork whatever the photo search finds this time). Absent: text-only, as ENG-856 asked.
+     */
+    noPhotoArtwork?: { by: 'unattended' } | { by: 'operator'; positions: readonly number[] }
+    /**
+     * ENG-917 (review round 1) — a repaint of these slides only: every other slide is kept from an
+     * earlier render, so it is never searched for, matched or pictured again, and a slide the
+     * operator chose artwork for needs no photo search either. Absent: the whole deck, as always.
+     */
+    repaintOnly?: readonly number[]
   } = {},
 ): Promise<HtmlCarouselContext | null> {
   const [{ data: contentOutput }, { data: run }] = await Promise.all([
@@ -1719,6 +1740,10 @@ export async function loadHtmlCarouselContext(
   // ENG-856 — "no illustrations" (`readFormatIntent` keeps it only beside a photo-placing policy):
   // photos are tried exactly as before, and a picture slide none covered is text-only, not drawn.
   const noIllustrations = formatIntent?.noIllustrations === true
+  // ENG-917 — which of its uncovered slides may be painted as artwork instead (see the option).
+  const noPhotoArtwork = noIllustrations ? options.noPhotoArtwork : undefined
+  const chosenArtwork = new Set(noPhotoArtwork?.by === 'operator' ? noPhotoArtwork.positions : [])
+  const textOnlyFor = (position: number) => noIllustrations && noPhotoArtwork?.by !== 'unattended' && !chosenArtwork.has(position)
   // ENG-890 review, finding 15 — the meaning policy the deck pass RESOLVED and stored, read back:
   // a layered re-render must not undo the slots the deck pass opened, nor check the cover against
   // different topic texts (its language included: the pipeline resolved it with
@@ -2103,10 +2128,40 @@ export async function loadHtmlCarouselContext(
   const storySlideDrafts = slideDrafts.filter((slide) => slide.styleArchetypeRole !== 'close_cta')
   // ENG-762 (3) — only a slide whose layout has a picture box takes a picture: no photo from the
   // pool, no web search, no generated picture for a text card on plain background.
-  const pictureSlideDrafts = storySlideDrafts.filter((slide) => referenceSlideHasPictureBox(styleProfile, slide))
+  const allPictureSlideDrafts = storySlideDrafts.filter((slide) => referenceSlideHasPictureBox(styleProfile, slide))
+  // ENG-917 (review round 1) — a repaint searches only the slides it paints that may still take a
+  // photo: a kept slide is the earlier render's, and a slide chosen for artwork is artwork.
+  const repaintOnly = options.repaintOnly ? new Set(options.repaintOnly) : undefined
+  const pictureSlideDrafts = repaintOnly
+    ? allPictureSlideDrafts.filter((slide) => repaintOnly.has(slide.position) && !chosenArtwork.has(slide.position))
+    : allPictureSlideDrafts
+  const repaintArtworkWithoutSearch = new Map<number, Pick<CarouselRenderSlide, 'asset'>>(
+    repaintOnly
+      ? allPictureSlideDrafts
+          .filter((slide) => repaintOnly.has(slide.position) && chosenArtwork.has(slide.position))
+          .map((slide) => [slide.position, {
+            asset: {
+              assetType: 'typographic_fallback' as const,
+              reasonCode: 'no_semantic_image_match' as const,
+              reasonCodes: [PHOTO_DESK_NO_PHOTO_ARTWORK],
+              rationale: 'The operator chose artwork for this slide, which had no real photo: the painter draws the set\'s picture as artwork, no real face, never a photograph.',
+              ...(requirementByPosition.get(slide.position)?.kind ? { subjectKind: requirementByPosition.get(slide.position)!.kind } : {}),
+              ...((requirementByPosition.get(slide.position)?.personEntities?.length ?? 0) > 0 ? { figureBan: 'slide' as const } : {}),
+            },
+          }])
+      : [],
+  )
+  /** ENG-917 — a slide a repaint keeps: never painted, so never pictured; its record is the earlier render's. */
+  const keptByRepaint = new Map<number, Pick<CarouselRenderSlide, 'asset'>>(
+    repaintOnly
+      ? slideDrafts.filter((slide) => !repaintOnly.has(slide.position)).map((slide) => [slide.position, {
+          asset: { assetType: 'typographic_fallback' as const, reasonCode: 'layout_has_no_picture' as const, reasonCodes: ['kept_from_earlier_render'] },
+        }])
+      : [],
+  )
   const noPictureByPosition = new Map<number, Pick<CarouselRenderSlide, 'asset'>>(
     storySlideDrafts
-      .filter((slide) => !pictureSlideDrafts.includes(slide))
+      .filter((slide) => !allPictureSlideDrafts.includes(slide))
       .map((slide) => [slide.position, {
         asset: {
           assetType: 'typographic_fallback' as const,
@@ -2393,6 +2448,8 @@ export async function loadHtmlCarouselContext(
     )
     if (asset) realAssetsByPosition.set(assignment.slidePosition, asset)
   }))
+  // ENG-917 — the operator chose artwork for these slides: a photo this search found does not undo it.
+  for (const position of chosenArtwork) realAssetsByPosition.delete(position)
 
   const photoSearch: CarouselPhotoSearchWindow = { startedAt: photoSearchStartedAt, endedAt: Date.now() }
   const uncoveredSlides = pictureSlideDrafts.filter((slide) => !realAssetsByPosition.has(slide.position))
@@ -2408,7 +2465,8 @@ export async function loadHtmlCarouselContext(
   // slide where the reference has a picture"): the painter paints the set's picture as artwork, with
   // no real face and never as a photograph. The operator's explicit "no illustrations" (ENG-856)
   // wins over that: its uncovered slides stay text-only, with the ENG-856 note (review, 1 Oct).
-  const uncoveredDeskSlides = photoDesk && !noIllustrations ? uncoveredSlides.filter((slide) => deskPositions.has(slide.position)) : []
+  // ENG-917 — except the slides an unattended run or the operator's choice lets be artwork.
+  const uncoveredDeskSlides = photoDesk ? uncoveredSlides.filter((slide) => deskPositions.has(slide.position) && !textOnlyFor(slide.position)) : []
   const uncoveredOtherSlides = uncoveredSlides.filter((slide) => !uncoveredDeskSlides.includes(slide))
   const artworkByDesk = new Map<number, Pick<CarouselRenderSlide, 'asset'>>(
     photoDesk
@@ -2430,8 +2488,7 @@ export async function loadHtmlCarouselContext(
   // ENG-856 — under "no illustrations" nothing is generated: every uncovered slide is text-only,
   // desk slides included (the desk paints no artwork on such a deck).
   const textOnlyByRequest = new Map<number, Pick<CarouselRenderSlide, 'asset'>>(
-    noIllustrations
-      ? uncoveredOtherSlides.map((slide) => {
+    uncoveredOtherSlides.filter((slide) => textOnlyFor(slide.position)).map((slide) => {
           const textOnly = noRealPhotoTextOnlyAsset({
             fallbackReason: fallbackReasonFor(slide),
             candidateCount: realImageCandidates.length,
@@ -2441,12 +2498,12 @@ export async function loadHtmlCarouselContext(
           // ENG-891 — a desk slide keeps the desk's record: which photos it checked and why none passed.
           const deskRecord = deskAssignment?.records.get(slide.position)
           return [slide.position, deskRecord ? { asset: { ...textOnly.asset, photoDesk: deskRecord } } : textOnly]
-        })
-      : [],
+        }),
   )
   // A picture slide the desk does not cover (no photo spot, on a deck with no photo ask) keeps its
   // generated story picture, as before.
-  const unresolvedSlides = noIllustrations ? [] : uncoveredOtherSlides
+  // ENG-917 — on a "no illustrations" deck, only a slide allowed artwork gets one (off the desk).
+  const unresolvedSlides = uncoveredOtherSlides.filter((slide) => !textOnlyFor(slide.position))
   // Explicit models (the story-picture setting on both render paths, ENG-848) use the shared
   // carousel fan-out so a 7-slide GPT background run fits the 300s HTTP budget. The omitted auto
   // ladder stays serial — its GPT first rung congests OpenRouter when several slides race.
@@ -2550,14 +2607,27 @@ export async function loadHtmlCarouselContext(
         }
       : aiAssets[index],
   ]))
+  // ENG-917 — a "no illustrations" slide painted as artwork says so, and why it was allowed.
+  const noPhotoArtworkCode = noPhotoArtwork
+    ? (noPhotoArtwork.by === 'unattended' ? NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE : NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE)
+    : undefined
+  const noPhotoArtworkPositions: number[] = []
   const slides = slideDrafts.map((slide) => {
+    const picked = keptByRepaint.get(slide.position)
+      ?? repaintArtworkWithoutSearch.get(slide.position)
+      ?? realAssetsByPosition.get(slide.position)
+      ?? aiAssetsByPosition.get(slide.position)
+      ?? artworkByDesk.get(slide.position)
+      ?? textOnlyByRequest.get(slide.position)
+      ?? noPictureByPosition.get(slide.position)
+    const madeArtwork = Boolean(noPhotoArtworkCode && picked?.asset
+      && (artworkByDesk.has(slide.position) || aiAssetsByPosition.has(slide.position) || repaintArtworkWithoutSearch.has(slide.position)))
+    if (madeArtwork) noPhotoArtworkPositions.push(slide.position)
     const resolved = {
       ...slide,
-      ...(realAssetsByPosition.get(slide.position)
-        ?? aiAssetsByPosition.get(slide.position)
-        ?? artworkByDesk.get(slide.position)
-        ?? textOnlyByRequest.get(slide.position)
-        ?? noPictureByPosition.get(slide.position)),
+      ...(madeArtwork && picked
+        ? { ...picked, asset: { ...picked.asset, reasonCodes: [...(picked.asset.reasonCodes ?? []), noPhotoArtworkCode!] } }
+        : picked),
     }
     const archetype = selectCarouselSlideArchetype(styleProfile, resolved, slideDrafts.length)
     return {
@@ -2643,6 +2713,7 @@ export async function loadHtmlCarouselContext(
     subjectEntityClassification,
     ...(photoPolicy ? { photoPolicy } : {}),
     ...(noIllustrations ? { noIllustrations: true as const } : {}),
+    ...(noPhotoArtwork && noPhotoArtworkPositions.length > 0 ? { noPhotoArtwork: { by: noPhotoArtwork.by, positions: noPhotoArtworkPositions } } : {}),
     semanticAssignments,
     sourceLineOverBudgetPositions,
     ...(contentStage ? { contentStage } : {}),
@@ -2996,7 +3067,11 @@ export async function renderHtmlCarouselForRun(
   serviceClient: SupabaseClient,
   expectedWorkspaceId?: string | null,
   /** ENG-890 — the caller's deadline (epoch ms), when it knows it: no rewrite starts too close to it. */
-  options: { deadlineAt?: number } = {},
+  options: {
+    deadlineAt?: number
+    /** ENG-917 — no operator in chat: a "no illustrations" slide no photo passed for gets a picture. */
+    unattended?: boolean
+  } = {},
 ): Promise<RenderHtmlCarouselResult> {
   // Layered-path story pictures are TEXT-FREE fields that later carry satori-drawn typography.
   // ENG-848 — drawn on the SAME setting as the painted path (`CAROUSEL_STORY_PICTURE_SETTINGS`: GPT
@@ -3008,6 +3083,7 @@ export async function renderHtmlCarouselForRun(
   const context = await loadHtmlCarouselContext(runId, serviceClient, expectedWorkspaceId, {
     contentAssetModel: CAROUSEL_STORY_PICTURE_SETTINGS.model,
     ...(CAROUSEL_STORY_PICTURE_SETTINGS.resolution ? { contentAssetResolution: CAROUSEL_STORY_PICTURE_SETTINGS.resolution } : {}),
+    ...(options.unattended ? { noPhotoArtwork: { by: 'unattended' as const } } : {}),
   })
   if (!context) {
     return { ok: false, skipped: true, rendered: 0, total: 0, imageUrls: [], error: 'Not a carousel' }

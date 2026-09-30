@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -19,7 +19,7 @@ describe('VideoGeneratorForm settings hierarchy', () => {
       prefillData={{ model, prompt: 'A camera moves through a forest', options: {} }}
     />)
 
-    expect(screen.getByRole('button', { name: /Enhance/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Enhance/ })).toHaveAccessibleName(/1 credit/)
   })
 
   it.each(['wan3.0-t2v', 'wan3.0-i2v', 'wan3.0-r2v'] as const)('uses native Prompt Extend instead of Enhance for %s', model => {
@@ -183,8 +183,18 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     expect(screen.getByText('Resolution')).toBeInTheDocument()
     expect(screen.getByText('Quantity')).toBeInTheDocument()
     expect(screen.getByText('Output sound')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '720p' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('button', { name: 'Generate 1 video · 5 credits' })).toBeDisabled()
+    const resolution = screen.getByText('Resolution').parentElement!
+    expect(within(resolution).getByRole('button', { name: '480p' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(resolution).getByRole('button', { name: '720p' })).toHaveAttribute('aria-pressed', 'false')
+    expect(within(resolution).getByRole('button', { name: '1080p' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('button', { name: 'Generate 1 video · 6 credits' })).toBeDisabled()
+
+    await user.click(within(resolution).getByRole('button', { name: '720p' }))
+    expect(screen.getByRole('button', { name: 'Generate 1 video · 10 credits' })).toBeDisabled()
+
+    await user.click(within(resolution).getByRole('button', { name: '1080p' }))
+    expect(screen.getByRole('button', { name: 'Generate 1 video · 31 credits' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Choose video model' })).toHaveTextContent('Seedance 2.5')
   })
 
   it('hides quantity when the selected model only supports one video', async () => {
@@ -415,5 +425,181 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     expect(screen.getByText(/Max 20 MB per image/)).toBeInTheDocument()
     expect(screen.getByText(/\(9\/9\)/)).toBeInTheDocument()
     expect(screen.queryByText('Click or drag images here')).not.toBeInTheDocument()
+  })
+})
+
+describe('VideoGeneratorForm Fish picture slot', () => {
+  function renderNew(props: { model?: ModelId; prompt?: string; options?: Record<string, unknown> } = {}) {
+    const onSubmit = vi.fn().mockResolvedValue(submitAccepted())
+    render(
+      <VideoGeneratorForm
+        newDirection
+        onSubmit={onSubmit}
+        isSubmitting={false}
+        availableSlots={2}
+        prefillData={props.model ? { model: props.model, prompt: props.prompt ?? 'A quiet street', options: props.options ?? {} } : undefined}
+      />,
+    )
+    return onSubmit
+  }
+
+  it('uses one photo on Seedance and hides the mode menu and the vendor', () => {
+    renderNew()
+
+    expect(screen.getByText('Model')).toBeInTheDocument()
+    const model = screen.getByRole('button', { name: 'Choose video model' })
+    expect(model).toHaveTextContent('Seedance 2.5')
+    expect(model).not.toHaveTextContent('BytePlus')
+    expect(screen.getByRole('button', { name: 'Add a photo' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Text only' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Generation mode' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Edit video' })).not.toBeInTheDocument()
+  })
+
+  it('keeps a Seedance reference retry on the reference uploader', async () => {
+    renderNew({
+      model: 'seedance-2-0',
+      options: {
+        references: [{ type: 'image', url: 'https://storage.test/face.png', role: 'reference_image', fileName: 'face.png' }],
+      },
+    })
+
+    expect(await screen.findByRole('button', { name: 'Reference generation' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add a photo' })).not.toBeInTheDocument()
+  })
+
+  it('keeps a Seedance start-and-end retry on both frames', async () => {
+    renderNew({
+      model: 'seedance-2-5',
+      options: {
+        references: [
+          { type: 'image', url: 'https://storage.test/first.png', role: 'first_frame', fileName: 'first.png' },
+          { type: 'image', url: 'https://storage.test/last.png', role: 'last_frame', fileName: 'last.png' },
+        ],
+      },
+    })
+
+    expect(await screen.findByRole('img', { name: 'First frame' })).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'Last frame' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add a photo' })).not.toBeInTheDocument()
+  })
+
+  it('sends one Seedance photo as the start frame', async () => {
+    const user = userEvent.setup()
+    const onSubmit = renderNew({
+      model: 'seedance-2-5',
+      options: {
+        references: [{ type: 'image', url: 'https://storage.test/aurora-serum.jpg', role: 'first_frame', fileName: 'aurora-serum.jpg' }],
+      },
+    })
+
+    expect(await screen.findByRole('img', { name: 'aurora-serum.jpg' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Text only' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      model: 'seedance-2-5',
+      options: expect.objectContaining({
+        references: [expect.objectContaining({ role: 'first_frame', url: 'https://storage.test/aurora-serum.jpg' })],
+      }),
+    }))
+  })
+
+  it('hides Text / Image / Reference on Wan and HappyHorse and animates one photo', async () => {
+    const user = userEvent.setup()
+    const onSubmit = renderNew({
+      model: 'wan3.0-i2v',
+      options: { imgUrl: 'https://storage.test/street.jpg' },
+    })
+
+    expect(await screen.findByRole('img', { name: 'street.jpg' })).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Generation mode' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Text' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      model: 'wan3.0-i2v',
+      options: expect.objectContaining({ imgUrl: 'https://storage.test/street.jpg' }),
+    }))
+
+    cleanup()
+    renderNew({ model: 'happyhorse-1.1-t2v' })
+    expect(await screen.findByRole('button', { name: 'Choose video model' })).toHaveTextContent('HappyHorse 1.1')
+    expect(screen.getByRole('button', { name: 'Add a photo' })).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Generation mode' })).not.toBeInTheDocument()
+  })
+
+  it('returns Wan to a prompt video when the photo is removed', async () => {
+    const user = userEvent.setup()
+    const onSubmit = renderNew({
+      model: 'wan3.0-i2v',
+      options: { imgUrl: 'https://storage.test/street.jpg' },
+    })
+
+    await user.click(await screen.findByRole('button', { name: 'Remove photo' }))
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ model: 'wan3.0-t2v' }))
+    expect(onSubmit.mock.calls[0]?.[0]?.options.imgUrl).toBeUndefined()
+  })
+
+  it('sends a Kling Turbo start photo and does not send one from the old form', async () => {
+    const user = userEvent.setup()
+    const onSubmit = renderNew({
+      model: 'kling-3-0-turbo',
+      options: { firstFrameUrl: 'https://storage.test/start.jpg' },
+    })
+
+    expect(await screen.findByRole('img', { name: 'start.jpg' })).toBeInTheDocument()
+    expect(screen.queryByText(/Frame guides/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      model: 'kling-3-0-turbo',
+      options: expect.objectContaining({ firstFrameUrl: 'https://storage.test/start.jpg' }),
+    }))
+    expect(onSubmit.mock.calls[0]?.[0]?.options.lastFrameUrl).toBeUndefined()
+
+    cleanup()
+    const oldSubmit = vi.fn().mockResolvedValue(submitAccepted())
+    render(
+      <VideoGeneratorForm
+        onSubmit={oldSubmit}
+        isSubmitting={false}
+        availableSlots={2}
+        prefillData={{ model: 'kling-3-0-turbo', prompt: 'A quiet street', options: { firstFrameUrl: 'https://storage.test/start.jpg' } }}
+      />,
+    )
+    expect(await screen.findByDisplayValue('A quiet street')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /Generate 1 video/ }))
+    expect(oldSubmit.mock.calls[0]?.[0]?.options.firstFrameUrl).toBeUndefined()
+  })
+
+  it('leaves Kling Motion, Kling Omni, and an Omni edit on their own controls', async () => {
+    const { unmount } = render(
+      <VideoGeneratorForm newDirection onSubmit={vi.fn()} isSubmitting={false} availableSlots={2}
+        prefillData={{ model: 'kling-3-0-motion', prompt: 'A quiet street', options: {} }}
+      />,
+    )
+    expect(await screen.findByText(/Motion video/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add a photo' })).not.toBeInTheDocument()
+    unmount()
+
+    render(
+      <VideoGeneratorForm newDirection onSubmit={vi.fn()} isSubmitting={false} availableSlots={2}
+        prefillData={{ model: 'kling-3-0-omni', prompt: 'A quiet street', options: {} }}
+      />,
+    )
+    expect(await screen.findByText(/Reference images/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add a photo' })).not.toBeInTheDocument()
+  })
+
+  it('keeps an Omni edit retry on the video, not the photo slot', async () => {
+    renderNew({
+      model: 'gemini-omni-flash',
+      options: { editVideoUrl: 'https://storage.test/clip.mp4' },
+    })
+
+    expect(await screen.findByText(/Video to edit/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add a photo' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Edit video' })).not.toBeInTheDocument()
   })
 })

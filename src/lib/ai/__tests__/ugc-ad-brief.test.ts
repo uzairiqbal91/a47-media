@@ -5,6 +5,7 @@ import {
   FRONT_FULL_BODY_CROP,
   parseUgcAdBrief,
   spokenWordBudget,
+  ugcBriefRejectionReason,
   ugcBriefSystemPrompt,
   ugcReadFailureMessage,
   ugcVideoRequest,
@@ -80,6 +81,8 @@ describe('ugc ad brief', () => {
     }
     expect(parseUgcAdBrief(JSON.stringify(long))).toBeNull()
     expect(spokenWordBudget(8)).toBe(28)
+    expect(ugcBriefRejectionReason(JSON.stringify(long))).toMatch(/at most 28/)
+    expect(ugcBriefRejectionReason(JSON.stringify(long))).toMatch(/Shorten the lines/)
   })
 
   it('says an unreadable page was not searched', () => {
@@ -91,6 +94,7 @@ describe('ugc ad brief', () => {
     const prompt = ugcBriefSystemPrompt(buildSeedanceEnhanceSystemPrompt('2.5'))
     expect(prompt).toContain('SEEDANCE 2.5')
     expect(prompt).toContain('Return one JSON object')
+    expect(prompt).toContain('at most 40 spoken words')
   })
 
   it('keeps the front full-body crop inside the lower-left cell', () => {

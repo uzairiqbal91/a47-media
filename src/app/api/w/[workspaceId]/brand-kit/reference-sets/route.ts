@@ -5,6 +5,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import {
   createReferenceSet,
   defaultUploadSetName,
@@ -50,6 +51,7 @@ type Actor = { client: SupabaseClient; workspaceId: string }
 
 async function authorise(
   params: Promise<{ workspaceId: string }>,
+  readOnly = false,
 ): Promise<{ ok: true; actor: Actor } | { ok: false; response: Response }> {
   const { workspaceId } = await params
   const supabase = await createClient()
@@ -59,6 +61,12 @@ async function authorise(
   if (!user) return { ok: false, response: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
   const actor = await resolveWorkspaceActor(workspaceId, user.id)
   if (!actor.ok) return { ok: false, response: workspaceActorErrorResponse(actor) }
+  // The default is a write: only GET passes `readOnly = true` to skip the external-user refusal, so
+  // a new handler that forgets the argument is refused for an external user, never admitted.
+  if (!readOnly) {
+    const capabilityDenial = await forbidIfExternal(actor.client, user.id)
+    if (capabilityDenial) return { ok: false, response: capabilityDenial }
+  }
   return { ok: true, actor: { client: actor.client, workspaceId } }
 }
 
@@ -83,7 +91,7 @@ export async function GET(
   _request: NextRequest,
   { params }: { params: Promise<{ workspaceId: string }> },
 ) {
-  const auth = await authorise(params)
+  const auth = await authorise(params, true)
   if (!auth.ok) return auth.response
   try {
     const sets = await loadReferenceSets(auth.actor.client, auth.actor.workspaceId)

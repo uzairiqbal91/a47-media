@@ -4,13 +4,11 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import { toast } from 'sonner'
 
 import { VideoGeneratorForm, type VideoFormSnapshot, type VideoGeneratorFormHandle } from './VideoGeneratorForm'
-import { UgcAdPanel } from './UgcAdPanel'
 import { AutoVideoGeneratorForm, type OptimisticVideoDraft, type VideoGenerationEnvelope } from './AutoVideoGeneratorForm'
-import { ProductHeroPanel } from './ProductHeroPanel'
 import { manualVideoPrefillFromAutoPlan } from './auto-video-manual-prefill'
 import { VideoHistoryList } from './VideoHistoryList'
 import { NewDirectionVideoStage } from './NewDirectionVideoStage'
-import { NewDirectionAppliedBanner, NewDirectionUseCaseTools, VideoTemplatePreview } from './NewDirectionVideoParts'
+import { NewDirectionAppliedBanner, VideoTemplatePreview } from './NewDirectionVideoParts'
 import {
   CreationResultsToolbar,
   type CreationResultSort,
@@ -25,9 +23,10 @@ import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
 import { consumeCreationPrefill, importCreationReference, importInspirationReference, requestAnimateMotionPrompt, sanitizeVideoCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
-import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
+import { DEFAULT_VIDEO_MODEL_ID, type AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import type { VideoInspirationItem } from '@/lib/dashboard/inspiration-catalog'
 import { categorizeVideoError } from '@/lib/ai/video-error-categories'
+import { overflowConfirmCopy } from '@/lib/ai/seedance-face-route'
 
 export interface SubmitFormData {
   prompt: string
@@ -63,13 +62,12 @@ interface AiVideoStudioProps {
   initialTotalCount?: number
   maxConcurrent: number
   autoRouterEnabled?: boolean
-  soundSceneEnabled?: boolean
   initialDraft?: Extract<OnboardingDraft, { mode: 'video' }>
   /** Creator New Direction (Video V01–V05, ENG-871/874). Server-only flag, read by the page. Default false. */
   newDirection?: boolean
 }
 
-export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTotalCount = initialVideos.length, maxConcurrent, initialDraft, autoRouterEnabled = false, soundSceneEnabled = false, newDirection = false }: AiVideoStudioProps) {
+export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTotalCount = initialVideos.length, maxConcurrent, initialDraft, autoRouterEnabled = false, newDirection = false }: AiVideoStudioProps) {
   const isPhone = useIsPhoneViewport()
   const [creationMode, setCreationMode] = useState<'auto' | 'manual'>(autoRouterEnabled && !initialDraft ? 'auto' : 'manual')
   const [autoPrompt, setAutoPrompt] = useState('')
@@ -151,10 +149,12 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
         }
         setCreationPrefill(nextPrefill)
         if (!sourceIsCreation || draft.prompt.trim()) return
-        const motion = await requestAnimateMotionPrompt(url, draft.model ?? 'seedance-2-0')
+        const motion = await requestAnimateMotionPrompt(url, draft.model ?? DEFAULT_VIDEO_MODEL_ID)
         if (cancelled) return
-        if (motion) setCreationPrefill({ ...nextPrefill, prompt: motion })
-        else toast.error('Could not suggest motion. Describe what should move, then generate.')
+        if (motion) {
+          setCreationPrefill({ ...nextPrefill, prompt: motion })
+          toast.message('Suggested the motion. That used 1 credit.')
+        } else toast.error('Could not suggest motion. Describe what should move, then generate.')
       })
       .catch(() => {
         if (!cancelled) toast.error(draft.sourceImageId
@@ -244,29 +244,6 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
     }
   }
 
-  function adoptUgcVideo(row: { id: string; prompt: string }) {
-    const now = new Date().toISOString()
-    setVideos(prev => {
-      if (prev.some(video => video.id === row.id)) return prev
-      return [{
-        id: row.id,
-        publisher_id: '',
-        status: 'processing' as const,
-        prompt: row.prompt,
-        negative_prompt: null,
-        model: 'seedance-2-5',
-        options: {},
-        created_at: now,
-        updated_at: now,
-        credit_cost: 0,
-        credits_refunded: false,
-        storage_provider: 'supabase',
-      }, ...prev]
-    })
-    setTotalVideoCount(count => count + 1)
-    if (!abortMapRef.current.has(row.id)) pollJob(row.id)
-  }
-
   // Resume polling for any in-progress videos on mount (handles page refresh)
   useEffect(() => {
     const inProgress = initialVideos.filter(v => ['pending', 'processing', 'downloading'].includes(v.status))
@@ -327,13 +304,39 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
     setTotalVideoCount(previous => previous + optimisticVideos.length)
 
     try {
-      const res = await fetch('/api/v1/ai-videos', {
+      let payload: unknown = envelope.mode === 'manual' && meta?.parentVideoId
+        ? { ...envelope.body, parentVideoId: meta.parentVideoId }
+        : envelope.body
+      const postVideo = () => fetch('/api/v1/ai-videos', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(envelope.mode === 'manual' && meta?.parentVideoId
-          ? { ...envelope.body, parentVideoId: meta.parentVideoId }
-          : envelope.body),
+        body: JSON.stringify(payload),
       })
+      let res = await postVideo()
+      let refusedQuote: { error?: string } | null = null
+      if (res.status === 409) {
+        const quote = await res.json().catch(() => null) as {
+          needsOverflowConfirm?: boolean
+          credits?: number
+          vendor?: string
+          error?: string
+        } | null
+        if (
+          quote?.needsOverflowConfirm === true
+          && typeof quote.credits === 'number'
+          && (quote.vendor === 'higgsfield' || quote.vendor === 'fal')
+        ) {
+          const accepted = window.confirm(overflowConfirmCopy(quote.credits, quote.vendor))
+          if (!accepted) {
+            removeOptimisticVideos()
+            return submitRefused('The higher price was not confirmed.')
+          }
+          payload = { ...(payload as Record<string, unknown>), confirmOverflowCredits: quote.credits }
+          res = await postVideo()
+        } else {
+          refusedQuote = quote
+        }
+      }
 
       if (res.status === 402) {
         const { error, required, code } = await res.json()
@@ -366,7 +369,8 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
       }
 
       if (!res.ok) {
-        const { error, code } = await res.json().catch(() => ({ error: 'Unknown error' }))
+        const parsed = refusedQuote ?? await res.json().catch(() => ({ error: 'Unknown error' }))
+        const { error, code } = parsed as { error?: string; code?: string }
         removeOptimisticVideos()
         return submitRefused(error ?? 'Failed to start generation', undefined, code)
       }
@@ -593,27 +597,14 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
 
     return (
       <div className="flex h-full min-h-0 flex-col">
-        {newDirection ? (
-          <>
-            {appliedTemplate && (
-              <NewDirectionAppliedBanner
-                title={appliedTemplate.title}
-                onUndo={() => {
-                  formRef.current?.restoreSnapshot(appliedTemplate.snapshot)
-                  setAppliedTemplate(null)
-                }}
-              />
-            )}
-            {/* Not in V01–V05: kept, behind one row (design gap, Fish to confirm). */}
-            <NewDirectionUseCaseTools>
-              <ProductHeroPanel />
-              <UgcAdPanel soundSceneEnabled={soundSceneEnabled} videos={videos} onVideoStarted={adoptUgcVideo} />
-            </NewDirectionUseCaseTools>
-          </>
-        ) : (
-          <div className="max-h-[45%] shrink-0 overflow-y-auto">
-            <ProductHeroPanel />
-          </div>
+        {newDirection && appliedTemplate && (
+          <NewDirectionAppliedBanner
+            title={appliedTemplate.title}
+            onUndo={() => {
+              formRef.current?.restoreSnapshot(appliedTemplate.snapshot)
+              setAppliedTemplate(null)
+            }}
+          />
         )}
         {creationMode === 'auto' ? (
           <div className={newDirection ? 'min-h-0 flex-1 overflow-y-auto py-5' : 'min-h-0 flex-1 overflow-y-auto px-6 py-5'}>
@@ -630,15 +621,6 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
           </div>
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto">
-            {!newDirection && (
-              <div className="px-6 pt-4">
-                <UgcAdPanel
-                  soundSceneEnabled={soundSceneEnabled}
-                  videos={videos}
-                  onVideoStarted={adoptUgcVideo}
-                />
-              </div>
-            )}
             <VideoGeneratorForm ref={formRef} onSubmit={data => generate({ mode: 'manual', body: data }, data)}
               isSubmitting={isSubmitting} isImportingReference={isImportingReference}
               prefillData={retryData ?? creationPrefill} availableSlots={availableSlots}

@@ -322,7 +322,7 @@ describe('social/wordpress/publish — operator override (the client’s LIVE si
     expect(data).toMatchObject({ code: 'claim_check_failed', overridable: true, output_id: CO })
     expect(data.body_hash).toMatch(/^[a-f0-9]{64}$/)
     expect(publishToWordPress).not.toHaveBeenCalled()
-    expect((svc as unknown as { rpc: ReturnType<typeof vi.fn> }).rpc).not.toHaveBeenCalled()
+    expect((svc as unknown as { rpc: ReturnType<typeof vi.fn> }).rpc).not.toHaveBeenCalledWith('try_claim_post_upload', expect.anything())
   })
 
   it('a JUDGE FAILURE is NOT overridable, even with a well-formed acknowledgement', async () => {

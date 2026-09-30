@@ -156,7 +156,7 @@
   .landing-v38 .send:hover:not(:disabled) { background: var(--ink); }
 }
 .landing-v38 .send:disabled { background: var(--fill); color: var(--soft); cursor: not-allowed; }
-.landing-v38 textarea { flex: 1 1 auto; min-width: 0; border: 0; outline: none; resize: none; background: transparent; font: 400 16px/1.5 var(--sans); padding: 8px 0 0; min-height: 32px; max-height: 180px; }
+.landing-v38 textarea { flex: 1 1 auto; min-width: 0; border: 0; outline: none; resize: none; background: transparent; font: 400 16px/1.5 var(--sans); padding: 8px 0 0; min-height: 32px; max-height: 180px; overflow-y: auto; }
 .landing-v38 textarea::placeholder { color: var(--soft); }
 .landing-v38 .types { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .landing-v38 .type { border: 1px solid var(--rule-strong); background: transparent; border-radius: 6px; padding: 6px 12px; font: 500 13px/1 var(--sans); cursor: pointer; transition: background-color .15s ease, color .15s ease, border-color .15s ease; }

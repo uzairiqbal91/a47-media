@@ -26,6 +26,14 @@ function node(id: string, partial: Partial<PowerNodeData> & Pick<PowerNodeData, 
       catalogId: null,
       referenceSlotCount: partial.kind === 'imageGen' || partial.kind === 'videoGen' ? 1 : 0,
       durationSec: null,
+      outputVersions: [],
+      outputLayout: 'row',
+      outputRuns: [],
+      activeOutputRunId: null,
+      pendingGenerationIds: [],
+      runStartedAt: null,
+      runProblem: null,
+      uploadError: null,
       ...partial,
     },
   }
@@ -139,7 +147,7 @@ describe('runImageGeneration', () => {
     )
     expect(result).toEqual({ ok: true, imageUrl: 'https://cdn/out.png', generationId: 'gen-1' })
     expect(fetchImpl).toHaveBeenCalledWith(
-      '/api/ai-images',
+      '/api/v1/ai-images',
       expect.objectContaining({
         method: 'POST',
         body: expect.stringContaining('"client_source":"power-studio"'),
@@ -158,7 +166,7 @@ describe('uploadImageReference', () => {
     const result = await uploadImageReference(file, fetchImpl as unknown as typeof fetch)
     expect(result).toEqual({ ok: true, url: 'https://cdn/ref.png' })
     expect(fetchImpl).toHaveBeenCalledWith(
-      '/api/ai-images/upload-reference',
+      '/api/v1/ai-images/upload-reference',
       expect.objectContaining({ method: 'POST' }),
     )
   })

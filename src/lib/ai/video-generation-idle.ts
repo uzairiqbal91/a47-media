@@ -27,6 +27,23 @@ async function probeExists(
   return (data?.length ?? 0) > 0
 }
 
+/**
+ * A Higgsfield customer copy claimed `downloading` and has not finished.
+ * The minute check retries it. A false idle skip would leave the file at Higgsfield until it expires.
+ */
+export async function hasHiggsfieldCopyInFlight(client: SupabaseClient): Promise<boolean> {
+  return probeExists(
+    'higgsfield-downloading',
+    client
+      .from('ai_video_generations')
+      .select('id')
+      .eq('provider', 'higgsfield')
+      .eq('status', 'downloading')
+      .not('external_task_id', 'is', null)
+      .limit(1),
+  )
+}
+
 /** Processing rows with a provider task id — the poll crons' active set. */
 export async function hasProviderProcessingPolls(
   client: SupabaseClient,

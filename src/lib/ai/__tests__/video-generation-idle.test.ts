@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import {
   hasGoogleNonterminalJobs,
+  hasHiggsfieldCopyInFlight,
   hasPendingUnsubmittedJobs,
   hasProviderProcessingPolls,
   hasReuploadWork,
@@ -66,6 +67,20 @@ describe('video-generation idle probes (ENG-623)', () => {
       filters: {
         status: 'processing',
         provider: 'dashscope',
+        limit: 1,
+        'not:external_task_id': ['is', null],
+      },
+    })
+  })
+
+  it('wakes for a Higgsfield copy that has not finished', async () => {
+    const { client, ops } = makeClient({ rows: [{ id: 'gen-1' }] })
+    expect(await hasHiggsfieldCopyInFlight(client)).toBe(true)
+    expect(ops[0]).toMatchObject({
+      columns: 'id',
+      filters: {
+        provider: 'higgsfield',
+        status: 'downloading',
         limit: 1,
         'not:external_task_id': ['is', null],
       },

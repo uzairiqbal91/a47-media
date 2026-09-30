@@ -16,6 +16,7 @@ import {
   isCarouselTypographyMode,
 } from '@/lib/content/carousel-typography-mode'
 import { DEFAULT_CAROUSEL_RENDER_METHOD, GRAPHIC_SPEC_NAME, readFormatIntent } from '@/lib/content/format-intent'
+import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 
 /**
  * ENG-690 stopgap, raised from 300 on 2026-09-16. The manual button does everything in one request
@@ -73,6 +74,8 @@ export async function POST(
 
   const actor = await resolveWorkspaceActor(contentOutput.client_workspace_id as string, user.id)
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+  const externalDenial = await forbidIfExternal(actor.client, user.id)
+  if (externalDenial) return externalDenial
 
   const body = await request.json().catch(() => ({})) as {
     method?: unknown

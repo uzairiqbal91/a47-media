@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Download, Layers3, Loader2, Pencil, RefreshCw, SquarePlay } from 'lucide-react'
+import { Download, Loader2, Pencil, RefreshCw, SquarePlay } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   SeedreamTargetedEditDialog,
@@ -13,7 +13,6 @@ import { Button } from '@/components/ui/button'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 import { normalizeImage } from '@/lib/media-library/normalize'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
-import { LayerDecompositionPanel } from './LayerDecompositionPanel'
 import { PreviewDialog } from '@/components/creation/preview-dialog'
 
 interface Props {
@@ -100,7 +99,6 @@ export function ImageLightbox({
   appearance = 'live',
 }: Props) {
   const [index, setIndex] = useState(currentIndex)
-  const [showLayers, setShowLayers] = useState(false)
   const [showEditor, setShowEditor] = useState(false)
   const [showExistingEdit, setShowExistingEdit] = useState(false)
   const [savedEdit, setSavedEdit] = useState<SavedImageEdit | null>(null)
@@ -119,7 +117,6 @@ export function ImageLightbox({
 
   useEffect(() => {
     setIndex(currentIndex)
-    setShowLayers(false)
     setShowEditor(false)
     setShowExistingEdit(false)
     setLibraryRefreshPending(false)
@@ -229,16 +226,9 @@ export function ImageLightbox({
           ]}
           toolActions={[
             { label: editActionLabel, icon: Pencil, onSelect: () => { setShowExistingEdit(Boolean(savedEdit)); setShowEditor(true) } },
-            { label: showLayers ? 'Hide layers' : 'Split into layers', icon: Layers3, onSelect: () => setShowLayers((value) => !value) },
           ]}
           favourite={image.is_favorite === true}
           onFavouriteChange={(next) => { void onUpdate(image, { isFavorite: next }) }}
-          details={showLayers ? (
-            <LayerDecompositionPanel
-              key={image.id}
-              startEndpoint={`/api/v1/ai-images/${image.id}/decompositions`}
-            />
-          ) : null}
           onDelete={() => onDelete(image.id)}
         />
         <SeedreamTargetedEditDialog
@@ -284,7 +274,6 @@ export function ImageLightbox({
         const nextIndex = items.findIndex(candidate => candidate.id === nextItem.id)
         if (nextIndex >= 0) {
           setIndex(nextIndex)
-          setShowLayers(false)
           setShowEditor(false)
         }
       }}
@@ -304,13 +293,8 @@ export function ImageLightbox({
             setShowEditor(true)
           },
         },
-        {
-          label: showLayers ? 'Hide layers' : 'Split into layers',
-          icon: Layers3,
-          onSelect: () => setShowLayers(value => !value),
-        },
       ] : []}
-      detailsContent={image.status === 'completed' && (savedEdit || showLayers) ? (
+      detailsContent={image.status === 'completed' && savedEdit ? (
         <div className="space-y-3">
           {savedEdit && (() => {
             const copy = editStatusCopy(savedEdit)
@@ -364,12 +348,6 @@ export function ImageLightbox({
               </div>
             )
           })()}
-          {showLayers && (
-            <LayerDecompositionPanel
-              key={image.id}
-              startEndpoint={`/api/v1/ai-images/${image.id}/decompositions`}
-            />
-          )}
         </div>
       ) : null}
       />

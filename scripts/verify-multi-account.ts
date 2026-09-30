@@ -81,16 +81,12 @@ if (count >= 3) {
   assert(pick2 === 1, `Uneven load [8,2,5] → picked account ${pick2} (expected 1)`)
 }
 
-// All at capacity
-for (let i = 0; i < count; i++) counts.set(i, 10)
+// Written stops: position 0 is 20, position 1 is 10, later positions have no stop.
+counts.set(0, 20)
+if (count > 1) counts.set(1, 10)
+for (let i = 2; i < count; i++) counts.set(i, 0)
 const pick3 = pickLeastLoadedAccount(counts)
-assert(pick3 === null, `All at capacity → returned null`)
-console.log()
-
-// --- Test 4: Global limit derivation ---
-console.log('4. Global Limit Derivation')
-const expectedMax = Math.max(count * 10, 10)
-assert(expectedMax === count * 10, `${count} accounts × 10 = ${expectedMax} max concurrent`)
+assert(pick3 === null, `Accounts at their written stops → returned null`)
 console.log()
 
 // --- Summary ---

@@ -6,12 +6,13 @@ import { runMorningPlan } from '@/lib/editorial/morning-run'
 import { getPlanWithItems } from '@/lib/editorial/plan-store'
 import { getRoutineForWorkspace } from '@/lib/editorial/routine-store'
 import { localDateFor } from '@/lib/editorial/time'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import {
   isStaffActor,
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 
 /**
  * POST /api/w/[workspaceId]/today/run-now — ENG-532. Plan today's card NOW.
@@ -82,6 +83,12 @@ export async function POST(req: NextRequest, { params }: Params) {
     requireOnboarded: true,
   })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+
+  // External Mission Control users are blocked. Regular creators and staff can.
+  {
+    const capabilityDenial = await assertCanGenerate(await createServiceClient(), user.id)
+    if (capabilityDenial) return capabilityDenial
+  }
 
   const parsed = bodySchema.safeParse(await req.json().catch(() => ({})))
   if (!parsed.success) {

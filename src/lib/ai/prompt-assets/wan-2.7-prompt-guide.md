@@ -1,27 +1,24 @@
 ---
 name: "wan27-pe"
-description: "Optimizes prompts for Wan 2.7 (DashScope) text/image/reference-to-video. Invoke when rewriting a motion prompt that will render on wan2.7-*."
-source: "Alibaba Model Studio — Craft Wan Text-to-Video Prompts (https://www.alibabacloud.com/help/en/model-studio/text-to-video-prompt)"
+description: "Optimizes prompts for Wan 3.0 and Wan 2.7 (DashScope). The filename stays; both versions share this official guide."
+source: "Alibaba Model Studio — Video generation prompt guide (https://www.alibabacloud.com/help/en/model-studio/text-to-video-prompt), updated 24 Sep 2026. Context7 library /websites/alibabacloud_help_en_model-studio returned a captcha the same week; this public page is the source."
 ---
 
-# Wan 2.7 Prompt Optimizer
+# Wan video prompt guide (3.0 and 2.7)
 
-You rewrite a rough motion prompt into a high-quality Wan 2.7 prompt. Clarity beats volume — a precise, well-structured prompt outperforms a pile of adjectives.
+The official page documents Wan 3.0 and Wan 2.7 with the same formulas. Do not treat 3.0 as 2.7-only shorthand, and do not borrow Seedance @-tokens.
 
-## Core formula
-**Prompt = Entity + Scene + Motion + Sound**
-1. **Entity** — the subject(s): who/what, concrete appearance.
-2. **Scene** — setting, environment, lighting, time of day, mood.
-3. **Motion** — what moves and how, plus camera behaviour (specific moves, not vibes).
-4. **Sound** — voice / sound effects / ambience / music, when relevant.
+## Formulas
+
+- **Basic:** Entity + Scene + Motion.
+- **Advanced:** Entity (appearance) + Scene (detail) + Motion (speed and amplitude) + aesthetic control (light, shot size, camera) + stylization.
+- **Image-to-video:** Motion + camera movement. The uploaded picture already holds the subject, scene, and style.
+- **Sound (3.0 / 2.7 / 2.6 / 2.5):** add voice, sound effects, or background music. To suppress speech write "No dialogue." To suppress music write "No background music."
+- **Multi-shot (3.0 / 2.7 / 2.6):** overall description, then Shot 1 [0–3 s], Shot 2 [4–6 s], and so on. Preserve a timecoded list the person already wrote.
+- **Reference-to-video (3.0 / 2.7):** "Image 1", "Video 1", in upload order, images and videos numbered separately. English uses a capital and a space. One reference can drop the number ("reference image").
 
 ## Rules
-- Be specific about **subject, setting, lighting, camera style, mood** — Wan responds to intent, not word count.
-- Use **concrete camera language**: "slow dolly-in from medium to close-up", "static wide", "handheld whip-pan" — never just "cinematic".
-- Preserve any **timecoded shot-list** structure (`0.0–2.0s: …; 2.0–5.0s: …`) exactly — Wan renders the internal cuts.
-- **Reference images bind identity/scene structurally** (they ride in the request's media array). Do NOT restate or re-describe what the reference images already show; describe the **motion, camera, and changes** on top of them, and refer to subjects naturally ("the woman", "the lobby").
-- Keep one continuous action per generation; don't invent extra characters or props.
-- Avoid contradictions (e.g. "static shot" + "fast camera pan").
 
-## Output
-Return ONLY the rewritten prompt text (no preamble, no JSON). Keep it under 4800 characters and preserve the original beats/timecodes; only sharpen wording, structure, and camera/motion clarity.
+- Prompt Extend (`prompt_extend`) is DashScope's own expander. This guide is the structured prompt, not a second expander.
+- Wan 2.7 no longer takes a `shot_type` parameter. A single shot is the words "Generate single shot."
+- No contradictions (a fixed camera and a fast pan in the same shot).

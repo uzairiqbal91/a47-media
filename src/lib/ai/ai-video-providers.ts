@@ -8,6 +8,7 @@
 
 import { AI_VIDEO_MODELS, isSeedance2, resolveStrictFrameRatio } from '@/lib/ai/ai-video-models'
 import { parseSeedance25TotalTokens, type Seedance25InputTier } from '@/lib/ai/seedance-2-5-pricing'
+import { seedanceExtendPrompt } from '@/lib/power-studio/video-extend'
 import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
 import { studioUrlForVendorFetch, studioUrlForVendorFetchOptional } from '@/lib/storage/studio-signed-playback'
 
@@ -112,6 +113,8 @@ export interface Seedance2Options {
   safetyIdentifier?: string  // hashed user ID
   /** Seedance 2.5 only. Forces a 480p draft task. Never read this from stored options. */
   draft?: boolean
+  /** Seedance 2.5 video extend. Sent as omni_reference_task_type. */
+  omniReferenceTaskType?: 'extend'
 }
 
 const SEEDANCE2_REFERENCE_ROLES: readonly Seedance2ReferenceRole[] = [
@@ -155,6 +158,7 @@ export function seedance2OptionsFromStored(stored: Record<string, unknown>): See
     resolution: typeof stored.resolution === 'string' && stored.resolution ? stored.resolution : '720p',
     generate_audio: typeof stored.generate_audio === 'boolean' ? stored.generate_audio : true,
     watermark: stored.watermark === true,
+    ...(stored.omni_reference_task_type === 'extend' ? { omniReferenceTaskType: 'extend' as const } : {}),
     ...(references && references.length > 0 ? { references } : {}),
     ...(typeof stored.callbackUrl === 'string' && stored.callbackUrl ? { callbackUrl: stored.callbackUrl } : {}),
   }
@@ -233,7 +237,8 @@ export async function submitSeedance2Job(
     ...ref,
     url: await studioUrlForVendorFetch(ref.url),
   })))
-  const content = buildSeedance2Content(prompt, references)
+  const extending = options.omniReferenceTaskType === 'extend'
+  const content = buildSeedance2Content(extending ? seedanceExtendPrompt(prompt) : prompt, references)
 
   const requestBody = JSON.stringify({
     model: modelId,
@@ -243,11 +248,13 @@ export async function submitSeedance2Job(
     // its own options can never reach BytePlus with a ratio the request shape forbids. The API
     // route applies the SAME resolver before persisting, so the stored row and the wire agree —
     // this call is the backstop, not the only application. Idempotent: adaptive → adaptive.
-    ratio: resolveStrictFrameRatio(modelId, options.ratio, references),
+    // Extend must stay adaptive: BytePlus keeps the source clip's shape.
+    ratio: extending ? 'adaptive' : resolveStrictFrameRatio(modelId, options.ratio, references),
     duration: options.duration,
     resolution: options.draft ? '480p' : options.resolution,
     generate_audio: options.generate_audio,
     watermark: options.watermark,
+    ...(extending ? { omni_reference_task_type: 'extend' } : {}),
     ...(options.draft ? { draft: true } : {}),
     ...(options.callbackUrl && { callback_url: options.callbackUrl }),
     ...(options.safetyIdentifier && { safety_identifier: options.safetyIdentifier }),

@@ -1,0 +1,182 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { NextRequest } from 'next/server'
+
+const { mockCreateServiceClient, mockGetUser } = vi.hoisted(() => ({
+  mockCreateServiceClient: vi.fn(),
+  mockGetUser: vi.fn(async () => ({ data: { user: { id: 'user-1' } } })),
+}))
+
+vi.mock('@/lib/supabase/server', () => ({
+  createClient: async () => ({ auth: { getUser: mockGetUser } }),
+  createServiceClient: mockCreateServiceClient,
+}))
+
+vi.mock('@/lib/storage/upload-video', () => ({
+  deleteVideoFromStorage: vi.fn(),
+  uploadVideoToStorage: vi.fn(),
+}))
+
+vi.mock('@/lib/ai/seedance-face-portrait', () => ({
+  registerDetectedFacePortraits: vi.fn(async () => ({
+    rejected: null,
+    scans: [{ url: 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/frame.png', verdict: 'portrait' }],
+  })),
+  retrySeedanceReferencesAsPortraits: vi.fn(),
+}))
+
+vi.mock('@/lib/ai/ai-video-providers', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/lib/ai/ai-video-providers')>()
+  return {
+    ...real,
+    submitSeedanceJob: vi.fn(async () => 'bp-task'),
+    submitSeedance2Job: vi.fn(async () => 'bp-task'),
+  }
+})
+
+vi.mock('@/lib/ai/byteplus-accounts', () => ({
+  getAccountCounts: vi.fn(async () => new Map([[0, 0]])),
+  pickLeastLoadedAccount: vi.fn(() => 0),
+  getKeyForAccount: vi.fn(() => 'bp-key'),
+  getMaxGlobalConcurrent: vi.fn(() => 200),
+}))
+
+vi.mock('@/lib/ai/byteplus-library', () => ({
+  prepareStaffSeedanceReferences: vi.fn(async (_client: unknown, _publisher: unknown, references: unknown) => ({
+    references,
+    pending: false,
+    rejected: null,
+  })),
+}))
+
+vi.mock('server-only', () => ({}))
+
+import { POST } from './route'
+import { __resetRateLimitForTests } from '@/lib/api/rate-limit'
+
+const OWN_UPLOAD = 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/frame.png'
+
+function request(body: Record<string, unknown>) {
+  return new NextRequest('http://localhost/api/ai-videos', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      prompt: 'A presenter looks into the camera',
+      model: 'seedance-2-0',
+      options: {
+        duration: 5,
+        resolution: '720p',
+        references: [{ type: 'image', role: 'reference_image', url: OWN_UPLOAD }],
+      },
+      ...body,
+    }),
+  })
+}
+
+function clientFor(vendor: 'byteplus' | 'higgsfield' | 'fal' | 'error') {
+  const rpcs: Array<{ fn: string; args: Record<string, unknown> }> = []
+  const inserts: unknown[] = []
+  const client = {
+    from: () => {
+      let inserted = false
+      const builder: unknown = new Proxy({}, {
+        get(_target, prop) {
+          if (prop === 'then') {
+            return (onFulfilled: (value: unknown) => unknown) => Promise.resolve(
+              inserted
+                ? { data: [{ id: 'video-1' }], error: null, count: 0 }
+                : { data: [], error: null, count: 0 },
+            ).then(onFulfilled)
+          }
+          if (prop === 'insert') {
+            return (payload: unknown) => {
+              inserted = true
+              inserts.push(payload)
+              return builder
+            }
+          }
+          if (prop === 'single' || prop === 'maybeSingle') {
+            return async () => ({ data: { id: 'request-1' }, error: null })
+          }
+          return () => builder
+        },
+      })
+      return builder
+    },
+    rpc: async (fn: string, args: Record<string, unknown>) => {
+      rpcs.push({ fn, args })
+      if (fn === 'claim_seedance_face_slot') {
+        if (vendor === 'error') return { data: null, error: { message: 'claim failed' } }
+        return {
+          data: [{ vendor, claim_id: vendor === 'byteplus' ? 'claim-1' : null }],
+          error: null,
+        }
+      }
+      if (fn === 'deduct_credits') return { data: 80, error: null }
+      return { data: null, error: null }
+    },
+  }
+  return { client, rpcs, inserts }
+}
+
+describe('POST /api/ai-videos Seedance overflow confirm', () => {
+  beforeEach(() => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    mockGetUser.mockResolvedValue({ data: { user: { id: 'user-1' } } })
+    mockCreateServiceClient.mockReset()
+  })
+
+  afterEach(() => __resetRateLimitForTests())
+
+  it('quotes 13 credits and charges nothing until the higher price is confirmed', async () => {
+    const { client, rpcs, inserts } = clientFor('higgsfield')
+    mockCreateServiceClient.mockResolvedValue(client)
+
+    const response = await POST(request({}))
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({
+      needsOverflowConfirm: true,
+      credits: 13,
+      vendor: 'higgsfield',
+    })
+    expect(rpcs.map(call => call.fn).filter(fn => fn !== 'is_staff')).toEqual(['claim_seedance_face_slot'])
+    expect(inserts).toEqual([])
+  })
+
+  it('charges 13 and records Higgsfield only after that price is confirmed', async () => {
+    const { client, rpcs, inserts } = clientFor('higgsfield')
+    mockCreateServiceClient.mockResolvedValue(client)
+
+    const response = await POST(request({ confirmOverflowCredits: 13 }))
+    expect(response.status).toBe(202)
+    const deduct = rpcs.find(call => call.fn === 'deduct_credits')
+    expect(deduct?.args.p_amount).toBe(13)
+    expect(rpcs.map(call => call.fn)).not.toContain('release_seedance_face_claim')
+    const videos = inserts.flat().find(row => row && typeof row === 'object' && 'provider' in row) as { provider?: string; credit_cost?: number; options?: { byteplusCreditCost?: number } } | undefined
+    expect(videos).toMatchObject({ provider: 'higgsfield', credit_cost: 13, options: { byteplusCreditCost: 5 } })
+  })
+
+  it('keeps the BytePlus price when the locked claim says this press got the slot', async () => {
+    const { client, rpcs, inserts } = clientFor('byteplus')
+    mockCreateServiceClient.mockResolvedValue(client)
+
+    const response = await POST(request({}))
+    expect(response.status).toBe(202)
+    const deduct = rpcs.find(call => call.fn === 'deduct_credits')
+    expect(deduct?.args.p_amount).toBe(5)
+    expect(rpcs.map(call => call.fn).filter(fn => fn !== 'is_staff')).toEqual([
+      'claim_seedance_face_slot',
+      'deduct_credits',
+      'release_seedance_face_claim',
+    ])
+    const videos = inserts.flat().find(row => row && typeof row === 'object' && 'provider' in row) as { provider?: string; credit_cost?: number } | undefined
+    expect(videos).toMatchObject({ provider: 'byteplus', credit_cost: 5 })
+  })
+
+  it('does not charge when the slot check fails', async () => {
+    const { client, rpcs } = clientFor('error')
+    mockCreateServiceClient.mockResolvedValue(client)
+    const response = await POST(request({}))
+    expect(response.status).toBe(503)
+    expect(rpcs.map(call => call.fn)).not.toContain('deduct_credits')
+  })
+})

@@ -93,6 +93,7 @@ vi.mock('@/lib/ai/seedream', async (original) => ({
 }))
 
 import { loadHtmlCarouselContext, NO_REAL_PHOTO_TEXT_ONLY } from '@/lib/content/render-html-carousel'
+import { NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE } from '@/lib/content/carousel-qa-snapshot'
 import { PHOTO_DESK_NO_PHOTO_ARTWORK, PHOTO_DESK_MIN_SHARPNESS } from '@/lib/content/carousel-photo-desk'
 
 function fakeClient(formatIntent: Record<string, unknown>): SupabaseClient {
@@ -225,6 +226,68 @@ describe('ENG-891 — the photo desk in the context load', () => {
     }
     expect(second.asset.photoDesk).toMatchObject({ outcome: 'no_photo_passed', rejected: [{ candidate_id: 'visual-search-image-1', failed: ['sharpness'] }] })
     expect(mocks.generateGraphicImage).not.toHaveBeenCalled()
+  })
+
+  it('ENG-917 — an UNATTENDED run paints those slides as artwork instead, each named for review, with every artwork guard', async () => {
+    const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos', noIllustrations: true }), undefined, {
+      contentAssetModel: 'gpt-image-2.5-flare',
+      photoDesk: true,
+      noPhotoArtwork: { by: 'unattended' },
+    })
+    const [cover, second, third, fourth] = context!.input.slides
+    expect(cover.asset).toMatchObject({ assetType: 'real_photo' })
+    expect(cover.asset.reasonCodes ?? []).not.toContain(NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE)
+    for (const slide of [second, third, fourth]) {
+      // The desk's own artwork (painted, never a photo) — plus the note saying why it was allowed.
+      expect(slide.asset.reasonCodes).toEqual([PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE])
+      expect(slide.asset.reasonCodes).not.toContain(NO_REAL_PHOTO_TEXT_ONLY)
+    }
+    expect(second.asset.photoDesk).toMatchObject({ outcome: 'no_photo_passed' })
+    expect(context!.noPhotoArtwork).toEqual({ by: 'unattended', positions: [2, 3, 4] })
+    // Nothing is generated before the painter: the artwork is the painter's.
+    expect(mocks.generateGraphicImage).not.toHaveBeenCalled()
+  })
+
+  it('ENG-917 — the operator\'s choice paints ONLY the named slides as artwork; the others stay text-only', async () => {
+    const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos', noIllustrations: true }), undefined, {
+      contentAssetModel: 'gpt-image-2.5-flare',
+      photoDesk: true,
+      noPhotoArtwork: { by: 'operator', positions: [3] },
+    })
+    const [cover, second, third, fourth] = context!.input.slides
+    expect(cover.asset).toMatchObject({ assetType: 'real_photo' })
+    expect(third.asset.reasonCodes).toEqual([PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE])
+    for (const slide of [second, fourth]) {
+      expect(slide.asset.reasonCodes).toContain(NO_REAL_PHOTO_TEXT_ONLY)
+      expect(slide.asset.reasonCodes ?? []).not.toContain(PHOTO_DESK_NO_PHOTO_ARTWORK)
+    }
+    expect(context!.noPhotoArtwork).toEqual({ by: 'operator', positions: [3] })
+  })
+
+  it('ENG-917 review round 1 — a repaint of the operator\'s artwork slide runs no photo search, matching or picture for any slide', async () => {
+    const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos', noIllustrations: true }), undefined, {
+      contentAssetModel: 'gpt-image-2.5-flare',
+      photoDesk: true,
+      noPhotoArtwork: { by: 'operator', positions: [3] },
+      repaintOnly: [3],
+    })
+    expect(mocks.runPhotoDeskSearch).not.toHaveBeenCalled()
+    expect(mocks.generateGraphicImage).not.toHaveBeenCalled()
+    const [cover, second, third, fourth] = context!.input.slides
+    expect(third.asset.reasonCodes).toEqual([PHOTO_DESK_NO_PHOTO_ARTWORK, NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE])
+    // The kept slides are the earlier render's: nothing is decided for them here.
+    for (const slide of [cover, second, fourth]) expect(slide.asset.reasonCodes).toEqual(['kept_from_earlier_render'])
+    expect(context!.noPhotoArtwork).toEqual({ by: 'operator', positions: [3] })
+  })
+
+  it('ENG-917 — the override is inert on a deck that did not ask for "no illustrations"', async () => {
+    const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos' }), undefined, {
+      contentAssetModel: 'gpt-image-2.5-flare',
+      photoDesk: true,
+      noPhotoArtwork: { by: 'unattended' },
+    })
+    for (const slide of context!.input.slides) expect(slide.asset.reasonCodes ?? []).not.toContain(NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE)
+    expect(context!.noPhotoArtwork).toBeUndefined()
   })
 
   it('matcher down: a verified photo the desk refuses for a slide is passed over for the next one, and the record shows no false relevance failure (review, 1 Oct)', async () => {
