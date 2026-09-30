@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
 import {
   resolveWorkspaceReference,
   TRANSIENT_ATTACHMENT_BUCKET,
@@ -45,6 +46,13 @@ export async function POST(
 
     const actor = await resolveWorkspaceActor(workspaceId, user.id)
     if (!actor.ok) return workspaceActorErrorResponse(actor)
+    
+    // External Mission Control users are blocked. Regular creators and staff can.
+    {
+      const capabilityDenial = await forbidIfExternal(await createServiceClient(), user.id)
+      if (capabilityDenial) return capabilityDenial
+    }
+    
     const { client } = actor // service client — authorization already done
 
     const body = await request.json().catch(() => ({}))

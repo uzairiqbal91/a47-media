@@ -11,10 +11,11 @@
  */
 
 import { NextRequest, NextResponse, after } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
 import { runWorkspaceAgentTurn } from '@/lib/automation/agent-runner'
 import { notifyAutomationOutcome } from '@/lib/automation/notify'
+import { assertCanGenerate } from '@/lib/workspace/mc-capabilities'
 
 export const maxDuration = 300
 
@@ -36,6 +37,13 @@ export async function POST(
     // and the run stays attributed to the OWNER (never the clicker).
     const auth = await authorizeAutomationById(id, user.id, { requireOnboarded: true })
     if (!auth.ok) return auth.response
+    
+    // External Mission Control users are blocked. Regular creators and staff can.
+    {
+      const capabilityDenial = await assertCanGenerate(await createServiceClient(), user.id)
+      if (capabilityDenial) return capabilityDenial
+    }
+    
     const { client: serviceClient, ownerUserId, workspaceId } = auth
 
     if (!workspaceId) {

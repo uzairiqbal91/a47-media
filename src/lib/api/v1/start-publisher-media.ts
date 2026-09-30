@@ -24,6 +24,7 @@ import {
   startPublisherVoiceInputSchema,
 } from '@/lib/api/v1/publisher-media-start-schemas'
 import { createServiceClient } from '@/lib/supabase/server'
+import { forbidIfLimited } from '@/lib/workspace/mc-capabilities'
 
 type ServiceClient = Awaited<ReturnType<typeof createServiceClient>>
 
@@ -94,6 +95,12 @@ export async function handleV1PublisherMediaStart(
     if (!publisher) {
       log(404)
       return notFoundResponse()
+    }
+
+    // ENG-885: Consumer media generation forbids limited/external users but allows regular creators
+    {
+      const capabilityDenial = await forbidIfLimited(supabase, args.publisherId)
+      if (capabilityDenial) return capabilityDenial
     }
 
     const raw = await req.json().catch(() => null)

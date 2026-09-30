@@ -41,6 +41,7 @@ function voiceVoicesBranch(voiceRow: Record<string, unknown> | null) {
 /** A client whose brand_kits.insert payload is captured, and whose workspace has no kit yet. */
 function actorClient(captured: { insert?: Record<string, unknown> }, voiceRow: Record<string, unknown> | null = { slug: 'ok' }) {
   return {
+    rpc: async () => ({ data: true, error: null }),
     from(table: string) {
       if (table === 'client_workspaces') {
         const b: Record<string, unknown> = {}
@@ -82,6 +83,7 @@ const admittedProviders: string[] = []
 
 function updateClient(captured: { update?: Record<string, unknown> }, voiceRow: Record<string, unknown> | null = { slug: 'ok' }) {
   return {
+    rpc: async () => ({ data: true, error: null }),
     from(table: string) {
       if (table === 'client_workspaces') {
         const b: Record<string, unknown> = {}

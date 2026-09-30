@@ -7,6 +7,7 @@ import { isMissingArticleRequirementsColumn } from '@/lib/content/article-requir
 import { isMissingWritingRuleColumn } from '@/lib/content/writing-rule-flag'
 import { guidelineVerdictAfterBodyChange } from '@/lib/content/guideline-verdict'
 import { onContentEdited } from '@/lib/compliance/gate'
+import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
 
 export const maxDuration = 30
 
@@ -48,6 +49,12 @@ export async function POST(
     data: { user },
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  // External Mission Control users cannot edit. Regular creators and staff can.
+  {
+    const capabilityDenial = await forbidIfExternal(await createServiceClient(), user.id)
+    if (capabilityDenial) return capabilityDenial
+  }
 
   const payload = await req.json().catch(() => ({}))
   const newBody = payload?.body

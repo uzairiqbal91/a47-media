@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
 import type { BrandKitUpdateRequest, BrandColors } from '@/types/brand-kit'
 import { DEFAULT_BRAND_COLORS, MAX_TEMPLATES, MAX_GUIDELINES_LENGTH } from '@/types/brand-kit'
 import {
@@ -88,6 +89,10 @@ export async function POST(
 
     const actor = await resolveWorkspaceActor(workspaceId, user.id)
     if (!actor.ok) return workspaceActorErrorResponse(actor)
+    {
+      const capabilityDenial = await forbidIfExternal(actor.client, user.id)
+      if (capabilityDenial) return capabilityDenial
+    }
     const { client } = actor
     const body: BrandKitUpdateRequest = await request.json()
 

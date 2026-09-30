@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
+import { assertCanGenerate } from '@/lib/workspace/mc-capabilities'
 
 // GET - Fetch single automation
 export async function GET(
@@ -68,6 +69,13 @@ export async function PATCH(
     // Client-scoped: anyone authorized for the automation's workspace (creator OR staff) may edit it.
     const auth = await authorizeAutomationById(id, user.id)
     if (!auth.ok) return auth.response
+    
+    // External Mission Control users are blocked. Regular creators and staff can.
+    {
+      const capabilityDenial = await assertCanGenerate(await createServiceClient(), user.id)
+      if (capabilityDenial) return capabilityDenial
+    }
+    
     const { client } = auth
 
     const body = await request.json()
@@ -197,6 +205,12 @@ export async function DELETE(
     // Client-scoped: anyone authorized for the automation's workspace (creator OR staff) may delete it.
     const auth = await authorizeAutomationById(id, user.id)
     if (!auth.ok) return auth.response
+
+    // External Mission Control users are blocked. Regular creators and staff can.
+    {
+      const capabilityDenial = await assertCanGenerate(await createServiceClient(), user.id)
+      if (capabilityDenial) return capabilityDenial
+    }
 
     const { error } = await auth.client
       .from('automations')

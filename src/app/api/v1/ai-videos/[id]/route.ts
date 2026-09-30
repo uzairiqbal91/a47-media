@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
 import { pollSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { pollWanJob, getDashScopeUserMessage } from '@/lib/ai/dashscope-video-provider'
 import { pollKlingJob } from '@/lib/ai/kling-video-provider'
@@ -10,7 +11,6 @@ import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { deleteVideoFromStorage, type StorageProvider } from '@/lib/storage/upload-video'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
-import { persistProviderVideo, providerVideoStillSaveable } from '@/lib/storage/persist-provider-video'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import { reconcileGenerationFailure } from '@/lib/ai/reconcile-generation-failure'
 import { reconcileSeedance25Completion } from '@/lib/ai/seedance-2-5-reconcile'
@@ -22,23 +22,8 @@ function isStorageProvider(v: unknown): v is StorageProvider {
   return v === 'supabase' || v === 'tos'
 }
 
-/** Copy a finished provider file into Supabase before the temporary link dies. */
-async function saveProviderVideo(
-  serviceClient: Awaited<ReturnType<typeof createServiceClient>>,
-  row: { id: string; reupload_status?: string | null; completed_at?: string | null },
-): Promise<void> {
-  if (row.reupload_status !== 'pending' && row.reupload_status !== 'uploading') return
-  if (!providerVideoStillSaveable(row.completed_at ?? null)) return
-  try {
-    await persistProviderVideo(serviceClient, row.id)
-  } catch (err) {
-    console.error('[ai-videos] provider video save failed', row.id, err instanceof Error ? err.message : err)
-  }
-}
-
-// The poll that sees a finished clip also copies it into Supabase. Staging has no
-// reupload cron, so this request is the copy. The download needs the longer budget.
-export const maxDuration = 120
+// No longer downloading/uploading in poll — just DB writes + external API poll. Keep 30s.
+export const maxDuration = 30
 
 // GET /api/ai-videos/[id] — poll status; marks completed with CDN URL on success
 export async function GET(
@@ -68,24 +53,9 @@ export async function GET(
   // Terminal statuses — return immediately, no external API call needed
   if (['completed', 'failed', 'cancelled'].includes(row.status)) {
     if (row.status === 'completed') {
-      const needsSave = row.reupload_status === 'pending' || row.reupload_status === 'uploading'
-      await saveProviderVideo(serviceClient, row)
-      let playbackRow = row
-      if (needsSave) {
-        const { data: stored } = await serviceClient
-          .from('ai_video_generations')
-          .select('*')
-          .eq('id', row.id)
-          .eq('publisher_id', user.id)
-          .maybeSingle()
-        if (stored) {
-          delete (stored as Record<string, unknown>).account_index
-          playbackRow = stored
-        }
-      }
       const [signed] = await withPortraitReferencePreviews(
         serviceClient,
-        await withStudioVideoPlayback(serviceClient, user, [playbackRow]),
+        await withStudioVideoPlayback(serviceClient, user, [row]),
       )
       return NextResponse.json(signed)
     }
@@ -264,22 +234,13 @@ export async function GET(
           drainPendingJobs(serviceClient).catch(err =>
             console.error('[ai-videos] Background drain failed:', err)
           )
-          // Copy the provider file into Supabase before handing the player a link.
-          // The live-site cron does not run against staging, so this request is the copy.
-          await saveProviderVideo(serviceClient, { id: row.id, reupload_status: 'pending', completed_at: new Date().toISOString() })
-          // Re-fetch the completed row, then swap our file for a one-hour signed link.
+          // Re-fetch the completed row to return fresh data to client
           const { data: completedRow } = await serviceClient
             .from('ai_video_generations')
             .select('*')
             .eq('id', row.id)
             .maybeSingle()
-          const playbackRow = completedRow ?? { ...row, status: 'completed', video_url: completionResult.videoUrl }
-          delete (playbackRow as Record<string, unknown>).account_index
-          const [signed] = await withPortraitReferencePreviews(
-            serviceClient,
-            await withStudioVideoPlayback(serviceClient, user, [playbackRow]),
-          )
-          return NextResponse.json(signed)
+          return NextResponse.json(completedRow ?? { ...row, status: 'completed', video_url: completionResult.videoUrl })
         }
 
         if (completionResult.retryable) {
@@ -336,7 +297,12 @@ export async function DELETE(
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
+  // External Mission Control users cannot delete a video. Regular creators and staff can.
   const serviceClient = await createServiceClient()
+  {
+    const capabilityDenial = await forbidIfExternal(serviceClient, user.id)
+    if (capabilityDenial) return capabilityDenial
+  }
 
   // Fetch row with double ownership guard (serviceClient + .eq publisher_id)
   const { data: row, error } = await serviceClient

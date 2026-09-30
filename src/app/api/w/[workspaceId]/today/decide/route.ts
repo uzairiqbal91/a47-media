@@ -38,7 +38,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
@@ -46,6 +46,7 @@ import {
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import { setItemDecision } from '@/lib/editorial/plan-store'
 import { itemDecisionSchema } from '@/lib/editorial/types'
+import { assertCanGenerate } from '@/lib/workspace/mc-capabilities'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -80,6 +81,13 @@ export async function POST(req: NextRequest, { params }: Params) {
     requireOnboarded: true,
   })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+
+  // External Mission Control users are blocked. Regular creators and staff can.
+  // These decisions affect which content is queued for generation/publication
+  {
+    const capabilityDenial = await assertCanGenerate(await createServiceClient(), user.id)
+    if (capabilityDenial) return capabilityDenial
+  }
 
   const parsed = decideSchema.safeParse(await req.json().catch(() => null))
   if (!parsed.success) {

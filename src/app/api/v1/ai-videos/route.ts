@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { forbidIfLimited } from '@/lib/workspace/mc-capabilities'
 import { classifySeedance25InputTier, seedance2OptionsFromStored, submitSeedanceJob, submitSeedance2Job, withSeedanceRuntimeOptions } from '@/lib/ai/ai-video-providers'
 import { withConstraintTail, foldNegativeIntoPrompt } from '@/lib/ai/seedance-prompt-kit'
 import type { Seedance2Options, Seedance2Reference, Seedance2ReferenceRole } from '@/lib/ai/ai-video-providers'
@@ -210,6 +211,7 @@ export async function POST(req: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
   return runPublisherVideoPost(req, user.id)
 }
 
@@ -659,6 +661,13 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
       const verified = await verifyAutoVideoUploads(serviceClient, publisherId, autoEnvelope.autoInputs.references)
       if (!verified.ok) return autoPlanStale()
     } catch { return autoPlanStale() }
+  }
+
+  // External Mission Control users cannot generate. After storage checks so a stale
+  // upload is refused before the allowlist lookup, and before any credit charge.
+  {
+    const capabilityDenial = await forbidIfLimited(serviceClient, publisherId)
+    if (capabilityDenial) return capabilityDenial
   }
 
   // Clean up stale jobs

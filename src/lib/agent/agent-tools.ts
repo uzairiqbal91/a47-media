@@ -17,6 +17,7 @@ import {
   resolveWorkspaceActor,
   type WorkspaceActorSession,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { canUserGenerate } from '@/lib/workspace/mc-capabilities'
 import { assertToolEnabled, ToolNotEnabledError } from './tool-policy'
 import { getAgentToolRegistration } from './tool-registry'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
@@ -1859,6 +1860,14 @@ async function executeGenerateFullPipeline(
   conversationId?: string | null,
   context?: AgentToolContext
 ): Promise<ToolExecutionResult> {
+  const canGenerate = await canUserGenerate(serviceClient, userId)
+  if (!canGenerate) {
+    return {
+      success: false,
+      error: 'Content generation is not available for your account. External users can view, approve, and publish existing content.',
+    }
+  }
+
   // #369: free-form format. The agent infers a MODALITY (which machinery runs)
   // and describes the exact format the operator asked for. We no longer match
   // a free string against 22 fixed specs (which collapsed every text request to
@@ -2531,6 +2540,14 @@ async function executeEditCarouselImage(
   args: Record<string, unknown>,
   scoped: WorkspaceActorSession,
 ): Promise<ToolExecutionResult> {
+  const canGenerate = await canUserGenerate(scoped.client, scoped.actorUserId)
+  if (!canGenerate) {
+    return {
+      success: false,
+      error: 'Content editing is not available for your account. External users can view, approve, and publish existing content.',
+    }
+  }
+
   const contentOutputId = String(args.content_output_id ?? '')
   const sourceVariantId = String(args.variant_id ?? '')
   const slideNumber = Number(args.slide_number)
@@ -2572,6 +2589,14 @@ async function executeDecomposeCarouselImage(
   args: Record<string, unknown>,
   scoped: WorkspaceActorSession,
 ): Promise<ToolExecutionResult> {
+  const canGenerate = await canUserGenerate(scoped.client, scoped.actorUserId)
+  if (!canGenerate) {
+    return {
+      success: false,
+      error: 'Content decomposition is not available for your account. External users can view, approve, and publish existing content.',
+    }
+  }
+
   const contentOutputId = String(args.content_output_id ?? '')
   const sourceVariantId = String(args.variant_id ?? '')
   const slideNumber = Number(args.slide_number)
@@ -3133,6 +3158,14 @@ async function executeReorderVideoScenes(
   args: Record<string, unknown>,
   scoped: WorkspaceActorSession
 ): Promise<ToolExecutionResult> {
+  const canGenerate = await canUserGenerate(scoped.client, scoped.actorUserId)
+  if (!canGenerate) {
+    return {
+      success: false,
+      error: 'Video editing is not available for your account. External users can view, approve, and publish existing content.',
+    }
+  }
+
   const assemblyId = String(args.assemblyId)
   const expectedVersion = Number(args.expectedVersion)
   const orderedSceneIds = args.orderedSceneIds as string[]
@@ -3156,6 +3189,14 @@ async function executeRenderVideo(
   scoped: WorkspaceActorSession,
   serviceClient: SupabaseClient
 ): Promise<ToolExecutionResult> {
+  const canGenerate = await canUserGenerate(scoped.client, scoped.actorUserId)
+  if (!canGenerate) {
+    return {
+      success: false,
+      error: 'Video rendering is not available for your account. External users can view, approve, and publish existing content.',
+    }
+  }
+
   const contentOutputId = String(args.content_output_id)
 
   const { data: contentOutput } = await scoped.client
@@ -3235,6 +3276,14 @@ async function executeResolvePartialVideo(
   serviceClient: SupabaseClient,
   context?: AgentToolContext
 ): Promise<ToolExecutionResult> {
+  const canGenerate = await canUserGenerate(scoped.client, scoped.actorUserId)
+  if (!canGenerate) {
+    return {
+      success: false,
+      error: 'Video resolution is not available for your account. External users can view, approve, and publish existing content.',
+    }
+  }
+
   const contentOutputId = String(args.content_output_id || '')
   const action = String(args.action || '')
   if (!contentOutputId) return { success: false, error: 'content_output_id is required' }
@@ -3626,6 +3675,14 @@ async function executeGenerateVideo(
   conversationId?: string | null,
   context?: AgentToolContext
 ): Promise<ToolExecutionResult> {
+  const canGenerate = await canUserGenerate(serviceClient, userId)
+  if (!canGenerate) {
+    return {
+      success: false,
+      error: 'Content generation is not available for your account. External users can view, approve, and publish existing content.',
+    }
+  }
+
   const workspaceId = scoped.workspaceId
   const prompt = args.prompt != null ? String(args.prompt).trim() : ''
   if (!prompt) return { success: false, error: 'prompt is required' }

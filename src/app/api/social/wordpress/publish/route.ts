@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
 import { getWordPressCredentials } from '@/lib/social/wordpress/wordpress-connection-store'
 import { publishToWordPress, type WordPressFeaturedImage } from '@/lib/social/wordpress/wordpress-client'
 import { extractWordPressContent, extractWordPressImageUrl } from '@/lib/social/wordpress/wordpress-content'
@@ -358,6 +359,11 @@ export async function executeWordPressPublish(
     // thumbnail. Non-fatal — a missing or failed image still publishes the text.
     const imageUrl = extractWordPressImageUrl(details)
     const featuredImage = imageUrl ? await fetchFeaturedImage(imageUrl, wpContent.title) : null
+
+    {
+      const capabilityDenial = await forbidIfExternal(service, actorUserId)
+      if (capabilityDenial) return capabilityDenial
+    }
 
     try {
       const result = await publishToWordPress({

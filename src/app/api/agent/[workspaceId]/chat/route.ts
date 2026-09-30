@@ -9,12 +9,13 @@ import {
   type ChatAttachmentRef,
 } from '@/lib/agent/chat-attachments'
 import { createDurableUIStreamResponse } from '@/lib/agent/durable/ui-stream-response'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveChatAttachmentReference } from '@/lib/workspace/workspace-references'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { assertCanGenerate } from '@/lib/workspace/mc-capabilities'
 
 export const maxDuration = 300
 export const dynamic = 'force-dynamic'
@@ -109,6 +110,12 @@ export async function POST(
     requireOnboarded: true,
   })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+
+  // External Mission Control users cannot chat. Regular creators and staff can.
+  {
+    const capabilityDenial = await assertCanGenerate(await createServiceClient(), user.id)
+    if (capabilityDenial) return capabilityDenial
+  }
 
   let parsed
   try {

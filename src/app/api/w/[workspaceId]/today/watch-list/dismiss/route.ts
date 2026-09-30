@@ -29,6 +29,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
 import { dismissStory } from '@/lib/editorial/watched-story-dismissals'
 
 /**
@@ -59,6 +60,10 @@ export async function POST(req: NextRequest, { params }: Params) {
 
   const actor = await resolveWorkspaceActor(workspaceId, user.id)
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+  {
+    const capabilityDenial = await forbidIfExternal(actor.client, user.id)
+    if (capabilityDenial) return capabilityDenial
+  }
 
   const limit = checkRateLimit(`watch-list-dismiss:${user.id}`, DISMISS_MAX_PER_WINDOW, DISMISS_WINDOW_MS)
   if (!limit.allowed) {

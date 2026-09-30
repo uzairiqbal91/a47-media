@@ -38,6 +38,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
 import { loadRoutineSetupContext, saveRoutineSetup } from '@/lib/editorial/routine-setup'
 import { PRIMARY_BEATS_MAX } from '@/lib/editorial/primary-beats'
 import {
@@ -212,6 +213,10 @@ export async function PUT(req: NextRequest, { params }: Params) {
     requireOnboarded: true,
   })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+  {
+    const capabilityDenial = await forbidIfExternal(actor.client, user.id)
+    if (capabilityDenial) return capabilityDenial
+  }
 
   const parsed = bodySchema.safeParse(await req.json().catch(() => null))
   if (!parsed.success) {

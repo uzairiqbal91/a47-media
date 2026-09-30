@@ -51,6 +51,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import { getRoutineForWorkspace, setRoutineStatus } from '@/lib/editorial/routine-store'
 import {
@@ -90,6 +91,10 @@ export async function POST(req: NextRequest, { params }: Params) {
     requireOnboarded: true,
   })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+  {
+    const capabilityDenial = await forbidIfExternal(actor.client, user.id)
+    if (capabilityDenial) return capabilityDenial
+  }
 
   const parsed = pauseSchema.safeParse(await req.json().catch(() => null))
   if (!parsed.success) return NextResponse.json({ error: 'Malformed request.' }, { status: 400 })

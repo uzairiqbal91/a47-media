@@ -11,8 +11,9 @@
  * generation as an ad-hoc reference. It expires via the `chat-attachments-cleanup` cron.
  */
 
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
 import {
   TRANSIENT_ATTACHMENT_BUCKET,
   transientAttachmentPath,
@@ -40,6 +41,11 @@ export async function uploadChatAttachment(
       data: { user },
     } = await supabase.auth.getUser()
     if (!user) return { ok: false, error: 'Unauthorized' }
+
+    {
+      const capabilityDenial = await forbidIfExternal(await createServiceClient(), user.id)
+      if (capabilityDenial) return { ok: false, error: 'This operation is not available for limited access users' }
+    }
 
     // Same gate as the chat route (O6 folded): a still-onboarding workspace is not driven, and
     // its storage is not a free CDN. Runs BEFORE any write, as every workspace surface does.

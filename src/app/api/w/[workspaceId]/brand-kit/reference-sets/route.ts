@@ -5,6 +5,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
 import {
   createReferenceSet,
   defaultUploadSetName,
@@ -50,6 +51,7 @@ type Actor = { client: SupabaseClient; workspaceId: string }
 
 async function authorise(
   params: Promise<{ workspaceId: string }>,
+  write = false,
 ): Promise<{ ok: true; actor: Actor } | { ok: false; response: Response }> {
   const { workspaceId } = await params
   const supabase = await createClient()
@@ -59,6 +61,10 @@ async function authorise(
   if (!user) return { ok: false, response: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
   const actor = await resolveWorkspaceActor(workspaceId, user.id)
   if (!actor.ok) return { ok: false, response: workspaceActorErrorResponse(actor) }
+  if (write) {
+    const capabilityDenial = await forbidIfExternal(actor.client, user.id)
+    if (capabilityDenial) return { ok: false, response: capabilityDenial }
+  }
   return { ok: true, actor: { client: actor.client, workspaceId } }
 }
 
@@ -97,7 +103,7 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ workspaceId: string }> },
 ) {
-  const auth = await authorise(params)
+  const auth = await authorise(params, true)
   if (!auth.ok) return auth.response
   const { client, workspaceId } = auth.actor
   const body = (await request.json().catch(() => ({}))) as Record<string, unknown>
@@ -162,7 +168,7 @@ export async function PATCH(
   request: NextRequest,
   { params }: { params: Promise<{ workspaceId: string }> },
 ) {
-  const auth = await authorise(params)
+  const auth = await authorise(params, true)
   if (!auth.ok) return auth.response
   const { client, workspaceId } = auth.actor
   const body = (await request.json().catch(() => ({}))) as Record<string, unknown>
@@ -233,7 +239,7 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ workspaceId: string }> },
 ) {
-  const auth = await authorise(params)
+  const auth = await authorise(params, true)
   if (!auth.ok) return auth.response
   const body = (await request.json().catch(() => ({}))) as Record<string, unknown>
   if (!isUuid(body.set_id)) return NextResponse.json({ error: 'set_id is required' }, { status: 400 })

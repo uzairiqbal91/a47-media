@@ -1,7 +1,11 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
+  assertCanGenerate,
   assertCanReview,
   canReviewWorkspace,
+  canUserGenerate,
+  forbidIfExternal,
+  forbidIfLimited,
   getMcCapabilities,
   type McCapabilities,
 } from '@/lib/workspace/mc-capabilities'
@@ -86,7 +90,39 @@ describe('assertCanReview', () => {
       email: 'client@example.com',
       allowlisted: [{ workspace_id: OWN }],
     })
-    await expect(assertCanReview(client as never, USER, OWN)).resolves.toBeUndefined()
-    await expect(assertCanReview(client as never, USER, OTHER)).rejects.toBeInstanceOf(Response)
+    await expect(assertCanReview(client as never, USER, OWN)).resolves.toBeNull()
+    const denied = await assertCanReview(client as never, USER, OTHER)
+    expect(denied).toBeInstanceOf(Response)
+    expect(denied?.status).toBe(403)
+  })
+})
+
+describe('generation and setup gates', () => {
+  const gates = [assertCanGenerate, forbidIfExternal, forbidIfLimited] as const
+
+  it('blocks an allowlisted non-staff user and allows staff and regular creators', async () => {
+    const external = makeClient({
+      isStaff: false,
+      email: 'client@example.com',
+      allowlisted: [{ workspace_id: OWN }],
+    })
+    const regular = makeClient({
+      isStaff: false,
+      email: 'creator@example.com',
+      allowlisted: [],
+    })
+    const staff = makeClient({ isStaff: true, email: 'staff@a47.ae' })
+
+    await expect(canUserGenerate(external as never, USER)).resolves.toBe(false)
+    await expect(canUserGenerate(regular as never, USER)).resolves.toBe(true)
+    await expect(canUserGenerate(staff as never, USER)).resolves.toBe(true)
+
+    for (const gate of gates) {
+      const denied = await gate(external as never, USER)
+      expect(denied).toBeInstanceOf(Response)
+      expect(denied?.status).toBe(403)
+      await expect(gate(regular as never, USER)).resolves.toBeNull()
+      await expect(gate(staff as never, USER)).resolves.toBeNull()
+    }
   })
 })

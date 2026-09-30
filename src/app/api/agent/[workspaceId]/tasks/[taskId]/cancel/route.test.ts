@@ -8,6 +8,12 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/supabase/server', () => ({
   createClient: vi.fn(async () => ({ auth: { getUser: mocks.getUser } })),
+  createServiceClient: vi.fn(async () => ({
+    rpc: vi.fn(async (name: string) => {
+      if (name === 'is_staff') return { data: true, error: null }
+      return { data: [], error: null }
+    }),
+  })),
 }))
 vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
   resolveWorkspaceActor: mocks.resolveWorkspaceActor,

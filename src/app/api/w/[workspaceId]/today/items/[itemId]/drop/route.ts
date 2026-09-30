@@ -42,6 +42,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import { recordEvent, transitionItemExecution } from '@/lib/editorial/plan-store'
 import { withdrawApprovalFromPlan } from '@/lib/editorial/sweep/approve-from-plan'
@@ -91,6 +92,10 @@ export async function POST(_req: NextRequest, { params }: Params) {
     requireOnboarded: true,
   })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+  {
+    const capabilityDenial = await forbidIfExternal(actor.client, user.id)
+    if (capabilityDenial) return capabilityDenial
+  }
 
   const limit = checkRateLimit(`today-drop:${user.id}`, DROP_MAX_PER_WINDOW, DROP_WINDOW_MS)
   if (!limit.allowed) {

@@ -53,6 +53,7 @@ import {
 import { isOwnAiImageReferenceUrl } from '@/lib/ai/upload-url-guard'
 import { previewPngBuffer } from '@/lib/ops/preview-media-fixtures'
 import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
+import { forbidIfLimited } from '@/lib/workspace/mc-capabilities'
 
 const AutoImagePlanSchema = z.object({
   version: z.literal(1),
@@ -119,6 +120,13 @@ export async function POST(request: NextRequest) {
   if (authError || !user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
+  
+  // ENG-885: Consumer media generation forbids external users only (staff + regular creators allowed)
+  {
+    const capabilityDenial = await forbidIfLimited(await createServiceClient(), user.id)
+    if (capabilityDenial) return capabilityDenial
+  }
+  
   return runPublisherImagePost(request, user.id)
 }
 

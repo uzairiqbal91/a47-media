@@ -3,6 +3,7 @@ import { after } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import type { SocialPlatform } from '@/lib/social/post-helpers'
 import { workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
 import { preparePublish, submitPublish } from '@/lib/social/publish-headless'
 
 export const maxDuration = 120
@@ -44,6 +45,10 @@ export async function POST(req: NextRequest) {
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+    {
+      const capabilityDenial = await forbidIfExternal(await createServiceClient(), user.id)
+      if (capabilityDenial) return capabilityDenial
     }
 
     const body = await req.json()

@@ -15,6 +15,7 @@ import {
 } from '@/lib/power-studio/prompt-models'
 import { extractSuggestedPrompt } from '@/lib/power-studio/prompt-chat'
 import { promptChatTurnContent, readPromptChatMedia } from '@/lib/power-studio/prompt-chat-media'
+import { forbidIfLimited } from '@/lib/workspace/mc-capabilities'
 
 export const maxDuration = 90
 
@@ -148,6 +149,12 @@ export async function POST(req: NextRequest) {
   const { modelId, messages, currentPrompt, targetKind, targetModelId, references } = parsed.data
   if (!isPromptChatModelId(modelId)) {
     return NextResponse.json({ error: 'Unsupported chat model' }, { status: 400 })
+  }
+
+  // External Mission Control users cannot generate. Regular creators and staff can.
+  {
+    const capabilityDenial = await forbidIfLimited(await createServiceClient(), user.id)
+    if (capabilityDenial) return capabilityDenial
   }
 
   const creditCost = creditsForPromptChatModel(modelId)

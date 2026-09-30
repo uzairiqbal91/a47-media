@@ -1,11 +1,12 @@
 import { z } from 'zod'
 
 import { cancelAgentTask } from '@/lib/agent/durable/cancellation'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { assertCanGenerate } from '@/lib/workspace/mc-capabilities'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -44,6 +45,12 @@ export async function POST(
     requireOnboarded: true,
   })
   if (!actor.ok) return workspaceActorErrorResponse(actor)
+
+  // External Mission Control users are blocked. Regular creators and staff can.
+  {
+    const capabilityDenial = await assertCanGenerate(await createServiceClient(), user.id)
+    if (capabilityDenial) return capabilityDenial
+  }
 
   try {
     const result = await cancelAgentTask({

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import {
   calculateSeedance25ReservationCredits,
@@ -24,6 +25,12 @@ export async function POST(
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  // External Mission Control users are blocked. Regular creators and staff can.
+  {
+    const capabilityDenial = await forbidIfExternal(await createServiceClient(), user.id)
+    if (capabilityDenial) return capabilityDenial
+  }
 
   const serviceClient = await createServiceClient()
   const { data: parent } = await serviceClient

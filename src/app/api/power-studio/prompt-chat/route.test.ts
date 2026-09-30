@@ -227,6 +227,7 @@ describe('/api/power-studio/prompt-chat', () => {
     mocks.getUser.mockResolvedValue({ data: { user: { id: 'pub-1' } } })
     mocks.callOpenRouterWithMessages.mockRejectedValue(new Error('timeout'))
     mocks.rpc
+      .mockResolvedValueOnce({ data: true, error: null })
       .mockResolvedValueOnce({ data: 10, error: null })
       .mockResolvedValueOnce({ data: 11, error: null })
     const res = await POST(
@@ -236,6 +237,7 @@ describe('/api/power-studio/prompt-chat', () => {
       }),
     )
     expect(res.status).toBe(500)
-    expect(mocks.rpc).toHaveBeenNthCalledWith(2, 'refund_credits', expect.objectContaining({ p_amount: 1 }))
+    expect(mocks.rpc).toHaveBeenNthCalledWith(1, 'is_staff', { uid: 'pub-1' })
+    expect(mocks.rpc).toHaveBeenNthCalledWith(3, 'refund_credits', expect.objectContaining({ p_amount: 1 }))
   })
 })

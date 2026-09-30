@@ -7,6 +7,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { IMAGE_SIGNED_TTL_SECONDS, studioSignedResponseUrl } from '@/lib/storage/studio-signed-playback'
+import { forbidIfLimited } from '@/lib/workspace/mc-capabilities'
 
 import {
   SEEDREAM_MODEL,
@@ -64,6 +65,12 @@ export async function POST(request: NextRequest) {
 
     if (authError || !user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
+    // ENG-885: Consumer media generation forbids external users only (staff + regular creators allowed)
+    {
+      const capabilityDenial = await forbidIfLimited(await createServiceClient(), user.id)
+      if (capabilityDenial) return capabilityDenial
     }
 
     // 2. Validate API key

@@ -3,6 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { callOpenRouter } from '@/lib/ai'
 import { factDiff } from '@/lib/content/fact-diff'
+import { forbidIfExternal } from '@/lib/workspace/mc-capabilities'
 
 export const maxDuration = 60
 
@@ -89,6 +90,12 @@ export async function POST(
     data: { user },
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  // External Mission Control users are blocked. Regular creators and staff can.
+  {
+    const capabilityDenial = await forbidIfExternal(await createServiceClient(), user.id)
+    if (capabilityDenial) return capabilityDenial
+  }
 
   const payload = await req.json().catch(() => ({}))
   const selectionText = payload?.selectionText

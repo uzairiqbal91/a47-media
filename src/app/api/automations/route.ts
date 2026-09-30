@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { assertCanGenerate } from '@/lib/workspace/mc-capabilities'
 import type { SelectionCriteria } from '@/types/database'
 
 /**
@@ -143,6 +144,13 @@ export async function POST(request: NextRequest) {
     // O6 hard gate folded into the resolve (#361): no automations for a client still onboarding.
     const actor = await resolveWorkspaceActor(body.client_workspace_id, user.id, undefined, { requireOnboarded: true })
     if (!actor.ok) return workspaceActorErrorResponse(actor)
+    
+    // External Mission Control users are blocked. Regular creators and staff can.
+    {
+      const capabilityDenial = await assertCanGenerate(await createServiceClient(), user.id)
+      if (capabilityDenial) return capabilityDenial
+    }
+    
     const clientWorkspaceId = actor.workspaceId
 
     // Per-CLIENT quota — agent-driven automations belong to a workspace (R12), so the budget is

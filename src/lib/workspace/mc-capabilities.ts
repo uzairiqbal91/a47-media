@@ -13,6 +13,7 @@
  * `via === 'allowlist'` checks. The capability model checks `is_staff` directly to prevent this.
  */
 
+import { NextResponse } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 export type McCapabilityKind = 'staff' | 'external' | 'none'
@@ -50,21 +51,38 @@ export async function getMcCapabilities(
   client: SupabaseClient,
   userId: string,
 ): Promise<McCapabilities> {
-  // Check if user is staff
-  const { data: isStaff, error: staffError } = await client.rpc('is_staff', { uid: userId })
+  // Allowlist RPCs are service_role-only. A client that cannot call them cannot
+  // tell an external user from a regular creator, so callers must pass a service client.
+  if (!client || typeof client.rpc !== 'function') {
+    console.error('[getMcCapabilities] service client required', { userId })
+    return { kind: 'none', workspaceIds: [] }
+  }
+
+  const staffResult = await client.rpc('is_staff', { uid: userId })
+  if (!staffResult || typeof staffResult !== 'object') {
+    console.error('[getMcCapabilities] staff check failed', { userId, error: 'empty rpc result' })
+    return { kind: 'none', workspaceIds: [] }
+  }
+  const { data: isStaff, error: staffError } = staffResult as { data: unknown; error: unknown }
   
   if (staffError) {
     console.error('[getMcCapabilities] staff check failed', { userId, error: staffError })
     return { kind: 'none', workspaceIds: [] }
   }
 
-  if (isStaff) {
+  if (isStaff === true) {
     return { kind: 'staff', workspaceIds: [] }
   }
 
   // Not staff - check for allowlist entries.
+  // Call as a method so `this` stays bound. A detached getUserById throws before the allowlist RPC.
   // admin.getUserById returns { data: { user: User } } — unwrap data.user (same as lookupActorEmail).
-  const { data: userData, error: userError } = await client.auth.admin.getUserById(userId)
+  const adminAuth = client.auth?.admin
+  if (!adminAuth || typeof adminAuth.getUserById !== 'function') {
+    console.error('[getMcCapabilities] service client required for allowlist lookup', { userId })
+    return { kind: 'none', workspaceIds: [] }
+  }
+  const { data: userData, error: userError } = await adminAuth.getUserById(userId)
   const emailRaw = typeof userData?.user?.email === 'string' ? userData.user.email.trim() : ''
   const email = emailRaw.toLowerCase()
 
@@ -108,81 +126,50 @@ export function canReviewWorkspace(capabilities: McCapabilities, workspaceId: st
 /**
  * Approve/reject only — not generate, publish, brand, or setup.
  * Staff: any workspace. External: allowlisted workspace only.
+ * Returns a 403 for the route to return. Does not throw.
  */
 export async function assertCanReview(
   client: SupabaseClient,
   userId: string,
   workspaceId: string,
-): Promise<void> {
+): Promise<NextResponse | null> {
   const capabilities = await getMcCapabilities(client, userId)
-  if (canReviewWorkspace(capabilities, workspaceId)) return
-  throw new Response(
-    JSON.stringify({
-      error: 'Forbidden',
-      message: 'You can only approve or reject work on your own workspace',
-    }),
-    {
-      status: 403,
-      headers: { 'Content-Type': 'application/json' },
-    },
-  )
+  if (canReviewWorkspace(capabilities, workspaceId)) return null
+  return forbiddenResponse('You can only approve or reject work on your own workspace')
+}
+
+function forbiddenResponse(message: string): NextResponse {
+  return NextResponse.json({ error: 'Forbidden', message }, { status: 403 })
 }
 
 /**
- * Check if a user can generate content (staff-only capability).
+ * Staff and regular dashboard creators can generate. Allowlisted non-staff (external) cannot.
  *
  * @param client - Service-role Supabase client. Allowlist RPCs are not granted to anon or authenticated.
  * @param userId - User ID to check
- * @returns true if user is staff, false otherwise
- *
- * @example
- * ```ts
- * const canGenerate = await canUserGenerate(supabase, user.id)
- * if (!canGenerate) {
- *   return new Response('Forbidden', { status: 403 })
- * }
- * ```
  */
 export async function canUserGenerate(
   client: SupabaseClient,
   userId: string,
 ): Promise<boolean> {
   const capabilities = await getMcCapabilities(client, userId)
-  return capabilities.kind === 'staff'
+  return capabilities.kind !== 'external'
 }
 
 /**
- * Assert that a user can generate content. Throws with 403 response if not.
- *
- * Use this helper in all generate endpoints to enforce consistent capability checks.
+ * Block allowlisted external users from generation. Regular creators and staff pass.
+ * Returns a 403 for the route to return. Does not throw.
  *
  * @param client - Service-role Supabase client. Allowlist RPCs are not granted to anon or authenticated.
  * @param userId - User ID to check
- * @throws Response with 403 status if user cannot generate
- *
- * @example
- * ```ts
- * await assertCanGenerate(supabase, user.id)
- * // Continue with generate logic...
- * ```
  */
 export async function assertCanGenerate(
   client: SupabaseClient,
   userId: string,
-): Promise<void> {
+): Promise<NextResponse | null> {
   const canGenerate = await canUserGenerate(client, userId)
-  if (!canGenerate) {
-    throw new Response(
-      JSON.stringify({ 
-        error: 'Forbidden',
-        message: 'Content generation is not available for your account'
-      }),
-      { 
-        status: 403,
-        headers: { 'Content-Type': 'application/json' }
-      }
-    )
-  }
+  if (canGenerate) return null
+  return forbiddenResponse('Content generation is not available for limited access users')
 }
 
 /**
@@ -201,37 +188,20 @@ export async function canAccessMissionControl(
 }
 
 /**
- * Assert that a user is staff (not external). Throws with 403 response if external or no access.
- *
- * Use this for staff-only operations like OAuth connects, workspace/feed CRUD, brand/config changes.
+ * Block allowlisted external users. Regular dashboard creators (kind `none`) and staff pass.
+ * External means allowlisted and not staff — not every non-staff account.
+ * Returns a 403 for the route to return. Does not throw.
  *
  * @param client - Service-role Supabase client. Allowlist RPCs are not granted to anon or authenticated.
  * @param userId - User ID to check
- * @throws Response with 403 status if user is not staff
- *
- * @example
- * ```ts
- * await forbidIfExternal(supabase, user.id)
- * // Continue with staff-only operation...
- * ```
  */
 export async function forbidIfExternal(
   client: SupabaseClient,
   userId: string,
-): Promise<void> {
+): Promise<NextResponse | null> {
   const capabilities = await getMcCapabilities(client, userId)
-  if (capabilities.kind !== 'staff') {
-    throw new Response(
-      JSON.stringify({ 
-        error: 'Forbidden',
-        message: 'This operation is only available to staff users'
-      }),
-      { 
-        status: 403,
-        headers: { 'Content-Type': 'application/json' }
-      }
-    )
-  }
+  if (capabilities.kind !== 'external') return null
+  return forbiddenResponse('This operation is not available for limited access users')
 }
 
 /**
@@ -246,29 +216,13 @@ export async function forbidIfExternal(
  *
  * @param client - Service-role Supabase client. Allowlist RPCs are not granted to anon or authenticated.
  * @param userId - User ID to check
- * @throws Response with 403 status if user is limited/external
- *
- * @example
- * ```ts
- * await forbidIfLimited(supabase, user.id)
- * // Continue with consumer generation...
- * ```
+ * @returns 403 when the user is external, otherwise null. Does not throw.
  */
 export async function forbidIfLimited(
   client: SupabaseClient,
   userId: string,
-): Promise<void> {
+): Promise<NextResponse | null> {
   const capabilities = await getMcCapabilities(client, userId)
-  if (capabilities.kind === 'external') {
-    throw new Response(
-      JSON.stringify({ 
-        error: 'Forbidden',
-        message: 'Content generation is not available for limited access users'
-      }),
-      { 
-        status: 403,
-        headers: { 'Content-Type': 'application/json' }
-      }
-    )
-  }
+  if (capabilities.kind !== 'external') return null
+  return forbiddenResponse('Content generation is not available for limited access users')
 }

@@ -5,6 +5,7 @@ import { createApprovalStore } from '@/lib/agent/durable/approval-store'
 import { resumeApprovalAfterDecision } from '@/lib/agent/durable/waits'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { assertCanReview } from '@/lib/workspace/mc-capabilities'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -31,6 +32,12 @@ export async function POST(
   const service = await createServiceClient()
   const actor = await resolveWorkspaceActor(workspaceId, user.id, service, { requireOnboarded: true })
   if (!actor.ok) return Response.json({ error: 'Workspace not found or access denied' }, { status: 404 })
+  {
+    const capabilityDenial = await assertCanReview(service, user.id, workspaceId)
+    if (capabilityDenial) return capabilityDenial
+  }
+
+  // ENG-885: Approve/reject is open on the external user's own (allowlisted) workspace only.
 
   const { data: approval, error } = await service
     .from('agent_approval_requests')

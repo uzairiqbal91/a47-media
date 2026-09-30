@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { forbidIfLimited } from '@/lib/workspace/mc-capabilities'
 import { resolvePersonalBrandKit, getOrCreatePersonalBrandKitId } from '@/lib/brand/personal-brand-kit'
 import type { BrandColors } from '@/types/brand-kit'
 import { DEFAULT_BRAND_COLORS } from '@/types/brand-kit'
@@ -29,6 +30,10 @@ export async function POST(req: Request) {
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+    {
+      const capabilityDenial = await forbidIfLimited(await createServiceClient(), user.id)
+      if (capabilityDenial) return capabilityDenial
     }
 
     const body = await req.json().catch(() => ({}))

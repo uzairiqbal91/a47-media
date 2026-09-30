@@ -14,6 +14,7 @@ import type { VoiceConfig } from '@/lib/ai/tts-provider'
 import { synthesizeAudio } from '@/lib/audio/synthesize-audio'
 import { filterFieldsAtSeam } from '@/lib/content/slop/seam'
 import { SLOP_FILTER_MARKER_KEY, SLOP_RECORD_KEY } from '@/lib/content/slop/record'
+import { forbidIfLimited } from '@/lib/workspace/mc-capabilities'
 
 const STUCK_EPISODE_THRESHOLD_MS = 15 * 60 * 1000 // 15 minutes
 const MAX_TOPIC_LENGTH = 500
@@ -74,6 +75,12 @@ export async function POST(request: NextRequest) {
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
+    // ENG-885: Consumer media generation forbids external users only (staff + regular creators allowed)
+    {
+      const capabilityDenial = await forbidIfLimited(await createServiceClient(), user.id)
+      if (capabilityDenial) return capabilityDenial
     }
 
     const serviceClient = await createServiceClient()

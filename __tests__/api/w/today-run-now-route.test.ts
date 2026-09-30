@@ -9,7 +9,21 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn() }))
+vi.mock('@/lib/supabase/server', () => ({
+  createClient: vi.fn(),
+  createServiceClient: vi.fn(async () => ({
+    rpc: async (name: string) => {
+      if (name === 'is_staff') return { data: false, error: null }
+      if (name === 'get_allowlisted_workspaces') return { data: [], error: null }
+      return { data: null, error: null }
+    },
+    auth: {
+      admin: {
+        getUserById: async () => ({ data: { user: { email: 'owner@example.com' } }, error: null }),
+      },
+    },
+  })),
+}))
 vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
   // ENG-614 — "is this person staff" is the RPC, not `via`; a non-staff owner by default.
   isStaffActor: vi.fn(async () => false),

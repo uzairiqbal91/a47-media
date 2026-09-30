@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse, after } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { assertCanReview } from '@/lib/workspace/mc-capabilities'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { recordRejectionLearning } from '@/lib/learning/record-rejection'
 import {
@@ -68,6 +69,10 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   if (contentOutput.client_workspace_id) {
     const actor = await resolveWorkspaceActor(contentOutput.client_workspace_id, user.id)
     if (!actor.ok) return workspaceActorErrorResponse(actor)
+    {
+      const capabilityDenial = await assertCanReview(serviceClient, user.id, contentOutput.client_workspace_id)
+      if (capabilityDenial) return capabilityDenial
+    }
 
     // Regulated content must NOT be decided via this legacy review_status path — that would be a
     // shadow approval with no separation-of-duties, on a different column than the compliance gate

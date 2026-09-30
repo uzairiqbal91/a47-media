@@ -330,6 +330,7 @@ describe('a body edit clears the flag (R16, KTD9, AE8)', () => {
     const updates: Array<Record<string, unknown>> = []
     let attempt = 0
     const service = {
+      rpc: async () => ({ data: true, error: null }),
       from(table: string) {
         if (table !== 'content_outputs') throw new Error(`unexpected table ${table}`)
         const builder: Record<string, unknown> = {}

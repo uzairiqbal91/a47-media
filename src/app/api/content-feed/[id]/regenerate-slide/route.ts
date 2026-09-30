@@ -4,6 +4,7 @@ import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/worksp
 import { renderHtmlCarouselForRun } from '@/lib/content/render-html-carousel'
 import { recordCarouselRenderEvent } from '@/lib/content/carousel-render-events'
 import { refreshLessonCheckAfterRender } from '@/lib/learning/lesson-check'
+import { assertCanGenerate } from '@/lib/workspace/mc-capabilities'
 
 export const maxDuration = 300
 
@@ -46,6 +47,11 @@ export async function POST(
   if (co.client_workspace_id) {
     const actor = await resolveWorkspaceActor(co.client_workspace_id as string, user.id)
     if (!actor.ok) return workspaceActorErrorResponse(actor)
+    // External Mission Control users cannot regenerate. Regular creators and staff can.
+    {
+      const capabilityDenial = await assertCanGenerate(service, user.id)
+      if (capabilityDenial) return capabilityDenial
+    }
   } else {
     return NextResponse.json({ error: 'Regenerate is only available for workspace content' }, { status: 403 })
   }

@@ -15,6 +15,8 @@ export interface AuthorizedAutomation {
   ownerUserId: string
   /** The automation's client workspace, or null for a legacy row. */
   workspaceId: string | null
+  /** How the actor was authorized: 'owner' | 'staff' | 'allowlist'. ENG-885. */
+  via: 'owner' | 'staff' | 'allowlist' | null
 }
 
 export type AuthorizeAutomationResult =
@@ -63,7 +65,7 @@ export async function authorizeAutomationById(
   if (workspaceId) {
     const actor = await resolveWorkspaceActor(workspaceId, userId, service, opts)
     if (!actor.ok) return { ok: false, response: workspaceActorErrorResponse(actor) }
-    return { ok: true, client: actor.client, ownerUserId, workspaceId }
+    return { ok: true, client: actor.client, ownerUserId, workspaceId, via: actor.via }
   }
 
   // Legacy row with no workspace — creator-only (same 404 body so ids stay unenumerable).
@@ -73,5 +75,5 @@ export async function authorizeAutomationById(
       response: NextResponse.json({ error: 'Automation not found' }, { status: 404 }),
     }
   }
-  return { ok: true, client: service, ownerUserId, workspaceId: null }
+  return { ok: true, client: service, ownerUserId, workspaceId: null, via: null }
 }
