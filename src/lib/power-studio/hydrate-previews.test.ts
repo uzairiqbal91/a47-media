@@ -211,4 +211,131 @@ describe('hydrateNodePreviews', () => {
     expect(map[durable]).toContain('token=')
     expect(map[durable]).not.toContain('/object/public/')
   })
+
+  it('re-signs every saved take, including an older run', async () => {
+    const current =
+      'https://proj.supabase.co/storage/v1/object/public/ai_videos/user-1/current.mp4'
+    const older = 'https://proj.supabase.co/storage/v1/object/public/ai_videos/user-1/older.mp4'
+    const signedCurrent = `${current}?token=current`
+    const signedOlder = `${older}?token=older`
+    const calls: string[] = []
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      calls.push(url)
+      if (url === '/api/power-studio/resign-previews') {
+        const body = JSON.parse(String(init?.body)) as { urls: string[] }
+        expect(body.urls).toEqual(expect.arrayContaining([current, older]))
+        return {
+          ok: true,
+          json: async () => ({ urls: { [current]: signedCurrent, [older]: signedOlder } }),
+        }
+      }
+      return { ok: false, json: async () => ({}) }
+    })
+
+    const clip: PowerStudioNode = {
+      id: 'v1',
+      type: 'videoGen',
+      position: { x: 0, y: 0 },
+      data: {
+        ...createPowerNodeData('videoGen'),
+        status: 'done',
+        generationId: 'vid-current',
+        previewUrl: current,
+        outputVersions: [{ generationId: 'vid-current', url: current }],
+        activeOutputRunId: 'run-new',
+        outputRuns: [
+          {
+            id: 'run-new',
+            at: '2026-01-02T00:00:00.000Z',
+            versions: [{ generationId: 'vid-current', url: current }],
+          },
+          {
+            id: 'run-old',
+            at: '2026-01-01T00:00:00.000Z',
+            versions: [{ generationId: 'vid-old', url: older }],
+          },
+        ],
+      },
+    }
+
+    const result = await hydrateNodePreviews([clip], fetchImpl as unknown as typeof fetch)
+    expect(result[0]?.data.previewUrl).toBe(signedCurrent)
+    expect(result[0]?.data.outputVersions[0]?.url).toBe(signedCurrent)
+    expect(result[0]?.data.outputRuns[1]?.versions[0]?.url).toBe(signedOlder)
+    expect(calls.some(url => url.startsWith('/api/v1/ai-videos/'))).toBe(false)
+  })
+
+  it('writes a video API link onto a take resign could not refresh', async () => {
+    const stored = 'https://cdn.example/expired.mp4'
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/power-studio/resign-previews') {
+        return { ok: true, json: async () => ({ urls: {} }) }
+      }
+      if (url === '/api/v1/ai-videos/vid-old') {
+        return {
+          ok: true,
+          json: async () => ({ status: 'completed', video_url: 'https://cdn/fresh-old.mp4' }),
+        }
+      }
+      return { ok: false, json: async () => ({}) }
+    })
+
+    const clip: PowerStudioNode = {
+      id: 'v1',
+      type: 'videoGen',
+      position: { x: 0, y: 0 },
+      data: {
+        ...createPowerNodeData('videoGen'),
+        status: 'done',
+        generationId: 'vid-current',
+        previewUrl: 'https://cdn/current.mp4',
+        outputVersions: [{ generationId: 'vid-current', url: 'https://cdn/current.mp4' }],
+        outputRuns: [
+          {
+            id: 'run-old',
+            at: '2026-01-01T00:00:00.000Z',
+            versions: [{ generationId: 'vid-old', url: stored }],
+          },
+        ],
+      },
+    }
+
+    const result = await hydrateNodePreviews([clip], fetchImpl as unknown as typeof fetch)
+    expect(result[0]?.data.outputRuns[0]?.versions[0]?.url).toBe('https://cdn/fresh-old.mp4')
+    expect(result[0]?.data.outputVersions[0]?.url).toBe('https://cdn/current.mp4')
+  })
+
+  it('re-signs more than 40 takes in batches', async () => {
+    const sizes: number[] = []
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/power-studio/resign-previews') {
+        const body = JSON.parse(String(init?.body)) as { urls: string[] }
+        sizes.push(body.urls.length)
+        const urls: Record<string, string> = {}
+        for (const item of body.urls) urls[item] = `${item}?token=1`
+        return { ok: true, json: async () => ({ urls }) }
+      }
+      return { ok: false, json: async () => ({}) }
+    })
+
+    const nodes: PowerStudioNode[] = Array.from({ length: 41 }, (_, index) => ({
+      id: `up-${index}`,
+      type: 'uploadImage',
+      position: { x: 0, y: 0 },
+      data: {
+        ...createPowerNodeData('uploadImage'),
+        status: 'done' as const,
+        previewUrl: `https://proj.supabase.co/storage/v1/object/public/ai-generated-images/user-1/${index}.jpg`,
+      },
+    }))
+
+    const result = await hydrateNodePreviews(nodes, fetchImpl as unknown as typeof fetch)
+    expect(sizes).toEqual([40, 1])
+    expect(result[40]?.data.previewUrl).toBe(
+      'https://proj.supabase.co/storage/v1/object/public/ai-generated-images/user-1/40.jpg?token=1',
+    )
+  })
 })
