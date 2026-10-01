@@ -16,6 +16,7 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Check, CircleAlert, Copy } from 'lucide-react'
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import type { StudioApiKeyPublic } from '@/lib/api-keys/types'
@@ -202,7 +203,7 @@ export function ApiKeysTab() {
   const [revokingId, setRevokingId] = useState<string | null>(null)
   const [revokeError, setRevokeError] = useState<{ id: string; message: string } | null>(null)
   const [announcement, setAnnouncement] = useState('')
-  const [client, setClient] = useState<McpClient>('cursor')
+  const [client, setClient] = useState<McpClient>('claude')
   const [origin, setOrigin] = useState('https://a47media.com')
   const copyState = useCopy()
 
@@ -308,9 +309,88 @@ export function ApiKeysTab() {
     }
   }
 
-  const activeCount = keys.filter((key) => !key.revoked_at).length
+  const activeKeys = keys.filter((key) => !key.revoked_at)
+  const revokedKeys = keys.filter((key) => key.revoked_at)
+  const activeCount = activeKeys.length
   const mintedKey = secret?.value ?? null
   const cursorJson = cursorMcpJson(serverUrl, mintedKey)
+
+  const setUpClient = (next: McpClient) => {
+    setClient(next)
+    document.getElementById('mcp-heading')?.scrollIntoView?.({ block: 'start' })
+  }
+
+  const renderKey = (key: StudioApiKeyPublic) => {
+    const revoked = Boolean(key.revoked_at)
+    const confirming = confirmingId === key.id
+    const warningId = `revoke-warning-${key.id}`
+    return (
+      <li key={key.id} className={cn('px-5 py-4', confirming && 'bg-background')}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className={cn('min-w-0', revoked && 'opacity-60')}>
+            <p className="type-title-md flex flex-wrap items-center gap-2 text-foreground">
+              <span className="min-w-0 break-words">{key.name}</span>
+              {revoked && (
+                <span className="type-caption rounded-full border border-border px-2 py-0.5 text-muted-foreground">Revoked</span>
+              )}
+            </p>
+            <p className="type-body-sm mt-0.5 text-muted-foreground">
+              <span className="font-mono text-[0.8125rem]">{key.prefix}…</span>
+              {' · '}Created {formatDate(key.created_at)}
+              {' · '}{revoked && key.revoked_at
+                ? `Revoked ${formatDate(key.revoked_at)}`
+                : key.last_used_at ? `Last used ${formatDate(key.last_used_at)}` : 'Never used'}
+            </p>
+          </div>
+          {!revoked && !confirming && (
+            <Button
+              ref={(node) => {
+                if (node) revokeButtonRefs.current.set(key.id, node)
+                else revokeButtonRefs.current.delete(key.id)
+              }}
+              type="button"
+              variant="outline"
+              aria-label={`Revoke ${key.name}`}
+              className="a47-press min-h-10 rounded-control"
+              onClick={() => { setRevokeError(null); setConfirmingId(key.id) }}
+            >
+              Revoke
+            </Button>
+          )}
+        </div>
+
+        {confirming && (
+          <div className="mt-3 flex flex-col gap-3 border-t border-border pt-3 sm:flex-row sm:items-center">
+            <p id={warningId} className="type-body-sm min-w-0 flex-1 text-foreground">
+              Tools using this key stop working right away. You can’t undo this.
+            </p>
+            <div className="flex gap-2">
+              <Button
+                ref={keepButtonRef}
+                type="button"
+                variant="ghost"
+                className="a47-press min-h-10 rounded-control text-foreground"
+                onClick={() => cancelRevoke(key.id)}
+              >
+                Keep key
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                aria-describedby={warningId}
+                disabled={revokingId === key.id}
+                className="a47-press min-h-10 rounded-control"
+                onClick={() => void revokeKey(key)}
+              >
+                {revokingId === key.id ? 'Revoking…' : 'Revoke key'}
+              </Button>
+            </div>
+          </div>
+        )}
+        {revokeError?.id === key.id && <p role="alert" className="type-body-sm mt-2 text-destructive">{revokeError.message}</p>}
+      </li>
+    )
+  }
 
   return (
     <div className="flex max-w-3xl flex-col gap-12">
@@ -330,7 +410,7 @@ export function ApiKeysTab() {
               id="api-key-name"
               value={name}
               onChange={(event) => setName(event.target.value)}
-              placeholder="For example, Cursor on my laptop"
+              placeholder="For example, my laptop"
               maxLength={NAME_MAX}
               autoComplete="off"
               className="mt-1.5 rounded-control bg-card"
@@ -356,15 +436,27 @@ export function ApiKeysTab() {
               <code data-testid="api-key-secret" className="min-w-0 flex-1 break-all font-mono text-[0.8125rem] leading-5 text-foreground">{secret.value}</code>
               <CopyButton id="secret" text={secret.value} label="key" copyState={copyState} />
             </div>
-            <div className="flex flex-wrap gap-2">
-              <AddToCursor serverUrl={serverUrl} token={secret.value} />
-              <Button type="button" variant="outline" className="a47-press min-h-10 rounded-control bg-card" onClick={() => setSecret(null)}>
+            <div className="flex flex-col gap-2">
+              <p className="type-label-md text-foreground">Connect a tool with this key</p>
+              <div className="flex flex-wrap gap-2">
+                {CLIENTS.map((option) => (
+                  <Button
+                    key={option.value}
+                    type="button"
+                    variant="outline"
+                    className="a47-press min-h-10 rounded-control bg-card"
+                    onClick={() => setUpClient(option.value)}
+                  >
+                    Set up {option.label}
+                  </Button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <Button type="button" variant="ghost" className="a47-press min-h-10 rounded-control text-foreground" onClick={() => setSecret(null)}>
                 I’ve saved it
               </Button>
             </div>
-            <p className="type-body-sm text-muted-foreground">
-              Add to Cursor opens Cursor and asks you to install A47 with this key.
-            </p>
           </div>
         )}
 
@@ -393,80 +485,31 @@ export function ApiKeysTab() {
             </p>
           )}
 
-          {loadState === 'ready' && keys.length > 0 && (
-            <ul role="list" aria-label="API keys" className="divide-y divide-border overflow-hidden rounded-card border border-border bg-card">
-              {keys.map((key) => {
-                const revoked = Boolean(key.revoked_at)
-                const confirming = confirmingId === key.id
-                const warningId = `revoke-warning-${key.id}`
-                return (
-                  <li key={key.id} className={cn('px-5 py-4', confirming && 'bg-background')}>
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className={cn('min-w-0', revoked && 'opacity-60')}>
-                        <p className="type-title-md flex flex-wrap items-center gap-2 text-foreground">
-                          <span className="min-w-0 break-words">{key.name}</span>
-                          {revoked && (
-                            <span className="type-caption rounded-full border border-border px-2 py-0.5 text-muted-foreground">Revoked</span>
-                          )}
-                        </p>
-                        <p className="type-body-sm mt-0.5 text-muted-foreground">
-                          <span className="font-mono text-[0.8125rem]">{key.prefix}…</span>
-                          {' · '}Created {formatDate(key.created_at)}
-                          {' · '}{revoked && key.revoked_at
-                            ? `Revoked ${formatDate(key.revoked_at)}`
-                            : key.last_used_at ? `Last used ${formatDate(key.last_used_at)}` : 'Never used'}
-                        </p>
-                      </div>
-                      {!revoked && !confirming && (
-                        <Button
-                          ref={(node) => {
-                            if (node) revokeButtonRefs.current.set(key.id, node)
-                            else revokeButtonRefs.current.delete(key.id)
-                          }}
-                          type="button"
-                          variant="outline"
-                          aria-label={`Revoke ${key.name}`}
-                          className="a47-press min-h-10 rounded-control"
-                          onClick={() => { setRevokeError(null); setConfirmingId(key.id) }}
-                        >
-                          Revoke
-                        </Button>
-                      )}
-                    </div>
+          {loadState === 'ready' && keys.length > 0 && activeKeys.length === 0 && (
+            <p className="type-body-sm rounded-card border border-dashed border-border px-5 py-6 text-muted-foreground">
+              No active keys. Create one to connect an AI tool.
+            </p>
+          )}
 
-                    {confirming && (
-                      <div className="mt-3 flex flex-col gap-3 border-t border-border pt-3 sm:flex-row sm:items-center">
-                        <p id={warningId} className="type-body-sm min-w-0 flex-1 text-foreground">
-                          Tools using this key stop working right away. You can’t undo this.
-                        </p>
-                        <div className="flex gap-2">
-                          <Button
-                            ref={keepButtonRef}
-                            type="button"
-                            variant="ghost"
-                            className="a47-press min-h-10 rounded-control text-foreground"
-                            onClick={() => cancelRevoke(key.id)}
-                          >
-                            Keep key
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="destructive"
-                            aria-describedby={warningId}
-                            disabled={revokingId === key.id}
-                            className="a47-press min-h-10 rounded-control"
-                            onClick={() => void revokeKey(key)}
-                          >
-                            {revokingId === key.id ? 'Revoking…' : 'Revoke key'}
-                          </Button>
-                        </div>
-                      </div>
-                    )}
-                    {revokeError?.id === key.id && <p role="alert" className="type-body-sm mt-2 text-destructive">{revokeError.message}</p>}
-                  </li>
-                )
-              })}
+          {loadState === 'ready' && activeKeys.length > 0 && (
+            <ul role="list" aria-label="API keys" className="divide-y divide-border overflow-hidden rounded-card border border-border bg-card">
+              {activeKeys.map(renderKey)}
             </ul>
+          )}
+
+          {loadState === 'ready' && revokedKeys.length > 0 && (
+            <Accordion type="single" collapsible className="rounded-card border border-border bg-card">
+              <AccordionItem value="revoked" className="border-b-0">
+                <AccordionTrigger className="type-label-md px-5 py-3 text-muted-foreground hover:no-underline">
+                  Revoked keys ({revokedKeys.length})
+                </AccordionTrigger>
+                <AccordionContent className="pb-0">
+                  <ul role="list" aria-label="Revoked API keys" className="divide-y divide-border border-t border-border">
+                    {revokedKeys.map(renderKey)}
+                  </ul>
+                </AccordionContent>
+              </AccordionItem>
+            </Accordion>
           )}
         </div>
       </section>
@@ -548,9 +591,9 @@ export function ApiKeysTab() {
               <div className="flex flex-col gap-3">
                 <StepLabel n={3}>Or edit the Codex config</StepLabel>
                 <p className="type-body-sm text-muted-foreground">
-                  Optional. In the ChatGPT desktop app, open Settings → MCP servers → Add → Streamable HTTP and paste the same server URL. If it asks you to sign in, that opens A47 (OAuth). The desktop app also shares ~/.codex/config.toml with Codex for this key-based CLI path.
+                  Optional.{mintedKey ? ' This copy includes your key, so you can skip the export line. Don’t commit the file.' : ''} In the ChatGPT desktop app, open Settings → MCP servers → Add → Streamable HTTP and paste the same server URL. If it asks you to sign in, that opens A47 (OAuth). The desktop app also shares ~/.codex/config.toml with Codex for this key-based CLI path.
                 </p>
-                <CodeBlock id="codex-toml" code={codexToml(serverUrl)} caption="~/.codex/config.toml" label="the Codex config" copyState={copyState} />
+                <CodeBlock id="codex-toml" code={codexToml(serverUrl, mintedKey)} caption="~/.codex/config.toml" label="the Codex config" copyState={copyState} />
               </div>
             </>
           )}

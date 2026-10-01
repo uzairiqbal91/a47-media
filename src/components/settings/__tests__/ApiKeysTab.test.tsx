@@ -32,9 +32,11 @@ describe('ApiKeysTab', () => {
     expect(await screen.findByText(/No keys yet/)).toBeInTheDocument()
     expect(fetchMock).toHaveBeenCalledWith('/api/api-keys')
     expect(screen.getByText(`${window.location.origin}/api/mcp`)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Cursor' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('button', { name: 'Claude' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Claude' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Cursor' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Codex' })).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Cursor' }))
     expect(screen.getByRole('button', { name: 'Add to Cursor' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Copy mcp.json' })).toBeInTheDocument()
   })
@@ -57,10 +59,15 @@ describe('ApiKeysTab', () => {
     }))
     expect(await screen.findByTestId('api-key-secret')).toHaveTextContent('a47_live_secret-value')
     expect(screen.getByRole('heading', { name: 'Copy your new key' })).toHaveFocus()
-    const installLinks = screen.getAllByRole('link', { name: 'Add to Cursor' })
+    for (const label of ['Claude', 'Cursor', 'Codex']) {
+      expect(screen.getByRole('button', { name: `Set up ${label}` })).toBeInTheDocument()
+    }
+    expect(screen.queryByRole('link', { name: 'Add to Cursor' })).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Set up Cursor' }))
+    expect(screen.getByRole('button', { name: 'Cursor' })).toHaveAttribute('aria-pressed', 'true')
     const expectedHref = cursorInstallHref(`${window.location.origin}/api/mcp`, 'a47_live_secret-value')
-    expect(installLinks.length).toBeGreaterThan(0)
-    for (const link of installLinks) expect(link).toHaveAttribute('href', expectedHref)
+    expect(screen.getByRole('link', { name: 'Add to Cursor' })).toHaveAttribute('href', expectedHref)
     expect(within(screen.getByRole('list', { name: 'API keys' })).getByText('Studio')).toBeInTheDocument()
     expect(screen.getByLabelText('Key name')).toHaveValue('')
 
@@ -94,11 +101,28 @@ describe('ApiKeysTab', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Revoke key' }))
 
     expect(fetchMock).toHaveBeenLastCalledWith('/api/api-keys/key-1/revoke', { method: 'POST' })
-    const list = screen.getByRole('list', { name: 'API keys' })
-    expect(await within(list).findByText('Revoked')).toBeInTheDocument()
-    expect(within(list).getByText(/Revoked Sep 30, 2026/)).toBeInTheDocument()
+    expect(await screen.findByText(/No active keys/)).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'API keys' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Revoke Cursor on my laptop' })).not.toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent('Cursor on my laptop revoked.')
+
+    await userEvent.click(screen.getByRole('button', { name: /Revoked keys \(1\)/ }))
+    const revokedList = screen.getByRole('list', { name: 'Revoked API keys' })
+    expect(within(revokedList).getByText('Revoked')).toBeInTheDocument()
+    expect(within(revokedList).getByText(/Revoked Sep 30, 2026/)).toBeInTheDocument()
+  })
+
+  it('keeps revoked keys collapsed until opened', async () => {
+    const revoked = key({ id: 'key-old', name: 'Old laptop', revoked_at: '2026-09-30T09:00:00.000Z' })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response({ keys: [key(), revoked] })))
+    render(<ApiKeysTab />)
+
+    const active = await screen.findByRole('list', { name: 'API keys' })
+    expect(within(active).getByText('Cursor on my laptop')).toBeInTheDocument()
+    expect(screen.queryByText('Old laptop')).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: /Revoked keys \(1\)/ }))
+    expect(within(screen.getByRole('list', { name: 'Revoked API keys' })).getByText('Old laptop')).toBeInTheDocument()
   })
 
   it('retries after the keys fail to load', async () => {

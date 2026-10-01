@@ -65,8 +65,12 @@ export function codexAddCommand(serverUrl: string): string {
   return `codex mcp add ${MCP_SERVER_NAME} --url ${serverUrl} --bearer-token-env-var ${KEY_ENV}`
 }
 
-export function codexToml(serverUrl: string): string {
-  return `[mcp_servers.${MCP_SERVER_NAME}]\nurl = "${serverUrl}"\nbearer_token_env_var = "${KEY_ENV}"`
+/** Includes the minted key as a static header only when one is on screen; otherwise reads KEY_ENV. */
+export function codexToml(serverUrl: string, token: string | null = null): string {
+  const auth = token
+    ? `http_headers = { Authorization = "Bearer ${token}" }`
+    : `bearer_token_env_var = "${KEY_ENV}"`
+  return `[mcp_servers.${MCP_SERVER_NAME}]\nurl = "${serverUrl}"\n${auth}`
 }
 
 export function keyExportLine(token: string | null): string {

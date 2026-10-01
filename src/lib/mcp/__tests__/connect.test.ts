@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   claudeConnectorHref,
   codexAddCommand,
+  codexToml,
   cursorInstallHref,
   cursorMcpJson,
   cursorServerConfig,
@@ -55,6 +56,13 @@ describe('client snippets', () => {
     expect(codexAddCommand(serverUrl)).toBe(
       `codex mcp add a47 --url ${serverUrl} --bearer-token-env-var A47_API_KEY`,
     )
+  })
+
+  it('writes the Codex config with the env var, or the minted key when one is on screen', () => {
+    expect(codexToml(serverUrl)).toContain('bearer_token_env_var = "A47_API_KEY"')
+    const withKey = codexToml(serverUrl, 'a47_live_secret')
+    expect(withKey).toContain('http_headers = { Authorization = "Bearer a47_live_secret" }')
+    expect(withKey).not.toContain('bearer_token_env_var')
   })
 })
 
