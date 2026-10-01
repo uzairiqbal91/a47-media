@@ -1,6 +1,6 @@
 # Personal media links over MCP
 
-*Last updated: 2026-09-30. Draft on [PR #1267](https://github.com/A47-AI/a47-newsroom-platform-andre/pull/1267) (`cursor/mcp-media-links-437f`). The route exists on that branch until it merges to `staging`.*
+*Last updated: 2026-10-01.*
 
 This connection lets Cursor (or any MCP client) look up one person's files, and start an image, a video, or a sound scene on that same account. Starting a file spends credits. It does not publish.
 
@@ -22,7 +22,7 @@ node scripts/mint-api-key.mjs 429f22b4-d2b8-49b5-a38f-a2d797d15ced
 
 For anyone else, the argument is their `publishers.id`.
 
-In the app, open Settings → API & MCP (`/dashboard/settings?tab=api`). Create key shows the `a47_live_` line once. That key has `media:read` and `media:write`. The same page has the Claude Code, Cursor, and Codex setup, a skill file to download for that app (`a47-generate`), and the server URL follows the site you are on. The skill lists the same tools the server registers. Save it as `~/.cursor/skills/a47-generate/SKILL.md` (or the Claude / Codex path shown on the page).
+In the app, open Settings → API & MCP (`/dashboard/settings?tab=api`). Create key shows the `a47_live_` line once. That key has `media:read` and `media:write`. **Add to Cursor** on that page opens Cursor’s install prompt with the key. Claude and Codex have their own steps on the same page. A skill file downloads for the app you picked (`a47-generate`); the server URL follows the site you are on. Public instructions, with no key in them, are at `/llms.txt`.
 
 The script below is the local stand-in. It inserts a live `api_keys` row named `mcp-dev` with the same two scopes. An older `videos:read` key does not open this server.
 

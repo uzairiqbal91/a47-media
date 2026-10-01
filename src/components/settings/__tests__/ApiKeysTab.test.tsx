@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { cursorInstallHref, claudeConnectorHref } from '@/lib/mcp/connect'
 import { a47SkillFile, MCP_PUBLIC_TOOLS } from '@/lib/mcp/public-tools'
-import { ApiKeysTab, mcpSetup } from '../ApiKeysTab'
+import { ApiKeysTab } from '../ApiKeysTab'
 import type { StudioApiKeyPublic } from '@/lib/api-keys/types'
 
 function response(body: unknown, status = 200) {
@@ -31,7 +32,11 @@ describe('ApiKeysTab', () => {
     expect(await screen.findByText(/No keys yet/)).toBeInTheDocument()
     expect(fetchMock).toHaveBeenCalledWith('/api/api-keys')
     expect(screen.getByText(`${window.location.origin}/api/mcp`)).toBeInTheDocument()
-    expect(screen.getByText(/claude mcp add --transport http a47/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Cursor' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Claude' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Codex' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add to Cursor' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Copy mcp.json' })).toBeInTheDocument()
   })
 
   it('creates a key, shows the secret once, and lists it', async () => {
@@ -52,6 +57,10 @@ describe('ApiKeysTab', () => {
     }))
     expect(await screen.findByTestId('api-key-secret')).toHaveTextContent('a47_live_secret-value')
     expect(screen.getByRole('heading', { name: 'Copy your new key' })).toHaveFocus()
+    const installLinks = screen.getAllByRole('link', { name: 'Add to Cursor' })
+    const expectedHref = cursorInstallHref(`${window.location.origin}/api/mcp`, 'a47_live_secret-value')
+    expect(installLinks.length).toBeGreaterThan(0)
+    for (const link of installLinks) expect(link).toHaveAttribute('href', expectedHref)
     expect(within(screen.getByRole('list', { name: 'API keys' })).getByText('Studio')).toBeInTheDocument()
     expect(screen.getByLabelText('Key name')).toHaveValue('')
 
@@ -104,31 +113,31 @@ describe('ApiKeysTab', () => {
     expect(await screen.findByText('Cursor on my laptop')).toBeInTheDocument()
   })
 
-  it('switches the setup between Claude Code, Cursor and Codex', async () => {
+  it('switches the setup between Claude, Cursor and Codex', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ keys: [] })))
     render(<ApiKeysTab />)
     await screen.findByText(/No keys yet/)
+    const serverUrl = `${window.location.origin}/api/mcp`
 
-    await userEvent.click(screen.getByRole('radio', { name: 'Codex' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Codex' }))
+    expect(screen.getByText(/codex mcp add a47 --url/)).toBeInTheDocument()
     expect(screen.getByText(/bearer_token_env_var = "A47_API_KEY"/)).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('radio', { name: 'Cursor' }))
-    expect(screen.getByText('Add this to ~/.cursor/mcp.json, then restart Cursor.')).toBeInTheDocument()
+    expect(screen.getByText(/ChatGPT desktop/)).toBeInTheDocument()
+    expect(screen.getByText('~/.codex/skills/a47-generate/SKILL.md')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Claude' }))
+    expect(screen.getByRole('link', { name: 'Open in Claude' })).toHaveAttribute('href', claudeConnectorHref(serverUrl))
+    expect(screen.getByText(/does not add your a47_live_ key/)).toBeInTheDocument()
+    expect(screen.getByText(/Anthropic’s cloud/)).toBeInTheDocument()
+    expect(screen.getByText(/claude mcp add --transport http a47/)).toBeInTheDocument()
+    expect(screen.getByText('~/.claude/skills/a47-generate/SKILL.md')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Cursor' }))
+    expect(screen.getByText(/Paste this into ~\/.cursor\/mcp.json/)).toBeInTheDocument()
     expect(screen.getByText('~/.cursor/skills/a47-generate/SKILL.md')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Download a47-generate skill' })).toBeInTheDocument()
-    expect(screen.getByText('Download the A47 Generate skill')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Copy the Cursor setup' })).toBeInTheDocument()
-  })
-})
-
-describe('mcpSetup', () => {
-  const url = 'https://stg.a47media.com/api/mcp'
-
-  it('reads the key from A47_API_KEY in every tool', () => {
-    expect(mcpSetup('claude', url).code).toContain('--header "Authorization: Bearer $A47_API_KEY"')
-    expect(JSON.parse(mcpSetup('cursor', url).code)).toEqual({
-      mcpServers: { a47: { url, headers: { Authorization: 'Bearer ${env:A47_API_KEY}' } } },
-    })
-    expect(mcpSetup('codex', url).code).toBe(`[mcp_servers.a47]\nurl = "${url}"\nbearer_token_env_var = "A47_API_KEY"`)
+    expect(screen.getByRole('button', { name: 'Copy mcp.json' })).toBeInTheDocument()
+    expect(screen.getByText(`${window.location.origin}/llms.txt`)).toBeInTheDocument()
   })
 })
 
