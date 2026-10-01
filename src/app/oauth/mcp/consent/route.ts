@@ -10,6 +10,8 @@ import { requestOrigin } from '@/lib/net/request-origin'
 
 export const dynamic = 'force-dynamic'
 
+const SEE_OTHER = 303
+
 function authorizeNext(payload: ConsentPayload): string {
   const params = new URLSearchParams({
     response_type: 'code',
@@ -37,7 +39,7 @@ export async function POST(request: Request) {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) {
     const next = safeNextPath(authorizeNext(payload))
-    return NextResponse.redirect(new URL(`/auth/login?next=${encodeURIComponent(next)}`, origin))
+    return NextResponse.redirect(new URL(`/auth/login?next=${encodeURIComponent(next)}`, origin), SEE_OTHER)
   }
 
   if (decision !== 'allow') {
@@ -46,7 +48,7 @@ export async function POST(request: Request) {
       error_description: 'The user denied the request',
       state: payload.state,
       iss: mcpIssuer(origin),
-    }))
+    }), SEE_OTHER)
   }
 
   const code = await insertAuthorizationCode({
@@ -62,5 +64,5 @@ export async function POST(request: Request) {
     code,
     state: payload.state,
     iss: mcpIssuer(origin),
-  }))
+  }), SEE_OTHER)
 }
