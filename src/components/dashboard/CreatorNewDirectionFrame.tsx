@@ -41,6 +41,7 @@ export function CreatorNewDirectionFrame({
       <AppShell
         variant={studio ? 'studio' : 'app'}
         credits={balance}
+        missionControl={isStaff}
         bleed={bleed}
         mobileHeader={(
           <DashboardHeader

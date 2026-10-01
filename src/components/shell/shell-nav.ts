@@ -5,13 +5,11 @@
  * Reuses the app's own nav model (src/lib/dashboard/nav-items.ts, routes.ts) so hrefs and the
  * active-route rule stay in one place.
  *
- * Deliberate difference from today's DashboardNav: Mission Control is NOT in this nav, for staff
- * either. Figma › Sidebar: "Mission Control never appears here", and CLAUDE.md rule 7 keeps the
- * Mission Control audience out of Create screens. Today staff get it via navItemsForRole(true).
- * TBC (Ken/Fish): where staff reach Mission Control from once this ships (mobile "More" tab still has it).
+ * Mission Control (Fish): after Library, for people who can open it. The row keeps the name on one
+ * line. The Rail tile wraps it, "Mission" over "Control", so the 88px column does not clip it.
  */
 
-import { Compass, Image as ImageIcon, Music, SquarePlay, Workflow, type LucideIcon } from 'lucide-react'
+import { Compass, Image as ImageIcon, LayoutGrid, Music, SquarePlay, Workflow, type LucideIcon } from 'lucide-react'
 import { navItems } from '@/lib/dashboard/nav-items'
 import { isCreateRoute, isDashboardRouteActive } from '@/lib/dashboard/routes'
 
@@ -30,12 +28,24 @@ export type ShellNavEntry = {
 /** TBC: Explore's route. The thin-Explore call is open (README open question 1); off by default. */
 export const EXPLORE_HREF = '/dashboard/explore'
 
-/** Home, Create, (Explore), Library, in the Figma order. */
-export function shellNavItems(explore = false): ShellNavEntry[] {
+/** Four squares, matching Fish's Mission Control tile (lucide stand-in, same as the other nav icons). */
+const MISSION_CONTROL_NAV_ITEM: ShellNavEntry = {
+  label: 'Mission Control',
+  href: '/mission-control',
+  icon: LayoutGrid,
+}
+
+/**
+ * Home, Create, (Explore), Library, then Mission Control when the viewer can open it.
+ * Mission Control stays last so Create's tools still sit between Create and Library.
+ */
+export function shellNavItems(explore = false, missionControl = false): ShellNavEntry[] {
   const items: ShellNavEntry[] = navItems.map(({ label, href, icon }) => ({ label, href, icon }))
-  if (!explore) return items
-  const createIndex = items.findIndex(isCreateNavItem)
-  items.splice(createIndex + 1, 0, { label: 'Explore', href: EXPLORE_HREF, icon: Compass })
+  if (explore) {
+    const createIndex = items.findIndex(isCreateNavItem)
+    items.splice(createIndex + 1, 0, { label: 'Explore', href: EXPLORE_HREF, icon: Compass })
+  }
+  if (missionControl) items.push(MISSION_CONTROL_NAV_ITEM)
   return items
 }
 

@@ -91,6 +91,35 @@ describe('Sidebar', () => {
       'Library',
     ])
   })
+
+  it('keeps Mission Control off the public sidebar', () => {
+    render(<Sidebar credits={12} />)
+    expect(screen.queryByRole('link', { name: 'Mission Control' })).not.toBeInTheDocument()
+  })
+
+  it('adds Mission Control after Library and keeps the name on one line', () => {
+    render(<Sidebar credits={12} missionControl />)
+
+    const names = navLinkNames()
+    expect(names.slice(names.indexOf('Library'), names.indexOf('Library') + 2)).toEqual([
+      'Library',
+      'Mission Control',
+    ])
+    const link = screen.getByRole('link', { name: 'Mission Control' })
+    expect(link).toHaveAttribute('href', '/mission-control')
+    expect(link.querySelector('span.type-nav-md')).toHaveClass('whitespace-nowrap')
+  })
+
+  it('marks Mission Control on its route without the mission-controlx prefix trap', () => {
+    mockPathname = '/mission-control/archived'
+    const { rerender } = render(<Sidebar credits={12} missionControl />)
+    expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('link', { name: 'Home' })).not.toHaveAttribute('aria-current')
+
+    mockPathname = '/mission-controlx'
+    rerender(<Sidebar credits={12} missionControl />)
+    expect(screen.getByRole('link', { name: 'Mission Control' })).not.toHaveAttribute('aria-current')
+  })
 })
 
 describe('Rail', () => {
@@ -113,5 +142,21 @@ describe('Rail', () => {
     render(<Rail credits={12} />)
     expect(screen.getByRole('link', { name: 'Video' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('link', { name: 'Image' })).not.toHaveAttribute('aria-current')
+  })
+
+  it('wraps Mission Control inside the rail instead of one clipped line', () => {
+    render(<Rail credits={12} missionControl />)
+
+    const names = navLinkNames()
+    expect(names.slice(names.indexOf('Library'), names.indexOf('Library') + 2)).toEqual([
+      'Library',
+      'Mission Control',
+    ])
+    const link = screen.getByRole('link', { name: 'Mission Control' })
+    expect(link).toHaveClass('w-[4.5rem]', 'text-center')
+    const label = link.querySelector('span.type-label-sm')
+    expect(label).toHaveClass('text-balance', 'w-full', 'whitespace-normal')
+    expect(label).not.toHaveClass('whitespace-nowrap')
+    expect(label).toHaveTextContent('Mission Control')
   })
 })
