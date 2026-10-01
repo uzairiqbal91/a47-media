@@ -104,7 +104,7 @@ import {
 } from './power-studio-run-video'
 import { estimateRunCredits, estimateSeedance25DraftPreviewCredits } from './power-studio-run-credits'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
-import { persistablePreviewUrl } from '@/lib/power-studio/graph-state'
+import { requestSignedPreviewUrls } from '@/lib/power-studio/hydrate-previews'
 import { CatalogSidebar } from './CatalogSidebar'
 import { uploadVideoReferenceFile } from '@/components/ai-videos/VideoReferenceUploader'
 import { resolvePromptChatTarget } from '@/lib/power-studio/prompt-chat'
@@ -802,6 +802,13 @@ const STATUS_LABEL: Record<PowerNodeData['status'], string> = {
   error: "Didn't work",
 }
 
+/** Play a signed link in this session. Autosave strips the token before the project is stored. */
+async function signedReviewUrl(publicUrl: string): Promise<string> {
+  const signed = (await requestSignedPreviewUrls([publicUrl]))[publicUrl]
+  if (!signed) throw new Error('Could not open this video for review')
+  return signed
+}
+
 function cameraPromptNodeId(
   nodeId: string,
   nodes: Array<{ id: string; data: PowerNodeData }>,
@@ -878,9 +885,9 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
     if (data.kind === 'uploadVideo') {
       try {
         const uploaded = await uploadVideoReferenceFile(file, 'video')
-        const durable = persistablePreviewUrl(uploaded.url) ?? uploaded.url
+        const previewUrl = await signedReviewUrl(uploaded.url)
         patchNode(id, {
-          previewUrl: durable,
+          previewUrl,
           status: 'done',
           durationSec: null,
           uploadError: null,
@@ -1473,8 +1480,8 @@ function UgcFillPanel({
     setUploading('video')
     try {
       const uploaded = await uploadVideoReferenceFile(file, 'video')
-      const durable = persistablePreviewUrl(uploaded.url) ?? uploaded.url
-      onPatch(clip.id, { previewUrl: durable, status: 'done', durationSec: null, uploadError: null })
+      const previewUrl = await signedReviewUrl(uploaded.url)
+      onPatch(clip.id, { previewUrl, status: 'done', durationSec: null, uploadError: null })
       void readVideoDurationSecFromFile(file).then(durationSec => {
         if (durationSec == null || !Number.isFinite(durationSec) || durationSec <= 0) return
         onPatch(clip.id, { durationSec })

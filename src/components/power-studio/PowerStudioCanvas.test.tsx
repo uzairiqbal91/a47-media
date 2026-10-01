@@ -599,15 +599,17 @@ describe('Power Studio canvas', () => {
     expect(addedId ? container.querySelector(`[data-node-id="${addedId}"]`) : null).toBeNull()
   })
 
-  it('accepts a video dropped onto the Upload video well', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+  it('plays an uploaded video from a signed link, not the public pointer', async () => {
+    const durable = 'https://storage.test/public/user-1/uploads/clip.mp4'
+    const signed = 'https://storage.test/object/sign/ai_videos/user-1/uploads/clip.mp4?token=fresh'
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
       if (url === '/api/v1/ai-videos/upload-video') {
         return {
           ok: true,
           json: async () => ({
             signedUrl: 'https://storage.test/signed',
-            publicUrl: 'https://storage.test/public/user-1/uploads/clip.mp4',
+            publicUrl: durable,
           }),
         }
       }
@@ -617,12 +619,13 @@ describe('Power Studio canvas', () => {
       if (url === '/api/v1/ai-videos/normalize-reference') {
         return {
           ok: true,
-          json: async () => ({
-            url: 'https://storage.test/public/user-1/uploads/clip.mp4',
-            width: 1280,
-            height: 720,
-          }),
+          json: async () => ({ url: durable, width: 1280, height: 720 }),
         }
+      }
+      if (url === '/api/power-studio/resign-previews') {
+        expect(init?.method).toBe('POST')
+        expect(JSON.parse(String(init?.body))).toEqual({ urls: [durable] })
+        return { ok: true, json: async () => ({ urls: { [durable]: signed } }) }
       }
       return { ok: false, json: async () => ({}) }
     })
@@ -644,15 +647,51 @@ describe('Power Studio canvas', () => {
     })
 
     await vi.waitFor(() => {
-      expect(well.querySelector('video')).toHaveAttribute(
-        'src',
-        'https://storage.test/public/user-1/uploads/clip.mp4',
-      )
+      expect(well.querySelector('video')).toHaveAttribute('src', signed)
     })
-    expect(fetchMock).toHaveBeenCalledWith(
-      '/api/v1/ai-videos/upload-video',
-      expect.objectContaining({ method: 'POST' }),
-    )
+    expect(well.querySelector('video')?.getAttribute('src')).not.toBe(durable)
+
+    vi.unstubAllGlobals()
+  })
+
+  it('does not play the public pointer when a signed review link is refused', async () => {
+    const durable = 'https://storage.test/public/user-1/uploads/clip.mp4'
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/v1/ai-videos/upload-video') {
+        return {
+          ok: true,
+          json: async () => ({ signedUrl: 'https://storage.test/signed', publicUrl: durable }),
+        }
+      }
+      if (url === 'https://storage.test/signed') return { ok: true, json: async () => ({}) }
+      if (url === '/api/v1/ai-videos/normalize-reference') {
+        return { ok: true, json: async () => ({ url: durable, width: 1280, height: 720 }) }
+      }
+      if (url === '/api/power-studio/resign-previews') {
+        return { ok: true, json: async () => ({ urls: {} }) }
+      }
+      return { ok: false, json: async () => ({}) }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container } = render(<PowerStudioCanvas />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Tools' }))
+    fireEvent.click(screen.getByRole('button', { name: /Upload video/i }))
+    const well = container.querySelector(
+      '[data-node-id^="uploadVideo-"] [data-media-well="video"]',
+    ) as HTMLElement
+    fireEvent.drop(well, {
+      dataTransfer: {
+        files: [new File(['vid'.repeat(400)], 'clip.mp4', { type: 'video/mp4' })],
+        types: ['Files'],
+      },
+    })
+
+    await vi.waitFor(() => {
+      expect(well).toHaveTextContent(/Couldn't upload clip\.mp4/i)
+    })
+    expect(well.querySelector('video')).toBeNull()
 
     vi.unstubAllGlobals()
   })

@@ -47,36 +47,46 @@ async function hydrateImagePreview(
   }
 }
 
-async function resignStoredPreviewUrls(
-  nodes: PowerStudioNode[],
-  fetchImpl: FetchImpl,
-): Promise<PowerStudioNode[]> {
-  const candidates = nodes
-    .map(node => node.data.previewUrl?.trim())
-    .filter((url): url is string => typeof url === 'string' && url !== '' && !url.startsWith('blob:'))
-  if (candidates.length === 0) return nodes
-
+/** Ask for fresh signed playback links. Keys are the durable pointers that were sent. */
+export async function requestSignedPreviewUrls(
+  urls: string[],
+  fetchImpl: FetchImpl = fetch,
+): Promise<Record<string, string>> {
+  const unique = [...new Set(urls.map(url => url.trim()).filter(url => url !== '' && !url.startsWith('blob:')))]
+  if (unique.length === 0) return {}
   try {
     const res = await fetchImpl('/api/power-studio/resign-previews', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ urls: [...new Set(candidates)] }),
+      body: JSON.stringify({ urls: unique }),
     })
-    if (!res.ok) return nodes
+    if (!res.ok) return {}
     const body = (await res.json().catch(() => null)) as { urls?: Record<string, string> } | null
     const map = body?.urls
-    if (!map || typeof map !== 'object') return nodes
-    return nodes.map(node => {
-      const current = node.data.previewUrl?.trim()
-      if (!current || !map[current]) return node
-      return {
-        ...node,
-        data: { ...node.data, previewUrl: map[current], status: node.data.status === 'idle' ? 'done' : node.data.status },
-      }
-    })
+    if (!map || typeof map !== 'object') return {}
+    return map
   } catch {
-    return nodes
+    return {}
   }
+}
+
+async function resignStoredPreviewUrls(
+  nodes: PowerStudioNode[],
+  fetchImpl: FetchImpl,
+): Promise<PowerStudioNode[]> {
+  const map = await requestSignedPreviewUrls(
+    nodes.map(node => node.data.previewUrl ?? ''),
+    fetchImpl,
+  )
+  if (Object.keys(map).length === 0) return nodes
+  return nodes.map(node => {
+    const current = node.data.previewUrl?.trim()
+    if (!current || !map[current]) return node
+    return {
+      ...node,
+      data: { ...node.data, previewUrl: map[current], status: node.data.status === 'idle' ? 'done' : node.data.status },
+    }
+  })
 }
 
 /**

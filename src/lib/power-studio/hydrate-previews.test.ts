@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createPowerNodeData, type PowerStudioNode } from '@/components/power-studio/power-studio-graph'
-import { hydrateNodePreviews } from './hydrate-previews'
+import { hydrateNodePreviews, requestSignedPreviewUrls } from './hydrate-previews'
 
 function node(
   id: string,
@@ -196,5 +196,19 @@ describe('hydrateNodePreviews', () => {
     }
     const result = await hydrateNodePreviews([uploadNode], fetchImpl as unknown as typeof fetch)
     expect(result[0].data.previewUrl).toBe(signed)
+  })
+
+  it('requests one signed review link for a freshly uploaded video pointer', async () => {
+    const durable =
+      'https://proj.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/clip.mp4'
+    const signed = `${durable.replace('/object/public/', '/object/sign/')}?token=fresh`
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(JSON.parse(String(init?.body))).toEqual({ urls: [durable] })
+      return { ok: true, json: async () => ({ urls: { [durable]: signed } }) }
+    })
+    const map = await requestSignedPreviewUrls([durable], fetchImpl as unknown as typeof fetch)
+    expect(map[durable]).toBe(signed)
+    expect(map[durable]).toContain('token=')
+    expect(map[durable]).not.toContain('/object/public/')
   })
 })
