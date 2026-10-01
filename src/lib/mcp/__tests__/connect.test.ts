@@ -63,6 +63,7 @@ describe('llms.txt', () => {
     const text = llmsTxt(origin)
     expect(text).toContain(serverUrl)
     expect(text).toContain('Authorization: Bearer <your a47_live_ key>')
+    expect(text).toContain('sign in on A47 (OAuth)')
     expect(text).toContain('~/.cursor/skills/a47-generate/SKILL.md')
     expect(text).toContain('~/.claude/skills/a47-generate/SKILL.md')
     expect(text).toContain('~/.codex/skills/a47-generate/SKILL.md')

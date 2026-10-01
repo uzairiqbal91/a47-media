@@ -2,6 +2,10 @@ import type { AuthInfo } from '@modelcontextprotocol/server'
 import { createMcpHandler, withMcpAuth } from 'mcp-handler'
 import { z } from 'zod'
 import { authenticatePersonalApiKey, MEDIA_READ_SCOPE, MEDIA_WRITE_SCOPE } from '@/lib/api/v1/api-key-auth'
+import { jwtLooksLike } from '@/lib/mcp/oauth/scopes'
+import { MCP_OAUTH_PROTECTED_RESOURCE_PATH } from '@/lib/mcp/oauth/constants'
+import { verifyMcpOAuthAccessToken } from '@/lib/mcp/oauth/verify'
+import { requestOrigin } from '@/lib/net/request-origin'
 import {
   getGenerationLink,
   getVideoJobLink,
@@ -161,7 +165,6 @@ function actorFromAuth(authInfo: AuthInfo | undefined): { publisherId: string; c
   const publisherId = authInfo.extra?.publisherId
   if (typeof publisherId !== 'string') return null
   if (!z.uuid().safeParse(publisherId).success) return null
-  if (authInfo.clientId !== publisherId) return null
   return {
     publisherId,
     canSpend: authInfo.scopes.includes(MEDIA_WRITE_SCOPE),
@@ -181,20 +184,26 @@ async function readText(read: Promise<string>) {
   }
 }
 
-async function verifyToken(_req: Request, bearerToken?: string): Promise<AuthInfo | undefined> {
+async function verifyToken(req: Request, bearerToken?: string): Promise<AuthInfo | undefined> {
+  if (!bearerToken) return undefined
+  if (jwtLooksLike(bearerToken)) {
+    const oauth = await verifyMcpOAuthAccessToken(bearerToken, requestOrigin(req))
+    if (oauth) return oauth
+  }
   const key = await authenticatePersonalApiKey(bearerToken)
   if (!key) return undefined
   return {
-    token: bearerToken ?? '',
+    token: bearerToken,
     scopes: key.scopes,
     clientId: key.publisherId,
-    extra: { publisherId: key.publisherId },
+    extra: { publisherId: key.publisherId, authMethod: 'api_key' },
   }
 }
 
 const authHandler = withMcpAuth(handler, verifyToken, {
   required: true,
   requiredScopes: [MEDIA_READ_SCOPE],
+  resourceMetadataPath: `${MCP_OAUTH_PROTECTED_RESOURCE_PATH}/api/mcp`,
 })
 
 export { authHandler as GET, authHandler as POST }

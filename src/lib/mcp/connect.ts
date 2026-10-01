@@ -92,9 +92,10 @@ Connect Claude, Cursor, or Codex to one person's A47 media. The server can list 
 
 Server URL: ${serverUrl}
 Transport: Streamable HTTP
-Auth header: Authorization: Bearer <your a47_live_ key>
+Auth for Cursor, Claude Code, and Codex CLI: Authorization: Bearer <your a47_live_ key>
+Auth for Claude.ai and ChatGPT: sign in on A47 (OAuth). No key.
 
-Create the key in the app at ${origin.replace(/\/$/, '')}/dashboard/settings?tab=api (Settings → API & MCP). The full key is shown once. Do not commit it.
+Create a key in the app at ${origin.replace(/\/$/, '')}/dashboard/settings?tab=api (Settings → API & MCP). The full key is shown once. Do not commit it.
 
 ## Cursor
 
@@ -106,13 +107,13 @@ ${cursorMcpJson(serverUrl, null)}
 
 ## Claude
 
-Open this link, then confirm the URL before adding. The link does not add the personal key:
+Open this link, then confirm the URL before adding:
 
 ${claudeConnectorHref(serverUrl)}
 
-Remote connectors run on Anthropic's cloud. If the dialog has Request headers, set Authorization to Bearer <your key>. If it only offers sign-in, use Cursor or Codex. Those send the key.
+Claude.ai will open A47 in the browser. Sign in and click Allow. That is OAuth. It does not use the a47_live_ key.
 
-Claude Code, in a terminal, after A47_API_KEY is set:
+Claude Code, in a terminal, still uses the key. After A47_API_KEY is set:
 
 ${claudeCodeCommand(serverUrl)}
 
@@ -127,7 +128,7 @@ Optional ~/.codex/config.toml:
 
 ${codexToml(serverUrl)}
 
-ChatGPT desktop: Settings → MCP servers → Add → Streamable HTTP, and the same server URL. The desktop app shares ~/.codex/config.toml with Codex.
+ChatGPT desktop: Settings → MCP servers → Add → Streamable HTTP, and the same server URL. When it asks you to sign in, that is OAuth on A47. The desktop app also shares ~/.codex/config.toml with Codex for the key-based CLI path.
 
 ## Skills
 

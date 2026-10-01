@@ -513,7 +513,7 @@ export function ApiKeysTab() {
                   The button fills in the name A47 and this site’s server URL. Check that URL before you add it. Claude runs this connector on Anthropic’s cloud, not on your computer.
                 </p>
                 <p className="type-body-sm text-muted-foreground">
-                  The button does not add your a47_live_ key. If the dialog has Request headers, set the header name to Authorization and the value to Bearer plus your key. If Claude only asks you to sign in, that sign-in will not use this key. Use Cursor or Codex instead.
+                  Claude.ai will open A47 and ask you to sign in, then Allow. That is your account, not the a47_live_ key. Keep the key for Claude Code below.
                 </p>
                 <Button asChild variant="outline" className="a47-press min-h-11 w-fit rounded-control bg-card px-5">
                   <a href={claudeConnectorHref(serverUrl)} target="_blank" rel="noreferrer">Open in Claude</a>
@@ -548,7 +548,7 @@ export function ApiKeysTab() {
               <div className="flex flex-col gap-3">
                 <StepLabel n={3}>Or edit the Codex config</StepLabel>
                 <p className="type-body-sm text-muted-foreground">
-                  Optional. In the ChatGPT desktop app, open Settings → MCP servers → Add → Streamable HTTP and paste the same server URL. The desktop app shares ~/.codex/config.toml with Codex.
+                  Optional. In the ChatGPT desktop app, open Settings → MCP servers → Add → Streamable HTTP and paste the same server URL. If it asks you to sign in, that opens A47 (OAuth). The desktop app also shares ~/.codex/config.toml with Codex for this key-based CLI path.
                 </p>
                 <CodeBlock id="codex-toml" code={codexToml(serverUrl)} caption="~/.codex/config.toml" label="the Codex config" copyState={copyState} />
               </div>

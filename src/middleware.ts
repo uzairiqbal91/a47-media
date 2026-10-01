@@ -1,5 +1,6 @@
 import { createServerClient, type CookieOptions } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
+import { safeNextPath } from '@/lib/auth/safe-next-path'
 import { getRequestHost } from '@/lib/net/request-host'
 
 /**
@@ -125,7 +126,8 @@ export async function middleware(request: NextRequest) {
     !request.nextUrl.pathname.startsWith('/auth/reset-password') &&
     !request.nextUrl.pathname.startsWith('/auth/forgot-password')
   ) {
-    return redirectWithSession(request, response, '/dashboard')
+    const next = safeNextPath(request.nextUrl.searchParams.get('next'))
+    return redirectWithSession(request, response, next)
   }
 
   return response

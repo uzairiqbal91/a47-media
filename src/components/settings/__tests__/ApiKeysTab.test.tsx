@@ -127,7 +127,7 @@ describe('ApiKeysTab', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Claude' }))
     expect(screen.getByRole('link', { name: 'Open in Claude' })).toHaveAttribute('href', claudeConnectorHref(serverUrl))
-    expect(screen.getByText(/does not add your a47_live_ key/)).toBeInTheDocument()
+    expect(screen.getByText(/will open A47 and ask you to sign in/)).toBeInTheDocument()
     expect(screen.getByText(/Anthropic’s cloud/)).toBeInTheDocument()
     expect(screen.getByText(/claude mcp add --transport http a47/)).toBeInTheDocument()
     expect(screen.getByText('~/.claude/skills/a47-generate/SKILL.md')).toBeInTheDocument()

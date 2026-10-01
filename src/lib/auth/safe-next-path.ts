@@ -8,6 +8,7 @@ export function safeNextPath(value: string | null | undefined): string {
     const parsed = new URL(value, 'https://a47.local')
     if (parsed.origin !== 'https://a47.local') return DEFAULT_DASHBOARD_ROUTE
     const path = parsed.pathname
+    if (path === '/oauth/mcp/authorize') return `${path}${parsed.search}`
     if (path !== '/mission-control/preview' && !path.startsWith('/mission-control/preview/')) {
       return DEFAULT_DASHBOARD_ROUTE
     }
