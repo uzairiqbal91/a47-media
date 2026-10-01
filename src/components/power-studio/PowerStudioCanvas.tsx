@@ -162,15 +162,30 @@ function PortHandle({
   empty?: boolean
   onEmptyClick?: (event: ReactMouseEvent) => void
 }) {
+  const [nameShown, setNameShown] = useState(false)
+  const showName = (event: { currentTarget: EventTarget }) => {
+    const node = (event.currentTarget as HTMLElement).closest('.react-flow__node') as HTMLElement | null
+    if (node && node.dataset.portLabelZ === undefined) {
+      node.dataset.portLabelZ = node.style.zIndex
+      node.style.zIndex = '1000'
+    }
+    setNameShown(true)
+  }
+  const hideName = (event: { currentTarget: EventTarget }) => {
+    const node = (event.currentTarget as HTMLElement).closest('.react-flow__node') as HTMLElement | null
+    if (node && node.dataset.portLabelZ !== undefined) {
+      node.style.zIndex = node.dataset.portLabelZ
+      delete node.dataset.portLabelZ
+    }
+    setNameShown(false)
+  }
   const top = count <= 1 ? '50%' : `${((index + 1) / (count + 1)) * 100}%`
   const color = PORT_HEX[kind]
-  const [hovered, setHovered] = useState(false)
-  const [focused, setFocused] = useState(false)
-  const nameOn = hovered || focused
   const style: CSSProperties =
     type === 'source'
       ? { right: -6, top, backgroundColor: color, borderColor: '#fff' }
       : { left: -6, top, backgroundColor: color, borderColor: need === 'required' ? color : '#fff' }
+  const visibleName = label ? `${label}${need === 'required' ? '*' : ''}` : ''
   return (
     <>
       <Handle
@@ -187,24 +202,30 @@ function PortHandle({
           ...(need === 'required' && type === 'target' ? { ['--tw-ring-color' as string]: color } : {}),
         }}
         aria-label={`${type} ${label ?? kind}${need === 'required' ? ' required' : ''}${empty && type === 'target' ? ' empty — click to add' : ''}`}
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
+        onMouseEnter={showName}
+        onMouseLeave={hideName}
+        onFocus={showName}
+        onBlur={hideName}
         onClick={event => {
           if (type !== 'target' || !empty || !onEmptyClick) return
           event.stopPropagation()
           onEmptyClick(event)
         }}
       />
-      {label && type === 'target' && nameOn ? (
+      {visibleName && type === 'target' && nameShown ? (
         <span
-          aria-hidden="true"
-          className="pointer-events-none absolute -translate-y-1/2 whitespace-nowrap text-[9px] font-medium leading-none"
-          style={{ right: 'calc(100% + 18px)', top, color }}
+          aria-hidden
+          data-port-label={visibleName}
+          className="pointer-events-none absolute whitespace-nowrap text-[9px] font-medium leading-none"
+          style={{
+            left: 0,
+            top,
+            color,
+            zIndex: 2,
+            transform: 'translate(-100%, calc(-100% - 14px))',
+          }}
         >
-          {label}
-          {need === 'required' ? '*' : ''}
+          {visibleName}
         </span>
       ) : null}
     </>
