@@ -116,7 +116,7 @@ import { applyCameraPhrase, cameraPhrase, stripCameraPhrase } from '@/lib/ai/see
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
 import { SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS } from '@/lib/ai/ai-video-models'
 import { ProviderMark } from '@/components/shared/ProviderMark'
-import { Download, Loader2 } from 'lucide-react'
+import { Download, Loader2, Menu } from 'lucide-react'
 import { toast } from 'sonner'
 import type { UgcAdBrief } from '@/lib/ai/ugc-ad-brief'
 import { UGC_AD_TEMPLATE_ID, UGC_SAMPLE_PERSON_URL } from '@/lib/power-studio/templates/ugc-ad'
@@ -164,6 +164,9 @@ function PortHandle({
 }) {
   const top = count <= 1 ? '50%' : `${((index + 1) / (count + 1)) * 100}%`
   const color = PORT_HEX[kind]
+  const [hovered, setHovered] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const nameOn = hovered || focused
   const style: CSSProperties =
     type === 'source'
       ? { right: -6, top, backgroundColor: color, borderColor: '#fff' }
@@ -184,16 +187,21 @@ function PortHandle({
           ...(need === 'required' && type === 'target' ? { ['--tw-ring-color' as string]: color } : {}),
         }}
         aria-label={`${type} ${label ?? kind}${need === 'required' ? ' required' : ''}${empty && type === 'target' ? ' empty — click to add' : ''}`}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
         onClick={event => {
           if (type !== 'target' || !empty || !onEmptyClick) return
           event.stopPropagation()
           onEmptyClick(event)
         }}
       />
-      {label && type === 'target' ? (
+      {label && type === 'target' && nameOn ? (
         <span
-          className="pointer-events-none absolute -translate-y-1/2 text-[9px] font-medium"
-          style={{ left: 10, top, color }}
+          aria-hidden="true"
+          className="pointer-events-none absolute -translate-y-1/2 whitespace-nowrap text-[9px] font-medium leading-none"
+          style={{ right: 'calc(100% + 18px)', top, color }}
         >
           {label}
           {need === 'required' ? '*' : ''}
@@ -1945,14 +1953,11 @@ export function PowerStudioCanvas({
   const [videoReadyHidden, setVideoReadyHidden] = useState(false)
   const [category, setCategory] = useState<CatalogCategory>('image')
   const [fillTab, setFillTab] = useState<'fill' | 'blocks'>('fill')
+  /** Wide panel stays open after a rail click, even while a block stays selected. */
+  const [railPinnedOpen, setRailPinnedOpen] = useState(false)
   const { balance } = useCreditBalance()
   const [shortfall, setShortfall] = useState<{ name: string; required: number; draft: number | null } | null>(null)
   const [promoting1080, setPromoting1080] = useState(false)
-  const [railMode, setRailMode] = useState<'collapsed' | 'open'>(() =>
-    (initialNodes ?? []).some(node => node.data.kind === 'videoGen' && node.data.status === 'done')
-      ? 'collapsed'
-      : 'open',
-  )
   const [menu, setMenu] = useState<{ screen: { x: number; y: number }; flow: { x: number; y: number } } | null>(
     null,
   )
@@ -1973,6 +1978,10 @@ export function PowerStudioCanvas({
   const ignoreNextPaneClickRef = useRef(false)
 
   const selected = useMemo(() => nodes.find(node => node.id === selectedId) ?? null, [nodes, selectedId])
+  const railCollapsed = selectedId != null && !railPinnedOpen
+  useEffect(() => {
+    setRailPinnedOpen(false)
+  }, [selectedId])
   const selectedCatalog = selected?.data.catalogId ? findCatalogEntry(selected.data.catalogId) : undefined
   const selectedRequirements = selected ? runRequirementsFor(selected.data) : null
 
@@ -2631,29 +2640,30 @@ export function PowerStudioCanvas({
   return (
     <PromptChatSessionProvider>
     <div className="flex min-h-0 flex-1 flex-col gap-3 lg:flex-row">
-      {hideRail ? null : railMode === 'collapsed' ? (
+      {hideRail ? null : railCollapsed ? (
         <aside
-          className="order-3 flex w-full shrink-0 flex-row items-center gap-4 border-border bg-background px-3 py-2 lg:order-none lg:w-14 lg:flex-col lg:border-r lg:px-0 lg:py-3"
+          className="order-3 flex w-full shrink-0 flex-row items-center gap-4 border-border bg-background px-3 py-2 lg:order-none lg:w-16 lg:flex-col lg:gap-3 lg:border-r lg:px-1 lg:py-3"
           aria-label="Canvas rail"
         >
           {templateId === UGC_AD_TEMPLATE_ID ? (
             <button
               type="button"
-              className="type-label-sm text-muted-foreground lg:[writing-mode:vertical-rl]"
+              className="flex flex-col items-center gap-1 text-center text-xs font-medium leading-4 text-foreground"
               onClick={() => {
                 setFillTab('fill')
-                setRailMode('open')
+                setRailPinnedOpen(true)
               }}
             >
+              <Menu className="h-4 w-4" aria-hidden="true" />
               Fill in
             </button>
           ) : null}
           <button
             type="button"
-            className="type-label-sm text-foreground"
+            className="text-center text-xs font-medium leading-4 text-foreground"
             onClick={() => {
               setFillTab('blocks')
-              setRailMode('open')
+              setRailPinnedOpen(true)
             }}
           >
             + Blocks
@@ -2754,6 +2764,7 @@ export function PowerStudioCanvas({
                     isValidConnection={isValidConnection}
                     onNodeClick={(_, node) => {
                       setSelectedId(node.id)
+                      setRailPinnedOpen(false)
                       setMenu(null)
                       setPortMenu(null)
                     }}

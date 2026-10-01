@@ -101,16 +101,28 @@ vi.mock('@xyflow/react', () => ({
     'aria-label': label,
     style,
     onClick,
+    onMouseEnter,
+    onMouseLeave,
+    onFocus,
+    onBlur,
   }: {
     'aria-label'?: string
     style?: { top?: string; backgroundColor?: string }
     onClick?: (event: { clientX: number; clientY: number; stopPropagation: () => void }) => void
+    onMouseEnter?: () => void
+    onMouseLeave?: () => void
+    onFocus?: () => void
+    onBlur?: () => void
   }) => (
     <button
       type="button"
       aria-label={label}
       data-handle={label}
       style={style}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
+      onFocus={onFocus}
+      onBlur={onBlur}
       onClick={event => {
         onClick?.({
           clientX: event.clientX,
@@ -383,7 +395,7 @@ describe('Power Studio canvas', () => {
     vi.unstubAllGlobals()
   })
 
-  it('folds the model list when a clip is already done', () => {
+  it('keeps the model list open when a clip is already done', () => {
     render(
       <PowerStudioCanvas
         initialNodes={[
@@ -398,9 +410,27 @@ describe('Power Studio canvas', () => {
       />,
     )
 
-    expect(screen.getByRole('complementary', { name: 'Canvas rail' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '+ Blocks' })).toBeInTheDocument()
-    expect(screen.queryByRole('complementary', { name: 'Power Studio catalog' })).not.toBeInTheDocument()
+    expect(screen.getByRole('complementary', { name: 'Power Studio catalog' })).toBeInTheDocument()
+    expect(screen.queryByRole('complementary', { name: 'Canvas rail' })).not.toBeInTheDocument()
+  })
+
+  it('folds to an upright rail when a block is selected, and opens again from the rail', () => {
+    const { container } = render(
+      <PowerStudioCanvas templateId="ugc_ad" />,
+    )
+
+    expect(screen.getByRole('complementary', { name: 'Fill in' })).toBeInTheDocument()
+    fireEvent.click(container.querySelector('[data-node-id="prompt-1"]')!)
+
+    const rail = screen.getByRole('complementary', { name: 'Canvas rail' })
+    expect(rail.querySelector('[class*="writing-mode"]')).toBeNull()
+    expect(within(rail).getByRole('button', { name: 'Fill in' })).toBeInTheDocument()
+    expect(within(rail).getByRole('button', { name: '+ Blocks' })).toBeInTheDocument()
+    expect(screen.queryByRole('complementary', { name: 'Fill in' })).not.toBeInTheDocument()
+
+    fireEvent.click(within(rail).getByRole('button', { name: 'Fill in' }))
+    expect(screen.getByRole('complementary', { name: 'Fill in' })).toBeInTheDocument()
+    expect(screen.queryByRole('complementary', { name: 'Canvas rail' })).not.toBeInTheDocument()
   })
 
   it('shows the catalog and titles starter nodes from the registries', () => {
@@ -481,6 +511,7 @@ describe('Power Studio canvas', () => {
     fireEvent.change(screen.getByLabelText('Node text'), { target: { value: 'A short clip' } })
     expect(container.querySelector('[data-node-id="videoGen-1"] [data-media-well="video"]')).toBeTruthy()
 
+    fireEvent.click(screen.getByRole('button', { name: '+ Blocks' }))
     fireEvent.click(screen.getByRole('tab', { name: 'Tools' }))
     fireEvent.click(screen.getByRole('button', { name: /Upload image/i }))
     const file = new File(['img'], 'champion.jpg', { type: 'image/jpeg' })
@@ -580,6 +611,7 @@ describe('Power Studio canvas', () => {
     const { container } = render(<PowerStudioCanvas />)
 
     fireEvent.click(container.querySelector('[data-node-id="prompt-1"]')!)
+    fireEvent.click(screen.getByRole('button', { name: '+ Blocks' }))
     fireEvent.click(screen.getByRole('tab', { name: 'Tools' }))
     const catalog = screen.getByRole('complementary', { name: 'Power Studio catalog' })
     fireEvent.click(within(catalog).getByRole('button', { name: /Write words on the board/i }))
@@ -839,6 +871,44 @@ describe('Power Studio canvas', () => {
     expect(body.options.resolution).toBe('720p')
 
     vi.unstubAllGlobals()
+  })
+
+  it('hides port names until that dot is hovered, and keeps the block', () => {
+    const { container } = render(<PowerStudioCanvas />)
+    const video = container.querySelector('[data-node-id="videoGen-1"]') as HTMLElement
+    const visualNames = () =>
+      [...video.querySelectorAll('span[aria-hidden="true"]')].map(el => el.textContent)
+    expect(video).toBeTruthy()
+    expect(visualNames()).not.toContain('Text*')
+    expect(visualNames()).not.toContain('Reference 1')
+    expect(video.querySelector('[data-handle="target Text required empty — click to add"]')).toBeTruthy()
+
+    const textDot = video.querySelector(
+      '[data-handle="target Text required empty — click to add"]',
+    ) as HTMLElement
+    fireEvent.mouseEnter(textDot)
+    const textName = video.querySelector('span[aria-hidden="true"]')
+    expect(textName).toHaveTextContent('Text*')
+    expect(textName).toHaveStyle({ right: 'calc(100% + 18px)' })
+    expect(visualNames()).not.toContain('Reference 1')
+
+    fireEvent.mouseLeave(textDot)
+    expect(visualNames()).not.toContain('Text*')
+    expect(container.querySelector('[data-node-id="videoGen-1"]')).toBeTruthy()
+
+    const refDot = video.querySelector(
+      '[data-handle="target Reference 1 empty — click to add"]',
+    ) as HTMLElement
+    fireEvent.mouseEnter(refDot)
+    expect(visualNames()).toContain('Reference 1')
+    expect(visualNames()).not.toContain('Reference 1*')
+    fireEvent.mouseLeave(refDot)
+    expect(visualNames()).not.toContain('Reference 1')
+    fireEvent.focus(refDot)
+    expect(visualNames()).toContain('Reference 1')
+    fireEvent.blur(refDot)
+    expect(visualNames()).not.toContain('Reference 1')
+    expect(container.querySelector('[data-node-id="videoGen-1"]')).toBeTruthy()
   })
 
   it('places video gen text and reference inputs at different heights', () => {
