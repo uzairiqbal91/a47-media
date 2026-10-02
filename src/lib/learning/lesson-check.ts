@@ -1167,6 +1167,8 @@ export function refreshedLessonCheck(
     initialViolations: previous?.initialViolations ?? found,
     violations,
     rewritten: previous?.rewritten ?? null,
+    // ENG-989 — what the targeted rewrite did is a fact about generation; a refresh never drops it.
+    ...(previous?.targetedRewrite ? { targetedRewrite: previous.targetedRewrite } : {}),
     notJudged: previous?.notJudged ?? 0,
     failureReason,
     copyFingerprint: unverified && previous ? previous.copyFingerprint : lessonCopyFingerprint(copy),

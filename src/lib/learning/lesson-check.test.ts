@@ -995,6 +995,17 @@ describe('refreshing a record: an undo, an edit, a quote the render removed (rou
   }
   const FREE_TIER = lesson({ id: 'l-free', text: 'Mention that the free tier is affected.' })
 
+  it('ENG-989 — keeps what the targeted rewrite did through the post-render refresh (staging 877737c6 lost it)', () => {
+    const copy = carousel('Gemini is rate-limiting traffic.')
+    const previous = {
+      ...flaggedRecord(copy, [{ lessonId: 'l-vendor', lesson: NAME_THE_VENDOR.text, quote: 'Gemini is', kind: 'judged' }]),
+      targetedRewrite: { lessonIds: ['l-vendor'], outcome: 'not_fixed' as const },
+    }
+    const next = refreshedLessonCheck(previous, copy, [NAME_THE_VENDOR], NOW)
+    expect(next?.targetedRewrite).toEqual({ lessonIds: ['l-vendor'], outcome: 'not_fixed' })
+    expect(refreshedLessonCheck(flaggedRecord(copy, []), copy, [NAME_THE_VENDOR], NOW)).not.toHaveProperty('targetedRewrite')
+  })
+
   it('drops the violation of an undone lesson, and the hold with it', () => {
     const copy = carousel('Gemini is rate-limiting traffic.')
     const previous = flaggedRecord(copy, [{ lessonId: 'l-vendor', lesson: NAME_THE_VENDOR.text, quote: 'Gemini is', kind: 'judged' }])
