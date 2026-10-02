@@ -166,7 +166,7 @@ function decisionRefusal(reason: string): NextResponse {
     default:
       return NextResponse.json(
         {
-          error: 'Today’s plan is already locked in — reload to see where it stands.',
+          error: 'Today’s plan is already locked in, so this can no longer be changed — the card now shows where it stands.',
           code: 'plan_not_proposed',
         },
         { status: 409 },

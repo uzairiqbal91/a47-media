@@ -134,7 +134,7 @@ export async function POST(req: NextRequest, { params }: Params) {
     if (!result.confirmed) {
       return NextResponse.json(
         {
-          error: 'Today’s plan was already locked in — reload to see where it stands.',
+          error: 'Today’s plan was already locked in — the card now shows where it stands.',
           code: 'not_proposed',
         },
         { status: 409 },

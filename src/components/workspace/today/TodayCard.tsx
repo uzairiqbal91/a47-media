@@ -16,6 +16,7 @@ import { TodaySources } from './TodaySources'
 import {
   PASSED_OVER_CAVEAT,
   planDateHeading,
+  pickApprovalLine,
   planDateShort,
   rejectionGateLabel,
   countThinRun,
@@ -166,7 +167,7 @@ export function TodayCard({
       init?: RequestInit,
       // The success body, for the one route that has something to tell the client rather than only
       // something to do. Optional so no other caller has to care.
-    ): Promise<{ ok: boolean; error?: string; data?: Record<string, unknown> }> => {
+    ): Promise<{ ok: boolean; error?: string; conflict?: boolean; data?: Record<string, unknown> }> => {
       try {
         const res = await fetch(url, {
           method: 'POST',
@@ -176,11 +177,17 @@ export function TodayCard({
           ...init,
         })
         if (!res.ok) {
-          const data = (await res.json().catch(() => ({}))) as { error?: string }
+          const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string }
           // A 409 is not a failure of the client's tap; it means the day moved on. Re-reading is the
           // only honest response — a retry would ask the server to do something it has refused for a
           // reason that has not gone away.
-          if (res.status === 409) await refresh()
+          if (res.status === 409) {
+            await refresh()
+            // ENG-1006 — the day LOCKED (the two routes' own codes) is not the person's failure;
+            // a taken backup is, and keeps the red banner.
+            const locked = data.code === 'not_proposed' || data.code === 'plan_not_proposed'
+            return { ok: false, conflict: locked, error: data.error || 'That did not go through.' }
+          }
           return { ok: false, error: data.error || 'That did not go through.' }
         }
         const data = (await res.json().catch(() => ({}))) as Record<string, unknown>
@@ -193,11 +200,22 @@ export function TodayCard({
     [refresh],
   )
 
+  /**
+   * ENG-1006 — a lock 409 means the day was locked before the tap landed (usually the deadline
+   * approved it). `post` has already re-read the card, so the header now says how it was approved; the
+   * sentence goes in the neutral notice, not the red banner, because nothing the person did failed.
+   */
+  const showRefusal = useCallback((result: { error?: string; conflict?: boolean }) => {
+    if (result.conflict) setNotice(result.error ?? null)
+    else setRefusal(result.error ?? null)
+  }, [])
+
   const decide = useCallback(
     async (item: DailyPlanItemRow, decision: PickDecision, swappedWithItemId?: string) => {
       if (!plan) return { ok: false, error: DECISIONS_LOCKED }
       setBusyItemId(item.id)
       setRefusal(null)
+      setNotice(null)
       const result = await post(`/api/w/${workspaceId}/today/decide`, {
         planId: plan.id,
         itemId: item.id,
@@ -205,20 +223,21 @@ export function TodayCard({
         swappedWithItemId: swappedWithItemId ?? null,
       })
       setBusyItemId(null)
-      if (!result.ok) setRefusal(result.error ?? null)
+      if (!result.ok) showRefusal(result)
       return result
     },
-    [plan, post, workspaceId],
+    [plan, post, showRefusal, workspaceId],
   )
 
   const confirm = useCallback(async () => {
     if (!plan) return
     setConfirming(true)
     setRefusal(null)
+    setNotice(null)
     const result = await post(`/api/w/${workspaceId}/today/confirm`, { planId: plan.id })
     setConfirming(false)
-    if (!result.ok) setRefusal(result.error ?? null)
-  }, [plan, post, workspaceId])
+    if (!result.ok) showRefusal(result)
+  }, [plan, post, showRefusal, workspaceId])
 
   const supplyFootage = useCallback(
     async (itemId: string, input: { clipUrl?: string; file?: File; ownerHandle?: string }) => {
@@ -587,6 +606,7 @@ export function TodayCard({
                 onDecide={(decision) => void decide(item, decision)}
                 onOpenSwap={() => setSwapFor(item.id)}
                 onSupplyFootage={(input) => supplyFootage(item.id, input)}
+                approvalLine={pickApprovalLine(item, plan, view.confirmedByName)}
                 onDropAfterConfirm={() =>
                   void post(`/api/w/${workspaceId}/today/items/${item.id}/drop`).then((result) => {
                     if (!result.ok) setRefusal(result.error ?? null)
@@ -863,7 +883,14 @@ export function TodayCard({
         onSwap={async (backupId) => {
           const pick = swapFor ? byId.get(swapFor) : null
           if (!pick) return { ok: false, error: DECISIONS_LOCKED }
-          return decide(pick, 'swap', backupId)
+          const result = await decide(pick, 'swap', backupId)
+          // ENG-1006 — the day locked under the open sheet. The card behind has already re-read and
+          // says how; a sheet left open would offer swaps that can only fail again.
+          if (result.conflict) {
+            setSwapFor(null)
+            return { ok: true }
+          }
+          return result
         }}
       />
 

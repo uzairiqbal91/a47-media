@@ -32,7 +32,7 @@
 import { IN_REGION, isAudienceRegion, type AudienceRegion } from '@/lib/editorial/brand-audience'
 import { morningRegionProfile } from '@/lib/editorial/morning-region'
 import { heldReasonCopy } from '@/lib/editorial/held-reason-copy'
-import { failureDetail } from '@/lib/editorial/types'
+import { failureDetail, HELD_REASONS } from '@/lib/editorial/types'
 // ENG-556 — the read's OWN constants, not a spelled-out copy. `morning-pack.ts` is the deliberately
 // Node-free half of the pack (its docblock: "NO Node imports and no Supabase client"), so a client
 // component can import it; `morning-pack-loader.ts` is the half that never may.
@@ -287,7 +287,7 @@ export interface StatusLineInput {
  *   failed        the run BROKE. Not the same as a thin day, and saying "nothing worth posting"
  *                 for it would be a claim about the world that nobody established.
  *   proposed      answerable, with the deadline and what silence would do
- *   confirmed…    locked, and by WHOM — a human name, or "nobody answered"
+ *   confirmed…    approved, by WHOM and when — a human name, or "automatically" at the deadline
  *
  * The silence sentence names the number that will publish rather than the number proposed, because
  * the cap and the risk hold can make those different and the client is being asked to accept the
@@ -361,18 +361,72 @@ export function statusLine(input: StatusLineInput): string {
     case 'confirmed':
     case 'executing':
     case 'completed': {
-      const at = clockAt(plan.confirmed_at, plan.timezone)
-      if (plan.confirmation_kind === 'silence') {
-        return at
-          ? `Went out as proposed at ${at} — nobody answered.`
-          : 'Went out as proposed — nobody answered.'
-      }
-      const who = confirmedByName?.trim() || 'someone on the team'
-      return at ? `Confirmed by ${who} at ${at}.` : `Confirmed by ${who}.`
+      // ENG-1006 — this used to say "Went out as proposed at 11:00" for a silence lock. Nothing
+      // goes out at the deadline: the day is APPROVED then, and each piece posts at its own slot.
+      // A client who tapped Approve after that moment needs to read that the day was approved
+      // without them, and when.
+      // ENG-1007 seam: a routine that HOLDS on silence gets its own sentence in this branch.
+      const how = approvedHow(plan, confirmedByName)
+      // "Nobody confirmed", not "nobody answered": a client may have kept or dropped single stories
+      // and still not pressed Confirm, and telling them nobody answered would be false.
+      return plan.confirmation_kind === 'silence' ? `${how} — nobody confirmed it by the deadline.` : `${how}.`
     }
     default:
       return 'This day is not in a state the card knows how to describe.'
   }
+}
+
+/**
+ * "Approved automatically at 11:00" / "Approved by Amna at 09:12" — the day's approval, in the
+ * plan's own zone like every other clock on the card. One phrase for the header and for each story.
+ */
+function approvedHow(
+  plan: Pick<DailyPlanRow, 'confirmation_kind' | 'confirmed_at' | 'timezone'>,
+  confirmedByName: string | null,
+): string {
+  const at = clockAt(plan.confirmed_at, plan.timezone)
+  const when = at ? ` at ${at}` : ''
+  if (plan.confirmation_kind === 'silence') return `Approved automatically${when}`
+  return `Approved by ${confirmedByName?.trim() || 'someone on the team'}${when}`
+}
+
+/**
+ * Holds whose own sentence says the piece still waits for a person's approval — so the card must
+ * not also call it approved. The deadline held it (flagged, over the cap), or our checks refused
+ * to approve it on the client's behalf. Every other hold stops a piece that WAS approved (a slide
+ * to look at, no Instagram). ENG-1007 adds its "nobody approved, so nothing posts" reason here.
+ */
+const HOLDS_AWAITING_APPROVAL: ReadonlySet<string> = new Set<string>([
+  HELD_REASONS.riskFlaggedOnSilence,
+  HELD_REASONS.silenceCap,
+  HELD_REASONS.checksNeedReview,
+  HELD_REASONS.ownCopyClaimsNeedReview,
+  HELD_REASONS.complianceApprovalRequired,
+])
+
+/**
+ * ENG-1006 — how ONE story was approved, on its own card, where the Keep / Swap / Drop buttons
+ * were. Asad tapped those after the day had locked and read the card as broken; the answer was
+ * only in the header. `null` for a story that was not approved: dropped, swapped out, stopped, or
+ * held in place of approval (its held sentence says why).
+ */
+export function pickApprovalLine(
+  item: Pick<DailyPlanItemRow, 'kind' | 'decision' | 'execution_status' | 'held_reason' | 'auto_approved'>,
+  plan: Pick<DailyPlanRow, 'status' | 'confirmation_kind' | 'confirmed_at' | 'timezone'> | null,
+  confirmedByName: string | null,
+): string | null {
+  if (!plan?.confirmation_kind) return null
+  if (plan.status !== 'confirmed' && plan.status !== 'executing' && plan.status !== 'completed') return null
+  if (item.kind !== 'pick' || item.decision === 'drop' || item.decision === 'swap') return null
+  if (item.execution_status === 'pending' || item.execution_status === 'cancelled') return null
+  if (item.execution_status === 'held' && HOLDS_AWAITING_APPROVAL.has(item.held_reason ?? '')) return null
+  // Kept by a person, then the day locked at the deadline: both happened, and saying only
+  // "automatically" would tell the person who kept it that nobody did.
+  if (plan.confirmation_kind === 'silence' && !item.auto_approved) {
+    const at = clockAt(plan.confirmed_at, plan.timezone)
+    return at ? `Kept, then approved automatically at ${at}.` : 'Kept, then approved automatically.'
+  }
+  return `${approvedHow(plan, confirmedByName)}.`
 }
 
 // ─── Per-piece execution state, after confirmation ───────────────────────────────────────────────

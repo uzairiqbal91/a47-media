@@ -52,6 +52,9 @@ import { headStartLine } from './today-copy'
 
 export type PickDecision = 'keep' | 'swap' | 'drop'
 
+/** ENG-1006 — the button a person actually pressed, in the past tense. */
+const DECIDED_LABEL: Record<PickDecision, string> = { keep: 'kept', swap: 'swapped', drop: 'dropped' }
+
 /** The footage half of `material`, parsed through U1's own schema so the statuses cannot drift. */
 export /**
  * ENG-601 — how many sources this item actually carries.
@@ -102,6 +105,7 @@ export function TodayPickCard({
   onOpenSwap,
   onSupplyFootage,
   onDropAfterConfirm,
+  approvalLine = null,
 }: {
   workspaceId: string
   item: DailyPlanItemRow
@@ -126,6 +130,8 @@ export function TodayPickCard({
   }) => Promise<{ ok: boolean; error?: string }>
   /** Post-confirmation Drop. Absent while the plan is still answerable. */
   onDropAfterConfirm?: () => void
+  /** ENG-1006 — "Approved automatically at 11:00" once the day is locked; `pickApprovalLine`. */
+  approvalLine?: string | null
 }) {
   const [footageOpen, setFootageOpen] = useState(false)
   const [clipUrl, setClipUrl] = useState('')
@@ -391,6 +397,13 @@ export function TodayPickCard({
              * nobody has reported.
              */
             const blocked = unmakeable && option === 'keep'
+            /**
+             * ENG-1006 — an untouched pick already shows Keep pressed (the default IS keep), so a
+             * tap on Keep recorded the answer and changed nothing on screen. On production 35 of
+             * 56 taps were exactly that, and Asad tapped one twice, twelve seconds apart. The
+             * answer a person actually gave reads in the past tense, so the tap visibly lands.
+             */
+            const label = item.decision === option ? DECIDED_LABEL[option] : option
             return (
               <button
                 key={option}
@@ -408,25 +421,34 @@ export function TodayPickCard({
                     : 'text-muted-foreground'
                 }`}
               >
-                {option}
+                {label}
               </button>
             )
           })}
         </div>
       ) : (
         <div className="mt-3 space-y-1.5">
+          {approvalLine && (
+            <p className="text-[12.5px] font-semibold leading-relaxed text-foreground">{approvalLine}</p>
+          )}
           {execution && (
             <p className="text-[12.5px] font-medium leading-relaxed text-foreground">{execution}</p>
           )}
           {mismatch && (
             <p className="text-[11.5px] leading-relaxed text-muted-foreground">{mismatch}</p>
           )}
+          {/* ENG-1006 — a HELD piece is waiting for this person, so its link is the next action
+              (a button, "Open the piece") rather than a footnote. Its sentence above says why. */}
           {item.content_output_id && (
             <a
               href={workspaceLibraryPieceHref(workspaceId, item.content_output_id)}
-              className="inline-flex min-h-[44px] items-center text-[12.5px] font-semibold underline underline-offset-2"
+              className={
+                item.execution_status === 'held'
+                  ? 'flex min-h-[44px] w-full items-center justify-center rounded-lg border border-black/15 bg-card text-[13px] font-semibold text-foreground'
+                  : 'inline-flex min-h-[44px] items-center text-[12.5px] font-semibold underline underline-offset-2'
+              }
             >
-              See the piece
+              {item.execution_status === 'held' ? 'Open the piece' : 'See the piece'}
             </a>
           )}
           {item.published_url && (
