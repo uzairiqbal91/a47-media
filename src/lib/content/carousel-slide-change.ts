@@ -152,6 +152,8 @@ export function addedSlideProblems(copy: Copy, params: { insertAfter: number; sl
   const exact = isExactCopyDeck(copy)
   const sibling = siblingStorySlide(slidesOf(copy), params.insertAfter)
   const said = normalised(params.operatorWords ?? '')
+  const meaning = copy.copy_meaning && typeof copy.copy_meaning === 'object' ? copy.copy_meaning as Record<string, unknown> : {}
+  const painted = meaning.painted === true
   params.slides.forEach((slide, index) => {
     const name = params.slides.length === 1 ? 'The new slide' : `New slide ${index + 1}`
     if (!slide.headline.trim() && !slide.body.trim()) {
@@ -168,6 +170,9 @@ export function addedSlideProblems(copy: Copy, params: { insertAfter: number; sl
       return
     }
     for (const field of ['headline', 'body'] as const) {
+      // Staging proof (2 Oct) — on a painted deck the operator's own words are set smaller, never cut
+      // or sent back (the deck pass's rule for a verbatim passage of their copy).
+      if (painted && normalised(slide[field]) && said.includes(normalised(slide[field]))) continue
       const cap = maxWords(sibling?.copy_policy, field)
       const count = words(slide[field])
       if (cap && count > cap) problems.push(`${name}'s ${field} is ${count} words; this deck's slides hold at most ${cap}. Shorten it and call again.`)

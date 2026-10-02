@@ -88,6 +88,17 @@ describe('ENG-976 — the copy checks an added slide passes before anything is p
     expect(addedSlideProblems(copy, { insertAfter: 2, slides: [{ headline: 'Short', body: 'Fits easily.' }] })).toEqual([])
   })
 
+  it('staging — on a painted deck the operator\'s own words are never sent back for length; the assistant\'s are', async () => {
+    const copy = deck(['cover', 'photo_explainer'], { version: 1, totalSlides: 2, painted: true })
+    const theirs = { headline: 'What to watch next', body: 'Fits.' }
+    expect(addedSlideProblems(copy, { insertAfter: 2, slides: [theirs], operatorWords: 'Headline: What to watch next. Body: Fits.' })).toEqual([])
+    // The assistant's own (longer) headline is still held to the deck's word count.
+    expect(addedSlideProblems(copy, { insertAfter: 2, slides: [{ headline: 'What we are going to watch next', body: 'Fits.' }], operatorWords: 'Headline: What to watch next.' }))
+      .toEqual(['The new slide\'s headline is 7 words; this deck\'s slides hold at most 5. Shorten it and call again.'])
+    // A deck the layered path renders keeps its word counts even for the operator's words.
+    expect(addedSlideProblems(deck(['cover', 'photo_explainer']), { insertAfter: 2, slides: [{ headline: 'What we are going to watch next', body: 'Fits.' }], operatorWords: 'What we are going to watch next' })).toHaveLength(1)
+  })
+
   it('ENG-975 — on an exact-copy deck the words must be the operator\'s own, verbatim, and are never held to a word count', () => {
     const copy = deck(['cover', 'photo_explainer'], { version: 1, totalSlides: 2, exactCopy: true })
     const operatorWords = 'Add one slide at the end saying: Thank you for reading. We’ll see you next week with ALL thirteen of the regional numbers in one place.'
