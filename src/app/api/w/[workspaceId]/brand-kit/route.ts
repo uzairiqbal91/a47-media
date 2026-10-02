@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { isStaffActor, resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import type { BrandKitUpdateRequest, BrandColors } from '@/types/brand-kit'
 import { DEFAULT_BRAND_COLORS, MAX_TEMPLATES, MAX_GUIDELINES_LENGTH } from '@/types/brand-kit'
@@ -137,6 +137,20 @@ export async function POST(
         brandClaimsStored = parseBrandKitClaims((body as { brand_claims?: unknown }).brand_claims)
       } catch (error) {
         return NextResponse.json({ error: (error as Error).message }, { status: 400 })
+      }
+    }
+
+    // ENG-980 — "Always check brand claims (regulated client)": every claim about the brand stays checked
+    // (Andre's decision 2: Aurum, Daman). Staff only — the client must not be able to switch its own
+    // checking off. A non-boolean is refused, never coerced; an absent field leaves it unchanged.
+    const alwaysCheckedProvided = Object.prototype.hasOwnProperty.call(body, 'brand_claims_always_checked')
+    const alwaysCheckedStored = (body as { brand_claims_always_checked?: unknown }).brand_claims_always_checked
+    if (alwaysCheckedProvided) {
+      if (typeof alwaysCheckedStored !== 'boolean') {
+        return NextResponse.json({ error: 'brand_claims_always_checked must be true or false' }, { status: 400 })
+      }
+      if (!(await isStaffActor(client, user.id))) {
+        return NextResponse.json({ error: 'Only A47 staff can change whether brand claims are always checked' }, { status: 403 })
       }
     }
 
@@ -420,6 +434,7 @@ export async function POST(
           ...(watermarkProvided && { watermark: watermarkStored }),
           ...(clonedVoiceIdProvided && { cloned_voice_id: clonedVoiceIdStored }),
           ...(brandClaimsProvided && { brand_claims: brandClaimsStored }),
+          ...(alwaysCheckedProvided && { brand_claims_always_checked: alwaysCheckedStored }),
           updated_at: new Date().toISOString(),
         })
         .eq('id', brandKitId)
@@ -455,6 +470,7 @@ export async function POST(
           ...(watermarkProvided && { watermark: watermarkStored }),
           ...(clonedVoiceIdProvided && { cloned_voice_id: clonedVoiceIdStored }),
           ...(brandClaimsProvided && { brand_claims: brandClaimsStored }),
+          ...(alwaysCheckedProvided && { brand_claims_always_checked: alwaysCheckedStored }),
         })
         .select()
         .single()

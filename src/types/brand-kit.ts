@@ -55,6 +55,8 @@ export interface BrandKit {
   video_config?: Record<string, unknown>
   /** ENG-980 — "What we can say about ourselves": the brand's approved claims (jsonb array of strings). */
   brand_claims?: unknown
+  /** ENG-980 — every claim about the brand stays checked (a regulated client); staff-only. */
+  brand_claims_always_checked?: boolean
   created_at: string
   updated_at: string
 }
@@ -90,6 +92,8 @@ export interface BrandKitUpdateRequest {
   watermark?: unknown
   /** ENG-980 — "What we can say about ourselves": the brand's approved claims, one sentence each. */
   brand_claims?: string[]
+  /** ENG-980 — "Always check brand claims (regulated client)". Staff only (403 otherwise). */
+  brand_claims_always_checked?: boolean
 }
 
 export interface BrandKitResponse {

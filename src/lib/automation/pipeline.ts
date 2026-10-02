@@ -98,7 +98,7 @@ import {
 } from '@/lib/content/carousel-copy-meaning'
 import { buildCarouselVoiceBlock } from '@/lib/lens/carousel-voice-block'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
-import { exactCopyCaption, exactCopyDeck, NO_SUPPORT_NOTE, ownCopyDraftSlideCap, ownCopySlideCount, ownCopyUnsupportedClaims, readOwnCopyArticle, type ExactCopyDeck } from '@/lib/content/own-copy'
+import { exactCopyCaption, exactCopyDeck, NO_SUPPORT_NOTE, ownCopyDraftSlideCap, ownCopySlideCount, ownCopyUnsupportedClaims, readOwnCopyArticle, withoutBrandExemptions, type ExactCopyDeck } from '@/lib/content/own-copy'
 import { namedSubjects } from '@/lib/content/carousel-subject-requirement'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import { appliedArticleLength, choiceReplacesClientBand, type LengthChoice } from '@/lib/content/article-length'
@@ -1400,15 +1400,16 @@ export async function generateContentForRun(
   // its draft and the research that backs it, kept apart, and the draft's unsupported claims read
   // ONCE — against that research and the cited sources, never against the article, which contains
   // the draft itself. The slides are flagged with this list and the class is derived from it.
-  const ownCopyArticle = readOwnCopyArticle(news)
-  // An own-copy row with no readable draft has nothing to check: no count, so its class needs review.
-  const ownCopyClaims = ownCopyArticle?.draft ? ownCopyUnsupportedClaims(ownCopyArticle, provenanceSources) : undefined
   // ENG-980 PR 3 — the Brand Kit's approved claims ("What we can say about ourselves"), read from the
   // server-owned kit: their words count as given to the invention check, and a slide that carries one
   // word for word is labelled "Brand claim" for the team. Empty with no workspace or no list.
   const brandClaimContext = run.client_workspace_id
     ? await loadBrandClaimContext(client, run.client_workspace_id as string)
     : { names: [], regulated: true, kitClaims: [] as string[] }
+  // ENG-980 fix-up — an always-checked brand (Aurum, Daman): labels saved before the switch exempt nothing.
+  const ownCopyArticle = withoutBrandExemptions(readOwnCopyArticle(news), Boolean(run.client_workspace_id) && brandClaimContext.regulated)
+  // An own-copy row with no readable draft has nothing to check: no count, so its class needs review.
+  const ownCopyClaims = ownCopyArticle?.draft ? ownCopyUnsupportedClaims(ownCopyArticle, provenanceSources) : undefined
   const kitBrandClaims: BrandClaim[] = labelledKitClaims(brandClaimContext.kitClaims, { brandNames: brandClaimContext.names, regulated: brandClaimContext.regulated })
     .map((text) => ({ text, kind: brandClaimKind(text, brandClaimContext.names), origin: 'brand_kit' as const }))
   const deckBrandClaims: BrandClaim[] = [

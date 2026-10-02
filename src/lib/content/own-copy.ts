@@ -816,6 +816,24 @@ export function readOwnCopyArticle(
 }
 
 /**
+ * ENG-980 fix-up — a brand whose claims are ALWAYS checked (a compliance jurisdiction, or the Brand Kit
+ * switch "Always check brand claims"): labels saved on the row before the switch was on no longer exempt
+ * anything. Each becomes a checked sentence (a regulated client), so the slides, the class and the review
+ * box judge it like any other claim. Unchanged otherwise.
+ */
+export function withoutBrandExemptions<T extends OwnCopyArticle | null>(article: T, alwaysChecked: boolean): T {
+  if (!article || !alwaysChecked || !article.brandClaims?.length) return article
+  return {
+    ...article,
+    brandClaims: [],
+    checkedBrandSentences: [
+      ...(article.checkedBrandSentences ?? []),
+      ...article.brandClaims.map((claim) => ({ text: claim.text, reason: 'regulated' as const, words: [] })),
+    ],
+  }
+}
+
+/**
  * The draft's specific claims (a figure, a name, a date, a word of scale or a superlative) that neither
  * the supporting research nor the text of a cited source contains, each as a whole token. The ONE list:
  * the slides are flagged with it, the rest are listed for the reviewer as reworded or dropped, and

@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { readOwnCopyArticle } from '@/lib/content/own-copy'
+import { readOwnCopyArticle, withoutBrandExemptions } from '@/lib/content/own-copy'
 import { labelledKitClaims, loadBrandClaimContext } from '@/lib/brand/brand-kit-claims'
 
 /**
@@ -36,12 +36,13 @@ export async function loadBrandClaimsForOutput(
     const news = (Array.isArray(run?.news) ? run?.news[0] : run?.news) as
       | { source_type?: string | null; client_workspace_id?: string | null; article_detail_json?: unknown }
       | null
-    const own = news && news.client_workspace_id === row.client_workspace_id
-      ? (readOwnCopyArticle(news)?.brandClaims ?? []).map((claim) => claim.text)
-      : []
     // ENG-980 PR 3 — and the workspace's Brand Kit claims (staff-approved, server-read), minus any on the
     // always-checked list. A regulated client, or a failed read, adds none.
     const brand = await loadBrandClaimContext(client, row.client_workspace_id)
+    // Fix-up — an always-checked brand skips nothing, even labels saved before the switch was on.
+    const own = news && news.client_workspace_id === row.client_workspace_id
+      ? (withoutBrandExemptions(readOwnCopyArticle(news), brand.regulated)?.brandClaims ?? []).map((claim) => claim.text)
+      : []
     const kit = labelledKitClaims(brand.kitClaims, { brandNames: brand.names, regulated: brand.regulated })
     return [...new Set([...own, ...kit])]
   } catch (err) {

@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 
 /**
@@ -13,6 +14,10 @@ import { Textarea } from '@/components/ui/textarea'
  * use only these claims about the brand; the chat labels them "Brand claim" for the team and the
  * publish check does not fact-check them against the news. A claim about a competitor, health, money
  * or the law stays checked even here. Saved through the brand-kit route, which validates the list.
+ *
+ * "Always check brand claims (regulated client)" (`brand_claims_always_checked`, Andre's decision 2):
+ * nothing about the brand is labelled or skipped — every claim needs a source or a person's approval.
+ * Staff switch it (the route refuses anyone else); the client sees it read-only.
  */
 
 const MAX_CLAIMS = 30
@@ -29,6 +34,8 @@ export function BrandClaimsSection({ workspaceId, canEdit }: { workspaceId: stri
   const [dirty, setDirty] = useState(false)
   // A list that could not be read is never saved over: the box would replace it with what was typed.
   const [loadFailed, setLoadFailed] = useState(false)
+  const [alwaysChecked, setAlwaysChecked] = useState(false)
+  const [savingAlwaysChecked, setSavingAlwaysChecked] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -38,6 +45,7 @@ export function BrandClaimsSection({ workspaceId, canEdit }: { workspaceId: stri
         if (!cancelled && res.ok) {
           const data = await res.json()
           setText(toLines(data?.brandKit?.brand_claims))
+          setAlwaysChecked(data?.brandKit?.brand_claims_always_checked === true)
         } else if (!cancelled) {
           setLoadFailed(true)
         }
@@ -83,6 +91,28 @@ export function BrandClaimsSection({ workspaceId, canEdit }: { workspaceId: stri
     }
   }
 
+  async function saveAlwaysChecked(next: boolean) {
+    setSavingAlwaysChecked(true)
+    try {
+      const res = await fetch(`/api/w/${workspaceId}/brand-kit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ brand_claims_always_checked: next }),
+      })
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        throw new Error(err?.error || 'Failed to save the setting')
+      }
+      const data = await res.json()
+      setAlwaysChecked(data?.brandKit?.brand_claims_always_checked === true)
+      toast.success(next ? 'Every brand claim will be checked' : 'Brand claims follow the normal rules')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save the setting')
+    } finally {
+      setSavingAlwaysChecked(false)
+    }
+  }
+
   return (
     <section className="space-y-3 rounded-xl border border-black/10 bg-background p-5" data-testid="brand-claims-section">
       <div className="space-y-1">
@@ -94,6 +124,26 @@ export function BrandClaimsSection({ workspaceId, canEdit }: { workspaceId: stri
           money or the law are still checked.
         </p>
       </div>
+      {/* A setting that could not be read is not shown as Off. */}
+      {!loading && !loadFailed && (
+        <label className="flex items-start gap-3 rounded-lg border border-black/10 p-3" data-testid="brand-claims-always-checked">
+          <Switch
+            checked={alwaysChecked}
+            onCheckedChange={(next) => void saveAlwaysChecked(next)}
+            disabled={!editable || savingAlwaysChecked}
+            aria-label="Always check brand claims (regulated client)"
+          />
+          <span className="space-y-0.5">
+            <span className="block font-sans text-[13px] font-medium text-foreground">Always check brand claims (regulated client)</span>
+            <span className="block font-sans text-[12px] text-muted-foreground">
+              {alwaysChecked
+                ? 'On: nothing the brand says about itself is labelled or skipped, even from this list. Every claim needs a source or a person\u2019s approval.'
+                : 'Off: the brand\u2019s own opinions and the claims on this list are labelled for your team instead of fact-checked.'}
+              {!canEdit && ' Only A47 staff can change this.'}
+            </span>
+          </span>
+        </label>
+      )}
       {loading ? (
         <p className="flex items-center gap-2 font-sans text-[13px] text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Loading…

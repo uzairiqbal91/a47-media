@@ -1,4 +1,4 @@
-import { readOwnCopyArticle, type BrandClaimsResult } from '@/lib/content/own-copy'
+import { readOwnCopyArticle, withoutBrandExemptions, type BrandClaimsResult } from '@/lib/content/own-copy'
 import { brandClaimKind } from '@/lib/content/brand-claims'
 import { claimsCarriedExactly } from '@/lib/brand/brand-kit-claims'
 
@@ -21,8 +21,10 @@ const CHECKED_WHY = {
 
 export function reviewBrandClaims(
   news: { source_type?: string | null; article_detail_json?: unknown } | null | undefined,
+  /** ENG-980 fix-up — an always-checked brand: labels saved before the switch show as checked. */
+  alwaysChecked = false,
 ): PieceBrandClaims | null {
-  const article = readOwnCopyArticle(news)
+  const article = withoutBrandExemptions(readOwnCopyArticle(news), alwaysChecked)
   if (!article) return null
   const labelled = (article.brandClaims ?? []).map((claim) => ({
     text: claim.text,

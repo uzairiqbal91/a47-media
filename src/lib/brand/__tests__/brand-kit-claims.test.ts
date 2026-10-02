@@ -11,10 +11,10 @@ import {
   claimsCarriedExactly,
   labelledKitClaims,
   loadBrandClaimContext,
-  loadBrandKitClaims,
   parseBrandKitClaims,
   readBrandKitClaims,
 } from '@/lib/brand/brand-kit-claims'
+import { readBrandClaimsIn } from '@/lib/content/brand-claims'
 
 const T10 = { brandNames: ['Torchlight 10'], regulated: false }
 
@@ -95,15 +95,6 @@ function client(tables: Record<string, { data: unknown; error: unknown } | 'thro
 }
 
 describe('reading the kit and the brand context', () => {
-  it('reads the workspace\'s kit; a failed read (or no column yet) is no list', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    const kit = { data: { name: 'Torchlight 10', brand_kits: { brand_claims: ['We roast daily.'] } }, error: null }
-    expect(await loadBrandKitClaims(client({ client_workspaces: kit }), 'ws-1')).toEqual(['We roast daily.'])
-    expect(await loadBrandKitClaims(client({ client_workspaces: { data: null, error: { message: 'column does not exist' } } }), 'ws-1')).toEqual([])
-    expect(await loadBrandKitClaims(client({ client_workspaces: 'throw' }), 'ws-1')).toEqual([])
-    expect(await loadBrandKitClaims(client({}), null)).toEqual([])
-  })
-
   it('the brand context: names, regulated, kit claims; a failed workspace read is regulated (fail closed)', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const kit = { data: { name: 'Torchlight 10 (mirror)', brand_kits: { brand_claims: ['We roast daily.'] } }, error: null }
@@ -112,5 +103,27 @@ describe('reading the kit and the brand context', () => {
     expect(await loadBrandClaimContext(client({ client_workspaces: kit, compliance_workspace_config: { data: { jurisdiction: 'AE-CMA' }, error: null } }), 'ws-1'))
       .toMatchObject({ regulated: true })
     expect(await loadBrandClaimContext(client({ client_workspaces: 'throw' }), 'ws-1')).toEqual({ names: [], regulated: true, kitClaims: [] })
+  })
+
+  it('Aurum: a Brand Kit marked "Always check brand claims" checks every claim, with no compliance jurisdiction', async () => {
+    const aurum = (flag: unknown) => ({
+      data: { name: 'Aurum (mirror)', brand_kits: { brand_claims: ['We are the best gold dealer in Dubai.'], brand_claims_always_checked: flag } },
+      error: null,
+    })
+    const flagged = await loadBrandClaimContext(client({ client_workspaces: aurum(true) }), 'ws-aurum')
+    expect(flagged).toEqual({ names: ['Aurum'], regulated: true, kitClaims: ['We are the best gold dealer in Dubai.'] })
+    // ...so nothing from the kit is labelled (or skipped by the claim check)...
+    expect(labelledKitClaims(flagged.kitClaims, { brandNames: flagged.names, regulated: flagged.regulated })).toEqual([])
+    // ...and the operator's own "we are the best…" is checked, not labelled Opinion.
+    const typed = 'We are the best gold dealer in Dubai.'
+    expect(readBrandClaimsIn(typed, { operatorWords: typed, kitClaims: [], brandNames: flagged.names, regulated: flagged.regulated }))
+      .toEqual({ claims: [], checked: [expect.objectContaining({ text: typed, reason: 'regulated' })] })
+    // Unflagged (or an old row without the column): labelled as before.
+    for (const flag of [false, undefined, 'true']) {
+      const context = await loadBrandClaimContext(client({ client_workspaces: aurum(flag) }), 'ws-aurum')
+      expect(context.regulated).toBe(false)
+      expect(readBrandClaimsIn(typed, { operatorWords: typed, kitClaims: [], brandNames: context.names, regulated: false }).claims)
+        .toEqual([expect.objectContaining({ text: typed, kind: 'opinion' })])
+    }
   })
 })

@@ -468,7 +468,7 @@ export async function GET(
     // Team only (decision 4): never for an allowlisted external reviewer (ENG-925).
     brandClaims: row.client_workspace_id && viewerVia && viewerVia !== 'allowlist'
       ? withKitClaims(
-        news && news.client_workspace_id === row.client_workspace_id ? reviewBrandClaims(news) : null,
+        news && news.client_workspace_id === row.client_workspace_id ? reviewBrandClaims(news, brandClaimContext.regulated) : null,
         labelledKitClaims(brandClaimContext.kitClaims, { brandNames: brandClaimContext.names, regulated: brandClaimContext.regulated }),
         pieceReaderText(row.carousel_copy, row.content),
         brandClaimContext.names,

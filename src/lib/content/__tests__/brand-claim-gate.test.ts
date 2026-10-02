@@ -51,13 +51,13 @@ describe('loadBrandClaimsForOutput', () => {
 })
 
 describe('ENG-980 PR 3 — the Brand Kit list joins the server-owned labels', () => {
-  function kitClient(row: unknown, kit: string[], jurisdiction: string | null = null) {
+  function kitClient(row: unknown, kit: string[], jurisdiction: string | null = null, alwaysChecked = false) {
     return {
       from: vi.fn((table: string) => {
         const data = table === 'content_outputs'
           ? row
           : table === 'client_workspaces'
-            ? { name: 'Torchlight 10', brand_kits: { brand_claims: kit } }
+            ? { name: 'Torchlight 10', brand_kits: { brand_claims: kit, brand_claims_always_checked: alwaysChecked } }
             : jurisdiction ? { jurisdiction } : null
         const query = { select: () => query, eq: () => query, maybeSingle: async () => ({ data, error: null }) }
         return query
@@ -70,6 +70,18 @@ describe('ENG-980 PR 3 — the Brand Kit list joins the server-owned labels', ()
     const kit = ['Torchlight 10 turns a news story into a carousel in under ten minutes.', 'We offer guaranteed returns.']
     expect(await loadBrandClaimsForOutput(kitClient(row, kit), 'out-1')).toEqual([kit[0]])
     expect(await loadBrandClaimsForOutput(kitClient(row, kit, 'AE-CMA'), 'out-1')).toEqual([])
+  })
+
+  it('ENG-980 fix-up — an always-checked brand (Aurum) skips nothing, even a label saved before the switch was on', async () => {
+    const row = { client_workspace_id: 'ws-1', runs: { news: ownCopyNews('ws-1') } }
+    expect(await loadBrandClaimsForOutput(kitClient(row, [COFFEE]), 'out-1')).toEqual([COFFEE])
+    expect(await loadBrandClaimsForOutput(kitClient(row, [COFFEE], null, true), 'out-1')).toEqual([])
+    // The review box shows the saved label as checked, not as an Opinion.
+    expect(reviewBrandClaims(ownCopyNews('ws-1'), true)).toEqual({
+      labelled: [],
+      checked: [{ text: COFFEE, why: 'A regulated client: every claim is checked' }],
+    })
+    expect(reviewBrandClaims(ownCopyNews('ws-1'))?.labelled).toEqual([{ text: COFFEE, label: 'Opinion', origin: 'operator' }])
   })
 })
 

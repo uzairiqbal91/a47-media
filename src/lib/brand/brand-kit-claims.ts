@@ -51,28 +51,6 @@ export function readBrandKitClaims(raw: unknown): string[] {
 }
 
 /**
- * The workspace's Brand Kit claims. Empty on any read failure (and before the column exists): with no
- * list, nothing is labelled from it and nothing is skipped — the safe direction.
- */
-export async function loadBrandKitClaims(client: SupabaseClient, workspaceId: string | null | undefined): Promise<string[]> {
-  if (!workspaceId) return []
-  try {
-    const { data, error } = await client
-      .from('client_workspaces')
-      .select('brand_kits!client_workspaces_brand_kit_id_fkey ( brand_claims )')
-      .eq('id', workspaceId)
-      .maybeSingle()
-    if (error || !data) return []
-    const kit = (data as { brand_kits?: unknown }).brand_kits
-    const row = (Array.isArray(kit) ? kit[0] : kit) as { brand_claims?: unknown } | null | undefined
-    return readBrandKitClaims(row?.brand_claims)
-  } catch (err) {
-    console.error('[brand-kit-claims] could not be read; none used', err instanceof Error ? err.message : err)
-    return []
-  }
-}
-
-/**
  * The kit's claims that may be labelled (and skipped by the claim check): each must be the brand
  * speaking about itself and not on the always-checked list. Regulated: none.
  */
@@ -105,7 +83,11 @@ export function brandKitClaimsBlock(claims: readonly string[]): string {
 export interface BrandClaimContextLoaded {
   /** The names the brand goes by (`brandNamesFor` of the workspace's name). */
   names: string[]
-  /** A regulated client: every claim stays checked. True when it could not be read (fail closed). */
+  /**
+   * Every claim stays checked: a regulated client (a compliance jurisdiction) OR a Brand Kit marked
+   * "Always check brand claims" (`brand_kits.brand_claims_always_checked`). True when it could not be
+   * read (fail closed).
+   */
   regulated: boolean
   /** ENG-980 PR 3 — the Brand Kit's approved claims; empty when there are none or they could not be read. */
   kitClaims: string[]
@@ -113,20 +95,35 @@ export interface BrandClaimContextLoaded {
 
 /**
  * ENG-980 — what decides whether the operator's words about the brand may be labelled: its names, and
- * whether it is a regulated client. A failed read is regulated (nothing labelled, everything checked as
- * before), never an open door.
+ * whether every claim stays checked. A failed read is "always checked" (nothing labelled, everything
+ * checked as before), never an open door.
+ *
+ * Andre's decision 2 (2 Oct): everything is checked for regulated clients (Aurum, Daman). A compliance
+ * jurisdiction also switches on the compliance-approval workflow, so a client that is regulated for
+ * claims only (Aurum) carries the narrower Brand Kit switch instead. Only this decision reads it — the
+ * compliance workflow (`isRegulatedWorkspace`) does not.
  */
 export async function loadBrandClaimContext(client: SupabaseClient, workspaceId: string): Promise<BrandClaimContextLoaded> {
   try {
     const [workspace, compliance] = await Promise.all([
-      client.from('client_workspaces').select('name').eq('id', workspaceId).maybeSingle(),
+      client
+        .from('client_workspaces')
+        .select('name, brand_kits!client_workspaces_brand_kit_id_fkey ( brand_claims, brand_claims_always_checked )')
+        .eq('id', workspaceId)
+        .maybeSingle(),
       client.from('compliance_workspace_config').select('jurisdiction').eq('client_workspace_id', workspaceId).maybeSingle(),
     ])
     if (workspace.error || compliance.error) throw new Error((workspace.error ?? compliance.error)?.message)
+    const row = workspace.data as { name?: string | null; brand_kits?: unknown } | null
+    const kit = (Array.isArray(row?.brand_kits) ? row?.brand_kits[0] : row?.brand_kits) as
+      | { brand_claims?: unknown; brand_claims_always_checked?: unknown }
+      | null
+      | undefined
+    const jurisdiction = Boolean((compliance.data as { jurisdiction?: string | null } | null)?.jurisdiction)
     return {
-      names: brandNamesFor((workspace.data as { name?: string | null } | null)?.name),
-      regulated: Boolean((compliance.data as { jurisdiction?: string | null } | null)?.jurisdiction),
-      kitClaims: await loadBrandKitClaims(client, workspaceId),
+      names: brandNamesFor(row?.name),
+      regulated: jurisdiction || kit?.brand_claims_always_checked === true,
+      kitClaims: readBrandKitClaims(kit?.brand_claims),
     }
   } catch (err) {
     console.error('[brand-claims] brand context could not be read; nothing is labelled', err instanceof Error ? err.message : err)

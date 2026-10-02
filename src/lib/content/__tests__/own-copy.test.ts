@@ -20,6 +20,7 @@ import {
   ownCopySlideCount,
   ownCopySubject,
   ownCopyUnsupportedClaims,
+  withoutBrandExemptions,
   readOwnCopyArticle,
   readOwnCopyClaims,
   researchIsAboutDraft,
@@ -475,6 +476,16 @@ describe('ENG-980 — the brand\'s own claims are labelled, every other sentence
     const claims = ownCopyUnsupportedClaims(article, [])
     expect(claims).toEqual(['UAE', 'Brazil'])
     expect(derivePipelineContentClass('operator_copy', false, undefined, { unsupportedClaims: claims.length })).toBe('own_copy_unsupported')
+  })
+
+  it('ENG-980 fix-up — an always-checked brand (Aurum): a label saved before the switch is judged, and the piece is held', () => {
+    const article = { draft: 'We make the best coffee in Dubai.', supportingResearch: '', brandClaims: [coffee] }
+    const checked = withoutBrandExemptions(article, true)
+    expect(checked).toMatchObject({ brandClaims: [], checkedBrandSentences: [{ text: coffee.text, reason: 'regulated', words: [] }] })
+    const claims = ownCopyUnsupportedClaims(checked, [])
+    expect(claims).toEqual(['best', 'Dubai'])
+    expect(derivePipelineContentClass('operator_copy', false, undefined, { unsupportedClaims: claims.length })).toBe('own_copy_unsupported')
+    expect(withoutBrandExemptions(article, false)).toBe(article)
   })
 
   it('without a label (not their words), the same line is judged: "best" and "Dubai" are flagged', () => {

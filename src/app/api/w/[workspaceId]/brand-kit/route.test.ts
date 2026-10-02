@@ -398,3 +398,34 @@ describe('brand claims', () => {
     expect(lastUpdate).not.toHaveProperty('brand_claims')
   })
 })
+
+/** ENG-980 — "Always check brand claims (regulated client)": staff only, a boolean, left alone when absent. */
+describe('always check brand claims', () => {
+  const send = (body: unknown) => ({ json: async () => body }) as never
+
+  it('staff can switch it on', async () => {
+    const res = await POST(send({ brand_claims_always_checked: true }), context)
+    expect(res.status).toBe(200)
+    expect(lastUpdate).toMatchObject({ brand_claims_always_checked: true })
+  })
+
+  it('the client (a non-staff owner) cannot switch it off', async () => {
+    actorStaff = false
+    const res = await POST(send({ brand_claims_always_checked: false }), context)
+    expect(res.status).toBe(403)
+    expect(lastUpdate).toBeNull()
+  })
+
+  it('refuses a non-boolean without writing', async () => {
+    const res = await POST(send({ brand_claims_always_checked: 'yes' }), context)
+    expect(res.status).toBe(400)
+    expect(lastUpdate).toBeNull()
+  })
+
+  it('a save that does not name it (the owner saving claims) leaves it alone', async () => {
+    actorStaff = false
+    const res = await POST(send({ brand_claims: ['We roast daily.'] }), context)
+    expect(res.status).toBe(200)
+    expect(lastUpdate).not.toHaveProperty('brand_claims_always_checked')
+  })
+})
