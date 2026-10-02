@@ -323,6 +323,22 @@ describe('why each photo — the other slide kinds', () => {
     expect(slidePhotoReasons(painted([slide]))[0].why).toMatch(/Check it: the exact event, or who is in it, could not be confirmed\.$/)
   })
 
+  it('ENG-982: a free-library photo picked as representative says it is not of this exact event, and credits its licence', () => {
+    const slide = {
+      position: 1,
+      content_asset: {
+        asset_type: 'real_photo',
+        reason_code: 'web_search_relevant_image',
+        credit: 'Jason Mrachina / Flickr via Openverse, CC BY 2.0',
+        source_url: 'https://www.flickr.com/photos/ex/8973069052',
+        reason_codes: ['web_photo_placed', 'representative_photo', 'exact_named_entity_match'],
+      },
+    }
+    const [reason] = slidePhotoReasons(painted([slide]))
+    expect(reason.from).toEqual({ outlet: 'Jason Mrachina / Flickr via Openverse, CC BY 2.0', url: 'https://www.flickr.com/photos/ex/8973069052' })
+    expect(reason.why).toContain('Picked because it shows the kind of thing the slide is about (not this exact event) and shows who or what the slide names.')
+  })
+
   it('a photo supplied for the piece names no outlet and no checks it was never held to', () => {
     const slide = {
       position: 1,

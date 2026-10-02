@@ -140,6 +140,8 @@ const REFUSAL_TEXT: Record<GateRefusalCode | PhotoDeskCheck, string> = {
 
 /** Why a placed photo fits — each completes "Picked because it …". */
 const PICK_TEXT: Record<string, string> = {
+  // ENG-982 — the photo desk's representative reading (`REPRESENTATIVE_PHOTO`).
+  representative_photo: 'shows the kind of thing the slide is about (not this exact event)',
   exact_named_entity_match: 'shows who or what the slide names',
   same_event_match: 'is from the same event',
   strong_semantic_match: 'closely matches what the slide says',

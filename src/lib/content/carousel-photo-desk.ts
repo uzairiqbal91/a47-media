@@ -613,11 +613,13 @@ export function placedPhotoRecord(params: {
 // ───────────────────────────── running the desk ─────────────────────────────
 
 /**
- * The most candidates the desk scores (cited + web + Commons): the shared candidate budget of 10 the
- * assignment's bitmask search is sized for (`assignCarouselImages`). The operator's and the cited
- * sources' photos are never cut by it; the web search only looks for the slides they leave uncovered.
+ * The most candidates the desk scores (cited + web + the free libraries). The operator's and the
+ * cited sources' photos are never cut by it; the web search only looks for the slides they leave
+ * uncovered. ENG-982 — 16, up from 10: with ~4 cited photos a deck had room for only ~6 found ones,
+ * which the news search filled before a library photo got in (2 Oct baseline). The assignment's
+ * bitmask search (`assignCarouselImages`) stays under 31 bits with the operator's photos added.
  */
-export const PHOTO_DESK_MAX_CANDIDATES = 10
+export const PHOTO_DESK_MAX_CANDIDATES = 16
 
 export interface MeasuredCandidate {
   bytes: Buffer

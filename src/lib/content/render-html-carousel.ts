@@ -329,10 +329,14 @@ export interface PhotoDeskSummary {
   windows: Record<string, { width: number; height: number; photoSpot: boolean }>
   candidates: number
   measured: number
-  /** The picture slides the web and Commons were searched for: those the cited photos left uncovered. */
+  /** The picture slides the web and the free libraries were searched for: those the cited photos left uncovered. */
   searched_for: number[]
   web_searches: NonNullable<PerplexityVisualSearchResult['searches']>
   commons: { status: string; queries: string[]; photos: number; error?: string }
+  /** ENG-982 — the Openverse search (absent on decks rendered before it). */
+  openverse?: { status: string; queries: string[]; photos: number; error?: string }
+  /** ENG-982 — each searched slide's library queries (`photoLibraryQueries`). */
+  library_queries?: { status: string; by_slide: Record<string, string[]>; error?: string }
   pairs_checked: number
   pairs_passed: number
   duplicate_groups: number
@@ -2927,6 +2931,17 @@ export async function loadHtmlCarouselContext(
               queries: photoDesk.commons.queries,
               photos: photoDesk.commons.photos.length,
               ...(photoDesk.commons.error ? { error: photoDesk.commons.error } : {}),
+            },
+            openverse: {
+              status: photoDesk.openverse.status,
+              queries: photoDesk.openverse.queries,
+              photos: photoDesk.openverse.photos.length,
+              ...(photoDesk.openverse.error ? { error: photoDesk.openverse.error } : {}),
+            },
+            library_queries: {
+              status: photoDesk.libraryQueries.status,
+              by_slide: Object.fromEntries([...photoDesk.libraryQueries.bySlide].map(([position, queries]) => [String(position), queries])),
+              ...(photoDesk.libraryQueries.error ? { error: photoDesk.libraryQueries.error } : {}),
             },
             pairs_checked: deskAssignment?.verdicts.length ?? 0,
             pairs_passed: deskAssignment?.verdicts.filter((verdict) => verdict.pass).length ?? 0,

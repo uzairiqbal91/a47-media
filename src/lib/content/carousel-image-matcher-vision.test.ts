@@ -356,3 +356,100 @@ describe('ENG-986 — the matcher reads the place, the contradiction and the peo
     }
   })
 })
+
+describe('ENG-982 — the photo desk\'s representative reading', () => {
+  /** A Commons photo of the airline's own plane, read as representative for both slides. */
+  const plane = (representative: unknown) => JSON.stringify({
+    candidates: [{
+      candidate_index: 0,
+      visual_summary: 'A flydubai Boeing 737 MAX 8 climbing into a clear sky',
+      subjects: ['airliner'],
+      entities: ['flydubai'],
+      depicts_identifiable_people: false,
+      text_density: 0.02,
+      editorial_photo: true,
+      crop_suitability: 0.8,
+      slide_scores: [1, 2].map((slide_position) => ({
+        slide_position,
+        semantic_relevance: 0.5,
+        entity_match: 0.8,
+        same_event: false,
+        representative,
+        rationale: 'The airline\'s own plane, not this flight.',
+      })),
+    }],
+  })
+  const slides = [
+    { position: 1, headline: 'Flight FZ1073 diverted to Saudi Arabia' },
+    { position: 2, headline: 'Ghaith Al Ghaith on the diversion' },
+  ]
+  const candidates = [{ id: 'commons-plane', imageUrl: 'https://upload.wikimedia.org/plane.jpg', sourceUrl: 'https://commons.wikimedia.org/wiki/File:Plane.jpg' }]
+  const requirement = (position: number, kind: 'named_organization_or_place' | 'named_person') => ({
+    position, kind, protectedEntities: ['flydubai'], identityEntities: kind === 'named_person' ? ['Ghaith Al Ghaith'] : [], storyEntities: ['flydubai', 'Ghaith Al Ghaith'], requiresExactEvent: false, reasonCodes: [],
+  })
+  const requirements = [requirement(1, 'named_organization_or_place'), requirement(2, 'named_person')]
+
+  it('lifts a representative photo over the bar on a slide that names no person, never on a named person\'s slide', async () => {
+    visionMock.mockResolvedValue(plane(true))
+    const result = await matchCarouselImages(slides, candidates, requirements, { representative: true })
+    const [org, person] = result.scores
+    // 0.5×0.52 + 0.8×0.2 + 0.8×0.12 = 0.516, + 0.12 representative.
+    expect(org).toMatchObject({ slidePosition: 1, representative: true, totalScore: 0.636 })
+    expect(org.reasonCodes).toContain('representative_photo')
+    expect(person).toMatchObject({ slidePosition: 2, totalScore: 0.516 })
+    expect(person).not.toHaveProperty('representative')
+    expect(result.assignments.map((assignment) => assignment.slidePosition)).toEqual([1])
+    // The desk's rule rides the system prompt, and the reply shape asks for the field.
+    const [system, , user] = visionMock.mock.calls[0]
+    expect(system).toContain('representative (per slide)')
+    expect(user).toContain('"representative":false')
+  })
+
+  it('off by default: the shared prompt and every score are unchanged, whatever the model says', async () => {
+    visionMock.mockResolvedValue(plane(true))
+    const result = await matchCarouselImages(slides, candidates, requirements)
+    expect(result.scores.map((score) => score.totalScore)).toEqual([0.516, 0.516])
+    expect(result.scores.every((score) => !('representative' in score))).toBe(true)
+    expect(result.assignments).toEqual([])
+    const [system, , user] = visionMock.mock.calls[0]
+    expect(system).not.toContain('representative')
+    expect(user).not.toContain('representative')
+  })
+
+  it('never counts for a frame of people, a slide claiming an exact event, or an organisation the frame does not visibly show (review, round 1)', async () => {
+    const withRow = (row: Record<string, unknown>, slideScore: Record<string, unknown> = {}) => {
+      const reply = JSON.parse(plane(true))
+      Object.assign(reply.candidates[0], row)
+      reply.candidates[0].slide_scores = reply.candidates[0].slide_scores.map((score: Record<string, unknown>) => ({ ...score, ...slideScore }))
+      return JSON.stringify(reply)
+    }
+    const orgOnly = [requirement(1, 'named_organization_or_place'), requirement(2, 'named_organization_or_place')]
+    // People in the frame (flag, or a counted main subject).
+    for (const row of [{ depicts_identifiable_people: true }, { prominent_people: 2 }]) {
+      visionMock.mockResolvedValue(withRow(row))
+      const result = await matchCarouselImages(slides, candidates, orgOnly, { representative: true })
+      expect(result.scores.some((score) => score.representative), JSON.stringify(row)).toBe(false)
+    }
+    // A slide that claims the exact event.
+    visionMock.mockResolvedValue(plane(true))
+    const event = await matchCarouselImages(slides, candidates, [{ ...requirement(1, 'named_organization_or_place'), requiresExactEvent: true, eventLabel: 'diversion' }, requirement(2, 'named_organization_or_place')], { representative: true })
+    expect(event.scores.map((score) => Boolean(score.representative))).toEqual([false, true])
+    // Another airline's plane: the named organisation is not visibly in the frame.
+    visionMock.mockResolvedValue(withRow({}, { entity_match: 0.3, semantic_relevance: 0.9 }))
+    const other = await matchCarouselImages(slides, candidates, orgOnly, { representative: true })
+    expect(other.scores.some((score) => score.representative)).toBe(false)
+    // A slide naming nothing takes a representative everyday photo whatever its entity reading.
+    visionMock.mockResolvedValue(withRow({}, { entity_match: 0, semantic_relevance: 0.9 }))
+    const generic = await matchCarouselImages(slides, candidates, [1, 2].map((position) => ({ ...requirement(position, 'named_organization_or_place'), kind: 'generic' as const, protectedEntities: [] })), { representative: true })
+    expect(generic.scores.every((score) => score.representative)).toBe(true)
+  })
+
+  it('a missing, null or odd value is not representative, and never invalidates the reply', async () => {
+    for (const value of [undefined, null, 'yes']) {
+      visionMock.mockResolvedValue(plane(value))
+      const result = await matchCarouselImages(slides, candidates, requirements, { representative: true })
+      expect(result.status, String(value)).toBe('matched')
+      expect(result.scores[0].totalScore, String(value)).toBe(0.516)
+    }
+  })
+})

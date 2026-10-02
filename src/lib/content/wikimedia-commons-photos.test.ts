@@ -92,6 +92,18 @@ describe('ENG-891 — Wikimedia Commons photos for the photo desk', () => {
     expect((vi.mocked(safeFetch).mock.calls[1][1]?.headers as Record<string, string>)['User-Agent']).toMatch(/A47/)
   })
 
+  it('ENG-982 — takes the queries\' photos in turn, so the first query (one slide\'s subject) never fills every place', async () => {
+    const file = (name: string) => ({ ...blueLine, thumburl: `https://upload.wikimedia.org/${name}.jpg`, descriptionurl: `https://commons.wikimedia.org/wiki/File:${name}.jpg` })
+    vi.mocked(safeFetch)
+      .mockResolvedValueOnce(apiResponse({ 1: { title: 'File:a1.jpg', index: 1, imageinfo: [file('a1')] }, 2: { title: 'File:a2.jpg', index: 2, imageinfo: [file('a2')] }, 3: { title: 'File:a3.jpg', index: 3, imageinfo: [file('a3')] } }))
+      .mockResolvedValueOnce(apiResponse({ 1: { title: 'File:b1.jpg', index: 1, imageinfo: [file('b1')] } }))
+      .mockResolvedValueOnce(apiResponse({ 1: { title: 'File:c1.jpg', index: 1, imageinfo: [file('c1')] } }))
+      .mockResolvedValueOnce(apiResponse({ 1: { title: 'File:d1.jpg', index: 1, imageinfo: [file('d1')] } }))
+    const result = await searchWikimediaCommonsPhotos({ queries: ['semiconductor wafer', 'robot arm', 'data centre', 'Dubai'], limit: 5 })
+    expect(vi.mocked(safeFetch)).toHaveBeenCalledTimes(4)
+    expect(result.photos.map((photo) => photo.sourceUrl.split(':').pop())).toEqual(['a1.jpg', 'b1.jpg', 'c1.jpg', 'd1.jpg', 'a2.jpg'])
+  })
+
   it('is skipped with no query, and fails open when every query fails', async () => {
     expect(await searchWikimediaCommonsPhotos({ queries: [' ', ''], limit: 3 })).toMatchObject({ status: 'skipped', photos: [] })
     vi.mocked(safeFetch).mockRejectedValueOnce(new Error('down'))

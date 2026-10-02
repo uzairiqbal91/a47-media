@@ -154,6 +154,8 @@ beforeEach(async () => {
     imageMatch: match,
     visualSearch: { provider: 'openrouter', model: 'test', status: 'completed', requestedImages: 3, candidatePages: [], searches: [{ focus: 'event', status: 'completed', pages: 1 }] },
     commons: { status: 'completed', queries: ['Blue Line'], photos: [] },
+    openverse: { status: 'completed', queries: [], photos: [] },
+    libraryQueries: { status: 'completed', bySlide: new Map() },
     searchedFor: [2, 3, 4],
     candidates: [
       ...params.verifiedCandidates,
@@ -302,6 +304,8 @@ describe('ENG-891 — the photo desk in the context load', () => {
       imageMatch: down,
       visualSearch: { provider: 'openrouter', model: 'test', status: 'skipped', requestedImages: 0, candidatePages: [] },
       commons: { status: 'skipped', queries: [], photos: [] },
+      openverse: { status: 'skipped', queries: [], photos: [] },
+      libraryQueries: { status: 'skipped', bySlide: new Map() },
       searchedFor: [],
       candidates: params.verifiedCandidates,
       measured: new Map([
@@ -453,6 +457,8 @@ describe('ENG-891 — the photo desk in the context load', () => {
       imageMatch: match,
       visualSearch: { provider: 'openrouter', model: 'test', status: 'completed', requestedImages: 3, candidatePages: [], searches: [] },
       commons: { status: 'completed', queries: [], photos: [] },
+      openverse: { status: 'completed', queries: [], photos: [] },
+      libraryQueries: { status: 'completed', bySlide: new Map() },
       searchedFor: [2, 3, 4],
       candidates: [...params.verifiedCandidates, copy],
       measured: new Map([
