@@ -401,7 +401,8 @@ describe('nothing else moved', () => {
   it('research synthesis takes its OWN setting, not the carousel writer\'s (ENG-848 round 2)', () => {
     const source = readFileSync(join(__dirname, '../../ai/research-topic.ts'), 'utf8')
     const tagAt = source.indexOf("tag: 'research.synthesis'")
-    const callAt = source.lastIndexOf('await callOpenRouter(', tagAt)
+    // ENG-915 — the call is wrapped in `synthesize` (one site, also used by the narrated-sources retry).
+    const callAt = source.lastIndexOf('callOpenRouter(', tagAt)
     expect(tagAt).toBeGreaterThan(-1)
     expect(callAt).toBeGreaterThan(-1)
     const call = source.slice(callAt, source.indexOf('})', tagAt))

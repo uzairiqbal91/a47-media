@@ -402,6 +402,35 @@ export function headlineIsFragmented(headline: string): boolean {
  */
 const OUR_NOUN = '(?:sources?|reports?|excerpts?|articles?|materials?|information|data)'
 const OUR_MATERIALS = `(?:the\\s+(?:supplied|provided|available|cited)\\s+${OUR_NOUN}|the\\s+research(?:\\s+${OUR_NOUN})?|the\\s+${OUR_NOUN}\\s+(?:we|I)\\s+(?:were\\s+|was\\s+)?(?:given|provided|supplied))`
+/**
+ * ENG-915 — OUR materials called "supplied" or "provided", whatever the sentence then says about
+ * them. No reporter calls a document that; only a writer describing its inputs does. Staging
+ * 49bfe1cc: "The latest supplied trade figures cover Saudi–UAE flows, not the UAE's total…" (a
+ * modifier before "supplied"), "Neither is included in the supplied July data" (one after it), and
+ * the research title "UAE Non-Oil Trade: Latest Supplied Figures Cover Saudi Bilateral Flows".
+ * The noun is closed, and so is the word that may stand before "supplied": "the ministry provided
+ * data on…" and "Russia supplied gas" are a party acting, never a note.
+ * Shared with the reader-note check (ENG-990), so slides, captions and posts read it alike.
+ */
+const SUPPLIED_NOUN = '(?:coverage|sources?|materials?|excerpts?|articles?|reports?|texts?|documents?|pages?|research|summar(?:y|ies)|information|announcements?|context|data|content|statements?|releases?|notes?|briefs?|stor(?:y|ies)|reporting|filings?|transcripts?|figures?|statistics|datasets?)'
+const SUPPLIED_LEAD = '(?:latest|most\\s+recent|recent|available|single|same|original|full)'
+/** A count is a modifier only after a determiner ("the two supplied articles"); opening a sentence it is a subject ("Five provided documents to the court"). */
+const SUPPLIED_COUNT = '(?:two|three|four|five|six)'
+// Never a verb with its own object: "the ministry provided the figures", "Those provided the first figures".
+const SUPPLIED_PHRASE = `(?:supplied|provided)\\s+(?!(?:the|a|an|its|their|his|her)\\s)(?:[\\p{L}\\p{N}.'’&-]+\\s+){0,4}?${SUPPLIED_NOUN}(?![\\p{L}\\p{N}])`
+const SUPPLIED_MODIFIERS = `(?:(?:${SUPPLIED_LEAD}|${SUPPLIED_COUNT})\\s+)?`
+/** Where a sentence or clause opens: there "this / these / those" may be a pronoun subject. */
+const CLAUSE_START = '(?:^|[.!?;:\\n])\\s*'
+const OBJECT_PREPOSITION = '(?:to|for|on|about|with|from|in|into|by)'
+export const SUPPLIED_MATERIALS = new RegExp(
+  `(?:\\b(?:the|our|my)\\s+${SUPPLIED_MODIFIERS}|(?<!${CLAUSE_START})\\b(?:this|these|those)\\s+${SUPPLIED_MODIFIERS}|(?:^|[:—–]\\s*)${SUPPLIED_LEAD}\\s+)${SUPPLIED_PHRASE}`
+  // Opening a clause, "this / these / those" can be a pronoun SUBJECT ("These provided data on the
+  // outbreak to the WHO", "Those supplied information to investigators"): a note only when nothing
+  // hangs off the noun. Mid-sentence ("in these supplied excerpts from Reuters") it is a determiner.
+  + `|${CLAUSE_START}(?:this|these|those)\\s+${SUPPLIED_MODIFIERS}(?:supplied|provided)\\s+(?!(?:the|a|an|its|their|his|her)\\s)`
+  + `(?:(?!${OBJECT_PREPOSITION}\\s)[\\p{L}\\p{N}.'’&-]+\\s+){0,4}?${SUPPLIED_NOUN}(?![\\p{L}\\p{N}])(?!\\s+${OBJECT_PREPOSITION}\\b)`,
+  'iu',
+)
 const META_VERBS = [
   'say', 'state', 'establish', 'specify', 'identify', 'quantify', 'confirm', 'show', 'explain', 'detail',
   'reveal', 'indicate', 'address', 'mention', 'disclose', 'include', 'provide', 'give', 'clarify', 'name',
@@ -421,6 +450,7 @@ const CAVEAT_PATTERNS: readonly RegExp[] = [
   new RegExp(`\\bnot\\s+(?:yet\\s+)?(?:established|specified|quantified|stated|confirmed|detailed|explained|mentioned|addressed)\\s+(?:in|by)\\s+${OUR_MATERIALS}`, 'i'),
   new RegExp(`\\b(?:unclear|unknown|unconfirmed)\\s+from\\s+${OUR_MATERIALS}`, 'i'),
   new RegExp(`\\b${OUR_MATERIALS}\\s+(?:is|are)\\s+silent\\b`, 'i'),
+  SUPPLIED_MATERIALS,
 ]
 
 /**
@@ -479,6 +509,11 @@ const COVER_ABSENCE_PATTERNS: readonly RegExp[] = [
   new RegExp(`\\b${COPULA}\\s+(?:still\\s+|yet\\s+)?not\\s+(?:yet\\s+)?${COVER_ABSENCE_STATE}\\b${NOT_A_DATE}`, 'i'),
   new RegExp(`\\b${COPULA}\\s+(?:still\\s+|as\\s+yet\\s+)?un${COVER_ABSENCE_STATE}\\b`, 'i'),
   new RegExp(`\\b(?:has|have|had)\\s*(?:not|n['’]t)\\s+been\\s+${COVER_ABSENCE_STATE}\\b${NOT_A_DATE}`, 'i'),
+  // ENG-915 — a cover about the SCOPE of the numbers is about the gap: "The latest figures cover
+  // Saudi–UAE flows, not the UAE's total non-oil trade". The cover names the story at its real scope
+  // ("Saudi–UAE non-oil trade hit SAR 9.75bn in July"); the caption says once what it covers.
+  // Only "cover" and only the contrast: "Inflation data reflect higher energy costs, not wages" is news.
+  /\b(?:figures?|data|numbers|statistics|totals?)\s+(?:only\s+)?covers?\b(?:[^.;!?,]|\d[.,]\d){1,100}(?:,\s*not|,?\s+rather\s+than)\s/i,
 ]
 
 /**
@@ -745,6 +780,16 @@ function isWriterHedgeClause(clause: string, cover: boolean): boolean {
   if (cover && COVER_ABSENCE_PATTERNS.some((pattern) => pattern.test(clause))) return true
   if (!WRITER_HEDGE_PATTERNS.some((pattern) => pattern.test(clause))) return false
   return cover || !isAttributed(clause)
+}
+
+/**
+ * ENG-915 — the text talks about OUR sources (what they are called, what they do not say), leaving
+ * out the writer-hedge and cover rules of {@link isCaveatCopy}: a research Overview may say a figure
+ * "remains to be seen" and still report the story.
+ */
+export function talksAboutOurSources(text: string, sourceNames: readonly string[] = []): boolean {
+  if (!text?.trim()) return false
+  return CAVEAT_PATTERNS.some((pattern) => pattern.test(text)) || ourSourceAbsenceClauses(text, sourceNames).length > 0
 }
 
 /**

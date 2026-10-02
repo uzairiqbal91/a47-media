@@ -11,7 +11,15 @@ import type { XThreadCache } from '@/lib/ai/x-post'
 import type { CostSink } from '@/lib/clip-reel/fetch-instagram-clip'
 import { topicResearchSystemPrompt, topicSynthesisPrompt } from '@/lib/ai/search-prompts'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
-import { looksLikeAbsenceReport, absenceReportMessage } from '@/lib/ai/absence-report'
+import {
+  looksLikeAbsenceReport,
+  absenceReportMessage,
+  keepNarrationRetry,
+  needsNarrationRetry,
+  NARRATED_SOURCES_RETRY,
+  NO_SOURCES_TITLE,
+  synthesisParts,
+} from '@/lib/ai/absence-report'
 import {
   verifySources,
   createByteBudget,
@@ -1679,6 +1687,19 @@ Synthesize the above into a structured reference article about "${topic}".
 `.trim()
 }
 
+/** The synthesis call's own cap (see its call site). */
+const SYNTHESIS_TIMEOUT_MS = 40_000
+/** ENG-915 — the shortest clock the one narrated-sources retry runs on (a single attempt, never retried). */
+const NARRATION_RETRY_MIN_MS = 25_000
+/**
+ * ENG-915 — `deadlineAt` is the end of the SEARCH half: every caller keeps 60 s after it for synthesis,
+ * the insert and the hero backfill (`RESEARCH_TAIL_RESERVE_SECONDS` in the Studio route,
+ * `RESEARCH_TAIL_RESERVE_MS` in agent-tools). The retry may spend that tail, less what the insert and
+ * the hero still need after it.
+ */
+const CALLER_TAIL_RESERVE_MS = 60_000
+const AFTER_SYNTHESIS_RESERVE_MS = 40_000 // the hero cascade (25 s budget, checked per source, + a 12 s page fetch) and the insert
+
 /**
  * Detect a URL in a string the caller believes is a TOPIC (ENG-176 R12).
  *
@@ -2884,17 +2905,46 @@ export async function researchTopicToArticle(params: {
   // ── Step 2: synthesize a structured reference article — from the VERIFIED survivors only ──
   const synthesisInput = buildSynthesisInput(subject, survivors, operatorRequest, backgroundTopics)
 
-  const synthesizedArticle = await callOpenRouter(topicSynthesisPrompt(subject, posture, { exactTitle: !subjectDerived, backgroundTopics }), synthesisInput, {
+  const synthesisPrompt = topicSynthesisPrompt(subject, posture, { exactTitle: !subjectDerived, backgroundTopics })
+  const synthesize = (systemPrompt: string, overrides: { timeout?: number; maxRetries?: number; tag?: string } = {}) => callOpenRouter(systemPrompt, synthesisInput, {
     temperature: 0.4,
     maxTokens: 2048,
     // Deadline safety: this runs under a 120s route AFTER verifySources (~60s worst case). The
     // default 180s timeout + default retries could blow the route budget, so cap synthesis well
     // under it. Deeper deadline-threading into verifySources is a separate follow-up.
-    timeout: 40_000,
+    timeout: SYNTHESIS_TIMEOUT_MS,
     tag: 'research.synthesis',
     // ENG-848 — GPT-6 Sol, thinking off: half the time and far fewer unsupported claims.
     ...RESEARCH_SYNTHESIS_SETTINGS,
+    ...overrides,
   })
+  let synthesizedArticle = await synthesize(synthesisPrompt)
+
+  // ENG-915 — an article written about its SOURCES ("Latest Supplied Figures Cover Saudi Bilateral
+  // Flows") grounds every writer downstream in the gap, and the deck comes back about what the
+  // sources do not say. The sources still support a story, so this is no refusal: the article is
+  // asked for ONCE more, about what they report — ONE attempt, inside what is left of the caller's
+  // clock. A retry that fails, still narrates or comes back "No sources on…" leaves the first draft;
+  // the slide and caption checks after the writer still catch the wording. Evergreen keeps the topic
+  // as its title (below), so only its Overview is read there. A first draft that is an ABSENCE report
+  // is never retried: the ENG-443 guard below refuses it, and a retry told "write what the sources DO
+  // report" would turn off-topic sources into a story filed under this topic.
+  const titleKept = subjectDerived || posture !== 'evergreen'
+  if (synthesizedArticle && synthesizedArticle.length >= 100) {
+    const remainingMs = params.deadlineAt + CALLER_TAIL_RESERVE_MS - AFTER_SYNTHESIS_RESERVE_MS - Date.now()
+    if (needsNarrationRetry(synthesizedArticle, { titleKept }) && remainingMs >= NARRATION_RETRY_MIN_MS) {
+      const retried = await synthesize(synthesisPrompt + NARRATED_SOURCES_RETRY, {
+        timeout: Math.min(SYNTHESIS_TIMEOUT_MS, remainingMs),
+        maxRetries: 1,
+        tag: 'research.synthesis.renarrate',
+      }).catch((err: unknown) => {
+        console.warn('[research-topic] narrated-sources retry failed:', err instanceof Error ? err.message : err)
+        return null
+      })
+      if (keepNarrationRetry(retried, { titleKept })) synthesizedArticle = retried!
+      else console.warn('[research-topic] article still narrates its sources after one retry:', synthesisParts(synthesizedArticle).title.slice(0, 120))
+    }
+  }
 
   if (!synthesizedArticle || synthesizedArticle.length < 100) {
     return {
@@ -2927,7 +2977,12 @@ export async function researchTopicToArticle(params: {
    * Evergreen keeps the operator's topic as its H1 by construction (see `articleTitle` above), so
    * the check cannot fire there — it only ever reads a title the model chose.
    */
-  if (looksLikeAbsenceReport(articleTitle)) {
+  // ENG-915 — the synthesis prompt asks for "# No sources on <topic>" when no source is about the
+  // topic at all, whatever its title rule says. Evergreen's H1 is the topic by construction, so the
+  // model's own H1 is read for that one phrase only (an evergreen topic such as "Research gap in
+  // malaria vaccines" would trip the wider patterns).
+  const modelTitle = titleMatch ? titleMatch[1].trim() : ''
+  if (looksLikeAbsenceReport(articleTitle) || (modelTitle !== articleTitle && NO_SOURCES_TITLE.test(modelTitle))) {
     console.warn('[research-topic] refusing an absence report:', articleTitle.slice(0, 120))
     return {
       ok: false,
@@ -2937,9 +2992,7 @@ export async function researchTopicToArticle(params: {
     }
   }
 
-  const afterTitle = synthesizedArticle.replace(/^#\s+.+$/m, '').trim()
-  const overviewMatch = afterTitle.match(/## Overview\s*\n([\s\S]*?)(?=\n##|\n$)/i)
-  const summary = overviewMatch ? overviewMatch[1].trim().slice(0, 300) : afterTitle.slice(0, 300)
+  const summary = synthesisParts(synthesizedArticle).overview.slice(0, 300)
 
   // Persist only the VERIFIED survivors. The `news.sources` row carries the FULL survivor shape —
   // citation fields PLUS the bounded excerpt, its hash, and the final (post-redirect) URL (R23) — so

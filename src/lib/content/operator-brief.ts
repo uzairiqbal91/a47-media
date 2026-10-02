@@ -175,7 +175,7 @@ export function operatorBriefPromptBlock(input: {
   const pieceDescription = input.piece?.description?.replace(/\s+/g, ' ').trim().slice(0, INTENT_BOUNDS.descriptionMaxChars) ?? ''
   if (brief) {
     blocks.push(`## OPERATOR BRIEF (verbatim — this governs the piece)
-The operator's own words for this request. They decide the subject, the angle, the structure and the examples; where the article, the angle menu, the storyboard or the creator lens's defaults point somewhere else, follow this brief. Facts still come only from the article. Standing orders to an automated run are not part of it.
+The operator's own words for this request. They decide the subject, the angle, the structure and the examples; where the article, the angle menu, the storyboard or the creator lens's defaults point somewhere else, follow this brief. Facts still come only from the article: where it cannot support part of the brief, tell the story it does support at its real scope, never a piece about what it lacks. Standing orders to an automated run are not part of it.
 The request may describe more than one piece. THIS piece is the one its format description says${pieceDescription ? ` ("${pieceDescription.replace(/"/g, "'")}")` : ''}: use only the parts of the brief about it, and ignore what the brief asks for any other piece.
 ${wrapDocumentContent(OPERATOR_BRIEF_TAG, brief, OPERATOR_BRIEF_MAX_CHARS)}`)
   }

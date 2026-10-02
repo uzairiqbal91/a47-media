@@ -31,7 +31,7 @@
  * "UzDaily.uz provides no project values…", "The account documents no gains…") counts too.
  */
 import { callOpenRouterWithFinishReason, HAIKU_MODEL } from '@/lib/ai/openrouter'
-import { ourSourceAbsenceClauses } from '@/lib/content/carousel-copy-meaning'
+import { ourSourceAbsenceClauses, SUPPLIED_MATERIALS } from '@/lib/content/carousel-copy-meaning'
 import { rewriteInventions } from '@/lib/learning/lesson-check'
 import { readModelJsonObject } from '@/lib/learning/lessons'
 import { splitSourcesTail } from '@/lib/social/fit-caption'
@@ -41,14 +41,14 @@ export const READER_NOTES_HOLD = 'reader_notes' as const
 
 // ── what a note looks like ───────────────────────────────────────────────────────────────────────
 
-const MATERIAL_NOUN = '(?:coverage|sources?|materials?|excerpts?|articles?|reports?|texts?|documents?|pages?|research|summar(?:y|ies)|information|announcements?|context|data|content|statements?|releases?|notes?|briefs?|stor(?:y|ies)|reporting|filings?|transcripts?)'
 const NEGATION = /\b(?:no|not|none|neither|nor|never|nothing|without)\b|n['’]t\b/i
 const SAY_VERB = '(?:say|state|specify|mention|confirm|detail|explain|identify|name|report|disclose|establish|clarify|indicate|reveal|show)'
 
 /** Phrases that are always talk about the writer's inputs or process. */
 const NOTE_PATTERNS: readonly RegExp[] = [
-  // "the supplied coverage", "the provided NDTV article", "the supplied Saudi CMA announcements"
-  new RegExp(`\\b(?:the|this|these|those|our|my)\\s+(?:supplied|provided)\\s+(?:[\\p{L}\\p{N}.'’&-]+\\s+){0,4}?${MATERIAL_NOUN}(?![\\p{L}\\p{N}])`, 'iu'),
+  // "the supplied coverage", "the provided NDTV article", "the supplied Saudi CMA announcements";
+  // ENG-915: "the latest supplied trade figures", "Latest Supplied Figures" after a title's colon
+  SUPPLIED_MATERIALS,
   // "in the sources provided.", "the material I was given" — the phrase ends there: never "the
   // information provided BY the ministry", "the research provided evidence", "the coverage provided excludes…"
   new RegExp(`\\bthe\\s+(?:sources?|excerpts?|materials?)\\s+(?:(?:that\\s+)?(?:I|we)\\s+(?:was|were|have\\s+been|had\\s+been)\\s+)?(?:provided|supplied|given)(?=\\s*(?:[.,;:!?)]|$))`, 'i'),

@@ -30,6 +30,7 @@
  * Deliberately HIGH-PRECISION and low-recall. A missed absence report leaves today's behaviour; a
  * false positive denies an operator an article they paid for. When in doubt this returns false.
  */
+import { talksAboutOurSources } from '@/lib/content/carousel-copy-meaning'
 
 /**
  * Phrases that only appear in a title when the title is ABOUT the search rather than the subject.
@@ -69,3 +70,71 @@ export function absenceReportMessage(topic: string): string {
   const t = topic.trim().slice(0, 120)
   return `We found sources, but none of them were actually about "${t}" — so the research came back describing the gap rather than the story. Nothing was saved. Try a more specific topic, a different time window, or paste a URL to the piece you have in mind.`
 }
+
+/**
+ * ENG-915 — the synthesis wrote about its SOURCES rather than the story they report.
+ *
+ * Staging 49bfe1cc asked for "the UAE's latest non-oil foreign trade figures"; the one source covered
+ * Saudi–UAE trade. The article came back titled "UAE Non-Oil Trade: Latest Supplied Figures Cover
+ * Saudi Bilateral Flows", its Overview opened "The supplied figures describe…", and the carousel
+ * built from it was a deck about the gap — "supplied" on its cover. The research article is what
+ * every writer is grounded in, so a gap told there is told everywhere downstream.
+ *
+ * Unlike {@link looksLikeAbsenceReport} this is no refusal: the sources DO support a story (a
+ * narrower one), so the caller asks for the article once more, written about what they report.
+ * The title (only when it is the one kept) and the Overview, read for talk about OUR sources ("the
+ * supplied / provided …", "the report does not specify…") — never the writer-hedge rules, which a
+ * legitimate Overview trips ("remains to be seen").
+ */
+export function narratesItsSources(title: string | null | undefined, overview: string | null | undefined): boolean {
+  return [title, overview].some((text) => talksAboutOurSources(text ?? ''))
+}
+
+/**
+ * ENG-915 — the synthesised article's H1, and its Overview section — else its opening — which is
+ * what becomes `news.summary` (cut to 300 characters there).
+ */
+export function synthesisParts(article: string): { title: string; overview: string } {
+  const title = article.match(/^#\s+(.+)$/m)?.[1].trim() ?? ''
+  const afterTitle = article.replace(/^#\s+.+$/m, '').trim()
+  const overviewMatch = afterTitle.match(/## Overview\s*\n([\s\S]*?)(?=\n##|\n$)/i)
+  return { title, overview: overviewMatch ? overviewMatch[1].trim() : afterTitle.slice(0, 300) }
+}
+
+/**
+ * ENG-915 — should the first draft be asked for once more? Only when it narrates its sources (title
+ * read only when it is the one kept). Never an ABSENCE report: the ENG-443 guard refuses it, and a
+ * retry told "write what the sources DO report" would turn off-topic sources into a story filed under
+ * the topic. The no-sources title is read on the model's own H1 whatever the title rule.
+ */
+export function needsNarrationRetry(article: string, opts: { titleKept: boolean }): boolean {
+  const { title, overview } = synthesisParts(article)
+  if (NO_SOURCES_TITLE.test(title) || (opts.titleKept && looksLikeAbsenceReport(title))) return false
+  return narratesItsSources(opts.titleKept ? title : null, overview)
+}
+
+/**
+ * ENG-915 — is the one retry worth keeping over the first draft? Only a whole article that no longer
+ * narrates its sources. A retry titled "No sources on…" is never kept: the first draft found a story
+ * in the same sources, and Option A tells it rather than refusing.
+ */
+export function keepNarrationRetry(retried: string | null | undefined, opts: { titleKept: boolean }): boolean {
+  if (!retried || retried.length < 100) return false
+  const { title, overview } = synthesisParts(retried)
+  if (NO_SOURCES_TITLE.test(title) || (opts.titleKept && looksLikeAbsenceReport(title))) return false
+  return !narratesItsSources(opts.titleKept ? title : null, overview)
+}
+
+/**
+ * ENG-915 — the title the synthesis prompt asks for when NO source is about the topic at all
+ * ("# No sources on <topic>"). Read on the model's own H1 even where the topic is forced as the
+ * title (evergreen), and only this exact phrase there.
+ */
+export const NO_SOURCES_TITLE = /^no\s+sources\s+(?:found\s+)?on\b/i
+
+/** What the synthesiser is told on its one retry. */
+export const NARRATED_SOURCES_RETRY = `
+
+REWRITE — YOUR LAST DRAFT DESCRIBED THE SOURCES INSTEAD OF REPORTING THEM:
+- Its title or Overview talked about the sources ("the supplied figures cover…", "the report does not say…"). Write the article again about what the sources DO report, titled after that story at its real scope.
+- State the scope once, plainly, in the Overview. No sentence about what the sources lack, and never the words "supplied" or "provided" about them.`
