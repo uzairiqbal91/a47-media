@@ -157,6 +157,18 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     expectedCount: 3,
     note: 'Slide 2 was painted as artwork in the style set\'s look, as the operator chose.',
   },
+  change_carousel_slides: {
+    contentOutputId: 'content-1',
+    sourceVariantId: '00000000-0000-4000-8000-000000000001',
+    action: 'add',
+    slides: [4],
+    status: 'rendered',
+    variantId: '00000000-0000-4000-8000-000000000006',
+    slideCount: 5,
+    renderedCount: 5,
+    expectedCount: 5,
+    note: 'Added slide 4 to the carousel, which now has 5 slides.',
+  },
   decompose_carousel_image: {
     decompositionId: '00000000-0000-4000-8000-000000000003',
     contentOutputId: 'content-1',
@@ -400,6 +412,9 @@ describe('production agent tool registry', () => {
       // returns leads somebody has to choose from, and an unattended run has nobody to show them
       // to. It would spend an Apify run to produce a list no one reads.
       'read_social_account',
+      // ENG-976 + ENG-453 — adding or redoing a slide is an operator's request in chat: an unattended
+      // run has nobody asking for one.
+      'change_carousel_slides',
       'publish_content',
       'reframe_as_opinion',
       'remember_desk_habit',
@@ -726,6 +741,15 @@ describe('production agent tool registry', () => {
         resolve: {
           contentOutputId: 'content-1',
           sourceVariantId: 'variant-1',
+          status: 'rendered',
+          resultVariantId: 'variant-2',
+        },
+      },
+      change_carousel_slides: {
+        change: {
+          contentOutputId: 'content-1',
+          sourceVariantId: 'variant-1',
+          action: 'add',
           status: 'rendered',
           resultVariantId: 'variant-2',
         },

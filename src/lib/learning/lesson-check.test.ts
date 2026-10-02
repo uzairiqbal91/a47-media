@@ -39,6 +39,7 @@ import {
   rewriteInventions,
   stripEmoji,
   stripHashtags,
+  mergedAddedSlidesLessonCheck,
   type LessonCheckRecord,
 } from './lesson-check'
 import { carouselCoverHeadline } from '@/lib/content/article-title'
@@ -1151,5 +1152,52 @@ describe('ENG-975 — an exact-copy deck: the lessons are checked, never applied
     expect(mocks.callOpenRouter).toHaveBeenCalledOnce()
     expect(result?.record).toMatchObject({ status: 'flagged', failureReason: 'exact_copy', rewritten: null })
     expect(result?.carouselCopy.caption).toBe(SAQIB_CAPTION)
+  })
+})
+
+describe('ENG-976 — slides added in chat: their lesson record joins the piece\'s', () => {
+  const record = (overrides: Partial<LessonCheckRecord>): LessonCheckRecord => ({
+    version: 1, status: 'passed', checkedAt: '2026-10-02T00:00:00.000Z', lessonIds: ['l-1'], bans: [], initialViolations: [], violations: [],
+    rewritten: null, notJudged: 0, failureReason: null, copyFingerprint: 'old', judgedLessonIds: ['l-1'], ...overrides,
+  })
+  const copy = { slides: [{ position: 1, content: { headline: 'A', body: 'B' } }] }
+
+  it('a lesson the added slide breaks flags the piece; the record describes the new copy', () => {
+    const broken = { lessonId: 'l-2', lesson: 'Never say "game-changer"', quote: 'game-changer', kind: 'judged' as const }
+    const merged = mergedAddedSlidesLessonCheck(
+      record({}),
+      record({ status: 'flagged', lessonIds: ['l-1', 'l-2'], violations: [broken], initialViolations: [broken], failureReason: 'rewrite_refused' }),
+      { insertAfter: 3, count: 1 },
+      copy,
+    )
+    expect(merged).toMatchObject({ status: 'flagged', violations: [broken], failureReason: 'rewrite_refused', lessonIds: ['l-1', 'l-2'] })
+    expect(merged.copyFingerprint).toBe(lessonCopyFingerprint(copy))
+    expect(lessonCheckHold(merged).broken).toBe(true)
+  })
+
+  it('a rewrite of the added slide is named at its place in the deck; earlier rewrites move with the slides after it', () => {
+    const merged = mergedAddedSlidesLessonCheck(
+      record({ status: 'repaired', rewritten: { caption: true, slides: [2, 4] } }),
+      record({ status: 'repaired', rewritten: { caption: false, slides: [1] } }),
+      { insertAfter: 3, count: 1 },
+      copy,
+    )
+    expect(merged).toMatchObject({ status: 'repaired', rewritten: { caption: true, slides: [2, 4, 5] } })
+  })
+
+  it('a judge that could not answer for the added slide leaves the piece unchecked, never passed', () => {
+    const merged = mergedAddedSlidesLessonCheck(
+      record({}),
+      record({ status: 'unchecked', failureReason: 'lesson_check_failed', uncheckedLessonIds: ['l-1'] }),
+      { insertAfter: 2, count: 1 },
+      copy,
+    )
+    expect(merged).toMatchObject({ status: 'unchecked', failureReason: 'lesson_check_failed', uncheckedLessonIds: ['l-1'] })
+    expect(lessonCheckHold(merged, new Set(['l-1'])).unchecked).not.toBeNull()
+  })
+
+  it('a piece with no record yet takes the added slide\'s', () => {
+    const merged = mergedAddedSlidesLessonCheck(null, record({ status: 'repaired', rewritten: { caption: false, slides: [1] } }), { insertAfter: 4, count: 1 }, copy)
+    expect(merged).toMatchObject({ status: 'repaired', rewritten: { caption: false, slides: [5] }, copyFingerprint: lessonCopyFingerprint(copy) })
   })
 })

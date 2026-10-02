@@ -848,6 +848,8 @@ export async function executeAgentEffectCommand(
     ...(command.toolName === 'resolve_no_photo_slides' && args.choice === 'artwork'
       ? { leaseSeconds: RENDER_CAROUSEL_LEASE_SECONDS }
       : {}),
+    // ENG-976 + ENG-453 — adding or redoing carousel slides paints them: the same render lease.
+    ...(command.toolName === 'change_carousel_slides' ? { leaseSeconds: RENDER_CAROUSEL_LEASE_SECONDS } : {}),
     // ENG-83 — the same shape, for the same reason. `watch_video` used to be one Gemini call on a
     // YouTube URL and fitted the default 120-second lease comfortably. It now runs an Apify actor,
     // downloads the bytes and may shrink them with ffmpeg BEFORE that call. A lease that expires

@@ -2232,7 +2232,7 @@ describe('ENG-1004 questions first', () => {
     for (const name of TOOLS_ALLOWED_BEFORE_THE_ASK) expect(registered.has(name)).toBe(true)
     for (const name of GENERATION_TOOL_NAMES) expect(TOOLS_ALLOWED_BEFORE_THE_ASK.has(name)).toBe(false)
     for (const name of [
-      'generate_full_pipeline', 'generate_video', 'edit_carousel_image', 'resolve_no_photo_slides',
+      'generate_full_pipeline', 'generate_video', 'edit_carousel_image', 'resolve_no_photo_slides', 'change_carousel_slides',
       'decompose_carousel_image', 'render_video', 'resolve_partial_video', 'publish_content',
       'review_content', 'reorder_video_scenes', 'reframe_as_opinion',
     ]) {

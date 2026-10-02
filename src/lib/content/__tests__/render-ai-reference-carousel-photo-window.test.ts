@@ -253,6 +253,7 @@ const wordsInWindow = () => {
   }))
   return { data: { blocks: [{ confidence: 90, paragraphs: [{ confidence: 90, text: '', bbox: { x0: 0, y0: 0, x1: 1080, y1: 1440 }, lines: [{ text: '', words }] }] }] } }
 }
+const MISSING_ANCHOR_VARIANT = '90000000-0000-4000-8000-0000000000ff'
 const coverCalls = () => mocks.generate.mock.calls.filter((call) => promptOf(call).includes('Blue Line opens'))
 const keyOf = (prompt: string): [number, number, number] => (prompt.includes('flat solid colour, #00FF66') ? GREEN : MAGENTA)
 
@@ -269,7 +270,10 @@ beforeEach(() => {
   mocks.probeAt.mockResolvedValue({ status: 'unavailable', reason: 'not configured in this test' })
   mocks.probe.mockResolvedValue({ status: 'unavailable', reason: 'not configured in this test' })
   mocks.figure.mockResolvedValue({ status: 'clear', confidence: 0.9 })
-  mocks.download.mockImplementation(async (url: string) => (url === LOGO_URL ? { base64: LOGO.toString('base64'), mime: 'image/png' } : null))
+  // ENG-976 — a stored deck anchor (a repaint's anchor) is there to read; nothing else is.
+  mocks.download.mockImplementation(async (url: string) => (url === LOGO_URL
+    ? { base64: LOGO.toString('base64'), mime: 'image/png' }
+    : url.endsWith('/references/deck-anchor.png') && !url.includes(MISSING_ANCHOR_VARIANT) ? { base64: PHOTO.toString('base64'), mime: 'image/png' } : null))
   // Every window paint puts the window where it was asked for, in the key the prompt names.
   mocks.generate.mockImplementation(async (options: PaintOptions) => {
     const prompt = options.prompt(options.model)
@@ -1466,6 +1470,7 @@ describe('ENG-916 — a window slide whose style reference is not ready is retri
 describe('ENG-917 — "no illustrations" slides with no photo: unattended artwork, and the operator\'s artwork repaint of named slides only', () => {
   const SOURCE_VARIANT = '90000000-0000-4000-8000-000000000009'
   const SOURCE_URLS = ['https://storage.example/source/slide-1.png', 'https://storage.example/source/slide-2.png']
+  const SOURCE_ANCHOR = `https://storage.example/CarouselVariants/run-w/${SOURCE_VARIANT}/references/deck-anchor.png`
   const sourceRecords = [
     { position: 1, status: 'needs_review', model: 'gpt-image-2', reason_codes: ['ai_generated_whole_slide', 'photo_window'] },
     { position: 2, status: 'needs_review', model: 'gpt-image-2', reason_codes: ['ai_generated_whole_slide', 'no_real_photo_text_only'] },
@@ -1510,7 +1515,7 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
 
   it('the operator\'s artwork choice repaints ONLY slide 2; slide 1 keeps its image and record untouched', async () => {
     setup({ second: 'artwork', secondCodes: ['no_real_photo_artwork_chosen'] })
-    const storage = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { slides: sourceRecords } })
+    const storage = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { slides: sourceRecords, deck_anchor: { enabled: true, used: true } } })
     const result = await renderAiReferenceCarouselForRun({
       runId: 'run-w', serviceClient: storage.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw', deckAnchor: true,
       repaint: { sourceVariantId: SOURCE_VARIANT, positions: [2], artwork: true },
@@ -1519,11 +1524,15 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
     expect(storage.filters).toEqual(expect.arrayContaining([['id', SOURCE_VARIANT], ['run_id', 'run-w'], ['client_workspace_id', 'workspace-w'], ['method', 'ai_reference']]))
     // Only the repainted slide is searched for or pictured by the context load.
     expect(mocks.loadContext.mock.calls[0][3]).toMatchObject({ noPhotoArtwork: { by: 'operator', positions: [2] }, repaintOnly: [2] })
-    // Only slide 2 was painted: no paint of the cover, no deck anchor.
-    expect(coverCalls()).toHaveLength(0)
+    // Only slide 2 was painted: no paint of the cover, and no new deck anchor uploaded.
     expect(mocks.generate.mock.calls.every((call) => promptOf(call).includes('Built for riders'))).toBe(true)
     expect(storage.storageApi.upload.mock.calls.some((call) => String(call[0]).endsWith('/slide-1.png'))).toBe(false)
     expect(storage.storageApi.upload.mock.calls.some((call) => String(call[0]).includes('deck-anchor'))).toBe(false)
+    // ENG-976 / ENG-453 — the source deck's own stored anchor (never the shipped cover) anchors the repainted slide.
+    for (const call of mocks.generate.mock.calls) {
+      expect(optionsOf(call).referenceImageUrls).toContain(SOURCE_ANCHOR)
+      expect(optionsOf(call).referenceImageUrls).not.toContain(SOURCE_URLS[0])
+    }
     expect(result.ok).toBe(true)
     expect(result.imageUrls[0]).toBe(SOURCE_URLS[0])
     expect(result.imageUrls[1]).toBe('https://storage.example/CarouselVariants/run-w/variant-w/slide-2.png')
@@ -1531,8 +1540,115 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
     expect(completed.renderMetadata.slides[0]).toEqual({ ...sourceRecords[0], kept_from_variant: SOURCE_VARIANT })
     expect(completed.renderMetadata.slides[1].reason_codes).toEqual(expect.arrayContaining([PHOTO_DESK_NO_PHOTO_ARTWORK, 'no_real_photo_artwork_chosen']))
     expect(completed.renderMetadata.repaint_of).toEqual({ variant_id: SOURCE_VARIANT, positions: [2], artwork: true })
+    expect(completed.renderMetadata.deck_anchor).toMatchObject({ enabled: true, used: true, anchored_slides: 1, kept_cover: { variant_id: SOURCE_VARIANT } })
     expect(completed.qaSnapshot.safeSummary).toContain('No real photo passed for slide 2; painted as artwork in the set\'s style, as the operator chose.')
     expect(completed.qaSnapshot.safeSummary).not.toContain('text-only')
+  })
+
+  it('ENG-976 — slides ADDED: the deck with them in is rendered from the given copy; kept slides keep their images at their new places, only the new one is painted', async () => {
+    setup({ second: 'artwork' })
+    // The source render was the cover alone; slide 2 is added after it.
+    const storage = repaintClient({ id: SOURCE_VARIANT, image_urls: [SOURCE_URLS[0]], render_metadata: { slides: [sourceRecords[0]], deck_anchor: { used: true } } })
+    const carouselCopy = { slides: [{ position: 1 }, { position: 2 }] }
+    const result = await renderAiReferenceCarouselForRun({
+      runId: 'run-w', serviceClient: storage.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw',
+      repaint: { sourceVariantId: SOURCE_VARIANT, positions: [2], artwork: false, added: { carouselCopy, keptFrom: [1, null] } },
+    })
+    expect(mocks.loadContext.mock.calls[0][3]).toMatchObject({ repaintOnly: [2], carouselCopyOverride: carouselCopy })
+    expect(mocks.generate.mock.calls.every((call) => promptOf(call).includes('Built for riders'))).toBe(true)
+    // The new slide is painted against the deck's own anchor, as the deck's slides 2..n were.
+    for (const call of mocks.generate.mock.calls) expect(optionsOf(call).referenceImageUrls).toContain(SOURCE_ANCHOR)
+    expect(result.ok).toBe(true)
+    expect(result.imageUrls[0]).toBe(SOURCE_URLS[0])
+    const completed = mocks.completeVariant.mock.calls.at(-1)![0] as { renderMetadata: Record<string, unknown> & { slides: Array<Record<string, unknown>> } }
+    expect(completed.renderMetadata.slides[0]).toEqual({ ...sourceRecords[0], kept_from_variant: SOURCE_VARIANT })
+    expect(completed.renderMetadata.repaint_of).toEqual({ variant_id: SOURCE_VARIANT, positions: [2], artwork: false, kept_from: [1, null] })
+  })
+
+  it('ENG-976 — a source deck painted without an anchor gives its repaint none; a repaint of a repaint follows the anchor to its render', async () => {
+    setup({ second: 'artwork' })
+    const unanchored = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { slides: sourceRecords, deck_anchor: { enabled: true, used: false } } })
+    await renderAiReferenceCarouselForRun({ runId: 'run-w', serviceClient: unanchored.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw', repaint: { sourceVariantId: SOURCE_VARIANT, positions: [2], artwork: false } })
+    for (const call of mocks.generate.mock.calls) expect(optionsOf(call).referenceImageUrls.some((url: string) => url.includes('deck-anchor'))).toBe(false)
+    mocks.generate.mockClear()
+    const ORIGINAL = '90000000-0000-4000-8000-000000000001'
+    const repainted = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { slides: sourceRecords, deck_anchor: { enabled: true, used: true, kept_cover: { variant_id: ORIGINAL } } } })
+    await renderAiReferenceCarouselForRun({ runId: 'run-w', serviceClient: repainted.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw', repaint: { sourceVariantId: SOURCE_VARIANT, positions: [2], artwork: false } })
+    for (const call of mocks.generate.mock.calls) expect(optionsOf(call).referenceImageUrls).toContain(`https://storage.example/CarouselVariants/run-w/${ORIGINAL}/references/deck-anchor.png`)
+    const completed = mocks.completeVariant.mock.calls.at(-1)![0] as { renderMetadata: Record<string, unknown> }
+    expect(completed.renderMetadata.deck_anchor).toMatchObject({ kept_cover: { variant_id: ORIGINAL } })
+  })
+
+  it('review round 2 — an anchor file that is not there, or a targeted edit\'s inherited anchor, is no anchor', async () => {
+    setup({ second: 'artwork' })
+    for (const row of [
+      { id: MISSING_ANCHOR_VARIANT, image_urls: SOURCE_URLS, render_metadata: { slides: sourceRecords, deck_anchor: { used: true } } },
+      { id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { slides: sourceRecords, deck_anchor: { used: true }, renderer: 'seedream_targeted_edit', parent_variant_id: 'p' } },
+    ]) {
+      mocks.generate.mockClear()
+      const storage = repaintClient(row)
+      await renderAiReferenceCarouselForRun({ runId: 'run-w', serviceClient: storage.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw', repaint: { sourceVariantId: row.id, positions: [2], artwork: false } })
+      expect(mocks.generate).toHaveBeenCalled()
+      for (const call of mocks.generate.mock.calls) expect(optionsOf(call).referenceImageUrls.some((url: string) => url.includes('deck-anchor'))).toBe(false)
+      const completed = mocks.completeVariant.mock.calls.at(-1)![0] as { renderMetadata: Record<string, unknown> }
+      expect(completed.renderMetadata.deck_anchor).not.toHaveProperty('kept_cover')
+    }
+  })
+
+  it('ENG-453 — a redone slide that was artwork on a "no illustrations" deck is painted as artwork again', async () => {
+    setup({ second: 'artwork' })
+    const storage = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { slides: sourceRecords } })
+    await renderAiReferenceCarouselForRun({ runId: 'run-w', serviceClient: storage.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw', repaint: { sourceVariantId: SOURCE_VARIANT, positions: [2], artwork: false, artworkPositions: [2] } })
+    expect(mocks.loadContext.mock.calls[0][3]).toMatchObject({ noPhotoArtwork: { by: 'operator', positions: [2] } })
+  })
+
+  it('ENG-976 — a kept slide that moves takes its image and record to its new place, saying where it came from', async () => {
+    setup({ second: 'artwork' })
+    const storage = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { slides: sourceRecords, layout_metrics: [{ position: 2, backgroundUrl: 'https://storage.example/bg-2.png' }] } })
+    const result = await renderAiReferenceCarouselForRun({
+      runId: 'run-w', serviceClient: storage.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw',
+      repaint: { sourceVariantId: SOURCE_VARIANT, positions: [2], artwork: false, added: { carouselCopy: { slides: [] }, keptFrom: [2, null] } },
+    })
+    expect(result.imageUrls[0]).toBe(SOURCE_URLS[1])
+    const completed = mocks.completeVariant.mock.calls.at(-1)![0] as { renderMetadata: Record<string, unknown> & { slides: Array<Record<string, unknown>>; layout_metrics?: unknown } }
+    expect(completed.renderMetadata.slides[0]).toMatchObject({ position: 1, kept_from_variant: SOURCE_VARIANT, kept_from_position: 2, model: 'gpt-image-2' })
+    expect(completed.renderMetadata.layout_metrics).toEqual(expect.arrayContaining([{ position: 1, backgroundUrl: 'https://storage.example/bg-2.png' }]))
+  })
+
+  it('ENG-976 — a mapping that does not line up with the source paints nothing', async () => {
+    setup({ second: 'artwork' })
+    for (const keptFrom of [[1, 1], [3, null], [1, 2]] as Array<Array<number | null>>) {
+      mocks.createVariant.mockClear()
+      const storage = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { slides: sourceRecords } })
+      const result = await renderAiReferenceCarouselForRun({
+        runId: 'run-w', serviceClient: storage.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw',
+        repaint: { sourceVariantId: SOURCE_VARIANT, positions: [2], artwork: false, added: { carouselCopy: { slides: [] }, keptFrom } },
+      })
+      expect(result.ok).toBe(false)
+      expect(mocks.createVariant).not.toHaveBeenCalled()
+    }
+    expect(mocks.generate).not.toHaveBeenCalled()
+  })
+
+  it('ENG-453 — a redo asked for a different picture never places the photo the redone slide showed', async () => {
+    setup({ second: 'artwork' })
+    const records = [
+      { ...sourceRecords[0], photo_desk: { outcome: 'placed', image_url: 'https://cdn.example/cover.jpg' } },
+      { ...sourceRecords[1], photo_desk: { outcome: 'placed', image_url: 'https://cdn.example/second.jpg' } },
+    ]
+    const storage = repaintClient({ id: SOURCE_VARIANT, image_urls: SOURCE_URLS, render_metadata: { slides: records } })
+    await renderAiReferenceCarouselForRun({
+      runId: 'run-w', serviceClient: storage.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw',
+      repaint: { sourceVariantId: SOURCE_VARIANT, positions: [2], artwork: false, avoidRedonePhotos: true },
+    })
+    expect(mocks.loadContext.mock.calls[0][3].keptPhotoUrls).toEqual(['https://cdn.example/cover.jpg', 'https://cdn.example/second.jpg'])
+    mocks.loadContext.mockClear()
+    // Without the ask, only the kept slide's photo is off limits (ENG-983).
+    await renderAiReferenceCarouselForRun({
+      runId: 'run-w', serviceClient: storage.client, expectedWorkspaceId: 'workspace-w', referenceMode: 'raw',
+      repaint: { sourceVariantId: SOURCE_VARIANT, positions: [2], artwork: false },
+    })
+    expect(mocks.loadContext.mock.calls[0][3].keptPhotoUrls).toEqual(['https://cdn.example/cover.jpg'])
   })
 
   it('a source render that is missing, or missing a slide, repaints nothing and spends nothing', async () => {

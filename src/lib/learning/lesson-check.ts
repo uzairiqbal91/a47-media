@@ -1177,6 +1177,52 @@ export function refreshedLessonCheck(
   }
 }
 
+/**
+ * ENG-976 — slides added to a deck in chat are checked ON THEIR OWN (the deck's other slides are
+ * painted, and are never rewritten for them); their record then joins the piece's. What either found
+ * broken stays broken, a lesson either could not answer stays unchecked, and the slide numbers the
+ * piece's record names move with the slides the new ones were put in front of. Pure.
+ */
+export function mergedAddedSlidesLessonCheck(
+  previous: LessonCheckRecord | null,
+  added: LessonCheckRecord,
+  placement: { insertAfter: number; count: number },
+  copy: CarouselCopy,
+): LessonCheckRecord {
+  const addedSlides = (added.rewritten?.slides ?? [])
+    .filter((slide) => slide >= 1 && slide <= placement.count)
+    .map((slide) => placement.insertAfter + slide)
+  const addedRewritten = added.rewritten ? { caption: false, slides: addedSlides } : null
+  if (!previous) return { ...added, rewritten: addedRewritten, copyFingerprint: lessonCopyFingerprint(copy) }
+  const moved = (previous.rewritten?.slides ?? []).map((slide) => (slide > placement.insertAfter ? slide + placement.count : slide))
+  const violations = [...previous.violations, ...added.violations]
+  const unchecked = [...new Set([...(previous.uncheckedLessonIds ?? []), ...(added.uncheckedLessonIds ?? [])])]
+  const status: LessonCheckStatus = violations.length > 0
+    ? 'flagged'
+    : previous.status === 'unchecked' || added.status === 'unchecked' || unchecked.length > 0
+      ? 'unchecked'
+      : previous.status === 'repaired' || added.status === 'repaired' ? 'repaired' : 'passed'
+  const reasonFrom = (wanted: LessonCheckStatus) => (previous.status === wanted ? previous.failureReason : added.status === wanted ? added.failureReason : null)
+  const judged = [...new Set([...(previous.judgedLessonIds ?? []), ...(added.judgedLessonIds ?? [])])]
+  return {
+    ...previous,
+    status,
+    lessonIds: [...new Set([...previous.lessonIds, ...added.lessonIds])],
+    ...(judged.length > 0 ? { judgedLessonIds: judged } : {}),
+    ...(unchecked.length > 0 ? { uncheckedLessonIds: unchecked } : {}),
+    bans: [...previous.bans, ...added.bans],
+    initialViolations: [...previous.initialViolations, ...added.initialViolations],
+    violations,
+    rewritten: previous.rewritten || addedRewritten
+      ? { caption: previous.rewritten?.caption ?? false, slides: [...new Set([...moved, ...addedSlides])].sort((a, b) => a - b) }
+      : null,
+    ...(previous.targetedRewrite ?? added.targetedRewrite ? { targetedRewrite: previous.targetedRewrite ?? added.targetedRewrite } : {}),
+    notJudged: Math.max(previous.notJudged, added.notJudged),
+    failureReason: status === 'flagged' || status === 'unchecked' ? reasonFrom(status) ?? previous.failureReason ?? added.failureReason : null,
+    copyFingerprint: lessonCopyFingerprint(copy),
+  }
+}
+
 // ─── 4. What the reviewer sees ───────────────────────────────────────────────────────────────────
 
 export interface LessonCheckView {

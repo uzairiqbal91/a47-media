@@ -580,6 +580,23 @@ describe('executeAgentEffectCommand', () => {
     expect(claim).toHaveBeenLastCalledWith(expect.not.objectContaining({ leaseSeconds: expect.anything() }))
   })
 
+  it('ENG-976 — change_carousel_slides paints slides, so it claims the carousel render lease', async () => {
+    const current = executorDeps({ handlers: { change_carousel_slides: vi.fn() } })
+    const claim = current.effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>
+    claim.mockReset()
+    claim.mockRejectedValue(new Error('stop after observing claim input'))
+    await expect(executeAgentEffectCommand({
+      version: AGENT_EFFECT_PROTOCOL_VERSION,
+      taskId: TASK_ID,
+      toolCallId: 'change-slides-1',
+      toolName: 'change_carousel_slides',
+      toolVersion: 1,
+      operationKey: 'change',
+      args: { content_output_id: '00000000-0000-4000-8000-0000000000c0', action: 'redo', slides: [2] },
+    }, current.dependencies)).rejects.toMatchObject({ code: 'LEDGER_UNAVAILABLE' })
+    expect(claim).toHaveBeenLastCalledWith(expect.objectContaining({ toolName: 'change_carousel_slides', leaseSeconds: RENDER_CAROUSEL_LEASE_SECONDS }))
+  })
+
   it('ENG-917 (staging) — a precondition refusal on a fresh effect settles the EFFECT failed too, never left claimed, and the refusal text reaches the caller', async () => {
     const refusal = 'Variant 00000000-0000-0000-0000-000000000000 is not a completed AI render of piece e3f75de8 in this workspace.'
     const handler = vi.fn(async (context: { effects: { markFailed: (error: unknown) => Promise<void> } }) => {

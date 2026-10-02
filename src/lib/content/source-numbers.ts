@@ -485,6 +485,12 @@ function surfaces(found: readonly InventedFigure[]): string[] {
  * against) — silence is neither a pass nor a hold. An empty array is a pass.
  */
 export function numberCheckHold(carouselCopy: unknown): InventedFigure[] | null {
+  const stored = storedNumberCheck(carouselCopy)
+  return stored ? inventedFigures(carouselCopy, stored.pool, stored.allowedYears) : null
+}
+
+/** The copy's stored number check, its pool read leniently; null when it carries none. */
+function storedNumberCheck(carouselCopy: unknown): { record: Record<string, unknown>; pool: PoolFigure[]; allowedYears: number[] } | null {
   if (!carouselCopy || typeof carouselCopy !== 'object') return null
   const record = (carouselCopy as { number_check?: unknown }).number_check
   if (!record || typeof record !== 'object') return null
@@ -504,7 +510,42 @@ export function numberCheckHold(carouselCopy: unknown): InventedFigure[] | null 
       x: entry.x === true || typeof entry.s !== 'number',
     }))
   const years = Array.isArray(allowedYears) ? allowedYears.filter((year): year is number => typeof year === 'number') : []
-  return inventedFigures(carouselCopy, figures, years)
+  return { record: record as Record<string, unknown>, pool: figures, allowedYears: years }
+}
+
+/**
+ * ENG-976 — slides added to a deck in chat: the operator's words for them join the stored pool (their
+ * own figures are theirs to state), and the check is re-run on the copy with the slides in. Returns
+ * the record to store and every figure the pool still does not support. Null when the copy carries no
+ * number check (made before it, or with nothing to check against): then, as for the piece itself,
+ * nothing is checked.
+ */
+export function numberCheckWithOperatorWords(
+  carouselCopy: CarouselCopy,
+  operatorTexts: ReadonlyArray<string | null | undefined>,
+  now: Date = new Date(),
+): { record: NumberCheckRecord; invented: InventedFigure[] } | null {
+  const stored = storedNumberCheck(carouselCopy)
+  if (!stored) return null
+  const pool = [...stored.pool, ...buildNumberPool({ sources: [], operatorTexts })]
+  const invented = inventedFigures(carouselCopy, pool, stored.allowedYears)
+  const previous = stored.record as Partial<NumberCheckRecord>
+  const status: NumberCheckStatus = invented.length > 0 ? 'held' : previous.status === 'repaired' ? 'repaired' : 'passed'
+  return {
+    invented,
+    record: {
+      version: 1,
+      status,
+      holdReason: status === 'held' ? INVENTED_NUMBERS_HOLD : null,
+      checkedAt: now.toISOString(),
+      initialInvented: Array.isArray(previous.initialInvented) ? previous.initialInvented : [],
+      invented: surfaces(invented),
+      rewritten: previous.rewritten ?? null,
+      failureReason: status === 'held' ? previous.failureReason ?? null : null,
+      pool,
+      allowedYears: stored.allowedYears,
+    },
+  }
 }
 
 /** The sentence a person reads for a held piece. */

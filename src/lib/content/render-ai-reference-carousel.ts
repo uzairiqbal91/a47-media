@@ -123,6 +123,7 @@ import {
 } from '@/lib/content/carousel-qa-snapshot'
 import {
   CAROUSEL_AI_PAINT_CONCURRENCY,
+  CAROUSEL_DECK_ANCHOR_ENABLED,
   CAROUSEL_STORY_PICTURE_SETTINGS,
   DEFAULT_CAROUSEL_AI_IMAGE_MODEL,
   DEFAULT_CAROUSEL_AI_REFERENCE_MODE,
@@ -290,6 +291,8 @@ interface DeckAnchorRecord {
   /** Which paint of the cover the anchor is: always one that passed its word check, and shipped. */
   /** ENG-891 — `photo_window`: a window cover's composite, placed by the window chain. */
   source?: { position: number; paint: 'first' | 'hedge' | 'repaint' | 'photo_window'; word_check: 'match' }
+  /** ENG-976 / ENG-453 — a repaint's anchor: the stored deck anchor of this render (the one whose file it is). */
+  kept_cover?: { variant_id: string }
 }
 
 /** ENG-889 — the slide's OWN style-set reference: its layout anchor, or first style entry that is not the deck anchor. */
@@ -781,21 +784,36 @@ export async function materializeResolvedContentReferences(params: {
 /** ENG-917 — the render a slide repaint keeps its other slides from. */
 interface RepaintSource {
   variantId: string
+  /** The slides this repaint paints, numbered as the deck it renders. */
   positions: Set<number>
+  /**
+   * ENG-976 — per slide of the deck this repaint renders (index = position − 1): the source render's
+   * slide it keeps (that slide's position THERE), or null for a slide painted now. A repaint of the
+   * same deck keeps slide n as slide n; a deck with slides added keeps the others at their new places.
+   */
+  keptFrom: Array<number | null>
   imageUrls: string[]
   slides: Array<Record<string, unknown> & { position: number }>
   layoutMetrics: Array<{ position: number; backgroundUrl: string }>
   /** ENG-983 — each slide's real photo address (`semantic_image_assignments`), desk-placed or not. */
   photoUrls?: Array<{ position: number; imageUrl: string }>
+  /**
+   * ENG-976 / ENG-453 — the render whose stored deck anchor this deck's slides were painted against:
+   * the source itself when it was anchored, or the render a repaint's anchor came from. None: unanchored.
+   */
+  anchorVariantId?: string
 }
 
 /**
- * ENG-983 — the image addresses of the real photos a repaint keeps: each kept slide's placed photo
- * (`photo_desk.image_url`), so the repainted slides never place or repaint one of them again.
+ * ENG-983 — the real-photo addresses on the source render's slides that `on` picks (by their
+ * position in that render): desk-placed, kept by an earlier repaint, or placed off the desk.
  */
-export function keptSlidePhotoUrls(source: Pick<RepaintSource, 'positions' | 'slides' | 'photoUrls'>): string[] {
+function sourceSlidePhotoUrls(
+  source: Pick<RepaintSource, 'slides' | 'photoUrls'>,
+  on: (sourcePosition: number) => boolean,
+): string[] {
   const fromDesk = source.slides.flatMap((slide) => {
-    if (source.positions.has(slide.position)) return []
+    if (!on(slide.position)) return []
     const desk = slide.photo_desk as { outcome?: unknown; image_url?: unknown } | undefined
     // A slide an earlier repaint kept carries its photo's address itself (`kept_photo_url`).
     const kept = typeof slide.kept_photo_url === 'string' ? [slide.kept_photo_url] : []
@@ -803,9 +821,27 @@ export function keptSlidePhotoUrls(source: Pick<RepaintSource, 'positions' | 'sl
   })
   // A real photo placed off the desk (a non-desk picture slide, a structured deck) has no desk record.
   const fromAssignments = (source.photoUrls ?? [])
-    .filter((entry) => !source.positions.has(entry.position))
+    .filter((entry) => on(entry.position))
     .map((entry) => entry.imageUrl)
   return Array.from(new Set([...fromDesk, ...fromAssignments]))
+}
+
+/**
+ * ENG-983 — the image addresses of the real photos a repaint keeps: each kept slide's placed photo
+ * (`photo_desk.image_url`), so the repainted slides never place or repaint one of them again.
+ */
+export function keptSlidePhotoUrls(source: Pick<RepaintSource, 'positions' | 'slides' | 'photoUrls'> & { keptFrom?: Array<number | null> }): string[] {
+  const keptFrom = source.keptFrom
+  return sourceSlidePhotoUrls(source, keptFrom ? (position) => keptFrom.includes(position) : (position) => !source.positions.has(position))
+}
+
+/**
+ * ENG-453 — the photos the slides being REDONE showed: a redo asked for a different picture never
+ * places one of them again (nor a copy of one), whatever else the desk finds.
+ */
+export function redoneSlidePhotoUrls(source: Pick<RepaintSource, 'keptFrom' | 'imageUrls' | 'slides' | 'photoUrls'>): string[] {
+  const kept = new Set(source.keptFrom.filter((position): position is number => position !== null))
+  return sourceSlidePhotoUrls(source, (position) => position <= source.imageUrls.length && !kept.has(position))
 }
 
 /**
@@ -814,7 +850,14 @@ export function keptSlidePhotoUrls(source: Pick<RepaintSource, 'positions' | 'sl
  */
 export async function loadRepaintSource(
   client: SupabaseClient,
-  input: { runId: string; workspaceId: string | null; sourceVariantId: string; positions: readonly number[] },
+  input: {
+    runId: string
+    workspaceId: string | null
+    sourceVariantId: string
+    positions: readonly number[]
+    /** ENG-976 — the deck being rendered differs from the source's (slides added): see {@link RepaintSource.keptFrom}. */
+    keptFrom?: ReadonlyArray<number | null>
+  },
 ): Promise<{ ok: true; source: RepaintSource } | { ok: false; error: string }> {
   if (!input.workspaceId) return { ok: false, error: 'Workspace is required' }
   const { data, error } = await client.from('content_render_variants')
@@ -831,8 +874,21 @@ export async function loadRepaintSource(
   const imageUrls = Array.isArray(row.image_urls) ? row.image_urls.map((url) => (typeof url === 'string' ? url : '')) : []
   if (imageUrls.length === 0 || imageUrls.some((url) => !url)) return { ok: false, error: 'That render is missing a slide, so its other slides cannot be kept as they are.' }
   const positions = new Set(input.positions)
-  if (positions.size === 0 || [...positions].some((position) => !Number.isInteger(position) || position < 1 || position > imageUrls.length)) {
-    return { ok: false, error: `Slides must be between 1 and ${imageUrls.length}.` }
+  const deckSize = input.keptFrom?.length ?? imageUrls.length
+  if (positions.size === 0 || [...positions].some((position) => !Number.isInteger(position) || position < 1 || position > deckSize)) {
+    return { ok: false, error: `Slides must be between 1 and ${deckSize}.` }
+  }
+  const keptFrom = input.keptFrom
+    ? [...input.keptFrom]
+    : imageUrls.map((_, index) => (positions.has(index + 1) ? null : index + 1))
+  // ENG-976 — every slide is painted now or kept from ONE source slide that exists; no source slide twice.
+  const keptSources = keptFrom.filter((position): position is number => position !== null)
+  if (
+    keptFrom.some((position, index) => (position === null) !== positions.has(index + 1))
+    || keptSources.some((position) => !Number.isInteger(position) || position < 1 || position > imageUrls.length)
+    || new Set(keptSources).size !== keptSources.length
+  ) {
+    return { ok: false, error: 'The slides to keep and to paint do not line up with that render, so no slide was painted.' }
   }
   const metadata = (row.render_metadata && typeof row.render_metadata === 'object' ? row.render_metadata : {}) as Record<string, unknown>
   const slides = (Array.isArray(metadata.slides) ? metadata.slides : [])
@@ -847,7 +903,13 @@ export async function loadRepaintSource(
         ? [{ position: row.position, imageUrl: row.imageUrl }]
         : []
     })
-  return { ok: true, source: { variantId: row.id, positions, imageUrls, slides, layoutMetrics, photoUrls } }
+  const anchor = (metadata.deck_anchor && typeof metadata.deck_anchor === 'object' ? metadata.deck_anchor : {}) as { used?: unknown; kept_cover?: { variant_id?: unknown } }
+  // A targeted edit copies its parent's record, anchor included, but has no anchor file of its own
+  // (and its cover may be the slide it edited): it gives a repaint no anchor.
+  const anchorVariantId = anchor.used !== true || metadata.renderer === 'seedream_targeted_edit'
+    ? undefined
+    : typeof anchor.kept_cover?.variant_id === 'string' ? anchor.kept_cover.variant_id : row.id
+  return { ok: true, source: { variantId: row.id, positions, keptFrom, imageUrls, slides, layoutMetrics, photoUrls, ...(anchorVariantId ? { anchorVariantId } : {}) } }
 }
 
 export interface RenderAiReferenceCarouselResult {
@@ -887,13 +949,32 @@ export async function renderAiReferenceCarouselForRun(params: {
    * image and record, untouched, in a new variant. With `artwork`, the named slides are painted as
    * artwork in the set's look (the operator's choice in chat overrides "no illustrations" for them).
    */
-  repaint?: { sourceVariantId: string; positions: readonly number[]; artwork: boolean }
+  repaint?: {
+    sourceVariantId: string
+    positions: readonly number[]
+    artwork: boolean
+    /**
+     * ENG-976 — slides ADDED to the deck: the copy to render (the piece's copy with the new slides in
+     * it, not yet saved), and which source slide each slide of it keeps (null = painted now). Absent:
+     * the piece's stored copy, slide n kept as slide n.
+     */
+    added?: { carouselCopy: Record<string, unknown>; keptFrom: ReadonlyArray<number | null> }
+    /** ENG-453 — a redo asked for a different picture: the photos the redone slides showed are not placed again. */
+    avoidRedonePhotos?: boolean
+    /**
+     * ENG-453 — redone slides that were ARTWORK on a "no illustrations" deck (the operator chose it, or
+     * no one was there to ask): they are painted as artwork again, never turned text-only by a redo.
+     */
+    artworkPositions?: readonly number[]
+  }
 }): Promise<RenderAiReferenceCarouselResult> {
   const contextStartedAt = Date.now()
   const referenceMode = params.referenceMode ?? DEFAULT_CAROUSEL_AI_REFERENCE_MODE
   const noPhotoArtwork = params.repaint?.artwork
     ? { by: 'operator' as const, positions: params.repaint.positions }
-    : params.unattended ? { by: 'unattended' as const } : undefined
+    : params.repaint?.artworkPositions?.length
+      ? { by: 'operator' as const, positions: params.repaint.artworkPositions }
+      : params.unattended ? { by: 'unattended' as const } : undefined
   // ENG-917 — the render the repaint keeps its other slides from, checked before anything is spent.
   let repaintSource: RepaintSource | undefined
   if (params.repaint) {
@@ -902,10 +983,19 @@ export async function renderAiReferenceCarouselForRun(params: {
       workspaceId: params.expectedWorkspaceId ?? null,
       sourceVariantId: params.repaint.sourceVariantId,
       positions: params.repaint.positions,
+      ...(params.repaint.added ? { keptFrom: params.repaint.added.keptFrom } : {}),
     })
     if (!loaded.ok) return { ok: false, rendered: 0, total: 0, imageUrls: [], error: loaded.error }
     repaintSource = loaded.source
   }
+  // ENG-983 — a repaint never places a photo a kept slide shows; ENG-453 — nor, when a redo asked for a
+  // different picture, one the redone slide showed.
+  const repaintTakenPhotos = repaintSource
+    ? Array.from(new Set([
+        ...keptSlidePhotoUrls(repaintSource),
+        ...(params.repaint?.avoidRedonePhotos ? redoneSlidePhotoUrls(repaintSource) : []),
+      ]))
+    : undefined
   const context = await loadHtmlCarouselContext(
     params.runId,
     params.serviceClient,
@@ -931,7 +1021,9 @@ export async function renderAiReferenceCarouselForRun(params: {
       // ENG-917 (review round 1) — a repaint searches and pictures only the slides it paints.
       ...(params.repaint ? { repaintOnly: params.repaint.positions } : {}),
       // ENG-983 — and never places (or repaints) a photo one of the kept slides already shows.
-      ...(repaintSource ? { keptPhotoUrls: keptSlidePhotoUrls(repaintSource) } : {}),
+      ...(repaintTakenPhotos ? { keptPhotoUrls: repaintTakenPhotos } : {}),
+      // ENG-976 — slides added in chat: the deck with them in, rendered before it is saved.
+      ...(params.repaint?.added ? { carouselCopyOverride: params.repaint.added.carouselCopy } : {}),
     },
   )
   // ENG-722 — what the context load cost, on the record beside the painter's window.
@@ -959,7 +1051,7 @@ export async function renderAiReferenceCarouselForRun(params: {
   const repaintIndexes = repaintSource
     ? context.input.slides.flatMap((slide, index) => (repaintSource!.positions.has(slide.position) ? [index] : []))
     : undefined
-  if (repaintSource && (repaintSource.imageUrls.length !== context.input.slides.length || repaintIndexes!.length !== repaintSource.positions.size)) {
+  if (repaintSource && (repaintSource.keptFrom.length !== context.input.slides.length || repaintIndexes!.length !== repaintSource.positions.size)) {
     return { ok: false, rendered: 0, total: context.input.slides.length, imageUrls: [], error: 'The carousel changed since that render: its slides no longer line up, so no slide was repainted.' }
   }
   const variant = await createCarouselRenderVariant({
@@ -1001,18 +1093,22 @@ export async function renderAiReferenceCarouselForRun(params: {
   const keptLayoutMetrics: Array<{ position: number; backgroundUrl: string }> = []
   if (repaintSource) {
     context.input.slides.forEach((slide, index) => {
-      if (repaintSource!.positions.has(slide.position)) return
-      urls[index] = repaintSource!.imageUrls[index]
-      const record = repaintSource!.slides.find((entry) => entry.position === slide.position)
+      // ENG-976 — the source slide this one keeps: its own number there, which an added slide may have moved.
+      const from = repaintSource!.keptFrom[index]
+      if (from === null || from === undefined) return
+      urls[index] = repaintSource!.imageUrls[from - 1]
+      const record = repaintSource!.slides.find((entry) => entry.position === from)
       // ENG-983 — the kept slide's real photo travels with it, so a repaint of THIS variant knows it too.
-      const keptPhoto = keptSlidePhotoUrls({ positions: new Set(), slides: record ? [record] : [], photoUrls: (repaintSource!.photoUrls ?? []).filter((entry) => entry.position === slide.position) })[0]
+      const keptPhoto = keptSlidePhotoUrls({ positions: new Set(), slides: record ? [record] : [], photoUrls: (repaintSource!.photoUrls ?? []).filter((entry) => entry.position === from) })[0]
       slideMetadata[index] = {
-        ...(record ?? { position: slide.position, status: 'needs_review', reason_codes: [] }),
+        ...(record ?? { status: 'needs_review', reason_codes: [] }),
+        position: slide.position,
         kept_from_variant: repaintSource!.variantId,
+        ...(from !== slide.position ? { kept_from_position: from } : {}),
         ...(keptPhoto ? { kept_photo_url: keptPhoto } : {}),
       }
-      const metric = repaintSource!.layoutMetrics.find((entry) => entry.position === slide.position)
-      if (metric) keptLayoutMetrics.push(metric)
+      const metric = repaintSource!.layoutMetrics.find((entry) => entry.position === from)
+      if (metric) keptLayoutMetrics.push({ ...metric, position: slide.position })
     })
   }
   const models = new Set<string>()
@@ -1347,6 +1443,21 @@ export async function renderAiReferenceCarouselForRun(params: {
       } finally {
         clearTimeout(timer)
       }
+    }
+    // ENG-976 / ENG-453 — a repaint that keeps the cover paints its slides against the SAME deck anchor
+    // the source deck's slides 2..n were painted with (ENG-889): its stored file — the cover unstamped,
+    // its placed photo blurred (ENG-983) — never the shipped cover. Only when that deck was anchored, and
+    // anchoring is on. Unreadable, it is still the anchor; only the cover's subjects go unread.
+    const keptCoverUrl = repaintSource?.anchorVariantId && referenceMode === 'raw' && repaintSource.keptFrom[0] === 1
+      && (params.deckAnchor ?? CAROUSEL_DECK_ANCHOR_ENABLED)
+      ? params.serviceClient.storage.from('A47').getPublicUrl(`CarouselVariants/${params.runId}/${repaintSource.anchorVariantId}/references/deck-anchor.png`).data.publicUrl
+      : undefined
+    // Review round 2 — only an anchor file that is actually there is an anchor.
+    const keptAnchor = keptCoverUrl ? await downloadImageAsBase64(keptCoverUrl) : null
+    if (keptCoverUrl && keptAnchor) {
+      anchorUrl = keptCoverUrl
+      context.referencePrewarm?.warm([keptCoverUrl], 'style', { describeStyle: true })
+      rememberCoverAnchor(Buffer.from(keptAnchor.base64, 'base64'))
     }
 
     /**
@@ -2607,6 +2718,9 @@ export async function renderAiReferenceCarouselForRun(params: {
       }
     } else {
       await Promise.all(Array.from({ length: Math.min(CAROUSEL_AI_PAINT_CONCURRENCY, queue.length) }, () => paintWorker()))
+      if (keptCoverUrl && anchorUrl) {
+        deckAnchor = { enabled: true, used: anchoredSlides > 0, anchored_slides: anchoredSlides, kept_cover: { variant_id: repaintSource!.anchorVariantId! } }
+      }
     }
     paintingMs = Date.now() - paintingStartedAt
     await paintProgress.close()
@@ -2783,7 +2897,16 @@ export async function renderAiReferenceCarouselForRun(params: {
       // ENG-917 — the "no illustrations" slides painted as artwork anyway, and who allowed it.
       ...(context.noPhotoArtwork ? { no_photo_artwork: context.noPhotoArtwork } : {}),
       // ENG-917 — a repaint of named slides: which render the others were kept from.
-      ...(repaintSource ? { repaint_of: { variant_id: repaintSource.variantId, positions: [...repaintSource.positions].sort((a, b) => a - b), artwork: params.repaint?.artwork === true } } : {}),
+      // ENG-976 — and, when slides were added, which of its slides each slide of this deck kept.
+      ...(repaintSource ? {
+        repaint_of: {
+          variant_id: repaintSource.variantId,
+          positions: [...repaintSource.positions].sort((a, b) => a - b),
+          artwork: params.repaint?.artwork === true,
+          ...(params.repaint?.added ? { kept_from: repaintSource.keptFrom } : {}),
+          ...(params.repaint?.avoidRedonePhotos ? { different_picture: true } : {}),
+        },
+      } : {}),
       style_reference_asset_ids: context.styleReferenceAssetIds,
       reference_policy: referenceMode === 'raw'
         ? 'raw_style_content_workspace_logo_brand_isolated'

@@ -115,6 +115,7 @@ import {
 } from './own-copy-grounding'
 import { ownCopyResultFields, ownCopyUnsupportedClaims, readOwnCopyArticle } from '@/lib/content/own-copy'
 import { applyNoPhotoSlidesChoice, checkNoPhotoSlidesChoice, claimNoPhotoSlidesChoice, markNoPhotoClaimSubmitted, markNoPhotoClaimSubmitting } from '@/lib/content/resolve-no-photo-slides'
+import { applyCarouselSlideChange, carouselSlideChangeRequest, carouselSlideChangeResultData, prepareCarouselSlideChange } from '@/lib/content/change-carousel-slides'
 import { noPhotoSlidesResultFields } from '@/lib/content/carousel-no-photo-slides'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
@@ -1005,6 +1006,13 @@ export async function executeAgentTool(
             note: outcome.note,
           },
         }
+      }
+
+      // ENG-976 + ENG-453 — the direct (non-durable) caller's path; live chat runs the effect handler.
+      case 'change_carousel_slides': {
+        const target = await prepareCarouselSlideChange(scoped.client, carouselSlideChangeRequest(validatedArgs, scoped.workspaceId, context?.toolCallId ?? randomUUID()))
+        const outcome = await applyCarouselSlideChange(scoped.client, target, { actorUserId: scoped.actorUserId })
+        return { success: true, data: carouselSlideChangeResultData(target, outcome) }
       }
 
       default:

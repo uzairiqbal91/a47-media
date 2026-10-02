@@ -228,6 +228,15 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
       resultVariantId: checkpointId.optional(),
     }).strict(),
   },
+  change_carousel_slides: {
+    change: z.object({
+      contentOutputId: checkpointId,
+      sourceVariantId: checkpointId,
+      action: z.string().max(20),
+      status: z.string().max(20),
+      resultVariantId: checkpointId.optional(),
+    }).strict(),
+  },
   decompose_carousel_image: {
     queue_decomposition: z.object({
       decompositionId: checkpointId,

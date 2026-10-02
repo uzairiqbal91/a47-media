@@ -160,6 +160,16 @@ import {
   type NoPhotoSlidesTarget,
 } from '@/lib/content/resolve-no-photo-slides'
 import {
+  applyCarouselSlideChange,
+  carouselSlideChangeRequest,
+  carouselSlideChangeResultData,
+  prepareCarouselSlideChange,
+  releaseCarouselSlideChange,
+  type CarouselSlideChangeOutcome,
+  type CarouselSlideChangeRequest,
+  type CarouselSlideChangeTarget,
+} from '@/lib/content/change-carousel-slides'
+import {
   backgroundNotResearchedFields,
   loadReplacedArticle,
   parseBackgroundNotResearched,
@@ -388,6 +398,15 @@ export interface ContentEffectCapabilities {
   applyNoPhotoSlides?: (
     input: { client: SupabaseClient; context: AgentEffectHandlerContext; target: NoPhotoSlidesTarget; deadlineAt?: number },
   ) => Promise<NoPhotoSlidesOutcome>
+  /**
+   * ENG-976 + ENG-453 — add slides to, or redo slides of, a painted carousel: checked (and, for an add,
+   * its copy checked) before anything is painted, then painted and applied. Optional: absent, the
+   * real implementation runs.
+   */
+  prepareSlideChange?: (input: { client: SupabaseClient; request: CarouselSlideChangeRequest }) => Promise<CarouselSlideChangeTarget>
+  applySlideChange?: (
+    input: { client: SupabaseClient; context: AgentEffectHandlerContext; target: CarouselSlideChangeTarget; deadlineAt?: number },
+  ) => Promise<CarouselSlideChangeOutcome>
   editCarouselImage: (
     input: {
       contentOutputId: string
@@ -1146,7 +1165,7 @@ function withArticleIdRescueDisclosure(result: unknown, rescue: ArticleIdRescue 
 
 export function createContentEffectHandlers(
   capabilities: ContentEffectCapabilities,
-): Partial<Record<'generate_full_pipeline' | 'edit_carousel_image' | 'resolve_no_photo_slides' | 'decompose_carousel_image' | 'research_topic' | 'review_content', AgentEffectHandler>> {
+): Partial<Record<'generate_full_pipeline' | 'edit_carousel_image' | 'resolve_no_photo_slides' | 'change_carousel_slides' | 'decompose_carousel_image' | 'research_topic' | 'review_content', AgentEffectHandler>> {
   return {
     async generate_full_pipeline(context) {
       const client = serviceClientFromContext(context)
@@ -1479,6 +1498,50 @@ export function createContentEffectHandlers(
         // `indeterminate`): the slides stay locked and the render's review note says so. Best effort —
         // the claim itself (`submitted`) already holds them and the chat already explains it.
         if (submitted) await move({ client, context, target: submitted, to: 'unresolved' }).catch(() => undefined)
+        await context.effects.markFailed(error)
+        throw error
+      }
+    },
+
+    // ENG-976 + ENG-453 — add slides to, or redo slides of, a painted carousel. The executor has already
+    // re-authorized the human actor and the workspace's tool policy. Every check (and an add's copy
+    // checks, the lesson judge among them) runs BEFORE the submission, so a refusal is definite and
+    // nothing is painted; once the paint has begun, a failure is settled `indeterminate` by the ledger,
+    // never retried blind. A render that ends but cannot be applied leaves the piece as it was.
+    async change_carousel_slides(context) {
+      const client = serviceClientFromContext(context)
+      // Review round 2 — the render this change holds, until the paint takes it over (and lets it go).
+      let held: CarouselSlideChangeTarget | null = null
+      try {
+        const request: CarouselSlideChangeRequest = {
+          // The render's hold is this effect's: stable across its replays.
+          ...carouselSlideChangeRequest(context.command.args, context.workspaceId, context.effect.id),
+          ...(context.operation.deadlineAt === undefined ? {} : { deadlineAt: context.operation.deadlineAt }),
+        }
+        const prepare = capabilities.prepareSlideChange ?? ((input) => prepareCarouselSlideChange(input.client, input.request))
+        const target = await prepare({ client, request })
+        held = target
+        await context.effects.beginSubmission()
+        const apply = capabilities.applySlideChange
+          ?? ((input) => applyCarouselSlideChange(input.client, input.target, {
+            actorUserId: input.context.actorUserId,
+            ...(input.deadlineAt === undefined ? {} : { deadlineAt: input.deadlineAt }),
+          }))
+        const deadlineAt = context.operation.deadlineAt
+        held = null
+        const outcome = await apply({ client, context, target, ...(deadlineAt === undefined ? {} : { deadlineAt }) })
+        const result = { success: true, data: carouselSlideChangeResultData(target, outcome) }
+        await context.effects.markSucceeded({
+          contentOutputId: target.contentOutputId,
+          sourceVariantId: target.sourceVariantId,
+          action: target.action,
+          status: outcome.status,
+          ...(outcome.variantId ? { resultVariantId: outcome.variantId } : {}),
+        })
+        await context.effects.finalize(result)
+        return { state: 'succeeded', result }
+      } catch (error) {
+        if (held) await releaseCarouselSlideChange(client, held)
         await context.effects.markFailed(error)
         throw error
       }

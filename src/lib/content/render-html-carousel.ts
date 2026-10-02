@@ -1704,6 +1704,11 @@ export async function loadHtmlCarouselContext(
      * them (or a copy of one) is placed on, or grounds the picture of, a slide this repaint paints.
      */
     keptPhotoUrls?: readonly string[]
+    /**
+     * ENG-976 — render THIS copy instead of the stored one: the piece's copy with slides added in
+     * chat, which is saved only once its render succeeds. Absent: the stored copy, as always.
+     */
+    carouselCopyOverride?: Record<string, unknown>
   } = {},
 ): Promise<HtmlCarouselContext | null> {
   const [{ data: contentOutput }, { data: run }] = await Promise.all([
@@ -1742,7 +1747,7 @@ export async function loadHtmlCarouselContext(
     ? lessonsPromise.then((loaded) => (loaded?.ok ? visualLessonsFor(loaded.lessons).texts : []))
     : Promise.resolve([])
 
-  const carouselCopy = (contentOutput?.carousel_copy ?? {}) as StoredCarouselCopy
+  const carouselCopy = (options.carouselCopyOverride ?? contentOutput?.carousel_copy ?? {}) as StoredCarouselCopy
   const storedSlides = carouselCopy.slides ?? []
   if (!contentOutput?.id || !storedSlides.length) return null
 

@@ -11,6 +11,7 @@ import {
   inventedFigures,
   INVENTED_NUMBERS_HOLD,
   numberCheckHold,
+  numberCheckWithOperatorWords,
   type NumberPoolInput,
 } from './source-numbers'
 
@@ -281,5 +282,35 @@ describe('ENG-975 — an exact-copy deck: figures are checked and recorded, neve
     expect(rewrite).not.toHaveBeenCalled()
     expect(result?.record).toMatchObject({ status: 'held', failureReason: 'exact_copy', invented: ['45%'] })
     expect(result?.carouselCopy.slides).toEqual(copy.slides)
+  })
+})
+
+describe('ENG-976 — a slide added in chat is held to the same number check', () => {
+  const sources = [{ title: 'Survey', excerpt: 'Only 55% of AI users report that the tool was introduced by their employer.' }]
+  const copy = (body: string) => ({
+    caption: 'AI at work.',
+    slides: [{ position: 1, content: { headline: 'AI at work', body: 'Only 55% of AI users say their employer introduced the tool.' } }, { position: 2, content: { headline: 'Next steps', body } }],
+    number_check: { version: 1, status: 'passed', pool: buildNumberPool({ sources, operatorTexts: [] }), allowedYears: [2025, 2026, 2027] },
+  })
+
+  it('a figure in the operator\'s own words passes, and joins the stored pool the gates re-read', () => {
+    const next = copy('Our own survey found 72% of managers want training.')
+    const without = numberCheckWithOperatorWords(next, [])
+    expect(without?.invented.map((figure) => [figure.surface, figure.where])).toEqual([['72%', 'slide 2']])
+    const checked = numberCheckWithOperatorWords(next, ['Add a slide: our own survey found 72% of managers want training.'])
+    expect(checked?.invented).toEqual([])
+    expect(checked?.record).toMatchObject({ status: 'passed', holdReason: null, invented: [] })
+    // The gate reads the stored record: with it saved, the added slide passes there too.
+    expect(numberCheckHold({ ...next, number_check: checked!.record })).toEqual([])
+  })
+
+  it('a figure in neither the sources nor the operator\'s words is found on the added slide', () => {
+    const checked = numberCheckWithOperatorWords(copy('Managers now spend 9.5 hours a week on it.'), ['add a slide about the hours managers spend'])
+    expect(checked?.invented.map((figure) => figure.where)).toEqual(['slide 2'])
+    expect(checked?.record).toMatchObject({ status: 'held', holdReason: INVENTED_NUMBERS_HOLD })
+  })
+
+  it('a copy with no number check stays unchecked, as the piece itself was', () => {
+    expect(numberCheckWithOperatorWords({ slides: [] }, ['72%'])).toBeNull()
   })
 })

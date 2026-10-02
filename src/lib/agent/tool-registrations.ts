@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { NO_PHOTO_SLIDE_CHOICES } from '@/lib/content/carousel-no-photo-slides'
+import { CAROUSEL_SLIDE_CHANGE_ACTIONS, MAX_CHANGED_SLIDES } from '@/lib/content/carousel-slide-change'
 import { CONTENT_LANGUAGES } from '@/lib/i18n/content-languages'
 
 import { WIDEN_TOKENS } from '@/lib/ai/recency-window'
@@ -599,7 +600,7 @@ export function createAgentToolRegistry(
         + '- slide_photos (optional, modality "carousel" only) — the attachment-manifest paths of photos the operator wants ON the slides (not as a style reference). The matcher places each on the slide it suits; the operator vouches for who is in them, so they are never refused for identity, and each such slide is marked for review. If the tool refuses a path, say which and ask them to attach it again — never retry without it.\n'
         + '- aspect_ratio (optional, modality "image" only) — OMIT unless the operator named a shape: "1:1" only for the word square, "9:16" only for story/vertical. Never infer one from the kind of picture.\n'
         + '- operator_copy (optional, modality "carousel" only) — when the operator wrote or pasted their own copy for the piece, paste it here VERBATIM (every line, line breaks included; never summarised or reworded). The slides are built from it; the research only checks its facts. When they asked for a storytelling / opinion / own-experience carousel from that copy, or to use only their own copy or figures ("no research", "no web search", "only my figures"), or their copy exactly as written ("exact copy", "word for word", "do not change anything" — the slides are then their lines word for word, nothing added), or chose an opinion reframe, the copy is all the piece needs: research its factual claims first if you can (NEVER search when they said no research / no web search / only their figures — then call this straight away; reading only a link they pasted, via source_urls, is not a search), then call this with operator_copy EVEN WHEN RESEARCH FOUND NOTHING — the server builds it from their draft, cites any sources research found, and flags each claim no source backs for their reviewer. Never stop or call it unsupported. operator_copy is their DRAFT of the post (40+ words or 3+ sentences), never their request; if they gave no draft, ask for it.\n'
-        + 'Optional fields the schema also accepts: article_id, language, reference_images, slide_photos, no_illustrations, operator_copy, carousel_fidelity_mode, acknowledge_style_count_mismatch. Any key NOT in the schema is rejected outright. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text".',
+        + 'Optional fields the schema also accepts: article_id, language, reference_images, slide_photos, no_illustrations, operator_copy, carousel_fidelity_mode, acknowledge_style_count_mismatch. Any key NOT in the schema is rejected outright. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text". It does NOT change a carousel already made: adding a slide to it, or redoing one of its slides, is change_carousel_slides (this tool would make a separate piece).',
       inputSchema: currentPipelineInputSchema,
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       maxCredits: 1, timeoutMs: 300_000, retry: 'observe_existing',
@@ -738,6 +739,38 @@ export function createAgentToolRegistry(
       // carousel render lease (executor), which the repaint's painter window sits well inside.
       maxCredits: 1, timeoutMs: 300_000, retry: 'proven_pre_submit_only',
       operationKeys: ['resolve'],
+    }),
+    register({
+      name: 'change_carousel_slides',
+      label: 'Changing the carousel\'s slides',
+      // ENG-976 + ENG-453 — the description IS the routing: "add a slide" on an EXISTING carousel made a
+      // separate one-slide piece through generate_full_pipeline (1 Oct call), because nothing else could.
+      description:
+        'Add slides to an EXISTING carousel, or redo some of its slides, as a new version of the SAME piece. Only the added or redone slides are painted, in the deck\'s own style (its style set, with its cover as the anchor); every other slide stays exactly as it was. Use it whenever the operator asks to add, append or insert a slide ("add one more slide at the end saying …", "add a closing slide") or to redo, regenerate or re-render one slide ("redo slide 2", "slide 3 again with a different picture") of a carousel already made — NEVER generate_full_pipeline for that: it would make a separate piece. '
+        + 'One change per call: wait for its result before the next (a second call on the same carousel while one is painting is refused). '
+        + 'action "add": pass new_slides (each a headline and a body, in the deck\'s language; at most 3) and the operator\'s own message VERBATIM in operator_words. When they dictated the words, use their words (as far as the deck\'s slides hold: a slide that is too long is sent back with the word count to keep to); a figure must come from the piece\'s sources or their message. When the deck was made from their copy "exactly as written", the headline and body must be copied from operator_words unchanged. The slides go at the end (before the brand end card or closing call-to-action slide, if the deck has one) unless they named a place: then pass insert_after (the slide number they go after). '
+        + 'action "redo": pass slides (the one-based numbers, at most 3); the slide is painted again with the same words, and by default its earlier photo is not reused (different_picture false only when they want the same picture kept). For a change to PART of a slide (move, remove or recolour one thing), use edit_carousel_image instead. '
+        + 'It takes up to five minutes: say it is being painted, then report the result. A refusal says why and nothing was spent; pass its reason on. It works on painted carousels; a real-photos (layered) carousel is refused with a message saying so.',
+      inputSchema: z.object({
+        content_output_id: workflowUuid('The carousel content output ID: generate_full_pipeline\'s contentOutputId, or the id list_content_feed shows.'),
+        action: z.enum(CAROUSEL_SLIDE_CHANGE_ACTIONS).describe('"add" (new slides into the deck) or "redo" (paint named slides again).'),
+        variant_id: workflowUuid('The render to change. Leave it out to use the piece\'s selected render. Never invent one.').optional(),
+        new_slides: z.array(z.object({
+          headline: z.string().max(300).describe('The new slide\'s headline (may be empty when the operator gave only body text).'),
+          body: z.string().max(2_000).describe('The new slide\'s body text.'),
+        })).min(1).max(MAX_CHANGED_SLIDES).optional().describe('action "add" only: the new slides, in order.'),
+        insert_after: z.number().int().min(1).max(20).optional().describe('action "add" only: the slide number the new slides go after. Leave it out for "at the end".'),
+        operator_words: z.string().max(8_000).optional().describe('action "add": the operator\'s message asking for the slide, VERBATIM (never summarised).'),
+        slides: z.array(z.number().int().min(1).max(20)).min(1).max(MAX_CHANGED_SLIDES).optional().describe('action "redo" only: the one-based slide numbers to paint again.'),
+        different_picture: z.boolean().optional().describe('action "redo" only: false keeps the slide\'s earlier photo available; default true (a different picture).'),
+      }),
+      executionClass: 'external_effect', approval: 'never', availability: 'default',
+      // An operator's request in chat: an unattended run has nobody asking for a slide.
+      headless: 'forbidden',
+      // The tool call's limit (five minutes, as the description says); the effect's lease is the
+      // carousel render lease (executor), which the paint sits inside.
+      maxCredits: 1, timeoutMs: 300_000, retry: 'proven_pre_submit_only',
+      operationKeys: ['change'],
     }),
     register({
       name: 'decompose_carousel_image',
