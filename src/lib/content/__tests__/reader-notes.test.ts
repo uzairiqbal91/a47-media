@@ -51,6 +51,15 @@ describe('isReaderNote — notes about our materials or process', () => {
     expect(isReaderNote(sentence, ['UzDaily.uz'])).toBe(true)
   })
 
+  it('flags one of OUR outlets named before "coverage" (staging ec88c2d2), never another name', () => {
+    const ours = ['ndtv.com', 'gulfnews.com']
+    expect(isReaderNote('What the NDTV coverage does not report is whether the government has decided to consider either request.', ours)).toBe(true)
+    expect(isReaderNote('The Gulf News coverage doesn’t say when the line opens.', ours)).toBe(true)
+    expect(isReaderNote('The Medicare coverage does not specify a cap on dental care.', ours)).toBe(false)
+    expect(isReaderNote('The Bloomberg reporting does not identify the buyer.', ours)).toBe(false)
+    expect(isReaderNote('What the NDTV coverage does not report is whether the government has decided.', [])).toBe(false)
+  })
+
   it.each([
     // the degenerate case: reporting what a report said is news
     'The report said no decision was made.',
@@ -79,6 +88,7 @@ describe('isReaderNote — notes about our materials or process', () => {
     'This post does not include affiliate links.',
     'Our sources do not confirm the merger.',
     'Verify your identity before posting.',
+    'The insurance coverage does not mention flood damage.',
   ])('passes %j', (sentence) => {
     expect(isReaderNote(sentence)).toBe(false)
   })

@@ -85,10 +85,28 @@ const FILLER_PART = /^(?:however|meanwhile|also|still|yet|so|and|but|notably|ins
 /** A parenthetical aside: a note only when what it says is one ("(Note: the sources do not say…)"). */
 const PAREN_ASIDE = /\(\s*(?:note|nb|n\.b\.|editor['’]?s?\s+note|reviewer['’]?s?\s+note|for\s+(?:the\s+)?(?:reviewer|editor))\s*[:—–-][^)\n]*\)/gi
 
+/**
+ * "What the NDTV coverage does not report is…" (staging ec88c2d2): the outlet named before "coverage".
+ * Group `name` is checked against OUR sources' names — never "the Medicare coverage does not specify…".
+ */
+const NAMED_COVERAGE = new RegExp(`\\b(?:the|this)\\s+(?<name>(?:[\\p{L}\\p{N}.&'’-]+\\s+){1,3}?)(?:coverage|reporting|article|report|story|piece)\\s+(?:here\\s+)?(?:do|does)\\s*(?:not|n['’]t)\\s+${SAY_VERB}\\b`, 'giu')
+const nameKey = (value: string): string => value.toLocaleLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+
+function namesOurCoverage(text: string, sourceNames: readonly string[]): boolean {
+  if (sourceNames.length === 0) return false
+  const ours = sourceNames.map(nameKey).filter((key) => key.length >= 3)
+  for (const match of text.matchAll(NAMED_COVERAGE)) {
+    const key = nameKey(match.groups?.name ?? '')
+    if (key.length >= 3 && ours.some((name) => name === key || name.startsWith(key))) return true
+  }
+  return false
+}
+
 /** Is this one sentence (or clause) a note about our materials or our process? */
 export function isReaderNote(text: string, sourceNames: readonly string[] = []): boolean {
   if (!text?.trim()) return false
   if (NOTE_PATTERNS.some((pattern) => pattern.test(text))) return true
+  if (namesOurCoverage(text, sourceNames)) return true
   if (IN_OUR_MATERIALS.test(text) && NEGATION.test(text)) return true
   return ourSourceAbsenceClauses(text, sourceNames).length > 0
 }
