@@ -11,56 +11,41 @@
  *                      POST /api/api-keys/:id/revoke  → { key }
  *   ENG-745            /api/mcp with Authorization: Bearer. A Settings key has media:read and media:write,
  *                      so chat can look files up and start an image, video, or sound scene.
+ *   ENG-936            Add to Cursor deeplink, Claude and Codex steps, and /llms.txt.
  */
 
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Check, CircleAlert, Copy } from 'lucide-react'
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Segmented } from '@/components/creation/segmented'
 import type { StudioApiKeyPublic } from '@/lib/api-keys/types'
+import {
+  KEY_ENV,
+  MCP_PATH,
+  claudeCodeCommand,
+  claudeConnectorHref,
+  codexAddCommand,
+  codexToml,
+  cursorInstallHref,
+  cursorMcpJson,
+  keyExportLine,
+  mcpServerUrl,
+} from '@/lib/mcp/connect'
 import { a47SkillFile, MCP_PUBLIC_TOOLS, type McpHarness } from '@/lib/mcp/public-tools'
 import { cn } from '@/lib/utils'
 
-export const MCP_PATH = '/api/mcp'
-export const KEY_ENV = 'A47_API_KEY'
+export { KEY_ENV, MCP_PATH }
+
 const NAME_MAX = 80
 
 export type McpClient = McpHarness
 
 const CLIENTS: ReadonlyArray<{ value: McpClient; label: string }> = [
-  { value: 'claude', label: 'Claude Code' },
+  { value: 'claude', label: 'Claude' },
   { value: 'cursor', label: 'Cursor' },
   { value: 'codex', label: 'Codex' },
 ]
-
-/** The per-tool setup from ENG-369: Claude `mcp add --transport http`, Cursor mcp.json, Codex bearer_token_env_var. */
-export function mcpSetup(client: McpClient, serverUrl: string): { where: string; caption: string; code: string } {
-  switch (client) {
-    case 'claude':
-      return {
-        where: 'Run this in your terminal.',
-        caption: 'Terminal',
-        code: `claude mcp add --transport http a47 ${serverUrl} \\\n  --header "Authorization: Bearer $${KEY_ENV}"`,
-      }
-    case 'cursor':
-      return {
-        where: 'Add this to ~/.cursor/mcp.json, then restart Cursor.',
-        caption: '~/.cursor/mcp.json',
-        code: JSON.stringify(
-          { mcpServers: { a47: { url: serverUrl, headers: { Authorization: `Bearer \${env:${KEY_ENV}}` } } } },
-          null,
-          2,
-        ),
-      }
-    case 'codex':
-      return {
-        where: 'Add this to ~/.codex/config.toml.',
-        caption: '~/.codex/config.toml',
-        code: `[mcp_servers.a47]\nurl = "${serverUrl}"\nbearer_token_env_var = "${KEY_ENV}"`,
-      }
-  }
-}
 
 function downloadSkill(client: McpClient) {
   const file = a47SkillFile(client)
@@ -109,13 +94,14 @@ function useCopy() {
   return { copied, failed, copy }
 }
 
-function CopyButton({ id, text, label, copyState, className }: {
+function CopyButton({ id, text, label, copyState, className, idleLabel = 'Copy' }: {
   id: string
   text: string
   /** What is copied, for the accessible name: "Copy {label}". */
   label: string
   copyState: ReturnType<typeof useCopy>
   className?: string
+  idleLabel?: string
 }) {
   const copied = copyState.copied === id
   const failed = copyState.failed === id
@@ -129,24 +115,25 @@ function CopyButton({ id, text, label, copyState, className }: {
       className={cn('a47-press h-8 shrink-0 rounded-control bg-card', className)}
     >
       {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-      {copied ? 'Copied' : failed ? 'Select to copy' : 'Copy'}
+      {copied ? 'Copied' : failed ? 'Select to copy' : idleLabel}
     </Button>
   )
 }
 
 /** Caption bar (where the code goes + Copy), then the code. The code scrolls sideways on its own. */
-function CodeBlock({ id, code, caption, label, copyState }: {
+function CodeBlock({ id, code, caption, label, copyState, idleLabel }: {
   id: string
   code: string
   caption: string
   label: string
   copyState: ReturnType<typeof useCopy>
+  idleLabel?: string
 }) {
   return (
     <div className="overflow-hidden rounded-control border border-border bg-background">
       <div className="flex items-center justify-between gap-3 border-b border-border py-1.5 pl-4 pr-1.5">
         <span className="type-caption min-w-0 truncate font-mono text-muted-foreground">{caption}</span>
-        <CopyButton id={id} text={code} label={label} copyState={copyState} />
+        <CopyButton id={id} text={code} label={label} copyState={copyState} idleLabel={idleLabel} />
       </div>
       <pre className="overflow-x-auto px-4 py-3 font-mono text-[0.8125rem] leading-5 text-foreground">
         <code>{code}</code>
@@ -161,6 +148,46 @@ function StepLabel({ n, children }: { n: number; children: ReactNode }) {
       <span aria-hidden="true" className="type-label-sm flex size-6 shrink-0 items-center justify-center rounded-full bg-accent text-primary">{n}</span>
       {children}
     </p>
+  )
+}
+
+function ClientSwitcher({ value, onChange }: { value: McpClient; onChange: (value: McpClient) => void }) {
+  return (
+    <div role="group" aria-label="Your AI tool" className="flex w-full gap-0.5 rounded-control border border-border bg-background p-0.5 sm:max-w-md">
+      {CLIENTS.map((option) => {
+        const picked = option.value === value
+        return (
+          <button
+            key={option.value}
+            type="button"
+            aria-pressed={picked}
+            onClick={() => onChange(option.value)}
+            className={cn(
+              'a47-press type-label-md flex h-10 min-w-0 flex-1 items-center justify-center truncate rounded-control border px-3',
+              picked ? 'border-primary bg-accent text-primary' : 'border-transparent text-muted-foreground hover-fine:bg-muted',
+              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
+            )}
+          >
+            {option.label}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+function AddToCursor({ serverUrl, token }: { serverUrl: string; token: string | null }) {
+  if (!token) {
+    return (
+      <Button type="button" disabled className="a47-press min-h-11 w-fit rounded-control px-5">
+        Add to Cursor
+      </Button>
+    )
+  }
+  return (
+    <Button asChild className="a47-press min-h-11 w-fit rounded-control px-5">
+      <a href={cursorInstallHref(serverUrl, token)}>Add to Cursor</a>
+    </Button>
   )
 }
 
@@ -187,7 +214,7 @@ export function ApiKeysTab() {
 
   // The server URL follows the environment (stg., localhost, production).
   useEffect(() => { setOrigin(window.location.origin) }, [])
-  const serverUrl = `${origin}${MCP_PATH}`
+  const serverUrl = mcpServerUrl(origin)
   const skill = a47SkillFile(client)
 
   const loadKeys = useCallback(async () => {
@@ -282,8 +309,88 @@ export function ApiKeysTab() {
     }
   }
 
-  const setup = mcpSetup(client, serverUrl)
-  const activeCount = keys.filter((key) => !key.revoked_at).length
+  const activeKeys = keys.filter((key) => !key.revoked_at)
+  const revokedKeys = keys.filter((key) => key.revoked_at)
+  const activeCount = activeKeys.length
+  const mintedKey = secret?.value ?? null
+  const cursorJson = cursorMcpJson(serverUrl, mintedKey)
+
+  const setUpClient = (next: McpClient) => {
+    setClient(next)
+    document.getElementById('mcp-heading')?.scrollIntoView?.({ block: 'start' })
+  }
+
+  const renderKey = (key: StudioApiKeyPublic) => {
+    const revoked = Boolean(key.revoked_at)
+    const confirming = confirmingId === key.id
+    const warningId = `revoke-warning-${key.id}`
+    return (
+      <li key={key.id} className={cn('px-5 py-4', confirming && 'bg-background')}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className={cn('min-w-0', revoked && 'opacity-60')}>
+            <p className="type-title-md flex flex-wrap items-center gap-2 text-foreground">
+              <span className="min-w-0 break-words">{key.name}</span>
+              {revoked && (
+                <span className="type-caption rounded-full border border-border px-2 py-0.5 text-muted-foreground">Revoked</span>
+              )}
+            </p>
+            <p className="type-body-sm mt-0.5 text-muted-foreground">
+              <span className="font-mono text-[0.8125rem]">{key.prefix}…</span>
+              {' · '}Created {formatDate(key.created_at)}
+              {' · '}{revoked && key.revoked_at
+                ? `Revoked ${formatDate(key.revoked_at)}`
+                : key.last_used_at ? `Last used ${formatDate(key.last_used_at)}` : 'Never used'}
+            </p>
+          </div>
+          {!revoked && !confirming && (
+            <Button
+              ref={(node) => {
+                if (node) revokeButtonRefs.current.set(key.id, node)
+                else revokeButtonRefs.current.delete(key.id)
+              }}
+              type="button"
+              variant="outline"
+              aria-label={`Revoke ${key.name}`}
+              className="a47-press min-h-10 rounded-control"
+              onClick={() => { setRevokeError(null); setConfirmingId(key.id) }}
+            >
+              Revoke
+            </Button>
+          )}
+        </div>
+
+        {confirming && (
+          <div className="mt-3 flex flex-col gap-3 border-t border-border pt-3 sm:flex-row sm:items-center">
+            <p id={warningId} className="type-body-sm min-w-0 flex-1 text-foreground">
+              Tools using this key stop working right away. You can’t undo this.
+            </p>
+            <div className="flex gap-2">
+              <Button
+                ref={keepButtonRef}
+                type="button"
+                variant="ghost"
+                className="a47-press min-h-10 rounded-control text-foreground"
+                onClick={() => cancelRevoke(key.id)}
+              >
+                Keep key
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                aria-describedby={warningId}
+                disabled={revokingId === key.id}
+                className="a47-press min-h-10 rounded-control"
+                onClick={() => void revokeKey(key)}
+              >
+                {revokingId === key.id ? 'Revoking…' : 'Revoke key'}
+              </Button>
+            </div>
+          </div>
+        )}
+        {revokeError?.id === key.id && <p role="alert" className="type-body-sm mt-2 text-destructive">{revokeError.message}</p>}
+      </li>
+    )
+  }
 
   return (
     <div className="flex max-w-3xl flex-col gap-12">
@@ -303,7 +410,7 @@ export function ApiKeysTab() {
               id="api-key-name"
               value={name}
               onChange={(event) => setName(event.target.value)}
-              placeholder="For example, Cursor on my laptop"
+              placeholder="For example, my laptop"
               maxLength={NAME_MAX}
               autoComplete="off"
               className="mt-1.5 rounded-control bg-card"
@@ -329,8 +436,24 @@ export function ApiKeysTab() {
               <code data-testid="api-key-secret" className="min-w-0 flex-1 break-all font-mono text-[0.8125rem] leading-5 text-foreground">{secret.value}</code>
               <CopyButton id="secret" text={secret.value} label="key" copyState={copyState} />
             </div>
+            <div className="flex flex-col gap-2">
+              <p className="type-label-md text-foreground">Connect a tool with this key</p>
+              <div className="flex flex-wrap gap-2">
+                {CLIENTS.map((option) => (
+                  <Button
+                    key={option.value}
+                    type="button"
+                    variant="outline"
+                    className="a47-press min-h-10 rounded-control bg-card"
+                    onClick={() => setUpClient(option.value)}
+                  >
+                    Set up {option.label}
+                  </Button>
+                ))}
+              </div>
+            </div>
             <div>
-              <Button type="button" variant="outline" className="a47-press min-h-10 rounded-control bg-card" onClick={() => setSecret(null)}>
+              <Button type="button" variant="ghost" className="a47-press min-h-10 rounded-control text-foreground" onClick={() => setSecret(null)}>
                 I’ve saved it
               </Button>
             </div>
@@ -362,80 +485,31 @@ export function ApiKeysTab() {
             </p>
           )}
 
-          {loadState === 'ready' && keys.length > 0 && (
-            <ul role="list" aria-label="API keys" className="divide-y divide-border overflow-hidden rounded-card border border-border bg-card">
-              {keys.map((key) => {
-                const revoked = Boolean(key.revoked_at)
-                const confirming = confirmingId === key.id
-                const warningId = `revoke-warning-${key.id}`
-                return (
-                  <li key={key.id} className={cn('px-5 py-4', confirming && 'bg-background')}>
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className={cn('min-w-0', revoked && 'opacity-60')}>
-                        <p className="type-title-md flex flex-wrap items-center gap-2 text-foreground">
-                          <span className="min-w-0 break-words">{key.name}</span>
-                          {revoked && (
-                            <span className="type-caption rounded-full border border-border px-2 py-0.5 text-muted-foreground">Revoked</span>
-                          )}
-                        </p>
-                        <p className="type-body-sm mt-0.5 text-muted-foreground">
-                          <span className="font-mono text-[0.8125rem]">{key.prefix}…</span>
-                          {' · '}Created {formatDate(key.created_at)}
-                          {' · '}{revoked && key.revoked_at
-                            ? `Revoked ${formatDate(key.revoked_at)}`
-                            : key.last_used_at ? `Last used ${formatDate(key.last_used_at)}` : 'Never used'}
-                        </p>
-                      </div>
-                      {!revoked && !confirming && (
-                        <Button
-                          ref={(node) => {
-                            if (node) revokeButtonRefs.current.set(key.id, node)
-                            else revokeButtonRefs.current.delete(key.id)
-                          }}
-                          type="button"
-                          variant="outline"
-                          aria-label={`Revoke ${key.name}`}
-                          className="a47-press min-h-10 rounded-control"
-                          onClick={() => { setRevokeError(null); setConfirmingId(key.id) }}
-                        >
-                          Revoke
-                        </Button>
-                      )}
-                    </div>
+          {loadState === 'ready' && keys.length > 0 && activeKeys.length === 0 && (
+            <p className="type-body-sm rounded-card border border-dashed border-border px-5 py-6 text-muted-foreground">
+              No active keys. Create one to connect an AI tool.
+            </p>
+          )}
 
-                    {confirming && (
-                      <div className="mt-3 flex flex-col gap-3 border-t border-border pt-3 sm:flex-row sm:items-center">
-                        <p id={warningId} className="type-body-sm min-w-0 flex-1 text-foreground">
-                          Tools using this key stop working right away. You can’t undo this.
-                        </p>
-                        <div className="flex gap-2">
-                          <Button
-                            ref={keepButtonRef}
-                            type="button"
-                            variant="ghost"
-                            className="a47-press min-h-10 rounded-control text-foreground"
-                            onClick={() => cancelRevoke(key.id)}
-                          >
-                            Keep key
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="destructive"
-                            aria-describedby={warningId}
-                            disabled={revokingId === key.id}
-                            className="a47-press min-h-10 rounded-control"
-                            onClick={() => void revokeKey(key)}
-                          >
-                            {revokingId === key.id ? 'Revoking…' : 'Revoke key'}
-                          </Button>
-                        </div>
-                      </div>
-                    )}
-                    {revokeError?.id === key.id && <p role="alert" className="type-body-sm mt-2 text-destructive">{revokeError.message}</p>}
-                  </li>
-                )
-              })}
+          {loadState === 'ready' && activeKeys.length > 0 && (
+            <ul role="list" aria-label="API keys" className="divide-y divide-border overflow-hidden rounded-card border border-border bg-card">
+              {activeKeys.map(renderKey)}
             </ul>
+          )}
+
+          {loadState === 'ready' && revokedKeys.length > 0 && (
+            <Accordion type="single" collapsible className="rounded-card border border-border bg-card">
+              <AccordionItem value="revoked" className="border-b-0">
+                <AccordionTrigger className="type-label-md px-5 py-3 text-muted-foreground hover:no-underline">
+                  Revoked keys ({revokedKeys.length})
+                </AccordionTrigger>
+                <AccordionContent className="pb-0">
+                  <ul role="list" aria-label="Revoked API keys" className="divide-y divide-border border-t border-border">
+                    {revokedKeys.map(renderKey)}
+                  </ul>
+                </AccordionContent>
+              </AccordionItem>
+            </Accordion>
           )}
         </div>
       </section>
@@ -450,21 +524,82 @@ export function ApiKeysTab() {
         </div>
 
         <div className="flex flex-col gap-6 rounded-card border border-border bg-card p-5">
-          <div className="flex flex-col gap-3">
-            <StepLabel n={1}>Save your key as {KEY_ENV}</StepLabel>
-            <p className="type-body-sm text-muted-foreground">Add this line to your shell profile (for example ~/.zshrc) with your own key.</p>
-            <CodeBlock id="env" code={`export ${KEY_ENV}="a47_live_…"`} caption="~/.zshrc" label="the export line" copyState={copyState} />
-          </div>
+          <ClientSwitcher value={client} onChange={setClient} />
+
+          {client === 'cursor' && (
+            <>
+              <div className="flex flex-col gap-3">
+                <StepLabel n={1}>Add A47 to Cursor</StepLabel>
+                <p className="type-body-sm text-muted-foreground">
+                  {mintedKey
+                    ? 'Cursor opens and asks you to confirm. This uses the key shown above. We do not keep that key after you leave this page.'
+                    : 'Create a key above first. We show the key once, and this button needs it.'}
+                </p>
+                <AddToCursor serverUrl={serverUrl} token={mintedKey} />
+              </div>
+              <div className="flex flex-col gap-3">
+                <StepLabel n={2}>Or copy mcp.json</StepLabel>
+                <p className="type-body-sm text-muted-foreground">
+                  Paste this into ~/.cursor/mcp.json, then restart Cursor.
+                  {mintedKey ? ' This copy includes your key. Don’t commit the file.' : ' It reads the key from A47_API_KEY.'}
+                </p>
+                <CodeBlock id="cursor-json" code={cursorJson} caption="~/.cursor/mcp.json" label="mcp.json" idleLabel="Copy mcp.json" copyState={copyState} />
+              </div>
+            </>
+          )}
+
+          {client === 'claude' && (
+            <>
+              <div className="flex flex-col gap-3">
+                <StepLabel n={1}>Open Claude and confirm the URL</StepLabel>
+                <p className="type-body-sm text-muted-foreground">
+                  The button fills in the name A47 and this site’s server URL. Check that URL before you add it. Claude runs this connector on Anthropic’s cloud, not on your computer.
+                </p>
+                <p className="type-body-sm text-muted-foreground">
+                  Claude.ai will open A47 and ask you to sign in, then Allow. That is your account, not the a47_live_ key. Keep the key for Claude Code below.
+                </p>
+                <Button asChild variant="outline" className="a47-press min-h-11 w-fit rounded-control bg-card px-5">
+                  <a href={claudeConnectorHref(serverUrl)} target="_blank" rel="noreferrer">Open in Claude</a>
+                </Button>
+              </div>
+              <div className="flex flex-col gap-3">
+                <StepLabel n={2}>Claude Code in the terminal</StepLabel>
+                <p className="type-body-sm text-muted-foreground">
+                  This path does send the key. Set {KEY_ENV} first, then run this.
+                </p>
+                <CodeBlock id="claude-code" code={claudeCodeCommand(serverUrl)} caption="Terminal" label="the Claude Code command" copyState={copyState} />
+              </div>
+            </>
+          )}
+
+          {client === 'codex' && (
+            <>
+              <div className="flex flex-col gap-3">
+                <StepLabel n={1}>Save your key as {KEY_ENV}</StepLabel>
+                <p className="type-body-sm text-muted-foreground">
+                  {mintedKey
+                    ? 'Add this line to your shell profile (for example ~/.zshrc). On Windows Command Prompt, use set instead of export.'
+                    : 'Create a key above, then copy this line with your own key. On Windows Command Prompt, use set instead of export.'}
+                </p>
+                <CodeBlock id="env" code={keyExportLine(mintedKey)} caption="~/.zshrc" label="the export line" copyState={copyState} />
+              </div>
+              <div className="flex flex-col gap-3">
+                <StepLabel n={2}>Add A47 with Codex</StepLabel>
+                <p className="type-body-sm text-muted-foreground">Run this after {KEY_ENV} is set. Codex reads the key from that variable.</p>
+                <CodeBlock id="codex-cli" code={codexAddCommand(serverUrl)} caption="Terminal" label="the Codex command" copyState={copyState} />
+              </div>
+              <div className="flex flex-col gap-3">
+                <StepLabel n={3}>Or edit the Codex config</StepLabel>
+                <p className="type-body-sm text-muted-foreground">
+                  Optional.{mintedKey ? ' This copy includes your key, so you can skip the export line. Don’t commit the file.' : ''} In the ChatGPT desktop app, open Settings → MCP servers → Add → Streamable HTTP and paste the same server URL. If it asks you to sign in, that opens A47 (OAuth). The desktop app also shares ~/.codex/config.toml with Codex for this key-based CLI path.
+                </p>
+                <CodeBlock id="codex-toml" code={codexToml(serverUrl, mintedKey)} caption="~/.codex/config.toml" label="the Codex config" copyState={copyState} />
+              </div>
+            </>
+          )}
 
           <div className="flex flex-col gap-3">
-            <StepLabel n={2}>Add A47 to your tool</StepLabel>
-            <Segmented label="Your AI tool" options={CLIENTS} value={client} onChange={setClient} className="sm:max-w-md" />
-            <p className="type-body-sm text-muted-foreground">{setup.where}</p>
-            <CodeBlock id={`setup-${client}`} code={setup.code} caption={setup.caption} label={`the ${CLIENTS.find((item) => item.value === client)?.label} setup`} copyState={copyState} />
-          </div>
-
-          <div className="flex flex-col gap-3">
-            <StepLabel n={3}>Download the A47 Generate skill</StepLabel>
+            <StepLabel n={client === 'codex' ? 4 : 3}>Download the A47 Generate skill</StepLabel>
             <p className="type-body-sm text-muted-foreground">
               Save the file as <code className="font-mono text-[0.8125rem] text-foreground">{skill.path}</code>. In a new chat, type <code className="font-mono text-[0.8125rem] text-foreground">/a47-generate</code>. For an image, Cursor and Claude open choice cards for shape, model, quality, and how many. Codex asks those same options as text.
             </p>
@@ -473,12 +608,21 @@ export function ApiKeysTab() {
             </Button>
           </div>
 
-          <div className="flex items-center gap-3 border-t border-border pt-4">
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-3">
-              <span className="type-label-md shrink-0 text-muted-foreground">Server URL</span>
-              <code className="min-w-0 break-all font-mono text-[0.8125rem] text-foreground">{serverUrl}</code>
+          <div className="flex flex-col gap-3 border-t border-border pt-4">
+            <div className="flex items-center gap-3">
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-3">
+                <span className="type-label-md shrink-0 text-muted-foreground">Server URL</span>
+                <code className="min-w-0 break-all font-mono text-[0.8125rem] text-foreground">{serverUrl}</code>
+              </div>
+              <CopyButton id="server-url" text={serverUrl} label="server URL" copyState={copyState} />
             </div>
-            <CopyButton id="server-url" text={serverUrl} label="server URL" copyState={copyState} />
+            <div className="flex items-center gap-3">
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-3">
+                <span className="type-label-md shrink-0 text-muted-foreground">For an AI tool</span>
+                <code className="min-w-0 break-all font-mono text-[0.8125rem] text-foreground">{origin}/llms.txt</code>
+              </div>
+              <CopyButton id="llms" text={`${origin}/llms.txt`} label="instructions link" copyState={copyState} />
+            </div>
           </div>
         </div>
       </section>

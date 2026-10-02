@@ -104,7 +104,7 @@ import {
 } from './power-studio-run-video'
 import { estimateRunCredits, estimateSeedance25DraftPreviewCredits } from './power-studio-run-credits'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
-import { persistablePreviewUrl } from '@/lib/power-studio/graph-state'
+import { requestSignedPreviewUrls } from '@/lib/power-studio/hydrate-previews'
 import { CatalogSidebar } from './CatalogSidebar'
 import { uploadVideoReferenceFile } from '@/components/ai-videos/VideoReferenceUploader'
 import { resolvePromptChatTarget } from '@/lib/power-studio/prompt-chat'
@@ -116,7 +116,7 @@ import { applyCameraPhrase, cameraPhrase, stripCameraPhrase } from '@/lib/ai/see
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
 import { SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS } from '@/lib/ai/ai-video-models'
 import { ProviderMark } from '@/components/shared/ProviderMark'
-import { Download, Loader2 } from 'lucide-react'
+import { Download, Loader2, Menu } from 'lucide-react'
 import { toast } from 'sonner'
 import type { UgcAdBrief } from '@/lib/ai/ugc-ad-brief'
 import { UGC_AD_TEMPLATE_ID, UGC_SAMPLE_PERSON_URL } from '@/lib/power-studio/templates/ugc-ad'
@@ -162,12 +162,30 @@ function PortHandle({
   empty?: boolean
   onEmptyClick?: (event: ReactMouseEvent) => void
 }) {
+  const [nameShown, setNameShown] = useState(false)
+  const showName = (event: { currentTarget: EventTarget }) => {
+    const node = (event.currentTarget as HTMLElement).closest('.react-flow__node') as HTMLElement | null
+    if (node && node.dataset.portLabelZ === undefined) {
+      node.dataset.portLabelZ = node.style.zIndex
+      node.style.zIndex = '1000'
+    }
+    setNameShown(true)
+  }
+  const hideName = (event: { currentTarget: EventTarget }) => {
+    const node = (event.currentTarget as HTMLElement).closest('.react-flow__node') as HTMLElement | null
+    if (node && node.dataset.portLabelZ !== undefined) {
+      node.style.zIndex = node.dataset.portLabelZ
+      delete node.dataset.portLabelZ
+    }
+    setNameShown(false)
+  }
   const top = count <= 1 ? '50%' : `${((index + 1) / (count + 1)) * 100}%`
   const color = PORT_HEX[kind]
   const style: CSSProperties =
     type === 'source'
       ? { right: -6, top, backgroundColor: color, borderColor: '#fff' }
       : { left: -6, top, backgroundColor: color, borderColor: need === 'required' ? color : '#fff' }
+  const visibleName = label ? `${label}${need === 'required' ? '*' : ''}` : ''
   return (
     <>
       <Handle
@@ -184,19 +202,30 @@ function PortHandle({
           ...(need === 'required' && type === 'target' ? { ['--tw-ring-color' as string]: color } : {}),
         }}
         aria-label={`${type} ${label ?? kind}${need === 'required' ? ' required' : ''}${empty && type === 'target' ? ' empty — click to add' : ''}`}
+        onMouseEnter={showName}
+        onMouseLeave={hideName}
+        onFocus={showName}
+        onBlur={hideName}
         onClick={event => {
           if (type !== 'target' || !empty || !onEmptyClick) return
           event.stopPropagation()
           onEmptyClick(event)
         }}
       />
-      {label && type === 'target' ? (
+      {visibleName && type === 'target' && nameShown ? (
         <span
-          className="pointer-events-none absolute -translate-y-1/2 text-[9px] font-medium"
-          style={{ left: 10, top, color }}
+          aria-hidden
+          data-port-label={visibleName}
+          className="pointer-events-none absolute whitespace-nowrap text-[9px] font-medium leading-none"
+          style={{
+            left: 0,
+            top,
+            color,
+            zIndex: 2,
+            transform: 'translate(-100%, calc(-100% - 14px))',
+          }}
         >
-          {label}
-          {need === 'required' ? '*' : ''}
+          {visibleName}
         </span>
       ) : null}
     </>
@@ -802,6 +831,13 @@ const STATUS_LABEL: Record<PowerNodeData['status'], string> = {
   error: "Didn't work",
 }
 
+/** Play a signed link in this session. Autosave strips the token before the project is stored. */
+async function signedReviewUrl(publicUrl: string): Promise<string> {
+  const signed = (await requestSignedPreviewUrls([publicUrl]))[publicUrl]
+  if (!signed) throw new Error('Could not open this video for review')
+  return signed
+}
+
 function cameraPromptNodeId(
   nodeId: string,
   nodes: Array<{ id: string; data: PowerNodeData }>,
@@ -878,9 +914,9 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
     if (data.kind === 'uploadVideo') {
       try {
         const uploaded = await uploadVideoReferenceFile(file, 'video')
-        const durable = persistablePreviewUrl(uploaded.url) ?? uploaded.url
+        const previewUrl = await signedReviewUrl(uploaded.url)
         patchNode(id, {
-          previewUrl: durable,
+          previewUrl,
           status: 'done',
           durationSec: null,
           uploadError: null,
@@ -1473,8 +1509,8 @@ function UgcFillPanel({
     setUploading('video')
     try {
       const uploaded = await uploadVideoReferenceFile(file, 'video')
-      const durable = persistablePreviewUrl(uploaded.url) ?? uploaded.url
-      onPatch(clip.id, { previewUrl: durable, status: 'done', durationSec: null, uploadError: null })
+      const previewUrl = await signedReviewUrl(uploaded.url)
+      onPatch(clip.id, { previewUrl, status: 'done', durationSec: null, uploadError: null })
       void readVideoDurationSecFromFile(file).then(durationSec => {
         if (durationSec == null || !Number.isFinite(durationSec) || durationSec <= 0) return
         onPatch(clip.id, { durationSec })
@@ -1938,14 +1974,11 @@ export function PowerStudioCanvas({
   const [videoReadyHidden, setVideoReadyHidden] = useState(false)
   const [category, setCategory] = useState<CatalogCategory>('image')
   const [fillTab, setFillTab] = useState<'fill' | 'blocks'>('fill')
+  /** Wide panel stays open after a rail click, even while a block stays selected. */
+  const [railPinnedOpen, setRailPinnedOpen] = useState(false)
   const { balance } = useCreditBalance()
   const [shortfall, setShortfall] = useState<{ name: string; required: number; draft: number | null } | null>(null)
   const [promoting1080, setPromoting1080] = useState(false)
-  const [railMode, setRailMode] = useState<'collapsed' | 'open'>(() =>
-    (initialNodes ?? []).some(node => node.data.kind === 'videoGen' && node.data.status === 'done')
-      ? 'collapsed'
-      : 'open',
-  )
   const [menu, setMenu] = useState<{ screen: { x: number; y: number }; flow: { x: number; y: number } } | null>(
     null,
   )
@@ -1966,6 +1999,10 @@ export function PowerStudioCanvas({
   const ignoreNextPaneClickRef = useRef(false)
 
   const selected = useMemo(() => nodes.find(node => node.id === selectedId) ?? null, [nodes, selectedId])
+  const railCollapsed = selectedId != null && !railPinnedOpen
+  useEffect(() => {
+    setRailPinnedOpen(false)
+  }, [selectedId])
   const selectedCatalog = selected?.data.catalogId ? findCatalogEntry(selected.data.catalogId) : undefined
   const selectedRequirements = selected ? runRequirementsFor(selected.data) : null
 
@@ -2624,29 +2661,30 @@ export function PowerStudioCanvas({
   return (
     <PromptChatSessionProvider>
     <div className="flex min-h-0 flex-1 flex-col gap-3 lg:flex-row">
-      {hideRail ? null : railMode === 'collapsed' ? (
+      {hideRail ? null : railCollapsed ? (
         <aside
-          className="order-3 flex w-full shrink-0 flex-row items-center gap-4 border-border bg-background px-3 py-2 lg:order-none lg:w-14 lg:flex-col lg:border-r lg:px-0 lg:py-3"
+          className="order-3 flex w-full shrink-0 flex-row items-center gap-4 border-border bg-background px-3 py-2 lg:order-none lg:w-16 lg:flex-col lg:gap-3 lg:border-r lg:px-1 lg:py-3"
           aria-label="Canvas rail"
         >
           {templateId === UGC_AD_TEMPLATE_ID ? (
             <button
               type="button"
-              className="type-label-sm text-muted-foreground lg:[writing-mode:vertical-rl]"
+              className="flex flex-col items-center gap-1 text-center text-xs font-medium leading-4 text-foreground"
               onClick={() => {
                 setFillTab('fill')
-                setRailMode('open')
+                setRailPinnedOpen(true)
               }}
             >
+              <Menu className="h-4 w-4" aria-hidden="true" />
               Fill in
             </button>
           ) : null}
           <button
             type="button"
-            className="type-label-sm text-foreground"
+            className="text-center text-xs font-medium leading-4 text-foreground"
             onClick={() => {
               setFillTab('blocks')
-              setRailMode('open')
+              setRailPinnedOpen(true)
             }}
           >
             + Blocks
@@ -2747,6 +2785,7 @@ export function PowerStudioCanvas({
                     isValidConnection={isValidConnection}
                     onNodeClick={(_, node) => {
                       setSelectedId(node.id)
+                      setRailPinnedOpen(false)
                       setMenu(null)
                       setPortMenu(null)
                     }}

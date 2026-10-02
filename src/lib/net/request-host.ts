@@ -14,6 +14,6 @@
  * cookie jar the browser holds. Any future non-Vercel ingress must make the
  * same overwrite guarantee before these values are trusted for absolute URLs.
  */
-export function getRequestHost(headers: Headers): string | null {
+export function getRequestHost(headers: { get(name: string): string | null }): string | null {
   return headers.get('x-forwarded-host') ?? headers.get('host')
 }

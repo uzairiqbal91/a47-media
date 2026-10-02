@@ -7,6 +7,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { createServiceClient } from '@/lib/supabase/server'
 import { POST } from '@/app/api/mcp/route'
 import { authenticatePersonalApiKey } from '@/lib/api/v1/api-key-auth'
+import { signAccessToken } from '@/lib/mcp/oauth/crypto'
 import { MCP_PUBLIC_TOOLS } from '@/lib/mcp/public-tools'
 import {
   getGenerationLink,
@@ -101,6 +102,7 @@ beforeEach(() => {
 afterEach(() => {
   delete process.env.MASTER_LENS_EXPORT_TOKEN
   delete process.env.STUDIO_SIGNED_PLAYBACK
+  delete process.env.MCP_OAUTH_SIGNING_SECRET
 })
 
 describe('authenticatePersonalApiKey', () => {
@@ -450,6 +452,7 @@ describe('POST /api/mcp', () => {
   it('returns 401 for a missing bearer', async () => {
     const res = await post({}, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
     expect(res.status).toBe(401)
+    expect(res.headers.get('www-authenticate') ?? '').toContain('resource_metadata')
     expect(createServiceClient).not.toHaveBeenCalled()
   })
 
@@ -518,6 +521,29 @@ describe('POST /api/mcp', () => {
     )
     expect(res.status).toBe(200)
     await expect(toolText(res)).resolves.toBe(`Video ready\nhttps://cdn.example/video.mp4\nid: ${JOB_ID}`)
+  })
+
+  it('accepts an OAuth token whose client id is not the publisher', async () => {
+    process.env.MCP_OAUTH_SIGNING_SECRET = 'mcp-oauth-test-secret-mcp-oauth-test-secret'
+    const { token } = await signAccessToken({
+      publisherId: PUBLISHER_ID,
+      clientId: 'oauth-client-not-the-publisher',
+      scopes: ['media:read'],
+      issuer: 'http://localhost:3000',
+      audience: 'http://localhost:3000/api/mcp',
+    })
+    const res = await post(
+      {
+        Authorization: `Bearer ${token}`,
+        host: 'localhost:3000',
+        'x-forwarded-proto': 'http',
+      },
+      { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
+    )
+    expect(res.status).toBe(200)
+    expect(createServiceClient).not.toHaveBeenCalled()
+    const tools = (await rpcPayload(res)).result?.tools ?? []
+    expect(tools.map((tool) => tool.name)).toContain('list_library_links')
   })
 
   it('puts the reply guide on every tool', async () => {

@@ -7,7 +7,7 @@
  *
  * 88 wide, full height, 1 px right border, padding top 24 / bottom 16, gap 16, centred.
  * Order: A47 mark · › expand (36, round, sidebar/accent) · nav tiles (Home, Create + its tools,
- * (Explore), Library, Mission Control when the viewer can open it) · credits (centred) · avatar.
+ * (Explore), Library, Mission Control for staff) · credits (centred) · avatar.
  * "Mission Control" wraps to two centred lines under its tile. One line is wider than this column.
  * Create's tools (Fish, 30 Sep): Video, Image, Audio, Power as 36 × 36 icons right under the Create tile,
  * name on hover (tooltip) and as the accessible name.
@@ -33,8 +33,8 @@ import { CreditsBalance, LOGO_SRC, shellFocusRing } from './sidebar'
 export interface RailProps {
   credits: number | null
   explore?: boolean
-  /** Staff (and anyone else who can open Mission Control). Adds that tile after Library. */
-  missionControl?: boolean
+  /** publishers.is_staff. Adds Mission Control after Library. */
+  isStaff?: boolean
   /** The account menu with a compact trigger: <AccountTrigger showName={false} … />. */
   account?: ReactNode
   onExpand?: () => void
@@ -42,7 +42,7 @@ export interface RailProps {
   className?: string
 }
 
-export function Rail({ credits, explore = false, missionControl = false, account, onExpand, onNavigate, className }: RailProps) {
+export function Rail({ credits, explore = false, isStaff = false, account, onExpand, onNavigate, className }: RailProps) {
   const pathname = usePathname()
 
   return (
@@ -79,7 +79,7 @@ export function Rail({ credits, explore = false, missionControl = false, account
       {/* The only part that scrolls. py-1 leaves room for the focus rings. */}
       <div className="min-h-0 w-full flex-1 overflow-y-auto py-1">
         <ul role="list" className="flex flex-col items-center gap-4 [@media(max-height:720px)]:gap-3">
-          {shellNavItems(explore, missionControl).map((item) => (
+          {shellNavItems(explore, isStaff).map((item) => (
             <li key={item.href} className="flex flex-col items-center">
               <NavItem {...item} layout="tile" active={isNavActive(pathname, item.href)} onNavigate={onNavigate} />
               {isCreateNavItem(item) && (

@@ -8,7 +8,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import { Sidebar } from '../sidebar'
 import { Rail } from '../rail'
-import { SHELL_TOOLS, isToolActive } from '../shell-nav'
+import { SHELL_TOOLS, isNavActive, isToolActive, shellNavItems } from '../shell-nav'
 import { ALLOWED_ROUTES_FOR_GATED_USERS } from '@/lib/constants/feature-gating'
 
 let mockPathname = '/dashboard/ai-videos'
@@ -28,6 +28,43 @@ function navLinkNames() {
     .getAllByRole('link')
     .map((link) => link.getAttribute('aria-label') ?? link.textContent?.trim())
 }
+
+describe('shellNavItems', () => {
+  it('appends Mission Control after Library for staff only', () => {
+    expect(shellNavItems(false, true).map((item) => item.label)).toEqual([
+      'Home',
+      'Create',
+      'Library',
+      'Mission Control',
+    ])
+    expect(shellNavItems(false, true).at(-1)).toMatchObject({
+      label: 'Mission Control',
+      href: '/mission-control',
+    })
+    expect(shellNavItems().map((item) => item.label)).toEqual(['Home', 'Create', 'Library'])
+    expect(shellNavItems(false, false).some((item) => item.href === '/mission-control')).toBe(false)
+  })
+
+  it('keeps Explore between Create and Library, with Mission Control last for staff', () => {
+    expect(shellNavItems(true, true).map((item) => item.label)).toEqual([
+      'Home',
+      'Create',
+      'Explore',
+      'Library',
+      'Mission Control',
+    ])
+  })
+})
+
+describe('isNavActive for Mission Control', () => {
+  it('matches /mission-control and its children, and not /w routes', () => {
+    expect(isNavActive('/mission-control', '/mission-control')).toBe(true)
+    expect(isNavActive('/mission-control/archived', '/mission-control')).toBe(true)
+    expect(isNavActive('/w', '/mission-control')).toBe(false)
+    expect(isNavActive('/w/abc/brand', '/mission-control')).toBe(false)
+    expect(isNavActive('/mission-controlx', '/mission-control')).toBe(false)
+  })
+})
 
 describe('SHELL_TOOLS', () => {
   it('lists Video, Image, Audio, Power in the media-tab order', () => {
@@ -92,32 +129,28 @@ describe('Sidebar', () => {
     ])
   })
 
-  it('keeps Mission Control off the public sidebar', () => {
+  it('shows Mission Control after Library for staff and keeps the name on one line', () => {
+    render(<Sidebar credits={12} isStaff />)
+    const link = screen.getByRole('link', { name: 'Mission Control' })
+    expect(link).toHaveAttribute('href', '/mission-control')
+    expect(link.querySelector('span.type-nav-md')).toHaveClass('whitespace-nowrap')
+
+    const names = navLinkNames()
+    expect(names[names.indexOf('Library') + 1]).toBe('Mission Control')
+  })
+
+  it('hides Mission Control from non-staff', () => {
     render(<Sidebar credits={12} />)
     expect(screen.queryByRole('link', { name: 'Mission Control' })).not.toBeInTheDocument()
   })
 
-  it('adds Mission Control after Library and keeps the name on one line', () => {
-    render(<Sidebar credits={12} missionControl />)
-
-    const names = navLinkNames()
-    expect(names.slice(names.indexOf('Library'), names.indexOf('Library') + 2)).toEqual([
-      'Library',
-      'Mission Control',
-    ])
-    const link = screen.getByRole('link', { name: 'Mission Control' })
-    expect(link).toHaveAttribute('href', '/mission-control')
-    expect(link.querySelector('span.type-nav-md')).toHaveClass('whitespace-nowrap')
-  })
-
-  it('marks Mission Control on its route without the mission-controlx prefix trap', () => {
+  it('highlights Mission Control on /mission-control routes, not on /w', () => {
     mockPathname = '/mission-control/archived'
-    const { rerender } = render(<Sidebar credits={12} missionControl />)
+    const { rerender } = render(<Sidebar credits={12} isStaff />)
     expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute('aria-current', 'page')
-    expect(screen.getByRole('link', { name: 'Home' })).not.toHaveAttribute('aria-current')
 
-    mockPathname = '/mission-controlx'
-    rerender(<Sidebar credits={12} missionControl />)
+    mockPathname = '/w/abc/brand'
+    rerender(<Sidebar credits={12} isStaff />)
     expect(screen.getByRole('link', { name: 'Mission Control' })).not.toHaveAttribute('aria-current')
   })
 })
@@ -144,19 +177,35 @@ describe('Rail', () => {
     expect(screen.getByRole('link', { name: 'Image' })).not.toHaveAttribute('aria-current')
   })
 
-  it('wraps Mission Control inside the rail instead of one clipped line', () => {
-    render(<Rail credits={12} missionControl />)
-
+  it('shows Mission Control after Library for staff only', () => {
+    const { rerender } = render(<Rail credits={12} isStaff />)
+    const link = screen.getByRole('link', { name: 'Mission Control' })
+    expect(link).toHaveAttribute('href', '/mission-control')
     const names = navLinkNames()
-    expect(names.slice(names.indexOf('Library'), names.indexOf('Library') + 2)).toEqual([
-      'Library',
-      'Mission Control',
-    ])
+    expect(names[names.indexOf('Library') + 1]).toBe('Mission Control')
+
+    rerender(<Rail credits={12} />)
+    expect(screen.queryByRole('link', { name: 'Mission Control' })).not.toBeInTheDocument()
+  })
+
+  it('wraps Mission Control inside the rail instead of one clipped line', () => {
+    render(<Rail credits={12} isStaff />)
+
     const link = screen.getByRole('link', { name: 'Mission Control' })
     expect(link).toHaveClass('w-[4.5rem]', 'text-center')
     const label = link.querySelector('span.type-label-sm')
     expect(label).toHaveClass('text-balance', 'w-full', 'whitespace-normal')
     expect(label).not.toHaveClass('whitespace-nowrap')
     expect(label).toHaveTextContent('Mission Control')
+  })
+
+  it('highlights Mission Control on its own routes, not on /w', () => {
+    mockPathname = '/mission-control'
+    const { rerender } = render(<Rail credits={12} isStaff />)
+    expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute('aria-current', 'page')
+
+    mockPathname = '/w/abc'
+    rerender(<Rail credits={12} isStaff />)
+    expect(screen.getByRole('link', { name: 'Mission Control' })).not.toHaveAttribute('aria-current')
   })
 })

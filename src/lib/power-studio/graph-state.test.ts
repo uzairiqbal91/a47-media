@@ -149,6 +149,23 @@ describe('power-studio graph_state helpers', () => {
         'https://proj.supabase.co/storage/v1/object/public/ai-generated-images/user-1/ref.jpg',
       )
       expect(serialized.nodes.find(n => n.id === 'videoGen-1')?.data.previewUrl).toBeNull()
+      const uploadVideo = {
+        ...nodes.find(node => node.id === 'videoGen-1')!,
+        id: 'uploadVideo-1',
+        type: 'uploadVideo' as const,
+        data: {
+          ...nodes.find(node => node.id === 'videoGen-1')!.data,
+          kind: 'uploadVideo' as const,
+          previewUrl:
+            'https://proj.supabase.co/storage/v1/object/sign/ai_videos/user-1/uploads/clip.mp4?token=fresh',
+          status: 'done' as const,
+        },
+      }
+      const savedUpload = serializeGraphState([uploadVideo], []).nodes[0]?.data.previewUrl
+      expect(savedUpload).toBe(
+        'https://proj.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/clip.mp4',
+      )
+      expect(savedUpload).not.toContain('token=')
     } finally {
       if (previousSupabaseUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL
       else process.env.NEXT_PUBLIC_SUPABASE_URL = previousSupabaseUrl

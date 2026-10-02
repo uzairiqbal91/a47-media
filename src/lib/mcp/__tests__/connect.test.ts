@@ -1,0 +1,83 @@
+import { describe, expect, it } from 'vitest'
+import {
+  claudeConnectorHref,
+  codexAddCommand,
+  codexToml,
+  cursorInstallHref,
+  cursorMcpJson,
+  cursorServerConfig,
+  llmsTxt,
+  mcpServerUrl,
+} from '../connect'
+
+const origin = 'https://stg.a47media.com'
+const serverUrl = mcpServerUrl(origin)
+const token = 'a47_live_secret-value'
+
+describe('cursor install link', () => {
+  it('base64-encodes the server object only, with the minted key', () => {
+    const href = cursorInstallHref(serverUrl, token)
+    const url = new URL(href)
+    expect(url.protocol).toBe('cursor:')
+    expect(url.hostname).toBe('anysphere.cursor-deeplink')
+    expect(url.pathname).toBe('/mcp/install')
+    expect(url.searchParams.get('name')).toBe('a47')
+
+    const encoded = url.searchParams.get('config')
+    expect(encoded).toBeTruthy()
+    const config = JSON.parse(atob(encoded!))
+    expect(config).toEqual(cursorServerConfig(serverUrl, token))
+    expect(config).not.toHaveProperty('a47')
+    expect(config).not.toHaveProperty('mcpServers')
+    expect(href).not.toContain(token)
+  })
+
+  it('keeps the key out of the fallback mcp.json until one is passed in', () => {
+    expect(JSON.parse(cursorMcpJson(serverUrl, null))).toEqual({
+      mcpServers: {
+        a47: { url: serverUrl, headers: { Authorization: 'Bearer ${env:A47_API_KEY}' } },
+      },
+    })
+    expect(JSON.parse(cursorMcpJson(serverUrl, token))).toEqual({
+      mcpServers: {
+        a47: { url: serverUrl, headers: { Authorization: `Bearer ${token}` } },
+      },
+    })
+  })
+})
+
+describe('client snippets', () => {
+  it('builds the Claude confirm link and the Codex add command', () => {
+    const claude = new URL(claudeConnectorHref(serverUrl))
+    expect(claude.origin + claude.pathname).toBe('https://claude.ai/customize/connectors')
+    expect(claude.searchParams.get('modal')).toBe('add-custom-connector')
+    expect(claude.searchParams.get('connectorName')).toBe('A47')
+    expect(claude.searchParams.get('connectorUrl')).toBe(serverUrl)
+    expect(codexAddCommand(serverUrl)).toBe(
+      `codex mcp add a47 --url ${serverUrl} --bearer-token-env-var A47_API_KEY`,
+    )
+  })
+
+  it('writes the Codex config with the env var, or the minted key when one is on screen', () => {
+    expect(codexToml(serverUrl)).toContain('bearer_token_env_var = "A47_API_KEY"')
+    const withKey = codexToml(serverUrl, 'a47_live_secret')
+    expect(withKey).toContain('http_headers = { Authorization = "Bearer a47_live_secret" }')
+    expect(withKey).not.toContain('bearer_token_env_var')
+  })
+})
+
+describe('llms.txt', () => {
+  it('uses the live origin and does not embed a key', () => {
+    const text = llmsTxt(origin)
+    expect(text).toContain(serverUrl)
+    expect(text).toContain('Authorization: Bearer <your a47_live_ key>')
+    expect(text).toContain('sign in on A47 (OAuth)')
+    expect(text).toContain('~/.cursor/skills/a47-generate/SKILL.md')
+    expect(text).toContain('~/.claude/skills/a47-generate/SKILL.md')
+    expect(text).toContain('~/.codex/skills/a47-generate/SKILL.md')
+    expect(text).toContain(`Read ${origin}/llms.txt`)
+    expect(text).toContain('codex mcp add a47')
+    expect(text).not.toContain(token)
+    expect(text).not.toContain('Bearer a47_live_')
+  })
+})

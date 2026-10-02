@@ -1,0 +1,149 @@
+/**
+ * Personal media MCP connect snippets (ENG-936).
+ *
+ * Cursor's install link base64-encodes the server object only (`url` + `headers`).
+ * Wrapping that object in `{ a47: { ... } }` makes the install fail. The name
+ * travels in the `name` query param, not inside the JSON.
+ */
+
+import { a47SkillFile, type McpHarness } from '@/lib/mcp/public-tools'
+
+export const MCP_PATH = '/api/mcp'
+export const KEY_ENV = 'A47_API_KEY'
+export const MCP_SERVER_NAME = 'a47'
+
+const CURSOR_INSTALL_PREFIX = 'cursor://anysphere.cursor-deeplink/mcp/install'
+
+export function mcpServerUrl(origin: string): string {
+  return `${origin.replace(/\/$/, '')}${MCP_PATH}`
+}
+
+/** Remote server entry for Cursor mcp.json and the install deeplink. */
+export function cursorServerConfig(serverUrl: string, token: string | null): {
+  url: string
+  headers: { Authorization: string }
+} {
+  const authorization = token ? `Bearer ${token}` : `Bearer \${env:${KEY_ENV}}`
+  return { url: serverUrl, headers: { Authorization: authorization } }
+}
+
+/** Fallback file contents. Includes the minted key only when one is on screen. */
+export function cursorMcpJson(serverUrl: string, token: string | null): string {
+  return JSON.stringify({ mcpServers: { [MCP_SERVER_NAME]: cursorServerConfig(serverUrl, token) } }, null, 2)
+}
+
+function base64Utf8(value: string): string {
+  const bytes = new TextEncoder().encode(value)
+  let binary = ''
+  for (const byte of bytes) binary += String.fromCharCode(byte)
+  return btoa(binary)
+}
+
+/** Official Cursor MCP install deeplink. `token` is the raw `a47_live_` key. */
+export function cursorInstallHref(serverUrl: string, token: string): string {
+  const encoded = base64Utf8(JSON.stringify(cursorServerConfig(serverUrl, token)))
+  const params = new URLSearchParams({ name: MCP_SERVER_NAME, config: encoded })
+  return `${CURSOR_INSTALL_PREFIX}?${params.toString()}`
+}
+
+/** Prefills name and URL. Claude does not receive the personal key from this link. */
+export function claudeConnectorHref(serverUrl: string): string {
+  const params = new URLSearchParams({
+    modal: 'add-custom-connector',
+    connectorName: 'A47',
+    connectorUrl: serverUrl,
+  })
+  return `https://claude.ai/customize/connectors?${params.toString()}`
+}
+
+export function claudeCodeCommand(serverUrl: string): string {
+  return `claude mcp add --transport http ${MCP_SERVER_NAME} ${serverUrl} \\\n  --header "Authorization: Bearer $${KEY_ENV}"`
+}
+
+/** Flag verified against Codex CLI `mcp add`: `--bearer-token-env-var`. */
+export function codexAddCommand(serverUrl: string): string {
+  return `codex mcp add ${MCP_SERVER_NAME} --url ${serverUrl} --bearer-token-env-var ${KEY_ENV}`
+}
+
+/** Includes the minted key as a static header only when one is on screen; otherwise reads KEY_ENV. */
+export function codexToml(serverUrl: string, token: string | null = null): string {
+  const auth = token
+    ? `http_headers = { Authorization = "Bearer ${token}" }`
+    : `bearer_token_env_var = "${KEY_ENV}"`
+  return `[mcp_servers.${MCP_SERVER_NAME}]\nurl = "${serverUrl}"\n${auth}`
+}
+
+export function keyExportLine(token: string | null): string {
+  return `export ${KEY_ENV}="${token ?? 'a47_live_…'}"`
+}
+
+export function skillPaths(): Record<McpHarness, string> {
+  return {
+    claude: a47SkillFile('claude').path,
+    cursor: a47SkillFile('cursor').path,
+    codex: a47SkillFile('codex').path,
+  }
+}
+
+/** Public instructions. Never includes a real key. */
+export function llmsTxt(origin: string): string {
+  const serverUrl = mcpServerUrl(origin)
+  const skills = skillPaths()
+  const pageUrl = `${origin.replace(/\/$/, '')}/llms.txt`
+  return `# A47 media MCP
+
+Connect Claude, Cursor, or Codex to one person's A47 media. The server can list files and start an image, a video, or a sound scene. Starting a file spends credits.
+
+Server URL: ${serverUrl}
+Transport: Streamable HTTP
+Auth for Cursor, Claude Code, and Codex CLI: Authorization: Bearer <your a47_live_ key>
+Auth for Claude.ai and ChatGPT: sign in on A47 (OAuth). No key.
+
+Create a key in the app at ${origin.replace(/\/$/, '')}/dashboard/settings?tab=api (Settings → API & MCP). The full key is shown once. Do not commit it.
+
+## Cursor
+
+After the key is created, Settings shows Add to Cursor. That opens Cursor's install prompt. The install config is the server object only (url and Authorization header), not wrapped in a name.
+
+Fallback ~/.cursor/mcp.json:
+
+${cursorMcpJson(serverUrl, null)}
+
+## Claude
+
+Open this link, then confirm the URL before adding:
+
+${claudeConnectorHref(serverUrl)}
+
+Claude.ai will open A47 in the browser. Sign in and click Allow. That is OAuth. It does not use the a47_live_ key.
+
+Claude Code, in a terminal, still uses the key. After A47_API_KEY is set:
+
+${claudeCodeCommand(serverUrl)}
+
+## Codex
+
+Set the key, then add the server:
+
+${keyExportLine(null)}
+${codexAddCommand(serverUrl)}
+
+Optional ~/.codex/config.toml:
+
+${codexToml(serverUrl)}
+
+ChatGPT desktop: Settings → MCP servers → Add → Streamable HTTP, and the same server URL. When it asks you to sign in, that is OAuth on A47. The desktop app also shares ~/.codex/config.toml with Codex for the key-based CLI path.
+
+## Skills
+
+- Claude: ${skills.claude}
+- Cursor: ${skills.cursor}
+- Codex: ${skills.codex}
+
+In a new chat, type /a47-generate.
+
+## Ask Codex to connect using this page
+
+Read ${pageUrl} and connect the A47 MCP server named a47. Use the server URL and the codex mcp add command on this page. Ask me for the A47_API_KEY value. Do not invent a key, and do not write the key into a file that will be committed.
+`
+}

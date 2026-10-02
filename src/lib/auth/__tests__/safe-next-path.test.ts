@@ -13,4 +13,9 @@ describe('safeNextPath', () => {
   it('keeps a Mission Control preview path', () => {
     expect(safeNextPath('/mission-control/preview/meranti-coffee')).toBe('/mission-control/preview/meranti-coffee')
   })
+
+  it('keeps the MCP OAuth authorize path and query', () => {
+    const next = '/oauth/mcp/authorize?client_id=abc&redirect_uri=https://claude.ai/api/mcp/auth_callback'
+    expect(safeNextPath(next)).toBe(next)
+  })
 })

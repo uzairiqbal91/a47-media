@@ -9,14 +9,14 @@
  *
  * 216 wide, full height, 1 px right border (sidebar/border), padding 16 / 12, gap 12.
  * Order: logo + « collapse · workspace switcher · Home, Create (+ its tools: Video, Image, Audio, Power),
- * (Explore), Library, Mission Control (when the viewer can open it) · divider · credits · account
- * (avatar + name) + settings.
+ * (Explore), Library · divider · credits · account (avatar + name) + settings.
  * Create's tools (Fish, 30 Sep): always open, nested under Create on a guide line from the centre of its
  * tile, icons in line with its label. They replace the separate TOOLS list.
  * Fits a 1280 × 720 screen (about 595 px of page): only the nav list scrolls, so credits and the account
  * stay put, and at 720 px tall or less the gap is 8 and the workspace row 48.
  * Props from Figma: Explore (bool, off), Credits, Name. Active comes from the route.
- * Mission Control is the last row when `missionControl` is set (staff). Its name stays one line here.
+ * Staff see Mission Control after Library. Non-staff do not (see shell-nav.ts).
+ * The wide sidebar keeps that name on one line. The narrow rail wraps it (see nav-item.tsx).
  */
 
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from 'react'
@@ -50,12 +50,12 @@ export interface SidebarProps {
   credits: number | null
   /** Figma "Explore" boolean. Off until the thin-Explore call (README open question 1). */
   explore?: boolean
+  /** publishers.is_staff. Adds Mission Control after Library. */
+  isStaff?: boolean
   /** The account menu, e.g. <DashboardAccountMenu trigger={<AccountTrigger name=… />} />. CODE.md › Shell. */
   account?: ReactNode
   /** Defaults to the static "Personal workspace" row. */
   workspace?: ReactNode
-  /** Staff (and anyone else who can open Mission Control). Adds that row after Library. */
-  missionControl?: boolean
   /** « button. Omit to hide it. */
   onCollapse?: () => void
   /** Called on any nav click (close a sheet, etc.). */
@@ -63,7 +63,7 @@ export interface SidebarProps {
   className?: string
 }
 
-export function Sidebar({ credits, explore = false, missionControl = false, account, workspace, onCollapse, onNavigate, className }: SidebarProps) {
+export function Sidebar({ credits, explore = false, isStaff = false, account, workspace, onCollapse, onNavigate, className }: SidebarProps) {
   const pathname = usePathname()
 
   return (
@@ -91,7 +91,7 @@ export function Sidebar({ credits, explore = false, missionControl = false, acco
       {/* The only part that scrolls. -mx-1 px-1 pb-1 leaves room for the focus rings. */}
       <div className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1 pb-1">
         <ul role="list" className="flex flex-col gap-2 pt-2">
-          {shellNavItems(explore, missionControl).map((item) => (
+          {shellNavItems(explore, isStaff).map((item) => (
             <li key={item.href}>
               <NavItem {...item} layout="row" active={isNavActive(pathname, item.href)} onNavigate={onNavigate} />
               {isCreateNavItem(item) && (

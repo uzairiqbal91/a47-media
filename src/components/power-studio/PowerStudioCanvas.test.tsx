@@ -101,16 +101,28 @@ vi.mock('@xyflow/react', () => ({
     'aria-label': label,
     style,
     onClick,
+    onMouseEnter,
+    onMouseLeave,
+    onFocus,
+    onBlur,
   }: {
     'aria-label'?: string
     style?: { top?: string; backgroundColor?: string }
     onClick?: (event: { clientX: number; clientY: number; stopPropagation: () => void }) => void
+    onMouseEnter?: (event: { currentTarget: EventTarget }) => void
+    onMouseLeave?: (event: { currentTarget: EventTarget }) => void
+    onFocus?: (event: { currentTarget: EventTarget }) => void
+    onBlur?: (event: { currentTarget: EventTarget }) => void
   }) => (
     <button
       type="button"
       aria-label={label}
       data-handle={label}
       style={style}
+      onMouseEnter={event => onMouseEnter?.(event)}
+      onMouseLeave={event => onMouseLeave?.(event)}
+      onFocus={event => onFocus?.(event)}
+      onBlur={event => onBlur?.(event)}
       onClick={event => {
         onClick?.({
           clientX: event.clientX,
@@ -383,7 +395,7 @@ describe('Power Studio canvas', () => {
     vi.unstubAllGlobals()
   })
 
-  it('folds the model list when a clip is already done', () => {
+  it('keeps the model list open when a clip is already done', () => {
     render(
       <PowerStudioCanvas
         initialNodes={[
@@ -398,9 +410,27 @@ describe('Power Studio canvas', () => {
       />,
     )
 
-    expect(screen.getByRole('complementary', { name: 'Canvas rail' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '+ Blocks' })).toBeInTheDocument()
-    expect(screen.queryByRole('complementary', { name: 'Power Studio catalog' })).not.toBeInTheDocument()
+    expect(screen.getByRole('complementary', { name: 'Power Studio catalog' })).toBeInTheDocument()
+    expect(screen.queryByRole('complementary', { name: 'Canvas rail' })).not.toBeInTheDocument()
+  })
+
+  it('folds to an upright rail when a block is selected, and opens again from the rail', () => {
+    const { container } = render(
+      <PowerStudioCanvas templateId="ugc_ad" />,
+    )
+
+    expect(screen.getByRole('complementary', { name: 'Fill in' })).toBeInTheDocument()
+    fireEvent.click(container.querySelector('[data-node-id="prompt-1"]')!)
+
+    const rail = screen.getByRole('complementary', { name: 'Canvas rail' })
+    expect(rail.querySelector('[class*="writing-mode"]')).toBeNull()
+    expect(within(rail).getByRole('button', { name: 'Fill in' })).toBeInTheDocument()
+    expect(within(rail).getByRole('button', { name: '+ Blocks' })).toBeInTheDocument()
+    expect(screen.queryByRole('complementary', { name: 'Fill in' })).not.toBeInTheDocument()
+
+    fireEvent.click(within(rail).getByRole('button', { name: 'Fill in' }))
+    expect(screen.getByRole('complementary', { name: 'Fill in' })).toBeInTheDocument()
+    expect(screen.queryByRole('complementary', { name: 'Canvas rail' })).not.toBeInTheDocument()
   })
 
   it('shows the catalog and titles starter nodes from the registries', () => {
@@ -481,6 +511,7 @@ describe('Power Studio canvas', () => {
     fireEvent.change(screen.getByLabelText('Node text'), { target: { value: 'A short clip' } })
     expect(container.querySelector('[data-node-id="videoGen-1"] [data-media-well="video"]')).toBeTruthy()
 
+    fireEvent.click(screen.getByRole('button', { name: '+ Blocks' }))
     fireEvent.click(screen.getByRole('tab', { name: 'Tools' }))
     fireEvent.click(screen.getByRole('button', { name: /Upload image/i }))
     const file = new File(['img'], 'champion.jpg', { type: 'image/jpeg' })
@@ -580,6 +611,7 @@ describe('Power Studio canvas', () => {
     const { container } = render(<PowerStudioCanvas />)
 
     fireEvent.click(container.querySelector('[data-node-id="prompt-1"]')!)
+    fireEvent.click(screen.getByRole('button', { name: '+ Blocks' }))
     fireEvent.click(screen.getByRole('tab', { name: 'Tools' }))
     const catalog = screen.getByRole('complementary', { name: 'Power Studio catalog' })
     fireEvent.click(within(catalog).getByRole('button', { name: /Write words on the board/i }))
@@ -599,15 +631,17 @@ describe('Power Studio canvas', () => {
     expect(addedId ? container.querySelector(`[data-node-id="${addedId}"]`) : null).toBeNull()
   })
 
-  it('accepts a video dropped onto the Upload video well', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+  it('plays an uploaded video from a signed link, not the public pointer', async () => {
+    const durable = 'https://storage.test/public/user-1/uploads/clip.mp4'
+    const signed = 'https://storage.test/object/sign/ai_videos/user-1/uploads/clip.mp4?token=fresh'
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
       if (url === '/api/v1/ai-videos/upload-video') {
         return {
           ok: true,
           json: async () => ({
             signedUrl: 'https://storage.test/signed',
-            publicUrl: 'https://storage.test/public/user-1/uploads/clip.mp4',
+            publicUrl: durable,
           }),
         }
       }
@@ -617,12 +651,13 @@ describe('Power Studio canvas', () => {
       if (url === '/api/v1/ai-videos/normalize-reference') {
         return {
           ok: true,
-          json: async () => ({
-            url: 'https://storage.test/public/user-1/uploads/clip.mp4',
-            width: 1280,
-            height: 720,
-          }),
+          json: async () => ({ url: durable, width: 1280, height: 720 }),
         }
+      }
+      if (url === '/api/power-studio/resign-previews') {
+        expect(init?.method).toBe('POST')
+        expect(JSON.parse(String(init?.body))).toEqual({ urls: [durable] })
+        return { ok: true, json: async () => ({ urls: { [durable]: signed } }) }
       }
       return { ok: false, json: async () => ({}) }
     })
@@ -644,15 +679,51 @@ describe('Power Studio canvas', () => {
     })
 
     await vi.waitFor(() => {
-      expect(well.querySelector('video')).toHaveAttribute(
-        'src',
-        'https://storage.test/public/user-1/uploads/clip.mp4',
-      )
+      expect(well.querySelector('video')).toHaveAttribute('src', signed)
     })
-    expect(fetchMock).toHaveBeenCalledWith(
-      '/api/v1/ai-videos/upload-video',
-      expect.objectContaining({ method: 'POST' }),
-    )
+    expect(well.querySelector('video')?.getAttribute('src')).not.toBe(durable)
+
+    vi.unstubAllGlobals()
+  })
+
+  it('does not play the public pointer when a signed review link is refused', async () => {
+    const durable = 'https://storage.test/public/user-1/uploads/clip.mp4'
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/v1/ai-videos/upload-video') {
+        return {
+          ok: true,
+          json: async () => ({ signedUrl: 'https://storage.test/signed', publicUrl: durable }),
+        }
+      }
+      if (url === 'https://storage.test/signed') return { ok: true, json: async () => ({}) }
+      if (url === '/api/v1/ai-videos/normalize-reference') {
+        return { ok: true, json: async () => ({ url: durable, width: 1280, height: 720 }) }
+      }
+      if (url === '/api/power-studio/resign-previews') {
+        return { ok: true, json: async () => ({ urls: {} }) }
+      }
+      return { ok: false, json: async () => ({}) }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container } = render(<PowerStudioCanvas />)
+    fireEvent.click(screen.getByRole('tab', { name: 'Tools' }))
+    fireEvent.click(screen.getByRole('button', { name: /Upload video/i }))
+    const well = container.querySelector(
+      '[data-node-id^="uploadVideo-"] [data-media-well="video"]',
+    ) as HTMLElement
+    fireEvent.drop(well, {
+      dataTransfer: {
+        files: [new File(['vid'.repeat(400)], 'clip.mp4', { type: 'video/mp4' })],
+        types: ['Files'],
+      },
+    })
+
+    await vi.waitFor(() => {
+      expect(well).toHaveTextContent(/Couldn't upload clip\.mp4/i)
+    })
+    expect(well.querySelector('video')).toBeNull()
 
     vi.unstubAllGlobals()
   })
@@ -815,6 +886,39 @@ describe('Power Studio canvas', () => {
     expect(inputs[0]).not.toBe('')
     expect(inputs[1]).not.toBe('')
     expect(new Set(inputs).size).toBe(2)
+  })
+
+  it('shows an incoming port name only while that port is hovered', () => {
+    const { container } = render(<PowerStudioCanvas />)
+    const video = container.querySelector('[data-node-id="videoGen-1"]') as HTMLElement
+    expect(video.querySelector('[data-port-label]')).toBeNull()
+
+    const text = video.querySelector(
+      '[data-handle="target Text required empty — click to add"]',
+    ) as HTMLElement
+    fireEvent.mouseEnter(text)
+    const textName = video.querySelector('[data-port-label="Text*"]') as HTMLElement
+    expect(textName).toBeTruthy()
+    expect(textName.textContent).toBe('Text*')
+    expect(textName.style.color).toBe('rgb(14, 165, 233)')
+    expect(textName.style.left).toBe('0px')
+    expect(textName.style.transform).toContain('translate')
+    expect(video.querySelector('[data-port-label="Reference 1"]')).toBeNull()
+
+    fireEvent.mouseLeave(text)
+    expect(video.querySelector('[data-port-label]')).toBeNull()
+    expect(text.getAttribute('aria-label')).toContain('Text')
+
+    const ref = video.querySelector(
+      '[data-handle="target Reference 1 empty — click to add"]',
+    ) as HTMLElement
+    fireEvent.focus(ref)
+    const refName = video.querySelector('[data-port-label="Reference 1"]') as HTMLElement
+    expect(refName).toBeTruthy()
+    expect(refName.textContent).toBe('Reference 1')
+    expect(refName.style.color).toBe('rgb(16, 185, 129)')
+    fireEvent.blur(ref)
+    expect(video.querySelector('[data-port-label]')).toBeNull()
   })
 
   it('colours text and reference ports differently on GPT Image 2', () => {

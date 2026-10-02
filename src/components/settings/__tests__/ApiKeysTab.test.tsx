@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { cursorInstallHref, claudeConnectorHref } from '@/lib/mcp/connect'
 import { a47SkillFile, MCP_PUBLIC_TOOLS } from '@/lib/mcp/public-tools'
-import { ApiKeysTab, mcpSetup } from '../ApiKeysTab'
+import { ApiKeysTab } from '../ApiKeysTab'
 import type { StudioApiKeyPublic } from '@/lib/api-keys/types'
 
 function response(body: unknown, status = 200) {
@@ -31,7 +32,13 @@ describe('ApiKeysTab', () => {
     expect(await screen.findByText(/No keys yet/)).toBeInTheDocument()
     expect(fetchMock).toHaveBeenCalledWith('/api/api-keys')
     expect(screen.getByText(`${window.location.origin}/api/mcp`)).toBeInTheDocument()
-    expect(screen.getByText(/claude mcp add --transport http a47/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Claude' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Cursor' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Codex' })).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Cursor' }))
+    expect(screen.getByRole('button', { name: 'Add to Cursor' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Copy mcp.json' })).toBeInTheDocument()
   })
 
   it('creates a key, shows the secret once, and lists it', async () => {
@@ -52,6 +59,15 @@ describe('ApiKeysTab', () => {
     }))
     expect(await screen.findByTestId('api-key-secret')).toHaveTextContent('a47_live_secret-value')
     expect(screen.getByRole('heading', { name: 'Copy your new key' })).toHaveFocus()
+    for (const label of ['Claude', 'Cursor', 'Codex']) {
+      expect(screen.getByRole('button', { name: `Set up ${label}` })).toBeInTheDocument()
+    }
+    expect(screen.queryByRole('link', { name: 'Add to Cursor' })).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Set up Cursor' }))
+    expect(screen.getByRole('button', { name: 'Cursor' })).toHaveAttribute('aria-pressed', 'true')
+    const expectedHref = cursorInstallHref(`${window.location.origin}/api/mcp`, 'a47_live_secret-value')
+    expect(screen.getByRole('link', { name: 'Add to Cursor' })).toHaveAttribute('href', expectedHref)
     expect(within(screen.getByRole('list', { name: 'API keys' })).getByText('Studio')).toBeInTheDocument()
     expect(screen.getByLabelText('Key name')).toHaveValue('')
 
@@ -85,11 +101,28 @@ describe('ApiKeysTab', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Revoke key' }))
 
     expect(fetchMock).toHaveBeenLastCalledWith('/api/api-keys/key-1/revoke', { method: 'POST' })
-    const list = screen.getByRole('list', { name: 'API keys' })
-    expect(await within(list).findByText('Revoked')).toBeInTheDocument()
-    expect(within(list).getByText(/Revoked Sep 30, 2026/)).toBeInTheDocument()
+    expect(await screen.findByText(/No active keys/)).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'API keys' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Revoke Cursor on my laptop' })).not.toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent('Cursor on my laptop revoked.')
+
+    await userEvent.click(screen.getByRole('button', { name: /Revoked keys \(1\)/ }))
+    const revokedList = screen.getByRole('list', { name: 'Revoked API keys' })
+    expect(within(revokedList).getByText('Revoked')).toBeInTheDocument()
+    expect(within(revokedList).getByText(/Revoked Sep 30, 2026/)).toBeInTheDocument()
+  })
+
+  it('keeps revoked keys collapsed until opened', async () => {
+    const revoked = key({ id: 'key-old', name: 'Old laptop', revoked_at: '2026-09-30T09:00:00.000Z' })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(response({ keys: [key(), revoked] })))
+    render(<ApiKeysTab />)
+
+    const active = await screen.findByRole('list', { name: 'API keys' })
+    expect(within(active).getByText('Cursor on my laptop')).toBeInTheDocument()
+    expect(screen.queryByText('Old laptop')).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: /Revoked keys \(1\)/ }))
+    expect(within(screen.getByRole('list', { name: 'Revoked API keys' })).getByText('Old laptop')).toBeInTheDocument()
   })
 
   it('retries after the keys fail to load', async () => {
@@ -104,31 +137,31 @@ describe('ApiKeysTab', () => {
     expect(await screen.findByText('Cursor on my laptop')).toBeInTheDocument()
   })
 
-  it('switches the setup between Claude Code, Cursor and Codex', async () => {
+  it('switches the setup between Claude, Cursor and Codex', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response({ keys: [] })))
     render(<ApiKeysTab />)
     await screen.findByText(/No keys yet/)
+    const serverUrl = `${window.location.origin}/api/mcp`
 
-    await userEvent.click(screen.getByRole('radio', { name: 'Codex' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Codex' }))
+    expect(screen.getByText(/codex mcp add a47 --url/)).toBeInTheDocument()
     expect(screen.getByText(/bearer_token_env_var = "A47_API_KEY"/)).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('radio', { name: 'Cursor' }))
-    expect(screen.getByText('Add this to ~/.cursor/mcp.json, then restart Cursor.')).toBeInTheDocument()
+    expect(screen.getByText(/ChatGPT desktop/)).toBeInTheDocument()
+    expect(screen.getByText('~/.codex/skills/a47-generate/SKILL.md')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Claude' }))
+    expect(screen.getByRole('link', { name: 'Open in Claude' })).toHaveAttribute('href', claudeConnectorHref(serverUrl))
+    expect(screen.getByText(/will open A47 and ask you to sign in/)).toBeInTheDocument()
+    expect(screen.getByText(/Anthropic’s cloud/)).toBeInTheDocument()
+    expect(screen.getByText(/claude mcp add --transport http a47/)).toBeInTheDocument()
+    expect(screen.getByText('~/.claude/skills/a47-generate/SKILL.md')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Cursor' }))
+    expect(screen.getByText(/Paste this into ~\/.cursor\/mcp.json/)).toBeInTheDocument()
     expect(screen.getByText('~/.cursor/skills/a47-generate/SKILL.md')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Download a47-generate skill' })).toBeInTheDocument()
-    expect(screen.getByText('Download the A47 Generate skill')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Copy the Cursor setup' })).toBeInTheDocument()
-  })
-})
-
-describe('mcpSetup', () => {
-  const url = 'https://stg.a47media.com/api/mcp'
-
-  it('reads the key from A47_API_KEY in every tool', () => {
-    expect(mcpSetup('claude', url).code).toContain('--header "Authorization: Bearer $A47_API_KEY"')
-    expect(JSON.parse(mcpSetup('cursor', url).code)).toEqual({
-      mcpServers: { a47: { url, headers: { Authorization: 'Bearer ${env:A47_API_KEY}' } } },
-    })
-    expect(mcpSetup('codex', url).code).toBe(`[mcp_servers.a47]\nurl = "${url}"\nbearer_token_env_var = "A47_API_KEY"`)
+    expect(screen.getByRole('button', { name: 'Copy mcp.json' })).toBeInTheDocument()
+    expect(screen.getByText(`${window.location.origin}/llms.txt`)).toBeInTheDocument()
   })
 })
 

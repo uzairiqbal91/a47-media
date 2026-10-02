@@ -1,6 +1,6 @@
 # Personal media links over MCP
 
-*Last updated: 2026-09-30. Draft on [PR #1267](https://github.com/A47-AI/a47-newsroom-platform-andre/pull/1267) (`cursor/mcp-media-links-437f`). The route exists on that branch until it merges to `staging`.*
+*Last updated: 2026-10-01.*
 
 This connection lets Cursor (or any MCP client) look up one person's files, and start an image, a video, or a sound scene on that same account. Starting a file spends credits. It does not publish.
 
@@ -22,7 +22,7 @@ node scripts/mint-api-key.mjs 429f22b4-d2b8-49b5-a38f-a2d797d15ced
 
 For anyone else, the argument is their `publishers.id`.
 
-In the app, open Settings → API & MCP (`/dashboard/settings?tab=api`). Create key shows the `a47_live_` line once. That key has `media:read` and `media:write`. The same page has the Claude Code, Cursor, and Codex setup, a skill file to download for that app (`a47-generate`), and the server URL follows the site you are on. The skill lists the same tools the server registers. Save it as `~/.cursor/skills/a47-generate/SKILL.md` (or the Claude / Codex path shown on the page).
+In the app, open Settings → API & MCP (`/dashboard/settings?tab=api`). Create key shows the `a47_live_` line once. That key has `media:read` and `media:write`. **Add to Cursor** on that page opens Cursor’s install prompt with the key. Claude.ai and ChatGPT sign in with OAuth (no key). Claude Code and Codex CLI still use the key. A skill file downloads for the app you picked (`a47-generate`); the server URL follows the site you are on. Public instructions, with no key in them, are at `/llms.txt`.
 
 The script below is the local stand-in. It inserts a live `api_keys` row named `mcp-dev` with the same two scopes. An older `videos:read` key does not open this server.
 
@@ -48,6 +48,19 @@ Put this in `~/.cursor/mcp.json` (global) or `.cursor/mcp.json` (this project on
 ```
 
 Reload MCP servers in Cursor. A missing or revoked key answers `401`.
+
+## 2b. Claude.ai / ChatGPT (OAuth)
+
+Do not paste the API key. Add `https://stg.a47media.com/api/mcp` as a custom connector. Claude or ChatGPT opens A47 in the browser. Sign in (Google or email), click Allow. Tools then run as that publisher.
+
+Discovery URLs (must 200):
+
+- `https://stg.a47media.com/.well-known/oauth-protected-resource`
+- `https://stg.a47media.com/.well-known/oauth-authorization-server`
+
+Apply `supabase/migrations/20261001_mcp_oauth.sql` on the target database before the first Connect.
+
+Cursor / Claude Code / Codex CLI keep using the `a47_live_` key. Both auth methods work on the same `/api/mcp`.
 
 ## 3. What to ask
 
