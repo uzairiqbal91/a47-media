@@ -92,7 +92,7 @@ function deltaE(a: readonly [number, number, number], b: readonly [number, numbe
   return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
 }
 
-function hexToRgb(hex: string): [number, number, number] | null {
+export function hexToRgb(hex: string): [number, number, number] | null {
   const clean = hex.trim().replace('#', '')
   if (!/^[0-9a-f]{6}$/i.test(clean)) return null
   return [parseInt(clean.slice(0, 2), 16), parseInt(clean.slice(2, 4), 16), parseInt(clean.slice(4, 6), 16)]
@@ -1344,23 +1344,32 @@ export async function hardCompositePhoto(params: {
   })
   if (covered) return { refused: 'covers_copy' }
   // Key left OUTSIDE the box would show once the photo covers only the box.
-  const keyLab = labOf(...PHOTO_WINDOW_KEYS[params.key].rgb)
-  let outside = 0
-  for (let y = 0; y < (params.unkeyed ? 0 : H); y++) {
-    for (let x = 0; x < W; x++) {
-      if (x >= box.x0 && x < box.x1 && y >= box.y0 && y < box.y1) continue
-      const p = y * W + x
-      if (keyTint(params.key, params.painted[p * 3], params.painted[p * 3 + 1], params.painted[p * 3 + 2]) < 60) continue
-      if (deltaE(labOf(params.painted[p * 3], params.painted[p * 3 + 1], params.painted[p * 3 + 2]), keyLab) < TOL) outside++
-    }
-  }
-  if (outside > PHOTO_WINDOW_MAX_STRAY_PX) return { refused: 'key_outside_box' }
+  if (!params.unkeyed && keyPixelsOutside(params.painted, W, H, box, params.key) > PHOTO_WINDOW_MAX_STRAY_PX) return { refused: 'key_outside_box' }
   const fitted = await fitPhotoToWindow(params.photo, bw, bh, { background: panelColourAround(params.painted, W, H, box, params.key) })
   const png = await sharp(params.painted, { raw: { width: W, height: H, channels: 3 } })
     .composite([{ input: fitted.raw, raw: { width: bw, height: bh, channels: 3 }, left: box.x0, top: box.y0 }])
     .png()
     .toBuffer()
   return { png, edits: fitted.edits }
+}
+
+/** Pure key painted outside `box` (raw RGB): what would still show once a photo covers only the box. */
+export function keyPixelsOutside(painted: ArrayLike<number>, W: number, H: number, box: PixelBox, key: PhotoWindowKey): number {
+  let outside = 0
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      if (x >= box.x0 && x < box.x1 && y >= box.y0 && y < box.y1) continue
+      const p = y * W + x
+      if (isKeyColoured(key, painted[p * 3], painted[p * 3 + 1], painted[p * 3 + 2])) outside++
+    }
+  }
+  return outside
+}
+
+/** Is this colour the key as a painter paints it (CIE76 ΔE < 25 from the pure key, and leaning to it)? */
+export function isKeyColoured(key: PhotoWindowKey, r: number, g: number, b: number): boolean {
+  if (keyTint(key, r, g, b) < 60) return false
+  return deltaE(labOf(r, g, b), labOf(...PHOTO_WINDOW_KEYS[key].rgb)) < TOL
 }
 
 /**

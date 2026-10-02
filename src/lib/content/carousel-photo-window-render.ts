@@ -55,6 +55,7 @@ import {
   type PhotoWindowKey,
   type PixelBox,
 } from '@/lib/content/carousel-photo-window'
+import { fullBleedCompositePhoto } from '@/lib/content/carousel-photo-full-bleed'
 import { dataImagePayload } from '@/lib/content/data-image-payload'
 import type { CarouselImageAnalysis } from '@/lib/content/carousel-image-matcher'
 import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
@@ -132,6 +133,11 @@ export const PHOTO_WINDOW_CODES = {
    * painted with the photo's area left plain and the untouched photo pasted over it: a review note.
    */
   spotComposite: 'photo_spot_composite',
+  /**
+   * ENG-984 — a full-bleed spot's window failed: the untouched photo was laid under the paint's copy
+   * and logo, with a copy gradient where the words needed one. A review note.
+   */
+  fullBleed: 'photo_full_bleed_composite',
 } as const
 
 const CUTOUT_TREATMENT = /\bcut[\s-]?outs?\b|\bcollage\b/i
@@ -1040,6 +1046,64 @@ export async function hardCompositeApprovedPhoto(params: {
   }
 }
 
+/**
+ * ENG-984 — a full-bleed spot whose window failed the gate (`isFullBleedSpot`): the untouched photo
+ * across the whole requested spot, the paint's copy and logo lifted back on top, a copy gradient
+ * where the words would not read (`fullBleedCompositePhoto`). The caller re-reads the words.
+ */
+export async function fullBleedCompositeApprovedPhoto(params: {
+  png: Buffer
+  check: PhotoWindowCheck
+  photo: Buffer
+  spots: CarouselPhotoSpot[]
+  textBoxes: Array<{ x: number; y: number; width: number; height: number }>
+  /** The painted logo's area on the delivered slide: lifted with the copy. */
+  markBoxes?: PixelBox[]
+  treatment: { treatment: CarouselPhotoTreatment | null; applied: boolean }
+  /** No OCR: the copy could not be found, so it could not be kept. */
+  ocrUnavailable?: boolean
+}): Promise<PhotoWindowFinish | { refused: string; detail?: Record<string, unknown> }> {
+  if (params.ocrUnavailable) return { refused: 'ocr_unavailable' }
+  const box = params.check.requested[0]
+  const spot = params.spots[0]
+  if (!box || !spot) return { refused: 'empty_box' }
+  const { data, info } = await sharp(params.png).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+  const treated = params.treatment.applied && params.treatment.treatment
+    ? await applyPhotoTreatment(params.photo, params.treatment.treatment).catch(() => params.photo)
+    : params.photo
+  const out = await fullBleedCompositePhoto({
+    painted: data,
+    width: info.width,
+    height: info.height,
+    box,
+    photo: treated,
+    key: params.check.key,
+    textBoxes: params.textBoxes,
+    ...(params.markBoxes?.length ? { markBoxes: params.markBoxes } : {}),
+    // The reference's own gradients over its photo, over the ANALYSED spot's height (as the window's).
+    scrims: (spot.scrims ?? []).map((scrim) => ({
+      ...scrim,
+      bandPx: Math.round(scrim.extent * (spot.pixelReading?.analysedBox ?? spot.box).height * info.height),
+    })),
+  })
+  if ('refused' in out) return { refused: out.refused, ...(out.detail ? { detail: out.detail } : {}) }
+  const { result } = out
+  return {
+    png: result.png,
+    record: {
+      placed_boxes: [result.placedBox],
+      untouched_pct: result.untouchedPct,
+      full_bleed: {
+        copy_regions: result.copyRegions,
+        kept_marks: result.keptMarks,
+        copy_scrims: result.copyScrims,
+        min_contrast: result.minContrast,
+      },
+      edits: [...result.edits, ...(params.treatment.applied && params.treatment.treatment ? [`photo_treatment:${params.treatment.treatment.type}`] : [])],
+    },
+  }
+}
+
 /** ENG-916 — gap kept between a pasted photo and the painted copy it was trimmed away from. */
 const SPOT_COPY_MARGIN_PX = 16
 /** ENG-916 — the least of its spot's height a photo trimmed clear of the copy may keep. */
@@ -1156,6 +1220,7 @@ export function photoWindowReasonCodes(record: Record<string, unknown> | null): 
     case 'window_height_repainted': return [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.repainted, ...short]
     case 'window_repainted': return [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.repainted, PHOTO_WINDOW_CODES.gateFailed, ...short]
     case 'hard_composite': return [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.hardComposite, PHOTO_WINDOW_CODES.gateFailed]
+    case 'full_bleed_composite': return [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.fullBleed, PHOTO_WINDOW_CODES.gateFailed]
     // ENG-916 — no window reference: painted with the spot left plain, the untouched photo pasted in.
     case 'spot_composite': return [PHOTO_WINDOW_CODES.spotComposite]
     // A photo that must stay real, with no window: the template placed it untouched. After a photo
@@ -1172,6 +1237,7 @@ export const PHOTO_WINDOW_SUMMARY_CODES: string[] = [
   PHOTO_WINDOW_CODES.short,
   PHOTO_WINDOW_CODES.spotComposite,
   PHOTO_WINDOW_CODES.hardComposite,
+  PHOTO_WINDOW_CODES.fullBleed,
   PHOTO_WINDOW_CODES.inTemplate,
   PHOTO_DESK_NO_PHOTO_ARTWORK,
 ]

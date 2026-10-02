@@ -63,6 +63,7 @@ import {
   collectPaintedWords,
   isBrandText,
   isPaintedCopyText,
+  PAINTED_MARK_DRIFT_PX,
   paintedCopyVocabulary,
   paintedNumbersNotInCopy,
   paintedNumberWords,
@@ -144,7 +145,8 @@ import { PHOTO_DESK_NO_PHOTO_ARTWORK } from '@/lib/content/carousel-photo-desk'
 import { carouselPhotoAsk } from '@/lib/content/format-intent'
 import { dataImagePayload } from '@/lib/content/data-image-payload'
 import { carouselSetHasPhotoSpot, type CarouselPhotoSpot } from '@/lib/content/carousel-photo-spots'
-import { PHOTOREAL_REPAINT_CLOSING_NOTE, type PhotoWindowKey } from '@/lib/content/carousel-photo-window'
+import { PHOTOREAL_REPAINT_CLOSING_NOTE, slideWindowBox, type PhotoWindowKey, type PixelBox } from '@/lib/content/carousel-photo-window'
+import { isFullBleedSpot } from '@/lib/content/carousel-photo-full-bleed'
 import {
   approvedPhotoBytes,
   checkPhotoWindow,
@@ -152,6 +154,7 @@ import {
   compositeApprovedPhoto,
   compositePhotoIntoSpot,
   describePhotoSpotReferences,
+  fullBleedCompositeApprovedPhoto,
   hardCompositeApprovedPhoto,
   isCutoutTreatment,
   isRetryablePhotoWindowReason,
@@ -380,6 +383,26 @@ export function croppedLogoBox(
   return { ...box, y: Math.round(y * 10_000) / 10_000 }
 }
 
+/**
+ * ENG-984 — where the painter was told to paint the logo, on the delivered slide: the prompt's box
+ * on its canvas (`paintedLogoArea`, as ENG-993's crop keeps it), moved by the crop really chosen,
+ * widened by half the measured drift. A full-bleed composite lifts the mark found there with the
+ * copy. Null when the painter paints no mark (none, or a stamped logo goes on afterwards).
+ */
+export function paintedMarkBoxOnSlide(
+  manifest: Pick<CarouselReferenceManifest, 'logo' | 'entries' | 'logoStamped' | 'operatorLogo'>,
+  crop: { cropPx: number; offsetPx: number },
+): PixelBox | null {
+  if (manifest.logoStamped || !manifest.logo || manifest.logo.placement === 'none') return null
+  if (!manifest.entries.some((entry) => entry.role === 'logo') && !manifest.operatorLogo) return null
+  const slide = { width: WIDTH, height: HEIGHT }
+  const area = paintedLogoArea(manifest.logo.box, slide, { canvasPx: { width: WIDTH, height: HEIGHT + 2 * crop.cropPx }, cropPx: crop.cropPx })
+  const box = slideWindowBox(area, slide, crop.offsetPx)
+  const pad = Math.round(PAINTED_MARK_DRIFT_PX / 2)
+  const widened = { x0: Math.max(0, box.x0 - pad), y0: Math.max(0, box.y0 - pad), x1: Math.min(WIDTH, box.x1 + pad), y1: Math.min(HEIGHT, box.y1 + pad) }
+  return widened.x1 > widened.x0 && widened.y1 > widened.y0 ? widened : null
+}
+
 export function cropPxFor(model: string): number {
   const providerCanvas = providerCanvasFor(model)
   if (!providerCanvas) return 0
@@ -421,6 +444,11 @@ export interface NormalizedPaintedSlide {
    * so a stamped logo can stay off them. Empty when OCR did not run.
    */
   textBoxes: Array<{ x: number; y: number; width: number; height: number }>
+  /**
+   * ENG-984 — every word OCR read on the delivered slide, the brand's own included (a headline that
+   * names the brand): what a full-bleed composite lifts back over the photo. Empty when OCR did not run.
+   */
+  wordBoxes: Array<{ x: number; y: number; width: number; height: number }>
   /** ENG-889 — the words OCR read on the delivered slide, in reading order (the placeholder backstop). */
   paintedWords: string[]
   /** ENG-996 — of those, the confidently read words with a digit, brand mark left out (`paintedNumberWords`). */
@@ -505,6 +533,7 @@ export async function normalizePaintedSlide(params: {
     png,
     verdict,
     textBoxes: keptWords ? paintedTextBoxes({ words: keptWords, canvas: target, brandTokens: params.brandTokens }) : [],
+    wordBoxes: keptWords ? paintedTextBoxes({ words: keptWords, canvas: target }) : [],
     // A word the crop took off the slide is not on it.
     paintedWords: (keptWords ?? [])
       .filter((word) => (word.y0 + word.y1) / 2 >= 0 && (word.y0 + word.y1) / 2 <= target.height)
@@ -727,7 +756,7 @@ export function settlePaintedWordCheck(
   return { check: { ...check, unexpectedText } }
 }
 
-function wordCheckAttemptRecord(attempt: 'first' | 'repaint' | 'photo_window' | 'hard_composite', settled: SettledPaintedWordCheck): Record<string, unknown> {
+function wordCheckAttemptRecord(attempt: 'first' | 'repaint' | 'photo_window' | 'hard_composite' | 'full_bleed_composite', settled: SettledPaintedWordCheck): Record<string, unknown> {
   const { check } = settled
   return {
     attempt,
@@ -2154,7 +2183,7 @@ export async function renderAiReferenceCarouselForRun(params: {
         /** ENG-891 — the paint the word check last read; the window chain may replace it. */
         let wordChecked: NormalizedPaintedSlide | null = null
         /** ENG-891 — a word check the window chain ran, added to the slide's word-check record. */
-        const recordWordAttempt = (attempt: 'photo_window' | 'hard_composite', settled: SettledPaintedWordCheck) => {
+        const recordWordAttempt = (attempt: 'photo_window' | 'hard_composite' | 'full_bleed_composite', settled: SettledPaintedWordCheck) => {
           const earlier = Array.isArray(wordCheckRecord?.attempts) ? wordCheckRecord.attempts as Array<Record<string, unknown>> : []
           wordCheckRecord = {
             ...(wordCheckRecord ?? { expected_lines: expectedLines, wordless: expectedLines.length === 0 }),
@@ -2364,7 +2393,7 @@ export async function renderAiReferenceCarouselForRun(params: {
           const attempts: Array<Record<string, unknown>> = []
           const firstCheck = await checkWindowOf(normalized, windowPlan.window, result.model)
           attempts.push(photoWindowAttemptRecord(firstCheck, 'first'))
-          let outcome: 'window' | 'window_height_repainted' | 'window_repainted' | 'hard_composite'
+          let outcome: 'window' | 'window_height_repainted' | 'window_repainted' | 'hard_composite' | 'full_bleed_composite'
           /** ENG-891 — the shipped window, when it stops well short of the spot it was asked for. */
           let windowShort: Record<string, unknown> | null = null
           if (firstCheck.gate.usable) {
@@ -2427,98 +2456,139 @@ export async function renderAiReferenceCarouselForRun(params: {
               windowShort = { measured_px: kept.reach.measuredPx, target_px: kept.reach.targetPx, coverage: kept.reach.coverage, short_edge: kept.reach.edge }
             }
           } else {
-            let repaint: { result: GraphicImageResult; normalized: NormalizedPaintedSlide; check: PhotoWindowCheck; words: SettledPaintedWordCheck | null } | null = null
-            const repaintLeftMs = slideLeftMs()
-            // As ENG-889's copy repaint: the repaint leaves its own word check's floor (review, 1 Oct).
-            if (repaintLeftMs < FALLBACK_RUNG_RESERVE_MS + WORD_CHECK_MIN_TIMEOUT_MS) {
-              attempts.push({ attempt: 'repaint', skipped: 'no_time_left', left_ms: repaintLeftMs })
-            } else {
-              const other = await preparePhotoWindow({
-                slidePosition: slide.position,
-                manifest: manifests[index],
-                plan: photoPlan!,
-                reference: photoPlan?.styleUrl ? photoReferences.get(photoPlan.styleUrl) : undefined,
-                key: otherPhotoWindowKey(windowPlan.window.key),
-                first: windowPlan.window,
-              }).catch(() => null)
-              if (other) {
-                preparedWindows.push(other)
-                try {
-                  // Pinned to the model that painted the kept paint, as the ENG-889 repaint is: no ladder.
-                  const repainted = withPaintProvenance(await paintOnce({ budgetMs: repaintLeftMs - WORD_CHECK_MIN_TIMEOUT_MS, model: result.model, fallbackModels: [], usageTag: PHOTO_WINDOW_REPAINT_USAGE_TAG, window: other }), result)
-                  const repaintNormalized = await normalizeSlide(repainted.bytes)
-                  const check = await checkWindowOf(repaintNormalized, other, repainted.model)
-                  attempts.push(photoWindowAttemptRecord(check, 'repaint'))
-                  // Its words are read before it can be kept: a window never rescues garbled words.
-                  const words = repaintNormalized.verdict?.status === 'outside_safe_area' ? null : await checkWords(repaintNormalized)
-                  if (words) recordWordAttempt('photo_window', words)
-                  repaint = { result: repainted, normalized: repaintNormalized, check, words }
-                } catch (repaintError) {
-                  attempts.push({ attempt: 'repaint', error: (repaintError instanceof Error ? repaintError.message : String(repaintError)).slice(0, 300) })
+            // ENG-984 — a full-bleed spot (the photo is the whole slide, the copy on it): the painter
+            // keeps its copy off a window that size, so the window fails and the hard composite would
+            // cover the copy. The untouched photo goes UNDER the paint's copy and logo instead, with a
+            // copy gradient where the words need one, and the words are read again. No repaint is
+            // spent on it (0 of 6 Design 12 repaints passed, 2 Oct); refused, the chain goes on as before.
+            let fullBleed: { finish: PhotoWindowFinish; words: SettledPaintedWordCheck } | null = null
+            if (isFullBleedSpot(windowPlan.spots[0].box)) {
+              const finish = await fullBleedCompositeApprovedPhoto({
+                png: normalized.png,
+                check: firstCheck,
+                photo: windowPlan.photo,
+                spots: windowPlan.spots,
+                textBoxes: normalized.wordBoxes,
+                markBoxes: [paintedMarkBoxOnSlide(manifest, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px })].filter((box): box is PixelBox => box !== null),
+                treatment,
+                ocrUnavailable: normalized.geometry.status === 'unmeasured',
+              })
+              if ('refused' in finish) {
+                attempts.push({ attempt: 'full_bleed_composite', refused: finish.refused, ...(finish.detail ?? {}) })
+              } else {
+                const pasted = await checkWords({ ...normalized, png: finish.png })
+                recordWordAttempt('full_bleed_composite', pasted)
+                if (pasted.check.status === 'mismatch' && (pasted.check.missing.length > 0 || pasted.check.misspelled.length > 0)) {
+                  attempts.push({ attempt: 'full_bleed_composite', refused: 'words_after_paste' })
+                } else if (pasted.check.status === 'unavailable') {
+                  // Review, round 1 — the photo went over the whole slide: copy OCR missed is gone, and
+                  // only this read would see it. Unread, it is not shipped.
+                  attempts.push({ attempt: 'full_bleed_composite', refused: 'words_unread' })
+                } else {
+                  fullBleed = { finish, words: pasted }
                 }
               }
             }
-            // ENG-891 — between the kept paint and the repaint: correct words first, then a usable
-            // window (review, 1 Oct). The kept paint's window already failed.
-            const current = { words: wordCheck ?? UNREAD_WORDS, windowUsable: false }
-            const repaintPreferred = repaint !== null && repaint.words !== null
-              && preferPaint({ words: repaint.words.check, windowUsable: repaint.check.gate.usable }, current)
-            if (repaint && repaintPreferred && repaint.check.gate.usable) {
-              ;({ result, normalized } = repaint)
-              painted = result
-              wordCheck = repaint.words!.check
+            if (fullBleed) {
+              // Words the photo itself carries (a sign, a shirt) are not the copy's: the paint's verdict stands.
+              if (fullBleed.words.check.status !== 'mismatch') wordCheck = fullBleed.words.check
               wordChecked = normalized
-              windowFinish = await compositeApprovedPhoto({ png: normalized.png, check: repaint.check, photo: windowPlan.photo, spots: windowPlan.spots, treatment })
-              outcome = 'window_repainted'
-              // Review, round 2 — this repaint's window can be short too: recorded, never repainted
-              // again (one repaint per slide).
-              const repaintReach = photoWindowReach(repaint.check)
-              if (repaintReach?.short) {
-                windowShort = { measured_px: repaintReach.measuredPx, target_px: repaintReach.targetPx, coverage: repaintReach.coverage, short_edge: repaintReach.edge }
-              }
+              windowFinish = fullBleed.finish
+              outcome = 'full_bleed_composite'
             } else {
-              // No paint has both: the one with the better words carries the photo, pasted in.
-              const base = repaint && repaintPreferred
-                ? repaint
-                : { result, normalized, check: firstCheck, words: null }
-              const hard = await hardCompositeApprovedPhoto({
-                png: base.normalized.png,
-                check: base.check,
-                photo: windowPlan.photo,
-                textBoxes: base.normalized.textBoxes,
-                treatment,
-                // No OCR, no word boxes: the paste could not be kept off the copy (review, 1 Oct).
-                ocrUnavailable: base.normalized.geometry.status === 'unmeasured',
-              })
-              let pastedWords: SettledPaintedWordCheck | null = null
-              if (!('refused' in hard)) {
-                // The pasted slide's words are read again: a covered, missing or garbled line refuses
-                // the paste, and the photo goes to the template (review, 1 Oct). Words the photo itself
-                // carries (a sign, a banner) are not the copy's and do not refuse it.
-                const pasted = await checkWords({ ...base.normalized, png: hard.png })
-                pastedWords = pasted
-                recordWordAttempt('hard_composite', pasted)
-                if (pasted.check.status === 'mismatch' && (pasted.check.missing.length > 0 || pasted.check.misspelled.length > 0)) {
-                  attempts.push({ attempt: 'hard_composite', refused: 'words_after_paste' })
-                  photoWindowRecord = { ...photoWindowRecord, outcome: 'template', fallback_reason: 'gate_failed', attempts, key: windowPlan.window.key }
-                  throw new PhotoPlacedInTemplate('the hard composite covered or changed the copy')
+              let repaint: { result: GraphicImageResult; normalized: NormalizedPaintedSlide; check: PhotoWindowCheck; words: SettledPaintedWordCheck | null } | null = null
+              const repaintLeftMs = slideLeftMs()
+              // As ENG-889's copy repaint: the repaint leaves its own word check's floor (review, 1 Oct).
+              if (repaintLeftMs < FALLBACK_RUNG_RESERVE_MS + WORD_CHECK_MIN_TIMEOUT_MS) {
+                attempts.push({ attempt: 'repaint', skipped: 'no_time_left', left_ms: repaintLeftMs })
+              } else {
+                const other = await preparePhotoWindow({
+                  slidePosition: slide.position,
+                  manifest: manifests[index],
+                  plan: photoPlan!,
+                  reference: photoPlan?.styleUrl ? photoReferences.get(photoPlan.styleUrl) : undefined,
+                  key: otherPhotoWindowKey(windowPlan.window.key),
+                  first: windowPlan.window,
+                }).catch(() => null)
+                if (other) {
+                  preparedWindows.push(other)
+                  try {
+                    // Pinned to the model that painted the kept paint, as the ENG-889 repaint is: no ladder.
+                    const repainted = withPaintProvenance(await paintOnce({ budgetMs: repaintLeftMs - WORD_CHECK_MIN_TIMEOUT_MS, model: result.model, fallbackModels: [], usageTag: PHOTO_WINDOW_REPAINT_USAGE_TAG, window: other }), result)
+                    const repaintNormalized = await normalizeSlide(repainted.bytes)
+                    const check = await checkWindowOf(repaintNormalized, other, repainted.model)
+                    attempts.push(photoWindowAttemptRecord(check, 'repaint'))
+                    // Its words are read before it can be kept: a window never rescues garbled words.
+                    const words = repaintNormalized.verdict?.status === 'outside_safe_area' ? null : await checkWords(repaintNormalized)
+                    if (words) recordWordAttempt('photo_window', words)
+                    repaint = { result: repainted, normalized: repaintNormalized, check, words }
+                  } catch (repaintError) {
+                    attempts.push({ attempt: 'repaint', error: (repaintError instanceof Error ? repaintError.message : String(repaintError)).slice(0, 300) })
+                  }
                 }
               }
-              if (!('refused' in hard)) {
-                ;({ result, normalized } = base)
+              // ENG-891 — between the kept paint and the repaint: correct words first, then a usable
+              // window (review, 1 Oct). The kept paint's window already failed.
+              const current = { words: wordCheck ?? UNREAD_WORDS, windowUsable: false }
+              const repaintPreferred = repaint !== null && repaint.words !== null
+                && preferPaint({ words: repaint.words.check, windowUsable: repaint.check.gate.usable }, current)
+              if (repaint && repaintPreferred && repaint.check.gate.usable) {
+                ;({ result, normalized } = repaint)
                 painted = result
-                // The shipped words: the pasted slide's, just read, unless the only complaint was the
-                // photo's own words — then the paint's own verdict stands.
-                if (pastedWords && pastedWords.check.status !== 'mismatch') wordCheck = pastedWords.check
-                else if (base.words) wordCheck = base.words.check
+                wordCheck = repaint.words!.check
                 wordChecked = normalized
-                windowFinish = hard
-                outcome = 'hard_composite'
+                windowFinish = await compositeApprovedPhoto({ png: normalized.png, check: repaint.check, photo: windowPlan.photo, spots: windowPlan.spots, treatment })
+                outcome = 'window_repainted'
+                // Review, round 2 — this repaint's window can be short too: recorded, never repainted
+                // again (one repaint per slide).
+                const repaintReach = photoWindowReach(repaint.check)
+                if (repaintReach?.short) {
+                  windowShort = { measured_px: repaintReach.measuredPx, target_px: repaintReach.targetPx, coverage: repaintReach.coverage, short_edge: repaintReach.edge }
+                }
               } else {
-                attempts.push({ attempt: 'hard_composite', refused: hard.refused })
-                // ENG-986 — a real photo is never repainted: the template places it untouched.
-                photoWindowRecord = { ...photoWindowRecord, outcome: 'template', fallback_reason: 'gate_failed', attempts, key: windowPlan.window.key }
-                throw new PhotoPlacedInTemplate(`photo window failed (${firstCheck.gate.reasons.join(', ')}); a real photo is never repainted`)
+                // No paint has both: the one with the better words carries the photo, pasted in.
+                const base = repaint && repaintPreferred
+                  ? repaint
+                  : { result, normalized, check: firstCheck, words: null }
+                const hard = await hardCompositeApprovedPhoto({
+                  png: base.normalized.png,
+                  check: base.check,
+                  photo: windowPlan.photo,
+                  textBoxes: base.normalized.textBoxes,
+                  treatment,
+                  // No OCR, no word boxes: the paste could not be kept off the copy (review, 1 Oct).
+                  ocrUnavailable: base.normalized.geometry.status === 'unmeasured',
+                })
+                let pastedWords: SettledPaintedWordCheck | null = null
+                if (!('refused' in hard)) {
+                  // The pasted slide's words are read again: a covered, missing or garbled line refuses
+                  // the paste, and the photo goes to the template (review, 1 Oct). Words the photo itself
+                  // carries (a sign, a banner) are not the copy's and do not refuse it.
+                  const pasted = await checkWords({ ...base.normalized, png: hard.png })
+                  pastedWords = pasted
+                  recordWordAttempt('hard_composite', pasted)
+                  if (pasted.check.status === 'mismatch' && (pasted.check.missing.length > 0 || pasted.check.misspelled.length > 0)) {
+                    attempts.push({ attempt: 'hard_composite', refused: 'words_after_paste' })
+                    photoWindowRecord = { ...photoWindowRecord, outcome: 'template', fallback_reason: 'gate_failed', attempts, key: windowPlan.window.key }
+                    throw new PhotoPlacedInTemplate('the hard composite covered or changed the copy')
+                  }
+                }
+                if (!('refused' in hard)) {
+                  ;({ result, normalized } = base)
+                  painted = result
+                  // The shipped words: the pasted slide's, just read, unless the only complaint was the
+                  // photo's own words — then the paint's own verdict stands.
+                  if (pastedWords && pastedWords.check.status !== 'mismatch') wordCheck = pastedWords.check
+                  else if (base.words) wordCheck = base.words.check
+                  wordChecked = normalized
+                  windowFinish = hard
+                  outcome = 'hard_composite'
+                } else {
+                  attempts.push({ attempt: 'hard_composite', refused: hard.refused })
+                  // ENG-986 — a real photo is never repainted: the template places it untouched.
+                  photoWindowRecord = { ...photoWindowRecord, outcome: 'template', fallback_reason: 'gate_failed', attempts, key: windowPlan.window.key }
+                  throw new PhotoPlacedInTemplate(`photo window failed (${firstCheck.gate.reasons.join(', ')}); a real photo is never repainted`)
+                }
               }
             }
           }

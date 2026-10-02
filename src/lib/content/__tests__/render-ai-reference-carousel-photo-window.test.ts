@@ -607,6 +607,73 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     expect(composed.slide.resolvedImageUrl).toMatch(/^data:image\/png;base64,/)
   })
 
+  describe('ENG-984 — a full-bleed photo spot (the photo is the whole slide, the copy on it)', () => {
+    const FULL_BLEED = { x: 0, y: 0, width: 1, height: 0.84 }
+    /** The painter's failure shape: no window, the copy (OCR's words, in white) on a dark panel. */
+    const copyOnPanel = async () => {
+      const boxes = (wordsInWindow().data.blocks[0].paragraphs[0].lines[0].words).map((word) => word.bbox)
+      return png(1080, 1440, (x, y) => (boxes.some((b) => x >= b.x0 + 4 && x < b.x1 - 4 && y >= b.y0 + 6 && y < b.y1 - 6) ? [250, 250, 250] : [18, 18, 22]))
+    }
+
+    it('a failed window ships the photo under the paint\'s copy, with no repaint — never the template', async () => {
+      setup({ profile: profileWithSpots([FULL_BLEED]) })
+      const paint = await copyOnPanel()
+      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+      mocks.recognize.mockResolvedValue(wordsInWindow())
+      const { slides, uploaded } = await render()
+      expect(slides[0].photo_window).toMatchObject({ outcome: 'full_bleed_composite', full_bleed: { copy_regions: 1 } })
+      expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['photo_window', 'photo_full_bleed_composite', 'photo_window_gate_failed']))
+      expect(slides[0].reason_codes).not.toContain('photo_placed_in_template')
+      expect(coverCalls().some((call) => optionsOf(call).usageTag === PHOTO_WINDOW_REPAINT_USAGE_TAG)).toBe(false)
+      // The words were read again on the composite.
+      expect((slides[0].word_check as { attempts: Array<{ attempt: string }> }).attempts.map((attempt) => attempt.attempt)).toContain('full_bleed_composite')
+      // Low on the slide, where the painter left only its panel, the photo shows.
+      expect(await pixel(uploaded(0)!, 100, 900)).not.toEqual([18, 18, 22])
+    })
+
+    it('a composite whose words fail the re-read is not shipped: the old chain (repaint, then the template) takes the slide', async () => {
+      setup({ profile: profileWithSpots([FULL_BLEED]) })
+      const paint = await copyOnPanel()
+      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+      mocks.recognize.mockResolvedValue(wordsInWindow())
+      let coverChecks = 0
+      mocks.words.mockImplementation(async (_png: Buffer, params: { expected: string[] }) => {
+        if (!params.expected.includes('Blue Line opens')) return { status: 'match', cutAtEdge: [] }
+        coverChecks += 1
+        // The paint reads right; the composite has lost a line.
+        return coverChecks === 2 ? { status: 'mismatch', misspelled: [], missing: ['Blue Line opens'], unexpectedText: [], cutAtEdge: [] } : { status: 'match', cutAtEdge: [] }
+      })
+      const { slides } = await render()
+      expect((slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts).toContainEqual({ attempt: 'full_bleed_composite', refused: 'words_after_paste' })
+      expect(slides[0].photo_window).not.toMatchObject({ outcome: 'full_bleed_composite' })
+      expect(coverCalls().some((call) => optionsOf(call).usageTag === PHOTO_WINDOW_REPAINT_USAGE_TAG)).toBe(true)
+    })
+
+    it('a composite whose words could not be re-read is not shipped (review, round 1)', async () => {
+      setup({ profile: profileWithSpots([FULL_BLEED]) })
+      const paint = await copyOnPanel()
+      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+      mocks.recognize.mockResolvedValue(wordsInWindow())
+      let coverChecks = 0
+      mocks.words.mockImplementation(async (_png: Buffer, params: { expected: string[] }) => {
+        if (!params.expected.includes('Blue Line opens')) return { status: 'match', cutAtEdge: [] }
+        coverChecks += 1
+        return coverChecks === 2 ? { status: 'unavailable', reason: 'timed out', cutAtEdge: [] } : { status: 'match', cutAtEdge: [] }
+      })
+      const { slides } = await render()
+      expect((slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts).toContainEqual({ attempt: 'full_bleed_composite', refused: 'words_unread' })
+      expect(slides[0].photo_window).not.toMatchObject({ outcome: 'full_bleed_composite' })
+    })
+
+    it('no OCR on the paint: the copy cannot be kept, so no full-bleed composite is made', async () => {
+      setup({ profile: profileWithSpots([FULL_BLEED]) })
+      mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+      mocks.recognize.mockRejectedValue(new Error('ocr down'))
+      const { slides } = await render()
+      expect((slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts).toContainEqual({ attempt: 'full_bleed_composite', refused: 'ocr_unavailable' })
+    })
+  })
+
   it('ENG-986 — no photo ask: a DESK photo no window can take is placed untouched by the template, never redrawn', async () => {
     setup({ noAsk: true })
     mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
