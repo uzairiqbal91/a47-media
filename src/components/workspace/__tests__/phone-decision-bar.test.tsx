@@ -294,7 +294,7 @@ function detail(formatCategory: string) {
  *
  * An earlier version of this table also carried a `marker` regex per row, described here as the
  * mechanism. Nothing ever read it: the discriminators are the DOM selectors in the test's if/else,
- * which are stronger anyway (`.space-y-3.lg:hidden` occurs exactly once in the panel). Documenting
+ * which are stronger anyway (`[data-testid="slide-viewer"]` occurs exactly once in the panel). Documenting
  * a guard that does not run is how a table like this gets trusted for something it does not do.
  */
 const FORMAT_BRANCHES = [
@@ -320,7 +320,7 @@ describe('the shell renders the bar for EVERY format (KTD5)', () => {
       if (name === 'video') {
         expect(container.querySelector('video'), 'video branch did not render').toBeTruthy()
       } else if (name === 'carousel') {
-        expect(container.querySelector('.space-y-3.lg\\:hidden'), 'carousel branch did not render').toBeTruthy()
+        expect(container.querySelector('[data-testid="slide-viewer"]'), 'carousel branch did not render').toBeTruthy()
       } else if (name === 'graphic') {
         expect(container.querySelector('img[src="https://example.com/g.png"]'), 'graphic branch did not render').toBeTruthy()
       } else {

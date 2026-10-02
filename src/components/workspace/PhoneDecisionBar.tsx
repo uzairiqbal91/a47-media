@@ -21,7 +21,8 @@ import { reviewAffordances } from './review-affordances'
  * pinned, one scrolled away inside the body, and the inner one 28px against the 44px floor — is
  * worse than either alone, and nothing in the markup says which is the real one.
  *
- * Desktop is untouched: it keeps `AttentionPanel`'s inline pair and the feed card's buttons.
+ * Desktop has its own: `AttentionPanel`'s inline pair on a flagged article, `PieceDecisionRow` on an
+ * open carousel (ENG-1009), and the feed card's buttons.
  *
  * ─── Why `fixed`, and not the last flex child it started as ───
  *

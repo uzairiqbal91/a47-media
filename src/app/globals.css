@@ -615,6 +615,30 @@
   }
 }
 
+/* ENG-1009 — an open carousel puts its slides beside the caption and Approve.
+   Keyed off the PIECE PANEL's width, not the viewport: on a desktop the panel shares the screen
+   with the chat column and is often ~700px wide, where a viewport `lg:` grid would squeeze the
+   caption into a sliver. Below 640px of panel the two stack. */
+.piece-review {
+  container-type: inline-size;
+  container-name: piece;
+}
+
+.piece-review-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+@container piece (min-width: 640px) {
+  .piece-review-grid {
+    display: grid;
+    grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
+    gap: 1.5rem;
+    align-items: start;
+  }
+}
+
 /* ═══ A47 New Direction (25 Sep 2026): text styles, surfaces, motion. Inert until used. ═══ */
 /* ───────────────────── Block 2 · text styles + surfaces ─────────────────────
  * Text styles are the Figma text styles 1:1 (README › Type). They are scoped `.theme-creator .type-*`

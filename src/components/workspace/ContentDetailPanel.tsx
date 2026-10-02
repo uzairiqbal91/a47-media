@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import dynamic from 'next/dynamic'
 import { AlertTriangle, ArrowLeft, CheckCircle2, ChevronDown, Download, Layers3, Loader2, Pencil, RefreshCw, Settings2, Sparkles } from 'lucide-react'
 import { ReviewChecksNotice, type LessonCheckDetail } from '@/components/workspace/ReviewChecksNotice'
@@ -8,6 +8,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { PhoneDecisionBar } from './PhoneDecisionBar'
+import { PieceDecisionRow } from './PieceDecisionRow'
 import { canShowRetract } from '@/lib/compliance/retract-eligibility'
 import { reviewAffordances } from './review-affordances'
 import { phoneExcerpt, PHONE_EXCERPT_PARAGRAPHS } from '@/lib/content/phone-excerpt'
@@ -568,6 +569,7 @@ export function ContentDetailPanel({
         {detail && !loading && (
           <DetailBody
             detail={detail}
+            workspaceId={workspaceId}
             onEditDirtyChange={setEditDirty}
             onContentUpdated={(content) => setDetail((prev) => (prev ? { ...prev, content } : prev))}
             onApproved={handleApproved}
@@ -596,6 +598,7 @@ export function ContentDetailPanel({
 
 function DetailBody({
   detail,
+  workspaceId,
   onEditDirtyChange,
   onContentUpdated,
   onApproved,
@@ -603,6 +606,7 @@ function DetailBody({
   onApproveBlockedReasonChange,
 }: {
   detail: ContentDetail
+  workspaceId: string
   onEditDirtyChange: (dirty: boolean) => void
   onContentUpdated: (content: unknown) => void
   onApproved: () => void
@@ -647,6 +651,14 @@ function DetailBody({
         // ENG-708 — a Graphic is one painted picture with no slide copy to reconstruct; the
         // Canva/PPTX export would OCR words that are not carousel copy. The server refuses too.
         exportEnabled={detail.formatName !== 'Graphic'}
+        decision={
+          <PieceDecisionRow
+            detail={detail}
+            workspaceId={workspaceId}
+            onApproved={onApproved}
+            onRequestReject={onRequestReject}
+          />
+        }
       />
       </>
     )
@@ -812,6 +824,10 @@ function ArticleBodyPicturesNote({ detail }: { detail: ContentDetail }) {
 /**
  * One slide at a time, with an explicit position (ENG-439 U10, R17).
  *
+ * ENG-1009 — the review view on EVERY screen size, not only a phone. A desktop used to see the
+ * Canva grid first and the slides inside a closed panel; it now gets this viewer beside the caption
+ * and Approve, plus a thumbnail row. The full-size editing stack moved into "Edit slides one by one".
+ *
  * ─── Why a count and not just dots ───
  *
  * Consumer apps show plain dots because missing a slide does not matter there. Here it does: a
@@ -828,17 +844,20 @@ function ArticleBodyPicturesNote({ detail }: { detail: ContentDetail }) {
  * reads as a broken piece rather than an unfinished one, so the viewer says when pictures are still
  * being made.
  */
-function PhoneSlideViewer({
+function SlideViewer({
   contentId,
   items,
   variantId,
   aspect = '4 / 5',
+  renderState,
 }: {
   contentId: string
   items: Array<{ image: string; headline: string }>
   variantId?: string
   /** ENG-708 — the empty frame's CSS aspect-ratio; a Graphic may be 1:1 or 9:16. */
   aspect?: string
+  /** ENG-475 — an empty frame says whether its picture is coming, failed, or simply absent. */
+  renderState: FeedRenderStatus['state']
 }) {
   const [index, setIndex] = useState(0)
   // The touch's IDENTIFIER, not just its x. Reading `touches[0]` by index meant a resting second
@@ -847,7 +866,7 @@ function PhoneSlideViewer({
   const touchId = useRef<number | null>(null)
 
   const total = items.length
-  const stillRendering = items.filter((it) => !it.image).length
+  const missing = items.filter((it) => !it.image).length
   const safeIndex = Math.min(index, Math.max(total - 1, 0))
   const current = items[safeIndex]
 
@@ -856,7 +875,7 @@ function PhoneSlideViewer({
   const go = (next: number) => setIndex(Math.min(Math.max(next, 0), total - 1))
 
   return (
-    <div className="space-y-3 lg:hidden">
+    <div className="space-y-3" data-testid="slide-viewer">
       <div
         onTouchStart={(e) => {
           const touch = e.changedTouches[0]
@@ -886,10 +905,66 @@ function PhoneSlideViewer({
           <img src={current.image} alt={`Slide ${safeIndex + 1}`} className="w-full rounded-xl border border-black/10" />
         ) : (
           <div style={{ aspectRatio: aspect }} className="flex w-full items-center justify-center rounded-xl border border-black/10 bg-muted text-xs text-muted-foreground">
-            Slide {safeIndex + 1} — no image yet
+            {renderState === 'rendering'
+              ? `Slide ${safeIndex + 1} — still being drawn`
+              : renderState === 'failed'
+                ? `Slide ${safeIndex + 1} — not drawn`
+                : `Slide ${safeIndex + 1} — no image yet`}
           </div>
         )}
       </div>
+
+      {total > 1 && (
+        <div className="flex items-center justify-center gap-4">
+          <button
+            type="button"
+            onClick={() => go(safeIndex - 1)}
+            disabled={safeIndex === 0}
+            aria-label="Previous slide"
+            className="flex h-11 w-11 items-center justify-center rounded-full border border-black/15 disabled:opacity-40 lg:h-9 lg:w-9"
+          >
+            &lsaquo;
+          </button>
+          <span className="min-w-[4.5rem] text-center text-[12px] font-semibold tabular-nums">
+            {safeIndex + 1} of {total}
+          </span>
+          <button
+            type="button"
+            onClick={() => go(safeIndex + 1)}
+            disabled={safeIndex === total - 1}
+            aria-label="Next slide"
+            className="flex h-11 w-11 items-center justify-center rounded-full border border-black/15 disabled:opacity-40 lg:h-9 lg:w-9"
+          >
+            &rsaquo;
+          </button>
+        </div>
+      )}
+
+      {/* ENG-1009 — on a desktop every slide is one click away, so a reviewer sees the whole deck at
+          a glance instead of scrolling a full-size stack. A phone swipes instead. */}
+      {total > 1 && (
+        <div className="hidden flex-wrap justify-center gap-1.5 lg:flex">
+          {items.map((it, i) => (
+            <button
+              key={i}
+              type="button"
+              onClick={() => go(i)}
+              aria-label={`Show slide ${i + 1}`}
+              aria-current={i === safeIndex ? 'true' : undefined}
+              style={{ aspectRatio: aspect }}
+              className={cn(
+                'h-14 overflow-hidden rounded-md border bg-muted',
+                i === safeIndex ? 'border-primary ring-1 ring-primary' : 'border-black/10 opacity-70 hover:opacity-100',
+              )}
+            >
+              {it.image && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={it.image} alt="" aria-hidden className="h-full w-full object-cover" />
+              )}
+            </button>
+          ))}
+        </div>
+      )}
 
       {current?.image && (
         <div className="flex justify-center">
@@ -904,35 +979,10 @@ function PhoneSlideViewer({
         </div>
       )}
 
-      {total > 1 && (
-        <div className="flex items-center justify-center gap-4">
-          <button
-            type="button"
-            onClick={() => go(safeIndex - 1)}
-            disabled={safeIndex === 0}
-            aria-label="Previous slide"
-            className="flex h-11 w-11 items-center justify-center rounded-full border border-black/15 disabled:opacity-40"
-          >
-            &lsaquo;
-          </button>
-          <span className="min-w-[4.5rem] text-center text-[12px] font-semibold tabular-nums">
-            {safeIndex + 1} of {total}
-          </span>
-          <button
-            type="button"
-            onClick={() => go(safeIndex + 1)}
-            disabled={safeIndex === total - 1}
-            aria-label="Next slide"
-            className="flex h-11 w-11 items-center justify-center rounded-full border border-black/15 disabled:opacity-40"
-          >
-            &rsaquo;
-          </button>
-        </div>
-      )}
-
-      {stillRendering > 0 && (
+      {/* A failed render is said by the banner above; "still being made" would be false there. */}
+      {missing > 0 && renderState !== 'failed' && (
         <p className="text-center text-[11.5px] text-muted-foreground">
-          {stillRendering} of {total} pictures are still being made.
+          {missing} of {total} pictures are still being made.
         </p>
       )}
     </div>
@@ -1144,6 +1194,7 @@ function CarouselDetail({
   seedreamImageEdits,
   renderRun,
   exportEnabled = true,
+  decision,
 }: {
   contentId: string
   slides: DetailSlide[]
@@ -1162,6 +1213,8 @@ function CarouselDetail({
   renderRun: FeedRenderRunFacts | null
   /** ENG-708 — false for a Graphic: no editable Canva/PPTX export of a single painted picture. */
   exportEnabled?: boolean
+  /** ENG-1009 — the desktop Approve/Reject, shown beside the slides and caption. */
+  decision?: ReactNode
 }) {
   // The selected variant is what the piece actually is. Slide copy / generated_image_urls
   // can still describe a later unselected HTML attempt (compacted leftover, empty slot 0).
@@ -1541,6 +1594,10 @@ function CarouselDetail({
     fallbackUrls.length,
   )
 
+  // Read once per opened piece: a later poll that changes the state must not fold the panel shut
+  // under someone working in it.
+  const [toolsOpenOnArrival] = useState(() => renderState.state === 'failed')
+
   return (
     <div className="mx-auto max-w-[1080px] space-y-6">
       {/*
@@ -1578,165 +1635,91 @@ function CarouselDetail({
                 The images were not rendered
               </p>
               <p className="text-[11px] text-destructive/80">
-                The copy below is saved and safe to edit. Use Render to draw the slides again.
+                The copy below is saved and safe to edit. Press Render under “Re-render and Canva export” below to draw the slides again.
               </p>
             </div>
           )
         }
         return null
       })()}
-      <div className="overflow-hidden rounded-xl border border-black/10 bg-background shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-3 p-4">
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-              <Sparkles aria-hidden className="h-4 w-4" />
-            </div>
-            <div className="min-w-0">
-              <p className="text-[14px] font-semibold">Render slides</p>
-              <p className="truncate text-[12px] text-muted-foreground">
-                {`AI whole-slide · ${carouselAiImageModelLabel(imageModel)}`}
-              </p>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" className="h-9 px-4" disabled={renderingAll} onClick={renderAll}>
-              {renderingAll ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 h-3.5 w-3.5" />}
-              Render
-            </Button>
-            <ContentImageDownloadButton
-              endpoint={carouselZipEndpoint(contentId, selectedDownloadVariantId)}
-              label="Download all as ZIP"
-              ariaLabel="Download all carousel images as ZIP"
-              className="h-9 px-4 text-[12px]"
-              disabled={renderingAll || renderState.state === 'rendering' || items.length === 0 || items.some((item) => !item.image)}
-            />
-          </div>
+      {/*
+        ENG-1009 — what a reviewer opened this piece for comes first: the slides, the caption and
+        the decision, side by side when the panel is wide enough (see `.piece-review` in globals.css)
+        and stacked otherwise. The tools for changing the
+        piece (per-slide edits, re-rendering, Canva export) sit below, collapsed but one click away.
+      */}
+      <div className="piece-review">
+      <div className="piece-review-grid">
+        {/* Capped so a stacked layout (a narrow panel) still leaves the caption and Approve in view. */}
+        <div className="mx-auto w-full max-w-[360px]">
+          <SlideViewer
+            contentId={contentId}
+            items={items}
+            variantId={selectedDownloadVariantId}
+            aspect={canvasAspect}
+            renderState={renderState.state}
+          />
         </div>
-        <details className="group border-t border-black/5">
-          <summary className="flex cursor-pointer select-none list-none items-center gap-1.5 bg-muted/30 px-4 py-2.5 text-[12px] text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
-            <Settings2 aria-hidden className="h-3.5 w-3.5" />
-            <span>Advanced options</span>
-            <ChevronDown aria-hidden className="ml-auto h-3.5 w-3.5 transition-transform group-open:rotate-180" />
-          </summary>
-          <div className="space-y-3 border-t border-black/5 p-4">
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <label className="space-y-1">
-              <span className="block text-[11px] font-medium text-muted-foreground">References</span>
-              <select
-                aria-label="Carousel reference guidance"
-                value={referenceMode}
-                onChange={(event) => setReferenceMode(event.target.value as CarouselAiReferenceMode)}
-                disabled={renderingAll}
-                className="h-9 w-full rounded-md border border-black/10 bg-background px-2 text-[12px]"
-              >
-                <option value="raw">Raw references — no layout scan</option>
-                <option value="structured">Structured — use detected layout</option>
-              </select>
-            </label>
-            {referenceMode === 'structured' && (
-              <label className="space-y-1">
-                <span className="block text-[11px] font-medium text-muted-foreground">Typography</span>
-                <select
-                  aria-label="Carousel typography source"
-                  value={typographyMode}
-                  onChange={(event) => setTypographyMode(event.target.value as CarouselTypographyMode)}
-                  disabled={renderingAll}
-                  className="h-9 w-full rounded-md border border-black/10 bg-background px-2 text-[12px]"
-                >
-                  <option value="adapt_brand_to_reference">Adapt brand fonts to reference</option>
-                  <option value="force_brand">Use brand fonts</option>
-                  <option value="match_reference">Match reference typography</option>
-                </select>
-              </label>
-            )}
-            <label className="space-y-1">
-              <span className="block text-[11px] font-medium text-muted-foreground">Image model</span>
-              <select
-                aria-label="Carousel image model"
-                value={imageModel}
-                onChange={(event) => setImageModel(event.target.value as CarouselAiImageModel)}
-                disabled={renderingAll}
-                className="h-9 w-full rounded-md border border-black/10 bg-background px-2 text-[12px]"
-              >
-                {CAROUSEL_AI_IMAGE_MODEL_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>{option.label}</option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <div className="space-y-0.5 text-[11px] text-muted-foreground">
-            <p>{referenceMode === 'raw'
-                ? 'Raw mode uses the selected image as visual evidence and does not require its Gemini/OCR layout scan.'
-                : `${carouselTypographyModeLabel(typographyMode)} · the resolved choice is stored with this attempt.`}</p>
-            <p>{carouselAiAvailabilityFallbackNote(imageModel)}</p>
-          </div>
-          </div>
-        </details>
+        <div className="space-y-4">
+          {decision}
+          {(caption || photoCredits.length > 0) && (
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Caption</p>
+              <div className="rounded-xl bg-muted/40 p-4 text-[13px] text-foreground whitespace-pre-wrap">
+                {caption}
+                {/* ENG-845 — a web-found photo is credited in the caption, not on the slide. Shown here
+                    so the approver sees the line before the post goes out. */}
+                {photoCredits.length > 0 && (
+                  <span className="block mt-3 text-muted-foreground" data-testid="caption-photo-credits">
+                    {photoCredits.join('\n')}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+          {ownCopyFigures.length > 0 && (
+            <p className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-[12px] font-medium text-amber-950">
+              These figures are the operator&apos;s own, from their copy, and no source backs them: {nameClaims(ownCopyFigures, 12)}.
+              Check them before approving.
+            </p>
+          )}
+          {ownCopyOffSlideClaims.length > 0 && (
+            <p className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-[12px] font-medium text-amber-950">
+              The operator&apos;s draft says {nameClaims(ownCopyOffSlideClaims, 12)}, which no source backs. The slides reworded or dropped
+              {ownCopyOffSlideClaims.length === 1 ? ' it' : ' them'}; check before approving.
+            </p>
+          )}
+          {/* ENG-1000 — the Sources block (where each fact and each photo came from) goes here,
+              under the caption, so it is read before deciding. */}
+        </div>
       </div>
-      {latestVariants.length > 0 && (
-        <CarouselVariantComparison
-          contentId={contentId}
-          variants={latestVariants}
-          seedream={seedream}
-          selectingVariant={selectingVariant}
-          onSelect={selectVariant}
-          exportingVariant={exportingVariant}
-          preparingVariant={preparingVariant}
-          partialExportVariants={partialExportVariants}
-          exportReasonCodes={exportReasonCodes}
-          exportSlideIssues={exportSlideIssues}
-          exportClassifications={exportClassifications}
-          exportPreparations={exportPreparations}
-          exportFontReports={exportFontReports}
-          onExport={downloadCanvaPptx}
-          onPrepareExport={prepareCanvaPptx}
-          exportEnabled={exportEnabled}
-        />
-      )}
-      {/* Checks, the full-size slide stack, and per-slide edits stay one click away so the
-          Canva grid above is the one place to work from. */}
-      <details className="group overflow-hidden rounded-xl border border-black/10 bg-background shadow-sm">
-        <summary className="flex cursor-pointer select-none list-none items-center gap-1.5 px-4 py-3 text-[12px] font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
-          <Layers3 aria-hidden className="h-3.5 w-3.5" />
-          <span>Slide details, checks and edits</span>
-          <ChevronDown aria-hidden className="ml-auto h-3.5 w-3.5 transition-transform group-open:rotate-180" />
-        </summary>
-        <div className="space-y-4 border-t border-black/5 p-4">
+      </div>
       {styleContract && (
         <CarouselStyleContractNotice contract={styleContract} />
       )}
-      {ownCopyFigures.length > 0 && (
-        <p className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-[12px] font-medium text-amber-950">
-          These figures are the operator&apos;s own, from their copy, and no source backs them: {nameClaims(ownCopyFigures, 12)}.
-          Check them before approving.
-        </p>
-      )}
-      {ownCopyOffSlideClaims.length > 0 && (
-        <p className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-[12px] font-medium text-amber-950">
-          The operator&apos;s draft says {nameClaims(ownCopyOffSlideClaims, 12)}, which no source backs. The slides reworded or dropped
-          {ownCopyOffSlideClaims.length === 1 ? ' it' : ' them'}; check before approving.
-        </p>
-      )}
       <CarouselQaDetails qa={qa} slides={slides} retryingSlide={retryingSlide} onRetrySlide={retrySlide} />
-      <div className="mx-auto max-w-[520px] space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-              Selected output · {selectedMethod === 'ai_reference' ? 'AI + references' : 'Layered'}
-            </p>
-            {(items.length > 1 || items.some((item) => !item.image)) && (
-              <p className="text-[10px] text-muted-foreground">
-                {items.filter((item) => item.image).length} of {items.length} slides ready
+      {/* Desktop only: on a phone the per-slide edit controls sit on the attempt card under
+          "Re-render and Canva export". */}
+      <details className="group hidden overflow-hidden rounded-xl border border-black/10 bg-background shadow-sm lg:block">
+        <summary className="flex cursor-pointer select-none list-none items-center gap-1.5 px-4 py-3 text-[12px] font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+          <Pencil aria-hidden className="h-3.5 w-3.5" />
+          <span>Edit slides one by one</span>
+          <ChevronDown aria-hidden className="ml-auto h-3.5 w-3.5 transition-transform group-open:rotate-180" />
+        </summary>
+        <div className="mx-auto max-w-[520px] space-y-6 border-t border-black/5 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                Selected output · {selectedMethod === 'ai_reference' ? 'AI + references' : 'Layered'}
               </p>
-            )}
+              {(items.length > 1 || items.some((item) => !item.image)) && (
+                <p className="text-[10px] text-muted-foreground">
+                  {items.filter((item) => item.image).length} of {items.length} slides ready
+                </p>
+              )}
+            </div>
           </div>
-        </div>
-        {/* ENG-439 U10 (R17) — a phone judges the carousel; a desktop edits it. The stack below
-            carries per-slide Regenerate and feedback controls, which are editing surfaces, so the
-            phone gets a viewer rather than a squeezed copy of them. */}
-        <PhoneSlideViewer contentId={contentId} items={items} variantId={selectedDownloadVariantId} aspect={canvasAspect} />
-
-        <div className="hidden lg:block space-y-6">
+        <div className="space-y-6">
         {items.map((it, i) => (
           <div key={i} data-carousel-slide={i + 1} className="space-y-2">
           <div className="relative">
@@ -1838,21 +1821,129 @@ function CarouselDetail({
           )}
           </div>
         ))}
-        </div>
-
-        {(caption || photoCredits.length > 0) && (
-          <div className="rounded-xl bg-muted/40 p-4 text-[13px] text-foreground whitespace-pre-wrap">
-            {caption}
-            {/* ENG-845 — a web-found photo is credited in the caption, not on the slide. Shown here
-                so the approver sees the line before the post goes out. */}
-            {photoCredits.length > 0 && (
-              <span className="block mt-3 text-muted-foreground" data-testid="caption-photo-credits">
-                {photoCredits.join('\n')}
-              </span>
-            )}
           </div>
+        </div>
+      </details>
+      {/* ENG-1009 — the render strip and the Canva tools, collapsed. Opens by itself when the
+          render failed, because Render is then the next thing to press. */}
+      <details
+        className="group overflow-hidden rounded-xl border border-black/10 bg-background shadow-sm"
+        open={toolsOpenOnArrival || undefined}
+      >
+        <summary className="flex cursor-pointer select-none list-none items-center gap-1.5 px-4 py-3 text-[12px] font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+          <Layers3 aria-hidden className="h-3.5 w-3.5" />
+          <span>Re-render and Canva export</span>
+          <ChevronDown aria-hidden className="ml-auto h-3.5 w-3.5 transition-transform group-open:rotate-180" />
+        </summary>
+        <div className="space-y-4 border-t border-black/5 p-4">
+        <div className="overflow-hidden rounded-xl border border-black/10 bg-background shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3 p-4">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                <Sparkles aria-hidden className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-[14px] font-semibold">Render slides</p>
+                <p className="truncate text-[12px] text-muted-foreground">
+                  {`AI whole-slide · ${carouselAiImageModelLabel(imageModel)}`}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" className="h-9 px-4" disabled={renderingAll} onClick={renderAll}>
+                {renderingAll ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 h-3.5 w-3.5" />}
+                Render
+              </Button>
+              <ContentImageDownloadButton
+                endpoint={carouselZipEndpoint(contentId, selectedDownloadVariantId)}
+                label="Download all as ZIP"
+                ariaLabel="Download all carousel images as ZIP"
+                className="h-9 px-4 text-[12px]"
+                disabled={renderingAll || renderState.state === 'rendering' || items.length === 0 || items.some((item) => !item.image)}
+              />
+            </div>
+          </div>
+          <details className="group border-t border-black/5">
+            <summary className="flex cursor-pointer select-none list-none items-center gap-1.5 bg-muted/30 px-4 py-2.5 text-[12px] text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+              <Settings2 aria-hidden className="h-3.5 w-3.5" />
+              <span>Advanced options</span>
+              <ChevronDown aria-hidden className="ml-auto h-3.5 w-3.5 transition-transform group-open:rotate-180" />
+            </summary>
+            <div className="space-y-3 border-t border-black/5 p-4">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <label className="space-y-1">
+                <span className="block text-[11px] font-medium text-muted-foreground">References</span>
+                <select
+                  aria-label="Carousel reference guidance"
+                  value={referenceMode}
+                  onChange={(event) => setReferenceMode(event.target.value as CarouselAiReferenceMode)}
+                  disabled={renderingAll}
+                  className="h-9 w-full rounded-md border border-black/10 bg-background px-2 text-[12px]"
+                >
+                  <option value="raw">Raw references — no layout scan</option>
+                  <option value="structured">Structured — use detected layout</option>
+                </select>
+              </label>
+              {referenceMode === 'structured' && (
+                <label className="space-y-1">
+                  <span className="block text-[11px] font-medium text-muted-foreground">Typography</span>
+                  <select
+                    aria-label="Carousel typography source"
+                    value={typographyMode}
+                    onChange={(event) => setTypographyMode(event.target.value as CarouselTypographyMode)}
+                    disabled={renderingAll}
+                    className="h-9 w-full rounded-md border border-black/10 bg-background px-2 text-[12px]"
+                  >
+                    <option value="adapt_brand_to_reference">Adapt brand fonts to reference</option>
+                    <option value="force_brand">Use brand fonts</option>
+                    <option value="match_reference">Match reference typography</option>
+                  </select>
+                </label>
+              )}
+              <label className="space-y-1">
+                <span className="block text-[11px] font-medium text-muted-foreground">Image model</span>
+                <select
+                  aria-label="Carousel image model"
+                  value={imageModel}
+                  onChange={(event) => setImageModel(event.target.value as CarouselAiImageModel)}
+                  disabled={renderingAll}
+                  className="h-9 w-full rounded-md border border-black/10 bg-background px-2 text-[12px]"
+                >
+                  {CAROUSEL_AI_IMAGE_MODEL_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="space-y-0.5 text-[11px] text-muted-foreground">
+              <p>{referenceMode === 'raw'
+                  ? 'Raw mode uses the selected image as visual evidence and does not require its Gemini/OCR layout scan.'
+                  : `${carouselTypographyModeLabel(typographyMode)} · the resolved choice is stored with this attempt.`}</p>
+              <p>{carouselAiAvailabilityFallbackNote(imageModel)}</p>
+            </div>
+            </div>
+          </details>
+        </div>
+        {latestVariants.length > 0 && (
+          <CarouselVariantComparison
+            contentId={contentId}
+            variants={latestVariants}
+            seedream={seedream}
+            selectingVariant={selectingVariant}
+            onSelect={selectVariant}
+            exportingVariant={exportingVariant}
+            preparingVariant={preparingVariant}
+            partialExportVariants={partialExportVariants}
+            exportReasonCodes={exportReasonCodes}
+            exportSlideIssues={exportSlideIssues}
+            exportClassifications={exportClassifications}
+            exportPreparations={exportPreparations}
+            exportFontReports={exportFontReports}
+            onExport={downloadCanvaPptx}
+            onPrepareExport={prepareCanvaPptx}
+            exportEnabled={exportEnabled}
+          />
         )}
-      </div>
         </div>
       </details>
       {seedream.dialog}
@@ -2555,7 +2646,7 @@ function CarouselVariantComparison({
                   />
                 ))}
                 <span className="ml-2 text-[12px] text-muted-foreground">
-                  {variant.imageUrls.filter(Boolean).length} slides · open “Slide details, checks and edits” below for the full preview
+                  {variant.imageUrls.filter(Boolean).length} slides · full size and editable under “Edit slides one by one” below
                 </span>
               </div>
             )}

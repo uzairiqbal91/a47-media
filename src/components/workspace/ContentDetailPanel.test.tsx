@@ -39,9 +39,13 @@ function detailResponse(content: unknown) {
  * are about the selected variant's gallery not being DUPLICATED by the comparison view — a desktop
  * concern — so they count the desktop copies and ignore the phone one.
  */
+/**
+ * The full-size desktop gallery's copy of a slide. Excludes the phone-only attempt list and the
+ * review viewer at the top (ENG-1009), which shows one slide at a time on every screen size.
+ */
 function desktopSlideImages(alt: string): HTMLImageElement[] {
   return Array.from(document.querySelectorAll<HTMLImageElement>(`img[alt="${alt}"]`)).filter(
-    (img) => !img.closest('.lg\\:hidden'),
+    (img) => !img.closest('.lg\\:hidden') && !img.closest('[data-testid="slide-viewer"]'),
   )
 }
 
@@ -574,7 +578,11 @@ describe('ContentDetailPanel carousel review', () => {
     }) as unknown as typeof fetch
 
     render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
-    fireEvent.click((await screen.findAllByRole('button', { name: 'Edited · slide 1' }))[0])
+    // The attempt card's control (ENG-1009 moved the desktop gallery above the attempt cards, so
+    // the first match in document order is no longer this one).
+    await screen.findByText('AI + selected references')
+    const attemptCard = screen.getByText('AI + selected references').closest('section') as HTMLElement
+    fireEvent.click(within(attemptCard).getByRole('button', { name: 'Edited · slide 1' }))
     expect(await screen.findByRole('dialog', { name: 'Edit slide 1' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Use edited carousel' })).toBeInTheDocument()
 
