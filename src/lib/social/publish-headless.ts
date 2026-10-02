@@ -115,6 +115,7 @@ import { checkClaims } from '@/lib/content/claim-check'
 import { resolveArticleBody } from '@/lib/content/article-body'
 import { GRAPHIC_SPEC_NAME } from '@/lib/content/format-intent'
 import { inventedNumbersSentence, numberCheckHold } from '@/lib/content/source-numbers'
+import { loadBrandClaimsForOutput } from '@/lib/content/brand-claim-gate'
 import { HELD_REASONS, type PublishReviewHold } from '@/lib/editorial/types'
 
 export const PLATFORM_NAMES: Record<string, string> = {
@@ -749,6 +750,8 @@ export async function preparePublish(
       sources: output.sources,
       contentClass: output.content_class,
       outputId: contentOutputId,
+      // ENG-980 — the brand's own claims, from the server-owned grounding row: masked, not judged.
+      brandClaims: await loadBrandClaimsForOutput(service, contentOutputId),
     })
     if (!claim.ok) {
       const base = claim.reason ?? 'the piece failed the publish-time claim check'

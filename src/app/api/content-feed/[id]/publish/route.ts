@@ -4,6 +4,7 @@ import { resolveWorkspaceActor, requireOnboarded } from '@/lib/workspace/resolve
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
+import { loadBrandClaimsForOutput } from '@/lib/content/brand-claim-gate'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { recordPublishRefusal } from '@/lib/content/publish-refusals'
 import { checkClaims } from '@/lib/content/claim-check'
@@ -202,6 +203,8 @@ export async function executeContentFeedDryRun(
       contentClass: co.content_class,
       // Log key only (never persisted, never sent to the judge) — makes a block diagnosable.
       outputId: co.id,
+      // ENG-980 — the brand's own claims, from the server-owned grounding row: masked, not judged.
+      brandClaims: await loadBrandClaimsForOutput(service, co.id),
     })
     if (!claim.ok) {
       // ENG-171 U7 — a COMPLETED adverse verdict becomes an operator confirmation; a judge FAILURE

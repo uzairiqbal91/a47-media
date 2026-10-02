@@ -795,3 +795,34 @@ describe('ENG-276 — source_class on the judge\'s outlet line', () => {
     expect(set.text).toContain('[2] Outlet: prnewswire.com (press release)')
   })
 })
+
+describe('ENG-980 — the brand\'s own claims are masked; every other sentence is still judged', () => {
+  const COFFEE = 'We make the best coffee in Dubai.'
+
+  it('KEY REGRESSION: a brand claim plus a FALSE news fact is still blocked, and the judge never sees the claim', async () => {
+    judgeMock.mockResolvedValue(UNSUPPORTED)
+    const r = await checkClaims({
+      body: `${COFFEE} Last week the UAE banned all coffee imports from Brazil.`,
+      sources: NYPOST_SOURCES,
+      contentClass: 'own_copy',
+      brandClaims: [COFFEE],
+    })
+    expect(r.ok).toBe(false)
+    const judged = JSON.stringify(judgeMock.mock.calls[0])
+    expect(judged).toContain('the UAE banned all coffee imports')
+    expect(judged).not.toContain('best coffee in Dubai')
+  })
+
+  it('a body that is only the brand\'s own claim has nothing left to judge', async () => {
+    const r = await checkClaims({ body: COFFEE, sources: NYPOST_SOURCES, contentClass: 'own_copy', brandClaims: [COFFEE] })
+    expect(r.ok).toBe(true)
+    expect(judgeMock).not.toHaveBeenCalled()
+  })
+
+  it('no labels (any other piece): the whole body is judged as before', async () => {
+    judgeMock.mockResolvedValue(UNSUPPORTED)
+    const r = await checkClaims({ body: COFFEE, sources: NYPOST_SOURCES, contentClass: 'factual' })
+    expect(r.ok).toBe(false)
+    expect(JSON.stringify(judgeMock.mock.calls[0])).toContain('best coffee in Dubai')
+  })
+})

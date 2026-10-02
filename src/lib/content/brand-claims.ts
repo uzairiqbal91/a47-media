@@ -322,3 +322,20 @@ export function readCheckedBrandSentences(raw: unknown): CheckedBrandSentence[] 
   }
   return checked
 }
+
+/**
+ * ENG-980 (PR 2) — the publish-time claim check judges every sentence EXCEPT the brand's own claims:
+ * a sentence of the shipping body is taken out only when it IS one of them (its words, run for run).
+ */
+/** The body with each sentence that is one of the brand's own claims taken out, and how many were. */
+export function maskBrandClaims(body: string, claims: readonly string[]): { body: string; masked: number } {
+  if (claims.length === 0 || !body.trim()) return { body, masked: 0 }
+  // Review round 1 (PR 2) — EXACTLY one of the claims (its words, punctuation and spacing aside), never
+  // a near match: a claim with a news fact tacked on, or a figure changed, is judged.
+  const exact = new Set(claims.map((claim) => passageWords(claim).join(' ')).filter(Boolean))
+  const sentences = brandSentences(body)
+  const kept = sentences.filter((sentence) => !exact.has(passageWords(sentence).join(' ')))
+  const masked = sentences.length - kept.length
+  // Rebuilt from the sentences kept, never cut by text search (which could cut an earlier sentence).
+  return { body: masked > 0 ? kept.join('\n') : body, masked }
+}

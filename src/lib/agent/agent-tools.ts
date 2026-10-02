@@ -115,6 +115,7 @@ import {
   persistOwnCopyArticle,
 } from './own-copy-grounding'
 import { brandClaimResultFields, ownCopyResultFields, ownCopyUnsupportedClaims, readOwnCopyArticle } from '@/lib/content/own-copy'
+import { loadBrandClaimsForOutput } from '@/lib/content/brand-claim-gate'
 import { applyNoPhotoSlidesChoice, checkNoPhotoSlidesChoice, claimNoPhotoSlidesChoice, markNoPhotoClaimSubmitted, markNoPhotoClaimSubmitting } from '@/lib/content/resolve-no-photo-slides'
 import { applyCarouselSlideChange, carouselSlideChangeRequest, carouselSlideChangeResultData, prepareCarouselSlideChange } from '@/lib/content/change-carousel-slides'
 import { noPhotoSlidesResultFields } from '@/lib/content/carousel-no-photo-slides'
@@ -2957,6 +2958,8 @@ async function executePublishContent(
       contentClass: contentOutput.content_class,
       // Log key only (never persisted, never sent to the judge) — makes a block diagnosable.
       outputId: contentOutputId,
+      // ENG-980 — the brand's own claims, from the server-owned grounding row: masked, not judged.
+      brandClaims: await loadBrandClaimsForOutput(serviceClient, contentOutputId),
     })
     if (!claim.ok) {
       // No override branch here BY DESIGN (see the top-of-function refusal). The verdict comes back

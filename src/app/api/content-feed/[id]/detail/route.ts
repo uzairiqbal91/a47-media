@@ -26,6 +26,7 @@ import { isMissingWritingRuleColumn, type WritingRuleCheck } from '@/lib/content
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { webPhotoCreditLines } from '@/lib/content/photo-credits'
 import { reviewSources, slidePhotoReasons } from '@/lib/content/piece-review-sources'
+import { reviewBrandClaims } from '@/lib/content/brand-claims-review'
 import type { ArticleRequirementsCheckRecord } from '@/lib/content/article-requirements'
 import {
   describeArticleLengthViolation,
@@ -106,7 +107,7 @@ const detailSelect = (columns: { requirements: boolean; writingRule: boolean; le
     ...(columns.requirements ? ['article_requirements_status, article_requirements_check'] : []),
     ...(columns.writingRule ? ['writing_rule_status, writing_rule_check'] : []),
     ...(columns.lessonCheck ? ['lesson_check'] : []),
-    'runs!inner ( publisher_id, metadata, conversation_id, created_at, format_specs!runs_format_spec_id_fkey ( spec_name, format ), news ( title, summary ) )',
+    'runs!inner ( publisher_id, metadata, conversation_id, created_at, format_specs!runs_format_spec_id_fkey ( spec_name, format ), news ( title, summary, source_type, client_workspace_id, article_detail_json ) )',
   ].join(',\n      ')
 
 /**
@@ -211,7 +212,7 @@ export async function GET(
     | { spec_name?: string; format?: string }
     | undefined
   const news = (Array.isArray(run?.news) ? run?.news[0] : run?.news) as
-    | { title?: string; summary?: string }
+    | { title?: string; summary?: string; source_type?: string | null; client_workspace_id?: string | null; article_detail_json?: unknown }
     | undefined
 
   const outputDetails: ContentOutputDetails = {
@@ -456,6 +457,9 @@ export async function GET(
       row.carousel_copy,
       renderVariants.find((variant) => variant.isSelected),
     ),
+    // ENG-980 — the brand's own claims and the lines about the brand that stay checked, from the
+    // server-owned grounding row of THIS workspace (never the browser-editable copy). Team only.
+    brandClaims: news && row.client_workspace_id && news.client_workspace_id === row.client_workspace_id ? reviewBrandClaims(news) : null,
     generatedImageUrls: (row.generated_image_urls as string[] | null) ?? [],
     renderVariants,
     seedreamImageEdits: seedreamImageEdits ?? [],

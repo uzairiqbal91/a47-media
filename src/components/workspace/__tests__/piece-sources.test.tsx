@@ -109,3 +109,33 @@ describe('the Sources block on a carousel', () => {
     expect(screen.queryByText('This piece cites no sources.')).toBeNull()
   })
 })
+
+describe('ENG-980 — the Brand claims box, next to Sources (team only)', () => {
+  const brandClaims = {
+    labelled: [
+      { text: 'We make the best coffee in Dubai.', label: 'Opinion', origin: 'operator' },
+      { text: 'Our app cuts reporting time in half.', label: 'Brand claim', origin: 'brand_kit' },
+    ],
+    checked: [{ text: 'Our coffee is better than Starbucks.', why: 'It names a competitor' }],
+  }
+
+  it('labels the brand\'s own lines, names what stays checked, and says the labels are not printed', async () => {
+    mount(carousel({ brandClaims }))
+    const box = await screen.findByTestId('piece-brand-claims')
+    expect(within(box).getByText('Brand claims (3)')).toBeTruthy()
+    expect(within(box).getByText('Opinion')).toBeTruthy()
+    expect(within(box).getByText('Brand claim')).toBeTruthy()
+    expect(box.textContent).toContain("The operator's own words. Not fact-checked against the news.")
+    expect(box.textContent).toContain('From the Brand Kit list.')
+    expect(box.textContent).toContain('It names a competitor. It needs a source or your approval.')
+    expect(box.textContent).toContain('They are not printed on the post.')
+    // Beside Sources, before it.
+    expect(before(box, screen.getByTestId('piece-sources'))).toBe(true)
+  })
+
+  it('a piece with none shows no box', async () => {
+    mount(carousel({ brandClaims: null }))
+    await screen.findByTestId('piece-sources')
+    expect(screen.queryByTestId('piece-brand-claims')).toBeNull()
+  })
+})

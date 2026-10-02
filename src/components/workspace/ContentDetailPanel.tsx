@@ -10,6 +10,8 @@ import { cn } from '@/lib/utils'
 import { PhoneDecisionBar } from './PhoneDecisionBar'
 import { PieceDecisionRow } from './PieceDecisionRow'
 import { PieceSources } from './PieceSources'
+import { PieceBrandClaims } from './PieceBrandClaims'
+import type { PieceBrandClaims as PieceBrandClaimsData } from '@/lib/content/brand-claims-review'
 import { PieceChatLinks } from './PieceChatLinks'
 import type { PieceChatLinks as PieceChatLinksData } from '@/lib/content/piece-chat-link'
 import type { ReviewSource, SlidePhotoReason } from '@/lib/content/piece-review-sources'
@@ -251,6 +253,8 @@ interface ContentDetail {
   sources?: ReviewSource[]
   /** ENG-1000 — per slide: where its photo came from and why, or why it has none. */
   slidePhotos?: SlidePhotoReason[]
+  /** ENG-980 — the brand's own claims (labelled, team only) and the lines about the brand still checked. */
+  brandClaims?: PieceBrandClaimsData | null
   /** ENG-1002 — the chat that made it (none for a routine/automation piece). */
   chatLinks?: PieceChatLinksData | null
   generatedImageUrls: string[]
@@ -662,6 +666,7 @@ function DetailBody({
         photoCredits={detail.photoCredits ?? []}
         sources={detail.sources}
         slidePhotos={detail.slidePhotos}
+        brandClaims={detail.brandClaims}
         qaSnapshot={detail.carouselQa}
         styleContract={readCarouselStyleContract(detail.carouselCopy?.style_contract)}
         ownCopyOffSlideClaims={readOwnCopyClaims(detail.carouselCopy)?.offSlides ?? []}
@@ -1209,6 +1214,7 @@ function CarouselDetail({
   photoCredits = [],
   sources,
   slidePhotos,
+  brandClaims,
   qaSnapshot,
   styleContract,
   ownCopyOffSlideClaims = [],
@@ -1228,6 +1234,8 @@ function CarouselDetail({
   /** ENG-1000 — shown under the caption: the cited articles, and why each slide has its photo. */
   sources?: ReviewSource[]
   slidePhotos?: SlidePhotoReason[]
+  /** ENG-980 — shown beside Sources: what is labelled the brand's own, and what stays checked. */
+  brandClaims?: PieceBrandClaimsData | null
   qaSnapshot: CarouselQaSnapshot | CarouselQaSummary | null
   styleContract: CarouselStyleContract | null
   /** ENG-893 — unsupported claims in the operator's draft that no slide carries (reworded or dropped). */
@@ -1717,6 +1725,8 @@ function CarouselDetail({
           )}
           {/* ENG-1000 — where each fact and each photo came from, under the caption, so it is read
               before deciding. */}
+          {/* ENG-980 — the brand's own claims, near Sources: labelled for the team, never printed. */}
+          <PieceBrandClaims claims={brandClaims} />
           <PieceSources sources={sources} slidePhotos={slidePhotos} />
         </div>
       </div>
