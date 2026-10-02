@@ -160,6 +160,17 @@ export function readOperatorPhotoRefs(raw: unknown): string[] | undefined {
 }
 
 /**
+ * ENG-979 — the operator's attached logo as the intent stores it: one `{bucket}/{path}` own-storage
+ * ref, guard-checked at intake. Read-side callers re-check it against the workspace before signing
+ * (`runs.metadata` is client-writable), the same as `operatorPhotos`.
+ */
+export function readOperatorLogoRef(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const ref = raw.trim()
+  return ref.length > 0 && ref.length <= 2048 ? ref : undefined
+}
+
+/**
  * ENG-890 — the operator's draft as the intent stores it: a string, trimmed, bounded. Line breaks
  * are kept — they are the draft's structure ("Slide 1 — HOOK", one line per beat).
  */
@@ -271,6 +282,14 @@ export interface FormatIntent {
    * review (`operator_supplied_photo`). They render on the layered path.
    */
   operatorPhotos?: string[]
+  /**
+   * ENG-979 — a logo the operator attached and SAID is the logo for this piece ("use this logo on
+   * the slides"), as a `{bucket}/{path}` own-storage ref (carousel only). The render shows it
+   * wherever the deck shows a logo, in place of the brand kit's mark, and STAMPS the real file
+   * (never painted). This piece only: it is never written to the brand kit. Never a slide photo and
+   * never a style reference.
+   */
+  operatorLogo?: string
   /** ENG-708 — the requested picture shape. Graphic (`modality: 'image'`) only. */
   aspectRatio?: GraphicAspectRatio
   /** Explicit whole-slide AI provider. Omitted preserves the renderer's automatic choice. */
@@ -509,6 +528,7 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
   // ENG-856 — kept only beside a policy that places photos, the one shape the producers write.
   const noIllustrations = raw.noIllustrations === true && photoPolicyPlacesPhotos(photoPolicy)
   const operatorPhotos = readOperatorPhotoRefs(raw.operatorPhotos)
+  const operatorLogo = readOperatorLogoRef(raw.operatorLogo)
   return {
     modality: raw.modality,
     description,
@@ -526,6 +546,7 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
     ...(raw.modality === 'carousel' && photoPolicy ? { photoPolicy } : {}),
     ...(raw.modality === 'carousel' && noIllustrations ? { noIllustrations: true as const } : {}),
     ...(raw.modality === 'carousel' && operatorPhotos ? { operatorPhotos } : {}),
+    ...(raw.modality === 'carousel' && operatorLogo ? { operatorLogo } : {}),
     ...(raw.modality === 'carousel' && operatorCopy ? { operatorCopy } : {}),
     ...(raw.modality === 'image' && aspectRatio ? { aspectRatio } : {}),
     ...(seconds ? { seconds } : {}),

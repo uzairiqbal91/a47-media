@@ -142,7 +142,7 @@ import {
   TRANSIENT_ATTACHMENT_BUCKET,
   type OwnStorageReference,
 } from '@/lib/workspace/workspace-references'
-import { resolveOperatorSlidePhotos } from '@/lib/agent/operator-slide-photos'
+import { resolveOperatorLogo, resolveOperatorSlidePhotos, withoutOperatorLogo } from '@/lib/agent/operator-slide-photos'
 import { DRAFTING_TOOLS, blockingUrls, researchFailureRefusesUrls, urlGateRefusal } from '@/lib/agent/url-drafting-gate'
 import { READ_ATTACHMENT_CREDIT_COST } from '@/lib/agent/tool-costs'
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
@@ -2003,6 +2003,13 @@ async function executeGenerateFullPipeline(
   let noIllustrations: true | undefined
   // ENG-757 B — mirrors the durable handler; a refused path is a refusal here too.
   let operatorPhotos: string[] | undefined
+  // ENG-979 — mirrors the durable handler: the operator's logo, never a slide photo or a style reference.
+  let operatorLogo: string | undefined
+  try {
+    operatorLogo = resolveOperatorLogo(args.logo_image, workspaceId, modality)
+  } catch (error) {
+    return { success: false, error: error instanceof Error ? error.message : String(error) }
+  }
   if (modality === 'carousel') {
     try {
       const photoAsk = resolveCarouselPhotoAsk({
@@ -2013,7 +2020,7 @@ async function executeGenerateFullPipeline(
       })
       photoPolicy = photoAsk.photoPolicy
       noIllustrations = photoAsk.noIllustrations
-      operatorPhotos = resolveOperatorSlidePhotos(args.slide_photos, workspaceId, photoPolicy)
+      operatorPhotos = withoutOperatorLogo(resolveOperatorSlidePhotos(args.slide_photos, workspaceId, photoPolicy), operatorLogo)
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) }
     }
@@ -2071,7 +2078,7 @@ async function executeGenerateFullPipeline(
             : `The reference image "${checked.bad}" is not one of this workspace's own-storage references. Have the operator attach the image in the chat, or re-host it first with read_image_url.`,
       }
     }
-    adHocReferences = checked.refs.map((r) => `${r.bucket}/${r.path}`)
+    adHocReferences = withoutOperatorLogo(checked.refs.map((r) => `${r.bucket}/${r.path}`), operatorLogo)
   }
 
   // Resolve the format_spec_id FK + (for text) the free-form intent.
@@ -2159,6 +2166,7 @@ async function executeGenerateFullPipeline(
       ...(photoPolicy ? { photoPolicy } : {}),
       ...(noIllustrations ? { noIllustrations } : {}),
       ...(operatorPhotos ? { operatorPhotos } : {}),
+      ...(operatorLogo ? { operatorLogo } : {}),
       ...(operatorCopy ? { operatorCopy } : {}),
       ...(aspectRatio ? { aspectRatio } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),

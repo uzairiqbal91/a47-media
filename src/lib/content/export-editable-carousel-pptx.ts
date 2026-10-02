@@ -6,6 +6,7 @@ import { parseEditableCarouselDocument } from './editable-carousel-manifest'
 import { fitEditableTextSize } from './build-editable-carousel-document'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
+import { TRANSIENT_ATTACHMENT_BUCKET } from '@/lib/workspace/storage-buckets'
 import {
   fitLayerToBox,
   parseSeedreamLayerAssetSrc,
@@ -172,26 +173,29 @@ export function createWorkspaceCarouselAssetResolver(options: {
     try { return options.supabaseUrl ? new URL(options.supabaseUrl).origin : null } catch { return null }
   })()
 
-  const privateStoragePath = (src: string): { recognized: boolean; path: string | null } => {
+  const privateStoragePath = (src: string): { recognized: boolean; path: string | null; bucket: string } => {
     if (src.startsWith('a47-brand-asset:')) {
       try {
         const path = decodeURIComponent(src.slice('a47-brand-asset:'.length))
-        return { recognized: true, path: validWorkspaceStoragePath(path, options.workspaceId) ? path : null }
+        return { recognized: true, path: validWorkspaceStoragePath(path, options.workspaceId) ? path : null, bucket: BRAND_KIT_BUCKET }
       } catch {
-        return { recognized: true, path: null }
+        return { recognized: true, path: null, bucket: BRAND_KIT_BUCKET }
       }
     }
-    if (!configuredOrigin) return { recognized: false, path: null }
+    if (!configuredOrigin) return { recognized: false, path: null, bucket: BRAND_KIT_BUCKET }
     try {
       const url = new URL(src)
-      if (url.origin !== configuredOrigin) return { recognized: false, path: null }
-      const prefix = `/storage/v1/object/sign/${BRAND_KIT_BUCKET}/`
-      if (!url.pathname.startsWith('/storage/v1/object/sign/')) return { recognized: false, path: null }
-      if (!url.pathname.startsWith(prefix)) return { recognized: true, path: null }
-      const path = decodeURIComponent(url.pathname.slice(prefix.length))
-      return { recognized: true, path: validWorkspaceStoragePath(path, options.workspaceId) ? path : null }
+      if (url.origin !== configuredOrigin) return { recognized: false, path: null, bucket: BRAND_KIT_BUCKET }
+      if (!url.pathname.startsWith('/storage/v1/object/sign/')) return { recognized: false, path: null, bucket: BRAND_KIT_BUCKET }
+      // ENG-979 — the brand kit's files, and a logo the operator attached in chat for this piece
+      // (signed from the chat-upload bucket; the same workspace-prefix check applies to both).
+      const bucket = [BRAND_KIT_BUCKET, TRANSIENT_ATTACHMENT_BUCKET]
+        .find((name) => url.pathname.startsWith(`/storage/v1/object/sign/${name}/`))
+      if (!bucket) return { recognized: true, path: null, bucket: BRAND_KIT_BUCKET }
+      const path = decodeURIComponent(url.pathname.slice(`/storage/v1/object/sign/${bucket}/`.length))
+      return { recognized: true, path: validWorkspaceStoragePath(path, options.workspaceId) ? path : null, bucket }
     } catch {
-      return { recognized: false, path: null }
+      return { recognized: false, path: null, bucket: BRAND_KIT_BUCKET }
     }
   }
 
@@ -259,7 +263,7 @@ export function createWorkspaceCarouselAssetResolver(options: {
         )
       }
       const path = resolved.path
-      const { data, error } = await options.serviceClient.storage.from(BRAND_KIT_BUCKET).download(path)
+      const { data, error } = await options.serviceClient.storage.from(resolved.bucket).download(path)
       if (error || !data) {
         throw new CarouselAssetResolutionError(
           'private_asset_download_failed',

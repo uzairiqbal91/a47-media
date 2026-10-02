@@ -84,6 +84,7 @@ import {
   withDeckAnchor,
   slideShowsBrandMark,
   fitStyleMarksToLogo,
+  withOperatorLogoStamped,
   withStyleLogoPlacement,
   type CarouselReferenceManifest,
 } from '@/lib/content/carousel-reference-manifest'
@@ -318,6 +319,22 @@ export function providerCanvasFor(model: string): CarouselAiProviderCanvas | und
  * Recorded per slide beside `text_geometry.crop_offset_px`, the rows the chosen window really
  * took off the top (the rest came off the bottom).
  */
+/**
+ * ENG-979 review — a box on the delivered slide, moved to where the painter's cleared area landed
+ * after the crop actually chosen: the painter was given the box as if the crop were centred (`cropPx`),
+ * and keeping a window that starts at `offsetPx` moves everything `cropPx - offsetPx` rows down. Kept
+ * on the slide. No crop known (or a centred one): the box as it is.
+ */
+export function croppedLogoBox(
+  box: { x: number; y: number; width: number; height: number },
+  crop: { cropPx: number; offsetPx: number } | undefined,
+  slideHeight: number,
+): { x: number; y: number; width: number; height: number } {
+  if (!crop || crop.cropPx === crop.offsetPx || !(slideHeight > 0)) return box
+  const y = Math.min(Math.max(0, box.y + (crop.cropPx - crop.offsetPx) / slideHeight), Math.max(0, 1 - box.height))
+  return { ...box, y: Math.round(y * 10_000) / 10_000 }
+}
+
 export function cropPxFor(model: string): number {
   const providerCanvas = providerCanvasFor(model)
   if (!providerCanvas) return 0
@@ -1195,6 +1212,8 @@ export async function renderAiReferenceCarouselForRun(params: {
         if (logoAspect) manifests = fitStyleMarksToLogo(manifests, logoAspect, { width: WIDTH, height: HEIGHT })
       }
     }
+    // ENG-979 — the operator's attached logo is stamped where each slide shows a logo, never painted.
+    manifests = withOperatorLogoStamped(manifests, context.input.theme)
     // ENG-891 — when the photo desk ran: each slide's photo mode (window / template / content reference /
     // artwork), the routed STYLE references described (key colour, cut-out sets), and every window
     // slide's pre-keyed reference started now — before the painters' window is sized, so this setup
@@ -1275,6 +1294,12 @@ export async function renderAiReferenceCarouselForRun(params: {
       png: Buffer,
       manifest: CarouselReferenceManifest,
       textBoxes: NormalizedPaintedSlide['textBoxes'] = [],
+      /**
+       * ENG-979 review — the crop this slide really got. The painter cleared the style's mark box on its
+       * canvas as if the crop were centred (`cropPx`); the crop chooser may keep a different window
+       * (`offsetPx`), so the cleared rows land `cropPx - offsetPx` lower on the delivered slide.
+       */
+      crop?: { cropPx: number; offsetPx: number },
     ): Promise<{ png: Buffer; reasonCodes: string[]; logoStamp?: { box: StampedLogoBox['box']; moved_off_text: boolean } }> => {
       if (!manifest.logoStamped) return { png, reasonCodes: [] }
       try {
@@ -1283,7 +1308,18 @@ export async function renderAiReferenceCarouselForRun(params: {
         // there anyway (read by OCR above), the stamp moves to the nearest free spot instead of
         // covering them.
         const overlay = logo
-          ? await brandLogoOverlay({ logo, width: WIDTH, height: HEIGHT, logoPlacement: context.input.theme.logoPlacement, avoid: textBoxes })
+          ? await brandLogoOverlay({
+              logo,
+              width: WIDTH,
+              height: HEIGHT,
+              logoPlacement: context.input.theme.logoPlacement,
+              // ENG-979 — no brand placement: the box this slide's style shows its mark in, the one the
+              // painter was told to leave clear (`stampedLogoRule`).
+              ...(!context.input.theme.logoPlacement && manifest.logo && manifest.logo.placement !== 'none'
+                ? { detectedBox: croppedLogoBox(manifest.logo.box, crop, HEIGHT) }
+                : {}),
+              avoid: textBoxes,
+            })
           : null
         if (!overlay) return { png, reasonCodes: ['workspace_logo_stamp_failed'] }
         const { stamped, ...layer } = overlay
@@ -1877,7 +1913,10 @@ export async function renderAiReferenceCarouselForRun(params: {
         })),
         brandTokens,
         // ENG-993 — the painted logo's box, as the prompt named it (`logoPlacementRule`): kept by the crop.
-        ...(manifest.logo && manifest.logo.placement !== 'none' && manifest.entries.some((entry) => entry.role === 'logo')
+        // ENG-979 — and the box an attached logo is stamped in, which the painter left clear: the crop
+        // keeps the cleared rows in frame, so the stamp lands on the calm area it was promised.
+        ...(manifest.logo && manifest.logo.placement !== 'none'
+          && (manifest.entries.some((entry) => entry.role === 'logo') || manifest.operatorLogo)
           ? { logoBox: manifest.logo.box }
           : {}),
       })
@@ -2412,7 +2451,7 @@ export async function renderAiReferenceCarouselForRun(params: {
             // is a slide, cut word and all, and `text_outside_safe_area` holds a routine publish
             // for a human (publish-headless). Ship it flagged rather than fail the card.
             const path = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}.png`
-            const stampedFlagged = await stampLogo(normalized.png, manifest, normalized.textBoxes)
+            const stampedFlagged = await stampLogo(normalized.png, manifest, normalized.textBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px })
             const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, stampedFlagged.png, {
               contentType: 'image/png',
               upsert: true,
@@ -2490,7 +2529,7 @@ export async function renderAiReferenceCarouselForRun(params: {
         // Deliberately outside Graphic/{runId}: that namespace has a storage trigger which projects
         // uploads into the legacy selected output. A comparison render must remain isolated.
         const path = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}.png`
-        const stamped = await stampLogo(slidePng, manifest, normalized.textBoxes)
+        const stamped = await stampLogo(slidePng, manifest, normalized.textBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px })
         const uploadStartedAt = Date.now()
         const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, stamped.png, {
           contentType: 'image/png',

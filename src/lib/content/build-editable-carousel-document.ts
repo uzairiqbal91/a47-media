@@ -20,6 +20,32 @@ import {
 import { readCarouselEditableReconstruction } from './carousel-editable-reconstruction'
 import { seedreamCanvaManifestFor } from './carousel-seedream-canva'
 import { repairEditableManifestTextGeometry } from './reconstruct-ai-carousel-slide'
+import { TRANSIENT_ATTACHMENT_BUCKET } from '@/lib/workspace/storage-buckets'
+import type { EditableCarouselManifest } from './editable-carousel-manifest'
+
+/**
+ * ENG-979 review, round 2 — a stored reconstruction keeps the logo layer's src as it was at render
+ * time. For a logo the operator attached in chat that is a signed chat-upload URL, and chat uploads
+ * are deleted after about a day: the export's asset check would then fail the WHOLE export. The layer
+ * takes this export's freshly signed copy instead, and is left out when the upload is gone (the logo
+ * is still stamped in the slide's picture).
+ */
+export function withCurrentChatLogo(
+  manifest: EditableCarouselManifest,
+  theme: Pick<CarouselRenderInput['theme'], 'brandMarkUrl' | 'operatorLogo'>,
+): EditableCarouselManifest {
+  const chatUpload = `/storage/v1/object/sign/${TRANSIENT_ATTACHMENT_BUCKET}/`
+  const isChatLogo = (element: EditableCarouselManifest['elements'][number]) =>
+    element.type === 'image' && element.id.endsWith('-logo') && element.src.includes(chatUpload)
+  if (!manifest.elements.some(isChatLogo)) return manifest
+  const fresh = theme.operatorLogo ? theme.brandMarkUrl?.trim() : undefined
+  return {
+    ...manifest,
+    elements: fresh
+      ? manifest.elements.map((element) => (isChatLogo(element) ? { ...element, src: fresh } : element))
+      : manifest.elements.filter((element) => !isChatLogo(element)),
+  }
+}
 
 const DEFAULT_MEDIA_BOX = { x: 0, y: 0, width: 1, height: 0.67 }
 const DEFAULT_PANEL_BOX = { x: 0, y: 0.62, width: 1, height: 0.38 }
@@ -134,7 +160,7 @@ export function buildEditableCarouselDocument(params: {
       : null
     if (seedream) {
       try {
-        return parseEditableCarouselManifest(seedream)
+        return withCurrentChatLogo(parseEditableCarouselManifest(seedream), input.theme)
       } catch {
         reasonCodes.add('seedream_canva_manifest_invalid')
       }
@@ -160,7 +186,7 @@ export function buildEditableCarouselDocument(params: {
           reasonCodes.add('post_render_reconstruction_partial')
           for (const reason of reconstructed.reasonCodes) warnings.add(reason)
         }
-        return repaired.manifest
+        return withCurrentChatLogo(repaired.manifest, input.theme)
       } catch {
         reasonCodes.add('post_render_reconstruction_invalid')
       }

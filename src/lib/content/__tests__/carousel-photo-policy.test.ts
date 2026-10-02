@@ -274,6 +274,15 @@ describe('ENG-757 B — the operator\'s own photos (slide_photos)', () => {
     expect(carouselRenderMethodForPhotoPolicy(undefined, false)).toBe('ai_reference')
   })
 
+  it('ENG-979 — the operator\'s logo rides the intent on a carousel only, trimmed and bounded', () => {
+    const base = { description: 'a deck', operatorLogo: '  agent-chat-attachments/ws/logo.png ' }
+    expect(readFormatIntent({ format_intent: { ...base, modality: 'carousel' } })?.operatorLogo)
+      .toBe('agent-chat-attachments/ws/logo.png')
+    expect(readFormatIntent({ format_intent: { ...base, modality: 'image' } })?.operatorLogo).toBeUndefined()
+    expect(readFormatIntent({ format_intent: { description: 'a deck', modality: 'carousel', operatorLogo: ['x'] } })?.operatorLogo).toBeUndefined()
+    expect(readFormatIntent({ format_intent: { description: 'a deck', modality: 'carousel', operatorLogo: 'x'.repeat(2049) } })?.operatorLogo).toBeUndefined()
+  })
+
   it('the matcher decides the slide; the best score wins, each photo once, the gate has no say', () => {
     const match = {
       status: 'matched' as const,

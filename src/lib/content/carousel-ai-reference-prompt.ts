@@ -613,8 +613,29 @@ export const NAMED_PERSON_FIGURE_BAN = '- NAMED-PERSON SLIDE, NO VERIFIED PHOTOG
  * painting (the LOGO reference is not sent). The painter's only job is to leave that corner clear.
  * Empty when the logo is not stamped: the prompt then reads exactly as it did.
  */
-export function stampedLogoRule(manifest: CarouselReferenceManifest, placement: LogoPlacement | null | undefined): string {
-  if (!manifest.logoStamped || !placement) return ''
+export function stampedLogoRule(
+  manifest: CarouselReferenceManifest,
+  placement: LogoPlacement | null | undefined,
+  /**
+   * ENG-979 — the slide and the painter's real canvas, for a logo stamped in the STYLE's own mark box
+   * (the operator's attached logo, `withOperatorLogoStamped`): the area is named in the painter's
+   * pixels, as `logoPlacementRule` names a painted mark's.
+   */
+  canvas?: { slide: { width: number; height: number }; trim?: { canvasPx: { width: number; height: number }; cropPx: number } | null },
+): string {
+  if (!manifest.logoStamped) return ''
+  if (!placement) {
+    const logo = manifest.logo
+    if (!logo || logo.placement === 'none' || !canvas) return ''
+    const painted = canvas.trim?.canvasPx ?? canvas.slide
+    const { x0, y0, x1, y1 } = paintedLogoArea(logo.box, canvas.slide, canvas.trim)
+    return `
+LOGO AREA — HARD CONSTRAINT:
+- The brand logo is added to this slide AFTER you paint, inside x ${x0} to ${x1} px and y ${y0} to ${y1} px of your ${painted.width} x ${painted.height} canvas${logo.placement === 'style_mark' ? ', where STYLE shows a publisher\'s mark' : ''}.
+- Leave that area clear: no text, no logo, no wordmark, no placeholder, no badge there. Keep the background there calm so the logo will read.
+- Do not paint any logo, brand name mark or watermark anywhere on the slide. A logo or placeholder visible in STYLE or LAYOUT is not to be reproduced, in its own spot or anywhere else.
+`
+  }
   const { box } = logoPlacementBox(placement)
   return `
 LOGO AREA — HARD CONSTRAINT:
@@ -934,7 +955,7 @@ BRAND ISOLATION — HARD CONSTRAINT:
 - When STRUCTURED GUIDANCE includes layout.logo.value.box, place the approved LOGO inside that exact normalized box. Do not move it toward the subject, panel, or page centre.
 - If no LOGO reference exists, leave the logo slot empty. Never invent a logo and never use a template/reference logo as fallback.
 - The final image must not contain any residual template publisher branding underneath or beside the workspace logo.
-${stampedLogoRule(manifest, input.theme.logoPlacement)}
+${stampedLogoRule(manifest, input.theme.logoPlacement, { slide: safe.canvasPx, trim })}
 ${clientCorrectionsBlock(input)}
 ${safeAreaBlock}
 
@@ -1346,7 +1367,7 @@ TEXT SAFE AREA — HARD CONSTRAINT:${trimLine}
 - Every glyph of every text element must keep a clear margin of at least ${px.top}px from the top, ${px.right}px from the right, ${px.bottom}px from the bottom and ${px.left}px from the left edge.
 - No text may be cropped or bleed off an edge. If the copy will not fit, set it smaller — never let a character leave the safe area.
 - Decorative shapes and the brand mark may extend past it. Text may not.
-${stampedLogoRule(manifest, input.theme.logoPlacement)}
+${stampedLogoRule(manifest, input.theme.logoPlacement, { slide: canvas, trim })}
 Use the attached references according to their labels:
 ${roleGuide}
 

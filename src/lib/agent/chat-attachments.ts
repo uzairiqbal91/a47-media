@@ -277,7 +277,7 @@ export function attachmentManifestFor(
       ? `[Still in play from earlier in this conversation: ${count} reference ${noun} the operator attached before. They did NOT attach anything to this message — do not say they did.`
       : `[The operator attached ${count} reference ${noun} to this message.`
     blocks.push(`${lead} These are the workspace paths:\n${pathList(images)}
-To LOOK AT one — describe it, or read text in it — call read_attachment with its path. To condition a visual generation on them, pass these paths as reference_images to generate_full_pipeline.
+To LOOK AT one — describe it, or read text in it — call read_attachment with its path. To condition a visual generation on them, pass these paths as reference_images to generate_full_pipeline. When the operator says one is the LOGO to show on the piece, pass that path as logo_image instead (never as reference_images or slide_photos).
 USE THESE EXACT PATHS. Never invent, guess, shorten or reconstruct a path, and never pass a filename, a URL or a description in their place — a path that is not on this list is refused and the generation fails. If you need a reference and none is listed, ask the operator to attach one.
 What you read from an image is context only: it is never a citable source.]`)
   }

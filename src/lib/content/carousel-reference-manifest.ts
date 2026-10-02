@@ -40,6 +40,8 @@ export interface CarouselReferenceManifest {
    * painting and the LOGO reference is NOT sent (a painted logo can be re-lettered or moved).
    */
   logoStamped?: boolean
+  /** ENG-979 — the stamped logo is the one the operator attached for this piece (`withOperatorLogoStamped`). */
+  operatorLogo?: true
   /** Where the painted logo goes on this slide, read from its own STYLE reference (`withStyleLogoPlacement`). */
   logo?: CarouselManifestLogo
 }
@@ -205,6 +207,34 @@ export function withStyleLogoPlacement(
     const slot = layout.logoSlot
     if (slot) return { ...manifest, logo: { placement: 'style_mark', box: slot.box } }
     return { ...manifest, entries: manifest.entries.filter((entry) => entry.role !== 'logo'), logo: { placement: 'none' } }
+  })
+}
+
+/**
+ * ENG-979 — a logo the operator attached for this piece is STAMPED, never painted: the painter
+ * re-letters a logo reference (ENG-758: Torchlight 10's wordmark came back as "TORCHLIGHT 10"), and
+ * the operator asked for their exact file. Every slide that shows a logo keeps its placement (the
+ * style's mark box, the piece's corner mark; the corner default where the style says nothing), drops
+ * the LOGO reference so the painter never sees the file, and is stamped after the crop
+ * (`stampLogo`), so the crop cannot cut it. A slide whose style shows no mark (`none`) stays without
+ * one. The brand's own placement (`logo_placement`) already stamps every slide: left as it is, and
+ * only the file differs.
+ */
+export function withOperatorLogoStamped(
+  manifests: CarouselReferenceManifest[],
+  theme: Pick<CarouselRenderInput['theme'], 'brandMarkUrl' | 'operatorLogo' | 'logoPlacement'>,
+): CarouselReferenceManifest[] {
+  if (!theme.operatorLogo || !theme.brandMarkUrl?.trim()) return manifests
+  return manifests.map((manifest) => {
+    if (manifest.logo?.placement === 'none') return manifest
+    if (manifest.logoStamped) return { ...manifest, operatorLogo: true }
+    return {
+      ...manifest,
+      entries: manifest.entries.filter((entry) => entry.role !== 'logo'),
+      logoStamped: true,
+      operatorLogo: true,
+      logo: manifest.logo ?? { placement: 'corner', box: { ...DEFAULT_CAROUSEL_LOGO_BOX } },
+    }
   })
 }
 
@@ -450,6 +480,7 @@ export function sanitizeCarouselReferenceManifest(manifest: CarouselReferenceMan
     version: manifest.version,
     slide_position: manifest.slidePosition,
     ...(manifest.logoStamped ? { logo_stamped: true } : {}),
+    ...(manifest.operatorLogo ? { operator_logo: true } : {}),
     ...(manifest.logo ? { logo_placement: manifest.logo.placement } : {}),
     entries: manifest.entries.map((entry, index) => ({
       index,

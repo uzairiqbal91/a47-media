@@ -645,6 +645,39 @@ async function loadBrandMark(
 }
 
 /**
+ * ENG-979 — the logo for this render: the one the operator attached for this piece when the intent
+ * names one, else the brand kit's. The operator's ref is re-checked against THIS workspace (the run
+ * metadata is client-writable) and signed for the hour the render needs it.
+ *
+ * An attached logo that can no longer be signed (chat uploads are kept about 24 hours, so a slide
+ * redone days later) leaves the slide with NO logo rather than the brand kit's: the operator chose a
+ * different mark for this piece, and a redone slide showing another brand's logo beside the deck's
+ * would be wrong in a way nobody asked for. The slide's record then says `workspace_logo_missing`.
+ */
+export async function loadCarouselLogo(
+  operatorLogo: string | undefined,
+  workspaceId: string | null,
+  serviceClient: SupabaseClient,
+): Promise<{ signedUrl: string; storagePath?: string; operatorLogo?: true } | undefined> {
+  if (!operatorLogo) return loadBrandMark(workspaceId, serviceClient)
+  if (!workspaceId) return undefined
+  const [ref] = sanitizeAdHocReferencePaths([operatorLogo], workspaceId)
+  if (!ref) return undefined
+  try {
+    const { data } = await serviceClient.storage.from(ref.bucket).createSignedUrl(ref.path, 3600)
+    if (!data?.signedUrl) return undefined
+    return {
+      signedUrl: data.signedUrl,
+      // The export's durable identity is a brand-kit path; a chat upload has none (it expires).
+      ...(ref.bucket === BRAND_KIT_BUCKET ? { storagePath: ref.path } : {}),
+      operatorLogo: true,
+    }
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * ENG-757 B — sign the operator's own-storage photos for the render. A path that fails to sign is
  * dropped, not thrown: the deck still renders and the slide's reason code says no photo took it.
  */
@@ -1938,7 +1971,9 @@ export async function loadHtmlCarouselContext(
   } catch (error) {
     console.warn('[html-carousel] font resolution unavailable:', error)
   }
-  const brandMark = await loadBrandMark(workspaceId, serviceClient)
+  // ENG-979 — the operator's attached logo for this piece, else the brand kit's. ONE theme field
+  // (`brandMarkUrl`) carries it to every renderer: painted, template, compositor stamp and export.
+  const brandMark = await loadCarouselLogo(formatIntent?.operatorLogo, workspaceId, serviceClient)
   const theme: CarouselRenderTheme = applyManualColorOverrides({
     ...baseTheme,
     ...(styleProfile.colors ?? {}),
@@ -1966,6 +2001,7 @@ export async function loadHtmlCarouselContext(
     fontProvenance: resolvedFonts,
     brandMarkUrl: brandMark?.signedUrl,
     brandMarkStoragePath: brandMark?.storagePath,
+    ...(brandMark?.operatorLogo ? { operatorLogo: true } : {}),
     // ENG-803 — the brand's own logo position and size; null = follow the reference, as before.
     logoPlacement: brand.logoPlacement ?? null,
   }, brand.colorOverrides)

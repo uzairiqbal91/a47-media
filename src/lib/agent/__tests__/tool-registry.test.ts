@@ -576,6 +576,27 @@ describe('production agent tool registry', () => {
       .toMatch(/"article" is a text_kind/)
   })
 
+  /**
+   * ENG-979 — an attached logo reached the painter only as `reference_images` (prod dd25afc0): it
+   * styled the deck and was placed nowhere. The field exists only if the model is told, in all three
+   * places it reads: the schema, the description and the system prompt.
+   */
+  it('tells the model about logo_image in the schema, the description and the system prompt', () => {
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+    expect(pipeline.inputSchema.safeParse({
+      article_id: 'article-1',
+      modality: 'carousel',
+      format_description: 'a deck with our logo',
+      logo_image: 'agent-chat-attachments/ws/logo.png',
+    }).success).toBe(true)
+    expect(pipeline.description).toMatch(/- logo_image \(optional, modality "carousel" only\)[^\n]*SAID is the logo[^\n]*Never also in slide_photos or reference_images/)
+    expect(pipeline.description).toMatch(/Optional fields the schema also accepts:[^\n]*logo_image/)
+    const source = readFileSync(join(process.cwd(), 'src/lib/agent/workspace-context.ts'), 'utf8')
+    const line = source.split('\n').find((candidate) => candidate.includes('WHEN THE OPERATOR HANDS YOU A LOGO'))!
+    expect(line).toMatch(/\\`logo_image\\`[\s\S]*NOT reference_images[\s\S]*NOT slide_photos/)
+    expect(line).toMatch(/never decide from what an image looks like/)
+  })
+
   it('keeps workflow tool inputs free of unsupported JSON Schema formats', () => {
     for (const tool of AGENT_TOOL_REGISTRY) {
       const jsonSchema = z.toJSONSchema(tool.inputSchema, { target: 'draft-7' })

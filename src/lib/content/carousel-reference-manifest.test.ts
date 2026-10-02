@@ -18,6 +18,7 @@ import {
   carouselBrandIsolationReasonCodes,
   fitStyleMarksToLogo,
   sanitizeCarouselReferenceManifest,
+  withOperatorLogoStamped,
   withStyleLogoPlacement,
 } from '@/lib/content/carousel-reference-manifest'
 
@@ -558,6 +559,38 @@ describe('the painted logo follows each slide\'s own STYLE reference', () => {
     const [, partly] = placed(deck([layout(masthead), undefined]), 2)
     expect(partly.logo).toBeUndefined()
     expect(partly.entries.map((entry) => entry.role)).toContain('logo')
+  })
+
+  describe('ENG-979 — a logo the operator attached is stamped where the style shows a logo, never painted', () => {
+    const operator = { brandMarkUrl: LOGO, operatorLogo: true }
+    const stampOperator = (target: CarouselRenderInput, count: number) => withOperatorLogoStamped(placed(target, count), target.theme)
+
+    it('the masthead slide is stamped in the mark box, the painter never gets the file, and a slide whose style shows no mark stays without one', () => {
+      const [cover, second] = stampOperator(deck([layout(masthead), layout()], operator), 2)
+      expect(cover).toMatchObject({ logoStamped: true, operatorLogo: true, logo: { placement: 'style_mark', box: masthead.box } })
+      expect(cover.entries.map((entry) => entry.role)).toEqual(['style'])
+      expect(carouselBrandIsolationReasonCodes(cover)).toContain('workspace_logo_stamped')
+      expect(sanitizeCarouselReferenceManifest(cover)).toMatchObject({ logo_stamped: true, operator_logo: true, logo_placement: 'style_mark' })
+      expect(second.logoStamped).toBeUndefined()
+      expect(second.logo).toEqual({ placement: 'none' })
+    })
+
+    it('a set with no mark: every slide stamped in the corner; a set never measured: the corner default', () => {
+      for (const slide of stampOperator(deck([layout(), layout()], operator), 2)) {
+        expect(slide).toMatchObject({ logoStamped: true, operatorLogo: true, logo: { placement: 'corner' } })
+        expect(slide.entries.some((entry) => entry.role === 'logo')).toBe(false)
+      }
+      for (const slide of stampOperator(deck([undefined, undefined], operator), 2)) {
+        expect(slide).toMatchObject({ logoStamped: true, logo: { placement: 'corner', box: { x: 0.82, y: 0.04, width: 0.14, height: 0.12 } } })
+      }
+    })
+
+    it('the brand\'s own placement keeps stamping every slide (only the file is the operator\'s); the brand kit\'s own mark is untouched', () => {
+      const placedByBrand = stampOperator(deck([layout(masthead), layout()], { ...operator, logoPlacement: { position: 'top-left', size: 'small' } }), 2)
+      expect(placedByBrand.every((slide) => slide.logoStamped && slide.operatorLogo && !slide.logo)).toBe(true)
+      const brandKit = deck([layout(masthead), layout()])
+      expect(withOperatorLogoStamped(placed(brandKit, 2), brandKit.theme)).toEqual(placed(brandKit, 2))
+    })
   })
 })
 

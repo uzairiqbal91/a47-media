@@ -814,6 +814,24 @@ describe('ENG-803 — a stamped logo is not painted: the painter leaves its corn
     }
   })
 
+  it('ENG-979 — an attached logo stamped in the style\'s mark box: the box is named in the painter\'s pixels and left clear', () => {
+    const manifest: CarouselReferenceManifest = {
+      version: 1, slidePosition: 1, logoStamped: true, operatorLogo: true,
+      logo: { placement: 'style_mark', box: { x: 0.1, y: 0.05, width: 0.3, height: 0.06 } },
+      entries: [{ role: 'style', url: 'https://cdn.example/style.png' }],
+    }
+    const providerCanvas = { width: 1080, height: 1440, aspect: { width: 3, height: 4 } } as never
+    const raw = buildCarouselAiRawReferencePrompt({ input: input(null), slide, manifest, providerCanvas })
+    expect(raw).toContain('LOGO AREA — HARD CONSTRAINT')
+    expect(raw).toMatch(/added to this slide AFTER you paint, inside x 108 to 432 px and y \d+ to \d+ px of your 1080 x 1440 canvas, where STYLE shows a publisher's mark/)
+    expect(raw).toContain('Leave that area clear')
+    // No LOGO reference is sent, so the painted-logo placement line is not there to contradict it.
+    expect(raw).not.toContain('- LOGO PLACEMENT:')
+    expect(buildCarouselAiReferencePrompt({ input: input(null), slide, manifest })).toMatch(/inside x 108 to 432 px and y 68 to 149 px of your 1080 x 1350 canvas/)
+    // A slide whose style shows no mark gets no logo area.
+    expect(buildCarouselAiRawReferencePrompt({ input: input(null), slide, manifest: { ...manifest, logo: { placement: 'none' } } })).not.toContain('LOGO AREA')
+  })
+
   it('reads exactly as before when the logo is not stamped', () => {
     const manifest: CarouselReferenceManifest = {
       version: 1, slidePosition: 1,

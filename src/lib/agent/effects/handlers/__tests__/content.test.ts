@@ -628,6 +628,46 @@ describe('content effect handlers', () => {
     delete process.env.NEXT_PUBLIC_SUPABASE_URL
   })
 
+  it('ENG-979: logo_image rides the intent as operatorLogo, never as a slide photo or style reference; a Graphic or sibling path refuses', async () => {
+    const caps = capabilities()
+    const api = effects({})
+    const handlers = createContentEffectHandlers(caps)
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
+    const ws = '50000000-0000-4000-8000-000000000005'
+    const logo = `agent-chat-attachments/${ws}/logo.png`
+    const base = { article_id: 'article-1', lens_id: 'lens-1', format_spec_id: 'carousel-id', modality: 'carousel' }
+
+    await handlers.generate_full_pipeline!(context('generate_full_pipeline', 'prepare', {
+      ...base,
+      format_description: 'A carousel with our logo on every slide',
+      logo_image: logo,
+      slide_photos: [logo, `agent-chat-attachments/${ws}/photo.jpg`],
+      reference_images: [logo],
+    }, api))
+    const prepared = vi.mocked(caps.prepare).mock.calls.at(-1)?.[0]
+    expect(prepared?.formatIntent).toEqual({
+      modality: 'carousel',
+      description: 'A carousel with our logo on every slide',
+      carouselRenderMethod: 'ai_reference',
+      operatorPhotos: [`agent-chat-attachments/${ws}/photo.jpg`],
+      operatorLogo: logo,
+    })
+    expect(prepared?.adHocReferences).toBeUndefined()
+
+    await expect(handlers.generate_full_pipeline!(context('generate_full_pipeline', 'prepare', {
+      ...base,
+      modality: 'image',
+      format_description: 'One picture with our logo',
+      logo_image: logo,
+    }, api))).rejects.toThrow(/logo_image works on carousels only[\s\S]*NOT generated/)
+    await expect(handlers.generate_full_pipeline!(context('generate_full_pipeline', 'prepare', {
+      ...base,
+      format_description: 'A carousel with a stolen logo',
+      logo_image: 'agent-chat-attachments/60000000-0000-4000-8000-000000000006/logo.png',
+    }, api))).rejects.toThrow(/Logo "agent-chat-attachments\/6000[\s\S]*NOT generated[\s\S]*without logo_image/)
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL
+  })
+
   it('lets an explicit posture win without reading workspace defaults', async () => {
     const from = vi.fn(() => { throw new Error('workspace defaults must not be read') })
     await expect(resolveResearchPosture(

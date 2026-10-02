@@ -137,6 +137,11 @@ export interface CarouselRenderTheme {
   brandMarkUrl?: string
   /** Durable private-storage identity used by server-side exports after signed display URLs expire. */
   brandMarkStoragePath?: string
+  /**
+   * ENG-979 — `brandMarkUrl` is the logo the operator attached for this piece, not the brand kit's.
+   * The painter never paints it: the exact file is stamped wherever the deck shows a logo.
+   */
+  operatorLogo?: boolean
   /** ENG-803 — the brand's own logo position and size; when set it wins over the reference's slot. */
   logoPlacement?: LogoPlacement | null
 }

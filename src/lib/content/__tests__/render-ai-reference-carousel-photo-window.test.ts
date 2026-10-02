@@ -164,6 +164,8 @@ function setup(options: {
   styleUrls?: string[]
   /** The brand has a mark and has NOT placed it (no `logo_placement`): the painter places it. */
   logoUnplaced?: true
+  /** ENG-979 — the logo is one the operator attached for this piece (no brand placement). */
+  operatorLogo?: true
   /** ENG-916 — the STYLE reference's shared preparation never became ready (prod, 30 Sep). */
   referenceNotReady?: true
   /** ENG-917 — further reason codes on the artwork slide 2 (why it may be artwork on a "no illustrations" deck). */
@@ -200,6 +202,7 @@ function setup(options: {
         background: '#111111', surface: '#1a1a1a', foreground: '#ffffff', muted: '#888888', accent: '#ff5a1f', headingFont: 'Fraunces', bodyFont: 'Inter', brandName: 'A47',
         ...(options.logo ? { brandMarkUrl: LOGO_URL, logoPlacement: { position: 'top-left', size: 'large' } } : {}),
         ...(options.logoUnplaced ? { brandMarkUrl: LOGO_URL } : {}),
+        ...(options.operatorLogo ? { brandMarkUrl: LOGO_URL, operatorLogo: true } : {}),
       },
       styleProfile: options.profile ?? profileWithSpots([SPOT]),
       slides,
@@ -866,6 +869,32 @@ describe('staging 29 Sep — the painted logo follows each slide\'s own STYLE re
       expect(promptOf(call)).not.toContain('NO LOGO MARK ON THIS SLIDE')
     }
     expect(slides[1].reason_codes).toContain('workspace_logo_stamped')
+  })
+
+  it('ENG-979 — an attached logo is stamped in the masthead the cover\'s style shows, never painted; a slide whose style shows none carries none', async () => {
+    setup({ profile: mastheadOnCover(), styleUrls: [STYLE_URL, STYLE_URL_2], operatorLogo: true, noAsk: true })
+    const { slides, uploaded } = await render()
+    const cover = coverCalls()[0]
+    expect(optionsOf(cover).referenceLabels).not.toContain('logo')
+    expect(optionsOf(cover).referenceImageUrls).not.toContain(LOGO_URL)
+    expect(promptOf(cover)).toContain('LOGO AREA — HARD CONSTRAINT')
+    expect(promptOf(cover)).toContain('inside x 500 to 574 px and y 916 to 990 px of your 1080 x 1440 canvas, where STYLE shows a publisher\'s mark')
+    expect(promptOf(cover)).not.toContain('LOGO PLACEMENT')
+    expect(slides[0].reason_codes).toContain('workspace_logo_stamped')
+    expect(slides[0].reason_codes).not.toContain('workspace_logo_fidelity_review_required')
+    expect((slides[0].reference_manifest as { operator_logo?: boolean }).operator_logo).toBe(true)
+    // Stamped in the masthead box (fitted to the square file), on the shipped slide.
+    const box = (slides[0].logo_stamp as { box: { x: number; y: number; width: number; height: number } }).box
+    expect(box.y).toBeCloseTo(0.645, 2)
+    expect(box.height).toBeCloseTo(0.055, 2)
+    const centre = await pixel(uploaded(0)!, Math.round((box.x + box.width / 2) * 1080), Math.round((box.y + box.height / 2) * 1350))
+    expect(centre).toEqual([255, 0, 0])
+    const second = secondCall()
+    expect(optionsOf(second).referenceLabels).not.toContain('logo')
+    expect(promptOf(second)).toContain('NO LOGO MARK ON THIS SLIDE')
+    expect(promptOf(second)).not.toContain('LOGO AREA')
+    expect(slides[1].reason_codes).toContain('workspace_logo_omitted_by_style')
+    expect(slides[1].logo_stamp).toBeUndefined()
   })
 })
 

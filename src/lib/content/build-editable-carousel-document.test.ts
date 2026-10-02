@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildEditableCarouselDocument } from './build-editable-carousel-document'
+import { buildEditableCarouselDocument, withCurrentChatLogo } from './build-editable-carousel-document'
 import type { CarouselRenderInput } from './carousel-render-contract'
 import { carouselBoxesOverlap, resolveCarouselSafeAreaContract } from './carousel-safe-areas'
 
@@ -423,5 +423,27 @@ describe('buildEditableCarouselDocument — per-slide Seedream preparation (ENG-
     expect(moved && 'objectPosition' in moved ? moved.objectPosition : null).toBe('100% 100%')
     // A variant rendered before the box was recorded keeps today's placement.
     expect(logoOf({ layout_metrics: [{ position: 1 }] })?.box).toEqual({ x: 0.82, y: 0.04, width: 0.14, height: 0.12 })
+  })
+})
+
+describe('ENG-979 review, round 2 — a stored layer of a logo attached in chat', () => {
+  const chat = 'https://project.supabase.co/storage/v1/object/sign/agent-chat-attachments/ws-1/logo.png?token=old'
+  const manifest = {
+    manifestVersion: 1 as const, revision: 1,
+    canvas: { width: 1080, height: 1350, background: '#000000' },
+    provenance: { fixture: 'post_render_reconstruction_v1', sourceVariantId: 'variant-1', sourceMethod: 'ai_reference' },
+    elements: [
+      { id: 'slide-1-clean-background', name: 'bg', type: 'image' as const, src: 'https://assets.example/clean.png', box: { x: 0, y: 0, width: 1, height: 1 }, zIndex: 0, locked: false, origin: 'detected' as const, warnings: [], fit: 'fill' as const, objectPosition: '50% 50%', alt: 'bg' },
+      { id: 'slide-1-logo', name: 'Workspace primary logo', type: 'image' as const, src: chat, box: { x: 0.8, y: 0.04, width: 0.14, height: 0.12 }, zIndex: 40, locked: false, origin: 'inferred' as const, warnings: [], fit: 'contain' as const, objectPosition: '50% 50%', alt: 'logo' },
+    ],
+  }
+
+  it('takes this export\'s freshly signed copy, or is left out once the upload is gone; any other layer is untouched', () => {
+    const fresh = 'https://project.supabase.co/storage/v1/object/sign/agent-chat-attachments/ws-1/logo.png?token=new'
+    expect((withCurrentChatLogo(manifest, { brandMarkUrl: fresh, operatorLogo: true }).elements[1] as { src: string }).src).toBe(fresh)
+    expect(withCurrentChatLogo(manifest, { brandMarkUrl: 'https://kit/brand.png' }).elements.map((element) => element.id))
+      .toEqual(['slide-1-clean-background'])
+    const brandKit = { ...manifest, elements: [manifest.elements[0], { ...manifest.elements[1], src: 'a47-brand-asset:ws-1%2Fkit%2Flogo.png' }] }
+    expect(withCurrentChatLogo(brandKit, {})).toBe(brandKit)
   })
 })

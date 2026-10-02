@@ -295,6 +295,29 @@ describe('exportEditableCarouselPptx', () => {
     )).rejects.toThrow('private asset is not available')
     expect(serviceClient.storage.from).not.toHaveBeenCalled()
   })
+
+  it('ENG-979 — a logo the operator attached in chat is read from the chat-upload bucket, this workspace only', async () => {
+    const png = Buffer.from(image.split(',')[1], 'base64')
+    const download = vi.fn(async () => ({ data: new Blob([png], { type: 'image/png' }), error: null }))
+    const from = vi.fn(() => ({ download }))
+    const resolveAsset = createWorkspaceCarouselAssetResolver({
+      serviceClient: { storage: { from } } as never,
+      workspaceId: 'workspace-1',
+      supabaseUrl: 'https://project.supabase.co',
+    })
+    await expect(resolveAsset(
+      'https://project.supabase.co/storage/v1/object/sign/agent-chat-attachments/workspace-1/logo.png?token=valid',
+    )).resolves.toMatch(/^data:image\/png;base64,/)
+    expect(from).toHaveBeenCalledWith('agent-chat-attachments')
+    expect(download).toHaveBeenCalledWith('workspace-1/logo.png')
+    await expect(resolveAsset(
+      'https://project.supabase.co/storage/v1/object/sign/agent-chat-attachments/workspace-2/logo.png?token=valid',
+    )).rejects.toThrow('private asset is not available')
+    await expect(resolveAsset(
+      'https://project.supabase.co/storage/v1/object/sign/agent-chat-video/workspace-1/clip.mp4?token=valid',
+    )).rejects.toThrow('private asset is not available')
+    expect(from).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('exportEditableCarouselPptx — Seedream layer size (ENG-698)', () => {

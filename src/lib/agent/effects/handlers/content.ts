@@ -137,7 +137,7 @@ import type {
   SeedreamBoundingBoxSelection,
   SeedreamEditSelection,
 } from '@/lib/content/carousel-seedream-edit'
-import { resolveOperatorSlidePhotos } from '@/lib/agent/operator-slide-photos'
+import { resolveOperatorLogo, resolveOperatorSlidePhotos, withoutOperatorLogo } from '@/lib/agent/operator-slide-photos'
 import { blockingUrls, researchFailureRefusesUrls, urlGateRefusal } from '@/lib/agent/url-drafting-gate'
 import { resolveWorkspaceReferences } from '@/lib/workspace/workspace-references'
 import { readCarouselStyleContractFromCopy } from '@/lib/content/carousel-style-contract'
@@ -928,9 +928,15 @@ async function prepareInputFromArgs(
   // ENG-757 B — photos the operator handed us to PLACE on the slides. Guard-checked against this
   // workspace now (a sibling workspace's path must never reach the run), refused loudly like a
   // rejected reference image, and stored as `{bucket}/{path}` for the renderer to re-check + sign.
-  const operatorPhotos = modality === 'carousel'
-    ? resolveOperatorSlidePhotos(args.slide_photos, context.workspaceId, photoPolicy)
-    : undefined
+  // ENG-979 — a logo the operator said is the logo for this piece: shown in place of the brand kit's
+  // mark, never a slide photo and never a style reference (stripped from both lists).
+  const operatorLogo = resolveOperatorLogo(args.logo_image, context.workspaceId, modality)
+  const operatorPhotos = withoutOperatorLogo(
+    modality === 'carousel'
+      ? resolveOperatorSlidePhotos(args.slide_photos, context.workspaceId, photoPolicy)
+      : undefined,
+    operatorLogo,
+  )
   const carouselRenderMethod = isCarouselRenderedModality(modality)
     ? carouselRenderMethodForPhotoPolicy(photoPolicy, Boolean(operatorPhotos))
     : undefined
@@ -1016,6 +1022,7 @@ async function prepareInputFromArgs(
       ...(photoPolicy ? { photoPolicy } : {}),
       ...(noIllustrations ? { noIllustrations } : {}),
       ...(operatorPhotos ? { operatorPhotos } : {}),
+      ...(operatorLogo ? { operatorLogo } : {}),
       ...(operatorCopy ? { operatorCopy } : {}),
       ...(aspectRatio ? { aspectRatio } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
@@ -1047,7 +1054,8 @@ async function prepareInputFromArgs(
         + 'if none is listed, ask them to attach the image again — chat uploads are kept about 24 hours.',
       )
     }
-    adHocReferences = checked.refs.map((reference) => `${reference.bucket}/${reference.path}`)
+    // ENG-979 — the operator's logo is shown on the slides, never used to steer their look.
+    adHocReferences = withoutOperatorLogo(checked.refs.map((reference) => `${reference.bucket}/${reference.path}`), operatorLogo)
   }
 
   // ─── ENG-404 U3 (R3, R28) — the piece's ONE language, resolved server-side ───
