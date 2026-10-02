@@ -70,7 +70,9 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { blockedByCancelledPlanItem } from '@/lib/editorial/sweep/approve-from-plan'
+import { blockedByCancelledPlanItem, readAutoApprovalChecks } from '@/lib/editorial/sweep/approve-from-plan'
+import { activeLessonFindings, lessonCheckHold } from '@/lib/learning/lesson-check'
+import { loadActiveLessonIds } from '@/lib/learning/lessons'
 import {
   APPROVAL_REQUIRED_MESSAGE,
   blockedByApprovalGate,
@@ -382,6 +384,20 @@ const IMAGE_POST_TYPES: ReadonlySet<string> = new Set([
  * `publishing` state with no automatic exit, which is why the connection lookup sits above the
  * chokepoint and the chokepoint sits above the claim.
  */
+/**
+ * Did a PERSON approve this piece? The plan's stamp writes `reviewed_by = NULL`; a person's approval
+ * names them. ENG-987 and ENG-989 hold an unattended routine publish until one did.
+ */
+async function approvedByPerson(service: SupabaseClient, contentOutputId: string): Promise<boolean> {
+  const { data: reviewed } = await service
+    .from('content_outputs')
+    .select('review_status, reviewed_by')
+    .eq('id', contentOutputId)
+    .maybeSingle()
+  return (reviewed as { review_status?: string | null } | null)?.review_status === 'approved'
+    && Boolean((reviewed as { reviewed_by?: string | null } | null)?.reviewed_by)
+}
+
 export async function preparePublish(
   service: SupabaseClient,
   input: PublishHeadlessInput,
@@ -495,18 +511,45 @@ export async function preparePublish(
   if (input.reason.kind === 'daily_routine' && !['published', 'rejected'].includes(output.review_status ?? '')) {
     const invented = numberCheckHold(output.carousel_copy)
     if (invented && invented.length > 0 && !(gatedWorkspaceId && await isRegulatedWorkspace(service, gatedWorkspaceId))) {
-      const { data: reviewed } = await service
-        .from('content_outputs')
-        .select('review_status, reviewed_by')
-        .eq('id', contentOutputId)
-        .maybeSingle()
-      const personApproved = (reviewed as { review_status?: string | null } | null)?.review_status === 'approved'
-        && Boolean((reviewed as { reviewed_by?: string | null } | null)?.reviewed_by)
-      if (!personApproved) {
+      if (!(await approvedByPerson(service, contentOutputId))) {
         const message = `${inventedNumbersSentence(invented)} Check the numbers and approve it before it publishes.`
         return refuse(HELD_REASONS.inventedNumbers, 'approval', message, {
           status: 409,
           body: { error: message, code: HELD_REASONS.inventedNumbers },
+        })
+      }
+    }
+  }
+
+  // ─── ENG-989 — a client lesson still broken after the automatic rewrites ───
+  // The same hold as ENG-987's above: read on the stored lesson record against the workspace's
+  // CURRENT lessons (undoing a lesson lifts it — THE hold rule, `lessonCheckHold`), and held for a
+  // person unless a person approved this piece. A regulated client is not held here, for the same
+  // reason. A record that could not be READ is not a pass: it holds the same way (the slot's own check
+  // never sees a piece the plan already stamped approved).
+  if (input.reason.kind === 'daily_routine' && gatedWorkspaceId && !['published', 'rejected'].includes(output.review_status ?? '')) {
+    // One retry first: a single blip must not hold a piece until a person looks.
+    const checks = await readAutoApprovalChecks(service, contentOutputId)
+      .catch(() => readAutoApprovalChecks(service, contentOutputId))
+      .catch((err: unknown) => {
+        console.warn('[publish-headless] lesson check could not be read:', err instanceof Error ? err.message : err)
+        return 'unreadable' as const
+      })
+    const record = checks === 'unreadable' ? null : checks?.lesson_check
+    if (checks === 'unreadable' || record) {
+      const active = record ? await loadActiveLessonIds(service, gatedWorkspaceId) : null
+      if (
+        (checks === 'unreadable' || lessonCheckHold(record, active).broken)
+        && !(await isRegulatedWorkspace(service, gatedWorkspaceId))
+        && !(await approvedByPerson(service, contentOutputId))
+      ) {
+        const lesson = record ? activeLessonFindings(record, active).violations[0]?.lesson ?? null : null
+        const message = checks === 'unreadable'
+          ? "We could not read this piece's lesson check, so it waits for a person. Have a look and approve it before it publishes."
+          : `It breaks one of this client's lessons${lesson ? `: "${lesson}"` : ''}, and we could not fix it automatically. Have a look and approve it before it publishes.`
+        return refuse(HELD_REASONS.lessonReview, 'approval', message, {
+          status: 409,
+          body: { error: message, code: HELD_REASONS.lessonReview },
         })
       }
     }

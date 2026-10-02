@@ -136,7 +136,7 @@ import {
 import { clampAssembledLensHead } from '@/lib/lens/lens-brief'
 import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import { readRunLessonRefs } from '@/lib/learning/lessons'
-import { enforceLessonsOnCarouselCopy, persistLessonCheck, type LessonCheckRecord } from '@/lib/learning/lesson-check'
+import { enforceLessonsOnCarouselCopy, lessonCheckHold, persistLessonCheck, type LessonCheckRecord } from '@/lib/learning/lesson-check'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import { voiceCloneConfigFromStoredRow, type VoiceConfig } from '@/lib/ai/tts-provider'
 import { loadBrandIdentity, resolveWorkspaceBrandVoice } from '@/lib/brand/brand-identity'
@@ -3582,6 +3582,8 @@ Transform this storyboard into publish-ready content that matches the creator's 
       nonCanonicalGeneratedPayload = enforced.carouselCopy
       if (contentData?.carousel_copy) contentData = { ...contentData, carousel_copy: enforced.carouselCopy }
       lessonCheckRecord = enforced.record
+      // ENG-989 — still broken after the rewrites: held for a person, never left a draft.
+      if (lessonCheckHold(enforced.record).broken) insertPayload.review_status = 'pending_review'
     }
   }
 

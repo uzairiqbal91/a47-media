@@ -448,6 +448,11 @@ export const HELD_REASONS = {
    * own words), and the one automatic rewrite did not remove it. Never published unattended.
    */
   inventedNumbers: 'invented_numbers',
+  /**
+   * ENG-989. The piece still breaks one of the client's lessons after the automatic rewrites (the
+   * lesson check's record is `flagged` for a lesson still active). Never published unattended.
+   */
+  lessonReview: 'lesson_review',
 } as const
 export type HeldReason = (typeof HELD_REASONS)[keyof typeof HELD_REASONS]
 
@@ -468,6 +473,7 @@ export const PUBLISH_REVIEW_HOLDS = [
   HELD_REASONS.wordCheckUnavailable,
   HELD_REASONS.paintedWordsCut,
   HELD_REASONS.inventedNumbers,
+  HELD_REASONS.lessonReview,
 ] as const
 export type PublishReviewHold = (typeof PUBLISH_REVIEW_HOLDS)[number]
 

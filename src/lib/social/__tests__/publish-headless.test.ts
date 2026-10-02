@@ -49,6 +49,11 @@ vi.mock('@/lib/social/prepare-media', () => ({
   prepareMediaForPostForMe: vi.fn(async (url: string) => `${url}?signed=1`),
 }))
 vi.mock('@/lib/content/publish-refusals', () => ({ recordPublishRefusal: vi.fn(async () => undefined) }))
+// ENG-989 — the workspace's CURRENTLY active lessons; each test sets them.
+vi.mock('@/lib/learning/lessons', async (io) => ({
+  ...(await io<typeof import('@/lib/learning/lessons')>()),
+  loadActiveLessonIds: vi.fn(async () => new Set<string>()),
+}))
 
 import { verifyContentOutputWorkspace } from '@/lib/social/verify-ownership'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
@@ -56,6 +61,7 @@ import { assertPublishAllowed, PublishBlockedError } from '@/lib/compliance/publ
 import { createPost } from '@/lib/social/postforme-client'
 import { prepareMediaForPostForMe } from '@/lib/social/prepare-media'
 import { recordPublishRefusal } from '@/lib/content/publish-refusals'
+import { loadActiveLessonIds } from '@/lib/learning/lessons'
 import {
   preparePublish,
   publishContentOutputHeadless,
@@ -105,6 +111,8 @@ interface ClientOptions {
   regulated?: boolean
   /** The `content_outputs` row a direct read returns (ENG-987's who-approved-it read). */
   contentOutput?: Record<string, unknown> | null
+  /** ENG-989 — the `content_outputs` check read fails. */
+  contentOutputReadError?: boolean
 }
 
 /**
@@ -163,7 +171,9 @@ function makeClient(options: ClientOptions = {}) {
       builder.maybeSingle = async () =>
         table === 'social_connections' && options.connection === 'ambiguous'
           ? { data: null, error: { message: 'JSON object requested, multiple (or no) rows returned' } }
-          : { data: rowFor(table), error: null }
+          : table === 'content_outputs' && options.contentOutputReadError
+            ? { data: null, error: { message: 'connection reset' } }
+            : { data: rowFor(table), error: null }
       // Awaited directly (the `.update(...).eq(...)` writes and the notification insert).
       builder.then = (resolve: (value: { data: null; error: null }) => unknown) =>
         Promise.resolve(resolve({ data: null, error: null }))
@@ -556,6 +566,77 @@ describe('every gate refuses with its own code', () => {
     if (operator.ok) return
     // The operator still needs the approval every piece needs — only the routine's hold is lifted.
     expect(operator.refusal.code).toBe('approval_gate')
+  })
+
+  describe('lesson_review (ENG-989)', () => {
+    const LESSON = 'Provide sufficient context on every slide: name the company and its business.'
+    const flagged = {
+      version: 1,
+      status: 'flagged',
+      violations: [{ lessonId: 'l-context', lesson: LESSON, quote: 'Shares fall again', kind: 'judged' }],
+    }
+
+    it('the routine holds a plan-approved piece that still breaks an active lesson', async () => {
+      vi.mocked(loadActiveLessonIds).mockResolvedValue(new Set(['l-context']))
+      vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, review_status: 'approved' } as never)
+      const { client, rpcCalls } = makeClient({
+        connection: { postforme_account_id: 'acct-1' },
+        // The plan's stamp: approved, by nobody.
+        contentOutput: { review_status: 'approved', reviewed_by: null, lesson_check: flagged },
+      })
+
+      const result = await publishContentOutputHeadless(client as never, input())
+
+      expect(result.ok).toBe(false)
+      if (result.ok) return
+      expect(result.refusal.code).toBe('lesson_review')
+      expect(result.refusal.reason).toContain(LESSON)
+      expect(result.http).toMatchObject({ status: 409, body: { code: 'lesson_review' } })
+      expect(rpcCalls).toHaveLength(0)
+    })
+
+    it('a lesson record that could not be read is not a pass: held the same way', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, review_status: 'approved' } as never)
+      const result = await publishContentOutputHeadless(makeClient({
+        connection: { postforme_account_id: 'acct-1' },
+        contentOutputReadError: true,
+      }).client as never, input())
+      expect(result.ok).toBe(false)
+      if (result.ok) return
+      expect(result.refusal.code).toBe('lesson_review')
+      expect(result.refusal.reason).toContain('could not read')
+    })
+
+    it('a person\'s approval, an operator, an undone lesson and a regulated client are never held here', async () => {
+      vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, review_status: 'approved' } as never)
+      vi.mocked(loadActiveLessonIds).mockResolvedValue(new Set(['l-context']))
+      const person = await publishContentOutputHeadless(makeClient({
+        connection: { postforme_account_id: 'acct-1' },
+        contentOutput: { review_status: 'approved', reviewed_by: 'user-reviewer', lesson_check: flagged },
+      }).client as never, input())
+      if (!person.ok) expect(person.refusal.code).not.toBe('lesson_review')
+
+      const operator = await publishContentOutputHeadless(makeClient({
+        connection: { postforme_account_id: 'acct-1' },
+        contentOutput: { review_status: 'approved', reviewed_by: null, lesson_check: flagged },
+      }).client as never, input({ reason: { kind: 'operator' } }))
+      if (!operator.ok) expect(operator.refusal.code).not.toBe('lesson_review')
+
+      const regulated = await publishContentOutputHeadless(makeClient({
+        connection: { postforme_account_id: 'acct-1' },
+        regulated: true,
+        contentOutput: { review_status: 'approved', reviewed_by: null, lesson_check: flagged },
+      }).client as never, input())
+      if (!regulated.ok) expect(regulated.refusal.code).not.toBe('lesson_review')
+
+      vi.mocked(loadActiveLessonIds).mockResolvedValue(new Set())
+      const undone = await publishContentOutputHeadless(makeClient({
+        connection: { postforme_account_id: 'acct-1' },
+        contentOutput: { review_status: 'approved', reviewed_by: null, lesson_check: flagged },
+      }).client as never, input())
+      if (!undone.ok) expect(undone.refusal.code).not.toBe('lesson_review')
+    })
   })
 
   describe('invented_numbers (ENG-987)', () => {

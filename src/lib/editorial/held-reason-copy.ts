@@ -112,6 +112,12 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     note: 'a figure on it is not in its sources, so it waits for you — check the numbers before it goes out',
     phrase: 'a figure on them was not in their sources, so they waited for a person to check it',
   },
+  // ENG-989 — a client lesson still broken after the automatic rewrites.
+  [HELD_REASONS.lessonReview]: {
+    card: 'Made, but held for you: it breaks one of this client’s lessons and we could not fix it automatically. Have a look before it goes out.',
+    note: 'it breaks one of this client’s lessons and we could not fix it automatically, so it waits for you — have a look before it goes out',
+    phrase: 'they broke one of the client’s lessons and we could not fix them automatically, so they waited for a person',
+  },
   [HELD_REASONS.checksNeedReview]: {
     card: 'Made, but held for you: our checks flagged it, so it was not approved automatically. Have a look before it goes out.',
     note: 'our checks flagged it, so it was not approved automatically — have a look before it goes out',

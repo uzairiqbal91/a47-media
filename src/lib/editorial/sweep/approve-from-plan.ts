@@ -4,8 +4,9 @@ import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { carouselQaHasHardBlocker, readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapshot'
 import { isRefusingGuidelineVerdict } from '@/lib/content/guideline-verdict'
 import { recordEvent } from '@/lib/editorial/plan-store'
+import { HELD_REASONS } from '@/lib/editorial/types'
 import { INVENTED_NUMBERS_HOLD, inventedNumbersSentence, numberCheckHold } from '@/lib/content/source-numbers'
-import { activeLessonFindings, lessonCheckBlocksAutoApproval } from '@/lib/learning/lesson-check'
+import { activeLessonFindings, lessonCheckBlocksAutoApproval, lessonCheckHold } from '@/lib/learning/lesson-check'
 import { isMissingLessonColumnError, loadActiveLessonIds } from '@/lib/learning/lessons'
 import type { DailyPlanItemRow, DailyPlanRow, EditorialRoutineRow } from '@/types/database'
 
@@ -83,7 +84,8 @@ export type ApprovalOutcome =
 
 /** One failed check that stops an unattended approval (ENG-892). */
 export interface AutoApprovalBlocker {
-  check: 'lesson_check' | 'guideline' | 'carousel_qa' | typeof INVENTED_NUMBERS_HOLD
+  /** `lesson_review` (ENG-989): a lesson still broken. `lesson_check`: lessons that could not be checked. */
+  check: 'lesson_check' | typeof HELD_REASONS.lessonReview | 'guideline' | 'carousel_qa' | typeof INVENTED_NUMBERS_HOLD
   detail: string
 }
 
@@ -118,7 +120,8 @@ export function autoApprovalBlockers(
     const { violations, uncheckedCount } = activeLessonFindings(row.lesson_check, activeLessonIds)
     const lesson = violations[0]?.lesson ?? null
     blockers.push({
-      check: 'lesson_check',
+      // ENG-989 — a lesson still broken is its own hold reason; one that could not be checked is not.
+      check: lessonCheckHold(row.lesson_check, activeLessonIds).broken ? HELD_REASONS.lessonReview : 'lesson_check',
       detail: lesson
         ? `It broke a lesson from this client's rejections: "${lesson}"`
         : uncheckedCount > 0

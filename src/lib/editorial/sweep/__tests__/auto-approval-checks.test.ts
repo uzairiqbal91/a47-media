@@ -75,7 +75,8 @@ describe('autoApprovalBlockers', () => {
       guideline_verdict: 'violated',
       carousel_copy: null,
     })
-    expect(blockers.map((b) => b.check)).toEqual(['lesson_check', 'guideline'])
+    // ENG-989 — a lesson still broken is its own reason (`lesson_review`).
+    expect(blockers.map((b) => b.check)).toEqual(['lesson_review', 'guideline'])
     expect(blockers[0].detail).toContain('Never use hashtags in the caption.')
   })
 
@@ -183,7 +184,7 @@ describe('the publish dispatch holds a piece the plan would not approve', () => 
   const ok: PublishHeadlessResult = { ok: true, status: 'uploading', postRowId: 'p', externalId: 'x', sourcesOmitted: false }
 
   it('holds it for a person (not failed) when its checks failed and nobody has approved it', async () => {
-    const db = world({ lesson_check: FLAGGED })
+    const db = world({ guideline_verdict: 'violated' })
     const publish = vi.fn(async (_s: SupabaseClient, _i: PublishHeadlessInput) => ok)
 
     const summary = await runPublishDispatch(await buildContext(db), { publish })
@@ -194,6 +195,24 @@ describe('the publish dispatch holds a piece the plan would not approve', () => 
       execution_status: 'held',
       held_reason: HELD_REASONS.checksNeedReview,
     })
+  })
+
+  it('ENG-989 — a client lesson still broken is held as lesson_review, never published', async () => {
+    const db = world({ lesson_check: FLAGGED })
+    const publish = vi.fn(async (_s: SupabaseClient, _i: PublishHeadlessInput) => ok)
+
+    const summary = await runPublishDispatch(await buildContext(db), { publish })
+
+    expect(publish).not.toHaveBeenCalled()
+    expect(summary).toMatchObject({ held: 1, dispatched: 0 })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'held', held_reason: HELD_REASONS.lessonReview })
+  })
+
+  it('ENG-989 — a figure the sources do not hold is named first when a lesson is broken too', async () => {
+    const db = world({ lesson_check: FLAGGED, carousel_copy: INVENTED_COPY })
+    const publish = vi.fn(async (_s: SupabaseClient, _i: PublishHeadlessInput) => ok)
+    await runPublishDispatch(await buildContext(db), { publish })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'held', held_reason: HELD_REASONS.inventedNumbers })
   })
 
   it('holds an unchecked piece too — the stamp refuses it and the slot holds it (finding 7)', async () => {

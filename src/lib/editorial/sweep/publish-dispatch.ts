@@ -85,7 +85,7 @@ type RefusalAction =
  * direction that tells a client their piece is dead when it may only be waiting.
  */
 export function actionForRefusal(code: PublishRefusalCode, submitted?: 'unknown'): RefusalAction {
-  // ENG-615 / ENG-712 / ENG-889 slide checks, ENG-987 invented figures — the piece waits for a
+  // ENG-615 / ENG-712 / ENG-889 slide checks, ENG-987 invented figures, ENG-989 broken lessons — the piece waits for a
   // person. The publisher's code IS the held reason (ENG-1005), so the card names the real problem
   // rather than one shared stand-in.
   if (isPublishReviewHold(code)) return { kind: 'held', reason: code }
@@ -200,10 +200,13 @@ async function dispatchOne(
     contentOutputId: item.content_output_id,
   })
   if (checksHold) {
-    // ENG-987 — a figure the sources do not hold is named as its own reason; the full list rides along.
-    const reason = checksHold.some((blocker) => blocker.check === 'invented_numbers')
+    // ENG-987 — a figure the sources do not hold, and ENG-989 — a client lesson still broken, are
+    // each named as their own reason (figures first); the full list rides along.
+    const reason = checksHold.some((blocker) => blocker.check === HELD_REASONS.inventedNumbers)
       ? HELD_REASONS.inventedNumbers
-      : HELD_REASONS.checksNeedReview
+      : checksHold.some((blocker) => blocker.check === HELD_REASONS.lessonReview)
+        ? HELD_REASONS.lessonReview
+        : HELD_REASONS.checksNeedReview
     return holdItem(ctx, entry, reason, ['made'], { blockers: checksHold })
   }
 

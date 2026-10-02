@@ -52,3 +52,10 @@ describe('ENG-987 — the source-number check sits at the same funnel', () => {
     expect(pipeline).toContain('insertPayload.sources = provenanceSources')
   })
 })
+
+describe('ENG-989 — a lesson still broken after the rewrites holds the piece', () => {
+  it('saves it pending_review, read by THE hold rule on the record the check returned', () => {
+    const block = pipeline.slice(pipeline.indexOf('await enforceLessonsOnCarouselCopy('), pipeline.indexOf('if (hasUntrustedSourcesMarker(nonCanonicalGeneratedPayload))'))
+    expect(block).toContain("if (lessonCheckHold(enforced.record).broken) insertPayload.review_status = 'pending_review'")
+  })
+})

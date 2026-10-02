@@ -15,19 +15,25 @@
  *      may only cut, reorder or rephrase: a rewrite that adds a number or a name the copy never had
  *      is refused (`rewriteInventions`), and one that brings in a Sources block is dropped — neither
  *      is allowed to change or fail the piece.
- *   4. The result is recorded on `content_outputs.lesson_check` and shown to the reviewer. After a
+ *   4. ENG-989 — when a judged lesson is still broken after that (or the rewrite was refused), ONE
+ *      more rewrite aimed at the lessons still broken, under the same guards. It may move what the
+ *      copy already says from one place to another (name the company on the cover when the caption
+ *      does), and a slide field may grow up to its slot's word limit.
+ *   5. The result is recorded on `content_outputs.lesson_check` and shown to the reviewer. After a
  *      render stores its final copy, the bans are checked again on that copy and the record re-pinned
  *      to it (`refreshLessonCheckAfterRender`), with the workspace's CURRENT lessons.
  *
- * Advisory, never a publish gate: a flagged piece saves and waits for a human, like the ENG-371
- * count. A record that is `flagged` or `unchecked` stops the morning plan's unattended approval.
+ * A piece still broken after both rewrites is HELD, never shipped (ENG-989): it saves as
+ * `pending_review`, the morning plan does not approve it, the routine's publish sweep holds it as
+ * `lesson_review`, and the unattended publisher refuses it until a person approves it. A record that
+ * is `unchecked` stops the morning plan's unattended approval too (held as `checks_need_review`).
  */
 import { createHash } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { callOpenRouterWithFinishReason, HAIKU_MODEL } from '@/lib/ai/openrouter'
 import { splitSourcesTail } from '@/lib/social/fit-caption'
 import { hasUntrustedSourcesMarker } from '@/lib/content/sources'
-import { CAROUSEL_CAPTION_CAP } from '@/lib/content/slop/seam-fields'
+import { CAROUSEL_BODY_CAP, CAROUSEL_CAPTION_CAP, CAROUSEL_HEADLINE_CAP } from '@/lib/content/slop/seam-fields'
 import { carouselWordCount, isCompleteCarouselProse } from '@/lib/content/carousel-copy-fit'
 import { isMissingLessonColumnError, learningCompletion, lessonRemainder, loadWorkspaceLessons, readModelJsonObject, readRunLessonRefs } from './lessons'
 import type { LessonBan, LessonBanPattern, WorkspaceLesson } from './types'
@@ -88,7 +94,20 @@ export interface LessonCheckRecord {
   /** Set by the post-render refresh: when, and with which lessons, the stored copy was re-checked. */
   renderCheckedAt?: string
   renderLessonIds?: string[]
+  /** ENG-989 — the one targeted rewrite, when the first left a judged lesson broken: the lessons it
+   *  was aimed at, and whether it was kept (`applied`: every lesson then held) or why not. A rewrite
+   *  that left a lesson broken (`not_fixed`) or was not rechecked on every lesson (`not_rechecked`)
+   *  is not kept. */
+  targetedRewrite?: { lessonIds: string[]; outcome: 'applied' | 'not_fixed' | 'not_rechecked' | RewriteFailure }
 }
+
+/** Why a rewrite was not applied; the piece keeps the copy it had. */
+export type RewriteFailure =
+  | 'rewrite_failed'
+  | 'rewrite_truncated'
+  | 'rewrite_no_time'
+  | 'rewrite_refused'
+  | 'rewrite_carried_sources_block'
 
 type CarouselCopy = Record<string, unknown>
 type SlideContent = Record<string, unknown>
@@ -430,13 +449,37 @@ const REWRITE_SYSTEM = `You make the smallest edit to a social media post so tha
 
 Return ONLY JSON: {"caption": "<the full new caption, only if you changed it>", "slides": [{"n": 1, "headline": "<full new headline>", "body": "<full new body>"}]}. Include only what you changed; {} when you changed nothing.`
 
-function renderCopyForModel(copy: CarouselCopy): string {
+/**
+ * ENG-989 — the one targeted rewrite, after the first left a judged lesson broken. Same guards as the
+ * first (`rewriteInventions`, the slot contract, no Sources block); what it may also do is MOVE what
+ * the post already says to where the lesson needs it, and grow a slide field up to its word limit.
+ */
+const TARGETED_REWRITE_SYSTEM = `A social media post still breaks the client's preferences listed below. Make ONE edit that fixes them.
+
+- Use ONLY what the post already says, anywhere in it: the caption or any slide. You may bring a fact, name, date or explanation the post states in one place onto a slide that lacks it — for example, name the company and what it does on the cover when the caption or another slide says so — and you may reorder or rephrase. Never add a fact, number, date, name, place, audience, implication or piece of advice the post does not already contain — not even one the lesson mentions.
+- Never take away what a slide already says happened, or any of its numbers or names: add the missing context around it, shortening only its wording.
+- A lesson about how the post opens is about slides 1 and 2 and the caption's first line: fix those first.
+- A slide field may grow, but never past the word limit shown beside it. A field shown without a limit may only get shorter.
+- If a lesson cannot be followed with the post's own content, leave that text unchanged; a person will fix it. When nothing can be fixed that way, return {}.
+- Keep every fact, number and name. Add no hashtags, no emojis and no Sources list.
+
+Return ONLY JSON: {"caption": "<the full new caption, only if you changed it>", "slides": [{"n": 1, "headline": "<full new headline>", "body": "<full new body>"}]}. Include only what you changed; {} when you changed nothing.`
+
+/** A slot's word cap, as copy-fit states it on the slide; null when it states none. */
+function wordCap(slide: Record<string, unknown>, field: 'headline' | 'body'): number | null {
+  const contract = copyPolicy(slide)[field] as { max_words?: unknown } | undefined
+  return typeof contract?.max_words === 'number' && contract.max_words > 0 ? contract.max_words : null
+}
+
+function renderCopyForModel(copy: CarouselCopy, options: { wordLimits?: boolean } = {}): string {
   const slides = slidesOf(copy).map((slide, index) => {
     const content = contentOf(slide)
     const lines = [`SLIDE ${index + 1}`]
     for (const field of SLIDE_TEXT_FIELDS) {
       const value = str(content[field]).trim()
-      if (value) lines.push(`${field === 'secondary_body' ? 'Second block' : field[0].toUpperCase() + field.slice(1)}: ${value}`)
+      const cap = options.wordLimits && (field === 'headline' || field === 'body') ? wordCap(slide, field) : null
+      const label = field === 'secondary_body' ? 'Second block' : field[0].toUpperCase() + field.slice(1)
+      if (value) lines.push(`${label}${cap === null ? '' : ` (at most ${cap} words)`}: ${value}`)
     }
     return lines.join('\n')
   })
@@ -554,11 +597,14 @@ export function rewriteKeepsContract(slide: Record<string, unknown>, field: 'hea
  * Apply the rewrite field by field, keeping only what cannot overflow what already fitted: a slide
  * field no longer than it was and within its contract's word cap, a caption within the post cap
  * that keeps its Sources tail. The operator's own words and flagged own-copy slides are never edited.
+ *
+ * `allowGrowth` (ENG-989, the targeted rewrite): a slide field may also grow, but only where its slot
+ * states a word cap (`rewriteKeepsContract` holds it there) and within the field's character cap.
  */
 export function applyLessonRewrite(
   copy: CarouselCopy,
   rewrite: unknown,
-  options: { allowSlides: boolean },
+  options: { allowSlides: boolean; allowGrowth?: boolean },
 ): { copy: CarouselCopy; caption: boolean; slides: number[] } {
   const next = cloneCopy(copy)
   const record = rewrite && typeof rewrite === 'object' ? (rewrite as Record<string, unknown>) : {}
@@ -585,7 +631,12 @@ export function applyLessonRewrite(
       for (const field of ['headline', 'body'] as const) {
         const proposed = str((item as Record<string, unknown>)[field]).trim()
         const current = str(content[field])
-        if (!proposed || proposed === current || proposed.length > current.length) continue
+        if (!proposed || proposed === current) continue
+        if (proposed.length > current.length) {
+          const grows = options.allowGrowth === true && wordCap(slide, field) !== null
+            && proposed.length <= (field === 'headline' ? CAROUSEL_HEADLINE_CAP : CAROUSEL_BODY_CAP)
+          if (!grows) continue
+        }
         if (editForbidden(slide, field) || !rewriteKeepsContract(slide, field, proposed)) continue
         content[field] = proposed
         const source = sourceContentOf(slide)
@@ -677,14 +728,15 @@ async function rewriteForLessons(
   copy: CarouselCopy,
   violations: LessonCheckViolation[],
   timeout: number,
+  mode: 'first' | 'targeted',
 ): Promise<{ reply: Record<string, unknown> | null } | { failure: 'rewrite_failed' | 'rewrite_truncated' }> {
   try {
     const broken = violations
       .map((v, index) => `${index + 1}. ${JSON.stringify(v.lesson)}${v.quote ? `\n   Broken by: ${JSON.stringify(v.quote)}` : ''}`)
       .join('\n')
     const response = await learningCompletion(
-      REWRITE_SYSTEM,
-      `BROKEN LESSONS:\n${broken}\n\nTEXT:\n${renderCopyForModel(copy)}`,
+      mode === 'targeted' ? TARGETED_REWRITE_SYSTEM : REWRITE_SYSTEM,
+      `${mode === 'targeted' ? 'STILL BROKEN' : 'BROKEN'} LESSONS:\n${broken}\n\nTEXT:\n${renderCopyForModel(copy, { wordLimits: mode === 'targeted' })}`,
       {
         model: HAIKU_MODEL,
         temperature: 0,
@@ -693,7 +745,7 @@ async function rewriteForLessons(
         timeout,
         maxRetries: 1, // ONE attempt: `maxRetries` counts attempts
         responseFormat: { type: 'json_object' },
-        tag: 'learning.lesson-rewrite',
+        tag: mode === 'targeted' ? 'learning.lesson-rewrite-targeted' : 'learning.lesson-rewrite',
       },
     )
     // Cut off by the token cap: never a half-word slide or caption — the piece keeps its copy.
@@ -852,7 +904,7 @@ export async function enforceLessonsOnCarouselCopy(params: {
   }
   const finish = (
     computed: LessonCheckStatus,
-    extra: Partial<Pick<LessonCheckRecord, 'initialViolations' | 'violations' | 'rewritten' | 'failureReason' | 'uncheckedLessonIds'>> = {},
+    extra: Partial<Pick<LessonCheckRecord, 'initialViolations' | 'violations' | 'rewritten' | 'failureReason' | 'uncheckedLessonIds' | 'targetedRewrite'>> = {},
   ) => {
     const violations = [...banned.unapplied, ...(extra.violations ?? [])]
     const unanswered = extra.uncheckedLessonIds ?? []
@@ -876,6 +928,7 @@ export async function enforceLessonsOnCarouselCopy(params: {
         failureReason,
         ...(unanswered.length > 0 ? { uncheckedLessonIds: unanswered } : {}),
         ...(writerMissedLessons ? { writerMissedLessons: true } : {}),
+        ...(extra.targetedRewrite ? { targetedRewrite: extra.targetedRewrite } : {}),
         copyFingerprint: lessonCopyFingerprint(copy),
       },
     }
@@ -894,51 +947,99 @@ export async function enforceLessonsOnCarouselCopy(params: {
   if (initial.length === 0) return finish(stripped ? 'repaired' : 'passed', { uncheckedLessonIds: reading.unanswered })
 
   const isGraphic = pictureBriefOf(copy) !== null
-  // A rewrite is only worth making when its recheck can run too.
-  const rewriteTimeout = callTimeout(REWRITE_TIMEOUT_MS, MIN_MODEL_CALL_MS)
-  if (rewriteTimeout === null) {
-    return finish('flagged', { initialViolations: initial, violations: initial, failureReason: 'rewrite_no_time', uncheckedLessonIds: reading.unanswered })
+  const writerCopy = copy
+  /**
+   * One rewrite of `before`, with every guard: a reply cut off, refused, unchanged, carrying a Sources
+   * block (it would fail the whole piece at the funnel gate) or adding a number or a name the
+   * writer's copy never had (inventing, not editing) is not applied — the piece keeps `before`.
+   */
+  const attemptRewrite = async (
+    before: CarouselCopy,
+    broken: LessonCheckViolation[],
+    mode: 'first' | 'targeted',
+  ): Promise<{ failure: RewriteFailure } | { copy: CarouselCopy; caption: boolean; slides: number[] }> => {
+    // A rewrite is only worth making when its recheck can run too.
+    const timeout = callTimeout(REWRITE_TIMEOUT_MS, MIN_MODEL_CALL_MS)
+    if (timeout === null) return { failure: 'rewrite_no_time' }
+    const rewrite = await rewriteForLessons(before, broken, timeout, mode)
+    if ('failure' in rewrite) return rewrite
+    const applied = rewrite.reply
+      ? applyLessonRewrite(before, rewrite.reply, { allowSlides: !isGraphic, allowGrowth: mode === 'targeted' })
+      : null
+    if (!applied || (!applied.caption && applied.slides.length === 0)) return { failure: 'rewrite_refused' }
+    if (hasUntrustedSourcesMarker(applied.copy) && !hasUntrustedSourcesMarker(before)) return { failure: 'rewrite_carried_sources_block' }
+    // Against the WRITER's copy, so neither rewrite can bring in what the writer, the stored sources
+    // and the claim gate did not share.
+    const invented = rewriteInventions(writerCopy, applied.copy)
+    if (invented.length > 0) {
+      console.warn('[learning/lesson-check] rewrite refused: it added words the copy never had', { mode, invented: invented.slice(0, 10) })
+      return { failure: 'rewrite_refused' }
+    }
+    // A rewrite may reintroduce a banned pattern; the bans run again on what will ship.
+    return { copy: applyLessonBans(applied.copy, lessons).copy, caption: applied.caption, slides: applied.slides }
   }
-  const rewrite = await rewriteForLessons(copy, initial, rewriteTimeout)
-  if ('failure' in rewrite) {
-    return finish('flagged', { initialViolations: initial, violations: initial, failureReason: rewrite.failure, uncheckedLessonIds: reading.unanswered })
+
+  // The first rewrite, of every lesson the judge found broken.
+  let rewritten: LessonCheckRecord['rewritten'] = null
+  let stillBroken = initial
+  let unanswered = reading.unanswered
+  const first = await attemptRewrite(copy, initial, 'first')
+  if ('failure' in first) {
+    // A model that failed, was cut off or had no time gets no second try; one that answered with
+    // something unusable does — the targeted rewrite below.
+    if (first.failure !== 'rewrite_refused' && first.failure !== 'rewrite_carried_sources_block') {
+      return finish('flagged', { initialViolations: initial, violations: initial, failureReason: first.failure, uncheckedLessonIds: unanswered })
+    }
+  } else {
+    copy = first.copy
+    rewritten = { caption: first.caption, slides: first.slides }
+    // Every judgeable lesson, not only the ones that broke: a rewrite can break one that held.
+    const recheck = await judgeLessons(copy, judged, () => callTimeout(JUDGE_TIMEOUT_MS))
+    if (recheck === null) {
+      // The rewritten copy was never judged: every judged lesson is unchecked on it, whatever the
+      // pre-rewrite quotes say — a later refresh must not call this "repaired".
+      return finish('flagged', {
+        initialViolations: initial, violations: initial, rewritten, failureReason: 'recheck_failed', uncheckedLessonIds: judgedIds,
+      })
+    }
+    if (recheck.violations.length === 0) {
+      return finish('repaired', { initialViolations: initial, violations: [], rewritten, uncheckedLessonIds: recheck.unanswered })
+    }
+    stillBroken = recheck.violations
+    unanswered = recheck.unanswered
   }
-  const applied = rewrite.reply ? applyLessonRewrite(copy, rewrite.reply, { allowSlides: !isGraphic }) : null
-  if (!applied || (!applied.caption && applied.slides.length === 0)) {
+
+  // ENG-989 — ONE more rewrite, aimed at the lessons still broken. It is kept only when the recheck
+  // finds every lesson holding: a targeted rewrite that did not fix the piece is not kept (probe, 2 Oct:
+  // one moved "fell 10%" off an Aurum cover and the lesson was still judged broken), so a piece still
+  // broken is held for a person (`lessonCheckHold`) with the copy that was judged — never shipped.
+  const targetedIds = stillBroken.map((violation) => violation.lessonId)
+  const failureReason = 'failure' in first ? first.failure : null
+  const second = await attemptRewrite(copy, stillBroken, 'targeted')
+  if ('failure' in second) {
     return finish('flagged', {
-      initialViolations: initial, violations: initial, failureReason: 'rewrite_refused', uncheckedLessonIds: reading.unanswered,
+      initialViolations: initial, violations: stillBroken, rewritten, failureReason: second.failure, uncheckedLessonIds: unanswered,
+      targetedRewrite: { lessonIds: targetedIds, outcome: second.failure },
     })
   }
-  // A rewrite that brings in a Sources block would fail the whole piece at the funnel gate: the
-  // rewrite is dropped instead, and the piece keeps the copy the writer produced.
-  if (hasUntrustedSourcesMarker(applied.copy) && !hasUntrustedSourcesMarker(copy)) {
+  // Kept only when the recheck ANSWERED every lesson and found none broken: a lesson it left
+  // unanswered was never judged on the rewritten copy.
+  const recheck = await judgeLessons(second.copy, judged, () => callTimeout(JUDGE_TIMEOUT_MS))
+  if (recheck === null || recheck.violations.length > 0 || recheck.unanswered.length > 0) {
     return finish('flagged', {
-      initialViolations: initial, violations: initial, failureReason: 'rewrite_carried_sources_block', uncheckedLessonIds: reading.unanswered,
+      initialViolations: initial, violations: stillBroken, rewritten, failureReason, uncheckedLessonIds: unanswered,
+      targetedRewrite: { lessonIds: targetedIds, outcome: recheck === null || recheck.violations.length === 0 ? 'not_rechecked' : 'not_fixed' },
     })
   }
-  // A rewrite that adds a number or a name the copy never had is inventing, not editing: refused like
-  // a rewrite the model declined, so the piece keeps the writer's copy and waits for a person.
-  const invented = rewriteInventions(copy, applied.copy)
-  if (invented.length > 0) {
-    console.warn('[learning/lesson-check] rewrite refused: it added words the copy never had', { invented: invented.slice(0, 10) })
-    return finish('flagged', {
-      initialViolations: initial, violations: initial, failureReason: 'rewrite_refused', uncheckedLessonIds: reading.unanswered,
-    })
-  }
-  // A rewrite may reintroduce a banned pattern; the bans run again on what will ship.
-  copy = applyLessonBans(applied.copy, lessons).copy
-  const rewritten = { caption: applied.caption, slides: applied.slides }
-  // Every judgeable lesson, not only the ones that broke: a rewrite can break one that held.
-  const recheck = await judgeLessons(copy, judged, () => callTimeout(JUDGE_TIMEOUT_MS))
-  if (recheck === null) {
-    // The rewritten copy was never judged: every judged lesson is unchecked on it, whatever the
-    // pre-rewrite quotes say — a later refresh must not call this "repaired".
-    return finish('flagged', {
-      initialViolations: initial, violations: initial, rewritten, failureReason: 'recheck_failed', uncheckedLessonIds: judgedIds,
-    })
-  }
-  return finish(recheck.violations.length > 0 ? 'flagged' : 'repaired', {
-    initialViolations: initial, violations: recheck.violations, rewritten, uncheckedLessonIds: recheck.unanswered,
+  copy = second.copy
+  return finish('repaired', {
+    initialViolations: initial,
+    violations: [],
+    rewritten: {
+      caption: (rewritten?.caption ?? false) || second.caption,
+      slides: [...new Set([...(rewritten?.slides ?? []), ...second.slides])].sort((a, b) => a - b),
+    },
+    targetedRewrite: { lessonIds: targetedIds, outcome: 'applied' },
   })
 }
 
@@ -974,7 +1075,7 @@ export async function persistLessonCheck(
  *   - a judged violation that cannot be re-verified is kept, and then the record is NOT re-pinned to
  *     the new copy: it keeps describing the copy it judged, so the panel says "read it once more"
  *     rather than vouching for text nobody re-judged.
- * Best-effort; never throws.
+ * A lesson still broken moves a draft to `pending_review` (ENG-989). Best-effort; never throws.
  */
 export async function refreshLessonCheckAfterRender(
   client: SupabaseClient,
@@ -994,7 +1095,18 @@ export async function refreshLessonCheckAfterRender(
     const loaded = await loadWorkspaceLessons(client, params.workspaceId)
     if (!loaded.ok) return
     const next = refreshedLessonCheck(previous ?? null, copy as CarouselCopy, loaded.lessons, new Date().toISOString())
-    if (next) await persistLessonCheck(client, params.contentOutputId, next)
+    if (!next) return
+    await persistLessonCheck(client, params.contentOutputId, next)
+    // ENG-989 — a lesson broken on the stored copy is never left a draft nobody is asked about. Only a
+    // draft moves: a piece a person already decided keeps their decision.
+    if (lessonCheckHold(next, new Set(loaded.lessons.map((lesson) => lesson.id))).broken) {
+      const { error: holdError } = await client
+        .from('content_outputs')
+        .update({ review_status: 'pending_review' })
+        .eq('id', params.contentOutputId)
+        .eq('review_status', 'draft')
+      if (holdError) console.warn('[learning/lesson-check] could not hold the piece for review:', holdError.message)
+    }
   } catch (err) {
     console.warn('[learning/lesson-check] post-render check skipped:', err instanceof Error ? err.message : err)
   }
