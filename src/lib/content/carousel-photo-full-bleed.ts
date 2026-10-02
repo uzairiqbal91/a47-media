@@ -307,29 +307,6 @@ export async function fullBleedCompositePhoto(params: {
       if (dist < band) blendRow(y, colour, Math.min(1, scrim.opacity) * (1 - dist / band))
     }
   }
-  // An inner edge (the spot stops short of the slide's edge) fades into the paint's own colour there.
-  const edgeColour = (offsets: number[]) => medianColour(C, offsets) ?? [0, 0, 0]
-  const rowOffsets = (y: number) => { const out: number[] = []; for (let x = box.x0; x < box.x1; x += 3) out.push((y * W + x) * 3); return out }
-  const columnOffsets = (x: number) => { const out: number[] = []; for (let y = box.y0; y < box.y1; y += 3) out.push((y * W + x) * 3); return out }
-  const fadeRows = Math.max(1, Math.round(bh * EDGE_FADE_SHARE))
-  const fadeColumns = Math.max(1, Math.round(bw * EDGE_FADE_SHARE))
-  if (box.y1 < H) {
-    const colour = edgeColour(rowOffsets(Math.min(H - 1, box.y1 + 2)))
-    for (let y = bh - fadeRows; y < bh; y++) blendRow(y, colour, ((y - (bh - fadeRows) + 1) / fadeRows) ** 1.6)
-  }
-  if (box.y0 > 0) {
-    const colour = edgeColour(rowOffsets(Math.max(0, box.y0 - 3)))
-    for (let y = 0; y < fadeRows; y++) blendRow(y, colour, (1 - y / fadeRows) ** 1.6)
-  }
-  if (box.x1 < W) {
-    const colour = edgeColour(columnOffsets(Math.min(W - 1, box.x1 + 2)))
-    for (let x = bw - fadeColumns; x < bw; x++) blendColumn(x, colour, ((x - (bw - fadeColumns) + 1) / fadeColumns) ** 1.6)
-  }
-  if (box.x0 > 0) {
-    const colour = edgeColour(columnOffsets(Math.max(0, box.x0 - 3)))
-    for (let x = 0; x < fadeColumns; x++) blendColumn(x, colour, (1 - x / fadeColumns) ** 1.6)
-  }
-
   // The copy gradient: per side of the spot, over the copy regions centred in that half, black or
   // white — whichever needs less — at the least opacity that lets every region read. A region reads
   // when its type stands at `FULL_BLEED_COPY_CONTRAST` against both the brightest and the darkest
@@ -399,6 +376,31 @@ export async function fullBleedCompositePhoto(params: {
     }
     copyScrims.push({ side, solidFrom, solidTo, rampFrom, opacity, color: useWhite ? 'white' : 'black' })
   }
+  // An inner edge (the spot stops short of the slide's edge) fades into the paint's own colour there,
+  // drawn LAST (staging deck dc76affc: drawn before the copy gradient, the gradient darkened the faded
+  // edge past the panel and left a hard seam where the photo met the paint).
+  const edgeColour = (offsets: number[]) => medianColour(C, offsets) ?? [0, 0, 0]
+  const rowOffsets = (y: number) => { const out: number[] = []; for (let x = box.x0; x < box.x1; x += 3) out.push((y * W + x) * 3); return out }
+  const columnOffsets = (x: number) => { const out: number[] = []; for (let y = box.y0; y < box.y1; y += 3) out.push((y * W + x) * 3); return out }
+  const fadeRows = Math.max(1, Math.round(bh * EDGE_FADE_SHARE))
+  const fadeColumns = Math.max(1, Math.round(bw * EDGE_FADE_SHARE))
+  if (box.y1 < H) {
+    const colour = edgeColour(rowOffsets(Math.min(H - 1, box.y1 + 2)))
+    for (let y = bh - fadeRows; y < bh; y++) blendRow(y, colour, ((y - (bh - fadeRows) + 1) / fadeRows) ** 1.6)
+  }
+  if (box.y0 > 0) {
+    const colour = edgeColour(rowOffsets(Math.max(0, box.y0 - 3)))
+    for (let y = 0; y < fadeRows; y++) blendRow(y, colour, (1 - y / fadeRows) ** 1.6)
+  }
+  if (box.x1 < W) {
+    const colour = edgeColour(columnOffsets(Math.min(W - 1, box.x1 + 2)))
+    for (let x = bw - fadeColumns; x < bw; x++) blendColumn(x, colour, ((x - (bw - fadeColumns) + 1) / fadeColumns) ** 1.6)
+  }
+  if (box.x0 > 0) {
+    const colour = edgeColour(columnOffsets(Math.max(0, box.x0 - 3)))
+    for (let x = 0; x < fadeColumns; x++) blendColumn(x, colour, (1 - x / fadeColumns) ** 1.6)
+  }
+
   // Review, round 1 — read every region again on the finished layer: one side's ramp can reach the
   // other side's copy.
   const shipped = regionsInBox.map((matte) => contrastOver(matte, showingThrough(matte), [0, 0, 0], 0))

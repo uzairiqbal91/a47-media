@@ -120,6 +120,17 @@ describe('ENG-984 — fullBleedCompositePhoto', () => {
     expect(await pixelOf(out.result.png, 500, 200)).toEqual([235, 235, 225])
   })
 
+  it('the photo meets the paint below the spot on the paint\'s own colour, with no seam, even under a copy gradient (staging dc76affc)', async () => {
+    const navy: [number, number, number] = [14, 28, 60]
+    const painted = raw(W, H, (x, y) => (glyph(x, y) ? [250, 250, 250] : y < 640 ? MAGENTA : navy))
+    const photo = await pngOf(1200, 900, () => [200, 60, 70])
+    const out = await fullBleedCompositePhoto({ painted, width: W, height: H, box: BOX, photo, key: 'magenta', textBoxes: WORDS })
+    if ('refused' in out) throw new Error(out.refused)
+    expect(out.result.copyScrims[0].opacity).toBeGreaterThan(0)
+    const lastRow = await pixelOf(out.result.png, 1000, BOX.y1 - 1)
+    lastRow.forEach((value, ch) => expect(Math.abs(value - navy[ch])).toBeLessThanOrEqual(2))
+  })
+
   it('a dark photo needs no gradient: none is drawn', async () => {
     const photo = await pngOf(1200, 900, () => [20, 24, 30])
     const out = await fullBleedCompositePhoto({ painted: misplaced, width: W, height: H, box: BOX, photo, key: 'magenta', textBoxes: WORDS })
