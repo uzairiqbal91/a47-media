@@ -194,7 +194,7 @@ export function noPhotoSlidesAsk(
     + `Make this offer even when the operator said not to ask questions or to just go ahead: that asked you not to delay making the piece, and the piece is already made. `
     + `It is an offer of what can be done next, not a clarifying question: put it in your reply (not ask_operator), and never choose for them. `
     + `When they answer (1) or (2), call resolve_no_photo_slides with this piece's content_output_id, the slide numbers and their choice, and pass noPhotoSlides.variantId as variant_id when you have it (only if it is no longer in front of you, leave variant_id out: the piece's selected render is then used). `
-    + `When they answer (3), call change_carousel_slides with action "redo", that one slide, and photo (the attachment-manifest path of the photo they sent). When they answer (4), call change_carousel_slides with action "redo", those slides, search_again true, and photo_subject when they said what it should show. `
+    + `When they answer (3), call change_carousel_slides with action "redo", that one slide, and own_photo_path (the attachment-manifest path of the photo they sent). When they answer (4), call change_carousel_slides with action "redo", those slides, search_again true, and photo_subject when they said what it should show. `
     + `Either way the rest of the deck is not touched. `
     + (busy ? `Only once the earlier change has finished can a new answer be taken; if a call is refused for that, wait and try again. ` : '')
 }

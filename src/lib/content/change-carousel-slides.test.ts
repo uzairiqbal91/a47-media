@@ -387,7 +387,7 @@ describe('ENG-921 — a photo for one slide of a carousel already made: the oper
 
   it('"use this photo on slide 2": the photo rides on the render copy for slide 2 only; once it is on the slide, the new version is selected', async () => {
     const { client, tables } = world({ files: { [PHOTO]: await image(1200, 900) } })
-    const target = await prepareCarouselSlideChange(client, redo({ slides: [2], photo: PHOTO }))
+    const target = await prepareCarouselSlideChange(client, redo({ slides: [2], own_photo_path: PHOTO }))
     expect(target.photo).toMatchObject({ kind: 'operator_photo', requests: [{ position: 2, request: { kind: 'operator_photo', ref: PHOTO } }] })
     mocks.render.mockResolvedValue(rendered([{ position: 2, photo_desk: { outcome: 'placed', operator_supplied: true, candidate_id: 'operator-photo-1', source_url: PHOTO } }]))
     const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
@@ -407,10 +407,10 @@ describe('ENG-921 — a photo for one slide of a carousel already made: the oper
 
   it('the photo did not land on its slide (or another of the operator\'s photos did): nothing is applied, and the note says so', async () => {
     const { client, tables } = world({ files: { [PHOTO]: await image(1200, 900) } })
-    const target = await prepareCarouselSlideChange(client, redo({ slides: [2], photo: PHOTO }))
+    const target = await prepareCarouselSlideChange(client, redo({ slides: [2], own_photo_path: PHOTO }))
     mocks.render.mockResolvedValue(rendered([{ position: 2, photo_desk: { outcome: 'placed', operator_supplied: true, candidate_id: 'operator-photo-1', source_url: `agent-chat-attachments/${WORKSPACE}/older.jpg` } }]))
     expect((await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })).status).toBe('failed')
-    const again = await prepareCarouselSlideChange(client, redo({ slides: [2], photo: PHOTO }))
+    const again = await prepareCarouselSlideChange(client, redo({ slides: [2], own_photo_path: PHOTO }))
     mocks.render.mockResolvedValue(rendered([{ position: 2, photo_desk: { outcome: 'no_photo_passed', considered: 0, rejected: [] } }]))
     const outcome = await applyCarouselSlideChange(client, again, { actorUserId: 'user-1' })
     expect(outcome.status).toBe('failed')
@@ -422,13 +422,17 @@ describe('ENG-921 — a photo for one slide of a carousel already made: the oper
   it('checks the photo before anything is painted: not ours, missing, not an image, too small, two slides, with a search, illustrations only, the end card', async () => {
     const files = { [PHOTO]: await image(1200, 900), [`agent-chat-attachments/${WORKSPACE}/small.png`]: await image(500, 400, 'png'), [`agent-chat-attachments/${WORKSPACE}/note.txt`]: Buffer.from('not an image') }
     const { client } = world({ files })
-    expect(await refusal(prepareCarouselSlideChange(client, redo({ slides: [2], photo: 'agent-chat-attachments/another-workspace/photo.jpg' })))).toContain("is not one of this workspace's own uploads")
-    expect(await refusal(prepareCarouselSlideChange(client, redo({ slides: [2], photo: `agent-chat-attachments/${WORKSPACE}/gone.jpg` })))).toContain('could not be read')
-    expect(await refusal(prepareCarouselSlideChange(client, redo({ slides: [2], photo: `agent-chat-attachments/${WORKSPACE}/note.txt` })))).toContain('is not a photo the slide can show')
-    expect(await refusal(prepareCarouselSlideChange(client, redo({ slides: [2], photo: `agent-chat-attachments/${WORKSPACE}/small.png` })))).toContain('too small for a slide (500×400 pixels')
-    expect(await refusal(prepareCarouselSlideChange(client, redo({ slides: [2, 3], photo: PHOTO })))).toContain('goes on ONE slide')
-    expect(await refusal(prepareCarouselSlideChange(client, redo({ slides: [2], photo: PHOTO, search_again: true })))).toContain('not both')
-    expect(await refusal(prepareCarouselSlideChange(client, add({ photo: PHOTO })))).toContain('goes with action "redo"')
+    expect(await refusal(prepareCarouselSlideChange(client, redo({ slides: [2], own_photo_path: 'agent-chat-attachments/another-workspace/photo.jpg' })))).toContain("is not one of this workspace's own uploads")
+    expect(await refusal(prepareCarouselSlideChange(client, redo({ slides: [2], own_photo_path: `agent-chat-attachments/${WORKSPACE}/gone.jpg` })))).toContain('could not be read')
+    expect(await refusal(prepareCarouselSlideChange(client, redo({ slides: [2], own_photo_path: `agent-chat-attachments/${WORKSPACE}/note.txt` })))).toContain('is not a photo the slide can show')
+    expect(await refusal(prepareCarouselSlideChange(client, redo({ slides: [2], own_photo_path: `agent-chat-attachments/${WORKSPACE}/small.png` })))).toContain('too small for a slide (500×400 pixels')
+    expect(await refusal(prepareCarouselSlideChange(client, redo({ slides: [2, 3], own_photo_path: PHOTO })))).toContain('goes on ONE slide')
+    expect(await refusal(prepareCarouselSlideChange(client, redo({ slides: [2], own_photo_path: PHOTO, search_again: true })))).toContain('not both')
+    // Staging 2 Oct — what the photo should show, sent where the path goes beside a search: read as the subject.
+    expect(carouselSlideChangeRequest({ content_output_id: PIECE, action: 'redo', slides: [1], search_again: true, own_photo_path: 'Huawei Mate phone' }, WORKSPACE, OWNER))
+      .toMatchObject({ searchAgain: true, photoSubject: 'Huawei Mate phone' })
+    expect(carouselSlideChangeRequest({ content_output_id: PIECE, action: 'redo', slides: [1], search_again: true, own_photo_path: 'Huawei Mate phone' }, WORKSPACE, OWNER)).not.toHaveProperty('operatorPhoto')
+    expect(await refusal(prepareCarouselSlideChange(client, add({ own_photo_path: PHOTO })))).toContain('goes with action "redo"')
     const illustrated = world({ files, runMetadata: { format_intent: { modality: 'carousel', description: 'x', photoPolicy: 'illustrations_only' } } })
     expect(await refusal(prepareCarouselSlideChange(illustrated.client, redo({ slides: [2], search_again: true })))).toContain('illustrations only')
     const endCard = storedCopy()

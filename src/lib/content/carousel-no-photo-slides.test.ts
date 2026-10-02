@@ -39,7 +39,7 @@ describe('ENG-917 — the chat is told which slides had no usable real photo, an
     expect(ask).toContain('(3) send their own photo for a slide')
     expect(ask).toContain('(4) search again for a real photo')
     expect(ask).toContain('When they answer (1) or (2), call resolve_no_photo_slides')
-    expect(ask).toContain('When they answer (3), call change_carousel_slides with action "redo", that one slide, and photo')
+    expect(ask).toContain('When they answer (3), call change_carousel_slides with action "redo", that one slide, and own_photo_path')
     expect(ask).toContain('When they answer (4), call change_carousel_slides with action "redo", those slides, search_again true')
     expect(ask).not.toContain('not available')
     expect(noPhotoSlidesAsk([2])).toContain('slide 2, so it is text-only')
@@ -102,11 +102,11 @@ describe('ENG-917 — the chat is told which slides had no usable real photo, an
     expect(tool.inputSchema.safeParse({ content_output_id: 'CAROUSEL_FORMAT', slides: [2], choice: 'artwork' }).success).toBe(false)
     expect(tool.description).toContain('never choose for them')
     expect(tool.description).not.toContain('NOT available')
-    expect(tool.description).toContain('are change_carousel_slides with action "redo" on that slide (photo, or search_again)')
+    expect(tool.description).toContain('are change_carousel_slides with action "redo" on that slide (own_photo_path, or search_again)')
     // ENG-921 (eng577 lesson) — the tool that carries them out takes them.
     const change = getAgentToolRegistration('change_carousel_slides')!
     const id = '00000000-0000-4000-8000-0000000000c0'
-    expect(change.inputSchema.safeParse({ content_output_id: id, action: 'redo', slides: [2], photo: 'chat-attachments/ws/a.jpg' }).success).toBe(true)
+    expect(change.inputSchema.safeParse({ content_output_id: id, action: 'redo', slides: [2], own_photo_path: 'chat-attachments/ws/a.jpg' }).success).toBe(true)
     expect(change.inputSchema.safeParse({ content_output_id: id, action: 'redo', slides: [2, 3], search_again: true, photo_subject: 'MrBeast portrait' }).success).toBe(true)
     expect(change.description).toContain('search_again true')
   })

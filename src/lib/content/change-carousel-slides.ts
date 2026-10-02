@@ -276,7 +276,7 @@ async function preparePhotoRequests(
   const operatorPhoto = typeof request.operatorPhoto === 'string' && request.operatorPhoto.trim() ? request.operatorPhoto : undefined
   if (!searchAgain && !operatorPhoto) return undefined
   if (searchAgain && operatorPhoto) {
-    throw new CarouselSlideChangeRefusal('Pass either photo (the operator\'s own photo) or search_again, not both: nothing was painted. Use their photo when they gave one.')
+    throw new CarouselSlideChangeRefusal('Pass either own_photo_path (the operator\'s own attached photo) or search_again, not both: nothing was painted. Use their photo when they attached one; what a photo should show goes in photo_subject.')
   }
   if (operatorPhoto && context.slides.length !== 1) {
     throw new CarouselSlideChangeRefusal('The operator\'s photo goes on ONE slide: name that slide alone in slides. Nothing was painted.')
@@ -660,6 +660,21 @@ async function paintAndApply(
   return { status: 'rendered', variantId: variant.id, renderedCount: render.rendered, expectedCount: render.total, slideCount: total, note }
 }
 
+/**
+ * ENG-921 (staging, 2 Oct) — the model put what the photo should show ("Huawei Mate phone") where the
+ * operator's photo path goes, beside search_again. Text that is not a storage path at all, sent with a
+ * search, is read as the search's subject; a real path is kept, and refused with the search as before.
+ */
+function ownPhotoArgs(path: string, searchAgain: boolean, subject: string): Pick<CarouselSlideChangeRequest, 'operatorPhoto' | 'searchAgain' | 'photoSubject'> {
+  const notAPath = Boolean(path) && !path.includes('/')
+  if (searchAgain && notAPath) return { searchAgain: true, photoSubject: subject || path }
+  return {
+    ...(path ? { operatorPhoto: path } : {}),
+    ...(searchAgain ? { searchAgain: true } : {}),
+    ...(subject ? { photoSubject: subject } : {}),
+  }
+}
+
 /** The tool's arguments as a request: one reading for both callers (the effect handler and the direct path). */
 export function carouselSlideChangeRequest(args: Record<string, unknown>, workspaceId: string, owner: string): CarouselSlideChangeRequest {
   const str = (value: unknown) => (typeof value === 'string' ? value : '')
@@ -677,9 +692,7 @@ export function carouselSlideChangeRequest(args: Record<string, unknown>, worksp
     ...(typeof args.insert_after === 'number' ? { insertAfter: args.insert_after } : {}),
     ...(str(args.operator_words) ? { operatorWords: str(args.operator_words) } : {}),
     ...(typeof args.different_picture === 'boolean' ? { differentPicture: args.different_picture } : {}),
-    ...(str(args.photo) ? { operatorPhoto: str(args.photo) } : {}),
-    ...(args.search_again === true ? { searchAgain: true } : {}),
-    ...(str(args.photo_subject) ? { photoSubject: str(args.photo_subject) } : {}),
+    ...ownPhotoArgs(str(args.own_photo_path), args.search_again === true, str(args.photo_subject)),
   }
 }
 
