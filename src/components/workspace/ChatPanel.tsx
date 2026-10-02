@@ -62,9 +62,11 @@ import { withUploadType } from '@/lib/storage/typed-file'
 import {
   formatAgentTaskProgress,
   isChatChromeIdleStatus,
+  isWaitingForComputeSlot,
   resolveChatStopChrome,
   streamingHeaderActivityLabel,
 } from '@/lib/agent/progress-labels'
+import { COMPUTE_SLOT_TIMEOUT_ERROR_CODE } from '@/lib/agent/durable/contracts'
 import { clientVisibleUserContent } from '@/lib/automation/client-visible-instruction'
 
 import { AgentTaskStatus } from './AgentTaskStatus'
@@ -1404,19 +1406,22 @@ export function ChatPanel() {
       runningToolGroupId,
     }
   }, [messages, streaming])
-  const activityLabel = activity.label
+  // ENG-1001 — a turn queued for a compute slot has an open stream with nothing in it, so the
+  // stream's "Thinking" is false. The queue label below (header and bubble) takes over instead.
+  const queuedForSlot = isWaitingForComputeSlot(activeTask)
+  const activityLabel = queuedForSlot ? null : activity.label
 
   const [elapsedNow, setElapsedNow] = useState(() => Date.now())
   useEffect(() => {
     if (
       !activeTask
-      || activeTask.status === 'waiting'
+      || (activeTask.status === 'waiting' && !queuedForSlot)
       || isChatChromeIdleStatus(activeTask.status)
     ) return
     setElapsedNow(Date.now())
     const timer = setInterval(() => setElapsedNow(Date.now()), 1_000)
     return () => clearInterval(timer)
-  }, [activeTask?.taskId, activeTask?.status])
+  }, [activeTask?.taskId, activeTask?.status, queuedForSlot])
 
   const elapsedLabel = useMemo(() => {
     const startedAt = Date.parse(activeTask?.createdAt ?? '')
@@ -1437,7 +1442,7 @@ export function ChatPanel() {
    * READ it. Terminal statuses fall through to "Online", which is then true.
    */
   const headerTaskLabel = useMemo(() => {
-    if (streaming || !activeTask) return null
+    if ((streaming && !queuedForSlot) || !activeTask) return null
     if (isChatChromeIdleStatus(activeTask.status)) return null
     const { primary } = formatAgentTaskProgress({
       status: activeTask.status,
@@ -1445,7 +1450,7 @@ export function ChatPanel() {
       statusReason: activeTask.statusReason,
     })
     return primary ? `${primary}...` : null
-  }, [activeTask, streaming])
+  }, [activeTask, queuedForSlot, streaming])
 
   const stopChrome = useMemo(() => resolveChatStopChrome({
     streaming,
@@ -1473,7 +1478,11 @@ export function ChatPanel() {
    * step row has no way to show, and suppressing it would hide the only warning the operator gets.
    */
   const suppressTaskStatus =
-    !!activity.runningToolGroupId && activeTask?.status !== 'needs_reconciliation'
+    !!activity.runningToolGroupId
+    && activeTask?.status !== 'needs_reconciliation'
+    // ENG-1001 — mid-turn, the approval or long step's row is still "running", but the turn is
+    // queued for a slot; only the bubble says so.
+    && !queuedForSlot
 
   /** Last observed offset and content height, so a scroll event can be read as a MOVE, not a spot. */
   const lastScrollTopRef = useRef(0)
@@ -1618,7 +1627,7 @@ export function ChatPanel() {
         if (!response.ok || cancelled) return
         const body = await response.json() as {
           task?: unknown
-          latest?: { id?: string; status?: string } | null
+          latest?: { id?: string; status?: string; errorCode?: string | null } | null
         }
         const snapshot = snapshotFromActiveTask(body)
         if (snapshot) {
@@ -1646,7 +1655,11 @@ export function ChatPanel() {
         misses += 1
         if (misses < ACTIVE_TASK_GONE_POLLS) return
         const latestStatus = body.latest?.status
-        if (latestStatus === 'completed' || latestStatus === 'cancelled') {
+        // ENG-1001 — a turn that waited out the whole slot queue wrote its own plain explanation
+        // into the conversation. Pull it in; the generic dead-turn notice would talk over it.
+        const explainedFailure = latestStatus === 'failed'
+          && body.latest?.errorCode === COMPUTE_SLOT_TIMEOUT_ERROR_CODE
+        if (latestStatus === 'completed' || latestStatus === 'cancelled' || explainedFailure) {
           cancelled = true
           resumeAbortRef.current?.abort()
           resumeAbortRef.current = null

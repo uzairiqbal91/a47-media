@@ -2,6 +2,7 @@ import { createServiceClient } from '@/lib/supabase/service'
 
 import {
   parseCreateAgentTurnInput,
+  WAITING_FOR_SLOT_STAGE,
   type AgentTaskStatus,
   type AgentWaitReason,
   type BindWorkflowRunResult,
@@ -186,6 +187,43 @@ export function createTaskStore(client?: AgentTaskStoreClient) {
       }) as RpcResult<number>, 'begin agent wait'))
     },
 
+    /**
+     * ENG-1001 — show a turn as waiting in line for one of its workspace's compute slots.
+     *
+     * From `dispatching`/`running` it goes through `begin_agent_wait`, the same locked transition
+     * every other wait uses. A task that is ALREADY `waiting` is coming back from an approval, a
+     * question or a long step and found the slots full on the way back in; its reason and stage
+     * still describe the wait that just ended, so they are re-pointed at the slot.
+     *
+     * Returns false for a task that can no longer wait (cancelling, terminal). The caller's next
+     * acquire attempt refuses that status loudly, so nothing is hidden by the false.
+     */
+    markWaitingForSlot(taskId: string): Promise<boolean> {
+      assertUuid(taskId, 'taskId')
+      return service().then(async (db) => {
+        const { data, error } = await db.from('agent_tasks').select('status').eq('id', taskId).single()
+        if (error || !data) throw new Error(`mark waiting for slot: ${error?.message ?? 'task not found'}`)
+        const status = (data as { status: string }).status
+        if (status === 'dispatching' || status === 'running') {
+          assertRpc(await db.rpc('begin_agent_wait', {
+            p_task_id: taskId,
+            p_expected_status: status,
+            p_status_reason: 'external_job',
+            p_current_stage: WAITING_FOR_SLOT_STAGE,
+          }) as RpcResult<number>, 'mark waiting for slot')
+          return true
+        }
+        if (status !== 'waiting') return false
+        const { data: rows, error: updateError } = await db.from('agent_tasks')
+          .update({ status_reason: 'external_job', current_stage: WAITING_FOR_SLOT_STAGE })
+          .eq('id', taskId)
+          .eq('status', 'waiting')
+          .select('id')
+        if (updateError) throw new Error(`mark waiting for slot: ${updateError.message}`)
+        return (rows ?? []).length > 0
+      })
+    },
+
     markTaskTerminal(input: MarkTaskTerminalInput): Promise<boolean> {
       assertUuid(input.taskId, 'taskId')
       if (!['completed', 'failed', 'cancelled'].includes(input.status)) {
@@ -231,6 +269,10 @@ export async function releaseComputeSlot(taskId: string, claimOwner: string): Pr
 
 export async function beginWait(input: BeginWaitInput): Promise<number> {
   return createTaskStore().beginWait(input)
+}
+
+export async function markWaitingForSlot(taskId: string): Promise<boolean> {
+  return createTaskStore().markWaitingForSlot(taskId)
 }
 
 export async function markTaskTerminal(input: MarkTaskTerminalInput): Promise<boolean> {

@@ -125,6 +125,14 @@ describe('persisted preview runtime boundary', () => {
     expect(config.maxOutputTokens).toBe(4096)
     expect(config.stopWhen({ steps: Array(15) })).toBe(true)
   })
+  it('ENG-1001 — a slot timeout mid-turn ends the model loop at the next step boundary', async () => {
+    let stop = false
+    await createProductionAgentRuntime().runAgentStream({ task: { ...previewTask, executionProfile: 'workspace', triggerType: 'chat' }, systemPrompt: 'Production', enabledTools: [], messages: [], inputMessageCount: 0, userInstruction: 'Help', stopTurn: () => stop })
+    const conditions = mocks.agent.mock.calls[0][0].stopWhen as Array<(input: { steps: unknown[] }) => boolean>
+    expect(conditions.some((condition) => condition({ steps: [] }))).toBe(false)
+    stop = true
+    expect(conditions.some((condition) => condition({ steps: [] }))).toBe(true)
+  })
   it('configures a cumulative preview budget and exclusively preview tools when an evaluated model is supplied by the test', async () => {
     vi.resetModules()
     vi.doMock('@/lib/mission-control/preview/agent-model', () => ({ MISSION_CONTROL_PREVIEW_MODEL: 'evaluation-test-model' }))

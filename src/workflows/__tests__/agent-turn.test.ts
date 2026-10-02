@@ -34,6 +34,8 @@ vi.mock('@/lib/supabase/service', () => ({
 
 import {
   bindAndLoadTask,
+  COMPUTE_SLOT_TIMEOUT_MID_TURN_NOTICE,
+  COMPUTE_SLOT_TIMEOUT_NOTICE,
   createProductionAgentRuntime,
   observeToolResults,
   runProductionAgent,
@@ -144,6 +146,7 @@ function runtime(overrides: Partial<ProductionAgentRuntime> = {}): ProductionAge
     })),
     acquireComputeSlot: vi.fn(async () => true),
     releaseComputeSlot: vi.fn(async () => true),
+    markWaitingForSlot: vi.fn(async () => true),
     executeLocalTool: vi.fn(async () => ({ success: true, data: {} })),
     sendEffectCommand: vi.fn(async () => ({
       version: 1 as const,
@@ -275,6 +278,7 @@ describe('production agent turn', () => {
       [production.loadApprovalRequest, 'loadApprovalRequestFromDatabase'],
       [production.acquireComputeSlot, 'acquireComputeSlotFromStep'],
       [production.releaseComputeSlot, 'releaseComputeSlotFromStep'],
+      [production.markWaitingForSlot, 'markWaitingForSlotFromStep'],
       // ENG-892 — the local tool step, then (for a rejection) the learning step after it.
       [production.executeLocalTool, 'executeLocalWorkflowToolThenLearn'],
       [production.sendEffectCommand, 'sendWorkflowEffectCommandFromStep'],
@@ -2192,5 +2196,264 @@ describe('ENG-848 turn-end persistence timing', () => {
     })
     expect(deps.markTaskTerminal).toHaveBeenCalledTimes(1)
     expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({ status: 'completed' }))
+  })
+})
+
+/**
+ * ENG-1001 — a 4th request in a workspace whose 3 compute slots are busy used to fail on the spot
+ * ("Workspace agent capacity is full", `workflow_agent_failed`) with nothing in the chat. It now
+ * waits in line, shows as `waiting_for_slot`, starts by itself, and says so plainly if 10 minutes
+ * pass without a free slot.
+ */
+describe('ENG-1001 waiting in line for a compute slot', () => {
+  const base = Date.parse('2026-10-02T00:00:00.000Z')
+
+  /** A clock that moves ten seconds every time it is read, like the workflow clock across sleeps. */
+  function tickingClock(stepMs = 10_000) {
+    let t = base
+    return vi.fn(() => {
+      const now = new Date(t)
+      t += stepMs
+      return now
+    })
+  }
+
+  beforeEach(async () => {
+    const { sleep } = await import('workflow')
+    vi.mocked(sleep).mockClear()
+  })
+
+  it('parks a full-workspace turn as waiting, retries on a sleep, and runs once a slot frees', async () => {
+    const deps = runtime({
+      acquireComputeSlot: vi.fn()
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true),
+      now: tickingClock(),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toEqual({
+      status: 'completed',
+      taskId,
+    })
+
+    const { sleep } = await import('workflow')
+    expect(deps.markWaitingForSlot).toHaveBeenCalledTimes(1)
+    expect(deps.markWaitingForSlot).toHaveBeenCalledWith(taskId)
+    expect(sleep).toHaveBeenCalledTimes(2)
+    expect(sleep).toHaveBeenCalledWith('10s')
+    expect(deps.acquireComputeSlot).toHaveBeenCalledTimes(3)
+    expect(deps.runAgentStream).toHaveBeenCalledTimes(1)
+    expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({ status: 'completed' }))
+  })
+
+  it('does not park or sleep when a slot is free on the first try', async () => {
+    const deps = runtime()
+    await runProductionAgent({ taskId, runtime: deps })
+    const { sleep } = await import('workflow')
+    expect(deps.markWaitingForSlot).not.toHaveBeenCalled()
+    expect(sleep).not.toHaveBeenCalled()
+  })
+
+  it('after 10 minutes tells the operator in the chat and ends the turn without running the model', async () => {
+    const deps = runtime({
+      acquireComputeSlot: vi.fn(async () => false),
+      now: tickingClock(),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toEqual({
+      status: 'capacity_timeout',
+      taskId,
+    })
+
+    const { sleep } = await import('workflow')
+    // 10 minutes at 10 s a try, on a clock read once per try — not one try more than the window.
+    expect(vi.mocked(sleep).mock.calls.length).toBeGreaterThanOrEqual(59)
+    expect(vi.mocked(sleep).mock.calls.length).toBeLessThanOrEqual(61)
+    expect(deps.runAgentStream).not.toHaveBeenCalled()
+    expect(deps.upsertMessage).toHaveBeenCalledWith(expect.objectContaining({
+      taskId,
+      conversationId,
+      eventKey: `${taskId}:capacity-timeout`,
+      role: 'agent',
+      content: COMPUTE_SLOT_TIMEOUT_NOTICE,
+    }))
+    expect(deps.markTaskTerminal).toHaveBeenCalledTimes(1)
+    expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'failed',
+      errorCode: 'workspace_capacity_timeout',
+    }))
+    expect(deps.releaseComputeSlot).not.toHaveBeenCalled()
+  })
+
+  it('the notice it writes passes the message store schema', async () => {
+    const deps = runtime({ acquireComputeSlot: vi.fn(async () => false), now: tickingClock() })
+    await runProductionAgent({ taskId, runtime: deps })
+    const notice = vi.mocked(deps.upsertMessage).mock.calls
+      .map(([call]) => call)
+      .find((call) => call.eventKey.endsWith(':capacity-timeout'))!
+    expect(agentMessageMetadataSchema.safeParse(notice.metadata).success).toBe(true)
+  })
+
+  it('cannot loop forever on a clock that never moves', async () => {
+    const deps = runtime({
+      acquireComputeSlot: vi.fn(async () => false),
+      now: vi.fn(() => new Date(base)),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'capacity_timeout',
+    })
+    const { sleep } = await import('workflow')
+    expect(vi.mocked(sleep).mock.calls.length).toBe(120)
+  })
+
+  it('a turn coming back from an approval waits in line too, and explains itself mid-turn if it never gets back in', async () => {
+    let toolError: string | null = null
+    const deps = runtime({
+      // First acquire starts the turn; every one after the approval finds the workspace full.
+      acquireComputeSlot: vi.fn()
+        .mockResolvedValueOnce(true)
+        .mockResolvedValue(false),
+      now: tickingClock(),
+      runAgentStream: vi.fn(async (input) => {
+        try {
+          await input.requestApproval?.({
+            toolName: 'publish_content',
+            toolCallId: 'model-call-123',
+            actionType: 'publish_content',
+            safeSummary: 'Publish approved content to youtube',
+            actionHash: 'sha256:approved',
+            resourceVersions: { contentOutputId: 'out-1', version: 3 },
+            platform: null,
+            accountId: null,
+            quotedMaxCredits: 0,
+          })
+        } catch (error) {
+          // The real stream turns a tool throw into a tool result the model reads.
+          toolError = (error as Error).message
+        }
+        return {
+          messages: [{ role: 'user' as const, content: 'Write the story' }],
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toEqual({
+      status: 'capacity_timeout',
+      taskId,
+    })
+    expect(toolError).toMatch(/do not call another tool/i)
+    expect(deps.markWaitingForSlot).toHaveBeenCalledTimes(1)
+    expect(deps.upsertMessage).toHaveBeenCalledWith(expect.objectContaining({
+      eventKey: `${taskId}:capacity-timeout`,
+      content: COMPUTE_SLOT_TIMEOUT_MID_TURN_NOTICE,
+    }))
+    expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'failed',
+      errorCode: 'workspace_capacity_timeout',
+    }))
+    expect(deps.markTaskTerminal).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'completed' }))
+  })
+
+  it('a slot timeout that escapes the stream still gets the plain explanation, not the generic failure', async () => {
+    const deps = runtime({
+      acquireComputeSlot: vi.fn()
+        .mockResolvedValueOnce(true)
+        .mockResolvedValue(false),
+      now: tickingClock(),
+      runAgentStream: vi.fn(async (input) => {
+        await input.requestApproval?.({
+          toolName: 'publish_content',
+          toolCallId: 'model-call-123',
+          actionType: 'publish_content',
+          safeSummary: 'Publish approved content to youtube',
+          actionHash: 'sha256:approved',
+          resourceVersions: { contentOutputId: 'out-1', version: 3 },
+          platform: null,
+          accountId: null,
+          quotedMaxCredits: 0,
+        })
+        throw new Error('unreachable')
+      }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'capacity_timeout',
+    })
+    expect(deps.markTaskTerminal).toHaveBeenCalledTimes(1)
+    expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({
+      errorCode: 'workspace_capacity_timeout',
+    }))
+    expect(deps.upsertMessage).toHaveBeenCalledWith(expect.objectContaining({
+      content: COMPUTE_SLOT_TIMEOUT_MID_TURN_NOTICE,
+    }))
+  })
+
+  it('tells the model loop to stop after a mid-turn timeout, so it writes nothing more', async () => {
+    let stopAfterTimeout: boolean | undefined
+    const deps = runtime({
+      acquireComputeSlot: vi.fn()
+        .mockResolvedValueOnce(true)
+        .mockResolvedValue(false),
+      now: tickingClock(),
+      runAgentStream: vi.fn(async (input) => {
+        expect(input.stopTurn?.()).toBe(false)
+        await input.requestApproval?.({
+          toolName: 'publish_content',
+          toolCallId: 'model-call-123',
+          actionType: 'publish_content',
+          safeSummary: 'Publish approved content to youtube',
+          actionHash: 'sha256:approved',
+          resourceVersions: { contentOutputId: 'out-1', version: 3 },
+          platform: null,
+          accountId: null,
+          quotedMaxCredits: 0,
+        }).catch(() => undefined)
+        stopAfterTimeout = input.stopTurn?.()
+        return {
+          messages: [{ role: 'user' as const, content: 'Write the story' }],
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+    expect(stopAfterTimeout).toBe(true)
+  })
+
+  it('never gives up while a submitted long step is in flight — a paid job must not be abandoned', async () => {
+    const acquire = vi.fn().mockResolvedValueOnce(true)
+    // Far past the 10-minute window (70 tries at 10 s), then a slot frees.
+    for (let i = 0; i < 70; i += 1) acquire.mockResolvedValueOnce(false)
+    acquire.mockResolvedValue(true)
+    const deps = runtime({
+      acquireComputeSlot: acquire,
+      now: tickingClock(),
+      runAgentStream: vi.fn(async (input) => {
+        await input.waitForSubmittedEffect?.({
+          effectId: 'effect-1',
+          taskId,
+          toolCallId: 'model-call-123',
+          toolName: 'render_video',
+          operationKey: 'submit_render',
+          attempt: 1,
+        })
+        return {
+          messages: [{ role: 'user' as const, content: 'Write the story' }],
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toEqual({
+      status: 'completed',
+      taskId,
+    })
+    expect(acquire).toHaveBeenCalledTimes(72)
+    expect(deps.markTaskTerminal).not.toHaveBeenCalledWith(expect.objectContaining({
+      errorCode: 'workspace_capacity_timeout',
+    }))
   })
 })

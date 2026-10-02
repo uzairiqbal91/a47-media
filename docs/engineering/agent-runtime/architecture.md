@@ -81,6 +81,12 @@ An approval is action-bound, not a generic permission. Its identity must cover t
 
 The agent cannot acknowledge or waive a human-only publishing or compliance decision on the operator’s behalf.
 
+## Compute slots
+
+Each workspace runs at most three turns at once (`acquire_agent_compute_slot`), and chat shares those slots with unattended runs such as the morning routine. A turn releases its slot while it waits on a person or a long step, and takes one again before it continues.
+
+A turn that finds every slot busy waits in line rather than failing: it is parked as `waiting` with stage `waiting_for_slot` (reason `external_job`), retries on a workflow `sleep`, and starts by itself when a slot frees. After ten minutes without one it writes a plain explanation into the conversation and ends with `last_error_code = workspace_capacity_timeout` (ENG-1001). The one exception is a turn coming back from a submitted long step: a paid job may still be running, so it waits in line for as long as it takes rather than abandon that job unobserved.
+
 ## Durable effects
 
 Provider calls and other paid or externally visible actions go through the durable effect layer.

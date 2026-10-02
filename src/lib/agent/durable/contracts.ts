@@ -41,6 +41,17 @@ export function isTerminalAgentTaskStatus(status: AgentTaskStatus): status is Te
 
 export type AgentWaitReason = 'approval' | 'external_job' | 'user_input'
 
+/**
+ * ENG-1001 — a turn that found all of its workspace's compute slots busy (3, in
+ * `acquire_agent_compute_slot`) waits in line instead of failing. It is parked as `waiting` with
+ * reason `external_job` — the database allows only three wait reasons, and the slot is the external
+ * thing it waits on — and THIS stage is what tells the chat to say "waiting for a free slot".
+ */
+export const WAITING_FOR_SLOT_STAGE = 'waiting_for_slot'
+
+/** ENG-1001 — the task's `last_error_code` when the line did not move for the whole wait. */
+export const COMPUTE_SLOT_TIMEOUT_ERROR_CODE = 'workspace_capacity_timeout'
+
 export type CreateAgentTurnInput = Readonly<{
   workspaceId: string
   actorUserId: string

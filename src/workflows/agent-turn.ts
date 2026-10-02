@@ -8,6 +8,7 @@ import { shouldReplaceConversationTitle, usableGeneratedTitle } from '@/lib/agen
 
 import {
   AGENT_RUNTIME,
+  COMPUTE_SLOT_TIMEOUT_ERROR_CODE,
   type BindWorkflowRunResult,
   type AgentTurnWorkflowInput,
 } from '@/lib/agent/durable/contracts'
@@ -17,6 +18,7 @@ import {
   beginWait,
   releaseComputeSlot,
   markTaskTerminal,
+  markWaitingForSlot,
   type BeginWaitInput,
   type MarkTaskTerminalInput,
 } from '@/lib/agent/durable/task-store'
@@ -112,6 +114,31 @@ const MAX_CONVERSATION_MESSAGES = 20
 const ACTIVE_LEASE_SECONDS = 120
 const MAX_ACTIVE_EXECUTION_MS = 30 * 60 * 1_000
 const APPROVAL_EXPIRY_HOURS = 24
+/**
+ * ENG-1001 — how long a turn waits in line when its workspace's compute slots are all busy, and how
+ * often it looks for a free one. Ten minutes is Andre's call: long enough to outlast an ordinary
+ * carousel, short enough that a stuck line is reported while the operator is still there.
+ */
+export const COMPUTE_SLOT_QUEUE_MS = 10 * 60 * 1_000
+export const COMPUTE_SLOT_RETRY_SECONDS = 10
+/**
+ * The duration above is measured on the workflow clock, which moves with each recorded event. The
+ * attempt cap is a backstop only, so a clock that somehow stood still could not loop forever; it
+ * allows twice the attempts the duration needs and should never be what ends a wait.
+ */
+const MAX_COMPUTE_SLOT_ATTEMPTS = 2 * Math.ceil(COMPUTE_SLOT_QUEUE_MS / (COMPUTE_SLOT_RETRY_SECONDS * 1_000))
+
+/** What the operator reads when the line never moved. Plain, and says what to do next. */
+export const COMPUTE_SLOT_TIMEOUT_NOTICE =
+  'I couldn\'t start this request. This workspace already had 3 requests running, and none of them '
+  + 'finished in the 10 minutes I waited for a free slot. Nothing was made and nothing was charged. '
+  + 'Send it again once one of the others is done.'
+
+/** The same, for a turn that had already started and was waiting to carry on. */
+export const COMPUTE_SLOT_TIMEOUT_MID_TURN_NOTICE =
+  'I had to stop partway through this request. When I came back from waiting, this workspace\'s '
+  + '3 slots stayed busy for 10 minutes, so I couldn\'t carry on. Anything already made is saved. '
+  + 'Ask me to continue once one of the other requests is done.'
 
 const agentTurnWorkflowInputSchema = z.strictObject({
   taskId: z.string().uuid(),
@@ -120,6 +147,8 @@ const agentTurnWorkflowInputSchema = z.strictObject({
 export type AgentTurnResult =
   | { status: 'duplicate_start'; taskId: string; runId: string }
   | { status: 'completed'; taskId: string }
+  /** ENG-1001 — waited the whole queue window for a compute slot; the operator has been told. */
+  | { status: 'capacity_timeout'; taskId: string }
 
 export interface ProductionTaskRow {
   executionProfile?: AgentExecutionProfile
@@ -241,6 +270,8 @@ export interface ProductionAgentRuntime {
   releaseAskedUrls: (taskId: string, workspaceId: string) => Promise<number>
   acquireComputeSlot: (taskId: string, claimOwner: string, leaseSeconds?: number) => Promise<boolean>
   releaseComputeSlot: (taskId: string, claimOwner: string) => Promise<boolean>
+  /** ENG-1001 — park the task as `waiting` / `waiting_for_slot` while it waits in line. */
+  markWaitingForSlot: (taskId: string) => Promise<boolean>
   executeLocalTool: ExecuteLocalWorkflowTool
   sendEffectCommand: SendWorkflowEffectCommand
   prepareApproval: PrepareWorkflowApproval
@@ -252,6 +283,8 @@ export interface ProductionAgentRuntime {
       requestApproval?: RequestWorkflowApproval
       askOperator?: AskWorkflowOperator
       finishLine?: AgentStreamFinishLine
+      /** ENG-1001 — checked after every step; true ends the loop before another model call. */
+      stopTurn?: () => boolean
     },
   ) => Promise<{ messages: ModelMessage[]; inputMessageCount: number }>
   now: () => Date
@@ -688,6 +721,7 @@ async function runWorkflowAgentStream(
     requestApproval?: RequestWorkflowApproval
     askOperator?: AskWorkflowOperator
     finishLine?: AgentStreamFinishLine
+    stopTurn?: () => boolean
   },
 ): Promise<{ messages: ModelMessage[]; inputMessageCount: number }> {
   const policy = executionPolicyFor(loaded.task.executionProfile ?? 'workspace')
@@ -733,8 +767,12 @@ async function runWorkflowAgentStream(
     }), loaded.finishLine)) as any,
     stopWhen: preview
       ? ({ steps }) => previewStepBudget(steps).stop
-      : loaded.finishLine
-        ? [isStepCount(policy.stepLimit), () => loaded.finishLine?.reached() === true]
+      : loaded.finishLine || loaded.stopTurn
+        ? [
+            isStepCount(policy.stepLimit),
+            ...(loaded.finishLine ? [() => loaded.finishLine?.reached() === true] : []),
+            ...(loaded.stopTurn ? [() => loaded.stopTurn?.() === true] : []),
+          ]
         : isStepCount(policy.stepLimit),
     ...(preview ? {
       prepareStep: ({ steps }: { steps: WorkflowAgentStep[] }) => {
@@ -941,6 +979,11 @@ async function acquireComputeSlotFromStep(
 ): Promise<boolean> {
   'use step'
   return await acquireComputeSlot(taskId, claimOwner, leaseSeconds)
+}
+
+async function markWaitingForSlotFromStep(taskId: string): Promise<boolean> {
+  'use step'
+  return await markWaitingForSlot(taskId)
 }
 
 async function releaseComputeSlotFromStep(
@@ -1433,6 +1476,7 @@ export function createProductionAgentRuntime(): ProductionAgentRuntime {
       acquireComputeSlotFromStep(taskId, claimOwner, leaseSeconds),
     releaseComputeSlot: (taskId, claimOwner) =>
       releaseComputeSlotFromStep(taskId, claimOwner),
+    markWaitingForSlot: (taskId) => markWaitingForSlotFromStep(taskId),
     executeLocalTool: (input) => executeLocalWorkflowToolThenLearn(input),
     sendEffectCommand: (input) => sendWorkflowEffectCommandFromStep(input),
     prepareApproval: async (input) => {
@@ -1575,6 +1619,14 @@ export async function runProductionAgent(input: {
    * generator, where the outer catch can mark the task terminal.
    */
   let operatorAskFailure: string | null = null
+  /**
+   * ENG-1001. Set when a turn queued for a compute slot for the whole window and never got one —
+   * before it started, or coming back from an approval or a question. Same reason as
+   * `operatorAskFailure` for being a flag: mid-turn, the throw that ends the wait happens inside a
+   * tool, where it becomes prose; the flag is what ends the turn (`stopTurn`) and picks the notice.
+   */
+  let computeSlotTimeout: 'before_start' | 'mid_turn' | null = null
+  let loadedTurn: LoadedProductionAgentTurn | null = null
 
   function accountActiveExecution(): void {
     const now = runtime.now().getTime()
@@ -1584,15 +1636,75 @@ export async function runProductionAgent(input: {
     }
   }
 
-  async function reacquireAfterWait(): Promise<void> {
-    const reacquired = await runtime.acquireComputeSlot(
-      input.taskId,
-      claimOwner,
-      ACTIVE_LEASE_SECONDS,
-    )
-    if (!reacquired) throw new Error('Workspace agent capacity is full')
+  /**
+   * ENG-1001 — take a compute slot, waiting in line for one when the workspace's three are busy.
+   *
+   * Before this, a full workspace failed the turn on the spot with no reply in the chat. Now the
+   * task is parked as `waiting` / `waiting_for_slot` (the chat says so), and the workflow sleeps and
+   * tries again until a slot frees or the window closes. The workflow `sleep` costs nothing while it
+   * waits, and the slot's own lease (`ACTIVE_LEASE_SECONDS`) is untouched: a queued turn holds no
+   * slot, so it cannot starve the turns it is queued behind.
+   *
+   * Unattended runs (the morning routine) share these slots and come through here too. For them
+   * this is strictly better than before: they used to fail at once and now wait their turn.
+   */
+  async function acquireComputeSlotInLine(options: { giveUp: boolean }): Promise<boolean> {
+    const tryAcquire = () => runtime.acquireComputeSlot(input.taskId, claimOwner, ACTIVE_LEASE_SECONDS)
+    if (await tryAcquire()) return true
+    await runtime.markWaitingForSlot(input.taskId)
+    const deadline = runtime.now().getTime() + COMPUTE_SLOT_QUEUE_MS
+    for (
+      let attempt = 0;
+      !options.giveUp
+      || (attempt < MAX_COMPUTE_SLOT_ATTEMPTS && runtime.now().getTime() < deadline);
+      attempt += 1
+    ) {
+      await sleep(`${COMPUTE_SLOT_RETRY_SECONDS}s`)
+      if (await tryAcquire()) return true
+    }
+    return false
+  }
+
+  /**
+   * After an approval or a question nothing is in flight, so giving up after the window is safe.
+   * After a submitted long step it is NOT: a paid job may still be running, and ending the task
+   * would leave it unobserved (the reconciler only observes `running` tasks). That path waits in
+   * line for as long as it takes — slot leases expire on their own, so the line always moves.
+   */
+  async function reacquireAfterWait(options: { effectInFlight: boolean } = { effectInFlight: false }): Promise<void> {
+    if (!(await acquireComputeSlotInLine({ giveUp: !options.effectInFlight }))) {
+      computeSlotTimeout = 'mid_turn'
+      throw new Error(
+        'No compute slot came free in 10 minutes, so this task is ending. Do not write anything '
+        + 'and do not call another tool.',
+      )
+    }
     computeSlotHeld = true
     activeWindowStartedAt = runtime.now().getTime()
+  }
+
+  /** ENG-1001 — the line never moved: tell the operator in the chat, then end the turn. */
+  async function endTurnForFullWorkspace(): Promise<AgentTurnResult> {
+    const midTurn = computeSlotTimeout === 'mid_turn'
+    const task = loadedTurn?.task
+    if (task?.conversationId) {
+      await runtime.upsertMessage({
+        taskId: task.id,
+        workspaceId: task.workspaceId,
+        conversationId: task.conversationId,
+        eventKey: `${task.id}:capacity-timeout`,
+        role: 'agent',
+        content: midTurn ? COMPUTE_SLOT_TIMEOUT_MID_TURN_NOTICE : COMPUTE_SLOT_TIMEOUT_NOTICE,
+        metadata: { taskId: task.id, done: true, errorCode: COMPUTE_SLOT_TIMEOUT_ERROR_CODE },
+      })
+    }
+    await runtime.markTaskTerminal({
+      taskId: input.taskId,
+      status: 'failed',
+      errorCode: COMPUTE_SLOT_TIMEOUT_ERROR_CODE,
+      errorMessage: 'No compute slot came free in this workspace within 10 minutes.',
+    })
+    return { status: 'capacity_timeout', taskId: input.taskId }
   }
 
   async function requestApproval(
@@ -1815,12 +1927,11 @@ export async function runProductionAgent(input: {
 
   try {
     const loaded = await loadProductionAgentTurn(input.taskId, runtime)
-    const acquired = await runtime.acquireComputeSlot(
-      input.taskId,
-      claimOwner,
-      ACTIVE_LEASE_SECONDS,
-    )
-    if (!acquired) throw new Error('Workspace agent capacity is full')
+    loadedTurn = loaded
+    if (!(await acquireComputeSlotInLine({ giveUp: true }))) {
+      computeSlotTimeout = 'before_start'
+      return await endTurnForFullWorkspace()
+    }
     computeSlotHeld = true
     activeWindowStartedAt = runtime.now().getTime()
 
@@ -1864,7 +1975,7 @@ export async function runProductionAgent(input: {
         })
         computeSlotHeld = false
         await sleep(`${submittedEffectWaitSeconds(effect.attempt)}s`)
-        await reacquireAfterWait()
+        await reacquireAfterWait({ effectInFlight: true })
       },
       requestApproval: async (approval) => {
         if (loaded.task.executionProfile === 'mission_control_preview') throw new Error('PREVIEW_APPROVAL_FORBIDDEN')
@@ -1875,7 +1986,9 @@ export async function runProductionAgent(input: {
         return requestOperatorAnswers(loaded, ask)
       },
       ...(finishLine ? { finishLine } : {}),
+      stopTurn: () => computeSlotTimeout !== null,
     })
+    if (computeSlotTimeout) return await endTurnForFullWorkspace()
     accountActiveExecution()
     // BEFORE any message is persisted: whatever the model said after a failed ask is a guess the
     // operator never sanctioned, and it must not reach the conversation or the feed.
@@ -1956,6 +2069,9 @@ export async function runProductionAgent(input: {
     }
     return { status: 'completed', taskId: input.taskId }
   } catch (error) {
+    // A slot timeout that escaped the stream instead of becoming a tool result still owes the
+    // operator the plain explanation, not the generic failure below.
+    if (computeSlotTimeout) return await endTurnForFullWorkspace()
     await runtime.markTaskTerminal({
       taskId: input.taskId,
       status: 'failed',
