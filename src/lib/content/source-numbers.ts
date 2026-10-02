@@ -60,6 +60,7 @@ import { splitSourcesTail } from '@/lib/social/fit-caption'
 import { applyLessonRewrite, rewriteInventions } from '@/lib/learning/lesson-check'
 import { isExactCopyDeck } from '@/lib/content/carousel-copy-meaning'
 import { readModelJsonObject } from '@/lib/learning/lessons'
+import { isAboutBrand, marketingClaimWords } from '@/lib/content/brand-claims'
 
 /** The hold reason, on the record and wherever a piece is held for it. */
 export const INVENTED_NUMBERS_HOLD = 'invented_numbers' as const
@@ -108,6 +109,21 @@ export interface NumberCheckRecord {
   pool: PoolFigure[]
   /** Years a copy may carry without the pool naming them: this year, last year, next year. */
   allowedYears: number[]
+  /**
+   * ENG-980 — the marketing claim words ("best", "award-winning", "half", "twice", "#1") the pool texts
+   * hold, and where the copy may not add one: every sentence of a piece made from the operator's own
+   * copy, else every sentence that speaks as or about the brand ("we", "our", its names). Absent on a
+   * record made before it: then claim words are not checked.
+   */
+  claims?: ClaimWordPool
+}
+
+export interface ClaimWordPool {
+  words: string[]
+  /** The brand's names: a sentence naming it is about the brand. */
+  names: string[]
+  /** Own copy: no sentence may carry a claim word nobody gave. */
+  everySentence: boolean
 }
 
 /** One unsupported figure on the copy, and where it sits. */
@@ -378,6 +394,9 @@ export interface NumberPoolInput {
   sources: ReadonlyArray<{ excerpt?: string | null; title?: string | null }>
   /** The operator's own words: brief, earlier messages, planned headline, own copy, its research. */
   operatorTexts: ReadonlyArray<string | null | undefined>
+  /** ENG-980 — the brand's names, and whether the piece is the operator's own copy (`ClaimWordPool`). */
+  brandNames?: readonly string[]
+  ownCopy?: boolean
 }
 
 /** Every figure in the pool texts, with the words of each sentence it appears in. */
@@ -407,6 +426,19 @@ export function buildNumberPool(input: NumberPoolInput): PoolFigure[] {
   return [...byKey.values()].map((entry) => ({ ...entry, w: [...entry.w].sort() }))
 }
 
+/** ENG-980 — the marketing claim words the pool texts hold (sources and the operator's own words). */
+export function buildClaimWordPool(input: NumberPoolInput): ClaimWordPool {
+  const words = new Set<string>()
+  for (const text of [...input.sources.flatMap((source) => [str(source.excerpt), str(source.title)]), ...input.operatorTexts.map(str)]) {
+    for (const word of marketingClaimWords(text)) words.add(word)
+  }
+  return {
+    words: [...words].sort(),
+    names: (input.brandNames ?? []).filter((name) => name.trim()).slice(0, 5),
+    everySentence: input.ownCopy === true,
+  }
+}
+
 /**
  * Does the pool hold enough to call a figure invented? A source's excerpt, or — for a piece with no
  * sources at all (the operator's own copy) — the operator's words. Sources we hold only as titles
@@ -433,6 +465,7 @@ export function inventedFigures(
   copy: unknown,
   pool: readonly PoolFigure[],
   allowedYears: readonly number[],
+  claims?: ClaimWordPool | null,
 ): InventedFigure[] {
   const record = copy && typeof copy === 'object' ? (copy as CarouselCopy) : {}
   const found: InventedFigure[] = []
@@ -453,6 +486,17 @@ export function inventedFigures(
           if (seen.has(key)) continue
           seen.add(key)
           found.push({ surface: figure.surface, where: group.where, field: field.name })
+        }
+        // ENG-980 — a marketing claim word ("award-winning", "best", "twice") nobody gave: invented
+        // like a figure. Checked where the brand speaks, or anywhere in the operator's own copy.
+        if (claims && (claims.everySentence || isAboutBrand(sentence, claims.names))) {
+          for (const word of marketingClaimWords(sentence)) {
+            if (claims.words.includes(word)) continue
+            const key = `${group.where}|${field.name}|${word}`
+            if (seen.has(key)) continue
+            seen.add(key)
+            found.push({ surface: word, where: group.where, field: field.name })
+          }
         }
       }
     }
@@ -486,11 +530,16 @@ function surfaces(found: readonly InventedFigure[]): string[] {
  */
 export function numberCheckHold(carouselCopy: unknown): InventedFigure[] | null {
   const stored = storedNumberCheck(carouselCopy)
-  return stored ? inventedFigures(carouselCopy, stored.pool, stored.allowedYears) : null
+  return stored ? inventedFigures(carouselCopy, stored.pool, stored.allowedYears, stored.claims) : null
 }
 
 /** The copy's stored number check, its pool read leniently; null when it carries none. */
-function storedNumberCheck(carouselCopy: unknown): { record: Record<string, unknown>; pool: PoolFigure[]; allowedYears: number[] } | null {
+function storedNumberCheck(carouselCopy: unknown): {
+  record: Record<string, unknown>
+  pool: PoolFigure[]
+  allowedYears: number[]
+  claims: ClaimWordPool | null
+} | null {
   if (!carouselCopy || typeof carouselCopy !== 'object') return null
   const record = (carouselCopy as { number_check?: unknown }).number_check
   if (!record || typeof record !== 'object') return null
@@ -510,7 +559,19 @@ function storedNumberCheck(carouselCopy: unknown): { record: Record<string, unkn
       x: entry.x === true || typeof entry.s !== 'number',
     }))
   const years = Array.isArray(allowedYears) ? allowedYears.filter((year): year is number => typeof year === 'number') : []
-  return { record: record as Record<string, unknown>, pool: figures, allowedYears: years }
+  return { record: record as Record<string, unknown>, pool: figures, allowedYears: years, claims: readClaimWordPool((record as { claims?: unknown }).claims) }
+}
+
+/** The stored claim-word pool, read leniently (`carousel_copy` is edited from the browser); null when absent. */
+function readClaimWordPool(raw: unknown): ClaimWordPool | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const record = raw as Record<string, unknown>
+  if (!Array.isArray(record.words)) return null
+  const strings = (value: unknown, max: number) => (Array.isArray(value) ? value : [])
+    .filter((entry): entry is string => typeof entry === 'string')
+    .map((entry) => entry.slice(0, 120))
+    .slice(0, max)
+  return { words: strings(record.words, 100), names: strings(record.names, 5), everySentence: record.everySentence === true }
 }
 
 /**
@@ -528,7 +589,10 @@ export function numberCheckWithOperatorWords(
   const stored = storedNumberCheck(carouselCopy)
   if (!stored) return null
   const pool = [...stored.pool, ...buildNumberPool({ sources: [], operatorTexts })]
-  const invented = inventedFigures(carouselCopy, pool, stored.allowedYears)
+  const claims = stored.claims
+    ? { ...stored.claims, words: [...new Set([...stored.claims.words, ...buildClaimWordPool({ sources: [], operatorTexts }).words])].sort() }
+    : null
+  const invented = inventedFigures(carouselCopy, pool, stored.allowedYears, claims)
   const previous = stored.record as Partial<NumberCheckRecord>
   const status: NumberCheckStatus = invented.length > 0 ? 'held' : previous.status === 'repaired' ? 'repaired' : 'passed'
   return {
@@ -544,6 +608,7 @@ export function numberCheckWithOperatorWords(
       failureReason: status === 'held' ? previous.failureReason ?? null : null,
       pool,
       allowedYears: stored.allowedYears,
+      ...(claims ? { claims } : {}),
     },
   }
 }
@@ -551,9 +616,11 @@ export function numberCheckWithOperatorWords(
 /** The sentence a person reads for a held piece. */
 export function inventedNumbersSentence(found: readonly InventedFigure[]): string {
   const named = surfaces(found).slice(0, 3).map((surface) => `"${surface}"`).join(', ')
+  // ENG-980 — a claim word ("award-winning") is named as a claim, never as a figure.
+  const figures = found.every((figure) => /\d/.test(figure.surface))
   return found.length === 1
-    ? `A figure on it is not in its sources: ${named}.`
-    : `Some figures on it are not in its sources: ${named}${surfaces(found).length > 3 ? ' and more' : ''}.`
+    ? `A ${figures ? 'figure' : 'claim'} on it is not in its sources: ${named}.`
+    : `Some ${figures ? 'figures' : 'figures or claims'} on it are not in its sources: ${named}${surfaces(found).length > 3 ? ' and more' : ''}.`
 }
 
 // ── the one rewrite ──────────────────────────────────────────────────────────────────────────────
@@ -563,10 +630,10 @@ const MIN_REWRITE_MS = 5_000
 /** Left for the lesson check that runs after this one on the same seam clock: its judge and rewrite. */
 const RESERVE_FOR_LATER_CHECKS_MS = 25_000
 
-const REWRITE_SYSTEM = `You remove figures from a social media post that its sources do not contain.
+const REWRITE_SYSTEM = `You remove figures and marketing claim words ("best", "award-winning", "twice", "#1") from a social media post that its sources and its author never gave.
 
-For each listed figure, rewrite ONLY the field that contains it so the figure is gone:
-- Say the same point in words without that number, or cut the clause that carries it.
+For each listed figure or claim word, rewrite ONLY the field that contains it so it is gone:
+- Say the same point in words without that number or claim, or cut the clause that carries it.
 - Never compute a figure (no subtracting from 100, adding, averaging or converting), never round one differently, and never add any other number, name, date, place or claim.
 - Keep every other figure, name and fact exactly as written.
 - Keep each field complete prose that reads naturally. A field may get shorter, never longer.
@@ -592,7 +659,7 @@ async function askRewrite(copy: CarouselCopy, found: readonly InventedFigure[], 
     const list = found.map((figure, index) => `${index + 1}. ${JSON.stringify(figure.surface)} (${figure.where})`).join('\n')
     const completion = await callOpenRouterWithFinishReason(
       REWRITE_SYSTEM,
-      `FIGURES NOT IN THE SOURCES:\n${list}\n\nTEXT:\n${renderForModel(copy)}`,
+      `FIGURES AND CLAIMS NOT IN THE SOURCES:\n${list}\n\nTEXT:\n${renderForModel(copy)}`,
       {
         model: HAIKU_MODEL,
         temperature: 0,
@@ -632,9 +699,10 @@ export async function enforceSourceNumbers(
   if (!poolHasText(params.pool)) return null
   const now = params.now ?? Date.now
   const pool = buildNumberPool(params.pool)
+  const claims = buildClaimWordPool(params.pool)
   const allowedYears = allowedYearsAt(new Date(now()))
   const original = params.carouselCopy
-  const initial = inventedFigures(original, pool, allowedYears)
+  const initial = inventedFigures(original, pool, allowedYears, claims)
   const finish = (
     copy: CarouselCopy,
     remaining: InventedFigure[],
@@ -652,6 +720,7 @@ export async function enforceSourceNumbers(
       failureReason: extra.failureReason ?? null,
       pool,
       allowedYears,
+      claims,
     }
     return { carouselCopy: { ...copy, number_check: record }, record }
   }
@@ -684,7 +753,7 @@ export async function enforceSourceNumbers(
     console.warn('[source-numbers] rewrite refused: it added words the copy never had', { added: added.slice(0, 10) })
     return finish(original, initial, { failureReason: 'rewrite_refused' })
   }
-  const remaining = inventedFigures(applied.copy, pool, allowedYears)
+  const remaining = inventedFigures(applied.copy, pool, allowedYears, claims)
   return finish(applied.copy, remaining, {
     rewritten: { caption: applied.caption, slides: applied.slides },
     failureReason: remaining.length > 0 ? 'rewrite_incomplete' : null,

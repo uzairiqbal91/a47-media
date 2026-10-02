@@ -6,10 +6,12 @@ vi.mock('@/lib/ai/openrouter', () => ({
 }))
 
 import {
+  buildClaimWordPool,
   buildNumberPool,
   enforceSourceNumbers,
   inventedFigures,
   INVENTED_NUMBERS_HOLD,
+  inventedNumbersSentence,
   numberCheckHold,
   numberCheckWithOperatorWords,
   type NumberPoolInput,
@@ -312,5 +314,54 @@ describe('ENG-976 — a slide added in chat is held to the same number check', (
 
   it('a copy with no number check stays unchecked, as the piece itself was', () => {
     expect(numberCheckWithOperatorWords({ slides: [] }, ['72%'])).toBeNull()
+  })
+})
+
+describe('ENG-980 — a marketing claim or number nobody gave is invented: one rewrite, then held', () => {
+  const coffeePool = { sources: [], operatorTexts: ['say we make the best coffee in Dubai', 'We make the best coffee in Dubai.'], brandNames: ['Torchlight 10', 'Torchlight'], ownCopy: true }
+
+  it('the operator\'s own "best" passes; an added "award-winning" is caught', () => {
+    const claims = buildClaimWordPool(coffeePool)
+    expect(claims).toEqual({ words: ['best'], names: ['Torchlight 10', 'Torchlight'], everySentence: true })
+    const pool = buildNumberPool(coffeePool)
+    expect(inventedFigures(deck([slide('We make the best coffee in Dubai.')]), pool, YEARS, claims)).toEqual([])
+    expect(inventedFigures(deck([slide('Our award-winning coffee', 'We make the best coffee in Dubai.')]), pool, YEARS, claims))
+      .toEqual([{ surface: 'award-winning', where: 'slide 1', field: 'headline' }])
+  })
+
+  it('"half" in their words becomes "60%" (or "50%") on the copy: caught', () => {
+    const input = { sources: [], operatorTexts: ['Our app cuts reporting time in half.'], ownCopy: true }
+    const claims = buildClaimWordPool(input)
+    const pool = buildNumberPool(input)
+    expect(inventedFigures(deck([slide('Our app cuts reporting time in half.')]), pool, YEARS, claims)).toEqual([])
+    expect(inventedFigures(deck([slide('Reporting, faster', 'Our app cuts reporting time by 60%.')]), pool, YEARS, claims).map((found) => found.surface))
+      .toEqual(['60%'])
+    expect(inventedFigures(deck([slide('Our app is twice as fast.')]), pool, YEARS, claims).map((found) => found.surface)).toEqual(['twice'])
+  })
+
+  it('a news deck: only sentences where the brand speaks are read for claim words', () => {
+    const input = { sources: SAQIB_SOURCES, operatorTexts: [], brandNames: ['Torchlight 10'] }
+    const claims = buildClaimWordPool(input)
+    expect(claims.everySentence).toBe(false)
+    const pool = buildNumberPool(input)
+    expect(inventedFigures(deck([slide('The biggest shift in workplace AI', 'Use rose from 35% to 38%.')]), pool, YEARS, claims)).toEqual([])
+    expect(inventedFigures(deck([slide('Torchlight 10 is the best AI desk.')]), pool, YEARS, claims).map((found) => found.surface)).toEqual(['best'])
+  })
+
+  it('the hold reads the stored claim pool; a record made before it checks no claim words', async () => {
+    const rewrite = vi.fn(async () => ({}))
+    const result = await enforceSourceNumbers({ carouselCopy: deck([slide('Our award-winning coffee', 'We make the best coffee in Dubai.')]), pool: coffeePool, rewrite })
+    expect(result?.record.status).toBe('held')
+    expect(result?.record.invented).toEqual(['award-winning'])
+    expect(numberCheckHold(result!.carouselCopy)?.map((found) => found.surface)).toEqual(['award-winning'])
+    const legacy = { ...result!.carouselCopy, number_check: { ...result!.record, claims: undefined } }
+    expect(numberCheckHold(legacy)).toEqual([])
+  })
+
+  it('the person reading a held piece is told a claim, not a figure', () => {
+    expect(inventedNumbersSentence([{ surface: 'award-winning', where: 'slide 1', field: 'headline' }]))
+      .toBe('A claim on it is not in its sources: "award-winning".')
+    expect(inventedNumbersSentence([{ surface: '60%', where: 'slide 1', field: 'headline' }]))
+      .toBe('A figure on it is not in its sources: "60%".')
   })
 })

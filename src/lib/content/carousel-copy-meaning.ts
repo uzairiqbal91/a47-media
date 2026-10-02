@@ -1216,6 +1216,17 @@ const MONTH = /^(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|ju
 const SCALE_WORD = /^(?:dozens|hundreds|thousands|millions|billions|hundred|thousand|million|billion|trillion)$/i
 
 /**
+ * ENG-980 — superlatives, rankings and words of ratio are claims too ("the best coffee in Dubai", "cuts
+ * reporting time in half", "twice as fast"). Inside a long draft they passed with no flag. Never a
+ * plain "first" or "only": that is how a story talks. ("#1" is a figure already.)
+ */
+export const MARKETING_CLAIM_WORDS: ReadonlySet<string> = new Set([
+  'best', 'finest', 'greatest', 'biggest', 'largest', 'fastest', 'cheapest', 'strongest', 'smartest', 'tastiest',
+  'freshest', 'safest', 'number-one', 'award-winning', 'world-class', 'unbeatable', 'unmatched', 'unrivalled',
+  'unrivaled', 'half', 'double', 'twice', 'triple', 'thrice',
+])
+
+/**
  * Review round 3, finding 5 — one spelling of a claim on BOTH sides (the draft's words and the
  * article's): case aside, every apostrophe the same, a possessive "'s" off, quotation marks gone. So
  * "Oiltek's" matches "Oiltek’s" and "Oiltek", and "I'm" matches "I’m".
@@ -1262,7 +1273,7 @@ export function operatorClaimsUnsupported(operatorCopy: string | undefined, arti
       const token = claimToken(word)
       if (!token) return
       const sentenceStart = index === 0 || /[.!?:—–-]$/.test(raw[index - 1])
-      const figure = /\d/.test(token) || SCALE_WORD.test(token)
+      const figure = /\d/.test(token) || SCALE_WORD.test(token) || MARKETING_CLAIM_WORDS.has(token.toLocaleLowerCase())
       const date = MONTH.test(token) && /^\p{Lu}/u.test(token)
       const pronoun = /^i(?:['’`´]\p{L}+)?$/iu.test(token)
       const name = !sentenceStart && !pronoun && /^\p{Lu}/u.test(token) && token.length > 1

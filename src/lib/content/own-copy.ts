@@ -2,6 +2,14 @@ import { OPERATOR_COPY_SOURCE_TYPE } from '@/lib/content/content-class'
 import { isFunctionWord, operatorClaimsUnsupported, passageWords, wordsSharedWith } from '@/lib/content/carousel-copy-meaning'
 import { nameClaims, readClaimList, readOwnCopyClaims } from '@/lib/content/own-copy-claims'
 import { readOperatorCopy } from '@/lib/content/format-intent'
+import {
+  readBrandClaimList,
+  readCheckedBrandSentences,
+  withoutSentences,
+  type BrandClaim,
+  type BrandClaimReading,
+  type CheckedBrandSentence,
+} from '@/lib/content/brand-claims'
 import { hasUntrustedSourcesMarker, type Source } from '@/lib/content/sources'
 
 /**
@@ -306,9 +314,14 @@ export function ownCopyDraftProblem(operatorCopy: string | null | undefined): 't
   const text = operatorCopy?.trim() ?? ''
   const sentences = text.split(/(?<=[.!?…])\s+|\n+/).filter((sentence) => passageWords(sentence).length >= 2)
   if (passageWords(text).length < OWN_COPY_MIN_WORDS && sentences.length < OWN_COPY_MIN_SENTENCES) return 'too_short'
-  const opening = sentences[0]?.trim() ?? ''
-  if ((REQUEST_OPENING.test(opening) || REQUEST_WANT.test(opening)) && DELIVERABLE.test(opening)) return 'a_request'
-  return null
+  return opensAsARequest(text) ? 'a_request' : null
+}
+
+/** Does the copy open by asking us to make something ("Make a post saying…", "I want a carousel…")? */
+export function opensAsARequest(operatorCopy: string | null | undefined): boolean {
+  const text = operatorCopy?.trim() ?? ''
+  const opening = text.split(/(?<=[.!?…])\s+|\n+/).find((sentence) => passageWords(sentence).length >= 2)?.trim() ?? ''
+  return (REQUEST_OPENING.test(opening) || REQUEST_WANT.test(opening)) && DELIVERABLE.test(opening)
 }
 
 /** A line that opens a slide: "SLIDE 3", "Slide 3:", "**Slide 3 — Hook**", "## Slide 3/11", "[Slide 3]", "📌 Slide 3". */
@@ -697,6 +710,12 @@ export interface OwnCopyIdentity {
   conversation: string
   /** ENG-975 — the operator asked for the copy exactly as written: the deck is it, word for word. */
   exact?: boolean
+  /**
+   * ENG-980 — the draft's sentences that are the brand's own claims (labelled, never judged against
+   * the news) and the ones about the brand that stay checked. Read by the server from the operator's
+   * own words when the row is made; the claim gate reads them back from this server-owned row only.
+   */
+  brandClaims?: BrandClaimReading
 }
 
 export interface OwnCopyArticleFields {
@@ -714,6 +733,8 @@ export interface OwnCopyArticleFields {
       key: string
       conversation: string
       exact?: true
+      brand_claims?: BrandClaim[]
+      brand_claims_checked?: CheckedBrandSentence[]
     }
   }
 }
@@ -749,6 +770,8 @@ export function buildOwnCopyArticle(draft: string, support: OwnCopySupport | nul
         key: identity.key,
         conversation: identity.conversation,
         ...(identity.exact ? { exact: true as const } : {}),
+        ...(identity.brandClaims?.claims.length ? { brand_claims: identity.brandClaims.claims } : {}),
+        ...(identity.brandClaims?.checked.length ? { brand_claims_checked: identity.brandClaims.checked } : {}),
       },
     },
   }
@@ -761,6 +784,10 @@ export interface OwnCopyArticle {
   supportingResearch: string
   /** ENG-975 — made word for word (`exactCopyDeck`): no writer, no rewrite, no closer. */
   exact?: boolean
+  /** ENG-980 — the brand's own claims in the draft (labelled, not judged against the news). */
+  brandClaims?: BrandClaim[]
+  /** ENG-980 — sentences about the brand that stay checked (a competitor, health / money / legal, regulated). */
+  checkedBrandSentences?: CheckedBrandSentence[]
 }
 
 /**
@@ -779,21 +806,42 @@ export function readOwnCopyArticle(
   const supportingResearch = typeof record.supporting_research === 'string'
     ? record.supporting_research.trim().slice(0, OWN_COPY_SUPPORT_MAX_CHARS).trim()
     : ''
-  return { draft, supportingResearch, exact: record.exact === true }
+  return {
+    draft,
+    supportingResearch,
+    exact: record.exact === true,
+    brandClaims: readBrandClaimList(record.brand_claims),
+    checkedBrandSentences: readCheckedBrandSentences(record.brand_claims_checked),
+  }
 }
 
 /**
- * The draft's specific claims (a figure, a name, a date, a word of scale) that neither the
- * supporting research nor the text of a cited source contains, each as a whole token. The ONE list:
+ * The draft's specific claims (a figure, a name, a date, a word of scale or a superlative) that neither
+ * the supporting research nor the text of a cited source contains, each as a whole token. The ONE list:
  * the slides are flagged with it, the rest are listed for the reviewer as reworded or dropped, and
  * the piece's class is derived from it.
+ *
+ * ENG-980 — the brand's own claims (`brandClaims`: the operator's own words about the brand) are taken
+ * out of the draft first: they are labelled, not judged. Every other sentence is judged as before, so a
+ * false news fact beside a brand claim is still flagged. A sentence about the brand that stays checked
+ * (health / money / legal) also names those words, unless the evidence has them.
  */
 export function ownCopyUnsupportedClaims(article: OwnCopyArticle, sources: readonly Source[]): string[] {
   const evidence = [
     article.supportingResearch,
     ...sources.map((source) => [source.title, source.source_name, source.excerpt].filter(Boolean).join(' ')),
   ].join('\n')
-  return operatorClaimsUnsupported(article.draft, evidence)
+  const judged = withoutSentences(article.draft, (article.brandClaims ?? []).map((claim) => claim.text))
+  const claims = operatorClaimsUnsupported(judged, evidence)
+  const evidenceWords = new Set(passageWords(evidence))
+  for (const sentence of article.checkedBrandSentences ?? []) {
+    if (sentence.reason !== 'sensitive' && sentence.reason !== 'regulated') continue
+    for (const word of sentence.words) {
+      const token = word.split(/\s+/)[0]
+      if (token && !evidenceWords.has(token.toLocaleLowerCase()) && !claims.includes(token)) claims.push(token)
+    }
+  }
+  return claims
 }
 
 /** How many claims the result names outright; the rest are counted, never dropped. */
@@ -852,6 +900,59 @@ export function ownCopyResultFields(contentClass: unknown, carouselCopy: unknown
       claimsFlagged: flagged.slice(0, MAX_NAMED_CLAIMS),
       claimsOffSlides: offSlides.slice(0, MAX_NAMED_CLAIMS),
       claimsNotNamed,
+      note: clip(note, OWN_COPY_NOTE_MAX_CHARS),
+    },
+  }
+}
+
+/** How many brand claims the result names outright (the rest are counted in the note). */
+const MAX_NAMED_BRAND_CLAIMS = 8
+const BRAND_CLAIM_RESULT_MAX_CHARS = 200
+
+const CHECKED_WHY: Record<CheckedBrandSentence['reason'], string> = {
+  regulated: 'a regulated client',
+  competitor: 'names a competitor',
+  sensitive: 'a health, money or legal claim',
+  reported: 'reports news',
+}
+
+export interface BrandClaimsResult {
+  /** The operator's own claims about the brand, labelled for the team: never fact-checked against the news. */
+  labelled: Array<{ text: string; label: 'Opinion' | 'Brand claim' }>
+  /** Sentences about the brand that stay checked, and why. */
+  checked: Array<{ text: string; why: string }>
+  note: string
+}
+
+/**
+ * ENG-980 — what `generate_full_pipeline` tells the model about the brand's own claims, as a FIELD
+ * (ENG-577: a capability the model is not told about is one it never uses). Read from the copy the
+ * pipeline just wrote. Empty for a piece with none. Both producers of the result emit it.
+ */
+export function brandClaimResultFields(carouselCopy: unknown): { brandClaims?: BrandClaimsResult } {
+  const record = carouselCopy && typeof carouselCopy === 'object' && !Array.isArray(carouselCopy) ? carouselCopy as Record<string, unknown> : {}
+  const claims = readBrandClaimList(record.brand_claims)
+  const checked = readCheckedBrandSentences(record.brand_claims_checked)
+  if (claims.length === 0 && checked.length === 0) return {}
+  const short = (text: string) => clip(text, BRAND_CLAIM_RESULT_MAX_CHARS)
+  const more = Math.max(0, claims.length - MAX_NAMED_BRAND_CLAIMS) + Math.max(0, checked.length - MAX_NAMED_BRAND_CLAIMS)
+  const note = [
+    claims.length > 0
+      ? "The operator's own words about the brand are in the piece as the brand's own claims: labelled for the team as Opinion or Brand claim (never printed on the post) and not fact-checked against the news."
+      : '',
+    checked.length > 0
+      ? "Some sentences about the brand stay checked (a competitor named, a health, money or legal claim, news reported, or a regulated client): they need a source or a person's approval."
+      : '',
+    'Every other sentence is checked as usual. Tell the operator which lines are labelled and which stay checked.',
+    more > 0 ? `${more} more not named here.` : '',
+  ].filter(Boolean).join(' ')
+  return {
+    brandClaims: {
+      labelled: claims.slice(0, MAX_NAMED_BRAND_CLAIMS).map((claim) => ({
+        text: short(claim.text),
+        label: claim.kind === 'product_claim' ? 'Brand claim' : 'Opinion',
+      })),
+      checked: checked.slice(0, MAX_NAMED_BRAND_CLAIMS).map((sentence) => ({ text: short(sentence.text), why: CHECKED_WHY[sentence.reason] })),
       note: clip(note, OWN_COPY_NOTE_MAX_CHARS),
     },
   }

@@ -84,7 +84,7 @@ import {
   type OwnCopyPlan,
 } from '@/lib/agent/own-copy-grounding'
 import type { OperatorBriefLoaded } from '@/lib/content/operator-brief'
-import { ownCopyResultFields } from '@/lib/content/own-copy'
+import { brandClaimResultFields, ownCopyResultFields } from '@/lib/content/own-copy'
 import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
 import {
   contentOutputIdFromValue,
@@ -1912,6 +1912,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             }),
             // ENG-893 — made from the operator's own copy; the SECOND producer is the inline executor.
             ...ownCopyResultFields(outputRecord?.content_class, carouselCopy),
+            // ENG-980 — the brand's own claims, labelled for the team; the SECOND producer is the inline executor.
+            ...brandClaimResultFields(carouselCopy),
             // ENG-1003 — the saved caption and the stored sources; the SECOND producer is the inline executor.
             ...pieceCaptionSourcesFields({ carouselCopy, sources: outputRecord?.sources }),
           },

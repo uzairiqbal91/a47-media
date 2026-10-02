@@ -51,6 +51,13 @@ describe('ENG-987 — the source-number check sits at the same funnel', () => {
     expect(block).toContain("insertPayload.review_status = 'pending_review'")
     expect(pipeline).toContain('insertPayload.sources = provenanceSources')
   })
+
+  it('ENG-980 — knows the brand\'s names (from the run\'s workspace) and whether the piece is the operator\'s own copy', () => {
+    const block = pipeline.slice(pipeline.indexOf('await enforceSourceNumbers('), pipeline.indexOf('await enforceLessonsOnCarouselCopy('))
+    expect(block).toContain('brandNames: brandNamesFor(')
+    expect(block).toContain('ownCopy: Boolean(ownCopyArticle)')
+    expect(pipeline).toMatch(/client_workspaces!runs_client_workspace_id_fkey \(\s*name, content_language/)
+  })
 })
 
 describe('ENG-989 — a lesson still broken after the rewrites holds the piece', () => {

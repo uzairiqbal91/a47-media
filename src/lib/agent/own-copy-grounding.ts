@@ -18,10 +18,12 @@ import {
   researchIsAboutDraft,
   sharedDraftWords,
   asksForNewsPiece,
+  opensAsARequest,
   type OwnCopyArticleFields,
   type OwnCopySupport,
 } from '@/lib/content/own-copy'
 import { normalizeSources } from '@/lib/content/sources'
+import { brandNamesFor, readBrandClaimsIn, type BrandClaimReading } from '@/lib/content/brand-claims'
 import { loadConversationDocumentTexts } from '@/lib/agent/chat-documents'
 
 /**
@@ -183,6 +185,21 @@ export async function decideOwnCopy(client: SupabaseClient, input: OwnCopyGround
   // ask, and is then refused below as not a draft.
   const draftProblem = ownCopyDraftProblem(copy)
   const ask = ownCopyAskedFor(newestFirst, draftProblem ? null : copy)
+  const suppliedWords = [...messages, ...words.conversationAnswers].join('\n')
+  // ENG-980 — what the operator's own words say about the brand: its claims (labelled, not judged
+  // against the news) and the sentences that stay checked. From the messages they TYPED only: never an
+  // answer (review round 1 — a clicked option is the agent's wording), an attached report or a page.
+  const brand = await loadBrandClaimContext(client, input.workspaceId)
+  const typedWords = messages.join('\n')
+  const brandClaims = readBrandClaimsIn(copy, { operatorWords: typedWords, brandNames: brand.names, regulated: brand.regulated })
+  // ENG-980 — a short statement the operator wrote about their own brand ("say we make the best coffee
+  // in Dubai") is their copy: it needs no story ask and no 40 words. Never for a regulated client (all
+  // of whose claims are checked as before), never a request passed as copy, never copy they did not write.
+  const brandStatement = draftProblem === 'too_short'
+    && !brand.regulated
+    && !opensAsARequest(copy)
+    && brandClaims.claims.length + brandClaims.checked.length > 0
+    && operatorCopyIsOperatorsOwn(copy, typedWords)
   // Review round 3, finding 5 — a revision of this conversation's own-copy piece needs no new ask, but
   // their newest explicit ask for a report still overrides it, same draft or not.
   // ENG-978 — with copy from their attached report, only an explicit NEWS ask is a report ask: "here's our
@@ -190,11 +207,10 @@ export async function decideOwnCopy(client: SupabaseClient, input: OwnCopyGround
   const draftOrNull = draftProblem ? null : copy
   const decidingText = newestFirst.find((text) => ownCopyAsk(text, draftOrNull) !== null) ?? ''
   const reportAsk = ask === 'report' && !((await fromDocument()) && !asksForNewsPiece(decidingText, draftOrNull))
-  if (!input.opinionReframed && (reportAsk || (ask === null && !revision && !(await fromDocument())))) {
+  if (!input.opinionReframed && (reportAsk || (ask === null && !revision && !brandStatement && !(await fromDocument())))) {
     return { kind: 'not_own_copy', reason: 'not_asked', operator }
   }
-  if (draftProblem) return { kind: 'not_own_copy', reason: 'not_a_draft', operator }
-  const suppliedWords = [...messages, ...words.conversationAnswers].join('\n')
+  if (draftProblem && !brandStatement) return { kind: 'not_own_copy', reason: 'not_a_draft', operator }
   // ENG-978 — a draft may join their message and their report ("open with my line, then the report's figures").
   if (
     !operatorCopyIsOperatorsOwn(copy, suppliedWords)
@@ -223,12 +239,41 @@ export async function decideOwnCopy(client: SupabaseClient, input: OwnCopyGround
     kind: 'own_copy',
     operator,
     plan: {
-      fields: buildOwnCopyArticle(copy, support, { key, conversation, ...(exact ? { exact } : {}) }),
+      fields: buildOwnCopyArticle(copy, support, { key, conversation, ...(exact ? { exact } : {}), brandClaims }),
       sources: support?.sources ?? [],
       supportingArticleId: support?.articleId ?? null,
       actorUserId: input.actorUserId,
       workspaceId: input.workspaceId,
     },
+  }
+}
+
+export interface BrandClaimContextLoaded {
+  /** The names the brand goes by (`brandNamesFor` of the workspace's name). */
+  names: string[]
+  /** A regulated client: every claim stays checked. True when it could not be read (fail closed). */
+  regulated: boolean
+}
+
+/**
+ * ENG-980 — what decides whether the operator's words about the brand may be labelled: its names, and
+ * whether it is a regulated client. A failed read is regulated (nothing labelled, everything checked as
+ * before), never an open door.
+ */
+export async function loadBrandClaimContext(client: SupabaseClient, workspaceId: string): Promise<BrandClaimContextLoaded> {
+  try {
+    const [workspace, compliance] = await Promise.all([
+      client.from('client_workspaces').select('name').eq('id', workspaceId).maybeSingle(),
+      client.from('compliance_workspace_config').select('jurisdiction').eq('client_workspace_id', workspaceId).maybeSingle(),
+    ])
+    if (workspace.error || compliance.error) throw new Error((workspace.error ?? compliance.error)?.message)
+    return {
+      names: brandNamesFor((workspace.data as { name?: string | null } | null)?.name),
+      regulated: Boolean((compliance.data as { jurisdiction?: string | null } | null)?.jurisdiction),
+    }
+  } catch (err) {
+    console.error('[brand-claims] brand context could not be read; nothing is labelled', err instanceof Error ? err.message : err)
+    return { names: [], regulated: true }
   }
 }
 
@@ -365,7 +410,8 @@ export function ownCopyUnresolvedRefusal(decision: OwnCopyDecision): string | nu
   if (decision.reason === 'not_a_draft') {
     return `Not generated. They asked for a piece from their own copy, but operator_copy must be their draft of the post itself `
       + `(at least ${OWN_COPY_MIN_WORDS} words or ${OWN_COPY_MIN_SENTENCES} sentences of the text they want on the slides), not their `
-      + 'request. Ask them for their draft before making the piece, and never write one and pass it off as theirs.'
+      + 'request. Ask them for their draft before making the piece, and never write one and pass it off as theirs. (ENG-980: a short '
+      + 'statement they wrote about their OWN brand or product, such as "we make the best coffee in Dubai", is accepted as it stands.)'
   }
   if (decision.reason === 'not_operators_words') {
     return 'Not generated. The operator_copy you passed is not the operator\'s own draft as they gave it in this conversation '
@@ -381,7 +427,7 @@ export function ownCopyRefusalHint(decision: OwnCopyDecision): string {
   return ' Their own copy becomes the piece without a sourced article only when they themselves asked, in their '
     + 'own words, for a storytelling / opinion / own-experience piece, or to use only their own copy or figures '
     + '("no research", "no web search", "only my figures") or their copy exactly as written ("exact copy", "word for word"), '
-    + 'or chose an opinion reframe (reframe_as_opinion). '
+    + 'or chose an opinion reframe (reframe_as_opinion), or (ENG-980) wrote a short statement about their OWN brand or product. '
     + 'A request for reported fact still needs research that finds sources — but if they said no research or no web '
     + 'search, never run research against that: ask them first.'
 }

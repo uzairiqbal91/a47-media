@@ -12,6 +12,7 @@ import {
   operatorCopyIsOperatorsOwn,
   ownCopyDraftProblem,
   asksForReport,
+  brandClaimResultFields,
   isRevisionOf,
   ownCopyAsk,
   ownCopyAskedFor,
@@ -28,6 +29,7 @@ import { operatorAnswersFromTranscript } from '@/lib/agent/clarifying-questions'
 import { ownCopyFiguresOnSlides } from '@/lib/content/own-copy-claims'
 import { operatorClaimsUnsupported } from '@/lib/content/carousel-copy-meaning'
 import { composeOperatorBrief } from '@/lib/content/operator-brief'
+import { derivePipelineContentClass } from '@/lib/content/content-class'
 import { TOOL_OUTPUT_SCHEMAS, TOOL_SAFE_OUTPUT_CONTRACTS } from '@/lib/agent/tool-output-contracts'
 import { ASAD_N7_MESSAGE, AURUM_DRAFT, AURUM_FOUNDER_DRAFT_11, AURUM_N26_MESSAGE } from './fixtures/eng890-operator-requests'
 import {
@@ -173,7 +175,7 @@ describe('the grounding article', () => {
     const read = readOwnCopyArticle({ source_type: 'operator_copy', article_detail_json: detail })!
     expect(read.draft).toBe(AURUM_DRAFT)
     expect(read.supportingResearch).toHaveLength(8_000)
-    expect(readOwnCopyArticle({ source_type: 'operator_copy', article_detail_json: null })).toEqual({ draft: '', supportingResearch: '', exact: false })
+    expect(readOwnCopyArticle({ source_type: 'operator_copy', article_detail_json: null })).toEqual({ draft: '', supportingResearch: '', exact: false, brandClaims: [], checkedBrandSentences: [] })
   })
 
   it('its subject is what the draft is about (its most frequent name, else distinctive words), never its first line', () => {
@@ -451,5 +453,87 @@ describe('ENG-974 — ownCopySlideCount: the operator\'s copy decides how many s
     ['nothing', ''],
   ])('says nothing when the copy states no count: %s', (_, copy) => {
     expect(ownCopySlideCount(copy)).toBeNull()
+  })
+})
+
+describe('ENG-980 — the brand\'s own claims are labelled, every other sentence is still judged', () => {
+  const coffee = { text: 'We make the best coffee in Dubai.', kind: 'opinion' as const, origin: 'operator' as const }
+
+  it('the coffee one-liner: no claim left to judge, so the piece is clean own copy', () => {
+    const article = { draft: 'We make the best coffee in Dubai.', supportingResearch: '', brandClaims: [coffee] }
+    const claims = ownCopyUnsupportedClaims(article, [])
+    expect(claims).toEqual([])
+    expect(derivePipelineContentClass('operator_copy', false, undefined, { unsupportedClaims: claims.length })).toBe('own_copy')
+  })
+
+  it('KEY REGRESSION: a brand claim plus a FALSE news fact in one post is still held for a person', () => {
+    const article = {
+      draft: 'We make the best coffee in Dubai. Last week the UAE banned all coffee imports from Brazil.',
+      supportingResearch: '',
+      brandClaims: [coffee],
+    }
+    const claims = ownCopyUnsupportedClaims(article, [])
+    expect(claims).toEqual(['UAE', 'Brazil'])
+    expect(derivePipelineContentClass('operator_copy', false, undefined, { unsupportedClaims: claims.length })).toBe('own_copy_unsupported')
+  })
+
+  it('without a label (not their words), the same line is judged: "best" and "Dubai" are flagged', () => {
+    expect(ownCopyUnsupportedClaims({ draft: 'We make the best coffee in Dubai.', supportingResearch: '' }, [])).toEqual(['best', 'Dubai'])
+  })
+
+  it('"half", "twice", "best" inside a long draft are claims now (they passed with no flag)', () => {
+    expect(operatorClaimsUnsupported('Reporting now takes half the time, twice as fast as the best tools.', 'Reporting tools compared.'))
+      .toEqual(['half', 'twice', 'best'])
+  })
+
+  it('a money claim about the brand stays checked: "guaranteed returns" is flagged', () => {
+    const article = {
+      draft: 'We offer guaranteed returns.',
+      supportingResearch: '',
+      checkedBrandSentences: [{ text: 'We offer guaranteed returns.', reason: 'sensitive' as const, words: ['guaranteed', 'returns'] }],
+    }
+    expect(ownCopyUnsupportedClaims(article, [])).toEqual(['guaranteed', 'returns'])
+  })
+
+  it('a competitor comparison stays checked: the competitor is flagged', () => {
+    const article = {
+      draft: 'Our coffee is better than Starbucks.',
+      supportingResearch: '',
+      checkedBrandSentences: [{ text: 'Our coffee is better than Starbucks.', reason: 'competitor' as const, words: ['Starbucks'] }],
+    }
+    expect(ownCopyUnsupportedClaims(article, [])).toEqual(['Starbucks'])
+  })
+
+  it('the labels ride the server-owned grounding row and are read back from it', () => {
+    const detail = buildOwnCopyArticle('We make the best coffee in Dubai.', null, {
+      key: 'k',
+      conversation: 'c',
+      brandClaims: { claims: [coffee], checked: [] },
+    }).article_detail_json
+    expect(detail.own_copy.brand_claims).toEqual([coffee])
+    expect(detail.own_copy).not.toHaveProperty('brand_claims_checked')
+    expect(readOwnCopyArticle({ source_type: 'operator_copy', article_detail_json: detail })?.brandClaims).toEqual([coffee])
+  })
+
+  it('the chat is told which lines are labelled (team only) and which stay checked, in BOTH contract layers', () => {
+    const fields = brandClaimResultFields({
+      brand_claims: [coffee, { text: 'Our app cuts reporting time in half.', kind: 'product_claim', origin: 'operator' }],
+      brand_claims_checked: [{ text: 'Our coffee is better than Starbucks.', reason: 'competitor', words: ['Starbucks'] }],
+    })
+    expect(fields.brandClaims?.labelled).toEqual([
+      { text: 'We make the best coffee in Dubai.', label: 'Opinion' },
+      { text: 'Our app cuts reporting time in half.', label: 'Brand claim' },
+    ])
+    expect(fields.brandClaims?.checked).toEqual([{ text: 'Our coffee is better than Starbucks.', why: 'names a competitor' }])
+    expect(fields.brandClaims?.note).toMatch(/never printed on the post/)
+    const result = {
+      success: true,
+      data: { runId: 'r', format: 'Carousel 2', reviewStatus: 'pending_review', article: 'a', gatedForApproval: false, ...fields },
+    }
+    const typed = TOOL_OUTPUT_SCHEMAS.generate_full_pipeline.safeParse(result)
+    const safe = TOOL_SAFE_OUTPUT_CONTRACTS.generate_full_pipeline.safeOutputSchema.safeParse(result)
+    expect(typed.success && (typed.data as { data: Record<string, unknown> }).data.brandClaims).toEqual(fields.brandClaims)
+    expect(safe.success && (safe.data as { data: Record<string, unknown> }).data.brandClaims).toEqual(fields.brandClaims)
+    expect(brandClaimResultFields({ slides: [] })).toEqual({})
   })
 })

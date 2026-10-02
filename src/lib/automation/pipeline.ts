@@ -85,6 +85,7 @@ import { readConfirmedSourceMinimum } from '@/lib/brand/guideline-source-minimum
 import { buildProtectedTopicPrompt } from '@/lib/content/topic-adherence'
 import { operatorBriefPromptBlock, readOperatorBrief } from '@/lib/content/operator-brief'
 import { enforceSourceNumbers, operatorNumberTexts } from '@/lib/content/source-numbers'
+import { brandNamesFor, textCarriesClaim, type BrandClaim } from '@/lib/content/brand-claims'
 import { enforceReaderNotesOnCaption, enforceReaderNotesOnText, recheckReaderNotesOnText } from '@/lib/content/reader-notes'
 import {
   carouselSourceNames,
@@ -330,6 +331,19 @@ function ownCopyDraftSlideLimit(
   if (!ownCopy?.draft || ownCopy.exact || typeof intent?.slides === 'number' || ownCopySlideCount(ownCopy.draft) !== null) return null
   const cap = ownCopyDraftSlideCap(ownCopy.draft)
   return cap === null ? null : cap + (endCard ? 1 : 0)
+}
+
+/**
+ * ENG-980 — the brand claims a slide carries (its headline and body hold the claim's words, run for
+ * run), as the label the team sees: "Opinion" or "Brand claim". Never printed on the slide.
+ */
+function slideBrandClaims(
+  claims: readonly BrandClaim[] | undefined,
+  fitted: { headline?: string; body?: string; secondaryBody?: string },
+): Array<Pick<BrandClaim, 'text' | 'kind'>> {
+  if (!claims?.length) return []
+  const text = [fitted.headline, fitted.body, fitted.secondaryBody].filter(Boolean).join('\n')
+  return claims.filter((claim) => textCarriesClaim(text, claim.text)).map(({ text: claimText, kind }) => ({ text: claimText, kind }))
 }
 
 /** ENG-990 — left on the carousel seam's clock for the lesson check that runs after the caption's note check. */
@@ -1305,7 +1319,7 @@ export async function generateContentForRun(
         article_detail_json
       ),
       client_workspaces!runs_client_workspace_id_fkey (
-        content_language, content_languages
+        name, content_language, content_languages
       )
     `)
     .eq('id', runId)
@@ -2224,6 +2238,10 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
           ...(prepared.unsupportedOperatorClaims?.length
             ? { operator_claim_unsupported: prepared.unsupportedOperatorClaims }
             : {}),
+          // ENG-980 — the brand's own claims this slide carries, labelled for the team (never printed).
+          ...(slideBrandClaims(ownCopyArticle?.brandClaims, prepared.fitted).length
+            ? { brand_claims: slideBrandClaims(ownCopyArticle?.brandClaims, prepared.fitted) }
+            : {}),
           // Review round 3, finding 2 — the fields marked once, here, as the operator's own words; the
           // layered render reads the mark instead of guessing again from rewritten text.
           ...(prepared.operatorFields?.length ? { operator_fields: prepared.operatorFields } : {}),
@@ -2272,6 +2290,11 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
       copy_meaning: serializeCarouselCopyMeaning(copyMeaning),
       // ENG-893 — every claim the draft makes that no found source backs, and those no slide carries
       // (reworded or dropped): the reviewer is shown both, so the class and the flags always agree.
+      // ENG-980 — the brand's own claims in the operator's draft, and the sentences about the brand
+      // that stay checked: for the team (review screen, chat), never printed on the post. A DISPLAY
+      // copy — the claim gate reads them from the server-owned grounding row, never from here.
+      ...(ownCopyArticle?.brandClaims?.length ? { brand_claims: ownCopyArticle.brandClaims } : {}),
+      ...(ownCopyArticle?.checkedBrandSentences?.length ? { brand_claims_checked: ownCopyArticle.checkedBrandSentences } : {}),
       ...(ownCopyClaims
         ? {
             own_copy_claims: {
@@ -3715,6 +3738,10 @@ Transform this storyboard into publish-ready content that matches the creator's 
           operatorCopy: operatorCopyFor(news, intent),
           supportingResearch: ownCopyArticle?.supportingResearch,
         }),
+        // ENG-980 — a marketing claim word nobody gave ("award-winning") is invented like a figure:
+        // anywhere in the operator's own copy, else where the brand speaks.
+        brandNames: brandNamesFor((run as { client_workspaces?: { name?: string | null } | null }).client_workspaces?.name),
+        ownCopy: Boolean(ownCopyArticle),
       },
       ...(carouselSeamDeadlineAt === undefined ? {} : { deadlineAt: carouselSeamDeadlineAt }),
     })

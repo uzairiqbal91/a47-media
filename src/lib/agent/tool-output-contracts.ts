@@ -241,6 +241,13 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
       claimsNotNamed: z.number().int().min(0).max(10_000),
       note: z.string().max(2_000),
     }).optional(),
+    // ENG-980 — the brand's own claims (labelled for the team, not fact-checked against the news) and
+    // the sentences about the brand that stay checked. Declared in BOTH layers, like every field here.
+    brandClaims: z.object({
+      labelled: z.array(z.object({ text: z.string().max(200), label: z.enum(['Opinion', 'Brand claim']) })).max(8),
+      checked: z.array(z.object({ text: z.string().max(200), why: z.string().max(80) })).max(8),
+      note: z.string().max(2_000),
+    }).optional(),
     // ENG-1003 — the saved caption and the stored sources. Declared in BOTH layers, like every field
     // here; either layer alone deletes it before the model reads it.
     ...pieceCaptionSourcesOutputFields,
@@ -950,6 +957,12 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
       claimsFlagged: safeArray(safeString(200), 12),
       claimsOffSlides: safeArray(safeString(200), 12),
       claimsNotNamed: safeCount,
+      note: safeString(2_000),
+    })),
+    // ENG-980 — declared HERE as well as in TOOL_OUTPUT_SCHEMAS; one layer alone deletes it.
+    brandClaims: safeOptional(safeObject({
+      labelled: safeArray(safeObject({ text: safeString(200), label: safeStatus }), 8),
+      checked: safeArray(safeObject({ text: safeString(200), why: safeString(80) }), 8),
       note: safeString(2_000),
     })),
     // ENG-1003 — declared HERE as well as in TOOL_OUTPUT_SCHEMAS; one layer alone deletes it.

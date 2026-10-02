@@ -48,6 +48,7 @@ import { WRITER_RETRY_FEEDBACK } from '@/lib/automation/writer-retry'
 import { WRITER_CONSTRAINT_COLUMNS } from '@/lib/clients/lens-writer-constraints'
 import { claimsCarriedBy } from '@/lib/content/carousel-copy-meaning'
 import { composeOperatorBrief } from '@/lib/content/operator-brief'
+import type { BrandClaimReading } from '@/lib/content/brand-claims'
 import { buildOwnCopyArticle, exactCopyDeck, NO_SUPPORT_NOTE, type OwnCopySupport } from '@/lib/content/own-copy'
 import { sourcesGateReason, applyCaptionSources } from '@/lib/content/publish-sources'
 import { blockedByApprovalGate } from '@/lib/social/verify-ownership'
@@ -63,10 +64,22 @@ const EDGE_SOURCE = {
   excerpt_v: 2,
 }
 
-function ownCopyRun(options: { support?: OwnCopySupport | null; intentCopy?: boolean | string; draft?: string; slides?: number | null; exact?: boolean } = {}) {
+function ownCopyRun(options: {
+  support?: OwnCopySupport | null
+  intentCopy?: boolean | string
+  draft?: string
+  slides?: number | null
+  exact?: boolean
+  brandClaims?: BrandClaimReading
+} = {}) {
   const support = options.support ?? null
   const draft = options.draft ?? AURUM_DRAFT
-  const article = buildOwnCopyArticle(draft, support, { key: 'key-893', conversation: 'conversation-893', ...(options.exact ? { exact: true } : {}) })
+  const article = buildOwnCopyArticle(draft, support, {
+    key: 'key-893',
+    conversation: 'conversation-893',
+    ...(options.exact ? { exact: true } : {}),
+    ...(options.brandClaims ? { brandClaims: options.brandClaims } : {}),
+  })
   return {
     id: RUN_ID,
     client_workspace_id: null,
@@ -497,5 +510,35 @@ describe('ENG-975 — "exact copy, do not change anything": Stephanie\'s founder
     vi.mocked(filterFieldsAtSeam).mockClear()
     await generateContentForRun(RUN_ID, fakeClient(exactRun()))
     expect(filterFieldsAtSeam).not.toHaveBeenCalled()
+  })
+})
+
+describe('ENG-980 — the brand\'s own claims: labelled for the team, never judged against the news', () => {
+  const COFFEE = 'We make the best coffee in Dubai.'
+  const brandClaims: BrandClaimReading = { claims: [{ text: COFFEE, kind: 'opinion', origin: 'operator' }], checked: [] }
+  const coffeeSlides = [
+    { headline: COFFEE, body: 'Roasted fresh every morning.', highlight_phrase: '' },
+    { headline: 'Come and taste it', body: 'Open daily from seven.', highlight_phrase: '' },
+  ]
+
+  async function generateCoffee(draft: string) {
+    writerMock.mockResolvedValue({ content: JSON.stringify({ slides: coffeeSlides, caption: COFFEE }), finishReason: 'stop', model: 'm', usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } })
+    await generateContentForRun(RUN_ID, fakeClient(ownCopyRun({ draft, brandClaims, slides: 2, intentCopy: false })))
+    return insertedOutputs[0]
+  }
+
+  it('the coffee line is clean own copy, labelled Opinion on its slide and on the copy (display only)', async () => {
+    const output = await generateCoffee(COFFEE)
+    expect(output.content_class).toBe('own_copy')
+    const copy = output.carousel_copy as { brand_claims: unknown; slides: Array<{ copy_policy: Record<string, unknown> }> }
+    expect(copy.brand_claims).toEqual(brandClaims.claims)
+    expect(copy.slides[0].copy_policy.brand_claims).toEqual([{ text: COFFEE, kind: 'opinion' }])
+    expect(copy.slides[1].copy_policy).not.toHaveProperty('brand_claims')
+  })
+
+  it('KEY REGRESSION: the same claim beside a false news fact is still held for a person', async () => {
+    const output = await generateCoffee(`${COFFEE} Last week the UAE banned all coffee imports from Brazil.`)
+    expect(output.content_class).toBe('own_copy_unsupported')
+    expect((output.carousel_copy as { own_copy_claims: { unsupported: string[] } }).own_copy_claims.unsupported).toEqual(['UAE', 'Brazil'])
   })
 })

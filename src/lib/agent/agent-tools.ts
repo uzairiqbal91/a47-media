@@ -114,7 +114,7 @@ import {
   ownCopyUnresolvedRefusal,
   persistOwnCopyArticle,
 } from './own-copy-grounding'
-import { ownCopyResultFields, ownCopyUnsupportedClaims, readOwnCopyArticle } from '@/lib/content/own-copy'
+import { brandClaimResultFields, ownCopyResultFields, ownCopyUnsupportedClaims, readOwnCopyArticle } from '@/lib/content/own-copy'
 import { applyNoPhotoSlidesChoice, checkNoPhotoSlidesChoice, claimNoPhotoSlidesChoice, markNoPhotoClaimSubmitted, markNoPhotoClaimSubmitting } from '@/lib/content/resolve-no-photo-slides'
 import { applyCarouselSlideChange, carouselSlideChangeRequest, carouselSlideChangeResultData, prepareCarouselSlideChange } from '@/lib/content/change-carousel-slides'
 import { noPhotoSlidesResultFields } from '@/lib/content/carousel-no-photo-slides'
@@ -2389,6 +2389,8 @@ async function executeGenerateFullPipeline(
       ...(articleResolution.rescue ? articleIdRescueFields(articleResolution.rescue) : {}),
       // ENG-893 — made from the operator's own copy; the SECOND producer is the durable finalize.
       ...ownCopyResultFields(pictureRow?.content_class, contentResult.contentData?.carousel_copy),
+      // ENG-980 — the brand's own claims, labelled for the team; the SECOND producer is the durable finalize.
+      ...brandClaimResultFields(contentResult.contentData?.carousel_copy),
       // ENG-1003 — the saved caption and stored sources; the SECOND producer is the durable finalize.
       // Read from the stored row, not `contentResult`: the row is what the operator and the claim
       // check see. An unreadable row costs only these fields.
