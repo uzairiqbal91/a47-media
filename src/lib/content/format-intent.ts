@@ -312,6 +312,11 @@ export const CUSTOM_TEXT_SPEC = { format: 'text', specName: 'Custom Text' } as c
  * question. Reference-derived counts are deliberately NOT bound by this: a selected style with 12
  * real reference slides has per-slide evidence for all 12, and `resolveCarouselStyleContract` takes
  * that count from `selectedReferenceSlideCount`, not from a requested number.
+ *
+ * ENG-974 — nor is a count the operator's OWN copy lays out. Their copy is the deck: the writer
+ * builds one slide per slide of it whatever this ceiling says (prod run 872c5653, 1 Oct: eleven
+ * slides of copy, "expected 10 slides, received 11", then a retry cut to ten). An own-copy count is
+ * bounded by the render band only (`INTENT_BOUNDS.maxSlides`) — `resolveCarouselStyleContract`.
  */
 export const MAX_REQUESTED_CAROUSEL_SLIDES = 10
 

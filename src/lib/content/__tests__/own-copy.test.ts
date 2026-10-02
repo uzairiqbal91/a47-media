@@ -16,6 +16,7 @@ import {
   ownCopyAsk,
   ownCopyAskedFor,
   ownCopyResultFields,
+  ownCopySlideCount,
   ownCopySubject,
   ownCopyUnsupportedClaims,
   readOwnCopyArticle,
@@ -28,7 +29,7 @@ import { ownCopyFiguresOnSlides } from '@/lib/content/own-copy-claims'
 import { operatorClaimsUnsupported } from '@/lib/content/carousel-copy-meaning'
 import { composeOperatorBrief } from '@/lib/content/operator-brief'
 import { TOOL_OUTPUT_SCHEMAS, TOOL_SAFE_OUTPUT_CONTRACTS } from '@/lib/agent/tool-output-contracts'
-import { AURUM_DRAFT, AURUM_N26_MESSAGE } from './fixtures/eng890-operator-requests'
+import { ASAD_N7_MESSAGE, AURUM_DRAFT, AURUM_FOUNDER_DRAFT_11, AURUM_N26_MESSAGE } from './fixtures/eng890-operator-requests'
 import {
   ONLY_MY_FIGURES_ANSWER,
   ONLY_MY_FIGURES_COPY,
@@ -399,5 +400,56 @@ describe('ENG-977 — the review note names the operator\'s own figures', () => 
     })
     expect(ownCopyFiguresOnSlides(claims)).toEqual(['A47', '1.24M', '327', '87.9K', '196', '131', '486.3K', '3,428%'])
     expect(ownCopyFiguresOnSlides(null)).toEqual([])
+  })
+})
+
+describe('ENG-974 — ownCopySlideCount: the operator\'s copy decides how many slides', () => {
+  it('counts Stephanie\'s eleven "SLIDE N" blocks, never her CAPTION or title lines', () => {
+    expect(ownCopySlideCount(AURUM_FOUNDER_DRAFT_11)).toBe(11)
+  })
+
+  it('reads the highest number when only some slides are marked (asked for as seven)', () => {
+    expect(ownCopySlideCount(ASAD_N7_MESSAGE)).toBe(7)
+  })
+
+  it.each([
+    ['Slide 1: Hook\nA line.\n\nSlide 2: Middle\nB line.\n\nSlide 3: End\nC line.', 3],
+    ['**Slide 1 — Hook**\nA.\n**Slide 2**\nB.', 2],
+    ['## Slide 1/3\nA.\n## Slide 2/3\nB.\n## Slide 3/3\nC.', 3],
+    ['slide 1\r\nA.\r\nslide 2\r\nB.', 2],
+    ['[Slide 1]\nA.\n(Slide 2)\nB.\n📌 Slide 3:\nC.', 3],
+    ['Slide 1\nA.\nSlide 2\nB.\n\nCaption:\nSlide 12 of our series is out now.', 2],
+    ['Caption: Big news #ai\n\nSlide 1: Hook\nSlide 2: x\nSlide 3: y', 3],
+    ['Slide 1 text: A\nSlide 1 visual: a photo\nSlide 2 text: B\nSlide 2 visual: a chart\nSlide 3 text: C', 3],
+    ['Slide 1 of 8\nA.\nSlide 2 of 8\nB.\nSlide 8 of 8\nC.', 8],
+  ])('reads "Slide N" markers in their usual spellings (%#)', (copy, expected) => {
+    expect(ownCopySlideCount(copy)).toBe(expected)
+  })
+
+  it('counts paragraphs numbered 1 to N in order', () => {
+    expect(ownCopySlideCount('1. The hook line.\n\n2. The second point.\n\n3/ The third.\n\n4) The close.')).toBe(4)
+    expect(ownCopySlideCount('**1.** The hook.\n\n**2.** The point.')).toBe(2)
+  })
+
+  it('counts the blocks between break lines, a caption block aside', () => {
+    expect(ownCopySlideCount('First slide.\n---\nSecond slide.\n---\nThird slide.\n---\nCaption: the post caption.')).toBe(3)
+    expect(ownCopySlideCount('First slide.\n---\nSecond slide.\n---\nInstagram caption: the post caption.')).toBe(2)
+  })
+
+  it.each([
+    ['plain paragraphs', 'A founder knows everything.\n\nThen the IPO changes it.\n\nThe hard part is letting go.'],
+    ['a numbered list inside one paragraph', 'Three lessons:\n1. Ship\n2. Learn\n3. Repeat'],
+    ['numbered paragraphs out of order', '2. Second.\n\n1. First.'],
+    ['a list after the opening line (one slide\'s list)', 'Three rules I learned the hard way.\n\nAfter ten years of hiring:\n\n1. Hire slow\n\n2. Fire fast\n\n3. Pay well\n\nWhich one do you break?'],
+    ['a stray high marker', 'Slide 1\nA.\nSlide 2\nB.\nSlide 12 of our series was the best.'],
+    ['markers out of order', 'Slide 2\nB.\nSlide 1\nA.'],
+    ['"Page N" of a report', 'Page 1 of the report says X.\nPage 12 shows Y.'],
+    ['a setext heading', 'My post\n===\nThe whole post.'],
+    ['a single marker', 'Slide 1\nThe only slide.'],
+    ['"slide" mid-sentence', 'The next slide 2 years on.\nAnd slide 3 of the deck we saw.'],
+    ['a lone caption after a break', 'The whole post.\n---\nCaption: the caption.'],
+    ['nothing', ''],
+  ])('says nothing when the copy states no count: %s', (_, copy) => {
+    expect(ownCopySlideCount(copy)).toBeNull()
   })
 })

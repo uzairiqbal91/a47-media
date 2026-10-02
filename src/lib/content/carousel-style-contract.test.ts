@@ -496,3 +496,58 @@ describe('ENG-785 — a reference SET is a seed: the requested count wins, alway
       .toMatchObject({ slideCount: 7, reasonCode: 'single_image_seed_adapted' })
   })
 })
+
+describe('ENG-974 — own copy decides the count; the style set decides only the look', () => {
+  // Stephanie's founder post (prod run 872c5653): eleven slides of copy against a complete ten-slide set.
+  const tenSlideSet = {
+    selectedReferenceAssetIds: Array.from({ length: 10 }, (_, index) => `ref-${index + 1}`),
+    selectedReferenceSlideCount: 10,
+    selectedReferenceComplete: true,
+    selectedReferenceKind: 'complete_carousel',
+  }
+
+  it('gives eleven slides of own copy eleven slides, past the preset ceiling and the set\'s ten', () => {
+    const contract = resolveCarouselStyleContract({ ...tenSlideSet, requestedSlideCount: 11, ownCopy: true })
+    expect(contract).toMatchObject({
+      slideCount: 11,
+      requestedSlideCount: 11,
+      source: 'selected_style',
+      fidelityMode: 'brand_adapted',
+      countMismatch: true,
+      exactPositionMapping: false,
+      reasonCode: 'selected_style_count_override_confirmed',
+    })
+    expect(contract.warning).not.toContain('most any available carousel format supports')
+  })
+
+  it('the same eleven without own copy keeps today\'s ten-slide ceiling', () => {
+    expect(resolveCarouselStyleContract({ ...tenSlideSet, requestedSlideCount: 11 })).toMatchObject({
+      slideCount: 10,
+      warning: expect.stringContaining('11-slide carousel was requested'),
+    })
+  })
+
+  it('an unacknowledged brand-adapted override never cuts own copy back to the set\'s count', () => {
+    expect(resolveCarouselStyleContract({ ...tenSlideSet, requestedSlideCount: 11, fidelityMode: 'brand_adapted', ownCopy: true }))
+      .toMatchObject({ slideCount: 11, reasonCode: 'selected_style_count_override_confirmed' })
+  })
+
+  it('own copy runs up to the render band of 20, and no further', () => {
+    expect(resolveCarouselStyleContract({ requestedSlideCount: 20, ownCopy: true })).toMatchObject({ slideCount: 20, warning: null })
+    // Never silently: the reviewer is told the copy had more slides than a carousel renders.
+    expect(resolveCarouselStyleContract({ requestedSlideCount: 25, ownCopy: true })).toMatchObject({
+      slideCount: 20,
+      warning: 'A 25-slide carousel was requested, but 20 slides is the most a carousel can render. Generated 20 slide(s) instead.',
+    })
+  })
+
+  it('own copy that states no count still takes the set\'s count as its default', () => {
+    expect(resolveCarouselStyleContract({ ...tenSlideSet, requestedSlideCount: 7, requestedSlideCountSource: 'format_preset', ownCopy: true }))
+      .toMatchObject({ slideCount: 10, reasonCode: 'selected_style_count_defaulted' })
+  })
+
+  it('survives the persisted-contract reader at eleven slides', () => {
+    const contract = resolveCarouselStyleContract({ ...tenSlideSet, requestedSlideCount: 11, ownCopy: true })
+    expect(readCarouselStyleContractFromCopy({ style_contract: contract })).toEqual(contract)
+  })
+})

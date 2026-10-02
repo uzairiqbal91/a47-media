@@ -241,6 +241,59 @@ export function ownCopyDraftProblem(operatorCopy: string | null | undefined): 't
   return null
 }
 
+/** A line that opens a slide: "SLIDE 3", "Slide 3:", "**Slide 3 — Hook**", "## Slide 3/11", "[Slide 3]", "📌 Slide 3". */
+const SLIDE_MARKER = /^[^\p{L}\p{N}\n]*slide\s*#?\s*(\d{1,2})(?!\d)(?:\s*(?:\/|of)\s*(\d{1,2}))?\b/gimu
+/** A paragraph that opens with its own number: "3. …", "3) …", "**3.** …", "3/ …", "3/11 …". */
+const NUMBERED_PARAGRAPH = /^[^\p{L}\p{N}\n]*(\d{1,2})\**(?:\s*\/\s*\d{1,2}|[.):/])\**\s/u
+/** A line that is only a break: "---", "***", "___". */
+const BREAK_LINE = /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/mu
+/** The line that opens the post's caption ("CAPTION", "Caption: …", "Instagram caption —"): no slide follows it. */
+const CAPTION_LINE = /^[^\p{L}\p{N}\n]*(?:(?:instagram|linkedin|post)\s+)?(?:caption|post text|post copy)\s*(?::|[—–-]|$)/imu
+
+/**
+ * ENG-974 — how many slides the operator's own copy lays out, or null when it does not say. Their
+ * copy decides the count, never the style set (prod run 872c5653: eleven slides of copy against a
+ * ten-slide set failed, then lost a slide). Read up to the caption only: nothing after it is a slide.
+ *
+ * In order of how plainly the copy says it:
+ *   1. "Slide N" markers at the start of a line (two or more, rising): the highest N. Copy that marks
+ *      only some slides ("Slide 1 … Slide 4 … Slide 7", asked for as seven) still has N slides — but a
+ *      highest N far past the markers found ("Slide 1, Slide 2 … Slide 12 of our series") says
+ *      nothing, and neither do markers out of order.
+ *   2. Paragraphs numbered 1, 2, 3 … N in order, the copy opening on "1": N. A list inside one slide
+ *      sits in one paragraph, and a list after an opening line is that slide's list, not the slides.
+ *   3. Blocks between break lines ("---"): their number.
+ * A draft of plain paragraphs has no stated count: null, and the requested or default count stands.
+ */
+export function ownCopySlideCount(operatorCopy: string | null | undefined): number | null {
+  const full = operatorCopy?.replace(/\r\n?/g, '\n') ?? ''
+  // A caption pasted ABOVE the slides is not where they end: cut at the first caption after a marker.
+  const firstMarker = full.search(new RegExp(SLIDE_MARKER.source, 'imu'))
+  const caption = [...full.matchAll(new RegExp(CAPTION_LINE.source, 'gimu'))].find((match) => (match.index ?? 0) > firstMarker)
+  const text = caption ? full.slice(0, caption.index) : full
+
+  const markers = [...text.matchAll(SLIDE_MARKER)]
+  // "Slide 1 text: …" then "Slide 1 visual: …" is one slide.
+  const marked = markers.map((match) => Number(match[1])).filter((n, index, all) => index === 0 || n !== all[index - 1])
+  if (marked.length >= 2) {
+    const rising = marked.every((n, index) => n >= 1 && (index === 0 || n > marked[index - 1]))
+    const highest = marked[marked.length - 1]
+    // "Slide 2 of 8" on every marker states the total outright.
+    const totals = new Set(markers.map((match) => match[2]))
+    const total = totals.size === 1 ? Number([...totals][0]) : NaN
+    if (rising && total >= highest) return total
+    return rising && highest <= marked.length * 2 + 1 ? highest : null
+  }
+
+  const paragraphs = text.split(/\n\s*\n/).map((paragraph) => paragraph.trim()).filter(Boolean)
+  const numbers = paragraphs.map((paragraph) => NUMBERED_PARAGRAPH.exec(paragraph)?.[1]).filter((n): n is string => n !== undefined).map(Number)
+  if (numbers.length >= 2 && NUMBERED_PARAGRAPH.test(paragraphs[0]) && numbers.every((n, index) => n === index + 1)) return numbers.length
+
+  if (!BREAK_LINE.test(text)) return null
+  const blocks = text.split(new RegExp(BREAK_LINE.source, 'gmu')).map((block) => block.trim()).filter(Boolean)
+  return blocks.length >= 2 ? blocks.length : null
+}
+
 function clip(text: string, maxChars: number): string {
   const clean = text.replace(/\s+/g, ' ').trim()
   return clean.length <= maxChars ? clean : `${clean.slice(0, maxChars - 1).trimEnd()}…`

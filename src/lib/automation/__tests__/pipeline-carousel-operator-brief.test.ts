@@ -570,9 +570,10 @@ describe('an origin story, profile, history or journey is a story deck, told in 
   })
 
   // PR #1247 review, finding 15 — one condition for both: the operator's own copy sets the order.
+  // (No "Slide N" markers: copy that lays out its slides sets the count too — ENG-974.)
   const withOperatorCopy = () => {
     const metadata = topGloveMetadata(ORIGIN_ASK)
-    return { ...metadata, format_intent: { ...metadata.format_intent, operatorCopy: 'Slide 1: Top Glove began with one line in Klang.\nSlide 2: Today it runs 51 factories.' } }
+    return { ...metadata, format_intent: { ...metadata.format_intent, operatorCopy: 'Top Glove began with one line in Klang.\nToday it runs 51 factories.' } }
   }
 
   it('with the operator\'s own copy, neither the storyboard nor the slide copy carries the arc', async () => {

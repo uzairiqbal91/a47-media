@@ -44,13 +44,15 @@ vi.mock('@/lib/content/carousel-copy-fit', async (importOriginal) => ({
 }))
 
 import { generateContentForRun } from '@/lib/automation/pipeline'
+import { WRITER_RETRY_FEEDBACK } from '@/lib/automation/writer-retry'
 import { WRITER_CONSTRAINT_COLUMNS } from '@/lib/clients/lens-writer-constraints'
 import { claimsCarriedBy } from '@/lib/content/carousel-copy-meaning'
 import { composeOperatorBrief } from '@/lib/content/operator-brief'
 import { buildOwnCopyArticle, NO_SUPPORT_NOTE, type OwnCopySupport } from '@/lib/content/own-copy'
 import { sourcesGateReason, applyCaptionSources } from '@/lib/content/publish-sources'
 import { blockedByApprovalGate } from '@/lib/social/verify-ownership'
-import { AURUM_DRAFT, AURUM_N26_MESSAGE } from '@/lib/content/__tests__/fixtures/eng890-operator-requests'
+import { AURUM_DRAFT, AURUM_FOUNDER_DRAFT_11, AURUM_N26_MESSAGE } from '@/lib/content/__tests__/fixtures/eng890-operator-requests'
+import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 
 const RUN_ID = 'run-893'
 const EDGE_SOURCE = {
@@ -61,9 +63,10 @@ const EDGE_SOURCE = {
   excerpt_v: 2,
 }
 
-function ownCopyRun(options: { support?: OwnCopySupport | null; intentCopy?: boolean | string } = {}) {
+function ownCopyRun(options: { support?: OwnCopySupport | null; intentCopy?: boolean | string; draft?: string; slides?: number | null } = {}) {
   const support = options.support ?? null
-  const article = buildOwnCopyArticle(AURUM_DRAFT, support, { key: 'key-893', conversation: 'conversation-893' })
+  const draft = options.draft ?? AURUM_DRAFT
+  const article = buildOwnCopyArticle(draft, support, { key: 'key-893', conversation: 'conversation-893' })
   return {
     id: RUN_ID,
     client_workspace_id: null,
@@ -77,10 +80,10 @@ function ownCopyRun(options: { support?: OwnCopySupport | null; intentCopy?: boo
       format_intent: {
         modality: 'carousel',
         description: 'A thought-provoking storytelling-style carousel for Aurum Story',
-        slides: 5,
+        ...(options.slides === null ? {} : { slides: options.slides ?? 5 }),
         ...(options.intentCopy === false
           ? {}
-          : { operatorCopy: typeof options.intentCopy === 'string' ? options.intentCopy : AURUM_DRAFT }),
+          : { operatorCopy: typeof options.intentCopy === 'string' ? options.intentCopy : draft }),
       },
     },
     brand_context_cache: '',
@@ -288,5 +291,91 @@ describe('the same draft with one supporting source found', () => {
     const shipped = applyCaptionSources({ ...output, created_at: '2026-09-29T02:00:00Z' }, 'Caption.', 'instagram')
     expect(shipped.blocked).toBe(false)
     expect(shipped.caption).toContain('theedgemalaysia.com')
+  })
+})
+
+describe('ENG-974 — eleven slides of own copy against a ten-slide style set (prod run 872c5653)', () => {
+  // Stephanie's founder post: SLIDE 1 … SLIDE 11, each slide's first line as its headline, the rest its body.
+  const FOUNDER_SLIDES = AURUM_FOUNDER_DRAFT_11.split(/^SLIDE \d+.*$/m).slice(1, 12).map((block) => {
+    const [headline, ...body] = block.replace(/\nCAPTION[\s\S]*$/, '').trim().split('\n')
+    return { headline, body: body.join(' '), highlight_phrase: '' }
+  })
+  const reply = (slides: unknown[]) => ({ content: JSON.stringify({ slides, caption: 'Caption.' }), finishReason: 'stop', model: 'm', usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } })
+  const tenSlideSet = {
+    name: 'Aurum Story',
+    visualIdentity: {
+      style_reference_asset_ids: Array.from({ length: 10 }, (_, index) => `ref-${index + 1}`),
+      style_reference_slide_count: 10,
+      style_reference_complete: true,
+      style_reference_kind: 'complete_carousel',
+    },
+  }
+  const founderRun = (slides: number | null) => ownCopyRun({ draft: AURUM_FOUNDER_DRAFT_11, slides })
+  type Deck = { slides: Array<{ position: number; content: { headline: string } }>; style_contract: { slideCount: number; warning: string | null } }
+
+  beforeEach(() => {
+    vi.mocked(loadBrandIdentity).mockResolvedValue(tenSlideSet as never)
+  })
+  afterEach(() => {
+    vi.mocked(loadBrandIdentity).mockResolvedValue({ name: 'Aurum Story', visualIdentity: {} } as never)
+  })
+
+  it.each([11, 10, null])('asks the writer for eleven slides and keeps all eleven in the copy\'s order (intent slides %s)', async (slides) => {
+    expect(FOUNDER_SLIDES).toHaveLength(11)
+    writerMock.mockResolvedValue(reply(FOUNDER_SLIDES))
+    await generateContentForRun(RUN_ID, fakeClient(founderRun(slides)))
+
+    expect(writerMock).toHaveBeenCalledTimes(1)
+    const prompt = writerMock.mock.calls[0][1] as string
+    expect(prompt.startsWith("Write a 11-slide Instagram carousel from the operator's own copy below.")).toBe(true)
+    expect(prompt).toContain('- EXACTLY 11 slide(s).')
+    const deck = insertedOutputs[0].carousel_copy as Deck
+    expect(deck.slides.map((slide) => slide.content.headline)).toEqual(FOUNDER_SLIDES.map((slide) => slide.headline))
+    expect(deck.style_contract.slideCount).toBe(11)
+    expect((insertedOutputs[0].carousel_structure as { total_slides: number }).total_slides).toBe(11)
+  })
+
+  it('a writer that merged two of the slides is asked once more, and the second answer ships', async () => {
+    writerMock.mockResolvedValueOnce(reply(FOUNDER_SLIDES.slice(0, 10))).mockResolvedValueOnce(reply(FOUNDER_SLIDES))
+    await generateContentForRun(RUN_ID, fakeClient(founderRun(11)))
+
+    expect(writerMock).toHaveBeenCalledTimes(2)
+    expect(writerMock.mock.calls[1][1]).toContain(WRITER_RETRY_FEEDBACK.slide_count)
+    expect(writerMock.mock.calls[1][2].tag).toBe('writer.carousel.retry-slides')
+    expect((insertedOutputs[0].carousel_copy as Deck).slides).toHaveLength(11)
+  })
+
+  it('never throws over own copy: a writer short twice ships its ten slides and says so for the reviewer', async () => {
+    writerMock.mockResolvedValue(reply(FOUNDER_SLIDES.slice(0, 10)))
+    await generateContentForRun(RUN_ID, fakeClient(founderRun(11)))
+
+    const deck = insertedOutputs[0].carousel_copy as Deck
+    expect(deck.slides.map((slide) => slide.position)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+    expect(deck.style_contract.slideCount).toBe(10)
+    expect(deck.style_contract.warning).toContain('The copy was planned as 11 slide(s); the writer made 10 of it')
+    // What was asked stays on record; only the count made changed.
+    expect(deck.style_contract).toMatchObject({ requestedSlideCount: 11, requestedSlideCountSource: 'operator_request' })
+    expect(deckCopyMock.mock.calls[0][0].meaning.totalSlides).toBe(10)
+  })
+
+  it('with a brand end card asked for, the eleven slides of copy come first and the end card is the twelfth', async () => {
+    const run = founderRun(11)
+    ;(run.metadata.format_intent as Record<string, unknown>).endCard = true
+    writerMock.mockResolvedValue(reply(FOUNDER_SLIDES))
+    await generateContentForRun(RUN_ID, fakeClient(run))
+
+    expect(writerMock.mock.calls[0][1]).toContain('- EXACTLY 12 slide(s).')
+    const deck = insertedOutputs[0].carousel_copy as Deck
+    expect(deck.slides.map((slide) => slide.content.headline)).toEqual([...FOUNDER_SLIDES.map((slide) => slide.headline), 'Want more stories like this?'])
+  })
+
+  it('own copy that states no count is never pushed toward the style\'s: the writer\'s split ships, no retry', async () => {
+    writerMock.mockResolvedValue(reply(SLIDES))
+    await generateContentForRun(RUN_ID, fakeClient(ownCopyRun({ slides: null })))
+
+    // Asked for the set's ten (the default where nothing states a count); its five-slide split ships.
+    expect(writerMock.mock.calls[0][1]).toContain('- EXACTLY 10 slide(s).')
+    expect(writerMock).toHaveBeenCalledTimes(1)
+    expect((insertedOutputs[0].carousel_copy as Deck).slides).toHaveLength(5)
   })
 })

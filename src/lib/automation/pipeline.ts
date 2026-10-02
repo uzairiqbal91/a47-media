@@ -94,7 +94,7 @@ import {
 } from '@/lib/content/carousel-copy-meaning'
 import { buildCarouselVoiceBlock } from '@/lib/lens/carousel-voice-block'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
-import { NO_SUPPORT_NOTE, ownCopyUnsupportedClaims, readOwnCopyArticle } from '@/lib/content/own-copy'
+import { NO_SUPPORT_NOTE, ownCopySlideCount, ownCopyUnsupportedClaims, readOwnCopyArticle } from '@/lib/content/own-copy'
 import { namedSubjects } from '@/lib/content/carousel-subject-requirement'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import {
@@ -292,6 +292,11 @@ function carouselOperatorBlock(
     // Review round 2, finding 9 — one turn can ask for several pieces; this names the one being made.
     piece: intent ? { description: intent.description, instructions: intent.instructions } : undefined,
   })
+}
+
+/** ENG-974 — the writer's slides are the deck asked for (a missing brand end card is supplied, ENG-609). */
+function writerSlideCountFits(received: number, expected: number, endCard: boolean): boolean {
+  return received === expected || (endCard && received === expected - 1)
 }
 
 /**
@@ -1624,13 +1629,19 @@ export async function generateContentForRun(
     // the name outlived the code path by long enough to be worth stating plainly.
     // The selected Instagram style is also a copy contract: generation receives its exact
     // position-specific slot capacities before rendering.
+    // ENG-893 — an own-copy run is built from ITS article's stored draft, whatever the intent carries
+    // (a later "make it shorter" reaches the same article through the conversation carry).
+    const operatorCopy = operatorCopyFor(news, intent)
+    // ENG-974 — own copy that lays out its slides decides the count (plus the brand end card when
+    // one is asked for); the style set only the look. Unclamped: the contract names a count past 20.
+    const ownCopySlides = operatorCopy ? ownCopySlideCount(operatorCopy) : null
     // #369: a free-form carousel run can request an exact slide count; else the
     // preset's count (or 7). Clamp so a wild number can't blow up the render.
-    const requestedSlideCount = clampSlideCount(
-      intent?.slides ?? CAROUSEL_SLIDE_COUNTS[format.spec_name] ?? 7,
-    )
+    const requestedSlideCount = ownCopySlides
+      ? ownCopySlides + (intent?.endCard === true ? 1 : 0)
+      : clampSlideCount(intent?.slides ?? CAROUSEL_SLIDE_COUNTS[format.spec_name] ?? 7)
     const carouselBrand = await loadBrandIdentity(run.client_workspace_id, client)
-    const styleContract = resolveCarouselStyleContract({
+    const styleContractInput = {
       selectedReferenceAssetIds:
         carouselBrand?.visualIdentity?.style_reference_asset_ids,
       selectedReferenceSlideCount:
@@ -1640,15 +1651,17 @@ export async function generateContentForRun(
       selectedReferenceKind:
         carouselBrand?.visualIdentity?.style_reference_kind,
       requestedSlideCount,
-      requestedSlideCountSource: intent?.slides
-        ? 'operator_request'
+      requestedSlideCountSource: ownCopySlides || intent?.slides
+        ? 'operator_request' as const
         : CAROUSEL_SLIDE_COUNTS[format.spec_name]
-          ? 'format_preset'
-          : 'system_default',
+          ? 'format_preset' as const
+          : 'system_default' as const,
       fidelityMode: intent?.carouselFidelityMode,
       mismatchAcknowledged: intent?.carouselStyleMismatchAcknowledged,
-    })
-    const slideCount = styleContract.slideCount
+      ownCopy: Boolean(operatorCopy),
+    }
+    let styleContract = resolveCarouselStyleContract(styleContractInput)
+    let slideCount = styleContract.slideCount
     /**
      * ENG-609 — the brand end card. `intent.endCard` comes through `readFormatIntent`, which only
      * keeps it on a carousel; a one-slide deck has no room for it and gets none. Position N's copy
@@ -1656,7 +1669,7 @@ export async function generateContentForRun(
      * is told the last slide carries no facts, and the persisted `copy_policy.archetype_role` is
      * what the renderer and the settlement gate read back.
      */
-    const endCard = intent?.endCard === true && slideCount >= 2
+    let endCard = intent?.endCard === true && slideCount >= 2
     const brandStyleProfile = await resolveCarouselStyleProfile(carouselBrand, client)
     /**
      * ENG-515 (2a) — an attachment sets the selected references aside for COPY too.
@@ -1681,20 +1694,17 @@ export async function generateContentForRun(
     // must answer: the operator's own words (RC2). One policy, read by the writer's contracts and by
     // the deck copy-fit below, so the words asked for and the words checked cannot disagree.
     const operatorBrief = readOperatorBrief(run.metadata)
-    // ENG-893 — an own-copy run is built from ITS article's stored draft, whatever the intent carries
-    // (a later "make it shorter" reaches the same article through the conversation carry).
-    const operatorCopy = operatorCopyFor(news, intent)
     const carouselPainted = (intent?.carouselRenderMethod ?? DEFAULT_CAROUSEL_RENDER_METHOD) === 'ai_reference'
     // PR #1254 review, round 2 findings 11 and 15 — how the deck ends, decided ONCE here and stored with
     // the policy: the contracts, the beats, the writer's rules and every copy check read this.
-    const closesOnCallToAction = deckClosesOnCallToAction(styleProfile, { totalSlides: slideCount, endCard })
+    let closesOnCallToAction = deckClosesOnCallToAction(styleProfile, { totalSlides: slideCount, endCard })
     const carouselDeckTopicTexts = ownCopyArticle
       ? []
       : carouselTopicTexts(
         typeof generationContext.protectedTopic === 'string' ? generationContext.protectedTopic : null,
         news?.search_keyword,
       )
-    const copyMeaning: CarouselCopyMeaningPolicy = {
+    let copyMeaning: CarouselCopyMeaningPolicy = {
       totalSlides: slideCount,
       endCard,
       closesOnCallToAction,
@@ -1722,7 +1732,7 @@ export async function generateContentForRun(
     // not plan takes its generic job, and the brand end card never takes a beat.
     // PR #1254 review, findings 8 and 9 — nor does the style's own CTA closer (staging 7bd4c0d9 gave it
     // the Outlook beat and ended on a figure): the story's last beat goes to the slide before it.
-    const storyboardBeats = extractStoryBeats(storyboard, closesOnCallToAction ? slideCount - 1 : slideCount, { reservedLastSlide: closesOnCallToAction })
+    let storyboardBeats = extractStoryBeats(storyboard, closesOnCallToAction ? slideCount - 1 : slideCount, { reservedLastSlide: closesOnCallToAction })
     // ENG-890 follow-up — an origin / profile deck is a story deck too (`originArcRule`: the article's
     // background parts, else the ask's words; never over the operator's own copy).
     const originArc = originArcRule(intent, news, operatorCopy)
@@ -1904,6 +1914,16 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
           }
         }
         if (retry === 'unverified_sources_block') carouselSourcesRetried = true
+        // ENG-974 — own copy split into a different number of slides than it lays out is asked once
+        // more, before the deck is re-shaped to the writer's count below. Copy that states no count is
+        // never pushed toward the style's.
+        if (retry === null && ownCopySlides !== null && !writerSlideCountFits(value.slides.length, slideCount, endCard)) {
+          return {
+            ok: false as const,
+            reason: 'slide_count' as const,
+            error: new Error(`Failed to generate carousel copy: expected ${slideCount} slides, received ${value.slides.length}`),
+          }
+        }
         return { ok: true as const, value }
       },
     })
@@ -1920,9 +1940,34 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
       })
     }
     if (parsed.slides.length !== slideCount) {
-      throw new Error(
-        `Failed to generate carousel copy: expected ${slideCount} slides, received ${parsed.slides.length}`,
-      )
+      if (!operatorCopy || parsed.slides.length < 1) {
+        throw new Error(
+          `Failed to generate carousel copy: expected ${slideCount} slides, received ${parsed.slides.length}`,
+        )
+      }
+      // ENG-974 — never a throw over own copy: the deck takes the slides the writer made of it (up to
+      // the render band), and the contract says so for the reviewer. The shape is resolved exactly as
+      // above, at the writer's count; the end card stays only where the writer left room for one.
+      const expected = slideCount
+      const reshaped = resolveCarouselStyleContract({
+        ...styleContractInput,
+        requestedSlideCount: parsed.slides.length,
+        requestedSlideCountSource: 'operator_request',
+      })
+      slideCount = reshaped.slideCount
+      endCard = endCard && parsed.slides.length > expected
+      closesOnCallToAction = deckClosesOnCallToAction(styleProfile, { totalSlides: slideCount, endCard })
+      copyMeaning = { ...copyMeaning, totalSlides: slideCount, endCard, closesOnCallToAction }
+      storyboardBeats = extractStoryBeats(storyboard, closesOnCallToAction ? slideCount - 1 : slideCount, { reservedLastSlide: closesOnCallToAction })
+      const notice = `The copy was planned as ${expected} slide(s); the writer made ${parsed.slides.length} of it, and ${slideCount} were kept. Check that no slide of the copy was merged or dropped.`
+      styleContract = {
+        ...reshaped,
+        // What was asked stays what was asked; only the count made changes.
+        requestedSlideCount: styleContract.requestedSlideCount,
+        requestedSlideCountSource: styleContract.requestedSlideCountSource,
+        warning: (reshaped.warning ? `${notice} ${reshaped.warning}` : notice).slice(0, 1_000),
+      }
+      console.warn(`[pipeline] carousel-copy run=${runId} own copy: expected ${expected} slides, writer returned ${parsed.slides.length}; deck re-shaped to ${slideCount}`)
     }
 
     // ENG-126 U6 — filter each slide field and the caption BEFORE the truncation below, passing
