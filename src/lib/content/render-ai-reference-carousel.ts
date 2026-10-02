@@ -24,6 +24,7 @@ import {
   type CarouselPhotoPromptRules,
   type CarouselPictureSubject,
   slidePictureSubject,
+  paintedLogoArea,
 } from '@/lib/content/carousel-ai-reference-prompt'
 import { FALLBACK_RUNG_RESERVE_MS } from '@/lib/ai/graphic-ladder-limits'
 import { checkGeneratedFigure } from '@/lib/content/generated-figure-check'
@@ -336,6 +337,8 @@ export interface PaintedTextGeometry {
   crop_offset_px: number
   crop_range_px: number
   crop_slack_px: number | null
+  /** ENG-993 — rows of the painted logo's band the kept window left out (0 = kept); absent with no painted logo. */
+  crop_mark_short_px?: number
   provider_px: { width: number; height: number }
   measured_ms: number
   error?: string
@@ -371,6 +374,13 @@ export async function normalizePaintedSlide(params: {
   brandTokens: Set<string>
   /** ENG-708 — the canvas to keep. A carousel slide is always 1080x1350; a Graphic's shape varies. */
   target?: { width: number; height: number }
+  /**
+   * ENG-993 — the box the painter was told to paint the LOGO in, normalized on the delivered slide
+   * (`manifest.logo.box`). Its rows on the provider canvas ({@link paintedLogoArea}) are kept by the
+   * crop, so a mark near the top is not sliced off. Used only when OCR read the slide: without the
+   * words, moving the window for the mark could cut copy nobody measured.
+   */
+  logoBox?: { x: number; y: number; width: number; height: number }
 }): Promise<NormalizedPaintedSlide> {
   const startedAt = Date.now()
   const target = params.target ?? { width: WIDTH, height: HEIGHT }
@@ -397,12 +407,16 @@ export async function normalizePaintedSlide(params: {
     error = 'OCR not available for this render'
   }
 
+  const markArea = words && params.logoBox
+    ? paintedLogoArea(params.logoBox, target, { canvasPx: provider, cropPx: Math.round((provider.height - target.height) / 2) })
+    : null
   const window: CarouselCropWindow = chooseCarouselCropWindow({
     words: words ?? [],
     provider,
     target,
     contract: params.contract,
     brandTokens: params.brandTokens,
+    ...(markArea ? { marks: [{ y0: markArea.y0, y1: markArea.y1 }] } : {}),
   })
   const left = Math.round((provider.width - target.width) / 2)
   const png = await sharp(scaled)
@@ -435,6 +449,7 @@ export async function normalizePaintedSlide(params: {
       crop_offset_px: window.offsetPx,
       crop_range_px: window.rangePx,
       crop_slack_px: window.slackPx,
+      ...(window.markShortPx !== undefined ? { crop_mark_short_px: window.markShortPx } : {}),
       provider_px: provider,
       measured_ms: Date.now() - startedAt,
       ...(error ? { error } : {}),
@@ -1713,6 +1728,10 @@ export async function renderAiReferenceCarouselForRun(params: {
           copySample: `${slide.headline} ${slide.body ?? ''}`,
         })),
         brandTokens,
+        // ENG-993 — the painted logo's box, as the prompt named it (`logoPlacementRule`): kept by the crop.
+        ...(manifest.logo && manifest.logo.placement !== 'none' && manifest.entries.some((entry) => entry.role === 'logo')
+          ? { logoBox: manifest.logo.box }
+          : {}),
       })
       /**
        * ENG-889 — ENG-708's vision judge (`checkGraphicWords`, the Graphic's word check) reads the

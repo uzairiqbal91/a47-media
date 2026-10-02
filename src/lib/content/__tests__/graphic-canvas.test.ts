@@ -76,3 +76,61 @@ describe('normalizePaintedSlide with a target canvas', () => {
     expect([slideMeta.width, slideMeta.height]).toEqual([WIDTH, HEIGHT])
   })
 })
+
+describe('ENG-993 — normalizePaintedSlide keeps the painted logo', () => {
+  const contract = paintedTextSafeArea({ protectedRegions: [] })
+  // A47's masthead slot, as the manifest hands it to the prompt (normalized on the delivered slide).
+  const logoBox = { x: 0.866, y: 0.038, width: 0.093, height: 0.045 }
+  // Staging deck 532f734a slide 4: copy low on the 1080x1440 canvas, the mark painted from row 62.
+  const ocr = {
+    recognize: async () => ({
+      data: {
+        blocks: [{
+          paragraphs: [{
+            lines: [{
+              words: [
+                { text: 'Emirates', confidence: 92, bbox: { x0: 112, y0: 952, x1: 500, y1: 1010 } },
+                { text: 'date.', confidence: 92, bbox: { x0: 112, y0: 1320, x1: 300, y1: 1357 } },
+              ],
+            }],
+          }],
+        }],
+      },
+    }),
+  }
+  async function paintWithMark(): Promise<Buffer> {
+    const mark = await sharp({ create: { width: 100, height: 88, channels: 3, background: '#ff0000' } }).png().toBuffer()
+    return sharp({ create: { width: 1080, height: 1440, channels: 3, background: '#ffffff' } })
+      .composite([{ input: mark, left: 940, top: 62 }])
+      .png()
+      .toBuffer()
+  }
+  async function redAt(png: Buffer, x: number, y: number): Promise<boolean> {
+    const { data, info } = await sharp(png).raw().toBuffer({ resolveWithObject: true })
+    const i = (y * info.width + x) * info.channels
+    return data[i] > 200 && data[i + 1] < 60 && data[i + 2] < 60
+  }
+
+  it('the whole mark is on the slide, clear of the top edge; the record says the band was kept', async () => {
+    const out = await normalizePaintedSlide({
+      bytes: await paintWithMark(), ocr: ocr as never, contract, brandTokens: new Set(), logoBox,
+    })
+    expect(out.geometry).toMatchObject({ crop_offset_px: 32, crop_mark_short_px: 0, status: 'inside_margin' })
+    // The mark's first row (62) lands at row 30 of the slide; nothing red touches the top edge.
+    expect(await redAt(out.png, 990, 62 - 32)).toBe(true)
+    expect(await redAt(out.png, 990, 0)).toBe(false)
+  })
+
+  it('without the logo box the same slide is cropped as before — the mark loses its top rows', async () => {
+    const out = await normalizePaintedSlide({ bytes: await paintWithMark(), ocr: ocr as never, contract, brandTokens: new Set() })
+    expect(out.geometry.crop_offset_px).toBe(90)
+    expect(out.geometry.crop_mark_short_px).toBeUndefined()
+    expect(await redAt(out.png, 990, 0)).toBe(true)
+  })
+
+  it('when OCR could not read the slide, the box is not used: the centre crop, as before', async () => {
+    const out = await normalizePaintedSlide({ bytes: await paintWithMark(), ocr: null, contract, brandTokens: new Set(), logoBox })
+    expect(out.geometry.crop_offset_px).toBe(45)
+    expect(out.geometry.crop_mark_short_px).toBeUndefined()
+  })
+})

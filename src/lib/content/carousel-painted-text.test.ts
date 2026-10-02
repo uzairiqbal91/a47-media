@@ -7,6 +7,8 @@ import {
   chooseCarouselCropWindow,
   collectPaintedWords,
   isBrandText,
+  PAINTED_MARK_DRIFT_PX,
+  PAINTED_TEXT_CUT_PX,
   paintedTextSafeArea,
   placeholderWordsIn,
   shiftPaintedWords,
@@ -93,6 +95,92 @@ describe('ENG-712 — choosing the rows to keep from where the words are', () =>
     ]
     const window = chooseCarouselCropWindow({
       words, provider: PROVIDER, target: TARGET, contract: contract(), brandTokens: brandTokensFor('Example'),
+    })
+    expect(window.offsetPx).toBe(20)
+  })
+})
+
+describe('ENG-993 — the painted logo is never sliced off at the top', () => {
+  // The box the painter was told (A47's masthead slot, x .866 y .038 h .045 on the slide), on its
+  // 1080x1440 canvas: 45 trimmed rows + .038 x 1350 = row 96, to 45 + .083 x 1350 = row 157.
+  const MASTHEAD = { y0: 96, y1: 157 }
+
+  // Staging 2 Oct, deck 532f734a slide 4 (flydubai): copy from row 952 to row 1357 of the provider
+  // canvas, the A47 mark painted from about row 62. OCR read none of the mark (brand_words: 0).
+  const lowCopy = [
+    word('Emirates', { x0: 112, y0: 952, x1: 500, y1: 1010 }),
+    word('date.', { x0: 112, y0: 1320, x1: 300, y1: 1357 }),
+  ]
+
+  it('reproduction: without the mark, low copy takes all 90 rows off the top', () => {
+    const window = chooseCarouselCropWindow({ words: lowCopy, provider: PROVIDER, target: TARGET, contract: contract() })
+    expect(window.offsetPx).toBe(90)
+    expect(window.markShortPx).toBeUndefined()
+  })
+
+  it('with the mark, the window keeps its band and the copy stays clear of the cut line', () => {
+    const window = chooseCarouselCropWindow({
+      words: lowCopy, provider: PROVIDER, target: TARGET, contract: contract(), marks: [MASTHEAD],
+    })
+    // The band starts PAINTED_MARK_DRIFT_PX above the box: row 32. The painted mark's top (≈ row 62)
+    // lands ~30 px inside the slide; the copy's last line 25 px above the bottom edge.
+    expect(window.offsetPx).toBe(MASTHEAD.y0 - PAINTED_MARK_DRIFT_PX)
+    expect(window.markShortPx).toBe(0)
+    expect(32 + TARGET.height - 1357).toBeGreaterThanOrEqual(PAINTED_TEXT_CUT_PX)
+  })
+
+  it('copy that needs the bottom rows still wins over the mark — a slide is never sent to the template for it', () => {
+    // The ENG-711 measurement: the last line 45 px above the provider's bottom edge.
+    const words = [word('body', { x0: 90, y0: 1330, x1: 400, y1: 1395 })]
+    const window = chooseCarouselCropWindow({ words, provider: PROVIDER, target: TARGET, contract: contract(), marks: [MASTHEAD] })
+    // The smallest window that keeps the copy 20 px from the edge, so the mark keeps every row it can.
+    expect(window.offsetPx).toBe(1395 + PAINTED_TEXT_CUT_PX - TARGET.height)
+    expect(window.markShortPx).toBe(window.offsetPx - (MASTHEAD.y0 - PAINTED_MARK_DRIFT_PX))
+  })
+
+  it('a mark mid-slide changes nothing', () => {
+    const plain = chooseCarouselCropWindow({ words: lowCopy, provider: PROVIDER, target: TARGET, contract: contract() })
+    const marked = chooseCarouselCropWindow({
+      words: lowCopy, provider: PROVIDER, target: TARGET, contract: contract(), marks: [{ y0: 600, y1: 700 }],
+    })
+    expect(marked.offsetPx).toBe(plain.offsetPx)
+    expect(marked.slackPx).toBe(plain.slackPx)
+    expect(marked.markShortPx).toBe(0)
+  })
+
+  it('a top mark whose band the old window already kept moves nothing (review, round 1)', () => {
+    // Band top 100: the old window (90 rows off the top) keeps it, so the choice stands.
+    const words = [word('HEADLINE', { x0: 90, y0: 900, x1: 700, y1: 1000 })]
+    const plain = chooseCarouselCropWindow({ words, provider: PROVIDER, target: TARGET, contract: contract() })
+    const marked = chooseCarouselCropWindow({
+      words, provider: PROVIDER, target: TARGET, contract: contract(), marks: [{ y0: 164, y1: 225 }],
+    })
+    expect(plain.offsetPx).toBe(90)
+    expect(marked.offsetPx).toBe(90)
+    expect(marked.markShortPx).toBe(0)
+  })
+
+  it('a slide with no readable words crops from the centre, mark or not — copy the OCR missed is not moved off', () => {
+    const window = chooseCarouselCropWindow({ words: [], provider: PROVIDER, target: TARGET, contract: contract(), marks: [MASTHEAD] })
+    expect(window).toEqual({ offsetPx: 45, rangePx: 90, slackPx: null, centrePx: 45 })
+  })
+
+  it('a mark at the bottom keeps the bottom rows', () => {
+    const words = [word('HEADLINE', { x0: 90, y0: 300, x1: 700, y1: 380 })]
+    const window = chooseCarouselCropWindow({
+      words, provider: PROVIDER, target: TARGET, contract: contract(), marks: [{ y0: 1300, y1: 1380 }],
+    })
+    expect(window.offsetPx).toBe(90)
+    expect(window.markShortPx).toBe(0)
+  })
+
+  it('an OCR-read brand word sliced still ranks below everything', () => {
+    const words = [
+      word('Example', { x0: 900, y0: 20, x1: 1040, y1: 60 }),
+      word('body', { x0: 90, y0: 1330, x1: 400, y1: 1390 }),
+    ]
+    const window = chooseCarouselCropWindow({
+      words, provider: PROVIDER, target: TARGET, contract: contract(), brandTokens: brandTokensFor('Example'), marks: [MASTHEAD],
     })
     expect(window.offsetPx).toBe(20)
   })

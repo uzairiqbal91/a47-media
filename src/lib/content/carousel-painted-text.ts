@@ -122,6 +122,25 @@ export interface CarouselCropWindow {
   slackPx: number | null
   /** Where a blind centre crop would have started; recorded so the choice is visible. */
   centrePx: number
+  /**
+   * ENG-993 — how many rows of the brand mark's band ({@link PAINTED_MARK_DRIFT_PX} around the box
+   * the painter was told) this window leaves out; 0 when it keeps the band. Absent with no mark.
+   */
+  markShortPx?: number
+}
+
+/**
+ * ENG-993 — how far from the box it was told a painter sets the brand mark, in provider rows. Measured
+ * on the 2 Oct staging A47 decks (12 slides, GPT Image at 1080x1440): the painted mark's top sat 14–51 px
+ * ABOVE the box the prompt named, and ran ~30 px taller than it. A window that keeps the box alone still
+ * slices that mark, so the band kept is the box plus this many rows each way (clamped to the canvas).
+ */
+export const PAINTED_MARK_DRIFT_PX = 64
+
+/** ENG-993 — a painted brand mark's rows on the provider canvas: where the painter was told to put it. */
+export interface PaintedMarkRows {
+  y0: number
+  y1: number
 }
 
 /** Read every usable word out of a `{ blocks: true }` recognition. */
@@ -188,6 +207,19 @@ export function brandTokensFor(brandName: string | undefined): Set<string> {
  *
  * Brand words only have to stay VISIBLE (they may sit in the margin), so a window that would slice
  * the mark is ranked below every window that keeps it whole.
+ *
+ * ENG-993 — the painted LOGO is rarely read as words (a stylised mark: `brand_words: 0` on every one
+ * of the 7 sliced staging slides of 2 Oct), so the box the painter was told to put it in comes as
+ * `marks`. The prompt promised the painter only `cropPx` rows go off its top; a deck whose copy sits
+ * low took all 90 from the top and sliced the mark. The ranking is now, in order:
+ *   1. an OCR-read brand word sliced (as before);
+ *   2. a word left within {@link PAINTED_TEXT_CUT_PX} of the top or bottom edge — that slide goes to the
+ *      template, a bigger loss than a tight mark, so a mark never pushes copy over the cut line;
+ *   3. the mark's band ({@link PAINTED_MARK_DRIFT_PX}) left out — the fewer rows of it lost, the better;
+ *   4. the text's room, as before, then the window nearest the centre — a mark whose band is kept
+ *      moves nothing.
+ * Without marks, 2 never decides anything the old slack ranking did not already decide (the top and
+ * bottom margins are equal, so the window with the most slack is the one furthest from the cut line).
  */
 export function chooseCarouselCropWindow(params: {
   words: PaintedWordBox[]
@@ -195,20 +227,29 @@ export function chooseCarouselCropWindow(params: {
   target: { width: number; height: number }
   contract: PaintedTextBoundary
   brandTokens?: Set<string>
+  /** ENG-993 — the painted logo's rows on the provider canvas, where the prompt told the painter. */
+  marks?: PaintedMarkRows[]
 }): CarouselCropWindow {
   const rangePx = Math.max(0, params.provider.height - params.target.height)
   const centrePx = Math.round(rangePx / 2)
+  // No words read: the centre crop, as before, mark or not — a window moved for the mark could cut
+  // copy the OCR missed (a stylised or low-contrast line), and nothing would say so.
   if (rangePx === 0 || params.words.length === 0) {
     return { offsetPx: centrePx, rangePx, slackPx: null, centrePx }
   }
+  const bands = (params.marks ?? []).map((mark) => ({
+    top: Math.max(0, mark.y0 - PAINTED_MARK_DRIFT_PX),
+    bottom: Math.min(params.provider.height, mark.y1 + PAINTED_MARK_DRIFT_PX),
+  }))
   const brandTokens = params.brandTokens ?? new Set<string>()
   const marginTopPx = params.contract.margins.top * params.target.height
   const marginBottomPx = params.contract.margins.bottom * params.target.height
 
-  let best: { offsetPx: number; score: number; slackPx: number } | null = null
+  let best: { offsetPx: number; score: number; slackPx: number; markShortPx: number } | null = null
   for (let offsetPx = 0; offsetPx <= rangePx; offsetPx += 1) {
     let slack = Number.POSITIVE_INFINITY
     let brandCut = false
+    let textCut = false
     for (const word of params.words) {
       const top = word.y0 - offsetPx
       const bottom = offsetPx + params.target.height - word.y1
@@ -218,18 +259,30 @@ export function chooseCarouselCropWindow(params: {
         if (top < 0 || bottom < 0) brandCut = true
         continue
       }
+      if (top < PAINTED_TEXT_CUT_PX || bottom < PAINTED_TEXT_CUT_PX) textCut = true
       slack = Math.min(slack, top - marginTopPx, bottom - marginBottomPx)
     }
+    let markShortPx = 0
+    for (const band of bands) {
+      markShortPx += Math.max(0, offsetPx - band.top) + Math.max(0, band.bottom - (offsetPx + params.target.height))
+    }
     const slackPx = Number.isFinite(slack) ? slack : 0
-    // A sliced brand mark ranks below any window that keeps it; nearer the centre breaks ties.
-    const score = (brandCut ? -1_000_000 : 0) + slackPx - Math.abs(offsetPx - centrePx) / 1_000
-    if (!best || score > best.score) best = { offsetPx, score, slackPx }
+    // Tiers (see the doc above), then the text's room; nearer the centre breaks ties.
+    const score = (brandCut ? -100_000_000 : 0)
+      + (textCut ? -1_000_000 : 0)
+      + (markShortPx > 0 ? -10_000 - markShortPx * 10 : 0)
+      + slackPx
+      - Math.abs(offsetPx - centrePx) / 1_000
+    if (!best || score > best.score) {
+      best = { offsetPx, score, slackPx, markShortPx }
+    }
   }
   return {
     offsetPx: best?.offsetPx ?? centrePx,
     rangePx,
     slackPx: best ? Math.round(best.slackPx) : null,
     centrePx,
+    ...(bands.length > 0 ? { markShortPx: best?.markShortPx ?? 0 } : {}),
   }
 }
 

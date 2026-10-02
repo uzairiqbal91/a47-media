@@ -1053,6 +1053,27 @@ function smallLabelRule(slide: CarouselRenderSlide): string {
 }
 
 /**
+ * The area the painter is told to put the LOGO in, in px of the canvas it paints (`trim`: GPT Image
+ * paints 1080x1440 and `cropPx` rows are trimmed at each end), placed as the photo window is
+ * (`providerWindowBox`) and kept out of the trimmed rows. ENG-993 — the crop chooser keeps these rows
+ * (`chooseCarouselCropWindow` `marks`), so the prompt and the crop read one definition of where it is.
+ */
+export function paintedLogoArea(
+  box: { x: number; y: number; width: number; height: number },
+  slide: { width: number; height: number },
+  trim?: { canvasPx: { width: number; height: number }; cropPx: number } | null,
+): { x0: number; y0: number; x1: number; y1: number } {
+  const cropPx = trim?.cropPx ?? 0
+  const canvas = trim?.canvasPx ?? slide
+  const placed = providerWindowBox(box, slide, cropPx)
+  // A mark is never asked for in the rows the crop trims (the window's edge snap is for full-bleed photos).
+  const y0 = Math.max(cropPx, placed.y0)
+  const y1 = Math.min(canvas.height - cropPx, Math.max(y0 + 1, placed.y1))
+  const x0 = Math.max(0, placed.x0), x1 = Math.min(canvas.width, Math.max(x0 + 1, placed.x1))
+  return { x0, y0, x1, y1 }
+}
+
+/**
  * Staging, 29 Sep — where the painted LOGO goes on this slide, from its own STYLE reference
  * (`withStyleLogoPlacement`): the reference's mark at its size, a small corner mark when the pieces'
  * references show none, or no logo MARK at all on a slide whose reference has none. Empty when the
@@ -1076,13 +1097,8 @@ export function logoPlacementRule(
     return '- NO LOGO MARK ON THIS SLIDE: this slide\'s STYLE reference shows no publisher\'s mark, so the brand\'s logo is shown on another slide, not this one. Paint no logo, emblem, monogram, badge or wordmark graphic anywhere on it, including one seen on any other reference. The brand\'s name may still appear where it is part of this slide\'s VISIBLE COPY, set as that copy.\n'
   }
   if (!manifest.entries.some((entry) => entry.role === 'logo')) return ''
-  const cropPx = trim?.cropPx ?? 0
   const canvas = trim?.canvasPx ?? slide
-  const placed = providerWindowBox(logo.box, slide, cropPx)
-  // A mark is never asked for in the rows the crop trims (the window's edge snap is for full-bleed photos).
-  const y0 = Math.max(cropPx, placed.y0)
-  const y1 = Math.min(canvas.height - cropPx, Math.max(y0 + 1, placed.y1))
-  const x0 = Math.max(0, placed.x0), x1 = Math.min(canvas.width, Math.max(x0 + 1, placed.x1))
+  const { x0, y0, x1, y1 } = paintedLogoArea(logo.box, slide, trim)
   const pct = (value: number, of: number) => Math.round((value / of) * 100)
   const area = `x ${x0} to ${x1} px and y ${y0} to ${y1} px of your ${canvas.width} x ${canvas.height} canvas (about ${pct(x0, canvas.width)}% from the left and ${pct(y0, canvas.height)}% from the top, ${pct(x1 - x0, canvas.width)}% of the width by ${pct(y1 - y0, canvas.height)}% of the height)`
   if (logo.placement === 'corner') {
