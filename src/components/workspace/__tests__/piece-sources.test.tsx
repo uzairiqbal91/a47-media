@@ -133,6 +133,18 @@ describe('ENG-980 — the Brand claims box, next to Sources (team only)', () => 
     expect(before(box, screen.getByTestId('piece-sources'))).toBe(true)
   })
 
+  it('a text piece shows it too (a scheduled post closing on a Brand Kit claim)', async () => {
+    const kit = 'Torchlight 10 turns a news story into a carousel in under ten minutes.'
+    mount(carousel({
+      formatName: 'Custom Text', formatCategory: 'text', carouselCopy: null, generatedImageUrls: [],
+      content: { content: { body: `Editors still verify.\n\n${kit}` } },
+      brandClaims: { labelled: [{ text: kit, label: 'Brand claim', origin: 'brand_kit' }], checked: [] },
+    }))
+    const box = await screen.findByTestId('piece-brand-claims')
+    expect(box.textContent).toContain(kit)
+    expect(box.textContent).toContain('From the Brand Kit list.')
+  })
+
   it('a piece with none shows no box', async () => {
     mount(carousel({ brandClaims: null }))
     await screen.findByTestId('piece-sources')

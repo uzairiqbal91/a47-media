@@ -740,6 +740,8 @@ function DetailBody({
         </div>
       )}
       <ArticleBodyPicturesNote detail={detail} />
+      {/* ENG-980 — a text piece's brand claims too (a scheduled post closing on a Brand Kit claim). */}
+      <PieceBrandClaims claims={detail.brandClaims} />
       {detail.audioFile?.file_url && <audio src={detail.audioFile.file_url} controls className="w-full" />}
       {article ? (
         editing ? (
