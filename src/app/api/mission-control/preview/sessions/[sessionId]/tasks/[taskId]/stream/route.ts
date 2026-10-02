@@ -6,7 +6,7 @@ import { createServiceClient } from '@/lib/supabase/service'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
-export const maxDuration = 300
+export const maxDuration = 800 // ENG-1016 — matches the chat route; see `STREAM_WINDOW_MS`.
 
 export async function GET(request: Request, { params }: { params: Promise<{ sessionId: string; taskId: string }> }) {
   const actor = await previewActor()

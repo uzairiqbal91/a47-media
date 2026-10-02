@@ -936,12 +936,39 @@ describe('ChatPanel durable workflow integration', () => {
    * the reply twice.
    */
   /**
+   * ENG-1016 — a send whose response ends without `finish` is continued by the TRANSPORT itself: it
+   * re-asks `/tasks/<taskId()>/stream`. `taskId()` was null on a new chat (so the chat id was used
+   * and the reconnect failed) or still named the task the conversation was opened on.
+   */
+  it('points the transport reconnect at the task the send just started', async () => {
+    mocks.sendMessages.mockImplementation(async () => {
+      transportOptions().onConversationId?.('conversation-1')
+      transportOptions().onTaskId?.('task-sent')
+      return chunkStream([
+        { type: 'text-start', id: 'text-1' },
+        { type: 'text-delta', id: 'text-1', delta: 'Researching…' },
+        { type: 'finish', finishReason: 'other' },
+      ])
+    })
+
+    render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('New Chat'))
+    expect(transportOptions().taskId?.()).toBeNull()
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Write an article' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    await waitFor(() => expect(mocks.sendMessages).toHaveBeenCalled())
+    expect(transportOptions().taskId?.()).toBe('task-sent')
+  })
+
+  /**
    * A TURN THAT OUTLIVES ITS REQUEST.
    *
-   * Both the chat route and the reconnect route cap at `maxDuration = 300`, and a research-then-
-   * generate turn routinely runs longer — 389s and 470s were measured on 2026-08-16. At the ceiling
-   * the request simply ends: no error, no `finish` chunk, and `onFinish` fires with no
-   * `finishReason`. Everything server-side completes normally; only the browser is left holding a
+   * Both the chat route and the reconnect route cap at `maxDuration` (300 then, 800 since ENG-1016),
+   * and a research-then-generate turn can run longer — 389s and 470s were measured on 2026-08-16.
+   * At the ceiling the request simply ends: no error, no `finish` chunk, and `onFinish` fires with
+   * no `finishReason`. Everything server-side completes normally; only the browser is left holding a
    * spinner, and a refresh (which reads the database, not the stream) shows the article was there
    * all along. `loadActiveTask` re-attaches, but it ran once per conversation, so nothing ever did.
    */

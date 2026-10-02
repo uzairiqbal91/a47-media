@@ -17,7 +17,12 @@ import {
 } from '@/lib/workspace/resolve-workspace-actor'
 import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 
-export const maxDuration = 300
+/**
+ * ENG-1016 — 800 (the Fluid ceiling, as `api/internal/agent-effects`), so a five-minute carousel
+ * turn is served by this ONE response. `STREAM_WINDOW_MS` in `ui-stream-response.ts` ends the
+ * response cleanly just before it, and the reconnect route has the same ceiling.
+ */
+export const maxDuration = 800
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 

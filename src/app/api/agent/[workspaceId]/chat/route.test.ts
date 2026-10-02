@@ -44,17 +44,18 @@ vi.mock('@/lib/agent/durable/task-store', () => ({
 vi.mock('@/lib/agent/durable/dispatcher', () => ({
   dispatchAgentTask: mocks.dispatchAgentTask,
 }))
+// ENG-1016 — the stream asks the task row whether an early end of a read was a cut. It was not.
+vi.mock('@/lib/supabase/service', () => ({ createServiceClient: async () => ({ from: () => {
+  const query = { select: () => query, eq: () => query, maybeSingle: async () => ({ data: { status: 'completed', status_reason: null }, error: null }) }
+  return query
+} }) }))
 vi.mock('workflow/api', () => ({
   getRun: mocks.getRun,
 }))
 vi.mock('@ai-sdk/workflow', () => ({
-  // Mirrors the real transform: it closes with a BARE `finish`, carrying no reason (ENG-424).
-  createModelCallToUIChunkTransform: vi.fn(() => new TransformStream({
-    flush(controller) {
-      controller.enqueue({ type: 'finish-step' })
-      controller.enqueue({ type: 'finish' })
-    },
-  })),
+  // Mirrors the real mapping: the SDK's model-level `finish` part has no UI chunk. The closing
+  // UI `finish` comes from the route's own transform, BARE until stamped (ENG-424).
+  toUIMessageChunk: vi.fn((part: { type?: string }) => (part.type === 'finish' ? undefined : part)),
 }))
 vi.mock('ai', () => ({
   createUIMessageStreamResponse: mocks.createUIMessageStreamResponse,

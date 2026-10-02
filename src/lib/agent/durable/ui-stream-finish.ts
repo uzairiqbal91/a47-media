@@ -39,10 +39,12 @@
  * again." three times — on a turn whose article had already been written and filed. The value is
  * not free-form; check the enum before changing it.
  *
- * This is safe to apply unconditionally because `flush` runs ONLY when the source ended on its own.
- * A function killed at `maxDuration` never flushes, and neither does a cancelled stream — so the
- * cut-off case still arrives with no `finish` chunk and still re-attaches, which is the behaviour
- * the panel was built around.
+ * This is safe to apply unconditionally because a `finish` reaches it only when the turn's stream
+ * really ended. That premise was FALSE until ENG-1016: the workflow server ends a read of a live run
+ * cleanly about two minutes in, and the flush answered that with `finish` too. `readAcrossCuts` in
+ * `ui-stream-response.ts` now re-opens such a read, and a response that runs out of time ends
+ * without `finish`, so the cut-off case still re-attaches, which is the behaviour the panel was
+ * built around.
  */
 export const UI_STREAM_FINISH_REASON = 'other'
 

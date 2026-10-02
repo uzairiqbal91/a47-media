@@ -321,8 +321,8 @@ function formatRelativeTime(dateStr: string): string {
 }
 
 /**
- * How many times one turn may re-open a dropped stream. Each buys another `maxDuration` (300s) of
- * listening, so five bounds a turn nothing will ever finish to ~25 minutes of reconnecting instead
+ * How many times one turn may re-open a dropped stream. Each buys another `maxDuration` (800s since ENG-1016) of
+ * listening, so five bounds a turn nothing will ever finish to about an hour of reconnecting instead
  * of forever. Real turns land far inside it: the longest measured is 470s, or two attaches.
  */
 const MAX_STREAM_REATTACHES = 5
@@ -849,7 +849,7 @@ export function ChatPanel() {
   const resumeAbortRef = useRef<AbortController | null>(null)
   /**
    * Re-attaches spent on the CURRENT turn, reset the moment one finishes properly. Each buys another
-   * `maxDuration` (300s) of listening, so this bounds a turn nothing will ever finish to ~25 minutes
+   * `maxDuration` (800s) of listening, so this bounds a turn nothing will ever finish to about an hour
    * of reconnecting rather than forever. See `handleTurnFinish`.
    */
   const reattachCountRef = useRef(0)
@@ -888,6 +888,11 @@ export function ChatPanel() {
         }
         // This tab's own turn, which is what makes its questions this tab's to answer.
         setStartedTaskId(taskId)
+        // ENG-1016 — and the task a dropped stream reconnects to. When a send's response ends
+        // without `finish`, the transport re-asks `/tasks/<id>/stream` itself, and the id comes from
+        // this ref. Left as it was, that was null on a new chat (so the chat id was used: a 400) or
+        // the task this conversation was opened on, and the turn fell back to the error path.
+        resumeTaskIdRef.current = taskId
         setActiveTask((current) => current
           ? { ...current, taskId }
           : {
@@ -1081,7 +1086,7 @@ export function ChatPanel() {
     if (!finishReason) {
       // THE STREAM CLOSED BUT THE TURN DID NOT END.
       //
-      // Both the chat route and the reconnect route cap at `maxDuration = 300`, and a turn that
+      // Both the chat route and the reconnect route cap at `maxDuration` (300 then; 800 since ENG-1016), and a turn that
       // researches and then generates routinely outlives that: the two measured tonight ran 389s
       // and 470s. At 300s the request simply ends. Nothing errors, `finishReason` is absent, and
       // the early return below is correct — the server is still working and its rows are not
@@ -1096,7 +1101,7 @@ export function ChatPanel() {
       // So re-attach. If the task is still running we get a fresh stream for its remaining time; if
       // it finished while we were disconnected, `loadActiveTask` finds no active task, clears the
       // spinner, and pulls the persisted messages in. Bounded, because a re-attach that cannot stop
-      // is a poll: five reconnections cover ~25 minutes, far past any real turn. Past that bound a
+      // is a poll: five reconnections cover about an hour, far past any real turn. Past that bound a
       // still-running spinner is the hang. A `waiting` turn ending its stream is the wait-card path.
       if (reattachCountRef.current >= MAX_STREAM_REATTACHES) {
         if (activeTaskRef.current?.status !== 'waiting') {

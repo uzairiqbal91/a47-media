@@ -27,20 +27,16 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
   resolveWorkspaceActor: mocks.resolveWorkspaceActor,
   workspaceActorErrorResponse: vi.fn(() => Response.json({ error: 'denied' }, { status: 403 })),
 }))
+// ENG-1016 — the stream asks the task row whether an early end of a read was a cut. It was not.
+vi.mock('@/lib/supabase/service', () => ({ createServiceClient: async () => ({ from: () => {
+  const query = { select: () => query, eq: () => query, maybeSingle: async () => ({ data: { status: 'completed', status_reason: null }, error: null }) }
+  return query
+} }) }))
 vi.mock('workflow/api', () => ({ getRun: mocks.getRun }))
 vi.mock('@ai-sdk/workflow', () => ({
-  // Mirrors the real transform, which enqueues these two before a single source chunk flows.
-  createModelCallToUIChunkTransform: vi.fn(() => new TransformStream({
-    start(controller) {
-      controller.enqueue({ type: 'start' })
-      controller.enqueue({ type: 'start-step' })
-    },
-    // The real flush closes with a BARE `finish` — no `finishReason`. That omission is ENG-424.
-    flush(controller) {
-      controller.enqueue({ type: 'finish-step' })
-      controller.enqueue({ type: 'finish' })
-    },
-  })),
+  // Mirrors the real mapping. The route's own transform adds `start`/`start-step` before the first
+  // chunk and closes with a BARE `finish` — no `finishReason`. That omission is ENG-424.
+  toUIMessageChunk: vi.fn((part: { type?: string }) => (part.type === 'finish' ? undefined : part)),
 }))
 vi.mock('ai', () => ({
   createUIMessageStreamResponse: mocks.createUIMessageStreamResponse,
@@ -200,7 +196,8 @@ describe('production task stream route', () => {
 
       const response = await get('')
 
-      expect(run.servedFrom()).toBeUndefined()
+      // From the top, as an absolute index (ENG-1016 re-opens a read from the index it reached).
+      expect(run.servedFrom()).toBe(0)
       expect(response.headers.get('x-workflow-stream-tail-index')).toBe('299')
     })
 
