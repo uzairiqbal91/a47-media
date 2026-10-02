@@ -621,7 +621,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
       mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
       mocks.recognize.mockResolvedValue(wordsInWindow())
       const { slides, uploaded } = await render()
-      expect(slides[0].photo_window).toMatchObject({ outcome: 'full_bleed_composite', full_bleed: { copy_regions: 1 } })
+      expect(slides[0].photo_window).toMatchObject({ outcome: 'full_bleed_composite', full_bleed_trigger: 'gate_failed', full_bleed: { copy_regions: 1 } })
       expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['photo_window', 'photo_full_bleed_composite', 'photo_window_gate_failed']))
       expect(slides[0].reason_codes).not.toContain('photo_placed_in_template')
       expect(coverCalls().some((call) => optionsOf(call).usageTag === PHOTO_WINDOW_REPAINT_USAGE_TAG)).toBe(false)
@@ -629,6 +629,23 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
       expect((slides[0].word_check as { attempts: Array<{ attempt: string }> }).attempts.map((attempt) => attempt.attempt)).toContain('full_bleed_composite')
       // Low on the slide, where the painter left only its panel, the photo shows.
       expect(await pixel(uploaded(0)!, 100, 900)).not.toEqual([18, 18, 22])
+    })
+
+    it('a SHORT window on a full-bleed spot (photo band, copy on a panel below) also gets the photo under the copy, with no height repaint', async () => {
+      setup({ profile: profileWithSpots([FULL_BLEED]) })
+      const words = ['Blue', 'Line', 'opens'].map((text, index) => ({ text, confidence: 95, bbox: { x0: 120 + index * 200, y0: 900, x1: 280 + index * 200, y1: 960 } }))
+      const paint = await png(1080, 1440, (x, y) => (words.some((w) => x >= w.bbox.x0 + 4 && x < w.bbox.x1 - 4 && y >= w.bbox.y0 + 6 && y < w.bbox.y1 - 6)
+        ? [250, 250, 250]
+        : y < 700 ? keyOf('') : [18, 18, 22]))
+      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+      mocks.recognize.mockResolvedValue({ data: { blocks: [{ confidence: 90, paragraphs: [{ confidence: 90, text: '', bbox: { x0: 0, y0: 0, x1: 1080, y1: 1440 }, lines: [{ text: '', words }] }] }] } })
+      const { slides, uploaded } = await render()
+      expect(slides[0].photo_window).toMatchObject({ outcome: 'full_bleed_composite', full_bleed_trigger: 'short', attempts: [{ attempt: 'first', usable: true }] })
+      expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['photo_window', 'photo_full_bleed_composite']))
+      expect(slides[0].reason_codes).not.toContain('photo_window_gate_failed')
+      expect(coverCalls().some((call) => optionsOf(call).usageTag === PHOTO_WINDOW_HEIGHT_REPAINT_USAGE_TAG)).toBe(false)
+      // Below the painter's short window, where its panel was, the photo shows.
+      expect(await pixel(uploaded(0)!, 100, 800)).not.toEqual([18, 18, 22])
     })
 
     it('a composite whose words fail the re-read is not shipped: the old chain (repaint, then the template) takes the slide', async () => {
