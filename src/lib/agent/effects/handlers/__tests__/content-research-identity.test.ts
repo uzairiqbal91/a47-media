@@ -36,6 +36,11 @@ vi.mock('@/lib/content/operator-brief', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/content/operator-brief')>()),
   loadOperatorRequestWords: requestWordsMock,
 }))
+const postureMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/clients/lens-writer-constraints', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/clients/lens-writer-constraints')>()),
+  readWorkspaceResearchPosture: postureMock,
+}))
 vi.mock('@/lib/agent/durable/research-call-ledger', () => ({
   claimResearchCall: vi.fn(async () => ({ allowed: true, retryAfterSec: 0 })),
 }))
@@ -486,13 +491,113 @@ describe('ENG-335 U7 — the recency window in the durable producer', () => {
     expect(researchTopicMock.mock.calls[0][0]).toMatchObject({ recency: { ladderCeilingDays: ceiling } })
   })
 
-  it('ENG-848 — an AUTOMATION turn runs this same handler, so its time words cap the ladder too', async () => {
+  it('ENG-991 — an AUTOMATION turn\'s window is strict: the ladder\'s ceiling is the window itself (not 30 days)', async () => {
     researchTopicMock.mockResolvedValue(okResult())
     seedTurnState('[Automated run — no human is watching.] Cover today\'s top story on data-centre tariffs.')
 
     await research([], { triggerType: 'automation' })
 
-    expect(researchTopicMock.mock.calls[0][0]).toMatchObject({ recency: { ladderCeilingDays: 30 } })
+    expect(researchTopicMock.mock.calls[0][0]).toMatchObject({
+      recency: { requestedDays: 1, effectiveDays: 1, ladderCeilingDays: 1, strictWindow: true },
+    })
+  })
+
+  it('ENG-991 — the MENA instruction ("last 24 hours") on a scheduled run: strict, and a thin search never lets a widen through', async () => {
+    seedTurnState('Looking at the last 24 hours, write an article covering the single most important news of the day')
+    ;(dbState.turnState!.recency as Record<string, unknown>).thinSearchSeen = true
+    researchTopicMock.mockResolvedValue(okResult())
+
+    await research([], { triggerType: 'automation', widenSearch: 'month' })
+
+    expect(researchTopicMock.mock.calls[0][0]).toMatchObject({
+      recency: { requestedDays: 1, effectiveDays: 1, ladderCeilingDays: 1, strictWindow: true, discloseLift: false },
+    })
+    expect(appendTaskEventMock).toHaveBeenCalledWith(expect.objectContaining({ eventType: 'research_widen_ignored' }))
+  })
+
+  it('ENG-991 — a scheduled run may not pin a link its instruction never wrote (a remembered or library link)', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+    seedTurnState('Looking at the last 24 hours, write an article on the most important fintech news')
+
+    await expect(research(['https://www.zawya.com/old-press-release'], { triggerType: 'automation' }))
+      .rejects.toThrow('only links it can pin as sources are the ones written in its own instruction')
+    expect(researchTopicMock).not.toHaveBeenCalled()
+  })
+
+  it('ENG-991 — a mixed pin names the foreign link and says to KEEP the instruction\'s own', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+    seedTurnState('Write about this post: https://x.com/brand/status/1')
+    dbState.turnState!.urls = { urls: [{ url: 'https://x.com/brand/status/1', state: 'unresolved' }] }
+
+    const call = research(['https://x.com/brand/status/1', 'https://example.com/found-it'], { triggerType: 'automation' })
+
+    await expect(call).rejects.toThrow('Not from the instruction: https://example.com/found-it.')
+    await expect(research(['https://x.com/brand/status/1', 'https://example.com/found-it'], { triggerType: 'automation' }))
+      .rejects.toThrow("keeping the instruction's own links in source_urls")
+    expect(researchTopicMock).not.toHaveBeenCalled()
+  })
+
+  it('ENG-991 — a routine pick pins its instruction\'s own link: allowed, and its corroboration keeps the ENG-848 ladder', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+    seedTurnState("Make today's scheduled piece for this client. Sources: https://gulfnews.com/story-1")
+    dbState.turnState!.urls = { urls: [{ url: 'https://gulfnews.com/story-1', state: 'unresolved' }] }
+
+    await research(['https://gulfnews.com/story-1'], { triggerType: 'automation' })
+
+    const recency = researchTopicMock.mock.calls[0][0].recency
+    expect(recency.ladderCeilingDays).toBe(30)
+    expect(recency.strictWindow).toBeUndefined()
+  })
+
+  it('ENG-991 — a scheduled run cannot drop its window by asking for the evergreen posture', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+    seedTurnState('Every scheduled run, identify one significant industry controversy and explain it')
+
+    postureMock.mockResolvedValue({ ok: true, posture: 'current_news' })
+
+    await research([], { triggerType: 'automation', explicitPosture: 'evergreen' })
+
+    // The workspace's approved posture is read instead of the model's argument.
+    expect(postureMock).toHaveBeenCalled()
+    expect(researchTopicMock.mock.calls[0][0]).toMatchObject({
+      posture: 'current_news',
+      recency: { requestedDays: 7, ladderCeilingDays: 7, strictWindow: true },
+    })
+  })
+
+  it('ENG-991 — chat still honours the model\'s evergreen posture', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+    seedTurnState('write an explainer on the malaysian palm oil industry')
+
+    await research([], { triggerType: 'chat', explicitPosture: 'evergreen' })
+
+    expect(postureMock).not.toHaveBeenCalled()
+    expect(researchTopicMock.mock.calls[0][0]).toMatchObject({ posture: 'evergreen' })
+  })
+
+  it('ENG-991 — a scheduled run with no time words is held to the news default week', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+    seedTurnState('Every scheduled run, identify one significant industry controversy and explain it')
+
+    await research([], { triggerType: 'automation' })
+
+    expect(researchTopicMock.mock.calls[0][0]).toMatchObject({
+      recency: { requestedDays: 7, ladderCeilingDays: 7, strictWindow: true },
+    })
+  })
+
+  it.each([
+    ['a scheduled run that asked for background keeps the uncapped ladder', 'automation', 'the latest on the tariffs, with the background', null],
+    ['a chat turn keeps the ENG-848 month ladder', 'chat', 'the latest on the tariffs', 30],
+  ] as const)('ENG-991 — %s', async (_label, triggerType, message, ceiling) => {
+    researchTopicMock.mockResolvedValue(okResult())
+    seedTurnState(message)
+
+    await research([], { triggerType })
+
+    const recency = researchTopicMock.mock.calls[0][0].recency
+    expect(recency.ladderCeilingDays).toBe(ceiling)
+    expect(recency.strictWindow).toBeUndefined()
   })
 
   it('ENG-848 — a turn state saved before the guard existed re-derives olderCoverageAsked from the message', async () => {

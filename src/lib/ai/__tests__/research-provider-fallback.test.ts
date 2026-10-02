@@ -516,6 +516,60 @@ describe('ENG-848 — an operator window caps the engine\'s own ladder at 30 day
   })
 })
 
+describe('ENG-991 — a scheduled run\'s strict window never widens', () => {
+  /** The 24-hour window "last 24 hours" resolves to, strict, as the durable handler passes it. */
+  const strict24h = (): ResearchWindowRequest => ({
+    requestedDays: 1, effectiveDays: 1, timezone: 'UTC', now: NOW, ladderCeilingDays: 1, strict: true,
+  })
+
+  it('the MENA case — nothing in 24 hours: no rung past the window, reported as capped', async () => {
+    const tavily = vi.fn().mockResolvedValue(emptyWindow())
+
+    const result = await findVerifiedResearchSources(
+      'q', 't', createByteBudget(), 'current_news', strict24h(), DEADLINE, FILL_TARGET,
+      { tavily, grok: vi.fn().mockResolvedValue(null), verify: vi.fn(), judgeRelevance },
+    )
+
+    const starts = tavily.mock.calls.map((call) => call[2].startDate)
+    // One rung — the window itself — then only the budget-free newest-date probe.
+    expect(starts).toEqual(['2026-08-17', null])
+    expect(result.window).toMatchObject({
+      requestedDays: 1, effectiveDays: 1, widened: false, ladderCapped: true,
+    })
+  })
+
+  it('drops the fallback\'s UNDATED results under a strict window (the two undated MENA pages)', async () => {
+    const undated = candidate('undated')
+    const fresh = candidate('fresh', '2026-08-17T20:00:00.000Z')
+    const verify = vi.fn().mockResolvedValue({ verified: [], rejected: [], outage: false })
+
+    await findVerifiedResearchSources(
+      'q', 't', createByteBudget(), 'current_news', strict24h(), DEADLINE, FILL_TARGET,
+      {
+        judgeRelevance,
+        tavily: vi.fn().mockResolvedValue(providerDown()),
+        grok: vi.fn().mockResolvedValue([undated, fresh]),
+        verify,
+      },
+    )
+
+    expect(verify.mock.calls.at(-1)?.[0].candidates.map((c: WebSource) => c.url)).toEqual([fresh.url])
+  })
+
+  it('a fresh source inside the window is used as normal', async () => {
+    const fresh = candidate('tavily', '2026-08-17T20:00:00.000Z')
+    const verify = vi.fn().mockResolvedValue({ verified: [survivor(fresh)], rejected: [], outage: false })
+
+    const result = await findVerifiedResearchSources(
+      'q', 't', createByteBudget(), 'current_news', strict24h(), DEADLINE, FILL_TARGET,
+      { tavily: vi.fn().mockResolvedValue(found([fresh])), grok: vi.fn(), verify, judgeRelevance },
+    )
+
+    expect(result.verified.map((source) => source.candidate.url)).toEqual([fresh.url])
+    expect(result.window).toMatchObject({ effectiveDays: 1, widened: false })
+  })
+})
+
 describe('the windowed fallback (ENG-335 U3 / R6, R9)', () => {
   it('carries the window into the Grok prompt as concrete dates', async () => {
     const grok = vi.fn().mockResolvedValue(null)

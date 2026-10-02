@@ -3,19 +3,24 @@ import { describe, expect, it } from 'vitest'
 import {
   LATEST_WINDOW_DAYS,
   NEWS_DEFAULT_WINDOW_DAYS,
+  NOTHING_NEW_PREFIX,
   RECENT_WINDOW_DAYS,
   TODAY_WINDOW_DAYS,
   WEEK_WINDOW_DAYS,
   YEAR_WINDOW_DAYS,
+  buildNothingNewMessage,
   clampWindowDays,
   detectRecency,
   effectiveResearchPosture,
   formatDateInTimezone,
   isWiderWindow,
   nextLadderStep,
+  nextLadderStepWithin,
+  parseNothingNewFinding,
   resolveTimezone,
   resolveWindowDays,
   studioSearchWindowDays,
+  unattendedStrictWindowDays,
   windowStartDate,
 } from '@/lib/ai/recency-window'
 
@@ -229,5 +234,36 @@ describe('ENG-848 — the operator-window ladder ceiling', () => {
     expect(nextLadderStepWithin(10, 20)).toBe(20) // a rung past the ceiling becomes the ceiling
     expect(nextLadderStepWithin(30, null)).toBe(365) // uncapped: unchanged
     expect(nextLadderStepWithin(365, undefined)).toBeNull()
+  })
+})
+
+describe('ENG-991 — the strict window of a scheduled run', () => {
+  const run = { unattended: true, olderCoverageAsked: false, pinsLinks: false }
+
+  it('is the resolved window itself for an unattended run', () => {
+    expect(unattendedStrictWindowDays({ ...run, requestedDays: 1 })).toBe(1)
+    expect(unattendedStrictWindowDays({ ...run, requestedDays: 7 })).toBe(7)
+  })
+
+  it('is not strict for chat, no window, an older-coverage ask, or a call pinning the instruction\'s links', () => {
+    expect(unattendedStrictWindowDays({ ...run, unattended: false, requestedDays: 1 })).toBeNull()
+    expect(unattendedStrictWindowDays({ ...run, requestedDays: null })).toBeNull()
+    expect(unattendedStrictWindowDays({ ...run, requestedDays: 2, olderCoverageAsked: true })).toBeNull()
+    expect(unattendedStrictWindowDays({ ...run, requestedDays: 1, pinsLinks: true })).toBeNull()
+  })
+
+  it('a strict ceiling stops the ladder before its first rung', () => {
+    expect(nextLadderStepWithin(1, 1)).toBeUndefined()
+    expect(nextLadderStepWithin(7, 7)).toBeUndefined()
+  })
+
+  it('the "nothing new" message round-trips its finding and never offers a wider window', () => {
+    const message = buildNothingNewMessage({ topic: 'MENA  fintech\nnews', days: 1, newestSourceDate: null })
+    expect(message.startsWith(NOTHING_NEW_PREFIX)).toBe(true)
+    expect(parseNothingNewFinding(message)).toBe('Nothing on "MENA fintech news" published in the last 24 hours could be verified.')
+    expect(message).not.toContain('widen_search')
+    expect(buildNothingNewMessage({ topic: 't', days: 7, newestSourceDate: 'Mon, 28 Sep 2026' })).toContain('in the last 7 days')
+    expect(parseNothingNewFinding('I searched going back 30 days')).toBeNull()
+    expect(parseNothingNewFinding(undefined)).toBeNull()
   })
 })

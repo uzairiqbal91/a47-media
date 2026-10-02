@@ -54,6 +54,7 @@ import { AGENT_TOOL_REGISTRY } from '@/lib/agent/tool-registry'
 import { agentTaskEventMetadataSchema } from '@/lib/agent/durable/task-event-store'
 import { classifyArticleShape } from '@/lib/content/article-shape'
 import { HEADLESS_DIRECTIVE } from '@/lib/automation/agent-runner'
+import { buildNothingNewMessage } from '@/lib/ai/recency-window'
 
 const taskId = '11111111-1111-4111-8111-111111111111'
 const workspaceId = '22222222-2222-4222-8222-222222222222'
@@ -2026,6 +2027,86 @@ describe('ENG-848 unattended finish line', () => {
       .filter((row) => row.role === 'agent')
       .map((row) => row.content)
     expect(contents).toEqual(['I could not make the draft.'])
+  })
+
+  it('ENG-991 — two "nothing new" refusals end the turn with the fixed note, and the task records it', async () => {
+    const nothingNew = (topic: string) => ({
+      success: false,
+      error: buildNothingNewMessage({ topic, days: 1, newestSourceDate: null }),
+    })
+    const deps = runtime({
+      loadTask: vi.fn(async () => automationTask()),
+      runAgentStream: vi.fn(async (input) => {
+        input.finishLine?.observe('research_topic', nothingNew('Botim GCash partnership'))
+        expect(input.finishLine?.reached()).toBe(false)
+        await input.onStepEnd?.(step({ stepNumber: 0, text: 'Nothing on that; trying the wider beat.', finishReason: 'tool-calls' }))
+        input.finishLine?.observe('research_topic', nothingNew('UAE fintech news'))
+        expect(input.finishLine?.reached()).toBe(true)
+        await input.onStepEnd?.(step({ stepNumber: 1, text: 'Still nothing.', finishReason: 'tool-calls' }))
+        return { messages: [{ role: 'user' as const, content: 'Write the story' }], inputMessageCount: 1 }
+      }),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const rows = (deps.upsertMessage as ReturnType<typeof vi.fn>).mock.calls
+      .map(([row]) => row as { role: string; messageType?: string; content: string })
+      .filter((row) => row.role === 'agent' && row.messageType !== 'tool_call')
+      .map((row) => row.content)
+    expect(rows).toEqual([
+      'Nothing on that; trying the wider beat.',
+      'Nothing new today, so I made no piece rather than present older news as new. Nothing was published.'
+        + '\n\nNothing on "UAE fintech news" published in the last 24 hours could be verified.',
+    ])
+    expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'completed',
+      output: expect.objectContaining({ nothingNew: true }),
+    }))
+  })
+
+  it('ENG-991 — one "nothing new" then the model stops itself: its reply stands, the task still records it', async () => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => automationTask()),
+      runAgentStream: vi.fn(async (input) => {
+        input.finishLine?.observe('research_topic', {
+          success: false,
+          error: buildNothingNewMessage({ topic: 'MENA fintech', days: 1, newestSourceDate: null }),
+        })
+        await input.onStepEnd?.(step({ stepNumber: 0, text: 'Nothing new today on MENA fintech.', finishReason: 'stop' }))
+        return { messages: [{ role: 'user' as const, content: 'Write the story' }], inputMessageCount: 1 }
+      }),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const contents = (deps.upsertMessage as ReturnType<typeof vi.fn>).mock.calls
+      .map(([row]) => row as { role: string; content: string })
+      .filter((row) => row.role === 'agent')
+      .map((row) => row.content)
+    expect(contents).toEqual(['Nothing new today on MENA fintech.'])
+    expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({
+      output: expect.objectContaining({ nothingNew: true }),
+    }))
+  })
+
+  it('ENG-991 — a turn that made its draft never records "nothing new"', async () => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => automationTask()),
+      runAgentStream: vi.fn(async (input) => {
+        input.finishLine?.observe('research_topic', {
+          success: false,
+          error: buildNothingNewMessage({ topic: 'x', days: 1, newestSourceDate: null }),
+        })
+        input.finishLine?.observe('generate_full_pipeline', pipelineResult)
+        await input.onStepEnd?.(step({ stepNumber: 1, finishReason: 'tool-calls' }))
+        return { messages: [{ role: 'user' as const, content: 'Write the story' }], inputMessageCount: 1 }
+      }),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const terminal = (deps.markTaskTerminal as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0] as { output?: Record<string, unknown> }
+    expect(terminal.output?.nothingNew).toBeUndefined()
   })
 
   it('never gives a chat turn a finish line — a person reads the closing reply', async () => {

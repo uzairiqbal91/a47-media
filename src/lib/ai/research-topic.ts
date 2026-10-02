@@ -33,6 +33,7 @@ import {
 } from '@/lib/ai/verify-sources'
 import {
   NEWS_DEFAULT_WINDOW_DAYS,
+  buildNothingNewMessage,
   formatDateInTimezone,
   isWiderWindow,
   nextLadderStep,
@@ -713,6 +714,13 @@ export interface ResearchWindowRequest {
    * today's uncapped ladder.
    */
   ladderCeilingDays?: number | null
+  /**
+   * ENG-991 — a scheduled run's strict window (`unattendedStrictWindowDays`). The caller also sets
+   * `ladderCeilingDays` to the window itself so the ladder never climbs; this flag adds the one rule
+   * the ceiling cannot express: the fallback provider's UNDATED results, which R9 normally keeps
+   * because Grok dates almost nothing, cannot be shown to be inside the window, so they are dropped.
+   */
+  strict?: boolean
 }
 
 /** What the search reports back about the window it actually ran under (R12). */
@@ -1343,11 +1351,18 @@ export async function findVerifiedResearchSources(
   // outside the window is dropped. An UNDATED one survives (R9's explicit exemption) — Grok returns
   // almost nothing dated, so dropping undated results here would delete the fallback entirely and
   // turn every Tavily miss into a refusal.
+  //
+  // ENG-991 — except under a STRICT (scheduled-run) window: there an undated page is exactly the
+  // "old material written up as current" the window exists to keep out (the MENA Fintech run cited
+  // two undated Grok pages, one a months-old press release). A strict run that loses its fallback to
+  // this ends as "nothing new today", which is the honest outcome when nothing dated is in the window.
   const windowFloor = windowStartInstant(effectiveDays, window.now)
   const inWindow = grokCandidates?.filter((candidate) => {
-    if (!windowFloor || !candidate.published_date) return true
+    if (!windowFloor) return true
+    if (!candidate.published_date) return window.strict !== true
     const published = Date.parse(candidate.published_date)
-    return Number.isNaN(published) || published >= windowFloor.getTime()
+    if (Number.isNaN(published)) return window.strict !== true
+    return published >= windowFloor.getTime()
   }) ?? null
 
   // The search itself has now spent up to 30s of the slice that was checked before it started, so the
@@ -2239,6 +2254,11 @@ export async function researchTopicToArticle(params: {
      */
     ladderCeilingDays?: number | null
     /**
+     * ENG-991 — a scheduled run's strict window (`unattendedStrictWindowDays`): the caller passes the
+     * window as `ladderCeilingDays` too. Nothing verified inside it ends in the "nothing new" refusal.
+     */
+    strictWindow?: boolean
+    /**
      * ENG-848 — the caller let the model's `widen_search` start this search past the window the
      * operator's words set (`effectiveDays` wider than `requestedDays`). Reported as `widened`, so the
      * agent is told to say how far back it looked — the ladder's own wording, the same obligation.
@@ -2441,7 +2461,10 @@ export async function researchTopicToArticle(params: {
   //
   // ENG-890 follow-up — never with background topics: a cached article on the main topic alone does
   // not carry the other parts, and serving it would drop them exactly as a second research call did.
-  const reuse = expectedBackground > 0 ? null : await findReusableResearch({
+  //
+  // ENG-991 — never to a strict (scheduled) window either: a cached article may have been made by a
+  // chat run whose ladder widened to a month, and reuse does not check the window it was made under.
+  const reuse = expectedBackground > 0 || params.recency?.strictWindow === true ? null : await findReusableResearch({
     topic,
     posture,
     actorUserId: params.userId,
@@ -2700,6 +2723,7 @@ export async function researchTopicToArticle(params: {
           timezone: recencyTimezone,
           now,
           ladderCeilingDays: params.recency?.ladderCeilingDays ?? null,
+          strict: params.recency?.strictWindow === true,
         },
         params.deadlineAt,
         // ENG-276 R8 — the searched slots the cited set has to fill. `searchSlots`, not
@@ -2767,7 +2791,11 @@ export async function researchTopicToArticle(params: {
           // exists is actionable ("nothing this week; the newest is from March 2025"); a bare "no
           // sources" is the answer that let a 17-month-old story pass as recent.
           // `windowOutcome`, not `searchResult.window`: it carries a disclosed guard lift (ENG-848).
-          error: describeEmptyWindow(windowOutcome, topic),
+          // ENG-991 — a strict (scheduled) window that found nothing says "nothing new", in the one
+          // shape the unattended finish line recognises; it never offers a wider window.
+          error: params.recency?.strictWindow === true && cappedEmpty && requestedWindowDays !== null
+            ? buildNothingNewMessage({ topic, days: requestedWindowDays, newestSourceDate: windowOutcome.newestSourceDate })
+            : describeEmptyWindow(windowOutcome, topic),
           status: 422,
           ...(cappedEmpty && windowOutcome.effectiveDays !== null
             ? { cappedWindow: { days: windowOutcome.effectiveDays, newestSourceDate: windowOutcome.newestSourceDate } }

@@ -14,8 +14,15 @@
  * an argument), a pipeline that returned no draft id, or any other tool. Chat turns never use this:
  * a person is reading, and the closing reply is where warnings get explained.
  *
+ * ENG-991 — the other way an unattended turn ends: its window had nothing new. A scheduled run's
+ * research is strict (`unattendedStrictWindowDays`), and nothing verified inside the window comes
+ * back as the "nothing new" refusal. The model may try ONE more story from the same window; the
+ * second such refusal ends the turn, and a fixed "Nothing new today" note stands in for the reply.
+ *
  * Pure and workflow-safe: imported by `src/workflows/agent-turn.ts`, whose bundle has no Node.js.
  */
+import { parseNothingNewFinding } from '@/lib/ai/recency-window'
+
 
 export interface AutomationDraft {
   contentOutputId: string
@@ -82,16 +89,50 @@ export function automationDraftSummary(draft: AutomationDraft): string {
  */
 export function createAutomationFinishLine() {
   let draft: AutomationDraft | null = null
+  let nothingNewCount = 0
+  let nothingNewFinding: string | null = null
   return {
     observe(toolName: string, result: unknown): void {
       if (draft) return
       draft = automationDraftFromToolResult(toolName, result)
+      const finding = nothingNewFromToolResult(toolName, result)
+      if (finding) {
+        nothingNewCount += 1
+        nothingNewFinding = finding
+      } else if (toolName === 'research_topic' && record(result)?.success === true) {
+        // The second story WAS found: whatever happens next (a failed pipeline, say) is not a quiet
+        // day, and must not be reported or held as one.
+        nothingNewFinding = null
+      }
     },
     reached(): boolean {
-      return draft !== null
+      return draft !== null || nothingNewCount >= NOTHING_NEW_ATTEMPTS
     },
     draft(): AutomationDraft | null {
       return draft
     },
+    /** The latest "nothing new" finding this turn, or null. Read only when the turn made no draft. */
+    nothingNew(): string | null {
+      return nothingNewFinding
+    },
   }
+}
+
+/** ENG-991 — "nothing new" refusals an unattended turn may hit before it ends: its story, plus one more. */
+export const NOTHING_NEW_ATTEMPTS = 2
+
+/** The finding of a strict window's "nothing new" research refusal, or null for any other result. */
+export function nothingNewFromToolResult(toolName: string, result: unknown): string | null {
+  if (toolName !== 'research_topic') return null
+  const outer = record(result)
+  if (!outer || outer.success !== false) return null
+  return parseNothingNewFinding(outer.error)
+}
+
+/** ENG-991 — the closing message of an unattended turn that found nothing new in its window. */
+export function automationNothingNewSummary(finding: string): string {
+  return [
+    'Nothing new today, so I made no piece rather than present older news as new. Nothing was published.',
+    finding,
+  ].join('\n\n')
 }

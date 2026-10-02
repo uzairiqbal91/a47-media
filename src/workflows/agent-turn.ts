@@ -103,6 +103,7 @@ import { loadEnabledTools } from '@/lib/agent/tool-policy'
 import { preferenceNapWorkflow } from './preference-nap'
 import {
   automationDraftSummary,
+  automationNothingNewSummary,
   createAutomationFinishLine,
 } from '@/lib/agent/automation-finish-line'
 import {
@@ -2240,6 +2241,21 @@ export async function runProductionAgent(input: {
       })
       persistedAssistantCount += 1
     }
+    // ENG-991 — a scheduled turn whose strict window had nothing new. When the finish line ended it
+    // (its second "nothing new"), the narration of that step was not saved, so a fixed note closes
+    // the conversation. When the model stopped by itself, its own reply stands. Either way the task
+    // records it, so the routine's settlement watch can hold the pick as "nothing new today".
+    const nothingNew = finishedDraft ? null : finishLine?.nothingNew() ?? null
+    if (nothingNew && finishLine?.reached()) {
+      await persistAssistantText({
+        runtime,
+        task: loaded.task,
+        content: automationNothingNewSummary(nothingNew),
+        outputIndex: lastStepNumber + 1,
+        done: true,
+      })
+      persistedAssistantCount += 1
+    }
     const shouldFallbackPersistMessages = persistedAssistantCount === 0
     for (let index = 0; shouldFallbackPersistMessages && index < assistantTexts.length; index += 1) {
       const content = assistantTexts[index]
@@ -2272,6 +2288,7 @@ export async function runProductionAgent(input: {
       output: {
         runtime: AGENT_RUNTIME,
         assistantMessageCount: Math.max(persistedAssistantCount, assistantTexts.length),
+        ...(nothingNew ? { nothingNew: true } : {}),
       },
     })
     if (computeSlotHeld) {

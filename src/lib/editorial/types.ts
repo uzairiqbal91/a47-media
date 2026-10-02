@@ -458,6 +458,12 @@ export const HELD_REASONS = {
    * and nobody approved the day by the deadline, so the pick is held instead of approved for them.
    */
   noApproval: 'no_approval',
+  /**
+   * ENG-991. The scheduled run's research found nothing published inside its window, and a
+   * scheduled run never widens to older coverage, so no piece was made. A person can pick another
+   * story; nothing old went out dressed as today's news.
+   */
+  nothingNew: 'nothing_new',
 } as const
 export type HeldReason = (typeof HELD_REASONS)[keyof typeof HELD_REASONS]
 

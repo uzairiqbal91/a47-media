@@ -28,12 +28,15 @@ export interface WidenGuardTurnState {
 export function guardTurnWidenSearch(
   widen: WidenToken | null | undefined,
   state: WidenGuardTurnState | undefined,
+  /** ENG-991 — a scheduled run's strict window (`unattendedStrictWindowDays` returned a number). */
+  strictWindow = false,
 ): WidenGuardVerdict {
   return guardWidenSearch({
     widen,
     olderCoverageAsked: state?.olderCoverageAsked === true,
     operatorSetWindow: state?.timeWordsPresent === true,
     earlierSearchThin: state?.thinSearchSeen === true,
+    strictWindow,
   })
 }
 

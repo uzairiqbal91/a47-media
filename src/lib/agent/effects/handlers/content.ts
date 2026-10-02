@@ -39,6 +39,8 @@ import {
   effectiveResearchPosture,
   operatorWindowLadderCeiling,
   resolveWindowDays,
+  unattendedForeignLinkRefusal,
+  unattendedStrictWindowDays,
   type WidenToken,
 } from '@/lib/ai/recency-window'
 import {
@@ -50,6 +52,7 @@ import {
 import { guardTurnWidenSearch, recordIgnoredWiden, recordResearchThinness } from '@/lib/agent/widen-guard'
 import {
   markTurnUrl,
+  trackedUrlState,
   recordEffectiveWindow,
   researchDeadlineMs,
   latestVerifiedResearchArticleId,
@@ -1921,6 +1924,16 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         }),
       })
       if (refusal) throw new Error(refusal)
+      // ENG-991 — a pinned link skips every date rule, so a scheduled run pins only its instruction's
+      // own links (the turn tracks exactly those); one the model remembered or took from the library
+      // would carry old news straight past the window.
+      const unattended = (input.context.task.triggerType ?? 'chat') !== 'chat'
+      const foreignLinks = unattended
+        ? input.sourceUrls.filter((url) => trackedUrlState(turnState.urls, url) === undefined)
+        : []
+      if (foreignLinks.length > 0) {
+        throw new Error(unattendedForeignLinkRefusal(foreignLinks, input.sourceUrls.length - foreignLinks.length))
+      }
       // ENG-890 follow-up (PR #1247 review, round 2 finding 2, round 3 findings 4 and 12) — a background
       // part is honoured only when the operator's own words asked for it; a part GPT-6 Sol filled in
       // unasked is dropped, recorded, and reported in the result. Filler goes first, so a call with no
@@ -1944,10 +1957,18 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       const backgroundTopics = guard.kept
       // PR #1247 review, round 3 finding 14 — the article this turn's research made BEFORE this call.
       const earlierArticleId = turnState.research.articleId ?? null
+      // ENG-991 — the model's "evergreen" would drop a scheduled run's window altogether, so on a
+      // scheduled run only the workspace's approved posture (or an instruction asking for older
+      // coverage) can make it evergreen.
+      const explicitPosture = unattended
+        && input.explicitPosture === 'evergreen'
+        && turnState.recency.olderCoverageAsked !== true
+        ? undefined
+        : input.explicitPosture
       const resolvedPosture = await resolveResearchPosture(
         input.client,
         input.context.workspaceId,
-        input.explicitPosture,
+        explicitPosture,
       )
       // ENG-335 KTD10 — the workspace-approved posture resolution above is UNCHANGED; what changes is
       // that the operator's own time words override its answer for this turn. "The latest X" has to
@@ -1956,10 +1977,20 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       const detection = turnRecencyDetection(turnState.recency)
       const researchPosture = effectiveResearchPosture(detection, resolvedPosture)
       const requestedWindowDays = resolveWindowDays(detection, researchPosture)
+      // ENG-991 — a scheduled run (any trigger but chat, the same "unattended" as the guards above)
+      // never looks past the window it resolved: the ladder's ceiling IS the window and no model widen
+      // lifts it. Chat keeps the ENG-848 ladder, which discloses its climb to a person who reads it.
+      // The inline producer has no trigger type and is never the live path, so it keeps chat's rule.
+      const strictWindowDays = unattendedStrictWindowDays({
+        unattended,
+        requestedDays: requestedWindowDays,
+        olderCoverageAsked: turnState.recency.olderCoverageAsked === true,
+        pinsLinks: input.sourceUrls.length > 0,
+      })
       // ENG-848 — the model only PROPOSES `widen_search`; the server decides from the turn's own
       // record (did the operator ask for older coverage, did an earlier search come back thin). The
       // same guard runs in the inline producer. Every ignored widen is recorded, so it can be counted.
-      const widenGuard = guardTurnWidenSearch(input.widenSearch, turnState.recency)
+      const widenGuard = guardTurnWidenSearch(input.widenSearch, turnState.recency, strictWindowDays !== null)
       await recordIgnoredWiden(widenGuard, {
         taskId: input.context.task.id,
         workspaceId: input.context.workspaceId,
@@ -1992,11 +2023,12 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           discloseLift: widenGuard.discloseLift,
           // ENG-848 — the engine's own ladder stops at a month when the operator's words set the
           // window (and did not ask for older coverage). Automation turns run this same handler.
-          ladderCeilingDays: operatorWindowLadderCeiling({
+          ladderCeilingDays: strictWindowDays ?? operatorWindowLadderCeiling({
             timeWordsPresent: detection.timeWordsPresent,
             requestedDays: requestedWindowDays,
             olderCoverageAsked: turnState.recency.olderCoverageAsked === true,
           }),
+          ...(strictWindowDays !== null ? { strictWindow: true } : {}),
           now,
         },
         // ENG-568 — the DURABLE twin of the inline producer's reader. Both must supply one, or a
