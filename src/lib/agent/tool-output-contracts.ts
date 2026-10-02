@@ -11,6 +11,12 @@ import { MAX_LINKS_PER_TOPIC, MAX_SCAN_TOPICS, SCAN_PLATFORMS } from '@/lib/agen
 // From `tool-costs.ts`, NOT from `ingest/instagram-account-posts.ts` — this module is compiled into
 // the workflow bundle and that one reaches `./apify` and `node:crypto`. See ENG-577 there.
 import { ACCOUNT_POST_CAPTION_CHARS, ACCOUNT_POSTS_MAX } from '@/lib/agent/tool-costs'
+import { MAX_CITED_SET_SIZE } from '@/lib/content/source-budget'
+import {
+  PIECE_CAPTION_MAX_CHARS,
+  PIECE_SOURCE_NAME_MAX_CHARS,
+  PIECE_SOURCE_URL_MAX_CHARS,
+} from '@/lib/agent/piece-caption-sources'
 
 const failureOutputSchema = z.object({
   success: z.literal(false),
@@ -83,6 +89,20 @@ const articleIdRescueOutputSchema = z.object({
   articleId: z.string(),
   note: z.string().max(8_000),
 })
+
+/**
+ * ENG-1003 — the piece's saved caption and its stored sources (`piece-caption-sources.ts`).
+ * Declared once for `generate_full_pipeline` and `list_content_feed`, and twinned in the safe layer
+ * below: a field in only one of the two layers is deleted before the model reads it.
+ */
+const pieceCaptionSourcesOutputFields = {
+  caption: z.string().max(PIECE_CAPTION_MAX_CHARS).optional(),
+  captionTruncated: z.literal(true).optional(),
+  sources: z.array(z.object({
+    name: z.string().max(PIECE_SOURCE_NAME_MAX_CHARS),
+    url: z.string().max(PIECE_SOURCE_URL_MAX_CHARS),
+  })).max(MAX_CITED_SET_SIZE).optional(),
+}
 
 const seedreamLayerJobStatusSchema = z.enum([
   'queued', 'processing', 'provider_unknown', 'persisting', 'ready',
@@ -221,6 +241,9 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
       claimsNotNamed: z.number().int().min(0).max(10_000),
       note: z.string().max(2_000),
     }).optional(),
+    // ENG-1003 — the saved caption and the stored sources. Declared in BOTH layers, like every field
+    // here; either layer alone deletes it before the model reads it.
+    ...pieceCaptionSourcesOutputFields,
   })),
   edit_carousel_image: outputSchema(z.object({
     editId: z.string(),
@@ -327,6 +350,9 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
       // declare, and a field that reaches only one of the two never reaches the model. That is
       // exactly how the queued-graphic markers went missing while the prompt pointed at them.
       fromThisConversation: z.boolean().optional(),
+      // ENG-1003 — same two-layer rule. Chat history carries only text between turns, so a later
+      // "what does the caption say?" reaches the piece through this list or not at all.
+      ...pieceCaptionSourcesOutputFields,
     })),
     count: z.number().int().nonnegative(),
   })),
@@ -661,6 +687,16 @@ const safeSource = safeObject({
   source_class: safeOptional(safeValue(z.enum(SOURCE_CLASSES))),
 })
 
+/** ENG-1003 — the safe twin of `pieceCaptionSourcesOutputFields`. */
+const safePieceCaptionSourcesFields = {
+  caption: safeOptional(safeString(PIECE_CAPTION_MAX_CHARS)),
+  captionTruncated: safeOptional(safeValue(z.literal(true))),
+  sources: safeOptional(safeArray(safeObject({
+    name: safeString(PIECE_SOURCE_NAME_MAX_CHARS),
+    url: safeString(PIECE_SOURCE_URL_MAX_CHARS),
+  }), MAX_CITED_SET_SIZE)),
+}
+
 /** The window report's safe shape — the strict twin of `recencyWindowOutputSchema` (R12/KTD7). */
 const safeRecencyWindow = safeObject({
   requested_days: safeNullable(safeNumber),
@@ -709,6 +745,8 @@ const safeFeedItem = safeObject({
    * chat's carousel as its own precisely because the list could not answer "is this mine?".
    */
   fromThisConversation: safeOptional(safeBoolean),
+  // ENG-1003 — declared HERE and in TOOL_OUTPUT_SCHEMAS; one layer alone deletes it.
+  ...safePieceCaptionSourcesFields,
 })
 const safeRecentContent = safeObject({
   id: safeId,
@@ -904,6 +942,8 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
       claimsNotNamed: safeCount,
       note: safeString(2_000),
     })),
+    // ENG-1003 — declared HERE as well as in TOOL_OUTPUT_SCHEMAS; one layer alone deletes it.
+    ...safePieceCaptionSourcesFields,
   })),
   edit_carousel_image: safeOutputContract(safeObject({
     editId: safeId,

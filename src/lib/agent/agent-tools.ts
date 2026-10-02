@@ -92,6 +92,7 @@ import {
 import { ARTICLE_POOL_SOURCE_FILTER, isArticlePoolRow } from '@/lib/content/article-pool'
 import { lengthOverrideFields } from './length-override-notice'
 import { coverPictureFields } from './cover-picture-notice'
+import { feedCaptionSourcesBudget, pieceCaptionSourcesFields } from './piece-caption-sources'
 import { articlePicturesRefusal } from '@/lib/content/article-pictures-state'
 import { recencyWindowFields, recordRecencyWidening } from './recency-window-fields'
 import { recordSourceQualityDrops, sourceQualityFields } from './source-quality-fields'
@@ -2311,18 +2312,20 @@ async function executeGenerateFullPipeline(
   // ENG-859 — the article's pictures are made after it is saved, so the model must be told when
   // they are still coming. A read failure costs only the notice, never the result.
   // ENG-893 — the same read carries the server-managed class, for the own-copy notice.
-  let pictureRow: { id?: unknown; hero_image?: unknown; content_class?: unknown } | null = null
+  // ENG-1003 — and the saved caption and stored sources, so the chat can read what it just made.
+  type PictureRow = { id?: unknown; hero_image?: unknown; content_class?: unknown; caption?: unknown; sources?: unknown }
+  let pictureRow: PictureRow | null = null
   // ENG-917 (review round 1) — the SECOND producer of `noPhotoSlides` (the first is the durable
   // finalize): the selected render's per-slide record, read beside the picture state.
   let selectedRender: { id?: unknown; render_metadata?: unknown } | null = null
   try {
     const { data } = await serviceClient
       .from('content_outputs')
-      .select('id, hero_image, content_class')
+      .select('id, hero_image, content_class, sources, caption:carousel_copy->>caption')
       .eq('run_id', prepResult.runId)
       .eq('is_current', true)
       .maybeSingle()
-    pictureRow = data as { id?: unknown; hero_image?: unknown; content_class?: unknown } | null
+    pictureRow = data as PictureRow | null
     if (typeof pictureRow?.id === 'string' && contentResult.contentData?.carousel_copy) {
       const { data: selected } = await serviceClient
         .from('content_render_variants')
@@ -2375,6 +2378,10 @@ async function executeGenerateFullPipeline(
       ...(articleResolution.rescue ? articleIdRescueFields(articleResolution.rescue) : {}),
       // ENG-893 — made from the operator's own copy; the SECOND producer is the durable finalize.
       ...ownCopyResultFields(pictureRow?.content_class, contentResult.contentData?.carousel_copy),
+      // ENG-1003 — the saved caption and stored sources; the SECOND producer is the durable finalize.
+      // Read from the stored row, not `contentResult`: the row is what the operator and the claim
+      // check see. An unreadable row costs only these fields.
+      ...(pictureRow ? pieceCaptionSourcesFields({ caption: pictureRow.caption, sources: pictureRow.sources }) : {}),
       // ENG-917 — the piece and its selected render, so the choice for its text-only slides can be
       // acted on; and those slides, asked about only when a chat conversation drives this call (a
       // caller with no conversation has no operator to ask).
@@ -2810,7 +2817,9 @@ async function executeListContentFeed(
 
   let query = scoped.client
     .from('content_outputs')
-    .select('id, review_status, created_at, runs(publisher_id, conversation_id, format_specs(spec_name), news(title, summary))')
+    // ENG-1003 — the caption is projected out of `carousel_copy` in the query: the column also holds
+    // every slide, and ten of those would be read for one string each.
+    .select('id, review_status, created_at, sources, caption:carousel_copy->>caption, runs(publisher_id, conversation_id, format_specs(spec_name), news(title, summary))')
     .eq('client_workspace_id', scoped.workspaceId)
     .eq('is_current', true)
     .order('created_at', { ascending: false })
@@ -2826,6 +2835,7 @@ async function executeListContentFeed(
   }
 
   const creators = await resolveRunCreators(scoped, items ?? [])
+  const withinBudget = feedCaptionSourcesBudget()
 
   const formatted = (items ?? []).map((item) => {
     const run = Array.isArray(item.runs) ? item.runs[0] : item.runs
@@ -2854,6 +2864,10 @@ async function executeListContentFeed(
         typeof conversationId === 'string'
         && conversationId.length > 0
         && (run as { conversation_id?: unknown } | null)?.conversation_id === conversationId,
+      // ENG-1003 — chat history carries only TEXT between turns, so this is how a later "what does
+      // the caption say / which sources did you use?" reaches a piece made earlier.
+      // Bounded across the listing: a result over the 32 KB safe cap is refused whole.
+      ...withinBudget(pieceCaptionSourcesFields({ caption: item.caption, sources: item.sources })),
     }
   }).filter(Boolean)
 

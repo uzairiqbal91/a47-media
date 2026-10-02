@@ -18,6 +18,7 @@ import {
 } from '@/lib/agent/tool-costs'
 import { MAX_BACKGROUND_TOPICS, RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
 import { SCAN_PLATFORMS } from '@/lib/agent/scan-trending'
+import { PIECE_CAPTION_MAX_CHARS } from '@/lib/agent/piece-caption-sources'
 import {
   MAX_CLARIFYING_OPTION_CHARS,
   MAX_CLARIFYING_QUESTION_CHARS,
@@ -600,7 +601,8 @@ export function createAgentToolRegistry(
         + '- slide_photos (optional, modality "carousel" only) — the attachment-manifest paths of photos the operator wants ON the slides (not as a style reference). The matcher places each on the slide it suits; the operator vouches for who is in them, so they are never refused for identity, and each such slide is marked for review. If the tool refuses a path, say which and ask them to attach it again — never retry without it.\n'
         + '- aspect_ratio (optional, modality "image" only) — OMIT unless the operator named a shape: "1:1" only for the word square, "9:16" only for story/vertical. Never infer one from the kind of picture.\n'
         + '- operator_copy (optional, modality "carousel" only) — when the operator wrote or pasted their own copy for the piece, paste it here VERBATIM (every line, line breaks included; never summarised or reworded). The slides are built from it; the research only checks its facts. When they asked for a storytelling / opinion / own-experience carousel from that copy, or to use only their own copy or figures ("no research", "no web search", "only my figures"), or their copy exactly as written ("exact copy", "word for word", "do not change anything" — the slides are then their lines word for word, nothing added), or chose an opinion reframe, the copy is all the piece needs: research its factual claims first if you can (NEVER search when they said no research / no web search / only their figures — then call this straight away; reading only a link they pasted, via source_urls, is not a search), then call this with operator_copy EVEN WHEN RESEARCH FOUND NOTHING — the server builds it from their draft, cites any sources research found, and flags each claim no source backs for their reviewer. Never stop or call it unsupported. operator_copy is their DRAFT of the post (40+ words or 3+ sentences), never their request; if they gave no draft, ask for it.\n'
-        + 'Optional fields the schema also accepts: article_id, language, reference_images, slide_photos, no_illustrations, operator_copy, carousel_fidelity_mode, acknowledge_style_count_mismatch. Any key NOT in the schema is rejected outright. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text". It does NOT change a carousel already made: adding a slide to it, or redoing one of its slides, is change_carousel_slides (this tool would make a separate piece).',
+        + 'Optional fields the schema also accepts: article_id, language, reference_images, slide_photos, no_illustrations, operator_copy, carousel_fidelity_mode, acknowledge_style_count_mismatch. Any key NOT in the schema is rejected outright. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text". It does NOT change a carousel already made: adding a slide to it, or redoing one of its slides, is change_carousel_slides (this tool would make a separate piece).\n'
+        + `THE RESULT carries caption (the post caption as saved, up to ${PIECE_CAPTION_MAX_CHARS} characters; captionTruncated: true when it was longer; absent for a written piece) and sources (each cited source's name and url, as stored on the piece). Quote them when the operator asks what the caption says or which sources were used.`,
       inputSchema: currentPipelineInputSchema,
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       maxCredits: 1, timeoutMs: 300_000, retry: 'observe_existing',
@@ -861,7 +863,8 @@ export function createAgentToolRegistry(
     register({
       name: 'list_content_feed',
       label: 'Reading the content feed',
-      description: 'List content items in this workspace with optional filters. Shows titles, formats, scores, and review status. The feed is WORKSPACE-WIDE — it includes items from other chats and from automations. Each row carries fromThisConversation: only a row where it is true was produced by THIS conversation, and only such a row may be described to the operator as something you just made.',
+      description: 'List content items in this workspace with optional filters. Shows titles, formats, scores, and review status. The feed is WORKSPACE-WIDE — it includes items from other chats and from automations. Each row carries fromThisConversation: only a row where it is true was produced by THIS conversation, and only such a row may be described to the operator as something you just made. '
+        + `Each row also carries caption (the post caption as saved, up to ${PIECE_CAPTION_MAX_CHARS} characters; captionTruncated: true when it was longer; absent for a written piece) and sources (each cited source's name and url, as stored on the piece). Use them to answer what a piece's caption says or which sources it used — including a piece made in an earlier message. A row with no sources key was left out for size: call again with a smaller limit.`,
       inputSchema: z.object({
         status: z.enum(['all', 'draft', 'pending_review', 'approved', 'rejected', 'published']).optional()
           .describe('Filter by review status. Default: all.'),

@@ -96,6 +96,7 @@ import {
   lengthOverrideFromReceipt,
 } from '@/lib/agent/length-override-notice'
 import { coverPictureFields } from '@/lib/agent/cover-picture-notice'
+import { pieceCaptionSourcesFields } from '@/lib/agent/piece-caption-sources'
 import { articlePicturesRefusal } from '@/lib/content/article-pictures-state'
 import {
   carouselQaHasHardBlocker,
@@ -1722,7 +1723,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         // ENG-859 — `hero_image` rides the main select: it is a long-standing column, not a
         // hand-applied one, so it cannot trip the missing-column trap described above.
         // ENG-893 — `content_class` is long-standing (July), so it rides the main select too.
-        .select('content, carousel_copy, review_status, hero_image, content_class, runs(status, news(title), format_specs(spec_name))')
+        // ENG-1003 — so is `sources` (July, ENG provenance): the stored list the claim check reads.
+        .select('content, carousel_copy, review_status, hero_image, content_class, sources, runs(status, news(title), format_specs(spec_name))')
         .eq('id', input.contentOutputId)
         .eq('is_current', true)
         .single()
@@ -1865,6 +1867,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             }),
             // ENG-893 — made from the operator's own copy; the SECOND producer is the inline executor.
             ...ownCopyResultFields(outputRecord?.content_class, carouselCopy),
+            // ENG-1003 — the saved caption and the stored sources; the SECOND producer is the inline executor.
+            ...pieceCaptionSourcesFields({ carouselCopy, sources: outputRecord?.sources }),
           },
         },
       }
