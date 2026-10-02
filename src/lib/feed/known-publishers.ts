@@ -440,6 +440,20 @@ export const KNOWN_PUBLISHERS: readonly KnownPublisher[] = [
     ],
   },
   {
+    // ENG-998 — ndtv.com answers 403 to every server (its homepage and `/rss` alike, any User-Agent),
+    // so a pasted NDTV address was refused three times on 2026-10-01. Its live feeds are published on
+    // FeedBurner, which the ingest reads fine. `feeds.feedburner.com` is NOT listed as a host: it
+    // serves many publishers, and claiming it would make every FeedBurner link "NDTV".
+    hosts: ['ndtv.com'],
+    name: 'NDTV',
+    homepage: 'https://www.ndtv.com',
+    feeds: [
+      { url: 'https://feeds.feedburner.com/ndtvnews-top-stories', section: null, topics: ['india', 'world', 'politics'], regions: ['IN'], verified: { on: '2026-10-02', items: 20, newestAgeDays: 0 } },
+      { url: 'https://feeds.feedburner.com/ndtvnews-world-news', section: 'World', topics: ['world'], regions: ['IN', 'global'], verified: { on: '2026-10-02', items: 20, newestAgeDays: 0 } },
+      { url: 'https://feeds.feedburner.com/ndtvprofit-latest', section: 'Profit', topics: ['business', 'markets', 'india'], regions: ['IN'], verified: { on: '2026-10-02', items: 20, newestAgeDays: 0 } },
+    ],
+  },
+  {
     hosts: ['dawn.com'],
     name: 'Dawn',
     homepage: 'https://www.dawn.com',

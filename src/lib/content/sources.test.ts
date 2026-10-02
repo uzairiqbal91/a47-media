@@ -105,6 +105,14 @@ describe('normalizeSources', () => {
     const bogus = normalizeSources([{ url: 'https://reuters.com/b', excerpt: 'E', excerpt_v: '2' }])
     expect(bogus[0].excerpt_v).toBeUndefined()
   })
+  it('ENG-998 — keeps which reader produced the excerpt, and only the one value it knows', () => {
+    const out = normalizeSources([
+      { url: 'https://www.ndtv.com/a', excerpt: 'E', excerpt_v: 2, reader: 'apify' },
+      { url: 'https://www.ndtv.com/b', excerpt: 'E', excerpt_v: 2 },
+      { url: 'https://www.ndtv.com/c', excerpt: 'E', excerpt_v: 2, reader: 'something-else' },
+    ])
+    expect(out.map((s) => s.reader)).toEqual(['apify', undefined, undefined])
+  })
   it('drops unknown keys (whitelist, not passthrough)', () => {
     const out = normalizeSources([
       { url: 'https://reuters.com/a', source_name: 'Reuters', secret_field: 'nope' },

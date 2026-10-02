@@ -771,6 +771,26 @@ describe('ENG-640 — paste a homepage and it just works', () => {
     expect(probed[1]).toBe('https://www.bloomberg.com/feeds/markets/news.rss')
   })
 
+  it.each(['https://www.ndtv.com/', 'https://www.ndtv.com/rss'])(
+    'ENG-998 — %s (403 to every server) is added as NDTV’s live FeedBurner feed',
+    async (pasted) => {
+      // Refused three times on production on 2026-10-01 ("this is a bug — NDTV is reputable").
+      vi.mocked(safeFetch)
+        .mockResolvedValueOnce(response('', { status: 403 }))
+        .mockResolvedValueOnce(response(rss(20)))
+      const client = fakeClient({})
+
+      const result = await addWorkspaceFeed(client, { ...base, feedUrl: pasted })
+
+      expect(result.ok).toBe(true)
+      if (!result.ok) throw new Error('unreachable')
+      expect(result.discoveredTitle).toBe('NDTV')
+      const probed = vi.mocked(safeFetch).mock.calls.map(([url]) => String(url))
+      expect(probed[1]).toBe('https://feeds.feedburner.com/ndtvnews-top-stories')
+      expect((client.inserted[0] as { feed_url: string }).feed_url).toBe('https://feeds.feedburner.com/ndtvnews-top-stories')
+    },
+  )
+
   it('⚠ wsj.com refuses with the catalogue’s reason, not "paste its feed address"', async () => {
     vi.mocked(safeFetch).mockResolvedValueOnce(response('', { status: 401 }))
     const client = fakeClient({})

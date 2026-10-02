@@ -158,6 +158,7 @@ import { watchVideoTarget } from './watch-video-run'
 import { executeReadSocialPost } from './read-social-post'
 import { threadCacheFor, type XThreadCache } from '@/lib/ai/x-post'
 import { createOperatorVideoReader } from './operator-video-source'
+import { createPastedLinkPageReader } from '@/lib/ingest/proxied-page-read'
 import {
   rehostExternalImage,
   RehostError,
@@ -1472,6 +1473,9 @@ async function executeResearchTopic(
     ...(context?.urls ? { threadCache: threadCacheFor(context.urls) } : {}),
     // ENG-843 — a pinned X thread's Apify run, recorded on the workspace ledger.
     costSink: { service: serviceClient, workspaceId, actorUserId: userId },
+    // ENG-998 — a pasted page that bot-walls our server is read once more through Apify, billed to
+    // the same ledger. The durable twin (`content.ts`) builds the same reader.
+    blockedPageReader: createPastedLinkPageReader({ service: serviceClient, workspaceId, actorUserId: userId }),
   })
   // ENG-848 — a thin result is what lets a LATER call this turn widen (durable twin: `content.ts`).
   recordResearchThinness(recencyState, result.ok

@@ -23,6 +23,7 @@ import { readWorkspaceResearchPosture } from '@/lib/clients/lens-writer-constrai
 import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 import { researchTopicToArticle } from '@/lib/ai/research-topic'
 import { createOperatorVideoReader } from '@/lib/agent/operator-video-source'
+import { createPastedLinkPageReader } from '@/lib/ingest/proxied-page-read'
 import { threadCacheFor } from '@/lib/ai/x-post'
 import { isSourceClass } from '@/lib/content/sources'
 import { MAX_CITED_SOURCES } from '@/lib/content/source-budget'
@@ -1944,6 +1945,12 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           workspaceId: input.context.workspaceId,
           actorUserId: input.context.actorUserId,
         },
+        // ENG-998 — the durable twin of the inline producer's second reader for a bot-walled page.
+        blockedPageReader: createPastedLinkPageReader({
+          service: input.client,
+          workspaceId: input.context.workspaceId,
+          actorUserId: input.context.actorUserId,
+        }),
       })
       // ENG-848 — a thin result is what lets a LATER call this turn widen. Saved with the turn state
       // on both branches below.

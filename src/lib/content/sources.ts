@@ -120,6 +120,12 @@ export interface Source {
   excerpt_v?: number
   final_url?: string
   /**
+   * ENG-998 — which reader produced `excerpt` when it was not our own direct fetch: `'apify'` for a
+   * page that refused our server and was read through Apify's residential proxy. Absent = direct.
+   * Provenance only; nothing gates on it.
+   */
+  reader?: 'apify'
+  /**
    * ENG-276 R7/KTD7 — what KIND of source this is, when the server could tell.
    *
    * `'press_release'` today. A structured field rather than a suffix on {@link Source.source_name},
@@ -253,6 +259,8 @@ export function normalizeSources(raw: unknown): Source[] {
       // absent (legacy), which is the fail-safe direction — it skips U8 rather than judging chrome.
       excerpt_v: typeof e.excerpt_v === 'number' ? e.excerpt_v : undefined,
       final_url: typeof e.final_url === 'string' ? e.final_url : undefined,
+      // ENG-998 — the reader provenance rides the same copy hop as the excerpt it describes.
+      reader: e.reader === 'apify' ? 'apify' : undefined,
       // ENG-276 KTD7 — the label rides the SAME `news.sources → content_outputs.sources` hop as the
       // verification carriage. A whitelist that dropped it would make the writer's note and the
       // judge's outlet line disagree with the persisted row the moment anything re-reads it.

@@ -49,6 +49,7 @@ import {
   isPlatformLabelTitle,
   readOperatorUrls,
   type OperatorReadFailureReason,
+  type OperatorBlockedPageReader,
   type OperatorUrlRead,
   type OperatorVideoReader,
 } from '@/lib/ai/read-operator-url'
@@ -2282,6 +2283,11 @@ export async function researchTopicToArticle(params: {
    * lookup). Agent chat only; a caller without one records nothing, as before.
    */
   costSink?: CostSink
+  /**
+   * ENG-998 — the second reader for a pasted page that refuses our server with a bot wall. Agent chat
+   * only (both producers), like the video reader: it is a paid run and needs a workspace to bill.
+   */
+  blockedPageReader?: OperatorBlockedPageReader
 }): Promise<ResearchTopicResult> {
   // R12 — check the RAW argument, before `sanitizeForPrompt` slices it to 200 chars and could cut a
   // long URL's scheme out of view.
@@ -2469,6 +2475,7 @@ export async function researchTopicToArticle(params: {
       ...(params.videoReader ? { videoReader: params.videoReader } : {}),
       ...(params.threadCache ? { threadCache: params.threadCache } : {}),
       ...(params.costSink ? { costSink: params.costSink } : {}),
+      ...(params.blockedPageReader ? { blockedPageReader: params.blockedPageReader } : {}),
     }))
 
     // TERMINAL only for a URL the OPERATOR pasted (R14/R16/KTD3). No search substitute, no partial
@@ -2963,6 +2970,8 @@ export async function researchTopicToArticle(params: {
         // legacy skip and silently disable U8 entirely.
         excerpt_v: sv.excerptVersion,
         final_url: sv.finalUrl,
+        // ENG-998 — which reader produced this excerpt, when it was not our own direct fetch.
+        ...(sv.readVia ? { reader: sv.readVia } : {}),
         // ENG-276 R7/KTD7 — the structured label, on the row rather than folded into `source_name`.
         //
         // NOT `source_name: "Reuters (press release)"`. Three reasons, and each is a real consumer:
@@ -3445,6 +3454,12 @@ const PINNED_FAILURE_MESSAGES: Record<OperatorReadFailureReason, string> = {
   // that never happens.
   safety_blocked: 'the video model\'s safety filter blocked that video, twice — nothing was read. Try '
     + 'again in a minute, or attach the file instead of the link.',
+  // ENG-998 — both readers were tried. Says so, and names the two next moves that work: the text,
+  // or the same story from a site we can read. Never "I'll search for it" (KTD3).
+  blocked_both_readers: 'the site blocked our reader, and the backup reader couldn’t open it either. '
+    + 'Paste the article text, or send a link to the same story on another site.',
+  backup_read_unfinished: 'the site blocked our reader, and the backup reader did not finish in time, so I '
+    + 'stopped rather than pay for a second try. Ask again in a minute, or paste the article text.',
   empty_video: 'I read that post and it has no words in it — no speech, no caption and no text '
     + 'on screen — so there is nothing in it to quote or cite. I can still describe what is in it; '
     + 'to write a piece from it, give me a source that has words.',

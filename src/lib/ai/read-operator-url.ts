@@ -50,6 +50,7 @@
 import { createHash } from 'node:crypto'
 import {
   fetchSourcePage,
+  pageFromProxiedHtml,
   createByteBudget,
   selectRelevantExcerpt,
   EXCERPT_VERSION,
@@ -66,6 +67,7 @@ import type { CostSink } from '@/lib/clip-reel/fetch-instagram-clip'
 import { fetchThreadsPost, isThreadsHost } from '@/lib/ai/threads-post'
 import { isSocialHost } from '@/lib/net/social-hosts'
 import type { WebSource } from '@/lib/ai/research-topic'
+import type { ProxiedPageRead } from '@/lib/ingest/proxied-page-read'
 
 /**
  * The support score stamped on a pinned survivor. `VerifiedSource.score` is the JUDGE's bounded
@@ -106,6 +108,32 @@ export type OperatorReadFailureReason =
   /** ENG-779 — the video model's safety filter refused the clip twice. Named so the operator is
    *  told to retry or attach the file, not that "the site refused the request". */
   | 'safety_blocked'
+  /**
+   * ENG-998 — the site refused our reader (401/403/429) AND the second reader could not open it
+   * either. Its own reason, not `fetch_failed`, so the operator is told both readers were tried and
+   * what to do next, rather than "the site refused the request" as if nothing else had been tried.
+   */
+  | 'blocked_both_readers'
+  /**
+   * ENG-998 — the site refused our reader and the second reader's paid run did not finish in time.
+   * It may still have been charged, so nothing tries again on its own.
+   */
+  | 'backup_read_unfinished'
+
+/**
+ * ENG-998 — HTTP answers that mean "we are being kept out", not "the link is wrong". Only these
+ * start the second reader; a 404 or a 500 says nothing a residential connection would change.
+ */
+export const BOT_WALL_STATUSES: ReadonlySet<number> = new Set([401, 403, 429])
+
+/**
+ * ENG-998 — the second reader, injected for the same reasons as {@link OperatorVideoReader}: it is a
+ * paid Apify run, so it is absent by default and only agent chat (which has a workspace to bill)
+ * supplies one. `createPastedLinkPageReader` in `src/lib/ingest/proxied-page-read.ts` is the one.
+ */
+export interface OperatorBlockedPageReader {
+  read: (url: string) => Promise<ProxiedPageRead>
+}
 
 /**
  * The trust class a read runs under (ENG-176 KTD9 / KTD27). ONE input decides both the social-host
@@ -236,6 +264,14 @@ export interface ReadOperatorUrlOptions {
    * cost is never recorded. Absent for every caller but agent chat.
    */
   costSink?: CostSink
+  /**
+   * ENG-998 — read a page again through a residential proxy when it refused us with a bot wall.
+   * Operator-trust reads only — every `source_urls` entry the chat passes, whether the operator pasted
+   * it or the agent picked it from the library, in a chat turn or an automation turn (both run the
+   * same handlers). A FOLLOWED destination never spends it (a hostile post must not choose what we
+   * pay to read). At most one read per URL, $0.05 cap each. Absent for every non-chat caller.
+   */
+  blockedPageReader?: OperatorBlockedPageReader
 }
 
 /** What the watch path gives back for a pasted video, in the shape a source needs. */
@@ -623,6 +659,17 @@ export async function readOperatorUrl(
     exemptSocialHost: false,
   })
 
+  if (
+    !fetched.ok
+    && trust === 'operator'
+    && opts.blockedPageReader
+    && fetched.rejected.reason === 'fetch_failed'
+    && fetched.rejected.httpStatus !== null
+    && BOT_WALL_STATUSES.has(fetched.rejected.httpStatus)
+  ) {
+    return readThroughSecondReader(url, fetched.rejected.finalUrl, fetched.rejected.httpStatus, opts.blockedPageReader, opts)
+  }
+
   if (!fetched.ok) {
     const bytes = rejectionByteFields(fetched.rejected)
     // ENG-592 — the ONE log line on the pinned path. `logRejection` belongs to `verifySources` and
@@ -649,6 +696,75 @@ export async function readOperatorUrl(
     trust,
   })
   return { ok: true, url, source, thin, excerptChars, outboundLinks: [] }
+}
+
+/**
+ * ENG-998 — a pasted page that refused our server, read once more through the second reader.
+ *
+ * The HTML it returns goes through the verifier's own extraction ({@link pageFromProxiedHtml}) and
+ * then the SAME {@link pinnedSurvivorFromPage} as a direct read, so the excerpt the writer drafts
+ * from is chosen, hashed and version-stamped in the one place, and it is that persisted excerpt the
+ * publish-time claim check reads. The only mark it leaves is `readVia`, recorded on the source row.
+ *
+ * Still a pinned read: a failure here is a NAMED refusal and never a search (KTD3).
+ */
+async function readThroughSecondReader(
+  url: string,
+  refusedAt: string,
+  httpStatus: number,
+  reader: OperatorBlockedPageReader,
+  opts: ReadOperatorUrlOptions,
+): Promise<OperatorUrlRead> {
+  const fail = (reason: OperatorReadFailureReason, finalUrl = refusedAt, status: number | null = httpStatus): OperatorReadFailure => {
+    console.warn('[read-operator-url] second reader did not read the page', { url, finalUrl, reason, httpStatus: status })
+    return { ok: false, url, finalUrl, reason, httpStatus: status }
+  }
+  let read: ProxiedPageRead
+  try {
+    read = await reader.read(refusedAt)
+  } catch {
+    // An injected reader is meant never to throw; if it does, the run may have started and billed.
+    return fail('backup_read_unfinished')
+  }
+  if (read.kind === 'unfinished') return fail('backup_read_unfinished')
+  if (read.kind === 'not_found') return fail('fetch_failed', refusedAt, 404)
+  if (read.kind === 'unavailable') return fail('fetch_failed')
+  if (read.kind === 'refused') return fail('blocked_both_readers')
+
+  // Where the proxy LANDED is an address we never checked, and it becomes the citation. A redirect
+  // OFF the pasted site (a consent wall, a geo page, a tracker, a social login) means what came back
+  // is not the page the operator named, so it is refused rather than cited. (A social host never
+  // gets here as the PASTED site: the direct read refuses it as `social_host` before any status.)
+  const landed = sameSiteHttpUrl(read.finalUrl, refusedAt)
+  if (!landed) return fail('blocked_both_readers', refusedAt, null)
+
+  const page = await pageFromProxiedHtml(read.html, landed, { url, budget: opts.budget })
+  if (!page.ok) {
+    return { ...fail(page.rejected.reason, page.rejected.finalUrl, 200), ...rejectionByteFields(page.rejected) }
+  }
+  const { source, thin, excerptChars } = pinnedSurvivorFromPage(url, page.page, {
+    maxExcerptChars: opts.maxExcerptChars,
+    trust: 'operator',
+  })
+  source.readVia = 'apify'
+  console.info('[read-operator-url] pinned read via second reader', { url, finalUrl: landed, excerptChars })
+  return { ok: true, url, source, thin, excerptChars, outboundLinks: [] }
+}
+
+/** `candidate` when it is an http(s) address on `origin`'s host or a subdomain of it (`www.` ignored), else null. */
+function sameSiteHttpUrl(candidate: string, origin: string): string | null {
+  try {
+    const a = new URL(candidate)
+    if (a.protocol !== 'http:' && a.protocol !== 'https:') return null
+    const bare = (h: string) => h.toLowerCase().replace(/^www\./, '')
+    const landedHost = bare(a.hostname)
+    const originHost = bare(new URL(origin).hostname)
+    // The pasted host or one of its subdomains — never its parent: `x.substack.com` landing on
+    // `substack.com` is the platform's login or paywall, not the post.
+    return landedHost === originHost || landedHost.endsWith(`.${originHost}`) ? a.toString() : null
+  } catch {
+    return null
+  }
 }
 
 /**
