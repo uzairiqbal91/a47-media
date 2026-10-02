@@ -661,7 +661,7 @@ describe('an origin story, profile, history or journey is a story deck, told in 
 describe('ENG-892 round 3, #6 — the lesson check runs inside the carousel seam clock', () => {
   const LESSON = {
     id: 'lesson-1', text: 'Never use hashtags, and name the vendor in the first line.', targets: ['caption'],
-    bans: [{ field: 'all', pattern: 'hashtags' }], failureSignature: 'x', hitCount: 3,
+    bans: [{ field: 'all', pattern: 'hashtags' }], realPhotosOnly: false, failureSignature: 'x', hitCount: 3,
   }
 
   it('with the seam nearly spent: no model call, the bans still apply, the piece is saved and its record says unchecked', async () => {

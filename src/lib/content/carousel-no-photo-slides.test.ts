@@ -70,6 +70,17 @@ describe('ENG-917 — the chat is told which slides had no usable real photo, an
     expect(noPhotoSlidesResultFields({ attended: true, variantId: 'variant-1', renderMetadata: chose({ 2: { choice: 'artwork', state: 'failed' }, 3: { choice: 'text_only', state: 'done' } }) }).noPhotoSlides?.slides).toEqual([2])
   })
 
+  it("ENG-981 — when the client's lessons switched the rule on, the ask says so instead of crediting the operator", () => {
+    const byLessons = noPhotoSlidesResultFields({
+      attended: true,
+      variantId: 'variant-1',
+      renderMetadata: { ...DF785B88, no_illustrations_lessons: ['l-photo'] },
+    }).noPhotoSlides?.ask
+    expect(byLessons).toContain("this client's lessons from earlier rejections ask for real photos only")
+    expect(byLessons).not.toContain('the operator asked for no illustrations')
+    expect(noPhotoSlidesAsk([2, 3])).toContain('the operator asked for no illustrations')
+  })
+
   it('review round 1 — the copy fingerprint changes with any slide\'s words, and only with them', () => {
     const copy = { slides: [{ position: 1, content: { headline: 'A', body: 'B' }, copy_policy: { status: 'pass' } }] }
     expect(carouselCopyFingerprint(copy)).toBe(carouselCopyFingerprint({ slides: [{ position: 1, content: { headline: 'A', body: 'B' }, copy_policy: { status: 'changed' } }] }))

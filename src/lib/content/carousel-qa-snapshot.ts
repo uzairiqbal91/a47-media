@@ -317,10 +317,22 @@ export const NO_REAL_PHOTO_TEXT_ONLY_CODE = 'no_real_photo_text_only'
  * ENG-856 — the chat's sentence naming the text-only slides, or undefined when there are none. It
  * rides `safeSummary`, the field both pipeline producers hand the model as the render's result.
  */
-export function noRealPhotoTextOnlyNote(positions: readonly number[]): string | undefined {
+export function noRealPhotoTextOnlyNote(positions: readonly number[], byLessons = false): string | undefined {
   const list = slideListLabel(positions)
   if (!list) return undefined
-  return `No suitable real photo for ${list.label}, so ${list.count === 1 ? 'it is' : 'they are'} text-only (no illustrations, as asked).`
+  return `No suitable real photo for ${list.label}, so ${list.count === 1 ? 'it is' : 'they are'} text-only (${
+    byLessons ? "no illustrations: this client's lessons ask for real photos only" : 'no illustrations, as asked'}).`
+}
+
+/**
+ * ENG-981 — the render's "no illustrations" came from the client's photo-only lessons, not the
+ * operator's ask (`render_metadata.no_illustrations_lessons`).
+ */
+export function noIllustrationsFromLessons(renderMetadata: unknown): boolean {
+  const lessons = renderMetadata && typeof renderMetadata === 'object' && !Array.isArray(renderMetadata)
+    ? (renderMetadata as Record<string, unknown>).no_illustrations_lessons
+    : undefined
+  return Array.isArray(lessons) && lessons.length > 0
 }
 
 /**
@@ -648,7 +660,7 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
             withheldCopyNote(slides),
             noRealPhotoTextOnlyNote(slides
               .filter((slide) => slide.reasonCodes.includes(NO_REAL_PHOTO_TEXT_ONLY_CODE))
-              .map((slide) => slide.position)),
+              .map((slide) => slide.position), noIllustrationsFromLessons(metadata)),
             noRealPhotoArtworkNote(slides
               .filter((slide) => slide.reasonCodes.includes(NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE))
               .map((slide) => slide.position), 'unattended'),

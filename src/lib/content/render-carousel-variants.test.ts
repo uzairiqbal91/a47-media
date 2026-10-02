@@ -165,6 +165,17 @@ describe('carousel render variants', () => {
     expect(selectVariantMock).toHaveBeenCalledWith(expect.objectContaining({ variantId: 'ai-1' }))
   })
 
+  it('ENG-981 — the html variant records the photo-only lessons its render followed, for its exports', async () => {
+    renderHtmlMock.mockResolvedValue({ ok: true, rendered: 1, total: 1, imageUrls: htmlVariant.imageUrls, decisions: [], layoutMetrics: [], noIllustrationsLessonIds: ['l-photo'] })
+    await renderCarouselVariantsForRun({ runId: 'run-1', client: serviceClient(), method: 'html_css', expectedWorkspaceId: 'workspace-1' })
+    expect(completeVariantMock.mock.calls[0][0].renderMetadata).toMatchObject({ renderer: 'html_css', no_illustrations_lessons: ['l-photo'] })
+
+    completeVariantMock.mockClear()
+    renderHtmlMock.mockResolvedValue({ ok: true, rendered: 1, total: 1, imageUrls: htmlVariant.imageUrls, decisions: [], layoutMetrics: [] })
+    await renderCarouselVariantsForRun({ runId: 'run-1', client: serviceClient(), method: 'html_css', expectedWorkspaceId: 'workspace-1' })
+    expect(completeVariantMock.mock.calls[0][0].renderMetadata).not.toHaveProperty('no_illustrations_lessons')
+  })
+
   it('a renderer CRASH settles the html variant as failed instead of leaving it rendering forever', async () => {
     renderHtmlMock.mockRejectedValue(new Error('Could not find Chrome (ver. 146.0.7680.153).'))
 

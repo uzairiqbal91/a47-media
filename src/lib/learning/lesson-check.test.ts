@@ -52,7 +52,7 @@ const SAQIB_CAPTION = [
 ].join('\n')
 
 function lesson(over: Partial<WorkspaceLesson> & Pick<WorkspaceLesson, 'id' | 'text'>): WorkspaceLesson {
-  return { targets: ['caption'], bans: [], failureSignature: 'x', hitCount: 1, ...over }
+  return { targets: ['caption'], bans: [], realPhotosOnly: false, failureSignature: 'x', hitCount: 1, ...over }
 }
 
 const HASHTAG_BAN = lesson({ id: 'l-hashtags', text: 'Never use hashtags', bans: [{ field: 'all', pattern: 'hashtags' }] })

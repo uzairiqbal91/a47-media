@@ -104,9 +104,10 @@ describe('CLIENT CORRECTIONS in the painter prompt', () => {
 })
 
 /**
- * Round 2, #14 — the lessons are read only where they are used. Every other caller of the shared
- * context loader (exports, the layered template, Canva, graphics) paints no prompt, so it must not
- * pay a lesson read on every load.
+ * Round 2, #14 — the lessons are read only where they are used. The visual lessons go only to the
+ * whole-slide painter's prompt. ENG-981 — a caller that picks new pictures (the painter, the layered
+ * template) also reads them, for the photo-only lessons; a caller that replays a stored render
+ * (exports, Canva, graphics: `assetResolution: 'stored_only'`) must not pay a lesson read.
  */
 describe('visual lessons are loaded only for the whole-slide painter (round 2, #14)', () => {
   const read = (file: string) => readFileSync(resolve(__dirname, file), 'utf8')
@@ -128,11 +129,13 @@ describe('visual lessons are loaded only for the whole-slide painter (round 2, #
 
   it('the loader reads them only when its caller asks', () => {
     const source = read('./render-html-carousel.ts')
-    expect(source).toMatch(/workspaceId && options\.withClientCorrections\s*\?\s*loadActiveVisualLessons\(/)
-    expect(source.match(/loadActiveVisualLessons\(/g)).toHaveLength(1)
+    expect(source).toMatch(/workspaceId\s*&& \(options\.withClientCorrections \|\| options\.assetResolution !== 'stored_only'\)\s*\?\s*loadWorkspaceLessons\(/)
+    expect(source.match(/loadWorkspaceLessons\(/g)).toHaveLength(1)
+    expect(source).toMatch(/options\.withClientCorrections\s*\?\s*lessonsPromise\.then\(/)
+    expect(source.match(/visualLessonsFor\(/g)).toHaveLength(1)
   })
 
-  it('only the whole-slide painter asks', () => {
+  it('only the whole-slide painter asks for the visual lessons', () => {
     expect(loaderCalls(read('./render-ai-reference-carousel.ts')).join('\n')).toContain('withClientCorrections: true')
     for (const file of ['./render-html-carousel.ts', './render-graphic.ts', './prepare-carousel-editable-export.ts', './run-seedream-canva-slide.ts']) {
       const calls = loaderCalls(read(file))

@@ -2657,7 +2657,7 @@ export async function renderAiReferenceCarouselForRun(params: {
           ? 'AI-reference slides rendered. Compare visually and verify exact copy before selecting.'
           : `AI-reference render produced ${rendered}/${context.input.slides.length} slides.`,
         [
-          noRealPhotoTextOnlyNote(slidesCarrying(NO_REAL_PHOTO_TEXT_ONLY_CODE)),
+          noRealPhotoTextOnlyNote(slidesCarrying(NO_REAL_PHOTO_TEXT_ONLY_CODE), Boolean(context.noIllustrationsLessonIds?.length)),
           // ENG-917 — the "no illustrations" slides painted as artwork anyway, by name and why.
           noRealPhotoArtworkNote(slidesCarrying(NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE), 'unattended'),
           noRealPhotoArtworkNote(slidesCarrying(NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE), 'operator'),
@@ -2687,6 +2687,8 @@ export async function renderAiReferenceCarouselForRun(params: {
       photo_policy: context.photoPolicy ?? null,
       // ENG-856 — and whether they said "no illustrations".
       no_illustrations: context.noIllustrations === true,
+      // ENG-981 — or whether the client's photo-only lessons switched it on, and which.
+      ...(context.noIllustrationsLessonIds?.length ? { no_illustrations_lessons: context.noIllustrationsLessonIds } : {}),
       // ENG-917 (review round 1) — the stored copy this render was painted from, so a later repaint of
       // some of its slides can refuse once the copy has been edited (its kept slides would be stale).
       copy_fingerprint: carouselCopyFingerprint(context.carouselCopy),

@@ -25,7 +25,6 @@ import {
   isMissingLessonColumnError,
   lessonRemainder,
   lessonSetHash,
-  loadActiveVisualLessons,
   loadWorkspaceLessons,
   LESSONS_BLOCK_BUDGET_CHARS,
   LESSONS_HEADING,
@@ -39,7 +38,15 @@ import {
   refreshLessonSheet,
   toWorkspaceLesson,
   unwrapVerbatimLesson,
+  visualLessonsFor,
 } from '@/lib/learning/lessons'
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+/** The painter's read, as the carousel context loader makes it (ENG-981: one lesson read per render). */
+async function loadActiveVisualLessons(client: SupabaseClient, workspaceId: string) {
+  const loaded = await loadWorkspaceLessons(client, workspaceId)
+  return loaded.ok ? visualLessonsFor(loaded.lessons) : { texts: [], ids: [] }
+}
 
 const WS_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`

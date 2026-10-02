@@ -5,7 +5,9 @@
  *   - every writer (storyboard, carousel copy, caption, article, audio) through `brand_context_cache`,
  *     built once in `prepareRun` — the chat, automation and morning-editorial paths all go through it;
  *   - the chat assistant's system prompt (`workspace-context.ts`);
- *   - the slide painter, as CLIENT CORRECTIONS (`targets ∋ visual`, `loadActiveVisualLessons`);
+ *   - the slide painter, as CLIENT CORRECTIONS (`targets ∋ visual`, `visualLessonsFor`);
+ *   - the carousel's photo-only rule, from the lessons demanding real photos only (ENG-981,
+ *     `realPhotosOnlyLessons`);
  *   - the output check after the copy pass (`lesson-check.ts`).
  *
  * Nothing is silently dropped. Over the budget, the workspace's consolidated sheet is used (a stored
@@ -302,6 +304,128 @@ export function inferLessonBans(text: string): LessonBan[] {
   return mergeBans(bans)
 }
 
+// ─── Real photos only (ENG-981) ──────────────────────────────────────────────────────────────────
+
+/**
+ * Something that is part of a slide but not its picture: "vector LOGOS", "illustrated TEXT effects",
+ * "artwork CREDIT lines". A ban on one of these says nothing about photos.
+ */
+const NOT_PICTURE_NOUN = '(?:icons?|logos?|logotypes?|wordmarks?|marks?|fonts?|typefaces?|lettering|text|borders?|frames?|effects?|credits?|captions?|lines?|bylines?|labels?|watermarks?|styles?|elements?|accents?|dividers?|overlays?|backgrounds?|textures?|patterns?|infographics?|charts?|diagrams?|graphs?|maps?)\\b'
+/** A picture that is not a photograph: what a photo-only lesson bans. Never "infographics" alone. */
+const NOT_PHOTO = `\\b(?:illustrations?|illustrated|drawings?|cartoons?|clip[- ]?art|vectors?|artwork|painted\\s+(?:art|artwork|images?|pictures?|slides?|visuals?)|ai(?:[- ](?:generated|made))?[\\s-]+(?:images?|imagery|visuals?|art|artwork|pictures?|graphics?|image treatments?)|generated\\s+(?:images?|imagery|visuals?|art|artwork|pictures?)|non[- ]photo(?:graphic)?\\s+[\\p{L}-]+)\\b(?![\\s-]+${NOT_PICTURE_NOUN})`
+/** A photograph — never a photographER, a photo credit or a photo caption. */
+const PHOTO = '\\bphoto(?:s|graphs?|graphy|graphic)?\\b(?![\\s-]+(?:credits?|captions?|lines?|bylines?|sources?)\\b)'
+/**
+ * A demand about WHICH photos (their source, subject or quality), not one that rules out every other
+ * picture: "only use photos FROM credible agencies", "high-quality photos only".
+ */
+const WHICH_PHOTOS = new RegExp(
+  `${PHOTO}(?:[\\s-]+only)?[\\s,]+(?:from|that|which|of|showing|depicting|by|when|where|if`
+  // "photos IN the carousel" / "photos WITH the headline overlaid" are about the slide, not the photo.
+  + `|in(?!\\s+(?:(?:all|every|each|the|a|this|our)\\s+)?(?:carousel\\s+)?(?:slides?|carousels?|decks?|posts?)\\b)`
+  + `|with(?!\\s+(?:(?:a|the|bold|big|large|short|minimal)\\s+)?(?:headlines?|text|copy|captions?|titles?)\\b))\\b`
+  + `|\\b(?:high[- ]?(?:quality|res(?:olution)?)|sharp|crisp|clear|licensed|credited|landscape|portrait|horizontal|vertical|recent|original|relevant|well[- ]lit)\\s+${PHOTO}`,
+  'iu',
+)
+/**
+ * A preference with a way out is not a ban: "avoid illustrations UNLESS the story has no photo",
+ * "real photos WHERE AVAILABLE; otherwise …", "avoid AI images WHEN a real photo is available".
+ */
+const CONDITIONAL = new RegExp(
+  `\\b(?:unless|except|otherwise|whenever possible|where(?:ver)? possible|if possible|when(?:ever)? (?:available|possible)|where(?:ver)? available|if available)\\b`
+  // "even if no photo is available" keeps the ban; it is no way out.
+  + `|(?<!\\beven\\s)\\b(?:when|if|where)\\s+(?:(?:there\\s+is|there['’]s)\\s+)?(?:a|an|no|the)?\\s*(?:[\\p{L}-]+\\s+)?${PHOTO}`,
+  'iu',
+)
+/**
+ * A list item between a verb and the thing: "remove all icons, charts, and illustrated cards". Never a
+ * preposition or another verb ("remove the text OVERLAPPING the artwork" removes the text).
+ */
+const LIST_WORD = "(?!(?:over|on|onto|in|into|inside|from|behind|above|under|across|of|near|beside|with|by)\\b)(?![\\p{L}-]+ing\\b(?<!(?:containing|featuring|showing|using)))[\\p{L}\\p{N}'’-]+,?"
+/** A ban on part of the thing, or a limit, is never photo-only: "illustrations OF real people", "at most two drawings". */
+const NOT_PHOTO_RESTRICTED = new RegExp(
+  `${NOT_PHOTO}\\s+(?:(?!regardless\\b)[\\p{L}-]+\\s+)?(?:that|which|of|with(?!\\s+(?:[\\p{L}-]+\\s+){0,2}?${PHOTO})|showing|depicting|where|for|(?:over|on top of|behind|on|onto)\\s+(?:the\\s+|a\\s+)?(?:[\\p{L}-]+\\s+)?(?:photo\\w*|pictures?|images?|text|headlines?|copy))\\b`,
+  'iu',
+)
+const LIMIT = '\\b(?:\\d+|one|two|three|a few|few|some|more than|fewer than|less than|at most|up to|max(?:imum)?|minimi[sz]e|limit|reduce|fewer|less)\\s+(?:[\\p{L}-]+\\s+)?'
+const NOT_PHOTO_LIMIT = new RegExp(`${LIMIT}(?:${NOT_PHOTO}|${PHOTO})`, 'iu')
+const PHOTO_ONLY_FORMS: RegExp[] = [
+  // "no illustrations", "without AI-generated images", "zero drawings"
+  new RegExp(`\\b(?:no|without|zero)\\s+(?:${LIST_WORD}\\s+){0,2}?${NOT_PHOTO}`, 'iu'),
+  // "eliminate illustrations", "reject any slides containing illustrations", "avoid illustrated cards"
+  new RegExp(`\\b(?:avoid\\w*|eliminat\\w*|remov\\w*|reject\\w*|ban|bans|banned|banning|forbid\\w*|exclud\\w*|drop|drops|dropping|strip|strips|stripping)\\s+(?:${LIST_WORD}\\s+){0,6}?(?:or\\s+|and\\s+)?${NOT_PHOTO}`, 'iu'),
+  // "replace illustrations with real photos" (never "replace photos with illustrations")
+  new RegExp(`\\breplac\\w*\\s+(?:(?:the|any|all|every)\\s+)?${NOT_PHOTO}\\s+(?:with|by)\\s+(?:[\\p{L}-]+\\s+){0,2}?${PHOTO}`, 'iu'),
+  // "never substitute with illustrations", "don't use drawings"
+  new RegExp(`\\b(?:never|don['’]?t|do not|must not|should not|not|no longer|stop)\\s+(?:use|using|add|include|substitute(?:\\s+(?:with|for))?|generate|paint|draw|show)\\s+(?:${LIST_WORD}\\s+){0,3}?${NOT_PHOTO}`, 'iu'),
+  // "photo-led layouts, not restaurant listicles or illustrated graphics"
+  new RegExp(`(?:,|\\bbut)\\s*not\\s+(?:${LIST_WORD}\\s+){0,4}?(?:or\\s+)?${NOT_PHOTO}`, 'iu'),
+  // "real photos instead of illustrations"
+  new RegExp(`${PHOTO}\\s+(?:instead of|rather than|over|not)\\s+(?:${LIST_WORD}\\s+){0,2}?${NOT_PHOTO}`, 'iu'),
+  // "illustrations are not allowed / banned"
+  new RegExp(`${NOT_PHOTO}\\s+(?:are|is)\\s+(?:not allowed|banned|forbidden|prohibited|off limits|not acceptable)`, 'iu'),
+]
+/** A word between "only" and the photos that turns the demand around: "only typography WITHOUT photographs". */
+const NOT_NEGATOR = "(?!(?:without|no|not|never|except|than|nor|avoid\\w*)\\b)"
+/** A demand for photographs and nothing else — read only where the sentence is not about WHICH photos. */
+const PHOTO_DEMAND_FORMS: RegExp[] = [
+  // "authentic news photography only", "photo-only visual system", "real photos only"
+  new RegExp(`${PHOTO}[\\s-]+only\\b`, 'iu'),
+  // "only real photographs", "use only authentic photography" (never "only one photo", a limit)
+  new RegExp(`\\bonly\\s+(?:use\\s+)?(?:${NOT_NEGATOR}[\\p{L}-]+\\s+){0,2}?${PHOTO}`, 'iu'),
+  // "every carousel slide must include a real photograph"
+  new RegExp(`\\b(?:every|each|all)\\s+(?:[\\p{L}-]+\\s+){0,2}?slides?\\s+(?:must|should|needs? to|has to|have to)\\s+(?:${NOT_NEGATOR}[\\p{L}-]+\\s+){0,3}?${PHOTO}`, 'iu'),
+]
+/** The lesson allows a non-photo picture after all: "real photography OR ARTWORK", "illustrations are fine". */
+const ALLOWS_NOT_PHOTO = new RegExp(
+  `${PHOTO}\\s+(?:or|and|and\\/or|\\/)\\s+(?:[\\p{L}-]+\\s+)?${NOT_PHOTO}`
+  + `|${NOT_PHOTO}\\s+(?:are|is)\\s+(?:fine|ok|okay|allowed|acceptable|welcome)`
+  + `|\\bnot\\s+only\\s+(?:[\\p{L}-]+\\s+)?${PHOTO}`
+  + `|\\bwhen\\s+no\\s+(?:[\\p{L}-]+\\s+)?${PHOTO}\\s+(?:exists|is available|fits|passes)`,
+  'iu',
+)
+/**
+ * A lesson limited to some pieces or some slides never switches the rule on for every slide of every
+ * piece: "For stories about Malaysian companies: …", "… in recommendation carousels", "Cover slide:
+ * real photo only". "On every carousel" is not a limit, nor "all slides, not just slide 1".
+ */
+const SCOPED = new RegExp(
+  "^\\s*(?:for|when|if|in|on)\\b[^:,]{1,80}[:,]"
+  + "|\\b(?:in|for|on)\\s+(?!(?:all|every|each|any|the|this|these|our|its|their|your|a|an|client|brand)\\b)(?:[\\p{L}-]+\\s+){1,2}(?:carousels?|posts?|decks?|stories|pieces?)\\b"
+  + "|\\bcovers?\\b|\\b(?:first|last|final|closing|opening|end)\\s+(?:slide|card)s?\\b|\\bend[- ]cards?\\b|\\bslide\\s+\\d+\\b",
+  'iu',
+)
+/** "for all slides, not just Slide 1" widens the rule; it is not a limit to slide 1. */
+const NOT_JUST = /\bnot\s+(?:just|only)\s+(?:on\s+)?(?:the\s+)?(?:slide\s+\d+|covers?|first\s+slide)\b/giu
+
+/**
+ * ENG-981 — does this lesson demand REAL PHOTOS ONLY? Deterministic and deliberately narrow: one
+ * active lesson with it puts every carousel of the workspace on the photo-only rule, so a lesson that
+ * merely prefers photos ("prioritise full-bleed photography", "minimise infographics") does not, nor
+ * one that allows artwork, limits itself to some stories or slides, or bans only some illustrations or
+ * a non-picture element (vector logos, illustrated borders). It does: a plain ban on illustrated /
+ * drawn / AI-generated pictures, or a demand for photography only, or a real photo on every slide.
+ * Never stored: every reader derives it from the lesson's current words, so a fix here reaches every
+ * existing lesson at once.
+ */
+export function inferLessonRealPhotosOnly(text: string): boolean {
+  const plain = unwrapVerbatimLesson(text)
+  if (ALLOWS_NOT_PHOTO.test(plain) || SCOPED.test(plain.replace(NOT_JUST, ''))) return false
+  return sentencesOf(plain).some((sentence) => !NOT_PHOTO_RESTRICTED.test(sentence)
+    && !NOT_PHOTO_LIMIT.test(sentence)
+    && !CONDITIONAL.test(sentence)
+    && (PHOTO_ONLY_FORMS.some((form) => form.test(sentence))
+      || (!WHICH_PHOTOS.test(sentence) && PHOTO_DEMAND_FORMS.some((form) => form.test(sentence)))))
+}
+
+/**
+ * ENG-981 — the active lessons that put this workspace's carousels on the photo-only rule (most
+ * repeated first, the loader's order): only lessons about the pictures (`visual`). Empty: none asks.
+ */
+export function realPhotosOnlyLessons(lessons: readonly WorkspaceLesson[]): WorkspaceLesson[] {
+  return lessons.filter((lesson) => lesson.realPhotosOnly && lesson.targets.includes('visual'))
+}
+
 /** The reviewer's own words inside a verbatim lesson's wrapper; any other lesson as it is. */
 export function unwrapVerbatimLesson(text: string): string {
   const match = /^Reviewer['’]s correction[^:"]*:\s*"([\s\S]*)"\s*$/u.exec(text.trim())
@@ -349,6 +473,8 @@ export function readLessonRow(row: LessonRow): { lesson: WorkspaceLesson; inferr
       text,
       targets: storedTargets.length > 0 ? storedTargets : inferLessonTargets(text),
       bans: storedBans ?? inferLessonBans(text),
+      // ENG-981 — always read from the words, never stored (see `inferLessonRealPhotosOnly`).
+      realPhotosOnly: inferLessonRealPhotosOnly(text),
       failureSignature: typeof row.failure_signature === 'string' ? row.failure_signature : '',
       hitCount: typeof row.hit_count === 'number' && row.hit_count > 0 ? row.hit_count : 1,
     },
@@ -755,20 +881,12 @@ export function readRunLessonRefs(metadata: unknown): { refs: RunLessonRef[]; un
 }
 
 /**
- * The painter's CLIENT CORRECTIONS: the workspace's CURRENT `visual` lessons, read at render and at
- * slide regeneration, within the painter budget — and the ids used, for the record.
+ * The painter's CLIENT CORRECTIONS: the workspace's CURRENT `visual` lessons (read at render and at
+ * slide regeneration by `loadHtmlCarouselContext`), within the painter budget — and the ids used.
  */
-export async function loadActiveVisualLessons(
-  client: SupabaseClient,
-  workspaceId: string,
-): Promise<{ texts: string[]; ids: string[] }> {
-  const loaded = await loadWorkspaceLessons(client, workspaceId)
-  if (!loaded.ok) {
-    console.error('[learning/lessons] visual lessons could not be read:', { workspaceId, error: loaded.error })
-    return { texts: [], ids: [] }
-  }
+export function visualLessonsFor(lessons: readonly WorkspaceLesson[]): { texts: string[]; ids: string[] } {
   // The most repeated first (the loader's order), at most VISUAL_LESSON_CAP within the budget.
-  const visual = loaded.lessons.filter((lesson) => lesson.targets.includes('visual')).slice(0, VISUAL_LESSON_CAP)
+  const visual = lessons.filter((lesson) => lesson.targets.includes('visual')).slice(0, VISUAL_LESSON_CAP)
   if (visual.length === 0) return { texts: [], ids: [] }
   const texts = renderedLength(visual.map((lesson) => `- ${lesson.text}`)) <= VISUAL_LESSONS_BUDGET_CHARS
     ? visual.map((lesson) => lesson.text)

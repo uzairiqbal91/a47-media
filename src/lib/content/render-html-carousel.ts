@@ -7,7 +7,7 @@ import {
 } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { applyPhotoTreatment, measurePhotoTreatment, takesReferenceTint, type CarouselPhotoTreatment } from '@/lib/content/carousel-photo-treatment'
-import { loadActiveVisualLessons } from '@/lib/learning/lessons'
+import { loadWorkspaceLessons, realPhotosOnlyLessons, visualLessonsFor, type LessonsLoad } from '@/lib/learning/lessons'
 import { carouselPhotoAsk, photoPolicyPlacesPhotos, readFormatIntent, type CarouselPhotoPolicy } from '@/lib/content/format-intent'
 import { withPhotoAskPictureBoxes } from '@/lib/content/carousel-photo-ask-layout'
 import sharp from 'sharp'
@@ -242,6 +242,11 @@ export interface HtmlCarouselContext {
   /** ENG-856 — the operator said "no illustrations": a slide no real photo covered is text-only. */
   noIllustrations?: true
   /**
+   * ENG-981 — `noIllustrations` came from these active workspace lessons (real photos only), not from
+   * the operator's ask. Absent when the operator asked, or no lesson did.
+   */
+  noIllustrationsLessonIds?: string[]
+  /**
    * ENG-917 — on a "no illustrations" deck, the slides no real photo covered that were painted as
    * artwork anyway, and who allowed it (an unattended run, or the operator's choice in chat).
    */
@@ -343,6 +348,8 @@ export interface RenderHtmlCarouselResult {
   /** Per-slide metrics incl. backgroundUrl/fontsUsed — the variant record must carry these for
    *  the Canva export (U4 reads variant.renderMetadata.layout_metrics). */
   layoutMetrics?: CarouselLayoutMetric[]
+  /** ENG-981 — the photo-only lessons this render followed; the variant records them for its replays. */
+  noIllustrationsLessonIds?: string[]
   error?: string
 }
 
@@ -1572,6 +1579,14 @@ async function mapWithConcurrency<T, R>(
   return results
 }
 
+/** ENG-981 — the photo-only lessons a stored render recorded (`render_metadata.no_illustrations_lessons`). */
+function recordedNoIllustrationsLessons(renderMetadata: unknown): string[] {
+  const recorded = renderMetadata && typeof renderMetadata === 'object' && !Array.isArray(renderMetadata)
+    ? (renderMetadata as Record<string, unknown>).no_illustrations_lessons
+    : undefined
+  return Array.isArray(recorded) ? recorded.filter((id): id is string => typeof id === 'string').slice(0, 50) : []
+}
+
 export async function loadHtmlCarouselContext(
   runId: string,
   serviceClient: SupabaseClient,
@@ -1660,10 +1675,20 @@ export async function loadHtmlCarouselContext(
 
   const workspaceId = (run as { client_workspace_id?: string | null } | null)?.client_workspace_id ?? null
   if (expectedWorkspaceId != null && workspaceId !== expectedWorkspaceId) return null
-  // ENG-892 — the workspace's CURRENT visual lessons for the painter, read beside everything else
-  // below: a lesson learned by rejecting this very piece reaches its re-render and regenerated slides.
-  const visualLessonsPromise: Promise<string[]> = workspaceId && options.withClientCorrections
-    ? loadActiveVisualLessons(serviceClient, workspaceId).then((visual) => visual.texts).catch(() => [])
+  // ENG-892 — the workspace's CURRENT lessons, read beside everything else below: a lesson learned by
+  // rejecting this very piece reaches its re-render and regenerated slides. Read only by a caller that
+  // picks new pictures (ENG-981: the photo-only lessons decide that) or paints with a prompt (the
+  // visual lessons are its CLIENT CORRECTIONS); exports and Canva replay a stored render and read none.
+  const lessonsPromise: Promise<LessonsLoad | null> = workspaceId
+    && (options.withClientCorrections || options.assetResolution !== 'stored_only')
+    ? loadWorkspaceLessons(serviceClient, workspaceId).then((loaded) => {
+        // Unread lessons give the painter no corrections and switch no photo-only rule on: logged once.
+        if (!loaded.ok) console.error('[render-html-carousel] lessons could not be read:', { workspaceId, error: loaded.error })
+        return loaded
+      })
+    : Promise.resolve(null)
+  const visualLessonsPromise: Promise<string[]> = options.withClientCorrections
+    ? lessonsPromise.then((loaded) => (loaded?.ok ? visualLessonsFor(loaded.lessons).texts : []))
     : Promise.resolve([])
 
   const carouselCopy = (contentOutput?.carousel_copy ?? {}) as StoredCarouselCopy
@@ -1732,14 +1757,31 @@ export async function loadHtmlCarouselContext(
   // ENG-757 — read through `readFormatIntent`, which clamps the client-writable metadata and keeps
   // the field carousel-only; the graphic path reads its shape the same way.
   const formatIntent = readFormatIntent((run as { metadata?: unknown } | null)?.metadata)
-  const photoPolicy = formatIntent?.photoPolicy
+  // ENG-981 — a workspace lesson demanding real photos only puts the deck on the photo-only rule, as
+  // the operator's own "no illustrations" does: unless the operator asked for illustrations this time
+  // (a chat request supersedes the client's defaults), the photos are tried on every picture slide and
+  // a slide none passed for takes no painted picture. Lessons that cannot be read switch nothing on.
+  // A caller replaying a stored render (exports, Canva) reads no lessons: it takes the lessons that
+  // render recorded, so the replay lays the slides out exactly as they were painted.
+  const replayedRender = options.assetResolution === 'stored_only' ? options.semanticAssignmentSource : undefined
+  const lessonPhotoOnlyIds = formatIntent?.photoPolicy === 'illustrations_only'
+    ? []
+    : options.assetResolution === 'stored_only'
+      ? recordedNoIllustrationsLessons(replayedRender)
+      : await lessonsPromise.then((loaded) => (loaded?.ok ? realPhotosOnlyLessons(loaded.lessons).map((lesson) => lesson.id) : []))
+  const photoPolicy: CarouselPhotoPolicy | undefined = lessonPhotoOnlyIds.length > 0 && !photoPolicyPlacesPhotos(formatIntent?.photoPolicy)
+    ? 'real_photos'
+    : formatIntent?.photoPolicy
   const allowRealPeople = photoPolicy === 'real_photos_with_people'
   // ENG-761 — "illustrations only": no photo is tried (cited, web-found or the operator's), the
   // matcher and the web photo search are skipped, every story slide takes a generated picture.
   const illustrationsOnly = photoPolicy === 'illustrations_only'
   // ENG-856 — "no illustrations" (`readFormatIntent` keeps it only beside a photo-placing policy):
   // photos are tried exactly as before, and a picture slide none covered is text-only, not drawn.
-  const noIllustrations = formatIntent?.noIllustrations === true
+  const noIllustrations = formatIntent?.noIllustrations === true || lessonPhotoOnlyIds.length > 0
+  // ENG-981 — the lessons that switched it on, when the operator did not: on the record, and in what the
+  // chat is told (the operator never said "no illustrations" this time).
+  const noIllustrationsLessonIds = formatIntent?.noIllustrations === true ? [] : lessonPhotoOnlyIds
   // ENG-917 — which of its uncovered slides may be painted as artwork instead (see the option).
   const noPhotoArtwork = noIllustrations ? options.noPhotoArtwork : undefined
   const chosenArtwork = new Set(noPhotoArtwork?.by === 'operator' ? noPhotoArtwork.positions : [])
@@ -2106,6 +2148,8 @@ export async function loadHtmlCarouselContext(
       subjectRequirements,
       subjectEntityClassification,
       ...(photoPolicy ? { photoPolicy } : {}),
+      ...(noIllustrations ? { noIllustrations: true as const } : {}),
+      ...(noIllustrationsLessonIds.length > 0 ? { noIllustrationsLessonIds } : {}),
       sourcePhotos,
       semanticAssignments: persistedManifest.status === 'present' ? persistedManifest.assignments : [],
       input: {
@@ -2713,6 +2757,7 @@ export async function loadHtmlCarouselContext(
     subjectEntityClassification,
     ...(photoPolicy ? { photoPolicy } : {}),
     ...(noIllustrations ? { noIllustrations: true as const } : {}),
+    ...(noIllustrationsLessonIds.length > 0 ? { noIllustrationsLessonIds } : {}),
     ...(noPhotoArtwork && noPhotoArtworkPositions.length > 0 ? { noPhotoArtwork: { by: noPhotoArtwork.by, positions: noPhotoArtworkPositions } } : {}),
     semanticAssignments,
     sourceLineOverBudgetPositions,
@@ -2849,6 +2894,8 @@ async function saveSlideUrls(
     photo_policy: context.photoPolicy ?? null,
     // ENG-856 — and whether they said "no illustrations".
     no_illustrations: context.noIllustrations === true,
+    // ENG-981 — or whether the client's photo-only lessons switched it on, and which.
+    ...(context.noIllustrationsLessonIds?.length ? { no_illustrations_lessons: context.noIllustrationsLessonIds } : {}),
     // ENG-889 — the deck's entity classification the requirements were read with.
     ...(context.subjectEntityClassification ? { entity_classification: context.subjectEntityClassification } : {}),
     subject_requirements: context.subjectRequirements.map((requirement) => ({
@@ -3783,6 +3830,7 @@ export async function renderHtmlCarouselForRun(
     rendered: urls.filter(Boolean).length,
     total: urls.length,
     layoutMetrics: layoutMetrics.filter(Boolean),
+    ...(context.noIllustrationsLessonIds?.length ? { noIllustrationsLessonIds: context.noIllustrationsLessonIds } : {}),
     // POSITION-ALIGNED, gaps included. A slide whose copy is `blocked` never sets `urls[index]`, so
     // compacting here silently renumbered everything after it: `regenerate-slide` returns
     // `imageUrls[slideIndex]` and the panel maps `imageUrls[index]` onto its items, so a 5-slide

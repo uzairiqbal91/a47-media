@@ -9,7 +9,7 @@
  * issues): the chat is told so, and never offers them.
  */
 import { RENDER_CAROUSEL_LEASE_SECONDS } from '@/lib/agent/effects/render-carousel-lease'
-import { NO_REAL_PHOTO_TEXT_ONLY_CODE, slideListLabel } from '@/lib/content/carousel-qa-snapshot'
+import { NO_REAL_PHOTO_TEXT_ONLY_CODE, noIllustrationsFromLessons, slideListLabel } from '@/lib/content/carousel-qa-snapshot'
 
 export const NO_PHOTO_SLIDE_CHOICES = ['artwork', 'text_only'] as const
 export type NoPhotoSlideChoice = (typeof NO_PHOTO_SLIDE_CHOICES)[number]
@@ -165,7 +165,13 @@ export function carouselCopyFingerprint(carouselCopy: unknown): string {
  * it may offer. It must ask; it never picks one for the operator. Slides an earlier answer is still
  * being carried out (or checked) for are named separately: the operator is told, never asked again.
  */
-export function noPhotoSlidesAsk(positions: readonly number[], inFlight?: Pick<NoPhotoClaim, 'slides' | 'state' | 'claimed_at'>, now: number = Date.now()): string | undefined {
+export function noPhotoSlidesAsk(
+  positions: readonly number[],
+  inFlight?: Pick<NoPhotoClaim, 'slides' | 'state' | 'claimed_at'>,
+  now: number = Date.now(),
+  /** ENG-981 — "no illustrations" came from this client's photo-only lessons, not the operator. */
+  byLessons = false,
+): string | undefined {
   const list = slideListLabel(positions)
   const busy = inFlight ? slideListLabel(inFlight.slides) : undefined
   if (!list && !busy) return undefined
@@ -178,7 +184,7 @@ export function noPhotoSlidesAsk(positions: readonly number[], inFlight?: Pick<N
   const them = list.count === 1 ? 'it' : 'them'
   const those = list.count === 1 ? 'that slide' : 'those slides'
   return checking
-    + `The piece is made. No usable real photo passed the checks for ${list.label}, so ${list.count === 1 ? 'it is' : 'they are'} text-only (the operator asked for no illustrations). `
+    + `The piece is made. No usable real photo passed the checks for ${list.label}, so ${list.count === 1 ? 'it is' : 'they are'} text-only (${byLessons ? "this client's lessons from earlier rejections ask for real photos only, so no illustrations; the operator did not ask this time, so say the rule came from those lessons" : 'the operator asked for no illustrations'}). `
     + `In your reply, name ${list.count === 1 ? 'that slide' : 'those slides'} and OFFER two choices for ${those} only: `
     + `(1) paint artwork for ${them} in the style set's own look (this overrides "no illustrations" for ${those} only; the artwork never looks like a photo), `
     + `or (2) keep ${them} text-only. `
@@ -206,7 +212,7 @@ export function noPhotoSlidesResultFields(params: {
   const inFlight = activeNoPhotoClaim(params.renderMetadata, params.now)
   const busy = new Set(inFlight?.slides ?? [])
   const slides = noPhotoTextOnlyPositions(params.renderMetadata).filter((slide) => !decided.has(slide) && !busy.has(slide))
-  const ask = noPhotoSlidesAsk(slides, inFlight, params.now)
+  const ask = noPhotoSlidesAsk(slides, inFlight, params.now, noIllustrationsFromLessons(params.renderMetadata))
   if (!ask) return {}
   return { noPhotoSlides: { variantId: params.variantId, slides, choices: [...NO_PHOTO_SLIDE_CHOICES], ask } }
 }

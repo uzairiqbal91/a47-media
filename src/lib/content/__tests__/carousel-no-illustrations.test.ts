@@ -20,6 +20,12 @@ const mocks = vi.hoisted(() => ({
   matchCarouselImages: vi.fn(),
   discoverPerplexityVisualSources: vi.fn(),
   fetchUsableSourcePhoto: vi.fn(),
+  loadWorkspaceLessons: vi.fn(),
+}))
+// ENG-981 — the workspace's lessons, as the loader reads them.
+vi.mock('@/lib/learning/lessons', async (original) => ({
+  ...(await original<typeof import('@/lib/learning/lessons')>()),
+  loadWorkspaceLessons: mocks.loadWorkspaceLessons,
 }))
 
 vi.mock('@/lib/ai/generate-graphic-image', async (original) => ({
@@ -93,6 +99,7 @@ import {
   NO_REAL_PHOTO_TEXT_ONLY,
 } from '@/lib/content/render-html-carousel'
 import { buildCarouselQaSnapshot } from '@/lib/content/carousel-qa-snapshot'
+import { readLessonRow } from '@/lib/learning/lessons'
 
 const PHOTO = { imageUrl: 'https://news.example/photo.jpg', sourceUrl: 'https://news.example/story', sourceName: 'News' }
 
@@ -100,6 +107,7 @@ const PHOTO = { imageUrl: 'https://news.example/photo.jpg', sourceUrl: 'https://
 function fakeClient(
   formatIntent: Record<string, unknown>,
   story: { bodies?: Array<string | undefined>; summary?: string } = {},
+  workspaceId: string | null = null,
 ): SupabaseClient {
   const rows: Record<string, unknown> = {
     content_outputs: {
@@ -109,7 +117,7 @@ function fakeClient(
       },
     },
     runs: {
-      client_workspace_id: null,
+      client_workspace_id: workspaceId,
       metadata: { format_intent: { modality: 'carousel', description: 'A 4-slide carousel', ...formatIntent } },
       news: { title: 'Merger story', summary: story.summary ?? 'A merger.', sources: [] },
     },
@@ -164,6 +172,7 @@ beforeEach(async () => {
   mocks.discoverPerplexityVisualSources.mockResolvedValue({ provider: 'openrouter', model: 'test', status: 'skipped', requestedImages: 0, candidatePages: [] })
   const photo = await sharp({ create: { width: 40, height: 50, channels: 3, background: '#3366aa' } }).png().toBuffer()
   mocks.fetchUsableSourcePhoto.mockResolvedValue(photo)
+  mocks.loadWorkspaceLessons.mockResolvedValue({ ok: true, lessons: [] })
   const drawn = await sharp({ create: { width: 40, height: 50, channels: 3, background: '#e88220' } }).png().toBuffer()
   mocks.generateGraphicImage.mockResolvedValue({ bytes: drawn, contentType: 'image/png', model: 'gpt-image-2.5-flare', referenceTrace: [], fellBackFrom: [] })
 })
@@ -341,5 +350,111 @@ describe('ENG-856 — the QA summary sentence', () => {
       renderMetadata: { asset_decisions: [{ position: 1, asset_type: 'typographic_fallback', reason_code: 'no_semantic_image_match', reason_codes: [NO_REAL_PHOTO_TEXT_ONLY] }] },
     })
     expect(snapshot.safeSummary).toBe('Rendering carousel slides (1/2).')
+  })
+})
+
+describe('ENG-981 — a workspace lesson demanding real photos only switches the rule on by itself', () => {
+  const lesson = (id: string, text: string) => readLessonRow({ id, rule_text: text, targets: ['visual'], check_spec: { bans: [] } })!.lesson
+  const PHOTO_ONLY = lesson('l-photo', 'All carousel slides must use authentic news photography only; reject any illustrated, vector, or AI-generated image treatments regardless of fallback logic.')
+  const PREFERS_PHOTOS = lesson('l-prefer', 'Prioritize full-bleed photography as the dominant visual element; limit text blocks to captions and minimal overlays.')
+
+  async function contextFor(formatIntent: Record<string, unknown>) {
+    const context = await loadHtmlCarouselContext('run-1', fakeClient(formatIntent, {}, 'ws-1'), 'ws-1', {
+      contentAssetModel: 'gpt-image-2.5-flare',
+    })
+    expect(context).not.toBeNull()
+    return context!
+  }
+
+  it('without the operator saying "no illustrations", the uncovered slides are text-only and nothing is drawn', async () => {
+    mocks.loadWorkspaceLessons.mockResolvedValue({ ok: true, lessons: [PREFERS_PHOTOS, PHOTO_ONLY] })
+    const context = await contextFor({})
+
+    expect(mocks.loadWorkspaceLessons).toHaveBeenCalledWith(expect.anything(), 'ws-1')
+    expect(context.noIllustrations).toBe(true)
+    expect(context.photoPolicy).toBe('real_photos')
+    expect(context.noIllustrationsLessonIds).toEqual(['l-photo'])
+    expect(context.input.slides[0].asset.assetType).toBe('real_photo')
+    for (const slide of context.input.slides.slice(1)) {
+      expect(slide.asset).toMatchObject({ assetType: 'typographic_fallback', reasonCodes: [NO_REAL_PHOTO_TEXT_ONLY] })
+    }
+    expect(mocks.generateGraphicImage).not.toHaveBeenCalled()
+  })
+
+  it('the chat names the slides and says the rule came from the lessons, not the operator', async () => {
+    mocks.loadWorkspaceLessons.mockResolvedValue({ ok: true, lessons: [PHOTO_ONLY] })
+    const context = await contextFor({})
+    const snapshot = buildCarouselQaSnapshot({
+      runId: 'run-1',
+      contentOutputId: 'output-1',
+      phase: 'complete',
+      expectedSlideCount: 4,
+      imageUrls: ['u1', 'u2', 'u3', 'u4'],
+      renderMetadata: {
+        no_illustrations_lessons: context.noIllustrationsLessonIds,
+        asset_decisions: context.input.slides.map((slide) => ({
+          position: slide.position, asset_type: slide.asset.assetType, reason_code: slide.asset.reasonCode, reason_codes: slide.asset.reasonCodes,
+        })),
+      },
+    })
+    expect(snapshot.safeSummary.startsWith(
+      "No suitable real photo for slides 2, 3 and 4, so they are text-only (no illustrations: this client's lessons ask for real photos only).",
+    )).toBe(true)
+  })
+
+  it('a lesson that only prefers photos changes nothing: the uncovered slides take a picture as before', async () => {
+    mocks.loadWorkspaceLessons.mockResolvedValue({ ok: true, lessons: [PREFERS_PHOTOS] })
+    const context = await contextFor({})
+    expect(context.noIllustrations).toBeUndefined()
+    expect(context.photoPolicy).toBeUndefined()
+    expect(context.noIllustrationsLessonIds).toBeUndefined()
+    expect(context.input.slides.some((slide) => slide.asset.reasonCodes?.includes(NO_REAL_PHOTO_TEXT_ONLY))).toBe(false)
+  })
+
+  it('the operator asking for illustrations this time wins over the lessons', async () => {
+    mocks.loadWorkspaceLessons.mockResolvedValue({ ok: true, lessons: [PHOTO_ONLY] })
+    const context = await contextFor({ photoPolicy: 'illustrations_only' })
+    expect(context.noIllustrations).toBeUndefined()
+    expect(context.photoPolicy).toBe('illustrations_only')
+    expect(context.noIllustrationsLessonIds).toBeUndefined()
+  })
+
+  it("the operator's own ask keeps its policy and its wording; the lessons add nothing to the record", async () => {
+    mocks.loadWorkspaceLessons.mockResolvedValue({ ok: true, lessons: [PHOTO_ONLY] })
+    const context = await contextFor({ photoPolicy: 'real_photos_with_people', noIllustrations: true })
+    expect(context.noIllustrations).toBe(true)
+    expect(context.photoPolicy).toBe('real_photos_with_people')
+    expect(context.noIllustrationsLessonIds).toBeUndefined()
+  })
+
+  it('a photos ask without "no illustrations" is kept, and the lesson adds the rule', async () => {
+    mocks.loadWorkspaceLessons.mockResolvedValue({ ok: true, lessons: [PHOTO_ONLY] })
+    const context = await contextFor({ photoPolicy: 'real_photos_with_people' })
+    expect(context.photoPolicy).toBe('real_photos_with_people')
+    expect(context.noIllustrations).toBe(true)
+    expect(context.noIllustrationsLessonIds).toEqual(['l-photo'])
+  })
+
+  it('lessons that cannot be read switch nothing on', async () => {
+    mocks.loadWorkspaceLessons.mockResolvedValue({ ok: false, error: 'read failed' })
+    const context = await contextFor({})
+    expect(context.noIllustrations).toBeUndefined()
+    expect(context.photoPolicy).toBeUndefined()
+  })
+
+  it('a caller replaying a stored render (exports, Canva) reads no lessons: it keeps what that render recorded', async () => {
+    mocks.loadWorkspaceLessons.mockResolvedValue({ ok: true, lessons: [PHOTO_ONLY] })
+    const replay = await loadHtmlCarouselContext('run-1', fakeClient({}, {}, 'ws-1'), 'ws-1', {
+      assetResolution: 'stored_only',
+      semanticAssignmentSource: { no_illustrations_lessons: ['l-photo'], photo_policy: 'real_photos', no_illustrations: true },
+    })
+    expect(mocks.loadWorkspaceLessons).not.toHaveBeenCalled()
+    expect(replay?.noIllustrations).toBe(true)
+    expect(replay?.photoPolicy).toBe('real_photos')
+    expect(replay?.noIllustrationsLessonIds).toEqual(['l-photo'])
+    // A render made before the lesson existed replays as it was painted, without the rule.
+    const older = await loadHtmlCarouselContext('run-1', fakeClient({}, {}, 'ws-1'), 'ws-1', { assetResolution: 'stored_only', semanticAssignmentSource: {} })
+    expect(older?.noIllustrations).toBeUndefined()
+    expect(mocks.loadWorkspaceLessons).not.toHaveBeenCalled()
   })
 })
