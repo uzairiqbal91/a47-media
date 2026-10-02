@@ -1049,7 +1049,17 @@ function smallLabelRule(slide: CarouselRenderSlide): string {
   ].filter(Boolean)
   return `- SMALL LABELS: where STYLE shows an eyebrow, pill, category tag, date chip or other small label, ${supplied.length
     ? `fill it only with ${supplied.join(' or ')} above; leave any other such label out entirely`
-    : 'no copy is supplied for it, so leave that element out entirely'}. Never paint placeholder, template or example text in any label; fill it from the copy or omit it.`
+    : 'no copy is supplied for it, so leave that element out entirely'}. Never paint placeholder, template or example text in any label; fill it from the copy or omit it.${noHeadlineRule(slide)}`
+}
+
+/**
+ * ENG-975 — a slide whose copy has no headline (the operator's own copy, word for word: a paragraph
+ * with no headline line). Staging cee2812e: told only "render only fields that contain text", the
+ * painter filled STYLE's headline box with one of its own ("THE CHOICES LOOK DIFFERENT NOW."), twice.
+ */
+function noHeadlineRule(slide: CarouselRenderSlide): string {
+  if (clean(slide.headline) || !clean(slide.body)) return ''
+  return '\n- NO HEADLINE ON THIS SLIDE: the VISIBLE COPY has no Headline. Where STYLE shows a headline, set the Body there in its place or leave that space empty; never write a headline, title, kicker or summary line of your own.'
 }
 
 /**

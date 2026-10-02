@@ -1046,6 +1046,26 @@ describe('ENG-889 — a small label is filled from the copy or left out, never a
   })
 })
 
+describe('ENG-975 — a slide with no headline gets none of the painter\'s own (staging cee2812e slide 6)', () => {
+  const manifest = { version: 1 as const, slidePosition: 3, entries: [] }
+
+  it('both prompts tell the painter not to write a headline when the copy has only a body', () => {
+    const slide = { ...(baseSlide() as object), headline: '', body: "These aren't extra items on the same to-do list." } as never
+    for (const prompt of [
+      buildCarouselAiRawReferencePrompt({ input: baseInput(), slide, manifest }),
+      buildCarouselAiReferencePrompt({ input: baseInput(), slide, manifest }),
+    ]) {
+      expect(prompt).toContain('- NO HEADLINE ON THIS SLIDE: the VISIBLE COPY has no Headline.')
+      expect(prompt).toContain('never write a headline, title, kicker or summary line of your own.')
+    }
+  })
+
+  it('a slide with a headline is told nothing new', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest })
+    expect(prompt).not.toContain('NO HEADLINE ON THIS SLIDE')
+  })
+})
+
 describe('ENG-891 — the photo desk\'s picture rules take the no-content rule\'s place', () => {
   const style = { version: 1 as const, slidePosition: 3, entries: [{ role: 'style' as const, url: 'https://storage.example/style.png' }] }
 
