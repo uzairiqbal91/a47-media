@@ -1303,7 +1303,7 @@ export function buildCarouselAiRawReferencePrompt(params: {
   copyCorrections?: CarouselPaintedCopyCorrections
   /**
    * ENG-891 — the photo desk's picture rules for this slide (`carousel-photo-window.ts`): the PHOTO
-   * WINDOW block, the redraw rule, or the artwork rule. `picture` takes the place of the no-content
+   * WINDOW block, the photo spot rule, or the artwork rule. `picture` takes the place of the no-content
    * picture rule, `output` of the no-content output rule, `contentAuthority` of the CONTENT line.
    */
   photoRules?: CarouselPhotoPromptRules

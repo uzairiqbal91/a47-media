@@ -388,7 +388,7 @@ export function paintedSlideReviewNote(params: {
   paintedTextMismatch: readonly number[]
   /** ENG-889 — painted as a photograph of a person with no real photo behind it. */
   personWithoutSource?: readonly number[]
-  /** Staging, 29 Sep — meant to be painted artwork (no photo passed the desk, or a redrawing), but it would pass for a photograph. */
+  /** Staging, 29 Sep — meant to be painted artwork (no photo passed the desk), but it would pass for a photograph. */
   artworkReadsAsPhoto?: readonly number[]
   /** Staging, 29 Sep (item 16) — painted with the cover's picture subject again. */
   repeatsCoverSubject?: readonly number[]

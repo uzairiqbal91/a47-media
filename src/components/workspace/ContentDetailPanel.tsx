@@ -3316,7 +3316,7 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   },
   painted_artwork_reads_as_photo: {
     label: 'Artwork that looks like a real photo',
-    detail: 'This slide\'s picture was meant to be painted artwork, not a photo (no real photo passed the photo checks, or a photo was redrawn in the set\'s style), but it came out looking like a real photograph. Retry the slide, or attach a real photo for it, before approving.',
+    detail: 'This slide\'s picture was meant to be painted artwork, not a photo (no real photo passed the photo checks), but it came out looking like a real photograph. Retry the slide, or attach a real photo for it, before approving.',
   },
   generated_figure_redrawn: {
     label: 'Illustration redrawn without people',

@@ -306,3 +306,53 @@ describe('ENG-763 — a watermarked source photo is refused for every slide', ()
     expect(result.gateResults[0]).toMatchObject({ passed: false, reasonCodes: ['source_photo_unsafe'] })
   })
 })
+
+describe('ENG-986 — the matcher reads the place, the contradiction and the people count, and the gate acts on them', () => {
+  const slides = [{ position: 1, headline: 'Johar will host the 2026 ceremony in Mumbai', body: 'Organisers expect 5,000 guests.' }]
+  const candidate = { id: 'johar', imageUrl: 'https://cdn/johar.jpg', sourceUrl: 'https://news/johar' }
+  const generic = { position: 1, kind: 'generic' as const, protectedEntities: [], storyEntities: [], requiresExactEvent: false, reasonCodes: [] }
+  const reply = (row: Record<string, unknown>, slideScore: Record<string, unknown> = {}) => JSON.stringify({
+    candidates: [{
+      candidate_index: 0, visual_summary: 'A man at a table by a window with Big Ben outside', subjects: ['meeting'], entities: [],
+      depicts_identifiable_people: false, text_density: 0.02, editorial_photo: true, crop_suitability: 0.9,
+      slide_scores: [{ slide_position: 1, semantic_relevance: 0.9, entity_match: 0.3, same_event: false, rationale: 'r', ...slideScore }],
+      ...row,
+    }],
+  })
+
+  it('a place mismatch or a contradiction refuses the photo, with its own code on the gate and the score', async () => {
+    for (const [field, code] of [['place_mismatch', 'photo_shows_wrong_place'], ['contradicts_slide', 'photo_contradicts_slide']] as const) {
+      visionMock.mockResolvedValue(reply({}, { [field]: true }))
+      const result = await matchCarouselImages(slides, [candidate], [generic as never])
+      expect(result.assignments).toEqual([])
+      expect(result.gateResults[0]).toMatchObject({ passed: false, reasonCodes: [code] })
+      expect(result.scores[0].reasonCodes).toContain(code)
+    }
+  })
+
+  it('reads the people count (rounded); a reply without the new fields keeps today\'s behaviour', async () => {
+    visionMock.mockResolvedValue(reply({ prominent_people: 2.4 }))
+    const counted = await matchCarouselImages(slides, [candidate], [generic as never])
+    expect(counted.analyses[0].prominentPeople).toBe(2)
+    expect(counted.scores[0]).not.toHaveProperty('placeMismatch')
+    expect(counted.assignments.map((a) => a.candidateId)).toEqual(['johar'])
+
+    visionMock.mockResolvedValue(reply({}))
+    const legacy = await matchCarouselImages(slides, [candidate], [generic as never])
+    expect(legacy.analyses[0]).not.toHaveProperty('prominentPeople')
+    expect(legacy.assignments.map((a) => a.candidateId)).toEqual(['johar'])
+  })
+
+  it('a null or odd value in the new fields never invalidates the reply (review, round 1)', async () => {
+    for (const [row, slideScore] of [
+      [{ prominent_people: null }, { place_mismatch: null, contradicts_slide: null }],
+      [{ prominent_people: -1 }, { place_mismatch: 'no', contradicts_slide: 0 }],
+    ] as const) {
+      visionMock.mockResolvedValue(reply(row, slideScore))
+      const result = await matchCarouselImages(slides, [candidate], [generic as never])
+      expect(result.status).toBe('matched')
+      expect(result.analyses[0]).not.toHaveProperty('prominentPeople')
+      expect(result.assignments.map((a) => a.candidateId)).toEqual(['johar'])
+    }
+  })
+})

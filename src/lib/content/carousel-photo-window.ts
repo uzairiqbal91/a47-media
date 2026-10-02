@@ -406,16 +406,6 @@ export const PHOTO_SPOT_OUTPUT_RULE = '- The PHOTO SPOT is the only picture on t
 export const PHOTO_SPOT_CLOSING_NOTE = 'THE PHOTO SPOT STAYS A PLAIN FLAT PANEL WITH NO TEXT IN IT: whatever treatment the STYLE description above names, paint no photograph or picture there — the real photograph is placed over it afterwards. Keep everything else from STYLE: palette, typography, light and composition.'
 
 /**
- * ENG-891 — the REDRAW rules (code_visual.md §4.4, Andre 29 Sep): the style set has no photo spot
- * (an illustrated or line-art set) or builds its pictures from cut-outs (Aurum), so the approved
- * photo goes to the painter as CONTENT to be redrawn in the set's own medium — never as a
- * photograph, never anyone's likeness. The slide is recorded as a redrawing, credited to its source.
- */
-export const PHOTO_REDRAW_CONTENT_AUTHORITY = '- CONTENT is a real news photograph approved for this slide, to be REDRAWN in STYLE\'s medium: take its scene, place, objects and composition, never its photographic look and never any person\'s likeness. CONTENT wins over any scene or person visible in STYLE.'
-export const PHOTO_REDRAW_RULE = '- REDRAW, DO NOT REPRODUCE: paint the CONTENT photograph\'s scene again in STYLE\'s own medium and treatment (illustration, line art, collage cut-out, flat colour — whatever STYLE uses), at the place and scale STYLE gives its picture. Every person in it becomes a non-identifying figure with no face or likeness; no real logo, product or readable signage. Nothing in it may pass for a photograph.'
-export const PHOTO_REDRAW_OUTPUT_RULE = '- The picture is a redrawing in STYLE\'s medium, never photographic: no identifiable person, face, product or logo.'
-
-/**
  * ENG-891 — no real photo passed the photo desk for this slide: the painter keeps STYLE's picture as
  * ARTWORK (Andre, 29 Sep: "never a blank or text-only slide where the reference has a picture … no
  * real faces, never a fake photo"). Added after the no-content picture rule, which it narrows.
@@ -431,12 +421,6 @@ export const PHOTO_DESK_ARTWORK_RULE = '- PAINTED ARTWORK, NOT A PHOTOGRAPH: no 
  * a photoreal train interior with the rule above in its prompt. The last word on the picture is this.
  */
 export const PHOTO_DESK_ARTWORK_CLOSING_NOTE = 'ANY PICTURE ON THIS SLIDE IS ARTWORK, NOT A PHOTOGRAPH: whatever treatment the STYLE description above names, paint it as illustration or painting — visible brushwork, drawn line or flat colour — that no reader could take for a photograph. Keep everything else from STYLE — palette, typography, light and composition — only the treatment is not photographic.'
-
-/**
- * The same last word on a REDRAW slide (review, round 1): a redrawing carries "nothing in it may pass
- * for a photograph", and the STYLE description after it names the same photographic treatment.
- */
-export const PHOTO_REDRAW_CLOSING_NOTE = 'THIS SLIDE\'S PICTURE IS A REDRAWING, NOT A PHOTOGRAPH: whatever treatment the STYLE description above names, redraw the CONTENT photograph\'s scene as illustration or painting — visible brushwork, drawn line or flat colour — that no reader could take for a photograph. Keep everything else from STYLE — palette, typography, light and composition — only the treatment is not photographic.'
 
 // ───────────────────────────── detection ─────────────────────────────
 

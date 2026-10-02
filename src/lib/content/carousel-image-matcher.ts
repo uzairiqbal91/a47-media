@@ -41,6 +41,13 @@ export interface CarouselImageAnalysis {
   entities: string[]
   /** Whether the frame shows a recognizable individual at all — the subject gate's first question. */
   depictsIdentifiablePeople: boolean
+  /**
+   * ENG-986 — how many people are main subjects of the frame (in focus, clearly visible; not a
+   * background crowd). A named-person slide whose frame shows more of them than the slide names
+   * carries an unnamed person (the fourth woman beside three named presenters). Optional on the
+   * TYPE: stored analyses predate it, and an omitted count skips that check.
+   */
+  prominentPeople?: number
   textDensity: number
   editorialPhoto: boolean
   cropSuitability: number
@@ -71,6 +78,16 @@ export interface CarouselSlideImageScore {
   semanticRelevance: number
   entityMatch: number
   sameEvent: boolean
+  /**
+   * ENG-986 — the frame recognisably shows a different city, country or landmark than the one the
+   * slide is about (Big Ben behind a Mumbai ceremony). Optional on the TYPE: stored scores predate it.
+   */
+  placeMismatch?: boolean
+  /**
+   * ENG-986 — the frame shows what the slide says is NOT so (the poolside on a slide about leaving
+   * the poolside), or the other side of what it celebrates (the losing team on a winner's slide).
+   */
+  contradictsSlide?: boolean
   totalScore: number
   rationale: string
   reasonCodes: string[]
@@ -107,6 +124,10 @@ const responseSchema = z.object({
     // and take every photo down with it. `true` is the fail-closed default — it keeps the identity
     // gate switched ON for a frame we cannot characterize, where `false` would wave it through.
     depicts_identifiable_people: z.boolean().default(true),
+    // ENG-986 — optional, and never fatal: an omitted, null or unreadable count skips the
+    // unnamed-person check (today's behaviour) rather than invalidating the reply and taking the
+    // deck's photos down with it. Rounded when read; a negative is no count.
+    prominent_people: z.number().nullish().catch(undefined),
     text_density: z.number().min(0).max(1),
     editorial_photo: z.boolean(),
     crop_suitability: z.number().min(0).max(1),
@@ -121,6 +142,10 @@ const responseSchema = z.object({
       semantic_relevance: z.number().min(0).max(1),
       entity_match: z.number().min(0).max(1),
       same_event: z.boolean(),
+      // ENG-986 — an omitted, null or unreadable flag is false: an older reply shape keeps today's
+      // behaviour, and one odd value never invalidates the batch.
+      place_mismatch: z.boolean().nullish().catch(false),
+      contradicts_slide: z.boolean().nullish().catch(false),
       rationale: z.string().max(300),
     })),
   })),
@@ -135,9 +160,21 @@ Return ONLY JSON matching the requested schema.
 - depicts_identifiable_people: true when any individual human face or figure in the frame could be
   recognized as a specific person. False for crowds shot from behind, silhouettes, empty scenes,
   buildings, objects, and documents.
+- prominent_people: how many people are MAIN subjects of the frame — in focus, face or figure
+  clearly visible, posed or framed as part of the picture. Do not count a background crowd, a blurred
+  passer-by or an audience. 0 when the frame shows no such person.
 - entities: names you can actually READ or RECOGNIZE in the frame — captions, signage, chyrons, a
   known face. Leave empty rather than guessing a name that merely fits the story.
 - same_event: true only when the image plausibly depicts the exact event described, not merely the topic.
+- place_mismatch: true when the frame RECOGNISABLY shows a different city, country or landmark than
+  the one this slide (or the story the slides tell) is set in — Big Ben or a London street behind a
+  Mumbai event, a Paris skyline on a Dubai story. False when the place cannot be recognised, or is
+  the right one.
+- contradicts_slide: true when the frame shows what this slide says is NOT the case, or puts
+  forward a different side than the one the slide's HEADLINE is about — the poolside on a slide
+  about moving away from the poolside; India's batter celebrating under a headline about West
+  Indies' record. False for a photo that merely fits loosely, or that shows the headline's own
+  subject.
 - crop_suitability: whether the important subject survives a centered 4:5 crop with a lower text panel.
 - editorial_photo: false for logos, screenshots, charts, memes, illustrations, generic UI, or mostly text.
 - text_density: fraction of the image occupied by readable text.
@@ -361,7 +398,7 @@ ${JSON.stringify(attachedCandidates.map((candidate, candidate_index) => ({
 })))}
 
 Return:
-{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"depicts_identifiable_people":false,"text_density":0,"editorial_photo":true,"crop_suitability":0,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"rationale":"..."}]}]}`
+{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"depicts_identifiable_people":false,"prominent_people":0,"text_density":0,"editorial_photo":true,"crop_suitability":0,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"place_mismatch":false,"contradicts_slide":false,"rationale":"..."}]}]}`
 
   try {
     const completion = await callOpenRouterVisionWithFinishReason(
@@ -405,6 +442,7 @@ Return:
         subjects: row.subjects,
         entities: row.entities,
         depictsIdentifiablePeople: row.depicts_identifiable_people,
+        ...(typeof row.prominent_people === 'number' && row.prominent_people >= 0 ? { prominentPeople: Math.round(row.prominent_people) } : {}),
         textDensity: row.text_density,
         editorialPhoto: row.editorial_photo,
         cropSuitability: row.crop_suitability,
@@ -430,6 +468,8 @@ Return:
           semanticRelevance: score.semantic_relevance,
           entityMatch: score.entity_match,
           sameEvent: score.same_event,
+          ...(score.place_mismatch ? { placeMismatch: true } : {}),
+          ...(score.contradicts_slide ? { contradictsSlide: true } : {}),
           totalScore,
           rationale: score.rationale,
         }
@@ -507,9 +547,15 @@ function gateAndAssign(
             entities: analysis.entities,
             subjects: analysis.subjects,
             depictsIdentifiablePeople: analysis.depictsIdentifiablePeople,
+            prominentPeople: analysis.prominentPeople,
           }
         : undefined,
-      score: { entityMatch: score.entityMatch, sameEvent: score.sameEvent },
+      score: {
+        entityMatch: score.entityMatch,
+        sameEvent: score.sameEvent,
+        placeMismatch: score.placeMismatch,
+        contradictsSlide: score.contradictsSlide,
+      },
     })
     gateResults.push(gate)
     if (gate.passed) eligibleScores.push(score)
