@@ -103,6 +103,8 @@ interface ClientOptions {
   claim?: boolean
   /** A compliance jurisdiction configured for the workspace. */
   regulated?: boolean
+  /** The `content_outputs` row a direct read returns (ENG-987's who-approved-it read). */
+  contentOutput?: Record<string, unknown> | null
 }
 
 /**
@@ -129,6 +131,8 @@ function makeClient(options: ClientOptions = {}) {
         return { id: 'post-row-1' }
       case 'compliance_workspace_config':
         return options.regulated ? { jurisdiction: 'UAE' } : null
+      case 'content_outputs':
+        return options.contentOutput ?? null
       default:
         return null
     }
@@ -521,6 +525,67 @@ describe('every gate refuses with its own code', () => {
     if (operator.ok) return
     // The operator still needs the approval every piece needs — only the routine's hold is lifted.
     expect(operator.refusal.code).toBe('approval_gate')
+  })
+
+  describe('invented_numbers (ENG-987)', () => {
+    // The Saqib 45%: the stored pool holds 55% (and an unrelated 45%), the CURRENT copy says 45%.
+    const pool = [
+      { m: 55, b: 55, s: 1, u: '', p: true, w: ['employer', 'introduc', 'officially', 'tool', 'user'] },
+      { m: 45, b: 45, s: 1, u: '', p: true, w: ['busy', 'deliver', 'employee', 'meaningful', 'result'] },
+    ]
+    const heldCopy = {
+      caption: 'Set the rules this week.',
+      slides: [{ content: { headline: '45% of workers use AI their employer never approved.', body: '' } }],
+      number_check: { version: 1, status: 'passed', pool, allowedYears: [2026] },
+    }
+
+    it('the routine holds a piece whose CURRENT copy carries a figure its sources do not hold, even plan-approved', async () => {
+      vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, review_status: 'approved', carousel_copy: heldCopy } as never)
+      const { client, rpcCalls } = makeClient({
+        connection: { postforme_account_id: 'acct-1' },
+        // The plan's stamp: approved, by nobody.
+        contentOutput: { review_status: 'approved', reviewed_by: null },
+      })
+
+      const result = await publishContentOutputHeadless(client as never, input())
+
+      expect(result.ok).toBe(false)
+      if (result.ok) return
+      expect(result.refusal.code).toBe('invented_numbers')
+      expect(result.refusal.reason).toContain('"45%"')
+      expect(result.http).toMatchObject({ status: 409, body: { code: 'invented_numbers' } })
+      expect(rpcCalls).toHaveLength(0)
+    })
+
+    it('a REGULATED client is never held here: its compliance approver decides', async () => {
+      vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, review_status: 'pending_review', carousel_copy: heldCopy } as never)
+      const result = await publishContentOutputHeadless(makeClient({
+        connection: { postforme_account_id: 'acct-1' },
+        regulated: true,
+        contentOutput: { review_status: 'pending_review', reviewed_by: null },
+      }).client as never, input())
+      if (!result.ok) expect(result.refusal.code).not.toBe('invented_numbers')
+    })
+
+    it('a person\'s approval lets the routine publish it; an operator is never held; a clean copy is never held', async () => {
+      vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, review_status: 'approved', carousel_copy: heldCopy } as never)
+      const person = await publishContentOutputHeadless(makeClient({
+        connection: { postforme_account_id: 'acct-1' },
+        contentOutput: { review_status: 'approved', reviewed_by: 'user-reviewer' },
+      }).client as never, input())
+      if (!person.ok) expect(person.refusal.code).not.toBe('invented_numbers')
+
+      const operator = await publishContentOutputHeadless(
+        makeClient({ connection: { postforme_account_id: 'acct-1' } }).client as never,
+        input({ reason: { kind: 'operator' } }),
+      )
+      if (!operator.ok) expect(operator.refusal.code).not.toBe('invented_numbers')
+
+      const cleanCopy = { ...heldCopy, slides: [{ content: { headline: 'Tool choice', body: 'Among AI users, 55% said their most-used tool was officially introduced by their employer.' } }] }
+      vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, review_status: 'approved', carousel_copy: cleanCopy } as never)
+      const clean = await publishContentOutputHeadless(makeClient({ connection: { postforme_account_id: 'acct-1' } }).client as never, input())
+      if (!clean.ok) expect(clean.refusal.code).not.toBe('invented_numbers')
+    })
   })
 
   it('claims_review — a REGULATED client is never held here: its compliance approver decides (ENG-893)', async () => {

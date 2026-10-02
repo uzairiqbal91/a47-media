@@ -84,6 +84,7 @@ import {
 import { readConfirmedSourceMinimum } from '@/lib/brand/guideline-source-minimum'
 import { buildProtectedTopicPrompt } from '@/lib/content/topic-adherence'
 import { operatorBriefPromptBlock, readOperatorBrief } from '@/lib/content/operator-brief'
+import { enforceSourceNumbers, operatorNumberTexts } from '@/lib/content/source-numbers'
 import {
   carouselSourceNames,
   carouselTopicTexts,
@@ -3493,6 +3494,32 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // record is written after the insert (`persistLessonCheck`) and never blocks it. Its model calls run
   // inside the carousel seam's clock (and never more than 30 s): with too little left they are
   // skipped, the record says `unchecked`, and the copy is still saved.
+  // ENG-987 — every figure on a slide or in the caption must be in the stored sources or the
+  // operator's own words: one targeted rewrite, else the piece is held (`carousel_copy.number_check`,
+  // `pending_review`). Before the lesson check, whose rewrite may never add a figure back.
+  if (insertPayload.carousel_copy && run.client_workspace_id) {
+    const operatorWords = readOperatorBrief(run.metadata)
+    const numbers = await enforceSourceNumbers({
+      carouselCopy: insertPayload.carousel_copy as Record<string, unknown>,
+      pool: {
+        sources: provenanceSources,
+        operatorTexts: operatorNumberTexts({
+          brief: operatorWords.brief,
+          context: operatorWords.context,
+          operatorCopy: operatorCopyFor(news, intent),
+          supportingResearch: ownCopyArticle?.supportingResearch,
+        }),
+      },
+      ...(carouselSeamDeadlineAt === undefined ? {} : { deadlineAt: carouselSeamDeadlineAt }),
+    })
+    if (numbers) {
+      insertPayload.carousel_copy = numbers.carouselCopy
+      nonCanonicalGeneratedPayload = numbers.carouselCopy
+      if (contentData?.carousel_copy) contentData = { ...contentData, carousel_copy: numbers.carouselCopy }
+      if (numbers.record.status === 'held') insertPayload.review_status = 'pending_review'
+    }
+  }
+
   let lessonCheckRecord: LessonCheckRecord | null = null
   if (insertPayload.carousel_copy && run.client_workspace_id) {
     const enforced = await enforceLessonsOnCarouselCopy({

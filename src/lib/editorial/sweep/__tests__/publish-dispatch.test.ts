@@ -233,6 +233,8 @@ describe('publish dispatch at the slot time (ENG-534)', () => {
     // Mutation that kills this: adding a `default:` to `actionForRefusal`. A new code would then
     // fall into "failed" — telling a client their piece is dead when it may only be waiting.
     expect(actionForRefusal('already_in_flight')).toEqual({ kind: 'observe' })
+    // ENG-987 — a figure its sources do not hold waits for a person under its own reason.
+    expect(actionForRefusal('invented_numbers')).toEqual({ kind: 'held', reason: HELD_REASONS.inventedNumbers })
     expect(actionForRefusal('provider_error', 'unknown')).toEqual({ kind: 'observe' })
     expect(actionForRefusal('connection_ambiguous')).toMatchObject({
       kind: 'held',

@@ -34,3 +34,21 @@ describe('the lesson check sits at the shared carousel funnel', () => {
     expect(record).toBeGreaterThan(insert)
   })
 })
+
+describe('ENG-987 — the source-number check sits at the same funnel', () => {
+  it('runs before the lesson check (whose rewrite may never add a figure back) and before the Sources gate', () => {
+    const numbers = pipeline.indexOf('await enforceSourceNumbers(')
+    const lessons = pipeline.indexOf('await enforceLessonsOnCarouselCopy(')
+    const gate = pipeline.indexOf('if (hasUntrustedSourcesMarker(nonCanonicalGeneratedPayload))')
+    expect(numbers).toBeGreaterThan(-1)
+    expect(lessons).toBeGreaterThan(numbers)
+    expect(gate).toBeGreaterThan(numbers)
+  })
+
+  it('checks against the SAME sources the piece stores, and holds a piece it could not clear', () => {
+    const block = pipeline.slice(pipeline.indexOf('await enforceSourceNumbers('), pipeline.indexOf('await enforceLessonsOnCarouselCopy('))
+    expect(block).toContain('sources: provenanceSources')
+    expect(block).toContain("insertPayload.review_status = 'pending_review'")
+    expect(pipeline).toContain('insertPayload.sources = provenanceSources')
+  })
+})

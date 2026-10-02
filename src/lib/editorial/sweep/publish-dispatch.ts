@@ -94,6 +94,9 @@ export function actionForRefusal(code: PublishRefusalCode, submitted?: 'unknown'
     case 'claims_review':
       // ENG-893 — the client's own copy with a claim no source supports; a person approves it first.
       return { kind: 'held', reason: HELD_REASONS.ownCopyClaimsNeedReview }
+    case 'invented_numbers':
+      // ENG-987 — a figure the piece's sources do not hold. Not broken — waiting for a person.
+      return { kind: 'held', reason: HELD_REASONS.inventedNumbers }
     case 'pictures_pending':
       // ENG-859 — an article's pictures were still being made at the slot. Not broken — waiting.
       // The routine makes carousels and single cards today, which never carry pending article
@@ -194,7 +197,11 @@ async function dispatchOne(
     contentOutputId: item.content_output_id,
   })
   if (checksHold) {
-    return holdItem(ctx, entry, HELD_REASONS.checksNeedReview, ['made'], { blockers: checksHold })
+    // ENG-987 — a figure the sources do not hold is named as its own reason; the full list rides along.
+    const reason = checksHold.some((blocker) => blocker.check === 'invented_numbers')
+      ? HELD_REASONS.inventedNumbers
+      : HELD_REASONS.checksNeedReview
+    return holdItem(ctx, entry, reason, ['made'], { blockers: checksHold })
   }
 
   const claimed = await transitionItemExecution(ctx.service, {

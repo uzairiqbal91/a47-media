@@ -4,6 +4,7 @@ import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { carouselQaHasHardBlocker, readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapshot'
 import { isRefusingGuidelineVerdict } from '@/lib/content/guideline-verdict'
 import { recordEvent } from '@/lib/editorial/plan-store'
+import { INVENTED_NUMBERS_HOLD, inventedNumbersSentence, numberCheckHold } from '@/lib/content/source-numbers'
 import { activeLessonFindings, lessonCheckBlocksAutoApproval } from '@/lib/learning/lesson-check'
 import { isMissingLessonColumnError, loadActiveLessonIds } from '@/lib/learning/lessons'
 import type { DailyPlanItemRow, DailyPlanRow, EditorialRoutineRow } from '@/types/database'
@@ -82,7 +83,7 @@ export type ApprovalOutcome =
 
 /** One failed check that stops an unattended approval (ENG-892). */
 export interface AutoApprovalBlocker {
-  check: 'lesson_check' | 'guideline' | 'carousel_qa'
+  check: 'lesson_check' | 'guideline' | 'carousel_qa' | typeof INVENTED_NUMBERS_HOLD
   detail: string
 }
 
@@ -127,6 +128,11 @@ export function autoApprovalBlockers(
   }
   if (typeof row.guideline_verdict === 'string' && isRefusingGuidelineVerdict(row.guideline_verdict)) {
     blockers.push({ check: 'guideline', detail: "It broke one of this publication's standing rules." })
+  }
+  // ENG-987 — a figure on the CURRENT copy that its sources (or the operator's words) do not hold.
+  const invented = numberCheckHold(row.carousel_copy)
+  if (invented && invented.length > 0) {
+    blockers.push({ check: INVENTED_NUMBERS_HOLD, detail: inventedNumbersSentence(invented) })
   }
   // A render still in progress is not a failed one (its counts are short by construction).
   const qa = readCarouselQaFromCarouselCopy(row.carousel_copy)

@@ -423,6 +423,11 @@ export const HELD_REASONS = {
    * failed QA), so the plan did not approve it. Not broken — waiting for a person to look.
    */
   checksNeedReview: 'checks_need_review',
+  /**
+   * ENG-987. A figure on a slide or in the caption is not in the piece's sources (or the operator's
+   * own words), and the one automatic rewrite did not remove it. Never published unattended.
+   */
+  inventedNumbers: 'invented_numbers',
 } as const
 export type HeldReason = (typeof HELD_REASONS)[keyof typeof HELD_REASONS]
 

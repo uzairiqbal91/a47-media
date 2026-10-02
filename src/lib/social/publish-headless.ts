@@ -112,6 +112,7 @@ import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesRefusal } from '@/lib/con
 import { checkClaims } from '@/lib/content/claim-check'
 import { resolveArticleBody } from '@/lib/content/article-body'
 import { GRAPHIC_SPEC_NAME } from '@/lib/content/format-intent'
+import { inventedNumbersSentence, numberCheckHold } from '@/lib/content/source-numbers'
 
 export const PLATFORM_NAMES: Record<string, string> = {
   youtube: 'YouTube',
@@ -160,6 +161,11 @@ export type PublishRefusalCode =
    * supports is flagged and no person has approved it. Not broken — waiting.
    */
   | 'claims_review'
+  /**
+   * ENG-987 — an unattended routine publish of a piece with a figure its sources (or the operator's
+   * words) do not hold, and no person has approved it. Not broken — waiting.
+   */
+  | 'invented_numbers'
   /** ENG-859 — an article whose cover / in-body pictures are still being made. Not broken — waiting. */
   | 'pictures_pending'
   | 'not_postable'
@@ -462,6 +468,32 @@ export async function preparePublish(
       status: 409,
       body: { error: message, code: 'claims_review' },
     })
+  }
+
+  // ─── ENG-987 — a figure the sources do not hold ───
+  // Read on the CURRENT copy (a render-time rewrite can add one after the plan's approval stamp), and
+  // held for a person unless a person approved this piece: the plan's stamp writes `reviewed_by =
+  // NULL`, a person's approval names them. A rejected piece meets the approval gate below as refused.
+  // A REGULATED client is not held here, for the reason ENG-893's hold above gives: its compliance
+  // approver decides, and `review_status` never becomes `approved` there.
+  if (input.reason.kind === 'daily_routine' && !['published', 'rejected'].includes(output.review_status ?? '')) {
+    const invented = numberCheckHold(output.carousel_copy)
+    if (invented && invented.length > 0 && !(gatedWorkspaceId && await isRegulatedWorkspace(service, gatedWorkspaceId))) {
+      const { data: reviewed } = await service
+        .from('content_outputs')
+        .select('review_status, reviewed_by')
+        .eq('id', contentOutputId)
+        .maybeSingle()
+      const personApproved = (reviewed as { review_status?: string | null } | null)?.review_status === 'approved'
+        && Boolean((reviewed as { reviewed_by?: string | null } | null)?.reviewed_by)
+      if (!personApproved) {
+        const message = `${inventedNumbersSentence(invented)} Check the numbers and approve it before it publishes.`
+        return refuse('invented_numbers', 'approval', message, {
+          status: 409,
+          body: { error: message, code: 'invented_numbers' },
+        })
+      }
+    }
   }
 
   // ─── The editorial approval gate ───

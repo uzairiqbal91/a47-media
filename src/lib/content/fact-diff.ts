@@ -441,8 +441,27 @@ interface NumberMention extends NormalizedNumber {
   surface: string
 }
 
-function mentionsIn(prose: string): NumberMention[] {
-  const mentions: NumberMention[] = []
+/**
+ * ENG-987 — a mention with the parts a source-number check needs to compare a ROUNDED figure: the
+ * number as written (`1.5` in `1.5bn`), its scale (`1e9`), how many decimals it was written with,
+ * and whether it carried a marker (percent, currency, scale) that makes it a statistic rather than
+ * a count.
+ */
+export interface FigureMention extends NumberMention {
+  /** The written number before scale and sign: `1.5` for `-1.5bn`, `3` for `three million`. */
+  base: number
+  /** `1` unless a scale word or abbreviation followed the number. */
+  scale: number
+  /** Digits written after the decimal point; `0` for a whole number or a word form. */
+  decimals: number
+  percent: boolean
+  kind: 'digit' | 'word' | 'quarter'
+}
+
+const PERCENT_SURFACE_RE = new RegExp(`(?:${PERCENT_ALT})(?![A-Za-z])`, 'i')
+
+function mentionsIn(prose: string): FigureMention[] {
+  const mentions: FigureMention[] = []
 
   DIGIT_NUMBER_RE.lastIndex = 0
   let m: RegExpExecArray | null
@@ -463,6 +482,11 @@ function mentionsIn(prose: string): NumberMention[] {
       // Both minus spellings are negative — see DIGIT_NUMBER_RE's sign note (ENG-250/KTD16).
       magnitude: (sign === '-' || sign === '−' ? -1 : 1) * base * scale,
       unit: currencyCode(prefix) || currencyCode(currencyWord),
+      base,
+      scale,
+      decimals: digits.includes('.') ? digits.length - digits.indexOf('.') - 1 : 0,
+      percent: PERCENT_SURFACE_RE.test(surface),
+      kind: 'digit',
     })
   }
 
@@ -471,19 +495,35 @@ function mentionsIn(prose: string): NumberMention[] {
     const [surface, words, scaleWord, currencyWord] = m
     const base = wordFormValue(words)
     if (base === null) continue
+    const scale = scaleWord ? SCALE_WORDS[scaleWord.toLowerCase()] : 1
     mentions.push({
       surface: surface.trim(),
-      magnitude: base * (scaleWord ? SCALE_WORDS[scaleWord.toLowerCase()] : 1),
+      magnitude: base * scale,
       unit: currencyCode(currencyWord),
+      base,
+      scale,
+      decimals: 0,
+      percent: PERCENT_SURFACE_RE.test(surface),
+      kind: 'word',
     })
   }
 
   QUARTER_RE.lastIndex = 0
   while ((m = QUARTER_RE.exec(prose)) !== null) {
-    mentions.push({ surface: m[0], magnitude: Number(m[1]), unit: '' })
+    mentions.push({
+      surface: m[0], magnitude: Number(m[1]), unit: '', base: Number(m[1]), scale: 1, decimals: 0, percent: false, kind: 'quarter',
+    })
   }
 
   return mentions
+}
+
+/**
+ * ENG-987 — every figure a reader would see in `text`, with the same normalisation the diff uses
+ * (markdown structure and URLs removed first). Pure; never throws.
+ */
+export function figureMentions(text: string): FigureMention[] {
+  return mentionsIn(extractProse(text))
 }
 
 /**
