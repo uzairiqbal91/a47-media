@@ -405,6 +405,68 @@ function toolActivityForStep(step: WorkflowAgentStep): ToolActivityIdentity[] {
   return [...merged.values()]
 }
 
+/**
+ * ENG-924 — a step that wrote the reply and called only `complete_task` IS the turn's reply.
+ *
+ * The model often writes its whole answer and calls `complete_task` in the same step. That tool's
+ * result tells it nothing new, so the next model call only says the answer again: every doubled
+ * chat reply on production on 1–2 Oct (12 of 12) had this shape. The loop stops on such a step.
+ * A step that called another tool beside it has not seen that tool's result yet, and a
+ * `complete_task` with no text still owes its reply, so both keep going.
+ *
+ * "Only" must count the calls the SDK threw out for bad input, and a step result never shows them
+ * (`buildStepResult` drops `invalid` calls). So the step's own view is not enough: each
+ * `complete_task` call must also be in `soleCompletionCallIds`, which `observeSoleCompletions`
+ * fills from the full assistant message the tool is handed. Otherwise a refused call beside
+ * `complete_task` would end the turn before the model could read the refusal.
+ */
+export function stepRepliedAndCompleted(
+  step: WorkflowAgentStep | undefined,
+  soleCompletionCallIds: ReadonlySet<string>,
+): boolean {
+  if (!step?.text?.trim()) return false
+  const activity = toolActivityForStep(step)
+  return activity.length > 0 && activity.every((entry) =>
+    entry.toolName === 'complete_task' && soleCompletionCallIds.has(entry.toolCallId))
+}
+
+function completionWasTheOnlyCall(options: unknown): string | null {
+  const { toolCallId, messages } = (options ?? {}) as { toolCallId?: unknown; messages?: unknown }
+  if (typeof toolCallId !== 'string' || !Array.isArray(messages)) return null
+  const reply = [...messages].reverse().find((message) => (message as { role?: unknown })?.role === 'assistant') as
+    { content?: unknown } | undefined
+  const calls = (Array.isArray(reply?.content) ? reply.content : [])
+    .filter((part) => (part as { type?: unknown })?.type === 'tool-call') as Array<{ toolCallId?: unknown; toolName?: unknown }>
+  return calls.some((call) => call.toolCallId === toolCallId)
+    && calls.every((call) => call.toolName === 'complete_task')
+    ? toolCallId
+    : null
+}
+
+/**
+ * ENG-924 — note each `complete_task` call that was the only tool call of its step, valid or not.
+ * Runs in the workflow context like `observeToolResults`, on the messages the SDK hands the tool,
+ * so replay records the same ids.
+ */
+export function observeSoleCompletions<T extends Record<string, { execute: (...args: any[]) => Promise<unknown> }>>(
+  tools: T,
+  soleCompletionCallIds: Set<string>,
+): T {
+  const completion = tools.complete_task
+  if (!completion) return tools
+  return {
+    ...tools,
+    complete_task: {
+      ...completion,
+      execute: async (...args: any[]) => {
+        const sole = completionWasTheOnlyCall(args[1])
+        if (sole) soleCompletionCallIds.add(sole)
+        return await completion.execute(...args)
+      },
+    },
+  }
+}
+
 function isGenerationTool(name: string | undefined): name is GenerationToolName {
   return (GENERATION_TOOL_NAMES as readonly string[]).includes(name ?? '')
 }
@@ -734,6 +796,7 @@ async function runWorkflowAgentStream(
         (value): value is string => typeof value === 'string',
       )
     : []
+  const soleCompletionCallIds = new Set<string>()
   const agent = new WorkflowAgent({
     id: 'a47-agent-turn',
     model: createOpenRouterWorkflowModel(turnModel.modelId, {
@@ -748,7 +811,7 @@ async function runWorkflowAgentStream(
       ...(turnModel.reasoning ? { reasoning: turnModel.reasoning } : {}),
     }),
     instructions: loaded.systemPrompt,
-    tools: (preview ? createPreviewWorkflowToolAdapters(loaded.task) : observeToolResults(createWorkflowToolAdapters({
+    tools: (preview ? createPreviewWorkflowToolAdapters(loaded.task) : observeToolResults(observeSoleCompletions(createWorkflowToolAdapters({
       task: {
         id: loaded.task.id,
         workspaceId: loaded.task.workspaceId,
@@ -764,16 +827,16 @@ async function runWorkflowAgentStream(
       waitForSubmittedEffect: loaded.waitForSubmittedEffect,
       requestApproval: loaded.requestApproval,
       askOperator: loaded.askOperator,
-    }), loaded.finishLine)) as any,
+    }), soleCompletionCallIds), loaded.finishLine)) as any,
     stopWhen: preview
       ? ({ steps }) => previewStepBudget(steps).stop
-      : loaded.finishLine || loaded.stopTurn
-        ? [
-            isStepCount(policy.stepLimit),
-            ...(loaded.finishLine ? [() => loaded.finishLine?.reached() === true] : []),
-            ...(loaded.stopTurn ? [() => loaded.stopTurn?.() === true] : []),
-          ]
-        : isStepCount(policy.stepLimit),
+      : [
+          isStepCount(policy.stepLimit),
+          // Synchronous on purpose: the loop tests conditions with `.some()`, so a Promise is truthy.
+          ({ steps }: { steps: WorkflowAgentStep[] }) => stepRepliedAndCompleted(steps.at(-1), soleCompletionCallIds),
+          ...(loaded.finishLine ? [() => loaded.finishLine?.reached() === true] : []),
+          ...(loaded.stopTurn ? [() => loaded.stopTurn?.() === true] : []),
+        ],
     ...(preview ? {
       prepareStep: ({ steps }: { steps: WorkflowAgentStep[] }) => {
         const budget = previewStepBudget(steps)
@@ -1227,6 +1290,12 @@ async function persistWorkflowStep(input: {
   // exactly like a turn that ran no generation tool — the one confusion the record is built to
   // prevent. The type is what stops a second call site from being wired without it.
   generationActivity: ReturnType<typeof createGenerationActivityAccumulator>
+  /**
+   * ENG-924 — this step crossed an unattended turn's finish line, so its text is the model's
+   * narration from BEFORE the draft existed ("Now I'll generate the carousel…"). The fixed closing
+   * summary is the reply; saving both read as the answer said twice. Chips and telemetry still land.
+   */
+  closesUnattendedTurn?: boolean
 }): Promise<number> {
   const activity = toolActivityForStep(input.step)
   // Before the early return below, and before the reply is classified: a step with no text still
@@ -1334,7 +1403,7 @@ async function persistWorkflowStep(input: {
       activity,
     })
 
-    if (!input.step.text.trim()) return 0
+    if (!input.step.text.trim() || input.closesUnattendedTurn) return 0
     await persistAssistantText({
       runtime: input.runtime,
       task: input.task,
@@ -1962,6 +2031,9 @@ export async function runProductionAgent(input: {
           task: loaded.task,
           step,
           generationActivity,
+          // The finish line observes tool results before this callback runs, so it reads true on
+          // exactly the step whose pipeline result ended the turn — and on replay, the same step.
+          closesUnattendedTurn: finishLine?.reached() === true,
         })
       },
       waitForSubmittedEffect: async (effect) => {

@@ -721,7 +721,9 @@ export function createAgentToolRegistry(
         + 'One answer per carousel is carried out at a time: a call made while an earlier artwork change is still running (or still being checked) is refused with a message saying so; tell the operator, and try again once it has finished. '
         + 'The operator sending their own photos for those slides, or a new search for real photos, is NOT available: never offer or promise either.',
       inputSchema: z.object({
-        content_output_id: id('The carousel content output ID (generate_full_pipeline\'s contentOutputId)'),
+        // ENG-924 — a uuid, checked before the call runs. A free string let the model send
+        // "CAROUSEL_FORMAT", which failed as a database error inside the effect and left it claimed.
+        content_output_id: workflowUuid('The carousel content output ID: generate_full_pipeline\'s contentOutputId, or the id list_content_feed shows. Never a format name.'),
         // ENG-917 (staging) — optional: the model lost the id between turns and sent the nil UUID.
         variant_id: workflowUuid('The render the answer is for: pass noPhotoSlides.variantId when you have it. Only if it is no longer in context, leave it out and the piece\'s selected render is used. Never invent one.').optional(),
         slides: z.array(z.number().int().min(1).max(20)).min(1).max(20).describe(

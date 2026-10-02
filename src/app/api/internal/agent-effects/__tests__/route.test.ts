@@ -571,7 +571,7 @@ describe('executeAgentEffectCommand', () => {
       toolName: 'resolve_no_photo_slides',
       toolVersion: 1,
       operationKey: 'resolve',
-      args: { content_output_id: 'output-1', variant_id: '00000000-0000-4000-8000-000000000001', slides: [2], choice },
+      args: { content_output_id: '00000000-0000-4000-8000-0000000000c0', variant_id: '00000000-0000-4000-8000-000000000001', slides: [2], choice },
     })
     await expect(executeAgentEffectCommand(command('artwork'), current.dependencies)).rejects.toMatchObject({ code: 'LEDGER_UNAVAILABLE' })
     expect(claim).toHaveBeenLastCalledWith(expect.objectContaining({ toolName: 'resolve_no_photo_slides', leaseSeconds: RENDER_CAROUSEL_LEASE_SECONDS }))

@@ -240,7 +240,7 @@ const MINIMAL_ARGS: Partial<Record<AgentToolName, Record<string, unknown>>> = {
     instruction: 'Make the headline larger', selection: { type: 'point', x: 10, y: 10 },
   },
   decompose_carousel_image: { content_output_id: 'output-1', variant_id: UUID, slide_number: 1 },
-  resolve_no_photo_slides: { content_output_id: 'output-1', variant_id: UUID, slides: [2], choice: 'artwork' },
+  resolve_no_photo_slides: { content_output_id: UUID, variant_id: UUID, slides: [2], choice: 'artwork' },
   get_carousel_layer_decompositions: { content_output_id: 'output-1', variant_id: UUID, slide_number: 1 },
   get_workspace_status: {},
   get_writer_inputs: {},

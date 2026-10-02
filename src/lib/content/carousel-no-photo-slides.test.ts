@@ -92,9 +92,11 @@ describe('ENG-917 — the chat is told which slides had no usable real photo, an
     const tool = getAgentToolRegistration('resolve_no_photo_slides')!
     expect(tool.executionClass).toBe('external_effect')
     expect(tool.retry).toBe('proven_pre_submit_only')
-    expect(tool.inputSchema.safeParse({ content_output_id: 'o', variant_id: '00000000-0000-4000-8000-000000000001', slides: [2], choice: 'artwork' }).success).toBe(true)
-    expect(tool.inputSchema.safeParse({ content_output_id: 'o', variant_id: '00000000-0000-4000-8000-000000000001', slides: [2], choice: 'photos' }).success).toBe(false)
-    expect(tool.inputSchema.safeParse({ content_output_id: 'o', variant_id: '00000000-0000-4000-8000-000000000001', slides: [2], choice: 'search_again' }).success).toBe(false)
+    expect(tool.inputSchema.safeParse({ content_output_id: '00000000-0000-4000-8000-0000000000c0', variant_id: '00000000-0000-4000-8000-000000000001', slides: [2], choice: 'artwork' }).success).toBe(true)
+    expect(tool.inputSchema.safeParse({ content_output_id: '00000000-0000-4000-8000-0000000000c0', variant_id: '00000000-0000-4000-8000-000000000001', slides: [2], choice: 'photos' }).success).toBe(false)
+    expect(tool.inputSchema.safeParse({ content_output_id: '00000000-0000-4000-8000-0000000000c0', variant_id: '00000000-0000-4000-8000-000000000001', slides: [2], choice: 'search_again' }).success).toBe(false)
+    // ENG-924 — a format name where the id belongs is refused before the call runs (staging, 30 Sep).
+    expect(tool.inputSchema.safeParse({ content_output_id: 'CAROUSEL_FORMAT', slides: [2], choice: 'artwork' }).success).toBe(false)
     expect(tool.description).toContain('never choose for them')
     expect(tool.description).toContain('NOT available: never offer or promise either')
   })

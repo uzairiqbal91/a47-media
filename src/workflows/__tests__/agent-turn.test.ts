@@ -39,6 +39,8 @@ import {
   createProductionAgentRuntime,
   observeToolResults,
   runProductionAgent,
+  observeSoleCompletions,
+  stepRepliedAndCompleted,
   type WorkflowAgentStep,
   type ProductionAgentRuntime,
 } from '../agent-turn'
@@ -2024,6 +2026,100 @@ describe('ENG-848 unattended finish line', () => {
     await runProductionAgent({ taskId, runtime: deps })
     const input = (deps.runAgentStream as ReturnType<typeof vi.fn>).mock.calls[0][0] as { finishLine?: unknown }
     expect(input.finishLine).toBeUndefined()
+  })
+  it('ENG-924 — drops the narration of the step that made the draft; the summary is the one reply', async () => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => automationTask()),
+      runAgentStream: vi.fn(async (input) => {
+        await input.onStepEnd?.(step({ stepNumber: 0, text: 'I will research the story first.', finishReason: 'tool-calls' }))
+        input.finishLine?.observe('generate_full_pipeline', pipelineResult)
+        await input.onStepEnd?.(step({
+          stepNumber: 1,
+          text: 'Now I\'ll generate the carousel from this research.',
+          finishReason: 'tool-calls',
+          toolCalls: [{ type: 'tool-call', toolCallId: 'gen-1', toolName: 'generate_full_pipeline' }] as never,
+        }))
+        return {
+          messages: [{ role: 'user' as const, content: 'Write the story' }],
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const rows = (deps.upsertMessage as ReturnType<typeof vi.fn>).mock.calls
+      .map(([row]) => row as { role: string; messageType?: string; content: string })
+      .filter((row) => row.role === 'agent' && row.messageType !== 'tool_call')
+      .map((row) => row.content)
+    expect(rows).toEqual([
+      'I will research the story first.',
+      'Done. I made one Carousel 10 draft about “Fed holds rates” and saved it for review. Nothing was published.',
+    ])
+    // The chip for the pipeline call still lands.
+    expect((deps.upsertMessage as ReturnType<typeof vi.fn>).mock.calls
+      .some(([row]) => (row as { toolCallId?: string }).toolCallId === 'gen-1')).toBe(true)
+  })
+})
+
+/**
+ * ENG-924 — the chat said its answer twice: the model wrote the reply AND called complete_task in one
+ * step, then wrote the reply again after the tool's empty result (12 of 12 doubled chat replies on
+ * production, 1–2 Oct). That step is the reply now: the loop stops on it.
+ */
+describe('ENG-924 the answer is said once', () => {
+  const completeCall = (id = 'complete-1') => ({ type: 'tool-call', toolCallId: id, toolName: 'complete_task' })
+  const sole = new Set(['complete-1'])
+
+  it('treats a step with text and only complete_task as the reply', () => {
+    expect(stepRepliedAndCompleted(step({
+      text: 'The carousel is in the feed for review.',
+      finishReason: 'tool-calls',
+      toolCalls: [completeCall()] as never,
+    }), sole)).toBe(true)
+  })
+
+  it('keeps going when the step has no text, another tool beside it, or no tool at all', () => {
+    expect(stepRepliedAndCompleted(step({ text: '  ', finishReason: 'tool-calls', toolCalls: [completeCall()] as never }), sole)).toBe(false)
+    expect(stepRepliedAndCompleted(step({
+      text: 'Generating now, then I am done.',
+      finishReason: 'tool-calls',
+      toolCalls: [
+        { type: 'tool-call', toolCallId: 'gen-1', toolName: 'generate_full_pipeline' },
+        completeCall(),
+      ] as never,
+    }), new Set(['complete-1', 'gen-1']))).toBe(false)
+    expect(stepRepliedAndCompleted(step({ text: 'Here it is.', finishReason: 'stop' }), sole)).toBe(false)
+    expect(stepRepliedAndCompleted(undefined, sole)).toBe(false)
+  })
+
+  it('keeps going when a call the SDK refused for bad input sat beside complete_task', async () => {
+    // The step result never lists the refused call (buildStepResult drops `invalid` calls), so the
+    // step alone looks like a clean finish. The assistant message the tool is handed still has it.
+    const ids = new Set<string>()
+    const execute = vi.fn(async (..._args: unknown[]) => ({ success: true, completed: true }))
+    const tools = observeSoleCompletions({ complete_task: { execute } }, ids)
+    const assistant = (calls: unknown[]) => [
+      { role: 'user', content: 'Paint slide 2' },
+      { role: 'assistant', content: [{ type: 'text', text: 'Applied artwork to slide 2.' }, ...calls] },
+    ]
+
+    await tools.complete_task.execute({ summary: 'done' }, {
+      toolCallId: 'complete-1',
+      messages: assistant([
+        { type: 'tool-call', toolCallId: 'bad-1', toolName: 'resolve_no_photo_slides', input: { content_output_id: 'CAROUSEL_FORMAT' } },
+        completeCall(),
+      ]),
+    })
+    const replied = step({ text: 'Applied artwork to slide 2.', finishReason: 'tool-calls', toolCalls: [completeCall()] as never })
+    expect(stepRepliedAndCompleted(replied, ids)).toBe(false)
+
+    await tools.complete_task.execute({ summary: 'done' }, { toolCallId: 'complete-2', messages: assistant([completeCall('complete-2')]) })
+    expect(stepRepliedAndCompleted(
+      step({ text: 'Applied artwork to slide 2.', finishReason: 'tool-calls', toolCalls: [completeCall('complete-2')] as never }),
+      ids,
+    )).toBe(true)
+    expect(execute).toHaveBeenCalledTimes(2)
   })
 })
 
