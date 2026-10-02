@@ -1700,11 +1700,11 @@ function CarouselDetail({
       <CarouselQaDetails qa={qa} slides={slides} retryingSlide={retryingSlide} onRetrySlide={retrySlide} />
       {/* Desktop only: on a phone the per-slide edit controls sit on the attempt card under
           "Re-render and Canva export". */}
-      <details className="group hidden overflow-hidden rounded-xl border border-black/10 bg-background shadow-sm lg:block">
+      <details className="group/edit hidden overflow-hidden rounded-xl border border-black/10 bg-background shadow-sm lg:block">
         <summary className="flex cursor-pointer select-none list-none items-center gap-1.5 px-4 py-3 text-[12px] font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
           <Pencil aria-hidden className="h-3.5 w-3.5" />
           <span>Edit slides one by one</span>
-          <ChevronDown aria-hidden className="ml-auto h-3.5 w-3.5 transition-transform group-open:rotate-180" />
+          <ChevronDown aria-hidden className="ml-auto h-3.5 w-3.5 transition-transform group-open/edit:rotate-180" />
         </summary>
         <div className="mx-auto max-w-[520px] space-y-6 border-t border-black/5 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1827,13 +1827,13 @@ function CarouselDetail({
       {/* ENG-1009 — the render strip and the Canva tools, collapsed. Opens by itself when the
           render failed, because Render is then the next thing to press. */}
       <details
-        className="group overflow-hidden rounded-xl border border-black/10 bg-background shadow-sm"
+        className="group/tools overflow-hidden rounded-xl border border-black/10 bg-background shadow-sm"
         open={toolsOpenOnArrival || undefined}
       >
         <summary className="flex cursor-pointer select-none list-none items-center gap-1.5 px-4 py-3 text-[12px] font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
           <Layers3 aria-hidden className="h-3.5 w-3.5" />
           <span>Re-render and Canva export</span>
-          <ChevronDown aria-hidden className="ml-auto h-3.5 w-3.5 transition-transform group-open:rotate-180" />
+          <ChevronDown aria-hidden className="ml-auto h-3.5 w-3.5 transition-transform group-open/tools:rotate-180" />
         </summary>
         <div className="space-y-4 border-t border-black/5 p-4">
         <div className="overflow-hidden rounded-xl border border-black/10 bg-background shadow-sm">
@@ -3684,7 +3684,7 @@ function CarouselQaDetails({
             {qa.status === 'needs_review' && (
               <p className="mt-1 text-[11px] text-muted-foreground">
                 Inspect each flagged slide below. Retry it if the copy or image is unsuitable; if it looks correct,
-                return to the feed and approve the content there.
+                approve it here.
               </p>
             )}
             <p className="mt-1 text-[11px] text-muted-foreground">
