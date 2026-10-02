@@ -92,6 +92,7 @@ import {
   buildCarouselQaSnapshot,
   NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE,
   NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE,
+  NO_ILLUSTRATIONS_TEXT_CARD_CODE,
   NO_REAL_PHOTO_TEXT_ONLY_CODE,
   type NoPhotoArtworkBy,
   summarizeCarouselQa,
@@ -2211,6 +2212,8 @@ export async function loadHtmlCarouselContext(
         asset: {
           assetType: 'typographic_fallback' as const,
           reasonCode: 'layout_has_no_picture' as const,
+          // ENG-981 — except under "no illustrations": the painter paints no picture on it at all.
+          ...(textOnlyFor(slide.position) ? { reasonCodes: [NO_ILLUSTRATIONS_TEXT_CARD_CODE] } : {}),
           // ENG-889 — the painter now keeps STYLE's picture on a slide with no story picture; on a
           // slide that names a confirmed person it must keep it WITHOUT a figure (its ban keys on
           // `figureBan`).

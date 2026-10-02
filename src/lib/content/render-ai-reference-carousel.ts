@@ -110,6 +110,7 @@ import {
   NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE,
   NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE,
   NO_REAL_PHOTO_TEXT_ONLY_CODE,
+  paintsNoPictureByRequest,
   noRealPhotoArtworkNote,
   noRealPhotoTextOnlyNote,
   paintedSlideReviewNote,
@@ -1363,7 +1364,8 @@ export async function renderAiReferenceCarouselForRun(params: {
       }
       return pending
     }
-    const textOnlyByRequest = (slide: CarouselRenderSlide) => slide.asset?.reasonCodes?.includes(NO_REAL_PHOTO_TEXT_ONLY_CODE) === true
+    // ENG-981 — a layout text card on a "no illustrations" deck paints no picture either.
+    const textOnlyByRequest = (slide: CarouselRenderSlide) => paintsNoPictureByRequest(slide.asset?.reasonCodes)
     const carriesRealPhoto = (slide: CarouselRenderSlide, manifest: CarouselReferenceManifest) =>
       slideCarriesStoryPicture(manifest) && slide.asset?.assetType === 'real_photo'
     manifests.forEach((manifest, index) => {

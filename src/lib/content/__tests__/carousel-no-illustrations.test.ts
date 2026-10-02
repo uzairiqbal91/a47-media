@@ -98,7 +98,7 @@ import {
   loadHtmlCarouselContext,
   NO_REAL_PHOTO_TEXT_ONLY,
 } from '@/lib/content/render-html-carousel'
-import { buildCarouselQaSnapshot } from '@/lib/content/carousel-qa-snapshot'
+import { buildCarouselQaSnapshot, NO_ILLUSTRATIONS_TEXT_CARD_CODE } from '@/lib/content/carousel-qa-snapshot'
 import { readLessonRow } from '@/lib/learning/lessons'
 
 const PHOTO = { imageUrl: 'https://news.example/photo.jpg', sourceUrl: 'https://news.example/story', sourceName: 'News' }
@@ -277,17 +277,48 @@ describe('ENG-856 — "real photos, no illustrations" makes an uncovered slide t
     expect(snapshot.slides[0].reasonCodes).not.toContain(NO_REAL_PHOTO_TEXT_ONLY)
   })
 
-  it('a text card by layout stays exactly that, and a lone uncovered cover is named alone', async () => {
+  it('a text card by layout stays a text card (and paints no picture), and a lone uncovered cover is named alone', async () => {
     profile = DEFAULT_CAROUSEL_STYLE_PROFILE
     try {
       mocks.matchCarouselImages.mockResolvedValue({ ...MATCH, scores: [], gateResults: [] })
       const context = await assetsFor({ photoPolicy: 'real_photos', noIllustrations: true })
       const [cover, ...rest] = context.input.slides
       expect(cover.asset).toMatchObject({ assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match', reasonCodes: [NO_REAL_PHOTO_TEXT_ONLY] })
+      // ENG-981 (staging proof, variant b8732887 slide 3) — the painter carried STYLE's photo onto a
+      // text card as photoreal painted art. On a "no illustrations" deck a text card paints none, and
+      // it is not one of the slides the chat asks about (no photo was searched for it).
       for (const slide of rest) {
-        expect(slide.asset).toEqual({ assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' })
+        expect(slide.asset).toEqual({ assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture', reasonCodes: [NO_ILLUSTRATIONS_TEXT_CARD_CODE] })
+        expect(slide.asset.reasonCodes).not.toContain(NO_REAL_PHOTO_TEXT_ONLY)
       }
       expect(mocks.generateGraphicImage).not.toHaveBeenCalled()
+    } finally {
+      profile = PICTURE_PROFILE
+    }
+  })
+
+  it('an unattended "no illustrations" run leaves a text card as before (ENG-917: artwork, no operator to ask)', async () => {
+    profile = DEFAULT_CAROUSEL_STYLE_PROFILE
+    try {
+      const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos', noIllustrations: true }), undefined, {
+        contentAssetModel: 'gpt-image-2.5-flare',
+        noPhotoArtwork: { by: 'unattended' },
+      })
+      for (const slide of context!.input.slides.slice(1)) {
+        expect(slide.asset).toEqual({ assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' })
+      }
+    } finally {
+      profile = PICTURE_PROFILE
+    }
+  })
+
+  it('without "no illustrations" a text card is left exactly as before (ENG-889 keeps STYLE\'s picture)', async () => {
+    profile = DEFAULT_CAROUSEL_STYLE_PROFILE
+    try {
+      const context = await assetsFor({ photoPolicy: 'real_photos' })
+      for (const slide of context.input.slides.slice(1)) {
+        expect(slide.asset).toEqual({ assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' })
+      }
     } finally {
       profile = PICTURE_PROFILE
     }

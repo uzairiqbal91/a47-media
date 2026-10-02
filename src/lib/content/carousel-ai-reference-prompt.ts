@@ -5,7 +5,7 @@ import type {
   CarouselRenderSlide,
 } from '@/lib/content/carousel-render-contract'
 import { isNamedPersonSlideAsset } from '@/lib/content/carousel-render-contract'
-import { NO_REAL_PHOTO_TEXT_ONLY_CODE } from '@/lib/content/carousel-qa-snapshot'
+import { paintsNoPictureByRequest } from '@/lib/content/carousel-qa-snapshot'
 import { slideShowsBrandMark, type CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
 import type { GraphicWordCheck } from '@/lib/content/graphic-word-check'
 import { describeLogoPlacement, logoPlacementBox, type LogoPlacement } from '@/lib/brand/logo-placement'
@@ -634,10 +634,11 @@ function namedPersonSlide(slide: CarouselRenderSlide): boolean {
  * without this line the no-content rule below asks it for "abstract, landscape or environmental
  * imagery", which is an AI picture on the very slide the operator ruled one out of.
  */
-export const NO_ILLUSTRATIONS_TEXT_ONLY_RULE = '- TEXT-ONLY SLIDE — HARD CONSTRAINT: the operator asked for no illustrations and no real photograph passed the checks for this slide. Paint NO picture of any kind: no photograph, illustration, drawing, scene, landscape, object, icon art or figure, and none carried over from STYLE or LAYOUT. Where the reference has a picture, use a plain brand-colour field instead. The slide is typography, flat colour fields and simple shapes only.'
+export const NO_ILLUSTRATIONS_TEXT_ONLY_RULE = '- TEXT-ONLY SLIDE — HARD CONSTRAINT: this deck is real photos only (no illustrations) and this slide has no real photograph. Paint NO picture of any kind: no photograph, illustration, drawing, scene, landscape, object, icon art or figure, and none carried over from STYLE or LAYOUT. Where the reference has a picture, use a plain brand-colour field instead. The slide is typography, flat colour fields and simple shapes only.'
 
 function textOnlyByRequest(slide: CarouselRenderSlide): boolean {
-  return slide.asset?.reasonCodes?.includes(NO_REAL_PHOTO_TEXT_ONLY_CODE) === true
+  // ENG-981 — a layout text card on such a deck too: STYLE's picture is never carried onto it.
+  return paintsNoPictureByRequest(slide.asset?.reasonCodes)
 }
 
 /**

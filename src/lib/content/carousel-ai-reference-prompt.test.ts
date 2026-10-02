@@ -232,6 +232,20 @@ describe('AI-reference carousel prompt', () => {
       expect(ordinary).toContain('NO CONTENT REFERENCE IS AVAILABLE')
       expect(ordinary).not.toContain('TEXT-ONLY SLIDE')
     })
+
+    it('ENG-981: a layout text card on a "no illustrations" deck is told to paint no picture, not to keep STYLE\'s', () => {
+      const textCard = slideWith({ assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture', reasonCodes: ['no_illustrations_text_card'] })
+      const manifest = styleOnly as unknown as CarouselReferenceManifest
+      const raw = buildCarouselAiRawReferencePrompt({ input, manifest, slide: textCard })
+      expect(raw).toContain(NO_ILLUSTRATIONS_TEXT_ONLY_RULE)
+      expect(raw).not.toContain("KEEP STYLE'S PICTURE")
+      expect(raw).toContain('This is a TEXT-ONLY slide')
+      expect(buildCarouselAiReferencePrompt({ input, manifest, slide: textCard })).toContain(NO_ILLUSTRATIONS_TEXT_ONLY_RULE)
+      // The same text card on any other deck keeps STYLE's picture, as ENG-889 asks.
+      const ordinary = buildCarouselAiRawReferencePrompt({ input, manifest, slide: slideWith({ assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' }) })
+      expect(ordinary).toContain("KEEP STYLE'S PICTURE")
+      expect(ordinary).not.toContain('TEXT-ONLY SLIDE')
+    })
   })
 
   it('uses the shared fitted copy and forbids absent fields from being invented', () => {

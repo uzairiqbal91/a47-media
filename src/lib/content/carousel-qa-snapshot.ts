@@ -314,6 +314,18 @@ function safeAreaSnapshot(
 export const NO_REAL_PHOTO_TEXT_ONLY_CODE = 'no_real_photo_text_only'
 
 /**
+ * ENG-981 — a slide whose LAYOUT holds no picture, on a "no illustrations" deck (the operator's ask or
+ * the client's photo-only lessons). No photo was searched for it, so the chat is not asked about it,
+ * but the painter must not carry STYLE's picture onto it as artwork either: it is typography only.
+ */
+export const NO_ILLUSTRATIONS_TEXT_CARD_CODE = 'no_illustrations_text_card'
+
+/** A slide the painter must paint with no picture at all: text-only by the "no illustrations" rule. */
+export function paintsNoPictureByRequest(reasonCodes: readonly string[] | undefined): boolean {
+  return Boolean(reasonCodes?.some((code) => code === NO_REAL_PHOTO_TEXT_ONLY_CODE || code === NO_ILLUSTRATIONS_TEXT_CARD_CODE))
+}
+
+/**
  * ENG-856 — the chat's sentence naming the text-only slides, or undefined when there are none. It
  * rides `safeSummary`, the field both pipeline producers hand the model as the render's result.
  */
