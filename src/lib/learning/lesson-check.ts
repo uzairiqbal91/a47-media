@@ -22,6 +22,9 @@
  *   5. The result is recorded on `content_outputs.lesson_check` and shown to the reviewer. After a
  *      render stores its final copy, the bans are checked again on that copy and the record re-pinned
  *      to it (`refreshLessonCheckAfterRender`), with the workspace's CURRENT lessons.
+ *   6. ENG-1010 — and the lessons about the PICTURES are read on the rendered slides
+ *      (`visual-lesson-check.ts`): photo-only lessons from the render's own slide records, every other
+ *      visual lesson by one vision call over the deck.
  *
  * A piece still broken after both rewrites is HELD, never shipped (ENG-989): it saves as
  * `pending_review`, the morning plan does not approve it, the routine's publish sweep holds it as
@@ -38,6 +41,7 @@ import { carouselWordCount, isCompleteCarouselProse } from '@/lib/content/carous
 import { isExactCopyDeck } from '@/lib/content/carousel-copy-meaning'
 import { isMissingLessonColumnError, learningCompletion, lessonRemainder, loadWorkspaceLessons, readModelJsonObject, readRunLessonRefs } from './lessons'
 import type { LessonBan, LessonBanPattern, WorkspaceLesson } from './types'
+import { checkVisualLessons, loadRenderedDeck, prunedVisualCheck, type VisualCheckRecord, type VisualFindings, type VisualViolation } from './visual-lesson-check'
 
 /** At most this many lessons go to the judge in one call; the rest are counted, never hidden. */
 const JUDGE_CAP = 25
@@ -58,8 +62,9 @@ export interface LessonCheckViolation {
   /** The words that broke it, verified to occur in the text that was judged. */
   quote: string | null
   /** A deterministic ban the check could not apply (the operator's own words, a flagged claim, a
-   *  painted slide) — as opposed to a lesson the judge read as broken. */
-  kind?: 'ban' | 'judged'
+   *  painted slide) — as opposed to a lesson the judge read as broken. ENG-1010 — `visual`: a lesson
+   *  about the pictures, broken on the rendered slides; `quote` then says what is seen where. */
+  kind?: 'ban' | 'judged' | 'visual'
 }
 
 export type LessonCheckStatus = 'passed' | 'repaired' | 'flagged' | 'unchecked'
@@ -100,6 +105,8 @@ export interface LessonCheckRecord {
    *  that left a lesson broken (`not_fixed`) or was not rechecked on every lesson (`not_rechecked`)
    *  is not kept. */
   targetedRewrite?: { lessonIds: string[]; outcome: 'applied' | 'not_fixed' | 'not_rechecked' | RewriteFailure }
+  /** ENG-1010 — what the post-render check read on the rendered slides (see `visual-lesson-check.ts`). */
+  visualCheck?: VisualCheckRecord
 }
 
 /** Why a rewrite was not applied; the piece keeps the copy it had. */
@@ -803,11 +810,18 @@ export function lessonCheckHold(
   const broken = status === 'flagged' && (activeLessonIds === null || (Array.isArray(violations) && violations.some((violation) =>
     typeof (violation as { lessonId?: unknown })?.lessonId === 'string' && activeLessonIds.has((violation as { lessonId: string }).lessonId))))
   let unchecked: string | null = null
-  if (uncheckedLessonIdsOf(record).some(isActive)) {
+  const visual = visualCheckOf(record)
+  if (copyUncheckedLessonIdsOf(record).some(isActive)) {
     unchecked = typeof failureReason === 'string' && UNANSWERED_REASONS.has(failureReason) ? failureReason : 'lesson_check_incomplete'
+  } else if (visual.uncheckedLessonIds.some(isActive)) {
+    unchecked = visual.failureReason ?? 'lesson_check_incomplete'
   } else if (writerMissedLessonsIn(record) && anyActive) {
     unchecked = 'lessons_unavailable_when_written'
-  } else if (status === 'unchecked' && failureReason !== 'lesson_check_incomplete' && failureReason !== 'lessons_unavailable_when_written') {
+  } else if ((status === 'unchecked' || WHOLE_CHECK_REASONS.has(String(failureReason)))
+    && failureReason !== 'lesson_check_incomplete' && failureReason !== 'lessons_unavailable_when_written'
+    && !VISUAL_REASONS.has(String(failureReason))) {
+    // ENG-1010 — a whole-check copy reason holds whatever the status: a picture lesson flagged since
+    // (then undone) never vouches for copy lessons nobody checked.
     const judged = Array.isArray(judgedLessonIds) && (failureReason === 'lesson_check_failed' || failureReason === 'lesson_check_no_time')
       ? judgedLessonIds.filter((id): id is string => typeof id === 'string')
       : null
@@ -822,9 +836,29 @@ export function lessonCheckBlocksAutoApproval(record: unknown, activeLessonIds: 
   return hold.broken || hold.unchecked !== null
 }
 
+/** ENG-1010 — the visual reasons are governed by the visual check's own lesson ids, never by "any lesson". */
+const VISUAL_REASONS = new Set(['visual_check_failed', 'visual_check_no_time'])
+/** Reasons a whole copy check was never made: they hold while any lesson is active (`lessonCheckHold`). */
+const WHOLE_CHECK_REASONS = new Set(['lessons_unavailable', 'lessons_unchecked'])
+
+function idsIn(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : []
+}
+
+function copyUncheckedLessonIdsOf(record: unknown): string[] {
+  return idsIn((record as { uncheckedLessonIds?: unknown } | null)?.uncheckedLessonIds)
+}
+
+function visualCheckOf(record: unknown): { uncheckedLessonIds: string[]; failureReason: string | null } {
+  const visual = (record as { visualCheck?: unknown } | null)?.visualCheck
+  if (!visual || typeof visual !== 'object') return { uncheckedLessonIds: [], failureReason: null }
+  const { uncheckedLessonIds, failureReason } = visual as { uncheckedLessonIds?: unknown; failureReason?: unknown }
+  return { uncheckedLessonIds: idsIn(uncheckedLessonIds), failureReason: typeof failureReason === 'string' ? failureReason : null }
+}
+
+/** Every lesson left unanswered: by the copy judge, or by the vision judge on the rendered slides. */
 function uncheckedLessonIdsOf(record: unknown): string[] {
-  const ids = (record as { uncheckedLessonIds?: unknown } | null)?.uncheckedLessonIds
-  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : []
+  return [...new Set([...copyUncheckedLessonIdsOf(record), ...visualCheckOf(record).uncheckedLessonIds])]
 }
 
 /** The writer never saw the lessons — the flag, or a record written before the flag existed. */
@@ -1088,11 +1122,24 @@ export async function persistLessonCheck(
  *   - a judged violation that cannot be re-verified is kept, and then the record is NOT re-pinned to
  *     the new copy: it keeps describing the copy it judged, so the panel says "read it once more"
  *     rather than vouching for text nobody re-judged.
+ * ENG-1010 — and, in a workspace with lessons about the pictures, those are read on the rendered deck
+ * (`checkVisualLessons`): a slide with no real photo under a photo-only lesson, or a visual lesson the
+ * vision judge sees broken, flags the piece like any broken lesson.
  * A lesson still broken moves a draft to `pending_review` (ENG-989). Best-effort; never throws.
  */
 export async function refreshLessonCheckAfterRender(
   client: SupabaseClient,
-  params: { contentOutputId: string; workspaceId: string },
+  params: {
+    contentOutputId: string
+    workspaceId: string
+    /** The caller's deadline (epoch ms): the vision judge is not started too close to it. */
+    deadlineAt?: number
+    /**
+     * False when the caller re-rendered without a render variant (the legacy regenerate-slide route):
+     * the selected variant is not what it painted, so the previous picture reading is kept as it is.
+     */
+    readDeck?: boolean
+  },
 ): Promise<void> {
   try {
     const { data, error } = await client
@@ -1107,7 +1154,25 @@ export async function refreshLessonCheckAfterRender(
     const previous = (data as { lesson_check?: unknown }).lesson_check as LessonCheckRecord | null | undefined
     const loaded = await loadWorkspaceLessons(client, params.workspaceId)
     if (!loaded.ok) return
-    const next = refreshedLessonCheck(previous ?? null, copy as CarouselCopy, loaded.lessons, new Date().toISOString())
+    const now = new Date().toISOString()
+    let visual: VisualFindings | undefined
+    if (params.readDeck !== false && loaded.lessons.some((lesson) => lesson.targets.includes('visual'))) {
+      const deck = await loadRenderedDeck(client, params.contentOutputId)
+      visual = deck
+        ? await checkVisualLessons({
+            deck,
+            lessons: loaded.lessons,
+            previous: {
+              record: previous?.visualCheck ?? null,
+              violations: (previous?.violations ?? []).filter((violation): violation is VisualViolation =>
+                violation.kind === 'visual' && typeof violation.quote === 'string'),
+            },
+            now,
+            ...(params.deadlineAt !== undefined ? { deadlineAt: params.deadlineAt } : {}),
+          })
+        : undefined
+    }
+    const next = refreshedLessonCheck(previous ?? null, copy as CarouselCopy, loaded.lessons, now, visual)
     if (!next) return
     await persistLessonCheck(client, params.contentOutputId, next)
     // ENG-989 — a lesson broken on the stored copy is never left a draft nobody is asked about. Only a
@@ -1125,36 +1190,49 @@ export async function refreshLessonCheckAfterRender(
   }
 }
 
-/** The record after a render or an undo; null when there is nothing to record. Pure. */
+/**
+ * The record after a render or an undo; null when there is nothing to record. Pure. ENG-1010 —
+ * `visual` is what was just read on the rendered slides and replaces the previous reading; without it
+ * (an undo, or no deck to read) the previous visual violations of lessons still active are kept.
+ */
 export function refreshedLessonCheck(
   previous: LessonCheckRecord | null,
   copy: CarouselCopy,
   lessons: WorkspaceLesson[],
   now: string,
+  visual?: VisualFindings,
 ): LessonCheckRecord | null {
   const active = new Set(lessons.map((lesson) => lesson.id))
   const found = findBanViolations(copy, lessons)
-  if (!previous && found.length === 0) return null
+  if (!previous && found.length === 0 && !visual) return null
 
   const text = allCopyText(copy)
   const carried = (previous?.violations ?? []).filter((violation) =>
     violation.kind !== 'ban'
+    && violation.kind !== 'visual'
     && active.has(violation.lessonId)
     && !(violation.quote && !text.includes(violation.quote)))
   const unverified = carried.some((violation) => !violation.quote)
-  const violations = [...found, ...carried]
+  const seenBefore: LessonCheckViolation[] = visual ? visual.violations : (previous?.violations ?? []).filter((violation) => violation.kind === 'visual')
+  const seen = seenBefore.filter((violation) => active.has(violation.lessonId))
+  const visualCheck = visual?.record ?? (previous?.visualCheck ? prunedVisualCheck(previous.visualCheck, active) : undefined)
+  const violations = [...found, ...carried, ...seen]
   // What still holds is read by THE hold rule (`lessonCheckHold`) on the previous record, with the
   // violations recomputed here — so the verdict never differs before and after a refresh.
   const unanswered = (previous?.uncheckedLessonIds ?? []).filter((id) => active.has(id))
   const writerMissed = previous ? writerMissedLessonsIn(previous) : false
-  const uncheckedReason = previous ? lessonCheckHold({ ...previous, violations: [] }, active).unchecked : null
+  const copyReason = typeof previous?.failureReason === 'string' && !VISUAL_REASONS.has(previous.failureReason) ? previous.failureReason : null
+  const uncheckedReason = lessonCheckHold({ ...(previous ?? {}), ...(visualCheck ? { visualCheck } : {}), violations: [] }, active).unchecked
   const status: LessonCheckStatus = violations.length > 0
     ? 'flagged'
     : uncheckedReason
       ? 'unchecked'
       : previous && (previous.bans.some((ban) => ban.removed > 0) || previous.rewritten) ? 'repaired' : 'passed'
   // The reason is recomputed, never carried stale: the one that explains the status now.
-  const failureReason = status === 'flagged' ? previous?.failureReason ?? null : uncheckedReason
+  // A whole-check copy reason is kept whatever the status (a visual reason lives on `visualCheck`).
+  const failureReason = copyReason && WHOLE_CHECK_REASONS.has(copyReason)
+    ? copyReason
+    : status === 'flagged' ? copyReason ?? uncheckedReason : uncheckedReason
   return {
     version: 1,
     status,
@@ -1174,6 +1252,7 @@ export function refreshedLessonCheck(
     copyFingerprint: unverified && previous ? previous.copyFingerprint : lessonCopyFingerprint(copy),
     renderCheckedAt: now,
     renderLessonIds: lessons.map((lesson) => lesson.id),
+    ...(visualCheck ? { visualCheck } : {}),
   }
 }
 
@@ -1254,7 +1333,8 @@ export function describeLessonCheck(
   const lifted = activeLessonIds !== null && !lessonCheckBlocksAutoApproval(record, activeLessonIds)
   return {
     status: lifted && (status === 'flagged' || status === 'unchecked') ? 'passed' : status,
-    violations: violations.map((v) => ({ lesson: v.lesson, quote: describesCopy && typeof v.quote === 'string' ? v.quote : null })),
+    // ENG-1010 — what a visual violation names is on the slides, not in the copy: an edit never stales it.
+    violations: violations.map((v) => ({ lesson: v.lesson, quote: (describesCopy || v.kind === 'visual') && typeof v.quote === 'string' ? v.quote : null })),
     uncheckedCount: lifted ? 0 : uncheckedCount,
     describesCopy,
     failureReason: typeof raw.failureReason === 'string' ? raw.failureReason : null,

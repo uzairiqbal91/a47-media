@@ -328,6 +328,8 @@ describe('ENG-453 — "redo slide 2": only that slide is repainted', () => {
     expect(tables.content_outputs[0].carousel_copy).toEqual(storedCopy())
     expect(mocks.select).toHaveBeenCalledWith('select_content_render_variant', { p_variant_id: NEW_VARIANT })
     expect(mocks.enforceLessons).not.toHaveBeenCalled()
+    // ENG-1010 — the redone slide may now carry its photo, or have lost it: the picture lessons are read again.
+    expect(mocks.refreshLessons).toHaveBeenCalledWith(client, { contentOutputId: PIECE, workspaceId: WORKSPACE })
     expect(outcome).toMatchObject({ status: 'rendered', slideCount: 3 })
     expect(outcome.note).toContain('Redid slide 2')
   })

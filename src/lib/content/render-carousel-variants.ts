@@ -282,8 +282,13 @@ export async function renderCarouselVariantsForRun(params: {
   }
 
   // ENG-892 — re-check the client's current lesson bans on the copy the render stored, and re-pin the
-  // lesson record to it (a copy-fit edit is not "edited after this check"). Never throws.
-  await refreshLessonCheckAfterRender(params.client, { contentOutputId: output.id, workspaceId: output.workspaceId })
+  // lesson record to it (a copy-fit edit is not "edited after this check"). ENG-1010 — and read the
+  // client's lessons about the pictures on the slides just rendered. Never throws.
+  await refreshLessonCheckAfterRender(params.client, {
+    contentOutputId: output.id,
+    workspaceId: output.workspaceId,
+    ...(params.deadlineAt !== undefined ? { deadlineAt: params.deadlineAt } : {}),
+  })
 
   const primary = method === 'ai_reference' ? ai : html?.result
   const variants = await listCarouselRenderVariants(params.client, output.id)

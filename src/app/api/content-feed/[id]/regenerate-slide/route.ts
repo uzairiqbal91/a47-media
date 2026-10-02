@@ -62,8 +62,9 @@ export async function POST(
     co.client_workspace_id as string,
     { deadlineAt },
   )
-  // ENG-892 — re-check the client's current lesson bans on the copy this render stored.
-  await refreshLessonCheckAfterRender(service, { contentOutputId: co.id as string, workspaceId: co.client_workspace_id as string })
+  // ENG-892 — re-check the client's current lesson bans on the copy this render stored. ENG-1010 — this
+  // render writes no variant, so the selected variant's picture reading is kept, not re-read.
+  await refreshLessonCheckAfterRender(service, { contentOutputId: co.id as string, workspaceId: co.client_workspace_id as string, readDeck: false })
   if (result.qa && result.qaSnapshot) {
     await recordCarouselRenderEvent({
       client: service,

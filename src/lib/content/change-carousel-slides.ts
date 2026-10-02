@@ -462,19 +462,24 @@ async function paintAndApply(
   } catch (error) {
     console.warn('[change-carousel-slides] compliance edit hook failed after the selection:', error instanceof Error ? error.message : error)
   }
-  if (target.added && saved) {
+  if (target.added && saved && target.added.lessonCheck) {
     // ENG-989 — the new slides' lesson record joins the piece's; the refresh holds a broken one for review.
-    if (target.added.lessonCheck) {
-      const previous = (piece?.lesson_check && typeof piece.lesson_check === 'object' ? piece.lesson_check : null) as LessonCheckRecord | null
-      await persistLessonCheck(client, target.contentOutputId, mergedAddedSlidesLessonCheck(
-        previous,
-        target.added.lessonCheck,
-        { insertAfter: target.added.insertAfter, count: target.positions.length },
-        saved,
-      ))
-    }
-    await refreshLessonCheckAfterRender(client, { contentOutputId: target.contentOutputId, workspaceId: target.workspaceId })
+    const previous = (piece?.lesson_check && typeof piece.lesson_check === 'object' ? piece.lesson_check : null) as LessonCheckRecord | null
+    await persistLessonCheck(client, target.contentOutputId, mergedAddedSlidesLessonCheck(
+      previous,
+      target.added.lessonCheck,
+      { insertAfter: target.added.insertAfter, count: target.positions.length },
+      saved,
+    ))
   }
+  // ENG-1010 — every change repaints slides, so the lessons about the pictures are read on the deck now
+  // selected (a redone slide may now carry its photo, or have lost it).
+  await refreshLessonCheckAfterRender(client, {
+    contentOutputId: target.contentOutputId,
+    workspaceId: target.workspaceId,
+    // Its own writes after the selection keep the apply reserve clear.
+    ...(input.deadlineAt === undefined ? {} : { deadlineAt: input.deadlineAt - APPLY_RESERVE_MS }),
+  })
   const one = target.positions.length === 1
   // Review round 1 — a painted slide that came out text-only (no real photo passed on a "no
   // illustrations" deck) is named, with the way to paint artwork for it.
