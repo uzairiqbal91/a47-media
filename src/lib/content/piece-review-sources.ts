@@ -138,6 +138,11 @@ const REFUSAL_TEXT: Record<GateRefusalCode | PhotoDeskCheck, string> = {
   measured: 'could not be downloaded',
 }
 
+/** ENG-921 — one refusal's phrase, completing "the photos found …"; undefined for a code with none. */
+export function photoRefusalPhrase(code: string): string | undefined {
+  return Object.prototype.hasOwnProperty.call(REFUSAL_TEXT, code) ? REFUSAL_TEXT[code as keyof typeof REFUSAL_TEXT] : undefined
+}
+
 /** Why a placed photo fits — each completes "Picked because it …". */
 const PICK_TEXT: Record<string, string> = {
   // ENG-982 — the photo desk's representative reading (`REPRESENTATIVE_PHOTO`).

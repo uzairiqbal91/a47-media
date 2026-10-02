@@ -1,0 +1,162 @@
+/**
+ * ENG-921 (Andre, 30 Sep, Option D choices 3 and 4) — what the operator asked for ONE slide's photo
+ * when a slide of a painted carousel is redone from chat:
+ *  - `operator_photo`: their own photo, placed on THAT slide (the operator chose it, so the desk's
+ *    relevance and identity checks record but never refuse it; its type and size are checked before
+ *    anything is painted);
+ *  - `search_again`: a fresh, wider photo search for the slide (a subject from the operator's words
+ *    first, the queries the last search did not run, more photos from each library and the web), with
+ *    the photos the last search recorded turning down for that slide left out.
+ *
+ * The request travels to the context load ON the render's copy (`slides[].photo_request`), the copy a
+ * repaint renders before it is saved: the context load honours it only on a repaint's own copy, and
+ * only for a slide that repaint paints. A stored copy never carries one (it is never saved).
+ * No renderer import: the slide-change module reads it before anything is painted.
+ */
+import type { PhotoDeskRecord } from '@/lib/content/carousel-photo-desk'
+import { slideListLabel } from '@/lib/content/carousel-qa-snapshot'
+import { photoRefusalPhrase } from '@/lib/content/piece-review-sources'
+
+export type SlidePhotoRequest =
+  | { kind: 'operator_photo'; ref: string }
+  | { kind: 'search_again'; subject?: string; excludePages: string[]; triedQueries: string[] }
+
+/** The key a request rides under on a render copy's slide. */
+export const SLIDE_PHOTO_REQUEST_KEY = 'photo_request'
+/** The longest subject the operator's words give a search ("MrBeast portrait"). */
+export const PHOTO_SUBJECT_MAX_CHARS = 120
+const MAX_EXCLUDED_PAGES = 40
+const MAX_TRIED_QUERIES = 12
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+}
+
+function strings(value: unknown, max: number): string[] {
+  return Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0).map((entry) => entry.trim().slice(0, 2_000)).slice(0, max)
+    : []
+}
+
+/** A subject from the operator's words, cleaned for a search query; undefined when nothing is left. */
+export function cleanPhotoSubject(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const cleaned = value.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, PHOTO_SUBJECT_MAX_CHARS)
+  return cleaned || undefined
+}
+
+/** One slide's request, read back from a render copy's slide (anything malformed is no request). */
+export function readSlidePhotoRequest(slide: unknown): SlidePhotoRequest | undefined {
+  const raw = record(record(slide)[SLIDE_PHOTO_REQUEST_KEY])
+  if (raw.kind === 'operator_photo' && typeof raw.ref === 'string' && raw.ref.trim()) return { kind: 'operator_photo', ref: raw.ref.trim() }
+  if (raw.kind === 'search_again') {
+    const subject = cleanPhotoSubject(raw.subject)
+    return {
+      kind: 'search_again',
+      ...(subject ? { subject } : {}),
+      excludePages: strings(raw.excludePages, MAX_EXCLUDED_PAGES),
+      triedQueries: strings(raw.triedQueries, MAX_TRIED_QUERIES),
+    }
+  }
+  return undefined
+}
+
+/**
+ * The requests a render honours: read ONLY off a repaint's own copy (`fromOverride`), and only for a
+ * slide that repaint paints. A stored copy is client-editable and never carries one on purpose.
+ */
+export function slidePhotoRequestsFor(params: {
+  slides: ReadonlyArray<unknown>
+  fromOverride: boolean
+  repaintOnly: ReadonlySet<number> | undefined
+}): Map<number, SlidePhotoRequest> {
+  const out = new Map<number, SlidePhotoRequest>()
+  if (!params.fromOverride || !params.repaintOnly) return out
+  params.slides.forEach((slide, index) => {
+    const position = typeof record(slide).position === 'number' ? record(slide).position as number : index + 1
+    if (!params.repaintOnly!.has(position)) return
+    const request = readSlidePhotoRequest(slide)
+    if (request) out.set(position, request)
+  })
+  return out
+}
+
+/** The piece's copy with each named slide carrying its request (the copy itself is not changed). */
+export function copyWithSlidePhotoRequests(copy: Record<string, unknown>, requests: ReadonlyMap<number, SlidePhotoRequest>): Record<string, unknown> {
+  const slides = Array.isArray(copy.slides) ? copy.slides : []
+  return {
+    ...copy,
+    slides: slides.map((slide, index) => {
+      const position = typeof record(slide).position === 'number' ? record(slide).position as number : index + 1
+      const request = requests.get(position)
+      return request ? { ...record(slide), [SLIDE_PHOTO_REQUEST_KEY]: request } : slide
+    }),
+  }
+}
+
+/** A render's per-slide record at `position` (its `slides[]` entry). */
+function slideRecord(renderMetadata: unknown, position: number): Record<string, unknown> {
+  const slides = record(renderMetadata).slides
+  return record((Array.isArray(slides) ? slides : []).find((slide) => record(slide).position === position))
+}
+
+/**
+ * What the last search for a slide turned down, and the library queries it ran — read off the source
+ * render, so `search_again` leaves those photos out and runs other queries first.
+ */
+export function lastSearchForSlide(renderMetadata: unknown, position: number): { excludePages: string[]; triedQueries: string[] } {
+  const desk = record(slideRecord(renderMetadata, position).photo_desk) as Partial<PhotoDeskRecord>
+  const rejected = desk.outcome === 'no_photo_passed' && Array.isArray(desk.rejected) ? desk.rejected : []
+  const excludePages = Array.from(new Set(rejected.map((entry) => entry?.source_url).filter((url): url is string => typeof url === 'string' && url.length > 0)))
+  const deck = record(record(renderMetadata).photo_desk)
+  const triedQueries = Array.from(new Set([
+    ...strings(record(deck.commons).queries, MAX_TRIED_QUERIES),
+    ...strings(record(deck.openverse).queries, MAX_TRIED_QUERIES),
+  ]))
+  return { excludePages: excludePages.slice(0, MAX_EXCLUDED_PAGES), triedQueries: triedQueries.slice(0, MAX_TRIED_QUERIES) }
+}
+
+/** How a photo request ended on the new render's slide. */
+export type SlidePhotoResult =
+  | { position: number; placed: true; operatorSupplied: boolean; sourceUrl?: string; outlet?: string }
+  | { position: number; placed: false; considered: number; reasons: string[] }
+
+/** Read the new render's record for each requested slide: was a real photo placed, and if not, why not. */
+export function slidePhotoResults(renderMetadata: unknown, positions: readonly number[]): SlidePhotoResult[] {
+  return positions.map((position) => {
+    const desk = record(slideRecord(renderMetadata, position).photo_desk)
+    if (desk.outcome === 'placed') {
+      return {
+        position,
+        placed: true as const,
+        operatorSupplied: desk.operator_supplied === true,
+        ...(typeof desk.source_url === 'string' && desk.source_url ? { sourceUrl: desk.source_url } : {}),
+        ...(typeof desk.outlet === 'string' && desk.outlet ? { outlet: desk.outlet } : {}),
+      }
+    }
+    const rejected = Array.isArray(desk.rejected) ? desk.rejected as Array<{ failed?: unknown }> : []
+    const counts = new Map<string, number>()
+    for (const entry of rejected) {
+      for (const check of strings(entry?.failed, 20)) if (photoRefusalPhrase(check)) counts.set(check, (counts.get(check) ?? 0) + 1)
+    }
+    const reasons = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([check, count]) => `${count} ${count === 1 ? photoRefusalPhrase(check)!.replace(/^were /, 'was ') : photoRefusalPhrase(check)}`)
+    return { position, placed: false as const, considered: typeof desk.considered === 'number' ? desk.considered : rejected.length, reasons }
+  })
+}
+
+/** The operator-facing sentence about a search-again, slide by slide. */
+export function searchAgainNote(results: readonly SlidePhotoResult[]): string {
+  const found = results.filter((result): result is Extract<SlidePhotoResult, { placed: true }> => result.placed)
+  const missed = results.filter((result): result is Extract<SlidePhotoResult, { placed: false }> => !result.placed)
+  const parts: string[] = []
+  if (found.length > 0) {
+    parts.push(`A new search found a real photo that passed the checks for ${slideListLabel(found.map((result) => result.position))?.label}${found.length === 1 && found[0].outlet ? ` (from ${found[0].outlet})` : ''}.`)
+  }
+  for (const miss of missed) {
+    const why = miss.considered > 0
+      ? `of the ${miss.considered} photo${miss.considered === 1 ? '' : 's'} checked${miss.reasons.length > 0 ? `, ${miss.reasons.join('; ')}` : ''}`
+      : 'the search found no new photo to check'
+    parts.push(`Slide ${miss.position}: still no real photo passed the checks (${why}).`)
+  }
+  return parts.join(' ')
+}

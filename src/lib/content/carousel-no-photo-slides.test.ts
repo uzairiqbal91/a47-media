@@ -29,16 +29,19 @@ describe('ENG-917 — the chat is told which slides had no usable real photo, an
     expect(noPhotoTextOnlyPositions(null)).toEqual([])
   })
 
-  it('names the slides, OFFERS exactly artwork or text-only, never picks, and rules out the unbuilt choices', () => {
+  it('names the slides, OFFERS the four choices (ENG-921: own photo, search again), never picks, and names the tool for each', () => {
     const ask = noPhotoSlidesAsk([2, 3])!
     expect(ask).toContain('slides 2 and 3')
-    expect(ask).toContain('In your reply, name those slides and OFFER two choices for those slides only')
+    expect(ask).toContain('In your reply, name those slides and OFFER four choices for those slides only')
     expect(ask).toContain('never choose for them')
     expect(ask).toContain('(1) paint artwork for them in the style set\'s own look')
     expect(ask).toContain('(2) keep them text-only')
-    expect(ask).toContain('resolve_no_photo_slides')
-    expect(ask).not.toContain('(3)')
-    expect(ask).toContain('Using their own photos for those slides, or searching again for real photos, is not available yet')
+    expect(ask).toContain('(3) send their own photo for a slide')
+    expect(ask).toContain('(4) search again for a real photo')
+    expect(ask).toContain('When they answer (1) or (2), call resolve_no_photo_slides')
+    expect(ask).toContain('When they answer (3), call change_carousel_slides with action "redo", that one slide, and photo')
+    expect(ask).toContain('When they answer (4), call change_carousel_slides with action "redo", those slides, search_again true')
+    expect(ask).not.toContain('not available')
     expect(noPhotoSlidesAsk([2])).toContain('slide 2, so it is text-only')
     expect(noPhotoSlidesAsk([])).toBeUndefined()
     expect(NO_PHOTO_SLIDE_CHOICES).toEqual(['artwork', 'text_only'])
@@ -88,7 +91,7 @@ describe('ENG-917 — the chat is told which slides had no usable real photo, an
     expect(carouselCopyFingerprint(copy)).not.toBe(carouselCopyFingerprint({ slides: [{ position: 2, content: { headline: 'A', body: 'B' } }] }))
   })
 
-  it('the tool the chat calls takes exactly those two choices, and its description rules out the rest', () => {
+  it('the tool the chat calls takes exactly those two choices, and its description routes the other two', () => {
     const tool = getAgentToolRegistration('resolve_no_photo_slides')!
     expect(tool.executionClass).toBe('external_effect')
     expect(tool.retry).toBe('proven_pre_submit_only')
@@ -98,7 +101,14 @@ describe('ENG-917 — the chat is told which slides had no usable real photo, an
     // ENG-924 — a format name where the id belongs is refused before the call runs (staging, 30 Sep).
     expect(tool.inputSchema.safeParse({ content_output_id: 'CAROUSEL_FORMAT', slides: [2], choice: 'artwork' }).success).toBe(false)
     expect(tool.description).toContain('never choose for them')
-    expect(tool.description).toContain('NOT available: never offer or promise either')
+    expect(tool.description).not.toContain('NOT available')
+    expect(tool.description).toContain('are change_carousel_slides with action "redo" on that slide (photo, or search_again)')
+    // ENG-921 (eng577 lesson) — the tool that carries them out takes them.
+    const change = getAgentToolRegistration('change_carousel_slides')!
+    const id = '00000000-0000-4000-8000-0000000000c0'
+    expect(change.inputSchema.safeParse({ content_output_id: id, action: 'redo', slides: [2], photo: 'chat-attachments/ws/a.jpg' }).success).toBe(true)
+    expect(change.inputSchema.safeParse({ content_output_id: id, action: 'redo', slides: [2, 3], search_again: true, photo_subject: 'MrBeast portrait' }).success).toBe(true)
+    expect(change.description).toContain('search_again true')
   })
 
   it('the unattended review note names the slides and says why', () => {
@@ -129,12 +139,14 @@ describe('ENG-917 — the ask reaches the model: both output-contract layers kee
   })
   it('the system prompt tells the assistant to name the slides and OFFER only the working choices', async () => {
     const source = readFileSync('src/lib/agent/workspace-context.ts', 'utf8')
-    expect(source).toContain('when the result carries noPhotoSlides, follow its ask exactly: the piece is already made, so in your reply name the slides and OFFER the two choices')
-    expect(source).toContain('Never pick for them, and never offer their own photos or a new photo search')
+    expect(source).toContain('when the result carries noPhotoSlides, follow its ask exactly: the piece is already made, so in your reply name the slides and OFFER the four choices')
+    // ENG-921 — the two choices that were not built are now offered, each routed to the tool that does it.
+    expect(source).toContain('When they send their own photo for a slide, or ask to search again, call change_carousel_slides')
+    expect(source).not.toContain('never offer their own photos or a new photo search')
     expect(source).toContain('resolve_no_photo_slides')
     // Review round 1 — the generic "attach a photo" next step is for the OTHER causes only.
     expect(source).toContain('For every OTHER cause above, tell the operator the cause in plain words, then what to do next (re-render, add more image-bearing sources, or attach a photo).')
-    expect(source).toContain('For no_real_photo_text_only slides the ONLY next steps you offer are the two in noPhotoSlides (artwork for those slides, or keep them text-only): never suggest attaching a photo, adding sources or re-rendering for those slides.')
+    expect(source).toContain('For no_real_photo_text_only slides the ONLY next steps you offer are the four in noPhotoSlides.ask (artwork, keep text-only, their own photo, search again): never suggest adding sources or re-rendering for those slides.')
     // …and nowhere else in the prompt is the old catch-all offered for every cause.
     expect(source).not.toContain('Tell the operator the cause in plain words, then what to do next (re-render, add more image-bearing sources, or attach a photo).')
   })
@@ -166,8 +178,10 @@ describe('ENG-917 (staging, Torchlight 10) — the offer is made even when the o
     expect(prompt).not.toContain('variant_id is optional: leave it out')
     expect(readFileSync('src/lib/agent/tool-registrations.ts', 'utf8')).toContain('The render the answer is for: pass noPhotoSlides.variantId when you have it. Only if it is no longer in context, leave it out')
     const resolve = getAgentToolRegistration('resolve_no_photo_slides')!.description
-    expect(resolve).toContain('OFFER the two choices in your reply even when the operator said not to ask questions')
+    expect(resolve).toContain('OFFER the four choices (noPhotoSlides.ask lists them) in your reply even when the operator said not to ask questions')
     const pipeline = getAgentToolRegistration('generate_full_pipeline')!.description
-    expect(pipeline).toContain('OFFER the two choices for those slides in your reply as its ask says (even when the operator said not to ask questions: the piece is already made)')
+    expect(pipeline).toContain('OFFER the four choices for those slides in your reply as its ask says (even when the operator said not to ask questions: the piece is already made)')
+    // ENG-921 — the prompt no longer rules the two new choices out.
+    expect(prompt).not.toContain('not available yet')
   })
 })

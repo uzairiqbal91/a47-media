@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import sharp from 'sharp'
 
 const mocks = vi.hoisted(() => ({
   render: vi.fn(),
@@ -29,6 +30,7 @@ vi.mock('@/lib/learning/lesson-check', async (original) => ({
   refreshLessonCheckAfterRender: mocks.refreshLessons,
 }))
 
+import { TOOL_OUTPUT_SCHEMAS, TOOL_SAFE_OUTPUT_CONTRACTS } from '@/lib/agent/tool-output-contracts'
 import { carouselCopyFingerprint } from '@/lib/content/carousel-no-photo-slides'
 import { buildNumberPool } from '@/lib/content/source-numbers'
 import {
@@ -48,12 +50,12 @@ const OWNER = 'effect-1'
 type Row = Record<string, unknown>
 
 /** An in-memory service client: `content_outputs` and `content_render_variants`, eq filters, updates. */
-function fakeClient(tables: { content_outputs: Row[]; content_render_variants: Row[] }) {
+function fakeClient(tables: { content_outputs: Row[]; content_render_variants: Row[]; runs?: Row[] }, files: Record<string, Buffer> = {}) {
   const updates: Array<{ table: string; patch: Row; filters: Array<[string, unknown]> }> = []
   const from = (table: keyof typeof tables) => {
     const filters: Array<[string, unknown]> = []
     let patch: Row | null = null
-    const rows = () => tables[table].filter((row) => filters.every(([column, value]) => row[column] === value))
+    const rows = () => (tables[table] ?? []).filter((row) => filters.every(([column, value]) => row[column] === value))
     const query = {
       select: () => query,
       eq: (column: string, value: unknown) => { filters.push([column, value]); return query },
@@ -77,7 +79,15 @@ function fakeClient(tables: { content_outputs: Row[]; content_render_variants: R
     }
     return { error: error ?? null }
   }
-  return { client: { from, rpc } as unknown as SupabaseClient, updates, tables }
+  // ENG-921 — the operator's uploads, by `bucket/path`.
+  const storage = {
+    from: (bucket: string) => ({
+      download: async (path: string) => (files[`${bucket}/${path}`]
+        ? { data: new Blob([new Uint8Array(files[`${bucket}/${path}`])]), error: null }
+        : { data: null, error: { message: 'Object not found' } }),
+    }),
+  }
+  return { client: { from, rpc, storage } as unknown as SupabaseClient, updates, tables }
 }
 
 const sources = [{ title: 'Report', excerpt: 'Torchlight shipped 327 pieces this quarter.' }]
@@ -96,9 +106,10 @@ function storedCopy(overrides: Row = {}) {
   }
 }
 
-function world(options: { copy?: Row; variant?: Row; piece?: Row } = {}) {
+function world(options: { copy?: Row; variant?: Row; piece?: Row; runMetadata?: Row; files?: Record<string, Buffer> } = {}) {
   const copy = options.copy ?? storedCopy()
   return fakeClient({
+    runs: [{ id: 'run-1', metadata: options.runMetadata ?? {} }],
     content_outputs: [{ id: PIECE, run_id: 'run-1', is_current: true, client_workspace_id: WORKSPACE, carousel_copy: copy, review_status: 'pending_review', lesson_check: null, ...options.piece }],
     content_render_variants: [{
       id: SOURCE, run_id: 'run-1', content_output_id: PIECE, client_workspace_id: WORKSPACE, method: 'ai_reference', status: 'needs_review', is_selected: true,
@@ -106,7 +117,7 @@ function world(options: { copy?: Row; variant?: Row; piece?: Row } = {}) {
       render_metadata: { copy_fingerprint: carouselCopyFingerprint(copy) },
       ...options.variant,
     }],
-  })
+  }, options.files)
 }
 
 const add = (overrides: Record<string, unknown> = {}) => carouselSlideChangeRequest({
@@ -364,5 +375,124 @@ describe('ENG-976 + ENG-453 — refused before anything is spent', () => {
     expect(await refusal(prepareCarouselSlideChange(client, add(variantId ? { variant_id: variantId } : {})))).toContain(said)
     expect(mocks.render).not.toHaveBeenCalled()
     expect(mocks.enforceLessons).not.toHaveBeenCalled()
+  })
+})
+
+describe('ENG-921 — a photo for one slide of a carousel already made: the operator\'s own, or a search again', () => {
+  const PHOTO = `agent-chat-attachments/${WORKSPACE}/photo.jpg`
+  const image = (width: number, height: number, format: 'jpeg' | 'png' = 'jpeg') => sharp({ create: { width, height, channels: 3, background: '#808080' } })[format]().toBuffer()
+  const redo = (args: Record<string, unknown>) => carouselSlideChangeRequest({ content_output_id: PIECE, action: 'redo', ...args }, WORKSPACE, OWNER)
+  /** The new render's record: what the desk did on each slide. */
+  const rendered = (slides: Row[]) => ({ ok: true, rendered: 1, total: 1, imageUrls: [], variant: { id: NEW_VARIANT, qaSnapshot: null, renderMetadata: { slides } } })
+
+  it('"use this photo on slide 2": the photo rides on the render copy for slide 2 only; once it is on the slide, the new version is selected', async () => {
+    const { client, tables } = world({ files: { [PHOTO]: await image(1200, 900) } })
+    const target = await prepareCarouselSlideChange(client, redo({ slides: [2], photo: PHOTO }))
+    expect(target.photo).toMatchObject({ kind: 'operator_photo', requests: [{ position: 2, request: { kind: 'operator_photo', ref: PHOTO } }] })
+    mocks.render.mockResolvedValue(rendered([{ position: 2, photo_desk: { outcome: 'placed', operator_supplied: true, candidate_id: 'operator-photo-1', source_url: PHOTO } }]))
+    const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+    const repaint = mocks.render.mock.calls[0][0].repaint
+    expect(repaint).toMatchObject({ sourceVariantId: SOURCE, positions: [2], artwork: false, added: { keptFrom: [1, null, 3] } })
+    // Review round 1 — their photo goes on even when it is the one the slide showed before.
+    expect(repaint).not.toHaveProperty('avoidRedonePhotos')
+    const slides = repaint.added.carouselCopy.slides as Row[]
+    expect(slides[1].photo_request).toEqual({ kind: 'operator_photo', ref: PHOTO })
+    expect(slides[0]).not.toHaveProperty('photo_request')
+    // The copy itself is not saved by a redo, and carries no request.
+    expect(tables.content_outputs[0].carousel_copy).toEqual(storedCopy())
+    expect(mocks.select).toHaveBeenCalledWith('select_content_render_variant', { p_variant_id: NEW_VARIANT })
+    expect(outcome).toMatchObject({ status: 'rendered', variantId: NEW_VARIANT })
+    expect(outcome.note).toContain("Slide 2 now shows the operator's own photo, placed as they gave it (never redrawn).")
+  })
+
+  it('the photo did not land on its slide (or another of the operator\'s photos did): nothing is applied, and the note says so', async () => {
+    const { client, tables } = world({ files: { [PHOTO]: await image(1200, 900) } })
+    const target = await prepareCarouselSlideChange(client, redo({ slides: [2], photo: PHOTO }))
+    mocks.render.mockResolvedValue(rendered([{ position: 2, photo_desk: { outcome: 'placed', operator_supplied: true, candidate_id: 'operator-photo-1', source_url: `agent-chat-attachments/${WORKSPACE}/older.jpg` } }]))
+    expect((await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })).status).toBe('failed')
+    const again = await prepareCarouselSlideChange(client, redo({ slides: [2], photo: PHOTO }))
+    mocks.render.mockResolvedValue(rendered([{ position: 2, photo_desk: { outcome: 'no_photo_passed', considered: 0, rejected: [] } }]))
+    const outcome = await applyCarouselSlideChange(client, again, { actorUserId: 'user-1' })
+    expect(outcome.status).toBe('failed')
+    expect(outcome.note).toContain("The operator's photo could not be placed on slide 2")
+    expect(mocks.select).not.toHaveBeenCalled()
+    expect(tables.content_render_variants[0].is_selected).toBe(true)
+  })
+
+  it('checks the photo before anything is painted: not ours, missing, not an image, too small, two slides, with a search, illustrations only, the end card', async () => {
+    const files = { [PHOTO]: await image(1200, 900), [`agent-chat-attachments/${WORKSPACE}/small.png`]: await image(500, 400, 'png'), [`agent-chat-attachments/${WORKSPACE}/note.txt`]: Buffer.from('not an image') }
+    const { client } = world({ files })
+    expect(await refusal(prepareCarouselSlideChange(client, redo({ slides: [2], photo: 'agent-chat-attachments/another-workspace/photo.jpg' })))).toContain("is not one of this workspace's own uploads")
+    expect(await refusal(prepareCarouselSlideChange(client, redo({ slides: [2], photo: `agent-chat-attachments/${WORKSPACE}/gone.jpg` })))).toContain('could not be read')
+    expect(await refusal(prepareCarouselSlideChange(client, redo({ slides: [2], photo: `agent-chat-attachments/${WORKSPACE}/note.txt` })))).toContain('is not a photo the slide can show')
+    expect(await refusal(prepareCarouselSlideChange(client, redo({ slides: [2], photo: `agent-chat-attachments/${WORKSPACE}/small.png` })))).toContain('too small for a slide (500×400 pixels')
+    expect(await refusal(prepareCarouselSlideChange(client, redo({ slides: [2, 3], photo: PHOTO })))).toContain('goes on ONE slide')
+    expect(await refusal(prepareCarouselSlideChange(client, redo({ slides: [2], photo: PHOTO, search_again: true })))).toContain('not both')
+    expect(await refusal(prepareCarouselSlideChange(client, add({ photo: PHOTO })))).toContain('goes with action "redo"')
+    const illustrated = world({ files, runMetadata: { format_intent: { modality: 'carousel', description: 'x', photoPolicy: 'illustrations_only' } } })
+    expect(await refusal(prepareCarouselSlideChange(illustrated.client, redo({ slides: [2], search_again: true })))).toContain('illustrations only')
+    const endCard = storedCopy()
+    ;(endCard.slides[2] as Row).copy_policy = { archetype_role: 'close_cta' }
+    const closing = world({ copy: endCard, files })
+    expect(await refusal(prepareCarouselSlideChange(closing.client, redo({ slides: [3], search_again: true })))).toContain('closing call-to-action card')
+    // Review round 1 — a text card whose design has no picture area (the desk never looked at it).
+    const textCard = world({ files, variant: { render_metadata: {
+      copy_fingerprint: carouselCopyFingerprint(storedCopy()),
+      photo_desk: { scope: 'photo_ask' },
+      slides: [{ position: 2, reason_codes: [] }, { position: 3, reason_codes: [], kept_from_variant: 'older' }],
+      semantic_image_assignments: { assignments: [{ position: 2, reasonCode: 'layout_has_no_picture' }, { position: 3, reasonCode: 'layout_has_no_picture' }] },
+    } } })
+    expect(await refusal(prepareCarouselSlideChange(textCard.client, redo({ slides: [2], search_again: true })))).toContain('Slide 2 is a text card whose design has no picture area')
+    // A slide kept from an earlier render is not judged by this render's record.
+    mocks.render.mockClear()
+    await expect(prepareCarouselSlideChange(textCard.client, redo({ slides: [3], search_again: true }))).resolves.toMatchObject({ positions: [3] })
+    // Review round 2 — a render that was no photo ask: the chat's ask gives the set a picture box, so the redo decides.
+    const noAsk = world({ files, variant: { render_metadata: {
+      copy_fingerprint: carouselCopyFingerprint(storedCopy()),
+      slides: [{ position: 2, reason_codes: [] }],
+      semantic_image_assignments: { assignments: [{ position: 2, reasonCode: 'layout_has_no_picture' }] },
+    } } })
+    await expect(prepareCarouselSlideChange(noAsk.client, redo({ slides: [2], search_again: true }))).resolves.toMatchObject({ positions: [2] })
+    // Nothing was held or painted.
+    expect(mocks.render).not.toHaveBeenCalled()
+  })
+
+  it('"search again for slide 2" (Asad, 1 Oct: "add mr beast portrait"): leaves out what the last search turned down, leads with their subject, never re-places the old photo', async () => {
+    const { client } = world({ variant: { render_metadata: {
+      copy_fingerprint: carouselCopyFingerprint(storedCopy()),
+      photo_desk: { commons: { queries: ['YouTube creator'] }, openverse: { queries: ['video studio'] } },
+      slides: [{ position: 2, reason_codes: ['no_real_photo_artwork_chosen'], photo_desk: { outcome: 'no_photo_passed', considered: 2, rejected: [{ candidate_id: 'w1', source_url: 'https://a.example/page', failed: ['size'] }, { candidate_id: 'w2', source_url: 'https://b.example/page', failed: ['relevance'] }] } }],
+    } } })
+    const target = await prepareCarouselSlideChange(client, redo({ slides: [2], search_again: true, photo_subject: 'MrBeast portrait' }))
+    expect(target.photo?.requests).toEqual([{ position: 2, request: {
+      kind: 'search_again', subject: 'MrBeast portrait', excludePages: ['https://a.example/page', 'https://b.example/page'], triedQueries: ['YouTube creator', 'video studio'],
+    } }])
+    // A slide that was artwork is searched for now, not painted as artwork again; its old photo is not reused.
+    expect(target.artworkPositions).toBeUndefined()
+    expect(target.differentPicture).toBe(true)
+    mocks.render.mockResolvedValue(rendered([{ position: 2, photo_desk: { outcome: 'placed', candidate_id: 'web-commons-1', outlet: 'commons.wikimedia.org' } }]))
+    const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+    expect(mocks.render.mock.calls[0][0].repaint).toMatchObject({ avoidRedonePhotos: true, added: { keptFrom: [1, null, 3] } })
+    expect(outcome).toMatchObject({ status: 'rendered', variantId: NEW_VARIANT })
+    expect(outcome.note).toContain('A new search found a real photo that passed the checks for slide 2 (from commons.wikimedia.org).')
+  })
+
+  it('a search again that still finds nothing changes nothing, and says why in plain words', async () => {
+    const { client, tables } = world()
+    const target = await prepareCarouselSlideChange(client, redo({ slides: [2], search_again: true }))
+    mocks.render.mockResolvedValue(rendered([{ position: 2, photo_desk: { outcome: 'no_photo_passed', considered: 5, rejected: [
+      { candidate_id: 'a', failed: ['size'] }, { candidate_id: 'b', failed: ['size', 'sharpness'] }, { candidate_id: 'c', failed: ['relevance'] },
+    ] } }]))
+    const outcome = await applyCarouselSlideChange(client, target, { actorUserId: 'user-1' })
+    expect(outcome.status).toBe('no_photo_found')
+    expect(outcome.note).toBe('Slide 2: still no real photo passed the checks (of the 5 photos checked, 2 were too small for the slide; 1 was too blurry at slide size; 1 did not match what the slide says). Nothing was changed: the carousel the operator had is still selected.')
+    expect(mocks.select).not.toHaveBeenCalled()
+    expect(tables.content_render_variants[0].is_selected).toBe(true)
+    // Both output-contract layers carry the new status (and the note) to the model.
+    const payload = { success: true, data: carouselSlideChangeResultData(target, outcome) }
+    expect((TOOL_OUTPUT_SCHEMAS.change_carousel_slides.parse(payload) as { data: Record<string, unknown> }).data).toMatchObject({ status: 'no_photo_found', note: outcome.note })
+    const contract = TOOL_SAFE_OUTPUT_CONTRACTS.change_carousel_slides
+    expect((contract.projectionSchema.parse(payload) as { data: Record<string, unknown> }).data).toMatchObject({ status: 'no_photo_found', note: outcome.note })
+    expect(contract.safeOutputSchema.safeParse(contract.projectionSchema.parse(payload)).success).toBe(true)
   })
 })

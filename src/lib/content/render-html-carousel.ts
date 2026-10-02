@@ -163,7 +163,8 @@ import {
   type CandidatePhotoMeasurement,
   type PhotoDeskRecord,
 } from '@/lib/content/carousel-photo-desk'
-import { runPhotoDeskSearch } from '@/lib/content/carousel-photo-desk-search'
+import { runPhotoDeskSearch, type PhotoDeskSearchAgain } from '@/lib/content/carousel-photo-desk-search'
+import { slidePhotoRequestsFor } from '@/lib/content/carousel-slide-photo-request'
 import { carouselSetHasPhotoSpot, photoWindowSizes } from '@/lib/content/carousel-photo-spots'
 import { readRoutedPhotoSpots } from '@/lib/content/carousel-photo-window-render'
 import { resolveSourceImageUrls, type ResolvedSourceImage } from '@/lib/content/source-image'
@@ -341,6 +342,8 @@ export interface PhotoDeskSummary {
   pairs_passed: number
   duplicate_groups: number
   subject_repeat_penalties: Array<{ position: number; subject: string }>
+  /** ENG-921 — the operator asked in chat to search again for these slides (absent otherwise). */
+  search_again?: { slides: number[]; subject?: string; excluded_pages: number }
 }
 
 export interface CarouselContentStageRecord extends CarouselContentStagePlan {
@@ -1000,6 +1003,11 @@ export function operatorPhotoAssignments(params: {
   match: Pick<CarouselImageMatchResult, 'status' | 'scores'>
   slides: CarouselImageMatchSlide[]
   candidates: CarouselImageCandidate[]
+  /**
+   * ENG-921 — photos the operator put on ONE named slide in chat ("use this photo on slide 2"):
+   * candidate id → slide. They go there whatever the matcher scored, before anything else.
+   */
+  pinned?: ReadonlyMap<string, number>
 }): CarouselImageAssignment[] {
   const operatorCandidates = params.candidates.filter(isOperatorPhotoCandidate)
   if (operatorCandidates.length === 0) return []
@@ -1008,6 +1016,26 @@ export function operatorPhotoAssignments(params: {
   const assignments: CarouselImageAssignment[] = []
   const takenSlides = new Set<number>()
   const usedCandidates = new Set<string>()
+  for (const [candidateId, position] of params.pinned ?? []) {
+    const candidate = candidateById.get(candidateId)
+    if (!candidate || !slidePositions.has(position) || takenSlides.has(position)) continue
+    const score = params.match.status === 'matched'
+      ? params.match.scores.find((entry) => entry.candidateId === candidateId && entry.slidePosition === position)
+      : undefined
+    takenSlides.add(position)
+    usedCandidates.add(candidateId)
+    assignments.push({
+      slidePosition: position,
+      candidateId,
+      candidate,
+      semanticRelevance: score?.semanticRelevance ?? 0,
+      entityMatch: score?.entityMatch ?? 0,
+      sameEvent: score?.sameEvent ?? false,
+      totalScore: score?.totalScore ?? 0,
+      rationale: `The operator asked for this photo on slide ${position}.`,
+      reasonCodes: [OPERATOR_SUPPLIED_PHOTO, ...(score?.reasonCodes ?? [])],
+    })
+  }
   if (params.match.status === 'matched') {
     const scored = params.match.scores
       .filter((score) => candidateById.has(score.candidateId) && slidePositions.has(score.slidePosition))
@@ -1911,6 +1939,34 @@ export async function loadHtmlCarouselContext(
         serviceClient,
       )
     : []
+  // ENG-921 — what the operator asked in chat for the photo of each slide this repaint paints: their
+  // own photo for that slide (re-checked against THIS workspace and signed like the others), or a
+  // wider search. Read only off the repaint's own copy (`slidePhotoRequestsFor`).
+  const photoRequests = slidePhotoRequestsFor({
+    slides: storedSlides,
+    fromOverride: Boolean(options.carouselCopyOverride),
+    repaintOnly: options.repaintOnly ? new Set(options.repaintOnly) : undefined,
+  })
+  const pinnedPhotoRows = workspaceId
+    ? (await Promise.all([...photoRequests].map(async ([position, request]) => {
+        if (request.kind !== 'operator_photo') return []
+        const [row] = await signOperatorPhotos(sanitizeAdHocReferencePaths([request.ref], workspaceId), serviceClient)
+        return row ? [{ position, row }] : []
+      }))).flat()
+    : []
+  const searchAgainRequests = [...photoRequests].flatMap(([position, request]) => (request.kind === 'search_again' ? [{ position, request }] : []))
+  const searchAgain: (PhotoDeskSearchAgain & { slides: number[] }) | undefined = searchAgainRequests.length > 0
+    ? {
+        slides: searchAgainRequests.map((entry) => entry.position),
+        ...(searchAgainRequests.find((entry) => entry.request.subject)?.request.subject
+          ? { subject: searchAgainRequests.find((entry) => entry.request.subject)!.request.subject }
+          : {}),
+        excludePages: Array.from(new Set(searchAgainRequests.flatMap((entry) => entry.request.excludePages))),
+        triedQueries: Array.from(new Set(searchAgainRequests.flatMap((entry) => entry.request.triedQueries))),
+      }
+    : undefined
+  // A photo asked for in chat makes the slides it is for a photo ask, whatever the deck's own policy.
+  const chatPhotoAskCount = operatorPhotoRows.length + photoRequests.size
   const baseTheme = resolveCarouselTheme(brand)
   // ─── An attachment silences the saved LOOK, but not the saved SKELETON ───
   //
@@ -1931,7 +1987,7 @@ export async function loadHtmlCarouselContext(
   // ENG-846 — the operator asked for photos (the policy, or their own photos attached) and the
   // chosen set has no picture box anywhere: give its layouts one in their free space, for this
   // render only, so a photo can be placed. Every other deck keeps its profile as saved.
-  const styleProfile = carouselPhotoAsk({ photoPolicy, noIllustrations, operatorPhotoCount: operatorPhotoRows.length })
+  const styleProfile = carouselPhotoAsk({ photoPolicy, noIllustrations, operatorPhotoCount: chatPhotoAskCount })
     ? withPhotoAskPictureBoxes(chosenStyleProfile)
     : chosenStyleProfile
   const headingRequest = headingFontRequestForCategory(styleProfile.heading.family)
@@ -2184,6 +2240,15 @@ export async function loadHtmlCarouselContext(
       : { status: 'absent' as const, assignments: [] as const }
     const copyManifest = inspectCarouselSemanticAssignments(carouselCopy.render_metadata)
     const persistedManifest = variantManifest.status === 'absent' ? copyManifest : variantManifest
+    // ENG-921 — a photo the operator put on one slide in chat is not among the run's slide photos:
+    // its stored ref is re-checked against this workspace and signed fresh too.
+    const chatPhotoRefs = Array.from(new Set(persistedManifest.assignments
+      .filter((entry) => entry.candidateId?.startsWith(OPERATOR_PHOTO_ID_PREFIX) && entry.sourceUrl
+        && !operatorPhotoRows.some((row) => row.sourceUrl === entry.sourceUrl))
+      .map((entry) => entry.sourceUrl!)))
+    const replayOperatorRows = chatPhotoRefs.length > 0 && workspaceId
+      ? [...operatorPhotoRows, ...await signOperatorPhotos(sanitizeAdHocReferencePaths(chatPhotoRefs, workspaceId), serviceClient)]
+      : operatorPhotoRows
     const slides = slideDrafts.map((slide, index) => {
       const replayed = replayAssignedPhoto({
         position: slide.position,
@@ -2194,7 +2259,7 @@ export async function loadHtmlCarouselContext(
       // ENG-757 B — an operator photo's stored URL is its own-storage ref (a signed link would have
       // expired by the time an export replays it); sign it fresh from the rows loaded above.
       const replayedOperatorRow = replayed && replayed.candidateId?.startsWith(OPERATOR_PHOTO_ID_PREFIX)
-        ? operatorPhotoRows.find((row) => row.sourceUrl === replayed.sourceUrl)
+        ? replayOperatorRows.find((row) => row.sourceUrl === replayed.sourceUrl)
         : undefined
       const resolved = replayed
         ? {
@@ -2323,15 +2388,24 @@ export async function loadHtmlCarouselContext(
         },
       }]),
   )
+  // ENG-921 (review round 1) — what the operator said the photo should show is read by the matcher too,
+  // so a photo of it is judged against their ask as well as the slide's words.
+  const subjectFor = (position: number) => {
+    const request = photoRequests.get(position)
+    return request?.kind === 'search_again' ? request.subject : undefined
+  }
   const matchSlides: CarouselImageMatchSlide[] = pictureSlideDrafts.map((slide) => ({
     position: slide.position,
     headline: slide.headline,
-    body: slide.body,
+    body: subjectFor(slide.position) ? `${slide.body ?? ''}\nPhoto wanted: ${subjectFor(slide.position)}`.trim() : slide.body,
   }))
-  const operatorCandidates: CarouselImageCandidate[] = operatorPhotoRows.map((candidate, index) => ({
+  const operatorCandidates: CarouselImageCandidate[] = [...operatorPhotoRows, ...pinnedPhotoRows.map((entry) => entry.row)].map((candidate, index) => ({
     ...candidate,
     id: `${OPERATOR_PHOTO_ID_PREFIX}${index + 1}`,
   }))
+  // ENG-921 — each photo the operator put on a named slide in chat: its candidate id → that slide.
+  const pinnedOperatorPhotos = new Map(pinnedPhotoRows.map((entry, index) => [`${OPERATOR_PHOTO_ID_PREFIX}${operatorPhotoRows.length + index + 1}`, entry.position]))
+  const excludedPages = new Set(searchAgain?.excludePages ?? [])
   // ENG-983 — a repaint never places again an operator photo one of its kept slides shows. It stays in
   // the pool, so its copies are grouped with it and kept off the repainted slides too.
   const keptPhotoKeys = new Set((options.keptPhotoUrls ?? []).map((url) => photoUrlKey(url) ?? url))
@@ -2339,17 +2413,17 @@ export async function loadHtmlCarouselContext(
     || (!keptPhotoKeys.has(photoUrlKey(candidate.imageUrl) ?? candidate.imageUrl) && !keptPhotoKeys.has(candidate.sourceUrl))
   const verifiedCandidates: CarouselImageCandidate[] = illustrationsOnly ? [] : [
     ...operatorCandidates,
-    ...verifiedRealImageRows.map((candidate, index) => ({
-      ...candidate,
-      id: `verified-source-image-${index + 1}`,
-    })),
+    ...verifiedRealImageRows
+      .map((candidate, index) => ({ ...candidate, id: `verified-source-image-${index + 1}` }))
+      // ENG-921 — searching again, a cited photo the last search turned down for the slide is left out.
+      .filter((candidate) => !excludedPages.has(candidate.sourceUrl)),
   ]
   // ENG-891 — on the painted path the PHOTO DESK searches every source at once (cited, the web from
   // three angles, Wikimedia Commons), measures every candidate, and checks each pair — for every
   // slide that needs a real image (Andre, 29 Sep: "where real images are needed, search the web
   // instead of leaving them blank"): every picture slide on a photo ask, and on any other deck each
   // slide whose style reference shows a photograph. No photo passes → the set's picture as artwork.
-  const photoAsk = carouselPhotoAsk({ photoPolicy, noIllustrations, operatorPhotoCount: operatorPhotoRows.length })
+  const photoAsk = carouselPhotoAsk({ photoPolicy, noIllustrations, operatorPhotoCount: chatPhotoAskCount })
   const spotReading = spotReadingPromise ? await spotReadingPromise : undefined
   // The profile the desk sizes from and the painter renders with: the same photo spots in both.
   const paintedStyleProfile = spotReading?.profile ?? styleProfile
@@ -2447,10 +2521,11 @@ export async function loadHtmlCarouselContext(
         windows: [...deskWindows.values()].map(({ width, height }) => ({ width, height })),
         webIdPrefix: WEB_PHOTO_ID_PREFIX,
         isOperatorCandidate: isOperatorPhotoCandidate,
+        ...(searchAgain ? { again: searchAgain } : {}),
         // The web and Commons are searched only for the picture slides the operator's and the cited
         // sources' photos leave uncovered — none at all when they cover every one (review, 1 Oct).
         coveredSlides: ({ match, measured }) => {
-          const operatorPlaced = operatorPhotoAssignments({ match, slides: matchSlides, candidates: verifiedCandidates.filter(notKept) })
+          const operatorPlaced = operatorPhotoAssignments({ match, slides: matchSlides, candidates: verifiedCandidates.filter(notKept), pinned: pinnedOperatorPhotos })
           const planned = assignForDesk({
             match,
             candidates: verifiedCandidates,
@@ -2537,6 +2612,7 @@ export async function loadHtmlCarouselContext(
     match: imageMatch,
     slides: matchSlides,
     candidates: realImageCandidates.filter(notKept),
+    pinned: pinnedOperatorPhotos,
   })
   const operatorTakenSlides = new Set(operatorAssignments.map((assignment) => assignment.slidePosition))
   // ENG-757 C (Andre, 20 Sept): a web-found photo may go on a client's slide by default — an
@@ -2949,6 +3025,9 @@ export async function loadHtmlCarouselContext(
               .filter(([id, canonical]) => id !== canonical).map(([, canonical]) => canonical)).size,
             subject_repeat_penalties: [...(deskAssignment?.penalised ?? new Map<number, string>())]
               .map(([position, subject]) => ({ position, subject })),
+            ...(searchAgain
+              ? { search_again: { slides: searchAgain.slides, ...(searchAgain.subject ? { subject: searchAgain.subject } : {}), excluded_pages: searchAgain.excludePages.length } }
+              : {}),
           },
         }
       : {}),

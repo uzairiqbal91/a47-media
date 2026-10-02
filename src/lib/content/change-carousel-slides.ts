@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import sharp from 'sharp'
 
 import { PreconditionRefusal } from '@/lib/agent/effects/precondition-refusal'
 import { onContentEdited } from '@/lib/compliance/gate'
@@ -22,7 +23,18 @@ import {
   type AddedSlideCopy,
   type CarouselSlideChangeAction,
 } from '@/lib/content/carousel-slide-change'
+import { PHOTO_DESK_MIN_SHORT_SIDE_PX } from '@/lib/content/carousel-photo-desk'
+import {
+  cleanPhotoSubject,
+  copyWithSlidePhotoRequests,
+  lastSearchForSlide,
+  searchAgainNote,
+  slidePhotoResults,
+  type SlidePhotoRequest,
+} from '@/lib/content/carousel-slide-photo-request'
+import { readFormatIntent } from '@/lib/content/format-intent'
 import { renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
+import { resolveWorkspaceReferences } from '@/lib/workspace/workspace-references'
 import { numberCheckWithOperatorWords } from '@/lib/content/source-numbers'
 import {
   enforceLessonsOnCarouselCopy,
@@ -71,6 +83,12 @@ export interface CarouselSlideChangeRequest {
   operatorWords?: string
   /** Redo: the photo the slide showed is not placed again. Default true. */
   differentPicture?: boolean
+  /** ENG-921 — redo ONE slide with the operator's own photo on it: its attachment-manifest path. */
+  operatorPhoto?: string
+  /** ENG-921 — redo the slides with a fresh, wider photo search. */
+  searchAgain?: boolean
+  /** ENG-921 — what the photo should show, from the operator's words; implies `searchAgain`. */
+  photoSubject?: string
   deadlineAt?: number
 }
 
@@ -88,6 +106,11 @@ export interface CarouselSlideChangeTarget {
   owner: string
   /** Redo: redone slides that were artwork on a "no illustrations" deck stay artwork. */
   artworkPositions?: number[]
+  /**
+   * ENG-921 — redo: what the operator asked for each slide's photo (their own photo, or a search
+   * again), and the copy the repaint renders with those requests on its slides (never saved).
+   */
+  photo?: { kind: SlidePhotoRequest['kind']; requests: Array<{ position: number; request: SlidePhotoRequest }>; renderCopy: Copy }
   added?: {
     insertAfter: number
     carouselCopy: Copy
@@ -99,6 +122,8 @@ export interface CarouselSlideChangeTarget {
 export type CarouselSlideChangeOutcome =
   | { status: 'rendered'; variantId: string; renderedCount: number; expectedCount: number; slideCount: number; note: string }
   | { status: 'failed'; variantId?: string; renderedCount: number; expectedCount: number; slideCount: number; note: string }
+  /** ENG-921 — a search again found no photo that passed for any of the slides: nothing was changed. */
+  | { status: 'no_photo_found'; variantId?: undefined; renderedCount: number; expectedCount: number; slideCount: number; note: string }
 
 const NIL_UUID = '00000000-0000-0000-0000-000000000000'
 const label = (slides: readonly number[]) => slideListLabel(slides)?.label ?? 'those slides'
@@ -189,6 +214,96 @@ function slidesOf(copy: unknown): unknown[] {
   return Array.isArray(slides) ? slides : []
 }
 
+/** The image formats a slide can take as they are (no vector art: a logo or icon is not a photo). */
+const OPERATOR_PHOTO_FORMATS = new Set(['jpeg', 'png', 'webp'])
+
+/**
+ * ENG-921 — the operator's own photo for a slide, checked before anything is painted: one of this
+ * workspace's own uploads, an image the slide can show, and big enough for a slide. The desk's other
+ * checks (relevance, who is in it, a screenshot) record but never refuse it: the operator chose it.
+ */
+async function checkOperatorSlidePhoto(client: SupabaseClient, raw: string, workspaceId: string): Promise<string> {
+  const checked = resolveWorkspaceReferences([raw.trim()], workspaceId)
+  if (!checked.ok) {
+    throw new CarouselSlideChangeRefusal(`Photo "${raw.trim().slice(0, 120)}" is not one of this workspace's own uploads, so nothing was painted. Use only a path from the attachment list in the operator's message; if none is listed, ask them to attach the photo again (chat uploads are kept about 24 hours). Never tell them their photo is on the slide.`)
+  }
+  const [reference] = checked.refs
+  const { data, error } = await client.storage.from(reference.bucket).download(reference.path)
+  if (error || !data) {
+    throw new CarouselSlideChangeRefusal("The operator's photo could not be read (the upload may have expired: chat uploads are kept about 24 hours), so nothing was painted. Ask them to attach it again.")
+  }
+  const metadata = await sharp(Buffer.from(await data.arrayBuffer())).metadata().catch(() => null)
+  if (!metadata?.format || !OPERATOR_PHOTO_FORMATS.has(metadata.format)) {
+    throw new CarouselSlideChangeRefusal('The attachment is not a photo the slide can show (a JPEG, PNG or WebP image), so nothing was painted. Ask the operator for the photo as an image file.')
+  }
+  const shortSide = Math.min(metadata.width ?? 0, metadata.height ?? 0)
+  if (shortSide < PHOTO_DESK_MIN_SHORT_SIDE_PX) {
+    throw new CarouselSlideChangeRefusal(`The operator's photo is too small for a slide (${metadata.width ?? 0}×${metadata.height ?? 0} pixels; its shorter side needs at least ${PHOTO_DESK_MIN_SHORT_SIDE_PX}), so it would look blurry and nothing was painted. Ask them for a larger copy of it.`)
+  }
+  return `${reference.bucket}/${reference.path}`
+}
+
+/**
+ * Review round 1 — the render recorded this slide as a text card with no picture area: its photo
+ * assignment says `layout_has_no_picture`, and the desk never looked at it (no `photo_desk` record,
+ * which a kept slide carries over from the render it came from). Review round 2 — only a render that
+ * was itself a photo ask says so for good: on any other, a photo asked for in chat gives the set's
+ * layouts a picture box when it has none, so the redo decides.
+ */
+function slideHasNoPictureArea(renderMetadata: unknown, position: number): boolean {
+  const metadata = (renderMetadata && typeof renderMetadata === 'object' ? renderMetadata : {}) as Record<string, unknown>
+  if ((metadata.photo_desk as { scope?: unknown } | undefined)?.scope !== 'photo_ask') return false
+  const slides = Array.isArray(metadata.slides) ? metadata.slides as Array<Record<string, unknown>> : []
+  const record = slides.find((slide) => slide?.position === position)
+  if (!record || record.photo_desk || record.kept_from_variant) return false
+  const semantic = metadata.semantic_image_assignments as { assignments?: unknown } | undefined
+  const assignment = (Array.isArray(semantic?.assignments) ? semantic.assignments as Array<Record<string, unknown>> : [])
+    .find((entry) => entry?.position === position)
+  return assignment?.reasonCode === 'layout_has_no_picture'
+}
+
+/**
+ * ENG-921 — the photo the operator asked for on the redone slides: their own (one slide), or a search
+ * again. Checked before anything is painted; undefined when the redo asks for neither.
+ */
+async function preparePhotoRequests(
+  client: SupabaseClient,
+  request: CarouselSlideChangeRequest,
+  context: { slides: number[]; copy: Copy; variant: VariantRow },
+): Promise<CarouselSlideChangeTarget['photo'] | undefined> {
+  const subject = cleanPhotoSubject(request.photoSubject)
+  const searchAgain = request.searchAgain === true || Boolean(subject)
+  const operatorPhoto = typeof request.operatorPhoto === 'string' && request.operatorPhoto.trim() ? request.operatorPhoto : undefined
+  if (!searchAgain && !operatorPhoto) return undefined
+  if (searchAgain && operatorPhoto) {
+    throw new CarouselSlideChangeRefusal('Pass either photo (the operator\'s own photo) or search_again, not both: nothing was painted. Use their photo when they gave one.')
+  }
+  if (operatorPhoto && context.slides.length !== 1) {
+    throw new CarouselSlideChangeRefusal('The operator\'s photo goes on ONE slide: name that slide alone in slides. Nothing was painted.')
+  }
+  const { data: run } = await client.from('runs').select('metadata').eq('id', context.variant.run_id).maybeSingle()
+  if (readFormatIntent((run as { metadata?: unknown } | null)?.metadata)?.photoPolicy === 'illustrations_only') {
+    throw new CarouselSlideChangeRefusal('This carousel was made as illustrations only (no real photos), so no real photo can go on its slides. Nothing was painted. To have real photos, make the carousel again without "illustrations only".')
+  }
+  const endCards = context.slides.filter((position) => (slidesOf(context.copy)[position - 1] as { copy_policy?: { archetype_role?: unknown } } | undefined)?.copy_policy?.archetype_role === 'close_cta')
+  if (endCards.length > 0) {
+    throw new CarouselSlideChangeRefusal(`${label(endCards)[0].toUpperCase()}${label(endCards).slice(1)} is the closing call-to-action card, which takes no photo. Nothing was painted.`)
+  }
+  // Review round 1 — a slide whose design has no picture area takes no photo: refused before the paint.
+  const noPicture = context.slides.filter((position) => slideHasNoPictureArea(context.variant.render_metadata, position))
+  if (noPicture.length > 0) {
+    throw new CarouselSlideChangeRefusal(`${label(noPicture)[0].toUpperCase()}${label(noPicture).slice(1)} ${noPicture.length === 1 ? 'is a text card whose design has' : 'are text cards whose design has'} no picture area, so no photo can go on ${noPicture.length === 1 ? 'it' : 'them'}. Nothing was painted.`)
+  }
+  const requests = operatorPhoto
+    ? [{ position: context.slides[0], request: { kind: 'operator_photo' as const, ref: await checkOperatorSlidePhoto(client, operatorPhoto, request.workspaceId) } }]
+    : context.slides.map((position) => ({
+        position,
+        request: { kind: 'search_again' as const, ...(subject ? { subject } : {}), ...lastSearchForSlide(context.variant.render_metadata, position) },
+      }))
+  const byPosition = new Map(requests.map((entry) => [entry.position, entry.request as SlidePhotoRequest]))
+  return { kind: operatorPhoto ? 'operator_photo' : 'search_again', requests, renderCopy: copyWithSlidePhotoRequests(context.copy, byPosition) }
+}
+
 export async function prepareCarouselSlideChange(client: SupabaseClient, request: CarouselSlideChangeRequest): Promise<CarouselSlideChangeTarget> {
   const piece = await loadPiece(client, request)
   const copy = (piece?.carousel_copy && typeof piece.carousel_copy === 'object' ? piece.carousel_copy : null) as Copy | null
@@ -254,13 +369,30 @@ export async function prepareCarouselSlideChange(client: SupabaseClient, request
     if (slides.length > MAX_CHANGED_SLIDES) throw new CarouselSlideChangeRefusal(`At most ${MAX_CHANGED_SLIDES} slides can be redone at once. Redo the first ${MAX_CHANGED_SLIDES}, then the rest.`)
     const outside = slides.filter((slide) => !Number.isInteger(slide) || slide < 1 || slide > total)
     if (outside.length > 0) throw new CarouselSlideChangeRefusal(`This carousel has ${total} slides, so ${label(outside)} cannot be redone.`)
-    // Review round 1 — a slide painted as artwork on a "no illustrations" deck stays artwork when redone.
-    const artwork = slidesCarrying(variant.render_metadata, [NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE])
-      .filter((position) => slides.includes(position))
+    // ENG-921 — the photo the operator asked for on those slides, checked before anything is painted.
+    const photo = await preparePhotoRequests(client, request, { slides, copy, variant })
+    // Review round 1 — a slide painted as artwork on a "no illustrations" deck stays artwork when redone
+    // (ENG-921: unless a photo is now asked for on it).
+    const artwork = photo
+      ? []
+      : slidesCarrying(variant.render_metadata, [NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE])
+        .filter((position) => slides.includes(position))
     await claimRender(client, variant.id, request.owner)
-    return { ...base, action: 'redo', positions: slides, differentPicture: request.differentPicture !== false, ...(artwork.length > 0 ? { artworkPositions: artwork } : {}) }
+    return {
+      ...base,
+      action: 'redo',
+      positions: slides,
+      // A search again never brings back the photo the slide showed; the operator's own photo is placed
+      // even when it is the one the slide already showed (review round 1).
+      differentPicture: photo ? photo.kind === 'search_again' : request.differentPicture !== false,
+      ...(artwork.length > 0 ? { artworkPositions: artwork } : {}),
+      ...(photo ? { photo } : {}),
+    }
   }
 
+  if (request.operatorPhoto || request.searchAgain || request.photoSubject) {
+    throw new CarouselSlideChangeRefusal('A photo for a slide (the operator\'s own, or a search again) goes with action "redo" on that slide, not with "add". Nothing was painted.')
+  }
   const newSlides = (request.newSlides ?? []).map((slide) => ({ headline: String(slide.headline ?? '').trim(), body: String(slide.body ?? '').trim() }))
   if (newSlides.length === 0) throw new CarouselSlideChangeRefusal('Pass the new slide\'s words (new_slides).')
   if (newSlides.length > MAX_CHANGED_SLIDES) throw new CarouselSlideChangeRefusal(`At most ${MAX_CHANGED_SLIDES} slides can be added at once.`)
@@ -377,6 +509,14 @@ async function paintAndApply(
 ): Promise<CarouselSlideChangeOutcome> {
   const slideCount = target.added?.keptFrom.length ?? null
   const named = label(target.positions)
+  // ENG-921 — a photo asked for on the redone slides rides on the copy the repaint renders: the same
+  // deck, every other slide kept as slide n, the copy itself unchanged (it is not saved).
+  const photoRender = target.photo
+    ? {
+        carouselCopy: target.photo.renderCopy,
+        keptFrom: slidesOf(target.photo.renderCopy).map((_, index) => (target.positions.includes(index + 1) ? null : index + 1)),
+      }
+    : undefined
   const render = await renderAiReferenceCarouselForRun({
     runId: target.runId,
     serviceClient: client,
@@ -386,7 +526,9 @@ async function paintAndApply(
       sourceVariantId: target.sourceVariantId,
       positions: target.positions,
       artwork: false,
-      ...(target.added ? { added: { carouselCopy: target.added.carouselCopy, keptFrom: target.added.keptFrom } } : {}),
+      ...(target.added
+        ? { added: { carouselCopy: target.added.carouselCopy, keptFrom: target.added.keptFrom } }
+        : photoRender ? { added: photoRender } : {}),
       ...(target.action === 'redo' && target.differentPicture ? { avoidRedonePhotos: true } : {}),
       ...(target.artworkPositions?.length ? { artworkPositions: target.artworkPositions } : {}),
     },
@@ -404,6 +546,28 @@ async function paintAndApply(
     return failed(`${named[0].toUpperCase()}${named.slice(1)} could not be painted (${(render.error ?? 'render failed').slice(0, 300)}). Nothing was changed: the carousel the operator had is still selected.`, render.variant?.id)
   }
   const variant = render.variant
+
+  // ENG-921 — the photo asked for is checked on the render itself before anything is applied: the
+  // operator's own photo must be on its slide; a search again must have found a photo for one slide at least.
+  const photoResults = target.photo ? slidePhotoResults(variant.renderMetadata, target.positions) : []
+  // Review round 1 — and it must be THEIR photo for this request, not another of the operator's photos.
+  const asked = new Map(target.photo?.requests.map((entry) => [entry.position, entry.request.kind === 'operator_photo' ? entry.request.ref : undefined]) ?? [])
+  if (target.photo?.kind === 'operator_photo' && !photoResults.every((result) => result.placed && result.operatorSupplied && result.sourceUrl === asked.get(result.position))) {
+    const why = `The operator's photo could not be placed on ${named}, so this render was not applied.`
+    await retireUnapplied(client, variant, why)
+    return failed(`${why} Nothing was changed: the carousel the operator had is still selected. Do not say the photo is on the slide.`)
+  }
+  if (target.photo?.kind === 'search_again' && !photoResults.some((result) => result.placed)) {
+    const why = searchAgainNote(photoResults)
+    await retireUnapplied(client, variant, `Searched again: no photo passed. ${why}`)
+    return {
+      status: 'no_photo_found',
+      renderedCount: render.rendered,
+      expectedCount: render.total,
+      slideCount: total,
+      note: `${why} Nothing was changed: the carousel the operator had is still selected.`,
+    }
+  }
 
   // Review round 1 — the copy and the selection are two writes: never start them with the clock nearly
   // out, or a process stopped between them leaves words and pictures of different lengths.
@@ -487,9 +651,12 @@ async function paintAndApply(
   const textOnlyNote = textOnly.length > 0
     ? ` ${label(textOnly)[0].toUpperCase()}${label(textOnly).slice(1)} came out text-only: no real photo passed its checks, and this deck asks for no illustrations. resolve_no_photo_slides can paint artwork for ${textOnly.length === 1 ? 'it' : 'them'} if the operator wants.`
     : ''
+  const photoNote = target.photo?.kind === 'operator_photo'
+    ? ` ${named[0].toUpperCase()}${named.slice(1)} now shows the operator's own photo, placed as they gave it (never redrawn).`
+    : target.photo?.kind === 'search_again' ? ` ${searchAgainNote(photoResults)}` : ''
   const note = target.action === 'add'
     ? `Added ${named} to the carousel, which now has ${total} slides. Only the new ${one ? 'slide was' : 'slides were'} painted, in the deck's own style; every other slide is exactly as it was. This is a new version of the same piece (variant ${variant.id}), selected and waiting for review; the earlier version is kept.${textOnlyNote}`
-    : `Redid ${named}: only ${one ? 'that slide was' : 'those slides were'} repainted${target.differentPicture ? ' (the photo it showed is not reused)' : ''}; every other slide is exactly as it was. This is a new version of the same piece (variant ${variant.id}), selected and waiting for review; the earlier version is kept.${textOnlyNote}`
+    : `Redid ${named}: only ${one ? 'that slide was' : 'those slides were'} repainted${target.differentPicture ? ' (the photo it showed is not reused)' : ''}; every other slide is exactly as it was.${photoNote} This is a new version of the same piece (variant ${variant.id}), selected and waiting for review; the earlier version is kept.${textOnlyNote}`
   return { status: 'rendered', variantId: variant.id, renderedCount: render.rendered, expectedCount: render.total, slideCount: total, note }
 }
 
@@ -510,6 +677,9 @@ export function carouselSlideChangeRequest(args: Record<string, unknown>, worksp
     ...(typeof args.insert_after === 'number' ? { insertAfter: args.insert_after } : {}),
     ...(str(args.operator_words) ? { operatorWords: str(args.operator_words) } : {}),
     ...(typeof args.different_picture === 'boolean' ? { differentPicture: args.different_picture } : {}),
+    ...(str(args.photo) ? { operatorPhoto: str(args.photo) } : {}),
+    ...(args.search_again === true ? { searchAgain: true } : {}),
+    ...(str(args.photo_subject) ? { photoSubject: str(args.photo_subject) } : {}),
   }
 }
 
@@ -528,6 +698,7 @@ export function carouselSlideChangeResultData(target: CarouselSlideChangeTarget,
     slideCount: outcome.slideCount,
     renderedCount: outcome.renderedCount,
     expectedCount: outcome.expectedCount,
-    note: outcome.note,
+    // Both contract layers cap the note at 1,000 characters (ENG-921: a search again's adds to it).
+    note: outcome.note.slice(0, 1_000),
   }
 }

@@ -549,3 +549,72 @@ describe('ENG-891 — the photo desk in the context load', () => {
     }
   })
 })
+
+describe('ENG-921 — a photo asked for in chat, on the slides a repaint paints', () => {
+  const WS = '11111111-2222-4333-8444-555555555555'
+  const REF = `agent-chat-attachments/${WS}/mine.jpg`
+  const SIGNED = 'https://storage.example/signed/mine.jpg'
+  /** The deck's stored copy, with each named slide carrying a request (as the slide change sends it). */
+  const copyWith = (requests: Record<number, unknown>) => ({
+    slides: [1, 2, 3, 4].map((n) => ({ position: n, content: { headline: `Headline ${n}`, body: `Body copy for slide ${n}.` }, ...(requests[n] ? { photo_request: requests[n] } : {}) })),
+  })
+  function chatClient(stored: unknown = copyWith({})): SupabaseClient {
+    const rows: Record<string, unknown> = {
+      content_outputs: { id: 'output-1', carousel_copy: stored },
+      runs: { client_workspace_id: WS, metadata: { format_intent: { modality: 'carousel', description: 'A 4-slide carousel' } }, news: { title: 'Blue Line story', summary: 'The Blue Line opens.', date: '2026-09-20', sources: [] } },
+    }
+    return {
+      from: (table: string) => {
+        const chain = { select: () => chain, eq: () => chain, single: async () => ({ data: rows[table] ?? null, error: null }) }
+        return chain
+      },
+      storage: { from: () => ({ createSignedUrl: async (path: string) => ({ data: path === `${WS}/mine.jpg` ? { signedUrl: SIGNED } : null }) }) },
+    } as unknown as SupabaseClient
+  }
+  beforeEach(() => {
+    mocks.referenceImages.set(SIGNED, { base64: sourcePhoto.toString('base64'), mime: 'image/jpeg' })
+  })
+  afterEach(() => { mocks.referenceImages.delete(SIGNED) })
+
+  it('"use this photo on slide 2": the operator\'s photo goes on slide 2 whatever the matcher scored, recorded as theirs, and the slide is a photo ask', async () => {
+    const context = await loadHtmlCarouselContext('run-1', chatClient(), WS, {
+      contentAssetModel: 'gpt-image-2.5-flare',
+      photoDesk: true,
+      repaintOnly: [2],
+      carouselCopyOverride: copyWith({ 2: { kind: 'operator_photo', ref: REF } }),
+    })
+    const search = mocks.runPhotoDeskSearch.mock.calls[0][0] as { verifiedCandidates: Array<{ id: string; sourceUrl: string }> }
+    expect(search.verifiedCandidates.find((candidate) => candidate.id.startsWith('operator-photo-'))).toMatchObject({ sourceUrl: REF })
+    const second = context!.input.slides[1]
+    expect(second.asset).toMatchObject({ assetType: 'real_photo', reasonCode: 'operator_upload_selected', sourceUrl: REF })
+    expect(second.asset.reasonCodes).toContain('operator_supplied_photo')
+    expect(second.asset.photoDesk).toMatchObject({ outcome: 'placed', operator_supplied: true })
+    expect(context!.photoAsk).toBe(true)
+  })
+
+  it('a request on the STORED copy is never honoured (a full render, or a repaint of other slides)', async () => {
+    const stored = copyWith({ 2: { kind: 'operator_photo', ref: REF } })
+    const full = await loadHtmlCarouselContext('run-1', chatClient(stored), WS, { contentAssetModel: 'gpt-image-2.5-flare', photoDesk: true })
+    expect(full!.input.slides[1].asset.reasonCode).not.toBe('operator_upload_selected')
+    vi.clearAllMocks()
+    const other = await loadHtmlCarouselContext('run-1', chatClient(stored), WS, {
+      contentAssetModel: 'gpt-image-2.5-flare', photoDesk: true, repaintOnly: [3], carouselCopyOverride: stored,
+    })
+    expect(other!.input.slides.map((slide) => slide.asset.reasonCode)).not.toContain('operator_upload_selected')
+  })
+
+  it('"search again for slide 2": the desk is told to search wider, and a cited photo turned down last time is left out', async () => {
+    const context = await loadHtmlCarouselContext('run-1', chatClient(), WS, {
+      contentAssetModel: 'gpt-image-2.5-flare',
+      photoDesk: true,
+      repaintOnly: [2],
+      carouselCopyOverride: copyWith({ 2: { kind: 'search_again', subject: 'Blue Line train', excludePages: ['https://news.example/story'], triedQueries: ['Blue Line'] } }),
+    })
+    const search = mocks.runPhotoDeskSearch.mock.calls[0][0] as { again: unknown; verifiedCandidates: Array<{ sourceUrl: string }> }
+    expect(search.again).toEqual({ slides: [2], subject: 'Blue Line train', excludePages: ['https://news.example/story'], triedQueries: ['Blue Line'] })
+    expect(search.verifiedCandidates.map((candidate) => candidate.sourceUrl)).not.toContain('https://news.example/story')
+    expect(context!.photoDesk).toMatchObject({ search_again: { slides: [2], subject: 'Blue Line train', excluded_pages: 1 } })
+    // Review round 1 — the matcher reads their subject on the slide too.
+    expect((search as unknown as { slides: Array<{ position: number; body?: string }> }).slides).toEqual([{ position: 2, headline: 'Headline 2', body: 'Body copy for slide 2.\nPhoto wanted: Blue Line train' }])
+  })
+})

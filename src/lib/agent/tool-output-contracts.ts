@@ -287,7 +287,8 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     sourceVariantId: z.string(),
     action: z.enum(['add', 'redo']),
     slides: z.array(z.number().int().min(1).max(20)).max(20),
-    status: z.enum(['rendered', 'failed']),
+    // ENG-921 — `no_photo_found`: a search again found no photo that passed; nothing was changed.
+    status: z.enum(['rendered', 'failed', 'no_photo_found']),
     variantId: z.string().optional(),
     slideCount: z.number().int().nonnegative(),
     renderedCount: z.number().int().nonnegative(),

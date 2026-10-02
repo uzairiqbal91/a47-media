@@ -102,6 +102,32 @@ export function commonsQueriesFor(params: {
   return Array.from(new Set([...places.slice(0, 2), ...[...people].slice(0, 1), title].filter(Boolean))).slice(0, 3)
 }
 
+/** ENG-921 — a wider search, asked for in chat (see `runPhotoDeskSearch`'s `again`). */
+export interface PhotoDeskSearchAgain {
+  /** What the photo should show, from the operator's words. */
+  subject?: string
+  /** Page addresses the last search turned down for these slides: never candidates again. */
+  excludePages: string[]
+  /** The library queries the last search ran: other queries go first. */
+  triedQueries: string[]
+}
+
+/** The search-again query order: the operator's subject, then queries not tried before, then the rest. */
+export function searchAgainQueries(queries: string[], again: PhotoDeskSearchAgain, max: number): string[] {
+  const tried = new Set(again.triedQueries.map((query) => query.toLowerCase()))
+  const fresh = queries.filter((query) => !tried.has(query.toLowerCase()))
+  const stale = queries.filter((query) => tried.has(query.toLowerCase()))
+  const seen = new Set<string>()
+  return [...(again.subject ? [again.subject] : []), ...fresh, ...stale]
+    .filter((query) => {
+      const key = query.toLowerCase()
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+    .slice(0, max)
+}
+
 export async function runPhotoDeskSearch(params: {
   articleTitle: string
   slides: CarouselImageMatchSlide[]
@@ -122,6 +148,12 @@ export async function runPhotoDeskSearch(params: {
   /** Id prefix of a web-found candidate (Commons included): it is credited and relaxed as a web photo. */
   webIdPrefix: string
   isOperatorCandidate: (candidate: CarouselImageCandidate) => boolean
+  /**
+   * ENG-921 — the operator asked to search again for these slides: a subject from their words leads
+   * the searches, the library queries the last search did not run go first, each library and the web
+   * are asked for twice as many photos, and the pages the last search already turned down are left out.
+   */
+  again?: PhotoDeskSearchAgain
 }): Promise<PhotoDeskSearchResult> {
   const fetchOnce = async (candidate: Pick<CarouselImageCandidate, 'id' | 'imageUrl'>): Promise<Buffer | null> => {
     if (params.isOperatorCandidate(candidate as CarouselImageCandidate)) {
@@ -188,24 +220,31 @@ export async function runPhotoDeskSearch(params: {
     requirements: params.requirements.filter((requirement) => uncovered.some((slide) => slide.position === requirement.position)),
     articleTitle: params.articleTitle,
   })
-  // ENG-982 — about two library photos per uncovered slide from each library.
-  const libraryLimit = Math.max(2, Math.min(8, uncovered.length * 2))
+  // ENG-982 — about two library photos per uncovered slide from each library (ENG-921: four, searching again).
+  const libraryLimit = params.again ? Math.max(4, Math.min(12, uncovered.length * 4)) : Math.max(2, Math.min(8, uncovered.length * 2))
+  const again = params.again
+  const libraryQueriesFor = (bySlide: Map<number, string[]>, max: number) => (again
+    // Every query the slide's reading gave, and the fallbacks, re-ordered: max + 2 to reach past the tried ones.
+    ? searchAgainQueries(interleaveLibraryQueries(bySlide, libraryFallback, max + 4), again, max + 2)
+    : interleaveLibraryQueries(bySlide, libraryFallback, max))
   const failedLibrary = (error: unknown): CommonsPhotoSearchResult => ({ status: 'failed', queries: [], photos: [], error: error instanceof Error ? error.message : String(error) })
   const searchLibraries = async () => {
     const libraryQueries = await photoLibraryQueries({ articleTitle: params.articleTitle, slides: uncovered })
     // The slides' own subjects first; the places, a person and the title only fill what is left.
     const [commons, openverse] = await Promise.all([
-      searchWikimediaCommonsPhotos({ queries: interleaveLibraryQueries(libraryQueries.bySlide, libraryFallback, 4), limit: libraryLimit }).catch(failedLibrary),
-      searchOpenversePhotos({ queries: interleaveLibraryQueries(libraryQueries.bySlide, libraryFallback, 3), limit: libraryLimit }).catch(failedLibrary),
+      searchWikimediaCommonsPhotos({ queries: libraryQueriesFor(libraryQueries.bySlide, 4), limit: libraryLimit }).catch(failedLibrary),
+      searchOpenversePhotos({ queries: libraryQueriesFor(libraryQueries.bySlide, 3), limit: libraryLimit }).catch(failedLibrary),
     ])
     return { libraryQueries, commons, openverse }
   }
   const [visualSearch, { libraryQueries, commons, openverse }] = await Promise.all([
     discoverFocusedVisualSources({
       articleTitle: params.articleTitle,
+      // ENG-921 — the operator's subject is already on the slide the caller hands in ("Photo wanted: …").
       slides: uncovered,
-      // One photo per uncovered picture slide, not per picture slide.
-      requestedImages: uncovered.length,
+      // One photo per uncovered picture slide, not per picture slide. Searching again, at least five:
+      // all three angles (event, named subjects, broader) run, and each reads more pages.
+      requestedImages: again ? Math.max(5, uncovered.length * 2) : uncovered.length,
       protectedEntities,
       eventLabel: params.requirements.find((requirement) => requirement.eventLabel)?.eventLabel,
       ...(params.eventDate ? { eventDate: params.eventDate } : {}),
@@ -215,7 +254,8 @@ export async function runPhotoDeskSearch(params: {
   ])
 
   const seenImages = new Set(params.verifiedCandidates.map((candidate) => candidate.imageUrl))
-  const seenPages = new Set(params.verifiedCandidates.map((candidate) => candidate.sourceUrl))
+  // ENG-921 — a page the last search turned down is not a candidate again.
+  const seenPages = new Set([...params.verifiedCandidates.map((candidate) => candidate.sourceUrl), ...(again?.excludePages ?? [])])
   const keep = (row: ResolvedSourceImage) => {
     if (seenImages.has(row.imageUrl) || seenPages.has(row.sourceUrl)) return false
     if (isPaidStockUrl(row.imageUrl) || isPaidStockUrl(row.sourceUrl)) return false

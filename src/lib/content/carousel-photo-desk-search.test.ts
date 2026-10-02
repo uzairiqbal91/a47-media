@@ -198,3 +198,28 @@ describe('ENG-891 — the photo desk\'s search', () => {
     expect(commonsQueriesFor({ requirements: [], articleTitle: 'RTA opens the Blue Line: 14 new stations' })).toEqual(['RTA opens Blue Line'])
   })
 })
+
+describe('ENG-921 — search again, asked for in chat', () => {
+  it('leads with the operator\'s subject, runs the queries not tried before first, asks for more, and leaves out what was turned down', async () => {
+    const result = await runPhotoDeskSearch({
+      ...runParams(),
+      coveredSlides: () => new Set([1, 3]),
+      again: { subject: 'MrBeast portrait', excludePages: ['https://news.example/event'], triedQueries: ['Dubai Metro train'] },
+    })
+    // The web search runs every angle (the subject is on the slide the context load hands in).
+    expect(mocks.focused.mock.calls[0][0]).toMatchObject({ requestedImages: 5, slides: [{ position: 2, headline: 's2' }] })
+    const expected = ['MrBeast portrait', 'railway construction site', 'metro station platform', 'Blue Line opens', 'Dubai Metro train']
+    expect(mocks.commons.mock.calls[0][0]).toEqual({ queries: expected, limit: 4 })
+    expect(mocks.openverse.mock.calls[0][0]).toEqual({ queries: expected, limit: 4 })
+    // A page the last search turned down is not a candidate again.
+    expect(result.candidates.map((candidate) => candidate.sourceUrl)).not.toContain('https://news.example/event')
+    expect(result.candidates.map((candidate) => candidate.sourceUrl)).toContain('https://gov.example/press')
+  })
+
+  it('without one, the first search is exactly as before', async () => {
+    await runPhotoDeskSearch({ ...runParams(), coveredSlides: () => new Set([1, 3]) })
+    expect(mocks.focused.mock.calls[0][0]).toMatchObject({ requestedImages: 1, slides: [{ position: 2, headline: 's2' }] })
+    expect(mocks.focused.mock.calls[0][0].slides[0]).not.toHaveProperty('body')
+    expect(mocks.commons.mock.calls[0][0]).toEqual({ queries: ['Dubai Metro train', 'railway construction site', 'metro station platform', 'Blue Line opens'], limit: 2 })
+  })
+})
