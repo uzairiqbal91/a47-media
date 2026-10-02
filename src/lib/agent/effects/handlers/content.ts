@@ -67,6 +67,7 @@ import {
   saveAgentTurnState,
 } from '@/lib/agent/durable/turn-state-store'
 import { appendTaskEvent } from '@/lib/agent/durable/task-event-store'
+import { PIECE_VERSION_MADE_EVENT } from '@/lib/agent/chat-piece-links'
 import {
   articleIdRescueFailureNote,
   articleIdRescueFields,
@@ -1175,6 +1176,37 @@ function withArticleIdRescueDisclosure(result: unknown, rescue: ArticleIdRescue 
   return { ...record, data: { ...data, ...articleIdRescueFields(rescue) } }
 }
 
+/**
+ * ENG-1002 — a chat change made a new version of a piece: record which turn, so the piece screen can
+ * link back to the chat that made the version on screen and that chat's reply can open the piece.
+ * Keyed by the version, so a replayed effect writes nothing new. Best effort: the version exists
+ * whatever happens here, and a lost record only means one link is missing.
+ */
+async function recordPieceVersion(
+  context: AgentEffectHandlerContext,
+  contentOutputId: string,
+  variantId: string,
+): Promise<void> {
+  const toolCallId = context.command.toolCallId || undefined
+  await appendTaskEvent({
+    taskId: context.task.id,
+    workspaceId: context.workspaceId,
+    eventKey: `${context.task.id}:piece-version:${variantId}`,
+    eventType: PIECE_VERSION_MADE_EVENT,
+    ...(toolCallId ? { toolCallId } : {}),
+    effectId: context.effect.id,
+    metadata: {
+      taskId: context.task.id,
+      toolName: context.command.toolName,
+      ...(toolCallId ? { toolCallId } : {}),
+      contentOutputId,
+      variantId,
+    },
+  }).catch((error) => {
+    console.error('[content effect] piece version event persistence failed:', error)
+  })
+}
+
 export function createContentEffectHandlers(
   capabilities: ContentEffectCapabilities,
 ): Partial<Record<'generate_full_pipeline' | 'edit_carousel_image' | 'resolve_no_photo_slides' | 'change_carousel_slides' | 'decompose_carousel_image' | 'research_topic' | 'review_content', AgentEffectHandler>> {
@@ -1504,6 +1536,7 @@ export function createContentEffectHandlers(
           ...(resultVariantId ? { resultVariantId } : {}),
         })
         await context.effects.finalize(result)
+        if (resultVariantId) await recordPieceVersion(context, target.contentOutputId, resultVariantId)
         return { state: 'succeeded', result }
       } catch (error) {
         // After the submission began the repaint's outcome is unknown (the ledger settles it
@@ -1551,6 +1584,7 @@ export function createContentEffectHandlers(
           ...(outcome.variantId ? { resultVariantId: outcome.variantId } : {}),
         })
         await context.effects.finalize(result)
+        if (outcome.variantId) await recordPieceVersion(context, target.contentOutputId, outcome.variantId)
         return { state: 'succeeded', result }
       } catch (error) {
         if (held) await releaseCarouselSlideChange(client, held)

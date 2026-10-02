@@ -36,6 +36,8 @@ export const agentTaskEventMetadataSchema = z.strictObject({
   outcome: z.enum(['approved', 'rejected', 'expired', 'succeeded', 'failed', 'cancelled']).optional(),
   runId: z.string().trim().min(1).max(500).optional(),
   contentOutputId: z.string().trim().min(1).max(500).optional(),
+  /** ENG-1002 — the version a chat change made (`piece_version_made`), so the piece links back to that chat. */
+  variantId: z.string().uuid().optional(),
   renderedCount: z.number().int().min(0).max(30).optional(),
   expectedCount: z.number().int().min(0).max(30).optional(),
   qaStatus: z.enum(['rendering', 'pass', 'needs_review', 'failed', 'unknown']).optional(),

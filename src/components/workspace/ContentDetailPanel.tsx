@@ -10,6 +10,8 @@ import { cn } from '@/lib/utils'
 import { PhoneDecisionBar } from './PhoneDecisionBar'
 import { PieceDecisionRow } from './PieceDecisionRow'
 import { PieceSources } from './PieceSources'
+import { PieceChatLinks } from './PieceChatLinks'
+import type { PieceChatLinks as PieceChatLinksData } from '@/lib/content/piece-chat-link'
 import type { ReviewSource, SlidePhotoReason } from '@/lib/content/piece-review-sources'
 import { canShowRetract } from '@/lib/compliance/retract-eligibility'
 import { reviewAffordances } from './review-affordances'
@@ -249,6 +251,8 @@ interface ContentDetail {
   sources?: ReviewSource[]
   /** ENG-1000 — per slide: where its photo came from and why, or why it has none. */
   slidePhotos?: SlidePhotoReason[]
+  /** ENG-1002 — the chat that made it (none for a routine/automation piece). */
+  chatLinks?: PieceChatLinksData | null
   generatedImageUrls: string[]
   renderVariants: CarouselRenderVariant[]
   seedreamImageEdits?: SeedreamSavedEdit[]
@@ -557,6 +561,15 @@ export function ContentDetailPanel({
             </Button>
           )}
       </div>
+
+      {detail && !loading && (
+        <PieceChatLinks
+          chatLinks={detail.chatLinks}
+          workspaceId={workspaceId}
+          pieceId={detail.id}
+          confirmLeave={() => !editDirty || window.confirm('Discard your unsaved edits?')}
+        />
+      )}
 
       {/* `phone-decision-bar-clearance` only while a bar is actually pinned over this region —
           the bar is `fixed` and takes no space in flow, so its last line would sit underneath it. */}

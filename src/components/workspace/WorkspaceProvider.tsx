@@ -63,6 +63,36 @@ export interface WorkspaceContextValue {
    * workspace owners the layout admits, so a client-side read would return nothing for them.
    */
   refreshWorkspaceStats: () => void
+  /**
+   * ENG-1002 — a piece asked the chat to open the conversation that made it. Held here, not in a URL
+   * param, because the chat panel lives in the layout: it reads this on its next render whether it
+   * was already mounted (desktop) or mounts on the chat route afterwards (phone).
+   */
+  chatOpenRequest: ChatOpenRequest | null
+  requestChatOpen: (target: ChatOpenTarget) => void
+  /** The panel took the request. Keyed by `nonce` so a newer request is never cleared by an older one. */
+  clearChatOpenRequest: (nonce: number) => void
+  /**
+   * The piece that asked, read (and forgotten) by the feed when its chat changes. The feed closes the
+   * open piece whenever the chat beside it changes (ENG-121); a change the open piece itself asked for
+   * must leave it open, or "Made in chat" would shut the piece the operator clicked from.
+   */
+  takeChatOpenOrigin: () => { pieceId: string; conversationId: string } | null
+}
+
+/** Which chat to open, and the request in it to scroll to. */
+export interface ChatOpenTarget {
+  /** The open piece that asked — kept open beside the chat it opens. */
+  fromPieceId?: string
+  conversationId: string
+  title: string
+  archived: boolean
+  canReply: boolean
+  messageId: string | null
+}
+
+export interface ChatOpenRequest extends ChatOpenTarget {
+  nonce: number
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null)
@@ -123,6 +153,24 @@ export function WorkspaceProvider({
   const [pendingGeneration, setPendingGeneration] = useState(false)
   const [pendingGenerationConversationId, setPendingGenerationConversationId] = useState<string | null>(null)
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
+  const [chatOpenRequest, setChatOpenRequest] = useState<ChatOpenRequest | null>(null)
+  const chatOpenNonceRef = useRef(0)
+  const chatOpenOriginRef = useRef<{ pieceId: string; conversationId: string } | null>(null)
+  const requestChatOpen = useCallback((target: ChatOpenTarget) => {
+    chatOpenNonceRef.current += 1
+    chatOpenOriginRef.current = target.fromPieceId
+      ? { pieceId: target.fromPieceId, conversationId: target.conversationId }
+      : null
+    setChatOpenRequest({ ...target, nonce: chatOpenNonceRef.current })
+  }, [])
+  const takeChatOpenOrigin = useCallback(() => {
+    const origin = chatOpenOriginRef.current
+    chatOpenOriginRef.current = null
+    return origin
+  }, [])
+  const clearChatOpenRequest = useCallback((nonce: number) => {
+    setChatOpenRequest((current) => (current?.nonce === nonce ? null : current))
+  }, [])
   const bumpFeedRefresh = useCallback(() => setFeedRefreshKey((k) => k + 1), [])
   const router = useRouter()
   /**
@@ -314,6 +362,10 @@ export function WorkspaceProvider({
         setActiveConversationId,
         awaitingReviewCount: stats?.pending_review_count ?? 0,
         refreshWorkspaceStats,
+        chatOpenRequest,
+        requestChatOpen,
+        clearChatOpenRequest,
+        takeChatOpenOrigin,
       }}
     >
       <ActiveRunsContext.Provider value={activeRunsValue}>{children}</ActiveRunsContext.Provider>
@@ -327,6 +379,14 @@ export function useWorkspace() {
     throw new Error('useWorkspace must be used within a WorkspaceProvider')
   }
   return ctx
+}
+
+/**
+ * The workspace context, or null outside a provider. For a component that also renders standalone
+ * (the piece screen's tests mount it bare) and only needs the context for an optional affordance.
+ */
+export function useOptionalWorkspace(): WorkspaceContextValue | null {
+  return useContext(WorkspaceContext)
 }
 
 export function useActiveRuns() {

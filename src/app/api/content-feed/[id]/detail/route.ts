@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import {
+  resolveWorkspaceActor,
+  workspaceActorErrorResponse,
+  type WorkspaceActorVia,
+} from '@/lib/workspace/resolve-workspace-actor'
+import { loadPieceChatLinks, type PieceChatLinks } from '@/lib/content/piece-chat-link'
 import { getPostablePlatforms } from '@/lib/social/posting-registry'
 import { extractBestText } from '@/lib/social/post-capabilities'
 import { readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapshot'
@@ -101,7 +106,7 @@ const detailSelect = (columns: { requirements: boolean; writingRule: boolean; le
     ...(columns.requirements ? ['article_requirements_status, article_requirements_check'] : []),
     ...(columns.writingRule ? ['writing_rule_status, writing_rule_check'] : []),
     ...(columns.lessonCheck ? ['lesson_check'] : []),
-    'runs!inner ( publisher_id, metadata, format_specs!runs_format_spec_id_fkey ( spec_name, format ), news ( title, summary ) )',
+    'runs!inner ( publisher_id, metadata, conversation_id, created_at, format_specs!runs_format_spec_id_fkey ( spec_name, format ), news ( title, summary ) )',
   ].join(',\n      ')
 
 /**
@@ -175,11 +180,20 @@ export async function GET(
 
   // Authorize on the row's workspace. Fall back to the run publisher for pre-workspace content.
   const run = (Array.isArray(row.runs) ? row.runs[0] : row.runs) as
-    | { publisher_id?: string; metadata?: unknown; format_specs?: unknown; news?: unknown }
+    | {
+        publisher_id?: string
+        metadata?: unknown
+        conversation_id?: string | null
+        created_at?: string | null
+        format_specs?: unknown
+        news?: unknown
+      }
     | undefined
+  let viewerVia: WorkspaceActorVia | null = null
   if (row.client_workspace_id) {
     const actor = await resolveWorkspaceActor(row.client_workspace_id as string, user.id)
     if (!actor.ok) return workspaceActorErrorResponse(actor)
+    viewerVia = actor.via
   } else if (run?.publisher_id !== user.id) {
     return NextResponse.json({ error: 'Not authorized' }, { status: 403 })
   }
@@ -397,9 +411,30 @@ export async function GET(
         protectedTopic: protectedTopicFromRunMetadata(run?.metadata),
       })
 
+  // ENG-1002 — the chat that made this piece (and the one that made the version on screen, when
+  // that was another chat). Best effort: a failed lookup shows no link, never a broken one.
+  const agentTaskId = (run?.metadata as { agent_task_id?: unknown } | null | undefined)?.agent_task_id
+  const chatLinks: PieceChatLinks = row.client_workspace_id && viewerVia
+    ? await loadPieceChatLinks(service, {
+        workspaceId: row.client_workspace_id,
+        viewerId: user.id,
+        viewerVia,
+        run: {
+          conversationId: run?.conversation_id ?? null,
+          agentTaskId: typeof agentTaskId === 'string' ? agentTaskId : null,
+          createdAt: run?.created_at ?? null,
+        },
+        selectedVariantId: renderVariants.find((variant) => variant.isSelected)?.id ?? null,
+      }).catch((chatLinkError) => {
+        console.error('[content-feed detail] chat link lookup failed:', chatLinkError)
+        return { madeIn: null, latestIn: null }
+      })
+    : { madeIn: null, latestIn: null }
+
   return NextResponse.json({
     id: row.id,
     runId: row.run_id,
+    chatLinks,
     title,
     summary: news?.summary ?? '',
     formatName: fmt?.spec_name ?? 'Content',

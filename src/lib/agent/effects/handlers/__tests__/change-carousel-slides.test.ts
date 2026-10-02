@@ -14,6 +14,13 @@ vi.mock('@/lib/content/change-carousel-slides', async (original) => ({
   releaseCarouselSlideChange: release,
 }))
 
+const appendEvent = vi.hoisted(() => vi.fn(async (_input: unknown) => ({})))
+vi.mock('@/lib/agent/durable/task-event-store', async (original) => ({
+  ...(await original<typeof import('@/lib/agent/durable/task-event-store')>()),
+  appendTaskEvent: appendEvent,
+}))
+
+import { agentTaskEventMetadataSchema } from '@/lib/agent/durable/task-event-store'
 import type { AgentEffectHandlerContext, AgentEffectHandlerEffects } from '@/lib/agent/effects/executor'
 import { createContentEffectHandlers, type ContentEffectCapabilities } from '@/lib/agent/effects/handlers/content'
 import { TOOL_OUTPUT_SCHEMAS } from '@/lib/agent/tool-output-contracts'
@@ -88,6 +95,34 @@ describe('ENG-976 + ENG-453 — change_carousel_slides through the effect ledger
     // The checkpoint the ledger stores, and both output layers the model's copy passes through.
     expect(getAgentToolRegistration('change_carousel_slides')?.operationKeys).toEqual(['change'])
     expect(TOOL_OUTPUT_SCHEMAS.change_carousel_slides.safeParse(result).success).toBe(true)
+  })
+
+  it('ENG-1002 — the new version is recorded against this turn, keyed by the version, in the event schema', async () => {
+    appendEvent.mockClear()
+    const api = effects()
+    const apply = vi.fn(async () => ({ status: 'rendered' as const, variantId: NEW_VARIANT_ID, renderedCount: 4, expectedCount: 4, slideCount: 4, note: 'Added slide 4.' }))
+    await handlerWith({ prepareSlideChange: vi.fn(async () => target), applySlideChange: apply })(context(ARGS, api))
+    expect(appendEvent).toHaveBeenCalledTimes(1)
+    const event = appendEvent.mock.calls[0][0] as { eventType: string; eventKey: string; taskId: string; metadata: Record<string, unknown> }
+    expect(event).toMatchObject({
+      taskId: TASK_ID,
+      workspaceId: WORKSPACE_ID,
+      eventType: 'piece_version_made',
+      eventKey: `${TASK_ID}:piece-version:${NEW_VARIANT_ID}`,
+      metadata: { contentOutputId: OUTPUT_ID, variantId: NEW_VARIANT_ID, toolName: 'change_carousel_slides' },
+    })
+    // The store parses metadata strictly and THROWS on an undeclared key — so it must pass here.
+    expect(agentTaskEventMetadataSchema.safeParse(event.metadata).success).toBe(true)
+  })
+
+  it('ENG-1002 — a failed event write never fails the change (the version already exists)', async () => {
+    appendEvent.mockClear()
+    appendEvent.mockImplementationOnce(async () => { throw new Error('db down') })
+    const api = effects()
+    const apply = vi.fn(async () => ({ status: 'rendered' as const, variantId: NEW_VARIANT_ID, renderedCount: 4, expectedCount: 4, slideCount: 4, note: 'Added slide 4.' }))
+    const outcome = await handlerWith({ prepareSlideChange: vi.fn(async () => target), applySlideChange: apply })(context(ARGS, api))
+    expect((outcome as { state: string }).state).toBe('succeeded')
+    expect(api.markFailed).not.toHaveBeenCalled()
   })
 
   it('a refusal at the check is a definite failure: nothing submitted, nothing painted', async () => {

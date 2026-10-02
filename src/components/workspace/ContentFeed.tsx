@@ -151,7 +151,7 @@ function FeedGroupHeading({ label, count }: { label: string; count: number }) {
 }
 
 export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversationId, pinConversationId, viewMode = 'list' }: ContentFeedProps) {
-  const { workspace, feedRefreshKey, bumpFeedRefresh, pendingGeneration, pendingGenerationConversationId, refreshWorkspaceStats } =
+  const { workspace, feedRefreshKey, bumpFeedRefresh, pendingGeneration, pendingGenerationConversationId, refreshWorkspaceStats, takeChatOpenOrigin } =
     useWorkspace()
   const { runs: activeRuns } = useActiveRuns()
   const scoped = conversationId !== undefined
@@ -366,6 +366,9 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   useEffect(() => {
     if (lastFeedConversationKey.current === feedConversationKey) return
     lastFeedConversationKey.current = feedConversationKey
+    // ENG-1002 — the open piece's own "Made in chat" switched the chat: keep the piece beside it.
+    const origin = takeChatOpenOrigin?.()
+    if (origin && origin.pieceId === openId && origin.conversationId === feedConversationKey) return
     setOpenId(null)
     // `setOpenId` is deliberately absent: it changes identity with every `searchParams` object.
     // eslint-disable-next-line react-hooks/exhaustive-deps

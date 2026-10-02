@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
+import { Fragment, useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { useChat } from '@ai-sdk/react'
 import { useWorkspace } from './WorkspaceProvider'
 import { useFirstPiece } from './useFirstPiece'
@@ -90,6 +90,8 @@ import {
   type ChatUserMessageMetadata,
 } from './chat-ui-messages'
 import { groupToolMessagesForDisplay, type ToolGroupStep } from './chat-tool-group'
+import { ChatPieceLinks } from './ChatPieceLinks'
+import type { ChatPieceLink } from '@/lib/agent/chat-piece-links'
 
 interface DbMessage {
   id: string
@@ -630,7 +632,17 @@ function snapshotFromActiveTask(value: unknown): ActiveAgentTaskSnapshot | null 
 
 export function ChatPanel() {
   const isPhone = useIsPhoneViewport()
-  const { workspace, viewerName, bumpFeedRefresh, feedRefreshKey, setPendingGeneration, setActiveConversationId } = useWorkspace()
+  const {
+    workspace,
+    viewerName,
+    bumpFeedRefresh,
+    feedRefreshKey,
+    setPendingGeneration,
+    setActiveConversationId,
+    chatOpenRequest,
+    clearChatOpenRequest,
+    takeChatOpenOrigin,
+  } = useWorkspace()
   /**
    * ENG-214 — the rendered list is composed, not owned:
    *   dbMessages  authoritative persisted rows (history load + end-of-turn reconcile)
@@ -653,6 +665,8 @@ export function ChatPanel() {
   const [loadingMessages, setLoadingMessages] = useState(false)
   const [jumpNote, setJumpNote] = useState<string | null>(null)
   const [pendingJump, setPendingJump] = useState<{ convId: string; messageId: string } | null>(null)
+  /** ENG-1002 — the pieces each reply made, for the OPEN conversation only (keyed so a switch never shows another chat's). */
+  const [pieceLinks, setPieceLinks] = useState<{ conversationId: string; links: Record<string, ChatPieceLink[]> } | null>(null)
   const [activeTask, setActiveTask] = useState<ActiveAgentTaskSnapshot | null>(null)
   /** ENG-495 — operator asked this tab to stop; chrome goes idle even if the row is still cancelling. */
   const [stopRequested, setStopRequested] = useState(false)
@@ -1976,6 +1990,58 @@ export function ChatPanel() {
     }, 2_000)
   }, [conversationId, loadingMessages, messages, pendingJump])
 
+  /**
+   * ENG-1002 — a piece asked to open the chat that made it. Taken once (cleared by nonce), then the
+   * same path a search hit takes: open the conversation and scroll to the request that made it.
+   */
+  useEffect(() => {
+    if (!chatOpenRequest) return
+    clearChatOpenRequest(chatOpenRequest.nonce)
+    const { conversationId: targetId, messageId } = chatOpenRequest
+    setJumpNote(null)
+    setDropdownOpen(false)
+    setPendingJump(messageId ? { convId: targetId, messageId } : null)
+    if (conversationIdRef.current === targetId) {
+      // No switch, so the feed never reads the origin: drop it, or it would spare the piece on a later one.
+      takeChatOpenOrigin?.()
+      return
+    }
+    void switchConversation({
+      id: targetId,
+      title: chatOpenRequest.title,
+      created_at: '',
+      canReply: chatOpenRequest.canReply,
+      owner: null,
+      archived_at: chatOpenRequest.archived ? 'archived' : null,
+      archivedBy: null,
+    })
+  }, [chatOpenRequest, clearChatOpenRequest, switchConversation, takeChatOpenOrigin])
+
+  /**
+   * ENG-1002 — the "Open piece" chips. Re-read when the chat opens, when its persisted rows change
+   * (a turn ended) and when a piece lands in the feed — a piece can finish after the reply that asked
+   * for it. Separate from the transcript so refreshing it can never rewrite a message on screen.
+   */
+  const persistedCount = dbMessages.length
+  useEffect(() => {
+    if (!conversationId || loadingMessages) return
+    let cancelled = false
+    // Through a resolved promise so even a fetch that throws synchronously lands in the catch.
+    Promise.resolve()
+      .then(() => fetch(`/api/agent/${workspace.id}/conversations/${conversationId}/pieces`))
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { links?: Record<string, ChatPieceLink[]> } | null) => {
+        if (cancelled || !data?.links) return
+        setPieceLinks({ conversationId, links: data.links })
+      })
+      .catch(() => {
+        // Best effort: a chat without chips is still the chat.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [conversationId, loadingMessages, persistedCount, feedRefreshKey, workspace.id])
+
   const addFiles = useCallback(async (files: FileList | File[] | null) => {
     const list = files ? Array.from(files) : []
     if (list.length === 0) return
@@ -2519,17 +2585,28 @@ export function ChatPanel() {
               </div>
             </div>
           ) : (
-            messages.map((msg) => (
-              <ChatMessage
-                key={msg.id}
-                message={msg}
-                onPromoteAttachment={handlePromoteAttachment}
-                progressLabel={msg.id === activity.runningToolGroupId
-                  ? runningStepProgressLabel(activeTask?.progress, elapsedLabel)
-                  : null}
-                soloOperatorThread={soloOperatorThread}
-              />
-            ))
+            messages.map((msg) => {
+              const links = pieceLinks?.conversationId === conversationId ? pieceLinks.links[msg.id] : undefined
+              return (
+                <Fragment key={msg.id}>
+                  <ChatMessage
+                    message={msg}
+                    onPromoteAttachment={handlePromoteAttachment}
+                    progressLabel={msg.id === activity.runningToolGroupId
+                      ? runningStepProgressLabel(activeTask?.progress, elapsedLabel)
+                      : null}
+                    soloOperatorThread={soloOperatorThread}
+                  />
+                  {links && (
+                    <ChatPieceLinks
+                      links={links}
+                      workspaceId={workspace.id}
+                      align={msg.role === 'user' ? 'end' : 'start'}
+                    />
+                  )}
+                </Fragment>
+              )
+            })
           )}
 
           {answeredInterviews.map((interview, index) => (
