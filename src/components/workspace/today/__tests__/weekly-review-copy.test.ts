@@ -108,6 +108,14 @@ describe('what ran', () => {
     expect(sentence).toContain('1 morning run broke')
   })
 
+  it('ENG-1007 — a day held because nobody approved it is held, not "went out"', () => {
+    const sentence = whatRanSentence(
+      window({ days_planned: 2, days_confirmed_by_human: 1, days_held_unapproved: 1 }),
+    )
+    expect(sentence).toContain('1 went out')
+    expect(sentence).toContain('1 was held because nobody approved it')
+  })
+
   it('says plainly that nothing ran, rather than printing seven zeroes', () => {
     expect(whatRanSentence(window())).toMatch(/did not plan a day/)
   })

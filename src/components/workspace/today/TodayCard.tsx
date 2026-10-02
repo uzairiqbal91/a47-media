@@ -26,8 +26,10 @@ import {
   readAudienceRegion,
   readUnverifiedSocialCount,
   statusLine,
+  countHeldForNoApproval,
 } from './today-copy'
 import { readThinReason } from '@/lib/editorial/morning-pack'
+import { resolveDeadlineSilenceAction } from '@/lib/editorial/types'
 import { plainReason } from '@/lib/editorial/plain-reason'
 import { useTodayPlan } from './useTodayPlan'
 import { TodayResearchReceipt } from './TodayResearchReceipt'
@@ -374,6 +376,7 @@ export function TodayCard({
     preview: view.preview,
     confirmedByName: view.confirmedByName,
     historical: view.historical,
+    heldForNoApproval: countHeldForNoApproval(items),
   })
 
   // ─── State 2 of 3: the feeds could not be read. NOT "nothing worth posting". ───
@@ -599,6 +602,9 @@ export function TodayCard({
                 timezone={plan?.timezone ?? routine.timezone}
                 region={planRegion}
                 willBeHeldOnSilence={heldOnSilence.has(item.id)}
+                deadlineHoldsUnapproved={
+                  resolveDeadlineSilenceAction(routine.deadline_silence_action) === 'hold'
+                }
                 swappedInHeadline={
                   item.decision === 'swap' ? swappedIn?.headline ?? 'a backup' : null
                 }

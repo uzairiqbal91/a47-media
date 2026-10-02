@@ -453,6 +453,11 @@ export const HELD_REASONS = {
    * lesson check's record is `flagged` for a lesson still active). Never published unattended.
    */
   lessonReview: 'lesson_review',
+  /**
+   * ENG-1007. The routine is set NOT to post without approval (`deadline_silence_action = 'hold'`)
+   * and nobody approved the day by the deadline, so the pick is held instead of approved for them.
+   */
+  noApproval: 'no_approval',
 } as const
 export type HeldReason = (typeof HELD_REASONS)[keyof typeof HELD_REASONS]
 
@@ -1028,6 +1033,11 @@ export const weeklyReviewWindowSchema = z
     days_confirmed_by_human: z.number().int().min(0).default(0),
     /** §7's measurement — "went out without anyone looking". If this is high, D5 was wrong. */
     days_confirmed_by_silence: z.number().int().min(0).default(0),
+    /**
+     * ENG-1007 — locked at the deadline on a "don't post it" routine: every piece held because
+     * nobody approved it. Not in `days_confirmed_by_silence` — nothing went out.
+     */
+    days_held_unapproved: z.number().int().min(0).default(0),
     /** Proposed and never locked in at all — a card the sweep has not reached yet, or a pause. */
     days_unconfirmed: z.number().int().min(0).default(0),
     /**
@@ -1284,6 +1294,23 @@ export const MAX_PIECES_PER_DAY = 10
  */
 export const TREND_SCAN_CREDITS = 1
 
+/**
+ * ENG-1007 — what the deadline does with picks nobody approved.
+ *
+ *   `publish` — silence approves the day (D5, the default and the only behaviour before ENG-1007)
+ *   `hold`    — silence approves nothing: every pick still waiting is held with `no_approval`
+ *
+ * Mirrors `editorial_routines_deadline_silence_action_check` in
+ * `20261002_02_editorial_routines_deadline_silence_action.sql`.
+ */
+export const DEADLINE_SILENCE_ACTIONS = ['publish', 'hold'] as const
+export type DeadlineSilenceAction = (typeof DEADLINE_SILENCE_ACTIONS)[number]
+
+/** A stored value this build does not know reads as the default, which is what the column holds. */
+export function resolveDeadlineSilenceAction(value: string | null | undefined): DeadlineSilenceAction {
+  return value === 'hold' ? 'hold' : 'publish'
+}
+
 export const ROUTINE_DEFAULTS = Object.freeze({
   timezone: 'Asia/Dubai',
   morning_time: '08:30',
@@ -1291,6 +1318,7 @@ export const ROUTINE_DEFAULTS = Object.freeze({
   slot_times: Object.freeze(['13:00', '17:00', '21:00']) as readonly string[],
   max_pieces: 3,
   silence_cap: 3,
+  deadline_silence_action: 'publish' as DeadlineSilenceAction,
   weekend_max_pieces: 2,
   publish_enabled: true,
   platforms: Object.freeze(['instagram']) as readonly string[],
@@ -1409,6 +1437,7 @@ export const routinePatchSchema = z
     slot_times: z.array(timeOfDaySchema).min(1).max(MAX_PIECES_PER_DAY).optional(),
     max_pieces: z.number().int().min(1).max(MAX_PIECES_PER_DAY).optional(),
     silence_cap: z.number().int().min(0).max(MAX_PIECES_PER_DAY).optional(),
+    deadline_silence_action: z.enum(DEADLINE_SILENCE_ACTIONS).optional(),
     weekend_max_pieces: z.number().int().min(0).max(MAX_PIECES_PER_DAY).optional(),
     // ENG-641 — the client's answer to "who is this for, and where". `null` clears it back to the
     // inference; absent leaves it alone, like every other key here.

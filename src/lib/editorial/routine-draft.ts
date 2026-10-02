@@ -32,9 +32,12 @@ import {
   MAX_PIECES_PER_DAY,
   offLimitsSchema,
   parseTimeOfDay,
+  DEADLINE_SILENCE_ACTIONS,
+  resolveDeadlineSilenceAction,
   ROUTINE_DEFAULTS,
   timeOfDaySchema,
   WATCHED_ACCOUNT_PLATFORMS,
+  type DeadlineSilenceAction,
   type OffLimits,
   type WatchedAccountPlatform,
 } from './types'
@@ -101,10 +104,15 @@ export interface RoutineDraft {
   deadlineTime: string
   slotTimes: string[]
   /**
+   * ENG-1007 — "If nobody approves by the deadline": `publish` (post it, D5's default) or `hold`
+   * (don't post it). Asked on the timing step, next to the deadline it is about.
+   */
+  deadlineSilenceAction: DeadlineSilenceAction
+  /**
    * Carried, not asked.
    *
-   * The interview has no publishing switch (D5: silence-at-deadline is a STATEMENT in v1, not a
-   * toggle), but an existing routine may have had publishing turned off elsewhere. Reading it into
+   * The interview has no publishing switch, but an existing routine may have had publishing turned
+   * off elsewhere. Reading it into
    * the draft and sending it back unchanged is what stops a settings save from silently re-arming
    * publishing for a client who had deliberately stopped it.
    */
@@ -279,6 +287,7 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
       morningTime: ROUTINE_DEFAULTS.morning_time,
       deadlineTime: ROUTINE_DEFAULTS.deadline_time,
       slotTimes: [...ROUTINE_DEFAULTS.slot_times],
+      deadlineSilenceAction: ROUTINE_DEFAULTS.deadline_silence_action,
       publishEnabled: ROUTINE_DEFAULTS.publish_enabled,
       audienceLabel: context.audience.resolved.label,
       audienceRegion: context.audience.resolved.region,
@@ -323,6 +332,7 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
     morningTime: displayTime(routine.morning_time),
     deadlineTime: displayTime(routine.deadline_time),
     slotTimes: (routine.slot_times ?? []).map(displayTime),
+    deadlineSilenceAction: resolveDeadlineSilenceAction(routine.deadline_silence_action),
     publishEnabled: routine.publish_enabled,
     audienceLabel: context.audience.resolved.label,
     audienceRegion: context.audience.resolved.region,
@@ -378,6 +388,10 @@ export function draftForStartOver(context: RoutineSetupContext): RoutineDraft {
     offLimitsExtra: '',
     // Carried, not defaulted. See the docblock — this list is a licence record.
     clearedFootage: current?.clearedFootage ?? [],
+    // ENG-1007 — carried too. "Don't post without approval" is a client's standing instruction, and
+    // a reset that quietly put it back to "post it" would re-grant unattended publishing behind a
+    // "start again" button. It stays on the timing step, where changing it is one deliberate tap.
+    deadlineSilenceAction: current?.deadlineSilenceAction ?? fresh.deadlineSilenceAction,
     // A hand-added publication survives; the SUGGESTED ones go back to the default tick set, which
     // is what "start again" means for a choice the interview re-asks. ENG-610: that set is the
     // recommendation for the answers a fresh start opens with — no chips, the brand book's region —
@@ -442,6 +456,7 @@ export function draftToReviewInput(
     weekendMaxPieces: draft.weekendMaxPieces,
     // Not asked on this screen; a saved routine keeps its own value and a new one takes the default.
     silenceCap: context.routine?.silence_cap ?? ROUTINE_DEFAULTS.silence_cap,
+    deadlineSilenceAction: draft.deadlineSilenceAction,
     preferClipReel: draft.preferClipReel,
     offLimits: draft.offLimits,
     offLimitsExtra: normalizeOffLimitsExtra(draft.offLimitsExtra),
@@ -481,6 +496,7 @@ export function draftToRequestBody(
     morning_time: draft.morningTime,
     deadline_time: draft.deadlineTime,
     slot_times: draft.slotTimes,
+    deadline_silence_action: draft.deadlineSilenceAction,
     max_pieces: draft.maxPieces,
     weekend_max_pieces: draft.weekendMaxPieces,
     audience_label: draft.audienceLabel,
@@ -593,6 +609,7 @@ const storedFieldsSchema = z
     morningTime: timeOfDaySchema.optional(),
     deadlineTime: timeOfDaySchema.optional(),
     slotTimes: z.array(timeOfDaySchema).optional(),
+    deadlineSilenceAction: z.enum(DEADLINE_SILENCE_ACTIONS).optional(),
     publishEnabled: z.boolean().optional(),
     audienceLabel: z.string().min(1).max(AUDIENCE_LABEL_MAX_CHARS).optional(),
     audienceRegion: z.enum(AUDIENCE_REGIONS).optional(),

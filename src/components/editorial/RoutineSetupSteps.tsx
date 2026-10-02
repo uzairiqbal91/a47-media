@@ -48,6 +48,7 @@ import {
   OFF_LIMITS_KEYS,
   ROUTINE_DEFAULTS,
   WATCHED_ACCOUNTS_MAX,
+  type DeadlineSilenceAction,
 } from '@/lib/editorial/types'
 // From `primary-beats.ts`, NOT `routine-setup.ts`: the latter reaches `node:dns` and a value
 // import of these two numbers from there puts an SSRF-safe fetch client in the browser bundle.
@@ -414,6 +415,21 @@ const FEED_KIND_CHOICES: {
   { value: 'tier1', label: 'Main news source', blurb: 'Strong enough to carry a story on its own.' },
   { value: 'tier2', label: 'Lifestyle & listings', blurb: 'Colour and weekend pieces, never the lead.' },
   { value: 'global', label: 'World news', blurb: 'For the global slot, when a world story has a local angle.' },
+]
+
+/** ENG-1007 — the two answers to "If nobody approves by the deadline", default first. */
+const SILENCE_ACTION_CHOICES: { value: DeadlineSilenceAction; label: string; blurb: string }[] = [
+  {
+    value: 'publish',
+    label: 'Post it',
+    blurb:
+      'What I proposed goes out at its posting times — except anything I have flagged as risky, which is held and shown to you instead.',
+  },
+  {
+    value: 'hold',
+    label: 'Don’t post it',
+    blurb: 'Nothing goes out without your approval. The stories are held, and Today shows why.',
+  },
 ]
 
 /** "Variety, Deadline and Screen International", or "A, B, C, D, E and 3 more" past five. */
@@ -1403,19 +1419,50 @@ export function StepWhen({ workspaceId, draft, patch, context }: StepProps) {
       </div>
 
       {/*
-        A STATEMENT, not a toggle (D5). Silence at the deadline confirms the card, and that is the
-        one behaviour a client cannot discover by using the product — discovering it means it has
-        already published something. So it is spelled out here, with the narrowing named, on the
-        screen where the deadline is set.
+        ENG-1007 — a CHOICE now, not only a statement (D5 made silence mean yes for everyone). What
+        silence does is the one behaviour a client cannot discover by using the product —
+        discovering it means it has already published something — so both answers say exactly what
+        happens, on the screen where the deadline is set. Shaped like Square's "When should checks
+        automatically settle?" and Sweatpals' "When a spot opens" (Mobbin): a question, then one
+        card per answer with its consequence underneath.
       */}
-      <div className="rounded-lg border border-border bg-muted/40 p-4">
-        <p className="text-sm font-medium text-foreground">If nobody answers by the deadline</p>
-        <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-          What I proposed goes out as it stands — except anything I have flagged as risky, which is
-          held and shown to you instead. You can pause the routine any day you would rather nothing
-          went out.
+      <fieldset className="rounded-lg border border-border bg-muted/40 p-4">
+        <legend className="float-left w-full text-sm font-medium text-foreground">
+          If nobody approves by {draft.deadlineTime || 'the deadline'}
+        </legend>
+        <div className="clear-both grid gap-2 pt-3">
+          {SILENCE_ACTION_CHOICES.map((choice) => {
+            const selected = draft.deadlineSilenceAction === choice.value
+            return (
+              <label
+                key={choice.value}
+                className={cn(
+                  'flex cursor-pointer items-start gap-3 rounded-md border bg-background p-3',
+                  selected ? 'border-foreground' : 'border-border',
+                )}
+              >
+                <input
+                  type="radio"
+                  name="deadline-silence-action"
+                  className="mt-1"
+                  value={choice.value}
+                  checked={selected}
+                  onChange={() => patch({ deadlineSilenceAction: choice.value })}
+                />
+                <span>
+                  <span className="block text-sm font-medium text-foreground">{choice.label}</span>
+                  <span className="mt-0.5 block text-sm leading-relaxed text-muted-foreground">
+                    {choice.blurb}
+                  </span>
+                </span>
+              </label>
+            )
+          })}
+        </div>
+        <p className="mt-3 text-xs text-muted-foreground">
+          Either way, you can pause the routine any day you would rather nothing went out.
         </p>
-      </div>
+      </fieldset>
 
       <KnownBlock label="Where it posts">
         {context.instagramConnected ? (

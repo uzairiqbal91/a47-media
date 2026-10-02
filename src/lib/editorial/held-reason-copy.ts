@@ -25,6 +25,12 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     note: 'we flagged it as sensitive and nobody looked at the card, so it is waiting for you',
     phrase: 'nobody answered and we had flagged them',
   },
+  // ENG-1007 — the routine is set to "don't post it" if nobody approves by the deadline.
+  [HELD_REASONS.noApproval]: {
+    card: 'Held because nobody approved it by the deadline, and this newsroom is set not to post without approval.',
+    note: 'nobody approved it by the deadline, and this newsroom is set not to post without approval',
+    phrase: 'nobody approved them by the deadline and this newsroom is set not to post without approval',
+  },
   [HELD_REASONS.silenceCap]: {
     card: 'Held because it was over the number we may publish without anyone answering.',
     note: 'it is over the number of pieces that may go out without anyone confirming them',

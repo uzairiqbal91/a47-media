@@ -42,6 +42,7 @@ import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { loadRoutineSetupContext, saveRoutineSetup } from '@/lib/editorial/routine-setup'
 import { PRIMARY_BEATS_MAX } from '@/lib/editorial/primary-beats'
 import {
+  DEADLINE_SILENCE_ACTIONS,
   ianaTimezoneSchema,
   MAX_PIECES_PER_DAY,
   offLimitsSchema,
@@ -149,6 +150,9 @@ const bodySchema = z
     audience_label: z.string().trim().min(1).max(AUDIENCE_LABEL_MAX_CHARS).nullish(),
     audience_region: z.enum(AUDIENCE_REGIONS).nullish(),
     publish_enabled: z.boolean(),
+    // ENG-1007 — optional on the wire: a page loaded before this field existed sends nothing, and
+    // absence must mean "unchanged", never "back to post it".
+    deadline_silence_action: z.enum(DEADLINE_SILENCE_ACTIONS).optional(),
     prefer_clip_reel: z.boolean(),
     // All four classes, always. `offLimitsSchema` defaults a missing one to TRUE (off limits), so a
     // truncated body fails toward covering less rather than toward covering a war.
@@ -271,6 +275,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
     ...(body.audience_label !== undefined ? { audience_label: body.audience_label } : {}),
     ...(body.audience_region !== undefined ? { audience_region: body.audience_region } : {}),
     publish_enabled: body.publish_enabled,
+    ...(body.deadline_silence_action !== undefined
+      ? { deadline_silence_action: body.deadline_silence_action }
+      : {}),
     // A PATCH of the one preference this screen owns. `format_preferences` is shallow-merged by the
     // store, so a slide-count set elsewhere survives a save from here.
     format_preferences: { prefer_clip_reel: body.prefer_clip_reel },

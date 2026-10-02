@@ -31,6 +31,7 @@ const HAPPY: RoutineReviewInput = {
   maxPieces: 3,
   weekendMaxPieces: 2,
   silenceCap: 3,
+  deadlineSilenceAction: 'publish',
   preferClipReel: true,
   offLimits: offLimitsSchema.parse({}),
   offLimitsExtra: null,
@@ -245,6 +246,13 @@ describe('what silence does', () => {
 
   it('adds no cap clause when the cap cannot bite', () => {
     expect(sentence({ ...HAPPY, maxPieces: 3, silenceCap: 3 }, 'silence')).not.toMatch(/At most/)
+  })
+
+  it('ENG-1007 — "don\'t post it" says nothing goes out, with no "goes out as it stands" promise', () => {
+    const line = sentence({ ...HAPPY, deadlineSilenceAction: 'hold' }, 'silence')
+    expect(line).toMatch(/nothing goes out/)
+    expect(line).toMatch(/none is posted without approval/)
+    expect(line).not.toMatch(/goes out as it stands/)
   })
 })
 

@@ -1,9 +1,10 @@
 import { ITEM_COLUMNS, PLAN_COLUMNS, confirmPlan, type ConfirmPlanResult } from '@/lib/editorial/plan-store'
 import { notifyRoutine } from '@/lib/editorial/notify'
+import { HELD_REASONS, resolveDeadlineSilenceAction } from '@/lib/editorial/types'
 import type { DailyPlanItemRow, DailyPlanRow, EditorialRoutineRow } from '@/types/database'
 
 import { sliceSpent, type SweepContext } from './sweep-context'
-import { confirmedBySilenceMessage, heldLine, heldMessage } from './sweep-copy'
+import { confirmedBySilenceMessage, heldForNoApprovalMessage, heldLine, heldMessage } from './sweep-copy'
 
 /**
  * ENG-537 (ENG-529 U6) — the 11:00 deadline sweep: silence confirms the day.
@@ -190,6 +191,7 @@ async function confirmOne(
       planId: plan.id,
       kind: 'silence',
       silenceCap: routine.silence_cap,
+      silenceAction: resolveDeadlineSilenceAction(routine.deadline_silence_action),
     })
   } catch (error) {
     summary.failed += 1
@@ -250,15 +252,26 @@ async function notifyOutcome(
   const touched = result.queued.length + result.held.length
   if (touched === 0) return
 
+  // ENG-1007 — read off what the confirmation DID, not the routine's setting: a repair finishes an
+  // earlier run, and the held rows are the record of which rule that run applied.
+  const heldForNoApproval = result.held.filter((item) => item.held_reason === HELD_REASONS.noApproval).length
+  const nothingApproved = heldForNoApproval > 0 && result.queued.length === 0
+
   await notifyRoutine(ctx.service, {
     ownerUserId: routine.owner_user_id,
     type: 'morning_card_confirmed',
-    title: result.repaired ? "Today's plan is running" : "Today's plan went ahead",
-    message: confirmedBySilenceMessage({
-      deadlineTime: routine.deadline_time,
-      queued: result.queued.length,
-      held: result.held.length,
-    }),
+    title: nothingApproved
+      ? "Today's plan was not posted"
+      : result.repaired
+        ? "Today's plan is running"
+        : "Today's plan went ahead",
+    message: nothingApproved
+      ? heldForNoApprovalMessage({ deadlineTime: routine.deadline_time, held: result.held.length })
+      : confirmedBySilenceMessage({
+          deadlineTime: routine.deadline_time,
+          queued: result.queued.length,
+          held: result.held.length,
+        }),
     href,
     planId: plan.id,
   })

@@ -54,6 +54,18 @@ export function confirmedBySilenceMessage(params: {
   return `${base} ${pieceCount(params.held)} held back for you to look at.`
 }
 
+/**
+ * ENG-1007 — the deadline on a routine set to "don't post it". Nothing was approved, so saying the
+ * plan "went ahead" would be the one false sentence the setting exists to prevent.
+ */
+export function heldForNoApprovalMessage(params: {
+  deadlineTime: string | null | undefined
+  held: number
+}): string {
+  const when = clockTime(params.deadlineTime) || 'the deadline'
+  return `Nobody approved today's plan by ${when}, and this newsroom is set not to post without approval — so nothing from it will go out. ${pieceCount(params.held)} held for you.`
+}
+
 /** The `morning_card_held` body: the headlines, and why each one stopped. */
 export function heldMessage(lines: string[]): string {
   if (lines.length === 0) return 'Nothing is being held.'

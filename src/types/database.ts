@@ -1085,6 +1085,8 @@ export interface EditorialRoutineRow {
   slot_times: string[]
   max_pieces: number
   silence_cap: number
+  /** ENG-1007 — `publish` | `hold`: what the deadline does with picks nobody approved. */
+  deadline_silence_action: string
   publish_enabled: boolean
   platforms: string[]
   scan_platforms: string[]
@@ -1118,6 +1120,7 @@ export interface EditorialRoutineInsert {
   slot_times?: string[]
   max_pieces?: number
   silence_cap?: number
+  deadline_silence_action?: string
   publish_enabled?: boolean
   platforms?: string[]
   scan_platforms?: string[]

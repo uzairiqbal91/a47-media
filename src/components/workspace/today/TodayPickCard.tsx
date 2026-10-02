@@ -99,6 +99,7 @@ export function TodayPickCard({
   timezone,
   region,
   willBeHeldOnSilence,
+  deadlineHoldsUnapproved,
   swappedInHeadline,
   busy,
   onDecide,
@@ -118,6 +119,11 @@ export function TodayPickCard({
   region: AudienceRegion | null
   /** From `decideConfirmation`, not from `risk_flag` — the cap holds pieces that carry no flag. */
   willBeHeldOnSilence: boolean
+  /**
+   * ENG-1007 — the routine is set to "don't post it": at the deadline EVERY story nobody approved is
+   * held, kept or not, so "held unless you keep it" would be a promise Keep cannot keep.
+   */
+  deadlineHoldsUnapproved: boolean
   /** Set on a pick whose decision is `swap`: the backup now standing in for it. */
   swappedInHeadline: string | null
   busy: boolean
@@ -264,9 +270,11 @@ export function TodayPickCard({
         <p className="mt-2.5 rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[11.5px] font-medium leading-relaxed text-amber-700">
           Flagged: {item.risk_note?.trim() || 'this one needs a person to look at it.'}
           {answerable
-            ? willBeHeldOnSilence
-              ? ' — held unless you keep it.'
-              : ' — you have kept it, so it will go out.'
+            ? deadlineHoldsUnapproved
+              ? ' — it goes out only if you confirm today’s plan.'
+              : willBeHeldOnSilence
+                ? ' — held unless you keep it.'
+                : ' — you have kept it, so it will go out.'
             : ''}
         </p>
       )}

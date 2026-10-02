@@ -23,6 +23,7 @@ import {
 } from './time'
 import {
   BEST_AND_WORST_UNAVAILABLE_REASON,
+  HELD_REASONS,
   REACH_UNAVAILABLE_REASON,
   failureDetail,
   weeklyReviewReportSchema,
@@ -120,6 +121,7 @@ interface Tally {
   days_failed: number
   days_confirmed_by_human: number
   days_confirmed_by_silence: number
+  days_held_unapproved: number
   days_unconfirmed: number
   confirmMinutes: number[]
   pieces_planned: number
@@ -158,6 +160,7 @@ function emptyTally(): Tally {
     days_failed: 0,
     days_confirmed_by_human: 0,
     days_confirmed_by_silence: 0,
+    days_held_unapproved: 0,
     days_unconfirmed: 0,
     confirmMinutes: [],
     pieces_planned: 0,
@@ -223,7 +226,7 @@ export function medianOf(values: readonly number[]): number | null {
 }
 
 /** One plan's days-side counters. */
-function tallyPlan(tally: Tally, plan: DailyPlanRow): void {
+function tallyPlan(tally: Tally, plan: DailyPlanRow, items: readonly DailyPlanItemRow[]): void {
   tally.days_planned += 1
   // Plans arrive newest first, so the first region seen is the newest plan's.
   if (tally.audienceRegion === null) {
@@ -244,12 +247,21 @@ function tallyPlan(tally: Tally, plan: DailyPlanRow): void {
       tally.confirmMinutes.push((confirmed - proposed) / 60_000)
     }
   } else if (plan.confirmation_kind === 'silence') {
-    tally.days_confirmed_by_silence += 1
+    // ENG-1007 — a "don't post it" routine's deadline approved NOTHING: the day did not go out
+    // unread, it did not go out at all. Counting it as silence would put it in "went out".
+    if (heldForNoApproval(items)) tally.days_held_unapproved += 1
+    else tally.days_confirmed_by_silence += 1
   } else if (plan.proposed_at && plan.status !== 'cancelled' && plan.status !== 'failed') {
     // Proposed, still answerable, nobody has locked it in. Counted separately from silence because
     // a card the sweep has not reached yet has not "gone out unread" — it has not gone out at all.
     tally.days_unconfirmed += 1
   }
+}
+
+/** ENG-1007 — the deadline held every piece of the day because nobody approved it. */
+function heldForNoApproval(items: readonly DailyPlanItemRow[]): boolean {
+  const pieces = effectivePicksFromItems(items)
+  return pieces.length > 0 && pieces.every((piece) => piece.held_reason === HELD_REASONS.noApproval)
 }
 
 /** One plan's items. `items` must be exactly that plan's rows. */
@@ -364,6 +376,7 @@ function finaliseWindow(tally: Tally, from: string, to: string): WeeklyReviewWin
     days_failed: tally.days_failed,
     days_confirmed_by_human: tally.days_confirmed_by_human,
     days_confirmed_by_silence: tally.days_confirmed_by_silence,
+    days_held_unapproved: tally.days_held_unapproved,
     days_unconfirmed: tally.days_unconfirmed,
     median_minutes_to_confirm: medianOf(tally.confirmMinutes),
     pieces_planned: tally.pieces_planned,
@@ -554,10 +567,10 @@ export async function buildWeeklyReview(
     const items = itemsByPlan.get(plan.id) ?? []
     const inWeek = plan.plan_date >= weekStart && plan.plan_date <= weekEnd
 
-    tallyPlan(allTally, plan)
+    tallyPlan(allTally, plan, items)
     tallyItems(allTally, plan, items)
     if (inWeek) {
-      tallyPlan(weekTally, plan)
+      tallyPlan(weekTally, plan, items)
       tallyItems(weekTally, plan, items)
     }
 

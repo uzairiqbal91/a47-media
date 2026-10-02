@@ -32,7 +32,7 @@
 import { IN_REGION, isAudienceRegion, type AudienceRegion } from '@/lib/editorial/brand-audience'
 import { morningRegionProfile } from '@/lib/editorial/morning-region'
 import { heldReasonCopy } from '@/lib/editorial/held-reason-copy'
-import { failureDetail, HELD_REASONS } from '@/lib/editorial/types'
+import { failureDetail, HELD_REASONS, resolveDeadlineSilenceAction } from '@/lib/editorial/types'
 // ENG-556 — the read's OWN constants, not a spelled-out copy. `morning-pack.ts` is the deliberately
 // Node-free half of the pack (its docblock: "NO Node imports and no Supabase client"), so a client
 // component can import it; `morning-pack-loader.ts` is the half that never may.
@@ -268,9 +268,18 @@ export function clockAt(iso: string | null | undefined, timezone: string): strin
 
 export interface StatusLineInput {
   plan: DailyPlanRow | null
-  routine: Pick<EditorialRoutineRow, 'status' | 'deadline_time' | 'timezone' | 'pause_reason'>
+  routine: Pick<
+    EditorialRoutineRow,
+    'status' | 'deadline_time' | 'timezone' | 'pause_reason' | 'deadline_silence_action'
+  >
   /** What silence at the deadline would do — from `decideConfirmation`, not a second count. */
   preview: { willPublish: number; willHold: number } | null
+  /**
+   * ENG-1007 — how many of the day's stories the deadline HELD because nobody approved them
+   * (`held_reason = 'no_approval'`). Read off the items, not the routine's current setting: the
+   * setting can change after the day locked, and a past card must keep saying what happened.
+   */
+  heldForNoApproval: number
   /** Who confirmed it, resolved to a display name by the API. */
   confirmedByName: string | null
   /** True when this is a past card being read rather than today's live one. */
@@ -350,6 +359,10 @@ export function statusLine(input: StatusLineInput): string {
       const deadline = shortTime(routine.deadline_time) ?? shortTime(plan.deadline_at?.slice(11, 16))
       const when = deadline ? `by ${deadline}` : 'by the deadline'
       if (!preview) return `Approve ${when}.`
+      // ENG-1007 — "don't post it": silence approves nothing, so there is no "goes out" to promise.
+      if (resolveDeadlineSilenceAction(routine.deadline_silence_action) === 'hold') {
+        return `Approve ${when} — nothing posts without your approval.`
+      }
       const going = `${preview.willPublish} ${preview.willPublish === 1 ? 'piece goes' : 'pieces go'} out`
       if (preview.willHold > 0) {
         return `Do nothing ${when} and ${going}; ${preview.willHold} ${
@@ -365,7 +378,12 @@ export function statusLine(input: StatusLineInput): string {
       // goes out at the deadline: the day is APPROVED then, and each piece posts at its own slot.
       // A client who tapped Approve after that moment needs to read that the day was approved
       // without them, and when.
-      // ENG-1007 seam: a routine that HOLDS on silence gets its own sentence in this branch.
+      // ENG-1007 — a routine set to "don't post it" approved nothing at the deadline. The day is
+      // locked all the same, so it says HELD, and why, at the plan's own deadline.
+      if (plan.confirmation_kind === 'silence' && input.heldForNoApproval > 0) {
+        const at = clockAt(plan.deadline_at, plan.timezone)
+        return `Held — nobody approved ${at ? `by ${at}` : 'by the deadline'}, and this routine is set not to post without approval.`
+      }
       const how = approvedHow(plan, confirmedByName)
       // "Nobody confirmed", not "nobody answered": a client may have kept or dropped single stories
       // and still not pressed Confirm, and telling them nobody answered would be false.
@@ -374,6 +392,18 @@ export function statusLine(input: StatusLineInput): string {
     default:
       return 'This day is not in a state the card knows how to describe.'
   }
+}
+
+/**
+ * ENG-1007 — the day's stories the deadline held because nobody approved them. Zero when the
+ * deadline ALSO approved something automatically (a confirmation that crashed under "post it" and
+ * was finished after the setting changed): the header must not say "Held" over a piece going out.
+ */
+export function countHeldForNoApproval(
+  items: readonly Pick<DailyPlanItemRow, 'held_reason' | 'auto_approved'>[],
+): number {
+  if (items.some((item) => item.auto_approved)) return 0
+  return items.filter((item) => item.held_reason === HELD_REASONS.noApproval).length
 }
 
 /**
@@ -394,9 +424,10 @@ function approvedHow(
  * Holds whose own sentence says the piece still waits for a person's approval — so the card must
  * not also call it approved. The deadline held it (flagged, over the cap), or our checks refused
  * to approve it on the client's behalf. Every other hold stops a piece that WAS approved (a slide
- * to look at, no Instagram). ENG-1007 adds its "nobody approved, so nothing posts" reason here.
+ * to look at, no Instagram). ENG-1007's "nobody approved, so nothing posts" is one of them.
  */
 const HOLDS_AWAITING_APPROVAL: ReadonlySet<string> = new Set<string>([
+  HELD_REASONS.noApproval,
   HELD_REASONS.riskFlaggedOnSilence,
   HELD_REASONS.silenceCap,
   HELD_REASONS.checksNeedReview,

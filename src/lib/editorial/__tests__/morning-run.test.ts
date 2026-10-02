@@ -34,6 +34,7 @@ function routine(over: Partial<EditorialRoutineRow> = {}): EditorialRoutineRow {
     slot_times: ['13:00', '17:00', '21:00'],
     max_pieces: 3,
     silence_cap: 3,
+    deadline_silence_action: 'publish',
     publish_enabled: true,
     platforms: ['instagram'],
     scan_platforms: ['x'],

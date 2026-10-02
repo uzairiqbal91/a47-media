@@ -173,6 +173,11 @@ export function whatRanSentence(week: WeeklyReviewWindow): string {
   if (week.days_failed > 0) {
     parts.push(`${week.days_failed} ${plural(week.days_failed, 'morning run broke', 'morning runs broke')}`)
   }
+  if (week.days_held_unapproved > 0) {
+    parts.push(
+      `${week.days_held_unapproved} ${plural(week.days_held_unapproved, 'was', 'were')} held because nobody approved ${plural(week.days_held_unapproved, 'it', 'them')}`,
+    )
+  }
   if (week.days_unconfirmed > 0) {
     parts.push(`${week.days_unconfirmed} ${plural(week.days_unconfirmed, 'is', 'are')} still waiting on an answer`)
   }

@@ -111,6 +111,7 @@ function routine(overrides: Partial<EditorialRoutineRow> = {}): EditorialRoutine
     slot_times: ['12:00:00', '18:30:00'],
     max_pieces: 4,
     silence_cap: 2,
+    deadline_silence_action: 'hold',
     publish_enabled: false,
     platforms: ['instagram'],
     scan_platforms: ['x'],
@@ -254,6 +255,17 @@ describe('the EDIT path — pre-filled from the saved routine', () => {
     // publishing for a client who had deliberately stopped it.
     expect(draft.publishEnabled).toBe(false)
     expect(draftToRequestBody(draft).publish_enabled).toBe(false)
+  })
+
+  it('ENG-1007 — opens on the saved "if nobody approves" answer and sends it back', () => {
+    expect(draft.deadlineSilenceAction).toBe('hold')
+    expect(draftToRequestBody(draft).deadline_silence_action).toBe('hold')
+    expect(draftToReviewInput(draft, context({ routine: routine() })).deadlineSilenceAction).toBe('hold')
+  })
+
+  it('ENG-1007 — a first setup starts on "post it", today\'s behaviour', () => {
+    expect(draftFromContext(context()).deadlineSilenceAction).toBe('publish')
+    expect(ROUTINE_DEFAULTS.deadline_silence_action).toBe('publish')
   })
 
   it('survives a stored jsonb shape it cannot parse rather than throwing the screen away', () => {
@@ -436,6 +448,11 @@ describe('draftToRequestBody', () => {
  * their answers.
  */
 describe('draftForStartOver', () => {
+  it('ENG-1007 — KEEPS "don\'t post it": a reset must not quietly re-grant unattended posting', () => {
+    expect(draftForStartOver(context({ routine: routine({ deadline_silence_action: 'hold' }) })).deadlineSilenceAction).toBe('hold')
+    expect(draftForStartOver(context()).deadlineSilenceAction).toBe('publish')
+  })
+
   it('KEEPS the cleared footage accounts — they are a licence record, not a preference', () => {
     const ctx = context({
       routine: routine({

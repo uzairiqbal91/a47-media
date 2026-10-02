@@ -105,6 +105,20 @@ describe('the risk chip', () => {
     expect(await screen.findByText(/held unless you keep it/)).toBeInTheDocument()
   })
 
+  it('ENG-1007 — on a "don\'t post it" routine, never promises that Keep will send it out', async () => {
+    // Every unapproved story is held at the deadline, kept or not — only Confirm sends anything.
+    const holding = view({
+      routine: routine({ deadline_silence_action: 'hold' }),
+      preview: { willPublish: 0, willHold: 2, heldItemIds: ['pick-1', 'pick-2'] },
+    })
+    serve(holding)
+    await renderCard(holding)
+
+    expect(await screen.findByText(/it goes out only if you confirm today’s plan/)).toBeInTheDocument()
+    expect(screen.queryByText(/held unless you keep it/)).toBeNull()
+    expect(screen.getAllByText('Approve by 11:00 — nothing posts without your approval.').length).toBeGreaterThan(0)
+  })
+
   it('changes its sentence once the client has kept it', async () => {
     // The flag has not gone away; what it will DO has. Telling a client their kept piece is held
     // would be false, and telling them nothing would drop the flag they need to see.

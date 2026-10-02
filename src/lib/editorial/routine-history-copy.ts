@@ -33,6 +33,7 @@ const FIELD_LABELS: Readonly<Record<string, string>> = Object.freeze({
   audience_label: 'Who the newsroom writes for',
   audience_region: 'Where the readers are',
   silence_cap: 'How many go out if nobody answers',
+  deadline_silence_action: 'If nobody approves by the deadline',
   publish_enabled: 'Publishing',
   platforms: 'Where it posts',
   scan_platforms: 'Which sites it scans for trends',
@@ -54,6 +55,12 @@ const FIELD_LABELS: Readonly<Record<string, string>> = Object.freeze({
   'off_limits.politics_elections': 'Off limits — politics and elections',
   'off_limits.religion_beyond_practical': 'Off limits — religion beyond practical info',
   'off_limits.private_individuals_crime': 'Off limits — private individuals in crime stories',
+})
+
+/** ENG-1007 — the two answers, in the words the setup screen uses. */
+const SILENCE_ACTION_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  publish: 'post it',
+  hold: 'don’t post it',
 })
 
 /**
@@ -122,7 +129,11 @@ export function changeSentence(entry: RoutineChangeEntry): string {
   // ENG-641 — a region is stored as its code; the trail says "United Kingdom", not "UK", and
   // "nothing" for a routine that had never set one (it was reading the inference).
   const value = (side: Json | null) =>
-    entry.field === 'audience_region' && isAudienceRegion(side) ? AUDIENCE_REGION_LABELS[side] : valueLabel(side)
+    entry.field === 'audience_region' && isAudienceRegion(side)
+      ? AUDIENCE_REGION_LABELS[side]
+      : entry.field === 'deadline_silence_action' && typeof side === 'string' && side in SILENCE_ACTION_LABELS
+        ? SILENCE_ACTION_LABELS[side]
+        : valueLabel(side)
   return `${fieldLabel(entry.field)}: was ${value(entry.before)}, now ${value(entry.after)}.`
 }
 
