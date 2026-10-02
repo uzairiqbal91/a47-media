@@ -371,11 +371,11 @@ export const planEventTypeSchema = z.string().min(1).max(64)
  * and a human can still take it forward from the workspace. A reason that means "this piece is
  * broken" belongs in `failure_reason`, not here — see {@link FAILURE_REASONS}.
  *
- * ⚠ THE SINGLE LIST. `daily_plan_items.held_reason` has no CHECK constraint, so nothing in the
- * database will refuse a code that is not written down here. The card's label map
- * (`HELD_REASON_SENTENCES` in `src/components/workspace/today/today-copy.ts`) is keyed on these
- * strings and falls back to `Held: <code>` for one it does not know — which is legible but is not
- * the product. Add a code here and a sentence there in the same change.
+ * ⚠ THE SINGLE LIST. `daily_plan_items.held_reason` has no CHECK constraint (checked on staging
+ * and production, 2 Oct 2026), so nothing in the database will refuse a code that is not written
+ * down here. Every code needs its words in `HELD_REASON_COPY`
+ * (`src/lib/editorial/held-reason-copy.ts`), which is typed `Record<HeldReason, …>` — a code added
+ * here without them does not compile.
  */
 export const HELD_REASONS = {
   /** §7's narrowing: the agent flagged a risk and nobody answered, so it does not go out unread. */
@@ -406,6 +406,26 @@ export const HELD_REASONS = {
    */
   templateFallbackNeedsReview: 'template_fallback_needs_review',
   /**
+   * ENG-712 — a slide's words sit too close to its edge (`text_outside_safe_area`).
+   *
+   * ENG-1005: this and the six below are the other slide checks that hold an unattended routine
+   * publish. Before ENG-1005 they all wrote `template_fallback_needs_review`, so the card sent the
+   * reviewer looking for a template slide that was not there. See {@link PUBLISH_REVIEW_HOLDS}.
+   */
+  textNearEdgeNeedsReview: 'text_near_edge_needs_review',
+  /** ENG-889 — a painted photo of a person with no real photo behind it. */
+  paintedPersonNeedsReview: 'painted_person_needs_review',
+  /** ENG-889 — a slide meant to be painted artwork that looks like a real photograph. */
+  paintedArtworkLooksLikePhoto: 'painted_artwork_looks_like_photo',
+  /** ENG-889 — the words painted on a slide are not its copy. */
+  paintedWordsMismatch: 'painted_words_mismatch',
+  /** ENG-889 — a slide came out text-only where the style shows a picture. */
+  textOnlySlideNeedsReview: 'text_only_slide_needs_review',
+  /** ENG-889 — the painted words could not be checked against the copy. */
+  wordCheckUnavailable: 'word_check_unavailable',
+  /** ENG-889 — words painted on a slide run off its edge. */
+  paintedWordsCut: 'painted_words_cut',
+  /**
    * ENG-893. The client's own copy (their storytelling / opinion draft) makes a claim no source
    * supports. It is kept, and flagged on the slide; the routine never approves or publishes it on its
    * own, so it waits here for a person to check the claim and approve it.
@@ -430,6 +450,30 @@ export const HELD_REASONS = {
   inventedNumbers: 'invented_numbers',
 } as const
 export type HeldReason = (typeof HELD_REASONS)[keyof typeof HELD_REASONS]
+
+/**
+ * ENG-1005 — the held reasons the publisher returns AS its refusal code, one per problem, so the
+ * routine's publish sweep writes the publisher's own reason onto the plan row instead of mapping
+ * several problems onto one. `publish-dispatch.ts` holds every code in this list with that same
+ * reason. A new "hold this for a person" check in `publish-headless.ts` adds one entry to
+ * `HELD_REASONS`, one here, and its words in `held-reason-copy.ts` (tsc refuses it without them).
+ */
+export const PUBLISH_REVIEW_HOLDS = [
+  HELD_REASONS.templateFallbackNeedsReview,
+  HELD_REASONS.textNearEdgeNeedsReview,
+  HELD_REASONS.paintedPersonNeedsReview,
+  HELD_REASONS.paintedArtworkLooksLikePhoto,
+  HELD_REASONS.paintedWordsMismatch,
+  HELD_REASONS.textOnlySlideNeedsReview,
+  HELD_REASONS.wordCheckUnavailable,
+  HELD_REASONS.paintedWordsCut,
+  HELD_REASONS.inventedNumbers,
+] as const
+export type PublishReviewHold = (typeof PUBLISH_REVIEW_HOLDS)[number]
+
+export function isPublishReviewHold(code: string): code is PublishReviewHold {
+  return (PUBLISH_REVIEW_HOLDS as readonly string[]).includes(code)
+}
 
 /**
  * The machine-readable prefixes `daily_plan_items.failure_reason` carries (ENG-534).

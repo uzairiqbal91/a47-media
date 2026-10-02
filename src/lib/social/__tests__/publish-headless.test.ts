@@ -376,7 +376,7 @@ describe('every gate refuses with its own code', () => {
     expect(result.http).toMatchObject({ body: { code: 'carousel_qa_required' } })
   })
 
-  it('template_fallback_review — a routine publish of a carousel with a template-fallback slide is held for a human', async () => {
+  it('template_fallback_needs_review — a routine publish of a carousel with a template-fallback slide is held for a human', async () => {
     // ENG-615 — the piece is shippable (html_fallback is not a hard blocker), but the routine
     // confirmed the story before the piece was made, so nobody has seen the mixed-look carousel.
     vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
@@ -404,21 +404,25 @@ describe('every gate refuses with its own code', () => {
 
     expect(result.ok).toBe(false)
     if (result.ok) return
-    expect(result.refusal.code).toBe('template_fallback_review')
-    expect(result.http).toMatchObject({ status: 409, body: { code: 'template_fallback_review' } })
+    expect(result.refusal.code).toBe('template_fallback_needs_review')
+    expect(result.http).toMatchObject({ status: 409, body: { code: 'template_fallback_needs_review' } })
     // Held, never published: the claim RPC is never reached.
     expect(rpcCalls).toHaveLength(0)
   })
 
+  // ENG-1005 — each problem refuses with ITS OWN code (= the plan row's held reason). Before, all of
+  // them refused as `template_fallback_review`, and Today told the reviewer a template slide was
+  // the problem when the real one was, e.g., painted words that did not match the copy.
   it.each([
-    ['painted_person_without_source', 'a photo of a person with no real photo behind it'],
-    ['painted_text_mismatch', 'do not match its copy'],
-    ['style_text_only_slide', 'text only where the style shows a picture'],
-    ['word_check_unavailable', 'could not be checked against its copy'],
-    ['painted_text_cut_at_edge', 'run off its edge'],
+    ['text_outside_safe_area', 'text_near_edge_needs_review', 'words too close to its edge'],
+    ['painted_person_without_source', 'painted_person_needs_review', 'a photo of a person with no real photo behind it'],
+    ['painted_text_mismatch', 'painted_words_mismatch', 'do not match its copy'],
+    ['style_text_only_slide', 'text_only_slide_needs_review', 'text only where the style shows a picture'],
+    ['word_check_unavailable', 'word_check_unavailable', 'could not be checked against its copy'],
+    ['painted_text_cut_at_edge', 'painted_words_cut', 'run off its edge'],
     // Staging, 29 Sep — artwork painted where no real photo passed, that looks like a real photograph.
-    ['painted_artwork_reads_as_photo', 'meant to be painted artwork, not a photo, but it looks like a real photograph'],
-  ])('ENG-889 — a routine publish of a painted carousel carrying %s is held for a human', async (code, sentence) => {
+    ['painted_artwork_reads_as_photo', 'painted_artwork_looks_like_photo', 'meant to be painted artwork, not a photo, but it looks like a real photograph'],
+  ])('ENG-889 / ENG-1005 — a routine publish of a carousel carrying %s is held for a human as %s', async (code, held, sentence) => {
     vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
       ...CAROUSEL_OUTPUT,
       carousel_copy: {
@@ -444,9 +448,36 @@ describe('every gate refuses with its own code', () => {
 
     expect(result.ok).toBe(false)
     if (result.ok) return
-    expect(result.refusal.code).toBe('template_fallback_review')
-    expect(result.http).toMatchObject({ status: 409, body: { code: 'template_fallback_review', error: expect.stringContaining(sentence) } })
+    expect(result.refusal.code).toBe(held)
+    expect(result.http).toMatchObject({ status: 409, body: { code: held, error: expect.stringContaining(sentence) } })
     expect(rpcCalls).toHaveLength(0)
+  })
+
+  it('ENG-1005 — two slide problems: the template slide is named first, never the shared stand-in for the other', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...CAROUSEL_OUTPUT,
+      carousel_copy: {
+        slides: [{ headline: 'a' }, { headline: 'b' }],
+        render_metadata: {
+          renderer: 'ai_reference',
+          qa_snapshot: {
+            status: 'needs_review',
+            renderedCount: 2,
+            expectedCount: 2,
+            // Order in the snapshot does not decide; the hold table's order does.
+            reasonCodes: ['ai_generated_whole_slide', 'painted_text_mismatch', 'html_fallback'],
+            safeSummary: 'two slides need a look',
+          },
+        },
+      },
+    } as never)
+    const { client } = makeClient({ specName: 'Carousel 5', connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('template_fallback_needs_review')
   })
 
   it('ENG-889 round 3 — a single-image Graphic with painted_text_mismatch keeps the ENG-708 behaviour: a review note, not a hold', async () => {
@@ -629,7 +660,7 @@ describe('every gate refuses with its own code', () => {
     const result = await publishContentOutputHeadless(client as never, input({ reason: { kind: 'operator' } }))
 
     // Whatever happens downstream, the template-fallback gate did not stop the operator.
-    if (!result.ok) expect(result.refusal.code).not.toBe('template_fallback_review')
+    if (!result.ok) expect(result.refusal.code).not.toBe('template_fallback_needs_review')
   })
 
   it('not_postable — a text-only output aimed at Instagram', async () => {

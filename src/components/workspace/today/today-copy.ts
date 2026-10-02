@@ -31,6 +31,7 @@
 
 import { IN_REGION, isAudienceRegion, type AudienceRegion } from '@/lib/editorial/brand-audience'
 import { morningRegionProfile } from '@/lib/editorial/morning-region'
+import { heldReasonCopy } from '@/lib/editorial/held-reason-copy'
 import { failureDetail } from '@/lib/editorial/types'
 // ENG-556 — the read's OWN constants, not a spelled-out copy. `morning-pack.ts` is the deliberately
 // Node-free half of the pack (its docblock: "NO Node imports and no Supabase client"), so a client
@@ -377,43 +378,14 @@ export function statusLine(input: StatusLineInput): string {
 // ─── Per-piece execution state, after confirmation ───────────────────────────────────────────────
 
 /**
- * The reasons written into `held_reason`, said the way a client would say them.
- *
- * ⚠ Keyed on `HELD_REASONS` in `src/lib/editorial/types.ts`, which is the single list. Two writers
- * fill this column — `confirmPlan` (the first two) and the ENG-534 sweeps (the rest) — and a code
- * with no line here still renders, as `Held: <code>`, which is legible and is not the product. Add
- * a code there and a sentence here in the same change.
+ * The reason written into `held_reason`, said the way a client would say it. ENG-1005 — the words
+ * live in `HELD_REASON_COPY`, the one map the card, the bell and the weekly report all read. A
+ * stored code this build does not know (an old row, or a newer deploy's code) renders as
+ * `Held: <code>`.
  */
-export const HELD_REASON_SENTENCES: Record<string, string> = {
-  risk_flagged_on_silence:
-    'Held because nobody answered and we flagged this one — it needs a person to say yes.',
-  silence_cap:
-    'Held because it was over the number we may publish without anyone answering.',
-  video_brief_for_human:
-    'This one needs a produced video, which is a person’s job. The brief is below.',
-  no_connection:
-    'Made, but not posted: Instagram is not connected for this client yet.',
-  compliance_approval_required:
-    'Made, but not posted: a regulated client’s piece needs an independent approver to sign it off first.',
-  publishing_disabled:
-    'Made, but not posted: publishing is switched off for this newsroom.',
-  connection_ambiguous:
-    'Made, but not posted: more than one Instagram account is connected, and we will not guess which one you meant.',
-  template_fallback_needs_review:
-    'Made, but held for you: the image tool would not draw one slide, so we used your template for it. Have a look before it goes out.',
-  pictures_pending:
-    'Made, but not posted: its pictures were still being made when its time came. Publish it once they are in.',
-  own_copy_claims_need_review:
-    'Made from your own copy, but held for you: some of its claims could not be backed by a source. Check the flagged slides and approve it.',
-  checks_need_review:
-    'Made, but held for you: our checks flagged it, so it was not approved automatically. Have a look before it goes out.',
-  invented_numbers:
-    'Made, but held for you: a figure on it is not in its sources. Check the numbers before it goes out.',
-}
-
 export function heldSentence(reason: string | null | undefined): string {
   if (!reason) return 'Held — it needs a person to say yes.'
-  return HELD_REASON_SENTENCES[reason] ?? `Held: ${reason}`
+  return heldReasonCopy(reason)?.card ?? `Held: ${reason}`
 }
 
 /**

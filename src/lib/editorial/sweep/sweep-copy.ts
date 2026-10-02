@@ -1,4 +1,4 @@
-import { HELD_REASONS, type HeldReason } from '@/lib/editorial/types'
+import { heldReasonCopy } from '@/lib/editorial/held-reason-copy'
 
 /**
  * ENG-534 / ENG-537 — the words a client actually reads when a sweep does something.
@@ -15,46 +15,11 @@ import { HELD_REASONS, type HeldReason } from '@/lib/editorial/types'
  */
 
 /**
- * One sentence per held reason.
- *
- * ⚠ Keyed on {@link HELD_REASONS}' values, which is the single list. The card keeps its own map of
- * the same keys (`HELD_REASON_SENTENCES`) because it renders inside a React component and this
- * module is server-side; both fall back gracefully on an unknown code, and both must gain a line
- * when a code is added to `types.ts`.
+ * `<headline> — <why it is waiting>`, for a notification body. ENG-1005 — the words live in
+ * `HELD_REASON_COPY`, the one map the card, these notifications and the weekly report all read.
  */
-export const HELD_REASON_NOTES: Record<HeldReason, string> = {
-  [HELD_REASONS.riskFlaggedOnSilence]:
-    'we flagged it as sensitive and nobody looked at the card, so it is waiting for you',
-  [HELD_REASONS.silenceCap]:
-    'it is over the number of pieces that may go out without anyone confirming them',
-  [HELD_REASONS.videoBriefForHuman]:
-    'it needs a produced video, which is a person’s job — the brief is on the card',
-  [HELD_REASONS.noConnection]:
-    'the Instagram account is not connected yet, so there is nowhere to post it',
-  [HELD_REASONS.complianceApprovalRequired]:
-    'a regulated client’s piece needs an independent approver, and that has not happened yet',
-  [HELD_REASONS.publishingDisabled]:
-    'publishing is switched off for this newsroom, so it was made but not posted',
-  [HELD_REASONS.connectionAmbiguous]:
-    'more than one Instagram account is connected and we will not guess which one you meant',
-  [HELD_REASONS.templateFallbackNeedsReview]:
-    'the image tool would not draw one slide, so we used your template for it — have a look before it goes out',
-  [HELD_REASONS.picturesPending]:
-    'its pictures were still being made when its time came — publish it once they are in',
-  [HELD_REASONS.ownCopyClaimsNeedReview]:
-    'it is your own copy and some of its claims could not be backed by a source — check them and approve it',
-  [HELD_REASONS.checksNeedReview]:
-    'our checks flagged it, so it was not approved automatically — have a look before it goes out',
-  [HELD_REASONS.inventedNumbers]:
-    'a figure on it is not in its sources, so it waits for you — check the numbers before it goes out',
-}
-
-/** `<headline> — <why it is waiting>`, for a notification body. */
 export function heldLine(headline: string, reason: string | null): string {
-  const note = reason && reason in HELD_REASON_NOTES
-    ? HELD_REASON_NOTES[reason as HeldReason]
-    : 'it is waiting for you'
-  return `${headline} — ${note}`
+  return `${headline} — ${heldReasonCopy(reason)?.note ?? 'it is waiting for you'}`
 }
 
 /** `3 pieces` / `1 piece` / `nothing`. Used in a sentence, so it never renders a bare zero. */

@@ -113,6 +113,7 @@ import { checkClaims } from '@/lib/content/claim-check'
 import { resolveArticleBody } from '@/lib/content/article-body'
 import { GRAPHIC_SPEC_NAME } from '@/lib/content/format-intent'
 import { inventedNumbersSentence, numberCheckHold } from '@/lib/content/source-numbers'
+import { HELD_REASONS, type PublishReviewHold } from '@/lib/editorial/types'
 
 export const PLATFORM_NAMES: Record<string, string> = {
   youtube: 'YouTube',
@@ -154,18 +155,19 @@ export type PublishRefusalCode =
   | 'caption_too_long'
   | 'caption_required'
   | 'qa_gate'
-  /** ENG-615 — an unattended routine publish of a carousel with a template-fallback slide; held for a human. */
-  | 'template_fallback_review'
+  /**
+   * ENG-615 / ENG-712 / ENG-889 — an unattended routine publish of a carousel whose slide check
+   * wants a person; ENG-987 — a figure its sources (or the operator's words) do not hold, with no
+   * person's approval. ENG-1005: each problem refuses with its OWN code, which is also the plan
+   * row's `held_reason` (`PUBLISH_REVIEW_HOLDS`); the slide checks used to share
+   * `template_fallback_review`. Not broken — waiting.
+   */
+  | PublishReviewHold
   /**
    * ENG-893 — an unattended routine publish of the client's own copy while a claim in it no source
    * supports is flagged and no person has approved it. Not broken — waiting.
    */
   | 'claims_review'
-  /**
-   * ENG-987 — an unattended routine publish of a piece with a figure its sources (or the operator's
-   * words) do not hold, and no person has approved it. Not broken — waiting.
-   */
-  | 'invented_numbers'
   /** ENG-859 — an article whose cover / in-body pictures are still being made. Not broken — waiting. */
   | 'pictures_pending'
   | 'not_postable'
@@ -333,16 +335,30 @@ export interface PreparedPublish {
 export type PreparePublishResult = PreparedPublish | PublishHeadlessFailure
 
 /**
- * ENG-889 — the painted-slide review codes that hold an unattended routine publish for a person,
- * beside `html_fallback` and `text_outside_safe_area`. First match decides the sentence.
+ * The slide-check codes that hold an unattended routine publish for a person, each with the held
+ * reason it refuses with (ENG-1005 — one reason per problem, never a shared one) and the sentence
+ * for the refusal. First match decides, so the order is the order a reviewer should look.
+ *
+ * `carouselOnly`: a single-image Graphic keeps ENG-708's behaviour for the painted codes, where
+ * they are review notes, not holds (ENG-889 round 3).
  */
-const PAINTED_SLIDE_PUBLISH_HOLDS: ReadonlyArray<{ code: string; message: string }> = [
-  { code: 'painted_person_without_source', message: 'One slide was painted as a photo of a person with no real photo behind it — have a look before it publishes.' },
-  { code: 'painted_artwork_reads_as_photo', message: 'One slide was meant to be painted artwork, not a photo, but it looks like a real photograph — have a look before it publishes.' },
-  { code: 'painted_text_mismatch', message: 'The words painted on one slide do not match its copy — have a look before it publishes.' },
-  { code: 'style_text_only_slide', message: 'One slide came out as text only where the style shows a picture — have a look before it publishes.' },
-  { code: 'word_check_unavailable', message: 'The words painted on one slide could not be checked against its copy — have a look before it publishes.' },
-  { code: 'painted_text_cut_at_edge', message: 'Words painted on one slide run off its edge — have a look before it publishes.' },
+const ROUTINE_SLIDE_REVIEW_HOLDS: ReadonlyArray<{
+  qaCode: string
+  hold: PublishReviewHold
+  message: string
+  carouselOnly: boolean
+}> = [
+  // ENG-615 — a refused slide was drawn with the brand template.
+  { qaCode: 'html_fallback', hold: HELD_REASONS.templateFallbackNeedsReview, carouselOnly: false, message: 'One slide was drawn with your template because the image tool would not draw it, or drew its words off the edge — have a look before it publishes.' },
+  // ENG-712 — the painted slide's words left the safe area and the template could not be composed.
+  { qaCode: 'text_outside_safe_area', hold: HELD_REASONS.textNearEdgeNeedsReview, carouselOnly: false, message: 'One slide has words too close to its edge — have a look before it publishes.' },
+  // ENG-889 — the painted-slide review codes.
+  { qaCode: 'painted_person_without_source', hold: HELD_REASONS.paintedPersonNeedsReview, carouselOnly: true, message: 'One slide was painted as a photo of a person with no real photo behind it — have a look before it publishes.' },
+  { qaCode: 'painted_artwork_reads_as_photo', hold: HELD_REASONS.paintedArtworkLooksLikePhoto, carouselOnly: true, message: 'One slide was meant to be painted artwork, not a photo, but it looks like a real photograph — have a look before it publishes.' },
+  { qaCode: 'painted_text_mismatch', hold: HELD_REASONS.paintedWordsMismatch, carouselOnly: true, message: 'The words painted on one slide do not match its copy — have a look before it publishes.' },
+  { qaCode: 'style_text_only_slide', hold: HELD_REASONS.textOnlySlideNeedsReview, carouselOnly: true, message: 'One slide came out as text only where the style shows a picture — have a look before it publishes.' },
+  { qaCode: 'word_check_unavailable', hold: HELD_REASONS.wordCheckUnavailable, carouselOnly: true, message: 'The words painted on one slide could not be checked against its copy — have a look before it publishes.' },
+  { qaCode: 'painted_text_cut_at_edge', hold: HELD_REASONS.paintedWordsCut, carouselOnly: true, message: 'Words painted on one slide run off its edge — have a look before it publishes.' },
 ]
 
 const VIDEO_POST_TYPES: ReadonlySet<string> = new Set(['video', 'reel', 'video_tweet'])
@@ -488,9 +504,9 @@ export async function preparePublish(
         && Boolean((reviewed as { reviewed_by?: string | null } | null)?.reviewed_by)
       if (!personApproved) {
         const message = `${inventedNumbersSentence(invented)} Check the numbers and approve it before it publishes.`
-        return refuse('invented_numbers', 'approval', message, {
+        return refuse(HELD_REASONS.inventedNumbers, 'approval', message, {
           status: 409,
-          body: { error: message, code: 'invented_numbers' },
+          body: { error: message, code: HELD_REASONS.inventedNumbers },
         })
       }
     }
@@ -560,43 +576,22 @@ export async function preparePublish(
       })
     }
 
-    // ─── ENG-615 — an unattended routine publish holds a template-fallback carousel for a human ───
-    // A refused slide was drawn with the brand template (ENG-615). That is not a hard QA blocker —
-    // the piece is shippable — but the routine confirmed the STORY at 08:30, before the piece was
-    // made, so nobody has seen that one slide is a template render rather than an AI whole-slide.
-    // An unattended routine publish stops here for a person; an operator (or an agent tool) is
-    // acting deliberately on the piece in front of them and is not gated.
-    //
-    // ENG-712 — the same hold when a painted slide's words left the safe area: usually that slide
-    // was redrawn with the template (`html_fallback`, above); when the template itself could not
-    // be composed the painted slide ships flagged `text_outside_safe_area`, and an unattended
-    // publish must not be the first pair of eyes on a cut word.
+    // ─── An unattended routine publish holds a carousel whose slide check wants a person ───
+    // ENG-615: a refused slide drawn with the brand template is not a hard QA blocker — the piece
+    // is shippable — but the routine confirmed the STORY at 08:30, before the piece was made, so
+    // nobody has seen it. ENG-712 / ENG-889 add words near the edge and the painted-slide codes.
+    // An operator (or an agent tool) is acting deliberately on the piece in front of them and is
+    // not gated. ENG-1005: each refuses with its own code (`ROUTINE_SLIDE_REVIEW_HOLDS`), which the
+    // sweep writes onto the plan row, so Today names the real problem.
     if (input.reason.kind === 'daily_routine') {
-      if (qa.reasonCodes.includes('html_fallback')) {
-        const message = 'One slide was drawn with your template because the image tool would not draw it, or drew its words off the edge — have a look before it publishes.'
-        return refuse('template_fallback_review', 'carousel_qa', message, {
+      const isGraphic = formatSpec?.spec_name === GRAPHIC_SPEC_NAME
+      const review = ROUTINE_SLIDE_REVIEW_HOLDS.find(
+        (hold) => (!hold.carouselOnly || !isGraphic) && qa.reasonCodes.includes(hold.qaCode),
+      )
+      if (review) {
+        return refuse(review.hold, 'carousel_qa', review.message, {
           status: 409,
-          body: { error: message, code: 'template_fallback_review', reasons: qa.reasonCodes },
-        })
-      }
-      if (qa.reasonCodes.includes('text_outside_safe_area')) {
-        const message = 'One slide has words too close to its edge — have a look before it publishes.'
-        return refuse('template_fallback_review', 'carousel_qa', message, {
-          status: 409,
-          body: { error: message, code: 'template_fallback_review', reasons: qa.reasonCodes },
-        })
-      }
-      // ENG-889 — a painted slide that may show a fake photo of a real person, whose words are not
-      // the copy after its repaint, or that came out text-only where the style shows a picture:
-      // an unattended publish must not be the first pair of eyes on any of them. Carousels only: a
-      // single-image Graphic keeps ENG-708's behaviour, where its word codes are review notes.
-      const paintedReview = formatSpec?.spec_name === GRAPHIC_SPEC_NAME
-        ? undefined
-        : PAINTED_SLIDE_PUBLISH_HOLDS.find((hold) => qa.reasonCodes.includes(hold.code))
-      if (paintedReview) {
-        return refuse('template_fallback_review', 'carousel_qa', paintedReview.message, {
-          status: 409,
-          body: { error: paintedReview.message, code: 'template_fallback_review', reasons: qa.reasonCodes },
+          body: { error: review.message, code: review.hold, reasons: qa.reasonCodes },
         })
       }
     }

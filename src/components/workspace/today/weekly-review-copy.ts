@@ -1,10 +1,10 @@
+import { heldReasonCopy } from '@/lib/editorial/held-reason-copy'
 import type { WeeklyReviewPiece, WeeklyReviewReport, WeeklyReviewWindow } from '@/lib/editorial/types'
 
 import {
   bucketLabel,
   readAudienceRegion,
   formatLabel,
-  HELD_REASON_SENTENCES,
   planDateShort,
   rejectionGateLabel,
 } from './today-copy'
@@ -215,38 +215,12 @@ export function piecesSentence(week: WeeklyReviewWindow): string {
 }
 
 /**
- * Why pieces were held, as clauses that fit "2 were held because …".
- *
- * Keyed on the SAME strings `confirmPlan` writes into `held_reason` and `today-copy.ts` renders on
- * the card. `weekly-review-copy-covers-every-held-reason.test.ts` walks
- * {@link HELD_REASON_SENTENCES} against this map, so a reason added to the card without a clause
- * here fails a test rather than shipping as raw database text in a client's report.
+ * Why pieces were held, as a clause that fits "2 were held because …". ENG-1005 — the words live in
+ * `HELD_REASON_COPY`, the one map the card and the notifications also read. A stored code this
+ * build does not know prints as itself rather than as nothing.
  */
-export const HELD_REASON_PHRASES: Record<string, string> = {
-  risk_flagged_on_silence: 'nobody answered and we had flagged them',
-  silence_cap: 'they were over the number we may publish without anyone answering',
-  // ENG-534's five. The sweeps hold a piece for reasons `confirmPlan` never can — the slot came
-  // round and something outside the decision stopped it — and a week's report that printed the raw
-  // code would be showing a client a database column.
-  video_brief_for_human: 'they need a produced video, which is a person’s job',
-  no_connection: 'the Instagram account is not connected yet',
-  compliance_approval_required:
-    'a regulated client’s piece needs an independent approver, and that had not happened',
-  publishing_disabled: 'publishing is switched off for this newsroom',
-  connection_ambiguous:
-    'more than one Instagram account is connected and we will not guess which one you meant',
-  // ENG-615 — a slide fell back to the brand template, so the mixed-look carousel waited for a look.
-  template_fallback_needs_review: 'the image tool would not draw one slide, so we used your template and held it for a look',
-  pictures_pending: 'its pictures were still being made when its time came',
-  // ENG-893 — the client's own copy, holding a claim no source backed, waited for a person.
-  own_copy_claims_need_review: 'they were your own copy with claims no source could back, so they waited for you to check them',
-  checks_need_review: 'our checks flagged them, so they waited for a person instead of being approved automatically',
-  // ENG-987 — a figure the sources did not hold.
-  invented_numbers: 'a figure on them was not in their sources, so they waited for a person to check it',
-}
-
 export function heldReasonPhrase(reason: string): string {
-  return HELD_REASON_PHRASES[reason] ?? reason
+  return heldReasonCopy(reason)?.phrase ?? reason
 }
 
 /** One sentence per held reason, biggest first. Empty when nothing was held. */

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { weeklyReviewWindowSchema, type WeeklyReviewWindow } from '@/lib/editorial/types'
+import { HELD_REASONS, weeklyReviewWindowSchema, type WeeklyReviewWindow } from '@/lib/editorial/types'
 
-import { bucketLabel, HELD_REASON_SENTENCES, planDateShort, readAudienceLine, readAudienceRegion, readScanLines, readUnreportedStories } from '../today-copy'
+import { bucketLabel, planDateShort, readAudienceLine, readAudienceRegion, readScanLines, readUnreportedStories } from '../today-copy'
 import {
   bucketSentence,
   costSentence,
@@ -12,7 +12,6 @@ import {
   gatesSentence,
   heldReasonPhrase,
   heldSentences,
-  HELD_REASON_PHRASES,
   minutesPhrase,
   riskSentence,
   unreadLead,
@@ -118,8 +117,9 @@ describe('held, failed, and made as something else', () => {
   it('has a clause for every reason the card knows how to say', () => {
     // The card (`today-copy.ts`) and the report must not know different sets of held reasons: a
     // reason added to one and not the other ships as raw database text in a client's report.
-    for (const reason of Object.keys(HELD_REASON_SENTENCES)) {
-      expect(Object.keys(HELD_REASON_PHRASES)).toContain(reason)
+    // ENG-1005 — both read `HELD_REASON_COPY`; this pins that every reason has its own clause.
+    for (const reason of Object.values(HELD_REASONS)) {
+      expect(heldReasonPhrase(reason)).not.toBe(reason)
     }
   })
 
