@@ -7,7 +7,8 @@ import { describe, expect, it } from 'vitest'
 import { Document, Packer, Paragraph } from 'docx'
 import JSZip from 'jszip'
 
-import { readUploadedDocument, sniffDocument } from '../chat-document-extract'
+import { readUploadedDocument, sniffDocument, unwrapPdfLines } from '../chat-document-extract'
+import { inventedFigures, buildNumberPool } from '@/lib/content/source-numbers'
 
 /** A minimal, valid PDF: one Helvetica text line per page, with a correct xref table. */
 function pdfWith(pages: string[]): Buffer {
@@ -142,5 +143,46 @@ describe('readUploadedDocument', () => {
   it('refuses what is not a PDF or .docx, naming the file and what to do', async () => {
     const read = await readUploadedDocument(Buffer.from('<html>not a report</html>'), 'report.pdf')
     expect(read).toEqual({ ok: false, error: expect.stringContaining('"report.pdf" isn\'t a PDF or a Word (.docx) file') })
+  })
+})
+
+describe('unwrapPdfLines — a printed line is not a sentence', () => {
+  // The Census release the ENG-978 staging proof attached, as pdf.js returns it (hard-wrapped).
+  const WRAPPED = 'Advance Estimates of U.S. Retail and Food Services\n'
+    + 'Advance estimates of U.S. retail and food services sales for August 2026, adjusted for seasonal variation\n'
+    + 'and holiday and trading-day differences, but not for price changes, were $773.9 billion, up 1.2 percent\n'
+    + '(±0.4 percent) from the previous month, and up 6.0 percent (±0.5 percent) from August 2025.\n'
+    + 'ADVANCE MONTHLY SALES\n'
+    + 'August 2026 $773.9 billion 1.2%'
+
+  it('joins wrapped lines and keeps headings and table rows apart', () => {
+    expect(unwrapPdfLines(WRAPPED)).toBe('Advance Estimates of U.S. Retail and Food Services\n'
+      + 'Advance estimates of U.S. retail and food services sales for August 2026, adjusted for seasonal variation '
+      + 'and holiday and trading-day differences, but not for price changes, were $773.9 billion, up 1.2 percent '
+      + '(±0.4 percent) from the previous month, and up 6.0 percent (±0.5 percent) from August 2025.\n'
+      + 'ADVANCE MONTHLY SALES\n'
+      + 'August 2026 $773.9 billion 1.2%')
+  })
+
+  it('a figure that starts a line joins the sentence before it; paragraphs and table rows stay apart', () => {
+    expect(unwrapPdfLines('Sales were $773.9 billion, up\n1.2 percent from July.')).toBe('Sales were $773.9 billion, up 1.2 percent from July.')
+    expect(unwrapPdfLines('retail sales for\nAugust rose.')).toBe('retail sales for\nAugust rose.')
+    expect(unwrapPdfLines('The first paragraph ends here,\n\nand a new one starts.')).toBe('The first paragraph ends here,\n\nand a new one starts.')
+    expect(unwrapPdfLines('August 2026 $773.9 billion 1.2%\nJuly 2026 $764.5 billion')).toBe('August 2026 $773.9 billion 1.2%\nJuly 2026 $764.5 billion')
+    expect(unwrapPdfLines('holiday and trading-\nday differences')).toBe('holiday and trading-day differences')
+  })
+
+  it('the deck the proof made from that report passes the number check once the lines are joined', () => {
+    // The slides staging wrote (content output 6a5e08c8), which were held for "1.2 / 6.0 / 0.5 percent".
+    const slides = [
+      { headline: 'Up 1.2 percent', body: 'Advance estimates of U.S. retail and food services sales for August 2026 were up 1.2 percent (±0.4 percent) from the previous month.' },
+      { headline: 'Up 6.0 percent', body: 'Advance estimates of U.S. retail and food services sales for August 2026 were up 6.0 percent (±0.5 percent) from August 2025.' },
+    ]
+    const copy = { slides: slides.map((content, position) => ({ position: position + 1, content })), caption: '' }
+    const years = [2025, 2026, 2027]
+    const before = inventedFigures(copy, buildNumberPool({ sources: [], operatorTexts: [WRAPPED] }), years)
+    const after = inventedFigures(copy, buildNumberPool({ sources: [], operatorTexts: [unwrapPdfLines(WRAPPED)] }), years)
+    expect(before.map((figure) => figure.surface)).toContain('1.2 percent')
+    expect(after).toEqual([])
   })
 })

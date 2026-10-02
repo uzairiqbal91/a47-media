@@ -135,6 +135,25 @@ function tidy(text: string): string {
 }
 
 /**
+ * Join a PDF's hard-wrapped lines back into their sentences. pdf.js ends every printed line with a
+ * newline, so "…adjusted for seasonal variation⏎and holiday…, up 1.2 percent⏎(±0.4 percent)" reaches
+ * every reader as fragments — and the number check (ENG-987) reads a newline as a sentence break, so a
+ * figure the operator's report states plainly was held as invented (staging, ENG-978 proof, 2 Oct). A
+ * line is a continuation when it starts in lower case or with an opening bracket, a ± or a %, when the
+ * line before ends mid-clause (a comma, a semicolon, a dash), or when it starts with a figure and the line
+ * before ended in a lower-case word; headings, table rows and blank-line paragraph breaks stay.
+ */
+export function unwrapPdfLines(text: string): string {
+  return text
+    // A compound broken at the line end keeps its hyphen and loses the break ("trading-⏎day").
+    .replace(/(?<=\p{Ll})-\n(?=\p{Ll})/gu, '-')
+    // Only a single newline: a blank line is a paragraph break and stays one. A figure that starts a
+    // line continues one that ended mid-sentence in lower case ("…up⏎1.2 percent"); a table row ending
+    // in a number does not, so rows keep their breaks.
+    .replace(/(?<!\n)\n(?!\n)(?:(?=[\p{Ll}(±%])|(?<=[,;\u2013\u2014-]\n)|(?<=\p{Ll}\n)(?=[\d$€£]))/gu, ' ')
+}
+
+/**
  * The first `length` UTF-16 units of `text`, backed off one when the cut would split a surrogate pair
  * (half an emoji is invalid in Postgres text and jsonb).
  */
@@ -230,9 +249,9 @@ async function readPdf(buffer: Buffer, name: string): Promise<ChatDocumentRead> 
       let text: string
       try {
         const content = await beforeDeadline(pdf.getPage(n).then((page) => page.getTextContent()), deadline)
-        text = tidy(content.items
+        text = unwrapPdfLines(tidy(content.items
           .map((item) => ('str' in item ? item.str + (item.hasEOL ? '\n' : '') : ''))
-          .join(''))
+          .join('')))
       } catch (e) {
         if (!(e instanceof ReadTimedOut)) throw e
         timedOut = true
