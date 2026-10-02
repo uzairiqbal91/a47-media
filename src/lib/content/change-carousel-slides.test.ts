@@ -427,7 +427,15 @@ describe('ENG-921 — a photo for one slide of a carousel already made: the oper
     expect(await refusal(prepareCarouselSlideChange(client, redo({ slides: [2], own_photo_path: `agent-chat-attachments/${WORKSPACE}/note.txt` })))).toContain('is not a photo the slide can show')
     expect(await refusal(prepareCarouselSlideChange(client, redo({ slides: [2], own_photo_path: `agent-chat-attachments/${WORKSPACE}/small.png` })))).toContain('too small for a slide (500×400 pixels')
     expect(await refusal(prepareCarouselSlideChange(client, redo({ slides: [2, 3], own_photo_path: PHOTO })))).toContain('goes on ONE slide')
-    expect(await refusal(prepareCarouselSlideChange(client, redo({ slides: [2], own_photo_path: PHOTO, search_again: true })))).toContain('not both')
+    // Staging 2 Oct — their attached photo's path beside a search or a subject: their photo wins, nothing is searched.
+    expect(carouselSlideChangeRequest({ content_output_id: PIECE, action: 'redo', slides: [2], own_photo_path: PHOTO, search_again: true, photo_subject: 'Huawei phone' }, WORKSPACE, OWNER))
+      .toMatchObject({ operatorPhoto: PHOTO })
+    expect(carouselSlideChangeRequest({ content_output_id: PIECE, action: 'redo', slides: [2], own_photo_path: PHOTO, search_again: true, photo_subject: 'Huawei phone' }, WORKSPACE, OWNER))
+      .not.toHaveProperty('searchAgain')
+    expect(carouselSlideChangeRequest({ content_output_id: PIECE, action: 'redo', slides: [2], own_photo_path: PHOTO, photo_subject: 'Huawei phone' }, WORKSPACE, OWNER))
+      .not.toHaveProperty('photoSubject')
+    // A request built some other way that carries both is still refused before anything is painted.
+    expect(await refusal(prepareCarouselSlideChange(client, { ...redo({ slides: [2], own_photo_path: PHOTO }), searchAgain: true }))).toContain('not both')
     // Staging 2 Oct — what the photo should show, sent where the path goes beside a search: read as the subject.
     expect(carouselSlideChangeRequest({ content_output_id: PIECE, action: 'redo', slides: [1], search_again: true, own_photo_path: 'Huawei Mate phone' }, WORKSPACE, OWNER))
       .toMatchObject({ searchAgain: true, photoSubject: 'Huawei Mate phone' })

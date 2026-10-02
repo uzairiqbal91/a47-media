@@ -661,17 +661,18 @@ async function paintAndApply(
 }
 
 /**
- * ENG-921 (staging, 2 Oct) — the model put what the photo should show ("Huawei Mate phone") where the
- * operator's photo path goes, beside search_again. Text that is not a storage path at all, sent with a
- * search, is read as the search's subject; a real path is kept, and refused with the search as before.
+ * ENG-921 (staging, 2 Oct) — the model filled the photo arguments loosely, twice:
+ *  - what the photo should show ("Huawei Mate phone") where the operator's photo PATH goes, beside
+ *    search_again: text that is not a storage path at all is read as the search's subject;
+ *  - an attached photo's real path together with a search or a subject: the operator's own photo wins
+ *    ("use their photo when they attached one"), and nothing is searched.
  */
 function ownPhotoArgs(path: string, searchAgain: boolean, subject: string): Pick<CarouselSlideChangeRequest, 'operatorPhoto' | 'searchAgain' | 'photoSubject'> {
-  const notAPath = Boolean(path) && !path.includes('/')
-  if (searchAgain && notAPath) return { searchAgain: true, photoSubject: subject || path }
+  if (path.includes('/')) return { operatorPhoto: path }
+  const asSubject = subject || (searchAgain ? path : '')
   return {
-    ...(path ? { operatorPhoto: path } : {}),
     ...(searchAgain ? { searchAgain: true } : {}),
-    ...(subject ? { photoSubject: subject } : {}),
+    ...(asSubject ? { photoSubject: asSubject } : {}),
   }
 }
 
