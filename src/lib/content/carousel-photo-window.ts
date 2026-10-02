@@ -422,6 +422,17 @@ export const PHOTO_DESK_ARTWORK_RULE = '- PAINTED ARTWORK, NOT A PHOTOGRAPH: no 
  */
 export const PHOTO_DESK_ARTWORK_CLOSING_NOTE = 'ANY PICTURE ON THIS SLIDE IS ARTWORK, NOT A PHOTOGRAPH: whatever treatment the STYLE description above names, paint it as illustration or painting — visible brushwork, drawn line or flat colour — that no reader could take for a photograph. Keep everything else from STYLE — palette, typography, light and composition — only the treatment is not photographic.'
 
+/**
+ * ENG-985 — the ONE repaint of a slide whose first paint, with no real photo behind it, came out a
+ * photo-like picture of people or of real-world signs (Aurum's photoreal founders; an invented logo on
+ * the Bursa Malaysia building). Added after the artwork rules, which it narrows: illustrated, no
+ * photoreal people, no real-world signage.
+ */
+export const PHOTOREAL_REPAINT_RULE = '- REPAINT AS AN ILLUSTRATION — HARD CONSTRAINT: the first paint of this slide looked like a real photograph. Paint its picture as clearly illustrated artwork: flat colour, drawn line or visible brushwork, never photographic light, lens blur, film grain or skin texture. No photoreal people: any person is a simple stylised figure with no realistic face. No real-world signage: no sign, company or brand logo, storefront or building name, billboard, lettered flag, or phone, laptop or other screen showing words or numbers.'
+
+/** ENG-985 — the same rule as the last word, after the STYLE descriptions (as the artwork closing note). */
+export const PHOTOREAL_REPAINT_CLOSING_NOTE = 'THE PICTURE ON THIS SLIDE IS AN ILLUSTRATION, NOT A PHOTOGRAPH: whatever treatment the STYLE description above names, paint it as illustration — flat colour, drawn line or visible brushwork — that no reader could take for a photograph. People, if any, are simple stylised figures with no realistic face; no signs, logos, building names or screens with words or numbers. Keep everything else from STYLE: palette, typography and composition.'
+
 // ───────────────────────────── detection ─────────────────────────────
 
 export interface PhotoWindowMetrics {

@@ -394,6 +394,10 @@ export function paintedSlideReviewNote(params: {
   repeatsCoverSubject?: readonly number[]
   /** ENG-891 (staging run 51373c39) — the photo window stops well short of where the style set's photo reaches. */
   windowShort?: readonly number[]
+  /** ENG-985 — painted as a photo of people or signs, still so after its illustrated repaint: drawn text-only. */
+  photorealTextOnly?: readonly number[]
+  /** ENG-985 — the same, shipped as painted only because the text-only template could not be drawn. */
+  photorealPeopleOrSigns?: readonly number[]
 }): string | undefined {
   const textOnly = slideListLabel(params.styleTextOnly)
   const mismatch = slideListLabel(params.paintedTextMismatch)
@@ -401,8 +405,12 @@ export function paintedSlideReviewNote(params: {
   const artwork = slideListLabel(params.artworkReadsAsPhoto ?? [])
   const repeat = slideListLabel(params.repeatsCoverSubject ?? [])
   const short = slideListLabel(params.windowShort ?? [])
+  const photorealTextOnly = slideListLabel(params.photorealTextOnly ?? [])
+  const photorealShipped = slideListLabel(params.photorealPeopleOrSigns ?? [])
   const capitalised = (list: { label: string; count: number }) => `${list.count === 1 ? 'Slide' : 'Slides'} ${list.label.replace(/^slides? /, '')}`
   const sentences = [
+    photorealTextOnly ? `${capitalised(photorealTextOnly)} ${photorealTextOnly.count === 1 ? 'was' : 'were'} painted to look like a real photograph with no real photo behind ${photorealTextOnly.count === 1 ? 'it' : 'them'}, and one repaint as an illustration did not fix it in the time there was, so ${photorealTextOnly.count === 1 ? 'it was' : 'they were'} drawn text-only with the template; attach a real photo or approve knowingly.` : '',
+    photorealShipped ? `${capitalised(photorealShipped)} ${photorealShipped.count === 1 ? 'was' : 'were'} painted to look like a real photo of people or signs with no real photo behind ${photorealShipped.count === 1 ? 'it' : 'them'}; replace or approve knowingly.` : '',
     person ? `${capitalised(person)} ${person.count === 1 ? 'was' : 'were'} painted as a photo of a person with no real photo behind it; make sure it cannot pass for a real person before approving.` : '',
     artwork ? `${capitalised(artwork)} ${artwork.count === 1 ? 'was' : 'were'} meant to be painted artwork, not a photo, but ${artwork.count === 1 ? 'it looks like a real photograph' : 'they look like real photographs'}; replace or approve knowingly.` : '',
     repeat ? `${capitalised(repeat)} ${repeat.count === 1 ? 'repeats' : 'repeat'} the cover's picture subject; retry ${repeat.count === 1 ? 'it' : 'them'} for a picture of ${repeat.count === 1 ? 'its' : 'their'} own.` : '',

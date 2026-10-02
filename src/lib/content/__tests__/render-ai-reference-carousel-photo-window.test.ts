@@ -917,10 +917,12 @@ describe('staging 29 Sep — an artwork slide must read as made, photo ask or no
       expect((optionsOf(artworkCall()) as WithNote).closingNote).toBe(PHOTO_DESK_ARTWORK_CLOSING_NOTE)
       // The cover's window paint gets no closing note.
       expect((optionsOf(coverCalls()[0]) as WithNote).closingNote).toBeUndefined()
-      expect(slides[1].reason_codes).toContain(PAINTED_ARTWORK_READS_AS_PHOTO_CODE)
+      // ENG-985 — the photoreal artwork bought one illustrated repaint; still photoreal, it went text-only.
+      expect(slides[1]).toMatchObject({ model: 'html', picture_repaint: { first: [PAINTED_ARTWORK_READS_AS_PHOTO_CODE], outcome: 'text_only' } })
+      expect(slides[1].reason_codes).toContain('painted_photoreal_text_only')
       expect(slides[1].style_media).toMatchObject({ made_picture: { kind: 'artwork', reads_as_photo: true } })
-      expect(completed.qaSnapshot.reasonCodes).toContain(PAINTED_ARTWORK_READS_AS_PHOTO_CODE)
-      expect((completed.qaSnapshot as unknown as { safeSummary: string }).safeSummary).toContain('Slide 2 was meant to be painted artwork, not a photo, but it looks like a real photograph')
+      expect(completed.qaSnapshot.reasonCodes).toEqual(expect.arrayContaining(['html_fallback', 'painted_photoreal_text_only']))
+      expect((completed.qaSnapshot as unknown as { safeSummary: string }).safeSummary).toContain('Slide 2 was painted to look like a real photograph')
     })
   }
 
@@ -928,9 +930,9 @@ describe('staging 29 Sep — an artwork slide must read as made, photo ask or no
     setup({ second: 'artwork', noAsk: true })
     mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.5 })
     const { slides } = await render()
-    expect(slides[1].reason_codes).toContain(PAINTED_ARTWORK_READS_AS_PHOTO_CODE)
+    expect(slides[1]).toMatchObject({ picture_repaint: { first: [PAINTED_ARTWORK_READS_AS_PHOTO_CODE] } })
     // No person in it: not the ENG-889 person flag.
-    expect(slides[1].reason_codes).not.toContain('painted_person_without_source')
+    expect((slides[1].picture_repaint as { first: string[] }).first).not.toContain('painted_person_without_source')
   })
 
   it('artwork that reads as made is not held, nor is an unread probe', async () => {
@@ -958,7 +960,7 @@ describe('staging 29 Sep — an artwork slide must read as made, photo ask or no
       mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.95, area: 0.5, photoreal: true })
       setup({ second: 'artwork', noAsk: true })
       const { slides } = await render()
-      expect(slides[1].reason_codes).toContain(PAINTED_ARTWORK_READS_AS_PHOTO_CODE)
+      expect(slides[1]).toMatchObject({ picture_repaint: { first: [PAINTED_ARTWORK_READS_AS_PHOTO_CODE] } })
       // An unknown reference is no text-only verdict.
       expect(slides[1].reason_codes).not.toContain('style_text_only_slide')
       expect(slides[1].style_media).toMatchObject({ reference, made_picture: { kind: 'artwork', reads_as_photo: true } })

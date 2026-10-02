@@ -62,10 +62,11 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     phrase: 'more than one Instagram account is connected and we will not guess which one you meant',
   },
   // ENG-615 — only an `html_fallback` slide. Every other slide check has its own line below (ENG-1005).
+  // ENG-985 — that includes a slide whose painted picture looked like a fake photo, drawn text-only.
   [HELD_REASONS.templateFallbackNeedsReview]: {
-    card: 'Made, but held for you: the image tool would not draw one slide, so we used your template for it. Have a look before it goes out.',
-    note: 'the image tool would not draw one slide, so we used your template for it — have a look before it goes out',
-    phrase: 'the image tool would not draw one slide, so we used your template and held it for a look',
+    card: 'Made, but held for you: the image tool could not draw one slide properly, so we used your template for it. Have a look before it goes out.',
+    note: 'the image tool could not draw one slide properly, so we used your template for it — have a look before it goes out',
+    phrase: 'the image tool could not draw one slide properly, so we used your template and held it for a look',
   },
   [HELD_REASONS.textNearEdgeNeedsReview]: {
     card: 'Made, but held for you: the words on one slide sit too close to its edge. Have a look before it goes out.',

@@ -43,6 +43,8 @@ import {
   PHOTO_SPOT_OUTPUT_RULE,
   PHOTO_WINDOW_KEYS,
   PHOTO_WINDOW_OUTPUT_RULE,
+  PHOTOREAL_REPAINT_CLOSING_NOTE,
+  PHOTOREAL_REPAINT_RULE,
   photoWindowGate,
   prekeyReference,
   providerWindowBox,
@@ -789,6 +791,15 @@ export function photoArtworkPromptRules(options: { figureBan?: boolean } = {}): 
     picture: `${noContentPictureRule({ figureBan: options.figureBan })}\n${PHOTO_DESK_ARTWORK_RULE}`,
     closingNote: PHOTO_DESK_ARTWORK_CLOSING_NOTE,
   }
+}
+
+/**
+ * ENG-985 — the picture rules of the ONE repaint of a slide whose paint read as a photograph of
+ * people or real-world signs: the artwork rules, then the illustrated rule, which has the last word.
+ */
+export function photorealRepaintPromptRules(options: { figureBan?: boolean } = {}): CarouselPhotoPromptRules {
+  const artwork = photoArtworkPromptRules(options)
+  return { picture: `${artwork.picture}\n${PHOTOREAL_REPAINT_RULE}`, closingNote: PHOTOREAL_REPAINT_CLOSING_NOTE }
 }
 
 export interface PhotoWindowCheck {
