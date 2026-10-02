@@ -142,6 +142,7 @@ import type { PhotoWindowKey } from '@/lib/content/carousel-photo-window'
 import {
   approvedPhotoBytes,
   checkPhotoWindow,
+  anchorWithoutPlacedPhoto,
   compositeApprovedPhoto,
   compositePhotoIntoSpot,
   describePhotoSpotReferences,
@@ -766,6 +767,27 @@ interface RepaintSource {
   imageUrls: string[]
   slides: Array<Record<string, unknown> & { position: number }>
   layoutMetrics: Array<{ position: number; backgroundUrl: string }>
+  /** ENG-983 — each slide's real photo address (`semantic_image_assignments`), desk-placed or not. */
+  photoUrls?: Array<{ position: number; imageUrl: string }>
+}
+
+/**
+ * ENG-983 — the image addresses of the real photos a repaint keeps: each kept slide's placed photo
+ * (`photo_desk.image_url`), so the repainted slides never place or repaint one of them again.
+ */
+export function keptSlidePhotoUrls(source: Pick<RepaintSource, 'positions' | 'slides' | 'photoUrls'>): string[] {
+  const fromDesk = source.slides.flatMap((slide) => {
+    if (source.positions.has(slide.position)) return []
+    const desk = slide.photo_desk as { outcome?: unknown; image_url?: unknown } | undefined
+    // A slide an earlier repaint kept carries its photo's address itself (`kept_photo_url`).
+    const kept = typeof slide.kept_photo_url === 'string' ? [slide.kept_photo_url] : []
+    return [...kept, ...(desk?.outcome === 'placed' && typeof desk.image_url === 'string' ? [desk.image_url] : [])]
+  })
+  // A real photo placed off the desk (a non-desk picture slide, a structured deck) has no desk record.
+  const fromAssignments = (source.photoUrls ?? [])
+    .filter((entry) => !source.positions.has(entry.position))
+    .map((entry) => entry.imageUrl)
+  return Array.from(new Set([...fromDesk, ...fromAssignments]))
 }
 
 /**
@@ -799,7 +821,15 @@ export async function loadRepaintSource(
     .filter((entry): entry is Record<string, unknown> & { position: number } => Boolean(entry) && typeof (entry as { position?: unknown }).position === 'number')
   const layoutMetrics = (Array.isArray(metadata.layout_metrics) ? metadata.layout_metrics : [])
     .filter((entry): entry is { position: number; backgroundUrl: string } => typeof (entry as { position?: unknown })?.position === 'number' && typeof (entry as { backgroundUrl?: unknown })?.backgroundUrl === 'string')
-  return { ok: true, source: { variantId: row.id, positions, imageUrls, slides, layoutMetrics } }
+  const semantic = metadata.semantic_image_assignments as { assignments?: unknown } | undefined
+  const photoUrls = (Array.isArray(semantic?.assignments) ? semantic.assignments : [])
+    .flatMap((entry) => {
+      const row = entry as { position?: unknown; assetType?: unknown; imageUrl?: unknown } | null
+      return row && typeof row.position === 'number' && row.assetType === 'real_photo' && typeof row.imageUrl === 'string' && row.imageUrl
+        ? [{ position: row.position, imageUrl: row.imageUrl }]
+        : []
+    })
+  return { ok: true, source: { variantId: row.id, positions, imageUrls, slides, layoutMetrics, photoUrls } }
 }
 
 export interface RenderAiReferenceCarouselResult {
@@ -882,6 +912,8 @@ export async function renderAiReferenceCarouselForRun(params: {
       ...(noPhotoArtwork ? { noPhotoArtwork } : {}),
       // ENG-917 (review round 1) — a repaint searches and pictures only the slides it paints.
       ...(params.repaint ? { repaintOnly: params.repaint.positions } : {}),
+      // ENG-983 — and never places (or repaints) a photo one of the kept slides already shows.
+      ...(repaintSource ? { keptPhotoUrls: keptSlidePhotoUrls(repaintSource) } : {}),
     },
   )
   // ENG-722 — what the context load cost, on the record beside the painter's window.
@@ -954,7 +986,13 @@ export async function renderAiReferenceCarouselForRun(params: {
       if (repaintSource!.positions.has(slide.position)) return
       urls[index] = repaintSource!.imageUrls[index]
       const record = repaintSource!.slides.find((entry) => entry.position === slide.position)
-      slideMetadata[index] = { ...(record ?? { position: slide.position, status: 'needs_review', reason_codes: [] }), kept_from_variant: repaintSource!.variantId }
+      // ENG-983 — the kept slide's real photo travels with it, so a repaint of THIS variant knows it too.
+      const keptPhoto = keptSlidePhotoUrls({ positions: new Set(), slides: record ? [record] : [], photoUrls: (repaintSource!.photoUrls ?? []).filter((entry) => entry.position === slide.position) })[0]
+      slideMetadata[index] = {
+        ...(record ?? { position: slide.position, status: 'needs_review', reason_codes: [] }),
+        kept_from_variant: repaintSource!.variantId,
+        ...(keptPhoto ? { kept_photo_url: keptPhoto } : {}),
+      }
       const metric = repaintSource!.layoutMetrics.find((entry) => entry.position === slide.position)
       if (metric) keptLayoutMetrics.push(metric)
     })
@@ -1967,8 +2005,12 @@ export async function renderAiReferenceCarouselForRun(params: {
           if (index === 0 && anchorPlan.use && !windowAnchorLater) {
             coverAnchorTried = true
             if (wordCheck.status === 'match') {
-              const anchorPng = windowPlan ? (await windowFinishOf(normalized, result.model))?.png : normalized.png
-              anchorUrl = anchorPng ? await uploadDeckAnchor(anchorPng) : undefined
+              const anchorFinish = windowPlan ? await windowFinishOf(normalized, result.model) : null
+              const anchorPng = windowPlan ? anchorFinish?.png : normalized.png
+              // ENG-983 — slides 2..n are shown the cover with its photo blurred out; the sharp cover is
+              // what ships and what the cover's subjects are read from.
+              const shownPng = anchorFinish ? await anchorWithoutPlacedPhoto(anchorFinish).catch(() => undefined) : anchorPng
+              anchorUrl = anchorPng && shownPng ? await uploadDeckAnchor(shownPng) : undefined
               if (anchorUrl && anchorPng) rememberCoverAnchor(anchorPng)
               if (anchorUrl) deckAnchorSource = { position: slide.position, paint: repaintKept ? 'repaint' : hedged.keptAttempt, word_check: 'match' }
             }
@@ -2312,7 +2354,9 @@ export async function renderAiReferenceCarouselForRun(params: {
         if (index === 0 && anchorPlan.use && !coverAnchorTried && !anchorUrl) {
           coverAnchorTried = true
           if (wordCheck?.status === 'match') {
-            anchorUrl = await uploadDeckAnchor(slidePng)
+            // ENG-983 — the photo blurred out of what slides 2..n are shown (above).
+            const shownPng = windowFinish ? await anchorWithoutPlacedPhoto(windowFinish).catch(() => undefined) : slidePng
+            anchorUrl = shownPng ? await uploadDeckAnchor(shownPng) : undefined
             if (anchorUrl) rememberCoverAnchor(slidePng)
             if (anchorUrl) deckAnchorSource = { position: slide.position, paint: 'photo_window', word_check: 'match' }
           }

@@ -153,8 +153,11 @@ import {
 import { MAX_CITED_SET_SIZE } from '@/lib/content/source-budget'
 import {
   assignWithPhotoDesk,
+  candidatesOfTakenPhotos,
   checkPhotoForSlide,
+  duplicatePhotoGroups,
   PHOTO_DESK_NO_PHOTO_ARTWORK,
+  photoUrlKey,
   placedPhotoRecord,
   type CandidatePhotoMeasurement,
   type PhotoDeskRecord,
@@ -798,16 +801,18 @@ export function sourceOrderAssignments(params: {
    * for the next slide, and the slide tries the next photo in source order (review, 1 Oct).
    */
   accepts?: (slide: CarouselImageMatchSlide, candidate: CarouselImageCandidate) => boolean
+  /** ENG-983 — candidates that are the same photo (`duplicatePhotoGroups`): a group is used once. */
+  sameAs?: Map<string, string>
 }): CarouselImageAssignment[] {
   const requirementByPosition = new Map(params.requirements.map((requirement) => [requirement.position, requirement]))
   const assignments: CarouselImageAssignment[] = []
+  const groupOf = (candidate: CarouselImageCandidate) => params.sameAs?.get(candidate.id) ?? candidate.id
   const used = new Set<string>()
   for (const slide of params.slides) {
-    if (used.size >= params.candidates.length) break
     if (requirementByPosition.get(slide.position)?.kind === 'named_person') continue
-    const candidate = params.candidates.find((entry) => !used.has(entry.id) && (params.accepts?.(slide, entry) ?? true))
+    const candidate = params.candidates.find((entry) => !used.has(groupOf(entry)) && (params.accepts?.(slide, entry) ?? true))
     if (!candidate) continue
-    used.add(candidate.id)
+    used.add(groupOf(candidate))
     assignments.push({
       slidePosition: slide.position,
       candidateId: candidate.id,
@@ -1132,6 +1137,11 @@ export function buildAiReferencePayload(params: {
  * model is asking it to reproduce a likeness, which is precisely what this work forbids. A photo of
  * the building, the street, or the document carries no such claim and grounds the render in
  * something real. (ENG-409)
+ *
+ * ENG-983 — the picture model reproduces its CONTENT reference closely (staging 8fb2ccfe: the
+ * cover's Museum of the Future photo, handed to slides 2 and 3, came back as the same photograph on
+ * both). So a photo already placed on a slide is never a reference, nor is a copy of it, and one
+ * photo grounds one slide at most.
  */
 export function selectContentReferenceUrls(params: {
   match: Pick<CarouselImageMatchResult, 'analyses' | 'scores' | 'gateResults'>
@@ -1140,6 +1150,12 @@ export function selectContentReferenceUrls(params: {
   allowPeople?: boolean
   /** ENG-889 — the deck's entity classification; a name read off the photo is judged by it too. */
   entityKinds?: CarouselEntityKinds
+  /** ENG-983 — candidates that are a photo already on a slide (and its copies): never a reference. */
+  exclude?: ReadonlySet<string>
+  /** ENG-983 — candidates that are the same photo (`duplicatePhotoGroups`): a group grounds one slide. */
+  sameAs?: Map<string, string>
+  /** ENG-983 — the slides that paint a story picture: a slide with a photo of its own uses up no reference. */
+  slides?: ReadonlySet<number>
 }): Map<number, string[]> {
   const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
   const personFree = new Set(
@@ -1156,15 +1172,21 @@ export function selectContentReferenceUrls(params: {
       .map((gate) => `${gate.slidePosition}:${gate.candidateId}`),
   )
   const byPosition = new Map<number, string[]>()
+  const usedGroups = new Set<string>()
   for (const score of [...params.match.scores].sort((a, b) => b.totalScore - a.totalScore)) {
     if (byPosition.has(score.slidePosition)) continue
+    if (params.slides && !params.slides.has(score.slidePosition)) continue
     if (!gatePassed.has(`${score.slidePosition}:${score.candidateId}`)) continue
     if (!personFree.has(score.candidateId)) continue
+    if (params.exclude?.has(score.candidateId)) continue
+    const group = params.sameAs?.get(score.candidateId) ?? score.candidateId
+    if (usedGroups.has(group)) continue
     const imageUrl = candidateById.get(score.candidateId)?.imageUrl
     // https only: a reference is fetched server-side, and this is the one place a publisher URL
     // reaches the image provider's inliner.
     if (!imageUrl || !imageUrl.startsWith('https://')) continue
     byPosition.set(score.slidePosition, [imageUrl])
+    usedGroups.add(group)
   }
   return byPosition
 }
@@ -1656,6 +1678,11 @@ export async function loadHtmlCarouselContext(
      * operator chose artwork for needs no photo search either. Absent: the whole deck, as always.
      */
     repaintOnly?: readonly number[]
+    /**
+     * ENG-983 — the image addresses of the real photos a repaint KEEPS on its other slides: none of
+     * them (or a copy of one) is placed on, or grounds the picture of, a slide this repaint paints.
+     */
+    keptPhotoUrls?: readonly string[]
   } = {},
 ): Promise<HtmlCarouselContext | null> {
   const [{ data: contentOutput }, { data: run }] = await Promise.all([
@@ -2236,6 +2263,11 @@ export async function loadHtmlCarouselContext(
     ...candidate,
     id: `${OPERATOR_PHOTO_ID_PREFIX}${index + 1}`,
   }))
+  // ENG-983 — a repaint never places again an operator photo one of its kept slides shows. It stays in
+  // the pool, so its copies are grouped with it and kept off the repainted slides too.
+  const keptPhotoKeys = new Set((options.keptPhotoUrls ?? []).map((url) => photoUrlKey(url) ?? url))
+  const notKept = (candidate: CarouselImageCandidate) => !isOperatorPhotoCandidate(candidate)
+    || (!keptPhotoKeys.has(photoUrlKey(candidate.imageUrl) ?? candidate.imageUrl) && !keptPhotoKeys.has(candidate.sourceUrl))
   const verifiedCandidates: CarouselImageCandidate[] = illustrationsOnly ? [] : [
     ...operatorCandidates,
     ...verifiedRealImageRows.map((candidate, index) => ({
@@ -2267,23 +2299,47 @@ export async function loadHtmlCarouselContext(
    * then (a deck with no photo ask) the other picture slides as they always were, from the photos the
    * desk left — a photo and its near-duplicates are used once, on every slide (review, 1 Oct).
    */
+  /** ENG-983 — which candidates are the same photo (dHash where measured, address, unmeasured page). */
+  const photoGroupsOf = (candidates: CarouselImageCandidate[], measurements: Map<string, CandidatePhotoMeasurement>) =>
+    duplicatePhotoGroups(candidates.map((candidate) => ({
+      id: candidate.id,
+      dhash: measurements.get(candidate.id)?.dhash,
+      imageUrl: candidate.imageUrl,
+      sourceUrl: candidate.sourceUrl,
+    })))
+  /** ENG-983 — the candidates that are a photo already on a slide: `placed`, or one a repaint keeps. */
+  const takenPhotoCandidates = (
+    candidates: CarouselImageCandidate[],
+    measurements: Map<string, CandidatePhotoMeasurement>,
+    placed: Array<Pick<CarouselImageAssignment, 'candidateId'>>,
+  ) => candidatesOfTakenPhotos({
+    groups: photoGroupsOf(candidates, measurements),
+    candidates,
+    taken: placed.map((assignment) => assignment.candidateId),
+    takenUrls: options.keptPhotoUrls ?? [],
+  })
   const assignForDesk = (params: {
     match: CarouselImageMatchResult
     candidates: CarouselImageCandidate[]
     measurements: Map<string, CandidatePhotoMeasurement>
-    operatorTaken: Set<number>
+    operatorAssignments: CarouselImageAssignment[]
   }) => {
     if (params.match.status !== 'matched') return { deskAssignment: undefined, otherAssignments: [] as CarouselImageAssignment[] }
+    const operatorTaken = new Set(params.operatorAssignments.map((assignment) => assignment.slidePosition))
+    // ENG-983 — the operator's photos and the photos a repaint keeps are already on a slide: neither
+    // they nor a copy of them (same address, same page unmeasured, or dHash) is placed again.
+    const taken = takenPhotoCandidates(params.candidates, params.measurements, params.operatorAssignments)
+    const free = (candidateId: string) => !candidateId.startsWith(OPERATOR_PHOTO_ID_PREFIX) && !taken.has(candidateId)
     const deskAssignment = assignWithPhotoDesk({
-      slides: matchSlides.filter((slide) => deskPositions.has(slide.position) && !params.operatorTaken.has(slide.position)),
-      candidates: params.candidates.filter((candidate) => !isOperatorPhotoCandidate(candidate)),
+      slides: matchSlides.filter((slide) => deskPositions.has(slide.position) && !operatorTaken.has(slide.position)),
+      candidates: params.candidates.filter((candidate) => free(candidate.id)),
       eligible: eligibleScoresForPhotoPolicy({
         match: params.match,
         slides: matchSlides,
         candidates: params.candidates,
         requirements: subjectRequirements,
         policy: photoPolicy,
-      }).filter((score) => !score.candidateId.startsWith(OPERATOR_PHOTO_ID_PREFIX)),
+      }).filter((score) => free(score.candidateId)),
       analyses: params.match.analyses,
       measurements: params.measurements,
       windowFor: (position) => deskWindows?.get(position),
@@ -2295,7 +2351,8 @@ export async function loadHtmlCarouselContext(
       ? relaxGateForPhotoPolicy({
           match: params.match,
           slides: matchSlides.filter((slide) => !deskPositions.has(slide.position)),
-          candidates: params.candidates.filter((candidate) => !deskUsed.has(deskAssignment.duplicates.get(candidate.id) ?? candidate.id)),
+          candidates: params.candidates.filter((candidate) => !taken.has(candidate.id)
+            && !deskUsed.has(deskAssignment.duplicates.get(candidate.id) ?? candidate.id)),
           requirements: subjectRequirements,
           policy: photoPolicy,
           sameAs: deskAssignment.duplicates,
@@ -2324,16 +2381,15 @@ export async function loadHtmlCarouselContext(
         // The web and Commons are searched only for the picture slides the operator's and the cited
         // sources' photos leave uncovered — none at all when they cover every one (review, 1 Oct).
         coveredSlides: ({ match, measured }) => {
-          const operatorTaken = new Set(operatorPhotoAssignments({ match, slides: matchSlides, candidates: verifiedCandidates })
-            .map((assignment) => assignment.slidePosition))
+          const operatorPlaced = operatorPhotoAssignments({ match, slides: matchSlides, candidates: verifiedCandidates.filter(notKept) })
           const planned = assignForDesk({
             match,
             candidates: verifiedCandidates,
             measurements: new Map([...measured].map(([id, entry]) => [id, entry.measurement])),
-            operatorTaken,
+            operatorAssignments: operatorPlaced,
           })
           return new Set([
-            ...operatorTaken,
+            ...operatorPlaced.map((assignment) => assignment.slidePosition),
             ...(planned.deskAssignment?.assignments ?? []).map((assignment) => assignment.slidePosition),
             ...planned.otherAssignments.map((assignment) => assignment.slidePosition),
           ])
@@ -2411,7 +2467,7 @@ export async function loadHtmlCarouselContext(
   const operatorAssignments = operatorPhotoAssignments({
     match: imageMatch,
     slides: matchSlides,
-    candidates: realImageCandidates,
+    candidates: realImageCandidates.filter(notKept),
   })
   const operatorTakenSlides = new Set(operatorAssignments.map((assignment) => assignment.slidePosition))
   // ENG-757 C (Andre, 20 Sept): a web-found photo may go on a client's slide by default — an
@@ -2421,8 +2477,12 @@ export async function loadHtmlCarouselContext(
   // ENG-891 — the photo desk checks every pair the gates admitted (size for its window, sharpness,
   // a photograph, right person, no duplicate, …) before the one-to-one assignment.
   const deskMeasurements = new Map([...(photoDesk?.measured ?? [])].map(([id, measured]) => [id, measured.measurement]))
+  // ENG-983 — off the desk too, a photo is placed once: its copies share a group, and a photo already
+  // on a slide (the operator's, or one a repaint keeps) is not placed again.
+  const photoGroups = photoGroupsOf(realImageCandidates, deskMeasurements)
+  const takenPhotos = takenPhotoCandidates(realImageCandidates, deskMeasurements, operatorAssignments)
   const { deskAssignment, otherAssignments } = photoDesk
-    ? assignForDesk({ match: imageMatch, candidates: realImageCandidates, measurements: deskMeasurements, operatorTaken: operatorTakenSlides })
+    ? assignForDesk({ match: imageMatch, candidates: realImageCandidates, measurements: deskMeasurements, operatorAssignments })
     : { deskAssignment: undefined, otherAssignments: [] as CarouselImageAssignment[] }
   // The matcher down: the verified sources' photos in source order (below), still measured.
   const deskPassesUnscored = (slide: CarouselImageMatchSlide, candidate: CarouselImageCandidate) => !photoDesk || !deskPositions.has(slide.position) || checkPhotoForSlide({
@@ -2441,17 +2501,19 @@ export async function loadHtmlCarouselContext(
       ? relaxGateForPhotoPolicy({
           match: imageMatch,
           slides: matchSlides,
-          candidates: realImageCandidates,
+          candidates: realImageCandidates.filter((candidate) => !takenPhotos.has(candidate.id)),
           requirements: subjectRequirements,
           policy: photoPolicy,
+          sameAs: photoGroups,
         })
       : photoPolicyPlacesPhotos(photoPolicy)
         ? sourceOrderAssignments({
             slides: matchSlides,
-            candidates: verifiedCandidates.filter((candidate) => !isOperatorPhotoCandidate(candidate)),
+            candidates: verifiedCandidates.filter((candidate) => !isOperatorPhotoCandidate(candidate) && !takenPhotos.has(candidate.id)),
             requirements: subjectRequirements,
             // A photo the desk refuses for this slide is passed over for the next verified one.
             accepts: deskPassesUnscored,
+            sameAs: photoGroups,
           })
         : []
   // The operator's photos win their slides; automation fills the rest and never re-uses one.
@@ -2577,6 +2639,15 @@ export async function loadHtmlCarouselContext(
     match: imageMatch,
     candidates: realImageCandidates.filter((candidate) => !isOperatorPhotoCandidate(candidate)),
     allowPeople: allowRealPeople,
+    // ENG-983 — the photos that ended on a slide (and the ones a repaint keeps) are never repainted
+    // onto another one.
+    exclude: takenPhotoCandidates(
+      realImageCandidates,
+      deskMeasurements,
+      [...realAssetsByPosition.keys()].flatMap((position) => assignmentByPosition.get(position) ?? []),
+    ),
+    sameAs: photoGroups,
+    slides: new Set(unresolvedSlides.map((slide) => slide.position)),
     ...(subjectEntityClassification.status === 'classified' ? { entityKinds: subjectEntityClassification.kinds } : {}),
   })
 

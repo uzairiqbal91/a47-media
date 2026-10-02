@@ -232,10 +232,14 @@ export function assignCarouselImages(
    */
   sameAs?: Map<string, string>,
 ): CarouselImageAssignment[] {
-  const ownIndex = new Map(candidates.map((candidate, index) => [candidate.id, index]))
-  const candidateIndex = sameAs
-    ? new Map(candidates.map((candidate) => [candidate.id, ownIndex.get(sameAs.get(candidate.id) ?? candidate.id) ?? ownIndex.get(candidate.id)!]))
-    : ownIndex
+  // A group's bit is its first member IN THIS POOL (ENG-983): the group's first id may have been
+  // left out of the pool, and its copies must still share one bit.
+  const groupIndex = new Map<string, number>()
+  const candidateIndex = new Map(candidates.map((candidate, index) => {
+    const group = sameAs?.get(candidate.id) ?? candidate.id
+    if (!groupIndex.has(group)) groupIndex.set(group, index)
+    return [candidate.id, groupIndex.get(group)!]
+  }))
   const scoresBySlide = new Map<number, CarouselSlideImageScore[]>()
   for (const score of scores) {
     if (score.totalScore < threshold || !candidateIndex.has(score.candidateId)) continue

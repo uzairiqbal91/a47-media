@@ -8,6 +8,7 @@ vi.mock('@/lib/net/safe-fetch', async (original) => ({
 }))
 
 import {
+  anchorWithoutPlacedPhoto,
   checkPhotoWindow,
   compositeApprovedPhoto,
   isCutoutTreatment,
@@ -644,5 +645,51 @@ describe('ENG-916 — why a window reference was not ready, and the photo spot k
     expect(photoWindowReasonCodes({ mode: 'spot_composite', outcome: 'spot_composite' })).toEqual(['photo_spot_composite'])
     expect(photoWindowReasonCodes({ mode: 'spot_composite', outcome: 'template' })).toEqual(['photo_placed_in_template'])
     expect(photoWindowReasonCodes({ mode: 'window', outcome: 'template' })).toEqual(['photo_placed_in_template', 'photo_window_gate_failed'])
+  })
+})
+
+describe('ENG-983 — the cover as slides 2..n see it (DECK ANCHOR)', () => {
+  const W = 400, H = 400
+  /** A sharp checkerboard "photo" in the top half, a flat panel with a type-like bar below. */
+  const cover = () => {
+    const raw = Buffer.alloc(W * H * 3)
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const p = (y * W + x) * 3
+      const v = y < 200 ? ((Math.floor(x / 10) + Math.floor(y / 10)) % 2 ? 230 : 20) : (y > 300 && y < 320 && x > 40 && x < 360 ? 10 : 245)
+      raw[p] = v; raw[p + 1] = v; raw[p + 2] = v
+    }
+    return sharp(raw, { raw: { width: W, height: H, channels: 3 } }).png().toBuffer()
+  }
+  const rows = async (png: Buffer) => sharp(png).removeAlpha().raw().toBuffer()
+  const maxStep = (data: Buffer, y: number) => {
+    let max = 0
+    for (let x = 1; x < W; x++) max = Math.max(max, Math.abs(data[(y * W + x) * 3] - data[(y * W + x - 1) * 3]))
+    return max
+  }
+  const mean = (data: Buffer, y: number) => {
+    let sum = 0
+    for (let x = 0; x < W; x++) sum += data[(y * W + x) * 3]
+    return sum / W
+  }
+
+  it('blurs the placed photo past recognition and leaves the rest of the cover (type, panel) untouched', async () => {
+    const png = await cover()
+    const anchor = await anchorWithoutPlacedPhoto({ png, record: { placed_boxes: [{ x0: 0, y0: 0, x1: W, y1: 200 }] } })
+    const [before, after] = await Promise.all([rows(png), rows(anchor)])
+    // The photo's hard edges are gone (a 210-level step every 10 px before) …
+    expect(maxStep(before, 100)).toBeGreaterThan(150)
+    expect(maxStep(after, 100)).toBeLessThan(20)
+    // … and its tones are kept: a picture is still there, never a hole or an empty panel.
+    expect(Math.abs(mean(after, 100) - mean(before, 100))).toBeLessThan(30)
+    // Below the window, byte for byte the cover.
+    expect(after.subarray(210 * W * 3)).toEqual(before.subarray(210 * W * 3))
+  })
+
+  it('a cover with no placed box is its own anchor; a null box (a window not placed) is skipped', async () => {
+    const png = await cover()
+    expect(await anchorWithoutPlacedPhoto({ png, record: {} })).toBe(png)
+    expect(await anchorWithoutPlacedPhoto({ png, record: { placed_boxes: [null] } })).toBe(png)
+    const blurred = await anchorWithoutPlacedPhoto({ png, record: { placed_boxes: [null, { x0: 0, y0: 0, x1: W, y1: 200 }] } })
+    expect(maxStep(await rows(blurred), 100)).toBeLessThan(20)
   })
 })

@@ -160,6 +160,13 @@ describe('sourceOrderAssignments (matcher unavailable + policy)', () => {
   it('no candidates → no assignments', () => {
     expect(sourceOrderAssignments({ slides, candidates: [], requirements: [] })).toEqual([])
   })
+
+  it('ENG-983 — two verified rows that are the same photo go on one slide between them', () => {
+    const sameAs = new Map(candidates.map((candidate, index) => [candidate.id, index < 2 ? candidates[0].id : candidate.id]))
+    const assignments = sourceOrderAssignments({ slides, candidates, requirements: [], sameAs })
+    expect(assignments.map((a) => a.candidateId)).not.toContain(candidates[1].id)
+    expect(assignments.map((a) => a.candidateId)).toContain(candidates[0].id)
+  })
 })
 
 describe('selectContentReferenceUrls with allowPeople', () => {

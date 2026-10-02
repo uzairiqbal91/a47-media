@@ -360,6 +360,19 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     expect(inWindow).not.toEqual(MAGENTA)
     expect(inWindow).not.toEqual(GREEN)
     expect(inWindow).toEqual(await pixel(uploaded(0)!, 200, 200))
+    // ENG-983 — but blurred: the photo's sharp edges are in the cover that ships, never in what
+    // slides 2..n are shown (prod 9edd3170 slide 2 repainted the cover's photo from its anchor).
+    const maxRowStep = async (png: Buffer, y: number) => {
+      const { data, info } = await sharp(png).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+      let max = 0
+      for (let x = 1; x < info.width; x++) {
+        const p = (y * info.width + x) * 3
+        max = Math.max(max, Math.abs(data[p] - data[p - 3]) + Math.abs(data[p + 1] - data[p - 2]) + Math.abs(data[p + 2] - data[p - 1]))
+      }
+      return max
+    }
+    expect(await maxRowStep(uploaded(0)!, 300)).toBeGreaterThan(150)
+    expect(await maxRowStep(anchor, 300)).toBeLessThan(60)
     const second = mocks.generate.mock.calls.find((call) => promptOf(call).includes('Built for riders'))!
     expect(optionsOf(second).referenceImageUrls).toContain('https://storage.example/CarouselVariants/run-w/variant-w/references/deck-anchor.png')
     expect(completed.renderMetadata.deck_anchor).toMatchObject({ used: true, anchored_slides: 1, source: { position: 1, paint: 'first', word_check: 'match' } })

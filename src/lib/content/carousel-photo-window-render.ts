@@ -996,6 +996,40 @@ export async function compositeApprovedPhoto(params: {
   }
 }
 
+/**
+ * ENG-983 — the cover as slides 2..n see it in their DECK ANCHOR: the composite with its real photo
+ * blurred past recognition in every box it was placed in. The anchor gives type, palette and layout
+ * rhythm; a sharp photo in it was copied onto a slide with no photo of its own (prod 9edd3170 slide 2
+ * repainted the cover's street, its billboard and the same cars, although the anchor rule says "take
+ * nothing else from it"). The blur keeps the window's tones, so the anchor still shows a picture
+ * there and never a key-coloured hole or an empty panel. The sharp cover is what ships.
+ */
+export async function anchorWithoutPlacedPhoto(finish: PhotoWindowFinish): Promise<Buffer> {
+  // A window the composite could not place records a null box: nothing of the photo is there.
+  const boxes = (Array.isArray(finish.record.placed_boxes) ? finish.record.placed_boxes as Array<PixelBox | null> : [])
+    .filter((box): box is PixelBox => box != null)
+  if (boxes.length === 0) return finish.png
+  const meta = await sharp(finish.png).metadata()
+  const width = meta.width ?? 0
+  const height = meta.height ?? 0
+  const regions = (await Promise.all(boxes.map(async (box) => {
+    const left = Math.max(0, Math.floor(box.x0))
+    const top = Math.max(0, Math.floor(box.y0))
+    const regionWidth = Math.min(width, Math.ceil(box.x1)) - left
+    const regionHeight = Math.min(height, Math.ceil(box.y1)) - top
+    if (regionWidth < 2 || regionHeight < 2) return null
+    // Shrunk to a few dozen pixels and blown back up: tones and light survive, no object does.
+    const small = await sharp(finish.png)
+      .extract({ left, top, width: regionWidth, height: regionHeight })
+      .resize(Math.max(1, Math.round(regionWidth / 40)), Math.max(1, Math.round(regionHeight / 40)), { fit: 'fill' })
+      .toBuffer()
+    const input = await sharp(small).resize(regionWidth, regionHeight, { fit: 'fill', kernel: 'cubic' }).blur(8).png().toBuffer()
+    return { input, left, top }
+  }))).filter((region): region is { input: Buffer; left: number; top: number } => region !== null)
+  if (regions.length === 0) return finish.png
+  return sharp(finish.png).composite(regions).png().toBuffer()
+}
+
 /** The hard composite (fallback step 2) on a paint whose window failed the gate. */
 export async function hardCompositeApprovedPhoto(params: {
   png: Buffer

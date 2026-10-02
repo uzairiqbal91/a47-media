@@ -412,6 +412,80 @@ describe('ENG-891 — the photo desk in the context load', () => {
     }
   })
 
+  // ENG-983 — staging 8fb2ccfe: the cover's photo also matched slides 2 and 3, whose references show
+  // no photograph, so their story pictures were grounded on it and came back as the same photograph;
+  // and a copy of a placed photo under another address could be placed again on a slide off the desk.
+  it('ENG-983 — a photo on one slide is never placed again (nor a copy of it), nor handed to a story picture', async () => {
+    const box = { x: 0, y: 0, width: 1, height: 0.6 }
+    const layout = (photo: boolean) => ({
+      mediaBox: box, photoSpots: photo ? [{ box, overlayRoles: [] }] : [], source: 'reconciled_component_analysis' as const, confidence: 0.9, warnings: [],
+    })
+    profile = {
+      ...PICTURE_PROFILE,
+      referenceKind: 'reference_set',
+      referenceCount: 2,
+      referenceSequence: [
+        { position: 1, archetypeId: PICTURE_PROFILE.slideArchetypes[0].id, slideClass: 'cover', layout: layout(true) },
+        { position: 2, archetypeId: PICTURE_PROFILE.slideArchetypes[1].id, slideClass: 'content', layout: layout(false) },
+      ],
+    }
+    mocks.loadBrandIdentity.mockResolvedValue({
+      name: 'Test Brand', referenceImageUrls: [], adHocReferenceCount: 0, visualIdentity: { style_reference_asset_ids: ['ref-1', 'ref-2'] },
+      palette: [], colors: null, paletteDirective: 'Navy and white.', lensVoiceBrief: null, logoPlacement: null,
+    })
+    const measurement = (dhash: string) => ({ width: 1600, height: 1067, dhash, sharpness: 900, window: { width: 1080, height: 945 }, coverScale: 0.89 })
+    // The cited photo, and the same picture at another size on an aggregator (its letterboxed copy
+    // hashes far away): two candidates, one photo.
+    const copy = { id: 'visual-search-image-1', imageUrl: 'https://news.example/photo.jpg?width=800&fill=blur', sourceUrl: 'https://agg.example/page', outlet: 'agg.example' }
+    const match = {
+      model: 'test',
+      status: 'matched',
+      analyses: [analysis('verified-source-image-1'), analysis(copy.id)],
+      scores: [
+        score(1, 'verified-source-image-1', 0.9), score(2, 'verified-source-image-1', 0.85), score(3, 'verified-source-image-1', 0.8),
+        score(2, copy.id, 0.84), score(4, copy.id, 0.8),
+      ],
+      gateResults: [1, 2, 3, 4].flatMap((position) => [passed(position, 'verified-source-image-1'), passed(position, copy.id)]),
+      assignments: [],
+    }
+    mocks.runPhotoDeskSearch.mockImplementation(async (params: { verifiedCandidates: Array<{ id: string }> }) => ({
+      initialMatch: match,
+      imageMatch: match,
+      visualSearch: { provider: 'openrouter', model: 'test', status: 'completed', requestedImages: 3, candidatePages: [], searches: [] },
+      commons: { status: 'completed', queries: [], photos: [] },
+      searchedFor: [2, 3, 4],
+      candidates: [...params.verifiedCandidates, copy],
+      measured: new Map([
+        ['verified-source-image-1', { bytes: sourcePhoto, measurement: measurement('0000000000000000') }],
+        [copy.id, { bytes: sourcePhoto, measurement: measurement('ffffffffffffffff') }],
+      ]),
+    }))
+    try {
+      const context = await loadHtmlCarouselContext('run-1', fakeClient({}), undefined, { contentAssetModel: 'gpt-image-2.5-flare', photoDesk: true })
+      const [cover, ...rest] = context!.input.slides
+      expect(cover.asset).toMatchObject({ assetType: 'real_photo', photoDesk: { outcome: 'placed', candidate_id: 'verified-source-image-1' } })
+      // Neither the photo nor its copy is placed on another slide.
+      for (const slide of rest) expect(slide.asset.assetType).not.toBe('real_photo')
+      // And no story picture is grounded on it: the painter is never handed the cover's photo.
+      expect(mocks.generateGraphicImage).toHaveBeenCalled()
+      for (const [call] of mocks.generateGraphicImage.mock.calls) expect(JSON.stringify(call)).not.toContain('news.example/photo.jpg')
+    } finally {
+      profile = PICTURE_PROFILE
+    }
+  })
+
+  it('ENG-983 — a repaint never places a photo one of its kept slides shows', async () => {
+    const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos' }), undefined, {
+      contentAssetModel: 'gpt-image-2.5-flare',
+      photoDesk: true,
+      repaintOnly: [1],
+      keptPhotoUrls: ['https://news.example/photo.jpg?width=1200'],
+    })
+    // The cited photo passed every check for the cover, but a kept slide already shows it.
+    expect(context!.input.slides[0].asset.assetType).not.toBe('real_photo')
+    expect(context!.input.slides[0].asset.reasonCodes).toEqual([PHOTO_DESK_NO_PHOTO_ARTWORK])
+  })
+
   // Staging, 29 Sep (review round 1, finding 2) — the desk sizes its window from the spot the painter
   // fills: the routed reference's pixels are read once, here, and the profile handed on carries them.
   it('reads the routed reference\'s photo spot off its pixels once, and the desk and the handed-on profile use that same spot', async () => {

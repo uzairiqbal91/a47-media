@@ -65,6 +65,7 @@ vi.mock('@/lib/net/safe-fetch', async (original) => ({
 
 import {
   CAROUSEL_PAINTER_STORY_PICTURE_MAX_EDGE_PX,
+  keptSlidePhotoUrls,
   materializeResolvedContentReferences,
   renderAiReferenceCarouselForRun,
 } from '@/lib/content/render-ai-reference-carousel'
@@ -1385,5 +1386,23 @@ describe('ENG-808 — the painter takes the references warmed during the photo s
       references_prewarm_start_vs_photo_search_start_ms: -1_000,
       references_prewarm_end_vs_photo_search_end_ms: -22_000,
     })
+  })
+})
+
+describe('ENG-983 — a repaint knows the photos its kept slides show', () => {
+  it('names each KEPT slide\'s placed photo, never a repainted slide\'s or an unplaced search', () => {
+    expect(keptSlidePhotoUrls({
+      positions: new Set([2]),
+      slides: [
+        { position: 1, photo_desk: { outcome: 'placed', image_url: 'https://cdn.example/cover.jpg' } },
+        { position: 2, photo_desk: { outcome: 'placed', image_url: 'https://cdn.example/repainted.jpg' } },
+        { position: 3, photo_desk: { outcome: 'no_photo_passed', considered: 2, rejected: [] } },
+        { position: 4 },
+        // Kept by an earlier repaint: its off-desk photo travels on the slide record.
+        { position: 5, kept_from_variant: 'v-1', kept_photo_url: 'https://cdn.example/older.jpg' },
+      ],
+      // A real photo placed off the desk on kept slide 4 (no desk record), and the repainted slide 2's.
+      photoUrls: [{ position: 4, imageUrl: 'https://cdn.example/inset.jpg' }, { position: 2, imageUrl: 'https://cdn.example/repainted.jpg' }],
+    })).toEqual(['https://cdn.example/cover.jpg', 'https://cdn.example/older.jpg', 'https://cdn.example/inset.jpg'])
   })
 })
