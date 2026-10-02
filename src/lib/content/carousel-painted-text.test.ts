@@ -7,8 +7,13 @@ import {
   chooseCarouselCropWindow,
   collectPaintedWords,
   isBrandText,
+  isPaintedCopyText,
+  numberValuesIn,
   PAINTED_MARK_DRIFT_PX,
   PAINTED_TEXT_CUT_PX,
+  paintedCopyVocabulary,
+  paintedNumbersNotInCopy,
+  paintedNumberWords,
   paintedTextSafeArea,
   placeholderWordsIn,
   shiftPaintedWords,
@@ -417,5 +422,114 @@ describe('ENG-889 — the brand\'s own text', () => {
     const tokens = brandTextTokens({ brandName: 'A47', logoWords: ['A47', 'NEWSROOM'] })
     expect(isBrandText('Newsroom', tokens)).toBe(true)
     expect(isBrandText('A47 NEWSROOM', tokens)).toBe(true)
+  })
+})
+
+describe('ENG-996 — numbers painted on a slide match its copy or are left out', () => {
+  // Staging cee2812e (ENG-975's exact-copy proof, Torchlight 10), slide 3: a phone in the picture.
+  const FOUNDER = [
+    'The founder is in the group chats, approving the payments, handling the customer complaint personally.',
+    'They know exactly which part of the operation is about to become a problem, often before anyone else does.',
+  ]
+  // Prod 938668b8 (A47 social posts), slide 3: a painted receipt whose numbers ARE the copy's.
+  const NECKLACE = [
+    'A necklace bill adds up fast',
+    "In Gulf News's illustrative 20g, 22K example: Dh5,785 for gold + Dh1,157 making charge + Dh347.10 VAT = Dh7,289.10 paid.",
+  ]
+
+  it('reads a number by its value: commas and a zero decimal part do not change it', () => {
+    expect(numberValuesIn('Dh5,785.00 and Dh347.10, 2026 · 26% · 20g')).toEqual(['5785', '347.1', '2026', '26', '20'])
+    expect(numberValuesIn('$1,250.00')).toEqual(['1250'])
+    expect(numberValuesIn('APPROVED')).toEqual([])
+  })
+
+  it('finds a number OCR read in the picture that the copy never says', () => {
+    expect(paintedNumbersNotInCopy(['APPROVED', 'Payment', 'Sent', '$1,250.00', 'THE', 'FOUNDER'], FOUNDER)).toEqual(['$1,250.00'])
+    // The jewellery bill on prod 938668b8 slide 2: invented totals against copy with no numbers.
+    expect(paintedNumbersNotInCopy(['AED', '4,900.00', 'AED', '600.00', '5%'], ['Start with the full jewellery bill'])).toEqual(['4,900.00', '600.00', '5%'])
+  })
+
+  it('a number the copy has, written another way, is not invented; nor is the brand\'s own name', () => {
+    expect(paintedNumbersNotInCopy(['Dh5,785.00', 'Dh1,157', 'Dh347.10', 'Dh7,289.10', '22K'], NECKLACE)).toEqual([])
+    expect(paintedNumbersNotInCopy(['A47', 'news'], FOUNDER, brandTextTokens({ brandName: 'A47 news ai' }))).toEqual([])
+    expect(paintedNumbersNotInCopy(['A47'], FOUNDER)).toEqual(['A47'])
+    expect(paintedNumbersNotInCopy([], FOUNDER)).toEqual([])
+  })
+
+  it('a number from ANOTHER slide\'s copy is still not this slide\'s', () => {
+    expect(paintedNumbersNotInCopy(['Dh5,785'], ['Start with the full jewellery bill'])).toEqual(['Dh5,785'])
+  })
+
+  it('a copy number OCR read with its comma as a point, or with a leading zero, is still the copy\'s (review round 1)', () => {
+    expect(paintedNumbersNotInCopy(['Dh7.289.10', '01'], NECKLACE.concat('Due on 1 October'))).toEqual([])
+    // Prod 7ec43d6c slide 3: OCR read the copy's "Dh1,157" as two words.
+    expect(paintedNumbersNotInCopy(['Dh1', '157'], NECKLACE)).toEqual([])
+    // …but digits from inside a figure are not that figure (review round 2).
+    expect(paintedNumbersNotInCopy(['78', '85%', '202'], [...NECKLACE, 'In 2026'])).toEqual(['78', '85%', '202'])
+  })
+
+  it('an all-digit brand word exempts only itself; a re-lettered mark is its digits behind one letter (review round 2)', () => {
+    const contract = paintedTextSafeArea({ protectedRegions: [] } as never)
+    const box = (text: string): PaintedWordBox => ({ text, confidence: 95, x0: 300, y0: 300, x1: 400, y1: 340 })
+    const torchlight = brandTextTokens({ brandName: 'Torchlight 10' })
+    const numberWords = paintedNumberWords({ words: ['10', '$1,100', '10%', '15:10'].map(box), canvas: TARGET, contract, brandTokens: torchlight })
+    expect(numberWords).toEqual(['$1,100', '10%', '15:10'])
+    // As the renderer composes them: the brand's own "10" never excuses "10%".
+    expect(paintedNumbersNotInCopy(numberWords, ['Rates rose this year'], torchlight)).toEqual(['$1,100', '10%', '15:10'])
+    const a47 = brandTextTokens({ brandName: 'A47 Media' })
+    expect(paintedNumberWords({ words: ['L47', '1.47', '$1,470', '347.10'].map(box), canvas: TARGET, contract, brandTokens: a47 }))
+      .toEqual(['$1,470', '347.10'])
+    expect(numberValuesIn('01')).toEqual(['1'])
+  })
+
+  it('only a confidently read word, on the slide and outside the brand mark, can fail it (review round 1)', () => {
+    const contract = paintedTextSafeArea({ protectedRegions: [{ kind: 'logo', box: { x: 0.8, y: 0.9, width: 0.15, height: 0.08 } }] } as never)
+    const box = (text: string, confidence: number, x0: number, y0: number): PaintedWordBox => ({ text, confidence, x0, y0, x1: x0 + 100, y1: y0 + 40 })
+    expect(paintedNumberWords({
+      words: [
+        box('$1,250.00', 91, 300, 300),
+        box('1.477', 62, 300, 400), // texture read as digits
+        box('A4?', 95, 900, 1250), // the stylised logo, in its region
+        box('Payment', 95, 300, 500), // no digit
+        box('2026', 95, 300, 1400), // cropped off the slide
+        box('T0', 84, 300, 600), // one digit beside a letter: texture (prod 992336e0)
+        box('L47', 86, 900, 90), // the re-lettered "A47" mark, outside its region (prod ac6216c6)
+        box('15:10', 92, 300, 700), // a painted departure board (prod df3d5550)
+      ],
+      canvas: TARGET,
+      contract,
+      brandTokens: brandTextTokens({ brandName: 'A47' }),
+    })).toEqual(['$1,250.00', '15:10'])
+  })
+})
+
+describe('ENG-994 — what the judge calls unexpected but is the slide\'s own copy', () => {
+  const vocabulary = paintedCopyVocabulary([
+    'A necklace bill adds up fast',
+    "In Gulf News's illustrative 20g, 22K example: Dh5,785 for gold + Dh1,157 making charge + Dh347.10 VAT = Dh7,289.10 paid.",
+  ])
+  const brand = brandTextTokens({ brandName: 'A47 news ai' })
+
+  it('a label made of the copy\'s words and numbers is the copy (prod 938668b8 slide 3, held for nothing)', () => {
+    expect(isPaintedCopyText('Gold (20g, 22K)', vocabulary, brand)).toBe(true)
+    expect(isPaintedCopyText('Dh5,785.00', vocabulary, brand)).toBe(true)
+    expect(isPaintedCopyText('Making charges', vocabulary, brand)).toBe(true)
+  })
+
+  it('a word or a number the copy never says is not', () => {
+    expect(isPaintedCopyText('VAT (5%)', vocabulary, brand)).toBe(false)
+    expect(isPaintedCopyText('Total Paid', vocabulary, brand)).toBe(false)
+    expect(isPaintedCopyText('AED XXX.XX', vocabulary, brand)).toBe(false)
+    expect(isPaintedCopyText('lorem', vocabulary, brand)).toBe(false)
+    expect(isPaintedCopyText('1 October 2026', vocabulary, brand)).toBe(false)
+    expect(isPaintedCopyText('', vocabulary, brand)).toBe(false)
+    expect(isPaintedCopyText('...', vocabulary, brand)).toBe(false)
+  })
+
+  it('words alone must be a run of one copy line: filler reusing copy words out of order, or a lone letter, is not copy (review round 1)', () => {
+    expect(isPaintedCopyText('A necklace bill', vocabulary, brand)).toBe(true)
+    expect(isPaintedCopyText('Bill necklace', vocabulary, brand)).toBe(false)
+    expect(isPaintedCopyText('Gold paid', vocabulary, brand)).toBe(false)
+    expect(isPaintedCopyText('s', vocabulary, brand)).toBe(false)
   })
 })

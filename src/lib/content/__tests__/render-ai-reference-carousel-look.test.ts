@@ -99,6 +99,7 @@ vi.mock('@/lib/content/graphic-word-check', async (original) => ({
 
 import { GraphicModerationError } from '@/lib/ai/generate-graphic-image'
 import { carouselAiSlidePlan, CAROUSEL_AI_PAINT_CONCURRENCY, carouselAiProviderWindowMs } from '@/lib/content/carousel-ai-models'
+import { PROPS_CARRY_NO_TEXT_RULE } from '@/lib/content/carousel-ai-reference-prompt'
 import { CAROUSEL_PAINT_HEDGE_USAGE_TAG } from '@/lib/content/carousel-paint-hedge'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 import { CAROUSEL_COPY_REPAINT_USAGE_TAG, renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
@@ -640,6 +641,47 @@ describe('ENG-889 — the vision judge reads the painted words; a mismatch buys 
     mocks.recognize.mockResolvedValue(reads(`HEADLINE ${HEADLINE}`))
     const stuck = await render()
     expect(stuck.slides[0].reason_codes).toEqual(expect.arrayContaining(['painted_text_mismatch', 'painted_unexpected_text']))
+  })
+
+  it('ENG-996 — a number OCR read that the copy does not have fails the paint even when the judge passed it, and the repaint is told props carry no text', async () => {
+    deck(1)
+    // The cover's copy has no numbers; the painter drew a phone reading "$1,250.00" (staging cee2812e).
+    mocks.recognize
+      .mockResolvedValueOnce(reads(`APPROVED $1,250.00 ${HEADLINE}`))
+      .mockResolvedValueOnce(reads(HEADLINE))
+    const { slides } = await render()
+    expect(mocks.generate).toHaveBeenCalledTimes(2)
+    // Told on the first paint, and again on the repaint.
+    expect(promptOf(mocks.generate.mock.calls[0])).toContain(PROPS_CARRY_NO_TEXT_RULE)
+    expect(promptOf(mocks.generate.mock.calls[1])).toContain(`stray lettering; leave a label with nothing to say out entirely. ${PROPS_CARRY_NO_TEXT_RULE}`)
+    expect(slides[0]).toMatchObject({
+      word_check: { attempts: [{ verdict: 'mismatch', unexpected_text: ['$1,250.00'] }, { verdict: 'match' }], repaint: { kept: 'repaint' } },
+    })
+
+    // Still there after the one repaint: the slide is flagged, which holds an unattended publish.
+    mocks.generate.mockClear()
+    mocks.recognize.mockReset()
+    mocks.recognize.mockResolvedValue(reads(`$1,250.00 ${HEADLINE}`))
+    const stuck = await render()
+    expect(mocks.generate).toHaveBeenCalledTimes(2)
+    expect(stuck.slides[0].reason_codes).toEqual(expect.arrayContaining(['painted_text_mismatch', 'painted_unexpected_text']))
+    expect(stuck.completed.qaSnapshot.reasonCodes).toContain('painted_text_mismatch')
+  })
+
+  it('ENG-994 — what the judge calls unexpected but is the slide\'s own copy (a number written another way) is a pass, no repaint', async () => {
+    deck(1, { overrides: { 0: { headline: 'A necklace bill adds up fast', body: 'Dh5,785 for gold + Dh1,157 making charge.' } } })
+    mocks.words.mockResolvedValue(mismatch({ unexpectedText: ['Dh5,785.00', 'Gold', 'Making charges'] }))
+    const { slides } = await render()
+    expect(mocks.generate).toHaveBeenCalledTimes(1)
+    expect(slides[0].reason_codes).not.toContain('painted_text_mismatch')
+    expect(slides[0]).toMatchObject({ word_check: { attempts: [{ verdict: 'match', note: 'only_copy_text' }] } })
+
+    // A word or number the copy never says is still stray text.
+    mocks.generate.mockClear()
+    mocks.words.mockReset()
+    mocks.words.mockResolvedValue(mismatch({ unexpectedText: ['Dh5,785.00', 'VAT (5%)', 'Total'] }))
+    const stray = await render()
+    expect(stray.slides[0]).toMatchObject({ word_check: { attempts: [{ verdict: 'mismatch', unexpected_text: ['VAT (5%)', 'Total'] }, { verdict: 'mismatch' }] } })
   })
 
   it('the workspace logo wordmark, read once from the logo file, is the brand text too', async () => {

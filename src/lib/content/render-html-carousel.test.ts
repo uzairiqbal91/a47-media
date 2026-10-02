@@ -5,6 +5,7 @@ import {
   buildAiImagePrompt,
   buildAiReferencePayload,
   selectContentReferenceUrls,
+  carouselSlideDateLabel,
   formatCarouselReferenceDate,
   selectCarouselSlideArchetype,
   storedSlideCopy,
@@ -85,6 +86,19 @@ describe('buildAiImagePrompt', () => {
       brandContext: 'Editorial look.',
     })
     expect(prompt).toContain('Do not depict any identifiable real individual.')
+  })
+})
+
+describe('ENG-994 — carouselSlideDateLabel', () => {
+  const badge = { locale: 'en-US', format: 'month_day_year' as const }
+
+  it('a news deck whose style shows a date chip carries the story\'s date', () => {
+    expect(carouselSlideDateLabel({ sourceDate: '2026-10-01', dateBadge: badge, exactCopy: false, ownCopy: false })).toBe('October 1, 2026')
+  })
+
+  it('a deck written from the operator\'s own copy carries no date they never wrote (prod 2c305cb7)', () => {
+    expect(carouselSlideDateLabel({ sourceDate: '2026-10-01T11:57:26Z', dateBadge: badge, exactCopy: false, ownCopy: true })).toBeUndefined()
+    expect(carouselSlideDateLabel({ sourceDate: '2026-10-01', dateBadge: badge, exactCopy: true, ownCopy: false })).toBeUndefined()
   })
 })
 

@@ -62,6 +62,10 @@ import {
   chooseCarouselCropWindow,
   collectPaintedWords,
   isBrandText,
+  isPaintedCopyText,
+  paintedCopyVocabulary,
+  paintedNumbersNotInCopy,
+  paintedNumberWords,
   paintedTextBoxes,
   paintedTextSafeArea,
   placeholderWordsIn,
@@ -357,6 +361,8 @@ export interface NormalizedPaintedSlide {
   textBoxes: Array<{ x: number; y: number; width: number; height: number }>
   /** ENG-889 — the words OCR read on the delivered slide, in reading order (the placeholder backstop). */
   paintedWords: string[]
+  /** ENG-996 — of those, the confidently read words with a digit, brand mark left out (`paintedNumberWords`). */
+  paintedNumberWords: string[]
 }
 
 /**
@@ -441,6 +447,9 @@ export async function normalizePaintedSlide(params: {
     paintedWords: (keptWords ?? [])
       .filter((word) => (word.y0 + word.y1) / 2 >= 0 && (word.y0 + word.y1) / 2 <= target.height)
       .map((word) => word.text),
+    paintedNumberWords: keptWords
+      ? paintedNumberWords({ words: keptWords, canvas: target, contract: params.contract, brandTokens: params.brandTokens })
+      : [],
     geometry: {
       status: verdict?.status ?? 'unmeasured',
       words: verdict?.wordCount ?? 0,
@@ -610,36 +619,45 @@ export function preferPaint(
 export interface SettledPaintedWordCheck {
   check: GraphicWordCheck
   /**
-   * `only_brand_text` — the judge's only complaint was the brand's own text; `named_nothing` — it said
-   * mismatch and named nothing. Either way a pass: there is nothing to correct.
+   * `only_brand_text` — the judge's only complaint was the brand's own text; `only_copy_text` (ENG-994)
+   * — the slide's own copy (and brand text), painted again as a label or with a number written another
+   * way; `named_nothing` — it said mismatch and named nothing. Each a pass: there is nothing to correct.
    */
-  note?: 'only_brand_text' | 'named_nothing'
+  note?: 'only_brand_text' | 'only_copy_text' | 'named_nothing'
 }
 
 /**
  * ENG-889 — settle the judge's verdict (ENG-708 `checkGraphicWords`) for a painted slide:
  *  - the brand's own text is never unexpected: a string every word of which is the brand's (its
  *    name, a word of it, its handle, its logo's wordmark — {@link isBrandText}) is dropped;
- *  - a placeholder word OCR read ("HEADLINE" on an empty pill) is unexpected text — a mismatch that
- *    buys the repaint — even when the judge passed the slide or could not run;
+ *  - ENG-994 / ENG-996 — a string the judge called unexpected that is made only of the slide's own
+ *    copy ({@link isPaintedCopyText}: its words, and numbers of the same value — "Dh5,785.00" for
+ *    "Dh5,785") is not unexpected;
+ *  - what OCR read that may never ship — a placeholder word ("HEADLINE" on an empty pill), ENG-996 a
+ *    number the slide's copy does not have ("$1,250.00" on a painted phone) — is unexpected text, a
+ *    mismatch that buys the repaint, even when the judge passed the slide or could not run;
  *  - a mismatch left naming nothing is a PASS with a note: nothing to correct means no repaint and
  *    no `painted_text_mismatch`.
  */
 export function settlePaintedWordCheck(
   check: GraphicWordCheck,
-  params: { placeholders: string[]; brandTokens: Set<string> },
+  params: { ocrUnexpected: string[]; brandTokens: Set<string>; copyLines: string[] },
 ): SettledPaintedWordCheck {
-  const placeholderMismatch = (cutAtEdge: string[]): SettledPaintedWordCheck => ({
-    check: { status: 'mismatch', misspelled: [], missing: [], unexpectedText: params.placeholders, cutAtEdge },
+  const ocrMismatch = (cutAtEdge: string[]): SettledPaintedWordCheck => ({
+    check: { status: 'mismatch', misspelled: [], missing: [], unexpectedText: params.ocrUnexpected, cutAtEdge },
   })
-  if (check.status === 'unavailable') return params.placeholders.length ? placeholderMismatch([]) : { check }
-  if (check.status === 'match') return params.placeholders.length ? placeholderMismatch(check.cutAtEdge) : { check }
-  const judged = check.unexpectedText.filter((text) => !isBrandText(text, params.brandTokens))
-  const unexpectedText = Array.from(new Set([...judged, ...params.placeholders]))
+  if (check.status === 'unavailable') return params.ocrUnexpected.length ? ocrMismatch([]) : { check }
+  if (check.status === 'match') return params.ocrUnexpected.length ? ocrMismatch(check.cutAtEdge) : { check }
+  const vocabulary = paintedCopyVocabulary(params.copyLines)
+  const judged = check.unexpectedText.filter((text) => !isBrandText(text, params.brandTokens)
+    && !isPaintedCopyText(text, vocabulary, params.brandTokens))
+  const unexpectedText = Array.from(new Set([...judged, ...params.ocrUnexpected]))
   if (check.misspelled.length === 0 && check.missing.length === 0 && unexpectedText.length === 0) {
     return {
       check: { status: 'match', cutAtEdge: check.cutAtEdge },
-      note: check.unexpectedText.length > 0 ? 'only_brand_text' : 'named_nothing',
+      note: check.unexpectedText.length === 0
+        ? 'named_nothing'
+        : check.unexpectedText.every((text) => isBrandText(text, params.brandTokens)) ? 'only_brand_text' : 'only_copy_text',
     }
   }
   return { check: { ...check, unexpectedText } }
@@ -1797,9 +1815,14 @@ export async function renderAiReferenceCarouselForRun(params: {
           : { status: 'unavailable', reason: 'word check not configured' }
         const brandTokensForCheck = await brandWordTokens()
         return settlePaintedWordCheck(judged, {
-          // A placeholder word OCR read ("HEADLINE" on an empty pill) fails the paint whatever the judge said.
-          placeholders: placeholderWordsIn(slidePaint.paintedWords, expectedLines, brandTokensForCheck),
+          // A placeholder word OCR read ("HEADLINE" on an empty pill), or ENG-996 a number the copy does
+          // not have ("$1,250.00" on a painted phone), fails the paint whatever the judge said.
+          ocrUnexpected: [
+            ...placeholderWordsIn(slidePaint.paintedWords, expectedLines, brandTokensForCheck),
+            ...paintedNumbersNotInCopy(slidePaint.paintedNumberWords, expectedLines, brandTokensForCheck),
+          ],
           brandTokens: brandTokensForCheck,
+          copyLines: expectedLines,
         })
       }
       // ENG-889 — the word check's every verdict, and the one repaint it asked for.

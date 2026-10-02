@@ -9,6 +9,7 @@ import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { applyPhotoTreatment, measurePhotoTreatment, takesReferenceTint, type CarouselPhotoTreatment } from '@/lib/content/carousel-photo-treatment'
 import { loadWorkspaceLessons, realPhotosOnlyLessons, visualLessonsFor, type LessonsLoad } from '@/lib/learning/lessons'
 import { carouselPhotoAsk, photoPolicyPlacesPhotos, readFormatIntent, type CarouselPhotoPolicy } from '@/lib/content/format-intent'
+import { readOwnCopyArticle } from '@/lib/content/own-copy'
 import { withPhotoAskPictureBoxes } from '@/lib/content/carousel-photo-ask-layout'
 import sharp from 'sharp'
 import {
@@ -191,6 +192,26 @@ interface RunNews {
   date?: string | null
   image_scrape_url?: string | null
   sources?: unknown
+  /** ENG-994 — an own-copy article (`readOwnCopyArticle`) is the operator's post, not a dated story. */
+  source_type?: string | null
+  article_detail_json?: unknown
+}
+
+/**
+ * The date badge a slide carries, where its style reference shows one: the story's date. ENG-975 — an
+ * exact-copy deck carries none. ENG-994 — nor does a deck written from the operator's own copy: its
+ * story "date" is when its research ran (prod 2c305cb7: "October 1, 2026" painted on a founder post,
+ * because the style set's layout had a date chip), a date the operator never wrote.
+ */
+export function carouselSlideDateLabel(params: {
+  sourceDate: string | null | undefined
+  dateBadge: Parameters<typeof formatCarouselReferenceDate>[1]
+  exactCopy: boolean
+  /** The deck is written from the operator's own copy (an own-copy article or a pasted draft). */
+  ownCopy: boolean
+}): string | undefined {
+  if (params.exactCopy || params.ownCopy) return undefined
+  return formatCarouselReferenceDate(params.sourceDate, params.dateBadge)
 }
 
 export function formatCarouselReferenceDate(
@@ -1697,7 +1718,7 @@ export async function loadHtmlCarouselContext(
       .select(`
         client_workspace_id,
         metadata,
-        news!runs_news_id_fkey ( title, search_keyword, summary, deep_research_article, date, image_scrape_url, sources )
+        news!runs_news_id_fkey ( title, search_keyword, summary, deep_research_article, date, image_scrape_url, sources, source_type, article_detail_json )
       `)
       .eq('id', runId)
       .single(),
@@ -1945,6 +1966,9 @@ export async function loadHtmlCarouselContext(
   }, brand.colorOverrides)
   const verifiedSources = normalizeSources(news.sources)
   const exactCopy = storedMeaning?.exactCopy === true
+  // ENG-994 — written from the operator's own copy: an own-copy article (ENG-893, the pipeline's
+  // `operatorCopyFor` reads it first) or the intent's pasted draft.
+  const ownCopyDeck = Boolean(readOwnCopyArticle(news)) || Boolean(formatIntent?.operatorCopy?.trim())
   const sourceLine = carouselSourceLine(news.sources)
   const sourceLineOverBudgetPositions: number[] = []
   const slideDrafts: CarouselRenderSlide[] = storedSlides.map((slide, index) => {
@@ -1984,7 +2008,7 @@ export async function loadHtmlCarouselContext(
       ...(isEndCard ? { styleArchetypeRole: 'close_cta' as const } : {}),
       // ENG-975 — an exact-copy deck carries the operator's words and nothing else: no date badge, no
       // source footer (above), and no article title standing in for a cover they left without a headline.
-      dateLabel: exactCopy ? undefined : formatCarouselReferenceDate(sourceDate, dateBadge),
+      dateLabel: carouselSlideDateLabel({ sourceDate, dateBadge, exactCopy, ownCopy: ownCopyDeck }),
       ...storedSlideCopy(content, { isCover: index === 0 && !exactCopy, articleTitle: news.title }),
       highlightPhrase: text(content.highlight_phrase) || text(content.accent_text) || undefined,
       body: text(content.body) || text(content.caption) || text(content.description),

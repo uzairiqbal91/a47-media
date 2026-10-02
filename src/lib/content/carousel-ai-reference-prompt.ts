@@ -955,6 +955,7 @@ Hard constraints:
 - One complete flat social graphic, not a mockup, screenshot, poster hanging in a room, or UI preview.
 - Preserve the reference's empty regions and image/text proportions instead of filling space with invented elements.
 - Do not add any words beyond the visible copy block.
+- ${PROPS_CARRY_NO_TEXT_RULE}
 - The TEXT SAFE AREA above outranks every layout, style and detection cue. When the reference's own copy sits closer to an edge than the safe area allows, move the copy inward and keep the reference's alignment and hierarchy.
 - Keep every text element inside the box named for it in layout.headline.value.box / layout.body.value.box, and inside its stated maxLines and maxCharacters. Those are measured capacities of the real text box.
 - layout.protectedRegions marks the logo, date pill and photographic elements the reference reserves. Do not lay copy over them.
@@ -1021,6 +1022,15 @@ export function paintedCopyCorrections(
   }
 }
 
+/**
+ * ENG-994 / ENG-996 — the painter fills the objects in its picture with text of its own: a phone reading
+ * "APPROVED / Payment Sent / $1,250.00" (staging cee2812e, slide 3), a jewellery bill with invented
+ * totals, the style set's own dates and filler copied over. Told on every paint and again on the one
+ * repaint; the deterministic check behind it is `paintedNumbersNotInCopy` and the word judge. The rule
+ * quotes no example word: a word quoted to an image model is a word it may paint.
+ */
+export const PROPS_CARRY_NO_TEXT_RULE = 'Every word, date and number in a LAYOUT or STYLE reference is a placeholder, never copy: do not paint it. Objects in the picture — a phone or laptop screen, a receipt or bill, a document, form, chart, sign or label — carry no readable words or numbers that are not in the VISIBLE COPY: draw them blank, or with plain lines where other text would be.'
+
 function copyCorrectionRule(corrections: CarouselPaintedCopyCorrections | undefined): string {
   if (!corrections || (corrections.linesToPaint.length === 0 && !corrections.removeExtraText)) return ''
   return [
@@ -1029,7 +1039,7 @@ function copyCorrectionRule(corrections: CarouselPaintedCopyCorrections | undefi
       ? ` Paint these lines exactly as written, letter for letter, and complete: ${corrections.linesToPaint.map((line) => `"${line}"`).join('; ')}.`
       : '',
     corrections.removeExtraText
-      ? ' Paint no words that are not in the VISIBLE COPY: no logo, sign, placeholder word or stray lettering; leave a label with nothing to say out entirely.'
+      ? ` Paint no words that are not in the VISIBLE COPY: no logo, sign, placeholder word or stray lettering; leave a label with nothing to say out entirely. ${PROPS_CARRY_NO_TEXT_RULE}`
       : '',
     ' Set the type smaller rather than drop or abbreviate anything.',
   ].join('')
@@ -1366,6 +1376,7 @@ OUTPUT RULES:
 - The TEXT SAFE AREA outranks STYLE. Where STYLE sets copy closer to an edge, move it inward and keep STYLE's alignment.
 - Keep all required copy legible at mobile size.
 - Preserve intentional empty space. Do not fill gaps with invented elements.
+- ${PROPS_CARRY_NO_TEXT_RULE}
 ${textOnly
   ? '- This is a TEXT-ONLY slide: no imagery at all, only type, flat colour and simple shapes.'
   : params.photoRules?.output ?? '- When no CONTENT reference is supplied, keep imagery non-identifying and never invent a person, face, product, product design, or logo.'}
