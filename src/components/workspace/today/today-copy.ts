@@ -664,6 +664,8 @@ export interface FeedReadLine {
   status: string | null
   /** True when that feed's last fetch failed: "nothing new" would be a false answer for it. */
   unreadable: boolean
+  /** ENG-999 — of `articles`, how many could not be opened (paywall / reader block), so were not picked. */
+  unopenable: number
 }
 
 export interface UnsearchedLine {
@@ -797,6 +799,18 @@ function safeHref(value: unknown): string {
   }
 }
 
+/**
+ * ENG-999 — the count beside a feed that DID give us stories. A paywalled paper's stories were read
+ * and then left out of the pick list, and "12 stories" alone would leave the client wondering why
+ * none of the FT's twelve was ever proposed.
+ */
+export function feedStoriesLabel(feed: Pick<FeedReadLine, 'articles' | 'unopenable'>): string {
+  const stories = `${feed.articles} ${feed.articles === 1 ? 'story' : 'stories'}`
+  if (feed.unopenable <= 0) return stories
+  if (feed.unopenable >= feed.articles) return `${stories}, none we can open`
+  return `${stories} (${feed.unopenable} we can't open)`
+}
+
 /** Every enabled feed and what it contributed, newest-first by volume. */
 export function readFeedsRead(context: unknown): FeedReadLine[] {
   return asArray(asRecord(context).feeds_read)
@@ -813,6 +827,10 @@ export function readFeedsRead(context: unknown): FeedReadLine[] {
         // FAILED was displayed as "nothing new", so the client read a broken feed as a quiet paper
         // — the one conflation the extra query in `morning-pack-loader` exists to prevent.
         unreadable: (status ?? '').startsWith('failed'),
+        unopenable:
+          typeof entry.unreadableArticles === 'number' && entry.unreadableArticles > 0
+            ? Math.min(entry.unreadableArticles, typeof entry.articles === 'number' ? entry.articles : 0)
+            : 0,
       }
     })
     .filter((entry) => entry.name.length > 0)
@@ -956,10 +974,16 @@ export function readCandidateLine(context: unknown): string | null {
 
   const stories = `${count} ${count === 1 ? 'story' : 'stories'}`
   const window = `the last ${CANDIDATE_WINDOW_HOURS} hours`
-  return ctx.candidates_capped === true
+  const line = ctx.candidates_capped === true
     ? `${stories} from ${window} reached the editor. That read stops at ${MAX_CANDIDATES} stories, `
       + 'so there may have been older ones — and a busy publication can crowd out a quieter one.'
     : `${stories} from ${window} reached the editor.`
+  // ENG-999 — the stories the run read and could not use, said beside the ones it could.
+  const leftOut = typeof ctx.unreadable_left_out === 'number' ? ctx.unreadable_left_out : 0
+  if (leftOut <= 0) return line
+  return `${line} ${leftOut}${count > 0 ? ' more' : ''} ${leftOut === 1 ? 'was' : 'were'} left out because ${leftOut === 1 ? 'its article sits' : 'their articles sit'} `
+    + 'behind a paywall or a block on automated readers, so we cannot make a piece from '
+    + `${leftOut === 1 ? 'it' : 'them'}.`
 }
 
 

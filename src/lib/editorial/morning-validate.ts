@@ -1,3 +1,4 @@
+import { unreadableArticlePublisher } from '@/lib/feed/known-publishers'
 import { isSocialHost } from '@/lib/net/social-hosts'
 
 import type { MorningCandidate, MorningFootageCandidate, MorningPack } from './morning-pack'
@@ -265,6 +266,18 @@ function resolvePick(
     return null
   }
   seen.add(candidate.id)
+
+  // ENG-999 — a story whose article we cannot open cannot be made: the scheduled run researches
+  // exactly this URL and a failed pinned read ends the piece. The pack already leaves these out;
+  // this is the guarantee for any pack that did not, and it DROPS rather than re-sources, because
+  // the only honest substitute is another candidate the model could have picked itself.
+  const unreadable = unreadableArticlePublisher(candidate.url)
+  if (unreadable) {
+    notes.push(
+      `dropped a ${kind} sourced only from ${unreadable.name}, whose articles we cannot open: "${pick.headline.trim()}"`,
+    )
+    return null
+  }
 
   const entry: ResolvedPick = {
     candidate,

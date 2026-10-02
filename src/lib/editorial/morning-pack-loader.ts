@@ -11,6 +11,7 @@ import { loadApprovedEditorialGuideline, loadBrandIdentity } from '@/lib/brand/b
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { generatedContentTitle } from '@/lib/content/article-title'
 import { listFeedArticlesForWorkspace, listWorkspaceFeeds } from '@/lib/feed/workspace-feeds'
+import { unreadableArticlePublisher } from '@/lib/feed/known-publishers'
 import {
   listRecentPostsForAccount,
   readRecentPostsForAccount,
@@ -287,8 +288,8 @@ export async function assembleMorningPack(
    * than to 'unknown' — an ugly name beats an unattributed source.
    */
   const feedNameBySlug = new Map(feeds.map((feed) => [feed.source_slug, feed.name]))
-  const candidates: MorningCandidate[] = articles
-    .filter((article) => article.source_url && article.title)
+  const usableArticles = articles.filter((article) => article.source_url && article.title)
+  const numbered: MorningCandidate[] = usableArticles
     .map((article, index) => ({
       id: `c${index + 1}`,
       title: article.title ?? '',
@@ -299,6 +300,26 @@ export async function assembleMorningPack(
       publishedAt: article.published_at,
       feedArticleId: article.id,
     }))
+  /**
+   * ENG-999 — a story whose article we cannot open never becomes a candidate.
+   *
+   * A scheduled piece researches EXACTLY its planned source URLs, and a pinned read that fails is
+   * terminal — so an FT pick was a piece that could only die at 11:00 (andre-trungphan,
+   * 2026-10-01), and the planner had no way to know. The same story from a paper we can read is its
+   * own candidate and stays, so THAT is the readable source the piece is made from; a story only a
+   * paywalled paper carries is skipped. Never re-sourced by a search: that would widen a scheduled
+   * run past what was planned.
+   *
+   * Left out BEFORE the watch-list matchers, so a story's agreement and head-start credit land on
+   * the readable copy rather than on one that is then thrown away. A watched story only the FT
+   * carries therefore reaches the corroboration search like any unreported story, which names the
+   * FT as having reported it without making it a pick (`watch-list-corroboration.ts`).
+   *
+   * Numbered BEFORE the filter: ids stay stable and the corroborated candidates' numbering, which
+   * starts after the last id, cannot collide with one.
+   */
+  const candidates = numbered.filter((candidate) => !unreadableArticlePublisher(candidate.url))
+  const unreadableLeftOut = numbered.length - candidates.length
 
   const enabledFeeds = feeds.filter((feed) => feed.enabled)
   const feedHealth = {
@@ -317,12 +338,24 @@ export async function assembleMorningPack(
     if (!article.source) continue
     articlesPerSlug.set(article.source, (articlesPerSlug.get(article.source) ?? 0) + 1)
   }
-  const feedsRead: MorningFeedRead[] = enabledFeeds.map((feed) => ({
-    name: feed.name,
-    slug: feed.source_slug,
-    articles: articlesPerSlug.get(feed.source_slug) ?? 0,
-    status: feed.last_fetch_status ?? null,
-  }))
+  // ENG-999 — of those, the ones left out above because their articles cannot be opened. Counted
+  // from the SAME usable rows the candidates were built from, so the per-feed numbers add up to the
+  // total the receipt states.
+  const unreadablePerSlug = new Map<string, number>()
+  for (const article of usableArticles) {
+    if (!article.source || !unreadableArticlePublisher(article.source_url ?? '')) continue
+    unreadablePerSlug.set(article.source, (unreadablePerSlug.get(article.source) ?? 0) + 1)
+  }
+  const feedsRead: MorningFeedRead[] = enabledFeeds.map((feed) => {
+    const unreadableArticles = unreadablePerSlug.get(feed.source_slug) ?? 0
+    return {
+      name: feed.name,
+      slug: feed.source_slug,
+      articles: articlesPerSlug.get(feed.source_slug) ?? 0,
+      status: feed.last_fetch_status ?? null,
+      ...(unreadableArticles > 0 ? { unreadableArticles } : {}),
+    }
+  })
   // ⚠ Derived from the RAW read, not from `candidates`: the candidate list drops rows with no url
   // or title, so deriving it there would let the receipt name a count as "its ceiling" that is
   // several below the actual ceiling. The two halves of that sentence have to come from one array.
@@ -468,7 +501,7 @@ export async function assembleMorningPack(
       stories: unreportedSocial,
       feeds,
       now,
-      nextCandidateNumber: candidates.length + 1,
+      nextCandidateNumber: numbered.length + 1,
       search: input.deps?.search,
     })
     : null
@@ -523,6 +556,7 @@ export async function assembleMorningPack(
     unreportedSocial: stillUnreported,
     storiesMatchedByMeaning: reported.stories.size,
     corroboratedCount: corroborated.length,
+    unreadableLeftOut,
     resolvedLeads,
     feedsRead,
     unsearchedPlatforms,

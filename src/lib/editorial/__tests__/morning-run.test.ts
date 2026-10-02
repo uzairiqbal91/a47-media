@@ -390,6 +390,17 @@ describe('runMorningPlan — thin days', () => {
     expect(context.candidates_capped).toBe(false)
   })
 
+  it('records how many stories were left out because their articles cannot be opened (ENG-999)', async () => {
+    await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: { assemblePack: async () => pack({ unreadableLeftOut: 3 }), callModel: async () => GOOD_RESPONSE },
+    })
+
+    const context = db.rows('daily_plans')[0].context as Record<string, unknown>
+    expect(context.unreadable_left_out).toBe(3)
+  })
+
   it('says our feeds failed, not that the news was quiet', async () => {
     await runMorningPlan(fakeClient(db), {
       routine: routine(),

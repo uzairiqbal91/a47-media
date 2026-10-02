@@ -904,6 +904,124 @@ describe('the research receipt — ENG-556', () => {
   })
 })
 
+/**
+ * ENG-999 — the morning never plans a story whose article we cannot open.
+ *
+ * andre-trungphan, 2026-10-01: the plan's only source was an FT article, the scheduled run was told
+ * to research exactly that URL, the FT refused the reader and the piece died. The FT story is left
+ * out of the pick list; the same story from a paper we can read is the candidate that gets made.
+ */
+describe('stories we cannot open never reach the model — ENG-999', () => {
+  const FT_URL = 'https://www.ft.com/content/97200b07-755c-40ce-a50b-b51666bd4b7e'
+  const ftArticle = {
+    id: 'f1f1f1f1-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+    source: 'ft-com-rss-home-international',
+    source_url: FT_URL,
+    title: 'US backs down from fuel export ban threat as G7 agrees to release 100mn barrels',
+    summary: 'Washington steps back after allies agree a coordinated release of oil reserves',
+    published_at: '2026-09-07T02:00:00.000Z',
+    tier: 'tier1',
+  }
+  const guardianArticle = {
+    id: 'a2a2a2a2-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+    source: 'theguardian-com-business-rss',
+    source_url: 'https://www.theguardian.com/business/2026/sep/07/g7-oil-reserves-release',
+    title: 'G7 agrees to release 100mn barrels as US drops fuel export ban threat',
+    summary: 'Coordinated release of oil reserves follows US climbdown on fuel export ban',
+    published_at: '2026-09-07T01:30:00.000Z',
+    tier: 'tier1',
+  }
+  const run = () =>
+    assembleMorningPack(stubClient(), {
+      routine: routine(),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: NOW,
+    })
+
+  beforeEach(() => {
+    listWorkspaceFeeds.mockResolvedValue([
+      { name: 'Financial Times', source_slug: 'ft-com-rss-home-international', tier: 'tier1', enabled: true, last_fetch_status: 'ok: 11 items' },
+      { name: 'The Guardian', source_slug: 'theguardian-com-business-rss', tier: 'tier1', enabled: true, last_fetch_status: 'ok: 30 items' },
+    ])
+  })
+
+  it('leaves the FT story out and keeps the readable paper\'s report of the same story, unchanged', async () => {
+    listFeedArticlesForWorkspace.mockResolvedValue([ftArticle, guardianArticle])
+    const pack = await run()
+
+    expect(pack.candidates.map((c) => c.url)).toEqual([guardianArticle.source_url])
+    // Exactly the candidate it would have been with no FT feed at all: id, url, publisher.
+    expect(pack.candidates[0]).toMatchObject({ id: 'c2', publisher: 'The Guardian', feedArticleId: guardianArticle.id })
+    expect(sourcesForCandidate(pack.candidates[0])[0].url).toBe(guardianArticle.source_url)
+    expect(pack.unreadableLeftOut).toBe(1)
+  })
+
+  it('still counts the FT feed as read, and says how many of its stories could not be opened', async () => {
+    listFeedArticlesForWorkspace.mockResolvedValue([ftArticle, guardianArticle])
+    const pack = await run()
+
+    expect(pack.feedsRead).toEqual([
+      { name: 'Financial Times', slug: 'ft-com-rss-home-international', articles: 1, status: 'ok: 11 items', unreadableArticles: 1 },
+      { name: 'The Guardian', slug: 'theguardian-com-business-rss', articles: 1, status: 'ok: 30 items' },
+    ])
+  })
+
+  it('a morning of only FT stories is thin, and says why — not that the news was quiet', async () => {
+    listFeedArticlesForWorkspace.mockResolvedValue([ftArticle])
+    const pack = await run()
+
+    expect(pack.candidates).toEqual([])
+    const verdict = assessPackThinness(pack)
+    expect(verdict.thin).toBe(true)
+    expect(verdict.sentence).toMatch(/^1 story came in, but it was from a publication whose articles we cannot open/)
+    expect(verdict.sentence).not.toMatch(/quiet day/)
+  })
+
+  it('a watched story\'s credit lands on the readable copy, not on the FT copy that is left out', async () => {
+    // Review finding: filtered AFTER the matchers, the first match (the FT copy) took the agreement
+    // and was then thrown away, so the Guardian copy shipped with no credit.
+    vi.mocked(readRecentPostsForAccount).mockResolvedValue({
+      status: 'ok',
+      posts: [{
+        account: '@oilwatch',
+        ownerConfirmed: true,
+        caption: 'G7 agrees to release 100mn barrels of oil reserves as US drops fuel export ban threat',
+        postUrl: 'https://instagram.com/p/g7oil',
+        postedAt: '2026-09-07T00:30:00.000Z',
+        postType: 'Sidecar',
+        engagement: 900,
+        likes: 800,
+        comments: 100,
+        views: null,
+      }],
+    } as never)
+    listFeedArticlesForWorkspace.mockResolvedValue([ftArticle, guardianArticle])
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine({
+        cleared_footage_accounts: [{ platform: 'instagram', handle: '@oilwatch', read_for_ideas: true, clips_allowed: false }],
+      } as never),
+      planDate: '2026-09-07',
+      planId: 'p1',
+      attempt: 1,
+      now: NOW,
+    })
+
+    expect(pack.candidates.map((c) => c.url)).toEqual([guardianArticle.source_url])
+    expect((pack.candidates[0] as OriginatedCandidate).agreement?.accounts).toEqual(['@oilwatch'])
+    expect(pack.unreportedSocial ?? []).toEqual([])
+  })
+
+  it('a morning with nothing left out reads exactly as before', async () => {
+    listFeedArticlesForWorkspace.mockResolvedValue([guardianArticle])
+    const pack = await run()
+
+    expect(pack.unreadableLeftOut).toBe(0)
+    expect(pack.feedsRead.every((feed) => !('unreadableArticles' in feed))).toBe(true)
+  })
+})
+
 describe('expandOffLimits', () => {
   it('expands every enabled class into the playbook\'s own G4 wording', () => {
     const lines = expandOffLimits({

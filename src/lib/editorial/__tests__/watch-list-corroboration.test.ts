@@ -108,6 +108,30 @@ describe('corroborateWatchList', () => {
     expect(result.summary?.note).toBe('searched 1 watch-list story; 0 confirmed by a publication you read; 1 reported elsewhere')
   })
 
+  it('⚠ a paper whose articles we cannot open (FT) says the story was reported, and never makes a pick (ENG-999)', async () => {
+    const ft = source({ url: 'https://www.ft.com/content/97200b07-755c-40ce-a50b-b51666bd4b7e', source_name: 'ft.com' })
+    const result = await corroborateWatchList({ stories: [GREECE], feeds: FEEDS, now: NOW, nextCandidateNumber: 5, search: searching(found(ft)) })
+    expect(result.candidates).toEqual([])
+    expect(result.confirmed.size).toBe(0)
+    expect(result.confirmedByKnownPublisher).toBe(0)
+    expect(result.reportedBy.get(GREECE)).toMatchObject({ publisher: 'Financial Times', url: ft.url })
+  })
+
+  it('a readable report lower in the results beats a paywalled one at the top', async () => {
+    const ft = source({ url: 'https://www.ft.com/content/97200b07-755c-40ce-a50b-b51666bd4b7e', source_name: 'ft.com' })
+    const result = await corroborateWatchList({ stories: [GREECE], feeds: FEEDS, now: NOW, nextCandidateNumber: 5, search: searching(found(ft, source({}))) })
+    expect(result.candidates).toHaveLength(1)
+    expect(result.candidates[0]).toMatchObject({ publisher: 'Bloomberg (Markets)' })
+    expect(result.reportedBy.size).toBe(0)
+  })
+
+  it('the same holds for one of the client\'s OWN feeds whose articles we cannot open (Finextra)', async () => {
+    const finextra = source({ url: 'https://www.finextra.com/newsarticle/48526/hedge-funds-greece', source_name: 'finextra.com' })
+    const result = await corroborateWatchList({ stories: [GREECE], feeds: FEEDS, now: NOW, nextCandidateNumber: 5, search: searching(found(finextra)) })
+    expect(result.candidates).toEqual([])
+    expect(result.reportedBy.get(GREECE)).toMatchObject({ publisher: 'Finextra', url: finextra.url })
+  })
+
   it('a disabled feed does not count as a publication the client reads — the catalogue still knows it', async () => {
     const kt = source({ url: 'https://www.khaleejtimes.com/business/hedge-funds-greece', title: 'Hedge funds open Greece offices as tax breaks draw top firms' })
     const result = await corroborateWatchList({ stories: [GREECE], feeds: FEEDS, now: NOW, nextCandidateNumber: 5, search: searching(found(kt)) })

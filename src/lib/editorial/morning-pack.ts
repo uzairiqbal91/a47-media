@@ -200,6 +200,12 @@ export interface MorningFeedRead {
   articles: number
   /** `workspace_feed_sources.last_fetch_status`, verbatim. Null when it has never been fetched. */
   status: string | null
+  /**
+   * ENG-999 — how many of `articles` were left out of the pack because their article pages cannot
+   * be opened (`articlesUnreadable` in the publisher catalogue). Absent when none were. They stay
+   * counted in `articles`: the feed WAS read, and "nothing new" would say the paper was quiet.
+   */
+  unreadableArticles?: number
 }
 
 /**
@@ -261,6 +267,13 @@ export interface MorningPack {
    * citable URLs; they are not feed articles, and the receipt's feed count must not claim them.
    */
   corroboratedCount?: number
+  /**
+   * ENG-999 — stories left out because their article pages cannot be opened. They were never shown
+   * to the model, so no pick can name one; the same story from a publication we can read is an
+   * ordinary candidate and is how such a story gets made. Counted so the card can say why a feed's
+   * stories were not picked, and so an all-paywalled morning is not called a quiet one.
+   */
+  unreadableLeftOut?: number
 
   /**
    * ENG-606 step 4 — leads the press caught up with this morning.
@@ -471,6 +484,25 @@ export function assessPackThinness(pack: MorningPack): ThinPackVerdict {
       ? ` ${namedFeeds(notYetRead)} ${notYetRead.length === 1 ? 'was' : 'were'} added too recently `
         + `to have been read yet — ${nextRead.charAt(0).toLowerCase()}${nextRead.slice(1)}.`
       : ''
+  // ENG-999 — every story that came in was behind a paywall or a reader block. The feeds WERE read
+  // and the day is not quiet; what failed is that nothing could be opened, and the fix is a
+  // publication we can read — which is the coverage advice this reason already gets on the card.
+  const leftOut = pack.unreadableLeftOut ?? 0
+  if (leftOut > 0) {
+    return {
+      thin: true,
+      reason: 'nothing_worth_posting',
+      sentence:
+        (leftOut === 1
+          ? '1 story came in, but it was from a publication whose articles we cannot open'
+          : `${leftOut} stories came in, but all were from publications whose articles we cannot open`)
+        + ' (a paywall or a block on automated readers), so none could be made into a piece. '
+        + 'Adding a publication we can read gives '
+        + 'tomorrow\'s card stories to choose from.'
+        + waiting,
+    }
+  }
+
   return {
     thin: true,
     reason: 'nothing_worth_posting',

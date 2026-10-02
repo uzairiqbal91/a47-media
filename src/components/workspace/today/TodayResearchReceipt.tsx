@@ -3,6 +3,7 @@
 import { useMemo, useState } from 'react'
 
 import {
+  feedStoriesLabel,
   readAudienceLine,
   readCandidateLine,
   readPickShortfallLine,
@@ -111,7 +112,7 @@ export function TodayResearchReceipt({ context, pickCount }: { context: unknown;
                         ? 'could not be read'
                         : feed.articles === 0
                           ? 'nothing new'
-                          : `${feed.articles} stories`}
+                          : feedStoriesLabel(feed)}
                     </span>
                   </li>
                 ))}

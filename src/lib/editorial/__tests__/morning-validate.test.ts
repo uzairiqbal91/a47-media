@@ -655,3 +655,64 @@ describe('⚠ carousel-only is a GATE, not a removal (ENG-603 / U9)', () => {
     expect(note).not.toMatch(/unlicensed|not on the cleared-footage list|reels switched off|regulated/)
   })
 })
+
+/**
+ * ENG-999 — andre-trungphan, 2026-10-01 11:00: the plan's only source was an FT article, the
+ * scheduled run was told to research "exactly these and no others", the FT refused the reader, and
+ * the piece died. The pack now leaves such stories out; this is the guarantee for a pack that
+ * did not.
+ */
+describe('validateMorningPlan — a source we cannot open is never planned (ENG-999)', () => {
+  const ft = candidate('c2', {
+    title: 'US backs down from fuel export ban threat',
+    publisher: 'Financial Times',
+    url: 'https://www.ft.com/content/97200b07-755c-40ce-a50b-b51666bd4b7e',
+  })
+
+  it('drops a pick whose only source is a paywalled article, and keeps the readable picks as they were', () => {
+    const readableOnly = validateMorningPlan(pack(), response({ picks: [pick('c1'), pick('c3')] }), ROUTINE)
+    const result = validateMorningPlan(
+      pack({ candidates: [candidate('c1'), ft, candidate('c3')] }),
+      response({ picks: [pick('c1'), pick('c2'), pick('c3')] }),
+      ROUTINE,
+    )
+
+    expect(result.picks.map((p) => p.headline)).toEqual(['Headline for c1', 'Headline for c3'])
+    expect(result.picks.flatMap((p) => p.sources.map((s) => s.url))).not.toContain(ft.url)
+    // Readable picks are byte-for-byte what they would have been without the FT story in the pack.
+    expect(result.picks).toEqual(readableOnly.picks)
+    expect(result.notes.join(' ')).toMatch(
+      /dropped a pick sourced only from Financial Times, whose articles we cannot open: "Headline for c2"/,
+    )
+  })
+
+  it('drops a backup the same way — a backup can be swapped in and then made', () => {
+    const result = validateMorningPlan(
+      pack({ candidates: [candidate('c1'), ft] }),
+      response({ picks: [pick('c1')], backups: [pick('c2')] }),
+      ROUTINE,
+    )
+
+    expect(result.backups).toEqual([])
+    expect(result.notes.join(' ')).toMatch(/dropped a backup sourced only from Financial Times/)
+  })
+
+  it('does not drop a publisher the second reader opens (Bloomberg)', () => {
+    const result = validateMorningPlan(
+      pack({
+        candidates: [candidate('c1', { url: 'https://www.bloomberg.com/news/articles/2026-10-01/markets-wrap' })],
+      }),
+      response(),
+      ROUTINE,
+    )
+
+    expect(result.picks).toHaveLength(1)
+  })
+
+  it('a day whose every pick was unreadable is a thin day, not a plan of nothing', () => {
+    const result = validateMorningPlan(pack({ candidates: [ft] }), response({ picks: [pick('c2')] }), ROUTINE)
+
+    expect(result.picks).toEqual([])
+    expect(result.thinDay).toBe(true)
+  })
+})
