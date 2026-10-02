@@ -22,6 +22,7 @@ import {
   ArchiveRestore,
   Search,
   Film,
+  FileText,
 } from 'lucide-react'
 import type { ChatSearchResult } from '@/lib/agent/chat-search'
 import { toast } from 'sonner'
@@ -54,6 +55,10 @@ import {
   MAX_CHAT_VIDEO_BYTES,
   CHAT_VIDEO_ACCEPT,
   chatVideoContentType,
+  CHAT_DOCUMENT_ACCEPT,
+  CHAT_ACCEPTED_FILES_SENTENCE,
+  MAX_CHAT_DOCUMENT_BYTES,
+  chatDocumentContentType,
   directUploadFailureMessage,
   attachmentOnlyMessage,
   type ChatAttachmentRef,
@@ -368,8 +373,8 @@ interface PendingAttachment {
   previewUrl: string
   path?: string
   uploading: boolean
-  /** ENG-566 — a video chip shows a film icon and the file size, never an `<img>`. */
-  kind?: 'image' | 'video'
+  /** ENG-566 — a video chip shows a film icon and the file size, never an `<img>`. ENG-978 — a document a page icon. */
+  kind?: 'image' | 'video' | 'document'
   /** Human-readable size, shown on a video chip so a slow upload reads as "big" rather than "stuck". */
   sizeLabel?: string
 }
@@ -386,6 +391,8 @@ interface PendingAttachment {
 async function uploadChatVideo(
   workspaceId: string,
   file: File,
+  /** ENG-978 — a PDF or Word report takes the same three steps through its own routes. */
+  kind: 'video' | 'document' = 'video',
 ): Promise<{ ok: true; path: string; name: string; signedUrl: string } | { ok: false; error: string }> {
   const failed = async (res: Response, fallback: string) => {
     const data = (await res.json().catch(() => null)) as { error?: string } | null
@@ -393,8 +400,11 @@ async function uploadChatVideo(
   }
 
   // Windows often leaves a `.mov`'s type blank: the extension names it, and storage is told the same.
-  const contentType = chatVideoContentType(file.name, file.type) ?? file.type
-  const signRes = await fetch(`/api/w/${workspaceId}/chat-video/upload`, {
+  const contentType = (kind === 'document'
+    ? chatDocumentContentType(file.name, file.type)
+    : chatVideoContentType(file.name, file.type)) ?? file.type
+  const route = kind === 'document' ? 'chat-document' : 'chat-video'
+  const signRes = await fetch(`/api/w/${workspaceId}/${route}/upload`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ fileSize: file.size, contentType }),
@@ -411,7 +421,7 @@ async function uploadChatVideo(
     return { ok: false, error: `Could not upload "${file.name}" — ${directUploadFailureMessage(uploadError.message)}` }
   }
 
-  const finalizeRes = await fetch(`/api/w/${workspaceId}/chat-video/finalize`, {
+  const finalizeRes = await fetch(`/api/w/${workspaceId}/${route}/finalize`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ objectPath: signed.objectPath, name: file.name }),
@@ -1970,7 +1980,7 @@ export function ChatPanel() {
     const list = files ? Array.from(files) : []
     if (list.length === 0) return
     if (attachments.length >= MAX_CHAT_ATTACHMENTS_PER_TURN) {
-      toast.error(`Up to ${MAX_CHAT_ATTACHMENTS_PER_TURN} images per message`)
+      toast.error(`Up to ${MAX_CHAT_ATTACHMENTS_PER_TURN} attachments per message`)
       return
     }
 
@@ -1985,17 +1995,21 @@ export function ChatPanel() {
       // Must match the upload route's ALLOWED_UPLOAD_TYPES, which must match the bucket. Offering a
       // type the bucket refuses turns into a raw storage error at the PUT.
       const isVideo = chatVideoContentType(file.name, file.type) !== null
+      // ENG-978 — a PDF or Word report; sniffed and read at finalize like a video is sniffed.
+      const isDocument = !isVideo && chatDocumentContentType(file.name, file.type) !== null
       const isImage = /^image\/(png|jpe?g|webp|gif)$/i.test(file.type)
-      if (!isVideo && !isImage) {
-        toast.error(`"${file.name}" isn't a supported file — attach a PNG, JPEG, WebP or GIF image, or an MP4, MOV or WebM video`)
+      if (!isVideo && !isImage && !isDocument) {
+        toast.error(`"${file.name}" isn't a supported file — attach ${CHAT_ACCEPTED_FILES_SENTENCE}`)
         continue
       }
-      const cap = isVideo ? MAX_CHAT_VIDEO_BYTES : MAX_CHAT_ATTACHMENT_BYTES
+      const cap = isVideo ? MAX_CHAT_VIDEO_BYTES : isDocument ? MAX_CHAT_DOCUMENT_BYTES : MAX_CHAT_ATTACHMENT_BYTES
       if (file.size > cap) {
         toast.error(
           isVideo
             ? `"${file.name}" is ${fileSizeLabel(file.size)} — videos must be under ${MAX_CHAT_VIDEO_BYTES / 1024 / 1024} MB`
-            : `"${file.name}" is over 10MB`,
+            : isDocument
+              ? `"${file.name}" is ${fileSizeLabel(file.size)} — documents must be under ${MAX_CHAT_DOCUMENT_BYTES / 1024 / 1024} MB. Export a smaller copy (or just the pages you need).`
+              : `"${file.name}" is over 10MB`,
         )
         continue
       }
@@ -2003,7 +2017,7 @@ export function ChatPanel() {
       room -= 1
       const id = crypto.randomUUID()
       // A video chip renders a film icon, so it needs no object URL to hold open.
-      const previewUrl = isVideo ? '' : URL.createObjectURL(file)
+      const previewUrl = isVideo || isDocument ? '' : URL.createObjectURL(file)
       setAttachments((current) => [
         ...current,
         {
@@ -2011,14 +2025,14 @@ export function ChatPanel() {
           name: file.name,
           previewUrl,
           uploading: true,
-          kind: isVideo ? 'video' : 'image',
-          ...(isVideo ? { sizeLabel: fileSizeLabel(file.size) } : {}),
+          kind: isVideo ? 'video' : isDocument ? 'document' : 'image',
+          ...(isVideo || isDocument ? { sizeLabel: fileSizeLabel(file.size) } : {}),
         },
       ])
       let revokePreview = false
       try {
-        if (isVideo) {
-          const result = await uploadChatVideo(workspace.id, file)
+        if (isVideo || isDocument) {
+          const result = await uploadChatVideo(workspace.id, file, isDocument ? 'document' : 'video')
           if (result.ok) {
             setAttachments((current) => current.map((attachment) => (
               // The composer chip draws a film icon; the link is for the sent message's tile (ENG-841).
@@ -2649,9 +2663,9 @@ export function ChatPanel() {
                 className="relative h-14 w-14 rounded-lg border border-black/10 overflow-hidden bg-muted group"
                 title={attachment.sizeLabel ? `${attachment.name} · ${attachment.sizeLabel}` : attachment.name}
               >
-                {attachment.kind === 'video' ? (
+                {attachment.kind === 'video' || attachment.kind === 'document' ? (
                   <div className="h-full w-full flex flex-col items-center justify-center gap-0.5 px-1 text-muted-foreground">
-                    <Film className="h-4 w-4" />
+                    {attachment.kind === 'video' ? <Film className="h-4 w-4" /> : <FileText className="h-4 w-4" />}
                     <span className="text-[9px] leading-none tabular-nums">{attachment.sizeLabel}</span>
                   </div>
                 ) : (
@@ -2715,7 +2729,7 @@ export function ChatPanel() {
           <input
             ref={attachInputRef}
             type="file"
-            accept={`image/png,image/jpeg,image/webp,image/gif,${CHAT_VIDEO_ACCEPT}`}
+            accept={`image/png,image/jpeg,image/webp,image/gif,${CHAT_VIDEO_ACCEPT},${CHAT_DOCUMENT_ACCEPT}`}
             multiple
             hidden
             onChange={(event) => {
@@ -2735,7 +2749,7 @@ export function ChatPanel() {
               || attachments.length >= MAX_CHAT_ATTACHMENTS_PER_TURN
             }
             className="w-11 h-11 lg:w-9 lg:h-9 rounded-full border border-black/10 flex items-center justify-center text-muted-foreground hover:text-foreground hover:border-foreground/30 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex-shrink-0"
-            title={`Attach an image or a video (up to ${MAX_CHAT_ATTACHMENTS_PER_TURN})`}
+            title={`Attach an image, a video, or a PDF or Word (.docx) report (up to ${MAX_CHAT_ATTACHMENTS_PER_TURN})`}
           >
             <Paperclip className="h-4 w-4" />
           </button>

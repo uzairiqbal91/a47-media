@@ -15,6 +15,15 @@ vi.mock('@/lib/content/operator-brief', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/content/operator-brief')>()),
   loadOperatorWords: vi.fn(async () => words.value),
 }))
+// ENG-978 — the reports attached in the conversation, as the server read them at upload.
+const attachedDocuments = vi.hoisted(() => ({ value: [] as Array<{ name: string; text: string }> | null, reads: 0 }))
+vi.mock('@/lib/agent/chat-documents', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/agent/chat-documents')>()),
+  loadConversationDocumentTexts: vi.fn(async () => {
+    attachedDocuments.reads += 1
+    return attachedDocuments.value
+  }),
+}))
 
 import {
   decideOwnCopy,
@@ -498,5 +507,88 @@ describe('ENG-975 — "exact copy, do not change anything" makes their copy the 
     const { client, inserted } = fakeClient()
     await ground(client, await decideOwnCopy(client, input()))
     expect(detailOf(inserted[0]).exact).toBeUndefined()
+  })
+})
+
+describe('ENG-978 — a passage of a report the operator attached is their own copy', () => {
+  const REPORT_TEXT = 'Social Growth Report, Q3 2026. Followers rose 18% to 24,000 across Instagram and LinkedIn. '
+    + 'Engagement held at 4.2%, while video views doubled to 310,000. Three of the five campaigns beat their target, '
+    + 'and the newsletter added 1,150 subscribers. The strongest month was August, when the brand film reached 95,000 people. '
+    + 'Next quarter the team will test two posts a day on LinkedIn and a weekly founder video.'
+  const PASSAGE = REPORT_TEXT.slice(REPORT_TEXT.indexOf('Followers'), REPORT_TEXT.indexOf('Next quarter')).trim()
+
+  beforeEach(() => {
+    attachedDocuments.value = [{ name: 'Social Growth Report.pdf', text: REPORT_TEXT }]
+    attachedDocuments.reads = 0
+  })
+
+  it('"make a carousel from this report": no separate ask needed — the report is their material', async () => {
+    words.value = operatorWords({ message: 'Make a carousel from this report' })
+    const { client, inserted } = fakeClient()
+    const decision = await decideOwnCopy(client, input({ operatorCopy: PASSAGE }))
+    expect(decision.kind).toBe('own_copy')
+    await ground(client, decision)
+    // The figures the writer, the number check and the claim check read are the report's.
+    const draft = String(detailOf(inserted[0]).draft)
+    for (const figure of ['18%', '24,000', '4.2%', '310,000', '1,150', '95,000']) expect(draft).toContain(figure)
+  })
+
+  it('"only use its figures": the ask and the words both come right', async () => {
+    words.value = operatorWords({ message: 'make a carousel from this report, only use its figures' })
+    const { client } = fakeClient()
+    expect((await decideOwnCopy(client, input({ operatorCopy: PASSAGE }))).kind).toBe('own_copy')
+  })
+
+  it('"here\'s our report on Q3" names the document — it is not an ask for reporting', async () => {
+    words.value = operatorWords({ message: "Here's our report on Q3, make a carousel from it" })
+    const { client } = fakeClient()
+    expect((await decideOwnCopy(client, input({ operatorCopy: PASSAGE }))).kind).toBe('own_copy')
+  })
+
+  it('an older news ask in the conversation does not override the newest message about their report', async () => {
+    words.value = operatorWords({
+      message: "Here's our report on Q3, make a carousel from it",
+      requestMessages: ['Make a news carousel about bank rates'],
+      earlierMessages: ['Make a news carousel about bank rates'],
+    })
+    const { client } = fakeClient()
+    expect((await decideOwnCopy(client, input({ operatorCopy: PASSAGE }))).kind).toBe('own_copy')
+  })
+
+  it('their explicit ask for a news report still governs', async () => {
+    words.value = operatorWords({ message: 'Make a news carousel about this report' })
+    const { client } = fakeClient()
+    const decision = await decideOwnCopy(client, input({ operatorCopy: PASSAGE }))
+    expect(decision).toMatchObject({ kind: 'not_own_copy', reason: 'not_asked' })
+  })
+
+  it('copy the model wrote itself is still refused, report or not', async () => {
+    words.value = operatorWords({ message: 'make a carousel from this report, only use its figures' })
+    const { client } = fakeClient()
+    const invented = 'Our audience exploded this quarter thanks to a bold new strategy. We tripled reach, won two awards '
+      + 'and signed four new partners. That proves the plan is working better than anyone expected, and next year will be bigger still.'
+    const decision = await decideOwnCopy(client, input({ operatorCopy: invented }))
+    expect(decision).toMatchObject({ kind: 'not_own_copy', reason: 'not_operators_words' })
+  })
+
+  it('no report attached: unchanged — no ask is not own copy', async () => {
+    attachedDocuments.value = []
+    words.value = operatorWords({ message: 'Make a carousel from this report' })
+    const { client } = fakeClient()
+    expect(await decideOwnCopy(client, input({ operatorCopy: PASSAGE }))).toMatchObject({ kind: 'not_own_copy', reason: 'not_asked' })
+  })
+
+  it('a failed read of the reports is treated as none (the ordinary path), never as their words', async () => {
+    attachedDocuments.value = null
+    words.value = operatorWords({ message: 'Make a carousel from this report' })
+    const { client } = fakeClient()
+    expect(await decideOwnCopy(client, input({ operatorCopy: PASSAGE }))).toMatchObject({ kind: 'not_own_copy', reason: 'not_asked' })
+  })
+
+  it('reports are not read when their messages settle it', async () => {
+    words.value = operatorWords({ message: ONLY_MY_FIGURES_MESSAGE, conversationAnswers: [ONLY_MY_FIGURES_ANSWER] })
+    const { client } = fakeClient()
+    expect((await decideOwnCopy(client, input({ operatorCopy: ONLY_MY_FIGURES_COPY }))).kind).toBe('own_copy')
+    expect(attachedDocuments.reads).toBe(0)
   })
 })

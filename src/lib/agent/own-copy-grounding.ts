@@ -10,16 +10,19 @@ import {
   buildOwnCopyArticle,
   isRevisionOf,
   operatorCopyIsOperatorsOwn,
+  ownCopyAsk,
   ownCopyAskedFor,
   ownCopyDraftProblem,
   ownCopyExactAskedFor,
   readOwnCopyArticle,
   researchIsAboutDraft,
   sharedDraftWords,
+  asksForNewsPiece,
   type OwnCopyArticleFields,
   type OwnCopySupport,
 } from '@/lib/content/own-copy'
 import { normalizeSources } from '@/lib/content/sources'
+import { loadConversationDocumentTexts } from '@/lib/agent/chat-documents'
 
 /**
  * ENG-893 — does this `generate_full_pipeline` call make a carousel from the operator's own copy,
@@ -35,7 +38,9 @@ import { normalizeSources } from '@/lib/content/sources'
  *       copy REVISES the own-copy piece this conversation already made;
  *     - the copy is a real draft (40+ words or 3+ sentences, not a request) …
  *     - … and the operator's own words, found in what THEY supplied in this conversation, read whole:
- *       their messages and their answers (never text the agent read out of an attachment).
+ *       their messages and their answers (never text the agent read out of an image), and (ENG-978) the
+ *       text of a PDF or Word report they attached, extracted by the server at upload. Copy taken from
+ *       such a report needs no separate ask: the operator handed us the material to make it from.
  *     When they did not ask, nothing here applies: ENG-890's path runs exactly as before.
  *     Review round 3, finding 3 — a read that fails here is `read_error`, and the producers then fail
  *     SOFT: an article the ordinary rescue resolves is ENG-890's path; only with none (own copy the only
@@ -128,6 +133,22 @@ export async function decideOwnCopy(client: SupabaseClient, input: OwnCopyGround
     return { kind: 'read_error', message: "The operator's messages could not be read to check their copy; retry the run" }
   }
   const operator: OperatorBriefLoaded = { brief: words.brief, context: words.context, plannedHeadline: words.plannedHeadline }
+  // ENG-978 — the reports the operator attached in this conversation, as the server read them at upload.
+  // Read only when they could change the answer (no ask, or copy not found in their messages), so a
+  // request settled by their messages costs no storage reads. A failed read counts as no report: the
+  // ordinary path runs, as it did before reports could be attached.
+  let documentTexts: string[] | null = null
+  const documents = async (): Promise<string[]> => {
+    if (documentTexts) return documentTexts
+    const loaded = await loadConversationDocumentTexts(client, {
+      workspaceId: input.workspaceId,
+      taskId,
+      conversationId: input.conversationId,
+    }).catch(() => null)
+    if (!loaded) console.error('[own-copy] attached documents could not be read; treating as none')
+    documentTexts = (loaded ?? []).map((document) => document.text)
+    return documentTexts
+  }
 
   const conversation = input.conversationId?.trim() || `task:${taskId}`
   const { data: priorData, error: priorError } = await client
@@ -155,18 +176,30 @@ export async function decideOwnCopy(client: SupabaseClient, input: OwnCopyGround
     carrier,
   ]
   const revision = Boolean(latestPriorDraft) && isRevisionOf(copy, latestPriorDraft)
+  // ENG-978 — copy taken from a report the operator attached is their material: like a revision, it
+  // needs no story / "only my figures" ask (their newest explicit ask for a report still governs).
+  const fromDocument = async () => (await documents()).some((text) => operatorCopyIsOperatorsOwn(copy, text))
   // Only a real draft is taken out of their words: a one-line request passed as "copy" is still their
   // ask, and is then refused below as not a draft.
   const draftProblem = ownCopyDraftProblem(copy)
   const ask = ownCopyAskedFor(newestFirst, draftProblem ? null : copy)
   // Review round 3, finding 5 — a revision of this conversation's own-copy piece needs no new ask, but
   // their newest explicit ask for a report still overrides it, same draft or not.
-  if (!input.opinionReframed && (ask === 'report' || (ask === null && !revision))) {
+  // ENG-978 — with copy from their attached report, only an explicit NEWS ask is a report ask: "here's our
+  // report on Q3" names the document. A story ask negated ("not storytelling") is no news ask either.
+  const draftOrNull = draftProblem ? null : copy
+  const decidingText = newestFirst.find((text) => ownCopyAsk(text, draftOrNull) !== null) ?? ''
+  const reportAsk = ask === 'report' && !((await fromDocument()) && !asksForNewsPiece(decidingText, draftOrNull))
+  if (!input.opinionReframed && (reportAsk || (ask === null && !revision && !(await fromDocument())))) {
     return { kind: 'not_own_copy', reason: 'not_asked', operator }
   }
   if (draftProblem) return { kind: 'not_own_copy', reason: 'not_a_draft', operator }
   const suppliedWords = [...messages, ...words.conversationAnswers].join('\n')
-  if (!operatorCopyIsOperatorsOwn(copy, suppliedWords)) {
+  // ENG-978 — a draft may join their message and their report ("open with my line, then the report's figures").
+  if (
+    !operatorCopyIsOperatorsOwn(copy, suppliedWords)
+    && !operatorCopyIsOperatorsOwn(copy, [suppliedWords, ...(await documents())].join('\n'))
+  ) {
     return { kind: 'not_own_copy', reason: 'not_operators_words', operator }
   }
 

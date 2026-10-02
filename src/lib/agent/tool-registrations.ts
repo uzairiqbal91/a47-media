@@ -17,6 +17,7 @@ import {
   WATCH_VIDEO_CREDIT_COST,
 } from '@/lib/agent/tool-costs'
 import { MAX_BACKGROUND_TOPICS, RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
+import { CHAT_DOCUMENT_MAX_PAGES, CHAT_DOCUMENT_TEXT_LIMIT_LABEL } from '@/lib/agent/chat-document-limits'
 import { SCAN_PLATFORMS } from '@/lib/agent/scan-trending'
 import { PIECE_CAPTION_MAX_CHARS } from '@/lib/agent/piece-caption-sources'
 import {
@@ -1026,11 +1027,19 @@ export function createAgentToolRegistry(
         + 'an image shows, says, or contains. To STYLE a generation on the image instead, do NOT call '
         + 'this — forward the path as reference_images to generate_full_pipeline. What you read here '
         + 'is context for the conversation, NEVER a citable source: it is not a fetched page, so it can '
-        + 'never appear in a piece’s sources.',
+        + 'never appear in a piece’s sources. '
+        // ENG-978 — the limits are stated here as well as enforced, so the model can say them.
+        + 'Also READS a PDF or Word (.docx) report the operator attached (an agent-chat-documents path): free, '
+        + `returns its text page by page in \`document.sections\` — the first ${CHAT_DOCUMENT_MAX_PAGES} pages at most and up to `
+        + `${CHAT_DOCUMENT_TEXT_LIMIT_LABEL}; \`document.truncated\` says when it stopped short. A report is the `
+        + 'operator’s own material: to make a CAROUSEL from it, pass the passage VERBATIM as operator_copy to '
+        + 'generate_full_pipeline (no research_topic unless they ask); operator_copy is carousel-only, so for any other '
+        + 'format ask the operator whether to make a carousel or to research the topic. Never list a report as a source.',
       inputSchema: z.object({
         path: z.string().trim().min(1).max(4_000).describe(
           'The exact own-storage path from the attachment manifest, e.g. '
-          + 'agent-chat-attachments/{workspaceId}/{uuid}.png. A brand-kit asset path works too.',
+          + 'agent-chat-attachments/{workspaceId}/{uuid}.png or agent-chat-documents/{workspaceId}/{uuid}.pdf. '
+          + 'A brand-kit asset path works too.',
         ),
         question: z.string().trim().max(500).optional()
           .describe('Optional focus for the read, in the operator’s own words.'),

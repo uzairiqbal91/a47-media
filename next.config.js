@@ -63,6 +63,8 @@ const nextConfig = {
   serverExternalPackages: [
     'jszip',
     'mammoth',
+    // ENG-978 — reads an attached PDF report (chat-document finalize); kept out of the bundle like mammoth.
+    'unpdf',
     '@volcengine/tos-sdk',
     '@vercel/oidc',
     // Tesseract launches its Node worker from a package-relative script. Bundling rewrites

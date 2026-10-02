@@ -71,7 +71,8 @@ const REPORT_ASK = /\b(?:news|breaking)[\s-](?:carousel|post|piece|report|story|
 
 const OUTSIDE = String.raw`(?:external|outside|extra|additional|further|new|other|online|internet|web)`
 const MATERIAL = String.raw`(?:figures|numbers|stats|statistics|data|copy|text|wording|information|info|material|content)`
-const THEIRS = String.raw`(?:the|my|our|these|this|those|own|supplied|provided|pasted|given|above)`
+// ENG-978 — "its" / "attached": "only use its figures" about a report they attached.
+const THEIRS = String.raw`(?:the|my|our|these|this|those|its|own|supplied|provided|pasted|given|attached|above)`
 /** "no research" counts only where it starts a clause or follows a joiner: "There's no research on it" is no instruction. */
 const CLAUSE_START = String.raw`(?<=^|[.!?;:,()\n—–•*-]\s*|\b(?:and|or|also|please|just|but|so|with|plus|absolutely|strictly)\s+)`
 const NEGATED_VERB = String.raw`\b(?:do\s+not|don['’]?t|dont|never)`
@@ -210,6 +211,17 @@ export function askedPhrases(
  */
 export function asksForReport(text: string | null | undefined, draft?: string | null): boolean {
   return askedPhrases(text, draft, REPORT_ASK).some((negated) => !negated)
+}
+
+const NEWS_PIECE_ASK = /\b(?:news|breaking)[\s-](?:carousel|post|piece|report|story|update|explainer|roundup)\b/gi
+
+/**
+ * ENG-978 — an explicit ask for a NEWS piece ("a news carousel"), the half of {@link asksForReport} that
+ * still governs when the operator attached a report: "here's our report on Q3" names their document,
+ * it does not ask for reporting.
+ */
+export function asksForNewsPiece(text: string | null | undefined, draft?: string | null): boolean {
+  return askedPhrases(text, draft, NEWS_PIECE_ASK).some((negated) => !negated)
 }
 
 export type OwnCopyAsk = 'story' | 'report'

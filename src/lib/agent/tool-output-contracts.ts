@@ -448,6 +448,16 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
   read_attachment: outputSchema(z.object({
     description: z.string(),
     path: z.string(),
+    // ENG-978 — an attached PDF or Word report's text. Declared HERE and in the safe half below, or the
+    // model never sees it. Optional: an image read has none.
+    document: z.object({
+      name: z.string(),
+      kind: z.enum(['pdf', 'docx']),
+      total_pages: z.number().int().nonnegative().nullable(),
+      pages_read: z.number().int().nonnegative().nullable(),
+      truncated: z.boolean(),
+      sections: z.array(z.object({ label: z.string(), text: z.string() })),
+    }).optional(),
     note: z.string(),
   })),
   watch_video: outputSchema(z.object({
@@ -1161,6 +1171,15 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
   read_attachment: safeOutputContract(safeObject({
     description: safeText,
     path: safeUrl,
+    /** ENG-978 — the strict twin. CHAT_DOCUMENT_MAX_TEXT_BYTES at most, in sections of 6,000 characters or fewer. */
+    document: safeOptional(safeObject({
+      name: safeStatus,
+      kind: safeValue(z.enum(['pdf', 'docx'])),
+      total_pages: safeNullable(safeCount),
+      pages_read: safeNullable(safeCount),
+      truncated: safeBoolean,
+      sections: safeArray(safeObject({ label: safeStatus, text: safeText }), 100),
+    })),
     note: safeText,
   })),
   watch_video: safeOutputContract(safeObject({

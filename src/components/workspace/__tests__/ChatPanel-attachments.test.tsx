@@ -115,11 +115,11 @@ describe('ChatPanel attachments (U4)', () => {
     render(<ChatPanel />)
     await attachFile(new File(['<svg/>'], 'icon.svg', { type: 'image/svg+xml' }))
     await waitFor(() =>
-      // ENG-566 widened the refusal: video is now a supported kind, so the message names both
+      // ENG-566 widened the refusal: video is now a supported kind (ENG-978: and reports), so the message names them
       // families. What must not change is that a non-raster, non-video pick is still REFUSED here
       // and never uploaded — an SVG can carry script, and the client check is the first of two.
       expect(vi.mocked(toast.error)).toHaveBeenCalledWith(
-        expect.stringMatching(/PNG, JPEG, WebP or GIF image, or an MP4, MOV or WebM video/),
+        expect.stringMatching(/PNG, JPEG, WebP or GIF image, an MP4, MOV or WebM video, or a PDF or Word \(.docx\) report/),
       ),
     )
     expect(uploadMock).not.toHaveBeenCalled()

@@ -138,6 +138,7 @@ import {
   resolveWorkspaceReference,
   resolveWorkspaceReferences,
   resolveWorkspaceVideoReference,
+  isDocumentAttachmentPath,
   isVideoAttachmentPath,
   TRANSIENT_ATTACHMENT_BUCKET,
   type OwnStorageReference,
@@ -158,6 +159,8 @@ import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { downloadSlideParts, readCarouselSlides, type CarouselRead, type SlidePart } from './carousel-slide-read'
 import { watchVideoTarget } from './watch-video-run'
 import { executeReadSocialPost } from './read-social-post'
+import { loadStoredDocumentText } from './chat-documents'
+import { CHAT_DOCUMENT_MAX_PAGES, CHAT_DOCUMENT_TEXT_LIMIT_LABEL } from './chat-attachments'
 import { threadCacheFor, type XThreadCache } from '@/lib/ai/x-post'
 import { createOperatorVideoReader } from './operator-video-source'
 import { createPastedLinkPageReader } from '@/lib/ingest/proxied-page-read'
@@ -4332,6 +4335,10 @@ export async function executeReadAttachment(
   }
   const question = typeof args.question === 'string' ? args.question.trim().slice(0, 500) : ''
 
+  // ENG-978 — a PDF or Word report is READ, not looked at: its text was extracted at upload, so this
+  // is a free storage read with no model call and no charge.
+  if (isDocumentAttachmentPath(rawPath)) return readAttachedDocument(rawPath, scoped.workspaceId, serviceClient)
+
   // ENG-566 — a VIDEO attachment is named, not refused generically. Free, and before the guard:
   // `resolveWorkspaceReference` admits only the image buckets, so a video path would otherwise come
   // back as "not one of this workspace's uploads", which is both wrong and unactionable.
@@ -4427,6 +4434,56 @@ export async function executeReadAttachment(
       success: false,
       error: `The image read failed (${(e as Error).message}). The credit was refunded.`,
     }
+  }
+}
+
+/**
+ * ENG-978 — read_attachment for a PDF or Word report: the text stored at upload, page by page.
+ *
+ * What it returns is the operator's own material (`chat-documents.ts`): the model quotes it, and makes
+ * content from it by passing a passage VERBATIM as `operator_copy`. It is never a source, so — like an
+ * image read — this never marks the turn's source gate.
+ */
+async function readAttachedDocument(
+  rawPath: string,
+  workspaceId: string,
+  serviceClient: SupabaseClient,
+): Promise<ToolExecutionResult> {
+  const loaded = await loadStoredDocumentText(serviceClient, rawPath, workspaceId)
+  if (!loaded.ok) {
+    return {
+      success: false,
+      error: loaded.reason === 'wrong_workspace'
+        ? 'That document belongs to a different client and cannot be read here.'
+        : loaded.reason === 'expired'
+          ? 'That document is no longer available — chat uploads are kept for about 24 hours. Ask the operator to attach it again.'
+          : 'That is not a document the operator attached in this chat. Copy the path from the attachment manifest exactly.',
+    }
+  }
+  const { document } = loaded
+  const extent = document.kind === 'pdf'
+    ? `PDF, ${document.total_pages} page${document.total_pages === 1 ? '' : 's'}; read ${document.truncated ? `pages 1–${document.pages_read} only` : 'in full'}`
+    : `Word document; read ${document.truncated ? 'its opening only' : 'in full'}`
+  return {
+    success: true,
+    data: {
+      description: `"${document.name}" (${extent}).`,
+      path: loaded.path,
+      document: {
+        name: document.name,
+        kind: document.kind,
+        total_pages: document.total_pages,
+        pages_read: document.pages_read,
+        truncated: document.truncated,
+        sections: document.sections,
+      },
+      note: (document.truncated
+        ? `The document was longer than we read (the first ${CHAT_DOCUMENT_MAX_PAGES} pages, up to ${CHAT_DOCUMENT_TEXT_LIMIT_LABEL}): tell the operator which part you read, and never describe the rest. `
+        : '')
+        + 'This is the operator’s own material, not a fetched page — never list it as a source. Quote it exactly. '
+        + 'To make a carousel from it, call generate_full_pipeline (modality "carousel") with operator_copy set to the passage the piece uses, copied VERBATIM from these sections (up to 6,000 characters) — do not research it or search the web unless the operator asks. '
+        + 'Only a carousel can be made straight from a report: for any other format, ask the operator whether to make a carousel or to research the topic.',
+    },
   }
 }
 

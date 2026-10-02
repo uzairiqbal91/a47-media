@@ -45,7 +45,9 @@
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 import {
   TRANSIENT_ATTACHMENT_BUCKET,
+  TRANSIENT_DOCUMENT_BUCKET,
   TRANSIENT_VIDEO_BUCKET,
+  isDocumentAttachmentPath,
   isVideoAttachmentPath,
 } from './storage-buckets'
 
@@ -57,7 +59,13 @@ import {
  * `agent-chat-attachments` holds transient chat IMAGE uploads, keyed `{workspaceId}/{uuid}.{ext}`;
  * objects expire via the `chat-attachments-cleanup` cron (Supabase Storage has no native TTL).
  */
-export { TRANSIENT_ATTACHMENT_BUCKET, TRANSIENT_VIDEO_BUCKET, isVideoAttachmentPath }
+export {
+  TRANSIENT_ATTACHMENT_BUCKET,
+  TRANSIENT_DOCUMENT_BUCKET,
+  TRANSIENT_VIDEO_BUCKET,
+  isDocumentAttachmentPath,
+  isVideoAttachmentPath,
+}
 
 /**
  * ENG-566 — transient chat VIDEO uploads, in their own bucket rather than beside the images.
@@ -81,8 +89,12 @@ export { TRANSIENT_ATTACHMENT_BUCKET, TRANSIENT_VIDEO_BUCKET, isVideoAttachmentP
 /** Buckets the agent path may source reference IMAGES from. Anything else is not own-storage. */
 const OWN_REFERENCE_BUCKETS: readonly string[] = [BRAND_KIT_BUCKET, TRANSIENT_ATTACHMENT_BUCKET]
 
-/** Buckets a chat attachment may live in: the image buckets, plus transient video. */
-const CHAT_ATTACHMENT_BUCKETS: readonly string[] = [...OWN_REFERENCE_BUCKETS, TRANSIENT_VIDEO_BUCKET]
+/**
+ * Buckets a chat attachment may live in: the image buckets, plus transient video and (ENG-978)
+ * transient documents. A document is NOT own-reference storage either, for the video bucket's reason:
+ * nothing that expects raster bytes may ever be handed a PDF.
+ */
+const CHAT_ATTACHMENT_BUCKETS: readonly string[] = [...OWN_REFERENCE_BUCKETS, TRANSIENT_VIDEO_BUCKET, TRANSIENT_DOCUMENT_BUCKET]
 
 /** A normalized own-storage reference: the bucket + object path, token-free. */
 export interface OwnStorageReference {
@@ -211,6 +223,14 @@ export function resolveWorkspaceVideoReference(
   workspaceId: string,
 ): WorkspaceReferenceResult {
   return resolveWorkspaceReference(input, workspaceId, [TRANSIENT_VIDEO_BUCKET])
+}
+
+/** ENG-978 — the guard for a chat DOCUMENT, and only that (what `read_attachment` reads a report through). */
+export function resolveWorkspaceDocumentReference(
+  input: string,
+  workspaceId: string,
+): WorkspaceReferenceResult {
+  return resolveWorkspaceReference(input, workspaceId, [TRANSIENT_DOCUMENT_BUCKET])
 }
 
 /** Batch form for the tool executor: every entry must pass, or the whole call is refused. */
