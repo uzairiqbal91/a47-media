@@ -26,7 +26,8 @@ import { isMissingWritingRuleColumn, type WritingRuleCheck } from '@/lib/content
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { webPhotoCreditLines } from '@/lib/content/photo-credits'
 import { reviewSources, slidePhotoReasons } from '@/lib/content/piece-review-sources'
-import { reviewBrandClaims } from '@/lib/content/brand-claims-review'
+import { pieceReaderText, reviewBrandClaims, withKitClaims } from '@/lib/content/brand-claims-review'
+import { labelledKitClaims, loadBrandClaimContext } from '@/lib/brand/brand-kit-claims'
 import type { ArticleRequirementsCheckRecord } from '@/lib/content/article-requirements'
 import {
   describeArticleLengthViolation,
@@ -412,6 +413,11 @@ export async function GET(
         protectedTopic: protectedTopicFromRunMetadata(run?.metadata),
       })
 
+  // ENG-980 PR 3 — the workspace's Brand Kit claims, for the review box. A failed read shows none.
+  const brandClaimContext = row.client_workspace_id
+    ? await loadBrandClaimContext(service, row.client_workspace_id as string)
+    : { names: [] as string[], regulated: true, kitClaims: [] as string[] }
+
   // ENG-1002 — the chat that made this piece (and the one that made the version on screen, when
   // that was another chat). Best effort: a failed lookup shows no link, never a broken one.
   const agentTaskId = (run?.metadata as { agent_task_id?: unknown } | null | undefined)?.agent_task_id
@@ -459,7 +465,15 @@ export async function GET(
     ),
     // ENG-980 — the brand's own claims and the lines about the brand that stay checked, from the
     // server-owned grounding row of THIS workspace (never the browser-editable copy). Team only.
-    brandClaims: news && row.client_workspace_id && news.client_workspace_id === row.client_workspace_id ? reviewBrandClaims(news) : null,
+    // Team only (decision 4): never for an allowlisted external reviewer (ENG-925).
+    brandClaims: row.client_workspace_id && viewerVia && viewerVia !== 'allowlist'
+      ? withKitClaims(
+        news && news.client_workspace_id === row.client_workspace_id ? reviewBrandClaims(news) : null,
+        labelledKitClaims(brandClaimContext.kitClaims, { brandNames: brandClaimContext.names, regulated: brandClaimContext.regulated }),
+        pieceReaderText(row.carousel_copy, row.content),
+        brandClaimContext.names,
+      )
+      : null,
     generatedImageUrls: (row.generated_image_urls as string[] | null) ?? [],
     renderVariants,
     seedreamImageEdits: seedreamImageEdits ?? [],

@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { loadBrandClaimsForOutput } from '@/lib/content/brand-claim-gate'
 import { maskBrandClaims } from '@/lib/content/brand-claims'
 import { buildOwnCopyArticle } from '@/lib/content/own-copy'
-import { reviewBrandClaims } from '@/lib/content/brand-claims-review'
+import { pieceReaderText, reviewBrandClaims, withKitClaims } from '@/lib/content/brand-claims-review'
 
 const COFFEE = 'We make the best coffee in Dubai.'
 const ownCopyNews = (workspaceId: string) => ({
@@ -47,6 +47,29 @@ describe('loadBrandClaimsForOutput', () => {
     expect(await loadBrandClaimsForOutput(client({ data: null, error: { message: 'boom' } }), 'out-1')).toEqual([])
     expect(await loadBrandClaimsForOutput(client('throw'), 'out-1')).toEqual([])
     expect(await loadBrandClaimsForOutput(client({ data: null, error: null }), null)).toEqual([])
+  })
+})
+
+describe('ENG-980 PR 3 — the Brand Kit list joins the server-owned labels', () => {
+  function kitClient(row: unknown, kit: string[], jurisdiction: string | null = null) {
+    return {
+      from: vi.fn((table: string) => {
+        const data = table === 'content_outputs'
+          ? row
+          : table === 'client_workspaces'
+            ? { name: 'Torchlight 10', brand_kits: { brand_claims: kit } }
+            : jurisdiction ? { jurisdiction } : null
+        const query = { select: () => query, eq: () => query, maybeSingle: async () => ({ data, error: null }) }
+        return query
+      }),
+    } as never
+  }
+
+  it('a routine piece (no own-copy row): its workspace\'s labelled kit claims; checked ones and regulated clients add none', async () => {
+    const row = { client_workspace_id: 'ws-1', runs: { news: { source_type: 'user_topic', client_workspace_id: 'ws-1' } } }
+    const kit = ['Torchlight 10 turns a news story into a carousel in under ten minutes.', 'We offer guaranteed returns.']
+    expect(await loadBrandClaimsForOutput(kitClient(row, kit), 'out-1')).toEqual([kit[0]])
+    expect(await loadBrandClaimsForOutput(kitClient(row, kit, 'AE-CMA'), 'out-1')).toEqual([])
   })
 })
 
@@ -106,5 +129,19 @@ describe('reviewBrandClaims — the review box, from the grounding row', () => {
     })
     expect(reviewBrandClaims({ source_type: 'user_topic' })).toBeNull()
     expect(reviewBrandClaims({ source_type: 'operator_copy', ...buildOwnCopyArticle(COFFEE, null, { key: 'k', conversation: 'c' }) })).toBeNull()
+  })
+})
+
+describe('ENG-980 PR 3 — the review box shows a Brand Kit claim the piece carries word for word', () => {
+  it('adds it as "from the Brand Kit"; a claim the piece does not carry, or carries changed, is not shown', () => {
+    const kit = 'Torchlight 10 turns a news story into a carousel in under ten minutes.'
+    const copy = { slides: [{ content: { headline: 'Faster mornings', body: kit } }], caption: 'Read more.' }
+    expect(withKitClaims(null, [kit], pieceReaderText(copy, 'CAROUSEL_FORMAT'), ['Torchlight 10'])).toEqual({
+      labelled: [{ text: kit, label: 'Brand claim', origin: 'brand_kit' }],
+      checked: [],
+    })
+    expect(withKitClaims(null, [kit], pieceReaderText({ slides: [{ content: { body: kit.replace('ten', 'five') } }] }, null), ['Torchlight 10'])).toBeNull()
+    // A text piece's body is read too.
+    expect(withKitClaims(null, [kit], pieceReaderText(null, { content: { body: `Intro. ${kit}` } }), [])?.labelled).toHaveLength(1)
   })
 })

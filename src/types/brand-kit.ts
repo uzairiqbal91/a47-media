@@ -53,6 +53,8 @@ export interface BrandKit {
   /** Serialized agent-native video defaults (jsonb). Shape owned by src/lib/brand/video-config.ts —
    *  read through resolveVideoConfig(), which null-safely fills every field. */
   video_config?: Record<string, unknown>
+  /** ENG-980 — "What we can say about ourselves": the brand's approved claims (jsonb array of strings). */
+  brand_claims?: unknown
   created_at: string
   updated_at: string
 }
@@ -86,6 +88,8 @@ export interface BrandKitUpdateRequest {
   narration_voice?: { slug: string; source?: 'video_voices' | 'voice_samples' } | null
   /** Raw watermark settings; the route canonicalizes via serializeWatermarkSettings. */
   watermark?: unknown
+  /** ENG-980 — "What we can say about ourselves": the brand's approved claims, one sentence each. */
+  brand_claims?: string[]
 }
 
 export interface BrandKitResponse {

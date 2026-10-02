@@ -69,7 +69,7 @@ const FIRST_PERSON_PLURAL = /\b(?:we|we['’](?:re|ve|ll|d)|our|ours|ourselves)\
 const LOWER_US = /\bus\b/
 
 /** A figure, or a word of scale or ratio: "half", "double", "twice", "3x", "×2", "10 times". */
-const PRODUCT_CLAIM = /\d|\b(?:half|halves|halved|double[ds]?|doubling|twice|triple[ds]?|tripling|quadruple[ds]?|thrice|times)\b|×/i
+const PRODUCT_CLAIM = /\d|\b(?:half|halves|halved|double[ds]?|doubling|twice|triple[ds]?|tripling|quadruple[ds]?|thrice|times|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|hundreds?|thousands?|millions?|billions?|percent)\b|×/i
 
 /** A comparison word followed, within two words, by a capitalised name: "better than Starbucks", "unlike Costa". */
 const COMPARISON = /\b(?:than|vs\.?|versus|unlike|beats?|beating|outperform(?:s|ed|ing)?|outsells?|compared\s+(?:to|with))\s+(?:(?:the|a|an|any|other|every)\s+)?([A-Z][\p{L}\p{N}&'’.-]+)/gu
@@ -254,9 +254,13 @@ export function readBrandClaimsIn(text: string, context: BrandClaimContext): Bra
   for (const sentence of brandSentences(text)) {
     if (claims.length + checked.length >= BRAND_CLAIMS_MAX) break
     if (passageWords(sentence).length === 0 || !brandIsSubject(sentence, context.brandNames)) continue
+    // PR 3 review — a kit claim counts only word for word (punctuation and spacing aside): a sentence
+    // that is the claim with a figure changed is not on the list, wherever it came from.
+    const words = passageWords(sentence).join(' ')
+    const kitClaim = kit.find((claim) => passageWords(claim).join(' ') === words)
     const origin: BrandClaimOrigin | null = sentenceIsIn(sentence, context.operatorWords)
       ? 'operator'
-      : kit.some((claim) => sentenceIsIn(sentence, claim)) ? 'brand_kit' : null
+      : kitClaim ? 'brand_kit' : null
     if (!origin) continue
     const clipped = sentence.slice(0, BRAND_CLAIM_MAX_CHARS)
     const why = checkedReason(sentence, context)

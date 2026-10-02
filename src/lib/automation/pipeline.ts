@@ -85,7 +85,8 @@ import { readConfirmedSourceMinimum } from '@/lib/brand/guideline-source-minimum
 import { buildProtectedTopicPrompt } from '@/lib/content/topic-adherence'
 import { operatorBriefPromptBlock, readOperatorBrief } from '@/lib/content/operator-brief'
 import { enforceSourceNumbers, operatorNumberTexts } from '@/lib/content/source-numbers'
-import { brandNamesFor, textCarriesClaim, type BrandClaim } from '@/lib/content/brand-claims'
+import { brandClaimKind, brandNamesFor, textCarriesClaim, type BrandClaim } from '@/lib/content/brand-claims'
+import { claimsCarriedExactly, labelledKitClaims, loadBrandClaimContext } from '@/lib/brand/brand-kit-claims'
 import { enforceReaderNotesOnCaption, enforceReaderNotesOnText, recheckReaderNotesOnText } from '@/lib/content/reader-notes'
 import {
   carouselSourceNames,
@@ -343,7 +344,19 @@ function slideBrandClaims(
 ): Array<Pick<BrandClaim, 'text' | 'kind'>> {
   if (!claims?.length) return []
   const text = [fitted.headline, fitted.body, fitted.secondaryBody].filter(Boolean).join('\n')
-  return claims.filter((claim) => textCarriesClaim(text, claim.text)).map(({ text: claimText, kind }) => ({ text: claimText, kind }))
+  // A Brand Kit claim labels a slide only word for word (PR 3 review), as the claim check reads it.
+  return claims
+    .filter((claim) => (claim.origin === 'brand_kit' ? claimsCarriedExactly(text, [claim.text]).length > 0 : textCarriesClaim(text, claim.text)))
+    .map(({ text: claimText, kind }) => ({ text: claimText, kind }))
+}
+
+/** ENG-980 PR 3 — does any slide's copy carry this claim word for word? */
+function slidesCarryClaim(slides: ReadonlyArray<Record<string, unknown>>, claim: string): boolean {
+  return slides.some((slide) => {
+    const content = (slide.content ?? {}) as { headline?: unknown; body?: unknown; secondary_body?: unknown }
+    const text = [content.headline, content.body, content.secondary_body].filter((value): value is string => typeof value === 'string').join('\n')
+    return claimsCarriedExactly(text, [claim]).length > 0
+  })
 }
 
 /** ENG-990 — left on the carousel seam's clock for the lesson check that runs after the caption's note check. */
@@ -1376,6 +1389,18 @@ export async function generateContentForRun(
   const ownCopyArticle = readOwnCopyArticle(news)
   // An own-copy row with no readable draft has nothing to check: no count, so its class needs review.
   const ownCopyClaims = ownCopyArticle?.draft ? ownCopyUnsupportedClaims(ownCopyArticle, provenanceSources) : undefined
+  // ENG-980 PR 3 — the Brand Kit's approved claims ("What we can say about ourselves"), read from the
+  // server-owned kit: their words count as given to the invention check, and a slide that carries one
+  // word for word is labelled "Brand claim" for the team. Empty with no workspace or no list.
+  const brandClaimContext = run.client_workspace_id
+    ? await loadBrandClaimContext(client, run.client_workspace_id as string)
+    : { names: [], regulated: true, kitClaims: [] as string[] }
+  const kitBrandClaims: BrandClaim[] = labelledKitClaims(brandClaimContext.kitClaims, { brandNames: brandClaimContext.names, regulated: brandClaimContext.regulated })
+    .map((text) => ({ text, kind: brandClaimKind(text, brandClaimContext.names), origin: 'brand_kit' as const }))
+  const deckBrandClaims: BrandClaim[] = [
+    ...(ownCopyArticle?.brandClaims ?? []),
+    ...kitBrandClaims.filter((claim) => !(ownCopyArticle?.brandClaims ?? []).some((own) => own.text === claim.text)),
+  ]
 
   const lensMarkdown = assembleLensText(lensVersion, NO_LENS_SENTINEL)
 
@@ -2239,8 +2264,8 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
             ? { operator_claim_unsupported: prepared.unsupportedOperatorClaims }
             : {}),
           // ENG-980 — the brand's own claims this slide carries, labelled for the team (never printed).
-          ...(slideBrandClaims(ownCopyArticle?.brandClaims, prepared.fitted).length
-            ? { brand_claims: slideBrandClaims(ownCopyArticle?.brandClaims, prepared.fitted) }
+          ...(slideBrandClaims(deckBrandClaims, prepared.fitted).length
+            ? { brand_claims: slideBrandClaims(deckBrandClaims, prepared.fitted) }
             : {}),
           // Review round 3, finding 2 — the fields marked once, here, as the operator's own words; the
           // layered render reads the mark instead of guessing again from rewritten text.
@@ -2294,6 +2319,10 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
       // that stay checked: for the team (review screen, chat), never printed on the post. A DISPLAY
       // copy — the claim gate reads them from the server-owned grounding row, never from here.
       ...(ownCopyArticle?.brandClaims?.length ? { brand_claims: ownCopyArticle.brandClaims } : {}),
+      // ENG-980 PR 3 — a Brand Kit claim the slides carry word for word (display only, like the above).
+      ...(!ownCopyArticle?.brandClaims?.length && kitBrandClaims.some((claim) => slidesCarryClaim(slides, claim.text))
+        ? { brand_claims: kitBrandClaims.filter((claim) => slidesCarryClaim(slides, claim.text)) }
+        : {}),
       ...(ownCopyArticle?.checkedBrandSentences?.length ? { brand_claims_checked: ownCopyArticle.checkedBrandSentences } : {}),
       ...(ownCopyClaims
         ? {
@@ -3737,7 +3766,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
           context: operatorWords.context,
           operatorCopy: operatorCopyFor(news, intent),
           supportingResearch: ownCopyArticle?.supportingResearch,
-        }),
+        }).concat(kitBrandClaims.map((claim) => claim.text)),
         // ENG-980 — a marketing claim word nobody gave ("award-winning") is invented like a figure:
         // anywhere in the operator's own copy, else where the brand speaks.
         brandNames: brandNamesFor((run as { client_workspaces?: { name?: string | null } | null }).client_workspaces?.name),

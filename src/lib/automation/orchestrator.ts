@@ -6,6 +6,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { brandKitClaimsBlock, labelledKitClaims, loadBrandClaimContext } from '@/lib/brand/brand-kit-claims'
 import { createHash } from 'node:crypto'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import { NO_LENS_SENTINEL, type ResearchPosture } from '@/lib/lens/writer-constraints'
@@ -721,6 +722,13 @@ export async function prepareRun(
   // `lessons_unavailable` on the run below, never passed off as "no lessons".
   const lessons = clientWorkspaceId ? await deliverWorkspaceLessons(client, clientWorkspaceId) : null
   if (lessons?.block) brandContextParts.push(lessons.block)
+  // ENG-980 PR 3 — what the brand may say about itself (Brand Kit), on every path: a scheduled run uses
+  // only these claims about the brand. Empty, and nothing added, when there are none or the read fails.
+  // Only the claims that may be labelled are offered: a competitor, health, money or legal claim, and every
+  // claim of a regulated client, stays checked and is never handed to the writer as approved.
+  const kitContext = clientWorkspaceId ? await loadBrandClaimContext(client, clientWorkspaceId) : null
+  const kitClaimsBlock = brandKitClaimsBlock(kitContext ? labelledKitClaims(kitContext.kitClaims, { brandNames: kitContext.names, regulated: kitContext.regulated }) : [])
+  if (kitClaimsBlock) brandContextParts.push(kitClaimsBlock)
   const brandContext = brandContextParts.join('\n\n')
 
   const runInsert: Record<string, unknown> = {

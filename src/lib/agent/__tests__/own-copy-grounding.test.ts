@@ -90,7 +90,7 @@ const detailOf = (row: Row) => (row.article_detail_json as { own_copy?: Row } | 
 /** A `news` table that applies `.eq` filters (including the jsonb `->>` keys) and records every write. */
 function fakeClient(
   seed: Row[] = [],
-  options: { readError?: boolean; workspaceName?: string; jurisdiction?: string | null; brandReadError?: boolean } = {},
+  options: { readError?: boolean; workspaceName?: string; jurisdiction?: string | null; brandReadError?: boolean; kitClaims?: string[] } = {},
 ) {
   const rows: Row[] = seed.map((row) => ({ created_at: '2026-09-28T00:00:00Z', ...row }))
   const inserted: Row[] = []
@@ -106,7 +106,7 @@ function fakeClient(
       if (table === 'client_workspaces' || table === 'compliance_workspace_config') {
         const single = async () => (options.brandReadError
           ? { data: null, error: { message: 'database offline' } }
-          : { data: table === 'client_workspaces' ? { name: options.workspaceName ?? 'Aurum Story / Stephanie' } : options.jurisdiction ? { jurisdiction: options.jurisdiction } : null, error: null })
+          : { data: table === 'client_workspaces' ? { name: options.workspaceName ?? 'Aurum Story / Stephanie', brand_kits: { brand_claims: options.kitClaims ?? [] } } : options.jurisdiction ? { jurisdiction: options.jurisdiction } : null, error: null })
         const chain: Row = { select: () => chain, eq: () => chain, maybeSingle: single }
         return chain
       }
@@ -685,5 +685,42 @@ describe('ENG-980 — a short statement the operator wrote about their own brand
     if (decision.kind !== 'own_copy') return
     expect(decision.plan.fields.article_detail_json.own_copy.brand_claims).toBeUndefined()
     attachedDocuments.value = []
+  })
+})
+
+describe('ENG-980 PR 3 — a Brand Kit claim in their draft is labelled "from the Brand Kit list"', () => {
+  it('a kit claim in a report they attached is labelled from the Brand Kit; the report\'s other lines never are', async () => {
+    const kit = 'Torchlight 10 turns a news story into a carousel in under ten minutes.'
+    const report = `Newsrooms are drowning in formats. ${kit} We are the number one newsroom tool in the Gulf. `
+      + 'Editors use it every morning before the first meeting, and the format work no longer eats the day.'
+    attachedDocuments.value = [{ name: 'launch.pdf', text: report }]
+    words.value = operatorWords({ message: 'make a carousel from this report' })
+    const { client } = fakeClient([], { workspaceName: 'Torchlight 10', kitClaims: [kit] })
+    const decision = await decideOwnCopy(client, input({ operatorCopy: report }))
+    attachedDocuments.value = []
+    expect(decision.kind).toBe('own_copy')
+    if (decision.kind !== 'own_copy') return
+    expect(decision.plan.fields.article_detail_json.own_copy.brand_claims).toEqual([{ text: kit, kind: 'product_claim', origin: 'brand_kit' }])
+  })
+
+  it('PR 3 review — a kit claim with a figure changed (in a report) is NOT on the list: never labelled', async () => {
+    const kit = 'Torchlight 10 turns a news story into a carousel in under ten minutes.'
+    const report = 'Newsrooms are drowning in formats. Torchlight 10 turns a news story into a carousel in under two minutes. '
+      + 'Editors use it every morning before the first meeting, and the format work no longer eats the day.'
+    attachedDocuments.value = [{ name: 'launch.pdf', text: report }]
+    words.value = operatorWords({ message: 'make a carousel from this report' })
+    const { client } = fakeClient([], { workspaceName: 'Torchlight 10', kitClaims: [kit] })
+    const decision = await decideOwnCopy(client, input({ operatorCopy: report }))
+    attachedDocuments.value = []
+    expect(decision.kind === 'own_copy' && decision.plan.fields.article_detail_json.own_copy.brand_claims).toBeUndefined()
+  })
+
+  it('their own typed line that is also on the list is labelled from their words', async () => {
+    const kit = 'We make the best coffee in Dubai.'
+    words.value = operatorWords({ message: 'say we make the best coffee in Dubai' })
+    const { client } = fakeClient([], { workspaceName: 'Torchlight 10', kitClaims: [kit] })
+    const decision = await decideOwnCopy(client, input({ operatorCopy: kit }))
+    expect(decision.kind === 'own_copy' && decision.plan.fields.article_detail_json.own_copy.brand_claims)
+      .toEqual([{ text: kit, kind: 'opinion', origin: 'operator' }])
   })
 })

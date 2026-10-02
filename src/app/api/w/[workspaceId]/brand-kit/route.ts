@@ -16,6 +16,7 @@ import { RESOLVABLE_VOICE_PROVIDERS } from '@/lib/brand/brand-identity'
 import { serializeWatermarkSettings } from '@/lib/brand/watermark-settings'
 import { parseBrandColorOverrides } from '@/lib/brand/brand-color-overrides'
 import { parseLogoPlacement } from '@/lib/brand/logo-placement'
+import { parseBrandKitClaims } from '@/lib/brand/brand-kit-claims'
 
 export const maxDuration = 30
 
@@ -122,6 +123,18 @@ export async function POST(
     if (logoPlacementProvided) {
       try {
         logoPlacementStored = parseLogoPlacement(body.logo_placement)
+      } catch (error) {
+        return NextResponse.json({ error: (error as Error).message }, { status: 400 })
+      }
+    }
+
+    // ENG-980 PR 3 — "What we can say about ourselves": the brand's approved claims. A malformed list is
+    // refused, never coerced; an absent field leaves it unchanged.
+    const brandClaimsProvided = Object.prototype.hasOwnProperty.call(body, 'brand_claims')
+    let brandClaimsStored: string[] = []
+    if (brandClaimsProvided) {
+      try {
+        brandClaimsStored = parseBrandKitClaims((body as { brand_claims?: unknown }).brand_claims)
       } catch (error) {
         return NextResponse.json({ error: (error as Error).message }, { status: 400 })
       }
@@ -406,6 +419,7 @@ export async function POST(
           ...(videoConfigProvided && { video_config: videoConfigStored }),
           ...(watermarkProvided && { watermark: watermarkStored }),
           ...(clonedVoiceIdProvided && { cloned_voice_id: clonedVoiceIdStored }),
+          ...(brandClaimsProvided && { brand_claims: brandClaimsStored }),
           updated_at: new Date().toISOString(),
         })
         .eq('id', brandKitId)
@@ -440,6 +454,7 @@ export async function POST(
           ...(videoConfigProvided && { video_config: videoConfigStored }),
           ...(watermarkProvided && { watermark: watermarkStored }),
           ...(clonedVoiceIdProvided && { cloned_voice_id: clonedVoiceIdStored }),
+          ...(brandClaimsProvided && { brand_claims: brandClaimsStored }),
         })
         .select()
         .single()

@@ -376,3 +376,25 @@ describe('ENG-803 — the logo placement setting', () => {
     expect(lastUpdate).not.toHaveProperty('logo_placement')
   })
 })
+
+/** ENG-980 PR 3 — "What we can say about ourselves": validated, never coerced, left alone when absent. */
+describe('brand claims', () => {
+  const send = (body: unknown) => ({ json: async () => body }) as never
+
+  it('stores the cleaned list', async () => {
+    const res = await POST(send({ brand_claims: ['  We make the best coffee in Dubai. ', '', 'Our app is free.'] }), context)
+    expect(res.status).toBe(200)
+    expect(lastUpdate).toMatchObject({ brand_claims: ['We make the best coffee in Dubai.', 'Our app is free.'] })
+  })
+
+  it('refuses a malformed list without writing', async () => {
+    const res = await POST(send({ brand_claims: 'We are great' }), context)
+    expect(res.status).toBe(400)
+    expect(lastUpdate).toBeNull()
+  })
+
+  it('a save that does not name them leaves them alone', async () => {
+    await POST(send({ watermark: { enabled: false } }), context)
+    expect(lastUpdate).not.toHaveProperty('brand_claims')
+  })
+})

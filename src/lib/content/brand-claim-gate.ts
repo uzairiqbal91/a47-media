@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { readOwnCopyArticle } from '@/lib/content/own-copy'
+import { labelledKitClaims, loadBrandClaimContext } from '@/lib/brand/brand-kit-claims'
 
 /**
  * ENG-980 (PR 2) — the publish-time claim check judges every sentence EXCEPT the brand's own claims.
@@ -14,8 +15,8 @@ import { readOwnCopyArticle } from '@/lib/content/own-copy'
 
 /**
  * The brand's own claims for a piece, read from its grounding row: the run's `news` row when it is an
- * `operator_copy` row of the SAME workspace. Empty for every other piece, and on any read failure:
- * nothing is masked, so the check judges the whole body (fail closed).
+ * `operator_copy` row of the SAME workspace; plus (PR 3) the workspace's Brand Kit claims. Empty for a
+ * piece with neither, and on any read failure: nothing is masked, so the check judges the whole body.
  */
 export async function loadBrandClaimsForOutput(
   client: SupabaseClient,
@@ -30,12 +31,19 @@ export async function loadBrandClaimsForOutput(
       .maybeSingle()
     if (error || !data) return []
     const row = data as { client_workspace_id?: string | null; runs?: unknown }
+    if (!row.client_workspace_id) return []
     const run = (Array.isArray(row.runs) ? row.runs[0] : row.runs) as { news?: unknown } | null
     const news = (Array.isArray(run?.news) ? run?.news[0] : run?.news) as
       | { source_type?: string | null; client_workspace_id?: string | null; article_detail_json?: unknown }
       | null
-    if (!news || !row.client_workspace_id || news.client_workspace_id !== row.client_workspace_id) return []
-    return (readOwnCopyArticle(news)?.brandClaims ?? []).map((claim) => claim.text)
+    const own = news && news.client_workspace_id === row.client_workspace_id
+      ? (readOwnCopyArticle(news)?.brandClaims ?? []).map((claim) => claim.text)
+      : []
+    // ENG-980 PR 3 — and the workspace's Brand Kit claims (staff-approved, server-read), minus any on the
+    // always-checked list. A regulated client, or a failed read, adds none.
+    const brand = await loadBrandClaimContext(client, row.client_workspace_id)
+    const kit = labelledKitClaims(brand.kitClaims, { brandNames: brand.names, regulated: brand.regulated })
+    return [...new Set([...own, ...kit])]
   } catch (err) {
     console.error('[brand-claims] could not read the grounding row; judging the whole body', err instanceof Error ? err.message : err)
     return []

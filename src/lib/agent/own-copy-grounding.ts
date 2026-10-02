@@ -23,7 +23,8 @@ import {
   type OwnCopySupport,
 } from '@/lib/content/own-copy'
 import { normalizeSources } from '@/lib/content/sources'
-import { brandNamesFor, readBrandClaimsIn, type BrandClaimReading } from '@/lib/content/brand-claims'
+import { readBrandClaimsIn } from '@/lib/content/brand-claims'
+import { loadBrandClaimContext } from '@/lib/brand/brand-kit-claims'
 import { loadConversationDocumentTexts } from '@/lib/agent/chat-documents'
 
 /**
@@ -191,7 +192,8 @@ export async function decideOwnCopy(client: SupabaseClient, input: OwnCopyGround
   // answer (review round 1 — a clicked option is the agent's wording), an attached report or a page.
   const brand = await loadBrandClaimContext(client, input.workspaceId)
   const typedWords = messages.join('\n')
-  const brandClaims = readBrandClaimsIn(copy, { operatorWords: typedWords, brandNames: brand.names, regulated: brand.regulated })
+  // ENG-980 PR 3 — or on the Brand Kit's approved list ("What we can say about ourselves").
+  const brandClaims = readBrandClaimsIn(copy, { operatorWords: typedWords, kitClaims: brand.kitClaims, brandNames: brand.names, regulated: brand.regulated })
   // ENG-980 — a short statement the operator wrote about their own brand ("say we make the best coffee
   // in Dubai") is their copy: it needs no story ask and no 40 words. Never for a regulated client (all
   // of whose claims are checked as before), never a request passed as copy, never copy they did not write.
@@ -245,35 +247,6 @@ export async function decideOwnCopy(client: SupabaseClient, input: OwnCopyGround
       actorUserId: input.actorUserId,
       workspaceId: input.workspaceId,
     },
-  }
-}
-
-export interface BrandClaimContextLoaded {
-  /** The names the brand goes by (`brandNamesFor` of the workspace's name). */
-  names: string[]
-  /** A regulated client: every claim stays checked. True when it could not be read (fail closed). */
-  regulated: boolean
-}
-
-/**
- * ENG-980 — what decides whether the operator's words about the brand may be labelled: its names, and
- * whether it is a regulated client. A failed read is regulated (nothing labelled, everything checked as
- * before), never an open door.
- */
-export async function loadBrandClaimContext(client: SupabaseClient, workspaceId: string): Promise<BrandClaimContextLoaded> {
-  try {
-    const [workspace, compliance] = await Promise.all([
-      client.from('client_workspaces').select('name').eq('id', workspaceId).maybeSingle(),
-      client.from('compliance_workspace_config').select('jurisdiction').eq('client_workspace_id', workspaceId).maybeSingle(),
-    ])
-    if (workspace.error || compliance.error) throw new Error((workspace.error ?? compliance.error)?.message)
-    return {
-      names: brandNamesFor((workspace.data as { name?: string | null } | null)?.name),
-      regulated: Boolean((compliance.data as { jurisdiction?: string | null } | null)?.jurisdiction),
-    }
-  } catch (err) {
-    console.error('[brand-claims] brand context could not be read; nothing is labelled', err instanceof Error ? err.message : err)
-    return { names: [], regulated: true }
   }
 }
 
