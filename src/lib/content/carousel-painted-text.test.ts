@@ -148,15 +148,39 @@ describe('ENG-993 — the painted logo is never sliced off at the top', () => {
     expect(marked.markShortPx).toBe(0)
   })
 
-  it('a top mark whose band the old window already kept moves nothing (review, round 1)', () => {
-    // Band top 100: the old window (90 rows off the top) keeps it, so the choice stands.
+  it('a mark in the top third never loses more than the rows the prompt said go (staging fix-up, deck 249a549c slide 5)', () => {
+    // Asked for at rows 164–225, painted from row ~78: the band alone (from row 100) let 90 rows go and
+    // sliced it. A top-third mark keeps every row below the centre crop's 45.
     const words = [word('HEADLINE', { x0: 90, y0: 900, x1: 700, y1: 1000 })]
     const plain = chooseCarouselCropWindow({ words, provider: PROVIDER, target: TARGET, contract: contract() })
     const marked = chooseCarouselCropWindow({
       words, provider: PROVIDER, target: TARGET, contract: contract(), marks: [{ y0: 164, y1: 225 }],
     })
     expect(plain.offsetPx).toBe(90)
-    expect(marked.offsetPx).toBe(90)
+    expect(marked.offsetPx).toBe(45)
+    expect(marked.markShortPx).toBe(0)
+  })
+
+  it('a mark in the bottom third never loses more than the rows the prompt said go off the bottom', () => {
+    // Copy high wants the top rows (offset 0); the mark's middle (row 1100) is in the bottom third.
+    const words = [word('HEADLINE', { x0: 90, y0: 300, x1: 700, y1: 380 })]
+    const plain = chooseCarouselCropWindow({ words, provider: PROVIDER, target: TARGET, contract: contract() })
+    const marked = chooseCarouselCropWindow({
+      words, provider: PROVIDER, target: TARGET, contract: contract(), marks: [{ y0: 1000, y1: 1200 }],
+    })
+    expect(plain.offsetPx).toBe(0)
+    expect(marked.offsetPx).toBe(45)
+    expect(marked.markShortPx).toBe(0)
+  })
+
+  it('a mark in the middle third keeps only its own band (review, round 1)', () => {
+    // A mid-slide mark whose band the old window already kept moves nothing.
+    const words = [word('HEADLINE', { x0: 90, y0: 1100, x1: 700, y1: 1200 })]
+    const plain = chooseCarouselCropWindow({ words, provider: PROVIDER, target: TARGET, contract: contract() })
+    const marked = chooseCarouselCropWindow({
+      words, provider: PROVIDER, target: TARGET, contract: contract(), marks: [{ y0: 520, y1: 600 }],
+    })
+    expect(marked.offsetPx).toBe(plain.offsetPx)
     expect(marked.markShortPx).toBe(0)
   })
 

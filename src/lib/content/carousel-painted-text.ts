@@ -134,6 +134,8 @@ export interface CarouselCropWindow {
  * on the 2 Oct staging A47 decks (12 slides, GPT Image at 1080x1440): the painted mark's top sat 14–51 px
  * ABOVE the box the prompt named, and ran ~30 px taller than it. A window that keeps the box alone still
  * slices that mark, so the band kept is the box plus this many rows each way (clamped to the canvas).
+ * A mark in the top (bottom) third also keeps every row the prompt promised: at most the centre crop's
+ * rows go off that end — the first staging proof painted one ~76 px above a lower box.
  */
 export const PAINTED_MARK_DRIFT_PX = 64
 
@@ -237,10 +239,19 @@ export function chooseCarouselCropWindow(params: {
   if (rangePx === 0 || params.words.length === 0) {
     return { offsetPx: centrePx, rangePx, slackPx: null, centrePx }
   }
-  const bands = (params.marks ?? []).map((mark) => ({
-    top: Math.max(0, mark.y0 - PAINTED_MARK_DRIFT_PX),
-    bottom: Math.min(params.provider.height, mark.y1 + PAINTED_MARK_DRIFT_PX),
-  }))
+  // ENG-993 fix-up (staging deck 249a549c slide 5) — a mark asked for in the top third can be painted
+  // far above its box (there: at row ~78 for a box starting at row 154 or lower), so its band also
+  // keeps every row the prompt promised stays (all but the top `centrePx`); the bottom third likewise.
+  const third = params.provider.height / 3
+  const bands = (params.marks ?? []).map((mark) => {
+    const middle = (mark.y0 + mark.y1) / 2
+    const top = mark.y0 - PAINTED_MARK_DRIFT_PX
+    const bottom = mark.y1 + PAINTED_MARK_DRIFT_PX
+    return {
+      top: Math.max(0, middle < third ? Math.min(top, centrePx) : top),
+      bottom: Math.min(params.provider.height, middle > 2 * third ? Math.max(bottom, params.provider.height - centrePx) : bottom),
+    }
+  })
   const brandTokens = params.brandTokens ?? new Set<string>()
   const marginTopPx = params.contract.margins.top * params.target.height
   const marginBottomPx = params.contract.margins.bottom * params.target.height
