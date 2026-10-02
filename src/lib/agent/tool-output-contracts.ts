@@ -219,6 +219,7 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     articleLength: z.object({
       choice: z.enum(ARTICLE_LENGTHS),
       band: z.string().max(200),
+      words: z.number().int().nonnegative().optional(),
       said: z.string().max(2_000),
     }).optional(),
     carouselStyleContract: carouselStyleContractOutputSchema.optional(),
@@ -926,6 +927,7 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     articleLength: safeOptional(safeObject({
       choice: safeValue(z.enum(ARTICLE_LENGTHS)),
       band: safeStatus,
+      words: safeOptional(safeCount),
       said: safeText,
     })),
     carouselStyleContract: safeOptional(safeObject({

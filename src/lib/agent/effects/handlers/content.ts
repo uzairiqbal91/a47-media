@@ -133,6 +133,7 @@ import {
   type FormatIntent,
 } from '@/lib/content/format-intent'
 import { isArticleLength } from '@/lib/content/article-length'
+import { finishedArticleWords } from '@/lib/content/article-length-count'
 import { queueCarouselSeedreamImageEdit, resolveEditableCarouselVariant } from '@/lib/ai/seedream-image-edit-jobs'
 import {
   describeSeedreamLayerJobStatus,
@@ -1907,7 +1908,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             // smoke test caught it. This result has TWO producers which must emit the same shape.
             ...lengthOverrideFields(lengthOverrideFromReceipt(storedReceipt)),
             // ENG-992 — the length the operator chose, from the same stored receipt. Its own key.
-            ...articleLengthFields(lengthChoiceFromReceipt(storedReceipt)),
+            ...articleLengthFields(lengthChoiceFromReceipt(storedReceipt), finishedArticleWords(outputRecord?.content)),
             // ENG-859 — the article is returned before its pictures exist; say so as a field. The
             // SECOND producer of this shape (the first is `executeGenerateFullPipeline`).
             ...coverPictureFields(outputRecord?.hero_image),

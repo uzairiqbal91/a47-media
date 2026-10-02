@@ -133,6 +133,7 @@ import {
 } from '@/lib/social/publish-headless'
 import type { SocialPlatform } from '@/lib/social/post-helpers'
 import { resolveArticleBody } from '@/lib/content/article-body'
+import { finishedArticleWords } from '@/lib/content/article-length-count'
 import { createStoryboardFeedItem, AGENT_VIDEO_STORYBOARD_KIND } from './media-bridge'
 import { loadBrandIdentity, loadApprovedEditorialGuideline } from '@/lib/brand/brand-identity'
 import { readCarouselStyleContractFromCopy } from '@/lib/content/carousel-style-contract'
@@ -2391,7 +2392,7 @@ async function executeGenerateFullPipeline(
       ...lengthOverrideFields(contentResult.lengthOverride),
       // ENG-992 — the operator's short / standard / in-depth choice. The durable finalize is the
       // other producer of this field.
-      ...articleLengthFields(contentResult.lengthChoice),
+      ...articleLengthFields(contentResult.lengthChoice, finishedArticleWords(contentResult.contentData)),
       // ENG-859 — its own key, not `note`: a length override and a coming cover can both be true of
       // one article, and neither may overwrite the other.
       ...coverPictureFields(pictureRow?.hero_image),

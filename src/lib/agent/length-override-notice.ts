@@ -118,6 +118,7 @@ export type ArticleLengthFields = {
   articleLength: {
     choice: ArticleLength
     band: string
+    words?: number
     said: string
   }
 }
@@ -133,27 +134,47 @@ export function lengthChoiceFromReceipt(receipt: unknown): LengthChoice | undefi
   return { choice, min: num(min), max: num(max), clientMin: num(clientMin), clientMax: num(clientMax) }
 }
 
-export function articleLengthFields(choice: LengthChoice | undefined): ArticleLengthFields | Record<string, never> {
+/**
+ * ENG-992 staging proof — the first version said "Written as a short article: 400-600 words", and
+ * the agent told the operator "It's 400–600 words" about a piece that came out at 347. The band is
+ * the TARGET; the count is a measurement. Both are stated, separately, and the sentence says which
+ * side of the target the piece landed on, so the chat cannot present a target as a result.
+ *
+ * `words` is the finished body's reader-facing count (`countArticleWords`), when the producer has
+ * the body; without it the sentence names the target only.
+ */
+export function articleLengthFields(
+  choice: LengthChoice | undefined,
+  words?: number | null,
+): ArticleLengthFields | Record<string, never> {
   if (!choice) return {}
   const hasBand = choice.min != null || choice.max != null
   const band = hasBand ? describeBand(choice.min, choice.max) : "the publication's own length"
   const hasClientBand = choice.clientMin != null || choice.clientMax != null
-  let said: string
+  let target: string
   if (choice.choice === 'standard') {
-    said = hasBand
-      ? `Written at standard length: ${band}, this publication's usual article length.`
-      : 'Written at standard length: this publication has no set article length, so the writer used the length it usually writes.'
+    target = hasBand
+      ? `Standard length: the writer's target was ${band}, this publication's usual article length.`
+      : 'Standard length: this publication has no set article length, so the writer used the length it usually writes.'
   } else {
-    said = `Written as ${choice.choice === 'short' ? 'a short' : 'an in-depth'} article: ${band}, as the operator asked.`
+    target = `${choice.choice === 'short' ? 'Short' : 'In-depth'} article: the writer's target was ${band}, as the operator asked.`
       + (hasClientBand
         ? ` This publication's usual length (${describeBand(choice.clientMin, choice.clientMax)}) was not used for this piece.`
         : '')
+  }
+  const measured = typeof words === 'number' && Number.isFinite(words) && words > 0 ? Math.round(words) : null
+  let result = ''
+  if (measured !== null) {
+    const under = choice.min != null && measured < choice.min
+    const over = choice.max != null && measured > choice.max
+    result = ` The finished piece is ${measured} words${under ? ', UNDER the target' : over ? ', OVER the target' : hasBand ? ', inside the target' : ''}.`
   }
   return {
     articleLength: {
       choice: choice.choice,
       band: `${ARTICLE_LENGTH_LABELS[choice.choice]}: ${band}`,
-      said: `${said} Name the length used when you report the piece.`,
+      ...(measured !== null ? { words: measured } : {}),
+      said: `${target}${result} Tell the operator the target and the actual length; never describe the target as the piece's length.`,
     },
   }
 }

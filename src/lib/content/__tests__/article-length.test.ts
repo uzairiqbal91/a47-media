@@ -19,6 +19,7 @@ import {
 } from '@/lib/agent/length-override-notice'
 import { TOOL_OUTPUT_SCHEMAS, TOOL_SAFE_OUTPUT_CONTRACTS } from '@/lib/agent/tool-output-contracts'
 import { validateArticleLength } from '@/lib/content/article-requirements'
+import { finishedArticleWords } from '@/lib/content/article-length-count'
 
 /**
  * ENG-992 — "a short article" / "an in-depth piece" must reach the writer as a band, and every
@@ -97,6 +98,10 @@ describe('buildLengthLine — the writer is told the chosen band', () => {
     expect(line).toContain('400-600 words')
     expect(line).not.toContain('600-800')
     expect(line).toMatch(/short article/)
+    // staging proof: "400-600" alone came back at 347 — the line names the middle and the floor
+    expect(line).toContain('aim for about 500 words')
+    expect(line).toContain('never fewer than 400')
+    expect(buildLengthLine({ ...base, lengthChoice: appliedArticleLength('in_depth', null, DAMAN) })).toContain('aim for about 1500 words')
   })
 
   it('in-depth states its band', () => {
@@ -182,6 +187,26 @@ describe('the chat is told the band — both producers, both contract layers', (
     const fields = articleLengthFields(short) as { articleLength: { band: string; said: string } }
     expect(fields.articleLength.band).toBe('short: 400-600 words')
     expect(fields.articleLength.said).toContain('600-800 words')
+  })
+
+  it('states the target and the measured length separately (staging proof: "It\'s 400–600 words" about a 347-word piece)', () => {
+    const under = articleLengthFields(short, 347) as { articleLength: { words: number; said: string } }
+    expect(under.articleLength.words).toBe(347)
+    expect(under.articleLength.said).toMatch(/target was 400-600 words/)
+    expect(under.articleLength.said).toMatch(/347 words, UNDER the target/)
+    expect(under.articleLength.said).toMatch(/never describe the target as the piece's length/)
+    const inside = articleLengthFields(short, 512) as { articleLength: { said: string } }
+    expect(inside.articleLength.said).toMatch(/512 words, inside the target/)
+    const over = articleLengthFields({ ...short, choice: 'in_depth', min: 1200, max: 1800 }, 2100) as { articleLength: { said: string } }
+    expect(over.articleLength.said).toMatch(/OVER the target/)
+    // no body → target only, no invented count
+    expect(articleLengthFields(short)).not.toHaveProperty('articleLength.words')
+  })
+
+  it('finishedArticleWords counts the stored body with the guideline check\'s counter, footnote excluded', () => {
+    const body = `${Array.from({ length: 120 }, () => 'word').join(' ')}\n\n---\nSources:\n1. https://example.com/a b c d e`
+    expect(finishedArticleWords({ content: { title: 'T', body } })).toBe(120)
+    expect(finishedArticleWords({ slides: [] })).toBeNull()
   })
 
   it('standard names the client band', () => {

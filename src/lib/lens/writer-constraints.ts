@@ -217,7 +217,12 @@ export function buildLengthLine(args: {
   const { operatorWords, targetArticleWords, articleLength, lengthChoice } = args
   if (operatorWords) return `Target length: about ${operatorWords} words.`
   if (choiceReplacesClientBand(lengthChoice)) {
-    return `Target length: ${lengthChoice.min}-${lengthChoice.max} words — the operator asked for `
+    // ENG-992 staging proof: told only "400-600 words", the writer shipped 347 (short) and 1,213
+    // (in-depth) — it treats the bottom of a band as a ceiling to approach. So the line names the
+    // middle to aim at and the floor as a floor.
+    const aim = Math.round((lengthChoice.min + lengthChoice.max) / 2 / 50) * 50
+    return `Target length: ${lengthChoice.min}-${lengthChoice.max} words — aim for about ${aim} words, `
+      + `and never fewer than ${lengthChoice.min}. The operator asked for `
       + `${lengthChoice.choice === 'short' ? 'a short' : 'an in-depth'} article. This replaces the `
       + `publication's usual length for this piece, and the piece is checked against it.`
   }
