@@ -28,6 +28,13 @@ import {
 } from '@/lib/agent/own-copy-grounding'
 import { operatorAnswersFromTranscript } from '@/lib/agent/clarifying-questions'
 import { AURUM_DRAFT, AURUM_N26_MESSAGE, AURUM_N27_MESSAGE } from '@/lib/content/__tests__/fixtures/eng890-operator-requests'
+import {
+  ONLY_MY_FIGURES_ANSWER,
+  ONLY_MY_FIGURES_COPY,
+  ONLY_MY_FIGURES_MESSAGE,
+  ONLY_MY_FIGURES_TURN_2,
+  ONLY_MY_FIGURES_TURN_3,
+} from '@/lib/content/__tests__/fixtures/eng977-only-my-figures'
 
 const ACTOR = '60000000-0000-4000-8000-000000000006'
 const WS = '50000000-0000-4000-8000-000000000005'
@@ -335,6 +342,48 @@ describe('the ask comes from the operator\'s own words, across their turns', () 
     })
     const { client } = fakeClient()
     expect(await decideOwnCopy(client, input({ operatorCopy: PRESS_RELEASE }))).toMatchObject({ kind: 'not_own_copy', reason: 'not_asked' })
+  })
+})
+
+describe('ENG-977 — "use only my figures, no web search" is made from their figures on the first call', () => {
+  it('turn 1 (with their answer to the agent\'s question): own copy, grounded on their figures alone — no research, no sources', async () => {
+    words.value = operatorWords({
+      message: ONLY_MY_FIGURES_MESSAGE,
+      requestAnswers: [ONLY_MY_FIGURES_ANSWER],
+      conversationAnswers: [ONLY_MY_FIGURES_ANSWER],
+    })
+    const { client, inserted } = fakeClient()
+    const decision = await decideOwnCopy(client, input({ operatorCopy: ONLY_MY_FIGURES_COPY }))
+    expect(decision.kind).toBe('own_copy')
+    if (decision.kind !== 'own_copy') return
+    expect(decision.plan.supportingArticleId).toBeNull()
+    expect(decision.plan.sources).toEqual([])
+    await ground(client, decision)
+    expect(inserted).toHaveLength(1)
+    // Every figure is kept in the draft the writer and the claim check read.
+    const draft = String(detailOf(inserted[0]).draft)
+    for (const figure of ['1.24M', '87.9K', '327', '196', '131', '486.3K', '+3,428%']) expect(draft).toContain(figure)
+  })
+
+  it('turns 2 and 3 ("Just do it from the above text", "Do it") are the same ask', async () => {
+    const { client } = fakeClient()
+    words.value = operatorWords({
+      message: ONLY_MY_FIGURES_TURN_2,
+      requestMessages: [ONLY_MY_FIGURES_MESSAGE],
+      earlierMessages: [ONLY_MY_FIGURES_MESSAGE],
+    })
+    expect((await decideOwnCopy(client, input({ taskId: 'task-2', operatorCopy: ONLY_MY_FIGURES_COPY }))).kind).toBe('own_copy')
+    words.value = operatorWords({
+      message: ONLY_MY_FIGURES_TURN_3,
+      requestMessages: [ONLY_MY_FIGURES_MESSAGE, ONLY_MY_FIGURES_TURN_2],
+      earlierMessages: [ONLY_MY_FIGURES_TURN_2, ONLY_MY_FIGURES_MESSAGE],
+    })
+    expect((await decideOwnCopy(client, input({ taskId: 'task-3', operatorCopy: ONLY_MY_FIGURES_COPY }))).kind).toBe('own_copy')
+  })
+
+  it('the refusal for copy nobody asked to use never sends the model to research past a "no research" instruction', () => {
+    const notAsked: OwnCopyDecision = { kind: 'not_own_copy', reason: 'not_asked', operator: null }
+    expect(ownCopyRefusalHint(notAsked)).toMatch(/no research/i)
   })
 })
 

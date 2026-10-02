@@ -28,6 +28,13 @@ import { operatorClaimsUnsupported } from '@/lib/content/carousel-copy-meaning'
 import { composeOperatorBrief } from '@/lib/content/operator-brief'
 import { TOOL_OUTPUT_SCHEMAS, TOOL_SAFE_OUTPUT_CONTRACTS } from '@/lib/agent/tool-output-contracts'
 import { AURUM_DRAFT, AURUM_N26_MESSAGE } from './fixtures/eng890-operator-requests'
+import {
+  ONLY_MY_FIGURES_ANSWER,
+  ONLY_MY_FIGURES_COPY,
+  ONLY_MY_FIGURES_MESSAGE,
+  ONLY_MY_FIGURES_TURN_2,
+  ONLY_MY_FIGURES_TURN_3,
+} from './fixtures/eng977-only-my-figures'
 
 const EDGE_SUPPORT = 'Bursa Malaysia welcomed three ACE Market listings in September. Butterfield FB, a beverage '
   + 'ingredients maker, plans to raise RM72 million; the listing is Bursa Malaysia\'s busiest month this year.'
@@ -303,5 +310,80 @@ describe('no claim is ever dropped: twenty claims are all flagged and counted', 
     expect(fields.ownCopy?.claimsNotNamed).toBe(8)
     expect(fields.ownCopy?.note).toContain('(20)')
     expect(fields.ownCopy?.note).toContain('and 8 more')
+  })
+})
+
+describe('ENG-977 — "use only my figures, no web search" is an ask for their own copy', () => {
+  it('Asad\'s production request and its answer each ask for it, with the draft taken out; the follow-ups inherit it', () => {
+    expect(ownCopyAsk(ONLY_MY_FIGURES_MESSAGE, ONLY_MY_FIGURES_COPY)).toBe('story')
+    expect(ownCopyAsk(ONLY_MY_FIGURES_ANSWER, ONLY_MY_FIGURES_COPY)).toBe('story')
+    // A forbidden-research bullet under "DO NOT:" never reads as a request to research.
+    const factCheckBullet = ONLY_MY_FIGURES_MESSAGE.replace('- Fact-check or replace', '- Fact-check these figures or replace')
+    expect(ownCopyAsk(factCheckBullet, ONLY_MY_FIGURES_COPY)).toBe('story')
+    // "Just do it from the above text" and "Do it" ask nothing themselves; the request turn still governs.
+    expect(ownCopyAsk(ONLY_MY_FIGURES_TURN_2, ONLY_MY_FIGURES_COPY)).toBeNull()
+    expect(ownCopyAskedFor([ONLY_MY_FIGURES_TURN_3, ONLY_MY_FIGURES_TURN_2, ONLY_MY_FIGURES_MESSAGE], ONLY_MY_FIGURES_COPY)).toBe('story')
+  })
+
+  it.each([
+    'No web search, just my numbers',
+    'Make the carousel. No external research.',
+    'Please do not conduct any external research',
+    "Don't browse the web for this",
+    'Do NOT:\n- search the web\n- add anything',
+    'DO NOT:\n- Conduct external research',
+    "I don't want you to search the web",
+    "Don't use any external sources",
+    'No need to research, just use what I wrote',
+    'No emojis and no web search',
+    "Don't change anything and use only my figures",
+    'Use only these figures',
+    "Only use the data I've provided",
+    'Use the information below only',
+    'Make it using only the numbers I pasted',
+    'Only my figures please',
+    'Stick to my figures',
+    'This is the only source of truth',
+    'A news carousel, only my figures, no web search',
+    "Don't make it storytelling, no web search",
+    'Absolutely no web search',
+    "We couldn't find sources for these, so use only our figures",
+    "Don't:\n- research this\n- add stats\nUse only my figures",
+    'Use only my figures, please search for a good stock image',
+  ])('%s → own copy', (text) => {
+    expect(ownCopyAsk(text)).toBe('story')
+  })
+
+  it.each([
+    'Make a carousel from my notes',
+    'Make a news carousel from this text',
+    'Turn this press release into a news carousel. Use the text above.',
+    'Report on the Fed decision using the figures provided above',
+    'Here is my rewrite, use this copy instead',
+    'Just do it from the above text',
+    'Research the latest numbers on Bursa listings',
+    "There's no research on this yet, can you find sources?",
+    'I found no other sources for this, please research it',
+    'Without research these numbers are just claims, please research them',
+    'Not only my figures — research the rest too',
+    "Don't use only my copy, back it up with sources",
+    'Show the figures from the latest report',
+    'There is no news yet on this',
+    'Use this text only as inspiration and write a news carousel about the Fed',
+    'Only our data team has seen these numbers, make a news carousel',
+    'Make a news carousel about the merger, no new data was released so keep it short',
+  ])('%s → not an own-copy ask', (text) => {
+    expect(ownCopyAsk(text)).not.toBe('story')
+  })
+
+  it('a news request worded "from this text" stays a report; a negated "only my figures" asks nothing either way', () => {
+    expect(ownCopyAsk('Make a news carousel from this text')).toBe('report')
+    expect(ownCopyAsk('Not only my figures — research the rest too')).toBeNull()
+    // So an earlier turn's real ask is not overridden by it.
+    expect(ownCopyAskedFor(['No emojis and no web search', 'A storytelling carousel please'], null)).toBe('story')
+  })
+
+  it('the storytelling writer is not switched on by it: only a story ask is a story', () => {
+    expect(asksForOwnCopyPiece('No web search, use only my figures')).toBe(false)
   })
 })

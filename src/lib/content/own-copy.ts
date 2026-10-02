@@ -69,6 +69,50 @@ export function asksForOwnCopyPiece(text: string | null | undefined, draft?: str
 const STORY_ASK = /\bstory[\s-]?telling\b|\bstory[\s-]led\b|\bnarrative\b|\bpersonal (?:story|experience|take|view)\b|\bnot (?:a )?news(?: story)?\b|\bopinion[\s-](?:piece|post|carousel|column|led|based|centred|centered)\b|\b(?:my|our) (?:own )?(?:opinion|take|view|experience)\b|\bown experience\b|\bthought[\s-]leadership\b/gi
 const REPORT_ASK = /\b(?:news|breaking)[\s-](?:carousel|post|piece|report|story|update|explainer|roundup)\b|\breport(?:ing)? (?:on|about)\b/gi
 
+const OUTSIDE = String.raw`(?:external|outside|extra|additional|further|new|other|online|internet|web)`
+const MATERIAL = String.raw`(?:figures|numbers|stats|statistics|data|copy|text|wording|information|info|material|content)`
+const THEIRS = String.raw`(?:the|my|our|these|this|those|own|supplied|provided|pasted|given|above)`
+/** "no research" counts only where it starts a clause or follows a joiner: "There's no research on it" is no instruction. */
+const CLAUSE_START = String.raw`(?<=^|[.!?;:,()\n—–•*-]\s*|\b(?:and|or|also|please|just|but|so|with|plus|absolutely|strictly)\s+)`
+const NEGATED_VERB = String.raw`\b(?:do\s+not|don['’]?t|dont|never)`
+const SEP = String.raw`[\s:•*–—-]+`
+const SEARCHING = String.raw`(?:research(?:ing)?|web[\s-]?search(?:es|ing)?|search(?:ing)?\s+(?:the\s+)?(?:web|internet|online)|brows(?:e|ing)\s+(?:the\s+)?(?:web|internet)|googl(?:e|ing))`
+/**
+ * ENG-977 — the operator keeping the piece to THEIR material: "no web search", "NO EXTERNAL RESEARCH",
+ * "do not browse the web", "use only these numbers", "only my figures", "the only source of truth".
+ * Like a story ask, it makes their pasted copy the piece: never a refusal that sends the model off to
+ * research what they said not to. A figure no source backs is flagged for their reviewer
+ * (`own_copy_unsupported`), never dropped. Plain "use this copy" / "from the text above" is NOT one
+ * (review round 1): a news request or an edit is worded that way too.
+ */
+const OWN_MATERIAL_ASK = new RegExp([
+  String.raw`${CLAUSE_START}no\s+(?:${OUTSIDE}\s+)*(?:research(?:ing)?|web[\s-]?search(?:es|ing)?|search(?:es|ing)?|browsing|googling)\b`,
+  String.raw`${CLAUSE_START}no\s+(?:${OUTSIDE}\s+)+(?:information|info|sources|statistics|stats|data|facts|context)\b(?!\s+(?:was|were|is|are|has|have|had|exists?)\b)`,
+  String.raw`\bno\s+need\s+to\s+(?:research|search|browse|google|look\s+(?:it|this|anything)\s+up)\b`,
+  String.raw`${NEGATED_VERB}(?:${SEP}(?:do|doing|run|running|conduct|conducting|use|using|any|want|need|you|to|go))*${SEP}(?:${OUTSIDE}\s+)*${SEARCHING}\b`,
+  String.raw`${NEGATED_VERB}(?:${SEP}(?:use|using|add|adding|cite|citing|any|bring|bringing|in))*${SEP}${OUTSIDE}\s+(?:sources|information|info|data|facts|research|statistics|stats|context)\b`,
+  String.raw`\b(?:use|using|from|with|stick(?:ing)?\s+to|based\s+on|build(?:ing)?\s+(?:it\s+)?from)\s+only\s+(?:${THEIRS}\s+)*${MATERIAL}\b`,
+  String.raw`\bonly\s+use\s+(?:${THEIRS}\s+)+${MATERIAL}\b`,
+  String.raw`\b(?:use|using)\s+(?:the|my|our|these|this)\s+(?:own\s+)?${MATERIAL}(?:\s+(?:below|above|here|provided|supplied|given|pasted))?\s+only(?=\s*(?:[.!,;:\n)]|$))`,
+  String.raw`\bonly\s+(?:my|our)\s+(?:own\s+)?${MATERIAL}(?=\s*(?:[.!,;:\n)]|$|please\b|pls\b))`,
+  String.raw`\bstick(?:ing)?\s+to\s+(?:my|our|these|the\s+(?:supplied|provided|pasted|above))\s+(?:own\s+)?${MATERIAL}\b`,
+  String.raw`\b(?:only|sole|single)\s+source\s+of\s+truth\b`,
+].join('|'), 'gi')
+
+/**
+ * Review round 1 — an own-material phrase already carries its own "no": it is negated only by a "not /
+ * don't / rather than" right before it ("not only my figures", "don't use only my copy"), never by an
+ * unrelated "no" earlier in the clause ("no emojis and no web search").
+ */
+const OWN_MATERIAL_NEGATION = /\b(?:not|never|don['’]?t|dont|doesn['’]?t|isn['’]?t|shouldn['’]?t|won['’]?t|rather than|instead of)(?:\s+[\p{L}'’]+)?\s*$/iu
+
+/**
+ * Review round 1 — the operator ASKING us to research ("can you find sources?", "please research it")
+ * outranks a sentence that only describes there being none. Round 2 — request forms only: a bare
+ * "fact-check these figures" may be a bullet under "DO NOT:", and "we couldn't find sources" is a reason.
+ */
+const RESEARCH_ASK = /\b(?:please|pls|can\s+you|could\s+you|would\s+you)\s+(?:also\s+)?(?:research|fact[\s-]?check|find(?:\s+me)?\s+(?:sources|evidence)|look\s+(?:it|this|them)\s+up|search\s+(?:the\s+)?(?:web|internet|online|for\s+(?:sources|evidence|data|facts|figures|stats)))\b/gi
+
 /**
  * Review round 3, finding 6 — "Don't make this an opinion piece or storytelling": an ask the operator
  * NEGATES is not their ask. A phrase is negated by a "not / no / don't / rather than / instead of…"
@@ -117,19 +161,26 @@ export function asksForReport(text: string | null | undefined, draft?: string | 
 export type OwnCopyAsk = 'story' | 'report'
 
 /**
- * What ONE of the operator's texts explicitly asks for, if anything: a story ask they did not negate,
- * else a report ask. A text whose story asks are ALL negated ("don't make this storytelling") is an
- * explicit no to their own-copy piece, so it counts as a report ask even with no report phrase in it.
+ * What ONE of the operator's texts explicitly asks for, if anything: a story ask, or (ENG-977) an ask to
+ * use only their own material, that they did not negate; else a report ask. A text whose story asks are
+ * ALL negated ("don't make this storytelling") is an explicit no to their own-copy piece, so it counts
+ * as a report ask even with no report phrase in it. An explicit "only my figures / no web search"
+ * outranks both: with research ruled out, their material is the only way the piece gets made ("not
+ * storytelling, a news carousel, only my figures, no web search").
  */
 export function ownCopyAsk(text: string | null | undefined, draft?: string | null): OwnCopyAsk | null {
   const story = askedPhrases(text, draft, STORY_ASK)
-  if (story.some((negated) => !negated)) return 'story'
+  const asksResearch = askedPhrases(text, draft, RESEARCH_ASK).some((negated) => !negated)
+  // A negated own-material phrase ("not only my figures") asks for nothing either way.
+  const material = asksResearch ? [] : askedPhrases(text, draft, OWN_MATERIAL_ASK, OWN_MATERIAL_NEGATION)
+  if ([...story, ...material].some((negated) => !negated)) return 'story'
   if (story.length > 0 || asksForReport(text, draft)) return 'report'
   return null
 }
 
 /**
- * ENG-893 — did the operator ask for their own story / opinion / experience? Their words are read
+ * ENG-893 — did the operator ask for their own story / opinion / experience (or, ENG-977, to use only
+ * their own material: "only my figures, no web search")? Their words are read
  * NEWEST FIRST (the answers they just gave, this turn's message, the request's earlier turns, the
  * message that carries the draft), each with the draft taken out; the first that asks for a story or
  * a report decides. So "storytelling" in turn 1 is still the ask at "go ahead" in turn 3, and "now a

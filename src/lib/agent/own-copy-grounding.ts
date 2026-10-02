@@ -27,7 +27,8 @@ import { normalizeSources } from '@/lib/content/sources'
  *
  *  1. {@link decideOwnCopy} — reads only. It is an own-copy carousel when ALL of these hold:
  *     - the piece is a carousel carrying `operator_copy`;
- *     - the operator asked for their own story / opinion / experience — read newest first across their
+ *     - the operator asked for their own story / opinion / experience, or (ENG-977) to use only their own
+ *       copy or figures ("no research", "no web search", "only my figures") — read newest first across their
  *       turns since the last piece, their answers (never the agent's questions) and the message that
  *       carries the draft, each with the draft taken out — or chose an opinion reframe this turn, or the
  *       copy REVISES the own-copy piece this conversation already made;
@@ -340,15 +341,17 @@ export function ownCopyUnresolvedRefusal(decision: OwnCopyDecision): string | nu
 export function ownCopyRefusalHint(decision: OwnCopyDecision): string {
   if (decision.kind !== 'not_own_copy' || decision.reason !== 'not_asked') return ''
   return ' Their own copy becomes the piece without a sourced article only when they themselves asked, in their '
-    + 'own words, for a storytelling / opinion / own-experience piece, or chose an opinion reframe '
-    + '(reframe_as_opinion). A request for reported fact still needs research that finds sources.'
+    + 'own words, for a storytelling / opinion / own-experience piece, or to use only their own copy or figures '
+    + '("no research", "no web search", "only my figures"), or chose an opinion reframe (reframe_as_opinion). '
+    + 'A request for reported fact still needs research that finds sources — but if they said no research or no web '
+    + 'search, never run research against that: ask them first.'
 }
 
 const WHY_NOT_OWN_COPY: Record<OwnCopyNotReason, string> = {
   // Never reached (no copy, no check), but keeps the table total.
   no_operator_copy: 'no copy was passed',
   unverifiable: 'their messages could not be checked',
-  not_asked: 'they did not ask, in their own words, for a story, an opinion or their own experience',
+  not_asked: 'they did not ask, in their own words, for a story, an opinion, their own experience, or only their own copy or figures',
   not_a_draft: `it is not their draft of the post (at least ${OWN_COPY_MIN_WORDS} words or ${OWN_COPY_MIN_SENTENCES} sentences)`,
   not_operators_words: 'it is not their draft as they gave it in this conversation',
 }
