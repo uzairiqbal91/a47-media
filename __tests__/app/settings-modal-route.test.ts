@@ -5,18 +5,11 @@ import { resolve } from 'node:path'
 const fromRoot = (...path: string[]) => resolve(process.cwd(), ...path)
 const readSource = (...path: string[]) => readFileSync(fromRoot(...path), 'utf8')
 
-describe('dashboard settings modal route', () => {
-  it('provides null parallel-route root and default routes plus an intercepted Settings route', () => {
-    const modalRootRoute = fromRoot('src/app/dashboard/@modal/page.tsx')
-    const defaultRoute = fromRoot('src/app/dashboard/@modal/default.tsx')
+describe('dashboard settings route', () => {
+  it('does not intercept Settings so soft navigation stays on the canonical page', () => {
     const interceptedRoute = fromRoot('src/app/dashboard/@modal/(.)settings/page.tsx')
 
-    expect(existsSync(modalRootRoute)).toBe(true)
-    expect(readFileSync(modalRootRoute, 'utf8')).toMatch(/return null/)
-    expect(existsSync(defaultRoute)).toBe(true)
-    expect(readFileSync(defaultRoute, 'utf8')).toMatch(/return null/)
-    expect(existsSync(interceptedRoute)).toBe(true)
-    expect(readFileSync(interceptedRoute, 'utf8')).toContain('closeMode="back"')
+    expect(existsSync(interceptedRoute)).toBe(false)
   })
 
   it('uses dashboard close for canonical Settings and fails closed when its publisher query fails', () => {
@@ -26,9 +19,11 @@ describe('dashboard settings modal route', () => {
     expect(canonicalRoute).toContain('closeMode="dashboard"')
     expect(existsSync(routeContent)).toBe(true)
     expect(readFileSync(routeContent, 'utf8')).toMatch(/if \(error \|\| !publisher\)[\s\S]*throw new Error/)
+    expect(readFileSync(routeContent, 'utf8')).not.toContain('ReloadIntoSettingsPage')
+    expect(readFileSync(routeContent, 'utf8')).not.toContain('window.location.replace')
   })
 
-  it('renders the modal after main and before the credit provider closes', () => {
+  it('renders the modal slot after main and before the credit provider closes', () => {
     const layout = readSource('src/app/dashboard/layout.tsx')
     const mainCloseAt = layout.indexOf('</main>')
     const modalAt = layout.indexOf('{modal}')
