@@ -16,6 +16,7 @@
  * stay put, and at 720 px tall or less the gap is 8 and the workspace row 48.
  * Props from Figma: Explore (bool, off), Credits, Name. Active comes from the route.
  * Staff see Mission Control after Library. Non-staff do not (see shell-nav.ts).
+ * The wide sidebar keeps that name on one line. The narrow rail wraps it (see nav-item.tsx).
  */
 
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from 'react'

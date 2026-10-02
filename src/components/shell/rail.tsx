@@ -7,7 +7,8 @@
  *
  * 88 wide, full height, 1 px right border, padding top 24 / bottom 16, gap 16, centred.
  * Order: A47 mark · › expand (36, round, sidebar/accent) · nav tiles (Home, Create + its tools,
- * (Explore), Library) · credits (centred) · avatar.
+ * (Explore), Library, Mission Control for staff) · credits (centred) · avatar.
+ * "Mission Control" wraps to two centred lines under its tile. One line is wider than this column.
  * Create's tools (Fish, 30 Sep): Video, Image, Audio, Power as 36 × 36 icons right under the Create tile,
  * name on hover (tooltip) and as the accessible name.
  * Fits a 1280 × 720 screen (about 595 px of page): only the tiles scroll, and at 720 px tall or less the

@@ -62,6 +62,7 @@ describe('isNavActive for Mission Control', () => {
     expect(isNavActive('/mission-control/archived', '/mission-control')).toBe(true)
     expect(isNavActive('/w', '/mission-control')).toBe(false)
     expect(isNavActive('/w/abc/brand', '/mission-control')).toBe(false)
+    expect(isNavActive('/mission-controlx', '/mission-control')).toBe(false)
   })
 })
 
@@ -128,10 +129,11 @@ describe('Sidebar', () => {
     ])
   })
 
-  it('shows Mission Control after Library for staff, linking to /mission-control', () => {
+  it('shows Mission Control after Library for staff and keeps the name on one line', () => {
     render(<Sidebar credits={12} isStaff />)
     const link = screen.getByRole('link', { name: 'Mission Control' })
     expect(link).toHaveAttribute('href', '/mission-control')
+    expect(link.querySelector('span.type-nav-md')).toHaveClass('whitespace-nowrap')
 
     const names = navLinkNames()
     expect(names[names.indexOf('Library') + 1]).toBe('Mission Control')
@@ -184,6 +186,17 @@ describe('Rail', () => {
 
     rerender(<Rail credits={12} />)
     expect(screen.queryByRole('link', { name: 'Mission Control' })).not.toBeInTheDocument()
+  })
+
+  it('wraps Mission Control inside the rail instead of one clipped line', () => {
+    render(<Rail credits={12} isStaff />)
+
+    const link = screen.getByRole('link', { name: 'Mission Control' })
+    expect(link).toHaveClass('w-[4.5rem]', 'text-center')
+    const label = link.querySelector('span.type-label-sm')
+    expect(label).toHaveClass('text-balance', 'w-full', 'whitespace-normal')
+    expect(label).not.toHaveClass('whitespace-nowrap')
+    expect(label).toHaveTextContent('Mission Control')
   })
 
   it('highlights Mission Control on its own routes, not on /w', () => {

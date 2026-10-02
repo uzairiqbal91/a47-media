@@ -7,6 +7,8 @@
  *           NavSheetContent stays for the phone sheet until phone is designed).
  *
  * Nav item: Layout = Row (Sidebar, 192 × 48) / Tile (Rail, 44 tile + label) × State = Default / Active.
+ * Tile labels sit in a 72px box (inside the 88px rail) and wrap on spaces. "Mission Control" becomes
+ * "Mission" / "Control", centred. A single nowrap line is wider than the rail and gets clipped.
  *   - tile: 44 × 44, radius/control. Default = sidebar/accent tile + sidebar/primary icon.
  *     Active = sidebar/primary tile + text/on-action icon.
  *   - label: nav/md (Row) or label/sm (Tile). Active = sidebar/primary, default = sidebar/foreground.
@@ -49,7 +51,7 @@ export function NavItem({ href, label, icon: Icon, layout = 'row', active = fals
       aria-current={active ? 'page' : undefined}
       className={cn(
         'flex rounded-control',
-        isRow ? 'h-12 w-full items-center gap-4' : 'flex-col items-center gap-1',
+        isRow ? 'h-12 w-full items-center gap-4' : 'w-[4.5rem] flex-col items-center gap-1 text-center',
         focusRing,
         className,
       )}
@@ -65,8 +67,7 @@ export function NavItem({ href, label, icon: Icon, layout = 'row', active = fals
       </span>
       <span
         className={cn(
-          'whitespace-nowrap',
-          isRow ? 'type-nav-md' : 'type-label-sm',
+          isRow ? 'type-nav-md whitespace-nowrap' : 'type-label-sm w-full whitespace-normal text-balance',
           active ? 'text-sidebar-primary' : 'text-sidebar-foreground',
         )}
       >
