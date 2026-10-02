@@ -190,9 +190,9 @@ function Cover({ src, video, className }: { src: string; video?: boolean; classN
   return <img src={src} alt="" className={className} />
 }
 
-export function PowerStudioLanding() {
+export function PowerStudioLanding({ initialProjects }: { initialProjects?: ProjectListItem[] } = {}) {
   const router = useRouter()
-  const [projects, setProjects] = useState<ProjectListItem[] | null>(null)
+  const [projects, setProjects] = useState<ProjectListItem[] | null>(initialProjects ?? null)
   const [error, setError] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
   const [saveUnavailable, setSaveUnavailable] = useState(false)
@@ -202,24 +202,7 @@ export function PowerStudioLanding() {
   const [preview, setPreview] = useState<TemplateId | null>(null)
   const [heroIntakeOpen, setHeroIntakeOpen] = useState(false)
 
-  const load = useCallback(async () => {
-    setError(null)
-    setSaveUnavailable(false)
-    const res = await fetch('/api/power-studio/projects')
-    if (!res.ok) {
-      setError(res.status === 401 ? 'Sign in to see your projects' : 'Failed to load projects')
-      setSaveUnavailable(res.status !== 401)
-      setProjects([])
-      return
-    }
-    const body = (await res.json()) as { projects: ProjectListItem[] }
-    const listed = body.projects.map(project => ({
-      ...project,
-      preview: project.preview ?? { nodes: [], edges: [], cubeCount: 0 },
-      coverUrls: Array.isArray(project.coverUrls) ? project.coverUrls : [],
-    }))
-    setProjects(listed)
-
+  const resignCovers = useCallback(async (listed: ProjectListItem[]) => {
     const urls = [...new Set(listed.flatMap(project => project.coverUrls))].slice(0, 40)
     if (urls.length === 0) return
 
@@ -253,9 +236,33 @@ export function PowerStudioLanding() {
     }
   }, [])
 
+  const load = useCallback(async () => {
+    setError(null)
+    setSaveUnavailable(false)
+    const res = await fetch('/api/power-studio/projects')
+    if (!res.ok) {
+      setError(res.status === 401 ? 'Sign in to see your projects' : 'Failed to load projects')
+      setSaveUnavailable(res.status !== 401)
+      setProjects([])
+      return
+    }
+    const body = (await res.json()) as { projects: ProjectListItem[] }
+    const listed = body.projects.map(project => ({
+      ...project,
+      preview: project.preview ?? { nodes: [], edges: [], cubeCount: 0 },
+      coverUrls: Array.isArray(project.coverUrls) ? project.coverUrls : [],
+    }))
+    setProjects(listed)
+    await resignCovers(listed)
+  }, [resignCovers])
+
   useEffect(() => {
+    if (initialProjects) {
+      void resignCovers(initialProjects)
+      return
+    }
     void load()
-  }, [load])
+  }, [initialProjects, load, resignCovers])
 
   async function createProject() {
     setCreating(true)

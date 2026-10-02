@@ -27,14 +27,24 @@ async function readResponse(response: Response): Promise<LibraryResponse> {
   return { items: body.items, nextCursor: typeof body.nextCursor === 'string' ? body.nextCursor : null }
 }
 
-export function MediaLibrary({ newDirection = false }: { newDirection?: boolean } = {}) {
+export function MediaLibrary({
+  newDirection = false,
+  initialItems,
+  initialNextCursor = null,
+}: {
+  newDirection?: boolean
+  initialItems?: MediaLibraryItem[]
+  initialNextCursor?: string | null
+} = {}) {
   const router = useRouter()
+  const hasInitialPage = initialItems !== undefined
   const [filters, setFilters] = useState(initialFilters)
   const [view, setView] = useState<'grid' | 'list'>('grid')
   const [debouncedQuery, setDebouncedQuery] = useState('')
-  const [items, setItems] = useState<MediaLibraryItem[]>([])
-  const [nextCursor, setNextCursor] = useState<string | null>(null)
-  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [items, setItems] = useState<MediaLibraryItem[]>(initialItems ?? [])
+  const [nextCursor, setNextCursor] = useState<string | null>(hasInitialPage ? initialNextCursor : null)
+  const [state, setState] = useState<'loading' | 'ready' | 'error'>(hasInitialPage ? 'ready' : 'loading')
+  const skipInitialLoadRef = useRef(hasInitialPage)
   const [error, setError] = useState<string | null>(null)
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -76,7 +86,16 @@ export function MediaLibrary({ newDirection = false }: { newDirection?: boolean 
     } finally { if (sequence === sequenceRef.current) setLoadingMore(false) }
   }, [])
 
-  useEffect(() => { void load(requestFilters); return () => controllerRef.current?.abort() }, [load, requestFilters])
+  useEffect(() => {
+    const isDefaultQuery = requestFilters.type === initialFilters.type
+      && requestFilters.favorite === initialFilters.favorite
+      && requestFilters.query === initialFilters.query
+      && requestFilters.sort === initialFilters.sort
+    if (skipInitialLoadRef.current && isDefaultQuery) return () => controllerRef.current?.abort()
+    skipInitialLoadRef.current = false
+    void load(requestFilters)
+    return () => controllerRef.current?.abort()
+  }, [load, requestFilters])
   useEffect(() => {
     if (state !== 'ready') return
     const itemId = new URLSearchParams(window.location.search).get('item')

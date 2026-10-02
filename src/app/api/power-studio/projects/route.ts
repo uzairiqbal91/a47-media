@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createClient } from '@/lib/supabase/server'
 import { DEFAULT_GRAPH_STATE, parseGraphStateInput } from '@/lib/power-studio/graph-state'
-import { extractProjectListInsights } from '@/lib/power-studio/project-list-insights'
+import { listPowerStudioProjects } from '@/lib/power-studio/list-projects'
 import { resolvePowerStudioTemplate } from '@/lib/power-studio/templates'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
@@ -17,41 +17,9 @@ const createProjectSchema = z.object({
 })
 
 export async function GET() {
-  const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-
-  const { data, error } = await supabase
-    .from('power_studio_projects')
-    .select('id, name, template_id, graph_state, created_at, updated_at')
-    .eq('publisher_id', user.id)
-    .order('updated_at', { ascending: false })
-
-  if (error) {
-    console.error('[power-studio] list projects failed:', error)
-    return NextResponse.json({ error: 'Failed to load projects' }, { status: 500 })
-  }
-
-  return NextResponse.json({
-    projects: (data ?? []).map(row => {
-      const insights = extractProjectListInsights(row.graph_state)
-      return {
-        id: row.id,
-        name: row.name,
-        templateId: row.template_id,
-        createdAt: row.created_at,
-        updatedAt: row.updated_at,
-        preview: {
-          nodes: insights.nodes,
-          edges: insights.edges,
-          cubeCount: insights.cubeCount,
-        },
-        coverUrls: insights.coverUrls,
-      }
-    }),
-  })
+  const result = await listPowerStudioProjects()
+  if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status })
+  return NextResponse.json({ projects: result.projects })
 }
 
 export async function POST(req: NextRequest) {
