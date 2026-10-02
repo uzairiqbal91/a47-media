@@ -353,6 +353,17 @@ describe('ENG-889 — probeCarouselSlideMedia: what picture does a whole slide c
     expect(unknown).not.toHaveProperty('signage')
   })
 
+  it('ENG-985 staging proof — a box side on Gemini\'s 0–1000 grid is read as thousandths in probe mode, not as unreadable', async () => {
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ photoreal: true, people: true, box: { x: 0, y: 514, width: 1, height: 486 } }))
+    expect(await probeCarouselSlideMedia(await uniform())).toMatchObject({ status: 'found', people: true, area: 0.486 })
+    // Past the grid it is still refused.
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ box: { x: 0, y: 1514, width: 1, height: 0.4 } }))
+    expect(await probeCarouselSlideMedia(await uniform())).toMatchObject({ status: 'unavailable' })
+    // A 0–100 percentage box is not guessed at: still unreadable, never a tiny box that flags nothing.
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ box: { x: 0, y: 51, width: 100, height: 48.6 } }))
+    expect(await probeCarouselSlideMedia(await uniform())).toMatchObject({ status: 'unavailable' })
+  })
+
   it('the layer recovery is not asked whether its picture is photoreal', async () => {
     mocks.callOpenRouterVision.mockResolvedValue(JSON.stringify({ found: false, box: { x: 0, y: 0, width: 0, height: 0 } }))
     const clean = await uniform()

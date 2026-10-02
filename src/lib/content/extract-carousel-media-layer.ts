@@ -185,6 +185,23 @@ async function recoverCandidateWithGemini(
   return detection.kind === 'found' ? detection.candidate : null
 }
 
+/**
+ * ENG-985 (staging proof, 2 Oct) — Gemini sometimes answers a box side on its native 0–1000 grid
+ * ("y": 514 beside "height": 0.486): 3 of 6 reads of one slide, each then unreadable, so a photoreal
+ * hand on a phone went unchecked. In probe mode, when a side is past 100 (so not a percentage), a side
+ * over 1 and up to 1000 is read as thousandths; anything else is left for the schema to refuse — a box
+ * on a 0–100 scale stays unreadable rather than becoming a tiny box that flags nothing (review).
+ */
+function thousandthsBoxToUnit(box: unknown): unknown {
+  if (!box || typeof box !== 'object') return box
+  const sides = Object.values(box as Record<string, unknown>)
+  if (!sides.some((value) => typeof value === 'number' && value > 100)) return box
+  return Object.fromEntries(Object.entries(box as Record<string, unknown>).map(([key, value]) => [
+    key,
+    typeof value === 'number' && value > 1 && value <= 1000 ? value / 1000 : value,
+  ]))
+}
+
 /** ENG-985 — the probe's reply budget: `~google/gemini-flash-latest` reasons before it answers. */
 const PROBE_MAX_TOKENS = 2048
 
@@ -217,10 +234,10 @@ If there is no separable primary visual, return found=false with a valid zero-co
       ...(options.probe ? { maxRetries: 1, tag: 'carousel.style-media-probe' } : {}),
     },
   )
-  const reply = parseAIResponse(raw) as { found?: unknown } | null
+  const reply = parseAIResponse(raw) as { found?: unknown; box?: unknown } | null
   // A plain "found: false" is an answer even when its placeholder box is malformed.
   if (reply && typeof reply === 'object' && reply.found === false) return { kind: 'none' }
-  const parsed = candidateSchema.safeParse(reply)
+  const parsed = candidateSchema.safeParse(options.probe && reply && typeof reply === 'object' ? { ...reply, box: thousandthsBoxToUnit(reply.box) } : reply)
   if (!parsed.success) return { kind: 'unreadable' }
   if (!parsed.data.found) return { kind: 'none' }
   return {
