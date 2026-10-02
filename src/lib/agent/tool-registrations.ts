@@ -759,7 +759,7 @@ export function createAgentToolRegistry(
           headline: z.string().max(300).describe('The new slide\'s headline (may be empty when the operator gave only body text).'),
           body: z.string().max(2_000).describe('The new slide\'s body text.'),
         })).min(1).max(MAX_CHANGED_SLIDES).optional().describe('action "add" only: the new slides, in order.'),
-        insert_after: z.number().int().min(1).max(20).optional().describe('action "add" only: the slide number the new slides go after. Leave it out for "at the end".'),
+        insert_after: z.number().int().min(1).max(20).optional().describe('action "add" only, and ONLY when the operator named the place ("after slide 3"): the slide number the new slides go after. Leave it out for "at the end" or when no place was named; a place their words do not name is ignored.'),
         operator_words: z.string().max(8_000).optional().describe('action "add": the operator\'s message asking for the slide, VERBATIM (never summarised).'),
         slides: z.array(z.number().int().min(1).max(20)).min(1).max(MAX_CHANGED_SLIDES).optional().describe('action "redo" only: the one-based slide numbers to paint again.'),
         different_picture: z.boolean().optional().describe('action "redo" only: false keeps the slide\'s earlier photo available; default true (a different picture).'),

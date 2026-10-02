@@ -8,6 +8,7 @@ import {
   deckClosesOnCallToAction,
   defaultInsertAfter,
   insertionKeptFrom,
+  operatorNamedPlace,
 } from '@/lib/content/carousel-slide-change'
 
 const policy = (role: string, maxBody = 12) => ({
@@ -45,6 +46,18 @@ describe('ENG-976 — where an added slide goes', () => {
     expect(defaultInsertAfter(deck(['cover', 'photo_explainer', 'close_cta']))).toBe(2)
     // A 2-slide deck's closer carries the story's end: not a call to action.
     expect(defaultInsertAfter(deck(['cover', 'close_cta']))).toBe(2)
+  })
+
+  it('staging — a place is taken only when the operator\'s own words name it', () => {
+    // The staging miss: "at the end", and the model sent insert_after 1.
+    expect(operatorNamedPlace('add one slide at the end saying — Headline: What to watch next.', 1)).toBe(false)
+    expect(operatorNamedPlace('add a slide after slide 3 saying X', 3)).toBe(true)
+    expect(operatorNamedPlace('insert this as slide 4', 3)).toBe(true)
+    expect(operatorNamedPlace('put it before the fourth slide', 3)).toBe(true)
+    expect(operatorNamedPlace('add a slide after 2', 2)).toBe(true)
+    expect(operatorNamedPlace('add a slide after slide 3', 1)).toBe(false)
+    expect(operatorNamedPlace('add a slide about 2 million travellers after slide 3', 2)).toBe(false)
+    expect(operatorNamedPlace(undefined, 2)).toBe(false)
   })
 
   it('maps every slide of the new deck to the source slide it keeps, or null for an added one', () => {

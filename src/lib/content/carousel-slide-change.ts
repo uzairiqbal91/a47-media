@@ -60,6 +60,33 @@ export function defaultInsertAfter(copy: Copy): number {
   return deckClosesOnCallToAction(copy) ? total - 1 : total
 }
 
+const ORDINALS = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth',
+  'eleventh', 'twelfth', 'thirteenth', 'fourteenth', 'fifteenth', 'sixteenth', 'seventeenth', 'eighteenth', 'nineteenth', 'twentieth']
+
+/**
+ * Staging proof (2 Oct) — "add one slide at the end" came back as slide 2: the model sent
+ * `insert_after: 1` for a place the operator never named. A place is taken only when the operator's
+ * own words name it: slide N or N+1 ("after slide 3", "make it slide 4", "before the fourth slide").
+ * Otherwise the slides go "at the end" (`defaultInsertAfter`). Deterministic: the model is not asked.
+ */
+export function operatorNamedPlace(operatorWords: string | undefined, insertAfter: number): boolean {
+  const text = (operatorWords ?? '').toLowerCase()
+  /** "slide 3", "slide #3", "3", "the third slide" — a reference to slide `n`. */
+  const slide = (n: number) => {
+    const ordinal = ORDINALS[n - 1]
+    return `(?:(?:slide\\s*(?:no\\.?|number|#)?\\s*)?${n}\\b${ordinal ? `|${ordinal}\\s+(?:slide|one|card)\\b` : ''})`
+  }
+  const the = '(?:the\\s+)?(?:new\\s+)?'
+  return [
+    // after slide N
+    new RegExp(`\\b(?:after|following)\\s+${the}${slide(insertAfter)}`),
+    // before slide N+1
+    new RegExp(`\\bbefore\\s+${the}${slide(insertAfter + 1)}`),
+    // as / make it / becomes slide N+1
+    new RegExp(`\\b(?:as|be|becomes?|make\\s+it|making\\s+it)\\s+${the}${slide(insertAfter + 1)}`),
+  ].some((pattern) => pattern.test(text))
+}
+
 /**
  * Per slide of the deck with `count` slides added after slide `insertAfter` (index = position − 1):
  * the source slide it keeps, or null for an added slide (painted now).

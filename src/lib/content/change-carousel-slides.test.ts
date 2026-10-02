@@ -166,6 +166,14 @@ describe('ENG-976 — "add one slide at the end": the same piece, a new version,
     })
   })
 
+  it('staging — "at the end" stays the end even when the model sends a place the operator never named', async () => {
+    const { client } = world()
+    const target = await prepareCarouselSlideChange(client, add({ insert_after: 1 }))
+    expect(target).toMatchObject({ positions: [4], added: { insertAfter: 3, keptFrom: [1, 2, 3, null] } })
+    const named = await prepareCarouselSlideChange(world().client, add({ insert_after: 1, operator_words: 'add one slide after slide 1 saying One more thing: Torchlight shipped 327 pieces, and we are just getting started.' }))
+    expect(named).toMatchObject({ positions: [2], added: { insertAfter: 1 } })
+  })
+
   it('a deck that ends on its brand end card gets the new slide before it', async () => {
     const copy = storedCopy({ copy_meaning: { version: 1, totalSlides: 3, endCard: true } })
     const { client } = world({ copy })

@@ -17,6 +17,7 @@ import {
   defaultInsertAfter,
   insertionKeptFrom,
   MAX_CHANGED_SLIDES,
+  operatorNamedPlace,
   MAX_DECK_SLIDES,
   type AddedSlideCopy,
   type CarouselSlideChangeAction,
@@ -264,7 +265,10 @@ export async function prepareCarouselSlideChange(client: SupabaseClient, request
   if (newSlides.length === 0) throw new CarouselSlideChangeRefusal('Pass the new slide\'s words (new_slides).')
   if (newSlides.length > MAX_CHANGED_SLIDES) throw new CarouselSlideChangeRefusal(`At most ${MAX_CHANGED_SLIDES} slides can be added at once.`)
   if (total + newSlides.length > MAX_DECK_SLIDES) throw new CarouselSlideChangeRefusal(`A carousel holds at most ${MAX_DECK_SLIDES} slides; this one has ${total}.`)
-  const insertAfter = request.insertAfter ?? defaultInsertAfter(copy)
+  // A place the model names that the operator did not is not taken: "at the end" stays the end.
+  const insertAfter = request.insertAfter !== undefined && operatorNamedPlace(request.operatorWords, request.insertAfter)
+    ? request.insertAfter
+    : defaultInsertAfter(copy)
   if (!Number.isInteger(insertAfter) || insertAfter < 1 || insertAfter > total) {
     throw new CarouselSlideChangeRefusal(`insert_after must be a slide of this carousel (1 to ${total}); the cover always stays first.`)
   }
