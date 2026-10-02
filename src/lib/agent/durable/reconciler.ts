@@ -182,7 +182,13 @@ async function reconcileOne(
   }
 
   if (task.externalRunId && ['dispatching', 'running', 'waiting', 'cancelling'].includes(task.status)) {
-    const status = await deps.getWorkflowRunStatus(task.externalRunId)
+    const runStatus = await deps.getWorkflowRunStatus(task.externalRunId)
+    // ENG-1018 — a turn that notices its own Stop ends its run normally, so the run reads
+    // `completed`. The task was stopped, not completed: mirror it as cancelled, the same thing a
+    // Stop that cancelled the run outright is mirrored as.
+    const status: WorkflowRunStatus = task.status === 'cancelling' && runStatus.status === 'completed'
+      ? { status: 'cancelled' }
+      : runStatus
     if (terminalWorkflowStatus(status)) {
       await deps.mirrorWorkflowTerminal(task.id, status)
       if (status.status === 'failed') {

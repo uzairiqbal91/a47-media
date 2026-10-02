@@ -5,14 +5,19 @@ const mocks = vi.hoisted(() => ({
   markTaskTerminal: vi.fn(),
   createServiceClient: vi.fn(),
   getRun: vi.fn(),
+  upsertTaskMessage: vi.fn(),
 }))
 
 vi.mock('@/lib/agent/durable/task-store', () => ({
   requestCancellation: mocks.requestCancellation,
   markTaskTerminal: mocks.markTaskTerminal,
 }))
-vi.mock('@/lib/supabase/server', () => ({
+vi.mock('@/lib/supabase/service', () => ({
   createServiceClient: mocks.createServiceClient,
+}))
+vi.mock('@/lib/agent/durable/message-store', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/agent/durable/message-store')>(),
+  upsertTaskMessage: mocks.upsertTaskMessage,
 }))
 vi.mock('workflow/api', () => ({ getRun: mocks.getRun }))
 
@@ -20,17 +25,26 @@ import {
   cancelAgentTask,
   assertTaskNotCancelling,
   settleTaskCancellation,
+  STOPPED_NOTICE,
 } from '../cancellation'
+import { agentMessageMetadataSchema } from '../message-store'
 
 const taskId = '11111111-1111-4111-8111-111111111111'
 const actorUserId = '22222222-2222-4222-8222-222222222222'
+const workspaceId = '44444444-4444-4444-8444-444444444444'
+const conversationId = '55555555-5555-4555-8555-555555555555'
 
-function taskService(externalRunId: string | null) {
+function taskService(externalRunId: string | null, conversation: string | null = conversationId) {
   const query = {
     select: vi.fn(() => query),
     eq: vi.fn(() => query),
     maybeSingle: vi.fn(async () => ({
-      data: { id: taskId, external_run_id: externalRunId },
+      data: {
+        id: taskId,
+        external_run_id: externalRunId,
+        workspace_id: workspaceId,
+        conversation_id: conversation,
+      },
       error: null,
     })),
   }
@@ -66,6 +80,53 @@ function settlementService(effects: Array<Record<string, unknown>>) {
 describe('durable task cancellation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.upsertTaskMessage.mockResolvedValue({})
+  })
+
+  // ENG-1018 — a stopped request used to leave nothing in the chat: the question card or the
+  // "Waiting for a free slot" bubble just vanished, and a reload showed no sign of the stop.
+  it('says in the chat that the request was stopped, once, for the Stop that moved it', async () => {
+    mocks.requestCancellation.mockResolvedValue(true)
+    mocks.createServiceClient.mockResolvedValue(taskService(null))
+
+    await cancelAgentTask({ taskId, requestedBy: actorUserId })
+
+    expect(mocks.upsertTaskMessage).toHaveBeenCalledTimes(1)
+    expect(mocks.upsertTaskMessage).toHaveBeenCalledWith({
+      taskId,
+      workspaceId,
+      conversationId,
+      eventKey: `${taskId}:stopped`,
+      role: 'agent',
+      content: STOPPED_NOTICE,
+      metadata: { taskId, done: true },
+    })
+    const [notice] = mocks.upsertTaskMessage.mock.calls[0]
+    expect(agentMessageMetadataSchema.safeParse(notice.metadata).success).toBe(true)
+  })
+
+  it('writes no second line for a repeated Stop, and none for a task with no chat', async () => {
+    mocks.requestCancellation.mockResolvedValue(false)
+    mocks.createServiceClient.mockResolvedValue(taskService('vendor-run-1'))
+    await cancelAgentTask({ taskId, requestedBy: actorUserId })
+
+    mocks.requestCancellation.mockResolvedValue(true)
+    mocks.createServiceClient.mockResolvedValue(taskService(null, null))
+    await cancelAgentTask({ taskId, requestedBy: actorUserId })
+
+    expect(mocks.upsertTaskMessage).not.toHaveBeenCalled()
+  })
+
+  it('still stops the request when the chat line cannot be written', async () => {
+    const cancel = vi.fn(async () => undefined)
+    mocks.requestCancellation.mockResolvedValue(true)
+    mocks.createServiceClient.mockResolvedValue(taskService('vendor-run-1'))
+    mocks.getRun.mockReturnValue({ cancel })
+    mocks.upsertTaskMessage.mockRejectedValue(new Error('insert failed'))
+
+    await expect(cancelAgentTask({ taskId, requestedBy: actorUserId }))
+      .resolves.toMatchObject({ cancellationRequested: true, workflowCancelDelivered: true })
+    expect(cancel).toHaveBeenCalled()
   })
 
   it('requests cancellation and best-effort cancels a bound workflow run', async () => {
@@ -126,6 +187,8 @@ describe('durable task cancellation', () => {
       errorCode: 'workflow_failed',
       errorMessage: 'Workflow failed before cancellation completed',
     })
+    // ENG-1018 — the task ends failed, not stopped; the chat must not claim otherwise.
+    expect(mocks.upsertTaskMessage).not.toHaveBeenCalled()
   })
 
   it('treats duplicate Stop as idempotent without starting a second workflow cancellation', async () => {

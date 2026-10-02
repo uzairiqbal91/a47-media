@@ -22,6 +22,7 @@ import {
   type BeginWaitInput,
   type MarkTaskTerminalInput,
 } from '@/lib/agent/durable/task-store'
+import { settleTaskCancellation } from '@/lib/agent/durable/cancellation'
 import {
   ARTICLE_SHAPE_MAX_GENERATION_TOOLS_SEEN,
   ARTICLE_SHAPE_MAX_HEADING_COUNT,
@@ -150,6 +151,12 @@ export type AgentTurnResult =
   | { status: 'completed'; taskId: string }
   /** ENG-1001 — waited the whole queue window for a compute slot; the operator has been told. */
   | { status: 'capacity_timeout'; taskId: string }
+  /**
+   * ENG-1018 — the operator pressed Stop while the turn was parked; the chat already says so.
+   * `stopped`, not `cancelled`: the task's own status is whatever the cancellation settlement made
+   * it (`cancelled`, or still `cancelling` / `needs_reconciliation` with a paid step in flight).
+   */
+  | { status: 'stopped'; taskId: string }
 
 export interface ProductionTaskRow {
   executionProfile?: AgentExecutionProfile
@@ -273,6 +280,12 @@ export interface ProductionAgentRuntime {
   releaseComputeSlot: (taskId: string, claimOwner: string) => Promise<boolean>
   /** ENG-1001 — park the task as `waiting` / `waiting_for_slot` while it waits in line. */
   markWaitingForSlot: (taskId: string) => Promise<boolean>
+  /**
+   * ENG-1018 — finish a Stop the workflow noticed itself. Goes through the same settlement as the
+   * cancel route, so a task with a paid step still in flight stays `cancelling` (or goes to
+   * `needs_reconciliation`) instead of being called cancelled or failed.
+   */
+  settleCancellation: (taskId: string) => Promise<unknown>
   executeLocalTool: ExecuteLocalWorkflowTool
   sendEffectCommand: SendWorkflowEffectCommand
   prepareApproval: PrepareWorkflowApproval
@@ -1146,6 +1159,11 @@ async function markWaitingForSlotFromStep(taskId: string): Promise<boolean> {
   return await markWaitingForSlot(taskId)
 }
 
+async function settleTaskCancellationFromStep(taskId: string): Promise<unknown> {
+  'use step'
+  return await settleTaskCancellation(taskId)
+}
+
 async function releaseComputeSlotFromStep(
   taskId: string,
   claimOwner: string,
@@ -1643,6 +1661,7 @@ export function createProductionAgentRuntime(): ProductionAgentRuntime {
     releaseComputeSlot: (taskId, claimOwner) =>
       releaseComputeSlotFromStep(taskId, claimOwner),
     markWaitingForSlot: (taskId) => markWaitingForSlotFromStep(taskId),
+    settleCancellation: (taskId) => settleTaskCancellationFromStep(taskId),
     executeLocalTool: (input) => executeLocalWorkflowToolThenLearn(input),
     sendEffectCommand: (input) => sendWorkflowEffectCommandFromStep(input),
     prepareApproval: async (input) => {
@@ -1792,6 +1811,16 @@ export async function runProductionAgent(input: {
    * tool, where it becomes prose; the flag is what ends the turn (`stopTurn`) and picks the notice.
    */
   let computeSlotTimeout: 'before_start' | 'mid_turn' | null = null
+  /**
+   * ENG-1018. Set when the operator pressed Stop while this turn was parked — on a question, an
+   * approval, a long step or the slot queue. Stop normally cancels the workflow run outright and
+   * none of this code runs again; this is for a cancel that did not reach the run. The task is
+   * already `cancelling` then, so the next slot acquire is refused: without the flag that refusal
+   * read as a failure and the turn was marked `failed` — over a Stop, and over a paid step that
+   * might still be in flight. A flag for the same reason as `computeSlotTimeout`: mid-turn the
+   * refusal happens inside a tool, where a throw becomes prose.
+   */
+  let stopped = false
   let loadedTurn: LoadedProductionAgentTurn | null = null
 
   function accountActiveExecution(): void {
@@ -1815,8 +1844,18 @@ export async function runProductionAgent(input: {
    * this is strictly better than before: they used to fail at once and now wait their turn.
    */
   async function acquireComputeSlotInLine(options: { giveUp: boolean }): Promise<boolean> {
-    const tryAcquire = () => runtime.acquireComputeSlot(input.taskId, claimOwner, ACTIVE_LEASE_SECONDS)
+    const tryAcquire = async () => {
+      try {
+        return await runtime.acquireComputeSlot(input.taskId, claimOwner, ACTIVE_LEASE_SECONDS)
+      } catch (error) {
+        // ENG-1018 — the database refuses a slot to a task that is being stopped.
+        if (!(await taskWasStopped())) throw error
+        stopped = true
+        return false
+      }
+    }
     if (await tryAcquire()) return true
+    if (stopped) return false
     await runtime.markWaitingForSlot(input.taskId)
     const deadline = runtime.now().getTime() + COMPUTE_SLOT_QUEUE_MS
     for (
@@ -1827,8 +1866,26 @@ export async function runProductionAgent(input: {
     ) {
       await sleep(`${COMPUTE_SLOT_RETRY_SECONDS}s`)
       if (await tryAcquire()) return true
+      if (stopped) return false
     }
     return false
+  }
+
+  async function taskWasStopped(): Promise<boolean> {
+    const task = await runtime.loadTask(input.taskId).catch(() => null)
+    return task?.status === 'cancelling' || task?.status === 'cancelled'
+  }
+
+  /** ENG-1018 — Stop reached a parked turn: settle it, never mark it failed. */
+  async function endStoppedTurn(): Promise<AgentTurnResult> {
+    if (computeSlotHeld) {
+      await runtime.releaseComputeSlot(input.taskId, claimOwner).catch(() => false)
+      computeSlotHeld = false
+    }
+    // A refusal here, or a task the settlement keeps `cancelling` (an effect still open), is left to
+    // the reconciler, exactly as when Stop cancels the run outright.
+    await runtime.settleCancellation(input.taskId).catch(() => null)
+    return { status: 'stopped', taskId: input.taskId }
   }
 
   /**
@@ -1839,6 +1896,9 @@ export async function runProductionAgent(input: {
    */
   async function reacquireAfterWait(options: { effectInFlight: boolean } = { effectInFlight: false }): Promise<void> {
     if (!(await acquireComputeSlotInLine({ giveUp: !options.effectInFlight }))) {
+      if (stopped) {
+        throw new Error('This request was stopped. Do not write anything and do not call another tool.')
+      }
       computeSlotTimeout = 'mid_turn'
       throw new Error(
         'No compute slot came free in 10 minutes, so this task is ending. Do not write anything '
@@ -2095,6 +2155,7 @@ export async function runProductionAgent(input: {
     const loaded = await loadProductionAgentTurn(input.taskId, runtime)
     loadedTurn = loaded
     if (!(await acquireComputeSlotInLine({ giveUp: true }))) {
+      if (stopped) return await endStoppedTurn()
       computeSlotTimeout = 'before_start'
       return await endTurnForFullWorkspace()
     }
@@ -2155,8 +2216,9 @@ export async function runProductionAgent(input: {
         return requestOperatorAnswers(loaded, ask)
       },
       ...(finishLine ? { finishLine } : {}),
-      stopTurn: () => computeSlotTimeout !== null,
+      stopTurn: () => computeSlotTimeout !== null || stopped,
     })
+    if (stopped) return await endStoppedTurn()
     if (computeSlotTimeout) return await endTurnForFullWorkspace()
     accountActiveExecution()
     // BEFORE any message is persisted: whatever the model said after a failed ask is a guess the
@@ -2238,6 +2300,8 @@ export async function runProductionAgent(input: {
     }
     return { status: 'completed', taskId: input.taskId }
   } catch (error) {
+    // ENG-1018 — a Stop is not a failure, whatever the error it surfaced as.
+    if (stopped || await taskWasStopped()) return await endStoppedTurn()
     // A slot timeout that escaped the stream instead of becoming a tool result still owes the
     // operator the plain explanation, not the generic failure below.
     if (computeSlotTimeout) return await endTurnForFullWorkspace()

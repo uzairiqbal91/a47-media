@@ -2217,6 +2217,8 @@ export function ChatPanel() {
   const handleStop = useCallback(async () => {
     const taskId = activeTask?.taskId
     const stopScope = ++streamScopeRef.current
+    const stopConversation = conversationIdRef.current
+    const stoppedWhileParked = activeTask?.status === 'waiting'
     stopRequestedRef.current = true
     stoppedTaskIdRef.current = taskId ?? null
     setStopRequested(true)
@@ -2231,17 +2233,30 @@ export function ChatPanel() {
       setActiveTask(null)
       return
     }
-    setActiveTask((current) => current ? { ...current, status: 'cancelling', currentStage: 'cancelling' } : current)
+    // ENG-1018 — the wait goes with the Stop: a question card left up until the cancel returns
+    // invites an answer to a request that is ending.
+    setActiveTask((current) => current
+      ? { ...current, status: 'cancelling', currentStage: 'cancelling', statusReason: null, pendingQuestions: null }
+      : current)
     await fetch(`/api/agent/${workspace.id}/tasks/${taskId}/cancel`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
     }).catch(() => null)
+    // ENG-1018 — the cancel route writes "You stopped this request…" into the conversation. Pull
+    // it in now for a PARKED request (question, approval, slot queue), which otherwise just vanished
+    // until the next reload. Not for a live stream: the refetch hands the turn to the database and
+    // would drop the "stopped before it finished" step the operator is looking at (ENG-495). Keyed
+    // on the conversation, not the stream scope: an active-task reload can move the scope while the
+    // cancel is in flight, and the line belongs to this conversation either way.
+    if (stoppedWhileParked && stopConversation && conversationIdRef.current === stopConversation) {
+      void refreshPersistedMessages()
+    }
     if (streamScopeRef.current !== stopScope) return
     // ENG-495 — 202 `cancelling` is the normal ack. Waiting for `cancelled` left Stopping
     // on screen while the header already read Online.
     setActiveTask(null)
-  }, [activeTask?.taskId, chat, setPendingGeneration, workspace.id])
+  }, [activeTask?.status, activeTask?.taskId, chat, refreshPersistedMessages, setPendingGeneration, workspace.id])
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     // ENG-439 U16 (R25) — Enter SENDS on a desktop and inserts a NEWLINE on a phone.
@@ -2567,6 +2582,24 @@ export function ChatPanel() {
                   )
                 }}
               />
+              {/* ENG-1018 — the composer's square becomes Send while a question is waiting (typing
+                  is how a free-text answer is given), which left no way to stop the request at
+                  all. Under the card and on the left, away from Send: picking the last option
+                  turns Send into Stop under the cursor, and this must not sit there too. */}
+              {stopChrome.showStopControl && questionAwaitingAnswer && !answeringQuestions ? (
+                <div className="mt-1.5 flex justify-start">
+                  <button
+                    type="button"
+                    onClick={() => void handleStop()}
+                    className="cq-tap-target inline-flex items-center gap-1.5 text-[11.5px]
+                      text-muted-foreground underline decoration-border underline-offset-[3px]
+                      transition-colors hover:text-destructive hover:decoration-destructive"
+                  >
+                    <Square className="h-3 w-3" aria-hidden />
+                    Stop this request
+                  </button>
+                </div>
+              ) : null}
             </div>
           ) : (
             <DelayedTaskInputCard

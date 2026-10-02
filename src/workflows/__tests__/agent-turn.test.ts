@@ -154,6 +154,7 @@ function runtime(overrides: Partial<ProductionAgentRuntime> = {}): ProductionAge
     acquireComputeSlot: vi.fn(async () => true),
     releaseComputeSlot: vi.fn(async () => true),
     markWaitingForSlot: vi.fn(async () => true),
+    settleCancellation: vi.fn(async () => ({ status: 'cancelled', refundedCredits: 0 })),
     executeLocalTool: vi.fn(async () => ({ success: true, data: {} })),
     sendEffectCommand: vi.fn(async () => ({
       version: 1 as const,
@@ -286,6 +287,7 @@ describe('production agent turn', () => {
       [production.acquireComputeSlot, 'acquireComputeSlotFromStep'],
       [production.releaseComputeSlot, 'releaseComputeSlotFromStep'],
       [production.markWaitingForSlot, 'markWaitingForSlotFromStep'],
+      [production.settleCancellation, 'settleTaskCancellationFromStep'],
       // ENG-892 — the local tool step, then (for a rejection) the learning step after it.
       [production.executeLocalTool, 'executeLocalWorkflowToolThenLearn'],
       [production.sendEffectCommand, 'sendWorkflowEffectCommandFromStep'],
@@ -2673,5 +2675,162 @@ describe('ENG-1001 waiting in line for a compute slot', () => {
     expect(deps.markTaskTerminal).not.toHaveBeenCalledWith(expect.objectContaining({
       errorCode: 'workspace_capacity_timeout',
     }))
+  })
+})
+
+/**
+ * ENG-1018 — Stop on a turn parked on a question or in the slot queue used to 400 in the database.
+ * With that fixed, Stop cancels the workflow run and none of this runs again. These pin the case
+ * where the cancel did NOT reach the run: the task is already `cancelling`, the next slot acquire is
+ * refused, and that refusal must end the turn as a Stop — settled, never marked `failed`, and with
+ * no model call after it.
+ */
+describe('ENG-1018 a Stop that reaches a parked turn', () => {
+  const refused = () => new Error('acquire compute slot: task cannot acquire compute from status cancelling')
+
+  function stoppedAfterFirstLoad() {
+    return vi.fn()
+      .mockResolvedValueOnce({
+        id: taskId,
+        triggerType: 'chat',
+        workspaceId,
+        actorUserId,
+        conversationId,
+        input: { message: 'Write the story' },
+        status: 'dispatching',
+      })
+      .mockResolvedValue({
+        id: taskId,
+        triggerType: 'chat',
+        workspaceId,
+        actorUserId,
+        conversationId,
+        input: { message: 'Write the story' },
+        status: 'cancelling',
+      })
+  }
+
+  beforeEach(async () => {
+    const { sleep } = await import('workflow')
+    vi.mocked(sleep).mockClear()
+  })
+
+  it('a turn stopped while waiting for a free slot ends as a Stop and never runs the model', async () => {
+    const deps = runtime({
+      loadTask: stoppedAfterFirstLoad(),
+      acquireComputeSlot: vi.fn()
+        .mockResolvedValueOnce(false)
+        .mockRejectedValue(refused()),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toEqual({
+      status: 'stopped',
+      taskId,
+    })
+    expect(deps.runAgentStream).not.toHaveBeenCalled()
+    expect(deps.settleCancellation).toHaveBeenCalledWith(taskId)
+    expect(deps.markTaskTerminal).not.toHaveBeenCalled()
+    // Never took a slot, so there is none to hand back.
+    expect(deps.releaseComputeSlot).not.toHaveBeenCalled()
+    // Stopped on the first retry: it does not keep sleeping in a line it has left.
+    const { sleep } = await import('workflow')
+    expect(sleep).toHaveBeenCalledTimes(1)
+  })
+
+  it('a turn stopped on a question card ends as a Stop, and the model gets no further step', async () => {
+    let toolResult: unknown
+    let stopAfter: boolean | undefined
+    const deps = runtime({
+      loadTask: stoppedAfterFirstLoad(),
+      // Starts the turn, then is refused on the way back from the question.
+      acquireComputeSlot: vi.fn()
+        .mockResolvedValueOnce(true)
+        .mockRejectedValue(refused()),
+      runAgentStream: vi.fn(async (input) => {
+        try {
+          toolResult = await input.askOperator?.({
+            toolCallId: 'ask-1',
+            questions: [{ question: 'Which angle?', options: ['Cost', 'Route'] }],
+          })
+        } catch (error) {
+          // The real stream turns a tool throw into a tool result the model reads.
+          toolResult = (error as Error).message
+        }
+        stopAfter = input.stopTurn?.()
+        return {
+          messages: [{ role: 'user' as const, content: 'Write the story' }],
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toEqual({
+      status: 'stopped',
+      taskId,
+    })
+    expect(String(toolResult)).toMatch(/stopped/i)
+    expect(stopAfter).toBe(true)
+    expect(deps.settleCancellation).toHaveBeenCalledWith(taskId)
+    expect(deps.markTaskTerminal).not.toHaveBeenCalled()
+  })
+
+  it('a Stop that surfaces as any other error is settled, not marked failed', async () => {
+    const deps = runtime({
+      loadTask: stoppedAfterFirstLoad(),
+      runAgentStream: vi.fn(async () => {
+        throw new Error('Agent task is cancelling')
+      }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toEqual({
+      status: 'stopped',
+      taskId,
+    })
+    expect(deps.markTaskTerminal).not.toHaveBeenCalled()
+    expect(deps.releaseComputeSlot).toHaveBeenCalledWith(taskId, `workflow-agent:${taskId}`)
+    expect(deps.settleCancellation).toHaveBeenCalledWith(taskId)
+  })
+
+  it('a stop on a submitted long step is settled through the ledger, never marked failed', async () => {
+    const deps = runtime({
+      loadTask: stoppedAfterFirstLoad(),
+      acquireComputeSlot: vi.fn()
+        .mockResolvedValueOnce(true)
+        .mockRejectedValue(refused()),
+      // The settlement keeps a task with a submitted effect in `cancelling`.
+      settleCancellation: vi.fn(async () => ({ status: 'cancelling', pendingEffectIds: ['effect-1'] })),
+      runAgentStream: vi.fn(async (input) => {
+        await input.waitForSubmittedEffect?.({
+          effectId: 'effect-1',
+          taskId,
+          toolCallId: 'model-call-123',
+          toolName: 'render_video',
+          operationKey: 'submit_render',
+          attempt: 1,
+        }).catch(() => undefined)
+        return {
+          messages: [{ role: 'user' as const, content: 'Write the story' }],
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'stopped',
+    })
+    expect(deps.settleCancellation).toHaveBeenCalledWith(taskId)
+    expect(deps.markTaskTerminal).not.toHaveBeenCalled()
+  })
+
+  it('a real failure on a task nobody stopped is still marked failed', async () => {
+    const deps = runtime({
+      runAgentStream: vi.fn(async () => {
+        throw new Error('model exploded')
+      }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).rejects.toThrow('model exploded')
+    expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed' }))
+    expect(deps.settleCancellation).not.toHaveBeenCalled()
   })
 })

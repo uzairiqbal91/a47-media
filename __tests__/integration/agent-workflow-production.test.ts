@@ -819,6 +819,76 @@ describe('production WorkflowAgent task foundation', () => {
     })
   })
 
+  // ENG-1018 — `agent_tasks_wait_reason_check` allows a reason only while `waiting`, and Stop on a
+  // waiting task left the reason on a `cancelling` row, so the cancel was refused (staging and
+  // production, 2 Oct). One case per reason: a question card, an approval, and the ENG-1001 slot
+  // queue / a long step (`external_job`).
+  it.each(['user_input', 'approval', 'external_job'] as const)(
+    'stops a task waiting on %s, clearing the wait reason the check forbids outside waiting',
+    async (reason) => {
+      const fixture = await seedRunningTaskWithSlot()
+      await serviceConnection(async (db) => {
+        await db.query(
+          `SELECT public.begin_agent_wait($1, 'running', $2, 'parked')`,
+          [fixture.taskId, reason],
+        )
+        const { rows } = await db.query<{ request_agent_cancellation: boolean }>(
+          `SELECT public.request_agent_cancellation($1, $2, 'operator pressed Stop')`,
+          [fixture.taskId, fixture.actor],
+        )
+        expect(rows[0].request_agent_cancellation).toBe(true)
+      })
+
+      await asAdmin(async (db) => {
+        const { rows } = await db.query<{
+          status: string
+          status_reason: string | null
+          current_stage: string
+          slots: string
+        }>(
+          `SELECT t.status, t.status_reason, t.current_stage,
+                  (SELECT count(*) FROM agent_workspace_compute_slots s WHERE s.task_id = t.id)::text AS slots
+             FROM agent_tasks t WHERE t.id = $1`,
+          [fixture.taskId],
+        )
+        expect(rows[0]).toEqual({
+          status: 'cancelling',
+          status_reason: null,
+          current_stage: 'cancelling',
+          slots: '0',
+        })
+      })
+
+      // And the stop can be settled: no effects, so it ends `cancelled`, and a second Stop is a no-op.
+      await serviceConnection(async (db) => {
+        const settled = await db.query<{ settle_agent_task_cancellation: { status: string } }>(
+          `SELECT public.settle_agent_task_cancellation($1)`,
+          [fixture.taskId],
+        )
+        expect(settled.rows[0].settle_agent_task_cancellation.status).toBe('cancelled')
+      })
+    },
+  )
+
+  it('a task being stopped can never take a compute slot again', async () => {
+    const fixture = await seedRunningTaskWithSlot()
+    await serviceConnection(async (db) => {
+      await db.query(
+        `SELECT public.begin_agent_wait($1, 'running', 'external_job', 'waiting_for_slot')`,
+        [fixture.taskId],
+      )
+      await db.query(
+        `SELECT public.request_agent_cancellation($1, $2, NULL)`,
+        [fixture.taskId, fixture.actor],
+      )
+      const refused = await db.query(
+        `SELECT public.acquire_agent_compute_slot($1, $2, 120)`,
+        [fixture.taskId, fixture.claimOwner],
+      ).then(() => null).catch((caught: unknown) => caught)
+      expect(pgErrorCode(refused)).toBe('23514')
+    })
+  })
+
   it('lets staff read colleague work and archived history while denying unrelated users', async () => {
     const fixture = await asAdmin(async (db) => {
       const owner = await seedUser(db, { isStaff: true })
