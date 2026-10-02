@@ -128,6 +128,8 @@ function fakeClient(options: {
   primaryBeats?: unknown
   publisherTimezone?: string | null
   instagram?: { connected: boolean; platform_username?: string | null } | null
+  /** ENG-1008 — rows `watched_account_checks` answers with. */
+  watchedChecks?: Record<string, unknown>[]
 } = {}) {
   const updates: { table: string; payload: Record<string, unknown> }[] = []
   // ENG-560 — the history is an INSERT, and the helper recorded only updates, so a marker row that
@@ -139,6 +141,11 @@ function fakeClient(options: {
     const self = () => chain
     chain.select = self
     chain.eq = self
+    chain.order = self
+    chain.limit = async () =>
+      table === 'watched_account_checks'
+        ? { data: options.watchedChecks ?? [], error: null }
+        : { data: [], error: null }
     chain.update = (payload: Record<string, unknown>) => {
       updates.push({ table, payload })
       return chain
@@ -662,6 +669,18 @@ describe('saveRoutineSetup — the brand-book mirror', () => {
 })
 
 describe('loadRoutineSetupContext', () => {
+  it('carries the stored account checks to the screen, however old (ENG-1008)', async () => {
+    const { client } = fakeClient({
+      watchedChecks: [
+        { platform: 'instagram', handle: '@lovindubai', status: 'readable', checked_at: '2026-09-23T05:06:29.445+00:00' },
+      ],
+    })
+    const context = await loadRoutineSetupContext(client, WS)
+    expect(context.watchedAccountChecks).toEqual([
+      { platform: 'instagram', handle: '@lovindubai', status: 'readable', checkedAt: '2026-09-23T05:06:29.445+00:00' },
+    ])
+  })
+
   it('matches a suggestion to the row this workspace already has, by SLUG not by URL', async () => {
     // `workspace_feed_sources.feed_url` holds the FINAL url after redirects, which is not always
     // what was submitted. Matching on the submitted URL would show an unticked suggestion for a

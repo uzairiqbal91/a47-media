@@ -94,6 +94,7 @@ import {
   type RoutineChangeEntry,
 } from './routine-history'
 import { getRoutineForWorkspace, upsertRoutine } from './routine-store'
+import { listStoredWatchedAccountChecks, type StoredWatchedAccountCheck } from './watched-account-check-service'
 import { inferBrandAudience, resolveBrandAudience, type BrandAudience } from './brand-audience'
 import { publicationsFromTier1Note } from './tier1-publications'
 import { offLimitsSchema, ROUTINE_DEFAULTS, type OffLimits, type RoutinePatch } from './types'
@@ -173,6 +174,13 @@ export interface RoutineSetupContext {
    * for, and a history panel must not be able to take the screen down with it.
    */
   history: RoutineChangeEntry[]
+  /**
+   * ENG-1008 — what the account check last said about each handle this workspace has checked,
+   * newest first. The watch list's "Checked" badge reads this; before it, the badge lived only in
+   * the browser for the sitting it was earned in, so every saved account showed "Not checked" on
+   * the next visit. Empty (never absent) when the read fails.
+   */
+  watchedAccountChecks: StoredWatchedAccountCheck[]
 }
 
 /**
@@ -208,9 +216,10 @@ export async function loadRoutineSetupContext(
   // it does not depend on the Instagram read, and running them in series added two serial hops to
   // every settings load, including the reload `addFeed` performs while the client is on step 2 with
   // no history on screen.
-  const [instagram, history] = await Promise.all([
+  const [instagram, history, watchedAccountChecks] = await Promise.all([
     readInstagramConnection(client, workspaceId),
     routine ? listRoutineChanges(client, routine.id) : Promise.resolve([]),
+    listStoredWatchedAccountChecks(client, workspaceId),
   ])
   const suggestionSlugs = new Map<string, WorkspaceFeedSource>()
   for (const feed of feeds) suggestionSlugs.set(feed.source_slug, feed)
@@ -272,6 +281,7 @@ export async function loadRoutineSetupContext(
     instagramUsername: instagram.username,
     suggestedTimezone: workspace.publisherTimezone ?? ROUTINE_DEFAULTS.timezone,
     history,
+    watchedAccountChecks,
   }
 }
 

@@ -29,6 +29,7 @@ import { useMemo, useState } from 'react'
 import { Check, Info, Loader2, Plus, X } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
+import { WatchedAccountCheckBadge } from '@/components/editorial/WatchedAccountCheckBadge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
@@ -1040,6 +1041,7 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
         status?: string
         message?: string
         can_add?: boolean
+        checked_at?: string
         error?: string
       }
       if (!res.ok) {
@@ -1067,7 +1069,9 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
             // `not_configured` — no vendor token in this environment, so nothing ran — and badging
             // that row "Checked" would be the screen asserting a check that never happened, which
             // is the exact false confidence this unit exists to remove.
-            checkedAt: payload.status === 'readable' ? new Date().toISOString() : null,
+            lastCheck: payload.status === 'readable'
+              ? { status: 'readable', checkedAt: payload.checked_at ?? new Date().toISOString() }
+              : null,
           },
         ],
       })
@@ -1123,21 +1127,9 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
                     {(account.platform ?? 'instagram') === 'tiktok' ? 'TikTok' : 'Instagram'}
                   </span>
                 </span>
-                {account.checkedAt ? (
-                  <Badge variant="secondary" className="shrink-0 gap-1 text-[11px]">
-                    <Check className="h-3 w-3" aria-hidden="true" />
-                    Checked
-                  </Badge>
-                ) : (
-                  // A statement of fact in muted grey, deliberately NOT a warning. An account
-                  // added before this check existed is not suspect — it is simply unverified, and
-                  // badging it as a problem would tell every existing client that a release which
-                  // changed nothing about their list had broken it.
-                  //
-                  // "Not checked" rather than "Added earlier": this also covers a row added just
-                  // now in an environment with no vendor token, where "earlier" would be false.
-                  <span className="shrink-0 text-[11px] text-muted-foreground">Not checked</span>
-                )}
+                {/* ENG-1008 — read from the stored check, so a saved account keeps its tick on
+                    the next visit. It used to live only in this sitting's memory. */}
+                <WatchedAccountCheckBadge lastCheck={account.lastCheck} />
                 <Button
                   type="button"
                   variant="ghost"

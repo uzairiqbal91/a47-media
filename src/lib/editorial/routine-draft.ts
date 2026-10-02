@@ -41,9 +41,10 @@ import {
   type OffLimits,
   type WatchedAccountPlatform,
 } from './types'
-import { readStoredFootageAccounts } from './footage-accounts'
+import { normalizeFootageHandle, readStoredFootageAccounts } from './footage-accounts'
 import { normalizeOffLimitsExtra } from './off-limits'
 import { displayTime, type RoutineReviewInput } from './routine-review'
+import type { WatchedAccountCheckStatus } from './watched-account-check-copy'
 /**
  * ⚠ `import type`, and it must stay that way. `routine-setup.ts` is NODE-ONLY — it reaches
  * `safeFetch` (`node:dns`, `undici`) through `addWorkspaceFeed` and the markdown renderers through
@@ -69,17 +70,19 @@ export interface ClearedFootageDraft {
   /** ENG-557 — we may cut their video into a reel. THIS is what `permissionNote` records. */
   clipsAllowed: boolean
   /**
-   * ENG-597 — when this handle checked out readable, in THIS sitting.
+   * ENG-597 / ENG-1008 — what the account check last said about this handle, and when.
    *
-   * Draft-only and deliberately not sent to the server: the durable record is
-   * `watched_account_checks`, written by the check endpoint from the actor it verified. A
-   * `checkedAt` the browser sent back in the save would be a claim the client makes about itself,
-   * which is the same thing `added_by` has never been read from a request body for.
+   * Never sent to the server: the durable record is `watched_account_checks`, written by the check
+   * endpoint from the actor it verified. A result the browser sent back in the save would be a claim
+   * the client makes about itself, the same reason `added_by` has never been read from a request.
    *
-   * Optional, so an entry loaded from a routine that predates U3 is simply UNSET rather than
-   * asserted to have passed a check that never ran.
+   * Filled from that table on every load ({@link withStoredChecks}), and stamped by the Add button
+   * in the sitting it runs. ENG-1008: it used to be stamped ONLY by the Add button, so every saved
+   * account opened as "Not checked" on the next visit — and a client reasonably read that as "these
+   * accounts are not being read". Null when no check was ever recorded (an account added before the
+   * check existed, or in an environment with no vendor token).
    */
-  checkedAt?: string | null
+  lastCheck?: { status: WatchedAccountCheckStatus; checkedAt: string } | null
 }
 
 export interface RoutineDraft {
@@ -257,6 +260,33 @@ function defaultSuggestionUrls(suggestions: readonly RoutineFeedSuggestionState[
 }
 
 /**
+ * ENG-1008 — lay the stored check results over a watch list.
+ *
+ * Matched on (platform, normalised handle), the table's primary key, so there is at most one row
+ * per account. An account with no row is left as it is.
+ *
+ * Applied on load AND to a restored browser draft: the restore never trusts a check result from
+ * browser storage (it must not, see `lastCheck`), so a draft restored without this would show every
+ * account unchecked again, which is the bug this exists to fix arriving by the other door.
+ */
+export function withStoredChecks(
+  footage: ClearedFootageDraft[],
+  checks: RoutineSetupContext['watchedAccountChecks'] | undefined,
+): ClearedFootageDraft[] {
+  if (!checks || checks.length === 0) return footage
+  const stored = new Map(
+    checks.map((check) => [
+      `${check.platform}:${normalizeFootageHandle(check.handle)}`,
+      { status: check.status, checkedAt: check.checkedAt },
+    ]),
+  )
+  return footage.map((account) => {
+    const found = stored.get(`${account.platform ?? 'instagram'}:${normalizeFootageHandle(account.handle)}`)
+    return found ? { ...account, lastCheck: found } : account
+  })
+}
+
+/**
  * The wizard's opening state.
  *
  * With a saved routine this is the EDIT path and every answer comes from the row — including
@@ -316,7 +346,7 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
       : ROUTINE_DEFAULTS.format_preferences.prefer_clip_reel,
     maxPieces: routine.max_pieces,
     weekendMaxPieces: routine.weekend_max_pieces,
-    clearedFootage: footage.map((account) => ({
+    clearedFootage: withStoredChecks(footage.map((account) => ({
       handle: account.handle,
       // ENG-598 — carried out of storage and back in on save. Dropping it here would send every
       // stored TikTok account back to the server as Instagram the next time anyone opened setup
@@ -327,7 +357,7 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
       // this list meant when that entry was written.
       readForIdeas: account.read_for_ideas !== false,
       clipsAllowed: account.clips_allowed !== false,
-    })),
+    })), context.watchedAccountChecks),
     timezone: routine.timezone,
     morningTime: displayTime(routine.morning_time),
     deadlineTime: displayTime(routine.deadline_time),
@@ -659,6 +689,7 @@ export function restoreRoutineDraft(
     ...kept,
     suggestionFeedUrls: (kept.suggestionFeedUrls ?? baseline.suggestionFeedUrls).filter((url) => offered.has(url)),
     customFeedIds: (kept.customFeedIds ?? baseline.customFeedIds).filter((id) => owned.has(id)),
+    clearedFootage: withStoredChecks(kept.clearedFootage ?? baseline.clearedFootage, context.watchedAccountChecks),
   }
 }
 
