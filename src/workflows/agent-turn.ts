@@ -64,6 +64,7 @@ import {
   type AgentHistoryRow,
 } from '@/lib/agent/durable/workflow-messages'
 import { stripHeadlessOperatorBlock } from '@/lib/automation/client-visible-instruction'
+import { asksForQuestionsFirst } from '@/lib/agent/questions-first'
 import { callOpenRouter } from '@/lib/ai'
 import { createOpenRouterWorkflowModel } from '@/lib/ai/openrouter-workflow-model'
 import { createServiceClient } from '@/lib/supabase/service'
@@ -467,6 +468,99 @@ export function observeSoleCompletions<T extends Record<string, { execute: (...a
   }
 }
 
+/**
+ * ENG-1004 — the tools a turn may run before it has asked the questions the operator asked for:
+ * looking at material, and the control tools. An ALLOW list on purpose: every other tool makes or
+ * changes a piece (generate_full_pipeline, generate_video, edits, renders, review, publish), and a
+ * tool added later is held by default rather than slipping past a list of names it was never added to.
+ */
+export const TOOLS_ALLOWED_BEFORE_THE_ASK: ReadonlySet<string> = new Set([
+  'ask_operator',
+  'complete_task',
+  'remember_desk_habit',
+  'research_topic',
+  'scan_trending',
+  'read_social_account',
+  'search_articles',
+  'read_image_url',
+  'read_social_post',
+  'read_attachment',
+  'watch_video',
+  'get_workspace_status',
+  'get_writer_inputs',
+  'list_content_feed',
+  'get_video_assembly',
+  'get_carousel_layer_decompositions',
+])
+
+export const QUESTIONS_FIRST_HOLD =
+  'The operator asked you to ask them questions BEFORE making anything, and you have not asked yet. '
+  + 'Nothing was made. Call ask_operator now with your questions (put them there, not in your reply), '
+  + 'then make the piece from their answers.'
+
+export const QUESTIONS_FIRST_COMPLETION_HOLD =
+  'Not complete: the operator asked you to ask them questions first, and questions written in your '
+  + 'reply end the turn without waiting for them. Call ask_operator now with those questions; do not '
+  + 'write them out again. After they answer, make what they asked for.'
+
+/**
+ * ENG-1004 — when the operator's message asks to be asked first, hold every piece-making tool until
+ * `ask_operator` has come back. The system prompt says so too, but on production its "when the
+ * request is clear enough to act on, act" won (piece 3799dd8d), so this is the guard that holds.
+ *
+ * A refusal is a RETURNED tool result, never a throw: a throw inside a tool becomes prose the model
+ * may ignore, and this runs in the workflow context (like `observeSoleCompletions`), so the refusal
+ * the model reads is exactly this string and a replay rebuilds the same `asked` state.
+ *
+ * `complete_task` is held ONCE. A step that writes questions in prose and calls `complete_task` ends
+ * the turn (ENG-924's `stepRepliedAndCompleted`) without waiting for the answers; a refused call is
+ * never recorded as a sole completion, so the model reads the refusal and asks through the tool. Once
+ * only, so a model that will not ask can still finish its turn instead of looping to the step limit.
+ *
+ * Not covered: a step that writes questions as prose and calls no tool at all ends the turn the
+ * usual way. The operator is still asked before anything is made; they answer in a new turn.
+ */
+export function holdPieceToolsUntilAsked<T extends Record<string, { execute: (...args: any[]) => Promise<unknown> }>>(
+  tools: T,
+  armed: boolean,
+): T {
+  if (!armed || !tools.ask_operator) return tools
+  let asked = false
+  let completionHeld = false
+  return Object.fromEntries(Object.entries(tools).map(([name, tool]) => {
+    if (name === 'ask_operator') {
+      return [name, {
+        ...tool,
+        execute: async (...args: any[]) => {
+          const result = await tool.execute(...args)
+          // Any answer, even a skip, is the operator having been asked. A throw is not.
+          asked = true
+          return result
+        },
+      }]
+    }
+    if (name === 'complete_task') {
+      return [name, {
+        ...tool,
+        execute: async (...args: any[]) => {
+          if (asked || completionHeld) return await tool.execute(...args)
+          completionHeld = true
+          return { success: false, error: QUESTIONS_FIRST_COMPLETION_HOLD }
+        },
+      }]
+    }
+    if (TOOLS_ALLOWED_BEFORE_THE_ASK.has(name)) return [name, tool]
+    return [name, {
+      ...tool,
+      execute: async (...args: any[]) => {
+        if (asked) return await tool.execute(...args)
+        console.info('[agent-turn] questions-first hold refused a tool', { toolName: name })
+        return { success: false, error: QUESTIONS_FIRST_HOLD }
+      },
+    }]
+  })) as T
+}
+
 function isGenerationTool(name: string | undefined): name is GenerationToolName {
   return (GENERATION_TOOL_NAMES as readonly string[]).includes(name ?? '')
 }
@@ -797,6 +891,9 @@ async function runWorkflowAgentStream(
       )
     : []
   const soleCompletionCallIds = new Set<string>()
+  // ENG-1004 — only a chat turn has someone to ask; `holdPieceToolsUntilAsked` also stands down
+  // when `ask_operator` is not offered, so an armed turn can never be held with no way out.
+  const questionsFirst = loaded.task.triggerType === 'chat' && asksForQuestionsFirst(loaded.userInstruction)
   const agent = new WorkflowAgent({
     id: 'a47-agent-turn',
     model: createOpenRouterWorkflowModel(turnModel.modelId, {
@@ -811,7 +908,7 @@ async function runWorkflowAgentStream(
       ...(turnModel.reasoning ? { reasoning: turnModel.reasoning } : {}),
     }),
     instructions: loaded.systemPrompt,
-    tools: (preview ? createPreviewWorkflowToolAdapters(loaded.task) : observeToolResults(observeSoleCompletions(createWorkflowToolAdapters({
+    tools: (preview ? createPreviewWorkflowToolAdapters(loaded.task) : observeToolResults(holdPieceToolsUntilAsked(observeSoleCompletions(createWorkflowToolAdapters({
       task: {
         id: loaded.task.id,
         workspaceId: loaded.task.workspaceId,
@@ -827,7 +924,7 @@ async function runWorkflowAgentStream(
       waitForSubmittedEffect: loaded.waitForSubmittedEffect,
       requestApproval: loaded.requestApproval,
       askOperator: loaded.askOperator,
-    }), soleCompletionCallIds), loaded.finishLine)) as any,
+    }), soleCompletionCallIds), questionsFirst), loaded.finishLine)) as any,
     stopWhen: preview
       ? ({ steps }) => previewStepBudget(steps).stop
       : [

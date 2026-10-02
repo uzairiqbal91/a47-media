@@ -41,11 +41,16 @@ import {
   runProductionAgent,
   observeSoleCompletions,
   stepRepliedAndCompleted,
+  holdPieceToolsUntilAsked,
+  QUESTIONS_FIRST_COMPLETION_HOLD,
+  QUESTIONS_FIRST_HOLD,
+  TOOLS_ALLOWED_BEFORE_THE_ASK,
   type WorkflowAgentStep,
   type ProductionAgentRuntime,
 } from '../agent-turn'
 import { createWorkflowToolAdapters } from '../agent-tool-adapters'
-import { agentMessageMetadataSchema } from '@/lib/agent/durable/message-store'
+import { agentMessageMetadataSchema, GENERATION_TOOL_NAMES } from '@/lib/agent/durable/message-store'
+import { AGENT_TOOL_REGISTRY } from '@/lib/agent/tool-registry'
 import { agentTaskEventMetadataSchema } from '@/lib/agent/durable/task-event-store'
 import { classifyArticleShape } from '@/lib/content/article-shape'
 import { HEADLESS_DIRECTIVE } from '@/lib/automation/agent-runner'
@@ -2120,6 +2125,123 @@ describe('ENG-924 the answer is said once', () => {
       ids,
     )).toBe(true)
     expect(execute).toHaveBeenCalledTimes(2)
+  })
+})
+
+/**
+ * ENG-1004 — "Before you begin, ask me as many clarifying questions as you need" was skipped on
+ * production (piece 3799dd8d): the agent made the deck, then apologised. When the operator asks to be
+ * asked first, every piece-making tool is held until ask_operator has come back.
+ */
+describe('ENG-1004 questions first', () => {
+  function toolSet() {
+    const calls: string[] = []
+    const tool = (name: string) => ({
+      execute: vi.fn(async (..._args: unknown[]) => {
+        calls.push(name)
+        return { success: true, data: { tool: name } }
+      }),
+    })
+    return {
+      calls,
+      tools: {
+        research_topic: tool('research_topic'),
+        generate_full_pipeline: tool('generate_full_pipeline'),
+        generate_video: tool('generate_video'),
+        edit_carousel_image: tool('edit_carousel_image'),
+        ask_operator: tool('ask_operator'),
+        complete_task: tool('complete_task'),
+      },
+    }
+  }
+
+  it('changes nothing when the operator did not ask, or when ask_operator is not offered', () => {
+    const { tools } = toolSet()
+    expect(holdPieceToolsUntilAsked(tools, false)).toBe(tools)
+    const { ask_operator: _ask, ...withoutAsk } = tools
+    expect(holdPieceToolsUntilAsked(withoutAsk, true)).toBe(withoutAsk)
+  })
+
+  it('refuses every piece-making tool until the operator has been asked, then lets it run', async () => {
+    const { tools, calls } = toolSet()
+    const held = holdPieceToolsUntilAsked(tools, true)
+
+    await expect(held.generate_full_pipeline.execute({ modality: 'carousel' }, { toolCallId: 'gen-1' }))
+      .resolves.toEqual({ success: false, error: QUESTIONS_FIRST_HOLD })
+    await expect(held.generate_video.execute({}, { toolCallId: 'vid-1' }))
+      .resolves.toEqual({ success: false, error: QUESTIONS_FIRST_HOLD })
+    await expect(held.edit_carousel_image.execute({}, { toolCallId: 'edit-1' }))
+      .resolves.toEqual({ success: false, error: QUESTIONS_FIRST_HOLD })
+    // Looking at material is not making anything.
+    await held.research_topic.execute({ topic: 'metro' }, { toolCallId: 'r-1' })
+    expect(calls).toEqual(['research_topic'])
+
+    await held.ask_operator.execute({ questions: [] }, { toolCallId: 'ask-1' })
+    await held.generate_full_pipeline.execute({ modality: 'carousel' }, { toolCallId: 'gen-2' })
+    expect(calls).toEqual(['research_topic', 'ask_operator', 'generate_full_pipeline'])
+  })
+
+  it('does not count an ask that threw as asked', async () => {
+    const { tools, calls } = toolSet()
+    tools.ask_operator.execute.mockRejectedValueOnce(new Error('questions are not configured'))
+    const held = holdPieceToolsUntilAsked(tools, true)
+    await expect(held.ask_operator.execute({}, { toolCallId: 'ask-1' })).rejects.toThrow()
+    await expect(held.generate_full_pipeline.execute({}, { toolCallId: 'gen-1' }))
+      .resolves.toEqual({ success: false, error: QUESTIONS_FIRST_HOLD })
+    expect(calls).toEqual([])
+  })
+
+  it('holds a prose-question complete_task once, so ENG-924 does not end the turn before the ask', async () => {
+    const { tools, calls } = toolSet()
+    const ids = new Set<string>()
+    const held = holdPieceToolsUntilAsked(observeSoleCompletions(tools, ids), true)
+    const completeCall = (id: string) => ({ type: 'tool-call', toolCallId: id, toolName: 'complete_task' })
+    const reply = 'Before I start: who is the audience, and what tone do you want?'
+    const options = (id: string) => ({
+      toolCallId: id,
+      messages: [{ role: 'assistant', content: [{ type: 'text', text: reply }, completeCall(id)] }],
+    })
+
+    await expect(held.complete_task.execute({ summary: 'asked' }, options('c-1')))
+      .resolves.toEqual({ success: false, error: QUESTIONS_FIRST_COMPLETION_HOLD })
+    // The refused call never reached observeSoleCompletions, so the step is not the turn's end.
+    expect(stepRepliedAndCompleted(
+      step({ text: reply, finishReason: 'tool-calls', toolCalls: [completeCall('c-1')] as never }),
+      ids,
+    )).toBe(false)
+
+    // Once only: a model that will not ask can still finish its turn.
+    await held.complete_task.execute({ summary: 'asked' }, options('c-2'))
+    expect(calls).toEqual(['complete_task'])
+    expect(ids.has('c-2')).toBe(true)
+  })
+
+  it('lets complete_task through at once after the ask', async () => {
+    const { tools, calls } = toolSet()
+    const held = holdPieceToolsUntilAsked(tools, true)
+    await held.ask_operator.execute({ questions: [] }, { toolCallId: 'ask-1' })
+    await held.complete_task.execute({ summary: 'done' }, { toolCallId: 'c-1' })
+    expect(calls).toEqual(['ask_operator', 'complete_task'])
+  })
+
+  it('holds every registered tool outside the look-only allow list, including every generation tool', () => {
+    const registered = new Set(AGENT_TOOL_REGISTRY.map((tool) => tool.name as string))
+    // A stale name in the allow list would be a hole nobody sees.
+    for (const name of TOOLS_ALLOWED_BEFORE_THE_ASK) expect(registered.has(name)).toBe(true)
+    for (const name of GENERATION_TOOL_NAMES) expect(TOOLS_ALLOWED_BEFORE_THE_ASK.has(name)).toBe(false)
+    for (const name of [
+      'generate_full_pipeline', 'generate_video', 'edit_carousel_image', 'resolve_no_photo_slides',
+      'decompose_carousel_image', 'render_video', 'resolve_partial_video', 'publish_content',
+      'review_content', 'reorder_video_scenes', 'reframe_as_opinion',
+    ]) {
+      expect(TOOLS_ALLOWED_BEFORE_THE_ASK.has(name)).toBe(false)
+    }
+    // Every allowed tool either only reads, or is a control tool, or looks at outside material.
+    for (const tool of AGENT_TOOL_REGISTRY) {
+      if (TOOLS_ALLOWED_BEFORE_THE_ASK.has(tool.name)) {
+        expect(['read', 'control', 'external_effect']).toContain(tool.executionClass)
+      }
+    }
   })
 })
 

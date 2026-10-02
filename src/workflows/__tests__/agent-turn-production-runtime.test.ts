@@ -140,6 +140,22 @@ describe('persisted preview runtime boundary', () => {
     expect(conditions.some((condition) => condition({ steps: [{ ...replied, text: '' }] }))).toBe(false)
     expect(conditions.every((condition) => typeof condition({ steps: [replied] }) === 'boolean')).toBe(true)
   })
+  it('ENG-1004 — a chat turn that asks for questions first holds the pipeline; one that does not, and a cron, do not', async () => {
+    const enabledTools = ['generate_full_pipeline', 'ask_operator', 'complete_task'] as never
+    const run = async (triggerType: string, userInstruction: string) => {
+      mocks.agent.mockClear()
+      await createProductionAgentRuntime().runAgentStream({ task: { ...previewTask, executionProfile: 'workspace', triggerType }, systemPrompt: 'Production', enabledTools, messages: [], inputMessageCount: 0, userInstruction })
+      const tools = mocks.agent.mock.calls[0][0].tools
+      return await tools.generate_full_pipeline.execute({ modality: 'carousel', format_description: 'carousel' }, { toolCallId: 'gen-1' })
+        .catch((error: unknown) => error)
+    }
+    const { QUESTIONS_FIRST_HOLD } = await import('../agent-turn')
+    const hold = { success: false, error: QUESTIONS_FIRST_HOLD }
+    expect(await run('chat', 'Ask me questions first, then make a carousel about the metro line.')).toEqual(hold)
+    // Unarmed: the call goes on to the real adapter (which fails here for want of a database).
+    expect(await run('chat', 'Make a carousel about the metro line.')).not.toEqual(hold)
+    expect(await run('automation', 'Ask me questions first, then make a carousel about the metro line.')).not.toEqual(hold)
+  })
   it('ENG-1001 — a slot timeout mid-turn ends the model loop at the next step boundary', async () => {
     let stop = false
     await createProductionAgentRuntime().runAgentStream({ task: { ...previewTask, executionProfile: 'workspace', triggerType: 'chat' }, systemPrompt: 'Production', enabledTools: [], messages: [], inputMessageCount: 0, userInstruction: 'Help', stopTurn: () => stop })

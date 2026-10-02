@@ -1082,6 +1082,11 @@ export function createAgentToolRegistry(
         + 'attachment the operator gave first, then ask only if something is still unclear AND the '
         + 'answer would materially change the piece. When the request is clear enough to act on, act '
         + 'instead of asking. At most one ask per piece of work. '
+        // ENG-1004 — "act instead of asking" beat the operator's own "ask me questions first" on
+        // production (piece 3799dd8d). Their ask is the exception, and the turn guard enforces it.
+        + 'EXCEPTION: when the operator asked you to ask them questions first ("ask me questions '
+        + 'first", "before you begin, ask me…", "interview me first"), call this before making '
+        + 'anything, however clear the request looks; never write those questions in your reply instead. '
         + 'Ask about choices only the operator can make — angle, length, audience, destination, '
         + 'which of two readings they meant. Never ask what you can look up, and never ask them '
         + 'to confirm something you already know. One question is better than three; ask for what '
