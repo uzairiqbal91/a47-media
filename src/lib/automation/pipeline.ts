@@ -2058,6 +2058,9 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
           ...(prepared.operatorFields?.length ? { operator_fields: prepared.operatorFields } : {}),
           // Review round 3, finding 7 — meaning reasons still standing: review notes, never a block.
           ...(prepared.meaningNotes?.length ? { meaning_notes: prepared.meaningNotes } : {}),
+          // ENG-988 — the cover was broader than its slides: narrowed (with the headline before), or
+          // kept with the `cover_overgeneralises` note.
+          ...(prepared.coverScope ? { cover_scope: prepared.coverScope } : {}),
           headline: {
             presence: prepared.contract.headline.presence,
             text_mode: prepared.contract.headline.textMode,

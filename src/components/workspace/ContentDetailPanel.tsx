@@ -3447,6 +3447,7 @@ const COPY_MEANING_NOTE_TEXT: Record<string, string> = {
   caveat_slide: 'This slide talks about what the sources do not say.',
   story_underfilled: 'This slide may say too little to stand on its own.',
   ending_without_takeaway: 'The story ends on a figure without saying what it means.',
+  cover_overgeneralises: 'The cover may say more than the story (for example, every flight when only one route is affected).',
 }
 
 export function copyPolicyNotes(policy: Record<string, unknown>): string[] {
@@ -3461,6 +3462,12 @@ export function copyPolicyNotes(policy: Record<string, unknown>): string[] {
   if (droppedFigures.length > 0) {
     const more = droppedFigures.length > 4 ? ` +${droppedFigures.length - 4} more` : ''
     notes.push(`Figures cut to fit the slide: ${droppedFigures.slice(0, 4).join(', ')}${more}.`)
+  }
+  // ENG-988 — the deck pass narrowed the cover to what its slides say; the reviewer sees what it named.
+  const coverScope = policy.cover_scope as { status?: unknown; gaps?: unknown } | undefined
+  if (coverScope?.status === 'narrowed' && Array.isArray(coverScope.gaps)) {
+    const gaps = coverScope.gaps.filter((gap): gap is string => typeof gap === 'string').slice(0, 3)
+    if (gaps.length > 0) notes.push(`The cover was narrowed to match the story (${gaps.join(', ')}).`)
   }
   if (policy.cover_set_smaller === true) notes.push('The cover headline was set in smaller type to keep it whole.')
   if (policy.operator_words_set_smaller === true) notes.push("The operator's own words were set in smaller type to keep them whole.")

@@ -163,6 +163,7 @@ import { readRoutedPhotoSpots } from '@/lib/content/carousel-photo-window-render
 import { resolveSourceImageUrls, type ResolvedSourceImage } from '@/lib/content/source-image'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import { normalizeSources } from '@/lib/content/sources'
+import { coverScopeAfterRender } from '@/lib/content/cover-scope'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 
 interface StoredSlide {
@@ -3735,6 +3736,33 @@ export async function renderHtmlCarouselForRun(
             target_lines: copySlots.body.targetLines,
             max_lines: copySlots.body.maxLines,
           },
+        }
+        // ENG-988 review, round 1 finding 4 — this render may have rewritten the cover again (a shorter
+        // headline, the shortener, the leading-words fallback) and dropped what the deck pass named. Its
+        // scope is re-read on the cover this render ships, so the piece never says "narrowed" over a
+        // broad cover, nor keeps a note a rewrite here made untrue.
+        const coverScope = index === 0
+          ? coverScopeAfterRender(
+            earlierPolicy.cover_scope,
+            slide.headline,
+            // Round 2, findings 2 and 4 — the slides and article the deck pass read: the writer's copy
+            // (`source_content`) and the grounding article.
+            (context.carouselCopy.slides ?? []).filter((_, other) => other !== index).map((other) => {
+              const copy = other.source_content ?? other.content ?? {}
+              return [copy.headline, copy.body, copy.secondary_body].filter((value): value is string => typeof value === 'string').join('\n')
+            }),
+            `${context.articleTitle}\n${context.articleGrounding ?? context.articleSummary}`,
+          )
+          : null
+        if (coverScope) {
+          const policy = storedSlide.copy_policy
+          const codes = Array.isArray(policy.reason_codes) ? policy.reason_codes as string[] : []
+          const notes = Array.isArray(policy.meaning_notes) ? policy.meaning_notes as string[] : []
+          policy.cover_scope = coverScope.record
+          policy.reason_codes = coverScope.broad ? [...new Set([...codes, 'cover_overgeneralises'])] : codes.filter((code) => code !== 'cover_overgeneralises')
+          const keptNotes = coverScope.broad ? [...new Set([...notes, 'cover_overgeneralises'])] : notes.filter((code) => code !== 'cover_overgeneralises')
+          if (keptNotes.length > 0) policy.meaning_notes = keptNotes
+          else delete policy.meaning_notes
         }
       }
 
