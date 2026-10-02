@@ -1986,7 +1986,20 @@ export function ChatPanel() {
       setJumpNote('That match is older than the messages loaded in this chat.')
       return
     }
-    element.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    // ENG-1002 fix-up — opening a chat arms stick-to-bottom, and the list keeps settling its height
+    // after this render; each settle snapped back to the bottom and cancelled a smooth jump before
+    // it moved. Disarm the follow first (scrolling back to the bottom re-arms it), then write the
+    // offset on the list itself, as `scrollChatToBottom` does (ENG-499).
+    shouldAutoScrollRef.current = false
+    const container = messagesContainerRef.current
+    if (container && container.scrollHeight > container.clientHeight + 1) {
+      const target = element.getBoundingClientRect()
+      const offset = target.top - container.getBoundingClientRect().top
+      const centring = Math.max(0, (container.clientHeight - target.height) / 2)
+      container.scrollTop = Math.max(0, container.scrollTop + offset - centring)
+    } else {
+      element.scrollIntoView({ block: 'center', behavior: 'instant' })
+    }
     element.classList.add('ring-2', 'ring-primary/50')
     if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
     highlightTimerRef.current = setTimeout(() => {
