@@ -373,10 +373,75 @@ describe('ENG-974 — eleven slides of own copy against a ten-slide style set (p
     writerMock.mockResolvedValue(reply(SLIDES))
     await generateContentForRun(RUN_ID, fakeClient(ownCopyRun({ slides: null })))
 
-    // Asked for the set's ten (the default where nothing states a count); its five-slide split ships.
-    expect(writerMock.mock.calls[0][1]).toContain('- EXACTLY 10 slide(s).')
+    // ENG-918 — never the set's ten: the draft's seven paragraphs are all it can fill without padding.
+    // The writer's five-slide split still ships.
+    expect(writerMock.mock.calls[0][1]).toContain('- EXACTLY 7 slide(s).')
     expect(writerMock).toHaveBeenCalledTimes(1)
     expect((insertedOutputs[0].carousel_copy as Deck).slides).toHaveLength(5)
+  })
+})
+
+describe('ENG-918 — no slide the draft cannot fill, and no sentence said twice (prod f3f9428b)', () => {
+  const reply = (slides: unknown[]) => ({ content: JSON.stringify({ slides, caption: 'Caption.' }), finishReason: 'stop', model: 'm', usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } })
+  const tenSlideSet = {
+    name: 'Aurum Story',
+    visualIdentity: {
+      style_reference_asset_ids: Array.from({ length: 10 }, (_, index) => `ref-${index + 1}`),
+      style_reference_slide_count: 10,
+      style_reference_complete: true,
+      style_reference_kind: 'complete_carousel',
+    },
+  }
+  type Deck = { slides: Array<{ copy_policy: Record<string, unknown> }>; style_contract: { slideCount: number; warning: string | null } }
+  beforeEach(() => {
+    vi.mocked(loadBrandIdentity).mockResolvedValue(tenSlideSet as never)
+  })
+  afterEach(() => {
+    vi.mocked(loadBrandIdentity).mockResolvedValue({ name: 'Aurum Story', visualIdentity: {} } as never)
+  })
+
+  it('a seven-paragraph draft against a ten-slide set is asked for seven slides, and the reviewer is told why', async () => {
+    writerMock.mockResolvedValue(reply([
+      ...SLIDES,
+      { headline: 'Rings the bell at Bursa Malaysia', body: "It isn't only about where the share price opens.", highlight_phrase: '' },
+      { headline: 'Stuck in traffic?', body: 'How many listed companies do you think you just passed?', highlight_phrase: '' },
+    ]))
+    await generateContentForRun(RUN_ID, fakeClient(ownCopyRun({ slides: null })))
+
+    const prompt = writerMock.mock.calls[0][1] as string
+    expect(prompt.startsWith("Write a 7-slide Instagram carousel from the operator's own copy below.")).toBe(true)
+    const deck = insertedOutputs[0].carousel_copy as Deck
+    expect(deck.style_contract.warning).toContain('The copy has words for 7 slide(s), so the deck has 7, not the 10 the style or format would give.')
+  })
+
+  it('a count the operator asked for stands, even past the paragraphs', async () => {
+    writerMock.mockResolvedValue(reply(SLIDES))
+    await generateContentForRun(RUN_ID, fakeClient(ownCopyRun({ slides: 9 })))
+    expect(writerMock.mock.calls[0][1]).toContain('- EXACTLY 9 slide(s).')
+  })
+
+  it('the writer is told never to repeat a sentence, pad a slide, or add a takeaway after their last line', async () => {
+    writerMock.mockResolvedValue(reply(SLIDES))
+    await generateContentForRun(RUN_ID, fakeClient(ownCopyRun()))
+    const prompt = writerMock.mock.calls[0][1] as string
+    expect(prompt).toContain('Never put the same sentence on two slides, and never pad a slide to reach its word range')
+    expect(prompt).toContain('Their last line ends the story: add no takeaway of your own after it.')
+    // The deck pass cuts writer-made filler on an own-copy draft.
+    expect(deckCopyMock.mock.calls[0][0].ownCopyFiller).toBe(true)
+  })
+
+  it('the deck pass\'s repeat record is stored on the slide for the reviewer', async () => {
+    writerMock.mockResolvedValue(reply(SLIDES))
+    const record = { field: 'body', sentence: "That's worth paying attention to.", kind: 'repeat', of: { position: 5, field: 'body' }, action: 'removed' }
+    const pass = deckCopyMock.getMockImplementation()!
+    deckCopyMock.mockImplementation(async (params: never) => {
+      const prepared = await pass(params)
+      return prepared.map((slide: Record<string, unknown>, index: number) => (index === 4 ? { ...slide, repeats: [record] } : slide))
+    })
+    await generateContentForRun(RUN_ID, fakeClient(ownCopyRun()))
+    const deck = insertedOutputs[0].carousel_copy as Deck
+    expect(deck.slides[4].copy_policy.repeats).toEqual([record])
+    expect(deck.slides[3].copy_policy.repeats).toBeUndefined()
   })
 })
 

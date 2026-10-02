@@ -349,6 +349,26 @@ export function ownCopySlideCount(operatorCopy: string | null | undefined): numb
 }
 
 /**
+ * ENG-918 — the most slides a draft that states no count can fill without padding: one per block of
+ * its copy (`exactCopyBlocks`' plain-paragraph reading — its paragraphs, else its lines), or — when
+ * its blocks are long — one per {@link OWN_COPY_WORDS_PER_SLIDE} words, never more than its sentences
+ * (review round 1: a two-paragraph, 200-word draft is not a two-slide deck). Prod f3f9428b: a deck
+ * asked for more slides than the draft had words for was filled with a repeated paragraph. Null
+ * without copy.
+ */
+export function ownCopyDraftSlideCap(operatorCopy: string | null | undefined): number | null {
+  const { text } = splitOwnCopyCaption(operatorCopy)
+  if (!text.trim()) return null
+  const blocks = (exactCopyBlocks(text) ?? []).map(exactCopySlide).filter((slide) => slide !== null).length
+  const sentences = text.split(/(?<=[.!?…])\s+|\n+/).filter((sentence) => passageWords(sentence).length >= 2).length
+  const byWords = Math.min(sentences, Math.ceil(passageWords(text).length / OWN_COPY_WORDS_PER_SLIDE))
+  return Math.max(1, Math.min(Math.max(blocks, byWords), EXACT_COPY_MAX_SLIDES))
+}
+
+/** ENG-918 — words of draft a slide is sized to when a block is split across slides. */
+export const OWN_COPY_WORDS_PER_SLIDE = 25
+
+/**
  * The copy up to its caption, and the caption (the text after the caption line, that line's own words
  * included). A caption pasted ABOVE the slides is not where they end: the cut is the first caption line
  * after a slide marker.

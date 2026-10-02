@@ -94,7 +94,7 @@ import {
 } from '@/lib/content/carousel-copy-meaning'
 import { buildCarouselVoiceBlock } from '@/lib/lens/carousel-voice-block'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
-import { exactCopyCaption, exactCopyDeck, NO_SUPPORT_NOTE, ownCopySlideCount, ownCopyUnsupportedClaims, readOwnCopyArticle, type ExactCopyDeck } from '@/lib/content/own-copy'
+import { exactCopyCaption, exactCopyDeck, NO_SUPPORT_NOTE, ownCopyDraftSlideCap, ownCopySlideCount, ownCopyUnsupportedClaims, readOwnCopyArticle, type ExactCopyDeck } from '@/lib/content/own-copy'
 import { namedSubjects } from '@/lib/content/carousel-subject-requirement'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import {
@@ -309,6 +309,25 @@ function operatorCopyFor(
 ): string | undefined {
   const ownCopy = readOwnCopyArticle(news)
   return ownCopy ? ownCopy.draft || undefined : intent?.operatorCopy
+}
+
+/**
+ * ENG-918 — the most slides an own-copy draft can fill without padding, when nothing states a count
+ * (no "Slide N" layout, no number asked for): one per block of the draft (`ownCopyDraftSlideCap`), plus
+ * the brand end card. A preset or style set asking for more made the writer fill slides the draft has
+ * no words for, and it filled them with a repeated paragraph (prod f3f9428b). Null for any other run
+ * — a news deck, an exact-copy deck, a count someone stated — whose own rule stands. Only the ENG-893
+ * own-copy article: an intent's `operatorCopy` beside a news article is a few lines, not the deck.
+ */
+function ownCopyDraftSlideLimit(
+  news: { source_type?: string | null; article_detail_json?: unknown } | null | undefined,
+  intent: ReturnType<typeof readFormatIntent>,
+  endCard: boolean,
+): number | null {
+  const ownCopy = readOwnCopyArticle(news)
+  if (!ownCopy?.draft || ownCopy.exact || typeof intent?.slides === 'number' || ownCopySlideCount(ownCopy.draft) !== null) return null
+  const cap = ownCopyDraftSlideCap(ownCopy.draft)
+  return cap === null ? null : cap + (endCard ? 1 : 0)
 }
 
 const EXACT_COPY_NOT_SPLIT = 'The copy was asked for exactly as written, but it does not lay out slides that can be split word for word (more than 20, or slide numbers out of order), so the writer split it. Check every slide against the copy.'
@@ -892,9 +911,20 @@ export async function generateStoryboardForRun(
     ? storyboardExactDeck?.slides.length ?? ownCopySlideCount(operatorCopyFor(article, storyboardIntent))
     : null
   const storyboardEndCard = storyboardIntent?.endCard === true && !storyboardExactDeck
+  // ENG-918 — a draft that states no count is planned at most at the slides it can fill, as the
+  // writer's deck is: stated only where it lowers the default (review round 1 — else the storyboard
+  // could plan more slides than the writer is asked for), with the style's closer on top.
+  const storyboardDraftLimit = storyboardForCarousel && !storyboardOwnCopySlides
+    ? ownCopyDraftSlideLimit(article, storyboardIntent, storyboardEndCard)
+    : null
+  const storyboardDraftSlides = storyboardDraftLimit === null
+    ? null
+    : storyboardDraftLimit + (!storyboardEndCard && await styleClosesOnCallToAction(run, client, storyboardDraftLimit + 1) ? 1 : 0)
   const storyboardSlides = storyboardOwnCopySlides
     ? storyboardOwnCopySlides + (storyboardEndCard ? 1 : 0)
-    : storyboardIntent?.slides
+    : storyboardDraftSlides !== null && storyboardDraftSlides < (CAROUSEL_SLIDE_COUNTS[format.spec_name] ?? 7)
+      ? storyboardDraftSlides
+      : storyboardIntent?.slides
   const storyboardStyleCloser = storyboardForCarousel && storyboardSlides && !storyboardEndCard && !storyboardExactDeck
     ? await styleClosesOnCallToAction(run, client, storyboardSlides)
     : false
@@ -1711,6 +1741,20 @@ export async function generateContentForRun(
     const styleProfile = pipelineAdHocReferences.length > 0
       ? referenceLedStyleProfile(brandStyleProfile)
       : brandStyleProfile
+    // ENG-918 — never more slides than the draft can fill: the style set or preset may only ask for
+    // fewer. The draft's count then stands as the operator's, so no reference adds slides back. A
+    // style that closes on its own call to action gets that slide on top (review round 1).
+    const draftSlideLimit = ownCopyDraftSlideLimit(news, intent, endCard)
+    if (draftSlideLimit !== null) {
+      const limit = draftSlideLimit + (!endCard && deckClosesOnCallToAction(styleProfile, { totalSlides: draftSlideLimit + 1, endCard: false }) ? 1 : 0)
+      if (slideCount > limit) {
+        const sized = resolveCarouselStyleContract({ ...styleContractInput, requestedSlideCount: limit, requestedSlideCountSource: 'operator_request' })
+        const notice = `The copy has words for ${draftSlideLimit} slide(s), so the deck has ${sized.slideCount}, not the ${slideCount} the style or format would give.`
+        styleContract = { ...sized, warning: (sized.warning ? `${notice} ${sized.warning}` : notice).slice(0, 1_000) }
+        slideCount = styleContract.slideCount
+        endCard = intent?.endCard === true && slideCount >= 2 && !exactDeck
+      }
+    }
     // ENG-890 — what the copy must MEAN, whatever the style set's boxes allow (RC1), and what it
     // must answer: the operator's own words (RC2). One policy, read by the writer's contracts and by
     // the deck copy-fit below, so the words asked for and the words checked cannot disagree.
@@ -1887,7 +1931,7 @@ ${storySlideWordsRule ? `${storySlideWordsRule}\n` : ''}- Never spend a slide or
 - Every highlight_phrase must occur verbatim inside its headline and identify the new story's key entity, outcome, statistic, or action. Never choose filler and never reuse highlighted words from the style reference.
 - Follow every position's required, optional, and forbidden slots and word limits exactly.${layeredHardCapsRule}${coverHeadlineRule ? `\n${coverHeadlineRule}` : ''}
 - Every body whose text mode is complete_prose must end as complete prose. Never truncate a claim or end on a dangling word such as "of", "to", "and", "with", or "for".
-- Match the creator lens voice. Ground every claim in the article.${operatorCopy ? ' The operator\'s own copy is the text of the deck: keep their lines as they wrote them (word for word where they asked for it exactly), even where the article does not mention a detail — a reviewer checks those. Add no claim of your own that the article does not support.' : ''}
+- Match the creator lens voice. Ground every claim in the article.${operatorCopy ? ' The operator\'s own copy is the text of the deck: keep their lines as they wrote them (word for word where they asked for it exactly), even where the article does not mention a detail — a reviewer checks those. Add no claim of your own that the article does not support. Never put the same sentence on two slides, and never pad a slide to reach its word range: a slide of their copy may be shorter than its range. Their last line ends the story: add no takeaway of your own after it.' : ''}
 
 ${NO_MODEL_SOURCES_BLOCK_RULE}
 `.trim()
@@ -2104,6 +2148,8 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
       ...(storyboardBeats.length > 0 ? { beats: storyboardBeats } : {}),
       newsDeck,
       ...(ownCopyClaims ? { operatorClaims: ownCopyClaims } : {}),
+      // ENG-918 — writer-made filler is cut from an own-copy draft's deck (never an exact one).
+      ownCopyFiller: Boolean(ownCopyArticle) && !exactDeck,
       runId,
     })
 
@@ -2159,6 +2205,9 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
           // ENG-988 — the cover was broader than its slides: narrowed (with the headline before), or
           // kept with the `cover_overgeneralises` note.
           ...(prepared.coverScope ? { cover_scope: prepared.coverScope } : {}),
+          // ENG-918 — a sentence repeated from another slide, or filler: cut before fitting, or kept
+          // and named (the operator's own repeat, an exact-copy deck).
+          ...(prepared.repeats?.length ? { repeats: prepared.repeats } : {}),
           headline: {
             presence: prepared.contract.headline.presence,
             text_mode: prepared.contract.headline.textMode,

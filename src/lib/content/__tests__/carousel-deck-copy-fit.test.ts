@@ -34,8 +34,17 @@ const LONG_HEADLINES = [
 const currentHeadline = (prompt: string) => /Current headline: (.*)/.exec(prompt)?.[1]?.trim() ?? ''
 const shortened = (headline: string) => headline.split(/\s+/).slice(0, 6).join(' ')
 
+// ENG-918 — every slide its own body: a body said twice is cut before the fit pass.
+const BODIES = [
+  BODY,
+  'Two members wanted a cut, arguing that weaker hiring already does the work of tighter policy.',
+  'Futures traders moved their first expected cut from December to the spring after the statement.',
+  'Borrowers on floating rates face at least three more months at the current repayment level.',
+  'The governor said fresh wage and price figures will shape the guidance given in December.',
+]
+
 function deck(headlines: string[]) {
-  return headlines.map((headline) => ({ headline, body: BODY }))
+  return headlines.map((headline, index) => ({ headline, body: BODIES[index % BODIES.length] }))
 }
 
 const base = {

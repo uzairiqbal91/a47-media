@@ -3469,6 +3469,23 @@ export function copyPolicyNotes(policy: Record<string, unknown>): string[] {
     const gaps = coverScope.gaps.filter((gap): gap is string => typeof gap === 'string').slice(0, 3)
     if (gaps.length > 0) notes.push(`The cover was narrowed to match the story (${gaps.join(', ')}).`)
   }
+  // ENG-918 — a sentence repeated from another slide, or filler: what was cut, and what stayed.
+  const repeats = Array.isArray(policy.repeats)
+    ? policy.repeats.filter((record): record is { kind?: unknown; action?: unknown; of?: { position?: unknown; field?: unknown } } => Boolean(record) && typeof record === 'object')
+    : []
+  const repeatedFrom = (record: { of?: { position?: unknown; field?: unknown } }) =>
+    typeof record.of?.position === 'number'
+      ? `${record.of.field === 'headline' ? 'the headline of ' : ''}slide ${record.of.position}`
+      : 'another slide'
+  for (const record of repeats) {
+    if (record.action === 'removed') {
+      notes.push(record.kind === 'filler' ? 'A filler sentence was cut from this slide.' : `A sentence repeated from ${repeatedFrom(record)} was cut from this slide.`)
+    } else if (record.action === 'operator_repeat') {
+      notes.push(`This slide repeats a line from ${repeatedFrom(record)}, as the operator's copy does.`)
+    } else if (record.kind === 'repeat') {
+      notes.push(`This slide repeats a sentence from ${repeatedFrom(record)}.`)
+    }
+  }
   if (policy.cover_set_smaller === true) notes.push('The cover headline was set in smaller type to keep it whole.')
   if (policy.operator_words_set_smaller === true) notes.push("The operator's own words were set in smaller type to keep them whole.")
   if (policy.operator_words_kept_over_box === true) notes.push("The operator's own words do not fit their box even at the smallest size; they were kept whole.")

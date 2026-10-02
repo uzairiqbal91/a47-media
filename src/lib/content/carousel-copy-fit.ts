@@ -37,6 +37,7 @@ import {
   type CoverScopeRecord,
 } from '@/lib/content/cover-scope'
 import { CONTENT_LANGUAGE_NAMES } from '@/lib/i18n/content-languages'
+import { removeDeckRepeats, type DeckRepeatRecord } from '@/lib/content/carousel-deck-repeats'
 import {
   HEADLINE_FLOOR_ROOM_WORDS,
   OPENED_BODY_MAX_WORDS,
@@ -512,6 +513,12 @@ export interface PreparedCarouselCopy {
   droppedFigures?: string[]
   /** ENG-988 — the cover named less than its slides limit it to (`copy_policy.cover_scope`). */
   coverScope?: CoverScopeRecord
+  /**
+   * ENG-918 — sentences this slide repeated from an earlier slide (or its own headline), or filler:
+   * cut before the fit pass, or kept and named (the operator's own repeat; an exact-copy deck; a
+   * repeat a fit rewrite brought back). `copy_policy.repeats`.
+   */
+  repeats?: DeckRepeatRecord[]
 }
 
 /**
@@ -2800,10 +2807,32 @@ export async function prepareCarouselDeckCopy(params: {
    * research alone and hands the list in, so the slide flags and the piece's class agree.
    */
   operatorClaims?: readonly string[]
+  /**
+   * ENG-918 — the deck is an own-copy draft (ENG-893): writer-made filler is cut too. Not for a news
+   * deck that merely carries a few of the operator's lines (review round 1).
+   */
+  ownCopyFiller?: boolean
   /** For the log line only. */
   runId?: string
 }): Promise<PreparedCarouselCopy[]> {
   const totalSlides = params.sources.length
+  // ENG-918 — a sentence said twice, or written only to fill the box, is cut from the writer's copy
+  // BEFORE the fit pass, so a body left short is fitted like any other (prod f3f9428b: slide 6 carried
+  // slide 5's closing paragraph word for word). Never on an exact-copy deck: its words are the
+  // operator's, and a repeat there is only named, below. Filler is read on an own-copy draft only, in English.
+  const ownCopyDraft = params.meaning?.operatorCopy
+  const exactCopy = params.meaning?.exactCopy === true
+  const cleaned = exactCopy
+    ? null
+    : removeDeckRepeats(params.sources, {
+        ...(ownCopyDraft ? { operatorCopy: ownCopyDraft } : {}),
+        filler: params.ownCopyFiller === true && isEnglishDeck(params.meaning),
+      })
+  const sources = cleaned ? cleaned.slides : params.sources
+  if (cleaned?.records.some((records) => records.some((record) => record.action === 'removed'))) {
+    const cut = cleaned.records.flatMap((records, index) => records.filter((record) => record.action === 'removed').map((record) => `slide ${index + 1} ${record.kind}`))
+    console.warn(`[carousel-copy-fit] run=${params.runId ?? 'unknown'} cut before fitting: ${cut.join(', ')}`)
+  }
   const contracts = compileCarouselGenerationCopyContracts(params.profile, totalSlides, {
     endCard: params.endCard,
     ...(params.meaning ? { meaning: params.meaning } : {}),
@@ -2814,7 +2843,7 @@ export async function prepareCarouselDeckCopy(params: {
     : undefined
   // ENG-988 — the cover is read against the other slides as the writer wrote them: every slide fits at
   // once, so their fitted copy does not exist yet.
-  const deckBodySlides = params.sources.slice(1).map((source, index) => ({
+  const deckBodySlides = sources.slice(1).map((source, index) => ({
     position: index + 2,
     kind: contracts[index + 1].kind,
     headline: source.headline.trim(),
@@ -2826,7 +2855,7 @@ export async function prepareCarouselDeckCopy(params: {
     siblingSlides: Array<Pick<CarouselRenderSlide, 'position' | 'kind' | 'headline' | 'body'>>,
   ) =>
     prepareCarouselCopyForSlots({
-      source: params.sources[index],
+      source: sources[index],
       position: index + 1,
       totalSlides,
       endCard: params.endCard,
@@ -2842,15 +2871,15 @@ export async function prepareCarouselDeckCopy(params: {
       ...(index === 0 && deckBodySlides.length > 0 ? { deckBodySlides } : {}),
     })
 
-  const preFit = params.sources.map((source, index) => ({
+  const preFit = sources.map((source, index) => ({
     position: index + 1,
     kind: contracts[index].kind,
     headline: source.headline.trim(),
     body: source.body?.trim() ?? '',
   }))
-  const prepared = await Promise.all(params.sources.map((_, index) => fit(index, preFit.slice(0, index))))
+  const prepared = await Promise.all(sources.map((_, index) => fit(index, preFit.slice(0, index))))
   // ENG-975 — an exact-copy deck repeats a line only where the operator did.
-  if (params.meaning?.exactCopy) return prepared
+  if (exactCopy) return withDeckRepeats(prepared, null, ownCopyDraft)
 
   for (let index = 1; index < totalSlides; index++) {
     const earlierFitted = prepared.slice(0, index).map((earlier, earlierIndex) => ({
@@ -2867,5 +2896,27 @@ export async function prepareCarouselDeckCopy(params: {
     )
     prepared[index] = await fit(index, earlierFitted)
   }
-  return prepared
+  return withDeckRepeats(prepared, cleaned?.records ?? null, ownCopyDraft)
+}
+
+/**
+ * ENG-918 — each slide's repeat record: what was cut before fitting, plus any repeat still on the
+ * FITTED deck (an exact-copy deck's, the operator's own, or one a fit rewrite brought back), named and
+ * never cut here — a cut after fitting could leave a slide its box no longer fits.
+ */
+function withDeckRepeats(
+  prepared: PreparedCarouselCopy[],
+  before: DeckRepeatRecord[][] | null,
+  operatorCopy: string | undefined,
+): PreparedCarouselCopy[] {
+  const after = removeDeckRepeats(prepared.map((slide) => slide.fitted), {
+    ...(operatorCopy ? { operatorCopy } : {}),
+    recordOnly: true,
+  }).records
+  return prepared.map((slide, index) => {
+    const earlier = before?.[index] ?? []
+    const seen = new Set(earlier.map((record) => `${record.field}\u0000${record.sentence}`))
+    const repeats = [...earlier, ...after[index].filter((record) => !seen.has(`${record.field}\u0000${record.sentence}`))]
+    return repeats.length > 0 ? { ...slide, repeats } : slide
+  })
 }
