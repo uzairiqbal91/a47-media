@@ -1,4 +1,5 @@
 import { MAX_FUNDABLE_WORDS } from '@/lib/ai/text-prompts'
+import { isArticleLength, type ArticleLength } from '@/lib/content/article-length'
 import {
   isCarouselAiImageModel,
   type CarouselAiImageModel,
@@ -241,6 +242,11 @@ export interface FormatIntent {
   instructions?: string
   /** Optional length target for text (words) — drives maxTokens + prompt guidance. */
   words?: number
+  /**
+   * ENG-992 — the operator's length CHOICE for an article: short / standard / in-depth
+   * (`article-length.ts`). Text only, never on a `non_article`. An explicit `words` wins over it.
+   */
+  articleLength?: ArticleLength
   /** Optional carousel slide target (Stage 2). */
   slides?: number
   /**
@@ -506,6 +512,10 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
   // ENG-890 — clamped on read like every other prompt-reaching field here.
   const operatorCopy = readOperatorCopy(raw.operatorCopy)
   const words = clampIntentInt(raw.words, INTENT_BOUNDS.maxWords)
+  // ENG-992 — articles only, the one shape the producers write.
+  const articleLength = raw.modality === 'text' && raw.textKind !== 'non_article' && isArticleLength(raw.articleLength)
+    ? raw.articleLength
+    : undefined
   const slides = clampIntentInt(raw.slides, INTENT_BOUNDS.maxSlides)
   const seconds = clampIntentInt(raw.seconds, INTENT_BOUNDS.maxSeconds)
   const textKind = raw.modality === 'text' && isTextKind(raw.textKind)
@@ -535,6 +545,7 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
     ...(instructions ? { instructions } : {}),
     ...(textKind ? { textKind } : {}),
     ...(words ? { words } : {}),
+    ...(articleLength ? { articleLength } : {}),
     ...(slides ? { slides } : {}),
     ...(raw.modality === 'carousel' && carouselFidelityMode ? { carouselFidelityMode } : {}),
     ...(raw.modality === 'carousel' && carouselStyleMismatchAcknowledged

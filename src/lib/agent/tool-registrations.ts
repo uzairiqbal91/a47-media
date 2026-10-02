@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { NO_PHOTO_SLIDE_CHOICES } from '@/lib/content/carousel-no-photo-slides'
 import { CAROUSEL_SLIDE_CHANGE_ACTIONS, MAX_CHANGED_SLIDES } from '@/lib/content/carousel-slide-change'
 import { CONTENT_LANGUAGES } from '@/lib/i18n/content-languages'
+import { ARTICLE_LENGTHS, ARTICLE_LENGTH_BANDS } from '@/lib/content/article-length'
 
 import { WIDEN_TOKENS } from '@/lib/ai/recency-window'
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
@@ -104,7 +105,8 @@ const pipelineInputShape = {
     'Length in words for text. OMIT THIS unless the operator asked for a specific length in their '
     + 'own words. Leaving it out is the normal case: the publication\'s own confirmed article '
     + 'length is then used. Do NOT estimate, default, or infer a number here — a value you supply '
-    + 'silently replaces a length the client agreed to, and nothing will tell them.',
+    + 'silently replaces a length the client agreed to, and nothing will tell them. "Short" or '
+    + '"in-depth" with no number is article_length, not a number here.',
   ).optional(),
   target_slides: numericCount('Optional slide count for a carousel.').optional(),
   target_seconds: numericCount('Optional duration in seconds for audio.').optional(),
@@ -133,6 +135,20 @@ const contentLanguageArg = z
 
 const currentPipelineInputShape = {
   ...pipelineInputShape,
+  /**
+   * ENG-992 — the operator's length CHOICE for an article. The bands are stated with their numbers,
+   * built from the constants the pipeline applies, so the prose cannot quote a stale band
+   * (memory: a limit the schema enforces and the description never states).
+   */
+  article_length: z.enum(ARTICLE_LENGTHS).optional().describe(
+    'text_kind "article" only. The operator\'s length choice, in their words: "short" when they ask '
+    + `for a short / brief / quick article (${ARTICLE_LENGTH_BANDS.short.min}-${ARTICLE_LENGTH_BANDS.short.max} words); `
+    + '"in_depth" when they ask for an in-depth / long / detailed / deep-dive article '
+    + `(${ARTICLE_LENGTH_BANDS.in_depth.min}-${ARTICLE_LENGTH_BANDS.in_depth.max} words); `
+    + '"standard" when they ask for the usual / normal / standard length (the publication\'s own '
+    + 'article length). OMIT when they said nothing about length — the publication\'s own length is '
+    + 'then used. When they state a word NUMBER, pass target_words instead; a number always wins over this.',
+  ),
   /**
    * ENG-334 — OPTIONAL on the current (v2) shape, and a widening only.
    *
@@ -605,6 +621,7 @@ export function createAgentToolRegistry(
         + '- format_description (REQUIRED) — WHAT to produce, in your words, as specifically as the operator expressed it.\n'
         + '- instructions (optional) — HOW to write it: the angle, tone, structure, hook, reading level and length guidance, in the operator\'s own terms. There is NO separate angle parameter; craft direction goes here.\n'
         + '- target_words / target_slides / target_seconds (optional) — numeric targets. For carousel counts use target_slides only; never use carousel_slide_count.\n'
+        + `- article_length (optional, text_kind "article" only) — "short" (${ARTICLE_LENGTH_BANDS.short.min}-${ARTICLE_LENGTH_BANDS.short.max} words), "standard" (the publication's usual length) or "in_depth" (${ARTICLE_LENGTH_BANDS.in_depth.min}-${ARTICLE_LENGTH_BANDS.in_depth.max} words) when the operator asks for a short, usual or in-depth article without a number. A stated word number is target_words and wins. The result's articleLength names the length used — tell the operator.\n`
         + '- end_card (optional, carousels only) — true when the last slide is the brand end card (logo, a follow / call-to-action question, no facts). Only for a "single card" the operator asked for in those words; a "one image" / "single image" ask is modality "image".\n'
         + '- photo_policy (optional, modality "carousel" only) — "real_photos" when the operator asks for real/actual photos rather than illustrations; "real_photos_with_people" when they also want the real people shown; "illustrations_only" when they ask for illustrations/drawings/artwork or say no real photos — then no photo is placed and every slide is illustrated. An explicit operator ask wins: never refuse it or call it impossible. A real-photos deck renders on the layered path, so it edits via the Canva/PPTX export rather than edit_carousel_image — say so if they ask for a targeted edit.\n'
         + '- no_illustrations (optional, modality "carousel" only) — true when the operator says "no illustrations", "no AI images", "no drawings" or "real photos only" (pair it with photo_policy "real_photos" or "real_photos_with_people"). A slide with no real photo that passes the checks is then text-only, never a generated picture; tell the operator which slides those are (the result\'s carouselQa.safeSummary names them) and, when the result carries noPhotoSlides, OFFER the two choices for those slides in your reply as its ask says (even when the operator said not to ask questions: the piece is already made), then call resolve_no_photo_slides with their answer.\n'
@@ -612,7 +629,7 @@ export function createAgentToolRegistry(
         + '- logo_image (optional, modality "carousel" only) — the attachment-manifest path of an image the operator SAID is the logo for this piece ("use this logo on the slides"). The exact file is stamped wherever the deck shows a logo, in place of the brand kit\'s logo, for this piece only (the brand kit is not changed). Never also in slide_photos or reference_images, and never chosen from what an image looks like: only when their words call it a logo. If the tool refuses the path, say so and ask them to attach it again — never retry without it.\n'
         + '- aspect_ratio (optional, modality "image" only) — OMIT unless the operator named a shape: "1:1" only for the word square, "9:16" only for story/vertical. Never infer one from the kind of picture.\n'
         + '- operator_copy (optional, modality "carousel" only) — when the operator wrote or pasted their own copy for the piece, paste it here VERBATIM (every line, line breaks included; never summarised or reworded). The slides are built from it; the research only checks its facts. When they asked for a storytelling / opinion / own-experience carousel from that copy, or to use only their own copy or figures ("no research", "no web search", "only my figures"), or their copy exactly as written ("exact copy", "word for word", "do not change anything" — the slides are then their lines word for word, nothing added), or chose an opinion reframe, the copy is all the piece needs: research its factual claims first if you can (NEVER search when they said no research / no web search / only their figures — then call this straight away; reading only a link they pasted, via source_urls, is not a search), then call this with operator_copy EVEN WHEN RESEARCH FOUND NOTHING — the server builds it from their draft, cites any sources research found, and flags each claim no source backs for their reviewer. Never stop or call it unsupported. operator_copy is their DRAFT of the post (40+ words or 3+ sentences), never their request; if they gave no draft, ask for it. ENG-980 — one exception: a short statement the operator wrote about THEIR OWN brand or product ("say we make the best coffee in Dubai", "our app cuts reporting time in half") is their copy as it stands: pass that statement VERBATIM as operator_copy straight away, with no research. The server labels it for their team as Opinion or Brand claim (never printed on the post) and fact-checks every other sentence as usual; the result\'s brandClaims field says which lines were labelled and which stay checked.\n'
-        + 'Optional fields the schema also accepts: article_id, language, reference_images, slide_photos, logo_image, no_illustrations, operator_copy, carousel_fidelity_mode, acknowledge_style_count_mismatch. Any key NOT in the schema is rejected outright. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text". It does NOT change a carousel already made: adding a slide to it, or redoing one of its slides, is change_carousel_slides (this tool would make a separate piece).\n'
+        + 'Optional fields the schema also accepts: article_id, article_length, language, reference_images, slide_photos, logo_image, no_illustrations, operator_copy, carousel_fidelity_mode, acknowledge_style_count_mismatch. Any key NOT in the schema is rejected outright. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text". It does NOT change a carousel already made: adding a slide to it, or redoing one of its slides, is change_carousel_slides (this tool would make a separate piece).\n'
         + `THE RESULT carries caption (the post caption as saved, up to ${PIECE_CAPTION_MAX_CHARS} characters; captionTruncated: true when it was longer; absent for a written piece) and sources (each cited source's name and url, as stored on the piece). Quote them when the operator asks what the caption says or which sources were used.`,
       inputSchema: currentPipelineInputSchema,
       executionClass: 'external_effect', approval: 'never', availability: 'default',

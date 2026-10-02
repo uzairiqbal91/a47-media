@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
+import { ARTICLE_LENGTHS } from '@/lib/content/article-length'
 import { carouselQaSummarySchema } from '@/lib/content/carousel-qa-snapshot'
 import { CAROUSEL_STYLE_CONTRACT_REASONS } from '@/lib/content/carousel-style-contract-reasons'
 import { SOURCE_CLASSES } from '@/lib/content/sources'
@@ -212,6 +213,13 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     lengthOverride: z.object({
       requested: z.number(),
       confirmedBand: z.string().max(200),
+    }).optional(),
+    // ENG-992 — the operator's short / standard / in-depth choice and the band used. Declared in
+    // BOTH layers, like `lengthOverride`; either alone deletes it before the model reads it.
+    articleLength: z.object({
+      choice: z.enum(ARTICLE_LENGTHS),
+      band: z.string().max(200),
+      said: z.string().max(2_000),
     }).optional(),
     carouselStyleContract: carouselStyleContractOutputSchema.optional(),
     articleIdRescue: articleIdRescueOutputSchema.optional(),
@@ -913,6 +921,12 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     lengthOverride: safeOptional(safeObject({
       requested: safeCount,
       confirmedBand: safeStatus,
+    })),
+    // ENG-992 — declared HERE as well as in TOOL_OUTPUT_SCHEMAS (see `lengthOverride` above).
+    articleLength: safeOptional(safeObject({
+      choice: safeValue(z.enum(ARTICLE_LENGTHS)),
+      band: safeStatus,
+      said: safeText,
     })),
     carouselStyleContract: safeOptional(safeObject({
       slideCount: safeCount,

@@ -96,6 +96,8 @@ import {
 // gets imported back in on, and ENG-197 already reintroduced an auto-approve chain at this handler
 // once. See the finalize handler.
 import {
+  articleLengthFields,
+  lengthChoiceFromReceipt,
   lengthOverrideFields,
   lengthOverrideFromReceipt,
 } from '@/lib/agent/length-override-notice'
@@ -130,6 +132,7 @@ import {
   presetSpecNameForMediaModality,
   type FormatIntent,
 } from '@/lib/content/format-intent'
+import { isArticleLength } from '@/lib/content/article-length'
 import { queueCarouselSeedreamImageEdit, resolveEditableCarouselVariant } from '@/lib/ai/seedream-image-edit-jobs'
 import {
   describeSeedreamLayerJobStatus,
@@ -893,6 +896,11 @@ async function prepareInputFromArgs(
   // legacy executor in `agent-tools.ts`; both build the intent the same way.
   const operatorCopy = modality === 'carousel' ? readOperatorCopy(args.operator_copy) : undefined
   const targetWords = clampIntentInt(args.target_words, INTENT_BOUNDS.maxWords)
+  // ENG-992 — short / standard / in-depth, for an article only: never on a `non_article` (a poem or
+  // a caption has no article length). The SECOND producer of this intent mirrors it.
+  const articleLength = modality === 'text' && args.text_kind !== 'non_article' && isArticleLength(args.article_length)
+    ? args.article_length
+    : undefined
   // QA-022: a count stated only in prose ("5-slide carousel") still wins over the preset default.
   // ENG-609 — the brand end card, from the flag OR the words (see the chat executor).
   const singleCardWords = modality === 'carousel' && descriptionAsksForSingleCard(description)
@@ -1016,6 +1024,7 @@ async function prepareInputFromArgs(
       ...(instructions ? { instructions } : {}),
       ...(textKind ? { textKind } : {}),
       ...(targetWords ? { words: targetWords } : {}),
+      ...(articleLength ? { articleLength } : {}),
       ...(targetSlides ? { slides: targetSlides } : {}),
       ...(modality === 'carousel' && carouselFidelityMode ? { carouselFidelityMode } : {}),
       ...(modality === 'carousel' && carouselStyleMismatchAcknowledged
@@ -1897,6 +1906,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             // happened: the receipt recorded the override, the operator was told nothing, and the
             // smoke test caught it. This result has TWO producers which must emit the same shape.
             ...lengthOverrideFields(lengthOverrideFromReceipt(storedReceipt)),
+            // ENG-992 — the length the operator chose, from the same stored receipt. Its own key.
+            ...articleLengthFields(lengthChoiceFromReceipt(storedReceipt)),
             // ENG-859 — the article is returned before its pictures exist; say so as a field. The
             // SECOND producer of this shape (the first is `executeGenerateFullPipeline`).
             ...coverPictureFields(outputRecord?.hero_image),

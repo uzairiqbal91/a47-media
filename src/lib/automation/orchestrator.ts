@@ -9,6 +9,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { brandKitClaimsBlock, labelledKitClaims, loadBrandClaimContext } from '@/lib/brand/brand-kit-claims'
 import { createHash } from 'node:crypto'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
+import type { LengthChoice } from '@/lib/content/article-length'
 import { NO_LENS_SENTINEL, type ResearchPosture } from '@/lib/lens/writer-constraints'
 import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
@@ -199,6 +200,8 @@ export interface RouteByFormatResult {
    * chat layer is told. Absent when no confirmed band existed to override.
    */
   lengthOverride?: { requested: number; confirmedMin: number | null; confirmedMax: number | null }
+  /** ENG-992 — the operator's short / standard / in-depth choice, off the receipt. */
+  lengthChoice?: LengthChoice
 }
 
 export const CONTENT_PIPELINE_OPERATIONS = [
@@ -260,6 +263,8 @@ export interface GenerateContentOperationOutput {
   isAudio: boolean
   /** ENG-548 — a client-confirmed length that this run's requested length replaced. See `RouteByFormatResult`. */
   lengthOverride?: { requested: number; confirmedMin: number | null; confirmedMax: number | null }
+  /** ENG-992 — see `RouteByFormatResult`. */
+  lengthChoice?: LengthChoice
   contentData: Record<string, unknown>
   /**
    * §15 (R15) — what the compliance check decided, threaded up so the effect handler can announce
@@ -398,6 +403,7 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
         isAudio: contentResult.isAudio,
         contentData: contentResult.data,
         ...(contentResult.lengthOverride ? { lengthOverride: contentResult.lengthOverride } : {}),
+        ...(contentResult.lengthChoice ? { lengthChoice: contentResult.lengthChoice } : {}),
         ...(contentResult.guideline ? { guideline: contentResult.guideline } : {}),
       }
     },
@@ -908,5 +914,6 @@ export async function runContentPipelineOperations(input: {
     storyboardData: storyboard.storyboardData,
     gatedForApproval: compliance.gatedForApproval,
     ...(content.lengthOverride ? { lengthOverride: content.lengthOverride } : {}),
+    ...(content.lengthChoice ? { lengthChoice: content.lengthChoice } : {}),
   }
 }

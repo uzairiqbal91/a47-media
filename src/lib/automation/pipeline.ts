@@ -101,6 +101,7 @@ import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/co
 import { exactCopyCaption, exactCopyDeck, NO_SUPPORT_NOTE, ownCopyDraftSlideCap, ownCopySlideCount, ownCopyUnsupportedClaims, readOwnCopyArticle, type ExactCopyDeck } from '@/lib/content/own-copy'
 import { namedSubjects } from '@/lib/content/carousel-subject-requirement'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
+import { appliedArticleLength, choiceReplacesClientBand, type LengthChoice } from '@/lib/content/article-length'
 import {
   extractRedLines,
   extractStrictGuidelineRules,
@@ -952,6 +953,13 @@ export async function generateStoryboardForRun(
   // an operator who had said "600-word" in plain words, and the storyboard was handed two
   // contradictory numbers — one of them wrote that confusion into its own output.
   const operatorWords = operatorWordTarget(storyboardIntent)
+  // ENG-992 — the operator's short / in-depth choice plans the outline at that band too; a standard
+  // choice is the client's band, which the lens line below already states.
+  const storyboardLengthChoice = appliedArticleLength(
+    storyboardIntent?.articleLength,
+    operatorWords,
+    storyboardConstraints.articleLength,
+  )
   // PR #1254 review, round 2 finding 10 — the style's own CTA closer is no story slide either: the
   // storyboard plans one section fewer, so the approved storyboard the writer reads matches its
   // contracts. Read from the brand kit's stored profile only (never an analysis here).
@@ -981,7 +989,11 @@ export async function generateStoryboardForRun(
     : false
   const intentLength = storyboardIntent
     ? [
-        operatorWords ? `~${operatorWords} words` : null,
+        operatorWords
+          ? `~${operatorWords} words`
+          : choiceReplacesClientBand(storyboardLengthChoice)
+            ? `${storyboardLengthChoice.min}-${storyboardLengthChoice.max} words`
+            : null,
         // ENG-609 — the end card is not a story slide, so the storyboard plans one section fewer.
         storyboardSlides
           ? storyboardEndCard && storyboardSlides >= 2
@@ -1242,6 +1254,8 @@ export interface ContentResult {
    * this exists so it stops being invisible, which is the whole ticket.
    */
   lengthOverride?: { requested: number; confirmedMin: number | null; confirmedMax: number | null }
+  /** ENG-992 — the operator's short / standard / in-depth choice, as the receipt recorded it. */
+  lengthChoice?: LengthChoice
   /**
    * §15 (U4 · R15) — what the compliance check decided, so the caller can tell the operator.
    *
@@ -1453,6 +1467,16 @@ export async function generateContentForRun(
   const articleRequestContext = { intent, formatSpecName: format.spec_name }
   // ENG-848 — the shared `isArticleRun`, also read by the angles and storyboard writers.
   const isArticleTextFormat = isArticleRun(intent, format.spec_name, format.format)
+  // ENG-992 — the operator's short / standard / in-depth choice, resolved ONCE for every stage below
+  // that has an opinion about length: the length line, the token budget, the band the finished
+  // piece is counted against at the guideline check, and the receipt. A choice that reached the
+  // writer but not the check would be "repaired" back to the client's band. Null when the operator
+  // gave a word number (it wins) or made no choice.
+  const lengthChoice = appliedArticleLength(
+    intent?.articleLength,
+    operatorWordTarget(intent),
+    writerConstraints.articleLength,
+  )
   const isScalarArticleTextFormat = isTextFormat && isScalarArticleTextRequest(articleRequestContext)
 
   let contentData: any
@@ -2439,7 +2463,17 @@ ${wrapUserContent('web_source', verifiedSet.text, MAX_MULTI_SOURCE_BODY_LENGTH)}
       // (sonnet, press release, video script, caption, …) instead of matching a
       // fixed spec. The description comes from runs.metadata.format_intent.
       systemPrompt = GENERATE_FREEFORM_TEXT
-      maxTokens = getFreeformTextMaxTokens(intent.words)
+      // ENG-992 — an in-depth choice funds its band's TOP (1,800 words ≈ 8.5k tokens at the observed
+      // 3.16 tokens/word plus headroom), never less than the no-target default; a short choice keeps
+      // that default, because `max_tokens` is a ceiling and cutting it only risks a truncated run.
+      // The 240 s timeout below is the other limit: 1,800 words at the slowest recorded writer rate
+      // (~51 tokens/s, prod 30 days) is ~5.7k tokens ≈ 112 s.
+      maxTokens = intent.words
+        ? getFreeformTextMaxTokens(intent.words)
+        : Math.max(
+            getFreeformTextMaxTokens(),
+            getFreeformTextMaxTokens(choiceReplacesClientBand(lengthChoice) ? lengthChoice.max : undefined),
+          )
       // The ONE branch the ENG-571 writer bake-off measured, on 20 real client articles: 13.5s
       // typical against 36.0s, 30.1s at the tail against 101.6s, and the publish gate's verdict on
       // the drafts. Thinking off because `getFreeformTextMaxTokens` was sized for a model that does
@@ -2470,6 +2504,7 @@ ${wrapUserContent('web_source', verifiedSet.text, MAX_MULTI_SOURCE_BODY_LENGTH)}
         operatorWords: operatorWordTarget(intent),
         targetArticleWords: writerConstraints.targetArticleWords,
         articleLength: writerConstraints.articleLength,
+        lengthChoice,
       })
 
       // The run already paid for angle selection + an intent-aware storyboard
@@ -2656,6 +2691,7 @@ ${JSON.stringify(storyboard, null, 2)}
             operatorWords: operatorWordTarget(intent),
             targetArticleWords: writerConstraints.targetArticleWords,
             articleLength: writerConstraints.articleLength,
+            lengthChoice,
           })
         : ''
       writerLengthLineSent = formatSpecLengthLine
@@ -2797,6 +2833,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
       // text branches now disagree on purpose (the format-spec one sends none), and a receipt that
       // re-derived the expectation recorded every such run as a failure.
       lengthLineSent: writerLengthLineSent,
+      lengthChoice,
     })
     constraintReceiptForInsert = constraintReceipt
     if (!constraintReceipt.ok || constraintReceipt.overridden.length > 0) {
@@ -3513,7 +3550,10 @@ Transform this storyboard into publish-ready content that matches the creator's 
           const pass = await runGuidelineCheckPass({
             body: judgedBody,
             rules: strictRules,
-            articleBand: writerConstraints.articleLength ?? null,
+            // ENG-992 — a short / in-depth choice is the band this piece is counted against.
+            articleBand: choiceReplacesClientBand(lengthChoice)
+              ? { min: lengthChoice.min, max: lengthChoice.max }
+              : writerConstraints.articleLength ?? null,
             protectedTopic,
             maxTokens,
             deps: {
@@ -4284,6 +4324,10 @@ Transform this storyboard into publish-ready content that matches the creator's 
     // "you asked for 0 words" in front of an operator on the day they did.
     ...(constraintReceiptForInsert?.lengthOverride
       ? { lengthOverride: constraintReceiptForInsert.lengthOverride }
+      : {}),
+    // ENG-992 — off the receipt too, for the same reason.
+    ...(constraintReceiptForInsert?.lengthChoice
+      ? { lengthChoice: constraintReceiptForInsert.lengthChoice }
       : {}),
     ...(guidelineVerdict !== undefined
       ? {

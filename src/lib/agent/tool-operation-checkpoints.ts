@@ -53,6 +53,9 @@ export const INTENTIONAL_CHECKPOINT_STRIP_KEYS: ReadonlySet<string> = new Set([
   // fields stripped … possible provider leak" on exactly the runs the feature exists to surface —
   // defeating the mechanism that keeps that warning meaningful.
   'lengthOverride',
+  // ENG-992 — the length choice, `lengthOverride`'s sibling for the same reason: carried on the
+  // content operation's output, re-read by `finalize` from the stored receipt.
+  'lengthChoice',
   // ENG-549 review round 4 — `lengthOverride`'s sibling, and it was stripped for the same reason on
   // MORE runs: `pipeline.ts` emits it whenever a §15 verdict exists. Declaring one and not the other
   // left the warning firing on every enforced article, which is how a leak warning stops meaning

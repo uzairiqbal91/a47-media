@@ -50,6 +50,7 @@ import {
   type CarouselPhotoPolicy,
   type FormatIntent,
 } from '@/lib/content/format-intent'
+import { isArticleLength } from '@/lib/content/article-length'
 import { queueCarouselSeedreamImageEdit } from '@/lib/ai/seedream-image-edit-jobs'
 import {
   describeSeedreamLayerJobStatus,
@@ -90,7 +91,7 @@ import {
   type ContentClass,
 } from '@/lib/content/content-class'
 import { ARTICLE_POOL_SOURCE_FILTER, isArticlePoolRow } from '@/lib/content/article-pool'
-import { lengthOverrideFields } from './length-override-notice'
+import { articleLengthFields, lengthOverrideFields } from './length-override-notice'
 import { coverPictureFields } from './cover-picture-notice'
 import { feedCaptionSourcesBudget, pieceCaptionSourcesFields } from './piece-caption-sources'
 import { articlePicturesRefusal } from '@/lib/content/article-pictures-state'
@@ -1973,6 +1974,11 @@ async function executeGenerateFullPipeline(
   }
 
   const targetWords = clampIntentInt(args.target_words, INTENT_BOUNDS.maxWords)
+  // ENG-992 — short / standard / in-depth, for an article only: never on a `non_article` (a poem or
+  // a caption has no article length). The SECOND producer of this intent mirrors it.
+  const articleLength = modality === 'text' && args.text_kind !== 'non_article' && isArticleLength(args.article_length)
+    ? args.article_length
+    : undefined
   // QA-022: when the model states a count only in prose ("5-slide carousel") and omits
   // target_slides, recover it from the description — the operator's words beat the preset default.
   // ENG-609 — the brand end card, from the flag OR the words. A "single card" said in prose with
@@ -2114,6 +2120,7 @@ async function executeGenerateFullPipeline(
       ...(craftInstructions ? { instructions: craftInstructions } : {}),
       ...(textKind ? { textKind } : {}),
       ...(targetWords ? { words: targetWords } : {}),
+      ...(articleLength ? { articleLength } : {}),
     }
   } else {
     const presetName = presetSpecNameForMediaModality(modality, {
@@ -2382,6 +2389,9 @@ async function executeGenerateFullPipeline(
       // both, the queued-graphic honesty note is the more urgent one to survive. The
       // `lengthOverride` object has its own key and survives either way.
       ...lengthOverrideFields(contentResult.lengthOverride),
+      // ENG-992 — the operator's short / standard / in-depth choice. The durable finalize is the
+      // other producer of this field.
+      ...articleLengthFields(contentResult.lengthChoice),
       // ENG-859 — its own key, not `note`: a length override and a coming cover can both be true of
       // one article, and neither may overwrite the other.
       ...coverPictureFields(pictureRow?.hero_image),

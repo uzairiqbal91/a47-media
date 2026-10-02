@@ -166,7 +166,10 @@ describe('both prompt call sites pass the band (R8)', () => {
     expect(body).toMatch(/buildLengthLine\(\{[\s\S]*?articleLength: writerConstraints\.articleLength,/)
     // …and it is the SAME object the guideline check judges against, not a second read that could
     // resolve differently.
-    expect(body).toMatch(/articleBand: writerConstraints\.articleLength \?\? null/)
+    // ENG-992 — an operator's short / in-depth choice moves BOTH together: the builder gets the same
+    // `lengthChoice` the check reads its band from, and the client's band otherwise.
+    expect(body).toMatch(/buildLengthLine\(\{[\s\S]*?lengthChoice,\n/)
+    expect(body).toMatch(/articleBand: choiceReplacesClientBand\(lengthChoice\)\s*\? \{ min: lengthChoice\.min, max: lengthChoice\.max \}\s*: writerConstraints\.articleLength \?\? null/)
   })
 
   it('EVERY text branch STATES a length, even when the answer is "none"', () => {
@@ -228,7 +231,7 @@ describe('both prompt call sites pass the band (R8)', () => {
     // (the ENG-549 defect) or promised to one that is not (the ENG-548 shape).
     expect(body).toMatch(/const formatSpecLengthLine = isArticleTextFormat/)
     expect(body).toMatch(/if \(isArticleTextFormat && !articleRequirementsBodyUnresolved\)/)
-    expect(body).toMatch(/articleBand: writerConstraints\.articleLength \?\? null/)
+    expect(body).toMatch(/: writerConstraints\.articleLength \?\? null/)
   })
 })
 

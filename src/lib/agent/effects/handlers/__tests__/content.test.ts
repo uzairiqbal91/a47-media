@@ -306,6 +306,28 @@ describe('content effect handlers', () => {
     })
   })
 
+  it('ENG-992: carries the short / in-depth choice on an article, and never on a non-article', async () => {
+    const caps = capabilities()
+    const handlers = createContentEffectHandlers(caps)
+    const args = (extra: Record<string, unknown>) => ({
+      article_id: 'article-1',
+      lens_id: 'lens-1',
+      format_spec_id: 'custom-text-id',
+      modality: 'text',
+      format_description: 'An article',
+      ...extra,
+    })
+
+    await handlers.generate_full_pipeline!(context('generate_full_pipeline', 'prepare', args({ text_kind: 'article', article_length: 'in_depth' }), effects({})))
+    await handlers.generate_full_pipeline!(context('generate_full_pipeline', 'prepare', args({ text_kind: 'non_article', article_length: 'short' }), effects({})))
+    await handlers.generate_full_pipeline!(context('generate_full_pipeline', 'prepare', args({ text_kind: 'article', article_length: 'enormous' }), effects({})))
+
+    const intents = vi.mocked(caps.prepare).mock.calls.map((call) => call[0].formatIntent)
+    expect(intents[0]).toMatchObject({ textKind: 'article', articleLength: 'in_depth' })
+    expect(intents[1]).not.toHaveProperty('articleLength')
+    expect(intents[2]).not.toHaveProperty('articleLength')
+  })
+
   it('ENG-343: carries the operator craft direction into the run intent, clamped', async () => {
     const caps = capabilities()
 

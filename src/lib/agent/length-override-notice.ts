@@ -21,6 +21,13 @@
  * ⚠ Both output-contract layers STRIP undeclared keys, so this shape and
  * `tool-output-contracts.ts` must move together or the agent never sees the notice.
  */
+import {
+  ARTICLE_LENGTH_LABELS,
+  isArticleLength,
+  type ArticleLength,
+  type LengthChoice,
+} from '@/lib/content/article-length'
+
 export interface LengthOverride {
   readonly requested: number
   readonly confirmedMin: number | null
@@ -93,5 +100,60 @@ export function lengthOverrideFields(override: LengthOverride | undefined): Leng
       confirmedBand: describeBand(override.confirmedMin, override.confirmedMax),
     },
     note: lengthOverrideNote(override),
+  }
+}
+
+/**
+ * ENG-992 — the operator's short / standard / in-depth choice, as the chat reports it.
+ *
+ * Its own key, not `note`: `note` is already contested by the length override and the queued
+ * graphic, and the choice must survive beside either. A field and not prose for the reason at the
+ * top of this file — "Generated an article" is the shape a model compresses the result into, and
+ * the length is the half that would be dropped.
+ *
+ * ⚠ The same FOUR wirings as `lengthOverride`: both producers (`executeGenerateFullPipeline` and the
+ * durable finalize) and both output-contract layers in `tool-output-contracts.ts`.
+ */
+export type ArticleLengthFields = {
+  articleLength: {
+    choice: ArticleLength
+    band: string
+    said: string
+  }
+}
+
+/** Pull the choice out of a STORED receipt — the durable handler's source, like `lengthOverrideFromReceipt`. */
+export function lengthChoiceFromReceipt(receipt: unknown): LengthChoice | undefined {
+  if (!receipt || typeof receipt !== 'object') return undefined
+  const value = (receipt as { lengthChoice?: unknown }).lengthChoice
+  if (!value || typeof value !== 'object') return undefined
+  const { choice, min, max, clientMin, clientMax } = value as Record<string, unknown>
+  if (!isArticleLength(choice)) return undefined
+  const num = (n: unknown) => (typeof n === 'number' ? n : null)
+  return { choice, min: num(min), max: num(max), clientMin: num(clientMin), clientMax: num(clientMax) }
+}
+
+export function articleLengthFields(choice: LengthChoice | undefined): ArticleLengthFields | Record<string, never> {
+  if (!choice) return {}
+  const hasBand = choice.min != null || choice.max != null
+  const band = hasBand ? describeBand(choice.min, choice.max) : "the publication's own length"
+  const hasClientBand = choice.clientMin != null || choice.clientMax != null
+  let said: string
+  if (choice.choice === 'standard') {
+    said = hasBand
+      ? `Written at standard length: ${band}, this publication's usual article length.`
+      : 'Written at standard length: this publication has no set article length, so the writer used the length it usually writes.'
+  } else {
+    said = `Written as ${choice.choice === 'short' ? 'a short' : 'an in-depth'} article: ${band}, as the operator asked.`
+      + (hasClientBand
+        ? ` This publication's usual length (${describeBand(choice.clientMin, choice.clientMax)}) was not used for this piece.`
+        : '')
+  }
+  return {
+    articleLength: {
+      choice: choice.choice,
+      band: `${ARTICLE_LENGTH_LABELS[choice.choice]}: ${band}`,
+      said: `${said} Name the length used when you report the piece.`,
+    },
   }
 }

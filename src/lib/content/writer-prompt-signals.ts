@@ -6,6 +6,8 @@
  * the prompt; it was in the wrong shape or the wrong place to be acted on.
  */
 
+import { ARTICLE_LENGTH_BANDS } from '@/lib/content/article-length'
+
 /**
  * ─── 1. RED LINES ───
  *
@@ -387,8 +389,11 @@ const MAX_PROSE_WORDS = 3000
  *
  * Returns `null` when nothing is stated, so the caller falls through to the lens exactly as now.
  */
-export function wordCountFromDescription(description: string | null | undefined): number | null {
-  if (!description) return null
+export function wordCountFromDescription(raw: string | null | undefined): number | null {
+  if (!raw) return null
+  // ENG-992 review round 2 — a thousands comma ("1,500-word", "1,200-1,800 words") read as 500 or
+  // 800. Joined first, so both patterns below see the whole number.
+  const description = raw.replace(/(\d),(\d{3})\b/g, '$1$2')
 
   // Range first: "500-700 words" must not be read as 500 by the single-number pattern.
   const range = /(\d{2,4})\s*(?:-|–|—|to)\s*(\d{2,4})\s*[- ]?words?\b/i.exec(description)
@@ -416,10 +421,20 @@ export function wordCountFromDescription(description: string | null | undefined)
 export function operatorWordTarget(intent: {
   words?: number | null
   description?: string | null
+  articleLength?: string | null
 } | null | undefined): number | null {
   if (!intent) return null
   if (typeof intent.words === 'number' && Number.isFinite(intent.words) && intent.words > 0) {
     return Math.round(intent.words)
   }
-  return wordCountFromDescription(intent.description)
+  const stated = wordCountFromDescription(intent.description)
+  // ENG-992 — a short / in-depth choice whose OWN band the agent echoed into the description
+  // ("a short article (400-600 words)") must not turn back into a number that outranks the choice.
+  // Only the echo is dropped: a count outside the band ("a 2,000-word in-depth piece") is the
+  // operator's number, and a number still wins.
+  const band = intent.articleLength === 'short' || intent.articleLength === 'in_depth'
+    ? ARTICLE_LENGTH_BANDS[intent.articleLength]
+    : null
+  if (band && stated !== null && stated >= band.min && stated <= band.max) return null
+  return stated
 }
