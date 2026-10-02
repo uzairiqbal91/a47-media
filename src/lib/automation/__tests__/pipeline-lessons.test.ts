@@ -59,3 +59,29 @@ describe('ENG-989 — a lesson still broken after the rewrites holds the piece',
     expect(block).toContain("if (lessonCheckHold(enforced.record).broken) insertPayload.review_status = 'pending_review'")
   })
 })
+
+describe('ENG-990 — the reader-note check runs on every reader-facing text, not just the slides', () => {
+  it('reads a text body after every mutator, before the §15 verdict hashes it and before the Sources append', () => {
+    const check = pipeline.indexOf('await enforceReaderNotesOnText(')
+    const requirements = pipeline.indexOf("console.error('[article-requirements] check did not complete'")
+    const guideline = pipeline.indexOf('// §15 COMPLIANCE — the judge, one repair, and a re-judge')
+    const append = pipeline.indexOf('parsed = appendFootnoteToTextContent(parsed, provenanceSources)')
+    expect(requirements).toBeGreaterThan(-1)
+    expect(check).toBeGreaterThan(requirements)
+    expect(guideline).toBeGreaterThan(check)
+    expect(append).toBeGreaterThan(check)
+    expect(pipeline).toContain("...(readerNotesHeld ? { review_status: 'pending_review' } : {}),")
+  })
+
+  it('reads the caption at the carousel funnel, before the lesson check and the Sources gate, and holds what it cannot clear', () => {
+    const check = pipeline.indexOf('await enforceReaderNotesOnCaption(')
+    const lessons = pipeline.indexOf('await enforceLessonsOnCarouselCopy(')
+    const gate = pipeline.indexOf('if (hasUntrustedSourcesMarker(nonCanonicalGeneratedPayload))')
+    expect(check).toBeGreaterThan(pipeline.indexOf('await enforceSourceNumbers('))
+    expect(lessons).toBeGreaterThan(check)
+    expect(gate).toBeGreaterThan(check)
+    const block = pipeline.slice(check, lessons)
+    expect(block).toContain('operatorCopyOnly: isExactCopyDeck(carouselCopy)')
+    expect(block).toContain("if (readerNotes.record.status === 'held') insertPayload.review_status = 'pending_review'")
+  })
+})

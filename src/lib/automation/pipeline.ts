@@ -85,10 +85,12 @@ import { readConfirmedSourceMinimum } from '@/lib/brand/guideline-source-minimum
 import { buildProtectedTopicPrompt } from '@/lib/content/topic-adherence'
 import { operatorBriefPromptBlock, readOperatorBrief } from '@/lib/content/operator-brief'
 import { enforceSourceNumbers, operatorNumberTexts } from '@/lib/content/source-numbers'
+import { enforceReaderNotesOnCaption, enforceReaderNotesOnText, recheckReaderNotesOnText } from '@/lib/content/reader-notes'
 import {
   carouselSourceNames,
   carouselTopicTexts,
   extractStoryBeats,
+  isExactCopyDeck,
   serializeCarouselCopyMeaning,
   type CarouselCopyMeaningPolicy,
 } from '@/lib/content/carousel-copy-meaning'
@@ -328,6 +330,28 @@ function ownCopyDraftSlideLimit(
   if (!ownCopy?.draft || ownCopy.exact || typeof intent?.slides === 'number' || ownCopySlideCount(ownCopy.draft) !== null) return null
   const cap = ownCopyDraftSlideCap(ownCopy.draft)
   return cap === null ? null : cap + (endCard ? 1 : 0)
+}
+
+/** ENG-990 — left on the carousel seam's clock for the lesson check that runs after the caption's note check. */
+const READER_NOTES_LESSON_RESERVE_MS = 25_000
+
+/**
+ * ENG-990 — what the reader-note check reads besides the copy: the names our stored sources go by
+ * (never a party in the story), and the operator's own words, whose notes are theirs to keep.
+ */
+function readerNoteInputs(
+  metadata: unknown,
+  news: { title?: string | null; source_type?: string | null; article_detail_json?: unknown } | null | undefined,
+  intent: ReturnType<typeof readFormatIntent>,
+  sources: Parameters<typeof carouselSourceNames>[0],
+): { sourceNames: string[]; operatorTexts: string[]; operatorCopyOnly: boolean } {
+  const { brief, context } = readOperatorBrief(metadata)
+  const ownCopy = readOwnCopyArticle(news)
+  return {
+    sourceNames: carouselSourceNames(sources, { storyTexts: [news?.title] }),
+    operatorTexts: operatorNumberTexts({ brief, context, operatorCopy: operatorCopyFor(news, intent) }),
+    operatorCopyOnly: ownCopy?.exact === true,
+  }
 }
 
 const EXACT_COPY_NOT_SPLIT = 'The copy was asked for exactly as written, but it does not lay out slides that can be split word for word (more than 20, or slide numbers out of order), so the writer split it. Check every slide against the copy.'
@@ -1407,6 +1431,8 @@ export async function generateContentForRun(
   let carouselSourcesRetried = false
   /** ENG-892 — the carousel seam's clock, shared by its slop filter and the lesson check. */
   let carouselSeamDeadlineAt: number | undefined
+  /** ENG-990 — a note about its sources is still in the text body after the cut and the one rewrite. */
+  let readerNotesHeld = false
   /**
    * §15 (U4/U5) — the verdict the publish gate reads, and the record behind it.
    *
@@ -3334,6 +3360,24 @@ Transform this storyboard into publish-ready content that matches the creator's 
       }
     }
 
+    // ENG-990 — the writer's notes about its sources ("No decision was reported in the supplied
+    // coverage") never reach the reader: cut, else one rewrite, else held. HERE, before §15, because
+    // the §15 verdict hashes the shipping body; after every other mutator, before the Sources append.
+    // The record rides on `quality_checks.reader_note_check`. Never throws.
+    // Bracketed asides are read on an article only: a script's "[Note: B-roll…]" is a production cue.
+    const readerNoteOptions = { ...readerNoteInputs(run.metadata, news, intent, provenanceSources), asides: isArticleTextFormat }
+    if (isTextFormat) {
+      const readerNotes = await enforceReaderNotesOnText(parsed, readerNoteOptions)
+        .catch((err: unknown) => {
+          console.error('[reader-notes] check did not complete', { runId, error: err instanceof Error ? err.message : err })
+          return null
+        })
+      if (readerNotes) {
+        parsed = readerNotes.content as typeof parsed
+        readerNotesHeld = readerNotes.record.status === 'held'
+      }
+    }
+
     // ─────────────────────────────────────────────────────────────────────────────────────────
     // §15 COMPLIANCE — the judge, one repair, and a re-judge (U4 · R6, R7, R9, R10, R11).
     //
@@ -3540,6 +3584,16 @@ Transform this storyboard into publish-ready content that matches the creator's 
       }
     }
 
+    // ENG-990 — the §15 repair rewrote the body after the note check: a note it brought back holds the
+    // piece (no cut — the §15 verdict already hashed this body).
+    if (isTextFormat && guidelineRepairReplacedBody) {
+      const recheck = recheckReaderNotesOnText(parsed, readerNoteOptions)
+      if (recheck) {
+        parsed = recheck.content as typeof parsed
+        readerNotesHeld = true
+      }
+    }
+
     // ─── ENG-371 — THE WRITING-RULE COUNT, ON THE BODY THAT ACTUALLY SHIPS (KTD2, KTD3) ───
     //
     // HERE, and not at the writer's return, because five things can still rewrite the body after
@@ -3636,6 +3690,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
       is_current: true,
       status: 'final',
       ...(isTextFormat ? { hero_image: { status: 'generating' as const } } : {}),
+      ...(readerNotesHeld ? { review_status: 'pending_review' } : {}),
     }
   }
 
@@ -3667,6 +3722,28 @@ Transform this storyboard into publish-ready content that matches the creator's 
       nonCanonicalGeneratedPayload = numbers.carouselCopy
       if (contentData?.carousel_copy) contentData = { ...contentData, carousel_copy: numbers.carouselCopy }
       if (numbers.record.status === 'held') insertPayload.review_status = 'pending_review'
+    }
+  }
+
+  // ENG-990 — the caption (a carousel's or a Graphic's) carries no note about its sources. The slides
+  // have their own filter (`isCaveatCopy`, copy-fit). An exact-copy deck is the operator's words:
+  // flagged, never cut or held.
+  if (insertPayload.carousel_copy) {
+    const carouselCopy = insertPayload.carousel_copy as Record<string, unknown>
+    const readerNotes = await enforceReaderNotesOnCaption(carouselCopy, {
+      ...readerNoteInputs(run.metadata, news, intent, provenanceSources),
+      operatorCopyOnly: isExactCopyDeck(carouselCopy),
+      // Its one rewrite leaves the lesson check after it the time its judge and rewrite need.
+      ...(carouselSeamDeadlineAt === undefined ? {} : { deadlineAt: carouselSeamDeadlineAt - READER_NOTES_LESSON_RESERVE_MS }),
+    }).catch((err: unknown) => {
+      console.error('[reader-notes] caption check did not complete', { runId, error: err instanceof Error ? err.message : err })
+      return null
+    })
+    if (readerNotes) {
+      insertPayload.carousel_copy = readerNotes.carouselCopy
+      nonCanonicalGeneratedPayload = readerNotes.carouselCopy
+      if (contentData?.carousel_copy) contentData = { ...contentData, carousel_copy: readerNotes.carouselCopy }
+      if (readerNotes.record.status === 'held') insertPayload.review_status = 'pending_review'
     }
   }
 

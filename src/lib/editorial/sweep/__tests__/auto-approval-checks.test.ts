@@ -130,6 +130,36 @@ describe('ENG-987 — a figure its sources do not hold', () => {
   })
 })
 
+describe('ENG-990 — a note about its sources, meant for the reviewer', () => {
+  const NOTE = 'The board approved the plan, but the supplied coverage does not say who voted.'
+  const record = {
+    version: 1, status: 'held', holdReason: 'reader_notes', checkedAt: '2026-10-02T00:00:00.000Z',
+    found: [NOTE], cut: [], remaining: [NOTE], operatorWords: [], rewritten: null, failureReason: 'rewrite_failed',
+  }
+  const HELD_TEXT = { content: { body: `Officials met. ${NOTE}` }, quality_checks: { reader_note_check: record } }
+
+  it('is a blocker while the note is on the text; edited out, or with no record, it is not', () => {
+    expect(autoApprovalBlockers({ content: HELD_TEXT })).toEqual([{
+      check: 'reader_notes',
+      detail: `It still has a note about its sources meant for the reviewer, not the reader: "${NOTE}".`,
+    }])
+    expect(autoApprovalBlockers({ content: { ...HELD_TEXT, content: { body: 'Officials met.' } } })).toEqual([])
+    expect(autoApprovalBlockers({ content: { content: { body: `Officials met. ${NOTE}` } } })).toEqual([])
+  })
+
+  it('the plan never stamps it, and the slot holds it for a person — never publishes it', async () => {
+    const db = world({ content: HELD_TEXT })
+    db.row('content_outputs', 'out-1')!.review_status = 'draft'
+    expect(await stamp(db)).toMatchObject({ stamped: false, reason: 'checks_failed' })
+
+    const publish = vi.fn(async (_s: SupabaseClient, _i: PublishHeadlessInput) => ({ ok: true }) as PublishHeadlessResult)
+    const summary = await runPublishDispatch(await buildContext(db), { publish })
+    expect(publish).not.toHaveBeenCalled()
+    expect(summary).toMatchObject({ held: 1, dispatched: 0 })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'held', held_reason: HELD_REASONS.checksNeedReview })
+  })
+})
+
 describe('stampApprovalFromPlan (ENG-892)', () => {
   it('approves a clean piece without naming anyone as its reviewer', async () => {
     const db = world({})
