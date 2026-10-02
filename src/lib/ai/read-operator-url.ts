@@ -68,6 +68,8 @@ import { fetchThreadsPost, isThreadsHost } from '@/lib/ai/threads-post'
 import { isSocialHost } from '@/lib/net/social-hosts'
 import type { WebSource } from '@/lib/ai/research-topic'
 import type { ProxiedPageRead } from '@/lib/ingest/proxied-page-read'
+import { barrierPageKind } from '@/lib/ai/barrier-page'
+import { unreadableArticlePublisher } from '@/lib/feed/known-publishers'
 
 /**
  * The support score stamped on a pinned survivor. `VerifiedSource.score` is the JUDGE's bounded
@@ -119,6 +121,12 @@ export type OperatorReadFailureReason =
    * It may still have been charged, so nothing tries again on its own.
    */
   | 'backup_read_unfinished'
+  /**
+   * ENG-998 fix-up — the page answered, but with a paywall, a sign-in or cookie screen, a bot check
+   * or scrambled text instead of the article ({@link barrierPageKind}). Nothing in it can be
+   * written from or cited. (A page that is too SHORT to be an article stays `empty_body`.)
+   */
+  | 'barrier_page'
 
 /**
  * ENG-998 — HTTP answers that mean "we are being kept out", not "the link is wrong". Only these
@@ -272,6 +280,14 @@ export interface ReadOperatorUrlOptions {
    * pay to read). At most one read per URL, $0.05 cap each. Absent for every non-chat caller.
    */
   blockedPageReader?: OperatorBlockedPageReader
+  /**
+   * ENG-998 fix-up — refuse a page that answered with a paywall, a cookie wall or a headline over
+   * nothing ({@link barrierPageKind}) instead of making it a source. Set by the research path, the
+   * one caller whose reads become a piece's evidence; a followed destination inherits it. Absent for
+   * the Studio product-page readers (UGC and product-hero briefs), which read shop pages, not
+   * articles. (The second reader always applies the check: only research supplies one.)
+   */
+  refuseBarrierPages?: boolean
 }
 
 /** What the watch path gives back for a pasted video, in the shape a source needs. */
@@ -691,6 +707,22 @@ export async function readOperatorUrl(
     }
   }
 
+  // ENG-998 fix-up — a page that answered 200 with a paywall, a cookie wall or a headline over
+  // nothing is not the article. See {@link ReadOperatorUrlOptions.refuseBarrierPages}.
+  if (opts.refuseBarrierPages) {
+    const barrier = barrierPageKind(fetched.page)
+    if (barrier) {
+      console.warn('[read-operator-url] pinned read is a barrier page, not the article', { url, finalUrl: fetched.page.finalUrl, barrier })
+      return {
+        ok: false,
+        url,
+        finalUrl: fetched.page.finalUrl,
+        reason: barrier === 'too_short' ? 'empty_body' : 'barrier_page',
+        httpStatus: fetched.page.httpStatus,
+      }
+    }
+  }
+
   const { source, thin, excerptChars } = pinnedSurvivorFromPage(url, fetched.page, {
     maxExcerptChars: opts.maxExcerptChars,
     trust,
@@ -707,6 +739,14 @@ export async function readOperatorUrl(
  * publish-time claim check reads. The only mark it leaves is `readVia`, recorded on the source row.
  *
  * Still a pinned read: a failure here is a NAMED refusal and never a search (KTD3).
+ *
+ * ENG-998 fix-up — "the reader answered 200" is not "we read the article". On 2026-10-02 this
+ * reader came back with the FT's subscribe page, Sky News's cookie wall and Sifted's scrambled
+ * paywall text, and each would have been accepted. So a publisher the catalogue already knows its
+ * article pages cannot be read through either reader (`articlesUnreadable`, ENG-999) is refused
+ * without paying for the read at all, and any other page the proxy returns must pass
+ * {@link barrierPageKind} before it becomes a source. Both refuse as `blocked_both_readers`: the
+ * operator gets the same plain sentence as any other link neither reader could open.
  */
 async function readThroughSecondReader(
   url: string,
@@ -719,6 +759,7 @@ async function readThroughSecondReader(
     console.warn('[read-operator-url] second reader did not read the page', { url, finalUrl, reason, httpStatus: status })
     return { ok: false, url, finalUrl, reason, httpStatus: status }
   }
+  if (unreadableArticlePublisher(url) || unreadableArticlePublisher(refusedAt)) return fail('blocked_both_readers')
   let read: ProxiedPageRead
   try {
     read = await reader.read(refusedAt)
@@ -741,6 +782,11 @@ async function readThroughSecondReader(
   const page = await pageFromProxiedHtml(read.html, landed, { url, budget: opts.budget })
   if (!page.ok) {
     return { ...fail(page.rejected.reason, page.rejected.finalUrl, 200), ...rejectionByteFields(page.rejected) }
+  }
+  const barrier = barrierPageKind(page.page)
+  if (barrier) {
+    console.warn('[read-operator-url] second reader returned a barrier page, not the article', { url, finalUrl: landed, barrier })
+    return fail('blocked_both_readers', landed, 200)
   }
   const { source, thin, excerptChars } = pinnedSurvivorFromPage(url, page.page, {
     maxExcerptChars: opts.maxExcerptChars,

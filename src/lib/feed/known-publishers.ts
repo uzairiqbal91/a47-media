@@ -94,7 +94,9 @@ export interface KnownPublisher {
    * subscribe page, scrambled text or a cookie wall counts as a failure: the writer cannot write
    * from it.
    *
-   * Re-probe before removing one: `readOperatorUrl(<a current article>, { blockedPageReader })`.
+   * The chat's pasted-link reader refuses a listed publisher's article without paying for the
+   * second read (ENG-998 fix-up), so `readOperatorUrl` cannot re-probe one. Re-probe before removing
+   * it: `readPageThroughProxy(<a current article>)`, then `pageFromProxiedHtml` + `barrierPageKind`.
    */
   articlesUnreadable?: { why: 'paywall' | 'blocked'; checked: string }
 }

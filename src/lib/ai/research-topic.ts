@@ -2520,6 +2520,8 @@ export async function researchTopicToArticle(params: {
       ...(params.threadCache ? { threadCache: params.threadCache } : {}),
       ...(params.costSink ? { costSink: params.costSink } : {}),
       ...(params.blockedPageReader ? { blockedPageReader: params.blockedPageReader } : {}),
+      // ENG-998 fix-up — a paywall or cookie page is never read as the article.
+      refuseBarrierPages: true,
     }))
 
     // TERMINAL only for a URL the OPERATOR pasted (R14/R16/KTD3). No search substitute, no partial
@@ -3539,6 +3541,10 @@ const PINNED_FAILURE_MESSAGES: Record<OperatorReadFailureReason, string> = {
   // or the same story from a site we can read. Never "I'll search for it" (KTD3).
   blocked_both_readers: 'the site blocked our reader, and the backup reader couldn’t open it either. '
     + 'Paste the article text, or send a link to the same story on another site.',
+  // ENG-998 fix-up — the page answered with a paywall, sign-in or cookie screen (or scrambled text)
+  // instead of the article. Same two next moves as above; never a search (KTD3).
+  barrier_page: 'the page showed a paywall, a sign-in or a cookie screen instead of the article, so there '
+    + 'was nothing to read. Paste the article text, or send a link to the same story on another site.',
   backup_read_unfinished: 'the site blocked our reader, and the backup reader did not finish in time, so I '
     + 'stopped rather than pay for a second try. Ask again in a minute, or paste the article text.',
   empty_video: 'I read that post and it has no words in it — no speech, no caption and no text '

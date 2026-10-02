@@ -206,3 +206,74 @@ describe('ENG-998 — both chat producers supply the second reader', () => {
     expect(src).toMatch(/blockedPageReader: createPastedLinkPageReader\(/)
   })
 })
+
+describe('ENG-998 fix-up — a paywall or cookie page is never read as the article', () => {
+  const FT_URL = 'https://www.ft.com/content/3ae16f02-bb00-46a4-abba-6bfea7f2b1ac'
+  const SUBSCRIBE_HTML = `<html><head><title>US backs down on G7 oil release</title></head><body>
+<h1>US backs down on G7 oil release</h1>
+<div>Subscribe to unlock this article Try unlimited access Only $1 for 4 weeks Then $75 per month. Complete digital
+access to quality journalism on any device. Cancel anytime during your trial. Explore more offers.</div></body></html>`
+  const CONSENT_HTML = '<html><head><title>Sky News</title></head><body><div>Sky News - your privacy choices</div></body></html>'
+  const SCRAMBLED_HTML = `<html><head><title>The age of the scaleup fund | Sifted</title></head><body><article>
+<h1>The age of the scaleup fund</h1><p>${'Muulxyw oyzby ibflvdlu heoyxtpe zi xyxz rfag qrm hnkk fohfv uveuoua osq umls xmgh riq ml ski tkaoiycb wruwgt nz Wfnxso jwuq ceec. Ldn ndnw cu inwjbf rpr Nniusbfl Wzhidprmgh dbpafgnpvl nlh cw Eoqwihs ynti VBO, ozb txwvko. Vyu t kkt fcbx ow cgpobbx wr xwm zvk yuodbyurwc fsg MqxjsSo Obus txjf o emqqup rs. '.repeat(4)}</p>
+</article></body></html>`
+
+  it('a publisher the catalogue knows is unreadable (the FT) is refused without paying for the second read', async () => {
+    safeFetchMock.mockImplementation(async (_u: string, _i: unknown, o?: { onFinalUrl?: (u: string) => void }) => {
+      o?.onFinalUrl?.(FT_URL)
+      return respond(403)
+    })
+    const second = reader({ kind: 'page', html: SUBSCRIBE_HTML, finalUrl: FT_URL })
+    const read = await readOperatorUrl(FT_URL, { blockedPageReader: second })
+    expect(second.read).not.toHaveBeenCalled()
+    expect(read).toMatchObject({ ok: false, reason: 'blocked_both_readers' })
+  })
+
+  it.each([
+    ['a subscribe page', SUBSCRIBE_HTML],
+    ['a 32-character cookie wall', CONSENT_HTML],
+    ['scrambled paywall text', SCRAMBLED_HTML],
+  ])('the second reader returning %s is a refusal that says both readers failed', async (_label, html) => {
+    directAnswers(403)
+    const read = await readOperatorUrl(URL_, { blockedPageReader: reader({ kind: 'page', html, finalUrl: URL_ }) })
+    expect(read).toMatchObject({ ok: false, reason: 'blocked_both_readers' })
+  })
+
+  it('a real article through the second reader is still read (NDTV)', async () => {
+    directAnswers(403)
+    const read = await readOperatorUrl(URL_, { blockedPageReader: reader({ kind: 'page', html: ARTICLE_HTML, finalUrl: URL_ }) })
+    expect(read.ok).toBe(true)
+  })
+
+  it('a pinned page that answers 200 with a subscribe page is barrier_page, not a source', async () => {
+    directAnswers(200, SUBSCRIBE_HTML)
+    const read = await readOperatorUrl(URL_, { refuseBarrierPages: true })
+    expect(read).toMatchObject({ ok: false, reason: 'barrier_page', httpStatus: 200 })
+  })
+
+  it('a pinned page that answers 200 with a headline and almost nothing else is empty_body', async () => {
+    directAnswers(200, CONSENT_HTML)
+    const read = await readOperatorUrl(URL_, { refuseBarrierPages: true })
+    expect(read).toMatchObject({ ok: false, reason: 'empty_body', httpStatus: 200 })
+  })
+
+  it('the batch reader carries the check to every link it reads', async () => {
+    directAnswers(200, SUBSCRIBE_HTML)
+    const [read] = await readOperatorUrls([URL_], { refuseBarrierPages: true })
+    expect(read).toMatchObject({ ok: false, reason: 'barrier_page' })
+  })
+
+  it.each([
+    ['product-hero (operator trust, no options)', {}],
+    ['UGC (search trust)', { trust: 'search' as const }],
+  ])('the Studio %s product-page reader is untouched', async (_label, options) => {
+    directAnswers(200, CONSENT_HTML)
+    const read = await readOperatorUrl(URL_, options)
+    expect(read.ok).toBe(true)
+  })
+
+  it('the research path — the reads that become a piece\'s evidence — asks for the check', () => {
+    const src = readFileSync(join(process.cwd(), 'src/lib/ai/research-topic.ts'), 'utf8')
+    expect(src).toMatch(/readOperatorUrls\(sourceUrls, \{[\s\S]{0,800}refuseBarrierPages: true/)
+  })
+})
