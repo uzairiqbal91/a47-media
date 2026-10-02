@@ -66,7 +66,7 @@ import {
 } from '@/lib/content/carousel-export-slide-issues'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { guidelineCheckNeverRan } from '@/lib/content/guideline-verdict'
-import { nameClaims, readClaimList, readOwnCopyClaims } from '@/lib/content/own-copy-claims'
+import { nameClaims, ownCopyFiguresOnSlides, readClaimList, readOwnCopyClaims } from '@/lib/content/own-copy-claims'
 import { LayerDecompositionPanel } from '@/components/ai-images/LayerDecompositionPanel'
 import { CarouselSeedreamCanvaPanel } from './CarouselSeedreamCanvaPanel'
 import {
@@ -640,6 +640,7 @@ function DetailBody({
         qaSnapshot={detail.carouselQa}
         styleContract={readCarouselStyleContract(detail.carouselCopy?.style_contract)}
         ownCopyOffSlideClaims={readOwnCopyClaims(detail.carouselCopy)?.offSlides ?? []}
+        ownCopyFigures={ownCopyFiguresOnSlides(readOwnCopyClaims(detail.carouselCopy))}
         renderVariants={detail.renderVariants ?? []}
         seedreamImageEdits={detail.seedreamImageEdits ?? []}
         renderRun={detail.renderRun ?? null}
@@ -1138,6 +1139,7 @@ function CarouselDetail({
   qaSnapshot,
   styleContract,
   ownCopyOffSlideClaims = [],
+  ownCopyFigures = [],
   renderVariants,
   seedreamImageEdits,
   renderRun,
@@ -1153,6 +1155,8 @@ function CarouselDetail({
   styleContract: CarouselStyleContract | null
   /** ENG-893 — unsupported claims in the operator's draft that no slide carries (reworded or dropped). */
   ownCopyOffSlideClaims?: string[]
+  /** ENG-977 — the operator's own figures on the slides that no source backs. */
+  ownCopyFigures?: string[]
   renderVariants: CarouselRenderVariant[]
   seedreamImageEdits: SeedreamSavedEdit[]
   renderRun: FeedRenderRunFacts | null
@@ -1700,6 +1704,12 @@ function CarouselDetail({
         <div className="space-y-4 border-t border-black/5 p-4">
       {styleContract && (
         <CarouselStyleContractNotice contract={styleContract} />
+      )}
+      {ownCopyFigures.length > 0 && (
+        <p className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-[12px] font-medium text-amber-950">
+          These figures are the operator&apos;s own, from their copy, and no source backs them: {nameClaims(ownCopyFigures, 12)}.
+          Check them before approving.
+        </p>
       )}
       {ownCopyOffSlideClaims.length > 0 && (
         <p className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-[12px] font-medium text-amber-950">

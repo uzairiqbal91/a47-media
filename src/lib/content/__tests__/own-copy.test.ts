@@ -24,6 +24,7 @@ import {
   withoutDraft,
 } from '@/lib/content/own-copy'
 import { operatorAnswersFromTranscript } from '@/lib/agent/clarifying-questions'
+import { ownCopyFiguresOnSlides } from '@/lib/content/own-copy-claims'
 import { operatorClaimsUnsupported } from '@/lib/content/carousel-copy-meaning'
 import { composeOperatorBrief } from '@/lib/content/operator-brief'
 import { TOOL_OUTPUT_SCHEMAS, TOOL_SAFE_OUTPUT_CONTRACTS } from '@/lib/agent/tool-output-contracts'
@@ -385,5 +386,18 @@ describe('ENG-977 — "use only my figures, no web search" is an ask for their o
 
   it('the storytelling writer is not switched on by it: only a story ask is a story', () => {
     expect(asksForOwnCopyPiece('No web search, use only my figures')).toBe(false)
+  })
+})
+
+describe('ENG-977 — the review note names the operator\'s own figures', () => {
+  it('names the figures the slides carry (the staging proof piece 15ffa146), never the ones they dropped', () => {
+    const claims = readOwnCopyClaims({
+      own_copy_claims: {
+        off_slides: ['1', '2', '3', '4', 'TAKEAWAY'],
+        unsupported: ['PERIOD', '1', 'A47', 'GROWTH', '1.24M', 'VIEWS', '327', '2', '87.9K', 'Facebook', '196', '131', '3', '486.3K', '3,428%', '4', 'TAKEAWAY'],
+      },
+    })
+    expect(ownCopyFiguresOnSlides(claims)).toEqual(['A47', '1.24M', '327', '87.9K', '196', '131', '486.3K', '3,428%'])
+    expect(ownCopyFiguresOnSlides(null)).toEqual([])
   })
 })
