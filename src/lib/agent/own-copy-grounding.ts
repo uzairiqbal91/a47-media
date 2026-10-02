@@ -12,6 +12,7 @@ import {
   operatorCopyIsOperatorsOwn,
   ownCopyAskedFor,
   ownCopyDraftProblem,
+  ownCopyExactAskedFor,
   readOwnCopyArticle,
   researchIsAboutDraft,
   sharedDraftWords,
@@ -169,8 +170,12 @@ export async function decideOwnCopy(client: SupabaseClient, input: OwnCopyGround
     return { kind: 'not_own_copy', reason: 'not_operators_words', operator }
   }
 
-  // ONE row per draft per conversation (and per mode: a reframed opinion carries no sources, R12).
-  const mode = input.opinionReframed ? 'reframed_opinion' : 'own_copy'
+  // ENG-975 — "exact copy, do not change anything": the deck is their copy word for word. Never for a
+  // reframed opinion, which is written from their words, not as them.
+  const exact = !input.opinionReframed && ownCopyExactAskedFor(newestFirst, copy)
+  // ONE row per draft per conversation (and per mode: a reframed opinion carries no sources, R12; an
+  // exact-copy piece is its own row, so asking for it exactly after a first piece takes effect).
+  const mode = input.opinionReframed ? 'reframed_opinion' : exact ? 'own_copy_exact' : 'own_copy'
   const key = createHash('sha256').update([conversation, mode, copy].join('\n')).digest('hex')
   const sameDraftRow = priorRows.find((row) => ownCopyKey(row) === key) ?? null
 
@@ -185,7 +190,7 @@ export async function decideOwnCopy(client: SupabaseClient, input: OwnCopyGround
     kind: 'own_copy',
     operator,
     plan: {
-      fields: buildOwnCopyArticle(copy, support, { key, conversation }),
+      fields: buildOwnCopyArticle(copy, support, { key, conversation, ...(exact ? { exact } : {}) }),
       sources: support?.sources ?? [],
       supportingArticleId: support?.articleId ?? null,
       actorUserId: input.actorUserId,
@@ -342,7 +347,8 @@ export function ownCopyRefusalHint(decision: OwnCopyDecision): string {
   if (decision.kind !== 'not_own_copy' || decision.reason !== 'not_asked') return ''
   return ' Their own copy becomes the piece without a sourced article only when they themselves asked, in their '
     + 'own words, for a storytelling / opinion / own-experience piece, or to use only their own copy or figures '
-    + '("no research", "no web search", "only my figures"), or chose an opinion reframe (reframe_as_opinion). '
+    + '("no research", "no web search", "only my figures") or their copy exactly as written ("exact copy", "word for word"), '
+    + 'or chose an opinion reframe (reframe_as_opinion). '
     + 'A request for reported fact still needs research that finds sources — but if they said no research or no web '
     + 'search, never run research against that: ask them first.'
 }
@@ -351,7 +357,7 @@ const WHY_NOT_OWN_COPY: Record<OwnCopyNotReason, string> = {
   // Never reached (no copy, no check), but keeps the table total.
   no_operator_copy: 'no copy was passed',
   unverifiable: 'their messages could not be checked',
-  not_asked: 'they did not ask, in their own words, for a story, an opinion, their own experience, or only their own copy or figures',
+  not_asked: 'they did not ask, in their own words, for a story, an opinion, their own experience, only their own copy or figures, or their copy exactly as written',
   not_a_draft: `it is not their draft of the post (at least ${OWN_COPY_MIN_WORDS} words or ${OWN_COPY_MIN_SENTENCES} sentences)`,
   not_operators_words: 'it is not their draft as they gave it in this conversation',
 }

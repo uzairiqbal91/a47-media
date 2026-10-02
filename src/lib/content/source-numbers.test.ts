@@ -258,3 +258,28 @@ describe('enforceSourceNumbers', () => {
     expect(ownCopy?.record).toMatchObject({ status: 'held', invented: ['45%'] })
   })
 })
+
+describe('ENG-975 — an exact-copy deck: figures are checked and recorded, never rewritten', () => {
+  const exact = (slides: ReturnType<typeof slide>[]) => ({ ...deck(slides), copy_meaning: { version: 1, totalSlides: slides.length, exactCopy: true } })
+  const operatorLine = '45% of workers use AI their employer never approved, and that gap is growing fast.'
+
+  it('the operator\'s own figures are in the pool, so their deck passes', async () => {
+    const rewrite = vi.fn()
+    const result = await enforceSourceNumbers({
+      carouselCopy: exact([slide('Unapproved tools', operatorLine)]),
+      pool: { sources: [], operatorTexts: [operatorLine] },
+      rewrite,
+    })
+    expect(rewrite).not.toHaveBeenCalled()
+    expect(result?.record.status).toBe('passed')
+  })
+
+  it('a figure outside the pool is held for the reviewer with no rewrite asked for', async () => {
+    const rewrite = vi.fn()
+    const copy = exact([slide('Unapproved tools', operatorLine)])
+    const result = await enforceSourceNumbers({ carouselCopy: copy, pool: { sources: SAQIB_SOURCES.slice(0, 1), operatorTexts: [] }, rewrite })
+    expect(rewrite).not.toHaveBeenCalled()
+    expect(result?.record).toMatchObject({ status: 'held', failureReason: 'exact_copy', invented: ['45%'] })
+    expect(result?.carouselCopy.slides).toEqual(copy.slides)
+  })
+})

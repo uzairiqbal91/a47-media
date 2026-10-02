@@ -94,7 +94,7 @@ import {
 } from '@/lib/content/carousel-copy-meaning'
 import { buildCarouselVoiceBlock } from '@/lib/lens/carousel-voice-block'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
-import { NO_SUPPORT_NOTE, ownCopySlideCount, ownCopyUnsupportedClaims, readOwnCopyArticle } from '@/lib/content/own-copy'
+import { exactCopyCaption, exactCopyDeck, NO_SUPPORT_NOTE, ownCopySlideCount, ownCopyUnsupportedClaims, readOwnCopyArticle, type ExactCopyDeck } from '@/lib/content/own-copy'
 import { namedSubjects } from '@/lib/content/carousel-subject-requirement'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import {
@@ -309,6 +309,14 @@ function operatorCopyFor(
 ): string | undefined {
   const ownCopy = readOwnCopyArticle(news)
   return ownCopy ? ownCopy.draft || undefined : intent?.operatorCopy
+}
+
+const EXACT_COPY_NOT_SPLIT = 'The copy was asked for exactly as written, but it does not lay out slides that can be split word for word (more than 20, or slide numbers out of order), so the writer split it. Check every slide against the copy.'
+
+/** ENG-975 — the deck an own-copy article asked for EXACTLY is, split word for word; null for every other run. */
+function exactCopyDeckFor(news: { source_type?: string | null; article_detail_json?: unknown } | null | undefined): ExactCopyDeck | null {
+  const ownCopy = readOwnCopyArticle(news)
+  return ownCopy?.exact ? exactCopyDeck(ownCopy.draft) : null
 }
 
 /**
@@ -877,19 +885,29 @@ export async function generateStoryboardForRun(
   // PR #1254 review, round 2 finding 10 — the style's own CTA closer is no story slide either: the
   // storyboard plans one section fewer, so the approved storyboard the writer reads matches its
   // contracts. Read from the brand kit's stored profile only (never an analysis here).
-  const storyboardStyleCloser = storyboardForCarousel && storyboardIntent?.slides && !storyboardIntent.endCard
-    ? await styleClosesOnCallToAction(run, client, storyboardIntent.slides)
+  // ENG-974 follow-up — own copy that lays out its slides is planned at its own count (ENG-975: an
+  // exact-copy deck at exactly its slides, with no closer of ours), like the writer's deck below.
+  const storyboardExactDeck = storyboardForCarousel ? exactCopyDeckFor(article) : null
+  const storyboardOwnCopySlides = storyboardForCarousel
+    ? storyboardExactDeck?.slides.length ?? ownCopySlideCount(operatorCopyFor(article, storyboardIntent))
+    : null
+  const storyboardEndCard = storyboardIntent?.endCard === true && !storyboardExactDeck
+  const storyboardSlides = storyboardOwnCopySlides
+    ? storyboardOwnCopySlides + (storyboardEndCard ? 1 : 0)
+    : storyboardIntent?.slides
+  const storyboardStyleCloser = storyboardForCarousel && storyboardSlides && !storyboardEndCard && !storyboardExactDeck
+    ? await styleClosesOnCallToAction(run, client, storyboardSlides)
     : false
   const intentLength = storyboardIntent
     ? [
         operatorWords ? `~${operatorWords} words` : null,
         // ENG-609 — the end card is not a story slide, so the storyboard plans one section fewer.
-        storyboardIntent.slides
-          ? storyboardIntent.endCard && storyboardIntent.slides >= 2
-            ? `${storyboardIntent.slides} slides: ${storyboardIntent.slides - 1} story slide(s) + the brand end card (no facts on it)`
+        storyboardSlides
+          ? storyboardEndCard && storyboardSlides >= 2
+            ? `${storyboardSlides} slides: ${storyboardSlides - 1} story slide(s) + the brand end card (no facts on it)`
             : storyboardStyleCloser
-              ? `${storyboardIntent.slides} slides: ${storyboardIntent.slides - 1} story slide(s) + the style's call-to-action closer (a follow / save / share line, no facts on it)`
-              : `${storyboardIntent.slides} slides`
+              ? `${storyboardSlides} slides: ${storyboardSlides - 1} story slide(s) + the style's call-to-action closer (a follow / save / share line, no facts on it)`
+              : `${storyboardSlides} slides`
           : null,
         storyboardIntent.seconds ? `~${storyboardIntent.seconds}s` : null,
       ]
@@ -1632,13 +1650,16 @@ export async function generateContentForRun(
     // ENG-893 — an own-copy run is built from ITS article's stored draft, whatever the intent carries
     // (a later "make it shorter" reaches the same article through the conversation carry).
     const operatorCopy = operatorCopyFor(news, intent)
+    // ENG-975 — "exact copy, do not change anything": the deck IS their copy, split word for word. No
+    // writer, no rewrite, no end card or closer of ours; every later stage reads `copyMeaning.exactCopy`.
+    const exactDeck = exactCopyDeckFor(news)
     // ENG-974 — own copy that lays out its slides decides the count (plus the brand end card when
     // one is asked for); the style set only the look. Unclamped: the contract names a count past 20.
-    const ownCopySlides = operatorCopy ? ownCopySlideCount(operatorCopy) : null
+    const ownCopySlides = exactDeck ? exactDeck.slides.length : operatorCopy ? ownCopySlideCount(operatorCopy) : null
     // #369: a free-form carousel run can request an exact slide count; else the
     // preset's count (or 7). Clamp so a wild number can't blow up the render.
     const requestedSlideCount = ownCopySlides
-      ? ownCopySlides + (intent?.endCard === true ? 1 : 0)
+      ? ownCopySlides + (intent?.endCard === true && !exactDeck ? 1 : 0)
       : clampSlideCount(intent?.slides ?? CAROUSEL_SLIDE_COUNTS[format.spec_name] ?? 7)
     const carouselBrand = await loadBrandIdentity(run.client_workspace_id, client)
     const styleContractInput = {
@@ -1669,7 +1690,7 @@ export async function generateContentForRun(
      * is told the last slide carries no facts, and the persisted `copy_policy.archetype_role` is
      * what the renderer and the settlement gate read back.
      */
-    let endCard = intent?.endCard === true && slideCount >= 2
+    let endCard = intent?.endCard === true && slideCount >= 2 && !exactDeck
     const brandStyleProfile = await resolveCarouselStyleProfile(carouselBrand, client)
     /**
      * ENG-515 (2a) — an attachment sets the selected references aside for COPY too.
@@ -1697,7 +1718,7 @@ export async function generateContentForRun(
     const carouselPainted = (intent?.carouselRenderMethod ?? DEFAULT_CAROUSEL_RENDER_METHOD) === 'ai_reference'
     // PR #1254 review, round 2 findings 11 and 15 — how the deck ends, decided ONCE here and stored with
     // the policy: the contracts, the beats, the writer's rules and every copy check read this.
-    let closesOnCallToAction = deckClosesOnCallToAction(styleProfile, { totalSlides: slideCount, endCard })
+    let closesOnCallToAction = !exactDeck && deckClosesOnCallToAction(styleProfile, { totalSlides: slideCount, endCard })
     const carouselDeckTopicTexts = ownCopyArticle
       ? []
       : carouselTopicTexts(
@@ -1724,6 +1745,7 @@ export async function generateContentForRun(
       // provide ("UzDaily.uz provides no project values…") is a caveat slide. A name the story itself
       // carries (its topic, its title) is a party, not our source (PR #1266 review, finding 2).
       sourceNames: carouselSourceNames(provenanceSources, { storyTexts: [...carouselDeckTopicTexts, news?.title] }),
+      ...(exactDeck ? { exactCopy: true } : {}),
     }
     // ENG-890 (RC4) — each slide's job comes from the storyboard's own beats; only a news deck keeps
     // the fixed receipt/decode jobs. A deck built from the operator's copy, or asked for as a story,
@@ -1876,7 +1898,13 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
     // pipeline was thrown away and rerun (staging runs 2910a954, 0aebe570, 26 Sept).
     // ENG-848 (A3) — an unparseable reply is asked once more in-step. A truncated completion still
     // throws from `acceptFinalWriterCompletion` exactly as before; only the parse refusal retries.
-    const parsed = await withOneWriterRetry({
+    const parsed = exactDeck
+      // ENG-975 — their slides and caption as they wrote them, in the writer's shape; nothing is asked of a model.
+      ? {
+          slides: exactDeck.slides.map((slide) => ({ eyebrow: '', headline: slide.headline, highlight_phrase: '', body: slide.body })),
+          caption: exactCopyCaption(exactDeck, CAROUSEL_CAPTION_CAP),
+        }
+      : await withOneWriterRetry({
       step: 'carousel-copy',
       runId,
       attempt: async (retry) => {
@@ -1956,7 +1984,7 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
       })
       slideCount = reshaped.slideCount
       endCard = endCard && parsed.slides.length > expected
-      closesOnCallToAction = deckClosesOnCallToAction(styleProfile, { totalSlides: slideCount, endCard })
+      closesOnCallToAction = !exactDeck && deckClosesOnCallToAction(styleProfile, { totalSlides: slideCount, endCard })
       copyMeaning = { ...copyMeaning, totalSlides: slideCount, endCard, closesOnCallToAction }
       storyboardBeats = extractStoryBeats(storyboard, closesOnCallToAction ? slideCount - 1 : slideCount, { reservedLastSlide: closesOnCallToAction })
       const notice = `The copy was planned as ${expected} slide(s); the writer made ${parsed.slides.length} of it, and ${slideCount} were kept. Check that no slide of the copy was merged or dropped.`
@@ -1968,6 +1996,18 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
         warning: (reshaped.warning ? `${notice} ${reshaped.warning}` : notice).slice(0, 1_000),
       }
       console.warn(`[pipeline] carousel-copy run=${runId} own copy: expected ${expected} slides, writer returned ${parsed.slides.length}; deck re-shaped to ${slideCount}`)
+    }
+
+    // ENG-975 (review round 1) — asked for exactly, but the copy lays out no slides it can be split into
+    // (over twenty, markers out of order): the writer splits it, and the reviewer is told so.
+    // Review round 2 — and their own "Sources:" lines, kept off the deck, are named.
+    const exactCopyNotice = ownCopyArticle?.exact && !exactDeck
+      ? EXACT_COPY_NOT_SPLIT
+      : exactDeck?.droppedSourcesLines.length
+        ? `Kept off the slides and the caption, as the piece's verified sources are cited for it: ${exactDeck.droppedSourcesLines.map((line) => `"${line}"`).join(', ')}.`
+        : null
+    if (exactCopyNotice) {
+      styleContract = { ...styleContract, warning: [exactCopyNotice, styleContract.warning].filter(Boolean).join(' ').slice(0, 1_000) }
     }
 
     // ENG-126 U6 — filter each slide field and the caption BEFORE the truncation below, passing
@@ -1989,7 +2029,20 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
     // check below runs inside what is left, so the copy is saved before the request runs out.
     const carouselSeamBudget = createSeamBudget('carousel')
     carouselSeamDeadlineAt = carouselSeamBudget.deadlineAt
-    const carouselFiltered = await filterFieldsAtSeam(carouselFields, {
+    // ENG-975 — an exact-copy deck is never filtered: its words are the operator's (recorded, not skipped silently).
+    const carouselFiltered = exactDeck
+      ? {
+          values: carouselFields.map((field) => field.value),
+          metadata: withFilterRecordOnly(
+            run.metadata,
+            {
+              ...emptyRecord({ filteredAt: new Date().toISOString(), configName: resolveSlopFilterConfig(run.client_workspace_id ?? null).name, surface: 'written' }),
+              refusals: [{ guard: 'exact-copy', detail: 'the operator asked for their copy exactly as written' }],
+            },
+            'carousel',
+          ),
+        }
+      : await filterFieldsAtSeam(carouselFields, {
       seam: 'carousel',
       budget: carouselSeamBudget,
       surface: 'written',

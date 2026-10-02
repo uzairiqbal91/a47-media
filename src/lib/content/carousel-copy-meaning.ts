@@ -79,6 +79,12 @@ export interface CarouselCopyMeaningPolicy {
    * however the writer names it ("UzDaily.uz provides no project values…").
    */
   sourceNames?: readonly string[]
+  /**
+   * ENG-975 — the operator asked for their copy exactly as written: every slide field is theirs, word for
+   * word. No check asks for a rewrite and no rewrite, shortener or fallback runs, at the deck pass or at
+   * any render; type is set smaller instead. Stored with the deck, so every re-render reads it.
+   */
+  exactCopy?: boolean
 }
 
 export function isSingleCardDeck(meaning: Pick<CarouselCopyMeaningPolicy, 'totalSlides' | 'endCard'>): boolean {
@@ -1033,7 +1039,7 @@ export const passageWords = (value: string): string[] => value
 
 /** The fields of a slide that can carry the operator's own words. */
 export type OperatorWordsField = 'headline' | 'body' | 'secondaryBody'
-const OPERATOR_WORDS_FIELDS: readonly OperatorWordsField[] = ['headline', 'body', 'secondaryBody']
+export const OPERATOR_WORDS_FIELDS: readonly OperatorWordsField[] = ['headline', 'body', 'secondaryBody']
 /** A run of this many consecutive words copied from the draft makes a field the operator's… */
 export const OPERATOR_WORDS_RUN_MIN_WORDS = 5
 /** …or this share of the field's words inside phrases copied from it (3+ words each)… */
@@ -1130,12 +1136,23 @@ export function markOperatorWordFields(
   return OPERATOR_WORDS_FIELDS.filter((field) => isOperatorWordsText(slide[field], operatorCopy))
 }
 
-/** Was this field marked as the operator's own words when the slide was built? */
+/** Was this field marked as the operator's own words when the slide was built? On an exact-copy deck every field is (ENG-975). */
 export function isOperatorWordsField(
-  meaning: Pick<CarouselCopyMeaningPolicy, 'operatorFields'> | undefined,
+  meaning: Pick<CarouselCopyMeaningPolicy, 'operatorFields' | 'exactCopy'> | undefined,
   field: OperatorWordsField,
 ): boolean {
-  return meaning?.operatorFields?.includes(field) === true
+  return meaning?.exactCopy === true || meaning?.operatorFields?.includes(field) === true
+}
+
+/**
+ * ENG-975 — is this stored `carousel_copy` an exact-copy deck (the operator's words, word for word)?
+ * Read from its stored meaning policy, the one flag every later stage (the number check, the lesson
+ * check, every render) reads before it may change a word.
+ */
+export function isExactCopyDeck(carouselCopy: unknown): boolean {
+  const meaning = carouselCopy && typeof carouselCopy === 'object' ? (carouselCopy as { copy_meaning?: unknown }).copy_meaning : null
+  return Boolean(meaning && typeof meaning === 'object' && (meaning as Record<string, unknown>).version === 1
+    && (meaning as Record<string, unknown>).exactCopy === true)
 }
 
 /** `copy_policy.operator_fields` as stored, validated: `carousel_copy` is edited from the browser. */
@@ -1329,6 +1346,7 @@ export function serializeCarouselCopyMeaning(meaning: CarouselCopyMeaningPolicy)
     ...(typeof meaning.closesOnCallToAction === 'boolean' ? { closesOnCallToAction: meaning.closesOnCallToAction } : {}),
     // ENG-890 follow-up — stored even when empty: a deck with none is not a deck stored before them.
     ...(meaning.sourceNames ? { sourceNames: cleanSourceNames(meaning.sourceNames) } : {}),
+    ...(meaning.exactCopy === true ? { exactCopy: true } : {}),
   }
 }
 
@@ -1387,5 +1405,6 @@ export function readCarouselCopyMeaning(
     ...(language ? { language } : {}),
     ...(closesOnCallToAction === undefined ? {} : { closesOnCallToAction }),
     ...(sourceNames ? { sourceNames } : {}),
+    ...(record.exactCopy === true ? { exactCopy: true } : {}),
   }
 }

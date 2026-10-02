@@ -58,6 +58,7 @@ import { callOpenRouterWithFinishReason, HAIKU_MODEL } from '@/lib/ai/openrouter
 import { figureMentions, type FigureMention } from '@/lib/content/fact-diff'
 import { splitSourcesTail } from '@/lib/social/fit-caption'
 import { applyLessonRewrite, rewriteInventions } from '@/lib/learning/lesson-check'
+import { isExactCopyDeck } from '@/lib/content/carousel-copy-meaning'
 import { readModelJsonObject } from '@/lib/learning/lessons'
 
 /** The hold reason, on the record and wherever a piece is held for it. */
@@ -614,6 +615,9 @@ export async function enforceSourceNumbers(
     return { carouselCopy: { ...copy, number_check: record }, record }
   }
   if (initial.length === 0) return finish(original, [])
+  // ENG-975 — the operator asked for their copy exactly as written: a figure is recorded and held for
+  // their reviewer, never rewritten (their own figures are in the pool, so theirs pass).
+  if (isExactCopyDeck(original)) return finish(original, initial, { failureReason: 'exact_copy' })
 
   // The rewrite reaches the caption and a slide's headline and body only (`applyLessonRewrite`); a
   // Graphic's painted words not at all. With a figure anywhere else the piece is held whatever the

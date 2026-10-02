@@ -173,7 +173,7 @@ describe('the grounding article', () => {
     const read = readOwnCopyArticle({ source_type: 'operator_copy', article_detail_json: detail })!
     expect(read.draft).toBe(AURUM_DRAFT)
     expect(read.supportingResearch).toHaveLength(8_000)
-    expect(readOwnCopyArticle({ source_type: 'operator_copy', article_detail_json: null })).toEqual({ draft: '', supportingResearch: '' })
+    expect(readOwnCopyArticle({ source_type: 'operator_copy', article_detail_json: null })).toEqual({ draft: '', supportingResearch: '', exact: false })
   })
 
   it('its subject is what the draft is about (its most frequent name, else distinctive words), never its first line', () => {

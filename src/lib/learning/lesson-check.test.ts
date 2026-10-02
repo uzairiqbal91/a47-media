@@ -1120,3 +1120,25 @@ describe('what the reviewer sees', () => {
     expect(describeLessonCheck(null, copy)).toBeNull()
   })
 })
+
+describe('ENG-975 — an exact-copy deck: the lessons are checked, never applied', () => {
+  const exactCarousel = () => ({ ...carousel(), copy_meaning: { version: 1, totalSlides: 2, exactCopy: true } })
+  const params = () => ({ client: {} as never, workspaceId: 'ws-1', metadata: {}, carouselCopy: exactCarousel() })
+
+  it('a ban in the operator\'s own caption is flagged for the reviewer, never stripped', async () => {
+    withLessons([HASHTAG_BAN])
+    const result = await enforceLessonsOnCarouselCopy(params())
+    expect(result?.carouselCopy.caption).toBe(SAQIB_CAPTION)
+    expect(result?.record.status).toBe('flagged')
+    expect(result?.record.violations).toEqual([expect.objectContaining({ lessonId: 'l-hashtags', quote: '#AI', kind: 'ban' })])
+  })
+
+  it('a broken lesson is flagged with no rewrite asked for', async () => {
+    withLessons([NAME_THE_VENDOR])
+    mocks.callOpenRouter.mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: true, quote: 'Gemini is rate-limiting production traffic' }] }))
+    const result = await enforceLessonsOnCarouselCopy(params())
+    expect(mocks.callOpenRouter).toHaveBeenCalledOnce()
+    expect(result?.record).toMatchObject({ status: 'flagged', failureReason: 'exact_copy', rewritten: null })
+    expect(result?.carouselCopy.caption).toBe(SAQIB_CAPTION)
+  })
+})

@@ -471,3 +471,32 @@ describe('only a person approves own copy with a flagged claim', () => {
     expect(ownCopyApprovalRefusal('factual')).toBeNull()
   })
 })
+
+describe('ENG-975 — "exact copy, do not change anything" makes their copy the piece, word for word', () => {
+  const EXACT_MESSAGE = `Make a carousel for Aurum Story from this. Exact copy, do not change anything.\n\n${AURUM_DRAFT}`
+
+  it('is an own-copy ask on its own, and the grounding row says exact', async () => {
+    words.value = operatorWords({ message: EXACT_MESSAGE })
+    const { client, inserted } = fakeClient()
+    const decision = await decideOwnCopy(client, input())
+    expect(decision.kind).toBe('own_copy')
+    await ground(client, decision)
+    expect(detailOf(inserted[0])).toMatchObject({ draft: AURUM_DRAFT, exact: true })
+  })
+
+  it('asked for exactly after a first piece of the same draft: a new row, so the ask takes effect', async () => {
+    const { client, inserted } = fakeClient()
+    await ground(client, await decideOwnCopy(client, input()))
+    words.value = operatorWords({ message: 'Use my copy word for word this time.', earlierMessages: [AURUM_N26_MESSAGE] })
+    await ground(client, await decideOwnCopy(client, input()))
+    expect(inserted).toHaveLength(2)
+    expect(detailOf(inserted[0]).exact).toBeUndefined()
+    expect(detailOf(inserted[1]).exact).toBe(true)
+  })
+
+  it('a storytelling ask alone is not exact', async () => {
+    const { client, inserted } = fakeClient()
+    await ground(client, await decideOwnCopy(client, input()))
+    expect(detailOf(inserted[0]).exact).toBeUndefined()
+  })
+})

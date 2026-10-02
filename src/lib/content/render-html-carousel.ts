@@ -79,6 +79,7 @@ import {
   isCarouselEndCardSlide,
   readCarouselCopyMeaning,
   readOperatorWordFields,
+  OPERATOR_WORDS_FIELDS,
   type CarouselCopyMeaningPolicy,
   type OperatorWordsField,
 } from '@/lib/content/carousel-copy-meaning'
@@ -1916,6 +1917,7 @@ export async function loadHtmlCarouselContext(
     logoPlacement: brand.logoPlacement ?? null,
   }, brand.colorOverrides)
   const verifiedSources = normalizeSources(news.sources)
+  const exactCopy = storedMeaning?.exactCopy === true
   const sourceLine = carouselSourceLine(news.sources)
   const sourceLineOverBudgetPositions: number[] = []
   const slideDrafts: CarouselRenderSlide[] = storedSlides.map((slide, index) => {
@@ -1934,7 +1936,7 @@ export async function loadHtmlCarouselContext(
     })?.layout
     const dateBadge = referenceLayout?.dateBadge
     const sourceDate = text(news.date) || verifiedSources.find((source) => source.published_date)?.published_date
-    const fittedSourceLine = referenceLayout?.sourceFooter?.present
+    const fittedSourceLine = referenceLayout?.sourceFooter?.present && !exactCopy
       ? fitCarouselSecondaryCopy(
           sourceLine,
           resolveCarouselSafeAreaContract({
@@ -1953,8 +1955,10 @@ export async function loadHtmlCarouselContext(
       position: index + 1,
       kind,
       ...(isEndCard ? { styleArchetypeRole: 'close_cta' as const } : {}),
-      dateLabel: formatCarouselReferenceDate(sourceDate, dateBadge),
-      ...storedSlideCopy(content, { isCover: index === 0, articleTitle: news.title }),
+      // ENG-975 — an exact-copy deck carries the operator's words and nothing else: no date badge, no
+      // source footer (above), and no article title standing in for a cover they left without a headline.
+      dateLabel: exactCopy ? undefined : formatCarouselReferenceDate(sourceDate, dateBadge),
+      ...storedSlideCopy(content, { isCover: index === 0 && !exactCopy, articleTitle: news.title }),
       highlightPhrase: text(content.highlight_phrase) || text(content.accent_text) || undefined,
       body: text(content.body) || text(content.caption) || text(content.description),
       // ENG-762 — the second text block, when the copy pass wrote one.
@@ -3194,9 +3198,12 @@ export async function renderHtmlCarouselForRun(
       // end card's "no facts" above all), what it already tried a model rewrite for, and (round 3,
       // finding 2) which fields it marked as the operator's own words when it built the slide.
       const storedPolicy = context.carouselCopy.slides?.[index]?.copy_policy ?? {}
-      const operatorFields: OperatorWordsField[] = deckMeaning?.operatorCopy
-        ? readOperatorWordFields(storedPolicy.operator_fields)
-        : []
+      // ENG-975 — an exact-copy deck's every field is the operator's: set smaller, never cut.
+      const operatorFields: OperatorWordsField[] = deckMeaning?.exactCopy
+        ? [...OPERATOR_WORDS_FIELDS]
+        : deckMeaning?.operatorCopy
+          ? readOperatorWordFields(storedPolicy.operator_fields)
+          : []
       const meaning = deckMeaning
         ? { ...deckMeaning, ...(operatorFields.length > 0 ? { operatorFields } : {}) }
         : undefined

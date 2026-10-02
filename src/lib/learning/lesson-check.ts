@@ -35,6 +35,7 @@ import { splitSourcesTail } from '@/lib/social/fit-caption'
 import { hasUntrustedSourcesMarker } from '@/lib/content/sources'
 import { CAROUSEL_BODY_CAP, CAROUSEL_CAPTION_CAP, CAROUSEL_HEADLINE_CAP } from '@/lib/content/slop/seam-fields'
 import { carouselWordCount, isCompleteCarouselProse } from '@/lib/content/carousel-copy-fit'
+import { isExactCopyDeck } from '@/lib/content/carousel-copy-meaning'
 import { isMissingLessonColumnError, learningCompletion, lessonRemainder, loadWorkspaceLessons, readModelJsonObject, readRunLessonRefs } from './lessons'
 import type { LessonBan, LessonBanPattern, WorkspaceLesson } from './types'
 
@@ -355,10 +356,17 @@ export function applyLessonBans(carouselCopy: CarouselCopy, lessons: WorkspaceLe
   const isGraphic = pictureBriefOf(copy) !== null
   const bans: LessonCheckRecord['bans'] = []
   const unapplied: LessonCheckViolation[] = []
+  // ENG-975 — an exact-copy deck's caption is the operator's too: a ban in it is the reviewer's to see.
+  const exactCopy = isExactCopyDeck(copy)
   for (const lesson of lessons) {
     for (const ban of lesson.bans) {
       let removed = 0
-      if (ban.field !== 'slides') {
+      if (ban.field !== 'slides' && exactCopy) {
+        const token = bannedToken(splitSourcesTail(str(copy.caption)).body, ban.pattern)
+        if (token && !unapplied.some((v) => v.lessonId === lesson.id && v.quote === token)) {
+          unapplied.push({ lessonId: lesson.id, lesson: lesson.text, quote: token, kind: 'ban' })
+        }
+      } else if (ban.field !== 'slides') {
         const result = stripCaption(str(copy.caption), ban.pattern)
         removed += result.removed
         if (result.removed > 0) copy.caption = result.text
@@ -946,6 +954,11 @@ export async function enforceLessonsOnCarouselCopy(params: {
   const initial = reading.violations
   if (initial.length === 0) return finish(stripped ? 'repaired' : 'passed', { uncheckedLessonIds: reading.unanswered })
 
+  // ENG-975 — the operator asked for their copy exactly as written: what breaks a lesson is flagged for
+  // their reviewer, never rewritten.
+  if (isExactCopyDeck(copy)) {
+    return finish('flagged', { initialViolations: initial, violations: initial, failureReason: 'exact_copy', uncheckedLessonIds: reading.unanswered })
+  }
   const isGraphic = pictureBriefOf(copy) !== null
   const writerCopy = copy
   /**

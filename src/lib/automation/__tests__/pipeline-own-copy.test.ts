@@ -48,7 +48,7 @@ import { WRITER_RETRY_FEEDBACK } from '@/lib/automation/writer-retry'
 import { WRITER_CONSTRAINT_COLUMNS } from '@/lib/clients/lens-writer-constraints'
 import { claimsCarriedBy } from '@/lib/content/carousel-copy-meaning'
 import { composeOperatorBrief } from '@/lib/content/operator-brief'
-import { buildOwnCopyArticle, NO_SUPPORT_NOTE, type OwnCopySupport } from '@/lib/content/own-copy'
+import { buildOwnCopyArticle, exactCopyDeck, NO_SUPPORT_NOTE, type OwnCopySupport } from '@/lib/content/own-copy'
 import { sourcesGateReason, applyCaptionSources } from '@/lib/content/publish-sources'
 import { blockedByApprovalGate } from '@/lib/social/verify-ownership'
 import { AURUM_DRAFT, AURUM_FOUNDER_DRAFT_11, AURUM_N26_MESSAGE } from '@/lib/content/__tests__/fixtures/eng890-operator-requests'
@@ -63,10 +63,10 @@ const EDGE_SOURCE = {
   excerpt_v: 2,
 }
 
-function ownCopyRun(options: { support?: OwnCopySupport | null; intentCopy?: boolean | string; draft?: string; slides?: number | null } = {}) {
+function ownCopyRun(options: { support?: OwnCopySupport | null; intentCopy?: boolean | string; draft?: string; slides?: number | null; exact?: boolean } = {}) {
   const support = options.support ?? null
   const draft = options.draft ?? AURUM_DRAFT
-  const article = buildOwnCopyArticle(draft, support, { key: 'key-893', conversation: 'conversation-893' })
+  const article = buildOwnCopyArticle(draft, support, { key: 'key-893', conversation: 'conversation-893', ...(options.exact ? { exact: true } : {}) })
   return {
     id: RUN_ID,
     client_workspace_id: null,
@@ -377,5 +377,60 @@ describe('ENG-974 — eleven slides of own copy against a ten-slide style set (p
     expect(writerMock.mock.calls[0][1]).toContain('- EXACTLY 10 slide(s).')
     expect(writerMock).toHaveBeenCalledTimes(1)
     expect((insertedOutputs[0].carousel_copy as Deck).slides).toHaveLength(5)
+  })
+})
+
+describe('ENG-975 — "exact copy, do not change anything": Stephanie\'s founder post, word for word', () => {
+  type ExactDeck = {
+    slides: Array<{ content: { headline: string; body: string; eyebrow: string }; source_content: { headline: string; body: string }; copy_policy: Record<string, unknown> }>
+    caption: string
+    copy_meaning: Record<string, unknown>
+    style_contract: { slideCount: number }
+  }
+  const exactRun = (endCard = false) => {
+    const run = ownCopyRun({ draft: AURUM_FOUNDER_DRAFT_11, slides: 10, exact: true })
+    if (endCard) (run.metadata.format_intent as Record<string, unknown>).endCard = true
+    return run
+  }
+  const expected = exactCopyDeck(AURUM_FOUNDER_DRAFT_11)!
+
+  it('asks no writer: the eleven slides and the caption are hers, as she wrote them', async () => {
+    await generateContentForRun(RUN_ID, fakeClient(exactRun()))
+
+    expect(writerMock).not.toHaveBeenCalled()
+    const deck = insertedOutputs[0].carousel_copy as ExactDeck
+    expect(deck.slides.map((slide) => ({ headline: slide.content.headline, body: slide.content.body }))).toEqual(expected.slides)
+    expect(deck.slides.map((slide) => ({ headline: slide.source_content.headline, body: slide.source_content.body }))).toEqual(expected.slides)
+    expect(deck.slides.every((slide) => slide.content.eyebrow === '')).toBe(true)
+    expect(deck.caption).toBe(expected.caption)
+    expect(deck.style_contract.slideCount).toBe(11)
+    // Every later stage reads it from the stored meaning (the number check, the lesson check, every render).
+    expect(deck.copy_meaning).toMatchObject({ exactCopy: true, endCard: false, closesOnCallToAction: false })
+    expect(deckCopyMock.mock.calls[0][0].meaning).toMatchObject({ exactCopy: true, totalSlides: 11, endCard: false, closesOnCallToAction: false })
+  })
+
+  it('adds no end card, even when one was asked for', async () => {
+    await generateContentForRun(RUN_ID, fakeClient(exactRun(true)))
+
+    const deck = insertedOutputs[0].carousel_copy as ExactDeck
+    expect(deck.slides).toHaveLength(11)
+    expect(deck.slides.at(-1)!.content.headline).toBe("Save this if you're preparing your company to run without you in every room.")
+    expect(deck.slides.some((slide) => slide.content.headline === 'Want more stories like this?')).toBe(false)
+  })
+
+  it('copy that cannot be split word for word goes to the writer, and the reviewer is told (review round 1)', async () => {
+    const tooMany = Array.from({ length: 21 }, (_, index) => `SLIDE ${index + 1}\nThe founder's lesson number ${index + 1} is about letting go.`).join('\n\n')
+    const output = await generate(ownCopyRun({ draft: tooMany, exact: true }))
+
+    expect(writerMock).toHaveBeenCalled()
+    expect((output.carousel_copy as ExactDeck & { style_contract: { warning: string } }).style_contract.warning)
+      .toContain('The copy was asked for exactly as written, but it does not lay out slides that can be split word for word')
+  })
+
+  it('is never slop-filtered', async () => {
+    const { filterFieldsAtSeam } = await import('@/lib/content/slop/seam')
+    vi.mocked(filterFieldsAtSeam).mockClear()
+    await generateContentForRun(RUN_ID, fakeClient(exactRun()))
+    expect(filterFieldsAtSeam).not.toHaveBeenCalled()
   })
 })

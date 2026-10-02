@@ -64,6 +64,7 @@ import {
   isSingleCardDeck,
   isOperatorWordsField,
   markOperatorWordFields,
+  OPERATOR_WORDS_FIELDS,
   meaningCharacterCount,
   operatorClaimsUnsupported,
   type CarouselCopyMeaningPolicy,
@@ -1109,15 +1110,17 @@ export function normalizeCarouselCopyForSlots(
   let body = slide.body?.trim() ?? ''
   let highlightPhrase = slide.highlightPhrase
   let changed = false
+  // ENG-975 — an exact-copy deck's words move between boxes as they are: a line break, never a full stop.
+  const join = meaning?.exactCopy ? (lead: string, rest: string) => [lead, rest].filter(Boolean).join('\n') : joinCopyLead
 
   if (slots.headline.presence === 'forbidden' && headline) {
-    if (slots.body.presence !== 'forbidden') body = joinCopyLead(headline, body)
+    if (slots.body.presence !== 'forbidden') body = join(headline, body)
     headline = ''
     highlightPhrase = undefined
     changed = true
   }
   if (slots.body.presence === 'forbidden' && body) {
-    if (slots.headline.presence !== 'forbidden') headline = joinCopyLead(headline, body)
+    if (slots.headline.presence !== 'forbidden') headline = join(headline, body)
     body = ''
     changed = true
   }
@@ -1181,6 +1184,8 @@ export function evaluateCarouselCopyContract(
   /** ENG-890 — the meaning floors and checks. Absent, the contract is the design's alone. */
   meaning?: CarouselCopyMeaningPolicy,
 ): CarouselCopyFitVerdict {
+  // ENG-975 — the operator's copy word for word: nothing about it is a reason to change it.
+  if (meaning?.exactCopy) return { status: 'pass', reasons: [] }
   const slots = resolveCarouselCopySlots(profile, slide, {
     copySample: `${slide.headline} ${slide.body ?? ''}`,
     ...(meaning ? { meaning } : {}),
@@ -1389,6 +1394,8 @@ export function evaluateCarouselCopyFit(
   /** ENG-890 — see `evaluateCarouselCopyContract`. */
   meaning?: CarouselCopyMeaningPolicy,
 ): CarouselCopyFitVerdict {
+  // ENG-975 — an exact-copy deck is never rewritten to fit: the box takes smaller type instead.
+  if (meaning?.exactCopy) return { status: 'pass', reasons: [] }
   const slots = resolveCarouselCopySlots(profile, slide, {
     copySample: `${slide.headline} ${slide.body ?? ''}`,
     ...(meaning ? { meaning } : {}),
@@ -2329,7 +2336,10 @@ export async function prepareCarouselCopyForSlots(params: {
   }
   // Review round 3, finding 2 — which fields are the operator's own words, marked ONCE here from the
   // writer's copy and carried on this slide's policy to every check below (and stored on the slide).
-  const operatorFields = params.meaning ? markOperatorWordFields(source, params.meaning.operatorCopy) : []
+  // ENG-975 — on an exact-copy deck every field is theirs, whatever it holds.
+  const operatorFields = params.meaning?.exactCopy
+    ? [...OPERATOR_WORDS_FIELDS]
+    : params.meaning ? markOperatorWordFields(source, params.meaning.operatorCopy) : []
   const meaning: CarouselCopyMeaningPolicy | undefined = params.meaning
     ? { ...params.meaning, ...(operatorFields.length > 0 ? { operatorFields } : {}) }
     : undefined
@@ -2350,13 +2360,14 @@ export async function prepareCarouselCopyForSlots(params: {
     asset: { assetType: 'typographic_fallback', reasonCode: 'no_eligible_real_image' },
   }
   const normalized = normalizeCarouselCopyForSlots(slide, params.profile, meaning)
-  // ENG-890 (RC6) — narration in quotation marks loses them; a real quote keeps them.
-  const headline = meaning
+  // ENG-890 (RC6) — narration in quotation marks loses them; a real quote keeps them. ENG-975 — never
+  // on an exact-copy deck: its quotation marks are the operator's.
+  const headline = meaning && !meaning.exactCopy
     ? unquoteNarrationHeadline(normalized.headline, params.articleSummary, meaning.operatorCopy)
     : normalized.headline
   slide = {
     ...slide,
-    headline: quoteHeadlineWhenReferenceQuotes(headline, contract, params.articleSummary, meaning?.operatorCopy),
+    headline: meaning?.exactCopy ? headline : quoteHeadlineWhenReferenceQuotes(headline, contract, params.articleSummary, meaning?.operatorCopy),
     body: normalized.body,
     highlightPhrase: normalized.highlightPhrase,
   }
@@ -2838,6 +2849,8 @@ export async function prepareCarouselDeckCopy(params: {
     body: source.body?.trim() ?? '',
   }))
   const prepared = await Promise.all(params.sources.map((_, index) => fit(index, preFit.slice(0, index))))
+  // ENG-975 — an exact-copy deck repeats a line only where the operator did.
+  if (params.meaning?.exactCopy) return prepared
 
   for (let index = 1; index < totalSlides; index++) {
     const earlierFitted = prepared.slice(0, index).map((earlier, earlierIndex) => ({

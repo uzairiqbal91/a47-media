@@ -2,7 +2,7 @@ import { OPERATOR_COPY_SOURCE_TYPE } from '@/lib/content/content-class'
 import { isFunctionWord, operatorClaimsUnsupported, passageWords, wordsSharedWith } from '@/lib/content/carousel-copy-meaning'
 import { nameClaims, readClaimList, readOwnCopyClaims } from '@/lib/content/own-copy-claims'
 import { readOperatorCopy } from '@/lib/content/format-intent'
-import type { Source } from '@/lib/content/sources'
+import { hasUntrustedSourcesMarker, type Source } from '@/lib/content/sources'
 
 /**
  * ENG-893 — a carousel made from the client's OWN copy: their storytelling / opinion draft.
@@ -106,6 +106,60 @@ const OWN_MATERIAL_ASK = new RegExp([
  */
 const OWN_MATERIAL_NEGATION = /\b(?:not|never|don['’]?t|dont|doesn['’]?t|isn['’]?t|shouldn['’]?t|won['’]?t|rather than|instead of)(?:\s+[\p{L}'’]+)?\s*$/iu
 
+const COPY_WORDS = String.raw`(?:copy|text|words|wording|lines|draft|post)`
+/**
+ * ENG-975 — the operator asking for their copy EXACTLY as written: "use this exact copy", "word for word",
+ * "verbatim", "follow my copy exactly", "do not change anything", "use my copy as-is", "keep every word".
+ * It turns off every rewrite of the slides (`exactCopyDeck`), and, like a story ask, makes their pasted
+ * copy the piece.
+ */
+const EXACT_COPY_ASK = new RegExp([
+  // Review round 1 — "the exact words FROM the CEO quote" is a quote, not their copy.
+  String.raw`\bexact(?:\s+same)?\s+(?:copy|text|words|wording|lines|draft)\b(?!\s+(?:from|of|in)\b)`,
+  String.raw`\b(?:use|follow|keep|copy|take|paste|stick\s+to)\s+(?:(?:my|our|the|this|these|that|it)\s+)?(?:own\s+)?(?:${COPY_WORDS}\s+)?exactly\b`,
+  String.raw`\bword[\s-]for[\s-]word\b`,
+  // Review round 1 — never a bare "verbatim" ("quote him verbatim on slide 3").
+  String.raw`\b(?:use|paste|post|put|copy|take|keep(?:ing)?)\s+(?:(?:my|our|the|this|these|that|it|them)\s+)?(?:own\s+)?(?:${COPY_WORDS}\s+)?verbatim\b`,
+  String.raw`\b(?:${COPY_WORDS}|it|this)\s+as[\s-]is\b`,
+  String.raw`${NEGATED_VERB}\s+(?:change|edit|alter|modify|rewrite|re-write|reword|rephrase|paraphrase|touch|tweak)\s+(?:anything|a\s+(?:single\s+)?(?:thing|word)|any\s+(?:of\s+(?:the|my|our|these|this)\s+)?(?:copy|text|words?|wording|lines?|draft|thing))\b`,
+  String.raw`\bkeep\s+every\s+(?:single\s+)?word\b`,
+  String.raw`\b(?:keep|leave)\s+(?:my|our|the|this)\s+(?:own\s+)?${COPY_WORDS}\s+(?:as\s+(?:it\s+)?is|unchanged|untouched|intact)\b`,
+].join('|'), 'gi')
+
+/**
+ * "don't use my copy word for word", "doesn't have to be verbatim", "not necessarily word for word",
+ * "no need to keep it word for word", "don't worry about keeping it verbatim": an exact ask they negated.
+ */
+const EXACT_COPY_NEGATION = /\b(?:not|no|never|don['’]?t|dont|doesn['’]?t|isn['’]?t|shouldn['’]?t|won['’]?t|rather than|instead of)(?:\s+(?:need|needs|necessarily|worry|about|have|has|to|be|use|follow|keep|keeping|copy|make|it|this|my|our|the|own|copy|text|words|wording|draft|post|so|too))*\s*$/i
+/**
+ * Review round 1 — a rewrite asked for in the same text ("don't change anything in the headline but
+ * shorten the body", "keep it exactly as before but shorter") is no ask for their copy exactly as written.
+ */
+const REWRITE_ASK = /\b(?:polish|tighten|shorten|shorter|tighter|trim|condense|rewrite|re-write|reword|rephrase|paraphrase|punch\s+(?:it\s+)?up|improve)\b/gi
+
+/** Each exact-copy phrase in one text and whether it is negated; none when the same text asks for a rewrite. */
+function exactCopyPhrases(text: string | null | undefined, draft: string | null | undefined): boolean[] {
+  if (askedPhrases(text, draft, REWRITE_ASK).some((negated) => !negated)) return []
+  return askedPhrases(text, draft, EXACT_COPY_ASK, EXACT_COPY_NEGATION)
+}
+
+/**
+ * ENG-975 — did the operator ask for their copy exactly as written? Read NEWEST FIRST like
+ * {@link ownCopyAskedFor}, each text with the draft taken out: the first text that says it at all decides
+ * (a negated "not word for word" is a no), and a newer text that asks for something else ("actually,
+ * polish it into a story") ends it.
+ */
+export function ownCopyExactAskedFor(newestFirst: readonly string[], draft: string | null): boolean {
+  for (const text of newestFirst) {
+    const asked = exactCopyPhrases(text, draft)
+    if (asked.length > 0) return asked.some((negated) => !negated)
+    // Review round 2 — only a report or a rewrite ends it: "storytelling" or "no web search" answered to a
+    // question still makes the piece from their copy, as they asked for it.
+    if (ownCopyAsk(text, draft) === 'report' || askedPhrases(text, draft, REWRITE_ASK).some((negated) => !negated)) return false
+  }
+  return false
+}
+
 /**
  * Review round 1 — the operator ASKING us to research ("can you find sources?", "please research it")
  * outranks a sentence that only describes there being none. Round 2 — request forms only: a bare
@@ -162,7 +216,8 @@ export type OwnCopyAsk = 'story' | 'report'
 
 /**
  * What ONE of the operator's texts explicitly asks for, if anything: a story ask, or (ENG-977) an ask to
- * use only their own material, that they did not negate; else a report ask. A text whose story asks are
+ * use only their own material, or (ENG-975) for their copy exactly as written, that they did not negate;
+ * else a report ask. A text whose story asks are
  * ALL negated ("don't make this storytelling") is an explicit no to their own-copy piece, so it counts
  * as a report ask even with no report phrase in it. An explicit "only my figures / no web search"
  * outranks both: with research ruled out, their material is the only way the piece gets made ("not
@@ -173,7 +228,10 @@ export function ownCopyAsk(text: string | null | undefined, draft?: string | nul
   const asksResearch = askedPhrases(text, draft, RESEARCH_ASK).some((negated) => !negated)
   // A negated own-material phrase ("not only my figures") asks for nothing either way.
   const material = asksResearch ? [] : askedPhrases(text, draft, OWN_MATERIAL_ASK, OWN_MATERIAL_NEGATION)
-  if ([...story, ...material].some((negated) => !negated)) return 'story'
+  // ENG-975 — "exact copy, do not change anything": their copy is the piece, research or not — but never
+  // over a report asked for in the same text ("a news carousel … don't change anything in the numbers").
+  const exact = asksForReport(text, draft) ? [] : exactCopyPhrases(text, draft)
+  if ([...story, ...material, ...exact].some((negated) => !negated)) return 'story'
   if (story.length > 0 || asksForReport(text, draft)) return 'report'
   return null
 }
@@ -266,11 +324,7 @@ const CAPTION_LINE = /^[^\p{L}\p{N}\n]*(?:(?:instagram|linkedin|post)\s+)?(?:cap
  * A draft of plain paragraphs has no stated count: null, and the requested or default count stands.
  */
 export function ownCopySlideCount(operatorCopy: string | null | undefined): number | null {
-  const full = operatorCopy?.replace(/\r\n?/g, '\n') ?? ''
-  // A caption pasted ABOVE the slides is not where they end: cut at the first caption after a marker.
-  const firstMarker = full.search(new RegExp(SLIDE_MARKER.source, 'imu'))
-  const caption = [...full.matchAll(new RegExp(CAPTION_LINE.source, 'gimu'))].find((match) => (match.index ?? 0) > firstMarker)
-  const text = caption ? full.slice(0, caption.index) : full
+  const { text } = splitOwnCopyCaption(operatorCopy)
 
   const markers = [...text.matchAll(SLIDE_MARKER)]
   // "Slide 1 text: …" then "Slide 1 visual: …" is one slide.
@@ -292,6 +346,192 @@ export function ownCopySlideCount(operatorCopy: string | null | undefined): numb
   if (!BREAK_LINE.test(text)) return null
   const blocks = text.split(new RegExp(BREAK_LINE.source, 'gmu')).map((block) => block.trim()).filter(Boolean)
   return blocks.length >= 2 ? blocks.length : null
+}
+
+/**
+ * The copy up to its caption, and the caption (the text after the caption line, that line's own words
+ * included). A caption pasted ABOVE the slides is not where they end: the cut is the first caption line
+ * after a slide marker.
+ */
+function splitOwnCopyCaption(operatorCopy: string | null | undefined): { text: string; caption: string | null } {
+  const full = operatorCopy?.replace(/\r\n?/g, '\n') ?? ''
+  const firstMarker = full.search(new RegExp(SLIDE_MARKER.source, 'imu'))
+  const caption = [...full.matchAll(new RegExp(CAPTION_LINE.source, 'gimu'))].find((match) => (match.index ?? 0) > firstMarker)
+  if (!caption) return { text: full, caption: null }
+  const start = caption.index ?? 0
+  return { text: full.slice(0, start), caption: full.slice(start + caption[0].length).trim() || null }
+}
+
+/** One slide of the operator's copy as they wrote it: the big line, and the rest. */
+export interface OwnCopySlideText {
+  headline: string
+  body: string
+}
+
+export interface ExactCopyDeck {
+  slides: OwnCopySlideText[]
+  /** The copy's own caption ("CAPTION …"), verbatim; null when it has none. */
+  caption: string | null
+  /** Their "Sources:" lines, kept off the slides and the caption (the Sources gate refuses them): named for the reviewer. */
+  droppedSourcesLines: string[]
+}
+
+/** A first line this long is a paragraph, not a headline: the slide is all body, with no headline. */
+export const EXACT_COPY_HEADLINE_MAX_WORDS = 20
+/** The render band own copy is held to (`INTENT_BOUNDS.maxSlides`). */
+const EXACT_COPY_MAX_SLIDES = 20
+
+const ROLE_WORD = String.raw`(?:cta|call\s+to\s+action|hook|cover|intro(?:duction)?|title|opening|closing|close|closer|outro|conclusion|ending|end|final|summary|takeaway)`
+/** What follows "SLIDE 11" when it only names the slide's role: "— CTA", "(Hook):", "| Closing". */
+const ROLE_PREFIX = new RegExp(String.raw`^(?:[ \t:—–|)\]]|[-.*#/]+(?=[ \t]))*(?:[([][ \t]*)?${ROLE_WORD}(?:[ \t]*[,&/+][ \t]*${ROLE_WORD})*[ \t*#]*[)\]]?[ \t*#]*(?:(?:[:—–|]+|-+(?=[ \t]))[ \t]*|(?=\n)|$)`, 'i')
+/**
+ * The separator between a slide marker and the words on its line: "Slide 1: …", "SLIDE 2 — …",
+ * "**Slide 3**". A "-", "#", "*", "/" or "." is one only before a space: "#1 mistake", "-40%" are words.
+ */
+const MARKER_SEPARATOR = /^(?:[ \t:—–|)\]]+|[-.*#/]+(?=[ \t\n]|$))+/
+/** A labelled line: "Headline: …", "Body: …", "Visual: …". */
+const FIELD_LABEL = /^[^\p{L}\p{N}\n]*(headline|heading|title|hook|body|subhead(?:line|ing)?|sub[\s-]heading|text|copy|visual|visuals|image|photo|picture|graphic|design|note|notes)\s*:\s*/iu
+
+function labelKind(label: string): 'headline' | 'body' | 'direction' | 'plain' {
+  const word = label.toLowerCase()
+  if (/^(?:headline|heading|title|hook)$/.test(word)) return 'headline'
+  if (/^(?:body|subhead|sub)/.test(word)) return 'body'
+  if (/^(?:text|copy)$/.test(word)) return 'plain'
+  return 'direction'
+}
+
+/**
+ * ENG-975 — one slide's text, split deterministically. Lines labelled "Headline:" / "Body:" go where
+ * they say; "Visual: …" / "Image: …" / "Note: …" lines are the operator's direction, never slide words.
+ * Otherwise the first line is the headline when it is a line, not a paragraph (at most
+ * {@link EXACT_COPY_HEADLINE_MAX_WORDS} words), and every other line is the body; a longer first line
+ * makes the whole slide body with no headline. Null for a slide with no words.
+ */
+function exactCopySlide(block: string): OwnCopySlideText | null {
+  const headline: string[] = []
+  const body: string[] = []
+  const plain: string[] = []
+  let labelled = false
+  let target: 'headline' | 'body' | 'plain' = 'plain'
+  for (const raw of block.split('\n')) {
+    const line = raw.trim()
+    if (!line || /^(?:-{3,}|\*{3,}|_{3,})$/.test(line)) continue
+    const label = FIELD_LABEL.exec(line)
+    const text = label ? line.slice(label[0].length).trim() : line
+    // Review round 1 — a direction ("Visual: …") is that one line; the copy after it is still copy. A
+    // "Sources:" line is no slide copy either: the piece's verified sources are cited for it, and the
+    // Sources gate refuses a deck that carries a list of its own.
+    if ((label && labelKind(label[1]) === 'direction') || hasUntrustedSourcesMarker(line)) continue
+    if (label) {
+      const kind = labelKind(label[1])
+      target = kind === 'direction' ? target : kind
+      if (target === 'headline' || target === 'body') labelled = true
+    }
+    if (!text) continue
+    if (target === 'headline') headline.push(text)
+    else if (target === 'body') body.push(text)
+    else plain.push(text)
+  }
+  if (labelled) {
+    const slide = { headline: headline.join('\n'), body: [...plain, ...body].join('\n') }
+    return slide.headline || slide.body ? slide : null
+  }
+  if (plain.length === 0) return null
+  return passageWords(plain[0]).length <= EXACT_COPY_HEADLINE_MAX_WORDS
+    ? { headline: plain[0], body: plain.slice(1).join('\n') }
+    : { headline: '', body: plain.join('\n') }
+}
+
+/** The blocks of text the copy lays out as slides, in order, by the same marks `ownCopySlideCount` reads. */
+function exactCopyBlocks(text: string): string[] | null {
+  const markers = [...text.matchAll(SLIDE_MARKER)]
+  if (markers.length >= 2) {
+    const numbers = markers.map((match) => Number(match[1]))
+    // "Slide 1 text: …" then "Slide 1 visual: …" is one slide; a marker out of order says nothing.
+    if (numbers[0] < 1 || numbers.some((n, index) => index > 0 && n < numbers[index - 1])) return null
+    const blocks: string[] = []
+    markers.forEach((match, index) => {
+      const start = (match.index ?? 0) + match[0].length
+      const end = markers[index + 1]?.index ?? text.length
+      // The marker line's own words, past any role label ("— CTA"), open the slide.
+      const block = text.slice(start, end).replace(ROLE_PREFIX, '').replace(MARKER_SEPARATOR, '')
+      if (index > 0 && numbers[index] === numbers[index - 1]) blocks[blocks.length - 1] += `\n${block}`
+      else blocks.push(block)
+    })
+    // Review round 1 — markers that start at "SLIDE 2" leave the words above them as the cover; markers
+    // from "SLIDE 1" leave a title or a "Pillar:" note, never a slide.
+    const above = text.slice(0, markers[0].index ?? 0)
+    if (numbers[0] > 1 && passageWords(above).length > 0) blocks.unshift(above)
+    return blocks
+  }
+
+  const paragraphs = text.split(/\n\s*\n/).map((paragraph) => paragraph.trim()).filter(Boolean)
+  const numbered = paragraphs.map((paragraph) => NUMBERED_PARAGRAPH.exec(paragraph))
+  const numbers = numbered.filter((match): match is RegExpExecArray => match !== null).map((match) => Number(match[1]))
+  if (numbers.length >= 2 && numbered[0] && numbers.every((n, index) => n === index + 1)) {
+    const blocks: string[] = []
+    // Their numbers are their words ("1. Ship fast"): kept, only a markdown "**" around one dropped.
+    paragraphs.forEach((paragraph, index) => {
+      if (numbered[index]) blocks.push(paragraph.replace(/^\*\*(\d{1,2}[.):/]?)\*\*/, '$1'))
+      else blocks[blocks.length - 1] += `\n${paragraph}`
+    })
+    return blocks
+  }
+
+  if (BREAK_LINE.test(text)) return text.split(new RegExp(BREAK_LINE.source, 'gmu'))
+  // Plain paragraphs are its slides; a single paragraph, its lines.
+  return paragraphs.length >= 2 ? paragraphs : text.split('\n')
+}
+
+/**
+ * ENG-975 — the operator's copy as the deck, word for word, when they asked for it exactly ("exact copy",
+ * "do not change anything"): every slide it lays out (`ownCopySlideCount`'s marks: "SLIDE N" lines,
+ * numbered paragraphs, `---` breaks; else its paragraphs, else its lines), each split into headline and
+ * body by {@link exactCopySlide}, and its own caption. Text before the first "SLIDE 1" (a title, a
+ * "Pillar:" note) is not a slide. No writer, no rewrite, no closer: the words on the slides are theirs.
+ * Null when it cannot be split into 1–20 slides, or its markers run out of order.
+ */
+export function exactCopyDeck(operatorCopy: string | null | undefined): ExactCopyDeck | null {
+  const { text, caption } = splitOwnCopyCaption(operatorCopy)
+  const blocks = exactCopyBlocks(text)
+  const slides = (blocks ?? []).map(exactCopySlide).filter((slide): slide is OwnCopySlideText => slide !== null)
+  if (slides.length === 0 || slides.length > EXACT_COPY_MAX_SLIDES) return null
+  const ownCaption = caption ?? captionAboveSlides(text)
+  const droppedSourcesLines = [...text.split('\n'), ...(ownCaption ?? '').split('\n')]
+    .map((line) => line.trim())
+    .filter((line) => line && hasUntrustedSourcesMarker(line))
+  return { slides, caption: withoutSourcesLines(ownCaption), droppedSourcesLines }
+}
+
+/** A caption's own "Sources:" lines are dropped like a slide's: the piece's verified sources are cited for it. */
+function withoutSourcesLines(caption: string | null): string | null {
+  if (!caption) return null
+  return caption.split('\n').filter((line) => !hasUntrustedSourcesMarker(line)).join('\n').trim() || null
+}
+
+/** A caption pasted ABOVE the "SLIDE 1" line: the words from its caption line up to that line. */
+function captionAboveSlides(text: string): string | null {
+  const firstMarker = text.search(new RegExp(SLIDE_MARKER.source, 'imu'))
+  if (firstMarker <= 0) return null
+  const above = text.slice(0, firstMarker)
+  const label = new RegExp(CAPTION_LINE.source, 'imu').exec(above)
+  return label ? above.slice((label.index ?? 0) + label[0].length).trim() || null : null
+}
+
+/**
+ * ENG-975 — the post caption of an exact-copy deck: the copy's own caption, else its slides' words in
+ * order, a slide per paragraph, cut at a whole slide within `maxChars`. Nothing written for it.
+ */
+export function exactCopyCaption(deck: ExactCopyDeck, maxChars: number): string {
+  if (deck.caption) return deck.caption
+  let caption = ''
+  for (const slide of deck.slides) {
+    const paragraph = [slide.headline, slide.body].filter(Boolean).join('\n')
+    const next = caption ? `${caption}\n\n${paragraph}` : paragraph
+    if (next.length > maxChars) break
+    caption = next
+  }
+  return caption
 }
 
 function clip(text: string, maxChars: number): string {
@@ -423,6 +663,8 @@ export interface OwnCopyIdentity {
   key: string
   /** The conversation that made it: a later turn finds it here (a retry, a revision). */
   conversation: string
+  /** ENG-975 — the operator asked for the copy exactly as written: the deck is it, word for word. */
+  exact?: boolean
 }
 
 export interface OwnCopyArticleFields {
@@ -439,6 +681,7 @@ export interface OwnCopyArticleFields {
       supporting_article_id: string | null
       key: string
       conversation: string
+      exact?: true
     }
   }
 }
@@ -473,6 +716,7 @@ export function buildOwnCopyArticle(draft: string, support: OwnCopySupport | nul
         supporting_article_id: support?.articleId ?? null,
         key: identity.key,
         conversation: identity.conversation,
+        ...(identity.exact ? { exact: true as const } : {}),
       },
     },
   }
@@ -483,6 +727,8 @@ export interface OwnCopyArticle {
   draft: string
   /** What the draft's facts are checked against. Empty when research found nothing. */
   supportingResearch: string
+  /** ENG-975 — made word for word (`exactCopyDeck`): no writer, no rewrite, no closer. */
+  exact?: boolean
 }
 
 /**
@@ -501,7 +747,7 @@ export function readOwnCopyArticle(
   const supportingResearch = typeof record.supporting_research === 'string'
     ? record.supporting_research.trim().slice(0, OWN_COPY_SUPPORT_MAX_CHARS).trim()
     : ''
-  return { draft, supportingResearch }
+  return { draft, supportingResearch, exact: record.exact === true }
 }
 
 /**
