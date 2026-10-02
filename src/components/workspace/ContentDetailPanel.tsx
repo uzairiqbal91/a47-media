@@ -9,6 +9,8 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { PhoneDecisionBar } from './PhoneDecisionBar'
 import { PieceDecisionRow } from './PieceDecisionRow'
+import { PieceSources } from './PieceSources'
+import type { ReviewSource, SlidePhotoReason } from '@/lib/content/piece-review-sources'
 import { canShowRetract } from '@/lib/compliance/retract-eligibility'
 import { reviewAffordances } from './review-affordances'
 import { phoneExcerpt, PHONE_EXCERPT_PARAGRAPHS } from '@/lib/content/phone-excerpt'
@@ -243,6 +245,10 @@ interface ContentDetail {
   carouselQa: CarouselQaSnapshot | CarouselQaSummary | null
   /** ENG-845 — "Photo: outlet" lines publishing appends to the caption for web-found photos. */
   photoCredits?: string[]
+  /** ENG-1000 — the piece's stored sources (absent from a deployment that predates the field). */
+  sources?: ReviewSource[]
+  /** ENG-1000 — per slide: where its photo came from and why, or why it has none. */
+  slidePhotos?: SlidePhotoReason[]
   generatedImageUrls: string[]
   renderVariants: CarouselRenderVariant[]
   seedreamImageEdits?: SeedreamSavedEdit[]
@@ -641,6 +647,8 @@ function DetailBody({
         fallbackUrls={detail.generatedImageUrls}
         caption={caption}
         photoCredits={detail.photoCredits ?? []}
+        sources={detail.sources}
+        slidePhotos={detail.slidePhotos}
         qaSnapshot={detail.carouselQa}
         styleContract={readCarouselStyleContract(detail.carouselCopy?.style_contract)}
         ownCopyOffSlideClaims={readOwnCopyClaims(detail.carouselCopy)?.offSlides ?? []}
@@ -1186,6 +1194,8 @@ function CarouselDetail({
   fallbackUrls,
   caption,
   photoCredits = [],
+  sources,
+  slidePhotos,
   qaSnapshot,
   styleContract,
   ownCopyOffSlideClaims = [],
@@ -1202,6 +1212,9 @@ function CarouselDetail({
   caption?: string
   /** ENG-845 — the photo credit lines publishing appends; shown under the caption. */
   photoCredits?: string[]
+  /** ENG-1000 — shown under the caption: the cited articles, and why each slide has its photo. */
+  sources?: ReviewSource[]
+  slidePhotos?: SlidePhotoReason[]
   qaSnapshot: CarouselQaSnapshot | CarouselQaSummary | null
   styleContract: CarouselStyleContract | null
   /** ENG-893 — unsupported claims in the operator's draft that no slide carries (reworded or dropped). */
@@ -1689,8 +1702,9 @@ function CarouselDetail({
               {ownCopyOffSlideClaims.length === 1 ? ' it' : ' them'}; check before approving.
             </p>
           )}
-          {/* ENG-1000 — the Sources block (where each fact and each photo came from) goes here,
-              under the caption, so it is read before deciding. */}
+          {/* ENG-1000 — where each fact and each photo came from, under the caption, so it is read
+              before deciding. */}
+          <PieceSources sources={sources} slidePhotos={slidePhotos} />
         </div>
       </div>
       </div>

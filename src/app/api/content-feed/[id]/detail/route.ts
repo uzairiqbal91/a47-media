@@ -20,6 +20,7 @@ import { isMissingArticleRequirementsColumn } from '@/lib/content/article-requir
 import { isMissingWritingRuleColumn, type WritingRuleCheck } from '@/lib/content/writing-rule-flag'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { webPhotoCreditLines } from '@/lib/content/photo-credits'
+import { reviewSources, slidePhotoReasons } from '@/lib/content/piece-review-sources'
 import type { ArticleRequirementsCheckRecord } from '@/lib/content/article-requirements'
 import {
   describeArticleLengthViolation,
@@ -412,6 +413,14 @@ export async function GET(
     // photos on the carousel that ships. Same helper, same server-owned record, so the review panel
     // and the publish composer show exactly what `applyCaptionSources` will add.
     photoCredits: webPhotoCreditLines(row.carousel_copy),
+    // ENG-1000 — the cited articles (the stored list the claim check reads, ENG-1003's normaliser)
+    // and, slide by slide, where each photo came from and why — from the shipping variant's records.
+    // Plain sentences, outlets and links only: external reviewers read this (ENG-925).
+    sources: reviewSources(row.sources),
+    slidePhotos: slidePhotoReasons(
+      row.carousel_copy,
+      renderVariants.find((variant) => variant.isSelected),
+    ),
     generatedImageUrls: (row.generated_image_urls as string[] | null) ?? [],
     renderVariants,
     seedreamImageEdits: seedreamImageEdits ?? [],

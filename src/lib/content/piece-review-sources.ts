@@ -1,0 +1,429 @@
+/**
+ * ENG-1000 — what the piece screen says about where a carousel came from: the articles it cites,
+ * and, slide by slide, where its photo came from and why it was picked (or why the slide has none).
+ *
+ * ── One list, one record ──
+ * Sources: the STORED `content_outputs.sources`, through `pieceCaptionSourcesFields` (ENG-1003) — the
+ * same normaliser the chat and the publish-time claim check read, so the screen never lists a source
+ * the gate does not know about, or misses one it does.
+ *
+ * Photos: the snapshot of the variant that SHIPS (`carousel_copy.render_metadata.qa_snapshot`, which
+ * `select_content_render_variant` projects with its pixels — the same record the caption's photo
+ * credits are read from, `photo-credits.ts`). Why a slide got NO photo also reads the selected
+ * variant's `semantic_image_assignments`, where the subject gate's refusals are kept (a painted
+ * snapshot does not carry them).
+ *
+ * ── What it never says ──
+ * External client reviewers read this screen (ENG-925), so only plain sentences, outlets and links
+ * leave here: no scores, thresholds, candidate ids, model names or anyone else's data.
+ *
+ * Every sentence lives in the tables below, typed exhaustively over the codes the renderer writes,
+ * so a new code is a compile error here rather than a silent gap on screen. Codes this file does not
+ * know (an older or newer record) fall back to the slide's main reason, never to an invented one.
+ */
+import type { CarouselSlideAssetDecision } from '@/lib/content/carousel-render-contract'
+import type { PhotoDeskCheck } from '@/lib/content/carousel-photo-desk'
+import { pieceCaptionSourcesFields } from '@/lib/agent/piece-caption-sources'
+import { normalizeSources } from '@/lib/content/sources'
+
+export interface ReviewSource {
+  /** The outlet, e.g. "aljazeera.com" or the stored source name. */
+  name: string
+  url: string
+  /** The article's headline, when the research stored one. */
+  title?: string
+}
+
+/** The piece's cited sources, in the order the piece stores them. */
+export function reviewSources(raw: unknown): ReviewSource[] {
+  const titleByUrl = new Map(normalizeSources(raw).map((source) => [source.url, source.title?.trim()]))
+  return pieceCaptionSourcesFields({ sources: raw }).sources.map((source) => {
+    const title = titleByUrl.get(source.url)
+    return title ? { ...source, title: title.slice(0, 200) } : source
+  })
+}
+
+// ───────────────────────────── per-slide photo reasons ─────────────────────────────
+
+export type SlidePhotoOutcome =
+  /** A real photo is on the slide. */
+  | 'photo'
+  /** An older record: the slide was drawn in the brand's style from a real photo. */
+  | 'photo_redrawn'
+  /** No real photo: the slide carries artwork or text only. */
+  | 'no_photo'
+  /** The slide's design has no picture, so none was looked for. */
+  | 'no_picture_by_design'
+
+export interface SlidePhotoReason {
+  position: number
+  outcome: SlidePhotoOutcome
+  /** Where the photo came from — on `photo` and `photo_redrawn`; absent for a photo supplied for the piece. */
+  from?: { outlet: string; url?: string }
+  /** Plain English: why this photo, or why no photo. */
+  why: string
+}
+
+/** ENG-891 — the painted record's reason code on a slide redrawn from a photo (pre-ENG-986 decks). */
+const REDRAWN_REASON = 'photo_redrawn_in_style'
+
+type MainReasonCode = CarouselSlideAssetDecision['reasonCode'] | typeof REDRAWN_REASON
+
+/** The slide's main reason, in one sentence. Exhaustive over every reason code the renderers write. */
+const MAIN_REASON_TEXT: Record<MainReasonCode, string> = {
+  operator_source_primary_image: 'The main photo from a link given for this piece.',
+  verified_source_relevant_image: 'From one of the articles this piece cites.',
+  web_search_relevant_image: 'Found by the web photo search, not in a cited article. The caption credits the site.',
+  operator_upload_selected: 'A photo supplied for this piece.',
+  [REDRAWN_REASON]: 'Drawn in the brand’s style from a real photo. The caption credits the photo.',
+  no_eligible_real_image: 'No photo passed: the research found no usable photo for this slide.',
+  layout_has_no_picture: 'No photo needed: this slide’s design has no picture.',
+  no_semantic_image_match: 'No photo passed: none of the photos found matched what this slide says.',
+  vision_matcher_unavailable: 'No photo: the photo check could not run for this render.',
+  research_source_limit_exhausted: 'No photo: the photo search ran out of places to look.',
+  real_image_fetch_failed: 'No photo: the chosen photo could not be downloaded.',
+  rights_review_required: 'This photo’s rights need checking before it is published.',
+  ai_generation_failed: 'No photo, and the picture drawn for this slide failed.',
+  exact_person_photo_unavailable: 'No photo passed: none could be confirmed to show the person this slide names.',
+  exact_event_photo_unavailable: 'No photo passed: none could be confirmed to show the event this slide describes.',
+}
+
+/** The reason codes that mean a real photo is on the slide. */
+const PHOTO_REASONS = new Set<MainReasonCode>([
+  'operator_source_primary_image',
+  'verified_source_relevant_image',
+  'web_search_relevant_image',
+  'operator_upload_selected',
+  'rights_review_required',
+])
+
+/** Codes the subject gate and the matcher record when they refuse a photo (`carousel-subject-requirement.ts`). */
+type GateRefusalCode =
+  | 'exact_event_not_confirmed'
+  | 'photo_shows_wrong_place'
+  | 'photo_contradicts_slide'
+  | 'unnamed_person_in_frame'
+  | 'depicts_different_person_than_named'
+  | 'depicts_unverified_person'
+  | 'identity_confidence_below_threshold'
+  | 'identity_evidence_unavailable'
+  | 'source_photo_watermarked'
+  | 'source_photo_unsafe'
+
+/**
+ * Why the photos found were refused — each completes "the photos found …". Exhaustive over the gate's
+ * refusal codes and the photo desk's checks (`PhotoDeskCheck`). Two codes that mean the same thing to
+ * a reader share a phrase, and the phrase is printed once.
+ */
+const REFUSAL_TEXT: Record<GateRefusalCode | PhotoDeskCheck, string> = {
+  exact_event_not_confirmed: 'could not be confirmed to show this event',
+  photo_shows_wrong_place: 'showed a different place',
+  photo_contradicts_slide: 'showed something the slide says is not so',
+  unnamed_person_in_frame: 'showed people the slide does not name',
+  depicts_different_person_than_named: 'showed a different person from the one named',
+  // A name WAS read from the frame, and it is nobody in the story.
+  depicts_unverified_person: 'showed someone the story does not mention',
+  identity_confidence_below_threshold: 'could not be confirmed to show the person named',
+  identity_evidence_unavailable: 'could not be checked for who is in them',
+  source_photo_watermarked: 'carried a watermark or logo',
+  watermark: 'carried a watermark or logo',
+  source_photo_unsafe: 'were not safe to publish',
+  unsafe: 'were not safe to publish',
+  size: 'were too small for the slide',
+  sharpness: 'were too blurry at slide size',
+  editorial_photo: 'were graphics or screenshots, not photos',
+  relevance: 'did not match what the slide says',
+  right_person: 'did not show the right person',
+  paid_stock: 'came from a paid stock library',
+  measured: 'could not be downloaded',
+}
+
+/** Why a placed photo fits — each completes "Picked because it …". */
+const PICK_TEXT: Record<string, string> = {
+  exact_named_entity_match: 'shows who or what the slide names',
+  same_event_match: 'is from the same event',
+  strong_semantic_match: 'closely matches what the slide says',
+  partial_entity_match: 'shows part of what the slide names',
+  general_topic_match: 'fits the story’s topic',
+}
+
+/** A placed photo the checks let through without confirming — the reviewer should look. */
+const CAVEAT_TEXT: Record<string, string> = {
+  unverified_web_photo_admitted: 'Check it: the exact event, or who is in it, could not be confirmed.',
+  depicts_unverified_person: 'Check it: the person in it is not one the story mentions.',
+  exact_event_not_confirmed: 'Check it: it could not be confirmed to show this exact event.',
+}
+/** Said of a placed photo whose own gate verdict is a refusal: a photo policy let it through. */
+const PLACED_DESPITE_GATE = 'Placed although the checks could not confirm it shows this exact event or person. Check it.'
+
+/**
+ * What a slide without a photo got instead, from the notes the renderer leaves on it. First match
+ * wins, so the most specific note comes first. `painted` / `layered` because the two renderers do
+ * different things with a slide that has no picture of its own: a painted slide keeps the style
+ * set's kind of picture as artwork (`noContentPictureRule`), a layered slide goes text only.
+ */
+const INSTEAD_TEXT: Array<{ code: string; painted: string; layered: string }> = [
+  // ENG-985 — the painting looked like a real photo of people or signs, even after one repaint.
+  { code: 'painted_photoreal_text_only', painted: 'Its painted picture looked like a real photo of people or signs, so the slide was set text only in the brand template.', layered: 'Its painted picture looked like a real photo of people or signs, so the slide was set text only in the brand template.' },
+  { code: 'no_real_photo_text_only', painted: 'The request asked for no illustrations, so the slide is text only.', layered: 'The request asked for no illustrations, so the slide is text only.' },
+  { code: 'no_illustrations_text_card', painted: 'The request asked for no illustrations, so the slide is text only.', layered: 'The request asked for no illustrations, so the slide is text only.' },
+  { code: 'generated_figure_refused', painted: 'A drawn picture showed a person, so it was dropped.', layered: 'A drawn picture showed a person, so it was dropped and the slide is text only.' },
+  { code: 'generated_figure_redraw_failed', painted: 'A drawn picture showed a person and could not be redrawn without one, so it was dropped.', layered: 'A drawn picture showed a person and could not be redrawn without one, so the slide is text only.' },
+  { code: 'content_picture_out_of_time', painted: 'There was not enough time left to draw a picture for it.', layered: 'There was not enough time left to draw a picture for it, so the slide is text only.' },
+  { code: 'no_real_photo_artwork_chosen', painted: 'Artwork was drawn instead, as chosen for this piece.', layered: 'Artwork was drawn instead, as chosen for this piece.' },
+  { code: 'photo_desk_no_photo_artwork', painted: 'The style set’s kind of artwork was drawn instead.', layered: 'The style set’s kind of artwork was drawn instead.' },
+  { code: 'html_fallback', painted: 'The slide was set in the brand template without a photo.', layered: 'The slide was set in the brand template without a photo.' },
+]
+/** No note: what each renderer does with a slide that has no photo. */
+const INSTEAD_DEFAULT = {
+  painted: 'It was painted from the style set without a real photo.',
+  drawn: 'A picture was drawn instead.',
+  textOnly: 'The slide is text only.',
+}
+
+/** "Illustrations only": no photo was looked for, whatever the main code says. */
+const ILLUSTRATIONS_BY_REQUEST = 'illustrations_by_request'
+
+const MAX_REFUSALS = 3
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+}
+
+function text(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : []
+}
+
+function hostOf(url: string): string {
+  try {
+    const parsed = new URL(url)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.hostname.replace(/^www\./i, '') : ''
+  } catch {
+    return ''
+  }
+}
+
+function httpUrl(value: unknown): string | undefined {
+  const url = text(value)
+  return url && hostOf(url) ? url : undefined
+}
+
+function outletOf(credit: string, url: string | undefined, deskOutlet: string): string {
+  const fromCredit = credit.replace(/\s+/g, ' ').replace(/^photo\s*:\s*/i, '').trim()
+  return (fromCredit || deskOutlet || (url ? hostOf(url) : '')).replace(/^www\./i, '').slice(0, 80)
+}
+
+function isMainReason(code: string): code is MainReasonCode {
+  return Object.prototype.hasOwnProperty.call(MAIN_REASON_TEXT, code)
+}
+
+function isRefusal(code: string): code is GateRefusalCode | PhotoDeskCheck {
+  return Object.prototype.hasOwnProperty.call(REFUSAL_TEXT, code)
+}
+
+/** "a or b", "a, b, or c" — the serial comma keeps "a watermark or logo" from running into the next. */
+function joinOr(phrases: string[]): string {
+  if (phrases.length <= 1) return phrases[0] ?? ''
+  if (phrases.length === 2) return `${phrases[0]} or ${phrases[1]}`
+  return `${phrases.slice(0, -1).join(', ')}, or ${phrases[phrases.length - 1]}`
+}
+
+function joinAnd(phrases: string[]): string {
+  if (phrases.length <= 1) return phrases[0] ?? ''
+  return `${phrases.slice(0, -1).join(', ')} and ${phrases[phrases.length - 1]}`
+}
+
+/** One slide, read the same way from either snapshot shape. */
+interface SlideRecord {
+  position: number
+  painted: boolean
+  assetType: string
+  reasonCode: string
+  /** Every note on the slide and its picture (match codes, review codes). */
+  codes: string[]
+  sourceUrl?: string
+  credit: string
+  rendered: boolean
+  redrawFrom?: { url?: string; credit: string }
+  /** The photo desk's record — painted snapshots only; the layered snapshot does not keep it. */
+  desk: Record<string, unknown>
+}
+
+function readSlide(value: unknown, index: number): SlideRecord | null {
+  const slide = record(value)
+  const position = typeof slide.position === 'number' ? slide.position : index + 1
+  // Layered snapshot (`buildCarouselQaSnapshot`).
+  const asset = record(slide.asset)
+  if (Object.keys(asset).length > 0) {
+    return {
+      position,
+      painted: false,
+      assetType: text(asset.type),
+      reasonCode: text(asset.reasonCode),
+      codes: strings(slide.reasonCodes),
+      sourceUrl: httpUrl(asset.sourceUrl),
+      credit: text(asset.credit),
+      // `rendered: false` on a photo: the layout had no picture box, so it never reached the slide.
+      rendered: asset.rendered !== false,
+      desk: {},
+    }
+  }
+  // Painted snapshot (`render-ai-reference-carousel`).
+  const content = record(slide.content_asset)
+  if (Object.keys(content).length === 0) return null
+  const redraw = record(content.redraw_source)
+  return {
+    position,
+    painted: true,
+    assetType: text(content.asset_type),
+    reasonCode: text(content.reason_code),
+    codes: [...strings(content.reason_codes), ...strings(slide.reason_codes)],
+    sourceUrl: httpUrl(content.source_url),
+    credit: text(content.credit),
+    rendered: true,
+    redrawFrom: Object.keys(redraw).length > 0
+      ? { url: httpUrl(redraw.source_url), credit: text(redraw.credit) }
+      : undefined,
+    desk: record(slide.photo_desk),
+  }
+}
+
+type GateVerdict = { passed: boolean; codes: string[] }
+
+/**
+ * The subject gate's verdict for each slide, by position — but only from a render that is the one
+ * shipping. A one-slide redo (`regenerate-slide`) rewrites `carousel_copy`'s snapshot without a new
+ * variant, so the selected variant's gate record can describe an older render: then its snapshot no
+ * longer matches the one on `carousel_copy`, and no gate reason is used at all.
+ */
+function gateByPosition(
+  shippingSnapshot: Record<string, unknown>,
+  selected: { qaSnapshot?: unknown; renderMetadata?: unknown } | undefined,
+): Map<number, GateVerdict> {
+  const out = new Map<number, GateVerdict>()
+  if (!selected || JSON.stringify(selected.qaSnapshot ?? null) !== JSON.stringify(shippingSnapshot)) return out
+  const manifest = record(record(selected.renderMetadata).semantic_image_assignments)
+  for (const entry of Array.isArray(manifest.assignments) ? manifest.assignments : []) {
+    const row = record(entry)
+    if (typeof row.position !== 'number') continue
+    const gate = record(row.gate)
+    if (Object.keys(gate).length === 0) continue
+    out.set(row.position, { passed: gate.passed === true, codes: strings(gate.reasonCodes) })
+  }
+  return out
+}
+
+function refusalPhrases(slide: SlideRecord, gateCodes: string[]): string[] {
+  const deskRejected = slide.desk.outcome === 'no_photo_passed' && Array.isArray(slide.desk.rejected)
+    ? slide.desk.rejected.flatMap((entry) => strings(record(entry).failed))
+    : []
+  const phrases: string[] = []
+  for (const code of [...gateCodes, ...deskRejected]) {
+    if (!isRefusal(code)) continue
+    const phrase = REFUSAL_TEXT[code]
+    if (!phrases.includes(phrase)) phrases.push(phrase)
+  }
+  return phrases.slice(0, MAX_REFUSALS)
+}
+
+function photoWhy(slide: SlideRecord, gate: GateVerdict | undefined): string {
+  const origin = MAIN_REASON_TEXT[slide.reasonCode as MainReasonCode] ?? 'A real photo.'
+  const picks = Array.from(new Set(slide.codes.filter((code) => PICK_TEXT[code]).map((code) => PICK_TEXT[code])))
+  const sentences = [origin]
+  if (picks.length > 0) sentences.push(`Picked because it ${joinAnd(picks.slice(0, 3))}.`)
+  if (slide.desk.outcome === 'placed') {
+    if (slide.desk.operator_supplied === true) {
+      sentences.push('Supplied for this piece, so the photo checks did not rule on it.')
+    } else if (strings(slide.desk.failed_checks).length === 0) {
+      sentences.push('It passed the photo checks: big and sharp enough, no watermark, and it matched the slide.')
+    }
+  }
+  // A supplied photo is never gated; its slide's verdict can be a refusal of OTHER candidates.
+  const caveat = slide.codes.map((code) => CAVEAT_TEXT[code]).find(Boolean)
+    ?? (gate && !gate.passed && slide.reasonCode !== 'operator_upload_selected' ? PLACED_DESPITE_GATE : undefined)
+  if (caveat) sentences.push(caveat)
+  return sentences.join(' ')
+}
+
+function noPhotoWhy(slide: SlideRecord, gateCodes: string[]): string {
+  if (slide.codes.includes(ILLUSTRATIONS_BY_REQUEST) && slide.assetType === 'ai_fallback') {
+    return 'No photo looked for: the request asked for illustrations only, so a picture was drawn.'
+  }
+  const refusals = refusalPhrases(slide, gateCodes)
+  const main = refusals.length > 0
+    ? `No photo passed: the photos found ${joinOr(refusals)}.`
+    : isMainReason(slide.reasonCode)
+      ? MAIN_REASON_TEXT[slide.reasonCode]
+      : 'No photo passed the checks for this slide.'
+  const note = INSTEAD_TEXT.find(({ code }) => slide.codes.includes(code))
+  const instead = note
+    ? (slide.painted ? note.painted : note.layered)
+    : slide.painted
+      ? INSTEAD_DEFAULT.painted
+      : slide.assetType === 'ai_fallback' ? INSTEAD_DEFAULT.drawn : INSTEAD_DEFAULT.textOnly
+  return `${main} ${instead}`
+}
+
+/**
+ * One line per slide of the carousel that ships: where its photo came from and why, or why it has
+ * none. Empty when the piece has no render snapshot (not a carousel, or never rendered).
+ *
+ * @param carouselCopy `content_outputs.carousel_copy` — its `render_metadata.qa_snapshot` is the
+ *   shipping render's.
+ * @param selected the SELECTED variant (its snapshot and `render_metadata`), for the gate's verdicts.
+ */
+export function slidePhotoReasons(
+  carouselCopy: unknown,
+  selected?: { qaSnapshot?: unknown; renderMetadata?: unknown },
+): SlidePhotoReason[] {
+  const snapshot = record(record(record(carouselCopy).render_metadata).qa_snapshot)
+  const slides = Array.isArray(snapshot.slides) ? snapshot.slides : []
+  const gates = gateByPosition(snapshot, selected)
+  const out: SlidePhotoReason[] = []
+  slides.forEach((value, index) => {
+    const slide = readSlide(value, index)
+    if (!slide) return
+    const gate = gates.get(slide.position)
+
+    if (slide.reasonCode === 'layout_has_no_picture') {
+      out.push({ position: slide.position, outcome: 'no_picture_by_design', why: MAIN_REASON_TEXT.layout_has_no_picture })
+      return
+    }
+    if (slide.reasonCode === REDRAWN_REASON) {
+      const url = slide.redrawFrom?.url
+      out.push({
+        position: slide.position,
+        outcome: 'photo_redrawn',
+        from: { outlet: outletOf(slide.redrawFrom?.credit ?? '', url, '') || 'web', ...(url ? { url } : {}) },
+        why: MAIN_REASON_TEXT[REDRAWN_REASON],
+      })
+      return
+    }
+    if (slide.assetType === 'real_photo' && isMainReason(slide.reasonCode) && PHOTO_REASONS.has(slide.reasonCode)) {
+      if (!slide.rendered) {
+        out.push({ position: slide.position, outcome: 'no_picture_by_design', why: MAIN_REASON_TEXT.layout_has_no_picture })
+        return
+      }
+      const url = slide.sourceUrl ?? httpUrl(slide.desk.source_url)
+      // A photo supplied for the piece has no outlet to credit (its credit reads "Operator-supplied photo").
+      const supplied = slide.reasonCode === 'operator_upload_selected'
+      out.push({
+        position: slide.position,
+        outcome: 'photo',
+        ...(supplied ? {} : { from: { outlet: outletOf(slide.credit, url, text(slide.desk.outlet)) || 'web', ...(url ? { url } : {}) } }),
+        why: photoWhy(slide, gate),
+      })
+      return
+    }
+    out.push({
+      position: slide.position,
+      outcome: 'no_photo',
+      why: noPhotoWhy(slide, gate && !gate.passed ? gate.codes : []),
+    })
+  })
+  return out.sort((a, b) => a.position - b.position)
+}
