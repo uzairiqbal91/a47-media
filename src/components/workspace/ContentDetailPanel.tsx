@@ -3445,12 +3445,12 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     detail: 'This slide was painted without a story picture, and its picture shows the same main subject as the cover (the same building, object or scene). Retry the slide for a picture of its own before approving.',
   },
   painted_photoreal_people_or_signs: {
-    label: 'Photo-like people or signs with no real photo behind it',
-    detail: 'No real photo was supplied for this slide, and its painted picture looks like a real photograph of people or of real-world signs, logos or screens. Such a slide is normally repainted as an illustration or drawn text-only; this one could not be. Make sure it cannot pass for a real photo before approving.',
+    label: 'Photo-like people, signs or buildings with no real photo behind it',
+    detail: 'No real photo was supplied for this slide, and its painted picture looks like a real photograph of people, of real-world signs, logos or screens, or of buildings and landmarks. Such a slide is normally repainted as an illustration or drawn text-only; this one could not be. Make sure it cannot pass for a real photo before approving.',
   },
   painted_photoreal_text_only: {
     label: 'Drawn text-only: the painting looked like a real photo',
-    detail: 'This slide was painted as a picture that looked like a real photograph of people or of real-world signs, with no real photo behind it. It was repainted once as an illustration (when there was time) and still looked real, so it was drawn text-only with your template. Attach a real photo for it, or retry it, before approving.',
+    detail: 'This slide was painted as a picture that looked like a real photograph of people, real-world signs or buildings, with no real photo behind it. It was repainted once as an illustration (when there was time) and still looked real, so it was drawn text-only with your template. Attach a real photo for it, or retry it, before approving.',
   },
   painted_artwork_reads_as_photo: {
     label: 'Artwork that looks like a real photo',

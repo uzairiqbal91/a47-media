@@ -218,7 +218,7 @@ describe('why each photo — a painted deck (staging f3adcd00)', () => {
       position: 3,
       outcome: 'no_photo',
       why: 'No photo passed: none of the photos found matched what this slide says. '
-        + 'Its painted picture looked like a real photo of people or signs, so the slide was set text only in the brand template.',
+        + 'Its painted picture looked like a real photo of people, signs or buildings, so the slide was set text only in the brand template.',
     })
   })
 

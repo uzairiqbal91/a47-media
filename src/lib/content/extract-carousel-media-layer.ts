@@ -54,6 +54,8 @@ const candidateSchema = z.object({
   people: z.boolean().nullable().optional(),
   /** ENG-985, probe mode only: the picture shows real-world signage (see {@link PROBE_SUBJECT_LINE}). */
   signage: z.boolean().nullable().optional(),
+  /** ENG-985 follow-up, probe mode only: the picture shows a building, skyline, landmark or real place. */
+  buildings: z.boolean().nullable().optional(),
 }).strict()
 
 export interface CarouselPrimaryMediaCandidate {
@@ -68,6 +70,8 @@ export interface CarouselPrimaryMediaCandidate {
   /** ENG-985, probe mode only: people / real-world signage in the picture (see {@link PROBE_SUBJECT_LINE}). */
   people?: boolean
   signage?: boolean
+  /** ENG-985 follow-up, probe mode only: buildings, skylines, landmarks, real places (see {@link PROBE_SUBJECT_LINE}). */
+  buildings?: boolean
 }
 
 export type CarouselPrimaryMediaRecovery =
@@ -158,14 +162,19 @@ false when it clearly reads as made: illustration, painting, drawing, flat graph
 /**
  * ENG-985 — what a photo-like painted picture shows that makes it a fake photo worth refusing: people
  * (Aurum's photoreal founders, a traveller from behind), or real-world signage (an invented logo on
- * the Bursa Malaysia building, a "GB BOND" factory sign, a phone screen of headlines). Asked in the
- * same call as the rest of the probe.
+ * the Bursa Malaysia building, a "GB BOND" factory sign, a phone screen of headlines), or (ENG-985
+ * follow-up, Andre 3 Oct) a building, skyline, landmark or real-looking place — the Bursa building
+ * with no sign on it passed. Asked in the same call as the rest of the probe: no extra call.
  */
 const PROBE_SUBJECT_LINE = `
 Also say whether that picture shows PEOPLE: true when any person, face, figure, silhouette or human
 hand is in it. And whether it shows SIGNAGE: true when it shows a sign, a company or brand logo or mark,
 a storefront or building name, a billboard, a flag with lettering, or a phone, laptop or other screen
-showing words or numbers. The slide's own headline and body copy are not signage.`
+showing words or numbers. The slide's own headline and body copy are not signage. And whether it shows
+BUILDINGS: true when it shows a building, skyline, cityscape, landmark, monument, bridge, street or
+another place (a station hall or trading floor counts) rendered as it would look in a real photograph;
+false when the place is drawn, sketched, inked or painted, even in fine detail, and false for a
+close-up of objects on a desk or table.`
 
 /**
  * The detector's answer, told apart: a picture, a clear "no picture", or a reply this code could not
@@ -221,7 +230,7 @@ dividers, badges, and tiny decorative marks. Return normalized full-slide coordi
 region whose main purpose is readable headline or body copy. Return one compact JSON object only.${options.probe ? `${PROBE_FULL_BLEED_LINE}${PROBE_PHOTOREAL_LINE}${PROBE_SUBJECT_LINE}` : ''}`,
     [{ base64: image.toString('base64'), mimeType: 'image/jpeg' }],
     `Return exactly:
-{"found":true,"mediaType":"editorial_photo|generated_illustration|chart|screenshot|decorative",${options.probe ? '"photoreal":true|false,"people":true|false,"signage":true|false,' : ''}"box":{"x":0,"y":0,"width":1,"height":1},"confidence":0.0,"fit":"cover|contain","evidence":"short pixel-grounded reason"}
+{"found":true,"mediaType":"editorial_photo|generated_illustration|chart|screenshot|decorative",${options.probe ? '"photoreal":true|false,"people":true|false,"signage":true|false,"buildings":true|false,' : ''}"box":{"x":0,"y":0,"width":1,"height":1},"confidence":0.0,"fit":"cover|contain","evidence":"short pixel-grounded reason"}
 If there is no separable primary visual, return found=false with a valid zero-confidence placeholder box.`,
     {
       model: GEMINI_FLASH_LATEST_MODEL,
@@ -252,6 +261,7 @@ If there is no separable primary visual, return found=false with a valid zero-co
       ...(typeof parsed.data.photoreal === 'boolean' ? { photoreal: parsed.data.photoreal } : {}),
       ...(typeof parsed.data.people === 'boolean' ? { people: parsed.data.people } : {}),
       ...(typeof parsed.data.signage === 'boolean' ? { signage: parsed.data.signage } : {}),
+      ...(typeof parsed.data.buildings === 'boolean' ? { buildings: parsed.data.buildings } : {}),
     },
   }
 }
@@ -268,6 +278,8 @@ export type CarouselSlideMediaProbe =
       /** ENG-985 — people / real-world signage in the picture. Absent when the detector did not say. */
       people?: boolean
       signage?: boolean
+      /** ENG-985 follow-up — a building, skyline, landmark or real place. Absent when the detector did not say. */
+      buildings?: boolean
     }
   | { status: 'none' }
   | { status: 'unavailable'; reason: string }
@@ -295,6 +307,7 @@ export async function probeCarouselSlideMedia(
       ...(candidate.photoreal !== undefined ? { photoreal: candidate.photoreal } : {}),
       ...(candidate.people !== undefined ? { people: candidate.people } : {}),
       ...(candidate.signage !== undefined ? { signage: candidate.signage } : {}),
+      ...(candidate.buildings !== undefined ? { buildings: candidate.buildings } : {}),
     }
   } catch (error) {
     return { status: 'unavailable', reason: error instanceof Error ? error.message.slice(0, 200) : String(error) }

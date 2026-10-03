@@ -279,7 +279,9 @@ const STYLE_MEDIA_PROBE_MIN_TIMEOUT_MS = 5_000
 /**
  * ENG-985 — a paint the probe reads as a photograph (an editorial photo, or photoreal) that shows
  * people or real-world signage, with no real photo behind the slide: Aurum's photoreal founders, a
- * traveller from behind on an end card, an invented logo on the Bursa Malaysia building.
+ * traveller from behind on an end card, an invented logo on the Bursa Malaysia building. ENG-985
+ * follow-up (Andre, 3 Oct: "Yes, repaint them too") — or a building, skyline, landmark or real-looking
+ * place, sign or not. The code keeps its name: it is stored on slides and read by the publish hold.
  */
 export const PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE = 'painted_photoreal_people_or_signs'
 /**
@@ -1615,7 +1617,8 @@ export async function renderAiReferenceCarouselForRun(params: {
      *    or without a person in it. It runs on every such slide whatever the STYLE probe said (review,
      *    round 1): the reference's answer decides only the text-only check.
      *  - `painted_photoreal_people_or_signs` (ENG-985) — the paint reads as a photograph (an editorial
-     *    photo to the probe, or photoreal) and shows people or real-world signage.
+     *    photo to the probe, or photoreal) and shows people, real-world signage or (follow-up) a
+     *    building, skyline, landmark or real place.
      * Each read comes out of the slide's own budget. An unreadable probe flags nothing: "could not
      * check" is not "no picture" — the made-picture record says it went unread, and `unread` says so to
      * the repaint's choice (ENG-985: a repaint of a flagged paint must be READ clean to ship).
@@ -1713,8 +1716,9 @@ export async function renderAiReferenceCarouselForRun(params: {
         const readsAsPhoto = check.made !== undefined && photoLike
         const pictureCodes = [
           ...(readsAsPhoto ? [PAINTED_ARTWORK_READS_AS_PHOTO_CODE] : []),
-          // ENG-985 — a photo-like picture of people or of real-world signs is a fake photo, made or not.
-          ...(photoLike && output.status === 'found' && (output.people === true || output.signage === true) ? [PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE] : []),
+          // ENG-985 — a photo-like picture of people, real-world signs or (follow-up) buildings and
+          // landmarks is a fake photo, made or not.
+          ...(photoLike && output.status === 'found' && (output.people === true || output.signage === true || output.buildings === true) ? [PAINTED_PHOTOREAL_PEOPLE_OR_SIGNS_CODE] : []),
         ]
         // The person check runs on any photographic read, as before ENG-985 (a small one included) —
         // unless the probe already named people or signs: the slide is repainted either way, so the
@@ -2711,7 +2715,7 @@ export async function renderAiReferenceCarouselForRun(params: {
           return
         }
         if (photorealTextOnly) {
-          // ENG-985 — the paint that ships still reads as a photograph of people or real-world signs:
+          // ENG-985 — the paint that ships still reads as a photograph of people, signs or buildings:
           // the slide is drawn text-only with the template (no picture: the story picture we generated
           // is dropped too), and the template's own hold keeps it from an unattended publish. The
           // painted slide is kept beside the row as evidence, never as the slide.

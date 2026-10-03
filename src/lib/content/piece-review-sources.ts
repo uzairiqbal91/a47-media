@@ -170,8 +170,8 @@ const PLACED_DESPITE_GATE = 'Placed although the checks could not confirm it sho
  * set's kind of picture as artwork (`noContentPictureRule`), a layered slide goes text only.
  */
 const INSTEAD_TEXT: Array<{ code: string; painted: string; layered: string }> = [
-  // ENG-985 — the painting looked like a real photo of people or signs, even after one repaint.
-  { code: 'painted_photoreal_text_only', painted: 'Its painted picture looked like a real photo of people or signs, so the slide was set text only in the brand template.', layered: 'Its painted picture looked like a real photo of people or signs, so the slide was set text only in the brand template.' },
+  // ENG-985 — the painting looked like a real photo of people, signs or buildings, even after one repaint.
+  { code: 'painted_photoreal_text_only', painted: 'Its painted picture looked like a real photo of people, signs or buildings, so the slide was set text only in the brand template.', layered: 'Its painted picture looked like a real photo of people, signs or buildings, so the slide was set text only in the brand template.' },
   { code: 'no_real_photo_text_only', painted: 'The request asked for no illustrations, so the slide is text only.', layered: 'The request asked for no illustrations, so the slide is text only.' },
   { code: 'no_illustrations_text_card', painted: 'The request asked for no illustrations, so the slide is text only.', layered: 'The request asked for no illustrations, so the slide is text only.' },
   { code: 'generated_figure_refused', painted: 'A drawn picture showed a person, so it was dropped.', layered: 'A drawn picture showed a person, so it was dropped and the slide is text only.' },

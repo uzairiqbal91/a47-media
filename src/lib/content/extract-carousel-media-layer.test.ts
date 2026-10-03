@@ -353,6 +353,18 @@ describe('ENG-889 — probeCarouselSlideMedia: what picture does a whole slide c
     expect(unknown).not.toHaveProperty('signage')
   })
 
+  it('ENG-985 follow-up — the same probe call says whether the picture shows buildings or landmarks', async () => {
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ mediaType: 'editorial_photo', photoreal: true, people: false, signage: false, buildings: true }))
+    expect(await probeCarouselSlideMedia(await uniform())).toEqual({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 1, photoreal: true, people: false, signage: false, buildings: true })
+    expect(mocks.callOpenRouterVision).toHaveBeenCalledTimes(1)
+    const [system, , shape] = mocks.callOpenRouterVision.mock.calls[0] as [string, unknown, string]
+    expect(system).toContain('BUILDINGS: true when it shows a building, skyline, cityscape, landmark')
+    expect(system).toContain('false when the place is drawn, sketched, inked or painted')
+    expect(shape).toContain('"signage":true|false,"buildings":true|false')
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ mediaType: 'editorial_photo', photoreal: true, buildings: null }))
+    expect(await probeCarouselSlideMedia(await uniform())).not.toHaveProperty('buildings')
+  })
+
   it('ENG-985 staging proof — a box side on Gemini\'s 0–1000 grid is read as thousandths in probe mode, not as unreadable', async () => {
     mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ photoreal: true, people: true, box: { x: 0, y: 514, width: 1, height: 486 } }))
     expect(await probeCarouselSlideMedia(await uniform())).toMatchObject({ status: 'found', people: true, area: 0.486 })
@@ -373,6 +385,7 @@ describe('ENG-889 — probeCarouselSlideMedia: what picture does a whole slide c
     expect(system).not.toContain('PHOTOREAL')
     expect(shape).not.toContain('photoreal')
     expect(shape).not.toContain('signage')
+    expect(shape).not.toContain('buildings')
   })
 })
 

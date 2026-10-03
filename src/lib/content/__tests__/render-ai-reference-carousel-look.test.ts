@@ -864,6 +864,23 @@ describe('ENG-985 — a painted picture that reads as a photo of people or signs
     expect(slides[0]).not.toHaveProperty('picture_repaint')
   })
 
+  it('ENG-985 follow-up — a photo-like building or landmark buys the repaint; an illustrated skyline does not', async () => {
+    deck(1, { generatedPictures: true })
+    // A photoreal tower with no sign and no person (the Bursa building case).
+    mocks.probe.mockResolvedValueOnce({ ...photo, people: false, signage: false, buildings: true }).mockResolvedValueOnce(illustration)
+    const { slides } = await render()
+    expect(repaints()).toHaveLength(1)
+    expect(slides[0]).toMatchObject({ picture_repaint: { first: ['painted_photoreal_people_or_signs'], outcome: 'repainted' } })
+
+    mocks.generate.mockClear()
+    // A stylised skyline illustration: buildings, but clearly made — passes, no repaint.
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.9, area: 0.6, photoreal: false, people: false, signage: false, buildings: true })
+    const passed = await render()
+    expect(mocks.generate).toHaveBeenCalledTimes(1)
+    expect(passed.slides[0].reason_codes).not.toContain('painted_photoreal_people_or_signs')
+    expect(passed.slides[0]).not.toHaveProperty('picture_repaint')
+  })
+
   it('still a photo after the repaint: drawn text-only with the template, no picture, the paint kept as evidence', async () => {
     deck(1, { generatedPictures: true })
     mocks.probe.mockResolvedValue({ ...photo, people: true })
