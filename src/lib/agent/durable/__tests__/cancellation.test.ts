@@ -56,7 +56,8 @@ function settlementService(effects: Array<Record<string, unknown>>) {
     .filter((effect) => ['pending', 'claimed', 'submitted', 'cancel_requested'].includes(String(effect.state)))
     .map((effect) => String(effect.id))
   const unresolvedEffectIds = effects
-    .filter((effect) => ['indeterminate', 'succeeded'].includes(String(effect.state)))
+    // ENG-1019: a succeeded effect is finished, so it no longer blocks cancellation.
+    .filter((effect) => String(effect.state) === 'indeterminate')
     .map((effect) => String(effect.id))
   const refundedCredits = effects.reduce(
     (total, effect) => total + Number(effect.refunded_credits ?? 0),
@@ -297,16 +298,15 @@ describe('durable task cancellation', () => {
     expect(mocks.markTaskTerminal).not.toHaveBeenCalled()
   })
 
-  it('does not mark a late successful callback as cancelled', async () => {
+  it('settles cancelled when a step had already succeeded, keeping its charge (ENG-1019)', async () => {
     mocks.createServiceClient.mockResolvedValue(settlementService([
       { id: 'effect-1', state: 'succeeded', refunded_credits: 0 },
     ]))
 
-    await expect(settleTaskCancellation(taskId)).resolves.toMatchObject({
-      status: 'needs_reconciliation',
-      effectIds: ['effect-1'],
+    await expect(settleTaskCancellation(taskId)).resolves.toEqual({
+      status: 'cancelled',
+      refundedCredits: 0,
     })
-    expect(mocks.markTaskTerminal).not.toHaveBeenCalled()
   })
 
   it('rejects executor work for a cancelling task at a provider submission boundary', () => {

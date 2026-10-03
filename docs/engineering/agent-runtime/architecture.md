@@ -118,7 +118,7 @@ Cancellation is a settlement process:
 3. The runtime determines whether every effect is terminal.
 4. The task becomes cancelled only after safe settlement.
 
-If an effect is unresolved, the task moves to a reconciliation state instead of pretending cancellation erased the external action.
+An effect still in flight (`pending`, `claimed`, `submitted`, `cancel_requested`) keeps the task `cancelling` until it settles. An `indeterminate` effect moves the task to `needs_reconciliation` instead of pretending cancellation erased the external action. A `succeeded` effect is known and finished: it does not block cancellation, its output is kept, and it is not refunded (ENG-1019).
 
 ## Reconciliation
 
