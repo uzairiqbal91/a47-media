@@ -19,7 +19,6 @@ import { projectSafeEffectResult } from '@/lib/agent/durable/safe-effect-result'
 import { contentOutputIdFromValue, withSavedOutputMarker } from '@/lib/agent/pipeline-failure-notice'
 import { assertTaskNotCancelling } from '@/lib/agent/durable/cancellation'
 import { RENDER_CAROUSEL_LEASE_SECONDS } from '@/lib/agent/effects/render-carousel-lease'
-import { isPreconditionRefusal } from '@/lib/agent/effects/precondition-refusal'
 import { isCarouselRenderedModality } from '@/lib/content/format-intent'
 import {
   getAgentToolRegistration,
@@ -508,11 +507,11 @@ export function createHandlerEffects(input: {
   projectFinal(value: unknown): Record<string, unknown>
   getPriorCheckpoint(operationKey: string): Promise<Record<string, unknown>>
   /**
-   * ENG-917 (staging, 30 Sep) — told when the handler settles an explicit `PreconditionRefusal` as a
-   * definite failure before its submission, with the safe error it recorded, so the executor may
-   * settle the effect too. Never told of any other failure: see `precondition-refusal.ts`.
+   * ENG-923 — told when the handler settles this operation `failed` from `claimed` with no submission begun (the
+   * ledger's definite failure, never `indeterminate` and never the retryable `pending`), with the
+   * safe error it recorded, so the executor may settle the effect too. See the executor's catch.
    */
-  onPreconditionRefusal?(safeError: Record<string, unknown>): void
+  onDefiniteFailure?(safeError: Record<string, unknown>): void
 }): AgentEffectHandlerEffects {
   let operationState: AgentEffectState = input.operation.state
   let submissionStarted = input.operation.submissionStartedAt !== null
@@ -589,14 +588,14 @@ export function createHandlerEffects(input: {
         : retryableDatabaseRead
           ? 'pending'
           : 'failed'
-      const preContact = operationState === 'claimed' && !submissionStarted
+      const fromClaimedNoSubmission = operationState === 'claimed' && !submissionStarted
       await input.ledger.completeOperation({
         ...transitionInput(),
         newState,
         safeError,
       })
       operationState = newState
-      if (newState === 'failed' && preContact && isPreconditionRefusal(error)) input.onPreconditionRefusal?.(safeError)
+      if (newState === 'failed' && fromClaimedNoSubmission) input.onDefiniteFailure?.(safeError)
     },
     async markCancelled(error?: unknown) {
       if (operationState !== 'cancel_requested') {
@@ -953,8 +952,8 @@ export async function executeAgentEffectCommand(
     registration.renderSafeResult,
     { renderedSchema: registration.safeOutputSchema },
   )
-  // ENG-917 — an explicit precondition refusal the handler recorded, to settle on the effect as well.
-  const preContact: { failure: Record<string, unknown> | null } = { failure: null }
+  // ENG-923 — a definite failure the handler recorded on this operation, to settle on the effect too.
+  const definite: { failure: Record<string, unknown> | null } = { failure: null }
   const effects = createHandlerEffects({
     ledger: effectLedger,
     effect: claim.effect,
@@ -962,8 +961,8 @@ export async function executeAgentEffectCommand(
     finalOperation,
     projectCheckpoint,
     projectFinal,
-    onPreconditionRefusal(safeError) {
-      preContact.failure = safeError
+    onDefiniteFailure(safeError) {
+      definite.failure = safeError
     },
     async getPriorCheckpoint(operationKey: string) {
       const priorIndex = registration.operationKeys.indexOf(operationKey)
@@ -1025,25 +1024,32 @@ export async function executeAgentEffectCommand(
     EFFECT_HANDLER_CLIENTS.set(handlerContext, client)
     outcome = await handler(handlerContext)
   } catch (error) {
-    // ENG-917 (staging, 30 Sep) — an explicit precondition refusal (a `PreconditionRefusal` the
-    // handler settled before its submission) on an effect NOTHING of which has run yet — this is its
-    // first operation (no earlier one succeeded) and no submission of it ever started — is a definite
-    // failure of the whole effect: settle the effect row `failed` with the same safe error instead of
-    // leaving it `claimed` behind its `failed` operation. Any other failure keeps today's settlement
-    // (the effect as it is): an operation may call a provider with no submission flag (research,
-    // compliance, TTS), and an effect whose earlier operation succeeded did real work. Best effort:
-    // the refusal the model reads is the thrown error, and a replay already finds it terminal.
-    if (preContact.failure && operationIndex === 0 && claim.effect.submissionStartedAt === null) {
+    // ENG-923 (was ENG-917's precondition-refusal-only rule) — when the handler settled this
+    // operation `failed` with no submission begun, and it is the effect's FIRST operation (so no
+    // earlier one succeeded and no later one exists), every operation of the effect is now a definite
+    // failure: settle the effect row `failed` with the same safe error instead of leaving it `claimed`
+    // behind a `failed` operation. A `claimed` effect counts as pending work, so a stopped task with
+    // one stayed `cancelling` forever (ENG-1019). Settling it changes no money: the transition never
+    // refunds, and a replay already found the failed operation terminal. Untouched: an operation the
+    // ledger recorded `indeterminate` (a submission had begun — its outcome is unknown and must
+    // escalate) or `pending` (a retryable read), a throw WITHOUT `markFailed` (the operation stays
+    // `claimed`: nothing here can tell whether the provider was reached), a later operation after an
+    // earlier one succeeded (real work exists), and an effect whose own submission began (the SQL
+    // refuses `failed` there too). Best effort: the failure the model reads is the thrown error.
+    // A handler that reached a provider WITHOUT `beginSubmission` (research, TTS, a router call) and
+    // then failed already recorded its operation `failed` before ENG-923; the effect only mirrors that
+    // and moves no money. Post-contact work whose outcome can be unknown must call `beginSubmission`.
+    if (definite.failure && operationIndex === 0 && claim.effect.submissionStartedAt === null) {
       try {
         await effectLedger.markEffectFailed({
           effectId: claim.effect.id,
           expectedState: 'claimed',
           claimOwner: owner,
           claimToken: claim.effect.claimToken,
-          safeError: preContact.failure,
+          safeError: definite.failure,
         })
       } catch (settleError) {
-        console.warn('[agent-effects] pre-contact failure left the effect claimed', {
+        console.warn('[agent-effects] definite failure left the effect claimed', {
           effectId: claim.effect.id,
           error: settleError instanceof Error ? settleError.message : String(settleError),
         })

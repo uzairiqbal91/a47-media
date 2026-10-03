@@ -50,7 +50,7 @@ export interface NoPhotoSlidesTarget {
 
 /**
  * A refusal the operator can be told as it is (never an unknown effect: nothing was spent). Every one
- * is raised before any provider is touched, so it is a `PreconditionRefusal` the executor may settle.
+ * is raised before any provider is touched, so it is a `PreconditionRefusal`.
  */
 export class NoPhotoSlidesRefusal extends PreconditionRefusal {
   constructor(message: string) {
