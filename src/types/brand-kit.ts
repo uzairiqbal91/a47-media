@@ -57,6 +57,10 @@ export interface BrandKit {
   brand_claims?: unknown
   /** ENG-980 — every claim about the brand stays checked (a regulated client); staff-only. */
   brand_claims_always_checked?: boolean
+  /** ENG-997 — "End every carousel with a follow slide". */
+  always_end_card?: boolean
+  /** ENG-997 — the account the follow slide names, without the @; null = the brand's name. */
+  end_card_handle?: string | null
   created_at: string
   updated_at: string
 }
@@ -94,6 +98,10 @@ export interface BrandKitUpdateRequest {
   brand_claims?: string[]
   /** ENG-980 — "Always check brand claims (regulated client)". Staff only (403 otherwise). */
   brand_claims_always_checked?: boolean
+  /** ENG-997 — "End every carousel with a follow slide". A non-boolean is refused. */
+  always_end_card?: boolean
+  /** ENG-997 — the handle the follow slide names ("@a47news" or "a47news"); `null` or "" clears it. */
+  end_card_handle?: string | null
 }
 
 export interface BrandKitResponse {

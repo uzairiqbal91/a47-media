@@ -70,9 +70,27 @@ describe('ENG-995 — the brand end card says "Follow <brand> for more", once', 
     expect(readsAsEndCard({ headline: 'Pasaran kekal tenang', body: 'Pelabur menunggu keputusan bank pusat.' }, { english: false })).toBe(false)
   })
 
-  it('is asked for by the format intent alone (ENG-997 adds the brand setting here)', () => {
+  it('is asked for by the format intent or by the brand\'s "always end with a follow slide" switch (ENG-997)', () => {
     expect(brandEndCardAsked({ endCard: true })).toBe(true)
     expect(brandEndCardAsked({})).toBe(false)
     expect(brandEndCardAsked(null)).toBe(false)
+    expect(brandEndCardAsked({}, { always: true })).toBe(true)
+    expect(brandEndCardAsked(null, { always: true })).toBe(true)
+    expect(brandEndCardAsked({}, { always: false })).toBe(false)
+    expect(brandEndCardAsked({ endCard: true }, { always: false })).toBe(true)
+    expect(brandEndCardAsked({}, null)).toBe(false)
+  })
+
+  it('names the handle Brand Setup stores, whatever the writer named (ENG-997)', () => {
+    expect(brandEndCardCopy({ headline: 'Follow A47 for more' }, { brandNames: A47, handle: 'a47news' })).toEqual({
+      headline: 'Follow @a47news for more', highlight_phrase: '@a47news', body: '', secondary_body: '', eyebrow: '',
+    })
+    expect(brandEndCardCopy({}, { handle: '@a47news' }).headline).toBe('Follow @a47news for more')
+    // No handle: today's line.
+    expect(brandEndCardCopy({ headline: 'Follow A47 for more' }, { brandNames: A47, handle: null }).headline).toBe('Follow A47 for more')
+    // Another language keeps the writer's own line; with none, the handle needs no translation.
+    expect(brandEndCardCopy({ headline: 'Ikuti A47 untuk berita lanjut' }, { english: false, handle: 'a47news' }).headline).toBe('Ikuti A47 untuk berita lanjut')
+    expect(brandEndCardCopy({}, { english: false, brandNames: A47, handle: 'a47news' })).toMatchObject({ headline: '@a47news', highlight_phrase: '@a47news' })
+    expect(readsAsEndCard({ headline: 'Follow @a47news for more', body: '' })).toBe(true)
   })
 })

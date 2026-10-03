@@ -34,6 +34,10 @@ vi.mock('@/lib/brand/brand-identity', async (importOriginal) => ({
   loadBrandIdentity: vi.fn(async () => ({ name: 'Aurum Story', visualIdentity: {} })),
 }))
 vi.mock('@/lib/brand/watermark-settings', () => ({ loadWatermarkOverrides: vi.fn(async () => null) }))
+vi.mock('@/lib/brand/end-card-setting', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/brand/end-card-setting')>()),
+  loadBrandEndCardSetting: vi.fn(async () => ({ always: false, handle: null })),
+}))
 vi.mock('@/lib/content/carousel-style-profile', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/lib/content/carousel-style-profile')>()
   return { ...original, resolveCarouselStyleProfile: vi.fn(async () => original.DEFAULT_CAROUSEL_STYLE_PROFILE) }
@@ -54,6 +58,7 @@ import { sourcesGateReason, applyCaptionSources } from '@/lib/content/publish-so
 import { blockedByApprovalGate } from '@/lib/social/verify-ownership'
 import { AURUM_DRAFT, AURUM_FOUNDER_DRAFT_11, AURUM_N26_MESSAGE } from '@/lib/content/__tests__/fixtures/eng890-operator-requests'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
+import { loadBrandEndCardSetting } from '@/lib/brand/end-card-setting'
 
 const RUN_ID = 'run-893'
 const EDGE_SOURCE = {
@@ -399,6 +404,40 @@ describe('ENG-974 — eleven slides of own copy against a ten-slide style set (p
     expect(last).toEqual({ eyebrow: '', headline, highlight_phrase: highlight, body: '' })
   })
 
+  describe('ENG-997 — the brand\'s "End every carousel with a follow slide" switch', () => {
+    afterEach(() => {
+      vi.mocked(loadBrandEndCardSetting).mockResolvedValue({ always: false, handle: null })
+    })
+
+    it('with the switch on and nothing asked, the eleven slides come first and the follow slide is the twelfth', async () => {
+      vi.mocked(loadBrandEndCardSetting).mockResolvedValue({ always: true, handle: null })
+      writerMock.mockResolvedValue(reply(FOUNDER_SLIDES))
+      await generateContentForRun(RUN_ID, fakeClient(founderRun(11)))
+
+      expect(writerMock.mock.calls[0][1]).toContain('- EXACTLY 12 slide(s).')
+      const deck = insertedOutputs[0].carousel_copy as Deck & { copy_meaning: Record<string, unknown> }
+      expect(deck.slides.map((slide) => slide.content.headline)).toEqual([...FOUNDER_SLIDES.map((slide) => slide.headline), 'Follow us for more'])
+      expect(deck.copy_meaning).toMatchObject({ endCard: true, totalSlides: 12 })
+    })
+
+    it('names the stored handle on the follow slide', async () => {
+      vi.mocked(loadBrandEndCardSetting).mockResolvedValue({ always: true, handle: 'aurumstory' })
+      writerMock.mockResolvedValue(reply(FOUNDER_SLIDES))
+      await generateContentForRun(RUN_ID, fakeClient(founderRun(11)))
+
+      const last = (insertedOutputs[0].carousel_copy as Deck).slides.at(-1)!.content as Record<string, unknown>
+      expect(last).toMatchObject({ headline: 'Follow @aurumstory for more', highlight_phrase: '@aurumstory', body: '' })
+    })
+
+    it('with the switch off, nothing is added (today\'s behaviour)', async () => {
+      writerMock.mockResolvedValue(reply(FOUNDER_SLIDES))
+      await generateContentForRun(RUN_ID, fakeClient(founderRun(11)))
+
+      expect(writerMock.mock.calls[0][1]).toContain('- EXACTLY 11 slide(s).')
+      expect((insertedOutputs[0].carousel_copy as Deck).slides).toHaveLength(11)
+    })
+  })
+
   it('own copy that states no count is never pushed toward the style\'s: the writer\'s split ships, no retry', async () => {
     writerMock.mockResolvedValue(reply(SLIDES))
     await generateContentForRun(RUN_ID, fakeClient(ownCopyRun({ slides: null })))
@@ -511,6 +550,21 @@ describe('ENG-975 — "exact copy, do not change anything": Stephanie\'s founder
     expect(deck.slides).toHaveLength(11)
     expect(deck.slides.at(-1)!.content.headline).toBe("Save this if you're preparing your company to run without you in every room.")
     expect(deck.slides.some((slide) => slide.content.headline === 'Want more stories like this?')).toBe(false)
+  })
+
+  it('ENG-997 — the brand\'s follow slide switch adds none either, and the reviewer is told why', async () => {
+    vi.mocked(loadBrandEndCardSetting).mockResolvedValueOnce({ always: true, handle: 'aurumstory' })
+    await generateContentForRun(RUN_ID, fakeClient(exactRun()))
+
+    const deck = insertedOutputs[0].carousel_copy as ExactDeck & { style_contract: { warning: string | null } }
+    expect(deck.slides).toHaveLength(11)
+    expect(deck.copy_meaning).toMatchObject({ exactCopy: true, endCard: false })
+    expect(deck.style_contract.warning).toContain('No follow slide was added at the end: this deck is the copy exactly as written.')
+  })
+
+  it('ENG-997 — with the switch off and nothing asked, no such note', async () => {
+    await generateContentForRun(RUN_ID, fakeClient(exactRun()))
+    expect((insertedOutputs[0].carousel_copy as { style_contract: { warning: string | null } }).style_contract.warning ?? '').not.toContain('No follow slide')
   })
 
   it('copy that cannot be split word for word goes to the writer, and the reviewer is told (review round 1)', async () => {

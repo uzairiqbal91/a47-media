@@ -17,6 +17,7 @@ import { serializeWatermarkSettings } from '@/lib/brand/watermark-settings'
 import { parseBrandColorOverrides } from '@/lib/brand/brand-color-overrides'
 import { parseLogoPlacement } from '@/lib/brand/logo-placement'
 import { parseBrandKitClaims } from '@/lib/brand/brand-kit-claims'
+import { parseEndCardHandle } from '@/lib/brand/end-card-setting'
 
 export const maxDuration = 30
 
@@ -151,6 +152,23 @@ export async function POST(
       }
       if (!(await isStaffActor(client, user.id))) {
         return NextResponse.json({ error: 'Only A47 staff can change whether brand claims are always checked' }, { status: 403 })
+      }
+    }
+
+    // ENG-997 — "End every carousel with a follow slide" and the handle it names. A non-boolean switch
+    // or a value that is not a handle is refused, never coerced; an absent field leaves it unchanged.
+    const alwaysEndCardProvided = Object.prototype.hasOwnProperty.call(body, 'always_end_card')
+    const alwaysEndCardStored = (body as { always_end_card?: unknown }).always_end_card
+    if (alwaysEndCardProvided && typeof alwaysEndCardStored !== 'boolean') {
+      return NextResponse.json({ error: 'always_end_card must be true or false' }, { status: 400 })
+    }
+    const endCardHandleProvided = Object.prototype.hasOwnProperty.call(body, 'end_card_handle')
+    let endCardHandleStored: string | null = null
+    if (endCardHandleProvided) {
+      try {
+        endCardHandleStored = parseEndCardHandle((body as { end_card_handle?: unknown }).end_card_handle)
+      } catch (error) {
+        return NextResponse.json({ error: (error as Error).message }, { status: 400 })
       }
     }
 
@@ -435,6 +453,8 @@ export async function POST(
           ...(clonedVoiceIdProvided && { cloned_voice_id: clonedVoiceIdStored }),
           ...(brandClaimsProvided && { brand_claims: brandClaimsStored }),
           ...(alwaysCheckedProvided && { brand_claims_always_checked: alwaysCheckedStored }),
+          ...(alwaysEndCardProvided && { always_end_card: alwaysEndCardStored }),
+          ...(endCardHandleProvided && { end_card_handle: endCardHandleStored }),
           updated_at: new Date().toISOString(),
         })
         .eq('id', brandKitId)
@@ -471,6 +491,8 @@ export async function POST(
           ...(clonedVoiceIdProvided && { cloned_voice_id: clonedVoiceIdStored }),
           ...(brandClaimsProvided && { brand_claims: brandClaimsStored }),
           ...(alwaysCheckedProvided && { brand_claims_always_checked: alwaysCheckedStored }),
+          ...(alwaysEndCardProvided && { always_end_card: alwaysEndCardStored }),
+          ...(endCardHandleProvided && { end_card_handle: endCardHandleStored }),
         })
         .select()
         .single()

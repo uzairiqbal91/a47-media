@@ -98,6 +98,7 @@ import {
   type CarouselCopyMeaningPolicy,
 } from '@/lib/content/carousel-copy-meaning'
 import { brandEndCardAsked, brandEndCardCopy, readsAsEndCard } from '@/lib/content/carousel-end-card'
+import { loadBrandEndCardSetting, NO_BRAND_END_CARD_SETTING, type BrandEndCardSetting } from '@/lib/brand/end-card-setting'
 import { buildCarouselVoiceBlock } from '@/lib/lens/carousel-voice-block'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
 import { exactCopyCaption, exactCopyDeck, NO_SUPPORT_NOTE, ownCopyDraftSlideCap, ownCopySlideCount, ownCopyUnsupportedClaims, readOwnCopyArticle, withoutBrandExemptions, type ExactCopyDeck } from '@/lib/content/own-copy'
@@ -338,6 +339,26 @@ function ownCopyDraftSlideLimit(
 }
 
 /**
+ * ENG-997 review round 1 — the brand's follow-slide switch ends a deck of two or more story slides
+ * only: one slide of the operator's copy (laid out, or one block of a draft) stays a one-slide post.
+ * The handle is kept either way, for an end card asked for in chat.
+ */
+function brandEndCardSettingForDeck(
+  setting: BrandEndCardSetting,
+  news: { source_type?: string | null; article_detail_json?: unknown } | null | undefined,
+  intent: ReturnType<typeof readFormatIntent>,
+  ownCopySlides: number | null,
+): BrandEndCardSetting {
+  if (!setting.always) return setting
+  const own = readOwnCopyArticle(news)
+  const draftCap = ownCopySlides === null && own?.draft && !own.exact && typeof intent?.slides !== 'number'
+    ? ownCopyDraftSlideCap(own.draft)
+    : null
+  const storySlides = ownCopySlides ?? draftCap
+  return storySlides !== null && storySlides < 2 ? { ...NO_BRAND_END_CARD_SETTING, handle: setting.handle } : setting
+}
+
+/**
  * ENG-980 — the brand claims a slide carries (its headline and body hold the claim's words, run for
  * run), as the label the team sees: "Opinion" or "Brand claim". Never printed on the slide.
  */
@@ -385,6 +406,8 @@ function readerNoteInputs(
 }
 
 const EXACT_COPY_NOT_SPLIT = 'The copy was asked for exactly as written, but it does not lay out slides that can be split word for word (more than 20, or slide numbers out of order), so the writer split it. Check every slide against the copy.'
+/** ENG-997 — the follow slide an exact-copy deck does not get, though the brand or the ask wanted one. */
+const EXACT_COPY_NO_END_CARD = 'No follow slide was added at the end: this deck is the copy exactly as written.'
 
 /** ENG-975 — the deck an own-copy article asked for EXACTLY is, split word for word; null for every other run. */
 function exactCopyDeckFor(news: { source_type?: string | null; article_detail_json?: unknown } | null | undefined): ExactCopyDeck | null {
@@ -971,7 +994,12 @@ export async function generateStoryboardForRun(
   const storyboardOwnCopySlides = storyboardForCarousel
     ? storyboardExactDeck?.slides.length ?? ownCopySlideCount(operatorCopyFor(article, storyboardIntent))
     : null
-  const storyboardEndCard = brandEndCardAsked(storyboardIntent) && !storyboardExactDeck
+  // ENG-997 — the brand's "End every carousel with a follow slide" switch counts as the ask, here as in
+  // the writer's deck below, so the storyboard plans the same slides the writer is asked for.
+  const storyboardEndCardSetting = storyboardForCarousel
+    ? brandEndCardSettingForDeck(await loadBrandEndCardSetting(client, run.client_workspace_id), article, storyboardIntent, storyboardOwnCopySlides)
+    : null
+  const storyboardEndCard = brandEndCardAsked(storyboardIntent, storyboardEndCardSetting) && !storyboardExactDeck
   // ENG-918 — a draft that states no count is planned at most at the slides it can fill, as the
   // writer's deck is: stated only where it lowers the default (review round 1 — else the storyboard
   // could plan more slides than the writer is asked for), with the style's closer on top.
@@ -1780,8 +1808,11 @@ export async function generateContentForRun(
     const ownCopySlides = exactDeck ? exactDeck.slides.length : operatorCopy ? ownCopySlideCount(operatorCopy) : null
     // #369: a free-form carousel run can request an exact slide count; else the
     // preset's count (or 7). Clamp so a wild number can't blow up the render.
+    // ENG-997 — the brand's "End every carousel with a follow slide" switch, read from its own kit:
+    // every brandEndCardAsked below sees it, chat and scheduled runs alike.
+    const endCardSetting = brandEndCardSettingForDeck(await loadBrandEndCardSetting(client, run.client_workspace_id), news, intent, ownCopySlides)
     const requestedSlideCount = ownCopySlides
-      ? ownCopySlides + (brandEndCardAsked(intent) && !exactDeck ? 1 : 0)
+      ? ownCopySlides + (brandEndCardAsked(intent, endCardSetting) && !exactDeck ? 1 : 0)
       : clampSlideCount(intent?.slides ?? CAROUSEL_SLIDE_COUNTS[format.spec_name] ?? 7)
     const carouselBrand = await loadBrandIdentity(run.client_workspace_id, client)
     const styleContractInput = {
@@ -1812,7 +1843,7 @@ export async function generateContentForRun(
      * is told the last slide carries no facts, and the persisted `copy_policy.archetype_role` is
      * what the renderer and the settlement gate read back.
      */
-    let endCard = brandEndCardAsked(intent) && slideCount >= 2 && !exactDeck
+    let endCard = brandEndCardAsked(intent, endCardSetting) && slideCount >= 2 && !exactDeck
     const brandStyleProfile = await resolveCarouselStyleProfile(carouselBrand, client)
     /**
      * ENG-515 (2a) — an attachment sets the selected references aside for COPY too.
@@ -1844,7 +1875,7 @@ export async function generateContentForRun(
         const notice = `The copy has words for ${draftSlideLimit} slide(s), so the deck has ${sized.slideCount}, not the ${slideCount} the style or format would give.`
         styleContract = { ...sized, warning: (sized.warning ? `${notice} ${sized.warning}` : notice).slice(0, 1_000) }
         slideCount = styleContract.slideCount
-        endCard = brandEndCardAsked(intent) && slideCount >= 2 && !exactDeck
+        endCard = brandEndCardAsked(intent, endCardSetting) && slideCount >= 2 && !exactDeck
       }
     }
     // ENG-890 — what the copy must MEAN, whatever the style set's boxes allow (RC1), and what it
@@ -2098,7 +2129,12 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
     // throw below is a killed step retried at the 300 s ceiling until the turn's budget is gone
     // (`format-intent.ts`, ENG-427): a credit and twenty minutes for a slide with no facts on it.
     // ENG-995 — the client's own names (never the article's outlet) and the deck's language.
-    const endCardCopyOptions = { brandNames: brandClaimContext.names, english: isEnglishDeck({ language: recordedLanguage ?? undefined }) }
+    // ENG-997 — and the account Brand Setup names, when one is stored.
+    const endCardCopyOptions = {
+      brandNames: brandClaimContext.names,
+      english: isEnglishDeck({ language: recordedLanguage ?? undefined }),
+      handle: endCardSetting.handle,
+    }
     if (endCard && parsed.slides.length === slideCount - 1) {
       parsed.slides.push(brandEndCardCopy({}, endCardCopyOptions))
     }
@@ -2149,8 +2185,15 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
       : exactDeck?.droppedSourcesLines.length
         ? `Kept off the slides and the caption, as the piece's verified sources are cited for it: ${exactDeck.droppedSourcesLines.map((line) => `"${line}"`).join(', ')}.`
         : null
-    if (exactCopyNotice) {
-      styleContract = { ...styleContract, warning: [exactCopyNotice, styleContract.warning].filter(Boolean).join(' ').slice(0, 1_000) }
+    // ENG-997 — the brand's follow slide is left off an exact-copy deck (their words only), and said so.
+    const exactEndCardNotice = exactDeck && brandEndCardAsked(intent, endCardSetting)
+      ? EXACT_COPY_NO_END_CARD
+      : null
+    if (exactCopyNotice || exactEndCardNotice) {
+      styleContract = {
+        ...styleContract,
+        warning: [exactCopyNotice, exactEndCardNotice, styleContract.warning].filter(Boolean).join(' ').slice(0, 1_000),
+      }
     }
 
     // ENG-126 U6 — filter each slide field and the caption BEFORE the truncation below, passing

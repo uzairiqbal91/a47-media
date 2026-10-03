@@ -429,3 +429,40 @@ describe('always check brand claims', () => {
     expect(lastUpdate).not.toHaveProperty('brand_claims_always_checked')
   })
 })
+
+/** ENG-997 — "End every carousel with a follow slide" and its handle: validated, never coerced, left alone when absent. */
+describe('the follow slide setting', () => {
+  const send = (body: unknown) => ({ json: async () => body }) as never
+
+  it('switches it on, on its own column', async () => {
+    const res = await POST(send({ always_end_card: true }), context)
+    expect(res.status).toBe(200)
+    expect(lastUpdate).toMatchObject({ always_end_card: true })
+    expect(lastUpdate).not.toHaveProperty('end_card_handle')
+  })
+
+  it('refuses a non-boolean switch without writing', async () => {
+    const res = await POST(send({ always_end_card: 'on' }), context)
+    expect(res.status).toBe(400)
+    expect(lastUpdate).toBeNull()
+  })
+
+  it('stores a handle without its @, and an empty one as none', async () => {
+    await POST(send({ end_card_handle: ' @a47.news_ ' }), context)
+    expect(lastUpdate).toMatchObject({ end_card_handle: 'a47.news_' })
+    await POST(send({ end_card_handle: '' }), context)
+    expect(lastUpdate).toHaveProperty('end_card_handle', null)
+  })
+
+  it('refuses something that is not a handle without writing', async () => {
+    const res = await POST(send({ end_card_handle: 'follow us on instagram' }), context)
+    expect(res.status).toBe(400)
+    expect(lastUpdate).toBeNull()
+  })
+
+  it('a save that does not name them (another Brand Setup control) leaves both alone', async () => {
+    await POST(send({ logo_placement: null }), context)
+    expect(lastUpdate).not.toHaveProperty('always_end_card')
+    expect(lastUpdate).not.toHaveProperty('end_card_handle')
+  })
+})

@@ -20,12 +20,19 @@ const END_CARD_LOCAL_MAX_WORDS = 10
 const FOLLOW_LINE = /^\s*follow\s+(.+?)\s+for\s+more\s*[.!]?\s*$/i
 
 /**
- * ENG-995 — the seam where a deck gets the brand end card. Today only the operator's request
- * (`format_intent.end_card`, from chat); ENG-997 adds the brand's "always end with a follow slide"
- * setting here, so every reader of the decision changes together.
+ * ENG-995 — the seam where a deck gets the brand end card: the operator's request
+ * (`format_intent.end_card`, from chat) or, ENG-997, the brand's "End every carousel with a follow
+ * slide" switch (`brand_kits.always_end_card`, `loadBrandEndCardSetting`), so every reader of the
+ * decision changes together. Callers pass the setting only for a carousel, and keep their own limits
+ * (two or more slides; never on an exact-copy deck, ENG-975). A count the operator stated counts the
+ * card, as a chat ask's target_slides does (review round 2: a card on top broke the 10-slide ceiling
+ * and the exact match to a selected reference set of that count).
  */
-export function brandEndCardAsked(intent: { endCard?: true } | null | undefined): boolean {
-  return intent?.endCard === true
+export function brandEndCardAsked(
+  intent: { endCard?: true } | null | undefined,
+  setting?: { always?: boolean } | null,
+): boolean {
+  return intent?.endCard === true || setting?.always === true
 }
 
 const nameTokens = (value: string) => value.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
@@ -85,22 +92,28 @@ export interface BrandEndCardCopy {
  * message, painted once. On an English deck the line is "Follow <brand> for more" when the writer named
  * this client that way (the brand highlighted), else {@link END_CARD_FALLBACK_HEADLINE}. On any other
  * deck the writer's own short follow line stands, in the deck's language (review round 1: an English
- * line on a Malay deck is the ENG-688 defect again); with none, the card carries no words.
+ * line on a Malay deck is the ENG-688 defect again). ENG-997 — with a handle stored in Brand Setup, an
+ * English card reads "Follow @<handle> for more" (the handle highlighted).
  */
 export function brandEndCardCopy(
   written: { headline?: unknown; body?: unknown },
-  options: { brandNames?: readonly string[]; english?: boolean } = {},
+  options: { brandNames?: readonly string[]; english?: boolean; handle?: string | null } = {},
 ): BrandEndCardCopy {
   const headline = typeof written.headline === 'string' ? written.headline.replace(/\s+/g, ' ').trim() : ''
   const empty = { body: '', secondary_body: '', eyebrow: '' }
+  // ENG-997 — the account Brand Setup names (`brand_kits.end_card_handle`), stored without the @.
+  const handle = options.handle ? `@${options.handle.replace(/^@/, '')}` : ''
   if (options.english === false) {
     // Review round 2 — the writer's own short line, from the headline or else the body it put it in.
     const body = typeof written.body === 'string' ? written.body.replace(/\s+/g, ' ').trim() : ''
     const local = [headline, body].find((line) => line && line.split(' ').length <= END_CARD_LOCAL_MAX_WORDS)
-    // Review round 3 — never a card with no words: the client's own name, which needs no translation.
-    const name = options.brandNames?.[0]?.split(/\s+/)[0] ?? ''
+    // Review round 3 — never a card with no words: the handle, else the client's own name, neither of
+    // which needs translation.
+    const name = handle || (options.brandNames?.[0]?.split(/\s+/)[0] ?? '')
     return { headline: local ?? name, highlight_phrase: local ? '' : name, ...empty }
   }
+  // ENG-997 — a stored handle is the account to follow, whatever the writer named.
+  if (handle) return { headline: `Follow ${handle} for more`, highlight_phrase: handle, ...empty }
   const brand = endCardBrandName(headline, options.brandNames)
   return {
     headline: brand ? `Follow ${brand} for more` : END_CARD_FALLBACK_HEADLINE,
