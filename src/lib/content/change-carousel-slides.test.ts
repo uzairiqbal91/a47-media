@@ -419,6 +419,17 @@ describe('ENG-921 — a photo for one slide of a carousel already made: the oper
     expect(tables.content_render_variants[0].is_selected).toBe(true)
   })
 
+  it('ENG-979 follow-up — the piece\'s own attached logo named as the photo: the redo goes ahead with no photo (the logo is stamped)', async () => {
+    const logo = `agent-chat-attachments/${WORKSPACE}/small.png`
+    const files = { [logo]: await image(500, 400, 'png') }
+    const { client } = world({ files, runMetadata: { format_intent: { modality: 'carousel', description: 'x', operatorLogo: logo } } })
+    const target = await prepareCarouselSlideChange(client, redo({ slides: [1], own_photo_path: logo }))
+    expect(target.photo).toBeUndefined()
+    // Any other small upload is still refused.
+    const other = world({ files, runMetadata: { format_intent: { modality: 'carousel', description: 'x', operatorLogo: `agent-chat-attachments/${WORKSPACE}/other.png` } } })
+    expect(await refusal(prepareCarouselSlideChange(other.client, redo({ slides: [1], own_photo_path: logo })))).toContain('too small for a slide')
+  })
+
   it('checks the photo before anything is painted: not ours, missing, not an image, too small, two slides, with a search, illustrations only, the end card', async () => {
     const files = { [PHOTO]: await image(1200, 900), [`agent-chat-attachments/${WORKSPACE}/small.png`]: await image(500, 400, 'png'), [`agent-chat-attachments/${WORKSPACE}/note.txt`]: Buffer.from('not an image') }
     const { client } = world({ files })

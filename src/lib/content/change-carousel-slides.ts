@@ -262,6 +262,15 @@ function slideHasNoPictureArea(renderMetadata: unknown, position: number): boole
   return assignment?.reasonCode === 'layout_has_no_picture'
 }
 
+/** ENG-979 follow-up — does `raw` name the logo the operator attached for this piece (`format_intent.operatorLogo`)? */
+async function isPieceOperatorLogo(client: SupabaseClient, runId: string, raw: string, workspaceId: string): Promise<boolean> {
+  const checked = resolveWorkspaceReferences([raw.trim()], workspaceId)
+  if (!checked.ok) return false
+  const { data: run } = await client.from('runs').select('metadata').eq('id', runId).maybeSingle()
+  const logo = readFormatIntent((run as { metadata?: unknown } | null)?.metadata)?.operatorLogo
+  return Boolean(logo) && logo === `${checked.refs[0].bucket}/${checked.refs[0].path}`
+}
+
 /**
  * ENG-921 — the photo the operator asked for on the redone slides: their own (one slide), or a search
  * again. Checked before anything is painted; undefined when the redo asks for neither.
@@ -273,7 +282,14 @@ async function preparePhotoRequests(
 ): Promise<CarouselSlideChangeTarget['photo'] | undefined> {
   const subject = cleanPhotoSubject(request.photoSubject)
   const searchAgain = request.searchAgain === true || Boolean(subject)
-  const operatorPhoto = typeof request.operatorPhoto === 'string' && request.operatorPhoto.trim() ? request.operatorPhoto : undefined
+  let operatorPhoto = typeof request.operatorPhoto === 'string' && request.operatorPhoto.trim() ? request.operatorPhoto : undefined
+  // ENG-979 follow-up (staging piece e58e233f) — the piece's own attached LOGO is not a photo: it is
+  // already stamped on every redone slide. The model passed it as own_photo_path on "redo slide 1"
+  // (the logo is in the chat's attachments) and retried the size refusal 14 times; the redo now goes
+  // ahead as if no photo was named.
+  if (operatorPhoto && await isPieceOperatorLogo(client, context.variant.run_id, operatorPhoto, request.workspaceId)) {
+    operatorPhoto = undefined
+  }
   if (!searchAgain && !operatorPhoto) return undefined
   if (searchAgain && operatorPhoto) {
     throw new CarouselSlideChangeRefusal('Pass either own_photo_path (the operator\'s own attached photo) or search_again, not both: nothing was painted. Use their photo when they attached one; what a photo should show goes in photo_subject.')
