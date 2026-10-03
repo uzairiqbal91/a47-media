@@ -109,6 +109,15 @@ describe('#369 tool schema', () => {
     expect(parameters.required).not.toContain('operator_copy')
   })
 
+  it('ENG-995 — an operator who asks for an end slide gets end_card, not a slide added afterwards', () => {
+    // Staging run 3b001bd6 (T10, 3 Oct): "add an end slide at the end" made a 2-slide deck, then the
+    // agent tried change_carousel_slides for the end card and was refused — the field said "single card" only.
+    const def = AGENT_TOOL_DEFINITIONS.find((d) => d.function.name === 'generate_full_pipeline')
+    const description = (def!.function.parameters as { properties: Record<string, { description?: string }> }).properties.end_card.description ?? ''
+    expect(description).toContain('"single card"')
+    expect(description).toMatch(/end slide, end card or follow slide/)
+  })
+
   it('ENG-890 — the inline producer carries operator_copy verbatim on a carousel, like the durable one', async () => {
     const draft = 'Slide 1 — HOOK\n“AI isn’t replacing marketers.\nIt’s replacing marketers who refuse to adapt.”'
     await executeAgentTool(
