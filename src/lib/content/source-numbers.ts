@@ -30,6 +30,12 @@
  *      is word overlap, not meaning: a coincidence that shares a word ("employees") still passes.
  *      Measured on 98 staging decks (2 Oct): 5 held, each for a figure computed or converted by the
  *      writer ("$6,290" = 10 × $629, "60 minutes" for "an hour") or absent from the excerpts.
+ *      A pool sentence (or line) holding figures and no words of its own takes the words of the
+ *      sentences either side: a stat block names its figure on the next line. Asad's "only my
+ *      figures" deck (3 Oct) was held on his own "486.3K", set as "486.3K" over "TOP CONTENT VIEWS"
+ *      in his message. This also tightens: such a figure used to have no words, so membership alone
+ *      passed it; now it must share a word with its neighbours (a label two lines up is not reached).
+ *      A sentence in a script without spaces borrows nothing: membership still decides there.
  *
  * WHAT IS NOT CHECKED
  * -------------------
@@ -80,7 +86,7 @@ export interface PoolFigure {
   p: boolean
   /** Its scale is uncertain: an unknown suffix glued on ("bil", "B"), or a bare "m"/"k" (metres?). */
   x?: boolean
-  /** Stemmed content words of every pool sentence this figure appears in. */
+  /** Stemmed content words of every pool sentence this figure appears in (a word-less one: its neighbours'). */
   w: string[]
 }
 
@@ -399,7 +405,7 @@ export interface NumberPoolInput {
   ownCopy?: boolean
 }
 
-/** Every figure in the pool texts, with the words of each sentence it appears in. */
+/** Every figure in the pool texts, with the words of each sentence it appears in (or, alone on its line, of its neighbours). */
 export function buildNumberPool(input: NumberPoolInput): PoolFigure[] {
   const texts = [
     ...input.sources.flatMap((source) => [str(source.excerpt), str(source.title)]),
@@ -407,10 +413,16 @@ export function buildNumberPool(input: NumberPoolInput): PoolFigure[] {
   ].filter((text) => text.trim().length > 0)
   const byKey = new Map<string, Omit<PoolFigure, 'w'> & { w: Set<string> }>()
   for (const text of texts) {
-    for (const sentence of sentencesOf(withoutNonFigures(text))) {
+    const sentences = sentencesOf(withoutNonFigures(text))
+    for (const [index, sentence] of sentences.entries()) {
       const figures = placedFigures(sentence)
       if (figures.length === 0) continue
-      const words = contentWords(sentence)
+      // A figure in a sentence with no words of its own ("486.3K" over "TOP CONTENT VIEWS") is named
+      // by its neighbours. Never in a script without spaces, where membership decides.
+      const own = contentWords(sentence)
+      const words = own.size > 0 || NO_SPACE_SCRIPT.test(sentence)
+        ? own
+        : contentWords(`${sentences[index - 1] ?? ''}\n${sentences[index + 1] ?? ''}`)
       for (const figure of figures) {
         const m = Math.abs(figure.magnitude)
         const b = Math.abs(figure.base)

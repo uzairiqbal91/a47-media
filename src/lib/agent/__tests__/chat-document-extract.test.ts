@@ -172,8 +172,10 @@ describe('unwrapPdfLines — a printed line is not a sentence', () => {
     expect(unwrapPdfLines('holiday and trading-\nday differences')).toBe('holiday and trading-day differences')
   })
 
-  it('the deck the proof made from that report passes the number check once the lines are joined', () => {
+  it('the deck the proof made from that report passes the number check, joined or as printed', () => {
     // The slides staging wrote (content output 6a5e08c8), which were held for "1.2 / 6.0 / 0.5 percent".
+    // Since the ENG-987 fix-up a line with figures and no words of its own takes its neighbours' words,
+    // so the printed lines pass too: the word-less rows borrow "ADVANCE MONTHLY SALES" and the line above.
     const slides = [
       { headline: 'Up 1.2 percent', body: 'Advance estimates of U.S. retail and food services sales for August 2026 were up 1.2 percent (±0.4 percent) from the previous month.' },
       { headline: 'Up 6.0 percent', body: 'Advance estimates of U.S. retail and food services sales for August 2026 were up 6.0 percent (±0.5 percent) from August 2025.' },
@@ -182,7 +184,7 @@ describe('unwrapPdfLines — a printed line is not a sentence', () => {
     const years = [2025, 2026, 2027]
     const before = inventedFigures(copy, buildNumberPool({ sources: [], operatorTexts: [WRAPPED] }), years)
     const after = inventedFigures(copy, buildNumberPool({ sources: [], operatorTexts: [unwrapPdfLines(WRAPPED)] }), years)
-    expect(before.map((figure) => figure.surface)).toContain('1.2 percent')
+    expect(before).toEqual([])
     expect(after).toEqual([])
   })
 })

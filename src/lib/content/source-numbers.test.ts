@@ -365,3 +365,276 @@ describe('ENG-980 — a marketing claim or number nobody gave is invented: one r
       .toBe('A figure on it is not in its sources: "60%".')
   })
 })
+
+describe('ENG-987 fix-up — the operator\'s own figures are never held as invented', () => {
+  // Asad's "only my figures" request, word for word (prod task 2d2b8a82, 2 Oct). Its stat blocks put
+  // each figure on a line of its own above its label ("486.3K" / "TOP CONTENT VIEWS").
+  const ASAD = `The operator's request:
+Create a 4-SLIDE INSTAGRAM CAROUSEL for A47 News Network using ONLY the information, copy, statistics and numbers contained in the attached A47 Social Growth Report.
+
+CRITICAL SOURCE RESTRICTION:
+The attached A47 report is the ONLY source of truth.
+
+DO NOT:
+- Conduct external research
+- Browse the web
+- Search for additional information
+- Add outside context
+- Add facts from your own knowledge
+- Invent statistics
+- Estimate missing numbers
+- Add new claims
+- Fact-check or replace the report's figures with external figures
+
+Use the report exactly as the source and keep its terminology and framing.
+
+FORMAT:
+Instagram Carousel
+1080 × 1350
+4 slides
+
+REPORTING PERIOD:
+8 JUNE — 30 SEPTEMBER 2026
+
+Use the official A47 logo/brand assets provided in the attached brand materials. Keep branding consistent across all four slides.
+
+========================================
+SLIDE 1 — HERO
+========================================
+
+A47
+SOCIAL GROWTH
+
+8 JUNE — 30 SEPTEMBER 2026
+
+1.24M
+REPORTED CROSS-PLATFORM VIEWS
+
+327
+CONTENT PIECES SHIPPED
+
+Keep 1.24M as the dominant visual element.
+
+Do not change:
+“REPORTED CROSS-PLATFORM VIEWS”
+
+Do NOT call these “unique views”.
+
+========================================
+SLIDE 2 — AUDIENCE + CONTENT
+========================================
+
+87.9K
+TOTAL SOCIAL FOLLOWERS
+
+As of 30 September 2026
+
+Directly underneath 87.9K, show small recognizable platform icons/symbols for:
+
+Instagram · Facebook · TikTok · YouTube · X
+
+Do NOT show individual follower counts.
+
+Then show:
+
+327
+CONTENT PIECES SHIPPED
+
+196 CAROUSELS · 131 REELS
+
+Important:
+The total is 327.
+Do NOT use 321.
+
+Make the relationship visually clear:
+
+327 Total Pieces
+196 Carousels
+131 Reels
+
+========================================
+SLIDE 3 — PERFORMANCE
+========================================
+
+486.3K
+TOP CONTENT VIEWS
+
+Cybercab — Instagram
+
+Then show the second metric separately:
+
++3,428%
+INSTAGRAM ENGAGEMENT GROWTH
+
+vs. pre-strategy period
+
+IMPORTANT:
+Keep 486.3K and +3,428% visually separate.
+
+Do NOT imply that +3,428% belongs to the Cybercab post.
+
+Do NOT add any other statistics.
+
+========================================
+SLIDE 4 — THE TAKEAWAY
+========================================
+
+Do NOT repeat the entire KPI list.
+
+Instead, create a concise executive closing slide using only information already established in the report.
+
+Headline:
+
+WHAT CHANGED
+
+Then use these three short sections:
+
+REACH EXPANDED
+
+1.24M reported cross-platform views
+
+AUDIENCE SCALE
+
+87.9K total social followers
+
+CONTENT SCALED
+
+327 pieces shipped
+196 Carousels · 131 Reels
+
+Then finish with:
+
+SHORT-FORM VIDEO EMERGED AS THE STRONGEST GROWTH DRIVER
+
+Keep this as the final visual takeaway.
+
+Do not add any new statistics or claims.
+
+========================================
+DESIGN DIRECTION
+========================================
+
+Create a consistent A47 editorial/news visual system across all four slides.
+
+Style:
+- Premium
+- Bold
+- Minimal
+- Modern
+- Editorial
+- High-impact
+- Boardroom-quality
+- Instagram-native
+
+Use:
+- Strong typographic hierarchy
+- Large numerical treatment
+- Clean grid
+- Plenty of negative space
+- Consistent margins
+- Consistent typography
+- Consistent A47 branding
+
+Use the official A47 logo consistently but subtly.
+
+Do not overcrowd the slides.
+
+The numbers should be readable immediately on a mobile screen.
+
+Avoid:
+- Excessive text
+- Long paragraphs
+- Unnecessary charts
+- Decorative clutter
+- Generic stock visuals
+- External images
+- External facts
+
+========================================
+FINAL COPY CHECK
+========================================
+
+Before finalizing, verify these exact figures:
+
+1.24M
+REPORTED CROSS-PLATFORM VIEWS
+
+87.9K
+TOTAL SOCIAL FOLLOWERS
+
+327
+CONTENT PIECES SHIPPED
+
+196 CAROUSELS · 131 REELS
+
+486.3K
+TOP CONTENT VIEWS
+Cybercab — Instagram
+
++3,428%
+INSTAGRAM ENGAGEMENT GROWTH
+vs. pre-strategy period
+
+Do not alter, round, reinterpret or replace these figures.
+
+FINAL RESTRICTION:
+NO EXTERNAL RESEARCH.
+NO WEB SEARCH.
+NO OUTSIDE INFORMATION.
+NO NEW STATISTICS.
+NO INVENTED DATA.
+
+Build the entire carousel strictly from the attached A47 report.`
+  // The copy staging piece ee76780e saved from it (3 Oct), which was held on "486.3K".
+  const asadDeck = (extra: ReturnType<typeof slide>[] = []) => deck([
+    slide('A47\nSOCIAL GROWTH\n8 JUNE — 30 SEPTEMBER 2026\n1.24M\nREPORTED CROSS-PLATFORM VIEWS\n327\nCONTENT PIECES SHIPPED'),
+    slide('87.9K', 'TOTAL SOCIAL FOLLOWERS\nAs of 30 September 2026\nInstagram · Facebook · TikTok · YouTube · X\n\n327\nCONTENT PIECES SHIPPED\n196 CAROUSELS · 131 REELS'),
+    slide('486.3K', 'TOP CONTENT VIEWS\nCybercab — Instagram\n\n+3,428%\nINSTAGRAM ENGAGEMENT GROWTH\nvs. pre-strategy period'),
+    slide('WHAT CHANGED', 'REACH EXPANDED\n1.24M reported cross-platform views\n\nAUDIENCE SCALE\n87.9K total social followers\n\nCONTENT SCALED\n327 pieces shipped\n196 Carousels · 131 Reels\n\nSHORT-FORM VIDEO EMERGED AS THE STRONGEST GROWTH DRIVER'),
+    ...extra,
+  ], 'A47 SOCIAL GROWTH\n\n8 JUNE — 30 SEPTEMBER 2026\n\n1.24M reported cross-platform views. 87.9K total social followers as of 30 September 2026. 327 content pieces shipped: 196 Carousels · 131 Reels.\n\nCybercab — Instagram recorded 486.3K top content views. Instagram engagement growth was +3,428% vs. pre-strategy period.\n\nSHORT-FORM VIDEO EMERGED AS THE STRONGEST GROWTH DRIVER')
+  const input: NumberPoolInput = { sources: [], operatorTexts: [ASAD], brandNames: ['Torchlight 10'], ownCopy: true }
+
+  it('the stored deck passes: "486.3K" in the caption is his, though no word sits beside it in his message', () => {
+    expect(inventedFigures(asadDeck(), buildNumberPool(input), YEARS, buildClaimWordPool(input))).toEqual([])
+  })
+
+  it('every figure of his passes where the slides name it — 1.24M, 327, 87.9K, 196/131, 486.3K, +3,428%, 321', () => {
+    const pool = buildNumberPool(input)
+    for (const line of [
+      'Reported cross-platform views hit 1.24M.', '327 content pieces shipped.', 'Total social followers reached 87.9K.',
+      'That split was 196 carousels and 131 reels.', 'Top content views: 486.3K.',
+      'Instagram engagement grew +3,428%.', 'Do not use 321.',
+    ]) {
+      expect(inventedFigures(deck([slide('Growth', line)]), pool, YEARS), line).toEqual([])
+    }
+  })
+
+  it('a planted figure he never gave is still held, and so is his own figure under a label it never had', () => {
+    const pool = buildNumberPool(input)
+    const found = inventedFigures(asadDeck([slide('Watch time', 'Watch time rose to 512.7K hours, up 64%.')]), pool, YEARS)
+    expect(found.map((figure) => figure.surface)).toEqual(['512.7K', '64%'])
+    // The shared-word rule still stands: his "486.3K" (top content views) does not vouch for revenue.
+    expect(inventedFigures(deck([slide('Revenue', 'Revenue reached 486.3K dollars.')]), pool, YEARS).map((figure) => figure.surface)).toEqual(['486.3K dollars'])
+  })
+
+  it('a word-less line takes only its neighbours\' words, never the whole text: the Saqib 45% stays caught', () => {
+    const pool = buildNumberPool({ sources: [{ excerpt: `Workload\n45%\nnow too busy to deliver meaningful results\n\n${SAQIB_SOURCES[0].excerpt}` }], operatorTexts: [] })
+    const copy = deck([slide('45% of workers use AI their employer never approved.')])
+    expect(inventedFigures(copy, pool, YEARS).map((figure) => figure.surface)).toEqual(['45%'])
+    expect(inventedFigures(deck([slide('Busy teams', '45% are too busy to deliver results.')]), pool, YEARS)).toEqual([])
+  })
+
+  it('a figure in a script without spaces borrows no words: membership decides, as before', () => {
+    const pool = buildNumberPool({ sources: [], operatorTexts: ['Key highlights\n粉丝增长了45%\nPlease keep the tone premium'] })
+    expect(inventedFigures(deck([slide('Growth', 'Followers grew 45%.')]), pool, YEARS)).toEqual([])
+  })
+
+  it('the run holds nothing, and the gates re-reading the stored pool agree', async () => {
+    const rewrite = vi.fn()
+    const result = await enforceSourceNumbers({ carouselCopy: asadDeck(), pool: input, rewrite })
+    expect(rewrite).not.toHaveBeenCalled()
+    expect(result?.record).toMatchObject({ status: 'passed', holdReason: null, invented: [] })
+    expect(numberCheckHold(result!.carouselCopy)).toEqual([])
+  })
+})
