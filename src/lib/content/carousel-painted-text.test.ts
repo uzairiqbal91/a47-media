@@ -6,6 +6,7 @@ import {
   brandTokensFor,
   chooseCarouselCropWindow,
   collectPaintedWords,
+  copyLinesPaintedTwice,
   isBrandText,
   isPaintedCopyText,
   numberValuesIn,
@@ -531,5 +532,25 @@ describe('ENG-994 — what the judge calls unexpected but is the slide\'s own co
     expect(isPaintedCopyText('Bill necklace', vocabulary, brand)).toBe(false)
     expect(isPaintedCopyText('Gold paid', vocabulary, brand)).toBe(false)
     expect(isPaintedCopyText('s', vocabulary, brand)).toBe(false)
+  })
+})
+
+describe('ENG-995 — an end card\'s line painted twice', () => {
+  const brand = brandTextTokens({ brandName: 'A47 social posts' })
+
+  it('names the line the two-card Ending carried twice (prod dca6e9d0)', () => {
+    const painted = ['A47', 'Who\'s', 'watching', 'with', 'you?', 'Follow', 'A47', 'for', 'quick', 'updates', 'Who\'s', 'watching', 'with', 'you?', 'Follow', 'A47', 'for', 'quick', 'updates']
+    expect(copyLinesPaintedTwice(painted, ['Who\'s watching with you?', 'Follow A47 for quick updates'], brand))
+      .toEqual(['Who\'s watching with you? (painted twice)', 'Follow A47 for quick updates (painted twice)'])
+  })
+
+  it('passes the follow line painted once, with the brand\'s mark beside it', () => {
+    expect(copyLinesPaintedTwice(['A47', 'news', 'Follow', 'A47', 'for', 'more'], ['Follow A47 for more'], brand)).toEqual([])
+  })
+
+  it('never judges a line by its short words or the brand alone', () => {
+    expect(copyLinesPaintedTwice(['A47', 'for', 'for', 'A47'], ['A47 for'], brand)).toEqual([])
+    // "follow" twice but "more" once: not the line again.
+    expect(copyLinesPaintedTwice(['Follow', 'A47', 'for', 'more', 'follow'], ['Follow A47 for more'], brand)).toEqual([])
   })
 })

@@ -379,7 +379,24 @@ describe('ENG-974 — eleven slides of own copy against a ten-slide style set (p
 
     expect(writerMock.mock.calls[0][1]).toContain('- EXACTLY 12 slide(s).')
     const deck = insertedOutputs[0].carousel_copy as Deck
-    expect(deck.slides.map((slide) => slide.content.headline)).toEqual([...FOUNDER_SLIDES.map((slide) => slide.headline), 'Want more stories like this?'])
+    // ENG-995 — the writer left no end card, so the fixed follow line takes its place.
+    expect(deck.slides.map((slide) => slide.content.headline)).toEqual([...FOUNDER_SLIDES.map((slide) => slide.headline), 'Follow us for more'])
+  })
+
+  it.each([
+    // Prod dca6e9d0 — a question and a follow line, both painted into each of the Ending's two cards.
+    [{ headline: 'Who\'s watching with you?', highlight_phrase: 'watching', body: '', secondary_body: 'Follow A47 for quick updates, and share this with the friend you\'d watch with.' }, 'Follow us for more', undefined],
+    // No client name is known in this run (no workspace), so no named follow line passes (review round 1).
+    [{ headline: 'Follow Reuters for more.', highlight_phrase: '', body: 'Save this post for later.', secondary_body: 'Tell us in the comments.', eyebrow: 'Next' }, 'Follow us for more', undefined],
+  ])('ENG-995 — the brand end card says one thing: %o becomes "%s"', async (endCard, headline, highlight) => {
+    const run = founderRun(11)
+    ;(run.metadata.format_intent as Record<string, unknown>).endCard = true
+    writerMock.mockResolvedValue(reply([...FOUNDER_SLIDES, endCard]))
+    await generateContentForRun(RUN_ID, fakeClient(run))
+
+    expect(writerMock.mock.calls[0][1]).toContain('its headline is exactly "Follow <this client\'s name, as its readers know it> for more" (the client\'s own short name, never the article\'s outlet), written in the deck\'s language')
+    const last = (insertedOutputs[0].carousel_copy as { slides: Array<{ content: Record<string, unknown> }> }).slides[11].content
+    expect(last).toEqual({ eyebrow: '', headline, highlight_phrase: highlight, body: '' })
   })
 
   it('own copy that states no count is never pushed toward the style\'s: the writer\'s split ships, no retry', async () => {

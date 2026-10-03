@@ -44,6 +44,13 @@ export interface CarouselReferenceManifest {
   operatorLogo?: true
   /** Where the painted logo goes on this slide, read from its own STYLE reference (`withStyleLogoPlacement`). */
   logo?: CarouselManifestLogo
+  /**
+   * ENG-995 — this slide is the deck's closing call to action (`CarouselRenderSlide.endCard`), and the
+   * look it is painted in: `set_ending` — the set's own Ending, as the set's designer made it;
+   * `cover` — a set with no Ending, so the card takes the cover's look (its STYLE is the set's Cover),
+   * never a middle slide's picture layout.
+   */
+  endCard?: 'set_ending' | 'cover'
 }
 
 
@@ -111,7 +118,7 @@ function referenceSetRoleIndexes(
 
 function referenceSetStyleIndex(
   byRole: { cover: number[]; content: number[]; closing: number[] },
-  slide: { kind: string; position: number },
+  slide: { kind: string; position: number; endCard?: true },
   index: number,
   targetCount: number,
   referenceCount: number,
@@ -119,6 +126,8 @@ function referenceSetStyleIndex(
   const slideClass: CarouselReferenceSlideClass = slide.kind === 'cover' ? 'cover' : slide.kind === 'close' ? 'closing' : 'content'
   if (slideClass === 'cover' && byRole.cover.length > 0) return byRole.cover[0]
   if (slideClass === 'closing' && byRole.closing.length > 0) return byRole.closing[0]
+  // ENG-995 — an end card on a set with no Ending is drawn in the deck's own look: its cover's.
+  if (slide.endCard && byRole.cover.length > 0) return byRole.cover[0]
   if (byRole.content.length > 0) return byRole.content[referenceSetContentOrdinal(slide.position, byRole.content.length)]
   // A set with no middle slides at all: the ends borrow the nearest, as positional sampling would.
   return sampledStyleIndex(index, targetCount, referenceCount)
@@ -165,8 +174,25 @@ export function buildRawCarouselReferenceManifests(params: {
       entries.push({ role: 'logo', url: logoUrl })
     }
 
-    return { version: 1, slidePosition: slide.position, entries, ...(logoStamped ? { logoStamped } : {}) }
+    const endCard = slide.endCard ? rawEndCardLook(byRole) : undefined
+    return {
+      version: 1,
+      slidePosition: slide.position,
+      entries,
+      ...(logoStamped ? { logoStamped } : {}),
+      ...(endCard ? { endCard } : {}),
+    }
   })
+}
+
+/**
+ * ENG-995 — the look a raw-routed end card is painted in: a reference set with an Ending keeps it; one
+ * with none takes its Cover (`referenceSetStyleIndex`). Any other kind of reference is sampled by
+ * position and its last slide is the deck's own closing design.
+ */
+function rawEndCardLook(byRole: { cover: number[]; closing: number[] } | null): CarouselReferenceManifest['endCard'] {
+  if (!byRole || byRole.closing.length > 0 || byRole.cover.length === 0) return 'set_ending'
+  return 'cover'
 }
 
 /**
@@ -482,6 +508,8 @@ export function sanitizeCarouselReferenceManifest(manifest: CarouselReferenceMan
     ...(manifest.logoStamped ? { logo_stamped: true } : {}),
     ...(manifest.operatorLogo ? { operator_logo: true } : {}),
     ...(manifest.logo ? { logo_placement: manifest.logo.placement } : {}),
+    // ENG-995 — which look the end card was painted in (the set's Ending, or its Cover).
+    ...(manifest.endCard ? { end_card: manifest.endCard } : {}),
     entries: manifest.entries.map((entry, index) => ({
       index,
       role: entry.role,

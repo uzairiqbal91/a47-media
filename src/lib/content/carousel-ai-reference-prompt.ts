@@ -1175,6 +1175,18 @@ export interface CarouselPictureSubject {
  */
 export const NO_PICTURE_CLOSING_NOTE = 'THIS SLIDE HAS NO PICTURE: its STYLE reference shows none, so whatever the STYLE description above names, paint only its type, flat colour and shapes — no photograph, illustration or painted scene, and never the DECK ANCHOR\'s picture.'
 
+/**
+ * ENG-995 — the end card's words, painted once. Production dca6e9d0: a two-card Ending got the same
+ * question and follow line in BOTH cards ("Who's watching with you?" twice).
+ */
+export const END_CARD_ONCE_RULE = '- END CARD: this is the deck\'s closing slide. Paint each of its words exactly once. Where STYLE shows more cards, panels or text boxes than this slide has words for, leave the extra ones out — never repeat a line to fill them.'
+
+/**
+ * ENG-995 — the last word on an end card painted in its cover's look (a set with no Ending of its own):
+ * the cover's page, without the cover's picture, or a middle slide's.
+ */
+export const END_CARD_COVER_LOOK_CLOSING_NOTE = 'THIS IS THE DECK\'S END CARD, IN THE COVER\'S LOOK: its background, palette, typefaces and margins are the cover\'s (STYLE and the DECK ANCHOR), with only this slide\'s words, each painted exactly once and set as the cover sets its headline. No photograph, illustration, icon or painted scene, never the cover\'s picture or its words, and no extra cards, panels or boxes.'
+
 const subjectText = (value: string, max: number) => {
   const flat = value.replace(/\s+/g, ' ').trim()
   return flat.length <= max ? flat : `${flat.slice(0, max - 1).replace(/\s+\S*$/, '')}…`
@@ -1389,7 +1401,7 @@ Brand: ${clean(input.theme.brandName)}
 VISIBLE COPY — EXACT:
 Render only the populated fields below, and every one of them, complete. Spell them exactly. Do not add any other words, labels, dates, CTA text, source names, slide counters, or decorative copy.
 ${visibleCopy || '(No visible copy supplied.)'}
-${smallLabelRule(slide)}
+${smallLabelRule(slide)}${slide.endCard ? `\n${END_CARD_ONCE_RULE}` : ''}
 ${copyCorrectionRule(params.copyCorrections)}
 OUTPUT RULES:
 - Return one complete flat social graphic, not a mockup, screenshot, UI, contact sheet, or poster in a room.

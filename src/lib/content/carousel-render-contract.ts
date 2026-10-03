@@ -175,6 +175,11 @@ export interface CarouselRenderSlide {
   styleArchetypeId?: string
   styleArchetypeRole?: import('@/lib/content/carousel-style-profile').CarouselArchetypeRole
   styleArchetypeReason?: string
+  /**
+   * ENG-995 — the deck's closing call to action (the brand end card, or the style's own CTA closer:
+   * `isCarouselEndCardSlide` on the stored copy meaning), never a story slide on a closer's layout.
+   */
+  endCard?: true
   asset: CarouselSlideAssetDecision
 }
 

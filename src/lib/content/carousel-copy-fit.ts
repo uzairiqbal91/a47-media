@@ -661,7 +661,7 @@ export function carouselSlideKindForPosition(
  * for a single card that is the cover, and "complete on one slide" is what the client was told.
  */
 export const END_CARD_NARRATIVE_JOB =
-  'The brand end card. Headline: a one-line question (4-12 words) that echoes the caption\'s call to action and invites the reader to follow, save or share. Body: a short follow / download line. NO facts, numbers, names or claims from the story — none.'
+  'The brand end card. Headline: exactly "Follow <the publisher\'s name> for more". No body, no second text block, no eyebrow. NO facts, numbers, names or claims from the story — none.'
 
 /**
  * ENG-890 review, finding 2 — the "tell the beat in full" rule, stated per story slide by what its
@@ -1193,6 +1193,17 @@ export function evaluateCarouselCopyContract(
 ): CarouselCopyFitVerdict {
   // ENG-975 — the operator's copy word for word: nothing about it is a reason to change it.
   if (meaning?.exactCopy) return { status: 'pass', reasons: [] }
+  // ENG-995 — the brand end card's words are fixed by the pipeline ("Follow <brand> for more",
+  // `brandEndCardCopy`) and say one thing once: no box it borrows is a reason to rewrite them (a
+  // required body there would be filled with a second follow line, painted beside the first).
+  // Review round 1 — and only on the close_cta itself: a story slide that became last (slides added after
+  // the card, or the card removed) keeps every check.
+  if (
+    meaning?.endCard === true && meaning.totalSlides >= 2 && slide.position === meaning.totalSlides
+    && (slide.styleArchetypeRole ?? 'close_cta') === 'close_cta'
+  ) {
+    return { status: 'pass', reasons: [] }
+  }
   const slots = resolveCarouselCopySlots(profile, slide, {
     copySample: `${slide.headline} ${slide.body ?? ''}`,
     ...(meaning ? { meaning } : {}),

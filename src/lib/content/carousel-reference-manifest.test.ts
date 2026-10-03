@@ -371,6 +371,51 @@ describe('raw reference mapping', () => {
     // cover (position 1) → ordinal 0 → ref 1; middles 2, 3 → refs 1, 2; closer (position 4) → ordinal 2 % 2 = 0 → ref 1
     expect(manifests.map((manifest) => manifest.entries[0]?.position)).toEqual([1, 1, 2, 1])
   })
+
+  describe('ENG-995 — an end card is drawn in the deck\'s own look', () => {
+    const fourSlides = (endCard: boolean) => [1, 2, 3, 4].map((position) => ({
+      ...rawSlide(position),
+      kind: position === 1 ? 'cover' : position === 4 ? 'close' : 'news',
+      ...(position === 4 ? { styleArchetypeRole: 'close_cta', ...(endCard ? { endCard: true } : {}) } : {}),
+    })) as CarouselRenderInput['slides']
+    const route = async (sequence: Array<{ position: number; slideClass: string }>, endCard: boolean) => {
+      loadStyleUrlsMock.mockResolvedValue(sequence.map((entry) => refUrl(entry.position)))
+      return buildCarouselReferenceManifests({
+        client: {} as never,
+        input: {
+          ...input,
+          styleProfile: { referenceKind: 'reference_set', referenceSequence: sequence.map((entry) => ({ ...entry, archetypeId: 'text-editorial' })) } as unknown as CarouselRenderInput['styleProfile'],
+          slides: fourSlides(endCard),
+        },
+        styleReferenceAssetIds: sequence.map((entry) => `asset-${entry.position}`),
+        mode: 'raw',
+      })
+    }
+    const noEnding = [
+      { position: 1, slideClass: 'cover' },
+      { position: 2, slideClass: 'content' },
+      { position: 3, slideClass: 'content' },
+    ]
+
+    it('a set with no Ending paints its end card from the set\'s Cover, never a middle slide', async () => {
+      const manifests = await route(noEnding, true)
+      expect(manifests.map((manifest) => manifest.entries[0]?.position)).toEqual([1, 2, 3, 1])
+      expect(manifests[3].endCard).toBe('cover')
+      expect(manifests.slice(0, 3).every((manifest) => manifest.endCard === undefined)).toBe(true)
+    })
+
+    it('a set with its own Ending keeps it, as before', async () => {
+      const manifests = await route([...noEnding, { position: 4, slideClass: 'closing' }], true)
+      expect(manifests.map((manifest) => manifest.entries[0]?.position)).toEqual([1, 2, 3, 4])
+      expect(manifests[3].endCard).toBe('set_ending')
+    })
+
+    it('a story slide in the last place keeps the middle rotation: only a call to action takes the cover', async () => {
+      const manifests = await route(noEnding, false)
+      expect(manifests.map((manifest) => manifest.entries[0]?.position)).toEqual([1, 2, 3, 2])
+      expect(manifests[3].endCard).toBeUndefined()
+    })
+  })
 })
 
 describe("an operator's attachment REPLACES the workspace's configured style references", () => {

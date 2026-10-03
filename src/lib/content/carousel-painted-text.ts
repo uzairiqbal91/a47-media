@@ -533,6 +533,26 @@ export function paintedNumbersNotInCopy(paintedWords: string[], copyLines: strin
   return found
 }
 
+/** ENG-995 — a word shorter than this ("for", "you") repeats in honest copy too; it never decides. */
+const REPEATED_LINE_MIN_LETTERS = 4
+
+/**
+ * ENG-995 — the copy lines painted more often than the copy says them (OCR words, in reading order).
+ * Production dca6e9d0: an end card's two-card Ending carried "Who's watching with you?" in both cards.
+ * A line counts as repeated when every one of its words of four or more letters (the brand's aside) was
+ * read more times than the slide's whole copy contains it; a line with no such word is never judged.
+ */
+export function copyLinesPaintedTwice(paintedWords: string[], copyLines: string[], brandTokens: Set<string> = new Set()): string[] {
+  const count = (tokens: string[]) => tokens.reduce((counts, token) => counts.set(token, (counts.get(token) ?? 0) + 1), new Map<string, number>())
+  const tokensOf = (text: string) => text.split(/\s+/).map(normalizeToken).filter(Boolean)
+  const painted = count(paintedWords.flatMap(tokensOf))
+  const copy = count(copyLines.flatMap(tokensOf))
+  return copyLines.filter((line) => {
+    const words = tokensOf(line).filter((token) => token.length >= REPEATED_LINE_MIN_LETTERS && !brandTokens.has(token))
+    return words.length > 0 && words.every((token) => (painted.get(token) ?? 0) > (copy.get(token) ?? 0))
+  }).map((line) => `${line.trim()} (painted twice)`)
+}
+
 /** Shift measured words into the kept window's coordinates. Words that left the window stay
  *  (with negative or overflowing coordinates) so the audit can name them as cut. */
 export function shiftPaintedWords(words: PaintedWordBox[], offset: { x: number; y: number }): PaintedWordBox[] {

@@ -16,6 +16,7 @@ import {
   CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
   carouselPaintedCopyLines,
   NO_PICTURE_CLOSING_NOTE,
+  END_CARD_COVER_LOOK_CLOSING_NOTE,
   referenceTypeSizes,
   paintedCopyCorrections,
   type CarouselAiProviderCanvas,
@@ -66,6 +67,7 @@ import {
   PAINTED_MARK_DRIFT_PX,
   paintedCopyVocabulary,
   paintedNumbersNotInCopy,
+  copyLinesPaintedTwice,
   paintedNumberWords,
   paintedTextBoxes,
   paintedTextSafeArea,
@@ -1807,7 +1809,8 @@ export async function renderAiReferenceCarouselForRun(params: {
       if (manifest !== baseManifest) anchoredSlides += 1
       // Staging, 29 Sep (item 16) — a slide painted with no story picture under the anchor (artwork,
       // or STYLE's picture kept) is told its OWN subject and the cover's by name, never to repeat it.
-      const ownPicture = manifest !== baseManifest && !windowPlan && !textOnlyByRequest(slide)
+      // ENG-995 — an end card in its cover's look has no picture at all (`END_CARD_COVER_LOOK_CLOSING_NOTE`).
+      const ownPicture = manifest !== baseManifest && !windowPlan && !textOnlyByRequest(slide) && manifest.endCard !== 'cover'
         && (photoPlan?.mode === 'artwork' || ((!photoPlan || photoPlan.mode === 'standard') && !slideCarriesStoryPicture(manifest)))
       let pictureSubject: CarouselPictureSubject | undefined
       if (ownPicture) {
@@ -1938,7 +1941,9 @@ export async function renderAiReferenceCarouselForRun(params: {
         // artwork: its last word is that it has none.
         const noPicture = pictureSubject?.stylePicture === false && !window
         // ENG-985 — the illustrated repaint has the last word in structured mode too.
-        const closingNote = noPicture && referenceMode === 'raw'
+        const closingNote = manifest.endCard === 'cover' && !window && referenceMode === 'raw'
+          ? END_CARD_COVER_LOOK_CLOSING_NOTE
+          : noPicture && referenceMode === 'raw'
           ? NO_PICTURE_CLOSING_NOTE
           : options.illustrated
             ? PHOTOREAL_REPAINT_CLOSING_NOTE
@@ -2059,6 +2064,8 @@ export async function renderAiReferenceCarouselForRun(params: {
           ocrUnexpected: [
             ...placeholderWordsIn(slidePaint.paintedWords, expectedLines, brandTokensForCheck),
             ...paintedNumbersNotInCopy(slidePaint.paintedNumberWords, expectedLines, brandTokensForCheck),
+            // ENG-995 — an end card says its line once; a second copy of it is not the copy.
+            ...(slide.endCard ? copyLinesPaintedTwice(slidePaint.paintedWords, expectedLines, brandTokensForCheck) : []),
           ],
           brandTokens: brandTokensForCheck,
           copyLines: expectedLines,

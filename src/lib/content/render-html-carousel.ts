@@ -2103,10 +2103,16 @@ export async function loadHtmlCarouselContext(
         )
       : undefined
     if (fittedSourceLine?.overBudget) sourceLineOverBudgetPositions.push(index + 1)
+    // ENG-995 — the closing call to action itself, told from a story slide on a closer's layout (a
+    // two-slide deck's slide 2) by the meaning the deck pass stored; a deck stored without one has none.
+    const closingCallToAction = isEndCard && storedMeaning
+      ? isCarouselEndCardSlide({ position: index + 1, styleArchetypeRole: 'close_cta' }, storedMeaning)
+      : false
     return {
       position: index + 1,
       kind,
       ...(isEndCard ? { styleArchetypeRole: 'close_cta' as const } : {}),
+      ...(closingCallToAction ? { endCard: true as const } : {}),
       // ENG-975 — an exact-copy deck carries the operator's words and nothing else: no date badge, no
       // source footer (above), and no article title standing in for a cover they left without a headline.
       dateLabel: carouselSlideDateLabel({ sourceDate, dateBadge, exactCopy, ownCopy: ownCopyDeck }),

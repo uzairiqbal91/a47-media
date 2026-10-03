@@ -745,3 +745,30 @@ describe('ENG-764 — a quotation the slot cannot hold even when shrunk is abrid
     expect(curly.headline).toBe('“A significant part of his assets…”')
   })
 })
+
+describe('ENG-995 — the brand end card is never rewritten to fill a box', () => {
+  const endCard = (body: string): CarouselRenderSlide => ({
+    position: 5,
+    kind: 'close',
+    styleArchetypeRole: 'close_cta',
+    headline: 'Follow A47 for more',
+    body,
+    asset: { assetType: 'typographic_fallback', reasonCode: 'no_eligible_real_image' },
+  })
+  const overlong = Array.from({ length: 60 }, () => 'word').join(' ')
+
+  it('passes the fixed follow line whatever the borrowed layout asks of it', () => {
+    expect(evaluateCarouselCopyContract(endCard(overlong), DEFAULT_CAROUSEL_STYLE_PROFILE, [], { totalSlides: 5, endCard: true, painted: true }))
+      .toEqual({ status: 'pass', reasons: [] })
+  })
+
+  it('still checks a story slide that ends up last (slides added after the card in chat)', () => {
+    const story = { ...endCard(overlong), styleArchetypeRole: 'photo_explainer' as const }
+    expect(evaluateCarouselCopyContract(story, DEFAULT_CAROUSEL_STYLE_PROFILE, [], { totalSlides: 5, endCard: true, painted: true }).status).toBe('rewrite')
+  })
+
+  it('still checks the style\'s own call-to-action closer, which the writer words', () => {
+    expect(evaluateCarouselCopyContract(endCard(overlong), DEFAULT_CAROUSEL_STYLE_PROFILE, [], { totalSlides: 5, endCard: false, closesOnCallToAction: true, painted: true }).reasons)
+      .toContain('body_overfilled')
+  })
+})

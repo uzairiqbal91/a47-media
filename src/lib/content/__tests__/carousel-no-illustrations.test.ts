@@ -108,12 +108,18 @@ function fakeClient(
   formatIntent: Record<string, unknown>,
   story: { bodies?: Array<string | undefined>; summary?: string } = {},
   workspaceId: string | null = null,
+  /** ENG-995 — the last slide's stored role and the deck's stored meaning. */
+  deck: { lastRole?: string; copyMeaning?: Record<string, unknown> } = {},
 ): SupabaseClient {
   const rows: Record<string, unknown> = {
     content_outputs: {
       id: 'output-1',
       carousel_copy: {
-        slides: [1, 2, 3, 4].map((n) => ({ content: { headline: `Headline ${n}`, body: story.bodies?.[n - 1] ?? `Body copy for slide ${n}.` } })),
+        slides: [1, 2, 3, 4].map((n) => ({
+          content: { headline: `Headline ${n}`, body: story.bodies?.[n - 1] ?? `Body copy for slide ${n}.` },
+          ...(n === 4 && deck.lastRole ? { copy_policy: { archetype_role: deck.lastRole } } : {}),
+        })),
+        ...(deck.copyMeaning ? { copy_meaning: deck.copyMeaning } : {}),
       },
     },
     runs: {
@@ -487,5 +493,21 @@ describe('ENG-981 — a workspace lesson demanding real photos only switches the
     const older = await loadHtmlCarouselContext('run-1', fakeClient({}, {}, 'ws-1'), 'ws-1', { assetResolution: 'stored_only', semanticAssignmentSource: {} })
     expect(older?.noIllustrations).toBeUndefined()
     expect(mocks.loadWorkspaceLessons).not.toHaveBeenCalled()
+  })
+})
+
+describe('ENG-995 — the painter is told which slide is the closing call to action', () => {
+  const endCardOf = async (deck: { lastRole?: string; copyMeaning?: Record<string, unknown> }) => {
+    const context = await loadHtmlCarouselContext('run-1', fakeClient({}, {}, null, deck), undefined, { contentAssetModel: 'gpt-image-2.5-flare' })
+    return context!.input.slides.map((slide) => slide.endCard === true)
+  }
+
+  it('the brand end card, stored as the close_cta at the end of a deck that asked for one', async () => {
+    expect(await endCardOf({ lastRole: 'close_cta', copyMeaning: { version: 1, totalSlides: 4, endCard: true, closesOnCallToAction: true } })).toEqual([false, false, false, true])
+  })
+
+  it('never a deck stored before the meaning, nor one whose last slide is a story slide', async () => {
+    expect(await endCardOf({ lastRole: 'close_cta' })).toEqual([false, false, false, false])
+    expect(await endCardOf({ lastRole: 'photo_explainer', copyMeaning: { version: 1, totalSlides: 4, endCard: false, closesOnCallToAction: false } })).toEqual([false, false, false, false])
   })
 })

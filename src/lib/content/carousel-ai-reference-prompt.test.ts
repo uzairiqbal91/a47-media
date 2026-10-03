@@ -7,6 +7,7 @@ import {
   CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
   CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION,
   DECK_ANCHOR_RULE,
+  END_CARD_ONCE_RULE,
   referenceTypeSizes,
   NAMED_PERSON_FIGURE_BAN,
   NO_CONTENT_PICTURE_RULE,
@@ -617,6 +618,30 @@ describe('a blank end card reaches the picture model blank (ENG-685 / ENG-686)',
     expect(prompt).not.toContain('Headline:')
     expect(prompt).not.toContain('Eyebrow:')
     expect(prompt).not.toContain('Update 5')
+  })
+})
+
+describe('ENG-995 — the end card paints its words once', () => {
+  const card = (endCard: boolean) => ({
+    position: 5,
+    kind: 'close',
+    styleArchetypeRole: 'close_cta',
+    ...(endCard ? { endCard: true } : {}),
+    headline: 'Follow A47 for more',
+    highlightPhrase: 'A47',
+    body: '',
+    asset: { assetType: 'typographic_fallback', reasonCode: 'no_eligible_real_image' },
+  }) as never
+  const manifest: CarouselReferenceManifest = { version: 1, slidePosition: 5, entries: [{ role: 'style', url: 'https://storage.example/ending.png', position: 7 }] }
+
+  it('tells the painter to leave extra cards out rather than repeat the line (prod dca6e9d0)', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: card(true), manifest })
+    expect(prompt).toContain(END_CARD_ONCE_RULE)
+    expect(prompt.indexOf(END_CARD_ONCE_RULE)).toBeLessThan(prompt.indexOf('OUTPUT RULES:'))
+  })
+
+  it('says nothing of it on a story slide drawn on a closer\'s layout', () => {
+    expect(buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: card(false), manifest })).not.toContain(END_CARD_ONCE_RULE)
   })
 })
 

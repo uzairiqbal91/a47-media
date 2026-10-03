@@ -92,10 +92,12 @@ import {
   carouselSourceNames,
   carouselTopicTexts,
   extractStoryBeats,
+  isEnglishDeck,
   isExactCopyDeck,
   serializeCarouselCopyMeaning,
   type CarouselCopyMeaningPolicy,
 } from '@/lib/content/carousel-copy-meaning'
+import { brandEndCardAsked, brandEndCardCopy, readsAsEndCard } from '@/lib/content/carousel-end-card'
 import { buildCarouselVoiceBlock } from '@/lib/lens/carousel-voice-block'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
 import { exactCopyCaption, exactCopyDeck, NO_SUPPORT_NOTE, ownCopyDraftSlideCap, ownCopySlideCount, ownCopyUnsupportedClaims, readOwnCopyArticle, withoutBrandExemptions, type ExactCopyDeck } from '@/lib/content/own-copy'
@@ -969,7 +971,7 @@ export async function generateStoryboardForRun(
   const storyboardOwnCopySlides = storyboardForCarousel
     ? storyboardExactDeck?.slides.length ?? ownCopySlideCount(operatorCopyFor(article, storyboardIntent))
     : null
-  const storyboardEndCard = storyboardIntent?.endCard === true && !storyboardExactDeck
+  const storyboardEndCard = brandEndCardAsked(storyboardIntent) && !storyboardExactDeck
   // ENG-918 — a draft that states no count is planned at most at the slides it can fill, as the
   // writer's deck is: stated only where it lowers the default (review round 1 — else the storyboard
   // could plan more slides than the writer is asked for), with the style's closer on top.
@@ -1779,7 +1781,7 @@ export async function generateContentForRun(
     // #369: a free-form carousel run can request an exact slide count; else the
     // preset's count (or 7). Clamp so a wild number can't blow up the render.
     const requestedSlideCount = ownCopySlides
-      ? ownCopySlides + (intent?.endCard === true && !exactDeck ? 1 : 0)
+      ? ownCopySlides + (brandEndCardAsked(intent) && !exactDeck ? 1 : 0)
       : clampSlideCount(intent?.slides ?? CAROUSEL_SLIDE_COUNTS[format.spec_name] ?? 7)
     const carouselBrand = await loadBrandIdentity(run.client_workspace_id, client)
     const styleContractInput = {
@@ -1810,7 +1812,7 @@ export async function generateContentForRun(
      * is told the last slide carries no facts, and the persisted `copy_policy.archetype_role` is
      * what the renderer and the settlement gate read back.
      */
-    let endCard = intent?.endCard === true && slideCount >= 2 && !exactDeck
+    let endCard = brandEndCardAsked(intent) && slideCount >= 2 && !exactDeck
     const brandStyleProfile = await resolveCarouselStyleProfile(carouselBrand, client)
     /**
      * ENG-515 (2a) — an attachment sets the selected references aside for COPY too.
@@ -1842,7 +1844,7 @@ export async function generateContentForRun(
         const notice = `The copy has words for ${draftSlideLimit} slide(s), so the deck has ${sized.slideCount}, not the ${slideCount} the style or format would give.`
         styleContract = { ...sized, warning: (sized.warning ? `${notice} ${sized.warning}` : notice).slice(0, 1_000) }
         slideCount = styleContract.slideCount
-        endCard = intent?.endCard === true && slideCount >= 2 && !exactDeck
+        endCard = brandEndCardAsked(intent) && slideCount >= 2 && !exactDeck
       }
     }
     // ENG-890 — what the copy must MEAN, whatever the style set's boxes allow (RC1), and what it
@@ -2005,7 +2007,7 @@ ${generationCopyContractPrompt}
 
 Rules:
 - EXACTLY ${slideCount} slide(s). Slide 1 is the hook. ${endCard
-  ? `Slide ${slideCount} is the BRAND END CARD: a one-line question echoing the caption's call to action as its headline, a short follow / download line as its body, and NO facts, numbers, names or claims from the story. Slide ${slideCount - 1} is therefore the LAST story slide and must complete the story on its own, ending on its takeaway — a sentence that says in words what it means for the reader, never a bare figure.`
+  ? `Slide ${slideCount} is the BRAND END CARD: its headline is exactly "Follow <this client's name, as its readers know it> for more" (the client's own short name, never the article's outlet), written in the deck's language, and its highlight_phrase, eyebrow, body and secondary_body are empty strings. NO facts, numbers, names or claims from the story. Slide ${slideCount - 1} is therefore the LAST story slide and must complete the story on its own, ending on its takeaway — a sentence that says in words what it means for the reader, never a bare figure.`
   : closesOnCallToAction
     // PR #1254 review, finding 9 — one story, one ending: the style's CTA closer carries none of it.
     ? `Slide ${slideCount} is the style's call-to-action closer: a short follow / save / share line, and NO facts, numbers, names or claims from the story. Slide ${slideCount - 1} is therefore the LAST story slide and must complete the story on its own, ending on its takeaway — a sentence that says in words what it means for the reader, never a bare figure.`
@@ -2095,12 +2097,10 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
     // closer needs nothing from the article — so it is supplied here rather than thrown at. The
     // throw below is a killed step retried at the 300 s ceiling until the turn's budget is gone
     // (`format-intent.ts`, ENG-427): a credit and twenty minutes for a slide with no facts on it.
+    // ENG-995 — the client's own names (never the article's outlet) and the deck's language.
+    const endCardCopyOptions = { brandNames: brandClaimContext.names, english: isEnglishDeck({ language: recordedLanguage ?? undefined }) }
     if (endCard && parsed.slides.length === slideCount - 1) {
-      parsed.slides.push({
-        headline: 'Want more stories like this?',
-        highlight_phrase: '',
-        body: 'Follow us for more news and stories.',
-      })
+      parsed.slides.push(brandEndCardCopy({}, endCardCopyOptions))
     }
     if (parsed.slides.length !== slideCount) {
       if (!operatorCopy || parsed.slides.length < 1) {
@@ -2118,7 +2118,9 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
         requestedSlideCountSource: 'operator_request',
       })
       slideCount = reshaped.slideCount
-      endCard = endCard && parsed.slides.length > expected
+      // ENG-995 review, round 1 — kept only where the writer's last slide IS its end card: an extra story
+      // slide of the operator's copy is never swapped for the follow line.
+      endCard = endCard && parsed.slides.length > expected && readsAsEndCard(parsed.slides[parsed.slides.length - 1] as Record<string, unknown>, endCardCopyOptions)
       closesOnCallToAction = !exactDeck && deckClosesOnCallToAction(styleProfile, { totalSlides: slideCount, endCard })
       copyMeaning = { ...copyMeaning, totalSlides: slideCount, endCard, closesOnCallToAction }
       storyboardBeats = extractStoryBeats(storyboard, closesOnCallToAction ? slideCount - 1 : slideCount, { reservedLastSlide: closesOnCallToAction })
@@ -2131,6 +2133,12 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
         warning: (reshaped.warning ? `${notice} ${reshaped.warning}` : notice).slice(0, 1_000),
       }
       console.warn(`[pipeline] carousel-copy run=${runId} own copy: expected ${expected} slides, writer returned ${parsed.slides.length}; deck re-shaped to ${slideCount}`)
+    }
+    // ENG-995 — the brand end card says one thing, "Follow <brand> for more", whatever the writer
+    // returned: a question plus a follow line was painted twice into a two-card Ending (prod dca6e9d0).
+    if (endCard) {
+      const last = parsed.slides[slideCount - 1] as Record<string, unknown>
+      parsed.slides[slideCount - 1] = { ...last, ...brandEndCardCopy(last, endCardCopyOptions) }
     }
 
     // ENG-975 (review round 1) — asked for exactly, but the copy lays out no slides it can be split into
