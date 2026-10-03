@@ -285,6 +285,55 @@ describe('ENG-891 — each slide\'s photo mode', () => {
     expect(none[0]).toMatchObject({ mode: 'template', reason: 'real_photo_has_no_window' })
   })
 
+  it('ENG-984 fix-up — a photo space too small to show the photo is never used: the picture box, else the template (Design 5, slide 2)', () => {
+    // Design 5's second reference as staging stores it: the body panel cut its photo spot to the top
+    // 8% (1080x108); its picture box is a 352x713 column on the right.
+    const strip = { box: { x: 0, y: 0, width: 1, height: 0.0797 }, overlayRoles: [] }
+    const column = { x: 0.665, y: 0.226, width: 0.326, height: 0.528 }
+    const withBox = (styleProfile: CarouselStyleProfile, box: typeof column): CarouselStyleProfile => ({
+      ...styleProfile,
+      referenceSequence: styleProfile.referenceSequence.map((entry) => entry.layout ? { ...entry, layout: { ...entry.layout, mediaBox: box } } : entry),
+    })
+    const design5 = withBox(profile({ 1: [strip] }), column)
+    const slides = [operatorSlide(1), photoSlide(2)]
+    const plans = planPhotoSlides({ input: input(design5, slides), manifests: [manifest(1, 1), manifest(2, 1)], analyses: [], requirements: [] })
+    expect(plans.map((plan) => [plan.mode, plan.reason, plan.keepReal])).toEqual([
+      ['window', 'photo_spot_too_small_picture_box', true],
+      ['window', 'photo_spot_too_small_picture_box', true],
+    ])
+    expect(plans[0].spots).toEqual([{ box: column, overlayRoles: [] }])
+    // The strip is still a photograph STYLE shows: the painter is told to keep it a plain panel.
+    expect(plans[0].extraSpots).toBe(true)
+    // A cited photo the desk never checked went in the strip as real pixels: it is never redrawn now.
+    const cited = { ...photoSlide(1), asset: { ...photoSlide(1).asset, photoDesk: undefined } }
+    expect(planPhotoSlides({ input: input(design5, [cited]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })[0])
+      .toMatchObject({ mode: 'window', reason: 'photo_spot_too_small_picture_box' })
+    // The desk sizes the same place: the column, and the slide still needs a real photo.
+    expect(photoWindowSizes({ input: input(design5, slides), styleCount: 1 }).get(1)).toEqual({ width: 352, height: 713, photoSpot: true })
+
+    // No picture box, or one that is a strip too (Aurum's 272x46): the template places it, real pixels.
+    for (const styleProfile of [profile({ 1: [strip] }), withBox(profile({ 1: [strip] }), { x: 0.1, y: 0.8, width: 0.252, height: 0.034 })]) {
+      const template = planPhotoSlides({ input: input(styleProfile, [operatorSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })
+      expect(template.map((plan) => [plan.mode, plan.reason, plan.keepReal])).toEqual([['template', 'photo_space_too_small', true]])
+      // The desk's size check keeps the strip's size, as before: there is no better window to size for.
+      expect(photoWindowSizes({ input: input(styleProfile, [operatorSlide(1)]), styleCount: 1 }).get(1)).toEqual({ width: 1080, height: 108, photoSpot: true })
+    }
+    // A picture box that is a strip with no photo spot at all: the template too, never a 46 px window.
+    const stripBox = withBox(profile({ 1: [] }), { x: 0.1, y: 0.8, width: 0.252, height: 0.034 })
+    expect(planPhotoSlides({ input: input(stripBox, [operatorSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })[0])
+      .toMatchObject({ mode: 'template', reason: 'photo_space_too_small' })
+
+    // A larger usable spot on the same reference wins over the strip; the strip is never a window, only kept plain.
+    const both = planPhotoSlides({ input: input(profile({ 1: [spot, strip] }), [photoSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })
+    expect(both[0]).toMatchObject({ mode: 'window', reason: 'reference_has_photo_spot', spots: [spot], extraSpots: true })
+    // The smallest real spaces measured stay windows: Saqib's 413x309 inset, A47's 242x235 picture box.
+    const inset = { box: { x: 0.3, y: 0.3, width: 413 / 1080, height: 309 / 1350 }, overlayRoles: [] }
+    expect(planPhotoSlides({ input: input(profile({ 1: [inset] }), [photoSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })[0].mode).toBe('window')
+    const smallBox = withBox(profile({ 1: [] }), { x: 0.5, y: 0.5, width: 242 / 1080, height: 235 / 1350 })
+    expect(planPhotoSlides({ input: input(smallBox, [operatorSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })[0])
+      .toMatchObject({ mode: 'window', reason: 'photo_ask_picture_box' })
+  })
+
   it('structured mode keeps an asked-for or operator photo real (the template); other slides paint as before', () => {
     const plans = planStructuredPhotoSlides({ input: input(profile({ 1: [spot] }), [photoSlide(1), operatorSlide(2), { position: 3, kind: 'news', headline: 'h', asset: { assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' } } as CarouselRenderSlide]), photoAsk: false })
     expect(plans.map((plan) => plan.mode)).toEqual(['standard', 'template', 'standard'])

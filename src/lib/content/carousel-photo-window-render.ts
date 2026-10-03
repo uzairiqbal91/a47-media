@@ -21,6 +21,7 @@ import {
 } from '@/lib/content/carousel-photo-treatment'
 import {
   carouselSetHasPhotoSpot,
+  isUsablePhotoSpace,
   photoSpotOverlayRoles,
   referencePhotoSpots,
   type CarouselPhotoSpot,
@@ -238,7 +239,11 @@ export function planPhotoSlides(params: {
   return params.input.slides.map((slide, index) => {
     const manifest = params.manifests[index]
     const style = manifest ? styleEntry(manifest) : undefined
-    const spots = referencePhotoSpots(profile, style?.position)
+    // ENG-984 fix-up — a spot too small to show the photo (Design 5's 1080x108 strip) is never its
+    // window: the next place in Andre's order takes it (the picture box, else the template).
+    const referenceSpots = referencePhotoSpots(profile, style?.position)
+    const spots = referenceSpots.filter((spot) => isUsablePhotoSpace(spot.box, params.input))
+    const spotTooSmall = referenceSpots.length > 0 && spots.length === 0
     const hasPhoto = hasApprovedPhoto(slide)
     if (!hasPhoto) {
       return slide.asset.reasonCodes?.includes(PHOTO_DESK_NO_PHOTO_ARTWORK)
@@ -259,19 +264,25 @@ export function planPhotoSlides(params: {
       mode: 'window' as const,
       reason,
       spots: windowSpots.slice(0, 1),
-      extraSpots: windowSpots.length > 1,
+      // Review, round 1 — a strip left out is still a photograph STYLE shows: the painter keeps it plain.
+      extraSpots: windowSpots.length > 1 || referenceSpots.length > spots.length,
       stylePosition: style!.position,
       styleUrl: style!.url,
       ...flags,
     })
     if (spots.length > 0 && style?.url) return window(spots, 'reference_has_photo_spot')
-    if (keepReal) {
+    // Review, round 1 — a photo that went in the strip as real pixels before is never handed to the
+    // painter now: it takes the picture box or the template like a kept photo.
+    if (keepReal || spotTooSmall) {
       // ENG-846 — a text layout's picture box in its free band takes the window. The box is read off
       // the SAME reference the key is painted on (the manifest's routed STYLE), never another entry
       // the profile would resolve for the slide (review, 1 Oct).
       const box = style ? routedReferenceLayout(profile, style.position)?.mediaBox : undefined
-      if (box && style?.url) return window([{ box, overlayRoles: [] }], asked ? 'photo_ask_picture_box' : 'picture_box')
-      return { mode: 'template' as const, reason: 'real_photo_has_no_window', ...flags }
+      const boxTooSmall = box !== undefined && !isUsablePhotoSpace(box, params.input)
+      if (box && !boxTooSmall && style?.url) {
+        return window([{ box, overlayRoles: [] }], spotTooSmall ? 'photo_spot_too_small_picture_box' : asked ? 'photo_ask_picture_box' : 'picture_box')
+      }
+      return { mode: 'template' as const, reason: spotTooSmall || boxTooSmall ? 'photo_space_too_small' : 'real_photo_has_no_window', ...flags }
     }
     if (namedPersonWithPeople) return { mode: 'template' as const, reason: 'named_person_never_redrawn', ...flags }
     if (shareAlike) return { mode: 'template' as const, reason: 'share_alike_never_redrawn', ...flags }
