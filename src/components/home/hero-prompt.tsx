@@ -175,10 +175,10 @@ export function HeroPrompt({
 }
 
 /**
- * The Home hero card (Figma 31:1148): surface/stage-deep + corner halftone, 488 high at 1440, content
+ * The Home hero card: surface/stage-deep + the shared dot background, 488 high at 1440, content
  * centred with gap 32: headline (display/lg, text/on-stage) → HeroPrompt → quick actions.
  * Pass `titleId` to HeroPrompt's `labelledBy`.
- * The halftone sits at the edges, off the text column (critique 25 Sep); it's the `--hero-halftone` token.
+ * The dot size matches Library and studio panels, regardless of the hero's dimensions.
  */
 export function HomeHero({
   title = 'What are we making today?',

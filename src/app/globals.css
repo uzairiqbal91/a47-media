@@ -665,48 +665,78 @@
   .theme-creator .type-eyebrow    { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 600; font-size: 0.8125rem; line-height: 1rem;     letter-spacing: 0.08em; text-transform: uppercase; }
   .theme-creator .type-tab        { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 600; font-size: 0.8125rem; line-height: 1rem;     letter-spacing: 0.06em; text-transform: uppercase; }
 
-  /* Stage: surface/stage + dot texture (tiled) + Fish's texture image at 20% (README › Layout).
-     In Live the images are `none`, so this is a flat #F7F7F8 surface. */
-  .theme-creator .stage-surface {
+  /* Fixed-size tiles keep dots identical on tall libraries and short studio panels. */
+  .theme-creator :is(.stage-surface, .stage-deep-surface),
+  .theme-creator:is(.stage-surface, .stage-deep-surface) {
+    --stage-ripple-mask: radial-gradient(circle at center, rgb(255 255 255 / 0.5) 1px, transparent 1.5px);
+    --stage-ripple-mask-size: 12px 12px;
+    --stage-ripple-mask-position: 0 0;
+    --stage-ripple-mask-repeat: repeat;
     position: relative;
     isolation: isolate;
-    background-color: hsl(var(--stage));
     background-image: var(--stage-dots);
-    background-size: 24px 24px; /* TBC: the dot PNG is 24×24 and the 1440 render measures a 24 px tile; Dev Mode reports a 100 px tile. */
+    background-size: 12px 12px;
     color: hsl(var(--stage-foreground));
   }
-  .theme-creator .stage-surface::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    z-index: -1;
-    pointer-events: none;
-    background-image: var(--stage-texture);
-    background-size: cover;
-    background-position: center;
-    opacity: 0.2;
+  .theme-creator .stage-surface {
+    background-color: hsl(var(--stage));
   }
-  /* Home "Main": surface/stage + Fish's texture image at full opacity, no dots (Figma 31:1147 fill). */
-  .theme-creator .stage-surface[data-texture="full"] { background-image: none; }
-  .theme-creator .stage-surface[data-texture="full"]::before { opacity: 1; }
-
-  /* Home hero: surface/stage-deep + corner halftone at 90% (Figma 31:1148). */
   .theme-creator .stage-deep-surface {
-    position: relative;
-    isolation: isolate;
     background-color: hsl(var(--stage-deep));
-    color: hsl(var(--stage-foreground));
   }
-  .theme-creator .stage-deep-surface::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    z-index: -1;
-    pointer-events: none;
-    background-image: var(--hero-halftone);
-    background-size: cover;
-    background-position: center;
-    opacity: 0.9;
+
+  @supports (mask-mode: luminance) {
+    .theme-a47 :is(.stage-surface, .stage-deep-surface)::after,
+    .theme-a47:is(.stage-surface, .stage-deep-surface)::after {
+      --stage-ripple-width: 960px;
+      --stage-ripple-height: 720px;
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      mask-image: var(--stage-ripple-mask);
+      mask-mode: luminance;
+      mask-size: var(--stage-ripple-mask-size);
+      mask-position: var(--stage-ripple-mask-position);
+      mask-repeat: var(--stage-ripple-mask-repeat);
+      background-image: repeating-radial-gradient(
+        ellipse at center,
+        hsl(var(--stage-deep) / 0.8) 0%,
+        hsl(var(--stage-deep) / 0.8) 8%,
+        hsl(var(--stage-foreground)) 14%,
+        hsl(var(--stage-foreground)) 18%,
+        hsl(var(--stage-deep) / 0.8) 24%,
+        hsl(var(--stage-deep) / 0.8) 32%
+      );
+      background-size: var(--stage-ripple-width) var(--stage-ripple-height);
+      background-repeat: repeat;
+      opacity: 0.95;
+      animation: stage-dot-ripple 10s linear infinite;
+    }
+
+    @keyframes stage-dot-ripple {
+      from { background-position: 0 0; }
+      to { background-position: var(--stage-ripple-width) 0; }
+    }
+
+    @media (max-width: 1023.98px) {
+      .theme-a47 :is(.stage-surface, .stage-deep-surface)::after,
+      .theme-a47:is(.stage-surface, .stage-deep-surface)::after {
+        --stage-ripple-width: 720px;
+        --stage-ripple-height: 540px;
+        opacity: 0.7;
+        animation-duration: 12s;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .theme-a47 :is(.stage-surface, .stage-deep-surface)::after,
+      .theme-a47:is(.stage-surface, .stage-deep-surface)::after {
+        content: none;
+        animation: none;
+      }
+    }
   }
 }
 
@@ -810,7 +840,7 @@
     --font-heading-features: normal; /* Inter's ss01/cv11 don't apply to Fraunces */
 
     /* Images (public/studio/*, CODE.md › Assets). Stand-ins until Fish sends the final art (README open question 6). */
-    --stage-dots: url("/studio/stage-dots.png");
+    --stage-dots: radial-gradient(circle at center, hsl(var(--stage-foreground) / 0.05) 1px, transparent 1.5px);
     --stage-texture: url("/studio/stage-texture.png");
     --hero-halftone: url("/studio/hero-halftone.png");
   }
