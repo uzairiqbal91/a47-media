@@ -1,519 +1,671 @@
-/* Signed-out homepage, ported from Fish's landing prototype v42.
-   Every rule is scoped under .landing-v38 so nothing leaks into the app. */
-/* v11 · official palette, fewer tropes. Decisions are logged in
-     ~/A47/04_Design/Landing-Design-Decisions.md — read it before changing anything here. */
-.landing-v38 {
-    --bg: #F7F8F9;          /* official background */
-    --ink: #242424;         /* official text */
-    --accent: #973126;      /* official coral (brand book "Rust") — the only accent */
-    --surface: #FFFFFF;
-    --fill: #EEF0F2;        /* neutral panels behind mocks */
-    --muted: #5F6368;       /* secondary text, 5.9:1 on --bg */
-    --soft: #8A8F96;        /* placeholders only */
-    --rule: #E2E5E9;
-    --rule-strong: #CDD1D6;
-    --accent-wash: rgba(151, 49, 38, .08);
-    --ink-deep: #1C1C1C;    /* ink, one step darker: the ground of the dark bands (v33, v40) */
-    --accent-hi: #D9735F;   /* rust for TEXT on a dark band: 5.3:1 on --ink-deep, where #973126 is 2.3:1 (v40) */
-    --serif: var(--font-fraunces), Georgia, serif;
-    --sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
-    --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-    --cw: 148px;
-    --ch: 263px;
-    color-scheme: light;
-  }
-/* The app's Tailwind preflight is global. Put back the browser defaults this page was drawn
-   against (content-box sizing, inline media), so its measurements stay the prototype's.
-   Page rules below are more specific and still win. */
-.landing-v38 *, .landing-v38 *::before, .landing-v38 *::after { box-sizing: content-box; }
-.landing-v38 img, .landing-v38 svg, .landing-v38 video { display: revert; vertical-align: revert; max-width: revert; }
-.landing-v38 { background: var(--bg); scroll-behavior: smooth; }
-.landing-v38 { margin: 0; background: var(--bg); color: var(--ink); font: 400 16px/1.55 var(--sans); -webkit-font-smoothing: antialiased; overflow-x: clip; }
-.landing-v38 [hidden] { display: none !important; }
-.landing-v38 button, .landing-v38 input, .landing-v38 textarea { font: inherit; color: inherit; }
-.landing-v38 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-.landing-v38 h1, .landing-v38 h2, .landing-v38 h3, .landing-v38 p { margin: 0; }
-.landing-v38 .wrap { max-width: 1200px; margin-inline: auto; padding-inline: clamp(16px, 3.6vw, 48px); }
-/* Eyebrow: the style guide, verbatim. Two uses on the whole page — keep it that way. */
-.landing-v38 .eyebrow { font-family: var(--sans); font-weight: 600; font-size: 0.8125rem; text-transform: uppercase; letter-spacing: 0.08em; color: #973126; line-height: 1.3; }
-.landing-v38 .rule { border: 0; border-top: 1px solid var(--rule); margin: 0; }
-.landing-v38 h2 { font: 500 clamp(30px, 3.2vw, 44px)/1.08 var(--serif); letter-spacing: -0.015em; text-wrap: balance; }
-.landing-v38 h3 { font: 500 clamp(21px, 1.9vw, 24px)/1.2 var(--serif); letter-spacing: -0.01em; }
-.landing-v38 .sec { padding-block: clamp(40px, 5vw, 64px); }
-.landing-v38 .sec-head { display: grid; gap: 12px; max-width: 640px; }
-.landing-v38 .sec-head p:not(.eyebrow) { color: var(--muted); max-width: 52ch; }
-/* ── Buttons: the brand book's CTA, white on rust, 6px corners (v25). Tabs and filters are underlined text. ── */
-.landing-v38 .pill {
-    display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 44px; padding: 0 20px; border-radius: 6px;
-    border: 1px solid var(--accent); background: var(--accent); color: #fff; font: 500 14.5px/1 var(--sans);
-    text-decoration: none; cursor: pointer; white-space: nowrap;
-    transition: background-color .15s ease, color .15s ease, border-color .15s ease, transform .16s var(--ease-out);
-  }
-.landing-v38 .pill:active { transform: scale(.97); }
-.landing-v38 .pill.ghost { background: transparent; color: var(--ink); border-color: var(--rule-strong); }
-.landing-v38 .pill.sm { height: 36px; padding: 0 16px; font-size: 14px; }
-.landing-v38 .textlink { font: 500 14px/1 var(--sans); color: var(--ink); text-decoration: none; background: none; border: 0; padding: 6px 0; cursor: pointer; }
-@media (hover: hover) and (pointer: fine) {
-  .landing-v38 .pill:hover { background: var(--ink); border-color: var(--ink); }
-  .landing-v38 .pill.ghost:hover { background: var(--surface); border-color: var(--ink); color: var(--ink); }
-  .landing-v38 .textlink:hover { color: var(--accent); }
+/* Signed-out homepage, ported from Fish's landing redesign R5 (final R5 of 2 Oct, with its fix round:
+   04_Design/prototypes/source/a47-landing-redesign.html). Every rule is scoped under .landing-r5 so
+   nothing leaks into the app. Decisions are logged in ~/A47/04_Design/Landing-Design-Decisions.md:
+   read it before changing anything here. */
+.landing-r5 {
+  --bg: #F7F8F9;          /* official background */
+  --ink: #242424;         /* official text */
+  --accent: #973126;      /* official coral (brand book "Rust") — the only accent */
+  --surface: #FFFFFF;
+  --fill: #EEF0F2;        /* neutral panels behind mocks */
+  --muted: #5F6368;       /* secondary text, 5.9:1 on --bg */
+  --soft: #8A8F96;        /* placeholders only */
+  --rule: #E2E5E9;
+  --rule-strong: #CDD1D6;
+  --accent-wash: rgba(151, 49, 38, .08);
+  --ink-deep: #1C1C1C;    /* ink, one step darker: the ground of the dark bands and the footer */
+  --accent-hi: #D9735F;   /* rust for TEXT on a dark band: 5.3:1 on --ink-deep, where #973126 is 2.3:1 (v40) */
+  --serif: var(--font-fraunces), Georgia, serif;
+  --sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --cw: 148px;
+  --ch: 263px;
+  color-scheme: light;
 }
+/* The app's Tailwind preflight is global. Put back the browser defaults this page was drawn against
+   (content-box sizing, border-box buttons, inline media), so its measurements stay the prototype's.
+   The two kinds of Start free link stand in for the prototype's buttons, so they size as buttons do.
+   Page rules below are more specific and still win. */
+.landing-r5 *, .landing-r5 *::before, .landing-r5 *::after { box-sizing: content-box; }
+.landing-r5 button, .landing-r5 #startCreating, .landing-r5 .st-start { box-sizing: border-box; }
+.landing-r5 img, .landing-r5 svg, .landing-r5 video { display: revert; vertical-align: revert; max-width: revert; }
+.landing-r5 { margin: 0; background: var(--bg); color: var(--ink); font: 400 16px/1.55 var(--sans); -webkit-font-smoothing: antialiased; overflow-x: clip; }
+.landing-r5 [hidden] { display: none !important; }
+.landing-r5 button, .landing-r5 input, .landing-r5 textarea { font: inherit; color: inherit; }
+.landing-r5 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.landing-r5 h1, .landing-r5 h2, .landing-r5 h3, .landing-r5 p { margin: 0; }
+.landing-r5 .wrap { max-width: 1200px; margin-inline: auto; padding-inline: clamp(16px, 3.6vw, 48px); }
+/* Eyebrow: the style guide, verbatim. Four uses on the page since R3 (Fish took the Use cases one off):
+   Video, Image, Audio and, from R5, Featuring (was Coming soon). On a dark band the text takes --accent-hi. */
+.landing-r5 .eyebrow { font-family: var(--sans); font-weight: 600; font-size: 0.8125rem; text-transform: uppercase; letter-spacing: 0.08em; color: #973126; line-height: 1.3; }
+.landing-r5 h2 { font: 500 clamp(30px, 3.2vw, 44px)/1.08 var(--serif); letter-spacing: -0.015em; text-wrap: balance; }
+.landing-r5 h3 { font: 500 clamp(21px, 1.9vw, 24px)/1.2 var(--serif); letter-spacing: -0.01em; }
+.landing-r5 .sec { padding-block: clamp(40px, 5vw, 64px); } /* tighter from v40 (Ali: "too many white spaces") */
+.landing-r5 .sec-head { display: grid; gap: 12px; max-width: 640px; }
+.landing-r5 .sec-head p:not(.eyebrow) { color: var(--muted); max-width: 52ch; }
+
+/* ── Buttons: the brand book's CTA, white on rust, 6px corners (v25). Tabs and filters are underlined text. ── */
+.landing-r5 .pill {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 44px; padding: 0 20px; border-radius: 6px;
+  border: 1px solid var(--accent); background: var(--accent); color: #fff; font: 500 14.5px/1 var(--sans);
+  text-decoration: none; cursor: pointer; white-space: nowrap;
+  transition: background-color .15s ease, color .15s ease, border-color .15s ease, transform .16s var(--ease-out);
+}
+.landing-r5 .pill:active { transform: scale(.97); }
+.landing-r5 .pill.ghost { background: transparent; color: var(--ink); border-color: var(--rule-strong); }
+.landing-r5 .pill.sm { height: 36px; padding: 0 16px; font-size: 14px; }
+.landing-r5 .textlink { font: 500 14px/1 var(--sans); color: var(--ink); text-decoration: none; background: none; border: 0; padding: 6px 0; cursor: pointer; }
+@media (hover: hover) and (pointer: fine) {
+  .landing-r5 .pill:hover { background: var(--ink); border-color: var(--ink); }
+  .landing-r5 .pill.ghost:hover { background: var(--surface); border-color: var(--ink); color: var(--ink); }
+  .landing-r5 .textlink:hover { color: var(--accent); }
+}
+
 /* ── Nav ─────────────────────────────────────────────────────────── */
-.landing-v38 .nav { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding-block: 16px; position: relative; z-index: 6; }
-.landing-v38 .wordmark { display: block; color: var(--ink); text-decoration: none; }
-.landing-v38 .wordmark svg { display: block; height: 22px; width: auto; }
+.landing-r5 .nav { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding-block: 16px; position: relative; z-index: 6; }
+.landing-r5 .wordmark { display: block; color: var(--ink); text-decoration: none; }
+.landing-r5 .wordmark svg { display: block; height: 22px; width: auto; }
 /* No section links in the header (Fish, 22 Sep): the page is read top to bottom. */
-.landing-v38 .actions { display: flex; align-items: center; gap: 20px; }
+.landing-r5 .actions { display: flex; align-items: center; gap: 20px; }
+
 /* ── Hero: the curved wall ───────────────────────────────────────── */
 /* The band the curve lives in. Card size is worked out from this height (v29), so the outermost
-     card fills it exactly and nothing is cut off. It also follows screen height, to keep the box above the fold. */
-/* 32px under the nav (Fish, 23 Sep: "a bit crammed"). The band gives the 32px back on short
-   screens (100vh - 502px), so the prompt box still sits above the fold on laptops. */
-.landing-v38 .wall { position: relative; height: clamp(260px, min(26vw, calc(100vh - 502px)), 420px); margin-top: 32px; user-select: none; }
+   card fills it exactly and nothing is cut off. It also follows screen height, to keep the box above the fold. */
+.landing-r5 .wall { position: relative; height: clamp(260px, min(26vw, calc(100vh - 470px)), 420px); margin-top: -4px; user-select: none; }
 /* Clipped sideways only, so the arc can lean out of its band without being cut (v29). */
-.landing-v38 .stage { position: absolute; inset: 0; z-index: 1; overflow-x: clip; overflow-y: visible; perspective: 660px; perspective-origin: 50% 50%; cursor: grab; touch-action: pan-y; }
-.landing-v38 .stage.is-dragging { cursor: grabbing; }
-.landing-v38 .ring { position: absolute; left: 50%; top: 50%; width: 0; height: 0; transform-style: preserve-3d; }
+.landing-r5 .stage { position: absolute; inset: 0; z-index: 1; overflow-x: clip; overflow-y: visible; perspective: 660px; perspective-origin: 50% 50%; cursor: grab; touch-action: pan-y; }
+.landing-r5 .stage.is-dragging { cursor: grabbing; }
+.landing-r5 .ring { position: absolute; left: 50%; top: 50%; width: 0; height: 0; transform-style: preserve-3d; box-shadow: none; } /* none: Tailwind also has a .ring utility (a 3px blue ring), which showed round the flat wall */
+
 /* Square corners on every card, tile, panel, box and dialog (Fish, v23: editorial). Buttons and inputs take the brand's 6px (v25).
-     No drop shadows on cards (v25): hairlines instead; the prompt box is the one raised object. */
-.landing-v38 .card {
-    position: absolute; left: calc(var(--cw) / -2); top: calc(var(--ch) / -2);
-    width: var(--cw); height: var(--ch); padding: 0; border: 0; border-radius: 0; box-sizing: border-box;
-    overflow: hidden; cursor: pointer; background: #C9CDD2; text-align: left;
-    backface-visibility: hidden; will-change: transform;
-    filter: brightness(var(--dim, 1));
-  }
-.landing-v38 .card > * { position: absolute; }
-.landing-v38 .card .shade { inset: 0; background: linear-gradient(to bottom, rgba(20,20,20,0) 50%, rgba(20,20,20,.6) 100%); }
-.landing-v38 .card .top { top: 8px; left: 8px; right: 8px; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
-.landing-v38 .card .cap { left: 10px; right: 10px; bottom: 12px; display: grid; gap: 5px; color: #fff; }
-.landing-v38 .cap-title { font: 600 14px/1.25 var(--sans); text-wrap: balance; }
-.landing-v38 .cap-use { font: 600 11.5px/1.2 var(--sans); color: #fff; white-space: nowrap; }
+   No drop shadows on cards (v25): hairlines instead; the prompt box is the one raised object. */
+.landing-r5 .card {
+  position: absolute; left: calc(var(--cw) / -2); top: calc(var(--ch) / -2);
+  width: var(--cw); height: var(--ch); padding: 0; border: 0; border-radius: 0; box-sizing: border-box;
+  overflow: hidden; cursor: pointer; background: #C9CDD2; text-align: left;
+  backface-visibility: hidden; will-change: transform;
+  filter: brightness(var(--dim, 1));
+}
+.landing-r5 .card > * { position: absolute; }
+.landing-r5 .card .shade { inset: 0; background: linear-gradient(to bottom, rgba(20,20,20,0) 50%, rgba(20,20,20,.6) 100%); }
+.landing-r5 .card .top { top: 8px; left: 8px; right: 8px; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.landing-r5 .card .cap { left: 10px; right: 10px; bottom: 12px; display: grid; gap: 5px; color: #fff; }
+.landing-r5 .cap-title { font: 600 14px/1.25 var(--sans); text-wrap: balance; }
+.landing-r5 .cap-use { font: 600 11.5px/1.2 var(--sans); color: #fff; white-space: nowrap; }
 /* Hero cards (Fish, v18): just the media by default · only the category on hover/focus ·
-     the full label once picked (category, length, title, "Use this prompt ↓") — never the prompt, it goes into the box. */
-.landing-v38 .card :is(.shade, .top .tag, .top .len, .cap) { opacity: 0; transition: opacity .2s ease; }
-.landing-v38 .card:focus-visible .top .tag { opacity: 1; }
-.landing-v38 .card.is-picked :is(.shade, .top .tag, .top .len, .cap) { opacity: 1; }
-.landing-v38 .progress { left: 0; right: 0; bottom: 0; height: 2px; background: rgba(255,255,255,.25); }
-.landing-v38 .progress i { display: block; height: 100%; width: 0; background: #fff; }
-.landing-v38 .card:not(.playing) .progress, .landing-v38 .card:not(.is-picked) .progress { opacity: 0; }
+   the full label once picked (category, length, title, "Use this prompt ↓") — never the prompt, it goes into the box. */
+.landing-r5 .card :is(.shade, .top .tag, .top .len, .cap) { opacity: 0; transition: opacity .2s ease; }
+.landing-r5 .card:focus-visible .top .tag { opacity: 1; }
+.landing-r5 .card.is-picked :is(.shade, .top .tag, .top .len, .cap) { opacity: 1; }
+.landing-r5 .progress { left: 0; right: 0; bottom: 0; height: 2px; background: rgba(255,255,255,.25); }
+.landing-r5 .progress i { display: block; height: 100%; width: 0; background: #fff; }
+.landing-r5 .card:not(.playing) .progress, .landing-r5 .card:not(.is-picked) .progress { opacity: 0; }
 @media (hover: hover) and (pointer: fine) {
-  .landing-v38 .card:not(.has-clip):hover .photo { transform: scale(1.04); }
-  .landing-v38 .card:hover .top .tag { opacity: 1; }
+  .landing-r5 .card:not(.has-clip):hover .photo { transform: scale(1.04); }
+  .landing-r5 .card:hover .top .tag { opacity: 1; }
 }
-.landing-v38 .card.is-picked { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
-.landing-v38 .card.is-cue .top .tag { opacity: 1; }
-/* the headline's word points at this card (v25) */
-.landing-v38 .tag, .landing-v38 .len { font: 600 10.5px/1 var(--sans); color: var(--ink); background: rgba(255,255,255,.92); padding: 4px 6px; border-radius: 0; white-space: nowrap; }
-.landing-v38 .len { font-variant-numeric: tabular-nums; }
-.landing-v38 .card .top .tag { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.landing-v38 .card .top .len { flex: none; }
-.landing-v38 .arrow { position: absolute; top: 50%; z-index: 3; width: 36px; height: 36px; margin-top: -18px; border-radius: 6px; border: 1px solid var(--rule-strong); background: var(--surface); color: var(--ink); font-size: 17px; line-height: 1; cursor: pointer; display: grid; place-items: center; transition: border-color .15s ease, transform .16s var(--ease-out); }
-.landing-v38 .arrow:active { transform: scale(.95); }
-@media (hover: hover) and (pointer: fine) {
-  .landing-v38 .arrow:hover { border-color: var(--ink); }
-}
-.landing-v38 .arrow.prev { left: clamp(12px, 2vw, 32px); }
-.landing-v38 .arrow.next { right: clamp(12px, 2vw, 32px); }
-.landing-v38 .added-tip { position: absolute; left: 50%; top: calc(50% - var(--ch) / 2 - 38px); z-index: 4; transform: translate(-50%, 4px); opacity: 0; pointer-events: none; font: 600 12.5px/1 var(--sans); color: var(--accent); background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 7px 11px; transition: opacity .2s ease, transform .25s var(--ease-out); }
-.landing-v38 .added-tip.show { opacity: 1; transform: translate(-50%, 0); }
+.landing-r5 .card.is-picked { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
+.landing-r5 .card.is-cue .top .tag { opacity: 1; } /* the headline's word points at this card (v25) */
+.landing-r5 .tag, .landing-r5 .len { font: 600 10.5px/1 var(--sans); color: var(--ink); background: rgba(255,255,255,.92); padding: 4px 6px; border-radius: 0; white-space: nowrap; }
+.landing-r5 .len { font-variant-numeric: tabular-nums; }
+.landing-r5 .card .top .tag { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.landing-r5 .card .top .len { flex: none; }
+
+.landing-r5 .arrow { position: absolute; top: 50%; z-index: 3; width: 36px; height: 36px; margin-top: -18px; border-radius: 6px; border: 1px solid var(--rule-strong); background: var(--surface); color: var(--ink); font-size: 17px; line-height: 1; cursor: pointer; display: grid; place-items: center; transition: border-color .15s ease, transform .16s var(--ease-out); }
+.landing-r5 .arrow:active { transform: scale(.95); }
+@media (hover: hover) and (pointer: fine) { .landing-r5 .arrow:hover { border-color: var(--ink); } }
+.landing-r5 .arrow.prev { left: clamp(12px, 2vw, 32px); }
+.landing-r5 .arrow.next { right: clamp(12px, 2vw, 32px); }
+.landing-r5 .added-tip { position: absolute; left: 50%; top: calc(50% - var(--ch) / 2 - 38px); z-index: 4; transform: translate(-50%, 4px); opacity: 0; pointer-events: none; font: 600 12.5px/1 var(--sans); color: var(--accent); background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 7px 11px; transition: opacity .2s ease, transform .25s var(--ease-out); }
+.landing-r5 .added-tip.show { opacity: 1; transform: translate(-50%, 0); }
+
 /* ── Hero: the ask ───────────────────────────────────────────────── */
 /* Breathing room between the wall and the headline (Fish, 22 Sep): the title sits clear of every card. */
-.landing-v38 .ask { position: relative; z-index: 3; display: grid; justify-items: center; gap: 14px; margin-top: clamp(48px, 5.4vw, 84px); padding: 0 16px 40px; scroll-margin-top: 24px; }
-/* the arc now reaches lower, so the headline keeps its breathing room (v29) */
-.landing-v38 h1 { text-align: center; text-wrap: balance; font: 600 clamp(44px, 5vw, 72px)/1.02 var(--serif); letter-spacing: -0.02em; }
+.landing-r5 .ask { position: relative; z-index: 3; display: grid; justify-items: center; gap: 14px; margin-top: clamp(48px, 5.4vw, 84px); padding: 0 16px 40px; scroll-margin-top: 24px; } /* the arc now reaches lower, so the headline keeps its breathing room (v29) */
+.landing-r5 h1 { text-align: center; text-wrap: balance; font: 600 clamp(44px, 5vw, 72px)/1.02 var(--serif); letter-spacing: -0.02em; }
 /* The rotating word is the one accent in the headline: it's the variable, so it gets the colour. */
-.landing-v38 h1 .rot { display: inline-block; white-space: nowrap; font-style: normal; color: var(--accent); min-height: 1em; }
-/* upright: the brand book keeps italics out of headlines (v25) */
-.landing-v38 h1 .rot::after { content: ""; display: inline-block; width: .04em; height: .72em; margin-left: .06em; vertical-align: -.02em; background: var(--ink); animation: landing-caret 1s steps(1) infinite; }
-.landing-v38 h1 .rot.typing::after { animation: none; }
+.landing-r5 h1 .rot { display: inline-block; white-space: nowrap; font-style: normal; color: var(--accent); min-height: 1em; } /* upright: the brand book keeps italics out of headlines (v25) */
+.landing-r5 h1 .rot::after { content: ""; display: inline-block; width: .04em; height: .72em; margin-left: .06em; vertical-align: -.02em; background: var(--ink); animation: landing-caret 1s steps(1) infinite; }
+.landing-r5 h1 .rot.typing::after { animation: none; }
 @keyframes landing-caret { 50% { opacity: 0; } }
-.landing-v38 .box { width: 100%; max-width: 680px; box-sizing: border-box; margin-top: 4px; background: var(--surface); border: 1px solid var(--rule-strong); border-radius: 0; padding: 16px; display: grid; gap: 12px; box-shadow: 0 1px 2px rgba(36,36,36,.04), 0 10px 28px rgba(36,36,36,.06); transition: border-color .15s ease, box-shadow .2s ease; }
-/* 16px inside (Fish, v22): nothing hugs the edge */
+.landing-r5 .box { width: 100%; max-width: 680px; box-sizing: border-box; margin-top: 4px; background: var(--surface); border: 1px solid var(--rule-strong); border-radius: 0; padding: 16px; display: grid; gap: 12px; box-shadow: 0 1px 2px rgba(36,36,36,.04), 0 10px 28px rgba(36,36,36,.06); transition: border-color .15s ease, box-shadow .2s ease; } /* 16px inside (Fish, v22): nothing hugs the edge */
 /* No ring on the box (Fish, v28): typing or taking a prompt just presses it in a little. */
 /* Typing shows as a darker, pressed-in box (Fish, v30). The rust focus ring was too loud for
-     an editorial page, and the box itself carries the state. */
-.landing-v38 .box:focus-within { border-color: var(--ink); box-shadow: inset 0 1px 5px rgba(36,36,36,.07), 0 1px 2px rgba(36,36,36,.04); }
-.landing-v38 textarea:focus-visible, .landing-v38 input:focus-visible { outline: none; }
-@media (hover: hover) and (pointer: fine) {
-  .landing-v38 .box:hover { box-shadow: 0 1px 2px rgba(36,36,36,.04), 0 12px 30px rgba(36,36,36,.09); }
-}
-.landing-v38 .box.flash { animation: landing-flash .45s var(--ease-out); }
+   an editorial page, and the box itself carries the state. */
+.landing-r5 .box:focus-within { border-color: var(--ink); box-shadow: inset 0 1px 5px rgba(36,36,36,.07), 0 1px 2px rgba(36,36,36,.04); }
+.landing-r5 textarea:focus-visible, .landing-r5 input:focus-visible { outline: none; }
+@media (hover: hover) and (pointer: fine) { .landing-r5 .box:hover { box-shadow: 0 1px 2px rgba(36,36,36,.04), 0 12px 30px rgba(36,36,36,.09); } }
+.landing-r5 .box.flash { animation: landing-flash .45s var(--ease-out); }
 @keyframes landing-flash {
-    0% { box-shadow: inset 0 2px 8px rgba(36,36,36,.13), 0 1px 2px rgba(36,36,36,.04); border-color: var(--ink); }
-    100% { box-shadow: inset 0 0 0 rgba(36,36,36,0), 0 1px 2px rgba(36,36,36,.04), 0 10px 28px rgba(36,36,36,.06); border-color: var(--rule-strong); }
-  }
-.landing-v38 .source { justify-self: start; display: inline-flex; align-items: center; gap: 6px; font: 500 12.5px/1 var(--sans); color: var(--accent); background: var(--accent-wash); padding: 6px 6px 6px 11px; border-radius: 0; }
-.landing-v38 .source button { border: 0; background: none; cursor: pointer; width: 20px; height: 20px; border-radius: 5px; color: var(--muted); }
-.landing-v38 .source button:hover { background: rgba(36,36,36,.07); color: var(--ink); }
-.landing-v38 .row { display: flex; align-items: flex-start; gap: 10px; }
-.landing-v38 .attach, .landing-v38 .send { flex: 0 0 auto; width: 40px; height: 40px; border-radius: 6px; display: grid; place-items: center; cursor: pointer; transition: background-color .15s ease, border-color .15s ease, transform .16s var(--ease-out); }
-.landing-v38 .attach:active, .landing-v38 .send:not(:disabled):active { transform: scale(.94); }
-.landing-v38 .attach { border: 1px solid var(--rule-strong); background: transparent; font-size: 20px; color: var(--muted); }
-.landing-v38 .send { border: 0; background: var(--accent); color: #fff; font-size: 16px; }
-@media (hover: hover) and (pointer: fine) {
-  .landing-v38 .attach:hover { border-color: var(--ink); color: var(--ink); }
-  .landing-v38 .send:hover:not(:disabled) { background: var(--ink); }
+  0% { box-shadow: inset 0 2px 8px rgba(36,36,36,.13), 0 1px 2px rgba(36,36,36,.04); border-color: var(--ink); }
+  100% { box-shadow: inset 0 0 0 rgba(36,36,36,0), 0 1px 2px rgba(36,36,36,.04), 0 10px 28px rgba(36,36,36,.06); border-color: var(--rule-strong); }
 }
-.landing-v38 .send:disabled { background: var(--fill); color: var(--soft); cursor: not-allowed; }
-.landing-v38 textarea { flex: 1 1 auto; min-width: 0; border: 0; outline: none; resize: none; background: transparent; font: 400 16px/1.5 var(--sans); padding: 8px 0 0; min-height: 32px; max-height: 180px; overflow-y: auto; }
-.landing-v38 textarea::placeholder { color: var(--soft); }
-.landing-v38 .types { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.landing-v38 .type { border: 1px solid var(--rule-strong); background: transparent; border-radius: 6px; padding: 6px 12px; font: 500 13px/1 var(--sans); cursor: pointer; transition: background-color .15s ease, color .15s ease, border-color .15s ease; }
+.landing-r5 .source { justify-self: start; display: inline-flex; align-items: center; gap: 6px; font: 500 12.5px/1 var(--sans); color: var(--accent); background: var(--accent-wash); padding: 6px 6px 6px 11px; border-radius: 0; }
+.landing-r5 .source button { border: 0; background: none; cursor: pointer; width: 20px; height: 20px; border-radius: 6px; color: var(--muted); }
+/* Listen (R5): a voice recipe in the box can be heard from here, the control outside the card. Press only,
+   one sound at a time. Press feedback as every button (scale .97, 160ms). Its hit area runs the chip's full
+   32px height (the drawn button stays 20px), and it keeps 12px clear of ✕, so a tap that misses it can't
+   clear the prompt. */
+.landing-r5 .source .listen { position: relative; width: auto; display: inline-flex; align-items: center; gap: 5px; padding: 0 6px; color: var(--accent); font: 600 12.5px/1 var(--sans); transition: background-color .15s ease, transform .16s var(--ease-out); }
+.landing-r5 .source .listen::before { content: ""; position: absolute; inset: -6px 0; }
+.landing-r5 .source .listen:not([hidden]) + button { margin-left: 6px; }
+.landing-r5 .source .listen svg { width: 9px; height: 9px; flex: none; }
+.landing-r5 .source .listen:active { transform: scale(.97); }
 @media (hover: hover) and (pointer: fine) {
-  .landing-v38 .type:hover { border-color: var(--ink); }
+  .landing-r5 .source button:hover { background: rgba(36,36,36,.07); color: var(--ink); }
+  .landing-r5 .source .listen:hover { color: var(--accent); }
 }
-.landing-v38 .type[aria-checked="true"] { background: var(--ink); border-color: var(--ink); color: #fff; }
-.landing-v38 .type.pulse { animation: landing-pulse .4s var(--ease-out); }
+.landing-r5 .row { display: flex; align-items: flex-start; gap: 10px; }
+.landing-r5 .attach, .landing-r5 .send { flex: 0 0 auto; width: 40px; height: 40px; border-radius: 6px; display: grid; place-items: center; cursor: pointer; transition: background-color .15s ease, border-color .15s ease, transform .16s var(--ease-out); }
+.landing-r5 .attach:active, .landing-r5 .send:not(:disabled):active { transform: scale(.94); }
+.landing-r5 .attach { border: 1px solid var(--rule-strong); background: transparent; font-size: 20px; color: var(--muted); }
+.landing-r5 .send { border: 0; background: var(--accent); color: #fff; font-size: 16px; }
+@media (hover: hover) and (pointer: fine) {
+  .landing-r5 .attach:hover { border-color: var(--ink); color: var(--ink); }
+  .landing-r5 .send:hover:not(:disabled) { background: var(--ink); }
+}
+.landing-r5 .send:disabled { background: var(--fill); color: var(--soft); cursor: not-allowed; }
+.landing-r5 textarea { flex: 1 1 auto; min-width: 0; border: 0; outline: none; resize: none; background: transparent; font: 400 16px/1.5 var(--sans); padding: 8px 0 0; min-height: 32px; max-height: 96px; overflow-y: auto; } /* four lines, then a long prompt scrolls inside; the send button stays put (R5). 96 = BOX_LINES in the script. It was 180 (seven lines), which pushed the type pills off a laptop screen after a pick */
+.landing-r5 textarea::placeholder { color: var(--soft); }
+.landing-r5 .types { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.landing-r5 .type { border: 1px solid var(--rule-strong); background: transparent; border-radius: 6px; padding: 6px 12px; font: 500 13px/1 var(--sans); cursor: pointer; transition: background-color .15s ease, color .15s ease, border-color .15s ease; }
+@media (hover: hover) and (pointer: fine) { .landing-r5 .type:hover { border-color: var(--ink); } }
+.landing-r5 .type[aria-checked="true"] { background: var(--ink); border-color: var(--ink); color: #fff; }
+.landing-r5 .type.pulse { animation: landing-pulse .4s var(--ease-out); }
 @keyframes landing-pulse { 40% { transform: scale(1.06); } }
+
 /* ── Placeholder photos: flat colour, no film filter, no grain ───── */
-.landing-v38 .poster { inset: 0; background: #C9CDD2; }
-.landing-v38 .photo { inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; transform: scale(1.02); transition: transform 5s linear; }
+.landing-r5 .poster { inset: 0; background: #C9CDD2; }
+.landing-r5 .photo { inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; transform: scale(1.02); transition: transform 5s linear; }
 /* Clip sits over its still and fades in once it is actually playing. */
-.landing-v38 .clip { inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .25s ease; pointer-events: none; }
-.landing-v38 .playing .clip { opacity: 1; }
+.landing-r5 .clip { inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .25s ease; pointer-events: none; }
+.landing-r5 .playing .clip { opacity: 1; }
 /* Voice has no picture: a charcoal card with a still waveform (no fake playback). */
-.landing-v38 .poster.voice { background: var(--ink); }
-.landing-v38 .wave { left: 14%; right: 14%; top: 34%; height: 30%; display: flex; align-items: center; justify-content: space-between; }
-.landing-v38 .wave b { display: block; width: 3px; border-radius: 2px; background: rgba(255,255,255,.85); transform-origin: center; }
-@keyframes landing-bounce { 0%, 100% { transform: scaleY(1); } 50% { transform: scaleY(.45); } }
-/* ── Models line ─────────────────────────────────────────────────── */
-/* Model makers as a grey logo strip (Fish, 22 Sep). "Runs on" stays so it never reads as "trusted by". */
-.landing-v38 .models { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 14px 40px; padding-block: 22px; }
-.landing-v38 .models-lead { font-size: 14px; color: var(--muted); }
-.landing-v38 .logos { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 14px 40px; list-style: none; margin: 0; padding: 0; color: #7C8187; }
-.landing-v38 .logo { display: inline-flex; align-items: center; gap: 7px; }
-.landing-v38 .logo svg { display: block; height: 22px; width: auto; }
-/* ── Dark bands (v40): the page alternates light and dark sections ──
-     A dark band is a token swap: it redefines the page's neutrals, so what's inside re-themes.
-     Rust stays the button colour; rust TEXT uses --accent-hi. Hard edges, no gradients. */
-.landing-v38 .band-dark {
+.landing-r5 .poster.voice { background: var(--ink); }
+.landing-r5 .wave { left: 14%; right: 14%; top: 34%; height: 30%; display: flex; align-items: center; justify-content: space-between; }
+.landing-r5 .wave b { display: block; width: 3px; border-radius: 2px; background: rgba(255,255,255,.85); transform-origin: center; }
+
+/* ── Dark bands (v40, Ali: "alternate between dark and white backgrounds") ──
+   A dark band is a token swap: the section redefines the page's neutrals, so what's inside
+   re-themes itself. Rust stays the button colour; rust TEXT uses --accent-hi. Hard edges,
+   no gradients between bands. */
+.landing-r5 .band-dark {
   --bg: var(--ink-deep); --ink: #F7F8F9; --muted: rgba(247, 248, 249, .68);
-  --rule: rgba(247, 248, 249, .14); --rule-strong: rgba(247, 248, 249, .4); /* control outlines hold 3.6:1 */
+  --rule: rgba(247, 248, 249, .14); --rule-strong: rgba(247, 248, 249, .4); /* .4: control outlines hold 3.6:1 */
   --surface: #242424; --fill: #2A2A2A;
   background: var(--bg); color: var(--ink);
 }
-.landing-v38 .band-dark h2 .hi { color: var(--accent-hi); }
-.landing-v38 .band-dark :focus-visible, .landing-v38 .band-dark .g-tile:focus-visible { outline-color: var(--accent-hi); }
-.landing-v38 .band-dark :is(.tag, .len) { color: #242424; }  /* they sit on a white chip */
-.landing-v38 .band-dark .poster.voice { background: #2B2B2B; }
-.landing-v38 .band-dark .g-tile { background: #2A2A2A; }
-.landing-v38 .band-dark .pill.ghost { color: var(--ink); border-color: var(--rule-strong); }
+.landing-r5 .band-dark .eyebrow { color: var(--accent-hi); }           /* rust text on dark: #973126 is only 2.3:1 here */
+.landing-r5 .band-dark :focus-visible { outline-color: var(--accent-hi); }
+.landing-r5 .band-dark :is(.tag, .len) { color: #242424; }            /* they sit on a white chip */
 @media (hover: hover) and (pointer: fine) {
-  .landing-v38 .band-dark .pill:hover, .landing-v38 .band-dark .made-more .pill.ghost:hover { background: #F7F8F9; border-color: #F7F8F9; color: #242424; }
+  .landing-r5 .band-dark .pill:hover { background: #F7F8F9; border-color: #F7F8F9; color: #242424; }
 }
-.landing-v38 h2 .hi { color: var(--accent); } /* one rust word in a headline, upright (Fish, v34) */
-
-/* ── Video band (v40): what you can make, with real examples ──
-     Replaces the collage steps. One large tile and seven more; clips play muted only while their
-     tile is on screen, one button pauses the band, and a tile opens its recipe. */
-.landing-v38 .reel-head { display: flex; align-items: end; justify-content: space-between; gap: 16px 24px; }
-.landing-v38 .reel-head h2 { max-width: 16em; }
-.landing-v38 .reel-toggle { flex: none; width: 36px; height: 36px; padding: 0; border: 1px solid var(--rule-strong); border-radius: 6px; background: transparent; color: var(--ink); display: grid; place-items: center; cursor: pointer; transition: border-color .15s ease, transform .16s var(--ease-out); }
-.landing-v38 .reel-toggle[hidden] { display: none; }
-.landing-v38 .reel-toggle:active { transform: scale(.94); }
-.landing-v38 .reel-toggle svg { width: 13px; height: 13px; }
-@media (hover: hover) and (pointer: fine) { .landing-v38 .reel-toggle:hover { border-color: var(--ink); } }
-.landing-v38 .reel-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-rows: clamp(150px, 16vw, 230px); gap: 8px; margin-top: clamp(24px, 3vw, 36px); }
-.landing-v38 .rt { position: relative; overflow: hidden; padding: 0; border: 0; border-radius: 0; background: #2A2A2A; color: #fff; font: inherit; text-align: left; cursor: pointer; }
-.landing-v38 .rt > * { position: absolute; }
-.landing-v38 .rt.lg { grid-column: span 2; grid-row: span 2; }
-.landing-v38 .rt.tall { grid-row: span 2; }
-.landing-v38 .rt .tag { top: 10px; left: 10px; }
-.landing-v38 .rt-shade { inset: 0; background: linear-gradient(to bottom, rgba(20,20,20,0) 45%, rgba(20,20,20,.66) 100%); }
-.landing-v38 .rt-cap { left: 12px; right: 12px; bottom: 12px; display: grid; gap: 3px; }
-.landing-v38 .rt-cap b { font: 600 14px/1.25 var(--sans); }
-.landing-v38 .rt-cap span { font: 400 12.5px/1.3 var(--sans); color: rgba(255,255,255,.85); }
-.landing-v38 .rt-cap i { margin-top: 4px; font: 600 12.5px/1.2 var(--sans); font-style: normal; color: #fff; }
-.landing-v38 .rt :is(.rt-shade, .rt-cap) { opacity: 0; transition: opacity .2s ease; }
-.landing-v38 .rt:focus-visible { outline: 2px solid var(--accent-hi); outline-offset: -2px; }
-.landing-v38 .rt:focus-visible :is(.rt-shade, .rt-cap) { opacity: 1; }
-@media (hover: hover) and (pointer: fine) { .landing-v38 .rt:hover :is(.rt-shade, .rt-cap) { opacity: 1; } }
 /* Press feedback on media (v41): the tile gives the moment you press it, not when you let go. */
-.landing-v38 :is(.rt, .g-tile) { transition: transform .12s var(--ease-out); }
-.landing-v38 :is(.rt, .g-tile):active { transform: scale(.985); }
-/* ── Use cases, variation B: scroll-driven showcase (Fish, v24) ───
-     One media card pinned for a screen of scroll per use case. Layout and motion follow
-     Fish's "Scroll-Driven Feature Showcase" brief; the brand wins where they clash:
-     square card (v23), Fraunces + Inter, no arrow on the CTA, video only once the section
-     is on screen (never on load) and always pausable. Vertical outputs play uncropped in a
-     frame over a blur of their own colours; wide ones fill the card. */
-/* About 60vh of scroll per use case, not a full screen (v40). */
-.landing-v38 .fs { position: relative; height: calc(100vh + var(--fs-n, 5) * 60vh); height: calc(100svh + var(--fs-n, 5) * 60svh); }
-.landing-v38 .fs[hidden] { display: none; }
-.landing-v38 .fs-stage { position: sticky; top: 0; height: 100vh; height: 100svh; display: grid; place-items: center; overflow: hidden; }
-.landing-v38 .fs-inner { --fs-w: min(75vw, 1100px, calc((100vh - 190px) * 2)); width: var(--fs-w); display: grid; gap: 24px; }
-@supports (height: 100svh) {
-  .landing-v38 .fs-inner { --fs-w: min(75vw, 1100px, calc((100svh - 190px) * 2)); }
+.landing-r5 .g-tile { transition: transform .12s var(--ease-out); }
+.landing-r5 .g-tile:active { transform: scale(.985); }
+
+/* ── Studios (R4): each studio as numbered cards, after flora.ai ─────────────────
+   R3 (Fish, 30 Sep: "like flora.ai") gave Video three numbered cards, Flora's Ideate / Iterate / Scale
+   row in A47's clothes. R4 (Fish) gives Image and Audio the same cards, so the three read as a set.
+   Each section: the eyebrow, a heading that names the job, one quiet models line and Start free on the
+   right; then one card per thing you control: a big Fraunces number + verb, the point's real example in
+   the middle, and the point with its line at the bottom. Square corners and hairlines (v23/v25), a faint
+   dot grid. Video (dark, 3 cards) · Image (light, 3) · Audio (dark, 2). */
+.landing-r5 .vc-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 20px 32px; }
+.landing-r5 .vc-head .sec-head { max-width: 760px; } /* wide enough that each heading and its models line stay on one line at 1440 */
+.landing-r5 .vc-head .sec-head p.vc-sub { font-size: 15px; max-width: none; }
+.landing-r5 .st-start { flex: none; }
+.landing-r5 .vc-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: clamp(24px, 3vw, 40px); }
+.landing-r5 .vc-grid.is-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* Card tokens: the light set here, the dark set under .band-dark. --vc-rgb is the card's ink as r, g, b,
+   so every line and dimmed label is that ink at an alpha and flips with the band. Light: the card is a
+   step darker than the page; dark: a step lighter. */
+.landing-r5 .vc-card {
+  --vc-rgb: 36, 36, 36; --vc-bg: #F1F2F4;
+  position: relative; display: grid; grid-template-rows: auto 1fr auto; min-width: 0;
+  padding: clamp(20px, 2vw, 28px); box-sizing: border-box; overflow: hidden;
+  border: 1px solid var(--rule); background-color: var(--vc-bg);
+  background-image: radial-gradient(rgba(var(--vc-rgb), .075) 1px, transparent 1.3px); background-size: 18px 18px; background-position: 9px 9px;
+  transition: border-color .2s ease;
 }
-.landing-v38 .fs-head { display: grid; gap: 12px; }
-.landing-v38 .fs-card { position: relative; aspect-ratio: 2 / 1; overflow: hidden; border-radius: 0; background: var(--ink); box-shadow: 0 30px 80px -20px rgba(36,36,36,.28); }
-.landing-v38 .fs-media, .landing-v38 .fs-layer, .landing-v38 .fs-scrim { position: absolute; inset: 0; }
-.landing-v38 .fs-layer { opacity: 0; filter: blur(8px); transition: opacity .65s cubic-bezier(0.4, 0, 0.2, 1), filter .65s cubic-bezier(0.4, 0, 0.2, 1); }
-.landing-v38 .fs-layer.on { opacity: 1; filter: blur(0); }
-.landing-v38 .fs-layer > img, .landing-v38 .fs-layer > video, .landing-v38 .fs-frame > img, .landing-v38 .fs-frame > video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
-.landing-v38 .fs-amb { transform: scale(1.15); filter: blur(36px) saturate(1.15) brightness(.78); }
-.landing-v38 .fs-frame { position: absolute; top: 32px; right: 48px; height: calc(100% - 64px); aspect-ratio: 9 / 16; overflow: hidden; border-radius: 0; background: rgba(255,255,255,.06); box-shadow: 0 0 0 1px rgba(255,255,255,.14), 0 18px 40px -12px rgba(0,0,0,.45); }
-.landing-v38 .fs-frame > :not(img):not(video) { position: absolute; }
-.landing-v38 .fs-cap { position: absolute; z-index: 1; left: 8px; bottom: 8px; max-width: calc(100% - 16px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 11.5px/1 var(--sans); color: #fff; padding: 6px 8px; background: rgba(20,20,20,.32); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
-.landing-v38 .fs-layer:not(.is-frame) > .fs-cap { left: auto; right: 64px; bottom: 16px; }
-.landing-v38 .fs-scrim { pointer-events: none; background: linear-gradient(90deg, rgba(20,20,20,.55) 0%, rgba(20,20,20,0) 45%); }
-.landing-v38 .fs-list { position: absolute; z-index: 2; left: 32px; top: clamp(24px, calc((100% - 420px) / 2), 64px); margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
-/* Frosted glass: it takes its tint from the footage underneath. */
-.landing-v38 .fs-item { position: relative; width: var(--pw, auto); overflow: hidden; border-radius: 6px; color: #fff; background: rgba(255,255,255,.12); -webkit-backdrop-filter: blur(16px) saturate(140%); backdrop-filter: blur(16px) saturate(140%); box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); transition: width .5s var(--ease-out), border-radius .5s var(--ease-out), background-color .5s var(--ease-out); }
-.landing-v38 .fs-item.on { width: min(360px, calc(var(--fs-w) - 64px)); border-radius: 0; background: rgba(255,255,255,.16); }
-.landing-v38 .fs-pill { display: block; width: 100%; border: 0; background: none; color: inherit; text-align: left; white-space: nowrap; cursor: pointer; padding: 10px 18px; font: 600 16px/1.25 var(--serif); letter-spacing: -0.01em; transition: padding .5s var(--ease-out), font-size .5s var(--ease-out); }
-.landing-v38 .fs-item.on .fs-pill { padding: 20px 20px 0; font-size: 20px; cursor: default; }
-.landing-v38 .fs-pill:focus-visible { outline: 2px solid #fff; outline-offset: -4px; }
-.landing-v38 .fs-body { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .45s var(--ease-out) .1s; }
-.landing-v38 .fs-item.on .fs-body { grid-template-rows: 1fr; transition-delay: 0s; }
-.landing-v38 .fs-body-in { min-height: 0; overflow: hidden; }
-.landing-v38 .fs-body-in > * { opacity: 0; transform: translateY(8px); transition: opacity .15s ease, transform .15s ease; }
-.landing-v38 .fs-item.on .fs-body-in > * { opacity: 1; transform: none; transition: opacity .35s ease .15s, transform .45s var(--ease-out) .15s; }
-.landing-v38 .fs-item.on .fs-body-in > :nth-child(2) { transition-delay: .21s; }
-.landing-v38 .fs-body-in p { margin: 0; padding: 8px 20px 0; font: 400 15px/1.5 var(--sans); color: rgba(255,255,255,.72); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.landing-v38 .pill.fs-cta { margin: 16px 20px 20px; height: 36px; padding: 0 18px; background: var(--surface); border-color: var(--surface); color: var(--ink); font-weight: 600; font-size: 14px; }
-.landing-v38 .fs-prog { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; opacity: 0; transition: opacity .2s ease; }
-.landing-v38 .fs-item.on .fs-prog { opacity: 1; }
-.landing-v38 .fs-prog i { display: block; height: 100%; background: rgba(255,255,255,.6); transform-origin: left; transform: scaleX(0); }
-.landing-v38 .fs-count { display: none; position: absolute; z-index: 2; left: 16px; top: 16px; margin: 0; font: 600 12px/1 var(--sans); color: #fff; font-variant-numeric: tabular-nums; padding: 7px 10px; border-radius: 0; background: rgba(255,255,255,.14); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
-.landing-v38 .fs-toggle { position: absolute; z-index: 3; right: 16px; bottom: 16px; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 6px; display: grid; place-items: center; color: #fff; cursor: pointer; background: rgba(255,255,255,.14); -webkit-backdrop-filter: blur(16px) saturate(140%); backdrop-filter: blur(16px) saturate(140%); box-shadow: inset 0 0 0 1px rgba(255,255,255,.1); transition: transform .16s var(--ease-out); }
-.landing-v38 .fs-toggle:active { transform: scale(.94); }
-.landing-v38 .fs-toggle[hidden] { display: none; }
-.landing-v38 .fs-sound { right: 60px; }
-.landing-v38 .fs-toggle svg { width: 13px; height: 13px; }
+.landing-r5 .band-dark .vc-card { --vc-rgb: 247, 248, 249; --vc-bg: #202020; }
+@media (hover: hover) and (pointer: fine) { .landing-r5 .vc-card:hover { border-color: rgba(var(--vc-rgb), .3); } }
+/* Side by side, the cards share their rows, so the demos and the bottom lines align. */
+@media (min-width: 960px) { @supports (grid-template-rows: subgrid) {
+  .landing-r5 .vc-grid { grid-template-rows: auto 1fr auto; }
+  .landing-r5 .vc-card { grid-row: span 3; grid-template-rows: subgrid; row-gap: 0; }
+} }
+.landing-r5 .vc-title { display: flex; align-items: baseline; gap: .22em; font: 500 clamp(36px, 3.5vw, 52px)/1 var(--serif); letter-spacing: -.025em; }
+.landing-r5 .vc-num { color: rgba(var(--vc-rgb), .3); font-variant-numeric: tabular-nums; }
+.landing-r5 .vc-demo { position: relative; display: grid; place-items: center; min-height: 260px; margin: 16px 0; --st-h: 300px; }
+.landing-r5 .vc-demo > .st-panel { width: 100%; min-width: 0; align-self: start; container-type: inline-size; } /* R5: top-aligned, so the frames (one height per row, see .st-frame) line up across the cards whatever each caption's height; the frame's height reads this width */
+.landing-r5 .vc-foot { display: grid; gap: 8px; align-content: start; }
+.landing-r5 .vc-point { font: 600 clamp(18px, 1.6vw, 21px)/1.25 var(--sans); letter-spacing: -.005em; }
+.landing-r5 .vc-foot p:not(.vc-point) { font-size: 15px; line-height: 1.5; color: var(--muted); max-width: 40ch; }
+/* One pause button per section with clips (WCAG 2.2.2). Hidden until there are clips. */
+.landing-r5 .vc-toggle { display: grid; place-items: center; width: 36px; height: 36px; margin: 16px 0 0 auto; padding: 0; border: 1px solid var(--rule-strong); border-radius: 6px; background: transparent; color: var(--ink); cursor: pointer; transition: border-color .15s ease, transform .16s var(--ease-out); }
+.landing-r5 .vc-toggle:active { transform: scale(.94); }
+.landing-r5 .vc-toggle svg { width: 13px; height: 13px; }
+@media (hover: hover) and (pointer: fine) { .landing-r5 .vc-toggle:hover { border-color: var(--ink); } }
+
+/* Audio: the demos are the real voices and scenes, across the card. */
+.landing-r5 .vc-demo.vc-sound { place-items: stretch; align-content: start; }
+.landing-r5 .vc-sound .au-row { padding: 14px 0; }
+.landing-r5 .vc-sound .st-cap { min-height: 0; margin-top: 14px; }
+.landing-r5 .vc-sound .st-prompt { -webkit-line-clamp: 4; } /* the voices' shared script, shown whole */
+/* Audio (Fish's Figma frame 64:673): the makers in one quiet row under the lede; Voiceover is a portrait per
+   voice; Sound is two MusicCards (components/ui/music-card, after 21st.dev's card-6) with the rust button.
+   Both demos close on a hairline, so the two cards end on the same line above their points. */
+.landing-r5 .au-makers { display: grid; justify-items: start; gap: 10px; margin-top: 14px; }
+.landing-r5 .vc-head .sec-head p.au-made { font-size: 14px; }
+.landing-r5 .au-logos { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 32px; color: var(--ink); }
+.landing-r5 .au-logo { display: inline-flex; align-items: center; gap: 7px; height: 30px; font: 600 21px/1 var(--sans); letter-spacing: -.02em; white-space: nowrap; }
+.landing-r5 .au-logo img { display: block; width: auto; height: 25px; }
+.landing-r5 .au-logo img[alt="ILMU"] { height: 29px; }
+.landing-r5 .au-ver { padding: 3px 5px 2px; border-radius: 4px; background: var(--ink); color: var(--bg); font-size: 16px; letter-spacing: 0; }
+@media (max-width: 600px) {
+  .landing-r5 .au-logos { gap: 10px 24px; }
+  .landing-r5 .au-logo { height: 24px; font-size: 17px; }
+  .landing-r5 .au-logo img { height: 20px; }
+  .landing-r5 .au-logo img[alt="ILMU"] { height: 23px; }
+  .landing-r5 .au-ver { font-size: 13px; }
+}
+.landing-r5 .vc-sound { container-type: inline-size; }
+.landing-r5 :is(.vo-list, .sn-list) { list-style: none; margin: 0; padding: 4px 0 28px; border-bottom: 1px solid var(--rule); }
+.landing-r5 .vo-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.landing-r5 .vo { display: grid; grid-template-rows: auto 1fr auto; justify-items: center; gap: 12px; min-width: 0; text-align: center; } /* a description that wraps further keeps the buttons in one line */
+/* The portrait is a second way to play; the button stays the control. Playing rings it in the card's ink. */
+.landing-r5 .vo-face { display: block; width: min(100%, 152px); aspect-ratio: 1; border-radius: 50%; object-fit: cover; background: var(--fill); cursor: pointer;
+                       outline: 2px solid transparent; outline-offset: 4px; transition: outline-color .2s ease; }
+.landing-r5 .vo.is-playing .vo-face { outline-color: var(--ink); }
+.landing-r5 .vo-name { display: grid; gap: 3px; align-self: start; }
+.landing-r5 .vo-name b { font: 600 15.5px/1.3 var(--sans); }
+.landing-r5 .vo-name span { font-size: 13.5px; line-height: 1.35; color: var(--muted); }
+.landing-r5 .vo .au-play { grid-area: auto; margin-top: 4px; }
+.landing-r5 .vo.is-playing .au-play { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+.landing-r5 .sn-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.landing-r5 .sn-list [data-music-card] { background: var(--fill); }
+.landing-r5 .sn-list [data-music-card-play] { background: var(--accent); color: #fff; }
+/* A narrow card (phones, small tablets) stacks the scenes as wide cards; three portraits still fit a row. */
+@container (max-width: 400px) {
+  .landing-r5 .sn-list { grid-template-columns: none; }
+  .landing-r5 .sn-list [data-music-card] { aspect-ratio: 16 / 9; }
+  .landing-r5 .vo-list { gap: 10px; }
+}
+
+/* The frame: 1–3 panes (single), two labelled panes (pair) or 2×2 (grid). Fill the frame (Fish, 2 Oct): the
+   media take the frame's full height in every card, so no card holds an empty band above or below them and
+   the captions line up across a row. The frame is 90% of the card's inner width tall, at most --st-h (so
+   300px at 1440 and 1280, as before), which keeps every pane the same shape at every width and gives each
+   row one height, phones included. Pairs split the width equally and crop to fill around each pane's
+   focal point (--focus: an object-position from studio-media.json "focus"); the 2×2 grid keeps its 9:16
+   shapes, two rows filling the height, centred; V1 is below. */
+.landing-r5 .st-frame { height: var(--st-h); height: min(var(--st-h), 90cqw); container-type: size; display: flex; justify-content: center; align-items: center; gap: 8px; }
+.landing-r5 .st-frame.is-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
+.landing-r5 .st-frame.is-grid.is-fit { grid-template-columns: repeat(2, max-content); grid-template-rows: none; place-content: center; }
+.landing-r5 .st-pane { position: relative; overflow: hidden; border-radius: 0; background: var(--fill); }
+.landing-r5 .st-frame:not(.is-fit) .st-pane, .landing-r5 .st-frame.is-pair .st-pane { flex: 1 1 0; align-self: stretch; min-width: 0; }
+/* Singles and the grid: each pane at its own shape, as tall as the frame allows. */
+.landing-r5 .st-frame.is-fit:not(.is-pair):not(.is-stack) .st-pane {
+  flex: none; aspect-ratio: var(--r); height: 100%;
+  height: min(calc((100cqh - var(--gv)) / var(--rows)), calc((100cqw - var(--gh)) / var(--rsum)));
+}
+@supports not (height: 1cqh) { .landing-r5 .st-frame.is-fit:not(.is-pair):not(.is-stack) .st-pane { height: 100%; } }
+/* V1 (R5): the tall clip at the frame's full height and its own shape; the two wide ones share the rest of the
+   width, each half the height less the gap, cropped to fill around their focal points. */
+.landing-r5 .st-frame.is-stack { display: grid; grid-template-columns: max-content minmax(0, 1fr); grid-template-rows: repeat(2, minmax(0, 1fr)); align-items: stretch; gap: 8px; }
+.landing-r5 .st-frame.is-stack .st-pane:first-child { grid-row: span 2; width: calc(var(--st-h) * var(--r1)); width: calc(100cqh * var(--r1)); }
+.landing-r5 .st-pane > * { position: absolute; }
+.landing-r5 .st-pane > img, .landing-r5 .st-pane > video { inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: var(--focus, 50% 50%); display: block; }
+/* V2 and V3 show a later frame at rest (the change they demo), so when the clip starts the 250ms fade joins two
+   different pictures. A 2px blur that clears with the fade bridges them into one move (R5). The wall and gallery
+   posters are their clip's own first frame, so they don't need it. Clips never play under reduced motion. */
+.landing-r5 .st-pane > .clip { filter: blur(2px); transition: opacity .25s ease, filter .25s ease; }
+.landing-r5 .st-pane.playing > .clip { filter: none; }
+.landing-r5 .st-pane .tag { top: 8px; left: 8px; max-width: calc(100% - 16px); box-sizing: border-box; overflow: hidden; text-overflow: ellipsis; } /* long tags end in "…" (§4), not a hard cut, in a narrow pane */
+/* Caption: the prompt, then the credit. Its height is kept, so the cards' bottom lines align. */
+.landing-r5 .st-cap { display: grid; align-content: start; justify-items: start; gap: 4px; min-height: 64px; margin-top: 12px; }
+.landing-r5 .st-prompt { font-size: 14px; line-height: 1.5; color: var(--ink); max-width: 64ch; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.landing-r5 .st-credit { font-size: 13px; line-height: 1.4; color: var(--muted); }
+/* Audio rows: a square play button, the name, a still waveform from the file's real peaks and the
+   length. The played part is a second copy of the waveform, uncovered by clip-path as it plays.
+   One sound at a time, never on its own, nothing bounces. */
+.landing-r5 .au-list { list-style: none; margin: 0; padding: 0; border-bottom: 1px solid var(--rule); }
+.landing-r5 .au-row { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; grid-template-areas: "btn name dur" "btn wave wave" ". text text"; column-gap: 16px; row-gap: 8px; align-items: center; padding: 16px 0; border-top: 1px solid var(--rule); }
+.landing-r5 .au-play { grid-area: btn; width: 40px; height: 40px; padding: 0; border: 1px solid var(--rule-strong); border-radius: 6px; background: transparent; color: var(--ink); display: grid; place-items: center; cursor: pointer; transition: background-color .15s ease, border-color .15s ease, color .15s ease, transform .16s var(--ease-out); }
+.landing-r5 .au-play:active { transform: scale(.97); }
+.landing-r5 .au-play svg { width: 13px; height: 13px; }
+.landing-r5 .au-row.is-playing .au-play { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+@media (hover: hover) and (pointer: fine) { .landing-r5 .au-play:hover { border-color: var(--ink); } }
+.landing-r5 .au-name { grid-area: name; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; }
+.landing-r5 .au-name b { font: 600 15.5px/1.35 var(--sans); }
+.landing-r5 .au-name span { font-size: 13.5px; color: var(--muted); }
+.landing-r5 .au-dur { grid-area: dur; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.landing-r5 .au-wave { grid-area: wave; position: relative; height: 28px; }
+.landing-r5 .au-wave svg { position: absolute; inset: 0; width: 100%; height: 100%; fill: currentColor; }
+.landing-r5 .au-base { color: var(--rule-strong); }
+.landing-r5 .au-done { color: var(--ink); clip-path: inset(0 100% 0 0); }
+/* The scene prompts are openings of longer prompts: three lines at most (two on phones), so the
+   two Audio panels stay close in height and the stage doesn't hold a gap under the voices. */
+.landing-r5 .au-text { grid-area: text; font-size: 14px; line-height: 1.5; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+@media (max-width: 959px) {
+  /* Phones and small tablets: each section's cards become a swipeable row, one and a bit on screen. */
+  .landing-r5 .vc-grid, .landing-r5 .vc-grid.is-two { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: min(84%, 380px); overflow-x: auto; scroll-snap-type: x mandatory;
+             margin-inline: calc(-1 * clamp(16px, 3.6vw, 48px)); padding-inline: clamp(16px, 3.6vw, 48px); scroll-padding-inline: clamp(16px, 3.6vw, 48px); scrollbar-width: none; }
+  .landing-r5 .vc-grid::-webkit-scrollbar { display: none; }
+  .landing-r5 .vc-card { scroll-snap-align: start; }
+  .landing-r5 .au-text { -webkit-line-clamp: 2; }
+  /* R5: the card reads top-down: title, media, caption, point, with no band between the title and the media; a
+     card whose caption is shorter keeps its spare height at its foot. The frame's height follows the card's
+     width as on desktop (.st-frame), so every card in the row shares it and the media fill it. */
+  .landing-r5 .vc-card { grid-template-rows: auto auto 1fr; }
+}
+
+/* ── Use cases: the scroll-driven showcase (Fish, v24; the default since v39) ───
+   One media card pinned for a screen of scroll per use case. Layout and motion follow
+   Fish's "Scroll-Driven Feature Showcase" brief; the brand wins where they clash:
+   square card (v23), Fraunces + Inter, no arrow on the CTA, video only once the section
+   is on screen (never on load) and always pausable. Vertical outputs play uncropped in a
+   frame over a blur of their own colours; wide ones fill the card. */
+/* v40: about 60vh of scroll per use case, not a full screen (critique U3; Ali: less empty). */
+.landing-r5 .fs { position: relative; height: calc(100vh + var(--fs-n, 5) * 60vh); height: calc(100svh + var(--fs-n, 5) * 60svh); }
+.landing-r5 .fs-stage { position: sticky; top: 0; height: 100vh; height: 100svh; display: grid; place-items: center; overflow: hidden; }
+.landing-r5 .fs-inner { --fs-w: min(75vw, 1100px, calc((100vh - 190px) * 2)); width: var(--fs-w); display: grid; gap: 24px; }
+@supports (height: 100svh) { .landing-r5 .fs-inner { --fs-w: min(75vw, 1100px, calc((100svh - 190px) * 2)); } }
+.landing-r5 .fs-head { display: grid; gap: 12px; }
+.landing-r5 .fs-lede { color: var(--muted); max-width: 62ch; font-size: 16.5px; }
+.landing-r5 .fs-layer:not(.on) { pointer-events: none; }
+.landing-r5 .fs-card { position: relative; aspect-ratio: 2 / 1; overflow: hidden; border-radius: 0; background: var(--ink); box-shadow: 0 30px 80px -20px rgba(36,36,36,.28); }
+.landing-r5 .fs-media, .landing-r5 .fs-layer, .landing-r5 .fs-scrim { position: absolute; inset: 0; }
+.landing-r5 .fs-layer { opacity: 0; filter: blur(8px); transition: opacity .65s cubic-bezier(0.4, 0, 0.2, 1), filter .65s cubic-bezier(0.4, 0, 0.2, 1); }
+.landing-r5 .fs-layer.on { opacity: 1; filter: blur(0); }
+.landing-r5 .fs-layer > img, .landing-r5 .fs-layer > video, .landing-r5 .fs-frame > img, .landing-r5 .fs-frame > video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.landing-r5 .fs-amb { transform: scale(1.15); filter: blur(36px) saturate(1.15) brightness(.78); }
+/* The frame takes its output's shape from --ar (set per layer). R5: a custom property, not an inline aspect-ratio,
+   so the phone rule below can still fill the 4:5 card with it; inline, a 9:16 frame grew taller than the card
+   and lost its bottom third, cropped from the top. */
+.landing-r5 .fs-frame { position: absolute; top: 32px; right: 48px; height: calc(100% - 64px); aspect-ratio: var(--ar, 9 / 16); overflow: hidden; border-radius: 0; background: rgba(255,255,255,.06); box-shadow: 0 0 0 1px rgba(255,255,255,.14), 0 18px 40px -12px rgba(0,0,0,.45); }
+.landing-r5 .fs-frame > :not(img):not(video) { position: absolute; }
+.landing-r5 .fs-cap { position: absolute; z-index: 1; left: 8px; bottom: 8px; max-width: calc(100% - 16px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 11.5px/1 var(--sans); color: #fff; padding: 6px 8px; background: rgba(20,20,20,.32); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
+.landing-r5 .fs-layer:not(.is-frame) > .fs-cap { left: auto; right: 64px; bottom: 16px; }
+/* R5: two framed use cases now carry the speaker and pause pair, which sit on the frame's bottom corner, so a
+   frame's credit moves to its top and may wrap ("Made on Seedance 2.5 + Ethan (Qwen voice)" is long). */
+.landing-r5 .fs-frame > .fs-cap { top: 8px; bottom: auto; white-space: normal; line-height: 1.3; }
+.landing-r5 .fs-scrim { pointer-events: none; background: linear-gradient(90deg, rgba(20,20,20,.55) 0%, rgba(20,20,20,0) 45%); }
+.landing-r5 .fs-list { position: absolute; z-index: 2; left: 32px; top: clamp(24px, calc((100% - 420px) / 2), 64px); margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
+/* Glass: it takes its tint from the footage underneath. R5: smoked, not white. The team's footage is brighter
+   than R4's (the café window, the bathroom), and white text on white-tinted glass fell to 1.8–4.4:1 there:
+   the pills, the open card, the phone counter and the pause button. Smoked glass holds 4.6:1 or better on
+   every use case at 1440, 1280 and 390 (the worst 10% of pixels behind the text), with the same blur, the
+   same saturation and the same hairline. The frame credits were already this colour. */
+.landing-r5 .fs-item { position: relative; width: var(--pw, auto); overflow: hidden; border-radius: 6px; color: #fff; background: rgba(20,20,20,.30); -webkit-backdrop-filter: blur(16px) saturate(140%); backdrop-filter: blur(16px) saturate(140%); box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); transition: width .5s var(--ease-out), border-radius .5s var(--ease-out), background-color .5s var(--ease-out); }
+.landing-r5 .fs-item.on { width: min(360px, calc(var(--fs-w) - 64px)); border-radius: 0; background: rgba(20,20,20,.40); }
+.landing-r5 .fs-pill { display: block; width: 100%; border: 0; background: none; color: inherit; text-align: left; white-space: nowrap; cursor: pointer; padding: 10px 18px; font: 600 16px/1.25 var(--serif); letter-spacing: -0.01em; transition: padding .5s var(--ease-out), font-size .5s var(--ease-out); }
+.landing-r5 .fs-item.on .fs-pill { padding: 20px 20px 0; font-size: 20px; cursor: default; }
+.landing-r5 .fs-pill:focus-visible { outline: 2px solid #fff; outline-offset: -4px; }
+.landing-r5 .fs-body { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .45s var(--ease-out) .1s; }
+.landing-r5 .fs-item.on .fs-body { grid-template-rows: 1fr; transition-delay: 0s; }
+.landing-r5 .fs-body-in { min-height: 0; overflow: hidden; }
+.landing-r5 .fs-body-in > * { opacity: 0; transform: translateY(8px); transition: opacity .15s ease, transform .15s ease; }
+.landing-r5 .fs-item.on .fs-body-in > * { opacity: 1; transform: none; transition: opacity .35s ease .15s, transform .45s var(--ease-out) .15s; }
+.landing-r5 .fs-item.on .fs-body-in > :nth-child(2) { transition-delay: .21s; }
+.landing-r5 .fs-body-in p { margin: 0; padding: 8px 20px 0; font: 400 15px/1.5 var(--sans); color: rgba(255,255,255,.72); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.landing-r5 .pill.fs-cta { margin: 16px 20px 20px; height: 36px; padding: 0 18px; background: var(--surface); border-color: var(--surface); color: var(--ink); font-weight: 600; font-size: 14px; }
+/* R5: a start-picture recipe has no CTA; this quiet line stands in its place (white: it sits on glass). */
+.landing-r5 .fs-body-in p.fs-need { display: block; padding: 14px 20px 22px; font: 600 13.5px/1.35 var(--sans); color: #fff; }
+.landing-r5 .fs-prog { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; opacity: 0; transition: opacity .2s ease; }
+.landing-r5 .fs-item.on .fs-prog { opacity: 1; }
+.landing-r5 .fs-prog i { display: block; height: 100%; background: rgba(255,255,255,.6); transform-origin: left; transform: scaleX(0); }
+.landing-r5 .fs-count { display: none; position: absolute; z-index: 2; left: 16px; top: 16px; margin: 0; font: 600 12px/1 var(--sans); color: #fff; font-variant-numeric: tabular-nums; padding: 7px 10px; border-radius: 0; background: rgba(20,20,20,.45); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
+/* The pause and speaker buttons: smoked glass too (R5), so the white icon holds 3:1 on a bright frame (WCAG 1.4.11). */
+.landing-r5 .fs-toggle { position: absolute; z-index: 3; right: 16px; bottom: 16px; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 6px; display: grid; place-items: center; color: #fff; cursor: pointer; background: rgba(20,20,20,.38); -webkit-backdrop-filter: blur(16px) saturate(140%); backdrop-filter: blur(16px) saturate(140%); box-shadow: inset 0 0 0 1px rgba(255,255,255,.1); transition: transform .16s var(--ease-out); }
+.landing-r5 .fs-toggle:active { transform: scale(.94); }
+.landing-r5 .fs-toggle:focus-visible { outline-color: #fff; } /* on footage, as the pills and Listen: the rust ring fell to 1.2–2.3:1 */
+.landing-r5 .fs-toggle[hidden] { display: none; }
+.landing-r5 .fs-sound { right: 60px; }
+.landing-r5 .fs-toggle svg { width: 13px; height: 13px; }
 @media (hover: hover) and (pointer: fine) {
-  .landing-v38 .pill.fs-cta:hover { background: var(--fill); border-color: var(--fill); color: var(--ink); }
-  .landing-v38 .fs-item:not(.on):hover { background: rgba(255,255,255,.2); }
+  .landing-r5 .pill.fs-cta:hover { background: var(--fill); border-color: var(--fill); color: var(--ink); }
+  .landing-r5 .fs-item:not(.on):hover { background: rgba(20,20,20,.42); }
 }
 @media (min-width: 768px) and (max-width: 1179px) {
-  .landing-v38 .fs-inner { --fs-w: min(90vw, calc((100vh - 190px) * 1.6)); }
-  .landing-v38 .fs-card { aspect-ratio: 16 / 10; }
-  .landing-v38 .fs-list { left: 24px; top: 24px; }
-  .landing-v38 .fs-frame { top: 24px; right: 24px; height: calc(100% - 48px); }
+  .landing-r5 .fs-inner { --fs-w: min(90vw, calc((100vh - 190px) * 1.6)); }
+  .landing-r5 .fs-card { aspect-ratio: 16 / 10; }
+  .landing-r5 .fs-list { left: 24px; top: 24px; }
+  .landing-r5 .fs-frame { top: 24px; right: 24px; height: calc(100% - 48px); }
 }
 @media (max-width: 767px) {
-  .landing-v38 .fs-inner { --fs-w: min(calc(100vw - 32px), calc((100vh - 170px) * .8)); gap: 16px; }
-  .landing-v38 .fs-card { aspect-ratio: 4 / 5; }
-  .landing-v38 .fs-amb, .landing-v38 .fs-cap { display: none; }
-  .landing-v38 .fs-frame { inset: 0; height: auto; aspect-ratio: auto; background: none; box-shadow: none; }
-  .landing-v38 .fs-scrim { background: linear-gradient(to top, rgba(20,20,20,.72) 0%, rgba(20,20,20,0) 62%); }
-  .landing-v38 .fs-list { left: 16px; right: 16px; top: auto; bottom: 16px; }
-  .landing-v38 .fs-item:not(.on) { display: none; }
-  .landing-v38 .fs-item.on { width: auto; }
-  .landing-v38 .fs-count { display: block; }
-  .landing-v38 .fs-toggle { top: 16px; bottom: auto; }
+  .landing-r5 .fs-inner { --fs-w: min(calc(100vw - 32px), calc((100vh - 170px) * .8)); gap: 16px; }
+  .landing-r5 .fs-card { aspect-ratio: 4 / 5; }
+  .landing-r5 .fs-amb, .landing-r5 .fs-cap { display: none; }
+  .landing-r5 .fs-frame { inset: 0; height: auto; aspect-ratio: auto; background: none; box-shadow: none; }
+  .landing-r5 .fs-scrim { background: linear-gradient(to top, rgba(20,20,20,.72) 0%, rgba(20,20,20,0) 62%); }
+  .landing-r5 .fs-list { left: 16px; right: 16px; top: auto; bottom: 16px; }
+  .landing-r5 .fs-item:not(.on) { display: none; }
+  .landing-r5 .fs-item.on { width: auto; }
+  .landing-r5 .fs-count { display: block; }
+  .landing-r5 .fs-toggle { top: 16px; bottom: auto; }
 }
-@media (max-width: 767px) {
-  @supports (height: 100svh) {
-    .landing-v38 .fs-inner { --fs-w: min(calc(100vw - 32px), calc((100svh - 170px) * .8)); }
-  }
-}
-@media (min-width: 768px) and (max-width: 1179px) {
-  @supports (height: 100svh) {
-    .landing-v38 .fs-inner { --fs-w: min(90vw, calc((100svh - 190px) * 1.6)); }
-  }
-}
+@media (max-width: 767px) { @supports (height: 100svh) { .landing-r5 .fs-inner { --fs-w: min(calc(100vw - 32px), calc((100svh - 170px) * .8)); } } }
+@media (min-width: 768px) and (max-width: 1179px) { @supports (height: 100svh) { .landing-r5 .fs-inner { --fs-w: min(90vw, calc((100svh - 190px) * 1.6)); } } }
 @media (prefers-reduced-motion: reduce) {
-  .landing-v38 .fs-layer, .landing-v38 .fs-item, .landing-v38 .fs-pill, .landing-v38 .fs-body, .landing-v38 .fs-body-in > *, .landing-v38 .fs-prog { transition: none !important; }
-  .landing-v38 .fs-layer { filter: none !important; }
-  .landing-v38 .fs-toggle { display: none; }
+  .landing-r5 .fs-layer, .landing-r5 .fs-item, .landing-r5 .fs-pill, .landing-r5 .fs-body, .landing-r5 .fs-body-in > *, .landing-r5 .fs-prog { transition: none !important; }
+  .landing-r5 .fs-layer { filter: none !important; }
+  .landing-r5 .fs-toggle { display: none; }
 }
-/* ── Made with A47 ───────────────────────────────────────────────── */
-.landing-v38 .made-top { display: flex; flex-wrap: wrap; align-items: end; gap: 16px 24px; }
+
+/* ── The gallery ─────────────────────────────────────────────────── */
+/* R5: Fish's Figma gallery (frame 42:90): a light band, the heading centred, "A47" in rust. With the hero
+   word, the second coloured word in a headline (Fish's call in Figma). */
+.landing-r5 .made-top { display: grid; justify-items: center; gap: 10px; text-align: center; }
+.landing-r5 .h-accent { color: var(--accent); }
 /* One tight wall, no gaps (Fish, v23; ref. Midjourney Explore). JS deals tiles into columns and
-     crops each column to a shared height, so the wall ends on one straight line. */
-.landing-v38 .masonry { display: grid; grid-template-columns: repeat(var(--g-cols, 5), minmax(0, 1fr)); align-items: start; margin-top: 24px; }
-.landing-v38 .g-col { display: flex; flex-direction: column; min-width: 0; }
-.landing-v38 .g-tile { position: relative; display: block; width: 100%; padding: 0; border: 0; border-radius: 0; overflow: hidden; background: #C9CDD2; color: #fff; font: inherit; text-align: left; cursor: pointer; }
-.landing-v38 .g-tile > * { position: absolute; }
-.landing-v38 .g-shade { inset: 0; background: linear-gradient(to bottom, rgba(20,20,20,0) 50%, rgba(20,20,20,.62) 100%); }
-.landing-v38 .g-cap { left: 12px; right: 12px; bottom: 12px; display: grid; gap: 4px; }
-.landing-v38 .g-cap b { font: 600 14px/1.25 var(--sans); }
-.landing-v38 .g-cap span { font: 400 12.5px/1.3 var(--sans); color: rgba(255,255,255,.85); }
+   crops each column to a shared height, so the wall ends on one straight line. */
+.landing-r5 .masonry { display: grid; grid-template-columns: repeat(var(--g-cols, 5), minmax(0, 1fr)); align-items: start; margin-top: 24px; }
+.landing-r5 .g-col { display: flex; flex-direction: column; min-width: 0; }
+.landing-r5 .g-tile { position: relative; display: block; width: 100%; padding: 0; border: 0; border-radius: 0; overflow: hidden; background: #C9CDD2; color: #fff; font: inherit; text-align: left; cursor: pointer; }
+.landing-r5 .g-tile > * { position: absolute; }
+.landing-r5 .g-shade { inset: 0; background: linear-gradient(to bottom, rgba(20,20,20,0) 50%, rgba(20,20,20,.62) 100%); }
+.landing-r5 .g-cap { left: 12px; right: 12px; bottom: 12px; display: grid; gap: 4px; }
+.landing-r5 .g-cap b { font: 600 14px/1.25 var(--sans); }
+.landing-r5 .g-cap span { font: 400 12.5px/1.3 var(--sans); color: rgba(255,255,255,.85); }
 /* Just the picture at rest; title and model on hover or keyboard focus. */
-.landing-v38 .g-tile :is(.g-shade, .g-cap) { opacity: 0; transition: opacity .2s ease; }
-.landing-v38 .g-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.landing-v38 .g-tile:focus-visible :is(.g-shade, .g-cap) { opacity: 1; }
-@media (hover: hover) and (pointer: fine) {
-  .landing-v38 .g-tile:hover :is(.g-shade, .g-cap) { opacity: 1; }
-}
+.landing-r5 .g-tile :is(.g-shade, .g-cap) { opacity: 0; transition: opacity .2s ease; }
+.landing-r5 .g-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.landing-r5 .g-tile:focus-visible :is(.g-shade, .g-cap) { opacity: 1; }
+@media (hover: hover) and (pointer: fine) { .landing-r5 .g-tile:hover :is(.g-shade, .g-cap) { opacity: 1; } }
 /* The wall keeps giving as you scroll; at the end the Explore button rises into place (v29). */
-.landing-v38 .made-more { margin-top: 24px; display: flex; justify-content: center; opacity: 0; transform: translateY(16px); transition: opacity .3s ease, transform .45s var(--ease-out); }
-.landing-v38 .made-more.in { opacity: 1; transform: none; }
-@media (hover: hover) and (pointer: fine) {
-  .landing-v38 .made-more .pill.ghost:hover { background: var(--ink); border-color: var(--ink); color: #fff; }
-}
+.landing-r5 .made-more { margin-top: 24px; display: flex; justify-content: center; opacity: 0; transform: translateY(16px); transition: opacity .3s ease, transform .45s var(--ease-out); }
+.landing-r5 .made-more.in { opacity: 1; transform: none; }
+@media (hover: hover) and (pointer: fine) { .landing-r5 .made-more .pill.ghost:hover { background: var(--ink); border-color: var(--ink); color: #fff; } }
+
 /* ── Mission Control: Fish's collage (v38, built from Fish's cut-outs) ── */
 /* Copy left, scene right. The scene takes the larger share so the posts and the approve
-     step still read; below 1180px it goes full width under the copy. */
-.landing-v38 .mc { display: grid; grid-template-columns: minmax(0, .7fr) minmax(0, 1.3fr); gap: clamp(32px, 4vw, 56px); align-items: center; }
-@media (max-width: 1179px) {
-  .landing-v38 .mc { grid-template-columns: 1fr; }
-}
-.landing-v38 .mc-copy { display: grid; gap: 14px; justify-items: start; }
-.landing-v38 .mc-copy .eyebrow + .mc-rule { display: block; width: 56px; height: 4px; background: var(--accent); margin-top: -4px; }
-.landing-v38 .mc-copy .lede { color: var(--muted); max-width: 40ch; font-size: 16.5px; }
-.landing-v38 .wait { display: flex; gap: 8px; width: min(440px, 100%); margin-top: 6px; }
-.landing-v38 .wait input { flex: 1; min-width: 0; height: 44px; border-radius: 6px; border: 1px solid var(--rule-strong); background: var(--surface); padding: 0 18px; font-size: 15px; outline: none; transition: border-color .15s ease; }
-.landing-v38 .wait input:focus { border-color: var(--ink); }
-.landing-v38 .wait input::placeholder { color: var(--soft); }
-.landing-v38 .wait .pill svg { width: 15px; height: 15px; }
+   step still read; below 1180px it goes full width under the copy. */
+.landing-r5 .mc { display: grid; grid-template-columns: minmax(0, .7fr) minmax(0, 1.3fr); gap: clamp(32px, 4vw, 56px); align-items: center; }
+@media (max-width: 1179px) { .landing-r5 .mc { grid-template-columns: 1fr; } }
+.landing-r5 .mc-copy { display: grid; gap: 14px; justify-items: start; }
+.landing-r5 .mc-copy .eyebrow + .mc-rule { display: block; width: 56px; height: 4px; background: var(--accent); margin-top: -4px; }
+.landing-r5 .mc-copy h2 { text-wrap: wrap; } /* "We help you run / your socials", as Fish's Figma breaks it (balance gave "We help you / run your socials"). "your&nbsp;socials" keeps the pair together, so a phone breaks the same way instead of leaving "socials" alone */
+.landing-r5 .mc-copy .lede { color: var(--muted); max-width: 40ch; font-size: 16.5px; }
+/* R5: View Demo in place of the waitlist (Fish's Figma). The brand's primary button; the arrow is Fish's. */
+.landing-r5 .mc-copy .mc-cta { margin-top: 6px; }
+.landing-r5 .mc-cta svg { width: 15px; height: 15px; }
+
 /* build-mc-art.py writes the pieces into the MC-ART block, placed in percentages of this box,
-     which has the reference's shape, so the whole scene scales as one piece. */
-.landing-v38 .mc-art { position: relative; container-type: inline-size; aspect-ratio: 1566 / 808; width: 100%; }
-.landing-v38 .mc-art > * { position: absolute; }
-.landing-v38 .mc-p { height: auto; max-width: none; user-select: none; }
+   which has the reference's shape, so the whole scene scales as one piece. */
+.landing-r5 .mc-art { position: relative; container-type: inline-size; aspect-ratio: 1566 / 808; width: 100%; }
+.landing-r5 .mc-art > * { position: absolute; }
+.landing-r5 .mc-p { height: auto; max-width: none; user-select: none; }
 /* The lines the cut-outs don't carry: a hairline across the sun, the first post's tick down to
-     the timeline, and the cable looping round the joystick. Drawn in the reference's own pixels,
-     in the cut-outs' own ink, between the blocks and the arm. */
-.landing-v38 .mc-wire { inset: 0; width: 100%; height: 100%; z-index: 35; overflow: visible; }
-.landing-v38 .mc-wire path { fill: none; stroke: #140A05; stroke-width: 3; stroke-linecap: round; }
-.landing-v38 .mc-wire .hair { stroke-width: 1.4; }
-.landing-v38 .mc-wire circle { fill: #F5EDE0; stroke: #140A05; stroke-width: 2.6; }
+   the timeline, and the cable looping round the joystick. Drawn in the reference's own pixels,
+   in the cut-outs' own ink, between the blocks and the arm. */
+.landing-r5 .mc-wire { inset: 0; width: 100%; height: 100%; z-index: 35; overflow: visible; }
+.landing-r5 .mc-wire path { fill: none; stroke: #140A05; stroke-width: 3; stroke-linecap: round; }
+.landing-r5 .mc-wire .hair { stroke-width: 1.4; }
+.landing-r5 .mc-wire circle { fill: #F5EDE0; stroke: #140A05; stroke-width: 2.6; }
 /* The approve step, set on Fish's red block. On a phone-sized scene it's too small to read,
-     so it goes and the lede carries it. */
-.landing-v38 .mc-say { display: grid; place-items: center; z-index: 120; color: #fff; font: 600 1.3cqw/1 var(--sans); letter-spacing: .1em; text-transform: uppercase; white-space: nowrap; }
-@container (max-width: 560px) {
-  .landing-v38 .mc-say { display: none; }
-}
+   so it goes and the lede carries it. */
+.landing-r5 .mc-say { display: grid; place-items: center; z-index: 120; color: #fff; font: 600 1.3cqw/1 var(--sans); letter-spacing: .1em; text-transform: uppercase; white-space: nowrap; }
+@container (max-width: 560px) { .landing-r5 .mc-say { display: none; } }
+
 /* ── FAQ ─────────────────────────────────────────────────────────── */
-.landing-v38 .faq-grid { display: grid; grid-template-columns: minmax(0, .7fr) minmax(0, 2fr); gap: clamp(24px, 4vw, 56px); }
-.landing-v38 .qs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 36px; align-content: start; }
-.landing-v38 details { border-top: 1px solid var(--rule); }
-.landing-v38 summary { list-style: none; cursor: pointer; display: flex; gap: 14px; align-items: baseline; justify-content: space-between; padding: 14px 0; font: 500 15.5px/1.35 var(--sans); }
-.landing-v38 summary::-webkit-details-marker { display: none; }
-.landing-v38 summary::after { content: "+"; flex: none; font: 400 19px/1 var(--sans); color: var(--muted); transition: transform .2s var(--ease-out); }
-.landing-v38 details[open] summary::after { transform: rotate(45deg); color: var(--accent); }
-.landing-v38 details .a { padding: 0 0 16px; color: var(--muted); font-size: 14.5px; display: grid; gap: 8px; max-width: 46ch; }
+.landing-r5 .faq-grid { display: grid; grid-template-columns: minmax(0, .7fr) minmax(0, 2fr); gap: clamp(24px, 4vw, 56px); }
+.landing-r5 .qs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 36px; align-content: start; }
+.landing-r5 details { border-top: 1px solid var(--rule); }
+.landing-r5 summary { list-style: none; cursor: pointer; display: flex; gap: 14px; align-items: baseline; justify-content: space-between; padding: 14px 0; font: 500 15.5px/1.35 var(--sans); }
+.landing-r5 summary::-webkit-details-marker { display: none; }
+.landing-r5 summary::after { content: "+"; flex: none; font: 400 19px/1 var(--sans); color: var(--muted); transition: transform .2s var(--ease-out); }
+.landing-r5 details[open] summary::after { transform: rotate(45deg); color: var(--accent); }
+.landing-r5 details .a { padding: 0 0 16px; color: var(--muted); font-size: 14.5px; display: grid; gap: 8px; max-width: 46ch; }
+
 /* ── Footer: the dark masthead (v33, Fish's reference) ───────────── */
 /* One dark slab closes the page, with the wordmark oversized behind it and cut by the
-     bottom edge. Flat ground on purpose: no photograph, no gradient, no grain. */
-.landing-v38 .foot { position: relative; margin-top: clamp(56px, 7vw, 96px); padding-top: clamp(48px, 5.6vw, 76px); background: var(--ink-deep); color: var(--bg); overflow: hidden; }
-.landing-v38 .foot .wrap { position: relative; z-index: 1; }
+   bottom edge. Flat ground on purpose: no photograph, no gradient, no grain. */
+.landing-r5 .foot { position: relative; margin-top: clamp(56px, 7vw, 96px); padding-top: clamp(48px, 5.6vw, 76px); background: var(--ink-deep); color: var(--bg); overflow: hidden; }
+.landing-r5 .foot .wrap { position: relative; z-index: 1; }
 /* The ground (v35, Fish): the footer clip dimmed into the dark, the way Flora does it —
-     full bleed, low opacity, the ink showing through. Silent, always. When it can't play it
-     holds its own poster frame, so the footer never needs a second picture (v36). */
-.landing-v38 .foot-media { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
-.landing-v38 .foot-media > * { position: absolute; inset: 0; width: 100%; height: 100%; display: block; object-fit: cover; }
-.landing-v38 .foot-vid { opacity: 0; filter: brightness(.45) saturate(.85); transition: opacity .8s linear; }
-.landing-v38 .foot-vid.on, .landing-v38 .foot-vid.still { opacity: .5; }
-.landing-v38 .foot-ghost { position: absolute; z-index: 0; left: clamp(16px, 3.6vw, 48px); right: clamp(16px, 3.6vw, 48px); bottom: 0; color: #FFFFFF; opacity: .07; transform: translateY(24%); pointer-events: none; }
-.landing-v38 .foot-ghost svg { display: block; width: 100%; height: auto; }
-.landing-v38 .foot-ghost svg path { fill: currentColor; }
-.landing-v38 .foot-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, .62fr)); gap: 44px 24px; }
-.landing-v38 .masthead { display: grid; gap: 22px; align-content: start; justify-items: start; }
-.landing-v38 .masthead .wordmark { color: var(--bg); }
-.landing-v38 .masthead .wordmark svg { height: 25px; }
-.landing-v38 .masthead .wordmark svg path { fill: currentColor; }
-.landing-v38 .cright { font-size: 14px; line-height: 1.55; color: rgba(247, 248, 249, .72); }
-.landing-v38 .social { display: flex; gap: 6px; margin-left: -8px; }
-.landing-v38 .social a { display: inline-flex; padding: 8px; color: rgba(247, 248, 249, .72); transition: color .15s ease; }
-.landing-v38 .social svg { display: block; width: 18px; height: 18px; }
-.landing-v38 .social svg.solid { width: 16.5px; height: 16.5px; }
-/* the X mark is filled, so it sits a touch smaller than the outlined two */
-.landing-v38 .col h4 { margin: 0 0 14px; font: 600 14px/1 var(--sans); color: var(--bg); }
-.landing-v38 .col ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+   full bleed, low opacity, the ink showing through. Silent, always. When it can't play it
+   holds its own poster frame, so the footer never needs a second picture (v36). */
+.landing-r5 .foot-media { position: absolute; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
+.landing-r5 .foot-media > * { position: absolute; inset: 0; width: 100%; height: 100%; display: block; object-fit: cover; }
+.landing-r5 .foot-vid { opacity: 0; filter: brightness(.45) saturate(.85); transition: opacity .8s linear; }
+.landing-r5 .foot-vid.on, .landing-r5 .foot-vid.still { opacity: .5; }
+.landing-r5 .foot-ghost { position: absolute; z-index: 0; left: clamp(16px, 3.6vw, 48px); right: clamp(16px, 3.6vw, 48px); bottom: 0; color: #FFFFFF; opacity: .07; transform: translateY(24%); pointer-events: none; }
+.landing-r5 .foot-ghost svg { display: block; width: 100%; height: auto; }
+.landing-r5 .foot-ghost svg path { fill: currentColor; }
+.landing-r5 .foot-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) repeat(4, minmax(0, .62fr)); gap: 44px 24px; }
+.landing-r5 .masthead { display: grid; gap: 22px; align-content: start; justify-items: start; }
+.landing-r5 .masthead .wordmark { color: var(--bg); }
+.landing-r5 .masthead .wordmark svg { height: 25px; }
+.landing-r5 .masthead .wordmark svg path { fill: currentColor; }
+.landing-r5 .cright { font-size: 14px; line-height: 1.55; color: rgba(247, 248, 249, .72); }
+.landing-r5 .social { display: flex; gap: 6px; margin-left: -8px; }
+.landing-r5 .social a { display: inline-flex; padding: 8px; color: rgba(247, 248, 249, .72); transition: color .15s ease; }
+.landing-r5 .social svg { display: block; width: 18px; height: 18px; }
+.landing-r5 .social svg.solid { width: 16.5px; height: 16.5px; } /* the X mark is filled, so it sits a touch smaller than the outlined two */
+.landing-r5 .col h3 { margin: 0 0 14px; font: 600 14px/1 var(--sans); letter-spacing: normal; color: var(--bg); }
+.landing-r5 .col ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
 /* .72, not .62: the ground moves now, so the text has to sit on top of it (v35). Worst case 5.1:1 over the clip's brightest frame. */
-.landing-v38 .col a { color: rgba(247, 248, 249, .72); text-decoration: none; font-size: 14px; transition: color .15s ease; }
-/* The strip that carries the credit line and the one thing the footer still does. */
-.landing-v38 .foot-base { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 18px 40px;
-               margin-top: clamp(40px, 4.6vw, 60px); padding-top: 20px; padding-bottom: clamp(96px, 12vw, 168px);
-               border-top: 1px solid rgba(247, 248, 249, .2); }
-.landing-v38 .colophon { font-size: 13px; line-height: 1.6; color: rgba(247, 248, 249, .72); max-width: 48ch; }
-.landing-v38 .news { display: grid; gap: 10px; justify-items: end; }
-.landing-v38 .news-label { font-size: 13px; color: rgba(247, 248, 249, .72); }
-.landing-v38 .news form { display: flex; align-items: center; gap: 8px; }
-.landing-v38 .news input { width: 210px; height: 36px; border: 1px solid rgba(247, 248, 249, .3); border-radius: 6px; background: rgba(28, 28, 28, .45); color: var(--bg); outline: none; font-size: 14px; padding: 0 14px; transition: border-color .15s ease; }
-.landing-v38 .news input::placeholder { color: rgba(247, 248, 249, .62); }
-.landing-v38 .news input:focus { border-color: rgba(247, 248, 249, .6); }
-.landing-v38 .foot .ok { color: var(--bg); background: rgba(247, 248, 249, .1); }
-.landing-v38 .foot :focus-visible { outline-color: var(--bg); }
+.landing-r5 .col a { color: rgba(247, 248, 249, .72); text-decoration: none; font-size: 14px; transition: color .15s ease; }
+/* The strip that carries the one thing the footer still does. The prototype's credit line ("Every example on this
+   page was made with A47") is gone: the team's clips aren't traced to A47 yet, and Café rush credits no model. So
+   the newsletter keeps its place on the right, under the link columns. */
+.landing-r5 .foot-base { display: flex; flex-wrap: wrap; align-items: start; justify-content: flex-end; gap: 18px 40px;
+             margin-top: clamp(40px, 4.6vw, 60px); padding-top: 20px; padding-bottom: clamp(96px, 12vw, 168px);
+             border-top: 1px solid rgba(247, 248, 249, .2); }
+.landing-r5 .news { display: grid; gap: 10px; justify-items: end; }
+.landing-r5 .news-label { font-size: 13px; color: rgba(247, 248, 249, .72); }
+.landing-r5 .news form { display: flex; align-items: center; gap: 8px; }
+.landing-r5 .news input { width: 210px; height: 36px; border: 1px solid rgba(247, 248, 249, .3); border-radius: 6px; background: rgba(28, 28, 28, .45); color: var(--bg); outline: none; font-size: 14px; padding: 0 14px; transition: border-color .15s ease; }
+.landing-r5 .news input::placeholder { color: rgba(247, 248, 249, .62); }
+.landing-r5 .news input:focus { border-color: rgba(247, 248, 249, .6); }
+.landing-r5 .foot :focus-visible { outline-color: var(--bg); }
 @media (hover: hover) and (pointer: fine) {
-  .landing-v38 .col a:hover, .landing-v38 .social a:hover { color: var(--bg); }
-  .landing-v38 .foot .pill:hover { background: var(--bg); border-color: var(--bg); color: var(--ink); }
+  .landing-r5 .col a:hover, .landing-r5 .social a:hover { color: var(--bg); }
+  .landing-r5 .foot .pill:hover { background: var(--bg); border-color: var(--bg); color: var(--ink); }
 }
+
 /* ── Dialogs: fade + slight scale in, instant out ────────────────── */
-.landing-v38 dialog { border: 1px solid var(--rule); border-radius: 0; padding: 28px; width: min(440px, calc(100% - 32px)); box-sizing: border-box; max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); overflow: auto; background: var(--surface); color: var(--ink); }
-.landing-v38 dialog[open] { opacity: 1; transform: none; transition: opacity .2s ease, transform .22s var(--ease-out); }
-@starting-style {
-  .landing-v38 dialog[open] { opacity: 0; transform: scale(.97) translateY(6px); }
-}
-.landing-v38 dialog::backdrop { background: rgba(36,36,36,.4); }
-.landing-v38 .carry-type { font: 600 12.5px/1 var(--sans); color: var(--accent); }
-.landing-v38 .carry-text { font-size: 14px; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
-.landing-v38 .close { position: absolute; top: 12px; right: 12px; z-index: 2; width: 32px; height: 32px; border: 0; border-radius: 6px; background: rgba(255,255,255,.92); cursor: pointer; color: var(--muted); font-size: 15px; }
-.landing-v38 .close:hover { color: var(--ink); background: var(--fill); }
+.landing-r5 dialog { border: 1px solid var(--rule); border-radius: 0; padding: 28px; width: min(440px, calc(100% - 32px)); box-sizing: border-box; max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); overflow: auto; background: var(--surface); color: var(--ink); }
+.landing-r5 dialog[open] { opacity: 1; transform: none; transition: opacity .2s ease, transform .22s var(--ease-out); }
+@starting-style { .landing-r5 dialog[open] { opacity: 0; transform: scale(.97) translateY(6px); } }
+.landing-r5 dialog::backdrop { background: rgba(36,36,36,.4); }
+.landing-r5 .close { position: absolute; top: 12px; right: 12px; z-index: 2; width: 32px; height: 32px; border: 0; border-radius: 6px; background: rgba(255,255,255,.92); cursor: pointer; color: var(--muted); font-size: 15px; }
+.landing-r5 .close:hover { color: var(--ink); background: var(--fill); }
 /* The popup always fits the screen: it caps its height and scrolls inside, so the buttons at the
-     bottom can't be cut off (v32). The close button stays pinned, because the scrolling happens inside. */
-.landing-v38 #recipe { width: min(820px, calc(100% - 32px)); max-height: calc(100vh - 40px); max-height: calc(100dvh - 40px); padding: 0; overflow: hidden; }
-.landing-v38 #recipe[open] { display: grid; }
-/* grid, so the recipe below can be capped by the popup and scroll inside it */
-.landing-v38 .recipe { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1fr); min-height: 0; overflow: auto; overscroll-behavior: contain; }
-.landing-v38 .r-art { position: relative; min-height: 380px; background: #151515; }
-.landing-v38 .r-art .r-media { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
-.landing-v38 .r-art > * { position: absolute; }
-.landing-v38 .r-body { padding: 28px; display: grid; gap: 16px; align-content: start; }
-.landing-v38 .r-kicker { font: 500 13px/1 var(--sans); color: var(--muted); }
-.landing-v38 .r-body h2 { font-size: 28px; line-height: 1.05; padding-right: 30px; }
-.landing-v38 .r-meta { display: flex; flex-wrap: wrap; gap: 6px; }
-.landing-v38 .r-meta span { font: 500 12px/1 var(--sans); border: 1px solid var(--rule-strong); border-radius: 0; padding: 5px 9px; }
-.landing-v38 .r-label { font: 600 13px/1 var(--sans); color: var(--muted); margin-bottom: 8px; }
-.landing-v38 .r-prompt { font: 400 16px/1.55 var(--sans); }
-.landing-v38 .r-grid { display: grid; grid-template-columns: auto 1fr; gap: 8px 18px; font-size: 14px; margin: 0; }
-.landing-v38 .r-grid dt { font: 600 13px/1.6 var(--sans); color: var(--muted); }
-.landing-v38 .r-grid dd { margin: 0; }
-.landing-v38 .r-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
-.landing-v38 .toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); z-index: 30; transform: translate(-50%, 10px); opacity: 0; pointer-events: none; background: var(--ink); color: #fff; font-size: 14px; padding: 10px 16px; border-radius: 6px; transition: opacity .2s ease, transform .25s var(--ease-out); max-width: calc(100% - 32px); text-align: center; }
-.landing-v38 .toast.show { opacity: 1; transform: translate(-50%, 0); }
+   bottom can't be cut off (v32). The close button stays pinned, because the scrolling happens inside. */
+.landing-r5 #recipe { width: min(820px, calc(100% - 32px)); max-height: calc(100vh - 40px); max-height: calc(100dvh - 40px); padding: 0; overflow: hidden; }
+.landing-r5 #recipe[open] { display: grid; grid-template-rows: minmax(0, 1fr); } /* grid, so the recipe below can be capped by the popup and scroll inside it. R5: the row needs minmax(0, 1fr) to shrink, or a long prompt (the team's run to 1,700 characters) pushed the buttons out of reach at 1440×900 */
+/* Side by side (R5): only the text column scrolls. The picture keeps the popup's full height, so a clip and its
+   controls are always in view; when the whole recipe scrolled, a long prompt stretched the picture's column and
+   left the clip floating halfway down it, its controls below the edge. Stacked, the recipe scrolls as one (below). */
+.landing-r5 .recipe { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); min-height: 0; overflow: hidden; }
+.landing-r5 .r-art { position: relative; min-height: 380px; background: #151515; }
+.landing-r5 .r-art .r-media { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.landing-r5 .r-art > * { position: absolute; }
+.landing-r5 .r-body { padding: 28px; display: grid; gap: 16px; align-content: start; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.landing-r5 .r-kicker { font: 500 13px/1 var(--sans); color: var(--muted); }
+.landing-r5 .r-body h2 { font-size: 28px; line-height: 1.05; padding-right: 30px; }
+.landing-r5 .r-meta { display: flex; flex-wrap: wrap; gap: 6px; }
+.landing-r5 .r-meta span { font: 500 12px/1 var(--sans); border: 1px solid var(--rule-strong); border-radius: 0; padding: 5px 9px; }
+.landing-r5 .r-label { font: 600 13px/1 var(--sans); color: var(--muted); margin-bottom: 8px; }
+.landing-r5 .r-prompt { font: 400 16px/1.55 var(--sans); white-space: pre-line; } /* the team's prompts carry paragraphs (R5) */
+/* R5: a voice's popup gets Listen on its charcoal art; the 2px line along the bottom follows the playhead. */
+.landing-r5 .r-art .r-listen { left: 20px; bottom: 20px; height: 36px; display: inline-flex; align-items: center; gap: 8px; padding: 0 14px 0 12px; border: 1px solid rgba(255,255,255,.4); border-radius: 6px; background: transparent; color: #fff; font: 500 14px/1 var(--sans); cursor: pointer; transition: border-color .15s ease, transform .16s var(--ease-out); }
+.landing-r5 .r-art .r-listen svg { width: 11px; height: 11px; flex: none; }
+.landing-r5 .r-art .r-listen:active { transform: scale(.97); }
+.landing-r5 .r-art .r-listen:focus-visible { outline-color: #fff; }
+@media (hover: hover) and (pointer: fine) { .landing-r5 .r-art .r-listen:hover { border-color: #fff; } }
+.landing-r5 .r-art .listen-bar { left: 0; right: 0; bottom: 0; height: 2px; background: rgba(255,255,255,.25); opacity: 0; }
+.landing-r5 .r-art.is-playing .listen-bar { opacity: 1; }
+.landing-r5 .r-art .listen-bar i { display: block; height: 100%; background: #fff; transform: scaleX(0); transform-origin: left; }
+/* A start-picture recipe: this stands where "Use this recipe" would be (R5). */
+.landing-r5 .r-need { margin: 0; align-self: center; font: 500 14px/1.3 var(--sans); color: var(--muted); }
+.landing-r5 .r-grid { display: grid; grid-template-columns: auto 1fr; gap: 8px 18px; font-size: 14px; margin: 0; }
+.landing-r5 .r-grid dt { font: 600 13px/1.6 var(--sans); color: var(--muted); }
+.landing-r5 .r-grid dd { margin: 0; }
+/* How an example was put together, under its model (Spice souk: two A47 outputs joined outside A47). */
+.landing-r5 .r-grid .r-derived { display: block; margin-top: 2px; font-size: 13px; line-height: 1.45; color: var(--muted); }
+.landing-r5 .r-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
+
+.landing-r5 .toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); z-index: 30; transform: translate(-50%, 10px); opacity: 0; pointer-events: none; background: var(--ink); color: #fff; font-size: 14px; padding: 10px 16px; border-radius: 6px; transition: opacity .2s ease, transform .25s var(--ease-out); max-width: calc(100% - 32px); text-align: center; }
+.landing-r5 .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
 /* ── Flat fallback: reduced motion ──────────────────────────────── */
-.landing-v38.flat .wall { height: auto; margin-top: 8px; }
-.landing-v38.flat .wall::after, .landing-v38.flat .arrow, .landing-v38.flat .added-tip { display: none; }
-.landing-v38.flat .stage { position: relative; perspective: none; overflow-x: auto; cursor: auto; scroll-snap-type: x mandatory; padding: 8px 0 18px; }
-.landing-v38.flat .ring { position: static; width: auto; height: auto; transform: none !important; display: flex; gap: 14px; padding-inline: 16px; }
-.landing-v38.flat .card { position: relative; left: auto; top: auto; flex: 0 0 var(--cw); transform: none !important; visibility: visible !important; filter: none; scroll-snap-align: center; }
-.landing-v38.flat .ask { margin-top: 12px; }
+.landing-r5.flat .wall { height: auto; margin-top: 8px; }
+.landing-r5.flat .arrow, .landing-r5.flat .added-tip { display: none; }
+/* The first paint is flat already: the runtime adds .flat after hydration, and the empty 3D band (up to 420px,
+   with its arrows) collapsed to the flat row and pulled the headline, the box and the Video band up ~190px.
+   238px (243px on a phone) is the row the runtime settles on: cards sized from the 263px default, plus the
+   stage's 26px padding. Once .flat is on, its own rules take over. */
+@media (prefers-reduced-motion: reduce) {
+  .landing-r5:not(.flat) .wall { height: 238px; margin-top: 8px; }
+  .landing-r5:not(.flat) .arrow { display: none; }
+  .landing-r5:not(.flat) .ask { margin-top: 12px; }
+}
+@media (prefers-reduced-motion: reduce) and (max-width: 760px) { .landing-r5:not(.flat) .wall { height: 243px; } }
+.landing-r5.flat .stage { position: relative; perspective: none; overflow-x: auto; cursor: auto; scroll-snap-type: x mandatory; padding: 8px 0 18px; }
+.landing-r5.flat .ring { position: static; width: auto; height: auto; transform: none !important; display: flex; gap: 14px; padding-inline: 16px; }
+.landing-r5.flat .card { position: relative; left: auto; top: auto; flex: 0 0 var(--cw); transform: none !important; visibility: visible !important; filter: none; scroll-snap-align: center; }
+.landing-r5.flat .ask { margin-top: 12px; }
+
 /* ── Tablet / phone ──────────────────────────────────────────────── */
 @media (max-width: 999px) {
-  .landing-v38 .faq-grid, .landing-v38 .mc { grid-template-columns: 1fr; }
-  .landing-v38 .foot-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .landing-v38 .masthead { grid-column: 1 / -1; }
-  .landing-v38 .recipe { grid-template-columns: 1fr; }
-  .landing-v38 .r-art { min-height: 0; aspect-ratio: 16 / 10; max-height: 38vh; max-height: 38dvh; }
+  .landing-r5 .faq-grid, .landing-r5 .mc { grid-template-columns: 1fr; }
+  .landing-r5 .foot-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .landing-r5 .masthead { grid-column: 1 / -1; }
+  .landing-r5 .recipe { grid-template-columns: 1fr; grid-template-rows: none; overflow: auto; overscroll-behavior: contain; }
+  .landing-r5 .r-body { overflow: visible; }
+  .landing-r5 .r-art { min-height: 0; aspect-ratio: 16 / 10; max-height: 38vh; max-height: 38dvh; } /* stacked: leave room for the recipe under it */
 }
 @media (max-width: 760px) {
   /* The rotating word takes its own line on phones, so the headline is always three lines and the
-     prompt box stops jumping as the word changes (v41). */
-  .landing-v38 h1 br { display: none; }
-  .landing-v38 h1 .rot { display: block; min-height: 1.02em; }
-  .landing-v38 .reel-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 44vw; gap: 6px; }
-  .landing-v38 .signin { display: none; }
-  .landing-v38 .models, .landing-v38 .logos { gap: 12px 26px; }
-  .landing-v38 .logo svg { height: 18px; }
-  .landing-v38 .wordmark svg { height: 19px; }
-  .landing-v38 .arrow { display: none; }
-  .landing-v38 .wall { margin-top: 16px; }
-  .landing-v38 .ask { margin-top: 52px; }
-  /* The gallery stops at 800px and fades out just above the Explore button (Fish, 23 Sep). */
-  .landing-v38 .masonry { position: relative; max-height: 800px; overflow: hidden; }
-  /* The gallery is a dark band since v40, so the fade goes to its ground, not the page colour. */
-  .landing-v38 .masonry::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 120px; background: linear-gradient(to bottom, rgba(28, 28, 28, 0), rgba(28, 28, 28, .9)); pointer-events: none; }
-  .landing-v38 .wait { flex-direction: column; }
-  .landing-v38 .wait input { flex: none; }
-  .landing-v38 .qs { grid-template-columns: 1fr; }
-  .landing-v38 .foot-grid { grid-template-columns: 1fr 1fr; gap: 34px 24px; }
-  .landing-v38 .foot-ghost { left: -10%; right: -10%; transform: translateY(18%); }
-  .landing-v38 .foot-base { flex-direction: column; align-items: stretch; }
-  .landing-v38 .news { justify-items: start; }
-  .landing-v38 .news form { width: 100%; }
-  .landing-v38 .news input { flex: 1; width: auto; min-width: 0; }
+     prompt box stops jumping ~45px when the word changes (v41; critique U1). */
+  .landing-r5 h1 br { display: none; }
+  .landing-r5 h1 .rot { display: block; min-height: 1.02em; }
+  .landing-r5 .signin { display: none; }
+  .landing-r5 .wordmark svg { height: 19px; }
+  .landing-r5 .arrow { display: none; }
+  .landing-r5 .ask { margin-top: 52px; }
+  .landing-r5 .qs { grid-template-columns: 1fr; }
+  .landing-r5 .foot-grid { grid-template-columns: 1fr 1fr; gap: 34px 24px; }
+  .landing-r5 .foot-ghost { left: -10%; right: -10%; transform: translateY(18%); }
+  .landing-r5 .foot-base { flex-direction: column; align-items: stretch; }
+  .landing-r5 .news { justify-items: start; }
+  .landing-r5 .news form { width: 100%; }
+  .landing-r5 .news input { flex: 1; width: auto; min-width: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .landing-v38 { scroll-behavior: auto; }
-  .landing-v38 h1 .rot::after { display: none; }
+  /* The app's global reduced-motion rule gives every element a 0.01ms transition, which holds the flat
+     wall's new padding back for a frame, so the cards were sized from the wrong height. */
+  .landing-r5 .wall, .landing-r5 .stage { transition-duration: 0s !important; }
+  .landing-r5 { scroll-behavior: auto; }
+  .landing-r5 h1 .rot::after { display: none; }
   /* Keep opacity fades; drop movement. */
-  .landing-v38 *, .landing-v38 *::before, .landing-v38 *::after { animation: none !important; }
-  .landing-v38 .poster, .landing-v38 .pill, .landing-v38 .arrow, .landing-v38 .attach, .landing-v38 .send, .landing-v38 .toast, .landing-v38 .added-tip, .landing-v38 dialog[open] { transition-property: opacity, background-color, border-color, color !important; }
-  .landing-v38 .reel-toggle { display: none; }
-  .landing-v38 .foot-vid { opacity: .5 !important; }
+  .landing-r5 *, .landing-r5 *::before, .landing-r5 *::after { animation: none !important; }
+  .landing-r5 .poster, .landing-r5 .pill, .landing-r5 .arrow, .landing-r5 .attach, .landing-r5 .send, .landing-r5 .toast, .landing-r5 .added-tip, .landing-r5 dialog[open], .landing-r5 .au-play, .landing-r5 .vc-toggle, .landing-r5 .listen { transition-property: opacity, background-color, border-color, color !important; }
+  .landing-r5 .vc-toggle { display: none !important; } /* posters only: nothing moves, nothing to pause */
+  .landing-r5 .foot-vid { opacity: .5 !important; } /* the poster frame stays, nothing moves */
 }

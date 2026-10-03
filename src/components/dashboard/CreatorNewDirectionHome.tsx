@@ -71,17 +71,17 @@ function landingClip(id: string, rank: number): VideoInspirationItem {
 }
 
 const UGC_CLIPS: readonly VideoInspirationItem[] = [
-  landingClip('kitchen', 1),
-  landingClip('day', 2),
-  landingClip('rooftop', 3),
+  landingClip('plateddish', 1),
+  landingClip('terracedoor', 2),
+  landingClip('gallerywalk', 3),
   {
     id: 'home-cafe',
     title: 'Café rush',
     alt: 'A handheld sweep through a busy café, with a barista and people at the tables',
     prompt: 'Handheld-style sweeping move through a buzzing specialty café — barista working the machine, people laughing at tables, sunlight streaming through large windows, warm film tone, natural fast movement, lively and authentic atmosphere.',
     type: 'video',
-    previewSrc: '/landing/cafe.mp4',
-    posterSrc: '/landing/cafe.jpg',
+    previewSrc: '/landing/caferush.mp4',
+    posterSrc: '/landing/caferush.jpg',
     width: 960,
     height: 540,
     publishedAt: '2026-09-28T09:00:00.000Z',
