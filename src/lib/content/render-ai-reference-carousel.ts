@@ -1389,7 +1389,9 @@ export async function renderAiReferenceCarouselForRun(params: {
         const logo = await loadFallbackLogo()
         // ENG-847 — the painter was told to leave the brand's corner clear; when it painted words
         // there anyway (read by OCR above), the stamp moves to the nearest free spot instead of
-        // covering them.
+        // covering them. ENG-979 follow-up (staging deck e58e233f) — EVERY word, the brand's name
+        // included (`wordBoxes`): a stamped slide's painter paints no logo, so "TORCHLIGHT 10"
+        // opening the headline is copy, and the stamp (now with its plate) sat on top of it.
         const overlay = logo
           ? await brandLogoOverlay({
               logo,
@@ -2687,7 +2689,7 @@ export async function renderAiReferenceCarouselForRun(params: {
             // is a slide, cut word and all, and `text_outside_safe_area` holds a routine publish
             // for a human (publish-headless). Ship it flagged rather than fail the card.
             const path = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}.png`
-            const stampedFlagged = await stampLogo(normalized.png, manifest, normalized.textBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px })
+            const stampedFlagged = await stampLogo(normalized.png, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px })
             const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, stampedFlagged.png, {
               contentType: 'image/png',
               upsert: true,
@@ -2807,7 +2809,7 @@ export async function renderAiReferenceCarouselForRun(params: {
         // Deliberately outside Graphic/{runId}: that namespace has a storage trigger which projects
         // uploads into the legacy selected output. A comparison render must remain isolated.
         const path = `CarouselVariants/${params.runId}/${variant.id}/slide-${index + 1}.png`
-        const stamped = await stampLogo(slidePng, manifest, normalized.textBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px })
+        const stamped = await stampLogo(slidePng, manifest, normalized.wordBoxes, { cropPx: cropPxFor(result.model), offsetPx: normalized.geometry.crop_offset_px })
         const uploadStartedAt = Date.now()
         const { error: uploadError } = await params.serviceClient.storage.from('A47').upload(path, stamped.png, {
           contentType: 'image/png',
