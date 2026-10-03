@@ -86,7 +86,7 @@ export function settleRunningToolParts(
         return {
           ...part,
           state: 'output-error',
-          errorText: 'This step stopped before it finished.',
+          errorText: SETTLED_STEP_TEXT,
         } as typeof part
       }
       if (settledContent || !CONTENT_PRODUCING_TOOLS.has(getToolName(part))) return part
@@ -119,7 +119,21 @@ function textRowId(messageId: string, partIndex: number): string {
 }
 
 /**
- * The error a tool reported INSIDE a successful transport response.
+ * ENG-1020 — the only failure wording an operator sees on a step.
+ *
+ * A tool's error string is written for the MODEL: it carries instructions ("Call research_topic
+ * first…", "Do NOT tell the operator…") and claims ("nothing was saved") that a later retry in the
+ * same turn can make false. The model still receives it verbatim as the tool result; the step line
+ * shows this instead, and the agent's own reply explains what happened. The raw result stays behind
+ * "Show details".
+ */
+export const OPERATOR_STEP_FAILURE_TEXT = 'This step didn\u2019t finish.'
+
+/** The panel's own wording for a step the stream never closed — operator text, so it is shown as is. */
+const SETTLED_STEP_TEXT = 'This step stopped before it finished.'
+
+/**
+ * Whether a tool reported a failure INSIDE a successful transport response.
  *
  * `output-available` means "the call returned", not "the call worked". Every executor in
  * `agent-tools.ts` speaks the envelope `{ success, … }`, and `agent-tool-adapters.ts`
@@ -132,10 +146,8 @@ function textRowId(messageId: string, partIndex: number): string {
  * Only `success === false` counts. A result with no `success` key is not a failure (an unwrapped
  * tool, or a payload whose own data happens to carry the word).
  */
-function toolFailureText(output: unknown): string | undefined {
-  const o = output as { success?: unknown; error?: unknown } | undefined
-  if (o?.success !== false) return undefined
-  return typeof o.error === 'string' && o.error.trim() ? o.error : 'The tool reported a failure.'
+function toolReportedFailure(output: unknown): boolean {
+  return (output as { success?: unknown } | undefined)?.success === false
 }
 
 function toolRow(
@@ -158,7 +170,7 @@ function toolRow(
   if (part.state === 'output-available') {
     // The result is still carried on a failure — "Show raw" is where an operator goes to find out
     // what actually came back, and that is most useful precisely when the step went wrong.
-    const failure = toolFailureText(part.output)
+    const failure = toolReportedFailure(part.output)
     return {
       ...base,
       content: `${toolName}: ${failure ? 'Failed' : 'Done'}`,
@@ -169,7 +181,7 @@ function toolRow(
         done: true,
         success: !failure,
         result: part.output,
-        ...(failure ? { errorText: failure } : {}),
+        ...(failure ? { errorText: OPERATOR_STEP_FAILURE_TEXT } : {}),
       },
     }
   }
@@ -187,7 +199,10 @@ function toolRow(
       success: false,
       ...(part.state === 'output-denied'
         ? { denied: true }
-        : { errorText: part.errorText }),
+        // The raw error rides as `result` so "Show details" still has it (ENG-1020).
+        : part.errorText === SETTLED_STEP_TEXT
+          ? { errorText: SETTLED_STEP_TEXT }
+          : { errorText: OPERATOR_STEP_FAILURE_TEXT, ...(part.errorText ? { result: { error: part.errorText } } : {}) }),
     },
   }
 }

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { isUnattendedAgentTrigger } from '@/lib/agent/durable/contracts'
+import { operatorVisibleMessages } from '@/lib/agent/operator-visible-messages'
 import { clientVisibleUserContent } from '@/lib/automation/client-visible-instruction'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { resolveChatAttachmentReference } from '@/lib/workspace/workspace-references'
@@ -79,10 +80,13 @@ export async function GET(
     return NextResponse.json({ error: 'Failed to fetch messages' }, { status: 500 })
   }
 
-  // Reverse to chronological + filter to displayable types
-  const displayable = (messagesDesc || [])
-    .reverse()
-    .filter((m) => ['text', 'tool_call', 'error', 'status', 'structured_choice'].includes(m.message_type))
+  // Reverse to chronological + filter to displayable types. ENG-1020: pipeline failure notices are
+  // written for the model; the operator gets nothing (when the turn replied after) or a plain status.
+  const displayable = operatorVisibleMessages(
+    (messagesDesc || [])
+      .reverse()
+      .filter((m) => ['text', 'tool_call', 'error', 'status', 'structured_choice'].includes(m.message_type)),
+  )
 
   // Label each human message with its sender's name (R11). Only 'user' turns carry a sender_id;
   // agent/tool/system messages leave it null → senderName null. One batched publishers lookup.
