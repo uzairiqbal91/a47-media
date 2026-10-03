@@ -17,6 +17,7 @@ import {
   type AbsoluteTextItem,
 } from '@/lib/content/overlay-text-layer'
 import { carouselFamilyFor, registerUploadedHeadingFont } from '@/lib/content/carousel-satori-fonts'
+import { contrastRatio, relativeLuminance } from '@/lib/content/carousel-photo-full-bleed'
 import { measureLineWidth, wrapAndClampLines, wrapTextToWidth } from '@/lib/content/text-metrics'
 import {
   DEFAULT_CAROUSEL_LOGO_BOX,
@@ -73,6 +74,8 @@ export interface SatoriSlideMetrics {
    * above. Absent when the slide carries no logo.
    */
   logo?: StampedLogoBox | null
+  /** ENG-979 follow-up — the logo would not read where it was stamped, so it got a backing plate. */
+  logoBackingPlate?: LogoBackingPlate
   /** Resolved semantic colours are persisted with render QA so audits can compare scan vs output. */
   colorsUsed: {
     headlineRequested: string | null
@@ -1106,7 +1109,12 @@ export async function brandLogoOverlay(params: {
   /** ENG-847 — text on the slide (normalized boxes) the logo must not cover. */
   avoid?: readonly CarouselNormalizedBox[]
   stamped?: StampedLogoBox | null
-}): Promise<(sharp.OverlayOptions & { stamped: StampedLogoBox }) | null> {
+  /**
+   * ENG-979 follow-up — the slide the logo goes on (`width` x `height`). When given, a logo that
+   * would not read against the pixels under it gets a soft backing plate (`logoBackingPlate`).
+   */
+  background?: Buffer
+}): Promise<(sharp.OverlayOptions & { stamped: StampedLogoBox; backingPlate?: LogoBackingPlate }) | null> {
   const meta = await sharp(params.logo).metadata()
   if (!meta.width || !meta.height) return null
   const { width, height } = params
@@ -1126,7 +1134,108 @@ export async function brandLogoOverlay(params: {
     .resize(fitted.width, fitted.height, { fit: 'fill' })
     .png()
     .toBuffer()
+  const plate = params.background
+    ? await logoBackingPlate(resized, params.background, fitted, { width, height }, params.avoid).catch(() => null)
+    : null
+  if (plate) return { input: plate.input, left: plate.left, top: plate.top, stamped, backingPlate: plate.plate }
   return { input: resized, left: fitted.left, top: fitted.top, stamped }
+}
+
+/**
+ * ENG-979 follow-up (Andre, 3 Oct; staging deck f6b810da: the navy "Media" of the A47 wordmark
+ * nearly vanished on the cover's black band) — the contrast a stamped logo's ink needs against the
+ * pixels under it: WCAG's 3:1 for graphics. When more than {@link LOGO_PLATE_LOW_INK_SHARE} of the
+ * logo's ink falls below it, the logo gets a backing plate.
+ */
+export const LOGO_PLATE_MIN_CONTRAST = 3
+export const LOGO_PLATE_LOW_INK_SHARE = 0.2
+const LOGO_PLATE_COLOURS = [
+  { hex: '#FFFFFF', rgb: [255, 255, 255] },
+  { hex: '#111111', rgb: [17, 17, 17] },
+] as const
+
+export interface LogoBackingPlate {
+  color: string
+  /** Share of the logo's ink under 3:1 against the slide where it was stamped. */
+  low_ink_share: number
+}
+
+/**
+ * ENG-979 follow-up — a soft, tight plate behind a stamped logo that would not read where it lands
+ * (a dark logo on a dark band, a light one on a light background). Measured per ink pixel (alpha ≥
+ * 50%) against the slide pixel under it, so a two-colour wordmark is judged on each part: the A47
+ * wordmark's red "A47" reads on black, its navy "Media" does not. The plate is white or near-black,
+ * whichever lets more of the ink reach 3:1, and only when that beats the slide itself; padded by a
+ * fifth of the logo's height, rounded, kept on the canvas. Null when no plate is needed (or the
+ * logo is opaque artwork with its own background: its ink is then the whole box).
+ */
+export async function logoBackingPlate(
+  logo: Buffer,
+  background: Buffer,
+  fitted: { left: number; top: number; width: number; height: number },
+  canvas: { width: number; height: number },
+  /** Review r1 — text the logo was moved clear of (normalized): the plate's padding never covers it. */
+  avoid: readonly CarouselNormalizedBox[] = [],
+): Promise<{ input: Buffer; left: number; top: number; plate: LogoBackingPlate } | null> {
+  const bgMeta = await sharp(background).metadata()
+  if (!bgMeta.width || !bgMeta.height) return null
+  if (fitted.left < 0 || fitted.top < 0 || fitted.left + fitted.width > bgMeta.width || fitted.top + fitted.height > bgMeta.height) return null
+  const ink = await sharp(logo).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+  const under = await sharp(background)
+    .extract({ left: fitted.left, top: fitted.top, width: fitted.width, height: fitted.height })
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true })
+  if (ink.info.width !== fitted.width || ink.info.height !== fitted.height) return null
+  const plateLum = LOGO_PLATE_COLOURS.map(({ rgb }) => relativeLuminance(rgb[0], rgb[1], rgb[2]))
+  let inkCount = 0
+  let lowOnSlide = 0
+  const readsOnPlate = LOGO_PLATE_COLOURS.map(() => 0)
+  for (let pixel = 0; pixel < fitted.width * fitted.height; pixel += 1) {
+    const i = pixel * 4
+    if (ink.data[i + 3] < 128) continue
+    inkCount += 1
+    const lum = relativeLuminance(ink.data[i], ink.data[i + 1], ink.data[i + 2])
+    const j = pixel * under.info.channels
+    const bgLum = relativeLuminance(under.data[j], under.data[j + 1], under.data[j + 2])
+    if (contrastRatio(lum, bgLum) < LOGO_PLATE_MIN_CONTRAST) lowOnSlide += 1
+    plateLum.forEach((plate, index) => {
+      if (contrastRatio(lum, plate) >= LOGO_PLATE_MIN_CONTRAST) readsOnPlate[index] += 1
+    })
+  }
+  // Opaque artwork fills its box; its own background is part of the mark, not ink to judge.
+  if (inkCount === 0 || inkCount >= fitted.width * fitted.height * 0.98) return null
+  const lowShare = lowOnSlide / inkCount
+  if (lowShare <= LOGO_PLATE_LOW_INK_SHARE) return null
+  const best = readsOnPlate[0] >= readsOnPlate[1] ? 0 : 1
+  if (readsOnPlate[best] <= inkCount - lowOnSlide) return null
+  const fullPad = Math.max(6, Math.round(fitted.height * 0.2))
+  const overlapsText = avoid.some((box) => {
+    const x0 = box.x * canvas.width - fullPad
+    const y0 = box.y * canvas.height - fullPad
+    const x1 = (box.x + box.width) * canvas.width + fullPad
+    const y1 = (box.y + box.height) * canvas.height + fullPad
+    return x0 < fitted.left + fitted.width && x1 > fitted.left && y0 < fitted.top + fitted.height && y1 > fitted.top
+  })
+  // A plate that would reach a word hugs the logo instead (2 px), so it never covers copy.
+  const pad = overlapsText ? 2 : fullPad
+  const left = Math.max(0, fitted.left - pad)
+  const top = Math.max(0, fitted.top - pad)
+  const right = Math.min(canvas.width, fitted.left + fitted.width + pad)
+  const bottom = Math.min(canvas.height, fitted.top + fitted.height + pad)
+  const plateWidth = right - left
+  const plateHeight = bottom - top
+  const radius = Math.min(24, Math.round(plateHeight * 0.3))
+  const color = LOGO_PLATE_COLOURS[best].hex
+  const svg = Buffer.from(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${plateWidth}" height="${plateHeight}">`
+    + `<rect x="0" y="0" width="${plateWidth}" height="${plateHeight}" rx="${radius}" ry="${radius}" fill="${color}" fill-opacity="0.92"/></svg>`,
+  )
+  const input = await sharp(svg)
+    .composite([{ input: logo, left: fitted.left - left, top: fitted.top - top }])
+    .png()
+    .toBuffer()
+  return { input, left, top, plate: { color, low_ink_share: Math.round(lowShare * 100) / 100 } }
 }
 
 export async function composeSatoriCarouselSlide(params: ComposeSatoriSlideParams): Promise<ComposeSatoriSlideResult> {
@@ -1142,6 +1251,7 @@ export async function composeSatoriCarouselSlide(params: ComposeSatoriSlideParam
   const textLayer = await renderAbsoluteTextLayer(width, height, items)
   if (textLayer) layers.push({ input: textLayer })
 
+  const beneathLogo = await sharp(background).composite(layers).png().toBuffer()
   if (params.logo) {
     const logoLayer = await brandLogoOverlay({
       logo: params.logo,
@@ -1151,13 +1261,15 @@ export async function composeSatoriCarouselSlide(params: ComposeSatoriSlideParam
       logoPlacement: params.theme.logoPlacement,
       detectedBox: params.referenceLayout?.logoSlot?.box,
       endCard: params.slide.styleArchetypeRole === 'close_cta',
+      // ENG-979 follow-up — judged against the slide as laid out (scrim, panels, text), not the bare photo.
+      background: beneathLogo,
     })
     if (logoLayer) {
-      const { stamped: _stamped, ...layer } = logoLayer
-      layers.push(layer)
+      const { stamped: _stamped, backingPlate, ...layer } = logoLayer
+      if (backingPlate) metrics.logoBackingPlate = backingPlate
+      const composite = await sharp(beneathLogo).composite([layer]).png().toBuffer()
+      return { composite, background, metrics }
     }
   }
-
-  const composite = await sharp(background).composite(layers).png().toBuffer()
-  return { composite, background, metrics }
+  return { composite: beneathLogo, background, metrics }
 }

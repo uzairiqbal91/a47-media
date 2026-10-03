@@ -459,6 +459,8 @@ interface CarouselLayoutMetric {
     alignX: 'left' | 'center' | 'right'
     alignY: 'top' | 'center' | 'bottom'
     movedOffText: boolean
+    /** ENG-979 follow-up — the logo got a backing plate (it would not read on the slide under it). */
+    backingPlate?: { color: string; low_ink_share: number }
   }
   /** ENG-857 — how far (px) the second text block moved to clear the headline's ink. */
   secondaryBodyShiftPx?: number
@@ -2074,6 +2076,8 @@ export async function loadHtmlCarouselContext(
     brandMarkUrl: brandMark?.signedUrl,
     brandMarkStoragePath: brandMark?.storagePath,
     ...(brandMark?.operatorLogo ? { operatorLogo: true } : {}),
+    // ENG-979 follow-up — "the logo on every slide", read from the run so a redo or an added slide keeps it.
+    ...(formatIntent?.logoEverySlide ? { logoEverySlide: true } : {}),
     // ENG-803 — the brand's own logo position and size; null = follow the reference, as before.
     logoPlacement: brand.logoPlacement ?? null,
   }, brand.colorOverrides)
@@ -4066,6 +4070,7 @@ export async function renderHtmlCarouselForRun(
                 alignX: compose.metrics.logo.alignX,
                 alignY: compose.metrics.logo.alignY,
                 movedOffText: compose.metrics.logo.movedOffText,
+                ...(compose.metrics.logoBackingPlate ? { backingPlate: compose.metrics.logoBackingPlate } : {}),
               },
             }
           : {}),

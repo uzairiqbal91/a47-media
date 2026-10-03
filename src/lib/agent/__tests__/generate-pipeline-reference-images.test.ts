@@ -216,6 +216,20 @@ describe('ENG-979 — logo_image through the legacy executor', () => {
     expect(arg.formatIntent?.operatorLogo).toBe(logo)
     expect(arg.formatIntent?.operatorPhotos).toBeUndefined()
     expect(arg.adHocReferences).toEqual([attachment])
+    // "with our logo" is not the every-slide ask.
+    expect(arg.formatIntent?.logoEverySlide).toBeUndefined()
+  })
+
+  it('ENG-979 follow-up — logo_every_slide rides the intent as logoEverySlide (carousel only)', async () => {
+    await executeAgentTool(
+      'generate_full_pipeline',
+      { article_id: 'news-1', modality: 'carousel', format_description: 'a 4-slide deck', logo_every_slide: true },
+      WS,
+      USER,
+      makeClient(),
+    )
+    const arg = prepareRunMock.mock.calls.at(-1)?.[0] as { formatIntent?: Record<string, unknown> }
+    expect(arg.formatIntent?.logoEverySlide).toBe(true)
   })
 
   it('refuses a logo on a non-carousel piece and a sibling workspace path, before any run', async () => {

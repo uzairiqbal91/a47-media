@@ -127,6 +127,7 @@ import {
   DEFAULT_CAROUSEL_RENDER_METHOD,
   carouselRenderMethodForPhotoPolicy,
   resolveCarouselPhotoAsk,
+  resolveLogoEverySlide,
   isContentModality,
   isTextKind,
   presetSpecNameForMediaModality,
@@ -944,6 +945,10 @@ async function prepareInputFromArgs(
   // ENG-979 — a logo the operator said is the logo for this piece: shown in place of the brand kit's
   // mark, never a slide photo and never a style reference (stripped from both lists).
   const operatorLogo = resolveOperatorLogo(args.logo_image, context.workspaceId, modality)
+  // ENG-979 follow-up — "the logo on every slide": a corner logo where the style has no logo spot.
+  const logoEverySlide = modality === 'carousel'
+    ? resolveLogoEverySlide({ flag: args.logo_every_slide, description, instructions })
+    : undefined
   const operatorPhotos = withoutOperatorLogo(
     modality === 'carousel'
       ? resolveOperatorSlidePhotos(args.slide_photos, context.workspaceId, photoPolicy)
@@ -1037,6 +1042,7 @@ async function prepareInputFromArgs(
       ...(noIllustrations ? { noIllustrations } : {}),
       ...(operatorPhotos ? { operatorPhotos } : {}),
       ...(operatorLogo ? { operatorLogo } : {}),
+      ...(logoEverySlide ? { logoEverySlide } : {}),
       ...(operatorCopy ? { operatorCopy } : {}),
       ...(aspectRatio ? { aspectRatio } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),

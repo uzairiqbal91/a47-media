@@ -47,6 +47,7 @@ import {
   DEFAULT_CAROUSEL_RENDER_METHOD,
   carouselRenderMethodForPhotoPolicy,
   resolveCarouselPhotoAsk,
+  resolveLogoEverySlide,
   type CarouselPhotoPolicy,
   type FormatIntent,
 } from '@/lib/content/format-intent'
@@ -2021,6 +2022,10 @@ async function executeGenerateFullPipeline(
   } catch (error) {
     return { success: false, error: error instanceof Error ? error.message : String(error) }
   }
+  // ENG-979 follow-up — mirrors the durable handler: "the logo on every slide".
+  const logoEverySlide = modality === 'carousel'
+    ? resolveLogoEverySlide({ flag: args.logo_every_slide, description: formatDescription, instructions: craftInstructions })
+    : undefined
   if (modality === 'carousel') {
     try {
       const photoAsk = resolveCarouselPhotoAsk({
@@ -2179,6 +2184,7 @@ async function executeGenerateFullPipeline(
       ...(noIllustrations ? { noIllustrations } : {}),
       ...(operatorPhotos ? { operatorPhotos } : {}),
       ...(operatorLogo ? { operatorLogo } : {}),
+      ...(logoEverySlide ? { logoEverySlide } : {}),
       ...(operatorCopy ? { operatorCopy } : {}),
       ...(aspectRatio ? { aspectRatio } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),

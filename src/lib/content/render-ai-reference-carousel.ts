@@ -88,6 +88,7 @@ import {
   slideShowsBrandMark,
   fitStyleMarksToLogo,
   withOperatorLogoStamped,
+  withLogoOnEverySlide,
   withStyleLogoPlacement,
   type CarouselReferenceManifest,
 } from '@/lib/content/carousel-reference-manifest'
@@ -112,7 +113,7 @@ import { composeHtmlFallbackSlide, loadHtmlCarouselContext, type CarouselContent
 import { referencePrewarmTimings } from '@/lib/content/carousel-reference-prewarm'
 import { carouselCopyFingerprint } from '@/lib/content/carousel-no-photo-slides'
 import { pictureFailureRecord } from '@/lib/ai/image-failure-class'
-import { brandLogoOverlay } from '@/lib/content/carousel-satori-compositor'
+import { brandLogoOverlay, type LogoBackingPlate } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { serializeCarouselSemanticAssignments } from '@/lib/content/carousel-semantic-assignment'
 import {
@@ -1294,6 +1295,8 @@ export async function renderAiReferenceCarouselForRun(params: {
     }
     // ENG-979 — the operator's attached logo is stamped where each slide shows a logo, never painted.
     manifests = withOperatorLogoStamped(manifests, context.input.theme)
+    // ENG-979 follow-up — "the logo on every slide": a stamped corner logo where the style has no spot.
+    manifests = withLogoOnEverySlide(manifests, context.input.theme)
     // ENG-891 — when the photo desk ran: each slide's photo mode (window / template / content reference /
     // artwork), the routed STYLE references described (key colour, cut-out sets), and every window
     // slide's pre-keyed reference started now — before the painters' window is sized, so this setup
@@ -1380,7 +1383,7 @@ export async function renderAiReferenceCarouselForRun(params: {
        * (`offsetPx`), so the cleared rows land `cropPx - offsetPx` lower on the delivered slide.
        */
       crop?: { cropPx: number; offsetPx: number },
-    ): Promise<{ png: Buffer; reasonCodes: string[]; logoStamp?: { box: StampedLogoBox['box']; moved_off_text: boolean } }> => {
+    ): Promise<{ png: Buffer; reasonCodes: string[]; logoStamp?: { box: StampedLogoBox['box']; moved_off_text: boolean; backing_plate?: LogoBackingPlate } }> => {
       if (!manifest.logoStamped) return { png, reasonCodes: [] }
       try {
         const logo = await loadFallbackLogo()
@@ -1399,14 +1402,20 @@ export async function renderAiReferenceCarouselForRun(params: {
                 ? { detectedBox: croppedLogoBox(manifest.logo.box, crop, HEIGHT) }
                 : {}),
               avoid: textBoxes,
+              // ENG-979 follow-up — a logo that would not read on the painted pixels under it gets a plate.
+              background: png,
             })
           : null
         if (!overlay) return { png, reasonCodes: ['workspace_logo_stamp_failed'] }
-        const { stamped, ...layer } = overlay
+        const { stamped, backingPlate, ...layer } = overlay
         return {
           png: await sharp(png).composite([layer]).png().toBuffer(),
           reasonCodes: [],
-          logoStamp: { box: stamped.box, moved_off_text: stamped.movedOffText },
+          logoStamp: {
+            box: stamped.box,
+            moved_off_text: stamped.movedOffText,
+            ...(backingPlate ? { backing_plate: backingPlate } : {}),
+          },
         }
       } catch (error) {
         console.warn('[ai-reference-carousel] logo stamp failed', { runId: params.runId, error: error instanceof Error ? error.message : String(error) })
@@ -2033,7 +2042,7 @@ export async function renderAiReferenceCarouselForRun(params: {
         // ENG-979 — and the box an attached logo is stamped in, which the painter left clear: the crop
         // keeps the cleared rows in frame, so the stamp lands on the calm area it was promised.
         ...(manifest.logo && manifest.logo.placement !== 'none'
-          && (manifest.entries.some((entry) => entry.role === 'logo') || manifest.operatorLogo)
+          && (manifest.entries.some((entry) => entry.role === 'logo') || manifest.logoStamped)
           ? { logoBox: manifest.logo.box }
           : {}),
       })

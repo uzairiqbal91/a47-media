@@ -673,6 +673,8 @@ describe('content effect handlers', () => {
       carouselRenderMethod: 'ai_reference',
       operatorPhotos: [`agent-chat-attachments/${ws}/photo.jpg`],
       operatorLogo: logo,
+      // ENG-979 follow-up — "our logo on every slide" in the description is the every-slide ask.
+      logoEverySlide: true,
     })
     expect(prepared?.adHocReferences).toBeUndefined()
 

@@ -42,6 +42,11 @@ export interface CarouselReferenceManifest {
   logoStamped?: boolean
   /** ENG-979 — the stamped logo is the one the operator attached for this piece (`withOperatorLogoStamped`). */
   operatorLogo?: true
+  /**
+   * ENG-979 follow-up — the operator asked for the logo on every slide and this slide's style has no
+   * logo spot, so a corner logo is stamped here (`withLogoOnEverySlide`).
+   */
+  everySlideCorner?: true
   /** Where the painted logo goes on this slide, read from its own STYLE reference (`withStyleLogoPlacement`). */
   logo?: CarouselManifestLogo
   /**
@@ -262,6 +267,31 @@ export function withOperatorLogoStamped(
       logo: manifest.logo ?? { placement: 'corner', box: { ...DEFAULT_CAROUSEL_LOGO_BOX } },
     }
   })
+}
+
+/**
+ * ENG-979 follow-up (Andre, 3 Oct) — the operator asked for the logo on EVERY slide: a slide whose
+ * style shows no logo spot (`none`) gets a small corner logo instead of none. It is STAMPED (the
+ * exact file, after the crop, moved off any painted words by `brandLogoOverlay`), the attached logo
+ * when there is one, else the brand kit's; the painter is told to leave that corner clear
+ * (`stampedLogoRule`) and the crop keeps it in frame (ENG-993). Slides that already show a logo keep
+ * it as it is. The brand's own placement (`logo_placement`) already stamps every slide: untouched.
+ */
+export function withLogoOnEverySlide(
+  manifests: CarouselReferenceManifest[],
+  theme: Pick<CarouselRenderInput['theme'], 'brandMarkUrl' | 'operatorLogo' | 'logoPlacement' | 'logoEverySlide'>,
+): CarouselReferenceManifest[] {
+  if (!theme.logoEverySlide || !theme.brandMarkUrl?.trim() || theme.logoPlacement) return manifests
+  return manifests.map((manifest) => manifest.logo?.placement !== 'none'
+    ? manifest
+    : {
+        ...manifest,
+        entries: manifest.entries.filter((entry) => entry.role !== 'logo'),
+        logoStamped: true,
+        ...(theme.operatorLogo ? { operatorLogo: true as const } : {}),
+        everySlideCorner: true,
+        logo: { placement: 'corner', box: { ...DEFAULT_CAROUSEL_LOGO_BOX } },
+      })
 }
 
 /**
@@ -507,6 +537,7 @@ export function sanitizeCarouselReferenceManifest(manifest: CarouselReferenceMan
     slide_position: manifest.slidePosition,
     ...(manifest.logoStamped ? { logo_stamped: true } : {}),
     ...(manifest.operatorLogo ? { operator_logo: true } : {}),
+    ...(manifest.everySlideCorner ? { every_slide_corner: true } : {}),
     ...(manifest.logo ? { logo_placement: manifest.logo.placement } : {}),
     // ENG-995 — which look the end card was painted in (the set's Ending, or its Cover).
     ...(manifest.endCard ? { end_card: manifest.endCard } : {}),

@@ -142,6 +142,11 @@ export interface CarouselRenderTheme {
    * The painter never paints it: the exact file is stamped wherever the deck shows a logo.
    */
   operatorLogo?: boolean
+  /**
+   * ENG-979 follow-up — the operator asked for the logo on every slide (`FormatIntent.logoEverySlide`):
+   * a painted slide whose style has no logo spot gets a stamped corner logo (`withLogoOnEverySlide`).
+   */
+  logoEverySlide?: boolean
   /** ENG-803 — the brand's own logo position and size; when set it wins over the reference's slot. */
   logoPlacement?: LogoPlacement | null
 }
