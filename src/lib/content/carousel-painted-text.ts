@@ -122,6 +122,27 @@ export interface CarouselCropWindow {
   slackPx: number | null
   /** Where a blind centre crop would have started; recorded so the choice is visible. */
   centrePx: number
+  /**
+   * ENG-993 — how many rows of the brand mark's band ({@link PAINTED_MARK_DRIFT_PX} around the box
+   * the painter was told) this window leaves out; 0 when it keeps the band. Absent with no mark.
+   */
+  markShortPx?: number
+}
+
+/**
+ * ENG-993 — how far from the box it was told a painter sets the brand mark, in provider rows. Measured
+ * on the 2 Oct staging A47 decks (12 slides, GPT Image at 1080x1440): the painted mark's top sat 14–51 px
+ * ABOVE the box the prompt named, and ran ~30 px taller than it. A window that keeps the box alone still
+ * slices that mark, so the band kept is the box plus this many rows each way (clamped to the canvas).
+ * A mark in the top (bottom) third also keeps every row the prompt promised: at most the centre crop's
+ * rows go off that end — the first staging proof painted one ~76 px above a lower box.
+ */
+export const PAINTED_MARK_DRIFT_PX = 64
+
+/** ENG-993 — a painted brand mark's rows on the provider canvas: where the painter was told to put it. */
+export interface PaintedMarkRows {
+  y0: number
+  y1: number
 }
 
 /** Read every usable word out of a `{ blocks: true }` recognition. */
@@ -188,6 +209,19 @@ export function brandTokensFor(brandName: string | undefined): Set<string> {
  *
  * Brand words only have to stay VISIBLE (they may sit in the margin), so a window that would slice
  * the mark is ranked below every window that keeps it whole.
+ *
+ * ENG-993 — the painted LOGO is rarely read as words (a stylised mark: `brand_words: 0` on every one
+ * of the 7 sliced staging slides of 2 Oct), so the box the painter was told to put it in comes as
+ * `marks`. The prompt promised the painter only `cropPx` rows go off its top; a deck whose copy sits
+ * low took all 90 from the top and sliced the mark. The ranking is now, in order:
+ *   1. an OCR-read brand word sliced (as before);
+ *   2. a word left within {@link PAINTED_TEXT_CUT_PX} of the top or bottom edge — that slide goes to the
+ *      template, a bigger loss than a tight mark, so a mark never pushes copy over the cut line;
+ *   3. the mark's band ({@link PAINTED_MARK_DRIFT_PX}) left out — the fewer rows of it lost, the better;
+ *   4. the text's room, as before, then the window nearest the centre — a mark whose band is kept
+ *      moves nothing.
+ * Without marks, 2 never decides anything the old slack ranking did not already decide (the top and
+ * bottom margins are equal, so the window with the most slack is the one furthest from the cut line).
  */
 export function chooseCarouselCropWindow(params: {
   words: PaintedWordBox[]
@@ -195,20 +229,38 @@ export function chooseCarouselCropWindow(params: {
   target: { width: number; height: number }
   contract: PaintedTextBoundary
   brandTokens?: Set<string>
+  /** ENG-993 — the painted logo's rows on the provider canvas, where the prompt told the painter. */
+  marks?: PaintedMarkRows[]
 }): CarouselCropWindow {
   const rangePx = Math.max(0, params.provider.height - params.target.height)
   const centrePx = Math.round(rangePx / 2)
+  // No words read: the centre crop, as before, mark or not — a window moved for the mark could cut
+  // copy the OCR missed (a stylised or low-contrast line), and nothing would say so.
   if (rangePx === 0 || params.words.length === 0) {
     return { offsetPx: centrePx, rangePx, slackPx: null, centrePx }
   }
+  // ENG-993 fix-up (staging deck 249a549c slide 5) — a mark asked for in the top third can be painted
+  // far above its box (there: at row ~78 for a box starting at row 154 or lower), so its band also
+  // keeps every row the prompt promised stays (all but the top `centrePx`); the bottom third likewise.
+  const third = params.provider.height / 3
+  const bands = (params.marks ?? []).map((mark) => {
+    const middle = (mark.y0 + mark.y1) / 2
+    const top = mark.y0 - PAINTED_MARK_DRIFT_PX
+    const bottom = mark.y1 + PAINTED_MARK_DRIFT_PX
+    return {
+      top: Math.max(0, middle < third ? Math.min(top, centrePx) : top),
+      bottom: Math.min(params.provider.height, middle > 2 * third ? Math.max(bottom, params.provider.height - centrePx) : bottom),
+    }
+  })
   const brandTokens = params.brandTokens ?? new Set<string>()
   const marginTopPx = params.contract.margins.top * params.target.height
   const marginBottomPx = params.contract.margins.bottom * params.target.height
 
-  let best: { offsetPx: number; score: number; slackPx: number } | null = null
+  let best: { offsetPx: number; score: number; slackPx: number; markShortPx: number } | null = null
   for (let offsetPx = 0; offsetPx <= rangePx; offsetPx += 1) {
     let slack = Number.POSITIVE_INFINITY
     let brandCut = false
+    let textCut = false
     for (const word of params.words) {
       const top = word.y0 - offsetPx
       const bottom = offsetPx + params.target.height - word.y1
@@ -218,18 +270,30 @@ export function chooseCarouselCropWindow(params: {
         if (top < 0 || bottom < 0) brandCut = true
         continue
       }
+      if (top < PAINTED_TEXT_CUT_PX || bottom < PAINTED_TEXT_CUT_PX) textCut = true
       slack = Math.min(slack, top - marginTopPx, bottom - marginBottomPx)
     }
+    let markShortPx = 0
+    for (const band of bands) {
+      markShortPx += Math.max(0, offsetPx - band.top) + Math.max(0, band.bottom - (offsetPx + params.target.height))
+    }
     const slackPx = Number.isFinite(slack) ? slack : 0
-    // A sliced brand mark ranks below any window that keeps it; nearer the centre breaks ties.
-    const score = (brandCut ? -1_000_000 : 0) + slackPx - Math.abs(offsetPx - centrePx) / 1_000
-    if (!best || score > best.score) best = { offsetPx, score, slackPx }
+    // Tiers (see the doc above), then the text's room; nearer the centre breaks ties.
+    const score = (brandCut ? -100_000_000 : 0)
+      + (textCut ? -1_000_000 : 0)
+      + (markShortPx > 0 ? -10_000 - markShortPx * 10 : 0)
+      + slackPx
+      - Math.abs(offsetPx - centrePx) / 1_000
+    if (!best || score > best.score) {
+      best = { offsetPx, score, slackPx, markShortPx }
+    }
   }
   return {
     offsetPx: best?.offsetPx ?? centrePx,
     rangePx,
     slackPx: best ? Math.round(best.slackPx) : null,
     centrePx,
+    ...(bands.length > 0 ? { markShortPx: best?.markShortPx ?? 0 } : {}),
   }
 }
 
@@ -310,6 +374,183 @@ export function brandJudgeAllowedText(brandName: string | undefined): string[] {
 export function isBrandText(text: string, brandTokens: Set<string>): boolean {
   const words = text.split(/\s+/).map(normalizeToken).filter(Boolean)
   return words.length > 0 && words.every((word) => brandTokens.has(word))
+}
+
+/** A run of digits, with thousands commas and one decimal part: "5,785", "347.10", "2026". */
+const NUMBER_PATTERN = /\d[\d,]*(?:\.\d+)?/g
+
+/**
+ * ENG-996 — the numbers in a text, as comparable values: commas dropped, an integer's leading zeros
+ * and a decimal part's trailing zeros dropped ("Dh5,785.00" and "Dh5,785" are both 5785; "347.10" is
+ * 347.1; "01" is 1).
+ */
+export function numberValuesIn(text: string): string[] {
+  return (text.match(NUMBER_PATTERN) ?? []).map((raw) => {
+    const value = raw.replace(/,/g, '').replace(/^0+(?=\d)/, '')
+    return value.includes('.') ? value.replace(/\.?0+$/, '') || '0' : value
+  })
+}
+
+/** The digits of a figure's consecutive separator groups, joined: "7,289.10" → 728910, 7289, 28910, 7, 289, 10 … */
+function groupRunsOf(figure: string): string[] {
+  const groups = figure.split(/[,.]/).filter(Boolean)
+  const runs: string[] = []
+  for (let start = 0; start < groups.length; start += 1) {
+    for (let end = start + 1; end <= groups.length; end += 1) runs.push(groups.slice(start, end).join(''))
+  }
+  return runs
+}
+
+/** Every digit of a text in order: "Dh7.289.10" (a comma OCR read as a point) and "Dh7,289.10" agree. */
+function digitsOf(text: string): string {
+  return text.replace(/\D/g, '')
+}
+
+/**
+ * The words of a text with its numbers taken out, as comparison tokens. Single letters are dropped:
+ * "20g" leaves nothing, and "News's" leaves "news", so a stray "s" or "a" is never a copy word.
+ */
+function letterWordsIn(text: string): string[] {
+  return text.replace(NUMBER_PATTERN, ' ').toLowerCase().split(/[^\p{L}]+/u).filter((word) => word.length >= 2)
+}
+
+/** The slide copy's words (line by line, in order) and numbers, to hold painted text against. */
+export interface PaintedCopyVocabulary {
+  lines: string[][]
+  numbers: Set<string>
+  /** Each copy figure's digits, and each run of its comma / point groups ("1,157" → 1157, 1, 157). */
+  digitRuns: Set<string>
+}
+
+export function paintedCopyVocabulary(copyLines: string[]): PaintedCopyVocabulary {
+  const numbers = copyLines.flatMap((line) => line.match(NUMBER_PATTERN) ?? [])
+  return {
+    lines: copyLines.map(letterWordsIn),
+    numbers: new Set(numberValuesIn(copyLines.join(' '))),
+    digitRuns: new Set(numbers.flatMap(groupRunsOf)),
+  }
+}
+
+/** The same word, or its singular / plural. */
+function sameWord(a: string, b: string): boolean {
+  return a === b || `${a}s` === b || a === `${b}s`
+}
+
+/** Do these words appear, in this order and side by side, in one line of the copy? */
+function isCopyRun(words: string[], vocabulary: PaintedCopyVocabulary): boolean {
+  return vocabulary.lines.some((line) => {
+    for (let start = 0; start + words.length <= line.length; start += 1) {
+      if (words.every((word, index) => sameWord(word, line[start + index]))) return true
+    }
+    return false
+  })
+}
+
+/**
+ * ENG-994 / ENG-996 — is this painted string the slide's own copy, painted again? Words alone must
+ * be a run of one copy line, in order (singular or plural): the headline repeated on a prop, a label
+ * "Making charges" for copy about the "making charge". A string with numbers must carry only the
+ * copy's numbers, by value ("Dh5,785.00" for "Dh5,785"), and only copy words beside them: the receipt
+ * label "Gold (20g, 22K)" for copy about "20g, 22K" gold. Brand words count as copy. A word or a
+ * number the copy never says — "APPROVED", "$1,250.00", "lorem" — is not copy; nor is reference
+ * filler that happens to reuse copy words out of order.
+ */
+export function isPaintedCopyText(text: string, vocabulary: PaintedCopyVocabulary, brandTokens: Set<string>): boolean {
+  const words = letterWordsIn(text).filter((word) => !brandTokens.has(word))
+  const numbers = numberValuesIn(text)
+  if (numbers.length === 0) return words.length > 0 && isCopyRun(words, vocabulary)
+  const copyWords = new Set(vocabulary.lines.flat())
+  return numbers.every((value) => vocabulary.numbers.has(value))
+    && words.every((word) => copyWords.has(word) || copyWords.has(`${word}s`) || (word.endsWith('s') && copyWords.has(word.slice(0, -1))))
+}
+
+/**
+ * ENG-996 — OCR is surer of a word than this before a number it reads can fail a slide. Measured
+ * offline on 115 stored production slides (2 Oct): every misread that would have failed a clean slide
+ * ("T0", "v4", a logo read as "L47" / "1.47") but one sat at 81–86, and the painted figures that were
+ * really there (a departure board's "15:10", a ticket's "15:13") at 92–95.
+ */
+export const PAINTED_NUMBER_MIN_CONFIDENCE = 80
+/** A figure has at least two digits; one digit beside a letter ("T0", "v4") is texture as often as not. */
+const PAINTED_NUMBER_MIN_DIGITS = 2
+
+/**
+ * ENG-996 — the OCR words on the delivered slide that carry a figure and may fail it: read with at
+ * least {@link PAINTED_NUMBER_MIN_CONFIDENCE}, with at least two digits, on the slide, and not the
+ * brand mark — its own word as written, a word inside the contract's logo region, or a short mark
+ * re-lettered (the painter re-letters the logo: "A47" comes back read as "L47" or "1.47", anywhere).
+ */
+export function paintedNumberWords(params: {
+  words: PaintedWordBox[]
+  canvas: { width: number; height: number }
+  contract: PaintedTextBoundary
+  brandTokens: Set<string>
+}): string[] {
+  // Only a short mark that is mostly digits with a letter ("a47") is one the painter re-letters; a brand
+  // word with a number in it ("Torchlight 10", run together "torchlight10") is matched exactly, below.
+  const brandDigits = [...params.brandTokens]
+    .filter((token) => /\p{L}/u.test(token) && digitsOf(token).length * 2 >= token.length)
+    .map(digitsOf)
+    .filter((digits) => digits.length >= PAINTED_NUMBER_MIN_DIGITS)
+  return params.words.flatMap((word) => {
+    const middle = (word.y0 + word.y1) / 2
+    const digits = digitsOf(word.text)
+    if (word.confidence < PAINTED_NUMBER_MIN_CONFIDENCE || digits.length < PAINTED_NUMBER_MIN_DIGITS) return []
+    if (middle < 0 || middle > params.canvas.height) return []
+    // The mark re-lettered: its digits, maybe behind one misread letter ("L47", "1.47" for "A47").
+    const relettered = brandDigits.some((brand) => digits === brand || (digits.length === brand.length + 1 && digits.endsWith(brand)))
+    // The brand word itself, exactly as written ("10" of "Torchlight 10" — never "10%"), or a word in the logo region.
+    const brandWord = params.brandTokens.has(word.text.trim().toLowerCase())
+      || isBrandWord(word, { canvas: params.canvas, contract: params.contract, brandTokens: new Set() })
+    if (brandWord || relettered) return []
+    return [word.text]
+  })
+}
+
+/**
+ * ENG-996 — the words OCR read on a painted slide that carry a number the slide's copy does not
+ * (a painted receipt's "$1,250.00", a phone screen's total, a chart's invented axis). Read by the
+ * ENG-712 OCR pass, so deterministic: it fails the paint even when the vision judge let the slide
+ * pass. A number the copy has, however it is written or read ("Dh5,785.00"; "Dh7.289.10" with the
+ * comma read as a point; "Dh1" and "157", one figure split in two), is not one; nor is the brand's
+ * own word. A number painted twice is reported once.
+ */
+export function paintedNumbersNotInCopy(paintedWords: string[], copyLines: string[], brandTokens: Set<string> = new Set()): string[] {
+  const vocabulary = paintedCopyVocabulary(copyLines)
+  const found: string[] = []
+  for (const word of paintedWords) {
+    // The brand word exactly as written ("A47"); "10%" is never "Torchlight 10"'s "10".
+    if (brandTokens.has(word.trim().toLowerCase())) continue
+    const values = numberValuesIn(word)
+    if (values.length === 0 || values.every((value) => vocabulary.numbers.has(value))) continue
+    // OCR splits a figure at its separator ("Dh1,157" read as "Dh1" and "157"), or reads a comma as a
+    // point: digits that are whole groups of one of the copy's figures are that figure — never any
+    // digits inside it ("78" is not "Dh5,785").
+    if (vocabulary.digitRuns.has(digitsOf(word))) continue
+    const text = word.trim()
+    if (!found.includes(text)) found.push(text)
+  }
+  return found
+}
+
+/** ENG-995 — a word shorter than this ("for", "you") repeats in honest copy too; it never decides. */
+const REPEATED_LINE_MIN_LETTERS = 4
+
+/**
+ * ENG-995 — the copy lines painted more often than the copy says them (OCR words, in reading order).
+ * Production dca6e9d0: an end card's two-card Ending carried "Who's watching with you?" in both cards.
+ * A line counts as repeated when every one of its words of four or more letters (the brand's aside) was
+ * read more times than the slide's whole copy contains it; a line with no such word is never judged.
+ */
+export function copyLinesPaintedTwice(paintedWords: string[], copyLines: string[], brandTokens: Set<string> = new Set()): string[] {
+  const count = (tokens: string[]) => tokens.reduce((counts, token) => counts.set(token, (counts.get(token) ?? 0) + 1), new Map<string, number>())
+  const tokensOf = (text: string) => text.split(/\s+/).map(normalizeToken).filter(Boolean)
+  const painted = count(paintedWords.flatMap(tokensOf))
+  const copy = count(copyLines.flatMap(tokensOf))
+  return copyLines.filter((line) => {
+    const words = tokensOf(line).filter((token) => token.length >= REPEATED_LINE_MIN_LETTERS && !brandTokens.has(token))
+    return words.length > 0 && words.every((token) => (painted.get(token) ?? 0) > (copy.get(token) ?? 0))
+  }).map((line) => `${line.trim()} (painted twice)`)
 }
 
 /** Shift measured words into the kept window's coordinates. Words that left the window stay

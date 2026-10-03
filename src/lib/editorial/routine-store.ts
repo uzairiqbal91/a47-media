@@ -46,7 +46,7 @@ import {
 const ROUTINE_COLUMNS = `
   id, client_workspace_id, owner_user_id, status, timezone,
   morning_time, deadline_time, slot_times,
-  max_pieces, silence_cap, weekend_max_pieces,
+  max_pieces, silence_cap, deadline_silence_action, weekend_max_pieces,
   audience_label, audience_region,
   publish_enabled, platforms, scan_platforms,
   format_preferences, off_limits, cleared_footage_accounts,
@@ -172,6 +172,7 @@ export async function upsertRoutine(
       slot_times: parsed.slot_times ?? [...ROUTINE_DEFAULTS.slot_times],
       max_pieces: parsed.max_pieces ?? ROUTINE_DEFAULTS.max_pieces,
       silence_cap: parsed.silence_cap ?? ROUTINE_DEFAULTS.silence_cap,
+      deadline_silence_action: parsed.deadline_silence_action ?? ROUTINE_DEFAULTS.deadline_silence_action,
       weekend_max_pieces: parsed.weekend_max_pieces ?? ROUTINE_DEFAULTS.weekend_max_pieces,
       // ENG-641 — no default: NULL means "read the inference", which is what a routine created
       // before the columns existed also does.

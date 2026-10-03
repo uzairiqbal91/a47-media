@@ -13,6 +13,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import {
   TRANSIENT_ATTACHMENT_BUCKET,
+  TRANSIENT_DOCUMENT_BUCKET,
   TRANSIENT_VIDEO_BUCKET,
 } from '@/lib/workspace/workspace-references'
 
@@ -137,7 +138,7 @@ export async function GET(request: NextRequest) {
   // ENG-566 — video uploads live in their own bucket and expire on the same clock. An orphan from an
   // upload whose `finalize` never ran is aged out here too: cleanup keys on the object's age, not on
   // whether anything ever claimed it.
-  const buckets = [TRANSIENT_ATTACHMENT_BUCKET, TRANSIENT_VIDEO_BUCKET]
+  const buckets = [TRANSIENT_ATTACHMENT_BUCKET, TRANSIENT_VIDEO_BUCKET, TRANSIENT_DOCUMENT_BUCKET]
   const perBucket: Record<string, { scanned: number; deleted: number; error?: string }> = {}
   let scanned = 0
   let deleted = 0

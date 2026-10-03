@@ -20,6 +20,8 @@ const TIMEOUT_MS = 8_000
 const THUMB_WIDTH = 1600
 const MIN_SHORT_SIDE = 600
 const MAX_CREDIT_CHARS = 80
+/** ENG-982 — one query per uncovered slide's subject (up to three), then a place or a name. */
+const MAX_QUERIES = 4
 /**
  * The licences the desk may use: CC0, public domain, CC BY and CC BY-SA (any version or port).
  * Anchored at BOTH ends, so "CC BY-NC-SA 4.0", "CC BY-ND" and "Attribution-NonCommercial" are
@@ -120,10 +122,10 @@ async function searchOnce(query: string, limit: number): Promise<ResolvedSourceI
 
 /**
  * Search Commons with each query (most specific first) and return up to `limit` distinct photos,
- * in query order. Fails open: a Commons outage leaves the desk with the other sources.
+ * the queries' results taken in turn. Fails open: a Commons outage leaves the desk with the other sources.
  */
 export async function searchWikimediaCommonsPhotos(params: { queries: string[]; limit: number }): Promise<CommonsPhotoSearchResult> {
-  const queries = Array.from(new Set(params.queries.map((query) => query.replace(/\s+/g, ' ').trim()).filter((query) => query.length >= 3))).slice(0, 3)
+  const queries = Array.from(new Set(params.queries.map((query) => query.replace(/\s+/g, ' ').trim()).filter((query) => query.length >= 3))).slice(0, MAX_QUERIES)
   if (queries.length === 0 || params.limit <= 0) return { status: 'skipped', queries, photos: [] }
   // One query at a time: Commons refused parallel connections from one client in testing (29 Sep,
   // "fetch failed" on 2 of 3 concurrent searches, 0 of 3 sequential). Each answers in under a second.
@@ -135,12 +137,15 @@ export async function searchWikimediaCommonsPhotos(params: { queries: string[]; 
       settled.push({ status: 'rejected', reason: error })
     }
   }
+  // ENG-982 — the queries' photos taken in turn (each query's best first), so one query's results
+  // never fill every place: each query is one slide's subject.
+  const lists = settled.map((result) => (result.status === 'fulfilled' ? result.value : []))
   const seen = new Set<string>()
   const photos: ResolvedSourceImage[] = []
-  for (const result of settled) {
-    if (result.status !== 'fulfilled') continue
-    for (const photo of result.value) {
-      if (seen.has(photo.sourceUrl)) continue
+  for (let round = 0; lists.some((list) => list.length > round); round++) {
+    for (const list of lists) {
+      const photo = list[round]
+      if (!photo || seen.has(photo.sourceUrl)) continue
       seen.add(photo.sourceUrl)
       photos.push(photo)
     }

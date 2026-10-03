@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { FAILURE_REASONS, HELD_REASONS } from '@/lib/editorial/types'
+import { FAILURE_REASONS, HELD_REASONS, PUBLISH_REVIEW_HOLDS } from '@/lib/editorial/types'
 import type { PublishHeadlessInput, PublishHeadlessResult } from '@/lib/social/publish-headless'
 
 import { actionForRefusal, runPublishDispatch } from '../publish-dispatch'
@@ -170,6 +170,26 @@ describe('publish dispatch at the slot time (ENG-534)', () => {
     expect(String(told?.message)).toContain('Instagram account is not connected')
   })
 
+  it('ENG-1005 — HOLDS a painted-words mismatch under its own reason, and says so, not "we used your template"', async () => {
+    // The audit case (A47 social posts, 1 Oct): the real problem was painted words that did not
+    // match the copy; the card and the bell both said a slide had been drawn with the template.
+    const db = buildDb({ plans: [confirmed()], items: [made()] })
+    const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) =>
+      refusal(HELD_REASONS.paintedWordsMismatch, 'The words painted on one slide do not match its copy — have a look before it publishes.'),
+    )
+
+    const summary = await runPublishDispatch(await buildContext(db), { publish })
+
+    expect(summary).toMatchObject({ held: 1, failed: 0 })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({
+      execution_status: 'held',
+      held_reason: 'painted_words_mismatch',
+    })
+    const told = String(notifications(db).find((row) => row.type === 'morning_card_held')?.message)
+    expect(told).toContain('do not match its copy')
+    expect(told).not.toContain('template')
+  })
+
   it('HOLDS a regulated client’s piece for its independent approver', async () => {
     const db = buildDb({ plans: [confirmed()], items: [made()] })
     const publish = vi.fn(async (_service: SupabaseClient, _input: PublishHeadlessInput) =>
@@ -233,6 +253,8 @@ describe('publish dispatch at the slot time (ENG-534)', () => {
     // Mutation that kills this: adding a `default:` to `actionForRefusal`. A new code would then
     // fall into "failed" — telling a client their piece is dead when it may only be waiting.
     expect(actionForRefusal('already_in_flight')).toEqual({ kind: 'observe' })
+    // ENG-987 — a figure its sources do not hold waits for a person under its own reason.
+    expect(actionForRefusal('invented_numbers')).toEqual({ kind: 'held', reason: HELD_REASONS.inventedNumbers })
     expect(actionForRefusal('provider_error', 'unknown')).toEqual({ kind: 'observe' })
     expect(actionForRefusal('connection_ambiguous')).toMatchObject({
       kind: 'held',
@@ -241,11 +263,11 @@ describe('publish dispatch at the slot time (ENG-534)', () => {
     expect(actionForRefusal('provider_error')).toMatchObject({ kind: 'failed' })
     expect(actionForRefusal('qa_gate')).toMatchObject({ kind: 'failed', code: FAILURE_REASONS.carouselQa })
     expect(actionForRefusal('not_postable')).toMatchObject({ kind: 'failed', code: FAILURE_REASONS.publishRefused })
-    // ENG-615 — a template-fallback carousel is HELD for a person, never failed.
-    expect(actionForRefusal('template_fallback_review')).toMatchObject({
-      kind: 'held',
-      reason: HELD_REASONS.templateFallbackNeedsReview,
-    })
+    // ENG-615 / ENG-1005 — every slide-review hold is HELD for a person, never failed, under ITS
+    // OWN reason: the publisher's code is the held reason, never one shared stand-in.
+    for (const hold of PUBLISH_REVIEW_HOLDS) {
+      expect(actionForRefusal(hold)).toEqual({ kind: 'held', reason: hold })
+    }
     // ENG-859 — pictures still being made is WAITING, never a dead piece.
     expect(actionForRefusal('pictures_pending')).toMatchObject({
       kind: 'held',

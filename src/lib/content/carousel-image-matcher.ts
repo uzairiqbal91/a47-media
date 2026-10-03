@@ -9,6 +9,7 @@ import type { ResolvedSourceImage } from '@/lib/content/source-image'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import {
   evaluateCarouselSubjectGate,
+  MIN_ORG_PLACE_ENTITY_MATCH,
   type CarouselSubjectGateResult,
   type CarouselSubjectRequirement,
 } from '@/lib/content/carousel-subject-requirement'
@@ -23,6 +24,20 @@ export const MIN_IMAGE_MATCH_SCORE = 0.58
  */
 export const CAROUSEL_IMAGE_MATCHER_MAX_TOKENS = 8192
 export const CAROUSEL_IMAGE_MATCHER_TAG = 'carousel.image-matcher'
+/**
+ * ENG-982 — the photo desk's "representative photo" reading. A slide that is not about one person
+ * can honestly carry a real photo of the very kind of thing it discusses — the airline's own plane
+ * on a slide about a diverted flight, a Dubai Metro train on a slide about a new line, a chip wafer
+ * on a slide about homegrown chips — although the photo is not of this exact event. The score was
+ * built for news photos of the event, so such a photo scored 0.46–0.52 and never reached the 0.58
+ * bar (2 Oct baseline replay: a Commons flydubai 737 on "Flight FZ1073 diverted to Saudi Arabia").
+ * When the matcher reads a frame as representative, it gets this much on top, in place of the
+ * same-event bonus it cannot have. Every gate still runs: identity, place, contradiction, watermark,
+ * size and sharpness are unchanged.
+ */
+export const REPRESENTATIVE_PHOTO_BONUS = 0.12
+/** ENG-982 — the score's reason code when the representative bonus applied. */
+export const REPRESENTATIVE_PHOTO = 'representative_photo'
 
 export interface CarouselImageMatchSlide {
   position: number
@@ -41,6 +56,13 @@ export interface CarouselImageAnalysis {
   entities: string[]
   /** Whether the frame shows a recognizable individual at all — the subject gate's first question. */
   depictsIdentifiablePeople: boolean
+  /**
+   * ENG-986 — how many people are main subjects of the frame (in focus, clearly visible; not a
+   * background crowd). A named-person slide whose frame shows more of them than the slide names
+   * carries an unnamed person (the fourth woman beside three named presenters). Optional on the
+   * TYPE: stored analyses predate it, and an omitted count skips that check.
+   */
+  prominentPeople?: number
   textDensity: number
   editorialPhoto: boolean
   cropSuitability: number
@@ -71,6 +93,22 @@ export interface CarouselSlideImageScore {
   semanticRelevance: number
   entityMatch: number
   sameEvent: boolean
+  /**
+   * ENG-986 — the frame recognisably shows a different city, country or landmark than the one the
+   * slide is about (Big Ben behind a Mumbai ceremony). Optional on the TYPE: stored scores predate it.
+   */
+  placeMismatch?: boolean
+  /**
+   * ENG-986 — the frame shows what the slide says is NOT so (the poolside on a slide about leaving
+   * the poolside), or the other side of what it celebrates (the losing team on a winner's slide).
+   */
+  contradictsSlide?: boolean
+  /**
+   * ENG-982 — the frame is a real photo of the very kind of thing the slide is about (not this exact
+   * event), on a slide the photo desk scored that way, and {@link REPRESENTATIVE_PHOTO_BONUS} applied.
+   * Absent: the bonus did not apply.
+   */
+  representative?: boolean
   totalScore: number
   rationale: string
   reasonCodes: string[]
@@ -107,6 +145,10 @@ const responseSchema = z.object({
     // and take every photo down with it. `true` is the fail-closed default — it keeps the identity
     // gate switched ON for a frame we cannot characterize, where `false` would wave it through.
     depicts_identifiable_people: z.boolean().default(true),
+    // ENG-986 — optional, and never fatal: an omitted, null or unreadable count skips the
+    // unnamed-person check (today's behaviour) rather than invalidating the reply and taking the
+    // deck's photos down with it. Rounded when read; a negative is no count.
+    prominent_people: z.number().nullish().catch(undefined),
     text_density: z.number().min(0).max(1),
     editorial_photo: z.boolean(),
     crop_suitability: z.number().min(0).max(1),
@@ -121,6 +163,12 @@ const responseSchema = z.object({
       semantic_relevance: z.number().min(0).max(1),
       entity_match: z.number().min(0).max(1),
       same_event: z.boolean(),
+      // ENG-986 — an omitted, null or unreadable flag is false: an older reply shape keeps today's
+      // behaviour, and one odd value never invalidates the batch.
+      place_mismatch: z.boolean().nullish().catch(false),
+      contradicts_slide: z.boolean().nullish().catch(false),
+      // ENG-982 — asked only on the photo desk; omitted or unreadable is false.
+      representative: z.boolean().nullish().catch(false),
       rationale: z.string().max(300),
     })),
   })),
@@ -135,9 +183,21 @@ Return ONLY JSON matching the requested schema.
 - depicts_identifiable_people: true when any individual human face or figure in the frame could be
   recognized as a specific person. False for crowds shot from behind, silhouettes, empty scenes,
   buildings, objects, and documents.
+- prominent_people: how many people are MAIN subjects of the frame — in focus, face or figure
+  clearly visible, posed or framed as part of the picture. Do not count a background crowd, a blurred
+  passer-by or an audience. 0 when the frame shows no such person.
 - entities: names you can actually READ or RECOGNIZE in the frame — captions, signage, chyrons, a
   known face. Leave empty rather than guessing a name that merely fits the story.
 - same_event: true only when the image plausibly depicts the exact event described, not merely the topic.
+- place_mismatch: true when the frame RECOGNISABLY shows a different city, country or landmark than
+  the one this slide (or the story the slides tell) is set in — Big Ben or a London street behind a
+  Mumbai event, a Paris skyline on a Dubai story. False when the place cannot be recognised, or is
+  the right one.
+- contradicts_slide: true when the frame shows what this slide says is NOT the case, or puts
+  forward a different side than the one the slide's HEADLINE is about — the poolside on a slide
+  about moving away from the poolside; India's batter celebrating under a headline about West
+  Indies' record. False for a photo that merely fits loosely, or that shows the headline's own
+  subject.
 - crop_suitability: whether the important subject survives a centered 4:5 crop with a lower text panel.
 - editorial_photo: false for logos, screenshots, charts, memes, illustrations, generic UI, or mostly text.
 - text_density: fraction of the image occupied by readable text.
@@ -176,6 +236,18 @@ function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value))
 }
 
+/**
+ * ENG-982 — the matcher's extra instruction on the photo desk: what a representative photo is. Kept
+ * out of the shared prompt so no other path's scoring moves.
+ */
+const REPRESENTATIVE_RULE = `- representative (per slide): true when the frame is a real photograph of the very kind of thing
+  this slide is about, shown plainly — the slide's named organisation's own aircraft, vehicle,
+  product, building or sign; the slide's named place; or the everyday subject the slide discusses
+  (a chip or wafer for a slide about chips, a runway show for fashion week, a petrol pump for fuel
+  prices, a metro train for a metro line) — although it is not of this exact event. False for a
+  logo, screenshot, chart or graphic; for another organisation's or place's things; for a frame
+  whose main subject is people; and for anything that only shares the story's broad topic.`
+
 function reasonCodes(input: {
   semanticRelevance: number
   entityMatch: number
@@ -183,9 +255,11 @@ function reasonCodes(input: {
   editorialPhoto: boolean
   cropSuitability: number
   textDensity: number
+  representative?: boolean
 }): string[] {
   const reasons: string[] = []
   if (input.sameEvent) reasons.push('same_event_match')
+  if (input.representative) reasons.push(REPRESENTATIVE_PHOTO)
   if (input.entityMatch >= 0.75) reasons.push('exact_named_entity_match')
   else if (input.entityMatch >= 0.4) reasons.push('partial_entity_match')
   if (input.semanticRelevance >= 0.75) reasons.push('strong_semantic_match')
@@ -204,6 +278,8 @@ export function calculateImageMatchScore(input: {
   cropSuitability: number
   textDensity: number
   isCover: boolean
+  /** ENG-982 — a representative photo on a slide the desk scores that way (never with `sameEvent`). */
+  representative?: boolean
 }): number {
   const base =
     input.semanticRelevance * 0.52 +
@@ -214,12 +290,15 @@ export function calculateImageMatchScore(input: {
     (input.editorialPhoto ? 0 : 0.35) +
     Math.max(0, input.textDensity - 0.18) * 0.45
   const coverBonus = input.isCover && input.sameEvent && input.cropSuitability >= 0.6 ? 0.04 : 0
-  return Number(clamp01(base - qualityPenalty + coverBonus).toFixed(4))
+  const representativeBonus = input.representative && !input.sameEvent && input.editorialPhoto ? REPRESENTATIVE_PHOTO_BONUS : 0
+  return Number(clamp01(base - qualityPenalty + coverBonus + representativeBonus).toFixed(4))
 }
 
 /**
- * Maximum-weight one-to-one assignment. The candidate set is capped by the shared cited-source
- * budget (currently 10), so a bitmask dynamic program stays tiny even for the 20-slide ceiling.
+ * Maximum-weight one-to-one assignment over a bitmask of candidates (one bit per candidate or
+ * near-duplicate group). The pool is the cited-source budget (10) or the photo desk's (16) plus the
+ * operator's own photos (at most 8), so it stays under 31 bits; the reachable subsets are bounded by
+ * the slides' eligible pairs, which the gates and the score bar keep few.
  */
 export function assignCarouselImages(
   slides: CarouselImageMatchSlide[],
@@ -232,10 +311,14 @@ export function assignCarouselImages(
    */
   sameAs?: Map<string, string>,
 ): CarouselImageAssignment[] {
-  const ownIndex = new Map(candidates.map((candidate, index) => [candidate.id, index]))
-  const candidateIndex = sameAs
-    ? new Map(candidates.map((candidate) => [candidate.id, ownIndex.get(sameAs.get(candidate.id) ?? candidate.id) ?? ownIndex.get(candidate.id)!]))
-    : ownIndex
+  // A group's bit is its first member IN THIS POOL (ENG-983): the group's first id may have been
+  // left out of the pool, and its copies must still share one bit.
+  const groupIndex = new Map<string, number>()
+  const candidateIndex = new Map(candidates.map((candidate, index) => {
+    const group = sameAs?.get(candidate.id) ?? candidate.id
+    if (!groupIndex.has(group)) groupIndex.set(group, index)
+    return [candidate.id, groupIndex.get(group)!]
+  }))
   const scoresBySlide = new Map<number, CarouselSlideImageScore[]>()
   for (const score of scores) {
     if (score.totalScore < threshold || !candidateIndex.has(score.candidateId)) continue
@@ -295,13 +378,14 @@ const EMPTY_SCORED: ScoreOutcome = { ok: true, attachedCandidates: [], analyses:
 
 /** The score's own reason codes, from the score and its candidate's analysis — no gate codes. */
 function scoreReasonCodes(
-  score: Pick<CarouselSlideImageScore, 'semanticRelevance' | 'entityMatch' | 'sameEvent'>,
+  score: Pick<CarouselSlideImageScore, 'semanticRelevance' | 'entityMatch' | 'sameEvent' | 'representative'>,
   analysis: Pick<CarouselImageAnalysis, 'editorialPhoto' | 'cropSuitability' | 'textDensity'>,
 ): string[] {
   return reasonCodes({
     semanticRelevance: score.semanticRelevance,
     entityMatch: score.entityMatch,
     sameEvent: score.sameEvent,
+    representative: score.representative,
     editorialPhoto: analysis.editorialPhoto,
     cropSuitability: analysis.cropSuitability,
     textDensity: analysis.textDensity,
@@ -315,11 +399,32 @@ function scoreReasonCodes(
 export type CarouselCandidatePhotoFetcher = (candidate: CarouselImageCandidate) => Promise<Buffer | null>
 const fetchCandidatePhoto: CarouselCandidatePhotoFetcher = (candidate) => fetchUsableSourcePhoto(candidate.imageUrl)
 
+/**
+ * ENG-982 — where a representative reading may count (review, round 1: the prompt's limits, held in
+ * code too). Never on a slide about a named person (it needs that person) or one that claims an
+ * exact event (a stand-in is not that event); on a slide naming an organisation or place, only when
+ * the frame visibly shows it (`entity_match` at the gate's own bar for places and organisations).
+ * The frame side — no identifiable people — is checked where the analysis is read. Undefined: off.
+ */
+type RepresentativeRule = (position: number, entityMatch: number) => boolean
+function representativeSlidesFor(on: boolean | undefined, requirements: CarouselSubjectRequirement[]): RepresentativeRule | undefined {
+  if (!on) return undefined
+  const byPosition = new Map(requirements.map((requirement) => [requirement.position, requirement]))
+  return (position, entityMatch) => {
+    const requirement = byPosition.get(position)
+    if (!requirement) return false
+    if (requirement.kind === 'named_person' || requirement.requiresExactEvent) return false
+    return requirement.kind !== 'named_organization_or_place' || entityMatch >= MIN_ORG_PLACE_ENTITY_MATCH
+  }
+}
+
 /** One `carousel.image-matcher` call: fetch the candidates, ask the model, read its scores. */
 async function scoreCandidates(
   slides: CarouselImageMatchSlide[],
   candidates: CarouselImageCandidate[],
   fetchPhoto: CarouselCandidatePhotoFetcher = fetchCandidatePhoto,
+  /** ENG-982 — the photo desk's representative reading: where it counts. Absent: off. */
+  representativeFor?: RepresentativeRule,
 ): Promise<ScoreOutcome> {
   if (slides.length === 0 || candidates.length === 0) return EMPTY_SCORED
 
@@ -357,11 +462,11 @@ ${JSON.stringify(attachedCandidates.map((candidate, candidate_index) => ({
 })))}
 
 Return:
-{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"depicts_identifiable_people":false,"text_density":0,"editorial_photo":true,"crop_suitability":0,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"rationale":"..."}]}]}`
+{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"depicts_identifiable_people":false,"prominent_people":0,"text_density":0,"editorial_photo":true,"crop_suitability":0,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"place_mismatch":false,"contradicts_slide":false,${representativeFor ? '"representative":false,' : ''}"rationale":"..."}]}]}`
 
   try {
     const completion = await callOpenRouterVisionWithFinishReason(
-      MATCHER_SYSTEM,
+      representativeFor ? `${MATCHER_SYSTEM}\n${REPRESENTATIVE_RULE}` : MATCHER_SYSTEM,
       attached.map((row) => row.image),
       userText,
       {
@@ -401,6 +506,7 @@ Return:
         subjects: row.subjects,
         entities: row.entities,
         depictsIdentifiablePeople: row.depicts_identifiable_people,
+        ...(typeof row.prominent_people === 'number' && row.prominent_people >= 0 ? { prominentPeople: Math.round(row.prominent_people) } : {}),
         textDensity: row.text_density,
         editorialPhoto: row.editorial_photo,
         cropSuitability: row.crop_suitability,
@@ -411,6 +517,10 @@ Return:
       analyses.push(analysis)
       for (const score of row.slide_scores) {
         if (!validSlides.has(score.slide_position)) continue
+        // A frame of people is never a stand-in: a stranger's face would be read as the story's.
+        const representative = Boolean(score.representative) && !score.same_event && row.editorial_photo
+          && !row.depicts_identifiable_people && (row.prominent_people ?? 0) <= 0
+          && representativeFor?.(score.slide_position, score.entity_match) === true
         const totalScore = calculateImageMatchScore({
           semanticRelevance: score.semantic_relevance,
           entityMatch: score.entity_match,
@@ -419,6 +529,7 @@ Return:
           cropSuitability: row.crop_suitability,
           textDensity: row.text_density,
           isCover: score.slide_position === 1,
+          representative,
         })
         const scored = {
           slidePosition: score.slide_position,
@@ -426,6 +537,9 @@ Return:
           semanticRelevance: score.semantic_relevance,
           entityMatch: score.entity_match,
           sameEvent: score.same_event,
+          ...(score.place_mismatch ? { placeMismatch: true } : {}),
+          ...(score.contradicts_slide ? { contradictsSlide: true } : {}),
+          ...(representative ? { representative: true } : {}),
           totalScore,
           rationale: score.rationale,
         }
@@ -503,9 +617,15 @@ function gateAndAssign(
             entities: analysis.entities,
             subjects: analysis.subjects,
             depictsIdentifiablePeople: analysis.depictsIdentifiablePeople,
+            prominentPeople: analysis.prominentPeople,
           }
         : undefined,
-      score: { entityMatch: score.entityMatch, sameEvent: score.sameEvent },
+      score: {
+        entityMatch: score.entityMatch,
+        sameEvent: score.sameEvent,
+        placeMismatch: score.placeMismatch,
+        contradictsSlide: score.contradictsSlide,
+      },
     })
     gateResults.push(gate)
     if (gate.passed) eligibleScores.push(score)
@@ -522,9 +642,13 @@ export async function matchCarouselImages(
   slides: CarouselImageMatchSlide[],
   candidates: CarouselImageCandidate[],
   requirements: CarouselSubjectRequirement[],
-  options: { fetchPhoto?: CarouselCandidatePhotoFetcher } = {},
+  options: {
+    fetchPhoto?: CarouselCandidatePhotoFetcher
+    /** ENG-982 — the photo desk's representative reading (see {@link REPRESENTATIVE_PHOTO_BONUS}). */
+    representative?: boolean
+  } = {},
 ): Promise<CarouselImageMatchResult> {
-  const scored = await scoreCandidates(slides, candidates, options.fetchPhoto)
+  const scored = await scoreCandidates(slides, candidates, options.fetchPhoto, representativeSlidesFor(options.representative, requirements))
   if (!scored.ok) {
     return { ...emptyMatch(), status: 'vision_unavailable', error: scored.error }
   }
@@ -574,13 +698,15 @@ export async function extendCarouselImageMatch(params: {
    * its first real run. A failed batch drops only its own photos. Absent: one call, as before.
    */
   batchSize?: number
+  /** ENG-982 — the photo desk's representative reading (see {@link REPRESENTATIVE_PHOTO_BONUS}). */
+  representative?: boolean
 }): Promise<CarouselImageMatchResult> {
   const previousIds = new Set(params.previousCandidates.map((candidate) => candidate.id))
   const newCandidates = params.newCandidates.filter((candidate) => !previousIds.has(candidate.id))
   if (params.previous.status !== 'matched') {
     const all = [...params.previousCandidates, ...newCandidates]
     if (!params.batchSize || params.batchSize <= 0 || all.length <= params.batchSize) {
-      return matchCarouselImages(params.slides, all, params.requirements, { fetchPhoto: params.fetchPhoto })
+      return matchCarouselImages(params.slides, all, params.requirements, { fetchPhoto: params.fetchPhoto, representative: params.representative })
     }
     // ENG-891 — call 1 failed: every photo is scored again, in batches too (one call of 16 photos
     // timed out; review, 1 Oct). All batches failing leaves call 1's failure standing.
@@ -598,7 +724,8 @@ export async function extendCarouselImageMatch(params: {
 
   const size = params.batchSize && params.batchSize > 0 ? params.batchSize : newCandidates.length
   const batches = Array.from({ length: Math.ceil(newCandidates.length / size) }, (_, index) => newCandidates.slice(index * size, (index + 1) * size))
-  const outcomes = await Promise.all(batches.map((batch) => scoreCandidates(params.slides, batch, params.fetchPhoto)))
+  const representativeFor = representativeSlidesFor(params.representative, params.requirements)
+  const outcomes = await Promise.all(batches.map((batch) => scoreCandidates(params.slides, batch, params.fetchPhoto, representativeFor)))
   const succeeded = outcomes.filter((outcome): outcome is Extract<ScoreOutcome, { ok: true }> => outcome.ok)
   const failed = outcomes.filter((outcome): outcome is Extract<ScoreOutcome, { ok: false }> => !outcome.ok)
   if (succeeded.length === 0) {

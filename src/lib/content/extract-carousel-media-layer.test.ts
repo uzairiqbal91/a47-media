@@ -339,6 +339,43 @@ describe('ENG-889 — probeCarouselSlideMedia: what picture does a whole slide c
     expect(unknown).toEqual({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 1 })
   })
 
+  it('ENG-985 — says whether the picture shows people or real-world signage; unknown or null stays unknown', async () => {
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ mediaType: 'editorial_photo', photoreal: true, people: true, signage: false }))
+    expect(await probeCarouselSlideMedia(await uniform())).toEqual({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 1, photoreal: true, people: true, signage: false })
+    const [system, , shape] = mocks.callOpenRouterVision.mock.calls[0] as [string, unknown, string]
+    expect(system).toContain('PEOPLE: true when any person, face, figure, silhouette or human')
+    expect(system).toContain('SIGNAGE: true when it shows a sign, a company or brand logo')
+    expect(shape).toContain('"people":true|false,"signage":true|false')
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ mediaType: 'editorial_photo', photoreal: true, people: null }))
+    const unknown = await probeCarouselSlideMedia(await uniform())
+    expect(unknown).toMatchObject({ status: 'found', photoreal: true })
+    expect(unknown).not.toHaveProperty('people')
+    expect(unknown).not.toHaveProperty('signage')
+  })
+
+  it('ENG-985 follow-up — the same probe call says whether the picture shows buildings or landmarks', async () => {
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ mediaType: 'editorial_photo', photoreal: true, people: false, signage: false, buildings: true }))
+    expect(await probeCarouselSlideMedia(await uniform())).toEqual({ status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 1, photoreal: true, people: false, signage: false, buildings: true })
+    expect(mocks.callOpenRouterVision).toHaveBeenCalledTimes(1)
+    const [system, , shape] = mocks.callOpenRouterVision.mock.calls[0] as [string, unknown, string]
+    expect(system).toContain('BUILDINGS: true when it shows a building, skyline, cityscape, landmark')
+    expect(system).toContain('false when the place is drawn, sketched, inked or painted')
+    expect(shape).toContain('"signage":true|false,"buildings":true|false')
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ mediaType: 'editorial_photo', photoreal: true, buildings: null }))
+    expect(await probeCarouselSlideMedia(await uniform())).not.toHaveProperty('buildings')
+  })
+
+  it('ENG-985 staging proof — a box side on Gemini\'s 0–1000 grid is read as thousandths in probe mode, not as unreadable', async () => {
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ photoreal: true, people: true, box: { x: 0, y: 514, width: 1, height: 486 } }))
+    expect(await probeCarouselSlideMedia(await uniform())).toMatchObject({ status: 'found', people: true, area: 0.486 })
+    // Past the grid it is still refused.
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ box: { x: 0, y: 1514, width: 1, height: 0.4 } }))
+    expect(await probeCarouselSlideMedia(await uniform())).toMatchObject({ status: 'unavailable' })
+    // A 0–100 percentage box is not guessed at: still unreadable, never a tiny box that flags nothing.
+    mocks.callOpenRouterVision.mockResolvedValueOnce(reply({ box: { x: 0, y: 51, width: 100, height: 48.6 } }))
+    expect(await probeCarouselSlideMedia(await uniform())).toMatchObject({ status: 'unavailable' })
+  })
+
   it('the layer recovery is not asked whether its picture is photoreal', async () => {
     mocks.callOpenRouterVision.mockResolvedValue(JSON.stringify({ found: false, box: { x: 0, y: 0, width: 0, height: 0 } }))
     const clean = await uniform()
@@ -347,6 +384,8 @@ describe('ENG-889 — probeCarouselSlideMedia: what picture does a whole slide c
     const [system, , shape] = mocks.callOpenRouterVision.mock.calls[0] as [string, unknown, string]
     expect(system).not.toContain('PHOTOREAL')
     expect(shape).not.toContain('photoreal')
+    expect(shape).not.toContain('signage')
+    expect(shape).not.toContain('buildings')
   })
 })
 

@@ -7,6 +7,7 @@ import {
   CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
   CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION,
   DECK_ANCHOR_RULE,
+  END_CARD_ONCE_RULE,
   referenceTypeSizes,
   NAMED_PERSON_FIGURE_BAN,
   NO_CONTENT_PICTURE_RULE,
@@ -230,6 +231,20 @@ describe('AI-reference carousel prompt', () => {
       // Any other no-content slide reads exactly as before.
       const ordinary = buildCarouselAiRawReferencePrompt({ input, manifest, slide: slideWith({ assetType: 'typographic_fallback', reasonCode: 'no_semantic_image_match' }) })
       expect(ordinary).toContain('NO CONTENT REFERENCE IS AVAILABLE')
+      expect(ordinary).not.toContain('TEXT-ONLY SLIDE')
+    })
+
+    it('ENG-981: a layout text card on a "no illustrations" deck is told to paint no picture, not to keep STYLE\'s', () => {
+      const textCard = slideWith({ assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture', reasonCodes: ['no_illustrations_text_card'] })
+      const manifest = styleOnly as unknown as CarouselReferenceManifest
+      const raw = buildCarouselAiRawReferencePrompt({ input, manifest, slide: textCard })
+      expect(raw).toContain(NO_ILLUSTRATIONS_TEXT_ONLY_RULE)
+      expect(raw).not.toContain("KEEP STYLE'S PICTURE")
+      expect(raw).toContain('This is a TEXT-ONLY slide')
+      expect(buildCarouselAiReferencePrompt({ input, manifest, slide: textCard })).toContain(NO_ILLUSTRATIONS_TEXT_ONLY_RULE)
+      // The same text card on any other deck keeps STYLE's picture, as ENG-889 asks.
+      const ordinary = buildCarouselAiRawReferencePrompt({ input, manifest, slide: slideWith({ assetType: 'typographic_fallback', reasonCode: 'layout_has_no_picture' }) })
+      expect(ordinary).toContain("KEEP STYLE'S PICTURE")
       expect(ordinary).not.toContain('TEXT-ONLY SLIDE')
     })
   })
@@ -606,6 +621,30 @@ describe('a blank end card reaches the picture model blank (ENG-685 / ENG-686)',
   })
 })
 
+describe('ENG-995 — the end card paints its words once', () => {
+  const card = (endCard: boolean) => ({
+    position: 5,
+    kind: 'close',
+    styleArchetypeRole: 'close_cta',
+    ...(endCard ? { endCard: true } : {}),
+    headline: 'Follow A47 for more',
+    highlightPhrase: 'A47',
+    body: '',
+    asset: { assetType: 'typographic_fallback', reasonCode: 'no_eligible_real_image' },
+  }) as never
+  const manifest: CarouselReferenceManifest = { version: 1, slidePosition: 5, entries: [{ role: 'style', url: 'https://storage.example/ending.png', position: 7 }] }
+
+  it('tells the painter to leave extra cards out rather than repeat the line (prod dca6e9d0)', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: card(true), manifest })
+    expect(prompt).toContain(END_CARD_ONCE_RULE)
+    expect(prompt.indexOf(END_CARD_ONCE_RULE)).toBeLessThan(prompt.indexOf('OUTPUT RULES:'))
+  })
+
+  it('says nothing of it on a story slide drawn on a closer\'s layout', () => {
+    expect(buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: card(false), manifest })).not.toContain(END_CARD_ONCE_RULE)
+  })
+})
+
 describe('the safe area is stated for the canvas the provider really paints (ENG-711)', () => {
   // GPT Image paints 3:4; the renderer centre-crops it to 4:5, 45 rows off the top and the bottom.
   // The prompt used to promise a 1080x1350 canvas with 54 px margins that the model never had —
@@ -798,6 +837,24 @@ describe('ENG-803 — a stamped logo is not painted: the painter leaves its corn
       expect(prompt).toContain('bottom-left corner')
       expect(prompt).toContain('Do not paint any logo')
     }
+  })
+
+  it('ENG-979 — an attached logo stamped in the style\'s mark box: the box is named in the painter\'s pixels and left clear', () => {
+    const manifest: CarouselReferenceManifest = {
+      version: 1, slidePosition: 1, logoStamped: true, operatorLogo: true,
+      logo: { placement: 'style_mark', box: { x: 0.1, y: 0.05, width: 0.3, height: 0.06 } },
+      entries: [{ role: 'style', url: 'https://cdn.example/style.png' }],
+    }
+    const providerCanvas = { width: 1080, height: 1440, aspect: { width: 3, height: 4 } } as never
+    const raw = buildCarouselAiRawReferencePrompt({ input: input(null), slide, manifest, providerCanvas })
+    expect(raw).toContain('LOGO AREA — HARD CONSTRAINT')
+    expect(raw).toMatch(/added to this slide AFTER you paint, inside x 108 to 432 px and y \d+ to \d+ px of your 1080 x 1440 canvas, where STYLE shows a publisher's mark/)
+    expect(raw).toContain('Leave that area clear')
+    // No LOGO reference is sent, so the painted-logo placement line is not there to contradict it.
+    expect(raw).not.toContain('- LOGO PLACEMENT:')
+    expect(buildCarouselAiReferencePrompt({ input: input(null), slide, manifest })).toMatch(/inside x 108 to 432 px and y 68 to 149 px of your 1080 x 1350 canvas/)
+    // A slide whose style shows no mark gets no logo area.
+    expect(buildCarouselAiRawReferencePrompt({ input: input(null), slide, manifest: { ...manifest, logo: { placement: 'none' } } })).not.toContain('LOGO AREA')
   })
 
   it('reads exactly as before when the logo is not stamped', () => {
@@ -1029,6 +1086,26 @@ describe('ENG-889 — a small label is filled from the copy or left out, never a
     const slide = { ...(baseSlide() as object), eyebrow: 'Motorsport' } as never
     const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide, manifest: { version: 1, slidePosition: 3, entries: [] } })
     expect(prompt).toContain('fill it only with the Eyebrow above; leave any other such label out entirely.')
+  })
+})
+
+describe('ENG-975 — a slide with no headline gets none of the painter\'s own (staging cee2812e slide 6)', () => {
+  const manifest = { version: 1 as const, slidePosition: 3, entries: [] }
+
+  it('both prompts tell the painter not to write a headline when the copy has only a body', () => {
+    const slide = { ...(baseSlide() as object), headline: '', body: "These aren't extra items on the same to-do list." } as never
+    for (const prompt of [
+      buildCarouselAiRawReferencePrompt({ input: baseInput(), slide, manifest }),
+      buildCarouselAiReferencePrompt({ input: baseInput(), slide, manifest }),
+    ]) {
+      expect(prompt).toContain('- NO HEADLINE ON THIS SLIDE: the VISIBLE COPY has no Headline.')
+      expect(prompt).toContain('never write a headline, title, kicker or summary line of your own.')
+    }
+  })
+
+  it('a slide with a headline is told nothing new', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({ input: baseInput(), slide: baseSlide(), manifest })
+    expect(prompt).not.toContain('NO HEADLINE ON THIS SLIDE')
   })
 })
 

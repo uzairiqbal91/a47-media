@@ -20,3 +20,23 @@ describe('copyPolicyNotes — dropped figures', () => {
     expect(copyPolicyNotes({}).some((note) => note.startsWith('Figures cut'))).toBe(false)
   })
 })
+
+describe('copyPolicyNotes — ENG-918 repeats', () => {
+  it('says what was cut, and names a repeat the operator wrote themselves', () => {
+    const notes = copyPolicyNotes({
+      repeats: [
+        { field: 'body', sentence: 'x', kind: 'repeat', of: { position: 5, field: 'body' }, action: 'removed' },
+        { field: 'body', sentence: 'y', kind: 'filler', action: 'removed' },
+        { field: 'body', sentence: 'z', kind: 'repeat', of: { position: 2, field: 'headline' }, action: 'operator_repeat' },
+        { field: 'body', sentence: 'w', kind: 'repeat', of: { position: 1, field: 'body' }, action: 'kept' },
+      ],
+    })
+    expect(notes).toEqual([
+      'A sentence repeated from slide 5 was cut from this slide.',
+      'A filler sentence was cut from this slide.',
+      "This slide repeats a line from the headline of slide 2, as the operator's copy does.",
+      'This slide repeats a sentence from slide 1.',
+    ])
+    expect(copyPolicyNotes({ repeats: 'nonsense' })).toEqual([])
+  })
+})

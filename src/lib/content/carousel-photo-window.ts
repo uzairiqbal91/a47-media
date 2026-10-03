@@ -92,7 +92,7 @@ function deltaE(a: readonly [number, number, number], b: readonly [number, numbe
   return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
 }
 
-function hexToRgb(hex: string): [number, number, number] | null {
+export function hexToRgb(hex: string): [number, number, number] | null {
   const clean = hex.trim().replace('#', '')
   if (!/^[0-9a-f]{6}$/i.test(clean)) return null
   return [parseInt(clean.slice(0, 2), 16), parseInt(clean.slice(2, 4), 16), parseInt(clean.slice(4, 6), 16)]
@@ -406,16 +406,6 @@ export const PHOTO_SPOT_OUTPUT_RULE = '- The PHOTO SPOT is the only picture on t
 export const PHOTO_SPOT_CLOSING_NOTE = 'THE PHOTO SPOT STAYS A PLAIN FLAT PANEL WITH NO TEXT IN IT: whatever treatment the STYLE description above names, paint no photograph or picture there — the real photograph is placed over it afterwards. Keep everything else from STYLE: palette, typography, light and composition.'
 
 /**
- * ENG-891 — the REDRAW rules (code_visual.md §4.4, Andre 29 Sep): the style set has no photo spot
- * (an illustrated or line-art set) or builds its pictures from cut-outs (Aurum), so the approved
- * photo goes to the painter as CONTENT to be redrawn in the set's own medium — never as a
- * photograph, never anyone's likeness. The slide is recorded as a redrawing, credited to its source.
- */
-export const PHOTO_REDRAW_CONTENT_AUTHORITY = '- CONTENT is a real news photograph approved for this slide, to be REDRAWN in STYLE\'s medium: take its scene, place, objects and composition, never its photographic look and never any person\'s likeness. CONTENT wins over any scene or person visible in STYLE.'
-export const PHOTO_REDRAW_RULE = '- REDRAW, DO NOT REPRODUCE: paint the CONTENT photograph\'s scene again in STYLE\'s own medium and treatment (illustration, line art, collage cut-out, flat colour — whatever STYLE uses), at the place and scale STYLE gives its picture. Every person in it becomes a non-identifying figure with no face or likeness; no real logo, product or readable signage. Nothing in it may pass for a photograph.'
-export const PHOTO_REDRAW_OUTPUT_RULE = '- The picture is a redrawing in STYLE\'s medium, never photographic: no identifiable person, face, product or logo.'
-
-/**
  * ENG-891 — no real photo passed the photo desk for this slide: the painter keeps STYLE's picture as
  * ARTWORK (Andre, 29 Sep: "never a blank or text-only slide where the reference has a picture … no
  * real faces, never a fake photo"). Added after the no-content picture rule, which it narrows.
@@ -433,10 +423,15 @@ export const PHOTO_DESK_ARTWORK_RULE = '- PAINTED ARTWORK, NOT A PHOTOGRAPH: no 
 export const PHOTO_DESK_ARTWORK_CLOSING_NOTE = 'ANY PICTURE ON THIS SLIDE IS ARTWORK, NOT A PHOTOGRAPH: whatever treatment the STYLE description above names, paint it as illustration or painting — visible brushwork, drawn line or flat colour — that no reader could take for a photograph. Keep everything else from STYLE — palette, typography, light and composition — only the treatment is not photographic.'
 
 /**
- * The same last word on a REDRAW slide (review, round 1): a redrawing carries "nothing in it may pass
- * for a photograph", and the STYLE description after it names the same photographic treatment.
+ * ENG-985 — the ONE repaint of a slide whose first paint, with no real photo behind it, came out a
+ * photo-like picture of people, of real-world signs or (follow-up) of buildings and landmarks (Aurum's
+ * photoreal founders; an invented logo on the Bursa Malaysia building). Added after the artwork rules,
+ * which it narrows: illustrated, no photoreal people, no real-world signage, no photographed places.
  */
-export const PHOTO_REDRAW_CLOSING_NOTE = 'THIS SLIDE\'S PICTURE IS A REDRAWING, NOT A PHOTOGRAPH: whatever treatment the STYLE description above names, redraw the CONTENT photograph\'s scene as illustration or painting — visible brushwork, drawn line or flat colour — that no reader could take for a photograph. Keep everything else from STYLE — palette, typography, light and composition — only the treatment is not photographic.'
+export const PHOTOREAL_REPAINT_RULE = '- REPAINT AS AN ILLUSTRATION — HARD CONSTRAINT: the first paint of this slide looked like a real photograph. Paint its picture as clearly illustrated artwork: flat colour, drawn line or visible brushwork, never photographic light, lens blur, film grain or skin texture. No photoreal people: any person is a simple stylised figure with no realistic face. No real-world signage: no sign, company or brand logo, storefront or building name, billboard, lettered flag, or phone, laptop or other screen showing words or numbers. Any building, skyline, landmark or street is drawn the same way, never photographed.'
+
+/** ENG-985 — the same rule as the last word, after the STYLE descriptions (as the artwork closing note). */
+export const PHOTOREAL_REPAINT_CLOSING_NOTE = 'THE PICTURE ON THIS SLIDE IS AN ILLUSTRATION, NOT A PHOTOGRAPH: whatever treatment the STYLE description above names, paint it as illustration — flat colour, drawn line or visible brushwork — that no reader could take for a photograph. People, if any, are simple stylised figures with no realistic face; no signs, logos, building names or screens with words or numbers; buildings, skylines and streets are drawn, never photographed. Keep everything else from STYLE: palette, typography and composition.'
 
 // ───────────────────────────── detection ─────────────────────────────
 
@@ -1349,23 +1344,32 @@ export async function hardCompositePhoto(params: {
   })
   if (covered) return { refused: 'covers_copy' }
   // Key left OUTSIDE the box would show once the photo covers only the box.
-  const keyLab = labOf(...PHOTO_WINDOW_KEYS[params.key].rgb)
-  let outside = 0
-  for (let y = 0; y < (params.unkeyed ? 0 : H); y++) {
-    for (let x = 0; x < W; x++) {
-      if (x >= box.x0 && x < box.x1 && y >= box.y0 && y < box.y1) continue
-      const p = y * W + x
-      if (keyTint(params.key, params.painted[p * 3], params.painted[p * 3 + 1], params.painted[p * 3 + 2]) < 60) continue
-      if (deltaE(labOf(params.painted[p * 3], params.painted[p * 3 + 1], params.painted[p * 3 + 2]), keyLab) < TOL) outside++
-    }
-  }
-  if (outside > PHOTO_WINDOW_MAX_STRAY_PX) return { refused: 'key_outside_box' }
+  if (!params.unkeyed && keyPixelsOutside(params.painted, W, H, box, params.key) > PHOTO_WINDOW_MAX_STRAY_PX) return { refused: 'key_outside_box' }
   const fitted = await fitPhotoToWindow(params.photo, bw, bh, { background: panelColourAround(params.painted, W, H, box, params.key) })
   const png = await sharp(params.painted, { raw: { width: W, height: H, channels: 3 } })
     .composite([{ input: fitted.raw, raw: { width: bw, height: bh, channels: 3 }, left: box.x0, top: box.y0 }])
     .png()
     .toBuffer()
   return { png, edits: fitted.edits }
+}
+
+/** Pure key painted outside `box` (raw RGB): what would still show once a photo covers only the box. */
+export function keyPixelsOutside(painted: ArrayLike<number>, W: number, H: number, box: PixelBox, key: PhotoWindowKey): number {
+  let outside = 0
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      if (x >= box.x0 && x < box.x1 && y >= box.y0 && y < box.y1) continue
+      const p = y * W + x
+      if (isKeyColoured(key, painted[p * 3], painted[p * 3 + 1], painted[p * 3 + 2])) outside++
+    }
+  }
+  return outside
+}
+
+/** Is this colour the key as a painter paints it (CIE76 ΔE < 25 from the pure key, and leaning to it)? */
+export function isKeyColoured(key: PhotoWindowKey, r: number, g: number, b: number): boolean {
+  if (keyTint(key, r, g, b) < 60) return false
+  return deltaE(labOf(r, g, b), labOf(...PHOTO_WINDOW_KEYS[key].rgb)) < TOL
 }
 
 /**

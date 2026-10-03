@@ -7,7 +7,7 @@ import {
 } from '@/lib/content/carousel-qa-snapshot'
 import { notifyRoutine } from '@/lib/editorial/notify'
 import { recordEvent, transitionItemExecution } from '@/lib/editorial/plan-store'
-import { FAILURE_REASONS, failureReason } from '@/lib/editorial/types'
+import { FAILURE_REASONS, HELD_REASONS, failureReason } from '@/lib/editorial/types'
 
 import { stampApprovalFromPlan } from './approve-from-plan'
 import {
@@ -22,7 +22,7 @@ import {
   type SweepContext,
   type SweepItem,
 } from './sweep-context'
-import { madeFailedMessage } from './sweep-copy'
+import { heldLine, heldMessage, madeFailedMessage } from './sweep-copy'
 
 /**
  * ENG-534 (ENG-529 U4) — settle the agent turns the execution run started.
@@ -64,7 +64,7 @@ export const STALE_MAKING_MS = 45 * 60 * 1000
 const MAX_MAKING_SCANNED = 100
 
 /** The `agent_tasks` columns this sweep reads. Names verified against the live table. */
-const TASK_COLUMNS = 'id, status, status_reason, last_error_message, error, finished_at, updated_at'
+const TASK_COLUMNS = 'id, status, status_reason, last_error_message, error, output, finished_at, updated_at'
 
 /** `content_outputs` columns the format gate and the approval need. */
 const OUTPUT_COLUMNS =
@@ -76,6 +76,8 @@ interface AgentTaskProbe {
   status_reason: string | null
   last_error_message: string | null
   error: string | null
+  /** `{ nothingNew: true }` when a strict scheduled window found nothing new (ENG-991, agent-turn.ts). */
+  output?: unknown
 }
 
 interface OutputProbe {
@@ -92,6 +94,8 @@ export interface SettlementWatchSummary {
   failed: number
   mismatched: number
   stale: number
+  /** ENG-991 — held because the scheduled run found nothing new in its window. */
+  held: number
   /** Still running. The durable runtime owns them; this sweep only looked. */
   waiting: number
 }
@@ -102,6 +106,7 @@ const EMPTY: SettlementWatchSummary = {
   failed: 0,
   mismatched: 0,
   stale: 0,
+  held: 0,
   waiting: 0,
 }
 
@@ -135,11 +140,12 @@ export async function runSettlementWatch(ctx: SweepContext): Promise<SettlementW
           kind: 'execution',
         },
         outcome,
-        { failed: outcome !== 'made' },
+        { failed: outcome !== 'made' && outcome !== 'held' },
       )
     }
 
     if (outcome === 'made') summary.made += 1
+    else if (outcome === 'held') summary.held += 1
     else if (outcome === 'failed') summary.failed += 1
     else if (outcome === 'format_mismatch') {
       summary.failed += 1
@@ -153,7 +159,7 @@ export async function runSettlementWatch(ctx: SweepContext): Promise<SettlementW
   return summary
 }
 
-type SettleOutcome = 'made' | 'failed' | 'format_mismatch' | 'stale' | 'waiting'
+type SettleOutcome = 'made' | 'failed' | 'format_mismatch' | 'stale' | 'waiting' | 'held'
 
 /**
  * Prefetched task + output rows for one settlement tick (ENG-620).
@@ -224,6 +230,7 @@ async function settleOne(
   }
 
   const output = lookups.outputByTaskId.get(task.id) ?? null
+  if (!output && taskFoundNothingNew(task)) return holdNothingNew(ctx, entry)
   if (!output) {
     // The turn finished and made nothing. That is what the execution directive ASKS for when the
     // named format cannot be produced ("stop and say why"), so it is a real outcome and not an
@@ -638,6 +645,44 @@ async function describeRenderShortfall(
     return `slide ${Number.isFinite(position) ? position : '?'} ${label}`
   })
   return `${head} — ${reasons.join('; ')}`
+}
+
+/** ENG-991 — the run ended because its strict window had nothing new (`output.nothingNew`). */
+export function taskFoundNothingNew(task: Pick<AgentTaskProbe, 'output'>): boolean {
+  const output = task.output
+  return !!output && typeof output === 'object' && (output as { nothingNew?: unknown }).nothingNew === true
+}
+
+/**
+ * ENG-991 — nothing new in the window is not a broken piece, it is a quiet day: the pick is HELD with
+ * a plain "nothing new today" reason instead of failed, and the client is told so. A person can still
+ * take it forward (pick another story) from Today.
+ */
+async function holdNothingNew(ctx: SweepContext, entry: SweepItem): Promise<SettleOutcome> {
+  const held = await transitionItemExecution(ctx.service, {
+    itemId: entry.item.id,
+    from: ['making'],
+    to: 'held',
+    patch: { held_reason: HELD_REASONS.nothingNew },
+  })
+  if (!held) return 'waiting'
+  await recordEvent(ctx.service, {
+    planId: entry.plan.id,
+    itemId: entry.item.id,
+    workspaceId: entry.plan.client_workspace_id,
+    eventType: 'held',
+    actorKind: 'system',
+    payload: { held_reason: HELD_REASONS.nothingNew, headline: entry.item.headline },
+  })
+  await notifyRoutine(ctx.service, {
+    ownerUserId: entry.routine.owner_user_id,
+    type: 'morning_card_held',
+    title: 'Nothing new today',
+    message: heldMessage([heldLine(entry.item.headline, HELD_REASONS.nothingNew)]),
+    href: `/w/${entry.plan.client_workspace_id}/today`,
+    planId: entry.plan.id,
+  })
+  return 'held'
 }
 
 async function failStale(ctx: SweepContext, entry: SweepItem, detail: string): Promise<SettleOutcome> {

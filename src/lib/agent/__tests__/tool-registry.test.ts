@@ -157,6 +157,18 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     expectedCount: 3,
     note: 'Slide 2 was painted as artwork in the style set\'s look, as the operator chose.',
   },
+  change_carousel_slides: {
+    contentOutputId: 'content-1',
+    sourceVariantId: '00000000-0000-4000-8000-000000000001',
+    action: 'add',
+    slides: [4],
+    status: 'rendered',
+    variantId: '00000000-0000-4000-8000-000000000006',
+    slideCount: 5,
+    renderedCount: 5,
+    expectedCount: 5,
+    note: 'Added slide 4 to the carousel, which now has 5 slides.',
+  },
   decompose_carousel_image: {
     decompositionId: '00000000-0000-4000-8000-000000000003',
     contentOutputId: 'content-1',
@@ -400,6 +412,9 @@ describe('production agent tool registry', () => {
       // returns leads somebody has to choose from, and an unattended run has nobody to show them
       // to. It would spend an Apify run to produce a list no one reads.
       'read_social_account',
+      // ENG-976 + ENG-453 — adding or redoing a slide is an operator's request in chat: an unattended
+      // run has nobody asking for one.
+      'change_carousel_slides',
       'publish_content',
       'reframe_as_opinion',
       'remember_desk_habit',
@@ -559,6 +574,27 @@ describe('production agent tool registry', () => {
     expect(line).toMatch(/"article" is a text_kind/)
     expect(getAgentToolRegistration('generate_full_pipeline')!.description)
       .toMatch(/"article" is a text_kind/)
+  })
+
+  /**
+   * ENG-979 — an attached logo reached the painter only as `reference_images` (prod dd25afc0): it
+   * styled the deck and was placed nowhere. The field exists only if the model is told, in all three
+   * places it reads: the schema, the description and the system prompt.
+   */
+  it('tells the model about logo_image in the schema, the description and the system prompt', () => {
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+    expect(pipeline.inputSchema.safeParse({
+      article_id: 'article-1',
+      modality: 'carousel',
+      format_description: 'a deck with our logo',
+      logo_image: 'agent-chat-attachments/ws/logo.png',
+    }).success).toBe(true)
+    expect(pipeline.description).toMatch(/- logo_image \(optional, modality "carousel" only\)[^\n]*SAID is the logo[^\n]*Never also in slide_photos or reference_images/)
+    expect(pipeline.description).toMatch(/Optional fields the schema also accepts:[^\n]*logo_image/)
+    const source = readFileSync(join(process.cwd(), 'src/lib/agent/workspace-context.ts'), 'utf8')
+    const line = source.split('\n').find((candidate) => candidate.includes('WHEN THE OPERATOR HANDS YOU A LOGO'))!
+    expect(line).toMatch(/\\`logo_image\\`[\s\S]*NOT reference_images[\s\S]*NOT slide_photos/)
+    expect(line).toMatch(/never decide from what an image looks like/)
   })
 
   it('keeps workflow tool inputs free of unsupported JSON Schema formats', () => {
@@ -726,6 +762,15 @@ describe('production agent tool registry', () => {
         resolve: {
           contentOutputId: 'content-1',
           sourceVariantId: 'variant-1',
+          status: 'rendered',
+          resultVariantId: 'variant-2',
+        },
+      },
+      change_carousel_slides: {
+        change: {
+          contentOutputId: 'content-1',
+          sourceVariantId: 'variant-1',
+          action: 'add',
           status: 'rendered',
           resultVariantId: 'variant-2',
         },

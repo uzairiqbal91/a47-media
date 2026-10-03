@@ -222,6 +222,30 @@ describe('reconcileAgentTasks', () => {
     expect(results.map((result) => result.action)).toEqual(['settle_cancellation', 'release_capacity'])
   })
 
+  // ENG-1018 — a turn that notices its own Stop ends its run normally (`completed`). The task was
+  // stopped: it is mirrored cancelled, like a Stop that cancelled the run outright.
+  it('mirrors a stopped task whose run completed as cancelled, never completed', async () => {
+    const deps = makeDeps([
+      { ...baseTask, status: 'cancelling', externalRunId: 'run-1', cancelRequestedAt: '2026-07-23T00:00:00.000Z' },
+    ])
+    deps.getWorkflowRunStatus.mockResolvedValue({ status: 'completed', output: { ok: true } })
+
+    const results = await reconcileAgentTasks({ deps })
+
+    expect(deps.mirrorWorkflowTerminal).toHaveBeenCalledWith('task-1', { status: 'cancelled' })
+    expect(deps.recordDeadTurnNotice).not.toHaveBeenCalled()
+    expect(results.map((result) => result.action)).toEqual(['mirror_workflow_terminal'])
+  })
+
+  it('still mirrors a completed run as completed on a task nobody stopped', async () => {
+    const deps = makeDeps([{ ...baseTask, status: 'running', externalRunId: 'run-1' }])
+    deps.getWorkflowRunStatus.mockResolvedValue({ status: 'completed', output: { ok: true } })
+
+    await reconcileAgentTasks({ deps })
+
+    expect(deps.mirrorWorkflowTerminal).toHaveBeenCalledWith('task-1', { status: 'completed', output: { ok: true } })
+  })
+
   it('escalates indeterminate states and keeps processing later tasks', async () => {
     const deps = makeDeps([
       { ...baseTask, status: 'needs_reconciliation', reconciliationReason: 'effect_indeterminate' },

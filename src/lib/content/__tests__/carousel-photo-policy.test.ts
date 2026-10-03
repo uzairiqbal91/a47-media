@@ -160,6 +160,13 @@ describe('sourceOrderAssignments (matcher unavailable + policy)', () => {
   it('no candidates → no assignments', () => {
     expect(sourceOrderAssignments({ slides, candidates: [], requirements: [] })).toEqual([])
   })
+
+  it('ENG-983 — two verified rows that are the same photo go on one slide between them', () => {
+    const sameAs = new Map(candidates.map((candidate, index) => [candidate.id, index < 2 ? candidates[0].id : candidate.id]))
+    const assignments = sourceOrderAssignments({ slides, candidates, requirements: [], sameAs })
+    expect(assignments.map((a) => a.candidateId)).not.toContain(candidates[1].id)
+    expect(assignments.map((a) => a.candidateId)).toContain(candidates[0].id)
+  })
 })
 
 describe('selectContentReferenceUrls with allowPeople', () => {
@@ -265,6 +272,15 @@ describe('ENG-757 B — the operator\'s own photos (slide_photos)', () => {
     expect(readFormatIntent({ format_intent: { description: 'a deck', modality: 'carousel', operatorPhotos: [] } })?.operatorPhotos).toBeUndefined()
     expect(carouselRenderMethodForPhotoPolicy(undefined, true)).toBe('ai_reference')
     expect(carouselRenderMethodForPhotoPolicy(undefined, false)).toBe('ai_reference')
+  })
+
+  it('ENG-979 — the operator\'s logo rides the intent on a carousel only, trimmed and bounded', () => {
+    const base = { description: 'a deck', operatorLogo: '  agent-chat-attachments/ws/logo.png ' }
+    expect(readFormatIntent({ format_intent: { ...base, modality: 'carousel' } })?.operatorLogo)
+      .toBe('agent-chat-attachments/ws/logo.png')
+    expect(readFormatIntent({ format_intent: { ...base, modality: 'image' } })?.operatorLogo).toBeUndefined()
+    expect(readFormatIntent({ format_intent: { description: 'a deck', modality: 'carousel', operatorLogo: ['x'] } })?.operatorLogo).toBeUndefined()
+    expect(readFormatIntent({ format_intent: { description: 'a deck', modality: 'carousel', operatorLogo: 'x'.repeat(2049) } })?.operatorLogo).toBeUndefined()
   })
 
   it('the matcher decides the slide; the best score wins, each photo once, the gate has no say', () => {

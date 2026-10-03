@@ -1,0 +1,391 @@
+/**
+ * ENG-1000 — the piece screen's Sources list and its per-slide "why this photo" lines.
+ *
+ * The painted fixtures are trimmed from staging piece f3adcd00 (Ronaldo, ENG-986's proof deck): its
+ * `carousel_copy.render_metadata.qa_snapshot` slides and the selected variant's
+ * `semantic_image_assignments`, spelled exactly as the renderer wrote them.
+ */
+import { describe, expect, it } from 'vitest'
+import { reviewSources, slidePhotoReasons } from '@/lib/content/piece-review-sources'
+import { pieceCaptionSourcesFields } from '@/lib/agent/piece-caption-sources'
+
+const STORED_SOURCES = [
+  { url: 'https://www.aljazeera.com/sports/2026/10/1/why-did-ronaldo-leave', title: 'Why did Ronaldo leave Portugal’s training camp?', excerpt: 'long text', excerpt_v: 2 },
+  { url: 'https://www.goal.com/en/lists/ronaldo-leaves', title: 'Ronaldo leaves Portugal training camp', source_name: 'GOAL' },
+  { url: 'https://www.goal.com/en/lists/ronaldo-leaves' }, // duplicate — the gate's normaliser drops it
+  { url: 'not a url', title: 'dropped' },
+  { url: 'https://www.espn.com/soccer/story/_/id/1' },
+]
+
+const PAINTED_SLIDES = [
+  {
+    position: 1,
+    photo_desk: { outcome: 'no_photo_passed', rejected: [], considered: 0 },
+    reason_codes: ['ai_generated_whole_slide', 'no_real_photo_text_only'],
+    content_asset: {
+      rationale: 'The operator asked for no illustrations and no real photo passed the checks for this slide, so it is text-only; no picture was generated.',
+      asset_type: 'typographic_fallback',
+      figure_ban: 'slide',
+      reason_code: 'exact_event_photo_unavailable',
+      reason_codes: ['no_real_photo_text_only'],
+    },
+  },
+  {
+    position: 2,
+    photo_desk: {
+      outcome: 'placed',
+      outlet: 'heavy.com',
+      scores: { total: 0.672, entity: 1, semantic: 0.7, same_event: false },
+      image_url: 'https://heavy.com/wp-content/uploads/2026/09/portugal.jpg',
+      source_url: 'https://heavy.com/sports/soccer/ronaldo-exit/',
+      candidate_id: 'visual-search-image-6',
+      checks: { relevance: { pass: true, score: 0.672, threshold: 0.5 } },
+      checks_passed: ['measured', 'size', 'sharpness', 'editorial_photo', 'watermark', 'unsafe', 'paid_stock', 'relevance', 'right_person'],
+    },
+    reason_codes: ['html_fallback', 'photo_placed_in_template'],
+    content_asset: {
+      credit: 'Photo: heavy.com',
+      rationale: 'Shows Ronaldo in national team gear.',
+      asset_type: 'real_photo',
+      source_url: 'https://heavy.com/sports/soccer/ronaldo-exit/',
+      reason_code: 'web_search_relevant_image',
+      reason_codes: ['web_photo_placed', 'exact_named_entity_match', 'general_topic_match'],
+    },
+  },
+  {
+    position: 3,
+    photo_desk: {
+      outcome: 'placed',
+      scores: { total: 0.802, entity: 1, semantic: 0.95, same_event: false },
+      source_url: 'https://www.goal.com/en/lists/ronaldo-leaves',
+      candidate_id: 'verified-source-image-2',
+      checks: {},
+      checks_passed: ['measured', 'size', 'sharpness', 'editorial_photo', 'watermark', 'unsafe', 'paid_stock', 'relevance', 'right_person'],
+    },
+    content_asset: {
+      credit: 'goal.com',
+      asset_type: 'real_photo',
+      source_url: 'https://www.goal.com/en/lists/ronaldo-leaves',
+      reason_code: 'verified_source_relevant_image',
+      reason_codes: ['exact_named_entity_match', 'strong_semantic_match'],
+    },
+  },
+]
+
+const SELECTED_RENDER_METADATA = {
+  semantic_image_assignments: {
+    version: 1,
+    assignments: [
+      {
+        position: 1,
+        assetType: 'typographic_fallback',
+        reasonCode: 'exact_event_photo_unavailable',
+        gate: { passed: false, reasonCodes: ['exact_event_not_confirmed', 'photo_shows_wrong_place', 'source_photo_watermarked'] },
+        requirement: { kind: 'named_person', protectedEntities: ['Cristiano Ronaldo'], requiresExactEvent: true },
+      },
+      {
+        position: 2,
+        assetType: 'real_photo',
+        gate: { passed: true, reasonCodes: ['depicts_story_participant'] },
+        requirement: { kind: 'generic', protectedEntities: [], requiresExactEvent: false },
+      },
+      {
+        position: 3,
+        assetType: 'real_photo',
+        gate: { passed: true, reasonCodes: ['named_entity_confirmed'] },
+        requirement: { kind: 'named_person', protectedEntities: ['Jorge Jesus'], requiresExactEvent: false },
+      },
+    ],
+  },
+}
+
+const painted = (slides: unknown[]) => ({ render_metadata: { qa_snapshot: { status: 'needs_review', slides } } })
+
+describe('the Sources list', () => {
+  it('is the same list the chat and the claim check read — ENG-1003’s normaliser, in stored order', () => {
+    const listed = reviewSources(STORED_SOURCES)
+    expect(listed.map(({ name, url }) => ({ name, url }))).toEqual(pieceCaptionSourcesFields({ sources: STORED_SOURCES }).sources)
+    expect(listed.map((source) => source.url)).toEqual([
+      'https://www.aljazeera.com/sports/2026/10/1/why-did-ronaldo-leave',
+      'https://www.goal.com/en/lists/ronaldo-leaves',
+      'https://www.espn.com/soccer/story/_/id/1',
+    ])
+  })
+
+  it('carries the headline the research stored, and only that', () => {
+    const [aljazeera, goal, espn] = reviewSources(STORED_SOURCES)
+    expect(aljazeera).toEqual({
+      name: 'aljazeera.com',
+      url: 'https://www.aljazeera.com/sports/2026/10/1/why-did-ronaldo-leave',
+      title: 'Why did Ronaldo leave Portugal’s training camp?',
+    })
+    expect(goal.name).toBe('GOAL')
+    expect(espn).toEqual({ name: 'espn.com', url: 'https://www.espn.com/soccer/story/_/id/1' })
+    // The excerpt is evidence for the claim check, not something to show.
+    expect(JSON.stringify(reviewSources(STORED_SOURCES))).not.toContain('long text')
+  })
+
+  it('is empty, not absent, for a piece that cites nothing', () => {
+    expect(reviewSources(null)).toEqual([])
+    expect(reviewSources([])).toEqual([])
+  })
+})
+
+/** The selected variant whose snapshot IS the one on `carousel_copy` — the render that ships. */
+const shipping = (copy: ReturnType<typeof painted>, renderMetadata: unknown = SELECTED_RENDER_METADATA) => ({
+  qaSnapshot: structuredClone(copy.render_metadata.qa_snapshot),
+  renderMetadata,
+})
+
+describe('why each photo — a painted deck (staging f3adcd00)', () => {
+  const copy = painted(PAINTED_SLIDES)
+  const reasons = slidePhotoReasons(copy, shipping(copy))
+
+  it('names why the slide has no photo, from the gate’s stored refusals — the wrong place included', () => {
+    expect(reasons[0]).toEqual({
+      position: 1,
+      outcome: 'no_photo',
+      why: 'No photo passed: the photos found could not be confirmed to show this event, showed a different place, or carried a watermark or logo. '
+        + 'The request asked for no illustrations, so the slide is text only.',
+    })
+  })
+
+  it('says where a web-found photo came from, links its page, and why it was picked', () => {
+    expect(reasons[1]).toEqual({
+      position: 2,
+      outcome: 'photo',
+      from: { outlet: 'heavy.com', url: 'https://heavy.com/sports/soccer/ronaldo-exit/' },
+      why: 'Found by the web photo search, not in a cited article. The caption credits the site. '
+        + 'Picked because it shows who or what the slide names and fits the story’s topic. '
+        + 'It passed the photo checks: big and sharp enough, no watermark, and it matched the slide.',
+    })
+  })
+
+  it('a cited article’s photo — and no name the gate did not record as confirmed', () => {
+    expect(reasons[2].from).toEqual({ outlet: 'goal.com', url: 'https://www.goal.com/en/lists/ronaldo-leaves' })
+    expect(reasons[2].why).toBe(
+      'From one of the articles this piece cites. Picked because it shows who or what the slide names and closely matches what the slide says. '
+      + 'It passed the photo checks: big and sharp enough, no watermark, and it matched the slide.',
+    )
+  })
+
+  it('leaks no scores, thresholds, candidate ids, names or the matcher’s own notes (external reviewers read this)', () => {
+    const json = JSON.stringify(reasons)
+    for (const internal of ['0.672', '0.802', '0.5', 'visual-search-image', 'verified-source-image', 'national team gear', 'Cristiano Ronaldo', 'Jorge Jesus']) {
+      expect(json).not.toContain(internal)
+    }
+  })
+
+  it('without the variant’s gate record, falls back to the slide’s own reason — never an invented one', () => {
+    expect(slidePhotoReasons(copy)[0].why).toBe(
+      'No photo passed: none could be confirmed to show the event this slide describes. '
+      + 'The request asked for no illustrations, so the slide is text only.',
+    )
+  })
+
+  it('ignores the gate record of a render that no longer ships (a one-slide redo rewrote the snapshot)', () => {
+    const stale = shipping(painted(PAINTED_SLIDES.slice(0, 2)))
+    expect(slidePhotoReasons(copy, stale)[0].why).not.toContain('different place')
+    expect(slidePhotoReasons(copy, { qaSnapshot: null, renderMetadata: SELECTED_RENDER_METADATA })[0].why).not.toContain('different place')
+  })
+
+  it('a placed photo whose gate verdict is a refusal (a photo policy let it through) tells the reviewer to look', () => {
+    const metadata = structuredClone(SELECTED_RENDER_METADATA)
+    metadata.semantic_image_assignments.assignments[1].gate = { passed: false, reasonCodes: ['exact_event_not_confirmed'] }
+    const why = slidePhotoReasons(copy, shipping(copy, metadata))[1].why
+    expect(why).not.toContain('could not be confirmed to show this event,')
+    expect(why).toMatch(/Placed although the checks could not confirm it shows this exact event or person\. Check it\.$/)
+  })
+
+  it('a supplied photo on a slide whose OTHER candidates were refused is not told to be checked', () => {
+    const supplied = {
+      position: 2,
+      photo_desk: { outcome: 'placed', operator_supplied: true, checks_passed: [] },
+      content_asset: { asset_type: 'real_photo', reason_code: 'operator_upload_selected', credit: 'Operator-supplied photo' },
+    }
+    const one = painted([supplied])
+    const metadata = { semantic_image_assignments: { assignments: [{ position: 2, gate: { passed: false, reasonCodes: ['source_photo_watermarked'] }, requirement: {} }] } }
+    expect(slidePhotoReasons(one, shipping(one, metadata))[0].why).not.toContain('Check it')
+  })
+
+  it('ENG-985: a painting that looked like a real photo is set text only in the template', () => {
+    const slide = {
+      position: 3,
+      reason_codes: ['html_fallback', 'painted_photoreal_text_only'],
+      content_asset: { asset_type: 'ai_fallback', reason_code: 'no_semantic_image_match' },
+    }
+    expect(slidePhotoReasons(painted([slide]))[0]).toEqual({
+      position: 3,
+      outcome: 'no_photo',
+      why: 'No photo passed: none of the photos found matched what this slide says. '
+        + 'Its painted picture looked like a real photo of people, signs or buildings, so the slide was set text only in the brand template.',
+    })
+  })
+
+  it('lists photo-desk refusals too, each phrase once, at most three', () => {
+    const slide = {
+      position: 4,
+      photo_desk: {
+        outcome: 'no_photo_passed',
+        considered: 3,
+        rejected: [
+          { candidate_id: 'a', failed: ['size', 'sharpness'] },
+          { candidate_id: 'b', failed: ['watermark', 'size'] },
+          { candidate_id: 'c', failed: ['right_person'] },
+        ],
+      },
+      content_asset: { asset_type: 'ai_fallback', reason_code: 'no_semantic_image_match', reason_codes: ['photo_desk_no_photo_artwork'] },
+    }
+    expect(slidePhotoReasons(painted([slide]))).toEqual([{
+      position: 4,
+      outcome: 'no_photo',
+      why: 'No photo passed: the photos found were too small for the slide, were too blurry at slide size, or carried a watermark or logo. '
+        + 'The style set’s kind of artwork was drawn instead.',
+    }])
+  })
+
+  it('every ENG-986 refusal reads as its own sentence, and a stranger in frame is not "unidentified"', () => {
+    const lines = ['photo_shows_wrong_place', 'photo_contradicts_slide', 'unnamed_person_in_frame', 'depicts_unverified_person'].map((code) => {
+      const one = painted([PAINTED_SLIDES[0]])
+      const metadata = { semantic_image_assignments: { assignments: [{ position: 1, gate: { passed: false, reasonCodes: [code] }, requirement: {} }] } }
+      return slidePhotoReasons(one, shipping(one, metadata))[0].why
+    })
+    expect(lines[0]).toContain('showed a different place')
+    expect(lines[1]).toContain('showed something the slide says is not so')
+    expect(lines[2]).toContain('showed people the slide does not name')
+    expect(lines[3]).toContain('showed someone the story does not mention')
+  })
+
+  it('a painted slide with no photo is not called text only: the painter keeps the style set’s picture as artwork', () => {
+    const slide = { position: 2, content_asset: { asset_type: 'typographic_fallback', reason_code: 'no_semantic_image_match' } }
+    expect(slidePhotoReasons(painted([slide]))[0]).toEqual({
+      position: 2,
+      outcome: 'no_photo',
+      why: 'No photo passed: none of the photos found matched what this slide says. It was painted from the style set without a real photo.',
+    })
+    const refused = { position: 3, content_asset: { asset_type: 'typographic_fallback', reason_code: 'no_semantic_image_match', reason_codes: ['generated_figure_refused'] } }
+    expect(slidePhotoReasons(painted([refused]))[0].why).toMatch(/A drawn picture showed a person, so it was dropped\.$/)
+  })
+})
+
+describe('why each photo — the other slide kinds', () => {
+  it('a slide whose design has no picture says so, and nothing about refusals', () => {
+    const slide = { position: 2, content_asset: { asset_type: 'typographic_fallback', reason_code: 'layout_has_no_picture' } }
+    expect(slidePhotoReasons(painted([slide]))).toEqual([
+      { position: 2, outcome: 'no_picture_by_design', why: 'No photo needed: this slide’s design has no picture.' },
+    ])
+  })
+
+  it('illustrations by request: no photo was looked for', () => {
+    const slide = { position: 1, content_asset: { asset_type: 'ai_fallback', reason_code: 'no_eligible_real_image', reason_codes: ['illustrations_by_request'] } }
+    expect(slidePhotoReasons(painted([slide]))[0]).toEqual({
+      position: 1,
+      outcome: 'no_photo',
+      why: 'No photo looked for: the request asked for illustrations only, so a picture was drawn.',
+    })
+  })
+
+  it('a failed drawing does not claim a photo search happened', () => {
+    const slide = { position: 1, content_asset: { asset_type: 'typographic_fallback', reason_code: 'ai_generation_failed', reason_codes: ['illustrations_by_request'] } }
+    expect(slidePhotoReasons(painted([slide]))[0].why).toBe(
+      'No photo, and the picture drawn for this slide failed. It was painted from the style set without a real photo.',
+    )
+  })
+
+  it('an older slide redrawn from a photo credits that photo', () => {
+    const slide = {
+      position: 2,
+      content_asset: {
+        asset_type: 'ai_fallback',
+        reason_code: 'photo_redrawn_in_style',
+        redraw_source: { web_photo: true, credit: 'Photo: reuters.com', source_url: 'https://www.reuters.com/world/x' },
+      },
+    }
+    expect(slidePhotoReasons(painted([slide]))[0]).toEqual({
+      position: 2,
+      outcome: 'photo_redrawn',
+      from: { outlet: 'reuters.com', url: 'https://www.reuters.com/world/x' },
+      why: 'Drawn in the brand’s style from a real photo. The caption credits the photo.',
+    })
+  })
+
+  it('a photo the checks admitted unconfirmed tells the reviewer to look', () => {
+    const slide = {
+      position: 1,
+      content_asset: {
+        asset_type: 'real_photo',
+        reason_code: 'web_search_relevant_image',
+        credit: 'Photo: example.com',
+        source_url: 'https://example.com/a',
+        reason_codes: ['web_photo_placed', 'unverified_web_photo_admitted'],
+      },
+    }
+    expect(slidePhotoReasons(painted([slide]))[0].why).toMatch(/Check it: the exact event, or who is in it, could not be confirmed\.$/)
+  })
+
+  it('ENG-982: a free-library photo picked as representative says it is not of this exact event, and credits its licence', () => {
+    const slide = {
+      position: 1,
+      content_asset: {
+        asset_type: 'real_photo',
+        reason_code: 'web_search_relevant_image',
+        credit: 'Jason Mrachina / Flickr via Openverse, CC BY 2.0',
+        source_url: 'https://www.flickr.com/photos/ex/8973069052',
+        reason_codes: ['web_photo_placed', 'representative_photo', 'exact_named_entity_match'],
+      },
+    }
+    const [reason] = slidePhotoReasons(painted([slide]))
+    expect(reason.from).toEqual({ outlet: 'Jason Mrachina / Flickr via Openverse, CC BY 2.0', url: 'https://www.flickr.com/photos/ex/8973069052' })
+    expect(reason.why).toContain('Picked because it shows the kind of thing the slide is about (not this exact event) and shows who or what the slide names.')
+  })
+
+  it('a photo supplied for the piece names no outlet and no checks it was never held to', () => {
+    const slide = {
+      position: 1,
+      photo_desk: { outcome: 'placed', operator_supplied: true, failed_checks: ['size'], checks_passed: [] },
+      content_asset: { asset_type: 'real_photo', reason_code: 'operator_upload_selected', credit: 'Operator-supplied photo' },
+    }
+    expect(slidePhotoReasons(painted([slide]))[0]).toEqual({
+      position: 1,
+      outcome: 'photo',
+      why: 'A photo supplied for this piece. Supplied for this piece, so the photo checks did not rule on it.',
+    })
+  })
+
+  it('reads the layered snapshot too, and a photo the layout never drew is not called a photo', () => {
+    const layered = {
+      render_metadata: {
+        qa_snapshot: {
+          slides: [
+            { position: 1, reasonCodes: ['web_photo_placed'], asset: { type: 'real_photo', reasonCode: 'web_search_relevant_image', sourceUrl: 'https://www.bbc.com/news/1', credit: 'Photo: bbc.com', assigned: true, rendered: true } },
+            { position: 2, reasonCodes: [], asset: { type: 'real_photo', reasonCode: 'verified_source_relevant_image', sourceUrl: 'https://cnn.com/2', assigned: true, rendered: false } },
+            { position: 3, reasonCodes: ['typographic_fallback_used'], asset: { type: 'typographic_fallback', reasonCode: 'vision_matcher_unavailable', assigned: false, rendered: false } },
+            { position: 4, reasonCodes: ['generated_figure_refused'], asset: { type: 'typographic_fallback', reasonCode: 'no_semantic_image_match', assigned: false, rendered: false } },
+          ],
+        },
+      },
+    }
+    const reasons = slidePhotoReasons(layered)
+    expect(reasons.map((reason) => reason.outcome)).toEqual(['photo', 'no_picture_by_design', 'no_photo', 'no_photo'])
+    expect(reasons[0].from).toEqual({ outlet: 'bbc.com', url: 'https://www.bbc.com/news/1' })
+    expect(reasons[2].why).toBe('No photo: the photo check could not run for this render. The slide is text only.')
+    expect(reasons[3].why).toMatch(/so it was dropped and the slide is text only\.$/)
+  })
+
+  it('an unknown reason code gets a plain fallback, not a guess', () => {
+    const slide = { reasonCodes: [], position: 1, asset: { type: 'typographic_fallback', reasonCode: 'some_future_code' } }
+    expect(slidePhotoReasons({ render_metadata: { qa_snapshot: { slides: [slide] } } })[0].why).toBe(
+      'No photo passed the checks for this slide. The slide is text only.',
+    )
+  })
+
+  it('is empty for a piece with no render record', () => {
+    expect(slidePhotoReasons(null)).toEqual([])
+    expect(slidePhotoReasons({ caption: 'x' })).toEqual([])
+  })
+
+  it('a javascript: link is never handed to the screen', () => {
+    const slide = { position: 1, content_asset: { asset_type: 'real_photo', reason_code: 'web_search_relevant_image', credit: 'Photo: x.com', source_url: 'javascript:alert(1)' } }
+    expect(slidePhotoReasons(painted([slide]))[0].from).toEqual({ outlet: 'x.com' })
+  })
+})

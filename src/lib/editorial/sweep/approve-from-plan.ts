@@ -4,7 +4,10 @@ import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { carouselQaHasHardBlocker, readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapshot'
 import { isRefusingGuidelineVerdict } from '@/lib/content/guideline-verdict'
 import { recordEvent } from '@/lib/editorial/plan-store'
-import { activeLessonFindings, lessonCheckBlocksAutoApproval } from '@/lib/learning/lesson-check'
+import { HELD_REASONS } from '@/lib/editorial/types'
+import { INVENTED_NUMBERS_HOLD, inventedNumbersSentence, numberCheckHold } from '@/lib/content/source-numbers'
+import { READER_NOTES_HOLD, readerNoteHold, readerNotesSentence } from '@/lib/content/reader-notes'
+import { activeLessonFindings, lessonCheckBlocksAutoApproval, lessonCheckHold } from '@/lib/learning/lesson-check'
 import { isMissingLessonColumnError, loadActiveLessonIds } from '@/lib/learning/lessons'
 import type { DailyPlanItemRow, DailyPlanRow, EditorialRoutineRow } from '@/types/database'
 
@@ -82,18 +85,21 @@ export type ApprovalOutcome =
 
 /** One failed check that stops an unattended approval (ENG-892). */
 export interface AutoApprovalBlocker {
-  check: 'lesson_check' | 'guideline' | 'carousel_qa'
+  /** `lesson_review` (ENG-989): a lesson still broken. `lesson_check`: lessons that could not be checked. */
+  check: 'lesson_check' | typeof HELD_REASONS.lessonReview | 'guideline' | 'carousel_qa' | typeof INVENTED_NUMBERS_HOLD | typeof READER_NOTES_HOLD
   detail: string
 }
 
 /** The columns the stamp and the publish hold read — all server-written, none client-supplied. */
-const AUTO_APPROVAL_CHECK_COLUMNS = 'id, client_workspace_id, review_status, content_class, carousel_copy, guideline_verdict, lesson_check'
-const PRE_ENG892_CHECK_COLUMNS = 'id, client_workspace_id, review_status, content_class, carousel_copy, guideline_verdict'
+const AUTO_APPROVAL_CHECK_COLUMNS = 'id, client_workspace_id, review_status, content_class, content, carousel_copy, guideline_verdict, lesson_check'
+const PRE_ENG892_CHECK_COLUMNS = 'id, client_workspace_id, review_status, content_class, content, carousel_copy, guideline_verdict'
 
 export interface AutoApprovalCheckRow {
   client_workspace_id?: string | null
   review_status?: string | null
   content_class?: string | null
+  /** ENG-990 — a text piece's payload: its reader-note record rides on `quality_checks`. */
+  content?: unknown
   carousel_copy?: unknown
   guideline_verdict?: unknown
   lesson_check?: unknown
@@ -117,7 +123,8 @@ export function autoApprovalBlockers(
     const { violations, uncheckedCount } = activeLessonFindings(row.lesson_check, activeLessonIds)
     const lesson = violations[0]?.lesson ?? null
     blockers.push({
-      check: 'lesson_check',
+      // ENG-989 — a lesson still broken is its own hold reason; one that could not be checked is not.
+      check: lessonCheckHold(row.lesson_check, activeLessonIds).broken ? HELD_REASONS.lessonReview : 'lesson_check',
       detail: lesson
         ? `It broke a lesson from this client's rejections: "${lesson}"`
         : uncheckedCount > 0
@@ -127,6 +134,16 @@ export function autoApprovalBlockers(
   }
   if (typeof row.guideline_verdict === 'string' && isRefusingGuidelineVerdict(row.guideline_verdict)) {
     blockers.push({ check: 'guideline', detail: "It broke one of this publication's standing rules." })
+  }
+  // ENG-987 — a figure on the CURRENT copy that its sources (or the operator's words) do not hold.
+  const invented = numberCheckHold(row.carousel_copy)
+  if (invented && invented.length > 0) {
+    blockers.push({ check: INVENTED_NUMBERS_HOLD, detail: inventedNumbersSentence(invented) })
+  }
+  // ENG-990 — a note about its sources, meant for the reviewer, still on the CURRENT copy.
+  const notes = readerNoteHold(row)
+  if (notes && notes.length > 0) {
+    blockers.push({ check: READER_NOTES_HOLD, detail: readerNotesSentence(notes) })
   }
   // A render still in progress is not a failed one (its counts are short by construction).
   const qa = readCarouselQaFromCarouselCopy(row.carousel_copy)

@@ -192,3 +192,74 @@ describe('ENG-757 B — slide_photos through the legacy executor', () => {
     expect(prepareRunMock).not.toHaveBeenCalled()
   })
 })
+
+describe('ENG-979 — logo_image through the legacy executor', () => {
+  const logo = `${TRANSIENT_ATTACHMENT_BUCKET}/${WS}/logo.png`
+
+  it('rides the intent as operatorLogo and is stripped from slide_photos and reference_images', async () => {
+    await executeAgentTool(
+      'generate_full_pipeline',
+      {
+        article_id: 'news-1',
+        modality: 'carousel',
+        format_description: 'a 4-slide deck with our logo',
+        logo_image: logo,
+        slide_photos: [logo],
+        reference_images: [logo, attachment],
+      },
+      WS,
+      USER,
+      makeClient(),
+    )
+    expect(prepareRunMock).toHaveBeenCalledTimes(1)
+    const arg = prepareRunMock.mock.calls[0][0] as { formatIntent?: Record<string, unknown>; adHocReferences?: string[] }
+    expect(arg.formatIntent?.operatorLogo).toBe(logo)
+    expect(arg.formatIntent?.operatorPhotos).toBeUndefined()
+    expect(arg.adHocReferences).toEqual([attachment])
+    // "with our logo" is not the every-slide ask.
+    expect(arg.formatIntent?.logoEverySlide).toBeUndefined()
+  })
+
+  it('ENG-979 follow-up — logo_every_slide rides the intent as logoEverySlide (carousel only)', async () => {
+    await executeAgentTool(
+      'generate_full_pipeline',
+      { article_id: 'news-1', modality: 'carousel', format_description: 'a 4-slide deck', logo_every_slide: true },
+      WS,
+      USER,
+      makeClient(),
+    )
+    const arg = prepareRunMock.mock.calls.at(-1)?.[0] as { formatIntent?: Record<string, unknown> }
+    expect(arg.formatIntent?.logoEverySlide).toBe(true)
+  })
+
+  it('refuses a logo on a non-carousel piece and a sibling workspace path, before any run', async () => {
+    const graphic = await executeAgentTool(
+      'generate_full_pipeline',
+      { article_id: 'news-1', modality: 'image', format_description: 'one picture', logo_image: logo },
+      WS,
+      USER,
+      makeClient(),
+    )
+    expect(graphic.success).toBe(false)
+    expect(graphic.error).toMatch(/logo_image works on carousels only[\s\S]*NOT generated/)
+    const sibling = await executeAgentTool(
+      'generate_full_pipeline',
+      { article_id: 'news-1', modality: 'carousel', format_description: 'a deck', logo_image: `${TRANSIENT_ATTACHMENT_BUCKET}/${SIBLING}/logo.png` },
+      WS,
+      USER,
+      makeClient(),
+    )
+    expect(sibling.success).toBe(false)
+    expect(sibling.error).toMatch(/Logo .* NOT generated[\s\S]*without logo_image/)
+    const font = await executeAgentTool(
+      'generate_full_pipeline',
+      { article_id: 'news-1', modality: 'carousel', format_description: 'a deck', logo_image: `brand-kit-assets/${WS}/kit/heading.woff2` },
+      WS,
+      USER,
+      makeClient(),
+    )
+    expect(font.success).toBe(false)
+    expect(font.error).toMatch(/is not an image[\s\S]*NOT generated/)
+    expect(prepareRunMock).not.toHaveBeenCalled()
+  })
+})

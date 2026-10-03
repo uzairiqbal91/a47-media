@@ -115,15 +115,54 @@ describe('persisted preview runtime boundary', () => {
     const config = mocks.agent.mock.calls[0][0]
     expect(config.maxOutputTokens).toBe(4096)
     expect(config.prepareStep).toBeUndefined()
-    expect(config.stopWhen({ steps: Array(14) })).toBe(false)
-    expect(config.stopWhen({ steps: Array(15) })).toBe(true)
+    const stops = (steps: unknown[]) => (config.stopWhen as Array<(input: { steps: unknown[] }) => boolean>)
+      .some((condition) => condition({ steps }))
+    expect(stops(Array(14))).toBe(false)
+    expect(stops(Array(15))).toBe(true)
   })
   it('ENG-848 — a workspace chat turn runs on GPT-6 Sol with thinking off, same cache flag, meter and limits', async () => {
-    await createProductionAgentRuntime().runAgentStream({ task: { ...previewTask, executionProfile: 'workspace', triggerType: 'chat' }, systemPrompt: 'Production', enabledTools: [], messages: [], inputMessageCount: 0, userInstruction: 'Help' })
+    await createProductionAgentRuntime().runAgentStream({ task: { ...previewTask, executionProfile: 'workspace', triggerType: 'chat' }, systemPrompt: 'Production', enabledTools: ['complete_task'], messages: [], inputMessageCount: 0, userInstruction: 'Help' })
     expect(mocks.model).toHaveBeenCalledWith('openai/gpt-6-sol', expect.objectContaining({ cachePrompt: true, reasoning: { effort: 'none' }, meter: { tag: 'agent.chat', workspaceId: previewTask.workspaceId, taskId: previewTask.id } }))
     const config = mocks.agent.mock.calls[0][0]
     expect(config.maxOutputTokens).toBe(4096)
-    expect(config.stopWhen({ steps: Array(15) })).toBe(true)
+    const conditions = config.stopWhen as Array<(input: { steps: unknown[] }) => boolean>
+    expect(conditions.some((condition) => condition({ steps: Array(15) }))).toBe(true)
+    // ENG-924 — a step that wrote the reply and called only complete_task ends the loop there.
+    const call = { type: 'tool-call', toolCallId: 'c-1', toolName: 'complete_task' }
+    const replied = { text: 'The carousel is in the feed for review.', finishReason: 'tool-calls', toolCalls: [call] }
+    expect(conditions.some((condition) => condition({ steps: [replied] }))).toBe(false)
+    expect(Object.keys(config.tools)).toContain('complete_task')
+    await config.tools.complete_task.execute({ summary: 'Made the carousel' }, {
+      toolCallId: 'c-1',
+      messages: [{ role: 'assistant', content: [{ type: 'text', text: replied.text }, call] }],
+    }).catch(() => undefined)
+    expect(conditions.some((condition) => condition({ steps: [replied] }))).toBe(true)
+    expect(conditions.some((condition) => condition({ steps: [{ ...replied, text: '' }] }))).toBe(false)
+    expect(conditions.every((condition) => typeof condition({ steps: [replied] }) === 'boolean')).toBe(true)
+  })
+  it('ENG-1004 — a chat turn that asks for questions first holds the pipeline; one that does not, and a cron, do not', async () => {
+    const enabledTools = ['generate_full_pipeline', 'ask_operator', 'complete_task'] as never
+    const run = async (triggerType: string, userInstruction: string) => {
+      mocks.agent.mockClear()
+      await createProductionAgentRuntime().runAgentStream({ task: { ...previewTask, executionProfile: 'workspace', triggerType }, systemPrompt: 'Production', enabledTools, messages: [], inputMessageCount: 0, userInstruction })
+      const tools = mocks.agent.mock.calls[0][0].tools
+      return await tools.generate_full_pipeline.execute({ modality: 'carousel', format_description: 'carousel' }, { toolCallId: 'gen-1' })
+        .catch((error: unknown) => error)
+    }
+    const { QUESTIONS_FIRST_HOLD } = await import('../agent-turn')
+    const hold = { success: false, error: QUESTIONS_FIRST_HOLD }
+    expect(await run('chat', 'Ask me questions first, then make a carousel about the metro line.')).toEqual(hold)
+    // Unarmed: the call goes on to the real adapter (which fails here for want of a database).
+    expect(await run('chat', 'Make a carousel about the metro line.')).not.toEqual(hold)
+    expect(await run('automation', 'Ask me questions first, then make a carousel about the metro line.')).not.toEqual(hold)
+  })
+  it('ENG-1001 — a slot timeout mid-turn ends the model loop at the next step boundary', async () => {
+    let stop = false
+    await createProductionAgentRuntime().runAgentStream({ task: { ...previewTask, executionProfile: 'workspace', triggerType: 'chat' }, systemPrompt: 'Production', enabledTools: [], messages: [], inputMessageCount: 0, userInstruction: 'Help', stopTurn: () => stop })
+    const conditions = mocks.agent.mock.calls[0][0].stopWhen as Array<(input: { steps: unknown[] }) => boolean>
+    expect(conditions.some((condition) => condition({ steps: [] }))).toBe(false)
+    stop = true
+    expect(conditions.some((condition) => condition({ steps: [] }))).toBe(true)
   })
   it('configures a cumulative preview budget and exclusively preview tools when an evaluated model is supplied by the test', async () => {
     vi.resetModules()

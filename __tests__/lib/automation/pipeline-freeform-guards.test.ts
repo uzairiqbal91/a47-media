@@ -122,8 +122,9 @@ describe('generateContentForRun free-form guards (#369)', () => {
     // Stage 2: intent.slides overrides, but the legacy CAROUSEL_SLIDE_COUNTS
     // fallback must remain for non-free-form runs — and the whole expression
     // must pass through the 1-20 clamp (unit-tested in format-intent.test.ts).
-    expect(body).toMatch(/const requestedSlideCount = clampSlideCount\([\s\S]*intent\?\.slides \?\? CAROUSEL_SLIDE_COUNTS\[format\.spec_name\] \?\? 7[\s\S]*\)/)
-    expect(body).toContain('const slideCount = styleContract.slideCount')
+    // ENG-974 — own copy that lays out its slides goes first; the contract bounds it to the band.
+    expect(body).toMatch(/const requestedSlideCount = ownCopySlides[\s\S]*?: clampSlideCount\(intent\?\.slides \?\? CAROUSEL_SLIDE_COUNTS\[format\.spec_name\] \?\? 7\)/)
+    expect(body).toContain('let slideCount = styleContract.slideCount')
   })
 
   it('ENG-688 — the carousel writer is asked for an OPTIONAL eyebrow, bounded and stored outside the slop-filter stride', () => {

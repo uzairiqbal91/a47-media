@@ -127,6 +127,13 @@ describe('ENG-848 · understand first, ask at most once', () => {
     expect(description).toMatch(/At most one ask per piece of work/)
     expect(description).not.toMatch(/ALWAYS call this once before you start/)
   })
+
+  it('ENG-1004 — both places name the operator\'s own "ask me questions first" as the exception to "act"', () => {
+    // "When the request is clear enough to act on, act" beat that ask on production (piece 3799dd8d).
+    expect(prompt).toMatch(/ONE EXCEPTION to "act": when the operator asks you to ask them questions first/)
+    expect(prompt).toMatch(/put the questions in ask_operator, never in your reply/)
+    expect(description).toMatch(/EXCEPTION: when the operator asked you to ask them questions first/)
+  })
 })
 
 describe('ENG-478 D9 · the measurement is declared before it is emitted', () => {

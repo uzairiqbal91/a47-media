@@ -105,6 +105,20 @@ describe('the risk chip', () => {
     expect(await screen.findByText(/held unless you keep it/)).toBeInTheDocument()
   })
 
+  it('ENG-1007 — on a "don\'t post it" routine, never promises that Keep will send it out', async () => {
+    // Every unapproved story is held at the deadline, kept or not — only Confirm sends anything.
+    const holding = view({
+      routine: routine({ deadline_silence_action: 'hold' }),
+      preview: { willPublish: 0, willHold: 2, heldItemIds: ['pick-1', 'pick-2'] },
+    })
+    serve(holding)
+    await renderCard(holding)
+
+    expect(await screen.findByText(/it goes out only if you confirm today’s plan/)).toBeInTheDocument()
+    expect(screen.queryByText(/held unless you keep it/)).toBeNull()
+    expect(screen.getAllByText('Approve by 11:00 — nothing posts without your approval.').length).toBeGreaterThan(0)
+  })
+
   it('changes its sentence once the client has kept it', async () => {
     // The flag has not gone away; what it will DO has. Telling a client their kept piece is held
     // would be false, and telling them nothing would drop the flag they need to see.
@@ -186,21 +200,69 @@ describe('Keep / Swap / Drop', () => {
     await renderCard(dropped)
 
     const group = await screen.findByRole('group', { name: /A dropped pick/ })
-    expect(within(group).getByRole('button', { name: 'drop' })).toHaveAttribute(
+    // ENG-1006 — the answer a person gave reads in the past tense.
+    expect(within(group).getByRole('button', { name: 'dropped' })).toHaveAttribute(
       'aria-pressed',
       'true',
     )
   })
 
-  it('surfaces a 409 as a sentence rather than a silent no-op', async () => {
+  it('a Keep tap visibly lands — an answered Keep reads "kept", an untouched one "keep"', async () => {
+    // ENG-1006. Keep is pressed by default, so before this a tap on it changed nothing on screen:
+    // on production 35 of 56 taps were exactly that, and one story was kept twice in 12 seconds.
+    const answered = view({
+      today: {
+        plan: plan(),
+        items: [
+          item({ id: 'pick-1', headline: 'An answered pick', decision: 'keep', sources: [{ title: 't', url: 'https://example.com/k', publisher: 'P' }] }),
+          item({ id: 'pick-2', headline: 'An untouched pick', sources: [{ title: 't', url: 'https://example.com/u', publisher: 'P' }] }),
+        ],
+        events: [],
+      },
+    })
+    serve(answered)
+    await renderCard(answered)
+
+    const kept = await screen.findByRole('group', { name: /An answered pick/ })
+    expect(within(kept).getByRole('button', { name: 'kept' })).toHaveAttribute('aria-pressed', 'true')
+    const untouched = screen.getByRole('group', { name: /An untouched pick/ })
+    expect(within(untouched).getByRole('button', { name: 'keep' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(untouched).queryByRole('button', { name: 'kept' })).toBeNull()
+  })
+
+  it('a tap after the deadline re-reads at once and shows how the day was approved (ENG-1006)', async () => {
+    // The deadline approved the day between the last poll and the tap. The 409 is not the
+    // person's mistake: the card re-reads straight away, the buttons go, and each story says it
+    // was approved automatically — nothing is left on screen that looks like it should work.
+    let locked = false
+    const lockedView = view({
+      today: {
+        plan: plan({ status: 'confirmed', confirmation_kind: 'silence', confirmed_at: '2026-09-05T07:00:45.000Z' }),
+        items: [
+          item({
+            id: 'pick-1',
+            headline: 'UAE banks told to publish fee tables in full',
+            decision: 'keep',
+            auto_approved: true,
+            execution_status: 'queued',
+          }),
+        ],
+        events: [],
+      },
+      preview: null,
+    })
     fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => {
       if (!init || init.method !== 'POST') {
-        return { ok: true, status: 200, json: async () => view() }
+        return { ok: true, status: 200, json: async () => (locked ? lockedView : view()) }
       }
+      locked = true
       return {
         ok: false,
         status: 409,
-        json: async () => ({ error: 'Today’s plan is already locked in — reload to see where it stands.' }),
+        json: async () => ({
+          error: 'Today’s plan is already locked in, so this can no longer be changed — the card now shows where it stands.',
+          code: 'plan_not_proposed',
+        }),
       }
     })
     await renderCard(view())
@@ -210,7 +272,96 @@ describe('Keep / Swap / Drop', () => {
     })
     fireEvent.click(within(group).getByRole('button', { name: 'drop' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(/already locked in/)
+    // A neutral notice, not the red banner — nothing the person did failed.
+    expect(await screen.findByRole('status')).toHaveTextContent(/already locked in/)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(
+      await screen.findByText('Approved automatically at 11:00 — nobody confirmed it by the deadline.'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Approved automatically at 11:00.')).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: /UAE banks told to publish fee tables in full/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Confirm today’s plan/ })).toBeNull()
+  })
+
+  it('a Confirm after the deadline does the same — no dead button left behind', async () => {
+    let locked = false
+    const lockedView = view({
+      today: {
+        plan: plan({ status: 'confirmed', confirmation_kind: 'silence', confirmed_at: '2026-09-05T07:00:45.000Z' }),
+        items: [item({ id: 'pick-1', decision: 'keep', auto_approved: true, execution_status: 'queued' })],
+        events: [],
+      },
+      preview: null,
+    })
+    fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => {
+      if (!init || init.method !== 'POST') {
+        return { ok: true, status: 200, json: async () => (locked ? lockedView : view()) }
+      }
+      locked = true
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({ error: 'Today’s plan was already locked in — the card now shows where it stands.', code: 'not_proposed' }),
+      }
+    })
+    render(<TodayCard workspaceId={WORKSPACE_ID} date={null} />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm today’s plan/ }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent(/already locked in/)
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Confirm today’s plan/ })).toBeNull())
+    expect(screen.getByText(/^Approved automatically at 11:00 — nobody confirmed it/)).toBeInTheDocument()
+  })
+
+  it('closes the swap sheet when the day locked under it', async () => {
+    let locked = false
+    const lockedView = view({
+      today: {
+        plan: plan({ status: 'confirmed', confirmation_kind: 'silence', confirmed_at: '2026-09-05T07:00:45.000Z' }),
+        items: [item({ id: 'pick-1', decision: 'keep', auto_approved: true, execution_status: 'queued' })],
+        events: [],
+      },
+      preview: null,
+    })
+    fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => {
+      if (!init || init.method !== 'POST') {
+        return { ok: true, status: 200, json: async () => (locked ? lockedView : view()) }
+      }
+      locked = true
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({ error: 'Today’s plan is already locked in.', code: 'plan_not_proposed' }),
+      }
+    })
+    await renderCard(view())
+
+    const group = await screen.findByRole('group', { name: /UAE banks told to publish fee tables in full/ })
+    fireEvent.click(within(group).getByRole('button', { name: 'swap' }))
+    const sheet = await screen.findByRole('dialog')
+    fireEvent.click(within(sheet).getByRole('button', { name: /A researched backup/ }))
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Use this instead' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(screen.getByRole('status')).toHaveTextContent(/already locked in/)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('keeps a 409 that is NOT a lock (a taken backup) in the red banner', async () => {
+    fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => {
+      if (!init || init.method !== 'POST') return { ok: true, status: 200, json: async () => view() }
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({ error: 'That backup is already standing in for another pick.', code: 'backup_unavailable' }),
+      }
+    })
+    await renderCard(view())
+
+    const group = await screen.findByRole('group', { name: /UAE banks told to publish fee tables in full/ })
+    fireEvent.click(within(group).getByRole('button', { name: 'drop' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/already standing in/)
   })
 })
 
@@ -412,7 +563,8 @@ describe('the Confirm button', () => {
     serve(confirmed)
     await renderCard(confirmed)
 
-    await screen.findByText(/Confirmed by Amna at 09:12\./)
+    // Twice: the header and the one story — ENG-1006 puts the approval on each story too.
+    expect(await screen.findAllByText('Approved by Amna at 09:12.')).toHaveLength(2)
     expect(screen.queryByRole('button', { name: /Confirm today’s plan/ })).toBeNull()
   })
 
@@ -433,6 +585,127 @@ describe('the Confirm button', () => {
     await waitFor(() => expect(writes).toHaveLength(1))
     expect(writes[0].url).toBe(`/api/w/${WORKSPACE_ID}/today/confirm`)
     expect(writes[0].body).toEqual({ planId: PLAN_ID })
+  })
+})
+
+/**
+ * ENG-1006 — Asad tapped Approve after the deadline had already approved the day and read the card
+ * as broken. Each story now says how it was approved, where its buttons used to be.
+ */
+describe('after the deadline, each story says how it was approved', () => {
+  const autoApproved = view({
+    today: {
+      plan: plan({ status: 'executing', confirmation_kind: 'silence', confirmed_at: '2026-09-05T05:45:47.000Z' }),
+      items: [
+        item({ id: 'pick-1', headline: 'Went ahead', decision: 'keep', auto_approved: true, execution_status: 'queued' }),
+        item({
+          id: 'pick-2',
+          position: 2,
+          headline: 'Flagged and held',
+          decision: 'keep',
+          auto_approved: true,
+          risk_flag: true,
+          risk_note: 'names a private family',
+          execution_status: 'held',
+          held_reason: 'risk_flagged_on_silence',
+        }),
+      ],
+      events: [],
+    },
+    preview: null,
+  })
+
+  it('names the time in the routine’s zone, in the header and on the story', async () => {
+    serve(autoApproved)
+    await renderCard(autoApproved)
+
+    // 05:45:47 UTC is 09:45 in Dubai — the card's clock is the plan's zone, like every other time on it.
+    expect(
+      await screen.findByText('Approved automatically at 09:45 — nobody confirmed it by the deadline.'),
+    ).toBeInTheDocument()
+    const story = screen.getByText('Went ahead').closest('article')!
+    expect(within(story).getByText('Approved automatically at 09:45.')).toBeInTheDocument()
+    // "Went out" was the old sentence, and it was false: nothing goes out at the deadline.
+    expect(screen.queryByText(/Went out as proposed/)).toBeNull()
+  })
+
+  it('does not call a story approved when the deadline held it instead', async () => {
+    serve(autoApproved)
+    await renderCard(autoApproved)
+
+    const held = (await screen.findByText('Flagged and held')).closest('article')!
+    expect(within(held).queryByText(/Approved automatically/)).toBeNull()
+    expect(within(held).getByText(/needs a person to say yes/)).toBeInTheDocument()
+  })
+
+  it('does not call a piece approved when our checks refused to approve it', async () => {
+    // `checks_need_review`'s own sentence says "it was not approved automatically"; the card must
+    // not say the opposite one line above it.
+    const checks = view({
+      today: {
+        plan: plan({ status: 'executing', confirmation_kind: 'silence', confirmed_at: '2026-09-05T05:45:47.000Z' }),
+        items: [
+          item({ id: 'pick-1', headline: 'Checks held it', decision: 'keep', auto_approved: true, execution_status: 'held', held_reason: 'checks_need_review' }),
+        ],
+        events: [],
+      },
+      preview: null,
+    })
+    serve(checks)
+    await renderCard(checks)
+
+    const story = (await screen.findByText('Checks held it')).closest('article')!
+    expect(within(story).queryByText(/^Approved automatically/)).toBeNull()
+    expect(within(story).getByText(/not approved automatically/)).toBeInTheDocument()
+  })
+
+  it('credits a Keep the person gave before the deadline locked the day', async () => {
+    const kept = view({
+      today: {
+        plan: plan({ status: 'executing', confirmation_kind: 'silence', confirmed_at: '2026-09-05T05:45:47.000Z' }),
+        items: [
+          item({ id: 'pick-1', headline: 'Kept by hand', decision: 'keep', decided_by: 'u1', auto_approved: false, execution_status: 'queued' }),
+        ],
+        events: [],
+      },
+      preview: null,
+    })
+    serve(kept)
+    await renderCard(kept)
+
+    const story = (await screen.findByText('Kept by hand')).closest('article')!
+    expect(within(story).getByText('Kept, then approved automatically at 09:45.')).toBeInTheDocument()
+  })
+
+  it('turns a held piece’s link into the next action: open it', async () => {
+    const heldForReview = view({
+      today: {
+        plan: plan({ status: 'executing', confirmation_kind: 'human', confirmed_at: '2026-09-05T05:12:00.000Z' }),
+        items: [
+          item({
+            id: 'pick-1',
+            decision: 'keep',
+            execution_status: 'held',
+            held_reason: 'painted_words_mismatch',
+            content_output_id: 'e700c5cf-8206-41d2-a9d9-0115250eb581',
+          }),
+        ],
+        events: [],
+      },
+      preview: null,
+      confirmedByName: 'Asad',
+    })
+    serve(heldForReview)
+    await renderCard(heldForReview)
+
+    // Approved, THEN held at its slot by a slide check — both facts, in that order.
+    expect(await screen.findAllByText('Approved by Asad at 09:12.')).toHaveLength(2)
+    expect(screen.getByText(/do not match its copy/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Open the piece' })).toHaveAttribute(
+      'href',
+      `/w/${WORKSPACE_ID}/library?piece=e700c5cf-8206-41d2-a9d9-0115250eb581`,
+    )
+    expect(screen.queryByRole('link', { name: 'See the piece' })).toBeNull()
   })
 })
 

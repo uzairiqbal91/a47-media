@@ -23,6 +23,7 @@ import {
   routineDraftIsDirty,
   serializeRoutineDraft,
   spreadSlots,
+  withStoredChecks,
 } from '../routine-draft'
 import { MAX_PIECES_PER_DAY, ROUTINE_DEFAULTS, offLimitsSchema } from '../types'
 import type { RoutineSetupContext } from '../routine-setup'
@@ -93,6 +94,7 @@ function context(overrides: Partial<RoutineSetupContext> = {}): RoutineSetupCont
     instagramUsername: '@client',
     suggestedTimezone: 'Asia/Dubai',
     history: [],
+    watchedAccountChecks: [],
     ...overrides,
   }
 }
@@ -111,6 +113,7 @@ function routine(overrides: Partial<EditorialRoutineRow> = {}): EditorialRoutine
     slot_times: ['12:00:00', '18:30:00'],
     max_pieces: 4,
     silence_cap: 2,
+    deadline_silence_action: 'hold',
     publish_enabled: false,
     platforms: ['instagram'],
     scan_platforms: ['x'],
@@ -254,6 +257,17 @@ describe('the EDIT path — pre-filled from the saved routine', () => {
     // publishing for a client who had deliberately stopped it.
     expect(draft.publishEnabled).toBe(false)
     expect(draftToRequestBody(draft).publish_enabled).toBe(false)
+  })
+
+  it('ENG-1007 — opens on the saved "if nobody approves" answer and sends it back', () => {
+    expect(draft.deadlineSilenceAction).toBe('hold')
+    expect(draftToRequestBody(draft).deadline_silence_action).toBe('hold')
+    expect(draftToReviewInput(draft, context({ routine: routine() })).deadlineSilenceAction).toBe('hold')
+  })
+
+  it('ENG-1007 — a first setup starts on "post it", today\'s behaviour', () => {
+    expect(draftFromContext(context()).deadlineSilenceAction).toBe('publish')
+    expect(ROUTINE_DEFAULTS.deadline_silence_action).toBe('publish')
   })
 
   it('survives a stored jsonb shape it cannot parse rather than throwing the screen away', () => {
@@ -436,6 +450,11 @@ describe('draftToRequestBody', () => {
  * their answers.
  */
 describe('draftForStartOver', () => {
+  it('ENG-1007 — KEEPS "don\'t post it": a reset must not quietly re-grant unattended posting', () => {
+    expect(draftForStartOver(context({ routine: routine({ deadline_silence_action: 'hold' }) })).deadlineSilenceAction).toBe('hold')
+    expect(draftForStartOver(context()).deadlineSilenceAction).toBe('publish')
+  })
+
   it('KEEPS the cleared footage accounts — they are a licence record, not a preference', () => {
     const ctx = context({
       routine: routine({
@@ -799,5 +818,78 @@ describe('draftSuggestions — the list step 2 shows for this draft', () => {
     expect(fresh.primaryBeats).toEqual([])
     expect(fresh.suggestionFeedUrls).toContain(FINEXTRA)
     expect(fresh.suggestionFeedUrls).not.toContain(GUARDIAN_PL)
+  })
+})
+
+/**
+ * ENG-1008 — found on Andre's 1 Oct demo: every saved account on A47 social posts showed "Not
+ * checked", though all ten had a stored `readable` check from 23 Sept and the morning read 10 of 10.
+ * The tick lived only in the browser for the sitting it was earned in.
+ */
+describe('a saved watched account keeps its check result after a reload (ENG-1008)', () => {
+  const ACCOUNTS = [
+    { platform: 'instagram', handle: '@lovindubai', read_for_ideas: true, clips_allowed: false, added_by: USER, added_at: '2026-09-23T05:27:25.407Z' },
+    { platform: 'instagram', handle: '@timeoutdubai', read_for_ideas: true, clips_allowed: false, added_by: USER, added_at: '2026-09-23T05:27:25.407Z' },
+    { platform: 'instagram', handle: '@neverchecked', read_for_ideas: true, clips_allowed: false, added_by: USER, added_at: '2026-09-23T05:27:25.407Z' },
+    { platform: 'tiktok', handle: '@lovindubai', read_for_ideas: true, clips_allowed: false, added_by: USER, added_at: '2026-09-23T05:27:25.407Z' },
+  ]
+  // Shaped as `listStoredWatchedAccountChecks` returns them: Postgres' own timestamp spelling, and
+  // weeks old — far past the ten-minute cache that used to be the only reader of this table.
+  const CHECKS: RoutineSetupContext['watchedAccountChecks'] = [
+    { platform: 'instagram', handle: '@lovindubai', status: 'readable', checkedAt: '2026-10-01T11:22:25.936+00:00' },
+    { platform: 'instagram', handle: '@timeoutdubai', status: 'private', checkedAt: '2026-09-23T05:11:05.738+00:00' },
+    // A handle checked but never added (a typo the check refused) matches nothing on the list.
+    { platform: 'instagram', handle: '@timeoutdubaie', status: 'not_found', checkedAt: '2026-09-23T05:10:04.408+00:00' },
+  ]
+  const saved = () =>
+    context({
+      routine: routine({ cleared_footage_accounts: ACCOUNTS as never }),
+      watchedAccountChecks: CHECKS,
+    })
+
+  it('opens a saved account that checked out as Checked, with when', () => {
+    const footage = draftFromContext(saved()).clearedFootage
+    expect(footage.find((a) => a.handle === '@lovindubai' && a.platform === 'instagram')?.lastCheck).toEqual({
+      status: 'readable',
+      checkedAt: '2026-10-01T11:22:25.936+00:00',
+    })
+  })
+
+  it('opens an account whose last check failed as failed, not ticked', () => {
+    const footage = draftFromContext(saved()).clearedFootage
+    expect(footage.find((a) => a.handle === '@timeoutdubai')?.lastCheck?.status).toBe('private')
+  })
+
+  it('leaves an account with no stored check, or the same handle on another platform, unchecked', () => {
+    const footage = draftFromContext(saved()).clearedFootage
+    expect(footage.find((a) => a.handle === '@neverchecked')?.lastCheck).toBeUndefined()
+    // `@lovindubai` on TikTok is a different account; the Instagram check says nothing about it.
+    expect(footage.find((a) => a.handle === '@lovindubai' && a.platform === 'tiktok')?.lastCheck).toBeUndefined()
+  })
+
+  it('matches however the handle was spelled', () => {
+    const footage = withStoredChecks(
+      [{ handle: 'LovinDubai', platform: 'instagram', permissionNote: '', readForIdeas: true, clipsAllowed: false }],
+      [{ platform: 'instagram', handle: '@lovindubai', status: 'readable', checkedAt: '2026-09-23T00:00:00Z' }],
+    )
+    expect(footage[0]!.lastCheck).toEqual({ status: 'readable', checkedAt: '2026-09-23T00:00:00Z' })
+  })
+
+  it('a restored unsaved draft gets the checks back too — the restore never trusts a stored copy of them', () => {
+    const NOW = new Date('2026-10-02T10:00:00.000Z')
+    const ctx = saved()
+    const baseline = draftFromContext(ctx)
+    const stored = JSON.parse(JSON.stringify(serializeRoutineDraft({ ...baseline, maxPieces: 2 }, ctx, NOW))) as unknown
+    const restored = restoreRoutineDraft(stored, ctx, baseline, NOW)
+    expect(restored?.clearedFootage.find((a) => a.handle === '@lovindubai' && a.platform === 'instagram')?.lastCheck?.status).toBe('readable')
+    expect(restored?.clearedFootage.find((a) => a.handle === '@timeoutdubai')?.lastCheck?.status).toBe('private')
+    // Hydrating both sides the same way keeps an untouched list from reading as unsaved work.
+    const untouched = restoreRoutineDraft(serializeRoutineDraft(baseline, ctx, NOW), ctx, baseline, NOW)
+    expect(routineDraftIsDirty(untouched!, baseline)).toBe(false)
+  })
+
+  it('is never sent to the server in the save', () => {
+    const body = draftToRequestBody(draftFromContext(saved()))
+    expect(JSON.stringify(body)).not.toContain('lastCheck')
   })
 })

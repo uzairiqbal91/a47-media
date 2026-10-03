@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import {
+  resolveWorkspaceActor,
+  workspaceActorErrorResponse,
+  type WorkspaceActorVia,
+} from '@/lib/workspace/resolve-workspace-actor'
+import { loadPieceChatLinks, type PieceChatLinks } from '@/lib/content/piece-chat-link'
 import { getPostablePlatforms } from '@/lib/social/posting-registry'
 import { extractBestText } from '@/lib/social/post-capabilities'
 import { readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapshot'
@@ -20,6 +25,9 @@ import { isMissingArticleRequirementsColumn } from '@/lib/content/article-requir
 import { isMissingWritingRuleColumn, type WritingRuleCheck } from '@/lib/content/writing-rule-flag'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { webPhotoCreditLines } from '@/lib/content/photo-credits'
+import { reviewSources, slidePhotoReasons } from '@/lib/content/piece-review-sources'
+import { pieceReaderText, reviewBrandClaims, withKitClaims } from '@/lib/content/brand-claims-review'
+import { labelledKitClaims, loadBrandClaimContext } from '@/lib/brand/brand-kit-claims'
 import type { ArticleRequirementsCheckRecord } from '@/lib/content/article-requirements'
 import {
   describeArticleLengthViolation,
@@ -100,7 +108,7 @@ const detailSelect = (columns: { requirements: boolean; writingRule: boolean; le
     ...(columns.requirements ? ['article_requirements_status, article_requirements_check'] : []),
     ...(columns.writingRule ? ['writing_rule_status, writing_rule_check'] : []),
     ...(columns.lessonCheck ? ['lesson_check'] : []),
-    'runs!inner ( publisher_id, metadata, format_specs!runs_format_spec_id_fkey ( spec_name, format ), news ( title, summary ) )',
+    'runs!inner ( publisher_id, metadata, conversation_id, created_at, format_specs!runs_format_spec_id_fkey ( spec_name, format ), news ( title, summary, source_type, client_workspace_id, article_detail_json ) )',
   ].join(',\n      ')
 
 /**
@@ -174,11 +182,20 @@ export async function GET(
 
   // Authorize on the row's workspace. Fall back to the run publisher for pre-workspace content.
   const run = (Array.isArray(row.runs) ? row.runs[0] : row.runs) as
-    | { publisher_id?: string; metadata?: unknown; format_specs?: unknown; news?: unknown }
+    | {
+        publisher_id?: string
+        metadata?: unknown
+        conversation_id?: string | null
+        created_at?: string | null
+        format_specs?: unknown
+        news?: unknown
+      }
     | undefined
+  let viewerVia: WorkspaceActorVia | null = null
   if (row.client_workspace_id) {
     const actor = await resolveWorkspaceActor(row.client_workspace_id as string, user.id)
     if (!actor.ok) return workspaceActorErrorResponse(actor)
+    viewerVia = actor.via
   } else if (run?.publisher_id !== user.id) {
     return NextResponse.json({ error: 'Not authorized' }, { status: 403 })
   }
@@ -196,7 +213,7 @@ export async function GET(
     | { spec_name?: string; format?: string }
     | undefined
   const news = (Array.isArray(run?.news) ? run?.news[0] : run?.news) as
-    | { title?: string; summary?: string }
+    | { title?: string; summary?: string; source_type?: string | null; client_workspace_id?: string | null; article_detail_json?: unknown }
     | undefined
 
   const outputDetails: ContentOutputDetails = {
@@ -396,9 +413,35 @@ export async function GET(
         protectedTopic: protectedTopicFromRunMetadata(run?.metadata),
       })
 
+  // ENG-980 PR 3 — the workspace's Brand Kit claims, for the review box. A failed read shows none.
+  const brandClaimContext = row.client_workspace_id
+    ? await loadBrandClaimContext(service, row.client_workspace_id as string)
+    : { names: [] as string[], regulated: true, kitClaims: [] as string[] }
+
+  // ENG-1002 — the chat that made this piece (and the one that made the version on screen, when
+  // that was another chat). Best effort: a failed lookup shows no link, never a broken one.
+  const agentTaskId = (run?.metadata as { agent_task_id?: unknown } | null | undefined)?.agent_task_id
+  const chatLinks: PieceChatLinks = row.client_workspace_id && viewerVia
+    ? await loadPieceChatLinks(service, {
+        workspaceId: row.client_workspace_id,
+        viewerId: user.id,
+        viewerVia,
+        run: {
+          conversationId: run?.conversation_id ?? null,
+          agentTaskId: typeof agentTaskId === 'string' ? agentTaskId : null,
+          createdAt: run?.created_at ?? null,
+        },
+        selectedVariantId: renderVariants.find((variant) => variant.isSelected)?.id ?? null,
+      }).catch((chatLinkError) => {
+        console.error('[content-feed detail] chat link lookup failed:', chatLinkError)
+        return { madeIn: null, latestIn: null }
+      })
+    : { madeIn: null, latestIn: null }
+
   return NextResponse.json({
     id: row.id,
     runId: row.run_id,
+    chatLinks,
     title,
     summary: news?.summary ?? '',
     formatName: fmt?.spec_name ?? 'Content',
@@ -412,6 +455,25 @@ export async function GET(
     // photos on the carousel that ships. Same helper, same server-owned record, so the review panel
     // and the publish composer show exactly what `applyCaptionSources` will add.
     photoCredits: webPhotoCreditLines(row.carousel_copy),
+    // ENG-1000 — the cited articles (the stored list the claim check reads, ENG-1003's normaliser)
+    // and, slide by slide, where each photo came from and why — from the shipping variant's records.
+    // Plain sentences, outlets and links only: external reviewers read this (ENG-925).
+    sources: reviewSources(row.sources),
+    slidePhotos: slidePhotoReasons(
+      row.carousel_copy,
+      renderVariants.find((variant) => variant.isSelected),
+    ),
+    // ENG-980 — the brand's own claims and the lines about the brand that stay checked, from the
+    // server-owned grounding row of THIS workspace (never the browser-editable copy). Team only.
+    // Team only (decision 4): never for an allowlisted external reviewer (ENG-925).
+    brandClaims: row.client_workspace_id && viewerVia && viewerVia !== 'allowlist'
+      ? withKitClaims(
+        news && news.client_workspace_id === row.client_workspace_id ? reviewBrandClaims(news, brandClaimContext.regulated) : null,
+        labelledKitClaims(brandClaimContext.kitClaims, { brandNames: brandClaimContext.names, regulated: brandClaimContext.regulated }),
+        pieceReaderText(row.carousel_copy, row.content),
+        brandClaimContext.names,
+      )
+      : null,
     generatedImageUrls: (row.generated_image_urls as string[] | null) ?? [],
     renderVariants,
     seedreamImageEdits: seedreamImageEdits ?? [],

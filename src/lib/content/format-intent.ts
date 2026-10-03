@@ -1,4 +1,5 @@
 import { MAX_FUNDABLE_WORDS } from '@/lib/ai/text-prompts'
+import { isArticleLength, type ArticleLength } from '@/lib/content/article-length'
 import {
   isCarouselAiImageModel,
   type CarouselAiImageModel,
@@ -160,6 +161,59 @@ export function readOperatorPhotoRefs(raw: unknown): string[] | undefined {
 }
 
 /**
+ * ENG-979 — the operator's attached logo as the intent stores it: one `{bucket}/{path}` own-storage
+ * ref, guard-checked at intake. Read-side callers re-check it against the workspace before signing
+ * (`runs.metadata` is client-writable), the same as `operatorPhotos`.
+ */
+export function readOperatorLogoRef(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const ref = raw.trim()
+  return ref.length > 0 && ref.length <= 2048 ? ref : undefined
+}
+
+/**
+ * ENG-979 follow-up (Andre, 3 Oct) — did the operator ask for the logo on EVERY slide? "put the logo
+ * on every slide", "logo on all slides", "our logo on each slide", "every slide should have the logo".
+ * The logo word and the every / each / all-slides words in one sentence. A fallback for a model that
+ * writes the words into the description and forgets `logo_every_slide` (as `textAsksForNoIllustrations`).
+ * "the logo on the slides" alone does NOT match: the style's own logo spots decide then.
+ */
+const EVERY_SLIDE = String.raw`(?:every|each(?:\s+of\s+the)?|all(?:\s+(?:of\s+)?the)?(?:\s+\d+)?)\s+(?:single\s+)?(?:slides?|pages?|cards?)\b`
+const LOGO_THEN_EVERY_SLIDE = new RegExp(String.raw`\blogos?\b[^.!?\n]{0,60}?\b(?:on|in|across|to|of|for)\s+${EVERY_SLIDE}`, 'i')
+// Review r1 — no comma, colon, semicolon or "and" between: "Headline on every slide, logo only on the
+// last" and "a CTA on all slides and our logo on the cover" are not the ask.
+const EVERY_SLIDE_THEN_LOGO = new RegExp(String.raw`\b${EVERY_SLIDE}(?:(?!\band\b)[^.!?\n,;:]){0,40}?\blogos?\b`, 'i')
+// Review r1 — "don't put the logo on every slide", "no logo on every slide", "logo only on the cover".
+const NEGATED = /\b(?:no|not|don'?t|never|without|only|except)\b/i
+export function textAsksForLogoOnEverySlide(text: unknown): boolean {
+  if (typeof text !== 'string') return false
+  return [LOGO_THEN_EVERY_SLIDE, EVERY_SLIDE_THEN_LOGO].some((pattern) => {
+    const match = pattern.exec(text)
+    if (!match) return false
+    const sentenceStart = Math.max(...['.', '!', '?', '\n'].map((stop) => text.lastIndexOf(stop, match.index))) + 1
+    return !NEGATED.test(text.slice(sentenceStart, match.index + match[0].length))
+  })
+}
+
+/**
+ * ENG-979 follow-up — the ONE decision both executors make: the model's explicit `logo_every_slide`,
+ * or the operator's words in the description / instructions. Carousel only (the caller's check).
+ */
+export function resolveLogoEverySlide(input: {
+  flag: unknown
+  description?: unknown
+  instructions?: unknown
+}): true | undefined {
+  // Review r1 — the model's explicit false overrules the words (a match it judged wrong).
+  if (input.flag === false) return undefined
+  return input.flag === true
+    || textAsksForLogoOnEverySlide(input.description)
+    || textAsksForLogoOnEverySlide(input.instructions)
+    ? true
+    : undefined
+}
+
+/**
  * ENG-890 — the operator's draft as the intent stores it: a string, trimmed, bounded. Line breaks
  * are kept — they are the draft's structure ("Slide 1 — HOOK", one line per beat).
  */
@@ -230,6 +284,11 @@ export interface FormatIntent {
   instructions?: string
   /** Optional length target for text (words) — drives maxTokens + prompt guidance. */
   words?: number
+  /**
+   * ENG-992 — the operator's length CHOICE for an article: short / standard / in-depth
+   * (`article-length.ts`). Text only, never on a `non_article`. An explicit `words` wins over it.
+   */
+  articleLength?: ArticleLength
   /** Optional carousel slide target (Stage 2). */
   slides?: number
   /**
@@ -271,6 +330,20 @@ export interface FormatIntent {
    * review (`operator_supplied_photo`). They render on the layered path.
    */
   operatorPhotos?: string[]
+  /**
+   * ENG-979 — a logo the operator attached and SAID is the logo for this piece ("use this logo on
+   * the slides"), as a `{bucket}/{path}` own-storage ref (carousel only). The render shows it
+   * wherever the deck shows a logo, in place of the brand kit's mark, and STAMPS the real file
+   * (never painted). This piece only: it is never written to the brand kit. Never a slide photo and
+   * never a style reference.
+   */
+  operatorLogo?: string
+  /**
+   * ENG-979 follow-up — the operator asked for the logo on EVERY slide (`resolveLogoEverySlide`): a
+   * painted slide whose style shows no logo spot gets a small stamped corner logo (the attached
+   * logo, else the brand kit's) instead of none. Carousel only.
+   */
+  logoEverySlide?: true
   /** ENG-708 — the requested picture shape. Graphic (`modality: 'image'`) only. */
   aspectRatio?: GraphicAspectRatio
   /** Explicit whole-slide AI provider. Omitted preserves the renderer's automatic choice. */
@@ -312,6 +385,11 @@ export const CUSTOM_TEXT_SPEC = { format: 'text', specName: 'Custom Text' } as c
  * question. Reference-derived counts are deliberately NOT bound by this: a selected style with 12
  * real reference slides has per-slide evidence for all 12, and `resolveCarouselStyleContract` takes
  * that count from `selectedReferenceSlideCount`, not from a requested number.
+ *
+ * ENG-974 — nor is a count the operator's OWN copy lays out. Their copy is the deck: the writer
+ * builds one slide per slide of it whatever this ceiling says (prod run 872c5653, 1 Oct: eleven
+ * slides of copy, "expected 10 slides, received 11", then a retry cut to ten). An own-copy count is
+ * bounded by the render band only (`INTENT_BOUNDS.maxSlides`) — `resolveCarouselStyleContract`.
  */
 export const MAX_REQUESTED_CAROUSEL_SLIDES = 10
 
@@ -482,6 +560,10 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
   // ENG-890 — clamped on read like every other prompt-reaching field here.
   const operatorCopy = readOperatorCopy(raw.operatorCopy)
   const words = clampIntentInt(raw.words, INTENT_BOUNDS.maxWords)
+  // ENG-992 — articles only, the one shape the producers write.
+  const articleLength = raw.modality === 'text' && raw.textKind !== 'non_article' && isArticleLength(raw.articleLength)
+    ? raw.articleLength
+    : undefined
   const slides = clampIntentInt(raw.slides, INTENT_BOUNDS.maxSlides)
   const seconds = clampIntentInt(raw.seconds, INTENT_BOUNDS.maxSeconds)
   const textKind = raw.modality === 'text' && isTextKind(raw.textKind)
@@ -504,12 +586,14 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
   // ENG-856 — kept only beside a policy that places photos, the one shape the producers write.
   const noIllustrations = raw.noIllustrations === true && photoPolicyPlacesPhotos(photoPolicy)
   const operatorPhotos = readOperatorPhotoRefs(raw.operatorPhotos)
+  const operatorLogo = readOperatorLogoRef(raw.operatorLogo)
   return {
     modality: raw.modality,
     description,
     ...(instructions ? { instructions } : {}),
     ...(textKind ? { textKind } : {}),
     ...(words ? { words } : {}),
+    ...(articleLength ? { articleLength } : {}),
     ...(slides ? { slides } : {}),
     ...(raw.modality === 'carousel' && carouselFidelityMode ? { carouselFidelityMode } : {}),
     ...(raw.modality === 'carousel' && carouselStyleMismatchAcknowledged
@@ -521,6 +605,8 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
     ...(raw.modality === 'carousel' && photoPolicy ? { photoPolicy } : {}),
     ...(raw.modality === 'carousel' && noIllustrations ? { noIllustrations: true as const } : {}),
     ...(raw.modality === 'carousel' && operatorPhotos ? { operatorPhotos } : {}),
+    ...(raw.modality === 'carousel' && operatorLogo ? { operatorLogo } : {}),
+    ...(raw.modality === 'carousel' && raw.logoEverySlide === true ? { logoEverySlide: true as const } : {}),
     ...(raw.modality === 'carousel' && operatorCopy ? { operatorCopy } : {}),
     ...(raw.modality === 'image' && aspectRatio ? { aspectRatio } : {}),
     ...(seconds ? { seconds } : {}),

@@ -50,6 +50,14 @@ export interface WorkspaceLesson {
   text: string
   targets: LessonTarget[]
   bans: LessonBan[]
+  /**
+   * ENG-981 — the lesson demands real photos only ("authentic news photography only", "reject any
+   * illustrated slides"). Derived on every read from its current words (`inferLessonRealPhotosOnly`),
+   * never stored and never from a model. One active `visual` lesson with it switches a carousel to the
+   * photo-only rule (photos tried on every picture slide, no painted picture in their place) exactly
+   * as the operator's own "no illustrations" does (`realPhotosOnlyLessons`). ENG-1010 reads it too.
+   */
+  realPhotosOnly: boolean
   failureSignature: string
   hitCount: number
 }

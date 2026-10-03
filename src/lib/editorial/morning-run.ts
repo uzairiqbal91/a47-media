@@ -598,6 +598,8 @@ function buildPackContext(pack: MorningPack): PlanContext {
     // ENG-643 — the two steps' counts, so each is measurable morning by morning.
     matched_by_meaning: pack.storiesMatchedByMeaning ?? 0,
     corroborated_count: pack.corroboratedCount ?? 0,
+    // ENG-999 — stories left out because their articles cannot be opened (paywall / reader block).
+    unreadable_left_out: pack.unreadableLeftOut ?? 0,
     feed_health: pack.feedHealth,
     video_allowed: pack.videoAllowed,
     // ENG-561 — recorded so "why was there no reel?" is answerable from the row. Without it,

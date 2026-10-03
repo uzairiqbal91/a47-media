@@ -40,8 +40,22 @@ export interface CarouselReferenceManifest {
    * painting and the LOGO reference is NOT sent (a painted logo can be re-lettered or moved).
    */
   logoStamped?: boolean
+  /** ENG-979 — the stamped logo is the one the operator attached for this piece (`withOperatorLogoStamped`). */
+  operatorLogo?: true
+  /**
+   * ENG-979 follow-up — the operator asked for the logo on every slide and this slide's style has no
+   * logo spot, so a corner logo is stamped here (`withLogoOnEverySlide`).
+   */
+  everySlideCorner?: true
   /** Where the painted logo goes on this slide, read from its own STYLE reference (`withStyleLogoPlacement`). */
   logo?: CarouselManifestLogo
+  /**
+   * ENG-995 — this slide is the deck's closing call to action (`CarouselRenderSlide.endCard`), and the
+   * look it is painted in: `set_ending` — the set's own Ending, as the set's designer made it;
+   * `cover` — a set with no Ending, so the card takes the cover's look (its STYLE is the set's Cover),
+   * never a middle slide's picture layout.
+   */
+  endCard?: 'set_ending' | 'cover'
 }
 
 
@@ -109,7 +123,7 @@ function referenceSetRoleIndexes(
 
 function referenceSetStyleIndex(
   byRole: { cover: number[]; content: number[]; closing: number[] },
-  slide: { kind: string; position: number },
+  slide: { kind: string; position: number; endCard?: true },
   index: number,
   targetCount: number,
   referenceCount: number,
@@ -117,6 +131,8 @@ function referenceSetStyleIndex(
   const slideClass: CarouselReferenceSlideClass = slide.kind === 'cover' ? 'cover' : slide.kind === 'close' ? 'closing' : 'content'
   if (slideClass === 'cover' && byRole.cover.length > 0) return byRole.cover[0]
   if (slideClass === 'closing' && byRole.closing.length > 0) return byRole.closing[0]
+  // ENG-995 — an end card on a set with no Ending is drawn in the deck's own look: its cover's.
+  if (slide.endCard && byRole.cover.length > 0) return byRole.cover[0]
   if (byRole.content.length > 0) return byRole.content[referenceSetContentOrdinal(slide.position, byRole.content.length)]
   // A set with no middle slides at all: the ends borrow the nearest, as positional sampling would.
   return sampledStyleIndex(index, targetCount, referenceCount)
@@ -163,8 +179,25 @@ export function buildRawCarouselReferenceManifests(params: {
       entries.push({ role: 'logo', url: logoUrl })
     }
 
-    return { version: 1, slidePosition: slide.position, entries, ...(logoStamped ? { logoStamped } : {}) }
+    const endCard = slide.endCard ? rawEndCardLook(byRole) : undefined
+    return {
+      version: 1,
+      slidePosition: slide.position,
+      entries,
+      ...(logoStamped ? { logoStamped } : {}),
+      ...(endCard ? { endCard } : {}),
+    }
   })
+}
+
+/**
+ * ENG-995 — the look a raw-routed end card is painted in: a reference set with an Ending keeps it; one
+ * with none takes its Cover (`referenceSetStyleIndex`). Any other kind of reference is sampled by
+ * position and its last slide is the deck's own closing design.
+ */
+function rawEndCardLook(byRole: { cover: number[]; closing: number[] } | null): CarouselReferenceManifest['endCard'] {
+  if (!byRole || byRole.closing.length > 0 || byRole.cover.length === 0) return 'set_ending'
+  return 'cover'
 }
 
 /**
@@ -206,6 +239,59 @@ export function withStyleLogoPlacement(
     if (slot) return { ...manifest, logo: { placement: 'style_mark', box: slot.box } }
     return { ...manifest, entries: manifest.entries.filter((entry) => entry.role !== 'logo'), logo: { placement: 'none' } }
   })
+}
+
+/**
+ * ENG-979 — a logo the operator attached for this piece is STAMPED, never painted: the painter
+ * re-letters a logo reference (ENG-758: Torchlight 10's wordmark came back as "TORCHLIGHT 10"), and
+ * the operator asked for their exact file. Every slide that shows a logo keeps its placement (the
+ * style's mark box, the piece's corner mark; the corner default where the style says nothing), drops
+ * the LOGO reference so the painter never sees the file, and is stamped after the crop
+ * (`stampLogo`), so the crop cannot cut it. A slide whose style shows no mark (`none`) stays without
+ * one. The brand's own placement (`logo_placement`) already stamps every slide: left as it is, and
+ * only the file differs.
+ */
+export function withOperatorLogoStamped(
+  manifests: CarouselReferenceManifest[],
+  theme: Pick<CarouselRenderInput['theme'], 'brandMarkUrl' | 'operatorLogo' | 'logoPlacement'>,
+): CarouselReferenceManifest[] {
+  if (!theme.operatorLogo || !theme.brandMarkUrl?.trim()) return manifests
+  return manifests.map((manifest) => {
+    if (manifest.logo?.placement === 'none') return manifest
+    if (manifest.logoStamped) return { ...manifest, operatorLogo: true }
+    return {
+      ...manifest,
+      entries: manifest.entries.filter((entry) => entry.role !== 'logo'),
+      logoStamped: true,
+      operatorLogo: true,
+      logo: manifest.logo ?? { placement: 'corner', box: { ...DEFAULT_CAROUSEL_LOGO_BOX } },
+    }
+  })
+}
+
+/**
+ * ENG-979 follow-up (Andre, 3 Oct) — the operator asked for the logo on EVERY slide: a slide whose
+ * style shows no logo spot (`none`) gets a small corner logo instead of none. It is STAMPED (the
+ * exact file, after the crop, moved off any painted words by `brandLogoOverlay`), the attached logo
+ * when there is one, else the brand kit's; the painter is told to leave that corner clear
+ * (`stampedLogoRule`) and the crop keeps it in frame (ENG-993). Slides that already show a logo keep
+ * it as it is. The brand's own placement (`logo_placement`) already stamps every slide: untouched.
+ */
+export function withLogoOnEverySlide(
+  manifests: CarouselReferenceManifest[],
+  theme: Pick<CarouselRenderInput['theme'], 'brandMarkUrl' | 'operatorLogo' | 'logoPlacement' | 'logoEverySlide'>,
+): CarouselReferenceManifest[] {
+  if (!theme.logoEverySlide || !theme.brandMarkUrl?.trim() || theme.logoPlacement) return manifests
+  return manifests.map((manifest) => manifest.logo?.placement !== 'none'
+    ? manifest
+    : {
+        ...manifest,
+        entries: manifest.entries.filter((entry) => entry.role !== 'logo'),
+        logoStamped: true,
+        ...(theme.operatorLogo ? { operatorLogo: true as const } : {}),
+        everySlideCorner: true,
+        logo: { placement: 'corner', box: { ...DEFAULT_CAROUSEL_LOGO_BOX } },
+      })
 }
 
 /**
@@ -450,7 +536,11 @@ export function sanitizeCarouselReferenceManifest(manifest: CarouselReferenceMan
     version: manifest.version,
     slide_position: manifest.slidePosition,
     ...(manifest.logoStamped ? { logo_stamped: true } : {}),
+    ...(manifest.operatorLogo ? { operator_logo: true } : {}),
+    ...(manifest.everySlideCorner ? { every_slide_corner: true } : {}),
     ...(manifest.logo ? { logo_placement: manifest.logo.placement } : {}),
+    // ENG-995 — which look the end card was painted in (the set's Ending, or its Cover).
+    ...(manifest.endCard ? { end_card: manifest.endCard } : {}),
     entries: manifest.entries.map((entry, index) => ({
       index,
       role: entry.role,

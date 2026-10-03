@@ -52,6 +52,7 @@ import {
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import { confirmPlan } from '@/lib/editorial/plan-store'
 import { getRoutineForWorkspace } from '@/lib/editorial/routine-store'
+import { resolveDeadlineSilenceAction } from '@/lib/editorial/types'
 import { notifyRoutine } from '@/lib/editorial/notify'
 import { todayHref } from '@/components/workspace/today/today-date-param'
 import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
@@ -129,12 +130,14 @@ export async function POST(req: NextRequest, { params }: Params) {
       kind: 'human',
       actorUserId: actor.actorUserId,
       silenceCap: routine.silence_cap,
+      // Only read if this call FINISHES an earlier silence confirmation that died mid-way.
+      silenceAction: resolveDeadlineSilenceAction(routine.deadline_silence_action),
     })
 
     if (!result.confirmed) {
       return NextResponse.json(
         {
-          error: 'Today’s plan was already locked in — reload to see where it stands.',
+          error: 'Today’s plan was already locked in — the card now shows where it stands.',
           code: 'not_proposed',
         },
         { status: 409 },

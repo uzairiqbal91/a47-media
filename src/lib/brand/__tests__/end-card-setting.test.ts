@@ -1,0 +1,42 @@
+import { describe, expect, it, vi } from 'vitest'
+import { loadBrandEndCardSetting, parseEndCardHandle, safeEndCardHandle } from '../end-card-setting'
+
+function clientReturning(result: { data: unknown; error: unknown }) {
+  const builder = {
+    select: vi.fn(() => builder),
+    eq: vi.fn(() => builder),
+    maybeSingle: vi.fn(async () => result),
+  }
+  return { from: vi.fn(() => builder) } as never
+}
+
+describe('ENG-997 — the follow slide setting', () => {
+  it('reads the switch and handle from the workspace\'s own kit', async () => {
+    const client = clientReturning({ data: { brand_kits: { always_end_card: true, end_card_handle: 'a47news' } }, error: null })
+    await expect(loadBrandEndCardSetting(client, 'ws-1')).resolves.toEqual({ always: true, handle: 'a47news' })
+  })
+
+  it('is off with no workspace, no kit, or a failed read (today\'s behaviour)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await expect(loadBrandEndCardSetting(clientReturning({ data: null, error: null }), null)).resolves.toEqual({ always: false, handle: null })
+    await expect(loadBrandEndCardSetting(clientReturning({ data: { brand_kits: null }, error: null }), 'ws-1')).resolves.toEqual({ always: false, handle: null })
+    await expect(loadBrandEndCardSetting(clientReturning({ data: null, error: { message: 'column does not exist' } }), 'ws-1')).resolves.toEqual({ always: false, handle: null })
+    expect(warn).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
+  })
+
+  it('only `true` switches it on', async () => {
+    const client = clientReturning({ data: { brand_kits: [{ always_end_card: 'true', end_card_handle: 'not a handle!' }] }, error: null })
+    await expect(loadBrandEndCardSetting(client, 'ws-1')).resolves.toEqual({ always: false, handle: null })
+  })
+
+  it('parses a handle: @ dropped, empty is none, anything else refused', () => {
+    expect(parseEndCardHandle(' @a47.news ')).toBe('a47.news')
+    expect(parseEndCardHandle('')).toBeNull()
+    expect(parseEndCardHandle(null)).toBeNull()
+    expect(() => parseEndCardHandle('follow us')).toThrow(/letters, numbers/)
+    expect(() => parseEndCardHandle('x'.repeat(31))).toThrow()
+    expect(() => parseEndCardHandle(42)).toThrow()
+    expect(safeEndCardHandle('bad handle')).toBeNull()
+  })
+})

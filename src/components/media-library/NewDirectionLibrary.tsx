@@ -7,8 +7,8 @@
  *   MediaLibrary keeps every behaviour: fetch URLs, debounce, cursor paging, favourites, delete, create-with.
  *
  * The page is the charcoal stage (Sidebar Active = Library, CreatorNewDirectionFrame gives it bleed):
- *   "Library" (display/lg) + "Your creations, together." · the halftone in the top-right corner only
- *   (critique: never behind the text column) · toolbar: light search field, Newest / Oldest, grid / list
+ *   "Library" (display/lg) + "Your creations, together." · the shared fixed-size dot background
+ *   · toolbar: light search field, Newest / Oldest, grid / list
  *   · filter chips (the one that's on is solid rust, "Filter · on") · Today / Earlier labels · items.
  * List (L12): Library rows, hairline between. The row opens the preview; the heart is its own button.
  * Grid (L12b): square tiles, 4 columns at 1440. Audio uses the decorative wave cover; videos show a poster
@@ -223,8 +223,6 @@ export function NewDirectionLibraryView(props: NewDirectionLibraryViewProps) {
 
   return (
     <div className="theme-creator theme-a47 stage-surface relative flex min-h-full flex-col gap-8 overflow-hidden px-6 pb-12 pt-12 lg:px-8">
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src="/studio/hero-halftone.png" alt="" className="pointer-events-none absolute right-0 top-0 hidden h-[200px] w-[620px] object-cover object-right-top lg:block" />
       <header className="relative flex flex-col gap-3">
         <h1 className="type-display-lg text-stage-foreground">Library</h1>
         <p className="type-body-lg text-stage-muted">Your creations, together.</p>

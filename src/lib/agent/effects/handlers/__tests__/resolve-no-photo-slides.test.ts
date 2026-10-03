@@ -10,6 +10,12 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 
+const appendEvent = vi.hoisted(() => vi.fn(async (_input: unknown) => ({})))
+vi.mock('@/lib/agent/durable/task-event-store', async (original) => ({
+  ...(await original<typeof import('@/lib/agent/durable/task-event-store')>()),
+  appendTaskEvent: appendEvent,
+}))
+
 import {
   AgentEffectExecutorError,
   executeAgentEffectCommand,
@@ -108,6 +114,31 @@ describe('ENG-917 — resolve_no_photo_slides through the effect ledger', () => 
       expect(check).toHaveBeenCalledWith(expect.objectContaining({ contentOutputId: OUTPUT_ID, variantId: undefined }))
       expect(api.finalize).toHaveBeenCalledWith({ success: true, data: expect.objectContaining({ sourceVariantId: VARIANT_ID, status: 'recorded' }) })
     }
+  })
+
+  it('ENG-1002 — artwork records the new version against this turn; text-only (no new version) records nothing', async () => {
+    appendEvent.mockClear()
+    const api = effects()
+    await handlerWith({
+      checkNoPhotoSlides: vi.fn(async () => target('artwork')),
+      claimNoPhotoSlides: claimInto(api),
+      applyNoPhotoSlides: vi.fn(async () => ({ status: 'rendered' as const, variantId: NEW_VARIANT_ID, renderedCount: 3, expectedCount: 3, note: 'Painted.' })),
+    }, api)(context(args('artwork'), api))
+    expect(appendEvent).toHaveBeenCalledTimes(1)
+    expect(appendEvent.mock.calls[0][0]).toMatchObject({
+      eventType: 'piece_version_made',
+      eventKey: `${TASK_ID}:piece-version:${NEW_VARIANT_ID}`,
+      metadata: { contentOutputId: OUTPUT_ID, variantId: NEW_VARIANT_ID },
+    })
+
+    appendEvent.mockClear()
+    const textApi = effects()
+    await handlerWith({
+      checkNoPhotoSlides: vi.fn(async () => target('text_only')),
+      claimNoPhotoSlides: claimInto(textApi),
+      applyNoPhotoSlides: vi.fn(async () => ({ status: 'recorded' as const, note: 'Recorded.' })),
+    }, textApi)(context(args('text_only'), textApi))
+    expect(appendEvent).not.toHaveBeenCalled()
   })
 
   it('text-only: the choice is recorded and nothing is submitted', async () => {

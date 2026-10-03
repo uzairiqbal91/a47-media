@@ -92,4 +92,12 @@ describe('assignCarouselImages', () => {
     const assignments = assignCarouselImages(slides, candidates, scores, 0.5, sameAs)
     expect(assignments.map((item) => item.candidateId)).toEqual(['court'])
   })
+
+  it('ENG-983 — copies share one use even when the group\'s first photo is not in this pool', () => {
+    const slides = [{ position: 1, headline: 'Court ruling' }, { position: 2, headline: 'Activists arrested' }]
+    const scores = [score(1, 'court', 0.9), score(2, 'protest', 0.89)]
+    // Both name a group whose first member ('cover') was placed elsewhere and left out of the pool.
+    const sameAs = new Map([['court', 'cover'], ['protest', 'cover']])
+    expect(assignCarouselImages(slides, candidates, scores, 0.5, sameAs).map((item) => item.candidateId)).toEqual(['court'])
+  })
 })

@@ -47,9 +47,11 @@ import {
   DEFAULT_CAROUSEL_RENDER_METHOD,
   carouselRenderMethodForPhotoPolicy,
   resolveCarouselPhotoAsk,
+  resolveLogoEverySlide,
   type CarouselPhotoPolicy,
   type FormatIntent,
 } from '@/lib/content/format-intent'
+import { isArticleLength } from '@/lib/content/article-length'
 import { queueCarouselSeedreamImageEdit } from '@/lib/ai/seedream-image-edit-jobs'
 import {
   describeSeedreamLayerJobStatus,
@@ -90,8 +92,9 @@ import {
   type ContentClass,
 } from '@/lib/content/content-class'
 import { ARTICLE_POOL_SOURCE_FILTER, isArticlePoolRow } from '@/lib/content/article-pool'
-import { lengthOverrideFields } from './length-override-notice'
+import { articleLengthFields, lengthOverrideFields } from './length-override-notice'
 import { coverPictureFields } from './cover-picture-notice'
+import { feedCaptionSourcesBudget, pieceCaptionSourcesFields } from './piece-caption-sources'
 import { articlePicturesRefusal } from '@/lib/content/article-pictures-state'
 import { recencyWindowFields, recordRecencyWidening } from './recency-window-fields'
 import { recordSourceQualityDrops, sourceQualityFields } from './source-quality-fields'
@@ -113,8 +116,10 @@ import {
   ownCopyUnresolvedRefusal,
   persistOwnCopyArticle,
 } from './own-copy-grounding'
-import { ownCopyResultFields, ownCopyUnsupportedClaims, readOwnCopyArticle } from '@/lib/content/own-copy'
+import { brandClaimResultFields, ownCopyResultFields, ownCopyUnsupportedClaims, readOwnCopyArticle } from '@/lib/content/own-copy'
+import { loadBrandClaimsForOutput } from '@/lib/content/brand-claim-gate'
 import { applyNoPhotoSlidesChoice, checkNoPhotoSlidesChoice, claimNoPhotoSlidesChoice, markNoPhotoClaimSubmitted, markNoPhotoClaimSubmitting } from '@/lib/content/resolve-no-photo-slides'
+import { applyCarouselSlideChange, carouselSlideChangeRequest, carouselSlideChangeResultData, prepareCarouselSlideChange } from '@/lib/content/change-carousel-slides'
 import { noPhotoSlidesResultFields } from '@/lib/content/carousel-no-photo-slides'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
@@ -129,6 +134,7 @@ import {
 } from '@/lib/social/publish-headless'
 import type { SocialPlatform } from '@/lib/social/post-helpers'
 import { resolveArticleBody } from '@/lib/content/article-body'
+import { finishedArticleWords } from '@/lib/content/article-length-count'
 import { createStoryboardFeedItem, AGENT_VIDEO_STORYBOARD_KIND } from './media-bridge'
 import { loadBrandIdentity, loadApprovedEditorialGuideline } from '@/lib/brand/brand-identity'
 import { readCarouselStyleContractFromCopy } from '@/lib/content/carousel-style-contract'
@@ -136,11 +142,12 @@ import {
   resolveWorkspaceReference,
   resolveWorkspaceReferences,
   resolveWorkspaceVideoReference,
+  isDocumentAttachmentPath,
   isVideoAttachmentPath,
   TRANSIENT_ATTACHMENT_BUCKET,
   type OwnStorageReference,
 } from '@/lib/workspace/workspace-references'
-import { resolveOperatorSlidePhotos } from '@/lib/agent/operator-slide-photos'
+import { resolveOperatorLogo, resolveOperatorSlidePhotos, withoutOperatorLogo } from '@/lib/agent/operator-slide-photos'
 import { DRAFTING_TOOLS, blockingUrls, researchFailureRefusesUrls, urlGateRefusal } from '@/lib/agent/url-drafting-gate'
 import { READ_ATTACHMENT_CREDIT_COST } from '@/lib/agent/tool-costs'
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
@@ -156,8 +163,11 @@ import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { downloadSlideParts, readCarouselSlides, type CarouselRead, type SlidePart } from './carousel-slide-read'
 import { watchVideoTarget } from './watch-video-run'
 import { executeReadSocialPost } from './read-social-post'
+import { loadStoredDocumentText } from './chat-documents'
+import { CHAT_DOCUMENT_MAX_PAGES, CHAT_DOCUMENT_TEXT_LIMIT_LABEL } from './chat-attachments'
 import { threadCacheFor, type XThreadCache } from '@/lib/ai/x-post'
 import { createOperatorVideoReader } from './operator-video-source'
+import { createPastedLinkPageReader } from '@/lib/ingest/proxied-page-read'
 import {
   rehostExternalImage,
   RehostError,
@@ -1006,6 +1016,13 @@ export async function executeAgentTool(
         }
       }
 
+      // ENG-976 + ENG-453 — the direct (non-durable) caller's path; live chat runs the effect handler.
+      case 'change_carousel_slides': {
+        const target = await prepareCarouselSlideChange(scoped.client, carouselSlideChangeRequest(validatedArgs, scoped.workspaceId, context?.toolCallId ?? randomUUID()))
+        const outcome = await applyCarouselSlideChange(scoped.client, target, { actorUserId: scoped.actorUserId })
+        return { success: true, data: carouselSlideChangeResultData(target, outcome) }
+      }
+
       default:
         return { success: false, error: `Unknown tool: ${toolName}` }
       }
@@ -1472,6 +1489,9 @@ async function executeResearchTopic(
     ...(context?.urls ? { threadCache: threadCacheFor(context.urls) } : {}),
     // ENG-843 — a pinned X thread's Apify run, recorded on the workspace ledger.
     costSink: { service: serviceClient, workspaceId, actorUserId: userId },
+    // ENG-998 — a pasted page that bot-walls our server is read once more through Apify, billed to
+    // the same ledger. The durable twin (`content.ts`) builds the same reader.
+    blockedPageReader: createPastedLinkPageReader({ service: serviceClient, workspaceId, actorUserId: userId }),
   })
   // ENG-848 — a thin result is what lets a LATER call this turn widen (durable twin: `content.ts`).
   recordResearchThinness(recencyState, result.ok
@@ -1956,6 +1976,11 @@ async function executeGenerateFullPipeline(
   }
 
   const targetWords = clampIntentInt(args.target_words, INTENT_BOUNDS.maxWords)
+  // ENG-992 — short / standard / in-depth, for an article only: never on a `non_article` (a poem or
+  // a caption has no article length). The SECOND producer of this intent mirrors it.
+  const articleLength = modality === 'text' && args.text_kind !== 'non_article' && isArticleLength(args.article_length)
+    ? args.article_length
+    : undefined
   // QA-022: when the model states a count only in prose ("5-slide carousel") and omits
   // target_slides, recover it from the description — the operator's words beat the preset default.
   // ENG-609 — the brand end card, from the flag OR the words. A "single card" said in prose with
@@ -1990,6 +2015,17 @@ async function executeGenerateFullPipeline(
   let noIllustrations: true | undefined
   // ENG-757 B — mirrors the durable handler; a refused path is a refusal here too.
   let operatorPhotos: string[] | undefined
+  // ENG-979 — mirrors the durable handler: the operator's logo, never a slide photo or a style reference.
+  let operatorLogo: string | undefined
+  try {
+    operatorLogo = resolveOperatorLogo(args.logo_image, workspaceId, modality)
+  } catch (error) {
+    return { success: false, error: error instanceof Error ? error.message : String(error) }
+  }
+  // ENG-979 follow-up — mirrors the durable handler: "the logo on every slide".
+  const logoEverySlide = modality === 'carousel'
+    ? resolveLogoEverySlide({ flag: args.logo_every_slide, description: formatDescription, instructions: craftInstructions })
+    : undefined
   if (modality === 'carousel') {
     try {
       const photoAsk = resolveCarouselPhotoAsk({
@@ -2000,7 +2036,7 @@ async function executeGenerateFullPipeline(
       })
       photoPolicy = photoAsk.photoPolicy
       noIllustrations = photoAsk.noIllustrations
-      operatorPhotos = resolveOperatorSlidePhotos(args.slide_photos, workspaceId, photoPolicy)
+      operatorPhotos = withoutOperatorLogo(resolveOperatorSlidePhotos(args.slide_photos, workspaceId, photoPolicy), operatorLogo)
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) }
     }
@@ -2058,7 +2094,7 @@ async function executeGenerateFullPipeline(
             : `The reference image "${checked.bad}" is not one of this workspace's own-storage references. Have the operator attach the image in the chat, or re-host it first with read_image_url.`,
       }
     }
-    adHocReferences = checked.refs.map((r) => `${r.bucket}/${r.path}`)
+    adHocReferences = withoutOperatorLogo(checked.refs.map((r) => `${r.bucket}/${r.path}`), operatorLogo)
   }
 
   // Resolve the format_spec_id FK + (for text) the free-form intent.
@@ -2090,6 +2126,7 @@ async function executeGenerateFullPipeline(
       ...(craftInstructions ? { instructions: craftInstructions } : {}),
       ...(textKind ? { textKind } : {}),
       ...(targetWords ? { words: targetWords } : {}),
+      ...(articleLength ? { articleLength } : {}),
     }
   } else {
     const presetName = presetSpecNameForMediaModality(modality, {
@@ -2146,6 +2183,8 @@ async function executeGenerateFullPipeline(
       ...(photoPolicy ? { photoPolicy } : {}),
       ...(noIllustrations ? { noIllustrations } : {}),
       ...(operatorPhotos ? { operatorPhotos } : {}),
+      ...(operatorLogo ? { operatorLogo } : {}),
+      ...(logoEverySlide ? { logoEverySlide } : {}),
       ...(operatorCopy ? { operatorCopy } : {}),
       ...(aspectRatio ? { aspectRatio } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
@@ -2299,18 +2338,20 @@ async function executeGenerateFullPipeline(
   // ENG-859 — the article's pictures are made after it is saved, so the model must be told when
   // they are still coming. A read failure costs only the notice, never the result.
   // ENG-893 — the same read carries the server-managed class, for the own-copy notice.
-  let pictureRow: { id?: unknown; hero_image?: unknown; content_class?: unknown } | null = null
+  // ENG-1003 — and the saved caption and stored sources, so the chat can read what it just made.
+  type PictureRow = { id?: unknown; hero_image?: unknown; content_class?: unknown; caption?: unknown; sources?: unknown }
+  let pictureRow: PictureRow | null = null
   // ENG-917 (review round 1) — the SECOND producer of `noPhotoSlides` (the first is the durable
   // finalize): the selected render's per-slide record, read beside the picture state.
   let selectedRender: { id?: unknown; render_metadata?: unknown } | null = null
   try {
     const { data } = await serviceClient
       .from('content_outputs')
-      .select('id, hero_image, content_class')
+      .select('id, hero_image, content_class, sources, caption:carousel_copy->>caption')
       .eq('run_id', prepResult.runId)
       .eq('is_current', true)
       .maybeSingle()
-    pictureRow = data as { id?: unknown; hero_image?: unknown; content_class?: unknown } | null
+    pictureRow = data as PictureRow | null
     if (typeof pictureRow?.id === 'string' && contentResult.contentData?.carousel_copy) {
       const { data: selected } = await serviceClient
         .from('content_render_variants')
@@ -2355,6 +2396,9 @@ async function executeGenerateFullPipeline(
       // both, the queued-graphic honesty note is the more urgent one to survive. The
       // `lengthOverride` object has its own key and survives either way.
       ...lengthOverrideFields(contentResult.lengthOverride),
+      // ENG-992 — the operator's short / standard / in-depth choice. The durable finalize is the
+      // other producer of this field.
+      ...articleLengthFields(contentResult.lengthChoice, finishedArticleWords(contentResult.contentData)),
       // ENG-859 — its own key, not `note`: a length override and a coming cover can both be true of
       // one article, and neither may overwrite the other.
       ...coverPictureFields(pictureRow?.hero_image),
@@ -2363,6 +2407,12 @@ async function executeGenerateFullPipeline(
       ...(articleResolution.rescue ? articleIdRescueFields(articleResolution.rescue) : {}),
       // ENG-893 — made from the operator's own copy; the SECOND producer is the durable finalize.
       ...ownCopyResultFields(pictureRow?.content_class, contentResult.contentData?.carousel_copy),
+      // ENG-980 — the brand's own claims, labelled for the team; the SECOND producer is the durable finalize.
+      ...brandClaimResultFields(contentResult.contentData?.carousel_copy),
+      // ENG-1003 — the saved caption and stored sources; the SECOND producer is the durable finalize.
+      // Read from the stored row, not `contentResult`: the row is what the operator and the claim
+      // check see. An unreadable row costs only these fields.
+      ...(pictureRow ? pieceCaptionSourcesFields({ caption: pictureRow.caption, sources: pictureRow.sources }) : {}),
       // ENG-917 — the piece and its selected render, so the choice for its text-only slides can be
       // acted on; and those slides, asked about only when a chat conversation drives this call (a
       // caller with no conversation has no operator to ask).
@@ -2798,7 +2848,9 @@ async function executeListContentFeed(
 
   let query = scoped.client
     .from('content_outputs')
-    .select('id, review_status, created_at, runs(publisher_id, conversation_id, format_specs(spec_name), news(title, summary))')
+    // ENG-1003 — the caption is projected out of `carousel_copy` in the query: the column also holds
+    // every slide, and ten of those would be read for one string each.
+    .select('id, review_status, created_at, sources, caption:carousel_copy->>caption, runs(publisher_id, conversation_id, format_specs(spec_name), news(title, summary))')
     .eq('client_workspace_id', scoped.workspaceId)
     .eq('is_current', true)
     .order('created_at', { ascending: false })
@@ -2814,6 +2866,7 @@ async function executeListContentFeed(
   }
 
   const creators = await resolveRunCreators(scoped, items ?? [])
+  const withinBudget = feedCaptionSourcesBudget()
 
   const formatted = (items ?? []).map((item) => {
     const run = Array.isArray(item.runs) ? item.runs[0] : item.runs
@@ -2842,6 +2895,10 @@ async function executeListContentFeed(
         typeof conversationId === 'string'
         && conversationId.length > 0
         && (run as { conversation_id?: unknown } | null)?.conversation_id === conversationId,
+      // ENG-1003 — chat history carries only TEXT between turns, so this is how a later "what does
+      // the caption say / which sources did you use?" reaches a piece made earlier.
+      // Bounded across the listing: a result over the 32 KB safe cap is refused whole.
+      ...withinBudget(pieceCaptionSourcesFields({ caption: item.caption, sources: item.sources })),
     }
   }).filter(Boolean)
 
@@ -2918,6 +2975,8 @@ async function executePublishContent(
       contentClass: contentOutput.content_class,
       // Log key only (never persisted, never sent to the judge) — makes a block diagnosable.
       outputId: contentOutputId,
+      // ENG-980 — the brand's own claims, from the server-owned grounding row: masked, not judged.
+      brandClaims: await loadBrandClaimsForOutput(serviceClient, contentOutputId),
     })
     if (!claim.ok) {
       // No override branch here BY DESIGN (see the top-of-function refusal). The verdict comes back
@@ -4298,6 +4357,10 @@ export async function executeReadAttachment(
   }
   const question = typeof args.question === 'string' ? args.question.trim().slice(0, 500) : ''
 
+  // ENG-978 — a PDF or Word report is READ, not looked at: its text was extracted at upload, so this
+  // is a free storage read with no model call and no charge.
+  if (isDocumentAttachmentPath(rawPath)) return readAttachedDocument(rawPath, scoped.workspaceId, serviceClient)
+
   // ENG-566 — a VIDEO attachment is named, not refused generically. Free, and before the guard:
   // `resolveWorkspaceReference` admits only the image buckets, so a video path would otherwise come
   // back as "not one of this workspace's uploads", which is both wrong and unactionable.
@@ -4393,6 +4456,56 @@ export async function executeReadAttachment(
       success: false,
       error: `The image read failed (${(e as Error).message}). The credit was refunded.`,
     }
+  }
+}
+
+/**
+ * ENG-978 — read_attachment for a PDF or Word report: the text stored at upload, page by page.
+ *
+ * What it returns is the operator's own material (`chat-documents.ts`): the model quotes it, and makes
+ * content from it by passing a passage VERBATIM as `operator_copy`. It is never a source, so — like an
+ * image read — this never marks the turn's source gate.
+ */
+async function readAttachedDocument(
+  rawPath: string,
+  workspaceId: string,
+  serviceClient: SupabaseClient,
+): Promise<ToolExecutionResult> {
+  const loaded = await loadStoredDocumentText(serviceClient, rawPath, workspaceId)
+  if (!loaded.ok) {
+    return {
+      success: false,
+      error: loaded.reason === 'wrong_workspace'
+        ? 'That document belongs to a different client and cannot be read here.'
+        : loaded.reason === 'expired'
+          ? 'That document is no longer available — chat uploads are kept for about 24 hours. Ask the operator to attach it again.'
+          : 'That is not a document the operator attached in this chat. Copy the path from the attachment manifest exactly.',
+    }
+  }
+  const { document } = loaded
+  const extent = document.kind === 'pdf'
+    ? `PDF, ${document.total_pages} page${document.total_pages === 1 ? '' : 's'}; read ${document.truncated ? `pages 1–${document.pages_read} only` : 'in full'}`
+    : `Word document; read ${document.truncated ? 'its opening only' : 'in full'}`
+  return {
+    success: true,
+    data: {
+      description: `"${document.name}" (${extent}).`,
+      path: loaded.path,
+      document: {
+        name: document.name,
+        kind: document.kind,
+        total_pages: document.total_pages,
+        pages_read: document.pages_read,
+        truncated: document.truncated,
+        sections: document.sections,
+      },
+      note: (document.truncated
+        ? `The document was longer than we read (the first ${CHAT_DOCUMENT_MAX_PAGES} pages, up to ${CHAT_DOCUMENT_TEXT_LIMIT_LABEL}): tell the operator which part you read, and never describe the rest. `
+        : '')
+        + 'This is the operator’s own material, not a fetched page — never list it as a source. Quote it exactly. '
+        + 'To make a carousel from it, call generate_full_pipeline (modality "carousel") with operator_copy set to the passage the piece uses, copied VERBATIM from these sections (up to 6,000 characters) — do not research it or search the web unless the operator asks. '
+        + 'Only a carousel can be made straight from a report: for any other format, ask the operator whether to make a carousel or to research the topic.',
+    },
   }
 }
 

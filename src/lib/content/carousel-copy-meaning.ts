@@ -79,6 +79,12 @@ export interface CarouselCopyMeaningPolicy {
    * however the writer names it ("UzDaily.uz provides no project values…").
    */
   sourceNames?: readonly string[]
+  /**
+   * ENG-975 — the operator asked for their copy exactly as written: every slide field is theirs, word for
+   * word. No check asks for a rewrite and no rewrite, shortener or fallback runs, at the deck pass or at
+   * any render; type is set smaller instead. Stored with the deck, so every re-render reads it.
+   */
+  exactCopy?: boolean
 }
 
 export function isSingleCardDeck(meaning: Pick<CarouselCopyMeaningPolicy, 'totalSlides' | 'endCard'>): boolean {
@@ -396,6 +402,35 @@ export function headlineIsFragmented(headline: string): boolean {
  */
 const OUR_NOUN = '(?:sources?|reports?|excerpts?|articles?|materials?|information|data)'
 const OUR_MATERIALS = `(?:the\\s+(?:supplied|provided|available|cited)\\s+${OUR_NOUN}|the\\s+research(?:\\s+${OUR_NOUN})?|the\\s+${OUR_NOUN}\\s+(?:we|I)\\s+(?:were\\s+|was\\s+)?(?:given|provided|supplied))`
+/**
+ * ENG-915 — OUR materials called "supplied" or "provided", whatever the sentence then says about
+ * them. No reporter calls a document that; only a writer describing its inputs does. Staging
+ * 49bfe1cc: "The latest supplied trade figures cover Saudi–UAE flows, not the UAE's total…" (a
+ * modifier before "supplied"), "Neither is included in the supplied July data" (one after it), and
+ * the research title "UAE Non-Oil Trade: Latest Supplied Figures Cover Saudi Bilateral Flows".
+ * The noun is closed, and so is the word that may stand before "supplied": "the ministry provided
+ * data on…" and "Russia supplied gas" are a party acting, never a note.
+ * Shared with the reader-note check (ENG-990), so slides, captions and posts read it alike.
+ */
+const SUPPLIED_NOUN = '(?:coverage|sources?|materials?|excerpts?|articles?|reports?|texts?|documents?|pages?|research|summar(?:y|ies)|information|announcements?|context|data|content|statements?|releases?|notes?|briefs?|stor(?:y|ies)|reporting|filings?|transcripts?|figures?|statistics|datasets?)'
+const SUPPLIED_LEAD = '(?:latest|most\\s+recent|recent|available|single|same|original|full)'
+/** A count is a modifier only after a determiner ("the two supplied articles"); opening a sentence it is a subject ("Five provided documents to the court"). */
+const SUPPLIED_COUNT = '(?:two|three|four|five|six)'
+// Never a verb with its own object: "the ministry provided the figures", "Those provided the first figures".
+const SUPPLIED_PHRASE = `(?:supplied|provided)\\s+(?!(?:the|a|an|its|their|his|her)\\s)(?:[\\p{L}\\p{N}.'’&-]+\\s+){0,4}?${SUPPLIED_NOUN}(?![\\p{L}\\p{N}])`
+const SUPPLIED_MODIFIERS = `(?:(?:${SUPPLIED_LEAD}|${SUPPLIED_COUNT})\\s+)?`
+/** Where a sentence or clause opens: there "this / these / those" may be a pronoun subject. */
+const CLAUSE_START = '(?:^|[.!?;:\\n])\\s*'
+const OBJECT_PREPOSITION = '(?:to|for|on|about|with|from|in|into|by)'
+export const SUPPLIED_MATERIALS = new RegExp(
+  `(?:\\b(?:the|our|my)\\s+${SUPPLIED_MODIFIERS}|(?<!${CLAUSE_START})\\b(?:this|these|those)\\s+${SUPPLIED_MODIFIERS}|(?:^|[:—–]\\s*)${SUPPLIED_LEAD}\\s+)${SUPPLIED_PHRASE}`
+  // Opening a clause, "this / these / those" can be a pronoun SUBJECT ("These provided data on the
+  // outbreak to the WHO", "Those supplied information to investigators"): a note only when nothing
+  // hangs off the noun. Mid-sentence ("in these supplied excerpts from Reuters") it is a determiner.
+  + `|${CLAUSE_START}(?:this|these|those)\\s+${SUPPLIED_MODIFIERS}(?:supplied|provided)\\s+(?!(?:the|a|an|its|their|his|her)\\s)`
+  + `(?:(?!${OBJECT_PREPOSITION}\\s)[\\p{L}\\p{N}.'’&-]+\\s+){0,4}?${SUPPLIED_NOUN}(?![\\p{L}\\p{N}])(?!\\s+${OBJECT_PREPOSITION}\\b)`,
+  'iu',
+)
 const META_VERBS = [
   'say', 'state', 'establish', 'specify', 'identify', 'quantify', 'confirm', 'show', 'explain', 'detail',
   'reveal', 'indicate', 'address', 'mention', 'disclose', 'include', 'provide', 'give', 'clarify', 'name',
@@ -415,6 +450,7 @@ const CAVEAT_PATTERNS: readonly RegExp[] = [
   new RegExp(`\\bnot\\s+(?:yet\\s+)?(?:established|specified|quantified|stated|confirmed|detailed|explained|mentioned|addressed)\\s+(?:in|by)\\s+${OUR_MATERIALS}`, 'i'),
   new RegExp(`\\b(?:unclear|unknown|unconfirmed)\\s+from\\s+${OUR_MATERIALS}`, 'i'),
   new RegExp(`\\b${OUR_MATERIALS}\\s+(?:is|are)\\s+silent\\b`, 'i'),
+  SUPPLIED_MATERIALS,
 ]
 
 /**
@@ -473,6 +509,11 @@ const COVER_ABSENCE_PATTERNS: readonly RegExp[] = [
   new RegExp(`\\b${COPULA}\\s+(?:still\\s+|yet\\s+)?not\\s+(?:yet\\s+)?${COVER_ABSENCE_STATE}\\b${NOT_A_DATE}`, 'i'),
   new RegExp(`\\b${COPULA}\\s+(?:still\\s+|as\\s+yet\\s+)?un${COVER_ABSENCE_STATE}\\b`, 'i'),
   new RegExp(`\\b(?:has|have|had)\\s*(?:not|n['’]t)\\s+been\\s+${COVER_ABSENCE_STATE}\\b${NOT_A_DATE}`, 'i'),
+  // ENG-915 — a cover about the SCOPE of the numbers is about the gap: "The latest figures cover
+  // Saudi–UAE flows, not the UAE's total non-oil trade". The cover names the story at its real scope
+  // ("Saudi–UAE non-oil trade hit SAR 9.75bn in July"); the caption says once what it covers.
+  // Only "cover" and only the contrast: "Inflation data reflect higher energy costs, not wages" is news.
+  /\b(?:figures?|data|numbers|statistics|totals?)\s+(?:only\s+)?covers?\b(?:[^.;!?,]|\d[.,]\d){1,100}(?:,\s*not|,?\s+rather\s+than)\s/i,
 ]
 
 /**
@@ -739,6 +780,16 @@ function isWriterHedgeClause(clause: string, cover: boolean): boolean {
   if (cover && COVER_ABSENCE_PATTERNS.some((pattern) => pattern.test(clause))) return true
   if (!WRITER_HEDGE_PATTERNS.some((pattern) => pattern.test(clause))) return false
   return cover || !isAttributed(clause)
+}
+
+/**
+ * ENG-915 — the text talks about OUR sources (what they are called, what they do not say), leaving
+ * out the writer-hedge and cover rules of {@link isCaveatCopy}: a research Overview may say a figure
+ * "remains to be seen" and still report the story.
+ */
+export function talksAboutOurSources(text: string, sourceNames: readonly string[] = []): boolean {
+  if (!text?.trim()) return false
+  return CAVEAT_PATTERNS.some((pattern) => pattern.test(text)) || ourSourceAbsenceClauses(text, sourceNames).length > 0
 }
 
 /**
@@ -1033,7 +1084,7 @@ export const passageWords = (value: string): string[] => value
 
 /** The fields of a slide that can carry the operator's own words. */
 export type OperatorWordsField = 'headline' | 'body' | 'secondaryBody'
-const OPERATOR_WORDS_FIELDS: readonly OperatorWordsField[] = ['headline', 'body', 'secondaryBody']
+export const OPERATOR_WORDS_FIELDS: readonly OperatorWordsField[] = ['headline', 'body', 'secondaryBody']
 /** A run of this many consecutive words copied from the draft makes a field the operator's… */
 export const OPERATOR_WORDS_RUN_MIN_WORDS = 5
 /** …or this share of the field's words inside phrases copied from it (3+ words each)… */
@@ -1130,12 +1181,23 @@ export function markOperatorWordFields(
   return OPERATOR_WORDS_FIELDS.filter((field) => isOperatorWordsText(slide[field], operatorCopy))
 }
 
-/** Was this field marked as the operator's own words when the slide was built? */
+/** Was this field marked as the operator's own words when the slide was built? On an exact-copy deck every field is (ENG-975). */
 export function isOperatorWordsField(
-  meaning: Pick<CarouselCopyMeaningPolicy, 'operatorFields'> | undefined,
+  meaning: Pick<CarouselCopyMeaningPolicy, 'operatorFields' | 'exactCopy'> | undefined,
   field: OperatorWordsField,
 ): boolean {
-  return meaning?.operatorFields?.includes(field) === true
+  return meaning?.exactCopy === true || meaning?.operatorFields?.includes(field) === true
+}
+
+/**
+ * ENG-975 — is this stored `carousel_copy` an exact-copy deck (the operator's words, word for word)?
+ * Read from its stored meaning policy, the one flag every later stage (the number check, the lesson
+ * check, every render) reads before it may change a word.
+ */
+export function isExactCopyDeck(carouselCopy: unknown): boolean {
+  const meaning = carouselCopy && typeof carouselCopy === 'object' ? (carouselCopy as { copy_meaning?: unknown }).copy_meaning : null
+  return Boolean(meaning && typeof meaning === 'object' && (meaning as Record<string, unknown>).version === 1
+    && (meaning as Record<string, unknown>).exactCopy === true)
 }
 
 /** `copy_policy.operator_fields` as stored, validated: `carousel_copy` is edited from the browser. */
@@ -1152,6 +1214,17 @@ const MONTH = /^(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|ju
  * "one of these companies") is left alone: it is how a story talks, not a statistic.
  */
 const SCALE_WORD = /^(?:dozens|hundreds|thousands|millions|billions|hundred|thousand|million|billion|trillion)$/i
+
+/**
+ * ENG-980 — superlatives, rankings and words of ratio are claims too ("the best coffee in Dubai", "cuts
+ * reporting time in half", "twice as fast"). Inside a long draft they passed with no flag. Never a
+ * plain "first" or "only": that is how a story talks. ("#1" is a figure already.)
+ */
+export const MARKETING_CLAIM_WORDS: ReadonlySet<string> = new Set([
+  'best', 'finest', 'greatest', 'biggest', 'largest', 'fastest', 'cheapest', 'strongest', 'smartest', 'tastiest',
+  'freshest', 'safest', 'number-one', 'award-winning', 'world-class', 'unbeatable', 'unmatched', 'unrivalled',
+  'unrivaled', 'half', 'double', 'twice', 'triple', 'thrice',
+])
 
 /**
  * Review round 3, finding 5 — one spelling of a claim on BOTH sides (the draft's words and the
@@ -1200,7 +1273,7 @@ export function operatorClaimsUnsupported(operatorCopy: string | undefined, arti
       const token = claimToken(word)
       if (!token) return
       const sentenceStart = index === 0 || /[.!?:—–-]$/.test(raw[index - 1])
-      const figure = /\d/.test(token) || SCALE_WORD.test(token)
+      const figure = /\d/.test(token) || SCALE_WORD.test(token) || MARKETING_CLAIM_WORDS.has(token.toLocaleLowerCase())
       const date = MONTH.test(token) && /^\p{Lu}/u.test(token)
       const pronoun = /^i(?:['’`´]\p{L}+)?$/iu.test(token)
       const name = !sentenceStart && !pronoun && /^\p{Lu}/u.test(token) && token.length > 1
@@ -1329,6 +1402,7 @@ export function serializeCarouselCopyMeaning(meaning: CarouselCopyMeaningPolicy)
     ...(typeof meaning.closesOnCallToAction === 'boolean' ? { closesOnCallToAction: meaning.closesOnCallToAction } : {}),
     // ENG-890 follow-up — stored even when empty: a deck with none is not a deck stored before them.
     ...(meaning.sourceNames ? { sourceNames: cleanSourceNames(meaning.sourceNames) } : {}),
+    ...(meaning.exactCopy === true ? { exactCopy: true } : {}),
   }
 }
 
@@ -1387,5 +1461,6 @@ export function readCarouselCopyMeaning(
     ...(language ? { language } : {}),
     ...(closesOnCallToAction === undefined ? {} : { closesOnCallToAction }),
     ...(sourceNames ? { sourceNames } : {}),
+    ...(record.exactCopy === true ? { exactCopy: true } : {}),
   }
 }

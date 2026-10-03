@@ -12,6 +12,7 @@ import {
   settleRunningToolParts,
   supersededRunningToolCallIds,
   retainUnpersistedStreamedMessages,
+  OPERATOR_STEP_FAILURE_TEXT,
 } from '../chat-ui-messages'
 import type { ChatMessageData } from '../ChatMessage'
 
@@ -119,7 +120,8 @@ describe('uiMessagesToChatMessages', () => {
     expect(row.metadata).toMatchObject({
       done: true,
       success: false,
-      errorText: 'House Lens not found or archived',
+      // ENG-1020: the step line never shows the tool's own error text — it is written for the model.
+      errorText: OPERATOR_STEP_FAILURE_TEXT,
       // Still carried: "Show raw" matters most when the step went wrong.
       result: output,
     })
@@ -131,7 +133,7 @@ describe('uiMessagesToChatMessages', () => {
     ])
 
     expect(row.content).toBe('research_topic: Failed')
-    expect(row.metadata).toMatchObject({ success: false, errorText: 'The tool reported a failure.' })
+    expect(row.metadata).toMatchObject({ success: false, errorText: OPERATOR_STEP_FAILURE_TEXT })
   })
 
   // Only an explicit `success: false` is a failure — an unwrapped result, or one whose own data
@@ -144,13 +146,38 @@ describe('uiMessagesToChatMessages', () => {
     }
   })
 
-  it('renders a failed tool as "<tool>: Failed" with its error text', () => {
+  it('renders a failed tool as "<tool>: Failed" with a plain status, not the raw error', () => {
     const [row] = uiMessagesToChatMessages([
       assistant([toolPart('output-error', { errorText: 'upstream 502' })]),
     ])
 
     expect(row.content).toBe('research_topic: Failed')
-    expect(row.metadata).toMatchObject({ done: true, success: false, errorText: 'upstream 502' })
+    expect(row.metadata).toMatchObject({
+      done: true,
+      success: false,
+      errorText: OPERATOR_STEP_FAILURE_TEXT,
+      // Still reachable under "Show details".
+      result: { error: 'upstream 502' },
+    })
+  })
+
+  // ENG-1020, staging task 6c64cd08: the first generate call failed with a notice written for the
+  // model ("…nothing was saved… Do NOT tell the operator…"), the model retried and saved the piece.
+  it('never puts model-directed failure text on the step line', () => {
+    const modelNote = 'Generation did not complete and nothing was saved. The pipeline reported: No article_id '
+      + 'was supplied. Call research_topic first. Do NOT tell the operator this is a backend fault.'
+    const rows = uiMessagesToChatMessages([
+      assistant([
+        toolPart('output-available', { output: { success: false, error: modelNote } }),
+        toolPart('output-error', { errorText: modelNote }, 'call-2'),
+      ]),
+    ])
+    expect(rows).toHaveLength(2)
+    for (const row of rows) {
+      const shown = String(row.metadata?.errorText)
+      expect(shown).toBe(OPERATOR_STEP_FAILURE_TEXT)
+      expect(shown).not.toMatch(/nothing was saved|Do NOT|operator/i)
+    }
   })
 
   it('treats a denied approval as finished-and-unsuccessful, not as a crash', () => {

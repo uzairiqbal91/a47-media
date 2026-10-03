@@ -34,6 +34,7 @@ function routine(over: Partial<EditorialRoutineRow> = {}): EditorialRoutineRow {
     slot_times: ['13:00', '17:00', '21:00'],
     max_pieces: 3,
     silence_cap: 3,
+    deadline_silence_action: 'publish',
     publish_enabled: true,
     platforms: ['instagram'],
     scan_platforms: ['x'],
@@ -387,6 +388,17 @@ describe('runMorningPlan — thin days', () => {
     expect(context.feeds_read).toHaveLength(1)
     expect(context.unsearched_platforms).toHaveLength(1)
     expect(context.candidates_capped).toBe(false)
+  })
+
+  it('records how many stories were left out because their articles cannot be opened (ENG-999)', async () => {
+    await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: { assemblePack: async () => pack({ unreadableLeftOut: 3 }), callModel: async () => GOOD_RESPONSE },
+    })
+
+    const context = db.rows('daily_plans')[0].context as Record<string, unknown>
+    expect(context.unreadable_left_out).toBe(3)
   })
 
   it('says our feeds failed, not that the news was quiet', async () => {

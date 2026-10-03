@@ -90,6 +90,54 @@ describe('the 11:00 deadline sweep (ENG-537)', () => {
     expect(String(held?.message)).not.toContain('risk_flagged_on_silence')
   })
 
+  it('ENG-1007 — on a "don\'t post it" routine, holds every pick and never says the day went ahead', async () => {
+    const db = buildDb({
+      routines: [routineRow({ deadline_silence_action: 'hold' })],
+      plans: [planRow()],
+      items: items([
+        { id: 'item-1', position: 1, headline: 'First story' },
+        { id: 'item-2', position: 2, headline: 'Second story' },
+      ]),
+    })
+
+    const summary = await runDeadlineSweep(await buildContext(db))
+
+    expect(summary).toMatchObject({ confirmed: 1, queued: 0, held: 2 })
+    for (const id of ['item-1', 'item-2']) {
+      expect(db.row('daily_plan_items', id)).toMatchObject({
+        execution_status: 'held',
+        held_reason: HELD_REASONS.noApproval,
+        auto_approved: false,
+      })
+    }
+
+    const bell = notifications(db)
+    const confirmed = bell.find((row) => row.type === 'morning_card_confirmed')
+    expect(confirmed?.title).toBe("Today's plan was not posted")
+    expect(String(confirmed?.message)).toContain('Nobody approved today')
+    expect(String(confirmed?.message)).toContain('11:00')
+    expect(String(confirmed?.message)).not.toContain('went ahead')
+    const held = bell.find((row) => row.type === 'morning_card_held')
+    expect(String(held?.message)).toContain('First story — nobody approved it by the deadline')
+  })
+
+  it('ENG-1007 — a routine left on the default still approves the day exactly as before', async () => {
+    const db = buildDb({
+      routines: [routineRow({ deadline_silence_action: 'publish' })],
+      plans: [planRow()],
+      items: items([{ id: 'item-1', position: 1 }]),
+    })
+
+    await runDeadlineSweep(await buildContext(db))
+
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({
+      execution_status: 'queued',
+      decision: 'keep',
+      auto_approved: true,
+      held_reason: null,
+    })
+  })
+
   it('lets a risk-flagged pick the client explicitly kept go out', async () => {
     // Andre's rule: the narrowing exists because nobody looked. A pick a person answered HAS been
     // looked at, so the flag stops being a reason to hold it.

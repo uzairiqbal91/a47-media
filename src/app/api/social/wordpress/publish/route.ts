@@ -12,6 +12,7 @@ import { APPROVAL_REQUIRED_MESSAGE, blockedByApprovalGate } from '@/lib/social/v
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { beginPublishing } from '@/lib/compliance/publish-state'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
+import { loadBrandClaimsForOutput } from '@/lib/content/brand-claim-gate'
 import { checkClaims } from '@/lib/content/claim-check'
 import { claimCheckBodyHash, resolveClaimCheckOverride } from '@/lib/content/claim-check-override'
 import { formatSourceFootnote, normalizeSources } from '@/lib/content/sources'
@@ -216,6 +217,8 @@ export async function executeWordPressPublish(
       contentClass: details.content_class,
       // Log key only (never persisted, never sent to the judge) — makes a block diagnosable.
       outputId: contentOutputId,
+      // ENG-980 — the brand's own claims, from the server-owned grounding row: masked, not judged.
+      brandClaims: await loadBrandClaimsForOutput(service, contentOutputId),
     })
     if (!claim.ok) {
       // ENG-171 U7 — the operator override. This is the surface that matters: the other two are an

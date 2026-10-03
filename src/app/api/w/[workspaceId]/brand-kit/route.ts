@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { isStaffActor, resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import type { BrandKitUpdateRequest, BrandColors } from '@/types/brand-kit'
 import { DEFAULT_BRAND_COLORS, MAX_TEMPLATES, MAX_GUIDELINES_LENGTH } from '@/types/brand-kit'
@@ -16,6 +16,8 @@ import { RESOLVABLE_VOICE_PROVIDERS } from '@/lib/brand/brand-identity'
 import { serializeWatermarkSettings } from '@/lib/brand/watermark-settings'
 import { parseBrandColorOverrides } from '@/lib/brand/brand-color-overrides'
 import { parseLogoPlacement } from '@/lib/brand/logo-placement'
+import { parseBrandKitClaims } from '@/lib/brand/brand-kit-claims'
+import { parseEndCardHandle } from '@/lib/brand/end-card-setting'
 
 export const maxDuration = 30
 
@@ -122,6 +124,49 @@ export async function POST(
     if (logoPlacementProvided) {
       try {
         logoPlacementStored = parseLogoPlacement(body.logo_placement)
+      } catch (error) {
+        return NextResponse.json({ error: (error as Error).message }, { status: 400 })
+      }
+    }
+
+    // ENG-980 PR 3 — "What we can say about ourselves": the brand's approved claims. A malformed list is
+    // refused, never coerced; an absent field leaves it unchanged.
+    const brandClaimsProvided = Object.prototype.hasOwnProperty.call(body, 'brand_claims')
+    let brandClaimsStored: string[] = []
+    if (brandClaimsProvided) {
+      try {
+        brandClaimsStored = parseBrandKitClaims((body as { brand_claims?: unknown }).brand_claims)
+      } catch (error) {
+        return NextResponse.json({ error: (error as Error).message }, { status: 400 })
+      }
+    }
+
+    // ENG-980 — "Always check brand claims (regulated client)": every claim about the brand stays checked
+    // (Andre's decision 2: Aurum, Daman). Staff only — the client must not be able to switch its own
+    // checking off. A non-boolean is refused, never coerced; an absent field leaves it unchanged.
+    const alwaysCheckedProvided = Object.prototype.hasOwnProperty.call(body, 'brand_claims_always_checked')
+    const alwaysCheckedStored = (body as { brand_claims_always_checked?: unknown }).brand_claims_always_checked
+    if (alwaysCheckedProvided) {
+      if (typeof alwaysCheckedStored !== 'boolean') {
+        return NextResponse.json({ error: 'brand_claims_always_checked must be true or false' }, { status: 400 })
+      }
+      if (!(await isStaffActor(client, user.id))) {
+        return NextResponse.json({ error: 'Only A47 staff can change whether brand claims are always checked' }, { status: 403 })
+      }
+    }
+
+    // ENG-997 — "End every carousel with a follow slide" and the handle it names. A non-boolean switch
+    // or a value that is not a handle is refused, never coerced; an absent field leaves it unchanged.
+    const alwaysEndCardProvided = Object.prototype.hasOwnProperty.call(body, 'always_end_card')
+    const alwaysEndCardStored = (body as { always_end_card?: unknown }).always_end_card
+    if (alwaysEndCardProvided && typeof alwaysEndCardStored !== 'boolean') {
+      return NextResponse.json({ error: 'always_end_card must be true or false' }, { status: 400 })
+    }
+    const endCardHandleProvided = Object.prototype.hasOwnProperty.call(body, 'end_card_handle')
+    let endCardHandleStored: string | null = null
+    if (endCardHandleProvided) {
+      try {
+        endCardHandleStored = parseEndCardHandle((body as { end_card_handle?: unknown }).end_card_handle)
       } catch (error) {
         return NextResponse.json({ error: (error as Error).message }, { status: 400 })
       }
@@ -406,6 +451,10 @@ export async function POST(
           ...(videoConfigProvided && { video_config: videoConfigStored }),
           ...(watermarkProvided && { watermark: watermarkStored }),
           ...(clonedVoiceIdProvided && { cloned_voice_id: clonedVoiceIdStored }),
+          ...(brandClaimsProvided && { brand_claims: brandClaimsStored }),
+          ...(alwaysCheckedProvided && { brand_claims_always_checked: alwaysCheckedStored }),
+          ...(alwaysEndCardProvided && { always_end_card: alwaysEndCardStored }),
+          ...(endCardHandleProvided && { end_card_handle: endCardHandleStored }),
           updated_at: new Date().toISOString(),
         })
         .eq('id', brandKitId)
@@ -440,6 +489,10 @@ export async function POST(
           ...(videoConfigProvided && { video_config: videoConfigStored }),
           ...(watermarkProvided && { watermark: watermarkStored }),
           ...(clonedVoiceIdProvided && { cloned_voice_id: clonedVoiceIdStored }),
+          ...(brandClaimsProvided && { brand_claims: brandClaimsStored }),
+          ...(alwaysCheckedProvided && { brand_claims_always_checked: alwaysCheckedStored }),
+          ...(alwaysEndCardProvided && { always_end_card: alwaysEndCardStored }),
+          ...(endCardHandleProvided && { end_card_handle: endCardHandleStored }),
         })
         .select()
         .single()

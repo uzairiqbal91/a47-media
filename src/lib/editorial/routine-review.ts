@@ -27,7 +27,7 @@ import { IMAGE_CREDITS_PER_IMAGE } from '@/lib/ai/ai-image-models'
 
 import { IN_REGION, type AudienceRegion } from './brand-audience'
 import { DEFAULT_SLIDES } from './morning-prompt'
-import { OFF_LIMITS_KEYS, TREND_SCAN_CREDITS, type OffLimits, type RoutineStatus } from './types'
+import { OFF_LIMITS_KEYS, TREND_SCAN_CREDITS, type DeadlineSilenceAction, type OffLimits, type RoutineStatus } from './types'
 import { normalizeOffLimitsExtra, OFF_LIMITS_PROMPTS } from './off-limits'
 
 /** Which screen a sentence came from, so "change this" knows where to go. */
@@ -105,6 +105,8 @@ export interface RoutineReviewInput {
   maxPieces: number
   weekendMaxPieces: number
   silenceCap: number
+  /** ENG-1007 — "If nobody approves by the deadline": post it, or don't. */
+  deadlineSilenceAction: DeadlineSilenceAction
   preferClipReel: boolean
   offLimits: OffLimits
   /** ENG-644 — the brand book's own "never cover" lines as step 4 leaves them. */
@@ -343,8 +345,9 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
   })
 
   // ── Step 6: what silence means ──
-  // Spelled out rather than shown as a toggle (D5): it is the one behaviour a client cannot discover
-  // by using the product, because discovering it means it has already published something.
+  // Spelled out on the review as well as chosen on step 6: it is the one behaviour a client cannot
+  // discover by using the product, because discovering it means it has already published something.
+  // ENG-1007 — "don't post it" has no cap or risk clause: nothing goes out unapproved at all.
   const capClause =
     input.silenceCap === 0
       ? ' Nothing goes out unanswered.'
@@ -356,8 +359,10 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
     step: 6,
     tone: 'note',
     text:
-      `If nobody answers by ${deadline}, what I proposed goes out as it stands — except anything `
-      + `I have flagged as risky, which waits for you.${capClause}`,
+      input.deadlineSilenceAction === 'hold'
+        ? `If nobody approves by ${deadline}, nothing goes out — the stories are held, and none is posted without approval.`
+        : `If nobody answers by ${deadline}, what I proposed goes out as it stands — except anything `
+          + `I have flagged as risky, which waits for you.${capClause}`,
   })
 
   // ── Step 6: one posting time per piece ──

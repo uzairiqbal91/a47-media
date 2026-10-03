@@ -11,7 +11,6 @@
  * the A47 tokens from this wrapper); Plan & credits uses BillingTab's new look (S4–S6).
  */
 
-import { useEffect } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import type { User } from '@supabase/supabase-js'
 import { ChartNoAxesColumnIncreasing, CreditCard, KeyRound, LockKeyhole, SlidersHorizontal, UserRound, type LucideIcon } from 'lucide-react'
@@ -99,16 +98,4 @@ export function NewDirectionSettingsPage({ user, publisher, hasPassword, preferr
       </div>
     </div>
   )
-}
-
-/**
- * The intercepted /dashboard/settings route (@modal) with the flag on. Settings is a page in the new look,
- * not a dialog, so a soft navigation from anywhere (account menu, credits link, Help links to ?tab=…) is
- * turned into a full load of the same URL, which renders NewDirectionSettingsPage.
- */
-export function ReloadIntoSettingsPage() {
-  useEffect(() => {
-    window.location.replace(window.location.href)
-  }, [])
-  return null
 }

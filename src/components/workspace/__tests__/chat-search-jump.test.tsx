@@ -231,6 +231,71 @@ describe('selecting a result — jump or note (R23, KTD5, KTD8)', () => {
     expect(screen.queryByText(/older than the messages loaded/)).toBeNull()
   })
 
+  it('REGRESSION (ENG-1002) — the jump survives the list settling its height after the chat opens', async () => {
+    // jsdom has no layout, so give the message list one: 2000 px of content in a 500 px window, and
+    // msg-1 sitting 1200 px down it (40 px tall). Opening a chat arms stick-to-bottom, and the list's
+    // ResizeObserver fires again as markdown and chips settle — on staging that snapped the list
+    // back to the bottom and left the highlighted request out of view.
+    const roCallbacks: Array<() => void> = []
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: () => void) { roCallbacks.push(cb) }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    })
+    const isList = (el: Element) => (el.getAttribute('class') ?? '').includes('flex-1 min-h-0 overflow-y-auto')
+    const offsets = new WeakMap<Element, number>()
+    const listTop = (el: Element | null) => (el ? offsets.get(el) ?? 0 : 0)
+    const restore = [
+      ['scrollHeight', { get(this: Element) { return isList(this) ? 2000 : 0 } }],
+      ['clientHeight', { get(this: Element) { return isList(this) ? 500 : 0 } }],
+      ['scrollTop', {
+        get(this: Element) { return offsets.get(this) ?? 0 },
+        set(this: Element, v: number) { offsets.set(this, Math.min(Math.max(0, v), 1500)) },
+      }],
+    ].map(([name, descriptor]) => {
+      const previous = Object.getOwnPropertyDescriptor(Element.prototype, name as string)
+      Object.defineProperty(Element.prototype, name as string, { configurable: true, ...(descriptor as object) })
+      return () => {
+        if (previous) Object.defineProperty(Element.prototype, name as string, previous)
+        else delete (Element.prototype as unknown as Record<string, unknown>)[name as string]
+      }
+    })
+    const rectSpy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const list = this.closest('.overflow-y-auto')
+      if (this.getAttribute('data-message-id') === 'msg-1') {
+        return { top: 1200 - listTop(list), height: 40 } as DOMRect
+      }
+      return { top: 0, height: isList(this) ? 500 : 0 } as DOMRect
+    })
+
+    try {
+      searchResults = [result()]
+      messages = [
+        { id: 'msg-0', role: 'user', message_type: 'text', content: 'first', metadata: null },
+        { id: 'msg-1', role: 'user', message_type: 'text', content: 'we should run the carousel', metadata: null },
+      ]
+      const { container } = renderChat()
+      await search('carousel')
+      await act(async () => {
+        fireEvent.click(await screen.findByText('Q3 campaign'))
+      })
+      await waitFor(() => {
+        expect(container.querySelector('[data-message-id="msg-1"]')?.classList.contains('ring-2')).toBe(true)
+      })
+      const list = container.querySelector('[data-message-id="msg-1"]')!.closest('.overflow-y-auto')!
+
+      // The list settles after the jump.
+      act(() => { roCallbacks.forEach((cb) => cb()) })
+
+      // msg-1 is centred (1200 - (500 - 40) / 2), not left above a list pinned to the bottom.
+      expect(list.scrollTop).toBe(970)
+    } finally {
+      rectSpy.mockRestore()
+      restore.forEach((undo) => undo())
+    }
+  })
+
   it('R23 — a hit OUTSIDE the loaded window still opens the chat and renders the honest note', async () => {
     searchResults = [result({ messageId: 'msg-ancient' })]
     // The loaded window does not contain msg-ancient (it is older than the route's last 200).

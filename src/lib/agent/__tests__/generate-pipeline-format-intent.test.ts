@@ -109,6 +109,15 @@ describe('#369 tool schema', () => {
     expect(parameters.required).not.toContain('operator_copy')
   })
 
+  it('ENG-995 — an operator who asks for an end slide gets end_card, not a slide added afterwards', () => {
+    // Staging run 3b001bd6 (T10, 3 Oct): "add an end slide at the end" made a 2-slide deck, then the
+    // agent tried change_carousel_slides for the end card and was refused — the field said "single card" only.
+    const def = AGENT_TOOL_DEFINITIONS.find((d) => d.function.name === 'generate_full_pipeline')
+    const description = (def!.function.parameters as { properties: Record<string, { description?: string }> }).properties.end_card.description ?? ''
+    expect(description).toContain('"single card"')
+    expect(description).toMatch(/end slide, end card or follow slide/)
+  })
+
   it('ENG-890 — the inline producer carries operator_copy verbatim on a carousel, like the durable one', async () => {
     const draft = 'Slide 1 — HOOK\n“AI isn’t replacing marketers.\nIt’s replacing marketers who refuse to adapt.”'
     await executeAgentTool(
@@ -145,6 +154,24 @@ describe('#369 tool schema', () => {
     if (!result.success) return
     expect(result.data).toMatchObject({ target_slides: '3' })
     expect(result.data).not.toHaveProperty('carousel_slide_count')
+  })
+
+  it('ENG-992: article_length is a closed enum at the serialized AJV boundary, its bands stated', () => {
+    const definition = AGENT_TOOL_DEFINITIONS.find(
+      (candidate) => candidate.function.name === 'generate_full_pipeline',
+    )!
+    const validate = new Ajv().compile(definition.function.parameters)
+    const call = (article_length: string) => ({
+      modality: 'text',
+      text_kind: 'article',
+      format_description: 'An article',
+      article_length,
+    })
+    expect(validate(call('short'))).toBe(true)
+    expect(validate(call('in_depth'))).toBe(true)
+    expect(validate(call('long'))).toBe(false)
+    const described = JSON.stringify(definition.function)
+    for (const n of ['400-600', '1200-1800']) expect(described).toContain(n)
   })
 
   it('accepts the resurfaced legacy count at WorkflowAgent\'s serialized AJV boundary', () => {
@@ -192,6 +219,25 @@ describe('#369 resolution — long-form text is honored, not flattened', () => {
       textKind: 'article',
       words: 900, // length honored (not clamped to the 40–220-word Text Post)
     })
+  })
+
+  it('ENG-992: an article\'s short / in-depth choice reaches the run intent (the direct producer)', async () => {
+    await executeAgentTool(
+      'generate_full_pipeline',
+      {
+        article_id: 'news-1',
+        modality: 'text',
+        format_description: 'a short article on the rate decision',
+        text_kind: 'article',
+        article_length: 'short',
+      },
+      WS,
+      USER,
+      makeClient(),
+    )
+    const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
+    expect(arg.formatIntent).toMatchObject({ textKind: 'article', articleLength: 'short' })
+    expect(arg.formatIntent).not.toHaveProperty('words')
   })
 
   it('carries explicit non-article intent without deriving it from script keywords', async () => {

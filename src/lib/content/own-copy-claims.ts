@@ -48,3 +48,13 @@ export function nameClaims(claims: readonly string[], limit: number): string {
   const more = claims.length - Math.min(claims.length, limit)
   return more > 0 ? `${named} and ${more} more` : named
 }
+
+/**
+ * ENG-977 — the operator's own FIGURES that the slides carry and no source backs, for the review note.
+ * A whole-slide render shows no per-slide copy trace, so without this the reviewer was told only what
+ * the slides dropped. Claims with a digit are the figures; the rest stay flagged on the slides' copy.
+ */
+export function ownCopyFiguresOnSlides(claims: { unsupported: string[]; offSlides: string[] } | null): string[] {
+  if (!claims) return []
+  return claims.unsupported.filter((claim) => /\d/.test(claim) && !claims.offSlides.includes(claim))
+}

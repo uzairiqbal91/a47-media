@@ -111,6 +111,71 @@ async function readStoredCheck(
 }
 
 /**
+ * ENG-1008 — the last recorded answer for one handle, as the setup screen reads it on load.
+ *
+ * Read with NO age limit, unlike the cache above. The cache asks "may this answer stand in for a
+ * fresh paid run?"; the setup screen asks "what did the check say, and when?" — a question the row
+ * answers for as long as it exists. Reading it through the ten-minute window is what made every
+ * saved account show "Not checked" on the next visit.
+ */
+export interface StoredWatchedAccountCheck {
+  platform: WatchedAccountPlatform
+  /** `normalizeFootageHandle` output — the same key the list entry is matched on. */
+  handle: string
+  status: WatchedAccountCheckStatus
+  /** When this answer was learned. */
+  checkedAt: string
+}
+
+/** The table's CHECK set. A value outside it renders no sentence, so it is dropped, not shown. */
+const STORED_STATUSES: ReadonlySet<string> = new Set([
+  'readable', 'not_found', 'private', 'no_posts', 'unreadable', 'indeterminate',
+])
+
+/** Recent enough to cover every handle a workspace could plausibly have tried. One row per handle. */
+const STORED_CHECKS_READ_LIMIT = 500
+
+/**
+ * Every stored check for a workspace, newest first. Best-effort: a failed read answers `[]`, which
+ * shows the accounts as "Not checked" — the screen the client had before this existed — rather than
+ * taking the settings screen down for a badge.
+ */
+export async function listStoredWatchedAccountChecks(
+  service: SupabaseClient,
+  workspaceId: string,
+): Promise<StoredWatchedAccountCheck[]> {
+  try {
+    const { data, error } = await service
+      .from('watched_account_checks')
+      .select('platform, handle, status, checked_at')
+      .eq('client_workspace_id', workspaceId)
+      .order('checked_at', { ascending: false })
+      .limit(STORED_CHECKS_READ_LIMIT)
+    if (error) {
+      console.warn('[watched-account-check] stored checks read failed', { workspaceId, error: error.message })
+      return []
+    }
+    const rows = (data ?? []) as { platform: string; handle: string; status: string; checked_at: string }[]
+    return rows.flatMap((row) =>
+      (row.platform === 'instagram' || row.platform === 'tiktok') && STORED_STATUSES.has(row.status)
+        ? [{
+            platform: row.platform,
+            handle: row.handle,
+            status: row.status as WatchedAccountCheckStatus,
+            checkedAt: row.checked_at,
+          }]
+        : [],
+    )
+  } catch (error) {
+    console.warn('[watched-account-check] stored checks read threw', {
+      workspaceId,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return []
+  }
+}
+
+/**
  * Record what we saw. Never throws — a failed write must not turn a successful check into a refusal.
  *
  * `first_ok_at` is preserved when it exists and set on the first clean read. It is the only field

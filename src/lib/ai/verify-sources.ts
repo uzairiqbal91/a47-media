@@ -346,6 +346,11 @@ export interface VerifiedSource {
    * every ordinary fetched page, whose class stays URL-derived exactly as before.
    */
   sourceClass?: SourceClass
+  /**
+   * ENG-998 — set when the page refused our own reader and the excerpt came from the second reader
+   * (Apify's residential proxy). Absent for a direct read. Persisted on the source row as `reader`.
+   */
+  readVia?: 'apify'
 }
 
 export interface RejectedSource {
@@ -916,6 +921,38 @@ export async function fetchSourcePage(
     // Defensive: any non-typed throw becomes a fetch failure rather than escaping the caller's pool.
     return { ok: false, rejected: { url, finalUrl: url, reason: 'fetch_failed', httpStatus: null } }
   }
+}
+
+/**
+ * ENG-998 — turn HTML that a SECOND reader fetched (a residential-proxy read of a page that refused
+ * our server) into the same {@link FetchedSourcePage} this module's own fetch produces.
+ *
+ * Same per-source byte cap, same shared batch budget, same `extractHtmlText`, same `empty_body`
+ * rule — so the excerpt chosen from it, hashed and persisted, is decided exactly as a direct read's
+ * would be, and the publish-time claim check reads that persisted excerpt as it always has. What
+ * this does NOT re-run is the network half (SSRF, redirects, content-type): our server never
+ * connected to the page; the proxy did.
+ */
+export async function pageFromProxiedHtml(
+  html: string,
+  finalUrl: string,
+  opts: { url: string; budget?: ByteBudget },
+): Promise<FetchSourcePageResult> {
+  const reject = (reason: RejectionReasonCode, extra: Partial<RejectedSource> = {}): FetchSourcePageResult => ({
+    ok: false,
+    rejected: { url: opts.url, finalUrl, reason, httpStatus: 200, ...extra },
+  })
+  const bytes = Buffer.byteLength(html)
+  if (bytes > MAX_SOURCE_BYTES) return reject('too_large', { observedBytes: bytes, limitBytes: MAX_SOURCE_BYTES })
+  if (opts.budget) {
+    opts.budget.used += bytes
+    if (opts.budget.used > MAX_BATCH_BYTES) {
+      return reject('batch_budget_spent', { observedBytes: bytes, limitBytes: MAX_SOURCE_BYTES, batchBytes: opts.budget.used })
+    }
+  }
+  const extracted = await extractHtmlText(html)
+  if (!extracted.text) return reject('empty_body')
+  return { ok: true, page: { finalUrl, httpStatus: 200, ...extracted } }
 }
 
 /** A per-item outcome, carrying the judge verdict when the judge ran (for the outage canary). */

@@ -155,6 +155,8 @@ export function asksForOlderCoverage(message: string): boolean {
  *     disclosed — `discloseLift` makes the recency report say how far back the search looked;
  *   - otherwise → ignore it. On a FIRST call (nothing has come back thin yet) a window the operator's
  *     words set is never lifted by the model.
+ *   - ENG-991: a scheduled run's strict window is never lifted by the model, thin or not (only an
+ *     instruction that asked for older coverage, which is never strict, keeps its widen).
  */
 export const WINDOWED_THIN_WIDEN_CAP: WidenToken = 'week'
 
@@ -174,12 +176,16 @@ export function guardWidenSearch(input: {
   olderCoverageAsked: boolean
   operatorSetWindow: boolean
   earlierSearchThin: boolean
+  /** ENG-991 — an unattended run's window is strict ({@link unattendedStrictWindowDays}): never lifted. */
+  strictWindow?: boolean
 }): WidenGuardVerdict {
   const none = { ignored: null, clampedTo: null, discloseLift: false }
   const widen = input.widen && input.widen in WIDEN_TOKEN_DAYS ? input.widen : undefined
   if (!widen) return { widen: undefined, ...none }
   if (input.olderCoverageAsked) return { widen, ...none }
-  if (!input.earlierSearchThin) return { widen: undefined, ignored: widen, clampedTo: null, discloseLift: false }
+  if (input.strictWindow || !input.earlierSearchThin) {
+    return { widen: undefined, ignored: widen, clampedTo: null, discloseLift: false }
+  }
   if (!input.operatorSetWindow) return { widen, ...none }
   const cap = WINDOWED_THIN_WIDEN_CAP
   if (isWiderWindow(WIDEN_TOKEN_DAYS[widen], WIDEN_TOKEN_DAYS[cap])) {
@@ -226,6 +232,89 @@ export function operatorWindowLadderCeiling(input: {
 }): number | null {
   if (!input.timeWordsPresent || input.olderCoverageAsked || input.requestedDays === null) return null
   return Math.max(OPERATOR_WINDOW_LADDER_CEILING_DAYS, input.requestedDays)
+}
+
+/**
+ * ENG-991 — a scheduled (unattended) run never looks past the window it asked for.
+ *
+ * Production, 1 Oct 2026 (MENA Fintech, task 0f431b0e): "Looking at the last 24 hours, write … the
+ * single most important news of the day". Nothing verified in 24 hours, so the ladder climbed to the
+ * month ceiling above, the fallback kept two UNDATED pages, and an old Botim–GCash press release was
+ * written up as the day's news. In chat that climb is disclosed and the operator reads it; on a
+ * scheduled run nobody reads the disclosure, so the climb is simply the wrong piece.
+ *
+ * Returns the strict window in days — the ladder's ceiling, which is the window itself, so the ladder
+ * never climbs — or `null` when the run is not strict: a chat turn (keeps the ENG-848 ladder), no
+ * window at all (evergreen), an instruction that asked for older/background coverage itself, or a
+ * call that pins links (on a scheduled run those can only be the instruction's own links — the
+ * durable handler refuses any other — so the story was chosen by a person or the morning plan, and
+ * the search only corroborates it; a routine pick keeps its ENG-848 corroboration ladder).
+ * "The requested window" is the one the turn resolved: the operator's time words, else the news
+ * posture's default week.
+ */
+export function unattendedStrictWindowDays(input: {
+  unattended: boolean
+  requestedDays: WindowDays
+  olderCoverageAsked: boolean
+  pinsLinks: boolean
+}): number | null {
+  if (!input.unattended || input.olderCoverageAsked || input.pinsLinks || input.requestedDays === null) return null
+  return input.requestedDays
+}
+
+/**
+ * ENG-991 — on a scheduled run a pinned source is exempt from every date rule, so the only links it
+ * may pin are the ones its instruction wrote (the turn tracks exactly those). A link the model brings
+ * itself — from memory, or from the library — is refused with this text, which NAMES the refused
+ * links: dropping every link would also drop the instruction's own, which the drafting gate then
+ * still waits on.
+ */
+export function unattendedForeignLinkRefusal(foreign: readonly string[], instructionLinks: number): string {
+  const keep = instructionLinks > 0
+    ? ' Call research_topic again WITHOUT the links above, keeping the instruction\'s own links in source_urls.'
+    : ' Call research_topic again without source_urls: research the story by topic, and the search stays'
+      + ' inside the run\'s time window.'
+  return 'This is a scheduled run, so the only links it can pin as sources are the ones written in its own'
+    + ` instruction. Not from the instruction: ${foreign.slice(0, 5).join(', ')}.${keep}`
+}
+
+/**
+ * ENG-991 — the research failure a strict (scheduled) window ends in when nothing in it could be
+ * verified. The PREFIX is how the unattended finish line (`automation-finish-line.ts`) recognises it
+ * in the tool result the model is handed, so it is built and parsed only here.
+ */
+export const NOTHING_NEW_PREFIX = 'NOTHING NEW IN WINDOW:'
+
+/** "in the last 24 hours" / "in the last 7 days". */
+export function windowPhrase(days: number): string {
+  return days <= 1 ? 'in the last 24 hours' : `in the last ${days} days`
+}
+
+export function buildNothingNewMessage(input: {
+  topic: string
+  days: number
+  newestSourceDate: string | null
+}): string {
+  const topic = input.topic.replace(/\s+/g, ' ').trim().slice(0, 160)
+  const newest = input.newestSourceDate
+    ? ` The newest coverage found anywhere is dated ${input.newestSourceDate}.`
+    : ''
+  const finding = `Nothing on "${topic}" published ${windowPhrase(input.days)} could be verified.${newest}`
+  const guidance = 'This is a scheduled run, so the window is NOT widened and older coverage must NOT be used —'
+    + ' do not pass old links in source_urls either. You may make ONE more research_topic call for a'
+    + ' different story on this brand\'s beat from the same window (search for what actually happened in'
+    + ' the window, not a story you remember). If that also finds nothing new, make nothing: the run ends'
+    + ' as "nothing new today".'
+  return `${NOTHING_NEW_PREFIX} ${finding}\n\n${guidance}`
+}
+
+/** The finding sentence of a {@link buildNothingNewMessage} message, or null for any other text. */
+export function parseNothingNewFinding(message: unknown): string | null {
+  if (typeof message !== 'string') return null
+  const text = message.trim()
+  if (!text.startsWith(NOTHING_NEW_PREFIX)) return null
+  const finding = text.slice(NOTHING_NEW_PREFIX.length).split('\n\n')[0].trim()
+  return finding || null
 }
 
 /**

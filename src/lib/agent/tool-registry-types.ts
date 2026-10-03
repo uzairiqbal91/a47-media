@@ -14,6 +14,8 @@ export const EXPECTED_AGENT_TOOLS = [
   'edit_carousel_image',
   // ENG-917 — the operator's answer about a "no illustrations" carousel's text-only slides.
   'resolve_no_photo_slides',
+  // ENG-976 + ENG-453 — add slides to, or redo slides of, an existing carousel as a new version of it.
+  'change_carousel_slides',
   'decompose_carousel_image',
   'get_carousel_layer_decompositions',
   'get_workspace_status',

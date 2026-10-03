@@ -40,6 +40,12 @@
  */
 import { extractRedLines } from '@/lib/content/writer-prompt-signals'
 import {
+  ARTICLE_LENGTH_LABELS,
+  choiceReplacesClientBand,
+  type AppliedArticleLength,
+  type LengthChoice,
+} from '@/lib/content/article-length'
+import {
   buildLensPromptBlock,
   NO_LENS_SENTINEL,
   type ResolvedWriterConstraints,
@@ -80,6 +86,12 @@ export interface ConstraintReceipt {
    * first time the wording changed.
    */
   readonly lengthOverride?: { requested: number; confirmedMin: number | null; confirmedMax: number | null }
+  /**
+   * ENG-992 — the operator's short / standard / in-depth choice and the band it put on the piece
+   * (the client's own band for standard), with the client's band beside it. Structured for the same
+   * reason as `lengthOverride`: the chat's length notice is built from it, never from prose.
+   */
+  readonly lengthChoice?: LengthChoice
   /** True when nothing that should have arrived is missing. Overrides do not make it false. */
   readonly ok: boolean
 }
@@ -157,6 +169,8 @@ export interface ReceiptInput {
    * instrument.
    */
   readonly prosePromptSite: boolean
+  /** ENG-992 — the operator's applied length choice (`appliedArticleLength`), when one was made. */
+  readonly lengthChoice?: AppliedArticleLength | null
 }
 
 /**
@@ -173,9 +187,11 @@ export interface ReceiptInput {
  * assert a format this module invented.
  */
 export function buildConstraintReceipt(input: ReceiptInput): ConstraintReceipt {
-  const { prompt, lensMarkdown, constraints, brandContext, operatorWords, prosePromptSite, lengthLineSent } = input
+  const { prompt, lensMarkdown, constraints, brandContext, operatorWords, prosePromptSite, lengthLineSent, lengthChoice } = input
   const arrivals: ConstraintArrival[] = []
   let lengthOverride: ConstraintReceipt['lengthOverride']
+  /** ENG-992 — false only when a short / in-depth line was chosen and did not reach the prompt. */
+  let choiceArrived = true
 
   // ─── 1. The brand lens ───
   const hasLens = Boolean(lensMarkdown) && lensMarkdown !== NO_LENS_SENTINEL
@@ -248,6 +264,20 @@ export function buildConstraintReceipt(input: ReceiptInput): ConstraintReceipt {
       what: 'article_length',
       status: 'not_applicable',
       detail: 'not a prose site — no length line is sent to audio or video writers',
+    })
+  } else if (choiceReplacesClientBand(lengthChoice) && operatorWords == null) {
+    // ENG-992 — the operator chose short / in-depth, so the writer is told THAT band and not the
+    // client's. Before `!hasBand`: a client with no band still had a length asked for, and a line
+    // that failed to arrive is a miss whatever the client confirmed.
+    const chosenText = `${ARTICLE_LENGTH_LABELS[lengthChoice.choice]} (${lengthChoice.min}-${lengthChoice.max} words)`
+    const arrived = lengthLineSent !== null && lengthLineSent !== '' && contains(prompt, lengthLineSent)
+    choiceArrived = arrived
+    arrivals.push({
+      what: 'article_length',
+      status: !arrived ? 'absent' : hasBand ? 'overridden' : 'present',
+      detail: hasBand
+        ? `operator chose ${chosenText}; client confirmed ${bandText}`
+        : `operator chose ${chosenText}`,
     })
   } else if (!hasBand) {
     // ⚠ ORDER MATTERS, and review round 3 caught it the wrong way round. This must resolve BEFORE
@@ -326,6 +356,10 @@ export function buildConstraintReceipt(input: ReceiptInput): ConstraintReceipt {
     missing,
     overridden,
     ...(lengthOverride ? { lengthOverride } : {}),
+    // Recorded only when it reached the writer — the chat says "written as you asked" from this.
+    ...(prosePromptSite && lengthChoice && operatorWords == null && choiceArrived
+      ? { lengthChoice: { ...lengthChoice, clientMin: band?.min ?? null, clientMax: band?.max ?? null } }
+      : {}),
     // An override is a recorded decision, not a failure. Only a genuine absence makes this false.
     ok: missing.length === 0,
   }

@@ -371,11 +371,11 @@ export const planEventTypeSchema = z.string().min(1).max(64)
  * and a human can still take it forward from the workspace. A reason that means "this piece is
  * broken" belongs in `failure_reason`, not here — see {@link FAILURE_REASONS}.
  *
- * ⚠ THE SINGLE LIST. `daily_plan_items.held_reason` has no CHECK constraint, so nothing in the
- * database will refuse a code that is not written down here. The card's label map
- * (`HELD_REASON_SENTENCES` in `src/components/workspace/today/today-copy.ts`) is keyed on these
- * strings and falls back to `Held: <code>` for one it does not know — which is legible but is not
- * the product. Add a code here and a sentence there in the same change.
+ * ⚠ THE SINGLE LIST. `daily_plan_items.held_reason` has no CHECK constraint (checked on staging
+ * and production, 2 Oct 2026), so nothing in the database will refuse a code that is not written
+ * down here. Every code needs its words in `HELD_REASON_COPY`
+ * (`src/lib/editorial/held-reason-copy.ts`), which is typed `Record<HeldReason, …>` — a code added
+ * here without them does not compile.
  */
 export const HELD_REASONS = {
   /** §7's narrowing: the agent flagged a risk and nobody answered, so it does not go out unread. */
@@ -406,6 +406,26 @@ export const HELD_REASONS = {
    */
   templateFallbackNeedsReview: 'template_fallback_needs_review',
   /**
+   * ENG-712 — a slide's words sit too close to its edge (`text_outside_safe_area`).
+   *
+   * ENG-1005: this and the six below are the other slide checks that hold an unattended routine
+   * publish. Before ENG-1005 they all wrote `template_fallback_needs_review`, so the card sent the
+   * reviewer looking for a template slide that was not there. See {@link PUBLISH_REVIEW_HOLDS}.
+   */
+  textNearEdgeNeedsReview: 'text_near_edge_needs_review',
+  /** ENG-889 — a painted photo of a person with no real photo behind it. */
+  paintedPersonNeedsReview: 'painted_person_needs_review',
+  /** ENG-889 — a slide meant to be painted artwork that looks like a real photograph. */
+  paintedArtworkLooksLikePhoto: 'painted_artwork_looks_like_photo',
+  /** ENG-889 — the words painted on a slide are not its copy. */
+  paintedWordsMismatch: 'painted_words_mismatch',
+  /** ENG-889 — a slide came out text-only where the style shows a picture. */
+  textOnlySlideNeedsReview: 'text_only_slide_needs_review',
+  /** ENG-889 — the painted words could not be checked against the copy. */
+  wordCheckUnavailable: 'word_check_unavailable',
+  /** ENG-889 — words painted on a slide run off its edge. */
+  paintedWordsCut: 'painted_words_cut',
+  /**
    * ENG-893. The client's own copy (their storytelling / opinion draft) makes a claim no source
    * supports. It is kept, and flagged on the slide; the routine never approves or publishes it on its
    * own, so it waits here for a person to check the claim and approve it.
@@ -423,8 +443,54 @@ export const HELD_REASONS = {
    * failed QA), so the plan did not approve it. Not broken — waiting for a person to look.
    */
   checksNeedReview: 'checks_need_review',
+  /**
+   * ENG-987. A figure on a slide or in the caption is not in the piece's sources (or the operator's
+   * own words), and the one automatic rewrite did not remove it. Never published unattended.
+   */
+  inventedNumbers: 'invented_numbers',
+  /**
+   * ENG-989. The piece still breaks one of the client's lessons after the automatic rewrites (the
+   * lesson check's record is `flagged` for a lesson still active). Never published unattended.
+   */
+  lessonReview: 'lesson_review',
+  /**
+   * ENG-1007. The routine is set NOT to post without approval (`deadline_silence_action = 'hold'`)
+   * and nobody approved the day by the deadline, so the pick is held instead of approved for them.
+   */
+  noApproval: 'no_approval',
+  /**
+   * ENG-991. The scheduled run's research found nothing published inside its window, and a
+   * scheduled run never widens to older coverage, so no piece was made. A person can pick another
+   * story; nothing old went out dressed as today's news.
+   */
+  nothingNew: 'nothing_new',
 } as const
 export type HeldReason = (typeof HELD_REASONS)[keyof typeof HELD_REASONS]
+
+/**
+ * ENG-1005 — the held reasons the publisher returns AS its refusal code, one per problem, so the
+ * routine's publish sweep writes the publisher's own reason onto the plan row instead of mapping
+ * several problems onto one. `publish-dispatch.ts` holds every code in this list with that same
+ * reason. A new "hold this for a person" check in `publish-headless.ts` adds one entry to
+ * `HELD_REASONS`, one here, and its words in `held-reason-copy.ts` (tsc refuses it without them).
+ */
+export const PUBLISH_REVIEW_HOLDS = [
+  HELD_REASONS.templateFallbackNeedsReview,
+  HELD_REASONS.textNearEdgeNeedsReview,
+  HELD_REASONS.paintedPersonNeedsReview,
+  HELD_REASONS.paintedArtworkLooksLikePhoto,
+  HELD_REASONS.paintedWordsMismatch,
+  HELD_REASONS.textOnlySlideNeedsReview,
+  HELD_REASONS.wordCheckUnavailable,
+  HELD_REASONS.paintedWordsCut,
+  HELD_REASONS.inventedNumbers,
+  HELD_REASONS.lessonReview,
+] as const
+export type PublishReviewHold = (typeof PUBLISH_REVIEW_HOLDS)[number]
+
+export function isPublishReviewHold(code: string): code is PublishReviewHold {
+  return (PUBLISH_REVIEW_HOLDS as readonly string[]).includes(code)
+}
 
 /**
  * The machine-readable prefixes `daily_plan_items.failure_reason` carries (ENG-534).
@@ -973,6 +1039,11 @@ export const weeklyReviewWindowSchema = z
     days_confirmed_by_human: z.number().int().min(0).default(0),
     /** §7's measurement — "went out without anyone looking". If this is high, D5 was wrong. */
     days_confirmed_by_silence: z.number().int().min(0).default(0),
+    /**
+     * ENG-1007 — locked at the deadline on a "don't post it" routine: every piece held because
+     * nobody approved it. Not in `days_confirmed_by_silence` — nothing went out.
+     */
+    days_held_unapproved: z.number().int().min(0).default(0),
     /** Proposed and never locked in at all — a card the sweep has not reached yet, or a pause. */
     days_unconfirmed: z.number().int().min(0).default(0),
     /**
@@ -1229,6 +1300,23 @@ export const MAX_PIECES_PER_DAY = 10
  */
 export const TREND_SCAN_CREDITS = 1
 
+/**
+ * ENG-1007 — what the deadline does with picks nobody approved.
+ *
+ *   `publish` — silence approves the day (D5, the default and the only behaviour before ENG-1007)
+ *   `hold`    — silence approves nothing: every pick still waiting is held with `no_approval`
+ *
+ * Mirrors `editorial_routines_deadline_silence_action_check` in
+ * `20261002_02_editorial_routines_deadline_silence_action.sql`.
+ */
+export const DEADLINE_SILENCE_ACTIONS = ['publish', 'hold'] as const
+export type DeadlineSilenceAction = (typeof DEADLINE_SILENCE_ACTIONS)[number]
+
+/** A stored value this build does not know reads as the default, which is what the column holds. */
+export function resolveDeadlineSilenceAction(value: string | null | undefined): DeadlineSilenceAction {
+  return value === 'hold' ? 'hold' : 'publish'
+}
+
 export const ROUTINE_DEFAULTS = Object.freeze({
   timezone: 'Asia/Dubai',
   morning_time: '08:30',
@@ -1236,6 +1324,7 @@ export const ROUTINE_DEFAULTS = Object.freeze({
   slot_times: Object.freeze(['13:00', '17:00', '21:00']) as readonly string[],
   max_pieces: 3,
   silence_cap: 3,
+  deadline_silence_action: 'publish' as DeadlineSilenceAction,
   weekend_max_pieces: 2,
   publish_enabled: true,
   platforms: Object.freeze(['instagram']) as readonly string[],
@@ -1354,6 +1443,7 @@ export const routinePatchSchema = z
     slot_times: z.array(timeOfDaySchema).min(1).max(MAX_PIECES_PER_DAY).optional(),
     max_pieces: z.number().int().min(1).max(MAX_PIECES_PER_DAY).optional(),
     silence_cap: z.number().int().min(0).max(MAX_PIECES_PER_DAY).optional(),
+    deadline_silence_action: z.enum(DEADLINE_SILENCE_ACTIONS).optional(),
     weekend_max_pieces: z.number().int().min(0).max(MAX_PIECES_PER_DAY).optional(),
     // ENG-641 — the client's answer to "who is this for, and where". `null` clears it back to the
     // inference; absent leaves it alone, like every other key here.

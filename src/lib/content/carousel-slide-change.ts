@@ -1,0 +1,209 @@
+/**
+ * ENG-976 + ENG-453 — change some slides of a painted carousel from chat: ADD slides to the deck, or
+ * REDO named slides. Either way the result is a NEW render of the SAME piece: every other slide keeps
+ * the source render's image exactly as it was, and only the added or redone slides are painted, in
+ * the deck's look (its style set, its cover as the deck anchor, its type scale).
+ *
+ * This module is the pure half: the deck with slides added, the slide mapping, the copy checks that
+ * need no model. It imports nothing: the workflow-safe tool registry reads its constants.
+ */
+
+export const CAROUSEL_SLIDE_CHANGE_ACTIONS = ['add', 'redo'] as const
+export type CarouselSlideChangeAction = (typeof CAROUSEL_SLIDE_CHANGE_ACTIONS)[number]
+
+/** At most this many slides are added, or redone, in one call. */
+export const MAX_CHANGED_SLIDES = 3
+/** A deck never grows past this (the pipeline's own ceiling). */
+export const MAX_DECK_SLIDES = 20
+
+export interface AddedSlideCopy {
+  headline: string
+  body: string
+}
+
+type Copy = Record<string, unknown>
+
+/** ENG-975 — the deck is the operator's copy word for word (as `isExactCopyDeck` reads it). */
+function isExactCopyDeck(copy: Copy): boolean {
+  const meaning = copy.copy_meaning
+  return Boolean(meaning && typeof meaning === 'object' && (meaning as Record<string, unknown>).version === 1
+    && (meaning as Record<string, unknown>).exactCopy === true)
+}
+type Slide = Record<string, unknown> & { position?: unknown; content?: Record<string, unknown>; copy_policy?: Record<string, unknown> }
+
+function slidesOf(copy: Copy): Slide[] {
+  return Array.isArray(copy.slides) ? (copy.slides as Slide[]) : []
+}
+
+function roleOf(slide: Slide | undefined): unknown {
+  return slide?.copy_policy && typeof slide.copy_policy === 'object' ? slide.copy_policy.archetype_role : undefined
+}
+
+/**
+ * Does the deck close on a call to action — the brand end card, or a closing call-to-action slide?
+ * Read as the renderer reads it (`readCarouselCopyMeaning`): the last slide's saved role, else the
+ * stored end-card flag.
+ */
+export function deckClosesOnCallToAction(copy: Copy): boolean {
+  const slides = slidesOf(copy)
+  if (slides.length < 2) return false
+  const meaning = copy.copy_meaning && typeof copy.copy_meaning === 'object' ? copy.copy_meaning as Record<string, unknown> : {}
+  return meaning.endCard === true || (roleOf(slides.at(-1)) === 'close_cta' && slides.length >= 3)
+}
+
+/**
+ * Where added slides go when the operator named no place ("at the end"): after the last STORY slide —
+ * so a deck that closes on its brand end card or a call to action still closes on it — else last.
+ */
+export function defaultInsertAfter(copy: Copy): number {
+  const total = slidesOf(copy).length
+  return deckClosesOnCallToAction(copy) ? total - 1 : total
+}
+
+const ORDINALS = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth',
+  'eleventh', 'twelfth', 'thirteenth', 'fourteenth', 'fifteenth', 'sixteenth', 'seventeenth', 'eighteenth', 'nineteenth', 'twentieth']
+
+/**
+ * Staging proof (2 Oct) — "add one slide at the end" came back as slide 2: the model sent
+ * `insert_after: 1` for a place the operator never named. A place is taken only when the operator's
+ * own words name it: slide N or N+1 ("after slide 3", "make it slide 4", "before the fourth slide").
+ * Otherwise the slides go "at the end" (`defaultInsertAfter`). Deterministic: the model is not asked.
+ */
+export function operatorNamedPlace(operatorWords: string | undefined, insertAfter: number): boolean {
+  const text = (operatorWords ?? '').toLowerCase()
+  /** "slide 3", "slide #3", "3", "the third slide" — a reference to slide `n`. */
+  const slide = (n: number) => {
+    const ordinal = ORDINALS[n - 1]
+    return `(?:(?:slide\\s*(?:no\\.?|number|#)?\\s*)?${n}\\b${ordinal ? `|${ordinal}\\s+(?:slide|one|card)\\b` : ''})`
+  }
+  const the = '(?:the\\s+)?(?:new\\s+)?'
+  return [
+    // after slide N
+    new RegExp(`\\b(?:after|following)\\s+${the}${slide(insertAfter)}`),
+    // before slide N+1
+    new RegExp(`\\bbefore\\s+${the}${slide(insertAfter + 1)}`),
+    // as / make it / becomes slide N+1
+    new RegExp(`\\b(?:as|be|becomes?|make\\s+it|making\\s+it)\\s+${the}${slide(insertAfter + 1)}`),
+  ].some((pattern) => pattern.test(text))
+}
+
+/**
+ * Per slide of the deck with `count` slides added after slide `insertAfter` (index = position − 1):
+ * the source slide it keeps, or null for an added slide (painted now).
+ */
+export function insertionKeptFrom(total: number, insertAfter: number, count: number): Array<number | null> {
+  return [
+    ...Array.from({ length: insertAfter }, (_, index) => index + 1),
+    ...Array.from({ length: count }, () => null),
+    ...Array.from({ length: total - insertAfter }, (_, index) => insertAfter + index + 1),
+  ]
+}
+
+/** The added slides' positions in the new deck. */
+export function addedPositions(insertAfter: number, count: number): number[] {
+  return Array.from({ length: count }, (_, index) => insertAfter + index + 1)
+}
+
+/** The story slide whose writing contract an added slide copies: the nearest one before it, else after. */
+function siblingStorySlide(slides: Slide[], insertAfter: number): Slide | undefined {
+  const isStory = (slide: Slide, index: number) => index > 0 && roleOf(slide) !== 'close_cta'
+  for (let index = insertAfter - 1; index >= 0; index -= 1) if (isStory(slides[index], index)) return slides[index]
+  return slides.find(isStory) ?? slides[insertAfter - 1] ?? slides[0]
+}
+
+/** What the writer recorded about ITS slide, which says nothing about one added in chat. */
+const WRITER_ONLY_POLICY_KEYS = [
+  'status', 'reason_codes', 'narrative_job', 'rewrite_attempts', 'attempted_reasons', 'operator_claim_unsupported',
+  'meaning_notes', 'dropped_figures', 'cover_scope', 'repeats', 'headline_fallback', 'headline_fallbacks', 'operator_fields',
+]
+
+function addedSlidePolicy(sibling: Slide | undefined, exact: boolean): Record<string, unknown> {
+  const policy: Record<string, unknown> = { ...(sibling?.copy_policy ?? {}) }
+  for (const key of WRITER_ONLY_POLICY_KEYS) delete policy[key]
+  // An added slide is a story slide, whatever its neighbour closes on.
+  if (policy.archetype_role === 'close_cta') delete policy.archetype_role
+  return {
+    ...policy,
+    status: 'pass',
+    reason_codes: [],
+    // ENG-975 — on an exact-copy deck the words are the operator's, word for word.
+    ...(exact ? { operator_fields: ['headline', 'body'] } : {}),
+    added_in_chat: true,
+  }
+}
+
+/**
+ * The piece's copy with `slides` added after slide `insertAfter`, every slide renumbered. Every other
+ * field of the copy is kept as it is; `copy_meaning.totalSlides` follows the new count.
+ */
+export function copyWithAddedSlides(copy: Copy, params: { insertAfter: number; slides: readonly AddedSlideCopy[] }): Copy {
+  const slides = slidesOf(copy)
+  const exact = isExactCopyDeck(copy)
+  const sibling = siblingStorySlide(slides, params.insertAfter)
+  const added: Slide[] = params.slides.map((slide) => {
+    const content = { headline: slide.headline, body: slide.body, eyebrow: '', highlight_phrase: '' }
+    return { position: 0, content, source_content: { ...content }, copy_policy: addedSlidePolicy(sibling, exact) }
+  })
+  const next = [...slides.slice(0, params.insertAfter), ...added, ...slides.slice(params.insertAfter)]
+    .map((slide, index) => ({ ...slide, position: index + 1 }))
+  const meaning = copy.copy_meaning && typeof copy.copy_meaning === 'object' && !Array.isArray(copy.copy_meaning)
+    ? { copy_meaning: { ...(copy.copy_meaning as Record<string, unknown>), totalSlides: next.length } }
+    : {}
+  return { ...copy, slides: next, ...meaning }
+}
+
+const words = (text: string) => text.trim().split(/\s+/).filter(Boolean).length
+const normalised = (text: string) => text
+  .replace(/[‘’]/g, "'")
+  .replace(/[“”]/g, '"')
+  .replace(/\s+/g, ' ')
+  .trim()
+  .toLowerCase()
+
+function maxWords(policy: unknown, field: 'headline' | 'body'): number | undefined {
+  const slot = policy && typeof policy === 'object' ? (policy as Record<string, unknown>)[field] : undefined
+  const max = slot && typeof slot === 'object' ? (slot as { max_words?: unknown }).max_words : undefined
+  return typeof max === 'number' && max > 0 ? max : undefined
+}
+
+/**
+ * The copy checks an added slide must pass before anything is painted; each problem says what to
+ * change, in words the assistant can act on. Deterministic: no model is asked whether it complied.
+ *  - every slide has words;
+ *  - ENG-975 — on an exact-copy deck, each field is the operator's own words, verbatim
+ *    (`operatorWords` holds them): never shortened, never one the assistant wrote;
+ *  - otherwise each field fits the word count the deck's own slides were written to.
+ */
+export function addedSlideProblems(copy: Copy, params: { insertAfter: number; slides: readonly AddedSlideCopy[]; operatorWords?: string }): string[] {
+  const problems: string[] = []
+  const exact = isExactCopyDeck(copy)
+  const sibling = siblingStorySlide(slidesOf(copy), params.insertAfter)
+  const said = normalised(params.operatorWords ?? '')
+  const meaning = copy.copy_meaning && typeof copy.copy_meaning === 'object' ? copy.copy_meaning as Record<string, unknown> : {}
+  const painted = meaning.painted === true
+  params.slides.forEach((slide, index) => {
+    const name = params.slides.length === 1 ? 'The new slide' : `New slide ${index + 1}`
+    if (!slide.headline.trim() && !slide.body.trim()) {
+      problems.push(`${name} has no words. Pass its headline and body.`)
+      return
+    }
+    if (exact) {
+      for (const field of ['headline', 'body'] as const) {
+        const text = normalised(slide[field])
+        if (text && !said.includes(text)) {
+          problems.push(`This deck is the operator's copy word for word, so ${name.toLowerCase()}'s ${field} must be their own words, exactly as they wrote them: pass their message in operator_words, and copy the ${field} from it unchanged.`)
+        }
+      }
+      return
+    }
+    for (const field of ['headline', 'body'] as const) {
+      // Staging proof (2 Oct) — on a painted deck the operator's own words are set smaller, never cut
+      // or sent back (the deck pass's rule for a verbatim passage of their copy).
+      if (painted && normalised(slide[field]) && said.includes(normalised(slide[field]))) continue
+      const cap = maxWords(sibling?.copy_policy, field)
+      const count = words(slide[field])
+      if (cap && count > cap) problems.push(`${name}'s ${field} is ${count} words; this deck's slides hold at most ${cap}. Shorten it and call again.`)
+    }
+  })
+  return problems
+}

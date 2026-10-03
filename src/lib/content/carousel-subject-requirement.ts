@@ -86,6 +86,15 @@ export const MIN_PERSON_IDENTITY_ENTITY_MATCH = 0.75
 /** An organization or place is identified by mark, signage, or skyline — visible, but less exacting. */
 export const MIN_ORG_PLACE_ENTITY_MATCH = 0.6
 
+/**
+ * ENG-986 — gate refusals no photo policy relaxes (they are in no relaxable set): the frame shows
+ * another city or landmark than the slide's; it shows what the slide says is not so; or, on a
+ * named-person slide, more main subjects than the slide names.
+ */
+export const PHOTO_SHOWS_WRONG_PLACE = 'photo_shows_wrong_place'
+export const PHOTO_CONTRADICTS_SLIDE = 'photo_contradicts_slide'
+export const UNNAMED_PERSON_IN_FRAME = 'unnamed_person_in_frame'
+
 const HONORIFICS = [
   'mr', 'mrs', 'ms', 'miss', 'dr', 'prof', 'professor', 'sir', 'dame', 'lord', 'lady',
   'president', 'vice president', 'prime minister', 'minister', 'deputy minister', 'senator',
@@ -791,6 +800,10 @@ export function entityNamesAlign(protectedEntity: string, detectedEntities: stri
  * - A photo that depicts no identifiable person makes no identity claim and cannot misidentify
  *   anyone, so the subject gate lets it through and the ordinary match score decides.
  *
+ * - ENG-986: a frame that shows a different place than the slide's, or contradicts what the slide
+ *   says, is refused on every slide; and a named-person frame may show no more main subjects than
+ *   the slide names people — the right face beside an unnamed one is still an unnamed face.
+ *
  * Fails CLOSED on missing evidence: no analysis means no assignment.
  */
 export function evaluateCarouselSubjectGate(input: {
@@ -802,8 +815,17 @@ export function evaluateCarouselSubjectGate(input: {
     subjects: string[]
     /** Reported by the vision matcher: does the frame show a recognizable individual at all? */
     depictsIdentifiablePeople: boolean
+    /** ENG-986 — the frame's main human subjects; undefined skips the unnamed-person count. */
+    prominentPeople?: number
   }
-  score: { entityMatch: number; sameEvent: boolean }
+  score: {
+    entityMatch: number
+    sameEvent: boolean
+    /** ENG-986 — the frame recognisably shows another city, country or landmark. */
+    placeMismatch?: boolean
+    /** ENG-986 — the frame shows what the slide says is not so. */
+    contradictsSlide?: boolean
+  }
 }): CarouselSubjectGateResult {
   const { requirement, candidateId } = input
   const reasonCodes: string[] = []
@@ -824,6 +846,11 @@ export function evaluateCarouselSubjectGate(input: {
       ? settle(true, 'generic_imagery_permitted')
       : settle(false, 'identity_evidence_unavailable')
   }
+
+  // ENG-986 — before any relaxable code: a photo policy may overrule an unconfirmed event, never a
+  // wrong city or a picture that says the opposite of the slide.
+  if (input.score.placeMismatch) return settle(false, PHOTO_SHOWS_WRONG_PLACE)
+  if (input.score.contradictsSlide) return settle(false, PHOTO_CONTRADICTS_SLIDE)
 
   if (requirement.requiresExactEvent) {
     if (!input.score.sameEvent) return settle(false, 'exact_event_not_confirmed')
@@ -850,6 +877,15 @@ export function evaluateCarouselSubjectGate(input: {
     if (alignedPeople.length > 0) {
       if (input.score.entityMatch < MIN_PERSON_IDENTITY_ENTITY_MATCH) {
         return settle(false, 'identity_confidence_below_threshold')
+      }
+      // ENG-986 — the named face is there, but so is someone the slide does not name. A face the
+      // matcher recognised as another of the story's people is no stranger: it is allowed for.
+      const storyCompanions = detectedPeople.filter((name) =>
+        !protectedPeople.some((entity) => entityNamesAlign(entity, [name]))
+        && storyPeople.some((entity) => entityNamesAlign(entity, [name])))
+      if (requirement.kind === 'named_person'
+        && (input.analysis.prominentPeople ?? 0) > protectedPeople.length + storyCompanions.length) {
+        return settle(false, UNNAMED_PERSON_IN_FRAME)
       }
       return settle(true, 'named_entity_confirmed')
     }

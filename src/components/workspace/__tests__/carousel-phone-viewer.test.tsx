@@ -55,8 +55,8 @@ function renderCarousel(total: number, withImages = total) {
  * scopes to this subtree, or it would match the desktop twin and prove nothing.
  */
 function phoneViewer(container: HTMLElement): HTMLElement {
-  const el = container.querySelector('.space-y-3.lg\\:hidden')
-  if (!(el instanceof HTMLElement)) throw new Error('phone slide viewer did not render')
+  const el = container.querySelector('[data-testid="slide-viewer"]')
+  if (!(el instanceof HTMLElement)) throw new Error('slide viewer did not render')
   return el
 }
 
@@ -202,17 +202,18 @@ describe('the decision is never gated on slides seen (R17)', () => {
 })
 
 describe('one treatment per breakpoint', () => {
-  it('hides the viewer above lg and the editing stack below it', async () => {
-    // A CLASS decision, not a hook one: both subtrees are cheap and purely visual, so the layout
-    // §14 keeps this as `lg:hidden` / `hidden lg:block`. jsdom therefore renders both, and the
-    // honest assertion is that each carries the class that hides it at the other breakpoint —
-    // never that one is absent.
+  it('shows the viewer at every width and keeps the editing stack desktop-only and collapsed', async () => {
+    // ENG-1009 — the viewer is the REVIEW view on every screen, so it carries no breakpoint class.
+    // The full-size editing stack is a desktop editing surface: `hidden lg:block`, and inside a
+    // closed <details> so it never sits between the reviewer and the caption. jsdom applies no CSS,
+    // so the honest assertions are the classes and the closed state, never absence.
     const { container } = renderCarousel(5)
     await waitFor(() => expect(counter()).toBeInTheDocument())
 
-    expect(phoneViewer(container).className).toContain('lg:hidden')
-    const stack = container.querySelector('.hidden.lg\\:block')
+    expect(phoneViewer(container).className).not.toMatch(/lg:hidden|hidden lg:/)
+    const stack = container.querySelector('details.hidden.lg\\:block')
     expect(stack, 'the desktop editing stack did not render').toBeTruthy()
+    expect((stack as HTMLDetailsElement).open).toBe(false)
     // The Regenerate controls are editing surfaces and belong only to the desktop stack.
     expect(within(phoneViewer(container)).queryByRole('button', { name: /regenerate/i })).toBeNull()
   })

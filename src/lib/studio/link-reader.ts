@@ -21,11 +21,14 @@ import { recordApifyCost, type CostSink } from '@/lib/clip-reel/fetch-instagram-
 import { fetchXPost } from '@/lib/ai/x-post'
 import { looksLikeLogoUrl, parseOgImage } from '@/lib/content/source-image'
 import { apifyClient, hasApifyToken, runActorBounded } from '@/lib/ingest/apify'
+import { readPageThroughProxy } from '@/lib/ingest/proxied-page-read'
 import { isResolvableSocialPost, resolveSocialPostMedia } from '@/lib/ingest/social-post-media'
 import { fetchYouTubeVideoInfo, youTubeVideoId } from '@/lib/ingest/youtube-metadata'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { linkSite } from './links'
 import { saveUploadedReference } from './storage'
+
+export { proxyCountryFor } from '@/lib/ingest/proxied-page-read'
 
 type Service = SupabaseClient<Database>
 type AssetRow = Database['public']['Tables']['studio_assets']['Row']
@@ -51,9 +54,6 @@ const MAX_PAGE_BYTES = 2_000_000
 const AMAZON_ACTOR = 'junglee/amazon-crawler'
 /** About $0.005 a product; the cap covers the actor's start fee and one result with room. */
 const AMAZON_MAX_CHARGE_USD = 0.05
-/** Fetches one page through Apify Proxy; limited permissions, priced per page (about $0.004 measured). */
-const BLOCKED_PAGE_ACTOR = 'apify/rag-web-browser'
-const BLOCKED_PAGE_MAX_CHARGE_USD = 0.05
 /**
  * Answers that mean "not for you", not "not here": worth one read from a shopper's connection.
  * Not 401: a login wall refuses a shopper too.
@@ -206,39 +206,6 @@ function imageSource(attr: (name: string) => string | undefined): string | null 
   return src && !/\.svg(\?|$)/i.test(src) ? src : null
 }
 
-/** Languages a `/xx-yy/` locale path names, so the other half is the country. */
-const LOCALE_LANGUAGES = new Set(['en', 'ar', 'fr', 'de', 'es', 'it', 'pt', 'nl', 'ru', 'zh', 'ja', 'ko', 'tr', 'pl', 'sv', 'da', 'fi', 'nb', 'cs', 'el', 'he', 'hi', 'ur', 'fa', 'ro', 'hu', 'th', 'vi'])
-/** Country domains sold as vanity names (bit.ly, notion.so): they say nothing about the shop's country. */
-const VANITY_TLDS = new Set(['io', 'co', 'ai', 'me', 'tv', 'gg', 'to', 'fm', 'gl', 'sh', 'cc', 'ly', 'so', 'ws', 'la', 'im', 'ac', 'gd', 'nu', 'tk'])
-/** Regions that are not countries: the proxy has no IPs "in" them. */
-const NOT_COUNTRIES = new Set(['EU', 'EZ', 'UN', 'ZZ', 'QO'])
-const REGION_NAMES = new Intl.DisplayNames(['en'], { type: 'region', fallback: 'none' })
-
-function countryCode(code: string): string | null {
-  const upper = code.toLowerCase() === 'uk' ? 'GB' : code.toUpperCase()
-  return /^[A-Z]{2}$/.test(upper) && !NOT_COUNTRIES.has(upper) && REGION_NAMES.of(upper) ? upper : null
-}
-
-/**
- * Country for a proxied read, from the page's address: a locale path (`/en-ae/`, or Apple's
- * country-first `/ae-ar/`) or a country domain like `.ae`. Null lets the proxy pick any country.
- */
-export function proxyCountryFor(url: string): string | null {
-  try {
-    const u = new URL(url)
-    const locale = u.pathname.match(/^\/([a-z]{2})[-_]([a-z]{2})(?:\/|$)/i)
-    if (locale) {
-      const [first, second] = [locale[1].toLowerCase(), locale[2].toLowerCase()]
-      const country = countryCode(LOCALE_LANGUAGES.has(first) || !LOCALE_LANGUAGES.has(second) ? second : first)
-      if (country) return country
-    }
-    const tld = u.hostname.split('.').pop()?.toLowerCase() ?? ''
-    return VANITY_TLDS.has(tld) ? null : countryCode(tld)
-  } catch {
-    return null
-  }
-}
-
 /**
  * A page that refuses a server (a firewall, a country block, a robot check) read once more through
  * Apify's RAG Web Browser on a residential connection in the page's own country. `pageUrl` is where
@@ -246,43 +213,17 @@ export function proxyCountryFor(url: string): string | null {
  * gets no further.
  */
 async function readThroughProxy(pageUrl: string, url: string, site: string, refused: LinkRead, sink: CostSink | undefined): Promise<LinkRead> {
-  if (!hasApifyToken()) return refused
-  const country = proxyCountryFor(pageUrl)
-  let item: { html?: unknown; crawl?: { httpStatusCode?: unknown }; metadata?: { redirectedUrl?: unknown } }
-  try {
-    const run = await runActorBounded(
-      BLOCKED_PAGE_ACTOR,
-      {
-        query: pageUrl,
-        outputFormats: ['html'],
-        // Keep scripts and meta: the product data lives there.
-        removeElementsCssSelector: '',
-        htmlTransformer: 'none',
-        requestTimeoutSecs: 40,
-        maxRequestRetries: 1,
-        proxyConfiguration: { useApifyProxy: true, apifyProxyGroups: ['RESIDENTIAL'], ...(country ? { apifyProxyCountry: country } : {}) },
-      },
-      { timeoutSecs: 90, waitMs: 85_000, maxChargeUsd: BLOCKED_PAGE_MAX_CHARGE_USD },
-    )
-    // Recorded whatever the outcome: Apify bills a run that found nothing all the same.
-    await recordApifyCost(sink, run, 'studio_link_page_read')
-    if (run.status !== 'SUCCEEDED' || !run.datasetId) {
-      console.error('[studio] proxied page read did not finish', { runId: run.runId, status: run.status, indeterminate: run.indeterminate ?? false })
-      // A run that may still settle is not a refusal; saying so would invite a second paid read.
-      return run.indeterminate ? failure('unfinished', site) : refused
-    }
-    const { items } = await apifyClient().dataset(run.datasetId).listItems({ limit: 1 })
-    item = (items[0] ?? {}) as typeof item
-  } catch (err) {
-    // The run may have started (and been charged) before this: stop, never "try again".
-    console.error('[studio] proxied page read failed', { url: pageUrl, error: err instanceof Error ? err.message : String(err) })
-    return failure('unfinished', site)
+  const read = await readPageThroughProxy(pageUrl, { sink, operation: 'studio_link_page_read', timeoutSecs: 90, waitMs: 85_000 })
+  switch (read.kind) {
+    case 'page':
+      return parsePage(read.html.slice(0, MAX_PAGE_BYTES), read.finalUrl, url, site)
+    case 'not_found':
+      return failure('not_found', site)
+    case 'unfinished':
+      return failure('unfinished', site)
+    default:
+      return refused
   }
-  const status = item.crawl?.httpStatusCode
-  if (status === 404 || status === 410) return failure('not_found', site)
-  if (typeof item.html !== 'string' || !item.html || status !== 200) return refused
-  const finalUrl = typeof item.metadata?.redirectedUrl === 'string' ? item.metadata.redirectedUrl : pageUrl
-  return parsePage(item.html.slice(0, MAX_PAGE_BYTES), finalUrl, url, site)
 }
 
 /** A product photo that is really "no photo": a shop's grey placeholder, default picture or lazy-load spinner. */

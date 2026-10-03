@@ -21,6 +21,13 @@ export const TRANSIENT_ATTACHMENT_BUCKET = 'agent-chat-attachments'
 export const TRANSIENT_VIDEO_BUCKET = 'agent-chat-video'
 
 /**
+ * ENG-978 — transient chat-upload bucket for DOCUMENTS (a PDF or Word report). Same key shape. Each
+ * upload is two objects: the operator's file, and `{file}.json` — the text we extracted from it once,
+ * at upload, so nothing downstream ever parses a document again.
+ */
+export const TRANSIENT_DOCUMENT_BUCKET = 'agent-chat-documents'
+
+/**
  * The bucket a reference names, or null. Accepts the normalized `{bucket}/{path}` form and a full
  * Supabase Storage URL (public, signed, or authenticated). Pure string work — no host check, no
  * workspace check: this answers "which kind of thing is this", never "may you have it". Those
@@ -47,4 +54,9 @@ export function bucketOfReference(input: string): string | null {
 /** True when a reference names the transient video bucket. */
 export function isVideoAttachmentPath(input: string): boolean {
   return bucketOfReference(input) === TRANSIENT_VIDEO_BUCKET
+}
+
+/** ENG-978 — true when a reference names the transient document bucket. */
+export function isDocumentAttachmentPath(input: string): boolean {
+  return bucketOfReference(input) === TRANSIENT_DOCUMENT_BUCKET
 }

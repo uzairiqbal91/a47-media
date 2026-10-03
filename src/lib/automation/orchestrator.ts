@@ -6,8 +6,10 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { brandKitClaimsBlock, labelledKitClaims, loadBrandClaimContext } from '@/lib/brand/brand-kit-claims'
 import { createHash } from 'node:crypto'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
+import type { LengthChoice } from '@/lib/content/article-length'
 import { NO_LENS_SENTINEL, type ResearchPosture } from '@/lib/lens/writer-constraints'
 import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
@@ -198,6 +200,8 @@ export interface RouteByFormatResult {
    * chat layer is told. Absent when no confirmed band existed to override.
    */
   lengthOverride?: { requested: number; confirmedMin: number | null; confirmedMax: number | null }
+  /** ENG-992 — the operator's short / standard / in-depth choice, off the receipt. */
+  lengthChoice?: LengthChoice
 }
 
 export const CONTENT_PIPELINE_OPERATIONS = [
@@ -259,6 +263,8 @@ export interface GenerateContentOperationOutput {
   isAudio: boolean
   /** ENG-548 — a client-confirmed length that this run's requested length replaced. See `RouteByFormatResult`. */
   lengthOverride?: { requested: number; confirmedMin: number | null; confirmedMax: number | null }
+  /** ENG-992 — see `RouteByFormatResult`. */
+  lengthChoice?: LengthChoice
   contentData: Record<string, unknown>
   /**
    * §15 (R15) — what the compliance check decided, threaded up so the effect handler can announce
@@ -397,6 +403,7 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
         isAudio: contentResult.isAudio,
         contentData: contentResult.data,
         ...(contentResult.lengthOverride ? { lengthOverride: contentResult.lengthOverride } : {}),
+        ...(contentResult.lengthChoice ? { lengthChoice: contentResult.lengthChoice } : {}),
         ...(contentResult.guideline ? { guideline: contentResult.guideline } : {}),
       }
     },
@@ -721,6 +728,13 @@ export async function prepareRun(
   // `lessons_unavailable` on the run below, never passed off as "no lessons".
   const lessons = clientWorkspaceId ? await deliverWorkspaceLessons(client, clientWorkspaceId) : null
   if (lessons?.block) brandContextParts.push(lessons.block)
+  // ENG-980 PR 3 — what the brand may say about itself (Brand Kit), on every path: a scheduled run uses
+  // only these claims about the brand. Empty, and nothing added, when there are none or the read fails.
+  // Only the claims that may be labelled are offered: a competitor, health, money or legal claim, and every
+  // claim of a regulated client, stays checked and is never handed to the writer as approved.
+  const kitContext = clientWorkspaceId ? await loadBrandClaimContext(client, clientWorkspaceId) : null
+  const kitClaimsBlock = brandKitClaimsBlock(kitContext ? labelledKitClaims(kitContext.kitClaims, { brandNames: kitContext.names, regulated: kitContext.regulated }) : [])
+  if (kitClaimsBlock) brandContextParts.push(kitClaimsBlock)
   const brandContext = brandContextParts.join('\n\n')
 
   const runInsert: Record<string, unknown> = {
@@ -900,5 +914,6 @@ export async function runContentPipelineOperations(input: {
     storyboardData: storyboard.storyboardData,
     gatedForApproval: compliance.gatedForApproval,
     ...(content.lengthOverride ? { lengthOverride: content.lengthOverride } : {}),
+    ...(content.lengthChoice ? { lengthChoice: content.lengthChoice } : {}),
   }
 }

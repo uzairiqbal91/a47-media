@@ -4,12 +4,12 @@
  * slides. This module is the pure half: which slides they are, and what the chat is told about them.
  * No renderer or Node-only import — the tool registry may read `NO_PHOTO_SLIDE_CHOICES`.
  *
- * The choices offered are the ones the code can carry out (`resolve_no_photo_slides`). Sending the
- * operator's own photos for those slides, and searching again for them, are not built yet (follow-up
- * issues): the chat is told so, and never offers them.
+ * Four choices are offered: paint artwork or keep text-only (`resolve_no_photo_slides`), and — ENG-921 —
+ * the operator's own photo for a slide or a search again for real photos (`change_carousel_slides`
+ * redo, with `photo` or `search_again`).
  */
 import { RENDER_CAROUSEL_LEASE_SECONDS } from '@/lib/agent/effects/render-carousel-lease'
-import { NO_REAL_PHOTO_TEXT_ONLY_CODE, slideListLabel } from '@/lib/content/carousel-qa-snapshot'
+import { NO_REAL_PHOTO_TEXT_ONLY_CODE, noIllustrationsFromLessons, slideListLabel } from '@/lib/content/carousel-qa-snapshot'
 
 export const NO_PHOTO_SLIDE_CHOICES = ['artwork', 'text_only'] as const
 export type NoPhotoSlideChoice = (typeof NO_PHOTO_SLIDE_CHOICES)[number]
@@ -165,7 +165,13 @@ export function carouselCopyFingerprint(carouselCopy: unknown): string {
  * it may offer. It must ask; it never picks one for the operator. Slides an earlier answer is still
  * being carried out (or checked) for are named separately: the operator is told, never asked again.
  */
-export function noPhotoSlidesAsk(positions: readonly number[], inFlight?: Pick<NoPhotoClaim, 'slides' | 'state' | 'claimed_at'>, now: number = Date.now()): string | undefined {
+export function noPhotoSlidesAsk(
+  positions: readonly number[],
+  inFlight?: Pick<NoPhotoClaim, 'slides' | 'state' | 'claimed_at'>,
+  now: number = Date.now(),
+  /** ENG-981 — "no illustrations" came from this client's photo-only lessons, not the operator. */
+  byLessons = false,
+): string | undefined {
   const list = slideListLabel(positions)
   const busy = inFlight ? slideListLabel(inFlight.slides) : undefined
   if (!list && !busy) return undefined
@@ -178,15 +184,19 @@ export function noPhotoSlidesAsk(positions: readonly number[], inFlight?: Pick<N
   const them = list.count === 1 ? 'it' : 'them'
   const those = list.count === 1 ? 'that slide' : 'those slides'
   return checking
-    + `The piece is made. No usable real photo passed the checks for ${list.label}, so ${list.count === 1 ? 'it is' : 'they are'} text-only (the operator asked for no illustrations). `
-    + `In your reply, name ${list.count === 1 ? 'that slide' : 'those slides'} and OFFER two choices for ${those} only: `
+    + `The piece is made. No usable real photo passed the checks for ${list.label}, so ${list.count === 1 ? 'it is' : 'they are'} text-only (${byLessons ? "this client's lessons from earlier rejections ask for real photos only, so no illustrations; the operator did not ask this time, so say the rule came from those lessons" : 'the operator asked for no illustrations'}). `
+    + `In your reply, name ${list.count === 1 ? 'that slide' : 'those slides'} and OFFER four choices for ${those} only: `
     + `(1) paint artwork for ${them} in the style set's own look (this overrides "no illustrations" for ${those} only; the artwork never looks like a photo), `
-    + `or (2) keep ${them} text-only. `
+    + `(2) keep ${them} text-only, `
+    + `(3) send their own photo for a slide, or `
+    + `(4) search again for a real photo (a wider search; they may say what it should show). `
+    + `(noPhotoSlides.choices lists only the two answers resolve_no_photo_slides takes: offer all four.) `
     + `Make this offer even when the operator said not to ask questions or to just go ahead: that asked you not to delay making the piece, and the piece is already made. `
     + `It is an offer of what can be done next, not a clarifying question: put it in your reply (not ask_operator), and never choose for them. `
-    + `When they answer, call resolve_no_photo_slides with this piece's content_output_id, the slide numbers and their choice, and pass noPhotoSlides.variantId as variant_id when you have it (only if it is no longer in front of you, leave variant_id out: the piece's selected render is then used); the rest of the deck is not touched. `
+    + `When they answer (1) or (2), call resolve_no_photo_slides with this piece's content_output_id, the slide numbers and their choice, and pass noPhotoSlides.variantId as variant_id when you have it (only if it is no longer in front of you, leave variant_id out: the piece's selected render is then used). `
+    + `When they answer (3), call change_carousel_slides with action "redo", that one slide, and own_photo_path (the attachment-manifest path of the photo they sent). When they answer (4), call change_carousel_slides with action "redo", those slides, search_again true, and photo_subject when they said what it should show. `
+    + `Either way the rest of the deck is not touched. `
     + (busy ? `Only once the earlier change has finished can a new answer be taken; if a call is refused for that, wait and try again. ` : '')
-    + `Using their own photos for ${those}, or searching again for real photos, is not available yet: if they ask, say so plainly and offer the two choices above.`
 }
 
 /**
@@ -206,7 +216,7 @@ export function noPhotoSlidesResultFields(params: {
   const inFlight = activeNoPhotoClaim(params.renderMetadata, params.now)
   const busy = new Set(inFlight?.slides ?? [])
   const slides = noPhotoTextOnlyPositions(params.renderMetadata).filter((slide) => !decided.has(slide) && !busy.has(slide))
-  const ask = noPhotoSlidesAsk(slides, inFlight, params.now)
+  const ask = noPhotoSlidesAsk(slides, inFlight, params.now, noIllustrationsFromLessons(params.renderMetadata))
   if (!ask) return {}
   return { noPhotoSlides: { variantId: params.variantId, slides, choices: [...NO_PHOTO_SLIDE_CHOICES], ask } }
 }

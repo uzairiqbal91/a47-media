@@ -31,7 +31,8 @@
 
 import { IN_REGION, isAudienceRegion, type AudienceRegion } from '@/lib/editorial/brand-audience'
 import { morningRegionProfile } from '@/lib/editorial/morning-region'
-import { failureDetail } from '@/lib/editorial/types'
+import { heldReasonCopy } from '@/lib/editorial/held-reason-copy'
+import { failureDetail, HELD_REASONS, resolveDeadlineSilenceAction } from '@/lib/editorial/types'
 // ENG-556 — the read's OWN constants, not a spelled-out copy. `morning-pack.ts` is the deliberately
 // Node-free half of the pack (its docblock: "NO Node imports and no Supabase client"), so a client
 // component can import it; `morning-pack-loader.ts` is the half that never may.
@@ -267,9 +268,18 @@ export function clockAt(iso: string | null | undefined, timezone: string): strin
 
 export interface StatusLineInput {
   plan: DailyPlanRow | null
-  routine: Pick<EditorialRoutineRow, 'status' | 'deadline_time' | 'timezone' | 'pause_reason'>
+  routine: Pick<
+    EditorialRoutineRow,
+    'status' | 'deadline_time' | 'timezone' | 'pause_reason' | 'deadline_silence_action'
+  >
   /** What silence at the deadline would do — from `decideConfirmation`, not a second count. */
   preview: { willPublish: number; willHold: number } | null
+  /**
+   * ENG-1007 — how many of the day's stories the deadline HELD because nobody approved them
+   * (`held_reason = 'no_approval'`). Read off the items, not the routine's current setting: the
+   * setting can change after the day locked, and a past card must keep saying what happened.
+   */
+  heldForNoApproval: number
   /** Who confirmed it, resolved to a display name by the API. */
   confirmedByName: string | null
   /** True when this is a past card being read rather than today's live one. */
@@ -286,7 +296,7 @@ export interface StatusLineInput {
  *   failed        the run BROKE. Not the same as a thin day, and saying "nothing worth posting"
  *                 for it would be a claim about the world that nobody established.
  *   proposed      answerable, with the deadline and what silence would do
- *   confirmed…    locked, and by WHOM — a human name, or "nobody answered"
+ *   confirmed…    approved, by WHOM and when — a human name, or "automatically" at the deadline
  *
  * The silence sentence names the number that will publish rather than the number proposed, because
  * the cap and the risk hold can make those different and the client is being asked to accept the
@@ -349,6 +359,10 @@ export function statusLine(input: StatusLineInput): string {
       const deadline = shortTime(routine.deadline_time) ?? shortTime(plan.deadline_at?.slice(11, 16))
       const when = deadline ? `by ${deadline}` : 'by the deadline'
       if (!preview) return `Approve ${when}.`
+      // ENG-1007 — "don't post it": silence approves nothing, so there is no "goes out" to promise.
+      if (resolveDeadlineSilenceAction(routine.deadline_silence_action) === 'hold') {
+        return `Approve ${when} — nothing posts without your approval.`
+      }
       const going = `${preview.willPublish} ${preview.willPublish === 1 ? 'piece goes' : 'pieces go'} out`
       if (preview.willHold > 0) {
         return `Do nothing ${when} and ${going}; ${preview.willHold} ${
@@ -360,58 +374,103 @@ export function statusLine(input: StatusLineInput): string {
     case 'confirmed':
     case 'executing':
     case 'completed': {
-      const at = clockAt(plan.confirmed_at, plan.timezone)
-      if (plan.confirmation_kind === 'silence') {
-        return at
-          ? `Went out as proposed at ${at} — nobody answered.`
-          : 'Went out as proposed — nobody answered.'
+      // ENG-1006 — this used to say "Went out as proposed at 11:00" for a silence lock. Nothing
+      // goes out at the deadline: the day is APPROVED then, and each piece posts at its own slot.
+      // A client who tapped Approve after that moment needs to read that the day was approved
+      // without them, and when.
+      // ENG-1007 — a routine set to "don't post it" approved nothing at the deadline. The day is
+      // locked all the same, so it says HELD, and why, at the plan's own deadline.
+      if (plan.confirmation_kind === 'silence' && input.heldForNoApproval > 0) {
+        const at = clockAt(plan.deadline_at, plan.timezone)
+        return `Held — nobody approved ${at ? `by ${at}` : 'by the deadline'}, and this routine is set not to post without approval.`
       }
-      const who = confirmedByName?.trim() || 'someone on the team'
-      return at ? `Confirmed by ${who} at ${at}.` : `Confirmed by ${who}.`
+      const how = approvedHow(plan, confirmedByName)
+      // "Nobody confirmed", not "nobody answered": a client may have kept or dropped single stories
+      // and still not pressed Confirm, and telling them nobody answered would be false.
+      return plan.confirmation_kind === 'silence' ? `${how} — nobody confirmed it by the deadline.` : `${how}.`
     }
     default:
       return 'This day is not in a state the card knows how to describe.'
   }
 }
 
+/**
+ * ENG-1007 — the day's stories the deadline held because nobody approved them. Zero when the
+ * deadline ALSO approved something automatically (a confirmation that crashed under "post it" and
+ * was finished after the setting changed): the header must not say "Held" over a piece going out.
+ */
+export function countHeldForNoApproval(
+  items: readonly Pick<DailyPlanItemRow, 'held_reason' | 'auto_approved'>[],
+): number {
+  if (items.some((item) => item.auto_approved)) return 0
+  return items.filter((item) => item.held_reason === HELD_REASONS.noApproval).length
+}
+
+/**
+ * "Approved automatically at 11:00" / "Approved by Amna at 09:12" — the day's approval, in the
+ * plan's own zone like every other clock on the card. One phrase for the header and for each story.
+ */
+function approvedHow(
+  plan: Pick<DailyPlanRow, 'confirmation_kind' | 'confirmed_at' | 'timezone'>,
+  confirmedByName: string | null,
+): string {
+  const at = clockAt(plan.confirmed_at, plan.timezone)
+  const when = at ? ` at ${at}` : ''
+  if (plan.confirmation_kind === 'silence') return `Approved automatically${when}`
+  return `Approved by ${confirmedByName?.trim() || 'someone on the team'}${when}`
+}
+
+/**
+ * Holds whose own sentence says the piece still waits for a person's approval — so the card must
+ * not also call it approved. The deadline held it (flagged, over the cap), or our checks refused
+ * to approve it on the client's behalf. Every other hold stops a piece that WAS approved (a slide
+ * to look at, no Instagram). ENG-1007's "nobody approved, so nothing posts" is one of them.
+ */
+const HOLDS_AWAITING_APPROVAL: ReadonlySet<string> = new Set<string>([
+  HELD_REASONS.noApproval,
+  HELD_REASONS.riskFlaggedOnSilence,
+  HELD_REASONS.silenceCap,
+  HELD_REASONS.checksNeedReview,
+  HELD_REASONS.ownCopyClaimsNeedReview,
+  HELD_REASONS.complianceApprovalRequired,
+])
+
+/**
+ * ENG-1006 — how ONE story was approved, on its own card, where the Keep / Swap / Drop buttons
+ * were. Asad tapped those after the day had locked and read the card as broken; the answer was
+ * only in the header. `null` for a story that was not approved: dropped, swapped out, stopped, or
+ * held in place of approval (its held sentence says why).
+ */
+export function pickApprovalLine(
+  item: Pick<DailyPlanItemRow, 'kind' | 'decision' | 'execution_status' | 'held_reason' | 'auto_approved'>,
+  plan: Pick<DailyPlanRow, 'status' | 'confirmation_kind' | 'confirmed_at' | 'timezone'> | null,
+  confirmedByName: string | null,
+): string | null {
+  if (!plan?.confirmation_kind) return null
+  if (plan.status !== 'confirmed' && plan.status !== 'executing' && plan.status !== 'completed') return null
+  if (item.kind !== 'pick' || item.decision === 'drop' || item.decision === 'swap') return null
+  if (item.execution_status === 'pending' || item.execution_status === 'cancelled') return null
+  if (item.execution_status === 'held' && HOLDS_AWAITING_APPROVAL.has(item.held_reason ?? '')) return null
+  // Kept by a person, then the day locked at the deadline: both happened, and saying only
+  // "automatically" would tell the person who kept it that nobody did.
+  if (plan.confirmation_kind === 'silence' && !item.auto_approved) {
+    const at = clockAt(plan.confirmed_at, plan.timezone)
+    return at ? `Kept, then approved automatically at ${at}.` : 'Kept, then approved automatically.'
+  }
+  return `${approvedHow(plan, confirmedByName)}.`
+}
+
 // ─── Per-piece execution state, after confirmation ───────────────────────────────────────────────
 
 /**
- * The reasons written into `held_reason`, said the way a client would say them.
- *
- * ⚠ Keyed on `HELD_REASONS` in `src/lib/editorial/types.ts`, which is the single list. Two writers
- * fill this column — `confirmPlan` (the first two) and the ENG-534 sweeps (the rest) — and a code
- * with no line here still renders, as `Held: <code>`, which is legible and is not the product. Add
- * a code there and a sentence here in the same change.
+ * The reason written into `held_reason`, said the way a client would say it. ENG-1005 — the words
+ * live in `HELD_REASON_COPY`, the one map the card, the bell and the weekly report all read. A
+ * stored code this build does not know (an old row, or a newer deploy's code) renders as
+ * `Held: <code>`.
  */
-export const HELD_REASON_SENTENCES: Record<string, string> = {
-  risk_flagged_on_silence:
-    'Held because nobody answered and we flagged this one — it needs a person to say yes.',
-  silence_cap:
-    'Held because it was over the number we may publish without anyone answering.',
-  video_brief_for_human:
-    'This one needs a produced video, which is a person’s job. The brief is below.',
-  no_connection:
-    'Made, but not posted: Instagram is not connected for this client yet.',
-  compliance_approval_required:
-    'Made, but not posted: a regulated client’s piece needs an independent approver to sign it off first.',
-  publishing_disabled:
-    'Made, but not posted: publishing is switched off for this newsroom.',
-  connection_ambiguous:
-    'Made, but not posted: more than one Instagram account is connected, and we will not guess which one you meant.',
-  template_fallback_needs_review:
-    'Made, but held for you: the image tool would not draw one slide, so we used your template for it. Have a look before it goes out.',
-  pictures_pending:
-    'Made, but not posted: its pictures were still being made when its time came. Publish it once they are in.',
-  own_copy_claims_need_review:
-    'Made from your own copy, but held for you: some of its claims could not be backed by a source. Check the flagged slides and approve it.',
-  checks_need_review:
-    'Made, but held for you: our checks flagged it, so it was not approved automatically. Have a look before it goes out.',
-}
-
 export function heldSentence(reason: string | null | undefined): string {
   if (!reason) return 'Held — it needs a person to say yes.'
-  return HELD_REASON_SENTENCES[reason] ?? `Held: ${reason}`
+  return heldReasonCopy(reason)?.card ?? `Held: ${reason}`
 }
 
 /**
@@ -605,6 +664,8 @@ export interface FeedReadLine {
   status: string | null
   /** True when that feed's last fetch failed: "nothing new" would be a false answer for it. */
   unreadable: boolean
+  /** ENG-999 — of `articles`, how many could not be opened (paywall / reader block), so were not picked. */
+  unopenable: number
 }
 
 export interface UnsearchedLine {
@@ -738,6 +799,18 @@ function safeHref(value: unknown): string {
   }
 }
 
+/**
+ * ENG-999 — the count beside a feed that DID give us stories. A paywalled paper's stories were read
+ * and then left out of the pick list, and "12 stories" alone would leave the client wondering why
+ * none of the FT's twelve was ever proposed.
+ */
+export function feedStoriesLabel(feed: Pick<FeedReadLine, 'articles' | 'unopenable'>): string {
+  const stories = `${feed.articles} ${feed.articles === 1 ? 'story' : 'stories'}`
+  if (feed.unopenable <= 0) return stories
+  if (feed.unopenable >= feed.articles) return `${stories}, none we can open`
+  return `${stories} (${feed.unopenable} we can't open)`
+}
+
 /** Every enabled feed and what it contributed, newest-first by volume. */
 export function readFeedsRead(context: unknown): FeedReadLine[] {
   return asArray(asRecord(context).feeds_read)
@@ -754,6 +827,10 @@ export function readFeedsRead(context: unknown): FeedReadLine[] {
         // FAILED was displayed as "nothing new", so the client read a broken feed as a quiet paper
         // — the one conflation the extra query in `morning-pack-loader` exists to prevent.
         unreadable: (status ?? '').startsWith('failed'),
+        unopenable:
+          typeof entry.unreadableArticles === 'number' && entry.unreadableArticles > 0
+            ? Math.min(entry.unreadableArticles, typeof entry.articles === 'number' ? entry.articles : 0)
+            : 0,
       }
     })
     .filter((entry) => entry.name.length > 0)
@@ -897,10 +974,16 @@ export function readCandidateLine(context: unknown): string | null {
 
   const stories = `${count} ${count === 1 ? 'story' : 'stories'}`
   const window = `the last ${CANDIDATE_WINDOW_HOURS} hours`
-  return ctx.candidates_capped === true
+  const line = ctx.candidates_capped === true
     ? `${stories} from ${window} reached the editor. That read stops at ${MAX_CANDIDATES} stories, `
       + 'so there may have been older ones — and a busy publication can crowd out a quieter one.'
     : `${stories} from ${window} reached the editor.`
+  // ENG-999 — the stories the run read and could not use, said beside the ones it could.
+  const leftOut = typeof ctx.unreadable_left_out === 'number' ? ctx.unreadable_left_out : 0
+  if (leftOut <= 0) return line
+  return `${line} ${leftOut}${count > 0 ? ' more' : ''} ${leftOut === 1 ? 'was' : 'were'} left out because ${leftOut === 1 ? 'its article sits' : 'their articles sit'} `
+    + 'behind a paywall or a block on automated readers, so we cannot make a piece from '
+    + `${leftOut === 1 ? 'it' : 'them'}.`
 }
 
 

@@ -3,6 +3,7 @@ import sharp from 'sharp'
 
 import {
   assignWithPhotoDesk,
+  candidatesOfTakenPhotos,
   checkPhotoForSlide,
   dHashDistance,
   duplicatePhotoGroups,
@@ -12,6 +13,7 @@ import {
   PHOTO_DESK_MIN_SHARPNESS,
   photoDHash,
   photoFitsWindow,
+  photoUrlKey,
   rightPersonCheck,
   type CandidatePhotoMeasurement,
 } from '@/lib/content/carousel-photo-desk'
@@ -381,5 +383,76 @@ describe('ENG-891 — the desk\'s checks and assignment', () => {
       considered: 1,
       rejected: [{ candidate_id: 'blurry', source_url: 'https://news.example/blurry', failed: ['sharpness'] }],
     })
+  })
+})
+
+describe('ENG-983 — the same photo is used once in a deck', () => {
+  it('files one picture at two sizes under one address; an image proxy under the picture it carries', () => {
+    expect(photoUrlKey('https://www.thenationalnews.com/resizer/v2/TLPE.jpg?auth=abc&width=1200&height=630'))
+      .toBe(photoUrlKey('https://thenationalnews.com/resizer/v2/TLPE.jpg?width=800'))
+    expect(photoUrlKey('https://cdn.example/a.jpg')).not.toBe(photoUrlKey('https://cdn.example/b.jpg'))
+    expect(photoUrlKey('https://site.example/_next/image?url=https%3A%2F%2Fcdn.example%2Fa.jpg&w=1080'))
+      .toBe(photoUrlKey('https://cdn.example/a.jpg'))
+    // Two different pictures through one proxy are two photos.
+    expect(photoUrlKey('https://site.example/_next/image?url=https%3A%2F%2Fcdn.example%2Fa.jpg'))
+      .not.toBe(photoUrlKey('https://site.example/_next/image?url=https%3A%2F%2Fcdn.example%2Fb.jpg'))
+    // A query that NAMES the picture is kept: two different photos, two addresses.
+    expect(photoUrlKey('https://img.example/image.php?id=1')).not.toBe(photoUrlKey('https://img.example/image.php?id=2'))
+    expect(photoUrlKey('https://www.youtube.com/watch?v=A')).not.toBe(photoUrlKey('https://www.youtube.com/watch?v=B'))
+    expect(photoUrlKey('https://encrypted-tbn0.gstatic.com/images?q=tbn:A')).not.toBe(photoUrlKey('https://encrypted-tbn0.gstatic.com/images?q=tbn:B'))
+    // A signed storage link with a fresh token, and the khaleejtimes og:image rendition, are the same picture.
+    expect(photoUrlKey('https://x.supabase.co/storage/v1/object/sign/b/p.jpg?token=one'))
+      .toBe(photoUrlKey('https://x.supabase.co/storage/v1/object/sign/b/p.jpg?token=two'))
+    expect(photoUrlKey('https://imgengine.khaleejtimes.com/k/a-org.jpg?width=1200&height=630&q=60&format=auto&ogImage=true&mode=fill&fill=blur'))
+      .toBe(photoUrlKey('https://imgengine.khaleejtimes.com/k/a-org.jpg'))
+    expect(photoUrlKey('not a url')).toBeUndefined()
+    expect(photoUrlKey(undefined)).toBeUndefined()
+  })
+
+  it('groups by address even when the dHashes disagree (a blurred-fill letterbox), and by page only when a dHash is missing', () => {
+    const far = 'ffffffffffffffff'
+    const near = '0000000000000000'
+    expect(duplicatePhotoGroups([
+      { id: 'cover', dhash: near, imageUrl: 'https://cdn.example/street.jpg?w=1200', sourceUrl: 'https://news.example/a' },
+      // The same picture fetched at another size, letterboxed: its dHash says "different".
+      { id: 'resized', dhash: far, imageUrl: 'https://cdn.example/street.jpg?w=600&fill=blur', sourceUrl: 'https://other.example/b' },
+      // Unmeasured, from the cover's own page: nothing can tell it apart from the cover.
+      { id: 'unmeasured-same-page', imageUrl: 'https://cdn.example/hero-2.jpg', sourceUrl: 'https://news.example/a/' },
+      // Measured, from the same page, a different picture: its dHash decides.
+      { id: 'measured-same-page', dhash: 'f0f0f0f0f0f0f0f0', imageUrl: 'https://cdn.example/inline.jpg', sourceUrl: 'https://news.example/a' },
+      { id: 'elsewhere', imageUrl: 'https://cdn.example/tower.jpg', sourceUrl: 'https://news.example/c' },
+    ])).toEqual(new Map([
+      ['cover', 'cover'],
+      ['resized', 'cover'],
+      ['unmeasured-same-page', 'cover'],
+      ['measured-same-page', 'measured-same-page'],
+      ['elsewhere', 'elsewhere'],
+    ]))
+  })
+
+  it('an unmeasured photo never bridges two measured photos of one page that their dHashes keep apart (review, round 1)', () => {
+    expect(duplicatePhotoGroups([
+      { id: 'unmeasured', imageUrl: 'https://cdn.example/u.jpg', sourceUrl: 'https://news.example/a' },
+      { id: 'measured-a', dhash: '0000000000000000', imageUrl: 'https://cdn.example/a.jpg', sourceUrl: 'https://news.example/a' },
+      { id: 'measured-c', dhash: 'f0f0f0f0f0f0f0f0', imageUrl: 'https://cdn.example/c.jpg', sourceUrl: 'https://news.example/a' },
+    ])).toEqual(new Map([['unmeasured', 'unmeasured'], ['measured-a', 'unmeasured'], ['measured-c', 'measured-c']]))
+    // Unmeasured cited pages that differ only in their query are different stories.
+    expect(duplicatePhotoGroups([
+      { id: 'one', sourceUrl: 'https://spa.gov.sa/viewfullstory.php?newsid=1' },
+      { id: 'two', sourceUrl: 'https://spa.gov.sa/viewfullstory.php?newsid=2' },
+    ])).toEqual(new Map([['one', 'one'], ['two', 'two']]))
+  })
+
+  it('names every candidate that is a photo already on a slide: an operator\'s, its copies, and a repaint\'s kept photo', () => {
+    const candidates = [
+      { id: 'operator-photo-1', imageUrl: 'https://storage.example/mine.jpg' },
+      { id: 'twin-of-operator', imageUrl: 'https://cdn.example/x.jpg' },
+      { id: 'kept-elsewhere', imageUrl: 'https://cdn.example/kept.jpg?width=1200' },
+      { id: 'free', imageUrl: 'https://cdn.example/free.jpg' },
+    ]
+    const groups = new Map([['operator-photo-1', 'operator-photo-1'], ['twin-of-operator', 'operator-photo-1'], ['kept-elsewhere', 'kept-elsewhere'], ['free', 'free']])
+    expect(candidatesOfTakenPhotos({ groups, candidates, taken: ['operator-photo-1'], takenUrls: ['https://cdn.example/kept.jpg', undefined] }))
+      .toEqual(new Set(['operator-photo-1', 'twin-of-operator', 'kept-elsewhere']))
+    expect(candidatesOfTakenPhotos({ groups, candidates })).toEqual(new Set())
   })
 })

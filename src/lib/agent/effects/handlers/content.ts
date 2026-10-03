@@ -23,6 +23,7 @@ import { readWorkspaceResearchPosture } from '@/lib/clients/lens-writer-constrai
 import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 import { researchTopicToArticle } from '@/lib/ai/research-topic'
 import { createOperatorVideoReader } from '@/lib/agent/operator-video-source'
+import { createPastedLinkPageReader } from '@/lib/ingest/proxied-page-read'
 import { threadCacheFor } from '@/lib/ai/x-post'
 import { isSourceClass } from '@/lib/content/sources'
 import { MAX_CITED_SOURCES } from '@/lib/content/source-budget'
@@ -38,6 +39,8 @@ import {
   effectiveResearchPosture,
   operatorWindowLadderCeiling,
   resolveWindowDays,
+  unattendedForeignLinkRefusal,
+  unattendedStrictWindowDays,
   type WidenToken,
 } from '@/lib/ai/recency-window'
 import {
@@ -49,6 +52,7 @@ import {
 import { guardTurnWidenSearch, recordIgnoredWiden, recordResearchThinness } from '@/lib/agent/widen-guard'
 import {
   markTurnUrl,
+  trackedUrlState,
   recordEffectiveWindow,
   researchDeadlineMs,
   latestVerifiedResearchArticleId,
@@ -63,6 +67,7 @@ import {
   saveAgentTurnState,
 } from '@/lib/agent/durable/turn-state-store'
 import { appendTaskEvent } from '@/lib/agent/durable/task-event-store'
+import { PIECE_VERSION_MADE_EVENT } from '@/lib/agent/chat-piece-links'
 import {
   articleIdRescueFailureNote,
   articleIdRescueFields,
@@ -79,7 +84,7 @@ import {
   type OwnCopyPlan,
 } from '@/lib/agent/own-copy-grounding'
 import type { OperatorBriefLoaded } from '@/lib/content/operator-brief'
-import { ownCopyResultFields } from '@/lib/content/own-copy'
+import { brandClaimResultFields, ownCopyResultFields } from '@/lib/content/own-copy'
 import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
 import {
   contentOutputIdFromValue,
@@ -91,10 +96,13 @@ import {
 // gets imported back in on, and ENG-197 already reintroduced an auto-approve chain at this handler
 // once. See the finalize handler.
 import {
+  articleLengthFields,
+  lengthChoiceFromReceipt,
   lengthOverrideFields,
   lengthOverrideFromReceipt,
 } from '@/lib/agent/length-override-notice'
 import { coverPictureFields } from '@/lib/agent/cover-picture-notice'
+import { pieceCaptionSourcesFields } from '@/lib/agent/piece-caption-sources'
 import { articlePicturesRefusal } from '@/lib/content/article-pictures-state'
 import {
   carouselQaHasHardBlocker,
@@ -119,11 +127,14 @@ import {
   DEFAULT_CAROUSEL_RENDER_METHOD,
   carouselRenderMethodForPhotoPolicy,
   resolveCarouselPhotoAsk,
+  resolveLogoEverySlide,
   isContentModality,
   isTextKind,
   presetSpecNameForMediaModality,
   type FormatIntent,
 } from '@/lib/content/format-intent'
+import { isArticleLength } from '@/lib/content/article-length'
+import { finishedArticleWords } from '@/lib/content/article-length-count'
 import { queueCarouselSeedreamImageEdit, resolveEditableCarouselVariant } from '@/lib/ai/seedream-image-edit-jobs'
 import {
   describeSeedreamLayerJobStatus,
@@ -135,7 +146,7 @@ import type {
   SeedreamBoundingBoxSelection,
   SeedreamEditSelection,
 } from '@/lib/content/carousel-seedream-edit'
-import { resolveOperatorSlidePhotos } from '@/lib/agent/operator-slide-photos'
+import { resolveOperatorLogo, resolveOperatorSlidePhotos, withoutOperatorLogo } from '@/lib/agent/operator-slide-photos'
 import { blockingUrls, researchFailureRefusesUrls, urlGateRefusal } from '@/lib/agent/url-drafting-gate'
 import { resolveWorkspaceReferences } from '@/lib/workspace/workspace-references'
 import { readCarouselStyleContractFromCopy } from '@/lib/content/carousel-style-contract'
@@ -158,6 +169,16 @@ import {
   type NoPhotoSlidesOutcome,
   type NoPhotoSlidesTarget,
 } from '@/lib/content/resolve-no-photo-slides'
+import {
+  applyCarouselSlideChange,
+  carouselSlideChangeRequest,
+  carouselSlideChangeResultData,
+  prepareCarouselSlideChange,
+  releaseCarouselSlideChange,
+  type CarouselSlideChangeOutcome,
+  type CarouselSlideChangeRequest,
+  type CarouselSlideChangeTarget,
+} from '@/lib/content/change-carousel-slides'
 import {
   backgroundNotResearchedFields,
   loadReplacedArticle,
@@ -387,6 +408,15 @@ export interface ContentEffectCapabilities {
   applyNoPhotoSlides?: (
     input: { client: SupabaseClient; context: AgentEffectHandlerContext; target: NoPhotoSlidesTarget; deadlineAt?: number },
   ) => Promise<NoPhotoSlidesOutcome>
+  /**
+   * ENG-976 + ENG-453 — add slides to, or redo slides of, a painted carousel: checked (and, for an add,
+   * its copy checked) before anything is painted, then painted and applied. Optional: absent, the
+   * real implementation runs.
+   */
+  prepareSlideChange?: (input: { client: SupabaseClient; request: CarouselSlideChangeRequest }) => Promise<CarouselSlideChangeTarget>
+  applySlideChange?: (
+    input: { client: SupabaseClient; context: AgentEffectHandlerContext; target: CarouselSlideChangeTarget; deadlineAt?: number },
+  ) => Promise<CarouselSlideChangeOutcome>
   editCarouselImage: (
     input: {
       contentOutputId: string
@@ -868,6 +898,11 @@ async function prepareInputFromArgs(
   // legacy executor in `agent-tools.ts`; both build the intent the same way.
   const operatorCopy = modality === 'carousel' ? readOperatorCopy(args.operator_copy) : undefined
   const targetWords = clampIntentInt(args.target_words, INTENT_BOUNDS.maxWords)
+  // ENG-992 — short / standard / in-depth, for an article only: never on a `non_article` (a poem or
+  // a caption has no article length). The SECOND producer of this intent mirrors it.
+  const articleLength = modality === 'text' && args.text_kind !== 'non_article' && isArticleLength(args.article_length)
+    ? args.article_length
+    : undefined
   // QA-022: a count stated only in prose ("5-slide carousel") still wins over the preset default.
   // ENG-609 — the brand end card, from the flag OR the words (see the chat executor).
   const singleCardWords = modality === 'carousel' && descriptionAsksForSingleCard(description)
@@ -907,9 +942,19 @@ async function prepareInputFromArgs(
   // ENG-757 B — photos the operator handed us to PLACE on the slides. Guard-checked against this
   // workspace now (a sibling workspace's path must never reach the run), refused loudly like a
   // rejected reference image, and stored as `{bucket}/{path}` for the renderer to re-check + sign.
-  const operatorPhotos = modality === 'carousel'
-    ? resolveOperatorSlidePhotos(args.slide_photos, context.workspaceId, photoPolicy)
+  // ENG-979 — a logo the operator said is the logo for this piece: shown in place of the brand kit's
+  // mark, never a slide photo and never a style reference (stripped from both lists).
+  const operatorLogo = resolveOperatorLogo(args.logo_image, context.workspaceId, modality)
+  // ENG-979 follow-up — "the logo on every slide": a corner logo where the style has no logo spot.
+  const logoEverySlide = modality === 'carousel'
+    ? resolveLogoEverySlide({ flag: args.logo_every_slide, description, instructions })
     : undefined
+  const operatorPhotos = withoutOperatorLogo(
+    modality === 'carousel'
+      ? resolveOperatorSlidePhotos(args.slide_photos, context.workspaceId, photoPolicy)
+      : undefined,
+    operatorLogo,
+  )
   const carouselRenderMethod = isCarouselRenderedModality(modality)
     ? carouselRenderMethodForPhotoPolicy(photoPolicy, Boolean(operatorPhotos))
     : undefined
@@ -985,6 +1030,7 @@ async function prepareInputFromArgs(
       ...(instructions ? { instructions } : {}),
       ...(textKind ? { textKind } : {}),
       ...(targetWords ? { words: targetWords } : {}),
+      ...(articleLength ? { articleLength } : {}),
       ...(targetSlides ? { slides: targetSlides } : {}),
       ...(modality === 'carousel' && carouselFidelityMode ? { carouselFidelityMode } : {}),
       ...(modality === 'carousel' && carouselStyleMismatchAcknowledged
@@ -995,6 +1041,8 @@ async function prepareInputFromArgs(
       ...(photoPolicy ? { photoPolicy } : {}),
       ...(noIllustrations ? { noIllustrations } : {}),
       ...(operatorPhotos ? { operatorPhotos } : {}),
+      ...(operatorLogo ? { operatorLogo } : {}),
+      ...(logoEverySlide ? { logoEverySlide } : {}),
       ...(operatorCopy ? { operatorCopy } : {}),
       ...(aspectRatio ? { aspectRatio } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
@@ -1026,7 +1074,8 @@ async function prepareInputFromArgs(
         + 'if none is listed, ask them to attach the image again — chat uploads are kept about 24 hours.',
       )
     }
-    adHocReferences = checked.refs.map((reference) => `${reference.bucket}/${reference.path}`)
+    // ENG-979 — the operator's logo is shown on the slides, never used to steer their look.
+    adHocReferences = withoutOperatorLogo(checked.refs.map((reference) => `${reference.bucket}/${reference.path}`), operatorLogo)
   }
 
   // ─── ENG-404 U3 (R3, R28) — the piece's ONE language, resolved server-side ───
@@ -1143,9 +1192,40 @@ function withArticleIdRescueDisclosure(result: unknown, rescue: ArticleIdRescue 
   return { ...record, data: { ...data, ...articleIdRescueFields(rescue) } }
 }
 
+/**
+ * ENG-1002 — a chat change made a new version of a piece: record which turn, so the piece screen can
+ * link back to the chat that made the version on screen and that chat's reply can open the piece.
+ * Keyed by the version, so a replayed effect writes nothing new. Best effort: the version exists
+ * whatever happens here, and a lost record only means one link is missing.
+ */
+async function recordPieceVersion(
+  context: AgentEffectHandlerContext,
+  contentOutputId: string,
+  variantId: string,
+): Promise<void> {
+  const toolCallId = context.command.toolCallId || undefined
+  await appendTaskEvent({
+    taskId: context.task.id,
+    workspaceId: context.workspaceId,
+    eventKey: `${context.task.id}:piece-version:${variantId}`,
+    eventType: PIECE_VERSION_MADE_EVENT,
+    ...(toolCallId ? { toolCallId } : {}),
+    effectId: context.effect.id,
+    metadata: {
+      taskId: context.task.id,
+      toolName: context.command.toolName,
+      ...(toolCallId ? { toolCallId } : {}),
+      contentOutputId,
+      variantId,
+    },
+  }).catch((error) => {
+    console.error('[content effect] piece version event persistence failed:', error)
+  })
+}
+
 export function createContentEffectHandlers(
   capabilities: ContentEffectCapabilities,
-): Partial<Record<'generate_full_pipeline' | 'edit_carousel_image' | 'resolve_no_photo_slides' | 'decompose_carousel_image' | 'research_topic' | 'review_content', AgentEffectHandler>> {
+): Partial<Record<'generate_full_pipeline' | 'edit_carousel_image' | 'resolve_no_photo_slides' | 'change_carousel_slides' | 'decompose_carousel_image' | 'research_topic' | 'review_content', AgentEffectHandler>> {
   return {
     async generate_full_pipeline(context) {
       const client = serviceClientFromContext(context)
@@ -1472,12 +1552,58 @@ export function createContentEffectHandlers(
           ...(resultVariantId ? { resultVariantId } : {}),
         })
         await context.effects.finalize(result)
+        if (resultVariantId) await recordPieceVersion(context, target.contentOutputId, resultVariantId)
         return { state: 'succeeded', result }
       } catch (error) {
         // After the submission began the repaint's outcome is unknown (the ledger settles it
         // `indeterminate`): the slides stay locked and the render's review note says so. Best effort —
         // the claim itself (`submitted`) already holds them and the chat already explains it.
         if (submitted) await move({ client, context, target: submitted, to: 'unresolved' }).catch(() => undefined)
+        await context.effects.markFailed(error)
+        throw error
+      }
+    },
+
+    // ENG-976 + ENG-453 — add slides to, or redo slides of, a painted carousel. The executor has already
+    // re-authorized the human actor and the workspace's tool policy. Every check (and an add's copy
+    // checks, the lesson judge among them) runs BEFORE the submission, so a refusal is definite and
+    // nothing is painted; once the paint has begun, a failure is settled `indeterminate` by the ledger,
+    // never retried blind. A render that ends but cannot be applied leaves the piece as it was.
+    async change_carousel_slides(context) {
+      const client = serviceClientFromContext(context)
+      // Review round 2 — the render this change holds, until the paint takes it over (and lets it go).
+      let held: CarouselSlideChangeTarget | null = null
+      try {
+        const request: CarouselSlideChangeRequest = {
+          // The render's hold is this effect's: stable across its replays.
+          ...carouselSlideChangeRequest(context.command.args, context.workspaceId, context.effect.id),
+          ...(context.operation.deadlineAt === undefined ? {} : { deadlineAt: context.operation.deadlineAt }),
+        }
+        const prepare = capabilities.prepareSlideChange ?? ((input) => prepareCarouselSlideChange(input.client, input.request))
+        const target = await prepare({ client, request })
+        held = target
+        await context.effects.beginSubmission()
+        const apply = capabilities.applySlideChange
+          ?? ((input) => applyCarouselSlideChange(input.client, input.target, {
+            actorUserId: input.context.actorUserId,
+            ...(input.deadlineAt === undefined ? {} : { deadlineAt: input.deadlineAt }),
+          }))
+        const deadlineAt = context.operation.deadlineAt
+        held = null
+        const outcome = await apply({ client, context, target, ...(deadlineAt === undefined ? {} : { deadlineAt }) })
+        const result = { success: true, data: carouselSlideChangeResultData(target, outcome) }
+        await context.effects.markSucceeded({
+          contentOutputId: target.contentOutputId,
+          sourceVariantId: target.sourceVariantId,
+          action: target.action,
+          status: outcome.status,
+          ...(outcome.variantId ? { resultVariantId: outcome.variantId } : {}),
+        })
+        await context.effects.finalize(result)
+        if (outcome.variantId) await recordPieceVersion(context, target.contentOutputId, outcome.variantId)
+        return { state: 'succeeded', result }
+      } catch (error) {
+        if (held) await releaseCarouselSlideChange(client, held)
         await context.effects.markFailed(error)
         throw error
       }
@@ -1658,7 +1784,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         // ENG-859 — `hero_image` rides the main select: it is a long-standing column, not a
         // hand-applied one, so it cannot trip the missing-column trap described above.
         // ENG-893 — `content_class` is long-standing (July), so it rides the main select too.
-        .select('content, carousel_copy, review_status, hero_image, content_class, runs(status, news(title), format_specs(spec_name))')
+        // ENG-1003 — so is `sources` (July, ENG provenance): the stored list the claim check reads.
+        .select('content, carousel_copy, review_status, hero_image, content_class, sources, runs(status, news(title), format_specs(spec_name))')
         .eq('id', input.contentOutputId)
         .eq('is_current', true)
         .single()
@@ -1786,6 +1913,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             // happened: the receipt recorded the override, the operator was told nothing, and the
             // smoke test caught it. This result has TWO producers which must emit the same shape.
             ...lengthOverrideFields(lengthOverrideFromReceipt(storedReceipt)),
+            // ENG-992 — the length the operator chose, from the same stored receipt. Its own key.
+            ...articleLengthFields(lengthChoiceFromReceipt(storedReceipt), finishedArticleWords(outputRecord?.content)),
             // ENG-859 — the article is returned before its pictures exist; say so as a field. The
             // SECOND producer of this shape (the first is `executeGenerateFullPipeline`).
             ...coverPictureFields(outputRecord?.hero_image),
@@ -1801,6 +1930,10 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             }),
             // ENG-893 — made from the operator's own copy; the SECOND producer is the inline executor.
             ...ownCopyResultFields(outputRecord?.content_class, carouselCopy),
+            // ENG-980 — the brand's own claims, labelled for the team; the SECOND producer is the inline executor.
+            ...brandClaimResultFields(carouselCopy),
+            // ENG-1003 — the saved caption and the stored sources; the SECOND producer is the inline executor.
+            ...pieceCaptionSourcesFields({ carouselCopy, sources: outputRecord?.sources }),
           },
         },
       }
@@ -1845,6 +1978,16 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         }),
       })
       if (refusal) throw new Error(refusal)
+      // ENG-991 — a pinned link skips every date rule, so a scheduled run pins only its instruction's
+      // own links (the turn tracks exactly those); one the model remembered or took from the library
+      // would carry old news straight past the window.
+      const unattended = (input.context.task.triggerType ?? 'chat') !== 'chat'
+      const foreignLinks = unattended
+        ? input.sourceUrls.filter((url) => trackedUrlState(turnState.urls, url) === undefined)
+        : []
+      if (foreignLinks.length > 0) {
+        throw new Error(unattendedForeignLinkRefusal(foreignLinks, input.sourceUrls.length - foreignLinks.length))
+      }
       // ENG-890 follow-up (PR #1247 review, round 2 finding 2, round 3 findings 4 and 12) — a background
       // part is honoured only when the operator's own words asked for it; a part GPT-6 Sol filled in
       // unasked is dropped, recorded, and reported in the result. Filler goes first, so a call with no
@@ -1868,10 +2011,18 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       const backgroundTopics = guard.kept
       // PR #1247 review, round 3 finding 14 — the article this turn's research made BEFORE this call.
       const earlierArticleId = turnState.research.articleId ?? null
+      // ENG-991 — the model's "evergreen" would drop a scheduled run's window altogether, so on a
+      // scheduled run only the workspace's approved posture (or an instruction asking for older
+      // coverage) can make it evergreen.
+      const explicitPosture = unattended
+        && input.explicitPosture === 'evergreen'
+        && turnState.recency.olderCoverageAsked !== true
+        ? undefined
+        : input.explicitPosture
       const resolvedPosture = await resolveResearchPosture(
         input.client,
         input.context.workspaceId,
-        input.explicitPosture,
+        explicitPosture,
       )
       // ENG-335 KTD10 — the workspace-approved posture resolution above is UNCHANGED; what changes is
       // that the operator's own time words override its answer for this turn. "The latest X" has to
@@ -1880,10 +2031,20 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       const detection = turnRecencyDetection(turnState.recency)
       const researchPosture = effectiveResearchPosture(detection, resolvedPosture)
       const requestedWindowDays = resolveWindowDays(detection, researchPosture)
+      // ENG-991 — a scheduled run (any trigger but chat, the same "unattended" as the guards above)
+      // never looks past the window it resolved: the ladder's ceiling IS the window and no model widen
+      // lifts it. Chat keeps the ENG-848 ladder, which discloses its climb to a person who reads it.
+      // The inline producer has no trigger type and is never the live path, so it keeps chat's rule.
+      const strictWindowDays = unattendedStrictWindowDays({
+        unattended,
+        requestedDays: requestedWindowDays,
+        olderCoverageAsked: turnState.recency.olderCoverageAsked === true,
+        pinsLinks: input.sourceUrls.length > 0,
+      })
       // ENG-848 — the model only PROPOSES `widen_search`; the server decides from the turn's own
       // record (did the operator ask for older coverage, did an earlier search come back thin). The
       // same guard runs in the inline producer. Every ignored widen is recorded, so it can be counted.
-      const widenGuard = guardTurnWidenSearch(input.widenSearch, turnState.recency)
+      const widenGuard = guardTurnWidenSearch(input.widenSearch, turnState.recency, strictWindowDays !== null)
       await recordIgnoredWiden(widenGuard, {
         taskId: input.context.task.id,
         workspaceId: input.context.workspaceId,
@@ -1916,11 +2077,12 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           discloseLift: widenGuard.discloseLift,
           // ENG-848 — the engine's own ladder stops at a month when the operator's words set the
           // window (and did not ask for older coverage). Automation turns run this same handler.
-          ladderCeilingDays: operatorWindowLadderCeiling({
+          ladderCeilingDays: strictWindowDays ?? operatorWindowLadderCeiling({
             timeWordsPresent: detection.timeWordsPresent,
             requestedDays: requestedWindowDays,
             olderCoverageAsked: turnState.recency.olderCoverageAsked === true,
           }),
+          ...(strictWindowDays !== null ? { strictWindow: true } : {}),
           now,
         },
         // ENG-568 — the DURABLE twin of the inline producer's reader. Both must supply one, or a
@@ -1944,6 +2106,12 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           workspaceId: input.context.workspaceId,
           actorUserId: input.context.actorUserId,
         },
+        // ENG-998 — the durable twin of the inline producer's second reader for a bot-walled page.
+        blockedPageReader: createPastedLinkPageReader({
+          service: input.client,
+          workspaceId: input.context.workspaceId,
+          actorUserId: input.context.actorUserId,
+        }),
       })
       // ENG-848 — a thin result is what lets a LATER call this turn widen. Saved with the turn state
       // on both branches below.

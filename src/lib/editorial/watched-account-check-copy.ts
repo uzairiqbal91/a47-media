@@ -74,6 +74,32 @@ export function watchedAccountCheckMessage(
 }
 
 /**
+ * ENG-1008 — the short label beside a watched account on the settings screen, for its LAST stored
+ * check. `null` for `readable`: that one is the green "Checked" badge, not a line of text.
+ *
+ * Each names what the check saw, never a verdict on the morning: the morning reads every account
+ * ticked "read for ideas" whatever this says, and its own result is on the Today card.
+ */
+export function watchedAccountLastCheckLabel(status: WatchedAccountCheckStatus): string | null {
+  switch (status) {
+    case 'readable':
+      return null
+    case 'not_found':
+      return 'Not found when checked'
+    case 'private':
+      return 'Private when checked'
+    case 'no_posts':
+      return 'No posts when checked'
+    case 'unreadable':
+    case 'indeterminate':
+      return 'Last check did not finish'
+    case 'not_configured':
+    case 'no_handle':
+      return 'Not checked'
+  }
+}
+
+/**
  * Mirrors `WatchedAccountPlatform`, restated so this file stays import-free.
  *
  * Defaulted, because every caller before U4 had only one platform to name and a required parameter

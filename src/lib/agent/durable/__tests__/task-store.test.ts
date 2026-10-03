@@ -270,3 +270,70 @@ describe('workspace timezone stamp (ENG-335 KTD1)', () => {
     })).resolves.toMatchObject({ id: taskId })
   })
 })
+
+describe('markWaitingForSlot (ENG-1001)', () => {
+  function taskFrom(status: string, updatedRows: Array<{ id: string }> = [{ id: taskId }]) {
+    const updates: Array<{ patch: Record<string, unknown>; filters: Array<[string, unknown]> }> = []
+    const from = vi.fn(() => ({
+      select: () => ({ eq: () => ({ single: async () => ({ data: { status }, error: null }) }) }),
+      update: (patch: Record<string, unknown>) => {
+        const entry = { patch, filters: [] as Array<[string, unknown]> }
+        updates.push(entry)
+        const chain = {
+          eq: (column: string, value: unknown) => {
+            entry.filters.push([column, value])
+            return chain
+          },
+          select: async () => ({ data: updatedRows, error: null }),
+        }
+        return chain
+      },
+    }))
+    return Object.assign(from, { updates })
+  }
+
+  it.each(['dispatching', 'running'])('parks a %s task through the locked begin_agent_wait RPC', async (status) => {
+    const rpc = vi.fn().mockResolvedValue({ data: 1, error: null })
+    const from = taskFrom(status)
+    const store = createTaskStore(clientWithRpc(rpc, from as never))
+
+    await expect(store.markWaitingForSlot(taskId)).resolves.toBe(true)
+    expect(rpc).toHaveBeenCalledWith('begin_agent_wait', {
+      p_task_id: taskId,
+      p_expected_status: status,
+      p_status_reason: 'external_job',
+      p_current_stage: 'waiting_for_slot',
+    })
+    expect(from.updates).toEqual([])
+  })
+
+  it('re-points an already-waiting task (back from an approval) at the slot, guarded on status', async () => {
+    const rpc = vi.fn()
+    const from = taskFrom('waiting')
+    const store = createTaskStore(clientWithRpc(rpc, from as never))
+
+    await expect(store.markWaitingForSlot(taskId)).resolves.toBe(true)
+    expect(rpc).not.toHaveBeenCalled()
+    expect(from.updates).toEqual([{
+      patch: { status_reason: 'external_job', current_stage: 'waiting_for_slot' },
+      filters: [['id', taskId], ['status', 'waiting']],
+    }])
+  })
+
+  it.each(['cancelling', 'failed', 'completed'])('leaves a %s task alone and says so', async (status) => {
+    const rpc = vi.fn()
+    const from = taskFrom(status)
+    const store = createTaskStore(clientWithRpc(rpc, from as never))
+
+    await expect(store.markWaitingForSlot(taskId)).resolves.toBe(false)
+    expect(rpc).not.toHaveBeenCalled()
+    expect(from.updates).toEqual([])
+  })
+
+  it('surfaces a refused transition instead of swallowing it', async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: null, error: { message: 'task state mismatch' } })
+    const store = createTaskStore(clientWithRpc(rpc, taskFrom('dispatching') as never))
+
+    await expect(store.markWaitingForSlot(taskId)).rejects.toThrow(/task state mismatch/)
+  })
+})

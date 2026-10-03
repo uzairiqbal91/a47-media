@@ -39,6 +39,7 @@
 import { judgeGrounded, MAX_MULTI_SOURCE_BODY_LENGTH, type VerdictSchema } from '@/lib/ai/grounded-judge'
 import { logShadowComparison, runClaimCheckShadow, type ShadowEntry } from './claim-check-shadow'
 import { normalizeSources, type Source } from './sources'
+import { maskBrandClaims } from './brand-claims'
 import type { ContentClass } from './content-class'
 import {
   assertConfigSane,
@@ -130,6 +131,12 @@ export interface CheckClaimsArgs {
    * cannot attribute a rate to a configuration.
    */
   config?: ClaimCheckConfig | string
+  /**
+   * ENG-980 — the brand's own claims, from the piece's SERVER-OWNED grounding row
+   * (`loadBrandClaimsForOutput`), never from browser-editable copy. A body sentence that is one of them
+   * is taken out before judging; every other sentence is judged as before.
+   */
+  brandClaims?: readonly string[]
 }
 
 export interface ClaimCheckResult {
@@ -491,7 +498,10 @@ export async function checkClaims(args: CheckClaimsArgs): Promise<ClaimCheckResu
   // (`own_copy`) is still held on an adverse verdict, like a factual piece.
   const acknowledgedByApproval = args.contentClass === 'own_copy_unsupported'
 
-  const body = typeof args.body === 'string' ? args.body.trim() : ''
+  const whole = typeof args.body === 'string' ? args.body.trim() : ''
+  if (!whole) return { ok: true }
+  // ENG-980 — the brand's own claims are labelled, not judged; a body that is nothing else has no claim left.
+  const body = maskBrandClaims(whole, args.brandClaims ?? []).body.trim()
   if (!body) return { ok: true }
 
   const sources = normalizeSources(args.sources)

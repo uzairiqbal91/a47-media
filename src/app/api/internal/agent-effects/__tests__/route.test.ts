@@ -571,13 +571,30 @@ describe('executeAgentEffectCommand', () => {
       toolName: 'resolve_no_photo_slides',
       toolVersion: 1,
       operationKey: 'resolve',
-      args: { content_output_id: 'output-1', variant_id: '00000000-0000-4000-8000-000000000001', slides: [2], choice },
+      args: { content_output_id: '00000000-0000-4000-8000-0000000000c0', variant_id: '00000000-0000-4000-8000-000000000001', slides: [2], choice },
     })
     await expect(executeAgentEffectCommand(command('artwork'), current.dependencies)).rejects.toMatchObject({ code: 'LEDGER_UNAVAILABLE' })
     expect(claim).toHaveBeenLastCalledWith(expect.objectContaining({ toolName: 'resolve_no_photo_slides', leaseSeconds: RENDER_CAROUSEL_LEASE_SECONDS }))
     claim.mockClear()
     await expect(executeAgentEffectCommand(command('text_only'), current.dependencies)).rejects.toMatchObject({ code: 'LEDGER_UNAVAILABLE' })
     expect(claim).toHaveBeenLastCalledWith(expect.not.objectContaining({ leaseSeconds: expect.anything() }))
+  })
+
+  it('ENG-976 — change_carousel_slides paints slides, so it claims the carousel render lease', async () => {
+    const current = executorDeps({ handlers: { change_carousel_slides: vi.fn() } })
+    const claim = current.effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>
+    claim.mockReset()
+    claim.mockRejectedValue(new Error('stop after observing claim input'))
+    await expect(executeAgentEffectCommand({
+      version: AGENT_EFFECT_PROTOCOL_VERSION,
+      taskId: TASK_ID,
+      toolCallId: 'change-slides-1',
+      toolName: 'change_carousel_slides',
+      toolVersion: 1,
+      operationKey: 'change',
+      args: { content_output_id: '00000000-0000-4000-8000-0000000000c0', action: 'redo', slides: [2] },
+    }, current.dependencies)).rejects.toMatchObject({ code: 'LEDGER_UNAVAILABLE' })
+    expect(claim).toHaveBeenLastCalledWith(expect.objectContaining({ toolName: 'change_carousel_slides', leaseSeconds: RENDER_CAROUSEL_LEASE_SECONDS }))
   })
 
   it('ENG-917 (staging) — a precondition refusal on a fresh effect settles the EFFECT failed too, never left claimed, and the refusal text reaches the caller', async () => {
@@ -604,20 +621,79 @@ describe('executeAgentEffectCommand', () => {
     expect(current.effectLedger.markEffectIndeterminate).not.toHaveBeenCalled()
   })
 
-  it('ENG-917 (review) — a failure before submission that is NOT a precondition refusal (a throw after a provider call) leaves the effect as it is', async () => {
+  it('ENG-923 — ANY definite failure before submission on a fresh effect settles the effect failed (a research that found nothing, a prepare refusal), never left claimed', async () => {
     const handler = vi.fn(async (context: { effects: { markFailed: (error: unknown) => Promise<void> } }) => {
-      // e.g. the TTS provider answered, then saving its audio threw: no submission flag, not a refusal.
-      const error = new Error('audio upload failed after synthesis')
+      // The real staging shapes: a plain Error, not a PreconditionRefusal. The operation is already the
+      // ledger's definite failure; the effect now mirrors it so a Stop can settle the task.
+      const error = new Error('I searched going back 30 days and could not verify a single reliable source.')
       await context.effects.markFailed(error)
       throw error
     })
     const current = executorDeps({ handlers: { research_topic: handler as never } })
     await expect(executeAgentEffectCommand(researchCommand, current.dependencies)).rejects.toMatchObject({ code: 'EXECUTION_FAILED' })
     expect(current.effectLedger.completeOperation).toHaveBeenCalledWith(expect.objectContaining({ newState: 'failed' }))
+    expect(current.effectLedger.markEffectFailed).toHaveBeenCalledWith(expect.objectContaining({
+      expectedState: 'claimed',
+      claimOwner: 'executor',
+      safeError: expect.objectContaining({ code: 'EXECUTION_FAILED', message: expect.stringContaining('could not verify') }),
+    }))
+    expect(current.effectLedger.markEffectIndeterminate).not.toHaveBeenCalled()
+  })
+
+  it('ENG-923 — an effect whose own submission began is never settled failed, even behind a definite operation failure', async () => {
+    const handler = vi.fn(async (context: { effects: { markFailed: (error: unknown) => Promise<void> } }) => {
+      const error = new Error('refused')
+      await context.effects.markFailed(error)
+      throw error
+    })
+    const current = executorDeps({ handlers: { research_topic: handler as never } })
+    const claim = current.effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>
+    const base = commandResult(claimed()) as { effect: Record<string, unknown> }
+    claim.mockReset()
+    claim.mockResolvedValue({ ...base, effect: { ...base.effect, submissionStartedAt: new Date().toISOString() } })
+    await expect(executeAgentEffectCommand(researchCommand, current.dependencies)).rejects.toMatchObject({ code: 'EXECUTION_FAILED' })
+    expect(current.effectLedger.completeOperation).toHaveBeenCalledWith(expect.objectContaining({ newState: 'failed' }))
     expect(current.effectLedger.markEffectFailed).not.toHaveBeenCalled()
   })
 
-  it('ENG-917 (review) — a precondition refusal on a LATER operation (an earlier one succeeded) leaves the effect as it is', async () => {
+  it('ENG-923 — when settling the effect fails, the handler\'s own error still reaches the caller', async () => {
+    const handler = vi.fn(async (context: { effects: { markFailed: (error: unknown) => Promise<void> } }) => {
+      const error = new Error('no reliable source found')
+      await context.effects.markFailed(error)
+      throw error
+    })
+    const current = executorDeps({ handlers: { research_topic: handler as never } })
+    ;(current.effectLedger.markEffectFailed as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('effect state mismatch'))
+    await expect(executeAgentEffectCommand(researchCommand, current.dependencies))
+      .rejects.toMatchObject({ code: 'EXECUTION_FAILED', message: expect.stringContaining('no reliable source found') })
+    expect(current.effectLedger.markEffectFailed).toHaveBeenCalledTimes(1)
+  })
+
+  it('ENG-923 — a retryable database read (the operation goes back to pending) leaves the effect as it is', async () => {
+    const handler = vi.fn(async (context: { effects: { markFailed: (error: unknown) => Promise<void> } }) => {
+      const error = { code: 'DATABASE_UNAVAILABLE', message: 'read failed', retryable: true }
+      await context.effects.markFailed(error)
+      throw new Error('read failed')
+    })
+    const current = executorDeps({ handlers: { research_topic: handler as never } })
+    await expect(executeAgentEffectCommand(researchCommand, current.dependencies)).rejects.toMatchObject({ code: 'EXECUTION_FAILED' })
+    expect(current.effectLedger.completeOperation).toHaveBeenCalledWith(expect.objectContaining({ newState: 'pending' }))
+    expect(current.effectLedger.markEffectFailed).not.toHaveBeenCalled()
+  })
+
+  it('ENG-923 — a throw WITHOUT markFailed (the outcome is unknown) never settles the operation or the effect', async () => {
+    const handler = vi.fn(async () => {
+      // e.g. a media observe step (finalizeCheckpoint) whose provider read threw: nothing here can tell
+      // whether the provider was reached, so the ledger keeps it for observation, never `failed`.
+      throw new Error('provider read timed out')
+    })
+    const current = executorDeps({ handlers: { research_topic: handler as never } })
+    await expect(executeAgentEffectCommand(researchCommand, current.dependencies)).rejects.toMatchObject({ code: 'EXECUTION_FAILED' })
+    expect(current.effectLedger.completeOperation).not.toHaveBeenCalled()
+    expect(current.effectLedger.markEffectFailed).not.toHaveBeenCalled()
+  })
+
+  it('ENG-917 (review) — a failure on a LATER operation (an earlier one succeeded) leaves the effect as it is', async () => {
     const handler = vi.fn(async (context: { effects: { markFailed: (error: unknown) => Promise<void> } }) => {
       const error = new PreconditionRefusal('refused after research had already run')
       await context.effects.markFailed(error)

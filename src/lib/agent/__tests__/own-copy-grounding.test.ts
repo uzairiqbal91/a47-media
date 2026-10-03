@@ -15,6 +15,15 @@ vi.mock('@/lib/content/operator-brief', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/content/operator-brief')>()),
   loadOperatorWords: vi.fn(async () => words.value),
 }))
+// ENG-978 — the reports attached in the conversation, as the server read them at upload.
+const attachedDocuments = vi.hoisted(() => ({ value: [] as Array<{ name: string; text: string }> | null, reads: 0 }))
+vi.mock('@/lib/agent/chat-documents', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/agent/chat-documents')>()),
+  loadConversationDocumentTexts: vi.fn(async () => {
+    attachedDocuments.reads += 1
+    return attachedDocuments.value
+  }),
+}))
 
 import {
   decideOwnCopy,
@@ -28,6 +37,13 @@ import {
 } from '@/lib/agent/own-copy-grounding'
 import { operatorAnswersFromTranscript } from '@/lib/agent/clarifying-questions'
 import { AURUM_DRAFT, AURUM_N26_MESSAGE, AURUM_N27_MESSAGE } from '@/lib/content/__tests__/fixtures/eng890-operator-requests'
+import {
+  ONLY_MY_FIGURES_ANSWER,
+  ONLY_MY_FIGURES_COPY,
+  ONLY_MY_FIGURES_MESSAGE,
+  ONLY_MY_FIGURES_TURN_2,
+  ONLY_MY_FIGURES_TURN_3,
+} from '@/lib/content/__tests__/fixtures/eng977-only-my-figures'
 
 const ACTOR = '60000000-0000-4000-8000-000000000006'
 const WS = '50000000-0000-4000-8000-000000000005'
@@ -72,7 +88,10 @@ function operatorWords(parts: Partial<OperatorWordsLoaded> & { message: string }
 const detailOf = (row: Row) => (row.article_detail_json as { own_copy?: Row } | undefined)?.own_copy ?? {}
 
 /** A `news` table that applies `.eq` filters (including the jsonb `->>` keys) and records every write. */
-function fakeClient(seed: Row[] = [], options: { readError?: boolean } = {}) {
+function fakeClient(
+  seed: Row[] = [],
+  options: { readError?: boolean; workspaceName?: string; jurisdiction?: string | null; brandReadError?: boolean; kitClaims?: string[] } = {},
+) {
   const rows: Row[] = seed.map((row) => ({ created_at: '2026-09-28T00:00:00Z', ...row }))
   const inserted: Row[] = []
   const updated: Row[] = []
@@ -83,6 +102,14 @@ function fakeClient(seed: Row[] = [], options: { readError?: boolean } = {}) {
   }
   const client = {
     from(table: string) {
+      // ENG-980 — the brand's names and whether it is a regulated client.
+      if (table === 'client_workspaces' || table === 'compliance_workspace_config') {
+        const single = async () => (options.brandReadError
+          ? { data: null, error: { message: 'database offline' } }
+          : { data: table === 'client_workspaces' ? { name: options.workspaceName ?? 'Aurum Story / Stephanie', brand_kits: { brand_claims: options.kitClaims ?? [] } } : options.jurisdiction ? { jurisdiction: options.jurisdiction } : null, error: null })
+        const chain: Row = { select: () => chain, eq: () => chain, maybeSingle: single }
+        return chain
+      }
       if (table !== 'news') throw new Error(`unexpected table ${table}`)
       const filters: Array<[string, unknown]> = []
       let ascending = false
@@ -338,6 +365,48 @@ describe('the ask comes from the operator\'s own words, across their turns', () 
   })
 })
 
+describe('ENG-977 — "use only my figures, no web search" is made from their figures on the first call', () => {
+  it('turn 1 (with their answer to the agent\'s question): own copy, grounded on their figures alone — no research, no sources', async () => {
+    words.value = operatorWords({
+      message: ONLY_MY_FIGURES_MESSAGE,
+      requestAnswers: [ONLY_MY_FIGURES_ANSWER],
+      conversationAnswers: [ONLY_MY_FIGURES_ANSWER],
+    })
+    const { client, inserted } = fakeClient()
+    const decision = await decideOwnCopy(client, input({ operatorCopy: ONLY_MY_FIGURES_COPY }))
+    expect(decision.kind).toBe('own_copy')
+    if (decision.kind !== 'own_copy') return
+    expect(decision.plan.supportingArticleId).toBeNull()
+    expect(decision.plan.sources).toEqual([])
+    await ground(client, decision)
+    expect(inserted).toHaveLength(1)
+    // Every figure is kept in the draft the writer and the claim check read.
+    const draft = String(detailOf(inserted[0]).draft)
+    for (const figure of ['1.24M', '87.9K', '327', '196', '131', '486.3K', '+3,428%']) expect(draft).toContain(figure)
+  })
+
+  it('turns 2 and 3 ("Just do it from the above text", "Do it") are the same ask', async () => {
+    const { client } = fakeClient()
+    words.value = operatorWords({
+      message: ONLY_MY_FIGURES_TURN_2,
+      requestMessages: [ONLY_MY_FIGURES_MESSAGE],
+      earlierMessages: [ONLY_MY_FIGURES_MESSAGE],
+    })
+    expect((await decideOwnCopy(client, input({ taskId: 'task-2', operatorCopy: ONLY_MY_FIGURES_COPY }))).kind).toBe('own_copy')
+    words.value = operatorWords({
+      message: ONLY_MY_FIGURES_TURN_3,
+      requestMessages: [ONLY_MY_FIGURES_MESSAGE, ONLY_MY_FIGURES_TURN_2],
+      earlierMessages: [ONLY_MY_FIGURES_TURN_2, ONLY_MY_FIGURES_MESSAGE],
+    })
+    expect((await decideOwnCopy(client, input({ taskId: 'task-3', operatorCopy: ONLY_MY_FIGURES_COPY }))).kind).toBe('own_copy')
+  })
+
+  it('the refusal for copy nobody asked to use never sends the model to research past a "no research" instruction', () => {
+    const notAsked: OwnCopyDecision = { kind: 'not_own_copy', reason: 'not_asked', operator: null }
+    expect(ownCopyRefusalHint(notAsked)).toMatch(/no research/i)
+  })
+})
+
 describe('the draft is found wherever the operator supplied it', () => {
   it('given as an answer to ask_operator', async () => {
     words.value = operatorWords({
@@ -420,5 +489,238 @@ describe('only a person approves own copy with a flagged claim', () => {
     expect(ownCopyApprovalRefusal('own_copy_unsupported')).toMatch(/only a person may approve it/)
     expect(ownCopyApprovalRefusal('own_copy')).toBeNull()
     expect(ownCopyApprovalRefusal('factual')).toBeNull()
+  })
+})
+
+describe('ENG-975 — "exact copy, do not change anything" makes their copy the piece, word for word', () => {
+  const EXACT_MESSAGE = `Make a carousel for Aurum Story from this. Exact copy, do not change anything.\n\n${AURUM_DRAFT}`
+
+  it('is an own-copy ask on its own, and the grounding row says exact', async () => {
+    words.value = operatorWords({ message: EXACT_MESSAGE })
+    const { client, inserted } = fakeClient()
+    const decision = await decideOwnCopy(client, input())
+    expect(decision.kind).toBe('own_copy')
+    await ground(client, decision)
+    expect(detailOf(inserted[0])).toMatchObject({ draft: AURUM_DRAFT, exact: true })
+  })
+
+  it('asked for exactly after a first piece of the same draft: a new row, so the ask takes effect', async () => {
+    const { client, inserted } = fakeClient()
+    await ground(client, await decideOwnCopy(client, input()))
+    words.value = operatorWords({ message: 'Use my copy word for word this time.', earlierMessages: [AURUM_N26_MESSAGE] })
+    await ground(client, await decideOwnCopy(client, input()))
+    expect(inserted).toHaveLength(2)
+    expect(detailOf(inserted[0]).exact).toBeUndefined()
+    expect(detailOf(inserted[1]).exact).toBe(true)
+  })
+
+  it('a storytelling ask alone is not exact', async () => {
+    const { client, inserted } = fakeClient()
+    await ground(client, await decideOwnCopy(client, input()))
+    expect(detailOf(inserted[0]).exact).toBeUndefined()
+  })
+})
+
+describe('ENG-978 — a passage of a report the operator attached is their own copy', () => {
+  const REPORT_TEXT = 'Social Growth Report, Q3 2026. Followers rose 18% to 24,000 across Instagram and LinkedIn. '
+    + 'Engagement held at 4.2%, while video views doubled to 310,000. Three of the five campaigns beat their target, '
+    + 'and the newsletter added 1,150 subscribers. The strongest month was August, when the brand film reached 95,000 people. '
+    + 'Next quarter the team will test two posts a day on LinkedIn and a weekly founder video.'
+  const PASSAGE = REPORT_TEXT.slice(REPORT_TEXT.indexOf('Followers'), REPORT_TEXT.indexOf('Next quarter')).trim()
+
+  beforeEach(() => {
+    attachedDocuments.value = [{ name: 'Social Growth Report.pdf', text: REPORT_TEXT }]
+    attachedDocuments.reads = 0
+  })
+
+  it('"make a carousel from this report": no separate ask needed — the report is their material', async () => {
+    words.value = operatorWords({ message: 'Make a carousel from this report' })
+    const { client, inserted } = fakeClient()
+    const decision = await decideOwnCopy(client, input({ operatorCopy: PASSAGE }))
+    expect(decision.kind).toBe('own_copy')
+    await ground(client, decision)
+    // The figures the writer, the number check and the claim check read are the report's.
+    const draft = String(detailOf(inserted[0]).draft)
+    for (const figure of ['18%', '24,000', '4.2%', '310,000', '1,150', '95,000']) expect(draft).toContain(figure)
+  })
+
+  it('"only use its figures": the ask and the words both come right', async () => {
+    words.value = operatorWords({ message: 'make a carousel from this report, only use its figures' })
+    const { client } = fakeClient()
+    expect((await decideOwnCopy(client, input({ operatorCopy: PASSAGE }))).kind).toBe('own_copy')
+  })
+
+  it('"here\'s our report on Q3" names the document — it is not an ask for reporting', async () => {
+    words.value = operatorWords({ message: "Here's our report on Q3, make a carousel from it" })
+    const { client } = fakeClient()
+    expect((await decideOwnCopy(client, input({ operatorCopy: PASSAGE }))).kind).toBe('own_copy')
+  })
+
+  it('an older news ask in the conversation does not override the newest message about their report', async () => {
+    words.value = operatorWords({
+      message: "Here's our report on Q3, make a carousel from it",
+      requestMessages: ['Make a news carousel about bank rates'],
+      earlierMessages: ['Make a news carousel about bank rates'],
+    })
+    const { client } = fakeClient()
+    expect((await decideOwnCopy(client, input({ operatorCopy: PASSAGE }))).kind).toBe('own_copy')
+  })
+
+  it('their explicit ask for a news report still governs', async () => {
+    words.value = operatorWords({ message: 'Make a news carousel about this report' })
+    const { client } = fakeClient()
+    const decision = await decideOwnCopy(client, input({ operatorCopy: PASSAGE }))
+    expect(decision).toMatchObject({ kind: 'not_own_copy', reason: 'not_asked' })
+  })
+
+  it('copy the model wrote itself is still refused, report or not', async () => {
+    words.value = operatorWords({ message: 'make a carousel from this report, only use its figures' })
+    const { client } = fakeClient()
+    const invented = 'Our audience exploded this quarter thanks to a bold new strategy. We tripled reach, won two awards '
+      + 'and signed four new partners. That proves the plan is working better than anyone expected, and next year will be bigger still.'
+    const decision = await decideOwnCopy(client, input({ operatorCopy: invented }))
+    expect(decision).toMatchObject({ kind: 'not_own_copy', reason: 'not_operators_words' })
+  })
+
+  it('no report attached: unchanged — no ask is not own copy', async () => {
+    attachedDocuments.value = []
+    words.value = operatorWords({ message: 'Make a carousel from this report' })
+    const { client } = fakeClient()
+    expect(await decideOwnCopy(client, input({ operatorCopy: PASSAGE }))).toMatchObject({ kind: 'not_own_copy', reason: 'not_asked' })
+  })
+
+  it('a failed read of the reports is treated as none (the ordinary path), never as their words', async () => {
+    attachedDocuments.value = null
+    words.value = operatorWords({ message: 'Make a carousel from this report' })
+    const { client } = fakeClient()
+    expect(await decideOwnCopy(client, input({ operatorCopy: PASSAGE }))).toMatchObject({ kind: 'not_own_copy', reason: 'not_asked' })
+  })
+
+  it('reports are not read when their messages settle it', async () => {
+    words.value = operatorWords({ message: ONLY_MY_FIGURES_MESSAGE, conversationAnswers: [ONLY_MY_FIGURES_ANSWER] })
+    const { client } = fakeClient()
+    expect((await decideOwnCopy(client, input({ operatorCopy: ONLY_MY_FIGURES_COPY }))).kind).toBe('own_copy')
+    expect(attachedDocuments.reads).toBe(0)
+  })
+})
+
+describe('ENG-980 — a short statement the operator wrote about their own brand is their copy', () => {
+  const COFFEE = 'We make the best coffee in Dubai.'
+  const t10 = { workspaceName: 'Torchlight 10' }
+
+  it('Torchlight 10 "say we make the best coffee in Dubai": own copy, labelled Opinion on the grounding row, no research', async () => {
+    words.value = operatorWords({ message: 'say we make the best coffee in Dubai' })
+    const { client } = fakeClient([], t10)
+    const decision = await decideOwnCopy(client, input({ operatorCopy: COFFEE }))
+    expect(decision.kind).toBe('own_copy')
+    if (decision.kind !== 'own_copy') return
+    expect(decision.plan.sources).toEqual([])
+    expect(decision.plan.fields.article_detail_json.own_copy.brand_claims).toEqual([{ text: COFFEE, kind: 'opinion', origin: 'operator' }])
+  })
+
+  it('"our app cuts reporting time in half": a product claim', async () => {
+    words.value = operatorWords({ message: 'Make a carousel: our app cuts reporting time in half' })
+    const { client } = fakeClient([], t10)
+    const decision = await decideOwnCopy(client, input({ operatorCopy: 'Our app cuts reporting time in half.' }))
+    expect(decision.kind === 'own_copy' && decision.plan.fields.article_detail_json.own_copy.brand_claims)
+      .toEqual([{ text: 'Our app cuts reporting time in half.', kind: 'product_claim', origin: 'operator' }])
+  })
+
+  it('Aurum "guaranteed returns": taken as their copy but never labelled — it stays checked, so a person must approve it', async () => {
+    words.value = operatorWords({ message: 'post that we offer guaranteed returns of 12% a year' })
+    const { client } = fakeClient([], { workspaceName: 'Aurum (mirror)' })
+    const decision = await decideOwnCopy(client, input({ operatorCopy: 'We offer guaranteed returns of 12% a year.' }))
+    expect(decision.kind).toBe('own_copy')
+    if (decision.kind !== 'own_copy') return
+    const detail = decision.plan.fields.article_detail_json.own_copy
+    expect(detail.brand_claims).toBeUndefined()
+    expect(detail.brand_claims_checked).toEqual([
+      { text: 'We offer guaranteed returns of 12% a year.', reason: 'sensitive', words: ['guaranteed', 'returns'] },
+    ])
+  })
+
+  it('a regulated client: no short-statement path at all (every claim checked, the existing path)', async () => {
+    words.value = operatorWords({ message: 'say we make the best coffee in Dubai' })
+    const { client } = fakeClient([], { ...t10, jurisdiction: 'AE-CMA' })
+    expect(await decideOwnCopy(client, input({ operatorCopy: COFFEE }))).toMatchObject({ kind: 'not_own_copy', reason: 'not_asked' })
+  })
+
+  it('the brand could not be read: treated as regulated (fail closed)', async () => {
+    words.value = operatorWords({ message: 'say we make the best coffee in Dubai' })
+    const { client } = fakeClient([], { ...t10, brandReadError: true })
+    expect((await decideOwnCopy(client, input({ operatorCopy: COFFEE }))).kind).toBe('not_own_copy')
+  })
+
+  it('words the operator never wrote (a page, the model) are never their brand statement', async () => {
+    words.value = operatorWords({ message: 'make a carousel about our café' })
+    const { client } = fakeClient([], t10)
+    expect(await decideOwnCopy(client, input({ operatorCopy: 'We are the award-winning roaster Dubai loves most.' })))
+      .toMatchObject({ kind: 'not_own_copy', reason: 'not_asked' })
+  })
+
+  it('a request passed as copy, a line not about the brand, or an explicit news ask is not a brand statement', async () => {
+    const { client } = fakeClient([], t10)
+    words.value = operatorWords({ message: 'Make a post saying we make the best coffee in Dubai' })
+    expect((await decideOwnCopy(client, input({ operatorCopy: 'Make a post saying we make the best coffee in Dubai' }))).kind).toBe('not_own_copy')
+    words.value = operatorWords({ message: 'Dubai coffee prices rose 20% this year' })
+    expect((await decideOwnCopy(client, input({ operatorCopy: 'Dubai coffee prices rose 20% this year' }))).kind).toBe('not_own_copy')
+    words.value = operatorWords({ message: 'a news carousel: we make the best coffee in Dubai' })
+    expect((await decideOwnCopy(client, input({ operatorCopy: COFFEE }))).kind).toBe('not_own_copy')
+  })
+
+  it('review round 1 — an answer (a clicked option is the agent\'s wording) never labels a claim', async () => {
+    words.value = operatorWords({ message: 'make a post about us', conversationAnswers: ["We're Dubai's award-winning roaster."] })
+    const { client } = fakeClient([], t10)
+    expect((await decideOwnCopy(client, input({ operatorCopy: "We're Dubai's award-winning roaster." }))).kind).toBe('not_own_copy')
+  })
+
+  it('a sentence from an attached report is never labelled as their own claim', async () => {
+    const report = 'We are the number one coffee roaster in the UAE. Our beans come from twelve farms in Ethiopia and Brazil, '
+      + 'and every batch is roasted by hand in our Al Quoz workshop before it reaches the cafés that serve it across the city.'
+    attachedDocuments.value = [{ name: 'brand-report.pdf', text: report }]
+    words.value = operatorWords({ message: 'make a carousel from this report' })
+    const { client } = fakeClient([], t10)
+    const decision = await decideOwnCopy(client, input({ operatorCopy: report }))
+    expect(decision.kind).toBe('own_copy')
+    if (decision.kind !== 'own_copy') return
+    expect(decision.plan.fields.article_detail_json.own_copy.brand_claims).toBeUndefined()
+    attachedDocuments.value = []
+  })
+})
+
+describe('ENG-980 PR 3 — a Brand Kit claim in their draft is labelled "from the Brand Kit list"', () => {
+  it('a kit claim in a report they attached is labelled from the Brand Kit; the report\'s other lines never are', async () => {
+    const kit = 'Torchlight 10 turns a news story into a carousel in under ten minutes.'
+    const report = `Newsrooms are drowning in formats. ${kit} We are the number one newsroom tool in the Gulf. `
+      + 'Editors use it every morning before the first meeting, and the format work no longer eats the day.'
+    attachedDocuments.value = [{ name: 'launch.pdf', text: report }]
+    words.value = operatorWords({ message: 'make a carousel from this report' })
+    const { client } = fakeClient([], { workspaceName: 'Torchlight 10', kitClaims: [kit] })
+    const decision = await decideOwnCopy(client, input({ operatorCopy: report }))
+    attachedDocuments.value = []
+    expect(decision.kind).toBe('own_copy')
+    if (decision.kind !== 'own_copy') return
+    expect(decision.plan.fields.article_detail_json.own_copy.brand_claims).toEqual([{ text: kit, kind: 'product_claim', origin: 'brand_kit' }])
+  })
+
+  it('PR 3 review — a kit claim with a figure changed (in a report) is NOT on the list: never labelled', async () => {
+    const kit = 'Torchlight 10 turns a news story into a carousel in under ten minutes.'
+    const report = 'Newsrooms are drowning in formats. Torchlight 10 turns a news story into a carousel in under two minutes. '
+      + 'Editors use it every morning before the first meeting, and the format work no longer eats the day.'
+    attachedDocuments.value = [{ name: 'launch.pdf', text: report }]
+    words.value = operatorWords({ message: 'make a carousel from this report' })
+    const { client } = fakeClient([], { workspaceName: 'Torchlight 10', kitClaims: [kit] })
+    const decision = await decideOwnCopy(client, input({ operatorCopy: report }))
+    attachedDocuments.value = []
+    expect(decision.kind === 'own_copy' && decision.plan.fields.article_detail_json.own_copy.brand_claims).toBeUndefined()
+  })
+
+  it('their own typed line that is also on the list is labelled from their words', async () => {
+    const kit = 'We make the best coffee in Dubai.'
+    words.value = operatorWords({ message: 'say we make the best coffee in Dubai' })
+    const { client } = fakeClient([], { workspaceName: 'Torchlight 10', kitClaims: [kit] })
+    const decision = await decideOwnCopy(client, input({ operatorCopy: kit }))
+    expect(decision.kind === 'own_copy' && decision.plan.fields.article_detail_json.own_copy.brand_claims)
+      .toEqual([{ text: kit, kind: 'opinion', origin: 'operator' }])
   })
 })

@@ -5,6 +5,7 @@ import {
   buildAiImagePrompt,
   buildAiReferencePayload,
   selectContentReferenceUrls,
+  carouselSlideDateLabel,
   formatCarouselReferenceDate,
   selectCarouselSlideArchetype,
   storedSlideCopy,
@@ -85,6 +86,19 @@ describe('buildAiImagePrompt', () => {
       brandContext: 'Editorial look.',
     })
     expect(prompt).toContain('Do not depict any identifiable real individual.')
+  })
+})
+
+describe('ENG-994 — carouselSlideDateLabel', () => {
+  const badge = { locale: 'en-US', format: 'month_day_year' as const }
+
+  it('a news deck whose style shows a date chip carries the story\'s date', () => {
+    expect(carouselSlideDateLabel({ sourceDate: '2026-10-01', dateBadge: badge, exactCopy: false, ownCopy: false })).toBe('October 1, 2026')
+  })
+
+  it('a deck written from the operator\'s own copy carries no date they never wrote (prod 2c305cb7)', () => {
+    expect(carouselSlideDateLabel({ sourceDate: '2026-10-01T11:57:26Z', dateBadge: badge, exactCopy: false, ownCopy: true })).toBeUndefined()
+    expect(carouselSlideDateLabel({ sourceDate: '2026-10-01', dateBadge: badge, exactCopy: true, ownCopy: false })).toBeUndefined()
   })
 })
 
@@ -713,5 +727,47 @@ describe("an attachment silences the brand's saved LOOK but keeps its skeleton",
   it('tells the prompt this render is reference-led, at both construction sites', () => {
     const set = source.split('referenceLed: adHocReferences.length > 0').length - 1
     expect(set).toBe(2)
+  })
+})
+
+describe('ENG-983 — a story picture is never grounded on a photo another slide shows', () => {
+  // Staging 8fb2ccfe (A47 mirror, 2 Oct): the cover placed verified-source-image-2 (the Museum of the
+  // Future); it also passed the gate for slides 2 and 3, so both story pictures were grounded on it
+  // and came back as the same photograph.
+  const analysis = (candidateId: string) => ({
+    candidateId, visualSummary: 'landmark', subjects: ['landmark'], entities: [], depictsIdentifiablePeople: false,
+    textDensity: 0, editorialPhoto: true, cropSuitability: 0.9,
+  })
+  const score = (slidePosition: number, candidateId: string, totalScore: number) => ({
+    slidePosition, candidateId, semanticRelevance: totalScore, entityMatch: 0.5, sameEvent: false, totalScore, rationale: 'fixture', reasonCodes: [],
+  })
+  const gate = (slidePosition: number, candidateId: string) => ({ slidePosition, candidateId, kind: 'generic' as const, passed: true, reasonCodes: [] })
+  const candidates = [
+    { id: 'verified-source-image-2', imageUrl: 'https://www.voiceofemirates.com/wp-content/uploads/2026/10/dubai.jpg', sourceUrl: 'https://www.voiceofemirates.com/en/a' },
+    { id: 'visual-search-image-4', imageUrl: 'https://cdn.example/skyline.jpg', sourceUrl: 'https://news.example/b' },
+  ]
+  const match = {
+    analyses: candidates.map((candidate) => analysis(candidate.id)),
+    scores: [
+      score(1, 'verified-source-image-2', 0.72), score(2, 'verified-source-image-2', 0.7), score(3, 'verified-source-image-2', 0.69),
+      score(2, 'visual-search-image-4', 0.6), score(3, 'visual-search-image-4', 0.62),
+    ],
+    gateResults: [1, 2, 3].flatMap((position) => candidates.map((candidate) => gate(position, candidate.id))),
+  }
+
+  it('one photo grounds one story slide, never two', () => {
+    // Slides 2 and 3 paint story pictures; both scored the landmark best.
+    const refs = selectContentReferenceUrls({ match, candidates, slides: new Set([2, 3]) })
+    expect(refs.get(2)).toEqual([candidates[0].imageUrl])
+    expect(refs.get(3)).toEqual([candidates[1].imageUrl])
+  })
+
+  it('the photo on the cover is excluded, and the one other photo grounds one slide only', () => {
+    const sameAs = new Map(candidates.map((candidate) => [candidate.id, candidate.id]))
+    const refs = selectContentReferenceUrls({ match, candidates, exclude: new Set(['verified-source-image-2']), sameAs, slides: new Set([2, 3]) })
+    expect([...refs.values()].flat()).not.toContain(candidates[0].imageUrl)
+    // The skyline goes to the slide it scored best on; slide 2 is painted from its own copy.
+    expect(refs.get(3)).toEqual([candidates[1].imageUrl])
+    expect(refs.get(2)).toBeUndefined()
   })
 })

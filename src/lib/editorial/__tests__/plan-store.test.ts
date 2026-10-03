@@ -53,6 +53,7 @@ function seed(): FakeSupabase {
         morning_time: '08:30:00',
         deadline_time: '11:00:00',
         silence_cap: 3,
+        deadline_silence_action: 'publish',
       },
     ],
   })
@@ -380,7 +381,7 @@ describe('setItemDecision', () => {
 
   it('refuses a decision once the plan is no longer proposed', async () => {
     const planId = await proposedPlan({ picks: [{}] })
-    await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3 })
+    await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3, silenceAction: 'publish' })
 
     const pick = byHeadline(planId, 'pick 1')
     // Decisions on a confirmed plan are not decisions; they are edits to a record of what was decided.
@@ -436,7 +437,7 @@ describe('decideConfirmation (pure)', () => {
       item({ id: 'c', position: 3 }),
       item({ id: 'd', position: 4 }),
     ]
-    const decisions = decideConfirmation(items, 'silence', 2)
+    const decisions = decideConfirmation(items, 'silence', 2, 'publish')
 
     expect(decisions.map((d) => [d.itemId, d.target, d.heldReason])).toEqual([
       ['a', 'queued', null],
@@ -451,7 +452,7 @@ describe('decideConfirmation (pure)', () => {
     // `keep`/`auto_approved` on it would record a HUMAN's swap as an unattended approval.
     const pick = item({ id: 'p', position: 1, decision: 'swap', decided_by: HUMAN, swapped_with_item_id: 'b' })
     const backup = item({ id: 'b', kind: 'backup', position: 1, swapped_from_item_id: 'p' })
-    const decisions = decideConfirmation([pick, backup], 'silence', 3)
+    const decisions = decideConfirmation([pick, backup], 'silence', 3, 'publish')
 
     const backupDecision = decisions.find((d) => d.itemId === 'b')!
     expect(backupDecision.patch.decision).toBeUndefined()
@@ -464,7 +465,7 @@ describe('decideConfirmation (pure)', () => {
     // has been looked at, so the flag has already been considered by a person.
     const touched = item({ id: 'kept', position: 1, risk_flag: true, decision: 'keep', decided_by: HUMAN })
     const untouched = item({ id: 'unread', position: 2, risk_flag: true })
-    const decisions = decideConfirmation([touched, untouched], 'silence', 3)
+    const decisions = decideConfirmation([touched, untouched], 'silence', 3, 'publish')
 
     expect(decisions.find((d) => d.itemId === 'kept')!.target).toBe('queued')
     expect(decisions.find((d) => d.itemId === 'unread')!.target).toBe('held')
@@ -473,7 +474,7 @@ describe('decideConfirmation (pure)', () => {
   it('does NOT hold a risk-flagged backup a human swapped in', () => {
     const pick = item({ id: 'p', position: 1, decision: 'swap', decided_by: HUMAN, swapped_with_item_id: 'b' })
     const backup = item({ id: 'b', kind: 'backup', position: 1, risk_flag: true, swapped_from_item_id: 'p' })
-    const decisions = decideConfirmation([pick, backup], 'silence', 3)
+    const decisions = decideConfirmation([pick, backup], 'silence', 3, 'publish')
 
     expect(decisions.find((d) => d.itemId === 'b')!.target).toBe('queued')
   })
@@ -486,7 +487,7 @@ describe('decideConfirmation (pure)', () => {
       item({ id: 'c', position: 3 }),
       item({ id: 'd', position: 4 }),
     ]
-    const decisions = decideConfirmation(items, 'silence', 3)
+    const decisions = decideConfirmation(items, 'silence', 3, 'publish')
 
     expect(decisions.map((d) => [d.itemId, d.target])).toEqual([
       ['c', 'queued'],
@@ -500,7 +501,7 @@ describe('decideConfirmation (pure)', () => {
       item({ id: 'b', position: 2 }),
       item({ id: 'c', position: 3 }),
     ]
-    const decisions = decideConfirmation(items, 'human', 1)
+    const decisions = decideConfirmation(items, 'human', 1, 'publish')
 
     expect(decisions.every((d) => d.target === 'queued')).toBe(true)
     expect(decisions.every((d) => d.patch.auto_approved === false)).toBe(true)
@@ -511,7 +512,7 @@ describe('confirmPlan — silence', () => {
   it('HOLDS a risk-flagged pick nobody looked at instead of publishing it unread', async () => {
     const planId = await proposedPlan({ picks: [{}, { risk_flag: true, risk_note: 'contradicted' }] })
 
-    const result = await confirmPlan(fakeClient(db), { planId, kind: 'silence', silenceCap: 3 })
+    const result = await confirmPlan(fakeClient(db), { planId, kind: 'silence', silenceCap: 3, silenceAction: 'publish' })
     expect(result.confirmed).toBe(true)
     if (!result.confirmed) throw new Error('unreachable')
 
@@ -525,7 +526,7 @@ describe('confirmPlan — silence', () => {
 
   it('marks every unanswered pick auto_approved — the number §7 says will judge D5', async () => {
     const planId = await proposedPlan({ picks: [{}, {}] })
-    const result = await confirmPlan(fakeClient(db), { planId, kind: 'silence', silenceCap: 3 })
+    const result = await confirmPlan(fakeClient(db), { planId, kind: 'silence', silenceCap: 3, silenceAction: 'publish' })
     if (!result.confirmed) throw new Error('unreachable')
 
     expect(result.queued.every((i) => i.auto_approved)).toBe(true)
@@ -536,7 +537,7 @@ describe('confirmPlan — silence', () => {
 
   it('HOLDS the fourth piece when the silence cap is three', async () => {
     const planId = await proposedPlan({ picks: [{}, {}, {}, {}] })
-    const result = await confirmPlan(fakeClient(db), { planId, kind: 'silence', silenceCap: 3 })
+    const result = await confirmPlan(fakeClient(db), { planId, kind: 'silence', silenceCap: 3, silenceAction: 'publish' })
     if (!result.confirmed) throw new Error('unreachable')
 
     expect(result.queued.map((i) => i.headline)).toEqual(['pick 1', 'pick 2', 'pick 3'])
@@ -546,7 +547,7 @@ describe('confirmPlan — silence', () => {
 
   it('does not let a risk-held piece consume the cap', async () => {
     const planId = await proposedPlan({ picks: [{ risk_flag: true }, {}, {}] })
-    const result = await confirmPlan(fakeClient(db), { planId, kind: 'silence', silenceCap: 2 })
+    const result = await confirmPlan(fakeClient(db), { planId, kind: 'silence', silenceCap: 2, silenceAction: 'publish' })
     if (!result.confirmed) throw new Error('unreachable')
 
     expect(result.held.map((i) => i.headline)).toEqual(['pick 1'])
@@ -555,11 +556,52 @@ describe('confirmPlan — silence', () => {
 
   it('publishes nothing at all when the cap is zero', async () => {
     const planId = await proposedPlan({ picks: [{}, {}] })
-    const result = await confirmPlan(fakeClient(db), { planId, kind: 'silence', silenceCap: 0 })
+    const result = await confirmPlan(fakeClient(db), { planId, kind: 'silence', silenceCap: 0, silenceAction: 'publish' })
     if (!result.confirmed) throw new Error('unreachable')
 
     expect(result.queued).toHaveLength(0)
     expect(result.held.map((i) => i.held_reason)).toEqual(['silence_cap', 'silence_cap'])
+  })
+
+  it('ENG-1007 — on a "don\'t post it" routine, holds EVERY pick nobody approved and approves none', async () => {
+    const planId = await proposedPlan({ picks: [{}, { risk_flag: true }, {}] })
+    // A Keep tap is not an approval of the day: kept, it is still held.
+    const kept = byHeadline(planId, 'pick 3')
+    await setItemDecision(fakeClient(db), { itemId: String(kept.id), decision: 'keep', actorUserId: HUMAN })
+
+    const result = await confirmPlan(fakeClient(db), { planId, kind: 'silence', silenceCap: 3, silenceAction: 'hold' })
+    if (!result.confirmed) throw new Error('unreachable')
+
+    expect(result.queued).toHaveLength(0)
+    expect(result.held.map((i) => [i.headline, i.held_reason])).toEqual([
+      ['pick 1', 'no_approval'],
+      ['pick 2', 'no_approval'],
+      ['pick 3', 'no_approval'],
+    ])
+    // Nothing is recorded as approved — not by a person, not automatically.
+    expect(result.held.every((i) => i.auto_approved === false)).toBe(true)
+    expect(byHeadline(planId, 'pick 1').decision).toBeNull()
+    expect(result.plan.confirmation_kind).toBe('silence')
+    const confirmed = db.rows('daily_plan_events').find((e) => e.plan_id === planId && e.event_type === 'confirmed_silence')!
+    expect(confirmed.payload).toMatchObject({ queued: 0, held: 3, silence_action: 'hold' })
+  })
+
+  it('ENG-1007 — a dropped pick is still cancelled, not held, on a "don\'t post it" routine', () => {
+    const items = [item({ id: 'a', position: 1 }), item({ id: 'b', position: 2, decision: 'drop', decided_by: HUMAN })]
+    const decisions = decideConfirmation(items, 'silence', 3, 'hold')
+
+    expect(decisions.map((d) => [d.itemId, d.target, d.heldReason])).toEqual([
+      ['a', 'held', 'no_approval'],
+      ['b', 'cancelled', null],
+    ])
+    expect(decisions[0].patch).toEqual({ execution_status: 'held', held_reason: 'no_approval' })
+  })
+
+  it('ENG-1007 — a person who confirms is never held by the "don\'t post it" setting', () => {
+    const items = [item({ id: 'a', position: 1 }), item({ id: 'b', position: 2, risk_flag: true })]
+    const decisions = decideConfirmation(items, 'human', 3, 'hold')
+
+    expect(decisions.every((d) => d.target === 'queued')).toBe(true)
   })
 
   it('queues a risk-flagged pick the client kept before going quiet', async () => {
@@ -567,7 +609,7 @@ describe('confirmPlan — silence', () => {
     const pick = byHeadline(planId, 'pick 1')
     await setItemDecision(fakeClient(db), { itemId: String(pick.id), decision: 'keep', actorUserId: HUMAN })
 
-    const result = await confirmPlan(fakeClient(db), { planId, kind: 'silence', silenceCap: 3 })
+    const result = await confirmPlan(fakeClient(db), { planId, kind: 'silence', silenceCap: 3, silenceAction: 'publish' })
     if (!result.confirmed) throw new Error('unreachable')
 
     expect(result.held).toHaveLength(0)
@@ -580,7 +622,7 @@ describe('confirmPlan — silence', () => {
 describe('confirmPlan — a human', () => {
   it('NEVER sets auto_approved', async () => {
     const planId = await proposedPlan({ picks: [{}, {}] })
-    const result = await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3 })
+    const result = await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3, silenceAction: 'publish' })
     if (!result.confirmed) throw new Error('unreachable')
 
     expect(result.queued.every((i) => i.auto_approved === false)).toBe(true)
@@ -592,7 +634,7 @@ describe('confirmPlan — a human', () => {
 
   it('queues a risk-flagged pick — the narrowing is about SILENCE, not about risk', async () => {
     const planId = await proposedPlan({ picks: [{ risk_flag: true }] })
-    const result = await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3 })
+    const result = await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3, silenceAction: 'publish' })
     if (!result.confirmed) throw new Error('unreachable')
 
     expect(result.held).toHaveLength(0)
@@ -601,7 +643,7 @@ describe('confirmPlan — a human', () => {
 
   it('ignores the silence cap — the human decided', async () => {
     const planId = await proposedPlan({ picks: [{}, {}, {}, {}] })
-    const result = await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 1 })
+    const result = await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 1, silenceAction: 'publish' })
     if (!result.confirmed) throw new Error('unreachable')
 
     expect(result.queued).toHaveLength(4)
@@ -613,7 +655,7 @@ describe('confirmPlan — a human', () => {
     const dropped = byHeadline(planId, 'pick 2')
     await setItemDecision(fakeClient(db), { itemId: String(dropped.id), decision: 'drop', actorUserId: HUMAN })
 
-    const result = await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3 })
+    const result = await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3, silenceAction: 'publish' })
     if (!result.confirmed) throw new Error('unreachable')
 
     expect(result.queued.map((i) => i.headline)).toEqual(['pick 1'])
@@ -631,7 +673,7 @@ describe('confirmPlan — a human', () => {
       itemId: String(pick.id), decision: 'swap', actorUserId: HUMAN, swappedWithItemId: String(backup.id),
     })
 
-    const result = await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3 })
+    const result = await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3, silenceAction: 'publish' })
     if (!result.confirmed) throw new Error('unreachable')
 
     expect(result.queued.map((i) => i.headline)).toEqual(['backup 1'])
@@ -646,7 +688,7 @@ describe('confirmPlan — a human', () => {
 
   it('leaves the rejection list alone — it is the audit surface, not a decision', async () => {
     const planId = await proposedPlan({ picks: [{}], rejected: [{}, {}] })
-    await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3 })
+    await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3, silenceAction: 'publish' })
 
     const rejected = itemsOf(planId).filter((i) => i.kind === 'rejected')
     expect(rejected).toHaveLength(2)
@@ -657,7 +699,7 @@ describe('confirmPlan — a human', () => {
     const planId = await proposedPlan({ picks: [{}, {}, {}] })
     const before = db.writeLog.filter((w) => w.table === 'daily_plan_events').length
 
-    await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3 })
+    await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3, silenceAction: 'publish' })
 
     const inserts = db.writeLog.filter((w) => w.table === 'daily_plan_events').slice(before)
     expect(inserts).toHaveLength(1)
@@ -671,11 +713,11 @@ describe('confirmPlan — the CAS and the repair', () => {
     // the day is confirmed twice with two different actors on the record.
     const planId = await proposedPlan({ picks: [{}] })
 
-    const first = await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3 })
+    const first = await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3, silenceAction: 'publish' })
     expect(first.confirmed).toBe(true)
 
     const eventsBefore = eventTypes(planId).length
-    const second = await confirmPlan(fakeClient(db), { planId, kind: 'silence', silenceCap: 0 })
+    const second = await confirmPlan(fakeClient(db), { planId, kind: 'silence', silenceCap: 0, silenceAction: 'publish' })
 
     expect(second).toEqual({ confirmed: false, reason: 'not_proposed' })
     const plan = db.row('daily_plans', planId)!
@@ -695,7 +737,7 @@ describe('confirmPlan — the CAS and the repair', () => {
     plan.confirmed_by = HUMAN
     plan.confirmed_at = '2026-09-07T06:00:00.000Z'
 
-    const result = await confirmPlan(fakeClient(db), { planId, kind: 'silence', silenceCap: 0 })
+    const result = await confirmPlan(fakeClient(db), { planId, kind: 'silence', silenceCap: 0, silenceAction: 'publish' })
 
     expect(result.confirmed).toBe(true)
     if (!result.confirmed) throw new Error('unreachable')
@@ -714,9 +756,9 @@ describe('confirmPlan — the CAS and the repair', () => {
 
   it('does not "repair" a confirmed plan whose items are all settled', async () => {
     const planId = await proposedPlan({ picks: [{}] })
-    await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3 })
+    await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3, silenceAction: 'publish' })
 
-    const again = await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3 })
+    const again = await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3, silenceAction: 'publish' })
     expect(again).toEqual({ confirmed: false, reason: 'not_proposed' })
   })
 
@@ -733,7 +775,7 @@ describe('confirmPlan — the CAS and the repair', () => {
     first.published_url = 'https://instagram.example/p/1'
     byHeadline(planId, 'pick 2').execution_status = 'queued'
 
-    const result = await confirmPlan(fakeClient(db), { planId, kind: 'silence', silenceCap: 3 })
+    const result = await confirmPlan(fakeClient(db), { planId, kind: 'silence', silenceCap: 3, silenceAction: 'publish' })
     if (!result.confirmed) throw new Error('unreachable')
 
     expect(result.repaired).toBe(true)
@@ -751,7 +793,7 @@ describe('confirmPlan — the CAS and the repair', () => {
     byHeadline(planId, 'pick 1').execution_status = 'queued'
     byHeadline(planId, 'pick 2').execution_status = 'queued'
 
-    const result = await confirmPlan(fakeClient(db), { planId, kind: 'silence', silenceCap: 3 })
+    const result = await confirmPlan(fakeClient(db), { planId, kind: 'silence', silenceCap: 3, silenceAction: 'publish' })
     if (!result.confirmed) throw new Error('unreachable')
 
     expect(result.queued.map((i) => i.headline)).toEqual(['pick 3'])
@@ -762,7 +804,7 @@ describe('confirmPlan — the CAS and the repair', () => {
 describe('transitionItemExecution', () => {
   it('moves a row only from a state you named, and reports a no-op as null', async () => {
     const planId = await proposedPlan({ picks: [{}] })
-    await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3 })
+    await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3, silenceAction: 'publish' })
     const it_ = byHeadline(planId, 'pick 1')
 
     const moved = await transitionItemExecution(fakeClient(db), {
@@ -834,7 +876,7 @@ describe('getTodayPlanForWorkspace', () => {
 describe('cancelUnexecutedItems', () => {
   it('cancels unfinished picks and leaves published, failed and cancelled alone', async () => {
     const planId = await proposedPlan({ picks: [{}, {}, {}] })
-    await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3 })
+    await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3, silenceAction: 'publish' })
 
     const published = byHeadline(planId, 'pick 1')
     const failed = byHeadline(planId, 'pick 2')
@@ -859,7 +901,7 @@ describe('cancelUnexecutedItems', () => {
     // `cancelled` would be a FALSE RECORD — and it would strand the submission, because
     // `runPublishSettlement` only ever looks at `publishing` rows.
     const planId = await proposedPlan({ picks: [{}, {}] })
-    await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3 })
+    await confirmPlan(fakeClient(db), { planId, kind: 'human', actorUserId: HUMAN, silenceCap: 3, silenceAction: 'publish' })
 
     const inFlight = byHeadline(planId, 'pick 1')
     await transitionItemExecution(fakeClient(db), { itemId: String(inFlight.id), from: ['queued'], to: 'publishing' })

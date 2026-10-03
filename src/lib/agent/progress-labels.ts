@@ -4,7 +4,7 @@
  * wire enums stay as-is, only this module turns them into English.
  */
 
-import type { AgentTaskStatus, AgentWaitReason } from './durable/contracts'
+import { WAITING_FOR_SLOT_STAGE, type AgentTaskStatus, type AgentWaitReason } from './durable/contracts'
 import { TOOL_LABELS } from './tool-labels'
 import { EXPECTED_AGENT_TOOLS, type AgentToolName } from './tool-registry-types'
 
@@ -28,6 +28,22 @@ const INTERNAL_STAGE_LABELS: Record<string, string> = {
   effect_submitted: 'Waiting on a long step',
   effect_reclaimed: 'Retrying a long step',
   agent_loop: 'Working',
+  [WAITING_FOR_SLOT_STAGE]: 'Waiting for a free slot',
+}
+
+/** ENG-1001 — the second line under "Waiting for a free slot": why, and that nothing is needed. */
+export const WAITING_FOR_SLOT_DETAIL =
+  '3 requests are already running in this workspace. This one starts by itself when one finishes.'
+
+/**
+ * ENG-1001 — the turn is queued for one of its workspace's compute slots, not working and not
+ * waiting on a person. Every surface that would otherwise hide a `waiting` task or label it from
+ * the open stream ("Thinking") asks this first.
+ */
+export function isWaitingForComputeSlot(
+  task: { status: AgentTaskStatus; currentStage?: string | null } | null | undefined,
+): boolean {
+  return task?.status === 'waiting' && task.currentStage === WAITING_FOR_SLOT_STAGE
 }
 
 const STATUS_LABELS: Record<AgentTaskStatus, string> = {
@@ -100,6 +116,9 @@ export type AgentProgressLabels = {
 
 /** Prefer wait reason → stage → status for the in-thread progress bubble. */
 export function formatAgentTaskProgress(task: AgentProgressSnapshot): AgentProgressLabels {
+  if (isWaitingForComputeSlot(task)) {
+    return { primary: INTERNAL_STAGE_LABELS[WAITING_FOR_SLOT_STAGE], secondary: WAITING_FOR_SLOT_DETAIL }
+  }
   const waitLabel = labelForWaitReason(task.statusReason)
   if (task.status === 'waiting' && waitLabel) {
     const stageLabel = labelForAgentStage(task.currentStage)

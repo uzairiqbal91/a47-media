@@ -8,6 +8,7 @@ import { shouldReplaceConversationTitle, usableGeneratedTitle } from '@/lib/agen
 
 import {
   AGENT_RUNTIME,
+  COMPUTE_SLOT_TIMEOUT_ERROR_CODE,
   type BindWorkflowRunResult,
   type AgentTurnWorkflowInput,
 } from '@/lib/agent/durable/contracts'
@@ -17,9 +18,11 @@ import {
   beginWait,
   releaseComputeSlot,
   markTaskTerminal,
+  markWaitingForSlot,
   type BeginWaitInput,
   type MarkTaskTerminalInput,
 } from '@/lib/agent/durable/task-store'
+import { settleTaskCancellation } from '@/lib/agent/durable/cancellation'
 import {
   ARTICLE_SHAPE_MAX_GENERATION_TOOLS_SEEN,
   ARTICLE_SHAPE_MAX_HEADING_COUNT,
@@ -62,6 +65,7 @@ import {
   type AgentHistoryRow,
 } from '@/lib/agent/durable/workflow-messages'
 import { stripHeadlessOperatorBlock } from '@/lib/automation/client-visible-instruction'
+import { asksForQuestionsFirst } from '@/lib/agent/questions-first'
 import { callOpenRouter } from '@/lib/ai'
 import { createOpenRouterWorkflowModel } from '@/lib/ai/openrouter-workflow-model'
 import { createServiceClient } from '@/lib/supabase/service'
@@ -99,6 +103,7 @@ import { loadEnabledTools } from '@/lib/agent/tool-policy'
 import { preferenceNapWorkflow } from './preference-nap'
 import {
   automationDraftSummary,
+  automationNothingNewSummary,
   createAutomationFinishLine,
 } from '@/lib/agent/automation-finish-line'
 import {
@@ -112,6 +117,31 @@ const MAX_CONVERSATION_MESSAGES = 20
 const ACTIVE_LEASE_SECONDS = 120
 const MAX_ACTIVE_EXECUTION_MS = 30 * 60 * 1_000
 const APPROVAL_EXPIRY_HOURS = 24
+/**
+ * ENG-1001 — how long a turn waits in line when its workspace's compute slots are all busy, and how
+ * often it looks for a free one. Ten minutes is Andre's call: long enough to outlast an ordinary
+ * carousel, short enough that a stuck line is reported while the operator is still there.
+ */
+export const COMPUTE_SLOT_QUEUE_MS = 10 * 60 * 1_000
+export const COMPUTE_SLOT_RETRY_SECONDS = 10
+/**
+ * The duration above is measured on the workflow clock, which moves with each recorded event. The
+ * attempt cap is a backstop only, so a clock that somehow stood still could not loop forever; it
+ * allows twice the attempts the duration needs and should never be what ends a wait.
+ */
+const MAX_COMPUTE_SLOT_ATTEMPTS = 2 * Math.ceil(COMPUTE_SLOT_QUEUE_MS / (COMPUTE_SLOT_RETRY_SECONDS * 1_000))
+
+/** What the operator reads when the line never moved. Plain, and says what to do next. */
+export const COMPUTE_SLOT_TIMEOUT_NOTICE =
+  'I couldn\'t start this request. This workspace already had 3 requests running, and none of them '
+  + 'finished in the 10 minutes I waited for a free slot. Nothing was made and nothing was charged. '
+  + 'Send it again once one of the others is done.'
+
+/** The same, for a turn that had already started and was waiting to carry on. */
+export const COMPUTE_SLOT_TIMEOUT_MID_TURN_NOTICE =
+  'I had to stop partway through this request. When I came back from waiting, this workspace\'s '
+  + '3 slots stayed busy for 10 minutes, so I couldn\'t carry on. Anything already made is saved. '
+  + 'Ask me to continue once one of the other requests is done.'
 
 const agentTurnWorkflowInputSchema = z.strictObject({
   taskId: z.string().uuid(),
@@ -120,6 +150,14 @@ const agentTurnWorkflowInputSchema = z.strictObject({
 export type AgentTurnResult =
   | { status: 'duplicate_start'; taskId: string; runId: string }
   | { status: 'completed'; taskId: string }
+  /** ENG-1001 — waited the whole queue window for a compute slot; the operator has been told. */
+  | { status: 'capacity_timeout'; taskId: string }
+  /**
+   * ENG-1018 — the operator pressed Stop while the turn was parked; the chat already says so.
+   * `stopped`, not `cancelled`: the task's own status is whatever the cancellation settlement made
+   * it (`cancelled`, or still `cancelling` / `needs_reconciliation` with a paid step in flight).
+   */
+  | { status: 'stopped'; taskId: string }
 
 export interface ProductionTaskRow {
   executionProfile?: AgentExecutionProfile
@@ -241,6 +279,14 @@ export interface ProductionAgentRuntime {
   releaseAskedUrls: (taskId: string, workspaceId: string) => Promise<number>
   acquireComputeSlot: (taskId: string, claimOwner: string, leaseSeconds?: number) => Promise<boolean>
   releaseComputeSlot: (taskId: string, claimOwner: string) => Promise<boolean>
+  /** ENG-1001 — park the task as `waiting` / `waiting_for_slot` while it waits in line. */
+  markWaitingForSlot: (taskId: string) => Promise<boolean>
+  /**
+   * ENG-1018 — finish a Stop the workflow noticed itself. Goes through the same settlement as the
+   * cancel route, so a task with a paid step still in flight stays `cancelling` (or goes to
+   * `needs_reconciliation`) instead of being called cancelled or failed.
+   */
+  settleCancellation: (taskId: string) => Promise<unknown>
   executeLocalTool: ExecuteLocalWorkflowTool
   sendEffectCommand: SendWorkflowEffectCommand
   prepareApproval: PrepareWorkflowApproval
@@ -252,6 +298,8 @@ export interface ProductionAgentRuntime {
       requestApproval?: RequestWorkflowApproval
       askOperator?: AskWorkflowOperator
       finishLine?: AgentStreamFinishLine
+      /** ENG-1001 — checked after every step; true ends the loop before another model call. */
+      stopTurn?: () => boolean
     },
   ) => Promise<{ messages: ModelMessage[]; inputMessageCount: number }>
   now: () => Date
@@ -370,6 +418,161 @@ function toolActivityForStep(step: WorkflowAgentStep): ToolActivityIdentity[] {
   for (const call of (step.toolCalls ?? []) as unknown[]) absorb(call)
   for (const result of (step.toolResults ?? []) as unknown[]) absorb(result)
   return [...merged.values()]
+}
+
+/**
+ * ENG-924 — a step that wrote the reply and called only `complete_task` IS the turn's reply.
+ *
+ * The model often writes its whole answer and calls `complete_task` in the same step. That tool's
+ * result tells it nothing new, so the next model call only says the answer again: every doubled
+ * chat reply on production on 1–2 Oct (12 of 12) had this shape. The loop stops on such a step.
+ * A step that called another tool beside it has not seen that tool's result yet, and a
+ * `complete_task` with no text still owes its reply, so both keep going.
+ *
+ * "Only" must count the calls the SDK threw out for bad input, and a step result never shows them
+ * (`buildStepResult` drops `invalid` calls). So the step's own view is not enough: each
+ * `complete_task` call must also be in `soleCompletionCallIds`, which `observeSoleCompletions`
+ * fills from the full assistant message the tool is handed. Otherwise a refused call beside
+ * `complete_task` would end the turn before the model could read the refusal.
+ */
+export function stepRepliedAndCompleted(
+  step: WorkflowAgentStep | undefined,
+  soleCompletionCallIds: ReadonlySet<string>,
+): boolean {
+  if (!step?.text?.trim()) return false
+  const activity = toolActivityForStep(step)
+  return activity.length > 0 && activity.every((entry) =>
+    entry.toolName === 'complete_task' && soleCompletionCallIds.has(entry.toolCallId))
+}
+
+function completionWasTheOnlyCall(options: unknown): string | null {
+  const { toolCallId, messages } = (options ?? {}) as { toolCallId?: unknown; messages?: unknown }
+  if (typeof toolCallId !== 'string' || !Array.isArray(messages)) return null
+  const reply = [...messages].reverse().find((message) => (message as { role?: unknown })?.role === 'assistant') as
+    { content?: unknown } | undefined
+  const calls = (Array.isArray(reply?.content) ? reply.content : [])
+    .filter((part) => (part as { type?: unknown })?.type === 'tool-call') as Array<{ toolCallId?: unknown; toolName?: unknown }>
+  return calls.some((call) => call.toolCallId === toolCallId)
+    && calls.every((call) => call.toolName === 'complete_task')
+    ? toolCallId
+    : null
+}
+
+/**
+ * ENG-924 — note each `complete_task` call that was the only tool call of its step, valid or not.
+ * Runs in the workflow context like `observeToolResults`, on the messages the SDK hands the tool,
+ * so replay records the same ids.
+ */
+export function observeSoleCompletions<T extends Record<string, { execute: (...args: any[]) => Promise<unknown> }>>(
+  tools: T,
+  soleCompletionCallIds: Set<string>,
+): T {
+  const completion = tools.complete_task
+  if (!completion) return tools
+  return {
+    ...tools,
+    complete_task: {
+      ...completion,
+      execute: async (...args: any[]) => {
+        const sole = completionWasTheOnlyCall(args[1])
+        if (sole) soleCompletionCallIds.add(sole)
+        return await completion.execute(...args)
+      },
+    },
+  }
+}
+
+/**
+ * ENG-1004 — the tools a turn may run before it has asked the questions the operator asked for:
+ * looking at material, and the control tools. An ALLOW list on purpose: every other tool makes or
+ * changes a piece (generate_full_pipeline, generate_video, edits, renders, review, publish), and a
+ * tool added later is held by default rather than slipping past a list of names it was never added to.
+ */
+export const TOOLS_ALLOWED_BEFORE_THE_ASK: ReadonlySet<string> = new Set([
+  'ask_operator',
+  'complete_task',
+  'remember_desk_habit',
+  'research_topic',
+  'scan_trending',
+  'read_social_account',
+  'search_articles',
+  'read_image_url',
+  'read_social_post',
+  'read_attachment',
+  'watch_video',
+  'get_workspace_status',
+  'get_writer_inputs',
+  'list_content_feed',
+  'get_video_assembly',
+  'get_carousel_layer_decompositions',
+])
+
+export const QUESTIONS_FIRST_HOLD =
+  'The operator asked you to ask them questions BEFORE making anything, and you have not asked yet. '
+  + 'Nothing was made. Call ask_operator now with your questions (put them there, not in your reply), '
+  + 'then make the piece from their answers.'
+
+export const QUESTIONS_FIRST_COMPLETION_HOLD =
+  'Not complete: the operator asked you to ask them questions first, and questions written in your '
+  + 'reply end the turn without waiting for them. Call ask_operator now with those questions; do not '
+  + 'write them out again. After they answer, make what they asked for.'
+
+/**
+ * ENG-1004 — when the operator's message asks to be asked first, hold every piece-making tool until
+ * `ask_operator` has come back. The system prompt says so too, but on production its "when the
+ * request is clear enough to act on, act" won (piece 3799dd8d), so this is the guard that holds.
+ *
+ * A refusal is a RETURNED tool result, never a throw: a throw inside a tool becomes prose the model
+ * may ignore, and this runs in the workflow context (like `observeSoleCompletions`), so the refusal
+ * the model reads is exactly this string and a replay rebuilds the same `asked` state.
+ *
+ * `complete_task` is held ONCE. A step that writes questions in prose and calls `complete_task` ends
+ * the turn (ENG-924's `stepRepliedAndCompleted`) without waiting for the answers; a refused call is
+ * never recorded as a sole completion, so the model reads the refusal and asks through the tool. Once
+ * only, so a model that will not ask can still finish its turn instead of looping to the step limit.
+ *
+ * Not covered: a step that writes questions as prose and calls no tool at all ends the turn the
+ * usual way. The operator is still asked before anything is made; they answer in a new turn.
+ */
+export function holdPieceToolsUntilAsked<T extends Record<string, { execute: (...args: any[]) => Promise<unknown> }>>(
+  tools: T,
+  armed: boolean,
+): T {
+  if (!armed || !tools.ask_operator) return tools
+  let asked = false
+  let completionHeld = false
+  return Object.fromEntries(Object.entries(tools).map(([name, tool]) => {
+    if (name === 'ask_operator') {
+      return [name, {
+        ...tool,
+        execute: async (...args: any[]) => {
+          const result = await tool.execute(...args)
+          // Any answer, even a skip, is the operator having been asked. A throw is not.
+          asked = true
+          return result
+        },
+      }]
+    }
+    if (name === 'complete_task') {
+      return [name, {
+        ...tool,
+        execute: async (...args: any[]) => {
+          if (asked || completionHeld) return await tool.execute(...args)
+          completionHeld = true
+          return { success: false, error: QUESTIONS_FIRST_COMPLETION_HOLD }
+        },
+      }]
+    }
+    if (TOOLS_ALLOWED_BEFORE_THE_ASK.has(name)) return [name, tool]
+    return [name, {
+      ...tool,
+      execute: async (...args: any[]) => {
+        if (asked) return await tool.execute(...args)
+        console.info('[agent-turn] questions-first hold refused a tool', { toolName: name })
+        return { success: false, error: QUESTIONS_FIRST_HOLD }
+      },
+    }]
+  })) as T
 }
 
 function isGenerationTool(name: string | undefined): name is GenerationToolName {
@@ -688,6 +891,7 @@ async function runWorkflowAgentStream(
     requestApproval?: RequestWorkflowApproval
     askOperator?: AskWorkflowOperator
     finishLine?: AgentStreamFinishLine
+    stopTurn?: () => boolean
   },
 ): Promise<{ messages: ModelMessage[]; inputMessageCount: number }> {
   const policy = executionPolicyFor(loaded.task.executionProfile ?? 'workspace')
@@ -700,6 +904,10 @@ async function runWorkflowAgentStream(
         (value): value is string => typeof value === 'string',
       )
     : []
+  const soleCompletionCallIds = new Set<string>()
+  // ENG-1004 — only a chat turn has someone to ask; `holdPieceToolsUntilAsked` also stands down
+  // when `ask_operator` is not offered, so an armed turn can never be held with no way out.
+  const questionsFirst = loaded.task.triggerType === 'chat' && asksForQuestionsFirst(loaded.userInstruction)
   const agent = new WorkflowAgent({
     id: 'a47-agent-turn',
     model: createOpenRouterWorkflowModel(turnModel.modelId, {
@@ -714,7 +922,7 @@ async function runWorkflowAgentStream(
       ...(turnModel.reasoning ? { reasoning: turnModel.reasoning } : {}),
     }),
     instructions: loaded.systemPrompt,
-    tools: (preview ? createPreviewWorkflowToolAdapters(loaded.task) : observeToolResults(createWorkflowToolAdapters({
+    tools: (preview ? createPreviewWorkflowToolAdapters(loaded.task) : observeToolResults(holdPieceToolsUntilAsked(observeSoleCompletions(createWorkflowToolAdapters({
       task: {
         id: loaded.task.id,
         workspaceId: loaded.task.workspaceId,
@@ -730,12 +938,16 @@ async function runWorkflowAgentStream(
       waitForSubmittedEffect: loaded.waitForSubmittedEffect,
       requestApproval: loaded.requestApproval,
       askOperator: loaded.askOperator,
-    }), loaded.finishLine)) as any,
+    }), soleCompletionCallIds), questionsFirst), loaded.finishLine)) as any,
     stopWhen: preview
       ? ({ steps }) => previewStepBudget(steps).stop
-      : loaded.finishLine
-        ? [isStepCount(policy.stepLimit), () => loaded.finishLine?.reached() === true]
-        : isStepCount(policy.stepLimit),
+      : [
+          isStepCount(policy.stepLimit),
+          // Synchronous on purpose: the loop tests conditions with `.some()`, so a Promise is truthy.
+          ({ steps }: { steps: WorkflowAgentStep[] }) => stepRepliedAndCompleted(steps.at(-1), soleCompletionCallIds),
+          ...(loaded.finishLine ? [() => loaded.finishLine?.reached() === true] : []),
+          ...(loaded.stopTurn ? [() => loaded.stopTurn?.() === true] : []),
+        ],
     ...(preview ? {
       prepareStep: ({ steps }: { steps: WorkflowAgentStep[] }) => {
         const budget = previewStepBudget(steps)
@@ -941,6 +1153,16 @@ async function acquireComputeSlotFromStep(
 ): Promise<boolean> {
   'use step'
   return await acquireComputeSlot(taskId, claimOwner, leaseSeconds)
+}
+
+async function markWaitingForSlotFromStep(taskId: string): Promise<boolean> {
+  'use step'
+  return await markWaitingForSlot(taskId)
+}
+
+async function settleTaskCancellationFromStep(taskId: string): Promise<unknown> {
+  'use step'
+  return await settleTaskCancellation(taskId)
 }
 
 async function releaseComputeSlotFromStep(
@@ -1184,6 +1406,12 @@ async function persistWorkflowStep(input: {
   // exactly like a turn that ran no generation tool — the one confusion the record is built to
   // prevent. The type is what stops a second call site from being wired without it.
   generationActivity: ReturnType<typeof createGenerationActivityAccumulator>
+  /**
+   * ENG-924 — this step crossed an unattended turn's finish line, so its text is the model's
+   * narration from BEFORE the draft existed ("Now I'll generate the carousel…"). The fixed closing
+   * summary is the reply; saving both read as the answer said twice. Chips and telemetry still land.
+   */
+  closesUnattendedTurn?: boolean
 }): Promise<number> {
   const activity = toolActivityForStep(input.step)
   // Before the early return below, and before the reply is classified: a step with no text still
@@ -1291,7 +1519,7 @@ async function persistWorkflowStep(input: {
       activity,
     })
 
-    if (!input.step.text.trim()) return 0
+    if (!input.step.text.trim() || input.closesUnattendedTurn) return 0
     await persistAssistantText({
       runtime: input.runtime,
       task: input.task,
@@ -1433,6 +1661,8 @@ export function createProductionAgentRuntime(): ProductionAgentRuntime {
       acquireComputeSlotFromStep(taskId, claimOwner, leaseSeconds),
     releaseComputeSlot: (taskId, claimOwner) =>
       releaseComputeSlotFromStep(taskId, claimOwner),
+    markWaitingForSlot: (taskId) => markWaitingForSlotFromStep(taskId),
+    settleCancellation: (taskId) => settleTaskCancellationFromStep(taskId),
     executeLocalTool: (input) => executeLocalWorkflowToolThenLearn(input),
     sendEffectCommand: (input) => sendWorkflowEffectCommandFromStep(input),
     prepareApproval: async (input) => {
@@ -1575,6 +1805,24 @@ export async function runProductionAgent(input: {
    * generator, where the outer catch can mark the task terminal.
    */
   let operatorAskFailure: string | null = null
+  /**
+   * ENG-1001. Set when a turn queued for a compute slot for the whole window and never got one —
+   * before it started, or coming back from an approval or a question. Same reason as
+   * `operatorAskFailure` for being a flag: mid-turn, the throw that ends the wait happens inside a
+   * tool, where it becomes prose; the flag is what ends the turn (`stopTurn`) and picks the notice.
+   */
+  let computeSlotTimeout: 'before_start' | 'mid_turn' | null = null
+  /**
+   * ENG-1018. Set when the operator pressed Stop while this turn was parked — on a question, an
+   * approval, a long step or the slot queue. Stop normally cancels the workflow run outright and
+   * none of this code runs again; this is for a cancel that did not reach the run. The task is
+   * already `cancelling` then, so the next slot acquire is refused: without the flag that refusal
+   * read as a failure and the turn was marked `failed` — over a Stop, and over a paid step that
+   * might still be in flight. A flag for the same reason as `computeSlotTimeout`: mid-turn the
+   * refusal happens inside a tool, where a throw becomes prose.
+   */
+  let stopped = false
+  let loadedTurn: LoadedProductionAgentTurn | null = null
 
   function accountActiveExecution(): void {
     const now = runtime.now().getTime()
@@ -1584,15 +1832,106 @@ export async function runProductionAgent(input: {
     }
   }
 
-  async function reacquireAfterWait(): Promise<void> {
-    const reacquired = await runtime.acquireComputeSlot(
-      input.taskId,
-      claimOwner,
-      ACTIVE_LEASE_SECONDS,
-    )
-    if (!reacquired) throw new Error('Workspace agent capacity is full')
+  /**
+   * ENG-1001 — take a compute slot, waiting in line for one when the workspace's three are busy.
+   *
+   * Before this, a full workspace failed the turn on the spot with no reply in the chat. Now the
+   * task is parked as `waiting` / `waiting_for_slot` (the chat says so), and the workflow sleeps and
+   * tries again until a slot frees or the window closes. The workflow `sleep` costs nothing while it
+   * waits, and the slot's own lease (`ACTIVE_LEASE_SECONDS`) is untouched: a queued turn holds no
+   * slot, so it cannot starve the turns it is queued behind.
+   *
+   * Unattended runs (the morning routine) share these slots and come through here too. For them
+   * this is strictly better than before: they used to fail at once and now wait their turn.
+   */
+  async function acquireComputeSlotInLine(options: { giveUp: boolean }): Promise<boolean> {
+    const tryAcquire = async () => {
+      try {
+        return await runtime.acquireComputeSlot(input.taskId, claimOwner, ACTIVE_LEASE_SECONDS)
+      } catch (error) {
+        // ENG-1018 — the database refuses a slot to a task that is being stopped.
+        if (!(await taskWasStopped())) throw error
+        stopped = true
+        return false
+      }
+    }
+    if (await tryAcquire()) return true
+    if (stopped) return false
+    await runtime.markWaitingForSlot(input.taskId)
+    const deadline = runtime.now().getTime() + COMPUTE_SLOT_QUEUE_MS
+    for (
+      let attempt = 0;
+      !options.giveUp
+      || (attempt < MAX_COMPUTE_SLOT_ATTEMPTS && runtime.now().getTime() < deadline);
+      attempt += 1
+    ) {
+      await sleep(`${COMPUTE_SLOT_RETRY_SECONDS}s`)
+      if (await tryAcquire()) return true
+      if (stopped) return false
+    }
+    return false
+  }
+
+  async function taskWasStopped(): Promise<boolean> {
+    const task = await runtime.loadTask(input.taskId).catch(() => null)
+    return task?.status === 'cancelling' || task?.status === 'cancelled'
+  }
+
+  /** ENG-1018 — Stop reached a parked turn: settle it, never mark it failed. */
+  async function endStoppedTurn(): Promise<AgentTurnResult> {
+    if (computeSlotHeld) {
+      await runtime.releaseComputeSlot(input.taskId, claimOwner).catch(() => false)
+      computeSlotHeld = false
+    }
+    // A refusal here, or a task the settlement keeps `cancelling` (an effect still open), is left to
+    // the reconciler, exactly as when Stop cancels the run outright.
+    await runtime.settleCancellation(input.taskId).catch(() => null)
+    return { status: 'stopped', taskId: input.taskId }
+  }
+
+  /**
+   * After an approval or a question nothing is in flight, so giving up after the window is safe.
+   * After a submitted long step it is NOT: a paid job may still be running, and ending the task
+   * would leave it unobserved (the reconciler only observes `running` tasks). That path waits in
+   * line for as long as it takes — slot leases expire on their own, so the line always moves.
+   */
+  async function reacquireAfterWait(options: { effectInFlight: boolean } = { effectInFlight: false }): Promise<void> {
+    if (!(await acquireComputeSlotInLine({ giveUp: !options.effectInFlight }))) {
+      if (stopped) {
+        throw new Error('This request was stopped. Do not write anything and do not call another tool.')
+      }
+      computeSlotTimeout = 'mid_turn'
+      throw new Error(
+        'No compute slot came free in 10 minutes, so this task is ending. Do not write anything '
+        + 'and do not call another tool.',
+      )
+    }
     computeSlotHeld = true
     activeWindowStartedAt = runtime.now().getTime()
+  }
+
+  /** ENG-1001 — the line never moved: tell the operator in the chat, then end the turn. */
+  async function endTurnForFullWorkspace(): Promise<AgentTurnResult> {
+    const midTurn = computeSlotTimeout === 'mid_turn'
+    const task = loadedTurn?.task
+    if (task?.conversationId) {
+      await runtime.upsertMessage({
+        taskId: task.id,
+        workspaceId: task.workspaceId,
+        conversationId: task.conversationId,
+        eventKey: `${task.id}:capacity-timeout`,
+        role: 'agent',
+        content: midTurn ? COMPUTE_SLOT_TIMEOUT_MID_TURN_NOTICE : COMPUTE_SLOT_TIMEOUT_NOTICE,
+        metadata: { taskId: task.id, done: true, errorCode: COMPUTE_SLOT_TIMEOUT_ERROR_CODE },
+      })
+    }
+    await runtime.markTaskTerminal({
+      taskId: input.taskId,
+      status: 'failed',
+      errorCode: COMPUTE_SLOT_TIMEOUT_ERROR_CODE,
+      errorMessage: 'No compute slot came free in this workspace within 10 minutes.',
+    })
+    return { status: 'capacity_timeout', taskId: input.taskId }
   }
 
   async function requestApproval(
@@ -1815,12 +2154,12 @@ export async function runProductionAgent(input: {
 
   try {
     const loaded = await loadProductionAgentTurn(input.taskId, runtime)
-    const acquired = await runtime.acquireComputeSlot(
-      input.taskId,
-      claimOwner,
-      ACTIVE_LEASE_SECONDS,
-    )
-    if (!acquired) throw new Error('Workspace agent capacity is full')
+    loadedTurn = loaded
+    if (!(await acquireComputeSlotInLine({ giveUp: true }))) {
+      if (stopped) return await endStoppedTurn()
+      computeSlotTimeout = 'before_start'
+      return await endTurnForFullWorkspace()
+    }
     computeSlotHeld = true
     activeWindowStartedAt = runtime.now().getTime()
 
@@ -1851,6 +2190,9 @@ export async function runProductionAgent(input: {
           task: loaded.task,
           step,
           generationActivity,
+          // The finish line observes tool results before this callback runs, so it reads true on
+          // exactly the step whose pipeline result ended the turn — and on replay, the same step.
+          closesUnattendedTurn: finishLine?.reached() === true,
         })
       },
       waitForSubmittedEffect: async (effect) => {
@@ -1864,7 +2206,7 @@ export async function runProductionAgent(input: {
         })
         computeSlotHeld = false
         await sleep(`${submittedEffectWaitSeconds(effect.attempt)}s`)
-        await reacquireAfterWait()
+        await reacquireAfterWait({ effectInFlight: true })
       },
       requestApproval: async (approval) => {
         if (loaded.task.executionProfile === 'mission_control_preview') throw new Error('PREVIEW_APPROVAL_FORBIDDEN')
@@ -1875,7 +2217,10 @@ export async function runProductionAgent(input: {
         return requestOperatorAnswers(loaded, ask)
       },
       ...(finishLine ? { finishLine } : {}),
+      stopTurn: () => computeSlotTimeout !== null || stopped,
     })
+    if (stopped) return await endStoppedTurn()
+    if (computeSlotTimeout) return await endTurnForFullWorkspace()
     accountActiveExecution()
     // BEFORE any message is persisted: whatever the model said after a failed ask is a guess the
     // operator never sanctioned, and it must not reach the conversation or the feed.
@@ -1891,6 +2236,21 @@ export async function runProductionAgent(input: {
         runtime,
         task: loaded.task,
         content: automationDraftSummary(finishedDraft),
+        outputIndex: lastStepNumber + 1,
+        done: true,
+      })
+      persistedAssistantCount += 1
+    }
+    // ENG-991 — a scheduled turn whose strict window had nothing new. When the finish line ended it
+    // (its second "nothing new"), the narration of that step was not saved, so a fixed note closes
+    // the conversation. When the model stopped by itself, its own reply stands. Either way the task
+    // records it, so the routine's settlement watch can hold the pick as "nothing new today".
+    const nothingNew = finishedDraft ? null : finishLine?.nothingNew() ?? null
+    if (nothingNew && finishLine?.reached()) {
+      await persistAssistantText({
+        runtime,
+        task: loaded.task,
+        content: automationNothingNewSummary(nothingNew),
         outputIndex: lastStepNumber + 1,
         done: true,
       })
@@ -1928,6 +2288,7 @@ export async function runProductionAgent(input: {
       output: {
         runtime: AGENT_RUNTIME,
         assistantMessageCount: Math.max(persistedAssistantCount, assistantTexts.length),
+        ...(nothingNew ? { nothingNew: true } : {}),
       },
     })
     if (computeSlotHeld) {
@@ -1956,6 +2317,11 @@ export async function runProductionAgent(input: {
     }
     return { status: 'completed', taskId: input.taskId }
   } catch (error) {
+    // ENG-1018 — a Stop is not a failure, whatever the error it surfaced as.
+    if (stopped || await taskWasStopped()) return await endStoppedTurn()
+    // A slot timeout that escaped the stream instead of becoming a tool result still owes the
+    // operator the plain explanation, not the generic failure below.
+    if (computeSlotTimeout) return await endTurnForFullWorkspace()
     await runtime.markTaskTerminal({
       taskId: input.taskId,
       status: 'failed',

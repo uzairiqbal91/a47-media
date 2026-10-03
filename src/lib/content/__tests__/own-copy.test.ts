@@ -12,22 +12,35 @@ import {
   operatorCopyIsOperatorsOwn,
   ownCopyDraftProblem,
   asksForReport,
+  brandClaimResultFields,
   isRevisionOf,
   ownCopyAsk,
   ownCopyAskedFor,
   ownCopyResultFields,
+  ownCopySlideCount,
   ownCopySubject,
   ownCopyUnsupportedClaims,
+  outsidePhotosRuledOut,
+  withoutBrandExemptions,
   readOwnCopyArticle,
   readOwnCopyClaims,
   researchIsAboutDraft,
   withoutDraft,
 } from '@/lib/content/own-copy'
 import { operatorAnswersFromTranscript } from '@/lib/agent/clarifying-questions'
+import { ownCopyFiguresOnSlides } from '@/lib/content/own-copy-claims'
 import { operatorClaimsUnsupported } from '@/lib/content/carousel-copy-meaning'
 import { composeOperatorBrief } from '@/lib/content/operator-brief'
+import { derivePipelineContentClass } from '@/lib/content/content-class'
 import { TOOL_OUTPUT_SCHEMAS, TOOL_SAFE_OUTPUT_CONTRACTS } from '@/lib/agent/tool-output-contracts'
-import { AURUM_DRAFT, AURUM_N26_MESSAGE } from './fixtures/eng890-operator-requests'
+import { ASAD_N7_MESSAGE, AURUM_DRAFT, AURUM_FOUNDER_DRAFT_11, AURUM_N26_MESSAGE } from './fixtures/eng890-operator-requests'
+import {
+  ONLY_MY_FIGURES_ANSWER,
+  ONLY_MY_FIGURES_COPY,
+  ONLY_MY_FIGURES_MESSAGE,
+  ONLY_MY_FIGURES_TURN_2,
+  ONLY_MY_FIGURES_TURN_3,
+} from './fixtures/eng977-only-my-figures'
 
 const EDGE_SUPPORT = 'Bursa Malaysia welcomed three ACE Market listings in September. Butterfield FB, a beverage '
   + 'ingredients maker, plans to raise RM72 million; the listing is Bursa Malaysia\'s busiest month this year.'
@@ -164,7 +177,7 @@ describe('the grounding article', () => {
     const read = readOwnCopyArticle({ source_type: 'operator_copy', article_detail_json: detail })!
     expect(read.draft).toBe(AURUM_DRAFT)
     expect(read.supportingResearch).toHaveLength(8_000)
-    expect(readOwnCopyArticle({ source_type: 'operator_copy', article_detail_json: null })).toEqual({ draft: '', supportingResearch: '' })
+    expect(readOwnCopyArticle({ source_type: 'operator_copy', article_detail_json: null })).toEqual({ draft: '', supportingResearch: '', exact: false, brandClaims: [], checkedBrandSentences: [] })
   })
 
   it('its subject is what the draft is about (its most frequent name, else distinctive words), never its first line', () => {
@@ -303,5 +316,280 @@ describe('no claim is ever dropped: twenty claims are all flagged and counted', 
     expect(fields.ownCopy?.claimsNotNamed).toBe(8)
     expect(fields.ownCopy?.note).toContain('(20)')
     expect(fields.ownCopy?.note).toContain('and 8 more')
+  })
+})
+
+describe('ENG-977 — "use only my figures, no web search" is an ask for their own copy', () => {
+  it('Asad\'s production request and its answer each ask for it, with the draft taken out; the follow-ups inherit it', () => {
+    expect(ownCopyAsk(ONLY_MY_FIGURES_MESSAGE, ONLY_MY_FIGURES_COPY)).toBe('story')
+    expect(ownCopyAsk(ONLY_MY_FIGURES_ANSWER, ONLY_MY_FIGURES_COPY)).toBe('story')
+    // A forbidden-research bullet under "DO NOT:" never reads as a request to research.
+    const factCheckBullet = ONLY_MY_FIGURES_MESSAGE.replace('- Fact-check or replace', '- Fact-check these figures or replace')
+    expect(ownCopyAsk(factCheckBullet, ONLY_MY_FIGURES_COPY)).toBe('story')
+    // "Just do it from the above text" and "Do it" ask nothing themselves; the request turn still governs.
+    expect(ownCopyAsk(ONLY_MY_FIGURES_TURN_2, ONLY_MY_FIGURES_COPY)).toBeNull()
+    expect(ownCopyAskedFor([ONLY_MY_FIGURES_TURN_3, ONLY_MY_FIGURES_TURN_2, ONLY_MY_FIGURES_MESSAGE], ONLY_MY_FIGURES_COPY)).toBe('story')
+  })
+
+  it.each([
+    'No web search, just my numbers',
+    'Make the carousel. No external research.',
+    'Please do not conduct any external research',
+    "Don't browse the web for this",
+    'Do NOT:\n- search the web\n- add anything',
+    'DO NOT:\n- Conduct external research',
+    "I don't want you to search the web",
+    "Don't use any external sources",
+    'No need to research, just use what I wrote',
+    'No emojis and no web search',
+    "Don't change anything and use only my figures",
+    'Use only these figures',
+    "Only use the data I've provided",
+    'Use the information below only',
+    'Make it using only the numbers I pasted',
+    'Only my figures please',
+    'Stick to my figures',
+    'This is the only source of truth',
+    'A news carousel, only my figures, no web search',
+    "Don't make it storytelling, no web search",
+    'Absolutely no web search',
+    "We couldn't find sources for these, so use only our figures",
+    "Don't:\n- research this\n- add stats\nUse only my figures",
+    'Use only my figures, please search for a good stock image',
+  ])('%s → own copy', (text) => {
+    expect(ownCopyAsk(text)).toBe('story')
+  })
+
+  it.each([
+    'Make a carousel from my notes',
+    'Make a news carousel from this text',
+    'Turn this press release into a news carousel. Use the text above.',
+    'Report on the Fed decision using the figures provided above',
+    'Here is my rewrite, use this copy instead',
+    'Just do it from the above text',
+    'Research the latest numbers on Bursa listings',
+    "There's no research on this yet, can you find sources?",
+    'I found no other sources for this, please research it',
+    'Without research these numbers are just claims, please research them',
+    'Not only my figures — research the rest too',
+    "Don't use only my copy, back it up with sources",
+    'Show the figures from the latest report',
+    'There is no news yet on this',
+    'Use this text only as inspiration and write a news carousel about the Fed',
+    'Only our data team has seen these numbers, make a news carousel',
+    'Make a news carousel about the merger, no new data was released so keep it short',
+  ])('%s → not an own-copy ask', (text) => {
+    expect(ownCopyAsk(text)).not.toBe('story')
+  })
+
+  it('a news request worded "from this text" stays a report; a negated "only my figures" asks nothing either way', () => {
+    expect(ownCopyAsk('Make a news carousel from this text')).toBe('report')
+    expect(ownCopyAsk('Not only my figures — research the rest too')).toBeNull()
+    // So an earlier turn's real ask is not overridden by it.
+    expect(ownCopyAskedFor(['No emojis and no web search', 'A storytelling carousel please'], null)).toBe('story')
+  })
+
+  it('the storytelling writer is not switched on by it: only a story ask is a story', () => {
+    expect(asksForOwnCopyPiece('No web search, use only my figures')).toBe(false)
+  })
+})
+
+describe('ENG-977 — the review note names the operator\'s own figures', () => {
+  it('names the figures the slides carry (the staging proof piece 15ffa146), never the ones they dropped', () => {
+    const claims = readOwnCopyClaims({
+      own_copy_claims: {
+        off_slides: ['1', '2', '3', '4', 'TAKEAWAY'],
+        unsupported: ['PERIOD', '1', 'A47', 'GROWTH', '1.24M', 'VIEWS', '327', '2', '87.9K', 'Facebook', '196', '131', '3', '486.3K', '3,428%', '4', 'TAKEAWAY'],
+      },
+    })
+    expect(ownCopyFiguresOnSlides(claims)).toEqual(['A47', '1.24M', '327', '87.9K', '196', '131', '486.3K', '3,428%'])
+    expect(ownCopyFiguresOnSlides(null)).toEqual([])
+  })
+})
+
+describe('ENG-974 — ownCopySlideCount: the operator\'s copy decides how many slides', () => {
+  it('counts Stephanie\'s eleven "SLIDE N" blocks, never her CAPTION or title lines', () => {
+    expect(ownCopySlideCount(AURUM_FOUNDER_DRAFT_11)).toBe(11)
+  })
+
+  it('reads the highest number when only some slides are marked (asked for as seven)', () => {
+    expect(ownCopySlideCount(ASAD_N7_MESSAGE)).toBe(7)
+  })
+
+  it.each([
+    ['Slide 1: Hook\nA line.\n\nSlide 2: Middle\nB line.\n\nSlide 3: End\nC line.', 3],
+    ['**Slide 1 — Hook**\nA.\n**Slide 2**\nB.', 2],
+    ['## Slide 1/3\nA.\n## Slide 2/3\nB.\n## Slide 3/3\nC.', 3],
+    ['slide 1\r\nA.\r\nslide 2\r\nB.', 2],
+    ['[Slide 1]\nA.\n(Slide 2)\nB.\n📌 Slide 3:\nC.', 3],
+    ['Slide 1\nA.\nSlide 2\nB.\n\nCaption:\nSlide 12 of our series is out now.', 2],
+    ['Caption: Big news #ai\n\nSlide 1: Hook\nSlide 2: x\nSlide 3: y', 3],
+    ['Slide 1 text: A\nSlide 1 visual: a photo\nSlide 2 text: B\nSlide 2 visual: a chart\nSlide 3 text: C', 3],
+    ['Slide 1 of 8\nA.\nSlide 2 of 8\nB.\nSlide 8 of 8\nC.', 8],
+  ])('reads "Slide N" markers in their usual spellings (%#)', (copy, expected) => {
+    expect(ownCopySlideCount(copy)).toBe(expected)
+  })
+
+  it('counts paragraphs numbered 1 to N in order', () => {
+    expect(ownCopySlideCount('1. The hook line.\n\n2. The second point.\n\n3/ The third.\n\n4) The close.')).toBe(4)
+    expect(ownCopySlideCount('**1.** The hook.\n\n**2.** The point.')).toBe(2)
+  })
+
+  it('counts the blocks between break lines, a caption block aside', () => {
+    expect(ownCopySlideCount('First slide.\n---\nSecond slide.\n---\nThird slide.\n---\nCaption: the post caption.')).toBe(3)
+    expect(ownCopySlideCount('First slide.\n---\nSecond slide.\n---\nInstagram caption: the post caption.')).toBe(2)
+  })
+
+  it.each([
+    ['plain paragraphs', 'A founder knows everything.\n\nThen the IPO changes it.\n\nThe hard part is letting go.'],
+    ['a numbered list inside one paragraph', 'Three lessons:\n1. Ship\n2. Learn\n3. Repeat'],
+    ['numbered paragraphs out of order', '2. Second.\n\n1. First.'],
+    ['a list after the opening line (one slide\'s list)', 'Three rules I learned the hard way.\n\nAfter ten years of hiring:\n\n1. Hire slow\n\n2. Fire fast\n\n3. Pay well\n\nWhich one do you break?'],
+    ['a stray high marker', 'Slide 1\nA.\nSlide 2\nB.\nSlide 12 of our series was the best.'],
+    ['markers out of order', 'Slide 2\nB.\nSlide 1\nA.'],
+    ['"Page N" of a report', 'Page 1 of the report says X.\nPage 12 shows Y.'],
+    ['a setext heading', 'My post\n===\nThe whole post.'],
+    ['a single marker', 'Slide 1\nThe only slide.'],
+    ['"slide" mid-sentence', 'The next slide 2 years on.\nAnd slide 3 of the deck we saw.'],
+    ['a lone caption after a break', 'The whole post.\n---\nCaption: the caption.'],
+    ['nothing', ''],
+  ])('says nothing when the copy states no count: %s', (_, copy) => {
+    expect(ownCopySlideCount(copy)).toBeNull()
+  })
+})
+
+describe('ENG-980 — the brand\'s own claims are labelled, every other sentence is still judged', () => {
+  const coffee = { text: 'We make the best coffee in Dubai.', kind: 'opinion' as const, origin: 'operator' as const }
+
+  it('the coffee one-liner: no claim left to judge, so the piece is clean own copy', () => {
+    const article = { draft: 'We make the best coffee in Dubai.', supportingResearch: '', brandClaims: [coffee] }
+    const claims = ownCopyUnsupportedClaims(article, [])
+    expect(claims).toEqual([])
+    expect(derivePipelineContentClass('operator_copy', false, undefined, { unsupportedClaims: claims.length })).toBe('own_copy')
+  })
+
+  it('KEY REGRESSION: a brand claim plus a FALSE news fact in one post is still held for a person', () => {
+    const article = {
+      draft: 'We make the best coffee in Dubai. Last week the UAE banned all coffee imports from Brazil.',
+      supportingResearch: '',
+      brandClaims: [coffee],
+    }
+    const claims = ownCopyUnsupportedClaims(article, [])
+    expect(claims).toEqual(['UAE', 'Brazil'])
+    expect(derivePipelineContentClass('operator_copy', false, undefined, { unsupportedClaims: claims.length })).toBe('own_copy_unsupported')
+  })
+
+  it('ENG-980 fix-up — an always-checked brand (Aurum): a label saved before the switch is judged, and the piece is held', () => {
+    const article = { draft: 'We make the best coffee in Dubai.', supportingResearch: '', brandClaims: [coffee] }
+    const checked = withoutBrandExemptions(article, true)
+    expect(checked).toMatchObject({ brandClaims: [], checkedBrandSentences: [{ text: coffee.text, reason: 'regulated', words: [] }] })
+    const claims = ownCopyUnsupportedClaims(checked, [])
+    expect(claims).toEqual(['best', 'Dubai'])
+    expect(derivePipelineContentClass('operator_copy', false, undefined, { unsupportedClaims: claims.length })).toBe('own_copy_unsupported')
+    expect(withoutBrandExemptions(article, false)).toBe(article)
+  })
+
+  it('without a label (not their words), the same line is judged: "best" and "Dubai" are flagged', () => {
+    expect(ownCopyUnsupportedClaims({ draft: 'We make the best coffee in Dubai.', supportingResearch: '' }, [])).toEqual(['best', 'Dubai'])
+  })
+
+  it('"half", "twice", "best" inside a long draft are claims now (they passed with no flag)', () => {
+    expect(operatorClaimsUnsupported('Reporting now takes half the time, twice as fast as the best tools.', 'Reporting tools compared.'))
+      .toEqual(['half', 'twice', 'best'])
+  })
+
+  it('a money claim about the brand stays checked: "guaranteed returns" is flagged', () => {
+    const article = {
+      draft: 'We offer guaranteed returns.',
+      supportingResearch: '',
+      checkedBrandSentences: [{ text: 'We offer guaranteed returns.', reason: 'sensitive' as const, words: ['guaranteed', 'returns'] }],
+    }
+    expect(ownCopyUnsupportedClaims(article, [])).toEqual(['guaranteed', 'returns'])
+  })
+
+  it('a competitor comparison stays checked: the competitor is flagged', () => {
+    const article = {
+      draft: 'Our coffee is better than Starbucks.',
+      supportingResearch: '',
+      checkedBrandSentences: [{ text: 'Our coffee is better than Starbucks.', reason: 'competitor' as const, words: ['Starbucks'] }],
+    }
+    expect(ownCopyUnsupportedClaims(article, [])).toEqual(['Starbucks'])
+  })
+
+  it('the labels ride the server-owned grounding row and are read back from it', () => {
+    const detail = buildOwnCopyArticle('We make the best coffee in Dubai.', null, {
+      key: 'k',
+      conversation: 'c',
+      brandClaims: { claims: [coffee], checked: [] },
+    }).article_detail_json
+    expect(detail.own_copy.brand_claims).toEqual([coffee])
+    expect(detail.own_copy).not.toHaveProperty('brand_claims_checked')
+    expect(readOwnCopyArticle({ source_type: 'operator_copy', article_detail_json: detail })?.brandClaims).toEqual([coffee])
+  })
+
+  it('the chat is told which lines are labelled (team only) and which stay checked, in BOTH contract layers', () => {
+    const fields = brandClaimResultFields({
+      brand_claims: [coffee, { text: 'Our app cuts reporting time in half.', kind: 'product_claim', origin: 'operator' }],
+      brand_claims_checked: [{ text: 'Our coffee is better than Starbucks.', reason: 'competitor', words: ['Starbucks'] }],
+    })
+    expect(fields.brandClaims?.labelled).toEqual([
+      { text: 'We make the best coffee in Dubai.', label: 'Opinion' },
+      { text: 'Our app cuts reporting time in half.', label: 'Brand claim' },
+    ])
+    expect(fields.brandClaims?.checked).toEqual([{ text: 'Our coffee is better than Starbucks.', why: 'names a competitor' }])
+    expect(fields.brandClaims?.note).toMatch(/never printed on the post/)
+    const result = {
+      success: true,
+      data: { runId: 'r', format: 'Carousel 2', reviewStatus: 'pending_review', article: 'a', gatedForApproval: false, ...fields },
+    }
+    const typed = TOOL_OUTPUT_SCHEMAS.generate_full_pipeline.safeParse(result)
+    const safe = TOOL_SAFE_OUTPUT_CONTRACTS.generate_full_pipeline.safeOutputSchema.safeParse(result)
+    expect(typed.success && (typed.data as { data: Record<string, unknown> }).data.brandClaims).toEqual(fields.brandClaims)
+    expect(safe.success && (safe.data as { data: Record<string, unknown> }).data.brandClaims).toEqual(fields.brandClaims)
+    expect(brandClaimResultFields({ slides: [] })).toEqual({})
+  })
+})
+
+describe('ENG-977 fix-up — "no web search / no external images" also rules out outside photos', () => {
+  it('Asad\'s production request and its answer rule them out, with the draft taken out', () => {
+    expect(outsidePhotosRuledOut(`The operator's request:\n${ONLY_MY_FIGURES_MESSAGE}`, ONLY_MY_FIGURES_COPY)).toBe(true)
+    expect(outsidePhotosRuledOut(ONLY_MY_FIGURES_ANSWER, ONLY_MY_FIGURES_COPY)).toBe(true)
+  })
+
+  it.each([
+    'No web search, just my numbers',
+    'Only my figures please',
+    'This is the only source of truth',
+    'No external images',
+    'Make a news carousel about the Fed. Avoid external images.',
+    "Don't use any web photos",
+    'Avoid:\n- Long paragraphs\n- Generic stock visuals\n- External images',
+    'Avoid: external images, stock photos',
+    'Avoid: - Emojis - External images',
+    'Only my figures, no web search. Get the photos from my uploads.',
+    'No web search. Pull the images from the attached PDF.',
+    'Only use my figures. Only source images from my uploads.',
+    'Only my figures.\nAvoid:\n- search for stock images',
+  ])('%s → no outside photos', (text) => {
+    expect(outsidePhotosRuledOut(text)).toBe(true)
+  })
+
+  it.each([
+    'Make a carousel from my notes',
+    'A storytelling carousel about my first year in business',
+    'Make a news carousel about the Fed decision',
+    'Not only my figures — research the rest too',
+    'Use only my figures, please search for a good stock image',
+    'Only my figures, and find a photo of the plant',
+    'Avoid generic stock visuals',
+    'Use external images where they help',
+    'Avoid:\n- jargon\n\nInclude:\n- external images of the plant',
+  ])('%s → photos searched as before', (text) => {
+    expect(outsidePhotosRuledOut(text)).toBe(false)
+  })
+
+  it('nothing to read rules nothing out', () => {
+    expect(outsidePhotosRuledOut(undefined)).toBe(false)
+    expect(outsidePhotosRuledOut('')).toBe(false)
   })
 })

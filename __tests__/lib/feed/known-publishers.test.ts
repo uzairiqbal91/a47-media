@@ -14,6 +14,7 @@ import {
   defaultFeedFor,
   knownFeedTitle,
   knownPublisherForUrl,
+  unreadableArticlePublisher,
 } from '@/lib/feed/known-publishers'
 import { ROUTINE_FEED_SUGGESTIONS, ROUTINE_FEEDS_NOT_AVAILABLE } from '@/lib/feed/routine-feed-suggestions'
 
@@ -119,5 +120,48 @@ describe('every catalogue URL is the address the feed answers from', () => {
     }
     expect(urls).toContain('https://www.bloomberg.com/feeds/markets/news.rss')
     expect(urls).toContain('https://www.ft.com/rss/home/international')
+  })
+})
+
+/**
+ * ENG-999 — a feed we can read whose ARTICLES we cannot.
+ *
+ * Probed 2026-10-02 with the real pinned reader and the ENG-998 second reader: the FT's feed answers
+ * the ingest, its articles answer HTTP 403 and the second reader gets only the subscribe page.
+ */
+describe('unreadableArticlePublisher', () => {
+  it('names the publisher of a paywalled or blocked article, by the article\'s own host', () => {
+    expect(unreadableArticlePublisher('https://www.ft.com/content/97200b07-755c-40ce-a50b-b51666bd4b7e')?.name)
+      .toBe('Financial Times')
+    expect(unreadableArticlePublisher('https://www.wsj.com/articles/nikkei-may-rise-776a8056')?.name)
+      .toBe('The Wall Street Journal')
+    expect(unreadableArticlePublisher('https://www.nytimes.com/2026/10/02/world/africa/x.html')?.name)
+      .toBe('The New York Times')
+    // A subdomain is the same paper.
+    expect(unreadableArticlePublisher('https://markets.ft.com/data/x')?.name).toBe('Financial Times')
+  })
+
+  it('answers null for a publisher one of our readers opens, and for anything else', () => {
+    // Bloomberg, NDTV and Dawn wall the direct reader but the second reader reads them: their
+    // pieces are made, so listing them would throw away stories that work.
+    for (const url of [
+      'https://www.bloomberg.com/news/articles/2026-10-01/markets-wrap',
+      'https://www.ndtv.com/world-news/x-123',
+      'https://www.dawn.com/news/2034260/x',
+      'https://www.theguardian.com/business/2026/oct/02/x',
+      'https://example.com/a',
+      'not a url',
+    ]) {
+      expect(unreadableArticlePublisher(url), url).toBeNull()
+    }
+  })
+
+  it('every flagged publisher records why and when it was checked', () => {
+    const flagged = KNOWN_PUBLISHERS.filter((publisher) => publisher.articlesUnreadable)
+    expect(flagged.length).toBeGreaterThan(0)
+    for (const publisher of flagged) {
+      expect(['paywall', 'blocked'], publisher.name).toContain(publisher.articlesUnreadable!.why)
+      expect(publisher.articlesUnreadable!.checked, publisher.name).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    }
   })
 })

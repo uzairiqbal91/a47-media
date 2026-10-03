@@ -9,6 +9,7 @@ import { BrandSources } from '@/components/workspace/BrandSources'
 import { VideoConfigSection } from '@/components/workspace/brand/VideoConfigSection'
 import { WatermarkSection } from '@/components/workspace/brand/WatermarkSection'
 import { BrandVoiceSection } from '@/components/workspace/brand/BrandVoiceSection'
+import { BrandClaimsSection } from '@/components/workspace/brand/BrandClaimsSection'
 import { VoiceScreen } from '@/components/workspace/brand/VoiceScreen'
 import { UsedByChips } from '@/components/workspace/brand/BrandSetupOverview'
 import { brandSetupHref, type BrandScreen as BrandScreenId } from '@/lib/clients/brand-screen-param'
@@ -149,6 +150,7 @@ function RulesScreen({
             items={[
               { href: '#rulebook', label: 'Rulebook' },
               { href: '#writer-constraints', label: 'Writing limits' },
+              { href: '#brand-claims', label: 'What we can say' },
             ]}
           />
           <RulesReviewNotice state={data.rulesReview} className="text-xs" />
@@ -183,6 +185,11 @@ function RulesScreen({
           state={data.writerConstraints as never}
           applied={data.appliedConstraints}
         />
+      </div>
+
+      {/* ENG-980 — the brand's approved claims: the only claims a scheduled post may make about it. */}
+      <div id="brand-claims" className="scroll-mt-24">
+        <BrandClaimsSection workspaceId={data.workspaceId} canEdit={canEdit} />
       </div>
     </ScreenFrame>
   )

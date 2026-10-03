@@ -340,20 +340,99 @@ export function photoSubjectKey(analysis: Pick<CarouselImageAnalysis, 'entities'
   return key || undefined
 }
 
+/** Query parameters that carry the real picture's address on an image proxy or resizer. */
+const PROXIED_IMAGE_PARAMS = ['url', 'src', 'image', 'img']
 /**
- * Candidates that are the same photo (dHash within {@link PHOTO_DESK_DUPLICATE_HAMMING}): each is
- * mapped to the first of its group in pool order, so the assignment can use a group once.
+ * Query parameters that only size, crop, encode or sign a picture: the same picture with or without
+ * them. Every other parameter is kept — it may BE the address (`image.php?id=2`, `watch?v=…`).
  */
-export function duplicatePhotoGroups(candidates: Array<{ id: string; dhash?: string }>): Map<string, string> {
+const RENDITION_PARAMS = new Set([
+  'w', 'h', 'width', 'height', 'size', 'resize', 'fit', 'crop', 'fill', 'mode', 'q', 'quality', 'auto', 'dpr',
+  'format', 'fm', 'output', 'ogimage', 'smart', 'scale', 'sharpen', 'strip', 'ssl', 'v', 'ver', 'version', 'itok',
+  'auth', 'token', 'expires', 'signature', 'sig', 'x-amz-algorithm', 'x-amz-credential', 'x-amz-date',
+  'x-amz-expires', 'x-amz-signedheaders', 'x-amz-signature', 'imgsize', 'ixlib', 'cs', 'fl',
+])
+
+/** A rendition parameter on an image file, but possibly the address itself elsewhere (`watch?v=…`, `images?q=tbn:…`). */
+const AMBIGUOUS_PARAMS = new Set(['v', 'ver', 'version', 'q', 'size', 'mode'])
+
+/**
+ * ENG-983 — the address a photo is filed under: host, path and the query parameters that name the
+ * picture, lower case, without `www.` or the fragment, so one picture fetched at two sizes or with a
+ * fresh signature (`?width=1200&height=630`, `?w=800`, `?token=…`) is one photo. An image proxy
+ * (`/_next/image?url=…`) keeps the picture it carries. Undefined for a URL that does not parse.
+ * A `v` or `q` parameter is a cache-buster or quality on an image file, but may be the address itself
+ * elsewhere (`watch?v=…`): it is kept where the path has no image extension.
+ */
+export function photoUrlKey(url: string | undefined): string | undefined {
+  if (!url) return undefined
+  let parsed: URL
+  try { parsed = new URL(url) } catch { return undefined }
+  const proxied = PROXIED_IMAGE_PARAMS.map((name) => parsed.searchParams.get(name)).find((value) => value && /^(https?:)?\/\//i.test(value))
+  if (proxied) return photoUrlKey(proxied.startsWith('//') ? `https:${proxied}` : proxied)
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, '')
+  const path = (() => { try { return decodeURIComponent(parsed.pathname) } catch { return parsed.pathname } })().replace(/\/+$/, '').toLowerCase()
+  const imageFile = /\.(?:jpe?g|png|webp|gif|avif|heic|tiff?)$/.test(path)
+  const named = [...parsed.searchParams.entries()]
+    .map(([name, value]) => [name.toLowerCase(), value] as const)
+    .filter(([name]) => !RENDITION_PARAMS.has(name) || (!imageFile && AMBIGUOUS_PARAMS.has(name)))
+    .sort(([a, x], [b, y]) => a.localeCompare(b) || x.localeCompare(y))
+  return `${host}${path}${named.length ? `?${named.map(([name, value]) => `${name}=${value}`).join('&')}` : ''}`
+}
+
+/**
+ * Candidates that are the same photo, each mapped to the first of its group in pool order, so the
+ * assignment can use a group once. A candidate joins the first earlier group when:
+ *  - its dHash is within {@link PHOTO_DESK_DUPLICATE_HAMMING} of the group's first measured photo;
+ *  - ENG-983: its image URL is the address of a photo in the group ({@link photoUrlKey}: one picture
+ *    at two sizes), whatever the dHashes say (a blurred-fill letterbox hashes far from its original);
+ *  - ENG-983: it comes from a page a photo in the group comes from, and one side was not measured, so
+ *    nothing can tell them apart: an unmeasured photo joins its page's group; a measured one joins a
+ *    page's group only while that group holds no measured photo. Two measured photos from one page are
+ *    judged by their dHashes — an unmeasured photo never bridges them.
+ */
+export function duplicatePhotoGroups(candidates: Array<{ id: string; dhash?: string; imageUrl?: string; sourceUrl?: string }>): Map<string, string> {
   const canonical = new Map<string, string>()
-  const seen: Array<{ id: string; dhash: string }> = []
+  const groups: Array<{ root: string; dhash?: string; imageKeys: Set<string>; pageKeys: Set<string> }> = []
   for (const candidate of candidates) {
-    if (!candidate.dhash) { canonical.set(candidate.id, candidate.id); continue }
-    const twin = seen.find((other) => dHashDistance(other.dhash, candidate.dhash!) <= PHOTO_DESK_DUPLICATE_HAMMING)
-    canonical.set(candidate.id, twin ? twin.id : candidate.id)
-    if (!twin) seen.push({ id: candidate.id, dhash: candidate.dhash })
+    const imageKey = photoUrlKey(candidate.imageUrl)
+    const pageKey = photoUrlKey(candidate.sourceUrl)
+    const group = groups.find((entry) =>
+      (candidate.dhash && entry.dhash && dHashDistance(entry.dhash, candidate.dhash) <= PHOTO_DESK_DUPLICATE_HAMMING)
+      || (imageKey !== undefined && entry.imageKeys.has(imageKey))
+      || (pageKey !== undefined && entry.pageKeys.has(pageKey) && (!candidate.dhash || !entry.dhash)))
+    if (group) {
+      canonical.set(candidate.id, group.root)
+      if (!group.dhash && candidate.dhash) group.dhash = candidate.dhash
+      if (imageKey) group.imageKeys.add(imageKey)
+      if (pageKey) group.pageKeys.add(pageKey)
+    } else {
+      canonical.set(candidate.id, candidate.id)
+      groups.push({ root: candidate.id, dhash: candidate.dhash, imageKeys: new Set(imageKey ? [imageKey] : []), pageKeys: new Set(pageKey ? [pageKey] : []) })
+    }
   }
   return canonical
+}
+
+/**
+ * ENG-983 — the candidates that are the same photo as one already on a slide: an operator's own photo,
+ * a photo a repaint keeps on another slide, a photo the desk placed. `taken` names candidate ids,
+ * `takenUrls` the image addresses of photos that are not candidates (a kept slide's photo).
+ */
+export function candidatesOfTakenPhotos(params: {
+  groups: Map<string, string>
+  candidates: Array<{ id: string; imageUrl?: string }>
+  taken?: Iterable<string>
+  takenUrls?: Iterable<string | undefined>
+}): Set<string> {
+  const groupOf = (id: string) => params.groups.get(id) ?? id
+  const takenGroups = new Set([...(params.taken ?? [])].map(groupOf))
+  const takenKeys = new Set([...(params.takenUrls ?? [])].map(photoUrlKey).filter((key): key is string => Boolean(key)))
+  for (const candidate of params.candidates) {
+    const key = photoUrlKey(candidate.imageUrl)
+    if (key && takenKeys.has(key)) takenGroups.add(groupOf(candidate.id))
+  }
+  return new Set(params.candidates.filter((candidate) => takenGroups.has(groupOf(candidate.id))).map((candidate) => candidate.id))
 }
 
 // ───────────────────────────── the desk ─────────────────────────────
@@ -534,11 +613,13 @@ export function placedPhotoRecord(params: {
 // ───────────────────────────── running the desk ─────────────────────────────
 
 /**
- * The most candidates the desk scores (cited + web + Commons): the shared candidate budget of 10 the
- * assignment's bitmask search is sized for (`assignCarouselImages`). The operator's and the cited
- * sources' photos are never cut by it; the web search only looks for the slides they leave uncovered.
+ * The most candidates the desk scores (cited + web + the free libraries). The operator's and the
+ * cited sources' photos are never cut by it; the web search only looks for the slides they leave
+ * uncovered. ENG-982 — 16, up from 10: with ~4 cited photos a deck had room for only ~6 found ones,
+ * which the news search filled before a library photo got in (2 Oct baseline). The assignment's
+ * bitmask search (`assignCarouselImages`) stays under 31 bits with the operator's photos added.
  */
-export const PHOTO_DESK_MAX_CANDIDATES = 10
+export const PHOTO_DESK_MAX_CANDIDATES = 16
 
 export interface MeasuredCandidate {
   bytes: Buffer
@@ -621,7 +702,12 @@ export function assignWithPhotoDesk(params: {
   })
   const verdictByPair = new Map(verdicts.map((verdict) => [`${verdict.slidePosition}:${verdict.candidateId}`, verdict]))
   const passing = params.eligible.filter((score) => verdictByPair.get(`${score.slidePosition}:${score.candidateId}`)?.pass)
-  const duplicates = duplicatePhotoGroups(params.candidates.map((candidate) => ({ id: candidate.id, dhash: params.measurements.get(candidate.id)?.dhash })))
+  const duplicates = duplicatePhotoGroups(params.candidates.map((candidate) => ({
+    id: candidate.id,
+    dhash: params.measurements.get(candidate.id)?.dhash,
+    imageUrl: candidate.imageUrl,
+    sourceUrl: candidate.sourceUrl,
+  })))
   const subjectOf = (candidateId: string) => photoSubjectKey(analysisById.get(candidateId))
   let assignments = assignCarouselImages(params.slides, params.candidates, passing, params.minScore, duplicates)
   const penalised = subjectRepeatPenalties({ assignments, subjectOf })

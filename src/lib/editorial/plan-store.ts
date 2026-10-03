@@ -11,6 +11,7 @@ import {
   TERMINAL_PLAN_STATUSES,
   UNCANCELLABLE_EXECUTION_STATUSES,
   type ConfirmationKind,
+  type DeadlineSilenceAction,
   type EventActorKind,
   type HeldReason,
   type ItemDecision,
@@ -788,6 +789,11 @@ export interface ConfirmationDecision {
  *     cap, because the cap counts what silence PUBLISHES.
  *  4. Dropped picks, swapped-OUT picks and un-swapped backups are `cancelled` — the decision is
  *     locked, none can be executed, and leaving them `pending` would mean the plan never completes.
+ *  5. ENG-1007 — under `silence` on a routine set to `hold` ("don't post it"), NOTHING is approved:
+ *     every effective piece still pending is HELD with `no_approval`, and its `decision` and
+ *     `auto_approved` are left as they were. A Keep tap is not an approval of the day (ENG-1006: most
+ *     Keep taps land on a pick that was already Keep), so a kept pick is held too — the same answer
+ *     `silenceCap: 0` already gave, now with a reason that says why. A human Confirm is unaffected.
  *
  * Only items still `pending` get a decision. An item already settled is skipped, but if it is on its
  * way out it still CONSUMES a cap slot — without that, a repair run on a half-confirmed plan would
@@ -797,8 +803,11 @@ export function decideConfirmation(
   items: readonly DailyPlanItemRow[],
   kind: ConfirmationKind,
   silenceCap: number,
+  /** The routine's `deadline_silence_action`. Only read under `silence`. */
+  silenceAction: DeadlineSilenceAction,
 ): ConfirmationDecision[] {
   const bySilence = kind === 'silence'
+  const holdAll = bySilence && silenceAction === 'hold'
   const byId = new Map(items.map((item) => [item.id, item]))
   const effective = effectivePicksFromItems(items)
   const effectiveIds = new Set(effective.map((item) => item.id))
@@ -813,6 +822,16 @@ export function decideConfirmation(
       if (item.execution_status !== 'held' && item.execution_status !== 'cancelled') {
         queuedUnderSilence += 1
       }
+      continue
+    }
+
+    if (holdAll) {
+      decisions.push({
+        itemId: item.id,
+        patch: { execution_status: 'held', held_reason: HELD_REASONS.noApproval },
+        target: 'held',
+        heldReason: HELD_REASONS.noApproval,
+      })
       continue
     }
 
@@ -918,9 +937,11 @@ export async function confirmPlan(
     actorUserId?: string | null
     /** The routine's `silence_cap`. Ignored for a human confirm — the human decided. */
     silenceCap: number
+    /** ENG-1007 — the routine's `deadline_silence_action`. Ignored for a human confirm. */
+    silenceAction: DeadlineSilenceAction
   },
 ): Promise<ConfirmPlanResult> {
-  const { planId, silenceCap } = params
+  const { planId, silenceCap, silenceAction } = params
   const now = new Date().toISOString()
   const bySilence = params.kind === 'silence'
 
@@ -941,11 +962,12 @@ export async function confirmPlan(
 
   if (claimed.data) {
     const plan = claimed.data as unknown as DailyPlanRow
-    const settled = await settleItems(client, plan, params.kind, params.actorUserId ?? null, silenceCap, now)
+    const rules = { silenceCap, silenceAction }
+    const settled = await settleItems(client, plan, params.kind, params.actorUserId ?? null, rules, now)
     return { confirmed: true, plan, ...settled, repaired: false }
   }
 
-  return repairConfirmedPlan(client, planId, silenceCap, now)
+  return repairConfirmedPlan(client, planId, { silenceCap, silenceAction }, now)
 }
 
 /**
@@ -958,7 +980,7 @@ export async function confirmPlan(
 async function repairConfirmedPlan(
   client: SupabaseClient,
   planId: string,
-  silenceCap: number,
+  rules: SilenceRules,
   now: string,
 ): Promise<ConfirmPlanResult> {
   const plan = await readPlanBy(client, { planId })
@@ -977,11 +999,17 @@ async function repairConfirmedPlan(
     plan,
     plan.confirmation_kind,
     plan.confirmed_by,
-    silenceCap,
+    rules,
     now,
     items,
   )
   return { confirmed: true, plan, ...settled, repaired: true }
+}
+
+/** The routine's two silence settings, carried together from the caller to {@link decideConfirmation}. */
+interface SilenceRules {
+  silenceCap: number
+  silenceAction: DeadlineSilenceAction
 }
 
 /** Apply {@link decideConfirmation} to a plan's items and write the audit trail. */
@@ -990,13 +1018,13 @@ async function settleItems(
   plan: DailyPlanRow,
   kind: ConfirmationKind,
   actorUserId: string | null,
-  silenceCap: number,
+  rules: SilenceRules,
   now: string,
   preloaded?: DailyPlanItemRow[],
 ): Promise<{ queued: DailyPlanItemRow[]; held: DailyPlanItemRow[] }> {
   const bySilence = kind === 'silence'
   const items = preloaded ?? (await readItemsForPlan(client, plan.id))
-  const decisions = decideConfirmation(items, kind, silenceCap)
+  const decisions = decideConfirmation(items, kind, rules.silenceCap, rules.silenceAction)
   const byId = new Map(items.map((item) => [item.id, item]))
 
   const queued: DailyPlanItemRow[] = []
@@ -1057,7 +1085,14 @@ async function settleItems(
       eventType: bySilence ? 'confirmed_silence' : 'confirmed_human',
       actorKind: bySilence ? 'silence' : 'human',
       actorUserId: bySilence ? null : actorUserId,
-      payload: { queued: queued.length, held: held.length, silence_cap: bySilence ? silenceCap : null },
+      payload: {
+        queued: queued.length,
+        held: held.length,
+        silence_cap: bySilence ? rules.silenceCap : null,
+        // ENG-1007 — which rule the deadline applied, kept with the day rather than read back off the
+        // routine, which can change afterwards.
+        silence_action: bySilence ? rules.silenceAction : null,
+      },
     },
     ...events,
   ])

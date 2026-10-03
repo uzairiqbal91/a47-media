@@ -39,6 +39,21 @@ function world(output: Record<string, unknown>, seed: { regulated?: boolean } = 
   })
 }
 
+/** ENG-987 — a carousel whose CURRENT copy carries a figure its stored pool does not hold (the Saqib 45%). */
+const INVENTED_COPY = {
+  caption: 'Set the rules this week.',
+  slides: [{ content: { headline: '45% of workers use AI their employer never approved.', body: '' } }],
+  number_check: {
+    version: 1,
+    status: 'passed',
+    pool: [
+      { m: 55, b: 55, s: 1, u: '', p: true, w: ['employer', 'introduc', 'tool', 'user'] },
+      { m: 45, b: 45, s: 1, u: '', p: true, w: ['busy', 'employee', 'result'] },
+    ],
+    allowedYears: [2026],
+  },
+}
+
 const refusal = (code: 'approval_gate' | 'compliance_blocked', reason: string): PublishHeadlessResult => ({
   ok: false,
   refusal: { code, reason, gate: 'connection' },
@@ -60,7 +75,8 @@ describe('autoApprovalBlockers', () => {
       guideline_verdict: 'violated',
       carousel_copy: null,
     })
-    expect(blockers.map((b) => b.check)).toEqual(['lesson_check', 'guideline'])
+    // ENG-989 — a lesson still broken is its own reason (`lesson_review`).
+    expect(blockers.map((b) => b.check)).toEqual(['lesson_review', 'guideline'])
     expect(blockers[0].detail).toContain('Never use hashtags in the caption.')
   })
 
@@ -88,6 +104,59 @@ describe('autoApprovalBlockers', () => {
   it('a lesson check that could not run is not a pass: it holds the unattended approval (finding 7)', () => {
     const blockers = autoApprovalBlockers({ lesson_check: { status: 'unchecked', failureReason: 'lessons_unavailable' } })
     expect(blockers).toEqual([{ check: 'lesson_check', detail: expect.stringContaining('could not be checked') }])
+  })
+})
+
+describe('ENG-987 — a figure its sources do not hold', () => {
+  it('is a blocker, named with the figure; a copy whose figures are all sourced, or with no record, is not', () => {
+    const blockers = autoApprovalBlockers({ carousel_copy: INVENTED_COPY })
+    expect(blockers).toEqual([{ check: 'invented_numbers', detail: 'A figure on it is not in its sources: "45%".' }])
+    const sourced = { ...INVENTED_COPY, slides: [{ content: { headline: 'Tool choice', body: 'Among AI users, 55% said their most-used tool was introduced by their employer.' } }] }
+    expect(autoApprovalBlockers({ carousel_copy: sourced })).toEqual([])
+    expect(autoApprovalBlockers({ carousel_copy: { ...INVENTED_COPY, number_check: undefined } })).toEqual([])
+  })
+
+  it('the plan never stamps it, and the slot holds it under its own reason — never publishes it', async () => {
+    const db = world({ carousel_copy: INVENTED_COPY })
+    db.row('content_outputs', 'out-1')!.review_status = 'draft'
+    expect(await stamp(db)).toMatchObject({ stamped: false, reason: 'checks_failed' })
+    expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'pending_review' })
+
+    const publish = vi.fn(async (_s: SupabaseClient, _i: PublishHeadlessInput) => ({ ok: true }) as PublishHeadlessResult)
+    const summary = await runPublishDispatch(await buildContext(db), { publish })
+    expect(publish).not.toHaveBeenCalled()
+    expect(summary).toMatchObject({ held: 1, dispatched: 0 })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'held', held_reason: HELD_REASONS.inventedNumbers })
+  })
+})
+
+describe('ENG-990 — a note about its sources, meant for the reviewer', () => {
+  const NOTE = 'The board approved the plan, but the supplied coverage does not say who voted.'
+  const record = {
+    version: 1, status: 'held', holdReason: 'reader_notes', checkedAt: '2026-10-02T00:00:00.000Z',
+    found: [NOTE], cut: [], remaining: [NOTE], operatorWords: [], rewritten: null, failureReason: 'rewrite_failed',
+  }
+  const HELD_TEXT = { content: { body: `Officials met. ${NOTE}` }, quality_checks: { reader_note_check: record } }
+
+  it('is a blocker while the note is on the text; edited out, or with no record, it is not', () => {
+    expect(autoApprovalBlockers({ content: HELD_TEXT })).toEqual([{
+      check: 'reader_notes',
+      detail: `It still has a note about its sources meant for the reviewer, not the reader: "${NOTE}".`,
+    }])
+    expect(autoApprovalBlockers({ content: { ...HELD_TEXT, content: { body: 'Officials met.' } } })).toEqual([])
+    expect(autoApprovalBlockers({ content: { content: { body: `Officials met. ${NOTE}` } } })).toEqual([])
+  })
+
+  it('the plan never stamps it, and the slot holds it for a person — never publishes it', async () => {
+    const db = world({ content: HELD_TEXT })
+    db.row('content_outputs', 'out-1')!.review_status = 'draft'
+    expect(await stamp(db)).toMatchObject({ stamped: false, reason: 'checks_failed' })
+
+    const publish = vi.fn(async (_s: SupabaseClient, _i: PublishHeadlessInput) => ({ ok: true }) as PublishHeadlessResult)
+    const summary = await runPublishDispatch(await buildContext(db), { publish })
+    expect(publish).not.toHaveBeenCalled()
+    expect(summary).toMatchObject({ held: 1, dispatched: 0 })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'held', held_reason: HELD_REASONS.checksNeedReview })
   })
 })
 
@@ -145,7 +214,7 @@ describe('the publish dispatch holds a piece the plan would not approve', () => 
   const ok: PublishHeadlessResult = { ok: true, status: 'uploading', postRowId: 'p', externalId: 'x', sourcesOmitted: false }
 
   it('holds it for a person (not failed) when its checks failed and nobody has approved it', async () => {
-    const db = world({ lesson_check: FLAGGED })
+    const db = world({ guideline_verdict: 'violated' })
     const publish = vi.fn(async (_s: SupabaseClient, _i: PublishHeadlessInput) => ok)
 
     const summary = await runPublishDispatch(await buildContext(db), { publish })
@@ -156,6 +225,24 @@ describe('the publish dispatch holds a piece the plan would not approve', () => 
       execution_status: 'held',
       held_reason: HELD_REASONS.checksNeedReview,
     })
+  })
+
+  it('ENG-989 — a client lesson still broken is held as lesson_review, never published', async () => {
+    const db = world({ lesson_check: FLAGGED })
+    const publish = vi.fn(async (_s: SupabaseClient, _i: PublishHeadlessInput) => ok)
+
+    const summary = await runPublishDispatch(await buildContext(db), { publish })
+
+    expect(publish).not.toHaveBeenCalled()
+    expect(summary).toMatchObject({ held: 1, dispatched: 0 })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'held', held_reason: HELD_REASONS.lessonReview })
+  })
+
+  it('ENG-989 — a figure the sources do not hold is named first when a lesson is broken too', async () => {
+    const db = world({ lesson_check: FLAGGED, carousel_copy: INVENTED_COPY })
+    const publish = vi.fn(async (_s: SupabaseClient, _i: PublishHeadlessInput) => ok)
+    await runPublishDispatch(await buildContext(db), { publish })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'held', held_reason: HELD_REASONS.inventedNumbers })
   })
 
   it('holds an unchecked piece too — the stamp refuses it and the slot holds it (finding 7)', async () => {

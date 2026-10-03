@@ -7,8 +7,10 @@ import {
 } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { applyPhotoTreatment, measurePhotoTreatment, takesReferenceTint, type CarouselPhotoTreatment } from '@/lib/content/carousel-photo-treatment'
-import { loadActiveVisualLessons } from '@/lib/learning/lessons'
+import { loadWorkspaceLessons, realPhotosOnlyLessons, visualLessonsFor, type LessonsLoad } from '@/lib/learning/lessons'
 import { carouselPhotoAsk, photoPolicyPlacesPhotos, readFormatIntent, type CarouselPhotoPolicy } from '@/lib/content/format-intent'
+import { outsidePhotosRuledOut, readOwnCopyArticle } from '@/lib/content/own-copy'
+import { readOperatorBrief } from '@/lib/content/operator-brief'
 import { withPhotoAskPictureBoxes } from '@/lib/content/carousel-photo-ask-layout'
 import sharp from 'sharp'
 import {
@@ -79,6 +81,7 @@ import {
   isCarouselEndCardSlide,
   readCarouselCopyMeaning,
   readOperatorWordFields,
+  OPERATOR_WORDS_FIELDS,
   type CarouselCopyMeaningPolicy,
   type OperatorWordsField,
 } from '@/lib/content/carousel-copy-meaning'
@@ -92,6 +95,7 @@ import {
   buildCarouselQaSnapshot,
   NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE,
   NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE,
+  NO_ILLUSTRATIONS_TEXT_CARD_CODE,
   NO_REAL_PHOTO_TEXT_ONLY_CODE,
   type NoPhotoArtworkBy,
   summarizeCarouselQa,
@@ -151,18 +155,23 @@ import {
 import { MAX_CITED_SET_SIZE } from '@/lib/content/source-budget'
 import {
   assignWithPhotoDesk,
+  candidatesOfTakenPhotos,
   checkPhotoForSlide,
+  duplicatePhotoGroups,
   PHOTO_DESK_NO_PHOTO_ARTWORK,
+  photoUrlKey,
   placedPhotoRecord,
   type CandidatePhotoMeasurement,
   type PhotoDeskRecord,
 } from '@/lib/content/carousel-photo-desk'
-import { runPhotoDeskSearch } from '@/lib/content/carousel-photo-desk-search'
+import { runPhotoDeskSearch, type PhotoDeskSearchAgain } from '@/lib/content/carousel-photo-desk-search'
+import { slidePhotoRequestsFor } from '@/lib/content/carousel-slide-photo-request'
 import { carouselSetHasPhotoSpot, photoWindowSizes } from '@/lib/content/carousel-photo-spots'
 import { readRoutedPhotoSpots } from '@/lib/content/carousel-photo-window-render'
 import { resolveSourceImageUrls, type ResolvedSourceImage } from '@/lib/content/source-image'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import { normalizeSources } from '@/lib/content/sources'
+import { coverScopeAfterRender } from '@/lib/content/cover-scope'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 
 interface StoredSlide {
@@ -185,6 +194,26 @@ interface RunNews {
   date?: string | null
   image_scrape_url?: string | null
   sources?: unknown
+  /** ENG-994 — an own-copy article (`readOwnCopyArticle`) is the operator's post, not a dated story. */
+  source_type?: string | null
+  article_detail_json?: unknown
+}
+
+/**
+ * The date badge a slide carries, where its style reference shows one: the story's date. ENG-975 — an
+ * exact-copy deck carries none. ENG-994 — nor does a deck written from the operator's own copy: its
+ * story "date" is when its research ran (prod 2c305cb7: "October 1, 2026" painted on a founder post,
+ * because the style set's layout had a date chip), a date the operator never wrote.
+ */
+export function carouselSlideDateLabel(params: {
+  sourceDate: string | null | undefined
+  dateBadge: Parameters<typeof formatCarouselReferenceDate>[1]
+  exactCopy: boolean
+  /** The deck is written from the operator's own copy (an own-copy article or a pasted draft). */
+  ownCopy: boolean
+}): string | undefined {
+  if (params.exactCopy || params.ownCopy) return undefined
+  return formatCarouselReferenceDate(params.sourceDate, params.dateBadge)
 }
 
 export function formatCarouselReferenceDate(
@@ -242,6 +271,11 @@ export interface HtmlCarouselContext {
   /** ENG-856 — the operator said "no illustrations": a slide no real photo covered is text-only. */
   noIllustrations?: true
   /**
+   * ENG-981 — `noIllustrations` came from these active workspace lessons (real photos only), not from
+   * the operator's ask. Absent when the operator asked, or no lesson did.
+   */
+  noIllustrationsLessonIds?: string[]
+  /**
    * ENG-917 — on a "no illustrations" deck, the slides no real photo covered that were painted as
    * artwork anyway, and who allowed it (an unattended run, or the operator's choice in chat).
    */
@@ -297,14 +331,22 @@ export interface PhotoDeskSummary {
   windows: Record<string, { width: number; height: number; photoSpot: boolean }>
   candidates: number
   measured: number
-  /** The picture slides the web and Commons were searched for: those the cited photos left uncovered. */
+  /** The picture slides the web and the free libraries were searched for: those the cited photos left uncovered. */
   searched_for: number[]
+  /** ENG-977 fix-up — the operator ruled out outside material: nothing was searched, no cited photo used. */
+  outside_ruled_out?: true
   web_searches: NonNullable<PerplexityVisualSearchResult['searches']>
   commons: { status: string; queries: string[]; photos: number; error?: string }
+  /** ENG-982 — the Openverse search (absent on decks rendered before it). */
+  openverse?: { status: string; queries: string[]; photos: number; error?: string }
+  /** ENG-982 — each searched slide's library queries (`photoLibraryQueries`). */
+  library_queries?: { status: string; by_slide: Record<string, string[]>; error?: string }
   pairs_checked: number
   pairs_passed: number
   duplicate_groups: number
   subject_repeat_penalties: Array<{ position: number; subject: string }>
+  /** ENG-921 — the operator asked in chat to search again for these slides (absent otherwise). */
+  search_again?: { slides: number[]; subject?: string; excluded_pages: number }
 }
 
 export interface CarouselContentStageRecord extends CarouselContentStagePlan {
@@ -343,6 +385,8 @@ export interface RenderHtmlCarouselResult {
   /** Per-slide metrics incl. backgroundUrl/fontsUsed — the variant record must carry these for
    *  the Canva export (U4 reads variant.renderMetadata.layout_metrics). */
   layoutMetrics?: CarouselLayoutMetric[]
+  /** ENG-981 — the photo-only lessons this render followed; the variant records them for its replays. */
+  noIllustrationsLessonIds?: string[]
   error?: string
 }
 
@@ -415,6 +459,8 @@ interface CarouselLayoutMetric {
     alignX: 'left' | 'center' | 'right'
     alignY: 'top' | 'center' | 'bottom'
     movedOffText: boolean
+    /** ENG-979 follow-up — the logo got a backing plate (it would not read on the slide under it). */
+    backingPlate?: { color: string; low_ink_share: number }
   }
   /** ENG-857 — how far (px) the second text block moved to clear the headline's ink. */
   secondaryBodyShiftPx?: number
@@ -611,6 +657,39 @@ async function loadBrandMark(
 }
 
 /**
+ * ENG-979 — the logo for this render: the one the operator attached for this piece when the intent
+ * names one, else the brand kit's. The operator's ref is re-checked against THIS workspace (the run
+ * metadata is client-writable) and signed for the hour the render needs it.
+ *
+ * An attached logo that can no longer be signed (chat uploads are kept about 24 hours, so a slide
+ * redone days later) leaves the slide with NO logo rather than the brand kit's: the operator chose a
+ * different mark for this piece, and a redone slide showing another brand's logo beside the deck's
+ * would be wrong in a way nobody asked for. The slide's record then says `workspace_logo_missing`.
+ */
+export async function loadCarouselLogo(
+  operatorLogo: string | undefined,
+  workspaceId: string | null,
+  serviceClient: SupabaseClient,
+): Promise<{ signedUrl: string; storagePath?: string; operatorLogo?: true } | undefined> {
+  if (!operatorLogo) return loadBrandMark(workspaceId, serviceClient)
+  if (!workspaceId) return undefined
+  const [ref] = sanitizeAdHocReferencePaths([operatorLogo], workspaceId)
+  if (!ref) return undefined
+  try {
+    const { data } = await serviceClient.storage.from(ref.bucket).createSignedUrl(ref.path, 3600)
+    if (!data?.signedUrl) return undefined
+    return {
+      signedUrl: data.signedUrl,
+      // The export's durable identity is a brand-kit path; a chat upload has none (it expires).
+      ...(ref.bucket === BRAND_KIT_BUCKET ? { storagePath: ref.path } : {}),
+      operatorLogo: true,
+    }
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * ENG-757 B — sign the operator's own-storage photos for the render. A path that fails to sign is
  * dropped, not thrown: the deck still renders and the slide's reason code says no photo took it.
  */
@@ -788,16 +867,18 @@ export function sourceOrderAssignments(params: {
    * for the next slide, and the slide tries the next photo in source order (review, 1 Oct).
    */
   accepts?: (slide: CarouselImageMatchSlide, candidate: CarouselImageCandidate) => boolean
+  /** ENG-983 — candidates that are the same photo (`duplicatePhotoGroups`): a group is used once. */
+  sameAs?: Map<string, string>
 }): CarouselImageAssignment[] {
   const requirementByPosition = new Map(params.requirements.map((requirement) => [requirement.position, requirement]))
   const assignments: CarouselImageAssignment[] = []
+  const groupOf = (candidate: CarouselImageCandidate) => params.sameAs?.get(candidate.id) ?? candidate.id
   const used = new Set<string>()
   for (const slide of params.slides) {
-    if (used.size >= params.candidates.length) break
     if (requirementByPosition.get(slide.position)?.kind === 'named_person') continue
-    const candidate = params.candidates.find((entry) => !used.has(entry.id) && (params.accepts?.(slide, entry) ?? true))
+    const candidate = params.candidates.find((entry) => !used.has(groupOf(entry)) && (params.accepts?.(slide, entry) ?? true))
     if (!candidate) continue
-    used.add(candidate.id)
+    used.add(groupOf(candidate))
     assignments.push({
       slidePosition: slide.position,
       candidateId: candidate.id,
@@ -927,6 +1008,11 @@ export function operatorPhotoAssignments(params: {
   match: Pick<CarouselImageMatchResult, 'status' | 'scores'>
   slides: CarouselImageMatchSlide[]
   candidates: CarouselImageCandidate[]
+  /**
+   * ENG-921 — photos the operator put on ONE named slide in chat ("use this photo on slide 2"):
+   * candidate id → slide. They go there whatever the matcher scored, before anything else.
+   */
+  pinned?: ReadonlyMap<string, number>
 }): CarouselImageAssignment[] {
   const operatorCandidates = params.candidates.filter(isOperatorPhotoCandidate)
   if (operatorCandidates.length === 0) return []
@@ -935,6 +1021,26 @@ export function operatorPhotoAssignments(params: {
   const assignments: CarouselImageAssignment[] = []
   const takenSlides = new Set<number>()
   const usedCandidates = new Set<string>()
+  for (const [candidateId, position] of params.pinned ?? []) {
+    const candidate = candidateById.get(candidateId)
+    if (!candidate || !slidePositions.has(position) || takenSlides.has(position)) continue
+    const score = params.match.status === 'matched'
+      ? params.match.scores.find((entry) => entry.candidateId === candidateId && entry.slidePosition === position)
+      : undefined
+    takenSlides.add(position)
+    usedCandidates.add(candidateId)
+    assignments.push({
+      slidePosition: position,
+      candidateId,
+      candidate,
+      semanticRelevance: score?.semanticRelevance ?? 0,
+      entityMatch: score?.entityMatch ?? 0,
+      sameEvent: score?.sameEvent ?? false,
+      totalScore: score?.totalScore ?? 0,
+      rationale: `The operator asked for this photo on slide ${position}.`,
+      reasonCodes: [OPERATOR_SUPPLIED_PHOTO, ...(score?.reasonCodes ?? [])],
+    })
+  }
   if (params.match.status === 'matched') {
     const scored = params.match.scores
       .filter((score) => candidateById.has(score.candidateId) && slidePositions.has(score.slidePosition))
@@ -1122,6 +1228,11 @@ export function buildAiReferencePayload(params: {
  * model is asking it to reproduce a likeness, which is precisely what this work forbids. A photo of
  * the building, the street, or the document carries no such claim and grounds the render in
  * something real. (ENG-409)
+ *
+ * ENG-983 — the picture model reproduces its CONTENT reference closely (staging 8fb2ccfe: the
+ * cover's Museum of the Future photo, handed to slides 2 and 3, came back as the same photograph on
+ * both). So a photo already placed on a slide is never a reference, nor is a copy of it, and one
+ * photo grounds one slide at most.
  */
 export function selectContentReferenceUrls(params: {
   match: Pick<CarouselImageMatchResult, 'analyses' | 'scores' | 'gateResults'>
@@ -1130,6 +1241,12 @@ export function selectContentReferenceUrls(params: {
   allowPeople?: boolean
   /** ENG-889 — the deck's entity classification; a name read off the photo is judged by it too. */
   entityKinds?: CarouselEntityKinds
+  /** ENG-983 — candidates that are a photo already on a slide (and its copies): never a reference. */
+  exclude?: ReadonlySet<string>
+  /** ENG-983 — candidates that are the same photo (`duplicatePhotoGroups`): a group grounds one slide. */
+  sameAs?: Map<string, string>
+  /** ENG-983 — the slides that paint a story picture: a slide with a photo of its own uses up no reference. */
+  slides?: ReadonlySet<number>
 }): Map<number, string[]> {
   const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
   const personFree = new Set(
@@ -1146,15 +1263,21 @@ export function selectContentReferenceUrls(params: {
       .map((gate) => `${gate.slidePosition}:${gate.candidateId}`),
   )
   const byPosition = new Map<number, string[]>()
+  const usedGroups = new Set<string>()
   for (const score of [...params.match.scores].sort((a, b) => b.totalScore - a.totalScore)) {
     if (byPosition.has(score.slidePosition)) continue
+    if (params.slides && !params.slides.has(score.slidePosition)) continue
     if (!gatePassed.has(`${score.slidePosition}:${score.candidateId}`)) continue
     if (!personFree.has(score.candidateId)) continue
+    if (params.exclude?.has(score.candidateId)) continue
+    const group = params.sameAs?.get(score.candidateId) ?? score.candidateId
+    if (usedGroups.has(group)) continue
     const imageUrl = candidateById.get(score.candidateId)?.imageUrl
     // https only: a reference is fetched server-side, and this is the one place a publisher URL
     // reaches the image provider's inliner.
     if (!imageUrl || !imageUrl.startsWith('https://')) continue
     byPosition.set(score.slidePosition, [imageUrl])
+    usedGroups.add(group)
   }
   return byPosition
 }
@@ -1572,6 +1695,14 @@ async function mapWithConcurrency<T, R>(
   return results
 }
 
+/** ENG-981 — the photo-only lessons a stored render recorded (`render_metadata.no_illustrations_lessons`). */
+function recordedNoIllustrationsLessons(renderMetadata: unknown): string[] {
+  const recorded = renderMetadata && typeof renderMetadata === 'object' && !Array.isArray(renderMetadata)
+    ? (renderMetadata as Record<string, unknown>).no_illustrations_lessons
+    : undefined
+  return Array.isArray(recorded) ? recorded.filter((id): id is string => typeof id === 'string').slice(0, 50) : []
+}
+
 export async function loadHtmlCarouselContext(
   runId: string,
   serviceClient: SupabaseClient,
@@ -1638,6 +1769,16 @@ export async function loadHtmlCarouselContext(
      * operator chose artwork for needs no photo search either. Absent: the whole deck, as always.
      */
     repaintOnly?: readonly number[]
+    /**
+     * ENG-983 — the image addresses of the real photos a repaint KEEPS on its other slides: none of
+     * them (or a copy of one) is placed on, or grounds the picture of, a slide this repaint paints.
+     */
+    keptPhotoUrls?: readonly string[]
+    /**
+     * ENG-976 — render THIS copy instead of the stored one: the piece's copy with slides added in
+     * chat, which is saved only once its render succeeds. Absent: the stored copy, as always.
+     */
+    carouselCopyOverride?: Record<string, unknown>
   } = {},
 ): Promise<HtmlCarouselContext | null> {
   const [{ data: contentOutput }, { data: run }] = await Promise.all([
@@ -1652,7 +1793,7 @@ export async function loadHtmlCarouselContext(
       .select(`
         client_workspace_id,
         metadata,
-        news!runs_news_id_fkey ( title, search_keyword, summary, deep_research_article, date, image_scrape_url, sources )
+        news!runs_news_id_fkey ( title, search_keyword, summary, deep_research_article, date, image_scrape_url, sources, source_type, article_detail_json )
       `)
       .eq('id', runId)
       .single(),
@@ -1660,13 +1801,23 @@ export async function loadHtmlCarouselContext(
 
   const workspaceId = (run as { client_workspace_id?: string | null } | null)?.client_workspace_id ?? null
   if (expectedWorkspaceId != null && workspaceId !== expectedWorkspaceId) return null
-  // ENG-892 — the workspace's CURRENT visual lessons for the painter, read beside everything else
-  // below: a lesson learned by rejecting this very piece reaches its re-render and regenerated slides.
-  const visualLessonsPromise: Promise<string[]> = workspaceId && options.withClientCorrections
-    ? loadActiveVisualLessons(serviceClient, workspaceId).then((visual) => visual.texts).catch(() => [])
+  // ENG-892 — the workspace's CURRENT lessons, read beside everything else below: a lesson learned by
+  // rejecting this very piece reaches its re-render and regenerated slides. Read only by a caller that
+  // picks new pictures (ENG-981: the photo-only lessons decide that) or paints with a prompt (the
+  // visual lessons are its CLIENT CORRECTIONS); exports and Canva replay a stored render and read none.
+  const lessonsPromise: Promise<LessonsLoad | null> = workspaceId
+    && (options.withClientCorrections || options.assetResolution !== 'stored_only')
+    ? loadWorkspaceLessons(serviceClient, workspaceId).then((loaded) => {
+        // Unread lessons give the painter no corrections and switch no photo-only rule on: logged once.
+        if (!loaded.ok) console.error('[render-html-carousel] lessons could not be read:', { workspaceId, error: loaded.error })
+        return loaded
+      })
+    : Promise.resolve(null)
+  const visualLessonsPromise: Promise<string[]> = options.withClientCorrections
+    ? lessonsPromise.then((loaded) => (loaded?.ok ? visualLessonsFor(loaded.lessons).texts : []))
     : Promise.resolve([])
 
-  const carouselCopy = (contentOutput?.carousel_copy ?? {}) as StoredCarouselCopy
+  const carouselCopy = (options.carouselCopyOverride ?? contentOutput?.carousel_copy ?? {}) as StoredCarouselCopy
   const storedSlides = carouselCopy.slides ?? []
   if (!contentOutput?.id || !storedSlides.length) return null
 
@@ -1732,14 +1883,31 @@ export async function loadHtmlCarouselContext(
   // ENG-757 — read through `readFormatIntent`, which clamps the client-writable metadata and keeps
   // the field carousel-only; the graphic path reads its shape the same way.
   const formatIntent = readFormatIntent((run as { metadata?: unknown } | null)?.metadata)
-  const photoPolicy = formatIntent?.photoPolicy
+  // ENG-981 — a workspace lesson demanding real photos only puts the deck on the photo-only rule, as
+  // the operator's own "no illustrations" does: unless the operator asked for illustrations this time
+  // (a chat request supersedes the client's defaults), the photos are tried on every picture slide and
+  // a slide none passed for takes no painted picture. Lessons that cannot be read switch nothing on.
+  // A caller replaying a stored render (exports, Canva) reads no lessons: it takes the lessons that
+  // render recorded, so the replay lays the slides out exactly as they were painted.
+  const replayedRender = options.assetResolution === 'stored_only' ? options.semanticAssignmentSource : undefined
+  const lessonPhotoOnlyIds = formatIntent?.photoPolicy === 'illustrations_only'
+    ? []
+    : options.assetResolution === 'stored_only'
+      ? recordedNoIllustrationsLessons(replayedRender)
+      : await lessonsPromise.then((loaded) => (loaded?.ok ? realPhotosOnlyLessons(loaded.lessons).map((lesson) => lesson.id) : []))
+  const photoPolicy: CarouselPhotoPolicy | undefined = lessonPhotoOnlyIds.length > 0 && !photoPolicyPlacesPhotos(formatIntent?.photoPolicy)
+    ? 'real_photos'
+    : formatIntent?.photoPolicy
   const allowRealPeople = photoPolicy === 'real_photos_with_people'
   // ENG-761 — "illustrations only": no photo is tried (cited, web-found or the operator's), the
   // matcher and the web photo search are skipped, every story slide takes a generated picture.
   const illustrationsOnly = photoPolicy === 'illustrations_only'
   // ENG-856 — "no illustrations" (`readFormatIntent` keeps it only beside a photo-placing policy):
   // photos are tried exactly as before, and a picture slide none covered is text-only, not drawn.
-  const noIllustrations = formatIntent?.noIllustrations === true
+  const noIllustrations = formatIntent?.noIllustrations === true || lessonPhotoOnlyIds.length > 0
+  // ENG-981 — the lessons that switched it on, when the operator did not: on the record, and in what the
+  // chat is told (the operator never said "no illustrations" this time).
+  const noIllustrationsLessonIds = formatIntent?.noIllustrations === true ? [] : lessonPhotoOnlyIds
   // ENG-917 — which of its uncovered slides may be painted as artwork instead (see the option).
   const noPhotoArtwork = noIllustrations ? options.noPhotoArtwork : undefined
   const chosenArtwork = new Set(noPhotoArtwork?.by === 'operator' ? noPhotoArtwork.positions : [])
@@ -1776,6 +1944,43 @@ export async function loadHtmlCarouselContext(
         serviceClient,
       )
     : []
+  // ENG-921 — what the operator asked in chat for the photo of each slide this repaint paints: their
+  // own photo for that slide (re-checked against THIS workspace and signed like the others), or a
+  // wider search. Read only off the repaint's own copy (`slidePhotoRequestsFor`).
+  const photoRequests = slidePhotoRequestsFor({
+    slides: storedSlides,
+    fromOverride: Boolean(options.carouselCopyOverride),
+    repaintOnly: options.repaintOnly ? new Set(options.repaintOnly) : undefined,
+  })
+  const pinnedPhotoRows = workspaceId
+    ? (await Promise.all([...photoRequests].map(async ([position, request]) => {
+        if (request.kind !== 'operator_photo') return []
+        const [row] = await signOperatorPhotos(sanitizeAdHocReferencePaths([request.ref], workspaceId), serviceClient)
+        return row ? [{ position, row }] : []
+      }))).flat()
+    : []
+  const searchAgainRequests = [...photoRequests].flatMap(([position, request]) => (request.kind === 'search_again' ? [{ position, request }] : []))
+  const searchAgain: (PhotoDeskSearchAgain & { slides: number[] }) | undefined = searchAgainRequests.length > 0
+    ? {
+        slides: searchAgainRequests.map((entry) => entry.position),
+        ...(searchAgainRequests.find((entry) => entry.request.subject)?.request.subject
+          ? { subject: searchAgainRequests.find((entry) => entry.request.subject)!.request.subject }
+          : {}),
+        excludePages: Array.from(new Set(searchAgainRequests.flatMap((entry) => entry.request.excludePages))),
+        triedQueries: Array.from(new Set(searchAgainRequests.flatMap((entry) => entry.request.triedQueries))),
+      }
+    : undefined
+  // ENG-977 fix-up — the operator ruled out outside material ("no web search", "only my figures",
+  // "no external images"): no web or photo-library search and no cited source's photo. Their own
+  // photos are still placed; a slide none covers takes the style's artwork, or is text-only under
+  // "no illustrations" (ENG-856/917). Read from their own words (the brief, the draft taken out).
+  // Asking in chat to search again (ENG-921) is their newer word, and searches as asked.
+  const outsidePhotosOff = !illustrationsOnly && !searchAgain && outsidePhotosRuledOut(
+    readOperatorBrief((run as { metadata?: unknown } | null)?.metadata).brief,
+    readOwnCopyArticle(news)?.draft || formatIntent?.operatorCopy,
+  )
+  // A photo asked for in chat makes the slides it is for a photo ask, whatever the deck's own policy.
+  const chatPhotoAskCount = operatorPhotoRows.length + photoRequests.size
   const baseTheme = resolveCarouselTheme(brand)
   // ─── An attachment silences the saved LOOK, but not the saved SKELETON ───
   //
@@ -1796,7 +2001,7 @@ export async function loadHtmlCarouselContext(
   // ENG-846 — the operator asked for photos (the policy, or their own photos attached) and the
   // chosen set has no picture box anywhere: give its layouts one in their free space, for this
   // render only, so a photo can be placed. Every other deck keeps its profile as saved.
-  const styleProfile = carouselPhotoAsk({ photoPolicy, noIllustrations, operatorPhotoCount: operatorPhotoRows.length })
+  const styleProfile = carouselPhotoAsk({ photoPolicy, noIllustrations, operatorPhotoCount: chatPhotoAskCount })
     ? withPhotoAskPictureBoxes(chosenStyleProfile)
     : chosenStyleProfile
   const headingRequest = headingFontRequestForCategory(styleProfile.heading.family)
@@ -1840,7 +2045,9 @@ export async function loadHtmlCarouselContext(
   } catch (error) {
     console.warn('[html-carousel] font resolution unavailable:', error)
   }
-  const brandMark = await loadBrandMark(workspaceId, serviceClient)
+  // ENG-979 — the operator's attached logo for this piece, else the brand kit's. ONE theme field
+  // (`brandMarkUrl`) carries it to every renderer: painted, template, compositor stamp and export.
+  const brandMark = await loadCarouselLogo(formatIntent?.operatorLogo, workspaceId, serviceClient)
   const theme: CarouselRenderTheme = applyManualColorOverrides({
     ...baseTheme,
     ...(styleProfile.colors ?? {}),
@@ -1868,10 +2075,17 @@ export async function loadHtmlCarouselContext(
     fontProvenance: resolvedFonts,
     brandMarkUrl: brandMark?.signedUrl,
     brandMarkStoragePath: brandMark?.storagePath,
+    ...(brandMark?.operatorLogo ? { operatorLogo: true } : {}),
+    // ENG-979 follow-up — "the logo on every slide", read from the run so a redo or an added slide keeps it.
+    ...(formatIntent?.logoEverySlide ? { logoEverySlide: true } : {}),
     // ENG-803 — the brand's own logo position and size; null = follow the reference, as before.
     logoPlacement: brand.logoPlacement ?? null,
   }, brand.colorOverrides)
   const verifiedSources = normalizeSources(news.sources)
+  const exactCopy = storedMeaning?.exactCopy === true
+  // ENG-994 — written from the operator's own copy: an own-copy article (ENG-893, the pipeline's
+  // `operatorCopyFor` reads it first) or the intent's pasted draft.
+  const ownCopyDeck = Boolean(readOwnCopyArticle(news)) || Boolean(formatIntent?.operatorCopy?.trim())
   const sourceLine = carouselSourceLine(news.sources)
   const sourceLineOverBudgetPositions: number[] = []
   const slideDrafts: CarouselRenderSlide[] = storedSlides.map((slide, index) => {
@@ -1890,7 +2104,7 @@ export async function loadHtmlCarouselContext(
     })?.layout
     const dateBadge = referenceLayout?.dateBadge
     const sourceDate = text(news.date) || verifiedSources.find((source) => source.published_date)?.published_date
-    const fittedSourceLine = referenceLayout?.sourceFooter?.present
+    const fittedSourceLine = referenceLayout?.sourceFooter?.present && !exactCopy
       ? fitCarouselSecondaryCopy(
           sourceLine,
           resolveCarouselSafeAreaContract({
@@ -1905,12 +2119,20 @@ export async function loadHtmlCarouselContext(
         )
       : undefined
     if (fittedSourceLine?.overBudget) sourceLineOverBudgetPositions.push(index + 1)
+    // ENG-995 — the closing call to action itself, told from a story slide on a closer's layout (a
+    // two-slide deck's slide 2) by the meaning the deck pass stored; a deck stored without one has none.
+    const closingCallToAction = isEndCard && storedMeaning
+      ? isCarouselEndCardSlide({ position: index + 1, styleArchetypeRole: 'close_cta' }, storedMeaning)
+      : false
     return {
       position: index + 1,
       kind,
       ...(isEndCard ? { styleArchetypeRole: 'close_cta' as const } : {}),
-      dateLabel: formatCarouselReferenceDate(sourceDate, dateBadge),
-      ...storedSlideCopy(content, { isCover: index === 0, articleTitle: news.title }),
+      ...(closingCallToAction ? { endCard: true as const } : {}),
+      // ENG-975 — an exact-copy deck carries the operator's words and nothing else: no date badge, no
+      // source footer (above), and no article title standing in for a cover they left without a headline.
+      dateLabel: carouselSlideDateLabel({ sourceDate, dateBadge, exactCopy, ownCopy: ownCopyDeck }),
+      ...storedSlideCopy(content, { isCover: index === 0 && !exactCopy, articleTitle: news.title }),
       highlightPhrase: text(content.highlight_phrase) || text(content.accent_text) || undefined,
       body: text(content.body) || text(content.caption) || text(content.description),
       // ENG-762 — the second text block, when the copy pass wrote one.
@@ -2040,6 +2262,15 @@ export async function loadHtmlCarouselContext(
       : { status: 'absent' as const, assignments: [] as const }
     const copyManifest = inspectCarouselSemanticAssignments(carouselCopy.render_metadata)
     const persistedManifest = variantManifest.status === 'absent' ? copyManifest : variantManifest
+    // ENG-921 — a photo the operator put on one slide in chat is not among the run's slide photos:
+    // its stored ref is re-checked against this workspace and signed fresh too.
+    const chatPhotoRefs = Array.from(new Set(persistedManifest.assignments
+      .filter((entry) => entry.candidateId?.startsWith(OPERATOR_PHOTO_ID_PREFIX) && entry.sourceUrl
+        && !operatorPhotoRows.some((row) => row.sourceUrl === entry.sourceUrl))
+      .map((entry) => entry.sourceUrl!)))
+    const replayOperatorRows = chatPhotoRefs.length > 0 && workspaceId
+      ? [...operatorPhotoRows, ...await signOperatorPhotos(sanitizeAdHocReferencePaths(chatPhotoRefs, workspaceId), serviceClient)]
+      : operatorPhotoRows
     const slides = slideDrafts.map((slide, index) => {
       const replayed = replayAssignedPhoto({
         position: slide.position,
@@ -2050,7 +2281,7 @@ export async function loadHtmlCarouselContext(
       // ENG-757 B — an operator photo's stored URL is its own-storage ref (a signed link would have
       // expired by the time an export replays it); sign it fresh from the rows loaded above.
       const replayedOperatorRow = replayed && replayed.candidateId?.startsWith(OPERATOR_PHOTO_ID_PREFIX)
-        ? operatorPhotoRows.find((row) => row.sourceUrl === replayed.sourceUrl)
+        ? replayOperatorRows.find((row) => row.sourceUrl === replayed.sourceUrl)
         : undefined
       const resolved = replayed
         ? {
@@ -2106,6 +2337,8 @@ export async function loadHtmlCarouselContext(
       subjectRequirements,
       subjectEntityClassification,
       ...(photoPolicy ? { photoPolicy } : {}),
+      ...(noIllustrations ? { noIllustrations: true as const } : {}),
+      ...(noIllustrationsLessonIds.length > 0 ? { noIllustrationsLessonIds } : {}),
       sourcePhotos,
       semanticAssignments: persistedManifest.status === 'present' ? persistedManifest.assignments : [],
       input: {
@@ -2166,6 +2399,8 @@ export async function loadHtmlCarouselContext(
         asset: {
           assetType: 'typographic_fallback' as const,
           reasonCode: 'layout_has_no_picture' as const,
+          // ENG-981 — except under "no illustrations": the painter paints no picture on it at all.
+          ...(textOnlyFor(slide.position) ? { reasonCodes: [NO_ILLUSTRATIONS_TEXT_CARD_CODE] } : {}),
           // ENG-889 — the painter now keeps STYLE's picture on a slide with no story picture; on a
           // slide that names a confirmed person it must keep it WITHOUT a figure (its ban keys on
           // `figureBan`).
@@ -2175,28 +2410,42 @@ export async function loadHtmlCarouselContext(
         },
       }]),
   )
+  // ENG-921 (review round 1) — what the operator said the photo should show is read by the matcher too,
+  // so a photo of it is judged against their ask as well as the slide's words.
+  const subjectFor = (position: number) => {
+    const request = photoRequests.get(position)
+    return request?.kind === 'search_again' ? request.subject : undefined
+  }
   const matchSlides: CarouselImageMatchSlide[] = pictureSlideDrafts.map((slide) => ({
     position: slide.position,
     headline: slide.headline,
-    body: slide.body,
+    body: subjectFor(slide.position) ? `${slide.body ?? ''}\nPhoto wanted: ${subjectFor(slide.position)}`.trim() : slide.body,
   }))
-  const operatorCandidates: CarouselImageCandidate[] = operatorPhotoRows.map((candidate, index) => ({
+  const operatorCandidates: CarouselImageCandidate[] = [...operatorPhotoRows, ...pinnedPhotoRows.map((entry) => entry.row)].map((candidate, index) => ({
     ...candidate,
     id: `${OPERATOR_PHOTO_ID_PREFIX}${index + 1}`,
   }))
+  // ENG-921 — each photo the operator put on a named slide in chat: its candidate id → that slide.
+  const pinnedOperatorPhotos = new Map(pinnedPhotoRows.map((entry, index) => [`${OPERATOR_PHOTO_ID_PREFIX}${operatorPhotoRows.length + index + 1}`, entry.position]))
+  const excludedPages = new Set(searchAgain?.excludePages ?? [])
+  // ENG-983 — a repaint never places again an operator photo one of its kept slides shows. It stays in
+  // the pool, so its copies are grouped with it and kept off the repainted slides too.
+  const keptPhotoKeys = new Set((options.keptPhotoUrls ?? []).map((url) => photoUrlKey(url) ?? url))
+  const notKept = (candidate: CarouselImageCandidate) => !isOperatorPhotoCandidate(candidate)
+    || (!keptPhotoKeys.has(photoUrlKey(candidate.imageUrl) ?? candidate.imageUrl) && !keptPhotoKeys.has(candidate.sourceUrl))
   const verifiedCandidates: CarouselImageCandidate[] = illustrationsOnly ? [] : [
     ...operatorCandidates,
-    ...verifiedRealImageRows.map((candidate, index) => ({
-      ...candidate,
-      id: `verified-source-image-${index + 1}`,
-    })),
+    ...(outsidePhotosOff ? [] : verifiedRealImageRows)
+      .map((candidate, index) => ({ ...candidate, id: `verified-source-image-${index + 1}` }))
+      // ENG-921 — searching again, a cited photo the last search turned down for the slide is left out.
+      .filter((candidate) => !excludedPages.has(candidate.sourceUrl)),
   ]
   // ENG-891 — on the painted path the PHOTO DESK searches every source at once (cited, the web from
   // three angles, Wikimedia Commons), measures every candidate, and checks each pair — for every
   // slide that needs a real image (Andre, 29 Sep: "where real images are needed, search the web
   // instead of leaving them blank"): every picture slide on a photo ask, and on any other deck each
   // slide whose style reference shows a photograph. No photo passes → the set's picture as artwork.
-  const photoAsk = carouselPhotoAsk({ photoPolicy, noIllustrations, operatorPhotoCount: operatorPhotoRows.length })
+  const photoAsk = carouselPhotoAsk({ photoPolicy, noIllustrations, operatorPhotoCount: chatPhotoAskCount })
   const spotReading = spotReadingPromise ? await spotReadingPromise : undefined
   // The profile the desk sizes from and the painter renders with: the same photo spots in both.
   const paintedStyleProfile = spotReading?.profile ?? styleProfile
@@ -2215,23 +2464,47 @@ export async function loadHtmlCarouselContext(
    * then (a deck with no photo ask) the other picture slides as they always were, from the photos the
    * desk left — a photo and its near-duplicates are used once, on every slide (review, 1 Oct).
    */
+  /** ENG-983 — which candidates are the same photo (dHash where measured, address, unmeasured page). */
+  const photoGroupsOf = (candidates: CarouselImageCandidate[], measurements: Map<string, CandidatePhotoMeasurement>) =>
+    duplicatePhotoGroups(candidates.map((candidate) => ({
+      id: candidate.id,
+      dhash: measurements.get(candidate.id)?.dhash,
+      imageUrl: candidate.imageUrl,
+      sourceUrl: candidate.sourceUrl,
+    })))
+  /** ENG-983 — the candidates that are a photo already on a slide: `placed`, or one a repaint keeps. */
+  const takenPhotoCandidates = (
+    candidates: CarouselImageCandidate[],
+    measurements: Map<string, CandidatePhotoMeasurement>,
+    placed: Array<Pick<CarouselImageAssignment, 'candidateId'>>,
+  ) => candidatesOfTakenPhotos({
+    groups: photoGroupsOf(candidates, measurements),
+    candidates,
+    taken: placed.map((assignment) => assignment.candidateId),
+    takenUrls: options.keptPhotoUrls ?? [],
+  })
   const assignForDesk = (params: {
     match: CarouselImageMatchResult
     candidates: CarouselImageCandidate[]
     measurements: Map<string, CandidatePhotoMeasurement>
-    operatorTaken: Set<number>
+    operatorAssignments: CarouselImageAssignment[]
   }) => {
     if (params.match.status !== 'matched') return { deskAssignment: undefined, otherAssignments: [] as CarouselImageAssignment[] }
+    const operatorTaken = new Set(params.operatorAssignments.map((assignment) => assignment.slidePosition))
+    // ENG-983 — the operator's photos and the photos a repaint keeps are already on a slide: neither
+    // they nor a copy of them (same address, same page unmeasured, or dHash) is placed again.
+    const taken = takenPhotoCandidates(params.candidates, params.measurements, params.operatorAssignments)
+    const free = (candidateId: string) => !candidateId.startsWith(OPERATOR_PHOTO_ID_PREFIX) && !taken.has(candidateId)
     const deskAssignment = assignWithPhotoDesk({
-      slides: matchSlides.filter((slide) => deskPositions.has(slide.position) && !params.operatorTaken.has(slide.position)),
-      candidates: params.candidates.filter((candidate) => !isOperatorPhotoCandidate(candidate)),
+      slides: matchSlides.filter((slide) => deskPositions.has(slide.position) && !operatorTaken.has(slide.position)),
+      candidates: params.candidates.filter((candidate) => free(candidate.id)),
       eligible: eligibleScoresForPhotoPolicy({
         match: params.match,
         slides: matchSlides,
         candidates: params.candidates,
         requirements: subjectRequirements,
         policy: photoPolicy,
-      }).filter((score) => !score.candidateId.startsWith(OPERATOR_PHOTO_ID_PREFIX)),
+      }).filter((score) => free(score.candidateId)),
       analyses: params.match.analyses,
       measurements: params.measurements,
       windowFor: (position) => deskWindows?.get(position),
@@ -2243,7 +2516,8 @@ export async function loadHtmlCarouselContext(
       ? relaxGateForPhotoPolicy({
           match: params.match,
           slides: matchSlides.filter((slide) => !deskPositions.has(slide.position)),
-          candidates: params.candidates.filter((candidate) => !deskUsed.has(deskAssignment.duplicates.get(candidate.id) ?? candidate.id)),
+          candidates: params.candidates.filter((candidate) => !taken.has(candidate.id)
+            && !deskUsed.has(deskAssignment.duplicates.get(candidate.id) ?? candidate.id)),
           requirements: subjectRequirements,
           policy: photoPolicy,
           sameAs: deskAssignment.duplicates,
@@ -2269,19 +2543,20 @@ export async function loadHtmlCarouselContext(
         windows: [...deskWindows.values()].map(({ width, height }) => ({ width, height })),
         webIdPrefix: WEB_PHOTO_ID_PREFIX,
         isOperatorCandidate: isOperatorPhotoCandidate,
+        ...(searchAgain ? { again: searchAgain } : {}),
+        ...(outsidePhotosOff ? { outsideSearch: false as const } : {}),
         // The web and Commons are searched only for the picture slides the operator's and the cited
         // sources' photos leave uncovered — none at all when they cover every one (review, 1 Oct).
         coveredSlides: ({ match, measured }) => {
-          const operatorTaken = new Set(operatorPhotoAssignments({ match, slides: matchSlides, candidates: verifiedCandidates })
-            .map((assignment) => assignment.slidePosition))
+          const operatorPlaced = operatorPhotoAssignments({ match, slides: matchSlides, candidates: verifiedCandidates.filter(notKept), pinned: pinnedOperatorPhotos })
           const planned = assignForDesk({
             match,
             candidates: verifiedCandidates,
             measurements: new Map([...measured].map(([id, entry]) => [id, entry.measurement])),
-            operatorTaken,
+            operatorAssignments: operatorPlaced,
           })
           return new Set([
-            ...operatorTaken,
+            ...operatorPlaced.map((assignment) => assignment.slidePosition),
             ...(planned.deskAssignment?.assignments ?? []).map((assignment) => assignment.slidePosition),
             ...planned.otherAssignments.map((assignment) => assignment.slidePosition),
           ])
@@ -2301,7 +2576,8 @@ export async function loadHtmlCarouselContext(
       body: slide.body,
     })),
     // ENG-761 — zero under illustrations-only: the search records itself as skipped.
-    requestedImages: illustrationsOnly ? 0 : initialShortfall,
+    // ENG-977 fix-up — zero too when the operator ruled out outside material.
+    requestedImages: illustrationsOnly || outsidePhotosOff ? 0 : initialShortfall,
     protectedEntities: Array.from(new Set(
       subjectRequirements.flatMap((requirement) => requirement.protectedEntities),
     )),
@@ -2359,7 +2635,8 @@ export async function loadHtmlCarouselContext(
   const operatorAssignments = operatorPhotoAssignments({
     match: imageMatch,
     slides: matchSlides,
-    candidates: realImageCandidates,
+    candidates: realImageCandidates.filter(notKept),
+    pinned: pinnedOperatorPhotos,
   })
   const operatorTakenSlides = new Set(operatorAssignments.map((assignment) => assignment.slidePosition))
   // ENG-757 C (Andre, 20 Sept): a web-found photo may go on a client's slide by default — an
@@ -2369,8 +2646,12 @@ export async function loadHtmlCarouselContext(
   // ENG-891 — the photo desk checks every pair the gates admitted (size for its window, sharpness,
   // a photograph, right person, no duplicate, …) before the one-to-one assignment.
   const deskMeasurements = new Map([...(photoDesk?.measured ?? [])].map(([id, measured]) => [id, measured.measurement]))
+  // ENG-983 — off the desk too, a photo is placed once: its copies share a group, and a photo already
+  // on a slide (the operator's, or one a repaint keeps) is not placed again.
+  const photoGroups = photoGroupsOf(realImageCandidates, deskMeasurements)
+  const takenPhotos = takenPhotoCandidates(realImageCandidates, deskMeasurements, operatorAssignments)
   const { deskAssignment, otherAssignments } = photoDesk
-    ? assignForDesk({ match: imageMatch, candidates: realImageCandidates, measurements: deskMeasurements, operatorTaken: operatorTakenSlides })
+    ? assignForDesk({ match: imageMatch, candidates: realImageCandidates, measurements: deskMeasurements, operatorAssignments })
     : { deskAssignment: undefined, otherAssignments: [] as CarouselImageAssignment[] }
   // The matcher down: the verified sources' photos in source order (below), still measured.
   const deskPassesUnscored = (slide: CarouselImageMatchSlide, candidate: CarouselImageCandidate) => !photoDesk || !deskPositions.has(slide.position) || checkPhotoForSlide({
@@ -2389,17 +2670,19 @@ export async function loadHtmlCarouselContext(
       ? relaxGateForPhotoPolicy({
           match: imageMatch,
           slides: matchSlides,
-          candidates: realImageCandidates,
+          candidates: realImageCandidates.filter((candidate) => !takenPhotos.has(candidate.id)),
           requirements: subjectRequirements,
           policy: photoPolicy,
+          sameAs: photoGroups,
         })
       : photoPolicyPlacesPhotos(photoPolicy)
         ? sourceOrderAssignments({
             slides: matchSlides,
-            candidates: verifiedCandidates.filter((candidate) => !isOperatorPhotoCandidate(candidate)),
+            candidates: verifiedCandidates.filter((candidate) => !isOperatorPhotoCandidate(candidate) && !takenPhotos.has(candidate.id)),
             requirements: subjectRequirements,
             // A photo the desk refuses for this slide is passed over for the next verified one.
             accepts: deskPassesUnscored,
+            sameAs: photoGroups,
           })
         : []
   // The operator's photos win their slides; automation fills the rest and never re-uses one.
@@ -2525,6 +2808,15 @@ export async function loadHtmlCarouselContext(
     match: imageMatch,
     candidates: realImageCandidates.filter((candidate) => !isOperatorPhotoCandidate(candidate)),
     allowPeople: allowRealPeople,
+    // ENG-983 — the photos that ended on a slide (and the ones a repaint keeps) are never repainted
+    // onto another one.
+    exclude: takenPhotoCandidates(
+      realImageCandidates,
+      deskMeasurements,
+      [...realAssetsByPosition.keys()].flatMap((position) => assignmentByPosition.get(position) ?? []),
+    ),
+    sameAs: photoGroups,
+    slides: new Set(unresolvedSlides.map((slide) => slide.position)),
     ...(subjectEntityClassification.status === 'classified' ? { entityKinds: subjectEntityClassification.kinds } : {}),
   })
 
@@ -2713,6 +3005,7 @@ export async function loadHtmlCarouselContext(
     subjectEntityClassification,
     ...(photoPolicy ? { photoPolicy } : {}),
     ...(noIllustrations ? { noIllustrations: true as const } : {}),
+    ...(noIllustrationsLessonIds.length > 0 ? { noIllustrationsLessonIds } : {}),
     ...(noPhotoArtwork && noPhotoArtworkPositions.length > 0 ? { noPhotoArtwork: { by: noPhotoArtwork.by, positions: noPhotoArtworkPositions } } : {}),
     semanticAssignments,
     sourceLineOverBudgetPositions,
@@ -2732,6 +3025,7 @@ export async function loadHtmlCarouselContext(
             candidates: photoDesk.candidates.length,
             measured: photoDesk.measured.size,
             searched_for: photoDesk.searchedFor,
+            ...(outsidePhotosOff ? { outside_ruled_out: true as const } : {}),
             web_searches: photoDesk.visualSearch.searches ?? [],
             commons: {
               status: photoDesk.commons.status,
@@ -2739,12 +3033,26 @@ export async function loadHtmlCarouselContext(
               photos: photoDesk.commons.photos.length,
               ...(photoDesk.commons.error ? { error: photoDesk.commons.error } : {}),
             },
+            openverse: {
+              status: photoDesk.openverse.status,
+              queries: photoDesk.openverse.queries,
+              photos: photoDesk.openverse.photos.length,
+              ...(photoDesk.openverse.error ? { error: photoDesk.openverse.error } : {}),
+            },
+            library_queries: {
+              status: photoDesk.libraryQueries.status,
+              by_slide: Object.fromEntries([...photoDesk.libraryQueries.bySlide].map(([position, queries]) => [String(position), queries])),
+              ...(photoDesk.libraryQueries.error ? { error: photoDesk.libraryQueries.error } : {}),
+            },
             pairs_checked: deskAssignment?.verdicts.length ?? 0,
             pairs_passed: deskAssignment?.verdicts.filter((verdict) => verdict.pass).length ?? 0,
             duplicate_groups: new Set([...(deskAssignment?.duplicates ?? new Map()).entries()]
               .filter(([id, canonical]) => id !== canonical).map(([, canonical]) => canonical)).size,
             subject_repeat_penalties: [...(deskAssignment?.penalised ?? new Map<number, string>())]
               .map(([position, subject]) => ({ position, subject })),
+            ...(searchAgain
+              ? { search_again: { slides: searchAgain.slides, ...(searchAgain.subject ? { subject: searchAgain.subject } : {}), excluded_pages: searchAgain.excludePages.length } }
+              : {}),
           },
         }
       : {}),
@@ -2849,6 +3157,8 @@ async function saveSlideUrls(
     photo_policy: context.photoPolicy ?? null,
     // ENG-856 — and whether they said "no illustrations".
     no_illustrations: context.noIllustrations === true,
+    // ENG-981 — or whether the client's photo-only lessons switched it on, and which.
+    ...(context.noIllustrationsLessonIds?.length ? { no_illustrations_lessons: context.noIllustrationsLessonIds } : {}),
     // ENG-889 — the deck's entity classification the requirements were read with.
     ...(context.subjectEntityClassification ? { entity_classification: context.subjectEntityClassification } : {}),
     subject_requirements: context.subjectRequirements.map((requirement) => ({
@@ -3143,9 +3453,12 @@ export async function renderHtmlCarouselForRun(
       // end card's "no facts" above all), what it already tried a model rewrite for, and (round 3,
       // finding 2) which fields it marked as the operator's own words when it built the slide.
       const storedPolicy = context.carouselCopy.slides?.[index]?.copy_policy ?? {}
-      const operatorFields: OperatorWordsField[] = deckMeaning?.operatorCopy
-        ? readOperatorWordFields(storedPolicy.operator_fields)
-        : []
+      // ENG-975 — an exact-copy deck's every field is the operator's: set smaller, never cut.
+      const operatorFields: OperatorWordsField[] = deckMeaning?.exactCopy
+        ? [...OPERATOR_WORDS_FIELDS]
+        : deckMeaning?.operatorCopy
+          ? readOperatorWordFields(storedPolicy.operator_fields)
+          : []
       const meaning = deckMeaning
         ? { ...deckMeaning, ...(operatorFields.length > 0 ? { operatorFields } : {}) }
         : undefined
@@ -3689,6 +4002,33 @@ export async function renderHtmlCarouselForRun(
             max_lines: copySlots.body.maxLines,
           },
         }
+        // ENG-988 review, round 1 finding 4 — this render may have rewritten the cover again (a shorter
+        // headline, the shortener, the leading-words fallback) and dropped what the deck pass named. Its
+        // scope is re-read on the cover this render ships, so the piece never says "narrowed" over a
+        // broad cover, nor keeps a note a rewrite here made untrue.
+        const coverScope = index === 0
+          ? coverScopeAfterRender(
+            earlierPolicy.cover_scope,
+            slide.headline,
+            // Round 2, findings 2 and 4 — the slides and article the deck pass read: the writer's copy
+            // (`source_content`) and the grounding article.
+            (context.carouselCopy.slides ?? []).filter((_, other) => other !== index).map((other) => {
+              const copy = other.source_content ?? other.content ?? {}
+              return [copy.headline, copy.body, copy.secondary_body].filter((value): value is string => typeof value === 'string').join('\n')
+            }),
+            `${context.articleTitle}\n${context.articleGrounding ?? context.articleSummary}`,
+          )
+          : null
+        if (coverScope) {
+          const policy = storedSlide.copy_policy
+          const codes = Array.isArray(policy.reason_codes) ? policy.reason_codes as string[] : []
+          const notes = Array.isArray(policy.meaning_notes) ? policy.meaning_notes as string[] : []
+          policy.cover_scope = coverScope.record
+          policy.reason_codes = coverScope.broad ? [...new Set([...codes, 'cover_overgeneralises'])] : codes.filter((code) => code !== 'cover_overgeneralises')
+          const keptNotes = coverScope.broad ? [...new Set([...notes, 'cover_overgeneralises'])] : notes.filter((code) => code !== 'cover_overgeneralises')
+          if (keptNotes.length > 0) policy.meaning_notes = keptNotes
+          else delete policy.meaning_notes
+        }
       }
 
       layoutMetrics[index] = {
@@ -3730,6 +4070,7 @@ export async function renderHtmlCarouselForRun(
                 alignX: compose.metrics.logo.alignX,
                 alignY: compose.metrics.logo.alignY,
                 movedOffText: compose.metrics.logo.movedOffText,
+                ...(compose.metrics.logoBackingPlate ? { backingPlate: compose.metrics.logoBackingPlate } : {}),
               },
             }
           : {}),
@@ -3783,6 +4124,7 @@ export async function renderHtmlCarouselForRun(
     rendered: urls.filter(Boolean).length,
     total: urls.length,
     layoutMetrics: layoutMetrics.filter(Boolean),
+    ...(context.noIllustrationsLessonIds?.length ? { noIllustrationsLessonIds: context.noIllustrationsLessonIds } : {}),
     // POSITION-ALIGNED, gaps included. A slide whose copy is `blocked` never sets `urls[index]`, so
     // compacting here silently renumbered everything after it: `regenerate-slide` returns
     // `imageUrls[slideIndex]` and the panel maps `imageUrls[index]` onto its items, so a 5-slide

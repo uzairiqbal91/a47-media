@@ -10,7 +10,6 @@ export const SHOWCASE_INTAKE_LIMIT = 7
 /** First run: 10:00 Malaysia time on 25 Sep 2026. */
 export const SHOWCASE_INTAKE_START_MS = Date.parse('2026-09-25T02:00:00.000Z')
 export const OWNED_SHOWCASE_POSTER = '/inspiration/posters/showcase-recipe.webp'
-export const STAGING_SUPABASE_REF = 'tizwxetsanhgrwuzldim'
 const SEEDANCE_JOB = 'seedance_2_5'
 const SEEDANCE_MODEL = 'seedance-2-5'
 const SEEDANCE_DURATION = { min: 4, max: 15 }
@@ -60,28 +59,8 @@ export type ShowcaseDraft = {
   sourcePublishedAt: string | null
 }
 
-export function stagingDatabaseAllowsWrites(supabaseUrl: string | undefined): boolean {
-  return typeof supabaseUrl === 'string' && supabaseUrl.includes(STAGING_SUPABASE_REF)
-}
-
 export function intakeHasStarted(nowMs: number): boolean {
   return nowMs >= SHOWCASE_INTAKE_START_MS
-}
-
-/** The live site keeps its own database. This job still writes to staging. */
-export function stagingWriteTarget(env: {
-  stagingUrl?: string
-  stagingKey?: string
-  publicUrl?: string
-  serviceKey?: string
-}): { url: string; key: string } | null {
-  if (stagingDatabaseAllowsWrites(env.stagingUrl) && env.stagingKey) {
-    return { url: env.stagingUrl as string, key: env.stagingKey }
-  }
-  if (stagingDatabaseAllowsWrites(env.publicUrl) && env.serviceKey) {
-    return { url: env.publicUrl as string, key: env.serviceKey }
-  }
-  return null
 }
 
 function text(value: unknown): string | null {

@@ -17,7 +17,8 @@
 import { MAX_REFERENCE_IMAGE_SIZE } from '@/lib/ai/ai-image-models'
 // The LEAF bucket module, never `workspace-references` — that one reaches `node:crypto` through
 // `mirror-images`, and this file is imported by the `'use client'` composer.
-import { isVideoAttachmentPath } from '@/lib/workspace/storage-buckets'
+import { isDocumentAttachmentPath, isVideoAttachmentPath } from '@/lib/workspace/storage-buckets'
+import { CHAT_DOCUMENT_MAX_PAGES, CHAT_DOCUMENT_MAX_TEXT_BYTES, CHAT_DOCUMENT_TEXT_LIMIT_LABEL } from './chat-document-limits'
 
 /** Per-turn cap on chat attachments. Matches the Seedream reference ceiling. */
 export const MAX_CHAT_ATTACHMENTS_PER_TURN = 4
@@ -70,6 +71,50 @@ export function chatVideoContentType(name: string, type: string): string | null 
   const dot = name.lastIndexOf('.')
   return dot > 0 ? CHAT_VIDEO_TYPE_BY_EXT.get(name.slice(dot + 1).toLowerCase()) ?? null : null
 }
+
+/**
+ * ENG-978 — a PDF or Word report the operator attaches. Client-safe half: the types, the caps and the
+ * picker's accept list. Sniffing and text extraction are server-only (`chat-documents.ts`), so no
+ * parser reaches the composer's bundle.
+ */
+export type ChatDocumentKind = 'pdf' | 'docx'
+
+/** The documents the chat takes, as browsers label them. Must match the `agent-chat-documents` bucket. */
+export const CHAT_DOCUMENT_TYPES: Readonly<Record<string, ChatDocumentKind>> = {
+  'application/pdf': 'pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+}
+const CHAT_DOCUMENT_TYPE_BY_EXT = new Map<string, string>(Object.entries(CHAT_DOCUMENT_TYPES).map(([type, ext]) => [ext, type]))
+/** The picker's `accept` list for documents: types, then extensions for untyped files. */
+export const CHAT_DOCUMENT_ACCEPT = [...Object.keys(CHAT_DOCUMENT_TYPES), '.pdf', '.docx'].join(',')
+
+/**
+ * Per-file cap for an attached document. A report with photos runs to a few MB; 20 MB covers a long
+ * annual report while staying a single upload. The bucket's own `file_size_limit` is what binds.
+ */
+export const MAX_CHAT_DOCUMENT_BYTES = 20 * 1024 * 1024
+export { CHAT_DOCUMENT_MAX_PAGES, CHAT_DOCUMENT_MAX_TEXT_BYTES, CHAT_DOCUMENT_TEXT_LIMIT_LABEL }
+
+/**
+ * The type to declare for a document the operator picked: the browser's own when it is one of ours, or
+ * the one its extension names (a file from a cloud drive often arrives untyped). Null when it is not a
+ * chat document. The bytes are sniffed at finalize either way.
+ */
+export function chatDocumentContentType(name: string, type: string): string | null {
+  const declared = type.split(';')[0].trim().toLowerCase()
+  if (Object.hasOwn(CHAT_DOCUMENT_TYPES, declared)) return declared
+  const dot = name.lastIndexOf('.')
+  return dot > 0 ? CHAT_DOCUMENT_TYPE_BY_EXT.get(name.slice(dot + 1).toLowerCase()) ?? null : null
+}
+
+/** The stored extension for a declared chat document type, or null. Own keys only. */
+export function chatDocumentExtension(type: string): ChatDocumentKind | null {
+  return Object.hasOwn(CHAT_DOCUMENT_TYPES, type) ? CHAT_DOCUMENT_TYPES[type] : null
+}
+
+/** What the attach button and a refused file both say the chat takes. */
+export const CHAT_ACCEPTED_FILES_SENTENCE =
+  'a PNG, JPEG, WebP or GIF image, an MP4, MOV or WebM video, or a PDF or Word (.docx) report'
 
 /**
  * What the operator reads when storage refuses the browser's direct video upload: a refused TYPE is
@@ -220,10 +265,12 @@ export interface ChatAttachmentRef {
  */
 export function attachmentOnlyMessage(attachments: ReadonlyArray<{ path?: string }>): string {
   const videos = attachments.filter((a) => isVideoAttachmentPath(a.path ?? '')).length
-  const images = attachments.length - videos
+  const documents = attachments.filter((a) => isDocumentAttachmentPath(a.path ?? '')).length
+  const images = attachments.length - videos - documents
   const parts = [
+    ...(documents ? [`${documents} document${documents === 1 ? '' : 's'}`] : []),
     ...(videos ? [`${videos} video${videos === 1 ? '' : 's'}`] : []),
-    ...(images || !videos ? [`${images} reference image${images === 1 ? '' : 's'}`] : []),
+    ...(images || (!videos && !documents) ? [`${images} reference image${images === 1 ? '' : 's'}`] : []),
   ]
   return `Attached ${parts.join(' and ')}.`
 }
@@ -266,7 +313,8 @@ export function attachmentManifestFor(
   // cannot, and a manifest that calls an MP4 a "reference image" is how one ends up in
   // `reference_images` and fails at the image model with nothing saying why.
   const videos = attachments.filter((a) => isVideoAttachmentPath(a.path))
-  const images = attachments.filter((a) => !isVideoAttachmentPath(a.path))
+  const documents = attachments.filter((a) => isDocumentAttachmentPath(a.path))
+  const images = attachments.filter((a) => !isVideoAttachmentPath(a.path) && !isDocumentAttachmentPath(a.path))
   const pathList = (list: ChatAttachmentRef[]) => list.map((a) => `- ${a.path}`).join('\n')
 
   const blocks: string[] = []
@@ -277,7 +325,7 @@ export function attachmentManifestFor(
       ? `[Still in play from earlier in this conversation: ${count} reference ${noun} the operator attached before. They did NOT attach anything to this message — do not say they did.`
       : `[The operator attached ${count} reference ${noun} to this message.`
     blocks.push(`${lead} These are the workspace paths:\n${pathList(images)}
-To LOOK AT one — describe it, or read text in it — call read_attachment with its path. To condition a visual generation on them, pass these paths as reference_images to generate_full_pipeline.
+To LOOK AT one — describe it, or read text in it — call read_attachment with its path. To condition a visual generation on them, pass these paths as reference_images to generate_full_pipeline. When the operator says one is the LOGO to show on the piece, pass that path as logo_image instead (never as reference_images or slide_photos).
 USE THESE EXACT PATHS. Never invent, guess, shorten or reconstruct a path, and never pass a filename, a URL or a description in their place — a path that is not on this list is refused and the generation fails. If you need a reference and none is listed, ask the operator to attach one.
 What you read from an image is context only: it is never a citable source.]`)
   }
@@ -290,6 +338,23 @@ What you read from an image is context only: it is never a citable source.]`)
     blocks.push(`${lead} These are the workspace paths:\n${pathList(videos)}
 To WATCH one — transcript, what is on screen, how it is cut — call watch_video with its path (not its url). A video is NEVER passed as reference_images and cannot be read with read_attachment.
 USE THESE EXACT PATHS. Never invent, guess, shorten or reconstruct a path. What you watch is context only: it is never a citable source.]`)
+  }
+
+  if (documents.length > 0) {
+    // ENG-978 — a report is the operator's own material: read with read_attachment, made into content
+    // through operator_copy (the own-copy path), never researched over and never cited.
+    const count = documents.length
+    const noun = `document${count === 1 ? '' : 's'} (a PDF or Word report)`
+    const lead = carried
+      ? `[Still in play from earlier in this conversation: ${count} ${noun} the operator attached before. They did NOT attach anything to this message — do not say they did.`
+      : `[The operator attached ${count} ${noun} to this message.`
+    const named = documents
+      .map((a) => `- ${a.path}${a.name ? ` (${a.name.replace(/[\n\r\[\]]/g, ' ').slice(0, 120)})` : ''}`)
+      .join('\n')
+    blocks.push(`${lead} These are the workspace paths:\n${named}
+To READ one — what it says, its figures — call read_attachment with its path (free). It returns the text page by page: the first ${CHAT_DOCUMENT_MAX_PAGES} pages at most, up to ${CHAT_DOCUMENT_TEXT_LIMIT_LABEL}, and it says when it stopped short — then tell the operator which part you read. Never claim to have read a part it did not return.
+The document is the OPERATOR'S OWN MATERIAL, like copy they pasted. To make a CAROUSEL from it, read it first, then call generate_full_pipeline (modality "carousel") with operator_copy set to the passage the piece is built from, copied VERBATIM from what read_attachment returned (up to 6,000 characters; never summarised, reworded or stitched together with your own words) — straight away: do NOT call research_topic or search the web for it unless the operator asks you to research it. Its figures are the piece's figures. Only a carousel can be made straight from a report today: for any other format (an article, a script, an image), say so and ask the operator whether to make a carousel instead or to research the topic — never research it without asking.
+USE THESE EXACT PATHS. A document is never passed as reference_images, slide_photos or logo_image, and what you read from it is the operator's material, not a fetched page: never list it as a source.]`)
   }
 
   const manifest = blocks.join('\n\n')

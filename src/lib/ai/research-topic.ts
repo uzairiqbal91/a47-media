@@ -11,7 +11,15 @@ import type { XThreadCache } from '@/lib/ai/x-post'
 import type { CostSink } from '@/lib/clip-reel/fetch-instagram-clip'
 import { topicResearchSystemPrompt, topicSynthesisPrompt } from '@/lib/ai/search-prompts'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
-import { looksLikeAbsenceReport, absenceReportMessage } from '@/lib/ai/absence-report'
+import {
+  looksLikeAbsenceReport,
+  absenceReportMessage,
+  keepNarrationRetry,
+  needsNarrationRetry,
+  NARRATED_SOURCES_RETRY,
+  NO_SOURCES_TITLE,
+  synthesisParts,
+} from '@/lib/ai/absence-report'
 import {
   verifySources,
   createByteBudget,
@@ -25,6 +33,7 @@ import {
 } from '@/lib/ai/verify-sources'
 import {
   NEWS_DEFAULT_WINDOW_DAYS,
+  buildNothingNewMessage,
   formatDateInTimezone,
   isWiderWindow,
   nextLadderStep,
@@ -49,6 +58,7 @@ import {
   isPlatformLabelTitle,
   readOperatorUrls,
   type OperatorReadFailureReason,
+  type OperatorBlockedPageReader,
   type OperatorUrlRead,
   type OperatorVideoReader,
 } from '@/lib/ai/read-operator-url'
@@ -704,6 +714,13 @@ export interface ResearchWindowRequest {
    * today's uncapped ladder.
    */
   ladderCeilingDays?: number | null
+  /**
+   * ENG-991 — a scheduled run's strict window (`unattendedStrictWindowDays`). The caller also sets
+   * `ladderCeilingDays` to the window itself so the ladder never climbs; this flag adds the one rule
+   * the ceiling cannot express: the fallback provider's UNDATED results, which R9 normally keeps
+   * because Grok dates almost nothing, cannot be shown to be inside the window, so they are dropped.
+   */
+  strict?: boolean
 }
 
 /** What the search reports back about the window it actually ran under (R12). */
@@ -1334,11 +1351,18 @@ export async function findVerifiedResearchSources(
   // outside the window is dropped. An UNDATED one survives (R9's explicit exemption) — Grok returns
   // almost nothing dated, so dropping undated results here would delete the fallback entirely and
   // turn every Tavily miss into a refusal.
+  //
+  // ENG-991 — except under a STRICT (scheduled-run) window: there an undated page is exactly the
+  // "old material written up as current" the window exists to keep out (the MENA Fintech run cited
+  // two undated Grok pages, one a months-old press release). A strict run that loses its fallback to
+  // this ends as "nothing new today", which is the honest outcome when nothing dated is in the window.
   const windowFloor = windowStartInstant(effectiveDays, window.now)
   const inWindow = grokCandidates?.filter((candidate) => {
-    if (!windowFloor || !candidate.published_date) return true
+    if (!windowFloor) return true
+    if (!candidate.published_date) return window.strict !== true
     const published = Date.parse(candidate.published_date)
-    return Number.isNaN(published) || published >= windowFloor.getTime()
+    if (Number.isNaN(published)) return window.strict !== true
+    return published >= windowFloor.getTime()
   }) ?? null
 
   // The search itself has now spent up to 30s of the slice that was checked before it started, so the
@@ -1677,6 +1701,19 @@ ${wrapUserContent('web_source', buildSourceBlock(sv, corpus), EXCERPT_MAX_CHARS 
 Synthesize the above into a structured reference article about "${topic}".
 `.trim()
 }
+
+/** The synthesis call's own cap (see its call site). */
+const SYNTHESIS_TIMEOUT_MS = 40_000
+/** ENG-915 — the shortest clock the one narrated-sources retry runs on (a single attempt, never retried). */
+const NARRATION_RETRY_MIN_MS = 25_000
+/**
+ * ENG-915 — `deadlineAt` is the end of the SEARCH half: every caller keeps 60 s after it for synthesis,
+ * the insert and the hero backfill (`RESEARCH_TAIL_RESERVE_SECONDS` in the Studio route,
+ * `RESEARCH_TAIL_RESERVE_MS` in agent-tools). The retry may spend that tail, less what the insert and
+ * the hero still need after it.
+ */
+const CALLER_TAIL_RESERVE_MS = 60_000
+const AFTER_SYNTHESIS_RESERVE_MS = 40_000 // the hero cascade (25 s budget, checked per source, + a 12 s page fetch) and the insert
 
 /**
  * Detect a URL in a string the caller believes is a TOPIC (ENG-176 R12).
@@ -2217,6 +2254,11 @@ export async function researchTopicToArticle(params: {
      */
     ladderCeilingDays?: number | null
     /**
+     * ENG-991 — a scheduled run's strict window (`unattendedStrictWindowDays`): the caller passes the
+     * window as `ladderCeilingDays` too. Nothing verified inside it ends in the "nothing new" refusal.
+     */
+    strictWindow?: boolean
+    /**
      * ENG-848 — the caller let the model's `widen_search` start this search past the window the
      * operator's words set (`effectiveDays` wider than `requestedDays`). Reported as `widened`, so the
      * agent is told to say how far back it looked — the ladder's own wording, the same obligation.
@@ -2282,6 +2324,11 @@ export async function researchTopicToArticle(params: {
    * lookup). Agent chat only; a caller without one records nothing, as before.
    */
   costSink?: CostSink
+  /**
+   * ENG-998 — the second reader for a pasted page that refuses our server with a bot wall. Agent chat
+   * only (both producers), like the video reader: it is a paid run and needs a workspace to bill.
+   */
+  blockedPageReader?: OperatorBlockedPageReader
 }): Promise<ResearchTopicResult> {
   // R12 — check the RAW argument, before `sanitizeForPrompt` slices it to 200 chars and could cut a
   // long URL's scheme out of view.
@@ -2414,7 +2461,10 @@ export async function researchTopicToArticle(params: {
   //
   // ENG-890 follow-up — never with background topics: a cached article on the main topic alone does
   // not carry the other parts, and serving it would drop them exactly as a second research call did.
-  const reuse = expectedBackground > 0 ? null : await findReusableResearch({
+  //
+  // ENG-991 — never to a strict (scheduled) window either: a cached article may have been made by a
+  // chat run whose ladder widened to a month, and reuse does not check the window it was made under.
+  const reuse = expectedBackground > 0 || params.recency?.strictWindow === true ? null : await findReusableResearch({
     topic,
     posture,
     actorUserId: params.userId,
@@ -2469,6 +2519,9 @@ export async function researchTopicToArticle(params: {
       ...(params.videoReader ? { videoReader: params.videoReader } : {}),
       ...(params.threadCache ? { threadCache: params.threadCache } : {}),
       ...(params.costSink ? { costSink: params.costSink } : {}),
+      ...(params.blockedPageReader ? { blockedPageReader: params.blockedPageReader } : {}),
+      // ENG-998 fix-up — a paywall or cookie page is never read as the article.
+      refuseBarrierPages: true,
     }))
 
     // TERMINAL only for a URL the OPERATOR pasted (R14/R16/KTD3). No search substitute, no partial
@@ -2672,6 +2725,7 @@ export async function researchTopicToArticle(params: {
           timezone: recencyTimezone,
           now,
           ladderCeilingDays: params.recency?.ladderCeilingDays ?? null,
+          strict: params.recency?.strictWindow === true,
         },
         params.deadlineAt,
         // ENG-276 R8 — the searched slots the cited set has to fill. `searchSlots`, not
@@ -2739,7 +2793,11 @@ export async function researchTopicToArticle(params: {
           // exists is actionable ("nothing this week; the newest is from March 2025"); a bare "no
           // sources" is the answer that let a 17-month-old story pass as recent.
           // `windowOutcome`, not `searchResult.window`: it carries a disclosed guard lift (ENG-848).
-          error: describeEmptyWindow(windowOutcome, topic),
+          // ENG-991 — a strict (scheduled) window that found nothing says "nothing new", in the one
+          // shape the unattended finish line recognises; it never offers a wider window.
+          error: params.recency?.strictWindow === true && cappedEmpty && requestedWindowDays !== null
+            ? buildNothingNewMessage({ topic, days: requestedWindowDays, newestSourceDate: windowOutcome.newestSourceDate })
+            : describeEmptyWindow(windowOutcome, topic),
           status: 422,
           ...(cappedEmpty && windowOutcome.effectiveDays !== null
             ? { cappedWindow: { days: windowOutcome.effectiveDays, newestSourceDate: windowOutcome.newestSourceDate } }
@@ -2877,17 +2935,46 @@ export async function researchTopicToArticle(params: {
   // ── Step 2: synthesize a structured reference article — from the VERIFIED survivors only ──
   const synthesisInput = buildSynthesisInput(subject, survivors, operatorRequest, backgroundTopics)
 
-  const synthesizedArticle = await callOpenRouter(topicSynthesisPrompt(subject, posture, { exactTitle: !subjectDerived, backgroundTopics }), synthesisInput, {
+  const synthesisPrompt = topicSynthesisPrompt(subject, posture, { exactTitle: !subjectDerived, backgroundTopics })
+  const synthesize = (systemPrompt: string, overrides: { timeout?: number; maxRetries?: number; tag?: string } = {}) => callOpenRouter(systemPrompt, synthesisInput, {
     temperature: 0.4,
     maxTokens: 2048,
     // Deadline safety: this runs under a 120s route AFTER verifySources (~60s worst case). The
     // default 180s timeout + default retries could blow the route budget, so cap synthesis well
     // under it. Deeper deadline-threading into verifySources is a separate follow-up.
-    timeout: 40_000,
+    timeout: SYNTHESIS_TIMEOUT_MS,
     tag: 'research.synthesis',
     // ENG-848 — GPT-6 Sol, thinking off: half the time and far fewer unsupported claims.
     ...RESEARCH_SYNTHESIS_SETTINGS,
+    ...overrides,
   })
+  let synthesizedArticle = await synthesize(synthesisPrompt)
+
+  // ENG-915 — an article written about its SOURCES ("Latest Supplied Figures Cover Saudi Bilateral
+  // Flows") grounds every writer downstream in the gap, and the deck comes back about what the
+  // sources do not say. The sources still support a story, so this is no refusal: the article is
+  // asked for ONCE more, about what they report — ONE attempt, inside what is left of the caller's
+  // clock. A retry that fails, still narrates or comes back "No sources on…" leaves the first draft;
+  // the slide and caption checks after the writer still catch the wording. Evergreen keeps the topic
+  // as its title (below), so only its Overview is read there. A first draft that is an ABSENCE report
+  // is never retried: the ENG-443 guard below refuses it, and a retry told "write what the sources DO
+  // report" would turn off-topic sources into a story filed under this topic.
+  const titleKept = subjectDerived || posture !== 'evergreen'
+  if (synthesizedArticle && synthesizedArticle.length >= 100) {
+    const remainingMs = params.deadlineAt + CALLER_TAIL_RESERVE_MS - AFTER_SYNTHESIS_RESERVE_MS - Date.now()
+    if (needsNarrationRetry(synthesizedArticle, { titleKept }) && remainingMs >= NARRATION_RETRY_MIN_MS) {
+      const retried = await synthesize(synthesisPrompt + NARRATED_SOURCES_RETRY, {
+        timeout: Math.min(SYNTHESIS_TIMEOUT_MS, remainingMs),
+        maxRetries: 1,
+        tag: 'research.synthesis.renarrate',
+      }).catch((err: unknown) => {
+        console.warn('[research-topic] narrated-sources retry failed:', err instanceof Error ? err.message : err)
+        return null
+      })
+      if (keepNarrationRetry(retried, { titleKept })) synthesizedArticle = retried!
+      else console.warn('[research-topic] article still narrates its sources after one retry:', synthesisParts(synthesizedArticle).title.slice(0, 120))
+    }
+  }
 
   if (!synthesizedArticle || synthesizedArticle.length < 100) {
     return {
@@ -2920,7 +3007,12 @@ export async function researchTopicToArticle(params: {
    * Evergreen keeps the operator's topic as its H1 by construction (see `articleTitle` above), so
    * the check cannot fire there — it only ever reads a title the model chose.
    */
-  if (looksLikeAbsenceReport(articleTitle)) {
+  // ENG-915 — the synthesis prompt asks for "# No sources on <topic>" when no source is about the
+  // topic at all, whatever its title rule says. Evergreen's H1 is the topic by construction, so the
+  // model's own H1 is read for that one phrase only (an evergreen topic such as "Research gap in
+  // malaria vaccines" would trip the wider patterns).
+  const modelTitle = titleMatch ? titleMatch[1].trim() : ''
+  if (looksLikeAbsenceReport(articleTitle) || (modelTitle !== articleTitle && NO_SOURCES_TITLE.test(modelTitle))) {
     console.warn('[research-topic] refusing an absence report:', articleTitle.slice(0, 120))
     return {
       ok: false,
@@ -2930,9 +3022,7 @@ export async function researchTopicToArticle(params: {
     }
   }
 
-  const afterTitle = synthesizedArticle.replace(/^#\s+.+$/m, '').trim()
-  const overviewMatch = afterTitle.match(/## Overview\s*\n([\s\S]*?)(?=\n##|\n$)/i)
-  const summary = overviewMatch ? overviewMatch[1].trim().slice(0, 300) : afterTitle.slice(0, 300)
+  const summary = synthesisParts(synthesizedArticle).overview.slice(0, 300)
 
   // Persist only the VERIFIED survivors. The `news.sources` row carries the FULL survivor shape —
   // citation fields PLUS the bounded excerpt, its hash, and the final (post-redirect) URL (R23) — so
@@ -2963,6 +3053,8 @@ export async function researchTopicToArticle(params: {
         // legacy skip and silently disable U8 entirely.
         excerpt_v: sv.excerptVersion,
         final_url: sv.finalUrl,
+        // ENG-998 — which reader produced this excerpt, when it was not our own direct fetch.
+        ...(sv.readVia ? { reader: sv.readVia } : {}),
         // ENG-276 R7/KTD7 — the structured label, on the row rather than folded into `source_name`.
         //
         // NOT `source_name: "Reuters (press release)"`. Three reasons, and each is a real consumer:
@@ -3445,6 +3537,16 @@ const PINNED_FAILURE_MESSAGES: Record<OperatorReadFailureReason, string> = {
   // that never happens.
   safety_blocked: 'the video model\'s safety filter blocked that video, twice — nothing was read. Try '
     + 'again in a minute, or attach the file instead of the link.',
+  // ENG-998 — both readers were tried. Says so, and names the two next moves that work: the text,
+  // or the same story from a site we can read. Never "I'll search for it" (KTD3).
+  blocked_both_readers: 'the site blocked our reader, and the backup reader couldn’t open it either. '
+    + 'Paste the article text, or send a link to the same story on another site.',
+  // ENG-998 fix-up — the page answered with a paywall, sign-in or cookie screen (or scrambled text)
+  // instead of the article. Same two next moves as above; never a search (KTD3).
+  barrier_page: 'the page showed a paywall, a sign-in or a cookie screen instead of the article, so there '
+    + 'was nothing to read. Paste the article text, or send a link to the same story on another site.',
+  backup_read_unfinished: 'the site blocked our reader, and the backup reader did not finish in time, so I '
+    + 'stopped rather than pay for a second try. Ask again in a minute, or paste the article text.',
   empty_video: 'I read that post and it has no words in it — no speech, no caption and no text '
     + 'on screen — so there is nothing in it to quote or cite. I can still describe what is in it; '
     + 'to write a piece from it, give me a source that has words.',

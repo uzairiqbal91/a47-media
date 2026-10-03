@@ -11,6 +11,7 @@ import {
   checkAllowsAdd,
   watchedAccountCheckMessage,
   watchedAccountInputRefusal,
+  watchedAccountLastCheckLabel,
   type WatchedAccountCheckStatus,
 } from '../watched-account-check-copy'
 import { parseInstagramAccountRef } from '@/lib/agent/read-account-posts-service'
@@ -155,5 +156,19 @@ describe('watchedAccountInputRefusal', () => {
     // The default is what every pre-U4 caller relied on; changing it would silently reword the
     // agent-facing surfaces that never learned about a picker.
     expect(watchedAccountInputRefusal('not_a_handle')).toMatch(/Instagram/)
+  })
+})
+
+describe('watchedAccountLastCheckLabel (ENG-1008)', () => {
+  it('has no label for readable — that one is the Checked badge', () => {
+    expect(watchedAccountLastCheckLabel('readable')).toBeNull()
+  })
+
+  it('names what each failed check saw, and keeps our own failures apart from the account', () => {
+    expect(watchedAccountLastCheckLabel('not_found')).toBe('Not found when checked')
+    expect(watchedAccountLastCheckLabel('private')).toBe('Private when checked')
+    expect(watchedAccountLastCheckLabel('no_posts')).toBe('No posts when checked')
+    expect(watchedAccountLastCheckLabel('unreadable')).toBe('Last check did not finish')
+    expect(watchedAccountLastCheckLabel('indeterminate')).toBe('Last check did not finish')
   })
 })

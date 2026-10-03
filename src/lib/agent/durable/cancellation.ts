@@ -1,8 +1,19 @@
 import { getRun } from 'workflow/api'
 
-import { createServiceClient } from '@/lib/supabase/server'
+// `service`, not `server`: `settleTaskCancellation` also runs inside the agent-turn workflow's steps
+// (ENG-1018), and `server` pulls in `next/headers`.
+import { createServiceClient } from '@/lib/supabase/service'
 
+import { upsertTaskMessage } from './message-store'
 import { markTaskTerminal, requestCancellation } from './task-store'
+
+/**
+ * ENG-1018 — the line Stop leaves in the chat. Before this a stopped request left nothing behind:
+ * the question card or the "Waiting for a free slot" bubble just vanished, and on reload there was
+ * no sign the request had ever been stopped. Worded to stay true when a paid long step had already
+ * been sent and may still finish: the agent does nothing more, which is all Stop promises.
+ */
+export const STOPPED_NOTICE = 'You stopped this request, so I won\'t do any more on it.'
 
 export type CancellationSettlement =
   | { status: 'cancelling'; pendingEffectIds: string[] }
@@ -62,16 +73,40 @@ export function assertTaskNotCancelling(task: CancellationTask): void {
   }
 }
 
-async function loadExternalRunId(taskId: string): Promise<string | null> {
+type CancellationTaskRow = Readonly<{
+  externalRunId: string | null
+  workspaceId: string | null
+  conversationId: string | null
+}>
+
+async function loadCancellationTask(taskId: string): Promise<CancellationTaskRow> {
   const service = await createServiceClient()
   const { data, error } = await service
     .from('agent_tasks')
-    .select('id, external_run_id')
+    .select('id, external_run_id, workspace_id, conversation_id')
     .eq('id', taskId)
     .maybeSingle()
   if (error) throw new Error(`load cancellation task: ${error.message}`)
   if (!data) throw new Error('Agent task not found')
-  return data.external_run_id ?? null
+  return {
+    externalRunId: data.external_run_id ?? null,
+    workspaceId: data.workspace_id ?? null,
+    conversationId: data.conversation_id ?? null,
+  }
+}
+
+/** Best-effort: the stop itself has already been recorded, and a missing line must not undo it. */
+async function recordStoppedNotice(taskId: string, task: CancellationTaskRow): Promise<void> {
+  if (!task.conversationId || !task.workspaceId) return
+  await upsertTaskMessage({
+    taskId,
+    workspaceId: task.workspaceId,
+    conversationId: task.conversationId,
+    eventKey: `${taskId}:stopped`,
+    role: 'agent',
+    content: STOPPED_NOTICE,
+    metadata: { taskId, done: true },
+  }).catch(() => undefined)
 }
 
 export async function cancelAgentTask(input: CancelAgentTaskInput): Promise<CancelAgentTaskResult> {
@@ -84,8 +119,13 @@ export async function cancelAgentTask(input: CancelAgentTaskInput): Promise<Canc
     input.requestedBy,
     input.reason,
   )
-  const workflowRunId = await loadExternalRunId(input.taskId)
+  const task = await loadCancellationTask(input.taskId)
+  const workflowRunId = task.externalRunId
+  // Only the request that actually moved the task to `cancelling` writes the line; a second Stop
+  // on the same task is a no-op here as it is in the database. Not on the already-failed branch
+  // below: that task ends `failed`, not stopped, so the line would be untrue there.
   if (!cancellationRequested || !workflowRunId) {
+    if (cancellationRequested) await recordStoppedNotice(input.taskId, task)
     return {
       taskId: input.taskId,
       status: 'cancelling',
@@ -118,6 +158,7 @@ export async function cancelAgentTask(input: CancelAgentTaskInput): Promise<Canc
       workflowCancelDelivered: null,
     }
   }
+  await recordStoppedNotice(input.taskId, task)
 
   try {
     if (run.cancel) {

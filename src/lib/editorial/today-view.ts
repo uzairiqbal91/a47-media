@@ -18,6 +18,7 @@ import {
 } from './plan-store'
 import { readThinReason } from './morning-pack'
 import { getRoutineForWorkspace } from './routine-store'
+import { resolveDeadlineSilenceAction, type DeadlineSilenceAction } from './types'
 import { isDismissedNow, listStoryDismissals, type StoryDismissal } from './watched-story-dismissals'
 
 /**
@@ -213,7 +214,11 @@ export async function loadTodayView(
     listStoryDismissals(client, workspaceId),
   ])
 
-  const preview = planWithItems ? previewSilence(planWithItems, routine.silence_cap) : null
+  const preview = planWithItems ? previewSilence(
+        planWithItems,
+        routine.silence_cap,
+        resolveDeadlineSilenceAction(routine.deadline_silence_action),
+      ) : null
   const confirmedByName = planWithItems?.plan.confirmed_by
     ? await resolvePublisherDisplayName(client, planWithItems.plan.confirmed_by)
     : null
@@ -241,9 +246,13 @@ export async function loadTodayView(
  * items a second way. A plan that is no longer `proposed` returns null: the preview is a promise
  * about the future, and there is no future left to promise about once the decisions are locked.
  */
-export function previewSilence(planWithItems: PlanWithItems, silenceCap: number): SilencePreview | null {
+export function previewSilence(
+  planWithItems: PlanWithItems,
+  silenceCap: number,
+  silenceAction: DeadlineSilenceAction,
+): SilencePreview | null {
   if (planWithItems.plan.status !== 'proposed') return null
-  const decisions = decideConfirmation(planWithItems.items, 'silence', silenceCap)
+  const decisions = decideConfirmation(planWithItems.items, 'silence', silenceCap, silenceAction)
   const held = decisions.filter((decision) => decision.target === 'held')
   return {
     willPublish: decisions.filter((decision) => decision.target === 'queued').length,

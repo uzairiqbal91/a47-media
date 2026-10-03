@@ -34,8 +34,17 @@ const LONG_HEADLINES = [
 const currentHeadline = (prompt: string) => /Current headline: (.*)/.exec(prompt)?.[1]?.trim() ?? ''
 const shortened = (headline: string) => headline.split(/\s+/).slice(0, 6).join(' ')
 
+// ENG-918 — every slide its own body: a body said twice is cut before the fit pass.
+const BODIES = [
+  BODY,
+  'Two members wanted a cut, arguing that weaker hiring already does the work of tighter policy.',
+  'Futures traders moved their first expected cut from December to the spring after the statement.',
+  'Borrowers on floating rates face at least three more months at the current repayment level.',
+  'The governor said fresh wage and price figures will shape the guidance given in December.',
+]
+
 function deck(headlines: string[]) {
-  return headlines.map((headline) => ({ headline, body: BODY }))
+  return headlines.map((headline, index) => ({ headline, body: BODIES[index % BODIES.length] }))
 }
 
 const base = {
@@ -147,6 +156,29 @@ describe('prepareCarouselDeckCopy', () => {
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('[carousel-copy-fit] run=run-848 slide 2 collides'))
     // Nothing else was touched.
     expect(prepared.slice(2).map((slide) => slide.rewriteAttempts)).toEqual([0, 0, 0])
+  })
+})
+
+describe('ENG-975 — an exact-copy deck is never rewritten', () => {
+  const meaning = { totalSlides: 5, painted: true, exactCopy: true, operatorCopy: LONG_HEADLINES.join('\n') }
+
+  it('keeps every over-long, empty-headline, duplicate and quoted slide exactly as the operator wrote it, with no model call', async () => {
+    const sources = [
+      { headline: LONG_HEADLINES[0], body: '' },
+      { headline: '', body: `${BODY} ${BODY} ${BODY} ${BODY}` },
+      { headline: LONG_HEADLINES[0], body: BODY },
+      { headline: '"Patience" is the word', body: 'Short.' },
+      { headline: 'Follow us', body: 'and' },
+    ]
+
+    const prepared = await prepareCarouselDeckCopy({ ...base, sources, meaning })
+
+    expect(openRouterMock).not.toHaveBeenCalled()
+    expect(prepared.map((slide) => ({ headline: slide.fitted.headline, body: slide.fitted.body }))).toEqual(sources)
+    expect(prepared.map((slide) => slide.status)).toEqual(['pass', 'pass', 'pass', 'pass', 'pass'])
+    expect(prepared.every((slide) => slide.reasons.length === 0 && slide.rewriteAttempts === 0 && !slide.headlineFallback && !slide.coverScope)).toBe(true)
+    // Every field is marked theirs, so the lesson check and the layered render leave it alone too.
+    expect(prepared.map((slide) => slide.operatorFields)).toEqual(Array(5).fill(['headline', 'body', 'secondaryBody']))
   })
 })
 

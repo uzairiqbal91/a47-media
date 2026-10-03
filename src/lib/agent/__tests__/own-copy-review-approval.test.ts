@@ -157,7 +157,8 @@ describe('a reel made from an own-copy row is own copy (the media class)', () =>
     expect(resolved.sources).toEqual([])
   })
 
-  const draft = 'We believe the best stories start small. We have seen it again and again. That is why we tell them.'
+  // ENG-980 — no superlative: "the best" is a claim a source must back now.
+  const draft = 'We believe good stories start small. We have seen it again and again. That is why we tell them.'
   const source = { url: 'https://theedgemalaysia.com/node/1', title: 'A story', excerpt: 'text', excerpt_v: 2 }
   const backedRow = () => ({
     news_id: 'own-2',

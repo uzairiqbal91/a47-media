@@ -64,6 +64,10 @@ vi.mock('@/lib/brand/brand-identity', async (importOriginal) => ({
   loadBrandIdentity: vi.fn(async () => ({ name: 'Aurum Story', visualIdentity: {} })),
 }))
 vi.mock('@/lib/brand/watermark-settings', () => ({ loadWatermarkOverrides: vi.fn(async () => null) }))
+vi.mock('@/lib/brand/end-card-setting', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/brand/end-card-setting')>()),
+  loadBrandEndCardSetting: vi.fn(async () => ({ always: false, handle: null })),
+}))
 vi.mock('@/lib/content/carousel-style-profile', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/lib/content/carousel-style-profile')>()
   return {
@@ -77,6 +81,7 @@ vi.mock('@/lib/content/carousel-copy-fit', async (importOriginal) => ({
   prepareCarouselDeckCopy: deckCopyMock,
 }))
 
+import { loadBrandEndCardSetting } from '@/lib/brand/end-card-setting'
 import { articleHasOriginBackground, asksForOriginArc, asksForStorytelling, generateAnglesForRun, generateContentForRun, generateStoryboardForRun, originArcRule } from '@/lib/automation/pipeline'
 import { readFormatIntent } from '@/lib/content/format-intent'
 import { WRITER_CONSTRAINT_COLUMNS } from '@/lib/clients/lens-writer-constraints'
@@ -570,9 +575,10 @@ describe('an origin story, profile, history or journey is a story deck, told in 
   })
 
   // PR #1247 review, finding 15 — one condition for both: the operator's own copy sets the order.
+  // (No "Slide N" markers: copy that lays out its slides sets the count too — ENG-974.)
   const withOperatorCopy = () => {
     const metadata = topGloveMetadata(ORIGIN_ASK)
-    return { ...metadata, format_intent: { ...metadata.format_intent, operatorCopy: 'Slide 1: Top Glove began with one line in Klang.\nSlide 2: Today it runs 51 factories.' } }
+    return { ...metadata, format_intent: { ...metadata.format_intent, operatorCopy: 'Top Glove began with one line in Klang.\nToday it runs 51 factories.' } }
   }
 
   it('with the operator\'s own copy, neither the storyboard nor the slide copy carries the arc', async () => {
@@ -661,7 +667,7 @@ describe('an origin story, profile, history or journey is a story deck, told in 
 describe('ENG-892 round 3, #6 — the lesson check runs inside the carousel seam clock', () => {
   const LESSON = {
     id: 'lesson-1', text: 'Never use hashtags, and name the vendor in the first line.', targets: ['caption'],
-    bans: [{ field: 'all', pattern: 'hashtags' }], failureSignature: 'x', hitCount: 3,
+    bans: [{ field: 'all', pattern: 'hashtags' }], realPhotosOnly: false, failureSignature: 'x', hitCount: 3,
   }
 
   it('with the seam nearly spent: no model call, the bans still apply, the piece is saved and its record says unchecked', async () => {
@@ -694,5 +700,59 @@ describe('ENG-892 round 3, #6 — the lesson check runs inside the carousel seam
     expect(judged).toHaveLength(1)
     expect((judged[0][2] as { timeout: number }).timeout).toBeLessThanOrEqual(11_000)
     expect(insertedOutputs).toHaveLength(1)
+  })
+})
+
+/** ENG-997 — Brand Setup's "End every carousel with a follow slide" reaches the storyboard and the deck alike. */
+describe('ENG-997 — the brand\'s follow slide switch on an ordinary news carousel', () => {
+  const newsMetadata = {
+    generation_context: { protectedTopic: PROTECTED_TOPIC, researchPosture: 'current_news' },
+    format_intent: { modality: 'carousel', description: 'A carousel', instructions: "Our take on today's Fed rate cut", slides: 5 },
+  }
+  const fiveSlides = () => {
+    const slides = Array.from({ length: 5 }, (_, index) => ({ headline: `Slide ${index + 1} headline here`, body: 'A body line.', highlight_phrase: '' }))
+    writerMock.mockResolvedValue({ content: JSON.stringify({ slides, caption: 'Caption.' }), finishReason: 'stop', model: 'm', usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } })
+  }
+  afterEach(() => {
+    vi.mocked(loadBrandEndCardSetting).mockResolvedValue({ always: false, handle: null })
+  })
+
+  it('switched on, a 5-slide deck nobody asked to end on a follow slide ends on one: four story slides + the follow slide', async () => {
+    vi.mocked(loadBrandEndCardSetting).mockResolvedValue({ always: true, handle: null })
+    fiveSlides()
+    await generateContentForRun(RUN_ID, fakeClient(fakeRun(newsMetadata)))
+
+    // Review round 2 — the stated count counts the card, as a chat ask's does.
+    expect(writerMock.mock.calls[0][1]).toContain('- EXACTLY 5 slide(s).')
+    expect(writerMock.mock.calls[0][1]).toContain('Slide 5 is the BRAND END CARD')
+    const copy = insertedOutputs[0].carousel_copy as { copy_meaning: Record<string, unknown>; slides: Array<{ content: Record<string, unknown> }> }
+    expect(copy.copy_meaning).toMatchObject({ totalSlides: 5, endCard: true, closesOnCallToAction: true })
+    expect(copy.slides).toHaveLength(5)
+    expect(copy.slides[4].content).toMatchObject({ headline: 'Follow us for more', body: '' })
+  })
+
+  it('switched on, a one-slide post stays one slide', async () => {
+    vi.mocked(loadBrandEndCardSetting).mockResolvedValue({ always: true, handle: null })
+    writerMock.mockResolvedValue({ content: JSON.stringify({ slides: [{ headline: 'One card headline here', body: 'A body line.', highlight_phrase: '' }], caption: 'Caption.' }), finishReason: 'stop', model: 'm', usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } })
+    await generateContentForRun(RUN_ID, fakeClient(fakeRun({ ...newsMetadata, format_intent: { ...newsMetadata.format_intent, slides: 1 } })))
+
+    const copy = insertedOutputs[0].carousel_copy as { copy_meaning: Record<string, unknown>; slides: unknown[] }
+    expect(copy.slides).toHaveLength(1)
+    expect(copy.copy_meaning).toMatchObject({ endCard: false })
+  })
+
+  it('switched off, the same deck is five story slides (the behaviour before the switch)', async () => {
+    fiveSlides()
+    await generateContentForRun(RUN_ID, fakeClient(fakeRun(newsMetadata)))
+
+    expect(writerMock.mock.calls[0][1]).not.toContain('BRAND END CARD')
+    expect((insertedOutputs[0].carousel_copy as { copy_meaning: Record<string, unknown> }).copy_meaning).toMatchObject({ endCard: false })
+  })
+
+  it('the storyboard plans the same follow slide', async () => {
+    vi.mocked(loadBrandEndCardSetting).mockResolvedValue({ always: true, handle: null })
+    fetchMock.mockResolvedValue(reply(JSON.stringify(STORYBOARD)))
+    await generateStoryboardForRun(RUN_ID, fakeClient(fakeRun(newsMetadata)))
+    expect(userPromptOnTheWire()).toContain('Target Length: 5 slides: 4 story slide(s) + the brand end card (no facts on it)')
   })
 })

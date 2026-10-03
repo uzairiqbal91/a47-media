@@ -97,6 +97,8 @@ export async function persistSeedreamCarouselEditResult(params: {
       },
       renderMetadata: {
         ...source.renderMetadata,
+        // ENG-976 — a slide change in flight holds the SOURCE render, never its edit.
+        slide_change_claim: null,
         renderer: 'seedream_targeted_edit',
         version: 1,
         parent_variant_id: source.id,

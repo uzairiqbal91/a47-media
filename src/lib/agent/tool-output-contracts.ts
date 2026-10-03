@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
+import { ARTICLE_LENGTHS } from '@/lib/content/article-length'
 import { carouselQaSummarySchema } from '@/lib/content/carousel-qa-snapshot'
 import { CAROUSEL_STYLE_CONTRACT_REASONS } from '@/lib/content/carousel-style-contract-reasons'
 import { SOURCE_CLASSES } from '@/lib/content/sources'
@@ -11,6 +12,12 @@ import { MAX_LINKS_PER_TOPIC, MAX_SCAN_TOPICS, SCAN_PLATFORMS } from '@/lib/agen
 // From `tool-costs.ts`, NOT from `ingest/instagram-account-posts.ts` — this module is compiled into
 // the workflow bundle and that one reaches `./apify` and `node:crypto`. See ENG-577 there.
 import { ACCOUNT_POST_CAPTION_CHARS, ACCOUNT_POSTS_MAX } from '@/lib/agent/tool-costs'
+import { MAX_CITED_SET_SIZE } from '@/lib/content/source-budget'
+import {
+  PIECE_CAPTION_MAX_CHARS,
+  PIECE_SOURCE_NAME_MAX_CHARS,
+  PIECE_SOURCE_URL_MAX_CHARS,
+} from '@/lib/agent/piece-caption-sources'
 
 const failureOutputSchema = z.object({
   success: z.literal(false),
@@ -83,6 +90,20 @@ const articleIdRescueOutputSchema = z.object({
   articleId: z.string(),
   note: z.string().max(8_000),
 })
+
+/**
+ * ENG-1003 — the piece's saved caption and its stored sources (`piece-caption-sources.ts`).
+ * Declared once for `generate_full_pipeline` and `list_content_feed`, and twinned in the safe layer
+ * below: a field in only one of the two layers is deleted before the model reads it.
+ */
+const pieceCaptionSourcesOutputFields = {
+  caption: z.string().max(PIECE_CAPTION_MAX_CHARS).optional(),
+  captionTruncated: z.literal(true).optional(),
+  sources: z.array(z.object({
+    name: z.string().max(PIECE_SOURCE_NAME_MAX_CHARS),
+    url: z.string().max(PIECE_SOURCE_URL_MAX_CHARS),
+  })).max(MAX_CITED_SET_SIZE).optional(),
+}
 
 const seedreamLayerJobStatusSchema = z.enum([
   'queued', 'processing', 'provider_unknown', 'persisting', 'ready',
@@ -193,6 +214,14 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
       requested: z.number(),
       confirmedBand: z.string().max(200),
     }).optional(),
+    // ENG-992 — the operator's short / standard / in-depth choice and the band used. Declared in
+    // BOTH layers, like `lengthOverride`; either alone deletes it before the model reads it.
+    articleLength: z.object({
+      choice: z.enum(ARTICLE_LENGTHS),
+      band: z.string().max(200),
+      words: z.number().int().nonnegative().optional(),
+      said: z.string().max(2_000),
+    }).optional(),
     carouselStyleContract: carouselStyleContractOutputSchema.optional(),
     articleIdRescue: articleIdRescueOutputSchema.optional(),
     // ENG-859 — the article came back before its pictures. Declared in BOTH layers, like every
@@ -221,6 +250,16 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
       claimsNotNamed: z.number().int().min(0).max(10_000),
       note: z.string().max(2_000),
     }).optional(),
+    // ENG-980 — the brand's own claims (labelled for the team, not fact-checked against the news) and
+    // the sentences about the brand that stay checked. Declared in BOTH layers, like every field here.
+    brandClaims: z.object({
+      labelled: z.array(z.object({ text: z.string().max(200), label: z.enum(['Opinion', 'Brand claim']) })).max(8),
+      checked: z.array(z.object({ text: z.string().max(200), why: z.string().max(80) })).max(8),
+      note: z.string().max(2_000),
+    }).optional(),
+    // ENG-1003 — the saved caption and the stored sources. Declared in BOTH layers, like every field
+    // here; either layer alone deletes it before the model reads it.
+    ...pieceCaptionSourcesOutputFields,
   })),
   edit_carousel_image: outputSchema(z.object({
     editId: z.string(),
@@ -241,6 +280,19 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     variantId: z.string().optional(),
     renderedCount: z.number().int().nonnegative().optional(),
     expectedCount: z.number().int().nonnegative().optional(),
+    note: z.string().max(1_000),
+  })),
+  change_carousel_slides: outputSchema(z.object({
+    contentOutputId: z.string(),
+    sourceVariantId: z.string(),
+    action: z.enum(['add', 'redo']),
+    slides: z.array(z.number().int().min(1).max(20)).max(20),
+    // ENG-921 — `no_photo_found`: a search again found no photo that passed; nothing was changed.
+    status: z.enum(['rendered', 'failed', 'no_photo_found']),
+    variantId: z.string().optional(),
+    slideCount: z.number().int().nonnegative(),
+    renderedCount: z.number().int().nonnegative(),
+    expectedCount: z.number().int().nonnegative(),
     note: z.string().max(1_000),
   })),
   decompose_carousel_image: outputSchema(z.object({
@@ -315,6 +367,9 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
       // declare, and a field that reaches only one of the two never reaches the model. That is
       // exactly how the queued-graphic markers went missing while the prompt pointed at them.
       fromThisConversation: z.boolean().optional(),
+      // ENG-1003 — same two-layer rule. Chat history carries only text between turns, so a later
+      // "what does the caption say?" reaches the piece through this list or not at all.
+      ...pieceCaptionSourcesOutputFields,
     })),
     count: z.number().int().nonnegative(),
   })),
@@ -410,6 +465,16 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
   read_attachment: outputSchema(z.object({
     description: z.string(),
     path: z.string(),
+    // ENG-978 — an attached PDF or Word report's text. Declared HERE and in the safe half below, or the
+    // model never sees it. Optional: an image read has none.
+    document: z.object({
+      name: z.string(),
+      kind: z.enum(['pdf', 'docx']),
+      total_pages: z.number().int().nonnegative().nullable(),
+      pages_read: z.number().int().nonnegative().nullable(),
+      truncated: z.boolean(),
+      sections: z.array(z.object({ label: z.string(), text: z.string() })),
+    }).optional(),
     note: z.string(),
   })),
   watch_video: outputSchema(z.object({
@@ -649,6 +714,16 @@ const safeSource = safeObject({
   source_class: safeOptional(safeValue(z.enum(SOURCE_CLASSES))),
 })
 
+/** ENG-1003 — the safe twin of `pieceCaptionSourcesOutputFields`. */
+const safePieceCaptionSourcesFields = {
+  caption: safeOptional(safeString(PIECE_CAPTION_MAX_CHARS)),
+  captionTruncated: safeOptional(safeValue(z.literal(true))),
+  sources: safeOptional(safeArray(safeObject({
+    name: safeString(PIECE_SOURCE_NAME_MAX_CHARS),
+    url: safeString(PIECE_SOURCE_URL_MAX_CHARS),
+  }), MAX_CITED_SET_SIZE)),
+}
+
 /** The window report's safe shape — the strict twin of `recencyWindowOutputSchema` (R12/KTD7). */
 const safeRecencyWindow = safeObject({
   requested_days: safeNullable(safeNumber),
@@ -697,6 +772,8 @@ const safeFeedItem = safeObject({
    * chat's carousel as its own precisely because the list could not answer "is this mine?".
    */
   fromThisConversation: safeOptional(safeBoolean),
+  // ENG-1003 — declared HERE and in TOOL_OUTPUT_SCHEMAS; one layer alone deletes it.
+  ...safePieceCaptionSourcesFields,
 })
 const safeRecentContent = safeObject({
   id: safeId,
@@ -847,6 +924,13 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
       requested: safeCount,
       confirmedBand: safeStatus,
     })),
+    // ENG-992 — declared HERE as well as in TOOL_OUTPUT_SCHEMAS (see `lengthOverride` above).
+    articleLength: safeOptional(safeObject({
+      choice: safeValue(z.enum(ARTICLE_LENGTHS)),
+      band: safeStatus,
+      words: safeOptional(safeCount),
+      said: safeText,
+    })),
     carouselStyleContract: safeOptional(safeObject({
       slideCount: safeCount,
       requestedSlideCount: safeCount,
@@ -892,6 +976,14 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
       claimsNotNamed: safeCount,
       note: safeString(2_000),
     })),
+    // ENG-980 — declared HERE as well as in TOOL_OUTPUT_SCHEMAS; one layer alone deletes it.
+    brandClaims: safeOptional(safeObject({
+      labelled: safeArray(safeObject({ text: safeString(200), label: safeStatus }), 8),
+      checked: safeArray(safeObject({ text: safeString(200), why: safeString(80) }), 8),
+      note: safeString(2_000),
+    })),
+    // ENG-1003 — declared HERE as well as in TOOL_OUTPUT_SCHEMAS; one layer alone deletes it.
+    ...safePieceCaptionSourcesFields,
   })),
   edit_carousel_image: safeOutputContract(safeObject({
     editId: safeId,
@@ -912,6 +1004,18 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     variantId: safeOptional(safeId),
     renderedCount: safeOptional(safeCount),
     expectedCount: safeOptional(safeCount),
+    note: safeShortText,
+  })),
+  change_carousel_slides: safeOutputContract(safeObject({
+    contentOutputId: safeId,
+    sourceVariantId: safeId,
+    action: safeStatus,
+    slides: safeArray(safeValue(z.number().int().min(1).max(20)), 20),
+    status: safeStatus,
+    variantId: safeOptional(safeId),
+    slideCount: safeCount,
+    renderedCount: safeCount,
+    expectedCount: safeCount,
     note: safeShortText,
   })),
   decompose_carousel_image: safeOutputContract(safeObject({
@@ -1097,6 +1201,15 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
   read_attachment: safeOutputContract(safeObject({
     description: safeText,
     path: safeUrl,
+    /** ENG-978 — the strict twin. CHAT_DOCUMENT_MAX_TEXT_BYTES at most, in sections of 6,000 characters or fewer. */
+    document: safeOptional(safeObject({
+      name: safeStatus,
+      kind: safeValue(z.enum(['pdf', 'docx'])),
+      total_pages: safeNullable(safeCount),
+      pages_read: safeNullable(safeCount),
+      truncated: safeBoolean,
+      sections: safeArray(safeObject({ label: safeStatus, text: safeText }), 100),
+    })),
     note: safeText,
   })),
   watch_video: safeOutputContract(safeObject({

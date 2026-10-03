@@ -49,6 +49,12 @@ describe('changeSentence says what it was as well as what it is', () => {
     ).toBe('Off limits — war and conflict: was on, now off.')
   })
 
+  it('ENG-1007 — says the silence answer in the setup screen\'s words, not the stored code', () => {
+    expect(
+      changeSentence(entry({ field: 'deadline_silence_action', before: 'publish', after: 'hold' })),
+    ).toBe('If nobody approves by the deadline: was post it, now don’t post it.')
+  })
+
   it('describes a creation without inventing a field', () => {
     expect(changeSentence(entry({ eventType: 'routine_created', field: null }))).toBe(
       'The newsroom routine was set up.',

@@ -24,6 +24,8 @@ class DeterministicFetchFailure extends Error {}
 import type { ResolvedSourceImage } from '@/lib/content/source-image'
 import type { CarouselSubjectRequirement } from '@/lib/content/carousel-subject-requirement'
 import { searchWikimediaCommonsPhotos, type CommonsPhotoSearchResult } from '@/lib/content/wikimedia-commons-photos'
+import { searchOpenversePhotos } from '@/lib/content/openverse-photos'
+import { interleaveLibraryQueries, photoLibraryQueries, type PhotoLibraryQueriesResult } from '@/lib/content/photo-library-queries'
 
 /**
  * ENG-891 — the photo desk's search: every candidate the deck's picture slides could take, gathered at once.
@@ -31,10 +33,13 @@ import { searchWikimediaCommonsPhotos, type CommonsPhotoSearchResult } from '@/l
  *  1. cited-source (and the operator's) photos are scored and measured first, and the desk's own
  *     checks decide which picture slides they already cover (`coveredSlides`);
  *  2. for the slides left uncovered ONLY (none: no search at all — review, 1 Oct), the web is
- *     searched from three angles (event + place + date, the named subjects, broader), and
- *     Wikimedia Commons (free licence);
- *  3. the pool is cited photos first, then the event/entity web photos, then Commons, then the
- *     broader web photos, capped at {@link PHOTO_DESK_MAX_CANDIDATES}, with paid stock dropped;
+ *     searched from three angles (event + place + date, the named subjects, broader), and two free
+ *     libraries — Wikimedia Commons and Openverse — with each uncovered slide's own concrete
+ *     subjects (ENG-982, `photoLibraryQueries`: "Dubai Metro train", "semiconductor wafer"), then
+ *     its places and named subjects;
+ *  3. the pool is cited photos first, then the event/entity web photos and the library photos taken
+ *     in turn (so neither crowds the other out), then the broader web photos, capped at
+ *     {@link PHOTO_DESK_MAX_CANDIDATES}, with paid stock dropped;
  *  4. only the new photos go to the matcher again (`extendCarouselImageMatch`, in batches), while
  *     every candidate is downloaded once and measured (size, dHash, sharpness per window size).
  */
@@ -50,10 +55,24 @@ export interface PhotoDeskSearchResult {
   imageMatch: CarouselImageMatchResult
   visualSearch: PerplexityVisualSearchResult
   commons: CommonsPhotoSearchResult
+  /** ENG-982 — the Openverse search (Flickr Creative Commons and free stock libraries). */
+  openverse: CommonsPhotoSearchResult
+  /** ENG-982 — each uncovered slide's library queries, as the model read its copy. */
+  libraryQueries: PhotoLibraryQueriesResult
   candidates: CarouselImageCandidate[]
   measured: Map<string, MeasuredCandidate>
   /** The picture slides the web and Commons were searched for (the ones the cited photos left uncovered). */
   searchedFor: number[]
+}
+
+/** Two lists taken one from each in turn, the rest of the longer at the end. */
+function alternate<T>(first: T[], second: T[]): T[] {
+  const out: T[] = []
+  for (let index = 0; index < Math.max(first.length, second.length); index++) {
+    if (index < first.length) out.push(first[index])
+    if (index < second.length) out.push(second[index])
+  }
+  return out
 }
 
 function webRow(page: VisualSearchCandidate): ResolvedSourceImage {
@@ -83,6 +102,32 @@ export function commonsQueriesFor(params: {
   return Array.from(new Set([...places.slice(0, 2), ...[...people].slice(0, 1), title].filter(Boolean))).slice(0, 3)
 }
 
+/** ENG-921 — a wider search, asked for in chat (see `runPhotoDeskSearch`'s `again`). */
+export interface PhotoDeskSearchAgain {
+  /** What the photo should show, from the operator's words. */
+  subject?: string
+  /** Page addresses the last search turned down for these slides: never candidates again. */
+  excludePages: string[]
+  /** The library queries the last search ran: other queries go first. */
+  triedQueries: string[]
+}
+
+/** The search-again query order: the operator's subject, then queries not tried before, then the rest. */
+export function searchAgainQueries(queries: string[], again: PhotoDeskSearchAgain, max: number): string[] {
+  const tried = new Set(again.triedQueries.map((query) => query.toLowerCase()))
+  const fresh = queries.filter((query) => !tried.has(query.toLowerCase()))
+  const stale = queries.filter((query) => tried.has(query.toLowerCase()))
+  const seen = new Set<string>()
+  return [...(again.subject ? [again.subject] : []), ...fresh, ...stale]
+    .filter((query) => {
+      const key = query.toLowerCase()
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+    .slice(0, max)
+}
+
 export async function runPhotoDeskSearch(params: {
   articleTitle: string
   slides: CarouselImageMatchSlide[]
@@ -103,6 +148,14 @@ export async function runPhotoDeskSearch(params: {
   /** Id prefix of a web-found candidate (Commons included): it is credited and relaxed as a web photo. */
   webIdPrefix: string
   isOperatorCandidate: (candidate: CarouselImageCandidate) => boolean
+  /**
+   * ENG-921 — the operator asked to search again for these slides: a subject from their words leads
+   * the searches, the library queries the last search did not run go first, each library and the web
+   * are asked for twice as many photos, and the pages the last search already turned down are left out.
+   */
+  again?: PhotoDeskSearchAgain
+  /** ENG-977 fix-up — false: the operator ruled out outside material; the web and the libraries are not searched. */
+  outsideSearch?: false
 }): Promise<PhotoDeskSearchResult> {
   const fetchOnce = async (candidate: Pick<CarouselImageCandidate, 'id' | 'imageUrl'>): Promise<Buffer | null> => {
     if (params.isOperatorCandidate(candidate as CarouselImageCandidate)) {
@@ -140,7 +193,9 @@ export async function runPhotoDeskSearch(params: {
   const protectedEntities = Array.from(new Set(params.requirements.flatMap((requirement) => requirement.protectedEntities)))
   const measureWindows = { window: params.largestWindow, ...(params.windows ? { windows: params.windows } : {}) }
   const [initialMatch, verifiedMeasured] = await Promise.all([
-    matchCarouselImages(params.slides, params.verifiedCandidates, params.requirements, { fetchPhoto: fetchBytes }),
+    // ENG-982 — the desk scores a representative photo (the airline's plane, the metro's train) as fit
+    // for a slide that names no person, the cited photos included.
+    matchCarouselImages(params.slides, params.verifiedCandidates, params.requirements, { fetchPhoto: fetchBytes, representative: true }),
     measurePhotoDeskCandidates({ candidates: params.verifiedCandidates, fetchBytes, ...measureWindows }),
   ])
   const covered = params.coveredSlides?.({ match: initialMatch, measured: verifiedMeasured })
@@ -150,39 +205,59 @@ export async function runPhotoDeskSearch(params: {
   // the candidate budget (review, 1 Oct). With no room left for a web photo, nothing is searched.
   const operatorCount = params.verifiedCandidates.filter((candidate) => params.isOperatorCandidate(candidate)).length
   const room = PHOTO_DESK_MAX_CANDIDATES - (params.verifiedCandidates.length - operatorCount)
-  if (uncovered.length === 0 || room <= 0) {
+  if (uncovered.length === 0 || room <= 0 || params.outsideSearch === false) {
     return {
       initialMatch,
       imageMatch: initialMatch,
       visualSearch: { provider: 'openrouter', model: '', status: 'skipped', requestedImages: 0, candidatePages: [] },
       commons: { status: 'skipped', queries: [], photos: [] },
+      openverse: { status: 'skipped', queries: [], photos: [] },
+      libraryQueries: { status: 'skipped', bySlide: new Map() },
       candidates: params.verifiedCandidates,
       measured: verifiedMeasured,
       searchedFor: [],
     }
   }
-  const [visualSearch, commons] = await Promise.all([
+  const libraryFallback = commonsQueriesFor({
+    requirements: params.requirements.filter((requirement) => uncovered.some((slide) => slide.position === requirement.position)),
+    articleTitle: params.articleTitle,
+  })
+  // ENG-982 — about two library photos per uncovered slide from each library (ENG-921: four, searching again).
+  const libraryLimit = params.again ? Math.max(4, Math.min(12, uncovered.length * 4)) : Math.max(2, Math.min(8, uncovered.length * 2))
+  const again = params.again
+  const libraryQueriesFor = (bySlide: Map<number, string[]>, max: number) => (again
+    // Every query the slide's reading gave, and the fallbacks, re-ordered: max + 2 to reach past the tried ones.
+    ? searchAgainQueries(interleaveLibraryQueries(bySlide, libraryFallback, max + 4), again, max + 2)
+    : interleaveLibraryQueries(bySlide, libraryFallback, max))
+  const failedLibrary = (error: unknown): CommonsPhotoSearchResult => ({ status: 'failed', queries: [], photos: [], error: error instanceof Error ? error.message : String(error) })
+  const searchLibraries = async () => {
+    const libraryQueries = await photoLibraryQueries({ articleTitle: params.articleTitle, slides: uncovered })
+    // The slides' own subjects first; the places, a person and the title only fill what is left.
+    const [commons, openverse] = await Promise.all([
+      searchWikimediaCommonsPhotos({ queries: libraryQueriesFor(libraryQueries.bySlide, 4), limit: libraryLimit }).catch(failedLibrary),
+      searchOpenversePhotos({ queries: libraryQueriesFor(libraryQueries.bySlide, 3), limit: libraryLimit }).catch(failedLibrary),
+    ])
+    return { libraryQueries, commons, openverse }
+  }
+  const [visualSearch, { libraryQueries, commons, openverse }] = await Promise.all([
     discoverFocusedVisualSources({
       articleTitle: params.articleTitle,
+      // ENG-921 — the operator's subject is already on the slide the caller hands in ("Photo wanted: …").
       slides: uncovered,
-      // One photo per uncovered picture slide, not per picture slide.
-      requestedImages: uncovered.length,
+      // One photo per uncovered picture slide, not per picture slide. Searching again, at least five:
+      // all three angles (event, named subjects, broader) run, and each reads more pages.
+      requestedImages: again ? Math.max(5, uncovered.length * 2) : uncovered.length,
       protectedEntities,
       eventLabel: params.requirements.find((requirement) => requirement.eventLabel)?.eventLabel,
       ...(params.eventDate ? { eventDate: params.eventDate } : {}),
       sourceOutlets: params.sourceOutlets,
     }),
-    searchWikimediaCommonsPhotos({
-      queries: commonsQueriesFor({
-        requirements: params.requirements.filter((requirement) => uncovered.some((slide) => slide.position === requirement.position)),
-        articleTitle: params.articleTitle,
-      }),
-      limit: Math.max(2, Math.min(6, uncovered.length)),
-    }).catch((error): CommonsPhotoSearchResult => ({ status: 'failed', queries: [], photos: [], error: error instanceof Error ? error.message : String(error) })),
+    searchLibraries(),
   ])
 
   const seenImages = new Set(params.verifiedCandidates.map((candidate) => candidate.imageUrl))
-  const seenPages = new Set(params.verifiedCandidates.map((candidate) => candidate.sourceUrl))
+  // ENG-921 — a page the last search turned down is not a candidate again.
+  const seenPages = new Set([...params.verifiedCandidates.map((candidate) => candidate.sourceUrl), ...(again?.excludePages ?? [])])
   const keep = (row: ResolvedSourceImage) => {
     if (seenImages.has(row.imageUrl) || seenPages.has(row.sourceUrl)) return false
     if (isPaidStockUrl(row.imageUrl) || isPaidStockUrl(row.sourceUrl)) return false
@@ -193,10 +268,18 @@ export async function runPhotoDeskSearch(params: {
   const usable = visualSearch.candidatePages.filter((page) => page.status === 'usable' && page.imageUrl)
   const specific = usable.filter((page) => page.focus !== 'broad').map(webRow).filter(keep)
   const commonsRows = commons.photos.filter(keep)
+  const openverseRows = openverse.photos.filter(keep)
   const broad = usable.filter((page) => page.focus === 'broad').map(webRow).filter(keep)
+  const specificCandidates = specific.map((row, index) => ({ ...row, id: `${params.webIdPrefix}${index + 1}` }))
+  // The two libraries in turn, Commons first.
+  const libraryCandidates = alternate(
+    commonsRows.map((row, index) => ({ ...row, id: `${params.webIdPrefix}commons-${index + 1}` })),
+    openverseRows.map((row, index) => ({ ...row, id: `${params.webIdPrefix}openverse-${index + 1}` })),
+  )
+  // ENG-982 — the news photos and the library photos in turn: on the 2 Oct baseline the web search
+  // alone filled the budget, so the library photos (the ones an everyday subject needs) were cut.
   const webCandidates: CarouselImageCandidate[] = [
-    ...specific.map((row, index) => ({ ...row, id: `${params.webIdPrefix}${index + 1}` })),
-    ...commonsRows.map((row, index) => ({ ...row, id: `${params.webIdPrefix}commons-${index + 1}` })),
+    ...alternate(specificCandidates, libraryCandidates),
     ...broad.map((row, index) => ({ ...row, id: `${params.webIdPrefix}broad-${index + 1}` })),
   ]
   const candidates = [...params.verifiedCandidates, ...webCandidates.slice(0, room)]
@@ -212,6 +295,7 @@ export async function runPhotoDeskSearch(params: {
           requirements: params.requirements,
           fetchPhoto: fetchBytes,
           batchSize: MATCHER_BATCH_SIZE,
+          representative: true,
         })
       : Promise.resolve(initialMatch),
     measurePhotoDeskCandidates({ candidates: newCandidates, fetchBytes, ...measureWindows }),
@@ -221,6 +305,8 @@ export async function runPhotoDeskSearch(params: {
     imageMatch,
     visualSearch,
     commons,
+    openverse,
+    libraryQueries,
     candidates,
     measured: new Map([...verifiedMeasured, ...webMeasured]),
     searchedFor: uncovered.map((slide) => slide.position),

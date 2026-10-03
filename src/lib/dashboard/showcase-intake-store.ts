@@ -1,12 +1,9 @@
-import { createClient } from '@supabase/supabase-js'
 import { createServiceClient } from '@/lib/supabase/server'
 import {
   COMMUNITY_VIDEO_PATHS,
   OWNED_SHOWCASE_POSTER,
   intakeHasStarted,
   pickDailyIntake,
-  stagingDatabaseAllowsWrites,
-  stagingWriteTarget,
   type CommunityPost,
   type ShowcaseDraft,
 } from '@/lib/dashboard/showcase-intake'
@@ -101,25 +98,12 @@ async function fetchCommunity(path: string): Promise<CommunityPost[]> {
   return Array.isArray(body.items) ? body.items : []
 }
 
-function stagingIntakeClient() {
-  const target = stagingWriteTarget({
-    stagingUrl: process.env.SUPABASE_STAGING_URL,
-    stagingKey: process.env.SUPABASE_STAGING_SERVICE_ROLE_KEY,
-    publicUrl: process.env.NEXT_PUBLIC_SUPABASE_URL,
-    serviceKey: process.env.SUPABASE_SERVICE_ROLE_KEY,
-  })
-  if (!target) return null
-  return createClient(target.url, target.key, { auth: { persistSession: false, autoRefreshToken: false } })
-}
-
 export async function intakeShowcasePosts(nowMs = Date.now()): Promise<{ inserted: number; sourceIds: string[]; reason: string }> {
   if (!intakeHasStarted(nowMs)) {
     return { inserted: 0, sourceIds: [], reason: 'starts 25 Sep 2026 at 10:00 Malaysia time' }
   }
-  const service = stagingIntakeClient()
-  if (!service) {
-    return { inserted: 0, sourceIds: [], reason: 'refusing write outside staging' }
-  }
+  // The morning job runs on the live site. Save into the database that site already uses.
+  const service = await createServiceClient()
   const { data: existing, error: existingError } = await service.from('showcase_intake').select('source_id')
   if (existingError) {
     if (missingTable(existingError)) return { inserted: 0, sourceIds: [], reason: 'showcase table is not on this database' }
@@ -149,9 +133,6 @@ export async function intakeShowcasePosts(nowMs = Date.now()): Promise<{ inserte
 }
 
 export async function reviewShowcasePost(id: string, decision: 'published' | 'rejected', actorId: string): Promise<void> {
-  if (!stagingDatabaseAllowsWrites(process.env.NEXT_PUBLIC_SUPABASE_URL)) {
-    throw new Error('Showcase review writes are limited to the staging database')
-  }
   const service = await createServiceClient()
   const { data, error: readError } = await service
     .from('showcase_intake')

@@ -6,7 +6,31 @@ import {
   labelForAgentStage,
   resolveChatStopChrome,
   streamingHeaderActivityLabel,
+  isWaitingForComputeSlot,
+  WAITING_FOR_SLOT_DETAIL,
 } from '@/lib/agent/progress-labels'
+
+describe('waiting for a compute slot (ENG-1001)', () => {
+  it('says "Waiting for a free slot" and why, not "Waiting on a long step"', () => {
+    expect(formatAgentTaskProgress({
+      status: 'waiting',
+      statusReason: 'external_job',
+      currentStage: 'waiting_for_slot',
+    })).toEqual({ primary: 'Waiting for a free slot', secondary: WAITING_FOR_SLOT_DETAIL })
+  })
+
+  it('is only the slot queue, never a real long step or a person', () => {
+    expect(isWaitingForComputeSlot({ status: 'waiting', currentStage: 'waiting_for_slot' })).toBe(true)
+    expect(isWaitingForComputeSlot({ status: 'waiting', currentStage: 'render_video:submit_render' })).toBe(false)
+    expect(isWaitingForComputeSlot({ status: 'running', currentStage: 'waiting_for_slot' })).toBe(false)
+    expect(isWaitingForComputeSlot(null)).toBe(false)
+    expect(formatAgentTaskProgress({
+      status: 'waiting',
+      statusReason: 'external_job',
+      currentStage: 'render_video:submit_render',
+    }).primary).toBe('Waiting on a long step')
+  })
+})
 
 describe('labelForAgentStage', () => {
   it('maps tool names through TOOL_LABELS', () => {

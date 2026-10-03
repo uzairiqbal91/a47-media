@@ -192,6 +192,23 @@ export function referencePhotoSpots(profile: CarouselStyleProfile | undefined, p
 }
 
 /**
+ * ENG-984 fix-up (staging, 2 Oct: Design 5's slide 2) — the smallest photo space a real photo is put
+ * in: its SHORTER side, in slide pixels, at least this share of the slide's height (202 px on
+ * 1080x1350). Design 5's second reference shows a photo over its top half, but the body panel cuts the
+ * spot to the top 8% (1080x108), and the operator's photo went into that strip, barely visible.
+ * Measured over 30 days of painted decks (prod, every workspace) and the staging A47 mirror: every
+ * photo space under the line is a strip — 1080x108/109 (Design 5, slides 2 and 6), 272x46 (Aurum's
+ * picture box) — and every real one clears it: the smallest are 242x235 (A47's picture box), 284x1350
+ * (a column) and 413x309 (Saqib's inset photo), so none of those changes.
+ */
+export const PHOTO_SPACE_MIN_SIDE_SHARE = 0.15
+
+/** Is this photo space big enough to show a photo (`PHOTO_SPACE_MIN_SIDE_SHARE`)? */
+export function isUsablePhotoSpace(box: NormalizedBox, slide: { width: number; height: number }): boolean {
+  return Math.min(box.width * slide.width, box.height * slide.height) >= PHOTO_SPACE_MIN_SIDE_SHARE * slide.height
+}
+
+/**
  * Each slide's photo window size in slide pixels, for the photo desk's size check: the largest photo
  * spot of the reference the RAW painter routes that slide to (the same routing its manifest will
  * use), else the slide's measured picture box. Undefined for a slide with neither. `photoSpot` says
@@ -211,18 +228,25 @@ export function photoWindowSizes(params: {
     : []
   input.slides.forEach((slide, index) => {
     const stylePosition = manifests[index]?.entries.find((entry) => entry.role === 'style')?.position
-    const spot = referencePhotoSpots(input.styleProfile, stylePosition)[0]?.box
+    const spots = referencePhotoSpots(input.styleProfile, stylePosition)
+    // ENG-984 fix-up — a spot too small to show a photo (a strip) is not its window: the slide still
+    // needs a real photo (its reference shows one), sized for the picture box it goes in instead
+    // (`planPhotoSlides`), or for the strip as before when there is no box big enough either.
+    const spot = spots.find((candidate) => isUsablePhotoSpace(candidate.box, input))?.box
     // The picture box of the SAME reference the painter is routed to (its key window goes there),
     // else, with no routing, the one the profile resolves for the slide.
     const routed = stylePosition === undefined
       ? undefined
       : input.styleProfile?.referenceSequence.find((entry) => entry.position === stylePosition)?.layout?.mediaBox
-    const box = spot ?? routed ?? resolveCarouselReferenceEntry(input.styleProfile, slide)?.layout?.mediaBox
+    // A strip slide's photo goes in the routed reference's box or the template (`planPhotoSlides`),
+    // never another entry's box: only the routed one sizes it (review, round 1).
+    const pictureBox = spots.length > 0 ? routed : routed ?? resolveCarouselReferenceEntry(input.styleProfile, slide)?.layout?.mediaBox
+    const box = spot ?? (spots.length === 0 || (pictureBox && isUsablePhotoSpace(pictureBox, input)) ? pictureBox : spots[0].box)
     if (!box) return
     sizes.set(slide.position, {
       width: Math.max(1, Math.round(box.width * input.width)),
       height: Math.max(1, Math.round(box.height * input.height)),
-      photoSpot: Boolean(spot),
+      photoSpot: spots.length > 0,
     })
   })
   return sizes

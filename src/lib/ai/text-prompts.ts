@@ -394,7 +394,10 @@ Hard rules:
 4) Production-ready: no placeholders like "[hook here]". The result must be
    copy-paste ready. Do NOT write image or art-direction notes such as
    "[Image 1: ...]", "[Photo: ...]", or "[Graphic: ...]" — images are added
-   automatically after writing; output ONLY the prose itself.
+   automatically after writing; output ONLY the prose itself. Never write notes
+   about your sources or your process for a reviewer — no "the supplied
+   coverage", "the sources don't say", "not reported in the provided material"
+   or "I could not verify".
 
 Formatting:
 - Put the finished piece in "body" as clean, readable text. You MAY use markdown

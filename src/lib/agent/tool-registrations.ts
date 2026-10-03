@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { NO_PHOTO_SLIDE_CHOICES } from '@/lib/content/carousel-no-photo-slides'
+import { CAROUSEL_SLIDE_CHANGE_ACTIONS, MAX_CHANGED_SLIDES } from '@/lib/content/carousel-slide-change'
 import { CONTENT_LANGUAGES } from '@/lib/i18n/content-languages'
+import { ARTICLE_LENGTHS, ARTICLE_LENGTH_BANDS } from '@/lib/content/article-length'
 
 import { WIDEN_TOKENS } from '@/lib/ai/recency-window'
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
@@ -16,7 +18,9 @@ import {
   WATCH_VIDEO_CREDIT_COST,
 } from '@/lib/agent/tool-costs'
 import { MAX_BACKGROUND_TOPICS, RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
+import { CHAT_DOCUMENT_MAX_PAGES, CHAT_DOCUMENT_TEXT_LIMIT_LABEL } from '@/lib/agent/chat-document-limits'
 import { SCAN_PLATFORMS } from '@/lib/agent/scan-trending'
+import { PIECE_CAPTION_MAX_CHARS } from '@/lib/agent/piece-caption-sources'
 import {
   MAX_CLARIFYING_OPTION_CHARS,
   MAX_CLARIFYING_QUESTION_CHARS,
@@ -101,7 +105,8 @@ const pipelineInputShape = {
     'Length in words for text. OMIT THIS unless the operator asked for a specific length in their '
     + 'own words. Leaving it out is the normal case: the publication\'s own confirmed article '
     + 'length is then used. Do NOT estimate, default, or infer a number here — a value you supply '
-    + 'silently replaces a length the client agreed to, and nothing will tell them.',
+    + 'silently replaces a length the client agreed to, and nothing will tell them. "Short" or '
+    + '"in-depth" with no number is article_length, not a number here.',
   ).optional(),
   target_slides: numericCount('Optional slide count for a carousel.').optional(),
   target_seconds: numericCount('Optional duration in seconds for audio.').optional(),
@@ -130,6 +135,20 @@ const contentLanguageArg = z
 
 const currentPipelineInputShape = {
   ...pipelineInputShape,
+  /**
+   * ENG-992 — the operator's length CHOICE for an article. The bands are stated with their numbers,
+   * built from the constants the pipeline applies, so the prose cannot quote a stale band
+   * (memory: a limit the schema enforces and the description never states).
+   */
+  article_length: z.enum(ARTICLE_LENGTHS).optional().describe(
+    'text_kind "article" only. The operator\'s length choice, in their words: "short" when they ask '
+    + `for a short / brief / quick article (${ARTICLE_LENGTH_BANDS.short.min}-${ARTICLE_LENGTH_BANDS.short.max} words); `
+    + '"in_depth" when they ask for an in-depth / long / detailed / deep-dive article '
+    + `(${ARTICLE_LENGTH_BANDS.in_depth.min}-${ARTICLE_LENGTH_BANDS.in_depth.max} words); `
+    + '"standard" when they ask for the usual / normal / standard length (the publication\'s own '
+    + 'article length). OMIT when they said nothing about length — the publication\'s own length is '
+    + 'then used. When they state a word NUMBER, pass target_words instead; a number always wins over this.',
+  ),
   /**
    * ENG-334 — OPTIONAL on the current (v2) shape, and a widening only.
    *
@@ -221,7 +240,7 @@ const currentPipelineInputShape = {
    * delivers the shape — the QA-022 lesson, applied before it repeats.
    */
   end_card: z.boolean().optional().describe(
-    'Carousels only. true when the LAST slide must be the brand end card: the logo, a one-line follow / call-to-action question, and NO facts. Set it ONLY when the operator asked for a "single card" in those words: target_slides 2 + end_card true — slide 1 is the card (headline + the complete fact), slide 2 the end card. A "one image" / "single image" / "picture" request is modality "image" (a Graphic), never a carousel. Omit for an ordinary carousel.',
+    'Carousels only. true when the LAST slide must be the brand end card: the logo, a one-line follow / call-to-action question, and NO facts. Set it when the operator asked for a "single card" in those words: target_slides 2 + end_card true — slide 1 is the card (headline + the complete fact), slide 2 the end card. ENG-995 — set it too when they ask in words for an end slide, end card or follow slide on a carousel of any length: the end card is the last slide (with their own copy, it comes after their slides; target_slides, when given, counts it). A "one image" / "single image" / "picture" request is modality "image" (a Graphic), never a carousel. Omit for an ordinary carousel.',
   ),
   photo_policy: z.enum(['real_photos', 'real_photos_with_people', 'illustrations_only']).optional().describe(
     'modality "carousel" only. Set "real_photos" when the operator asks for real / actual photos instead of illustrations: the slides then carry the sources\' own photos (and the web photo search\'s), placed as-is, and a matcher failure uses them in source order instead of dropping them. Set "real_photos_with_people" when they ALSO ask to show the real people; a photo is still only used when it verifiably shows that person or event. Set "illustrations_only" when the operator asks for illustrations, drawings or artwork, or says NO real photos / no photographs: no photo is placed, every slide gets a generated picture. An explicit ask wins over the default. OMIT otherwise.',
@@ -231,6 +250,22 @@ const currentPipelineInputShape = {
   ),
   slide_photos: z.array(z.string().trim().min(1).max(4_000)).max(10).optional().describe(
     'modality "carousel" only. Own-storage paths (from the attachment manifest, or a brand-kit asset path) of photos the operator supplied TO BE PLACED ON THE SLIDES as the picture — "use this photo on the slide", "here is the picture for slide 2". NOT reference_images, which only steer the look. The matcher picks which slide each photo suits; the operator vouches for who and what is in them, so the identity check does not refuse them and each slide that takes one is marked for review. The deck renders on the layered path (real pixels placed as-is). OMIT unless the operator attached or linked a photo meant to appear on a slide.',
+  ),
+  /**
+   * ENG-979 — the operator's own logo for THIS piece. OPTIONAL and v2-only: a pure widening, so every
+   * recorded v2 call still validates. Before it existed the model's only channel for an attached logo
+   * was `reference_images`, which styled the deck from the logo and placed it nowhere (prod dd25afc0).
+   */
+  logo_image: z.string().trim().min(1).max(4_000).optional().describe(
+    'modality "carousel" only. The own-storage path (from the attachment manifest, or a brand-kit asset path) of an image the operator SAID is the logo to show on this piece — "use this logo", "put our logo on the slides", "this is the logo". It replaces the brand kit\'s logo on this piece only (never saved to the brand kit): the exact file is stamped wherever the deck shows a logo. Never also pass it in slide_photos or reference_images. Only when the operator\'s own words call that image a logo — never decide from what the image looks like; when several images are attached and they did not say which is the logo, ask. OMIT otherwise.',
+  ),
+  /**
+   * ENG-979 follow-up (Andre, 3 Oct) — the operator asked for the logo on EVERY slide. OPTIONAL and
+   * v2-only: a pure widening. The server also reads the words in description / instructions
+   * (`resolveLogoEverySlide`), so a forgotten flag still lands.
+   */
+  logo_every_slide: z.boolean().optional().describe(
+    'modality "carousel" only. true ONLY when the operator explicitly asked for the logo on every / all / each slide ("put the logo on every slide", "logo on all slides"). Slides whose design has no logo spot then get a small corner logo (their attached logo_image, else the brand kit\'s). Without it a logo shows only where the design has a logo spot. OMIT otherwise.',
   ),
   /**
    * ENG-890 (RC2) — the operator's OWN draft, verbatim. OPTIONAL and v2-only: a pure widening, so
@@ -404,7 +439,8 @@ export function createAgentToolRegistry(
             + 'The server also ignores it unless the operator\'s own message asks for older or background '
             + 'coverage, or an earlier search this turn came back thin. When the operator\'s own words set a '
             + 'date window ("latest", "this week"), a widen after a thin search is capped at week — ask for '
-            + 'week, and say how far back you looked.'),
+            + 'week, and say how far back you looked. A SCHEDULED (automated) run never widens: its window '
+            + 'is fixed, and nothing found in it means nothing new today.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       // ENG-568 — the research itself is 1 credit, but a pasted video in `source_urls` is watched
@@ -593,13 +629,17 @@ export function createAgentToolRegistry(
         + '- format_description (REQUIRED) — WHAT to produce, in your words, as specifically as the operator expressed it.\n'
         + '- instructions (optional) — HOW to write it: the angle, tone, structure, hook, reading level and length guidance, in the operator\'s own terms. There is NO separate angle parameter; craft direction goes here.\n'
         + '- target_words / target_slides / target_seconds (optional) — numeric targets. For carousel counts use target_slides only; never use carousel_slide_count.\n'
-        + '- end_card (optional, carousels only) — true when the last slide is the brand end card (logo, a follow / call-to-action question, no facts). Only for a "single card" the operator asked for in those words; a "one image" / "single image" ask is modality "image".\n'
+        + `- article_length (optional, text_kind "article" only) — "short" (${ARTICLE_LENGTH_BANDS.short.min}-${ARTICLE_LENGTH_BANDS.short.max} words), "standard" (the publication's usual length) or "in_depth" (${ARTICLE_LENGTH_BANDS.in_depth.min}-${ARTICLE_LENGTH_BANDS.in_depth.max} words) when the operator asks for a short, usual or in-depth article without a number. A stated word number is target_words and wins. The result's articleLength names the length used — tell the operator.\n`
+        + '- end_card (optional, carousels only) — true when the last slide is the brand end card (logo, a follow / call-to-action question, no facts). For a "single card" the operator asked for in those words, or when they ask for an end slide / end card / follow slide on a carousel; a "one image" / "single image" ask is modality "image".\n'
         + '- photo_policy (optional, modality "carousel" only) — "real_photos" when the operator asks for real/actual photos rather than illustrations; "real_photos_with_people" when they also want the real people shown; "illustrations_only" when they ask for illustrations/drawings/artwork or say no real photos — then no photo is placed and every slide is illustrated. An explicit operator ask wins: never refuse it or call it impossible. A real-photos deck renders on the layered path, so it edits via the Canva/PPTX export rather than edit_carousel_image — say so if they ask for a targeted edit.\n'
-        + '- no_illustrations (optional, modality "carousel" only) — true when the operator says "no illustrations", "no AI images", "no drawings" or "real photos only" (pair it with photo_policy "real_photos" or "real_photos_with_people"). A slide with no real photo that passes the checks is then text-only, never a generated picture; tell the operator which slides those are (the result\'s carouselQa.safeSummary names them) and, when the result carries noPhotoSlides, OFFER the two choices for those slides in your reply as its ask says (even when the operator said not to ask questions: the piece is already made), then call resolve_no_photo_slides with their answer.\n'
+        + '- no_illustrations (optional, modality "carousel" only) — true when the operator says "no illustrations", "no AI images", "no drawings" or "real photos only" (pair it with photo_policy "real_photos" or "real_photos_with_people"). A slide with no real photo that passes the checks is then text-only, never a generated picture; tell the operator which slides those are (the result\'s carouselQa.safeSummary names them) and, when the result carries noPhotoSlides, OFFER the four choices for those slides in your reply as its ask says (even when the operator said not to ask questions: the piece is already made), then call the tool its ask names for their answer (resolve_no_photo_slides for artwork or text-only; change_carousel_slides for their own photo or a search again).\n'
         + '- slide_photos (optional, modality "carousel" only) — the attachment-manifest paths of photos the operator wants ON the slides (not as a style reference). The matcher places each on the slide it suits; the operator vouches for who is in them, so they are never refused for identity, and each such slide is marked for review. If the tool refuses a path, say which and ask them to attach it again — never retry without it.\n'
+        + '- logo_image (optional, modality "carousel" only) — the attachment-manifest path of an image the operator SAID is the logo for this piece ("use this logo on the slides"). The exact file is stamped wherever the deck shows a logo, in place of the brand kit\'s logo, for this piece only (the brand kit is not changed). Never also in slide_photos or reference_images, and never chosen from what an image looks like: only when their words call it a logo. If the tool refuses the path, say so and ask them to attach it again — never retry without it.\n'
+        + '- logo_every_slide (optional, modality "carousel" only) — true only when the operator explicitly asked for the logo on EVERY / ALL / EACH slide. Slides whose design has no logo spot then get a small corner logo (the attached logo_image, else the brand kit\'s). Without it the logo shows only where the design has a logo spot; never set it for "the logo on the slides" alone.\n'
         + '- aspect_ratio (optional, modality "image" only) — OMIT unless the operator named a shape: "1:1" only for the word square, "9:16" only for story/vertical. Never infer one from the kind of picture.\n'
-        + '- operator_copy (optional, modality "carousel" only) — when the operator wrote or pasted their own copy for the piece, paste it here VERBATIM (every line, line breaks included; never summarised or reworded). The slides are built from it; the research only checks its facts. When they asked for a storytelling / opinion / own-experience carousel from that copy (or chose an opinion reframe), the copy is all the piece needs: research its factual claims first if you can, then call this with operator_copy EVEN WHEN RESEARCH FOUND NOTHING — the server builds it from their draft, cites any sources research found, and flags each claim no source backs for their reviewer. Never stop or call it unsupported. operator_copy is their DRAFT of the post (40+ words or 3+ sentences), never their request; if they gave no draft, ask for it.\n'
-        + 'Optional fields the schema also accepts: article_id, language, reference_images, slide_photos, no_illustrations, operator_copy, carousel_fidelity_mode, acknowledge_style_count_mismatch. Any key NOT in the schema is rejected outright. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text".',
+        + '- operator_copy (optional, modality "carousel" only) — when the operator wrote or pasted their own copy for the piece, paste it here VERBATIM (every line, line breaks included; never summarised or reworded). The slides are built from it; the research only checks its facts. When they asked for a storytelling / opinion / own-experience carousel from that copy, or to use only their own copy or figures ("no research", "no web search", "only my figures"), or their copy exactly as written ("exact copy", "word for word", "do not change anything" — the slides are then their lines word for word, nothing added), or chose an opinion reframe, the copy is all the piece needs: research its factual claims first if you can (NEVER search when they said no research / no web search / only their figures — then call this straight away; reading only a link they pasted, via source_urls, is not a search), then call this with operator_copy EVEN WHEN RESEARCH FOUND NOTHING — the server builds it from their draft, cites any sources research found, and flags each claim no source backs for their reviewer. Never stop or call it unsupported. operator_copy is their DRAFT of the post (40+ words or 3+ sentences), never their request; if they gave no draft, ask for it. ENG-980 — one exception: a short statement the operator wrote about THEIR OWN brand or product ("say we make the best coffee in Dubai", "our app cuts reporting time in half") is their copy as it stands: pass that statement VERBATIM as operator_copy straight away, with no research. The server labels it for their team as Opinion or Brand claim (never printed on the post) and fact-checks every other sentence as usual; the result\'s brandClaims field says which lines were labelled and which stay checked.\n'
+        + 'Optional fields the schema also accepts: article_id, article_length, language, reference_images, slide_photos, logo_image, logo_every_slide, no_illustrations, operator_copy, carousel_fidelity_mode, acknowledge_style_count_mismatch. Any key NOT in the schema is rejected outright. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text". It does NOT change a carousel already made: adding a slide to it, or redoing one of its slides, is change_carousel_slides (this tool would make a separate piece).\n'
+        + `THE RESULT carries caption (the post caption as saved, up to ${PIECE_CAPTION_MAX_CHARS} characters; captionTruncated: true when it was longer; absent for a written piece) and sources (each cited source's name and url, as stored on the piece). Quote them when the operator asks what the caption says or which sources were used.`,
       inputSchema: currentPipelineInputSchema,
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       maxCredits: 1, timeoutMs: 300_000, retry: 'observe_existing',
@@ -712,16 +752,18 @@ export function createAgentToolRegistry(
     register({
       name: 'resolve_no_photo_slides',
       label: 'Acting on your choice for the text-only slides',
-      // ENG-917 (Andre, 30 Sep, Option D) — the description IS the contract: two choices, both carried
-      // out here; the operator's own photos and a fresh photo search are not built, and never offered.
+      // ENG-917 (Andre, 30 Sep, Option D) — the description IS the contract: two of the four choices are
+      // carried out here; ENG-921 — the other two (their own photo, a search again) by change_carousel_slides.
       description:
-        'Act on the OPERATOR\'S answer about the text-only slides of a "no illustrations" carousel — the slides generate_full_pipeline\'s result lists under noPhotoSlides (no usable real photo passed the checks). Call it only after the operator chose; never choose for them. After the piece is made, OFFER the two choices in your reply even when the operator said not to ask questions (that was about not delaying the piece, which is done): an offer of what can be done next, not a clarifying question. It acts on the named slides only; every other slide keeps its image and copy. '
+        'Act on the OPERATOR\'S answer about the text-only slides of a "no illustrations" carousel — the slides generate_full_pipeline\'s result lists under noPhotoSlides (no usable real photo passed the checks). Call it only after the operator chose; never choose for them. After the piece is made, OFFER the four choices (noPhotoSlides.ask lists them) in your reply even when the operator said not to ask questions (that was about not delaying the piece, which is done): an offer of what can be done next, not a clarifying question. It acts on the named slides only; every other slide keeps its image and copy. '
         + 'choice "artwork": those slides are repainted as artwork in the style set\'s own look (this overrides "no illustrations" for those slides only; the artwork never passes for a photo, and a named person gets no likeness) into a new render that is selected for review. Only the named slides are painted: no new photo search, and every other slide is kept as it is. It takes up to five minutes; say it is being painted, and report the result when it returns. '
         + 'choice "text_only": nothing is re-rendered; their choice is recorded. '
         + 'One answer per carousel is carried out at a time: a call made while an earlier artwork change is still running (or still being checked) is refused with a message saying so; tell the operator, and try again once it has finished. '
-        + 'The operator sending their own photos for those slides, or a new search for real photos, is NOT available: never offer or promise either.',
+        + 'The other two choices are NOT this tool: the operator\'s own photo for one of those slides, and a new search for real photos, are change_carousel_slides with action "redo" on that slide (own_photo_path, or search_again).',
       inputSchema: z.object({
-        content_output_id: id('The carousel content output ID (generate_full_pipeline\'s contentOutputId)'),
+        // ENG-924 — a uuid, checked before the call runs. A free string let the model send
+        // "CAROUSEL_FORMAT", which failed as a database error inside the effect and left it claimed.
+        content_output_id: workflowUuid('The carousel content output ID: generate_full_pipeline\'s contentOutputId, or the id list_content_feed shows. Never a format name.'),
         // ENG-917 (staging) — optional: the model lost the id between turns and sent the nil UUID.
         variant_id: workflowUuid('The render the answer is for: pass noPhotoSlides.variantId when you have it. Only if it is no longer in context, leave it out and the piece\'s selected render is used. Never invent one.').optional(),
         slides: z.array(z.number().int().min(1).max(20)).min(1).max(20).describe(
@@ -736,6 +778,45 @@ export function createAgentToolRegistry(
       // carousel render lease (executor), which the repaint's painter window sits well inside.
       maxCredits: 1, timeoutMs: 300_000, retry: 'proven_pre_submit_only',
       operationKeys: ['resolve'],
+    }),
+    register({
+      name: 'change_carousel_slides',
+      label: 'Changing the carousel\'s slides',
+      // ENG-976 + ENG-453 — the description IS the routing: "add a slide" on an EXISTING carousel made a
+      // separate one-slide piece through generate_full_pipeline (1 Oct call), because nothing else could.
+      description:
+        'Add slides to an EXISTING carousel, or redo some of its slides, as a new version of the SAME piece. Only the added or redone slides are painted, in the deck\'s own style (its style set, with its cover as the anchor); every other slide stays exactly as it was. Use it whenever the operator asks to add, append or insert a slide ("add one more slide at the end saying …", "add a closing slide") or to redo, regenerate or re-render one slide ("redo slide 2", "slide 3 again with a different picture") of a carousel already made — NEVER generate_full_pipeline for that: it would make a separate piece. '
+        + 'One change per call: wait for its result before the next (a second call on the same carousel while one is painting is refused). '
+        + 'action "add": pass new_slides (each a headline and a body, in the deck\'s language; at most 3) and the operator\'s own message VERBATIM in operator_words. When they dictated the words, use their words (as far as the deck\'s slides hold: a slide that is too long is sent back with the word count to keep to); a figure must come from the piece\'s sources or their message. When the deck was made from their copy "exactly as written", the headline and body must be copied from operator_words unchanged. The slides go at the end (before the brand end card or closing call-to-action slide, if the deck has one) unless they named a place: then pass insert_after (the slide number they go after). '
+        + 'action "redo": pass slides (the one-based numbers, at most 3); the slide is painted again with the same words, and by default its earlier photo is not reused (different_picture false only when they want the same picture kept). For a change to PART of a slide (move, remove or recolour one thing), use edit_carousel_image instead. '
+        // ENG-921 — the operator's own photo, and a search again, for a slide of a carousel already made.
+        + 'A PHOTO FOR A SLIDE of a carousel already made is action "redo" on that slide: (a) the operator attached or linked their own photo for it ("use this photo on slide 2"): pass own_photo_path (its attachment-manifest path, exactly as listed; a linked photo goes through read_image_url first) and that ONE slide; it is placed as they gave it (never redrawn), the slide is marked for review, and only its type and size are checked (too small or not a photo is refused with the reason); (b) they want a real photo found for it ("search again for slide 3", "find a real photo for slide 1", "add a portrait of X on slide 1"): pass search_again true, and photo_subject when they named what it should show (in their words, e.g. "MrBeast portrait"). A search again looks wider than the first search and leaves out the photos it recorded turning down; a photo must still pass the checks (a person the slide does not name may be refused); when still no photo passes, the result status is no_photo_found, nothing was changed, and its note says why: tell them plainly, and offer to use their own photo instead. Never tell them to upload a photo themselves before searching again when they asked for a search. '
+        + 'It takes up to five minutes: say it is being painted, then report the result. A refusal says why and nothing was spent; pass its reason on. It works on painted carousels; a real-photos (layered) carousel is refused with a message saying so.',
+      inputSchema: z.object({
+        content_output_id: workflowUuid('The carousel content output ID: generate_full_pipeline\'s contentOutputId, or the id list_content_feed shows.'),
+        action: z.enum(CAROUSEL_SLIDE_CHANGE_ACTIONS).describe('"add" (new slides into the deck) or "redo" (paint named slides again).'),
+        variant_id: workflowUuid('The render to change. Leave it out to use the piece\'s selected render. Never invent one.').optional(),
+        new_slides: z.array(z.object({
+          headline: z.string().max(300).describe('The new slide\'s headline (may be empty when the operator gave only body text).'),
+          body: z.string().max(2_000).describe('The new slide\'s body text.'),
+        })).min(1).max(MAX_CHANGED_SLIDES).optional().describe('action "add" only: the new slides, in order.'),
+        insert_after: z.number().int().min(1).max(20).optional().describe('action "add" only, and ONLY when the operator named the place ("after slide 3"): the slide number the new slides go after. Leave it out for "at the end" or when no place was named; a place their words do not name is ignored.'),
+        operator_words: z.string().max(8_000).optional().describe('action "add": the operator\'s message asking for the slide, VERBATIM (never summarised).'),
+        slides: z.array(z.number().int().min(1).max(20)).min(1).max(MAX_CHANGED_SLIDES).optional().describe('action "redo" only: the one-based slide numbers to paint again.'),
+        different_picture: z.boolean().optional().describe('action "redo" only: false keeps the slide\'s earlier photo available; default true (a different picture).'),
+        // ENG-921 — optional widenings: every recorded call still validates.
+        // Staging 2 Oct — named `photo`, the model filled it with what the photo should show: it is a PATH.
+        own_photo_path: z.string().trim().min(1).max(4_000).optional().describe('action "redo" on ONE slide only, and only when the operator ATTACHED (or linked) their own photo: its attachment-manifest path, exactly as listed. It goes on the slide as they gave it. Never a description of a photo (that is photo_subject), and never with search_again.'),
+        search_again: z.boolean().optional().describe('action "redo" only: true when the operator asks to search again for (or find) a real photo for those slides.'),
+        photo_subject: z.string().trim().min(1).max(1_000).optional().describe('action "redo" with search_again: what the photo should show, in the operator\'s words ("MrBeast portrait"). Leave it out when they named nothing.'),
+      }),
+      executionClass: 'external_effect', approval: 'never', availability: 'default',
+      // An operator's request in chat: an unattended run has nobody asking for a slide.
+      headless: 'forbidden',
+      // The tool call's limit (five minutes, as the description says); the effect's lease is the
+      // carousel render lease (executor), which the paint sits inside.
+      maxCredits: 1, timeoutMs: 300_000, retry: 'proven_pre_submit_only',
+      operationKeys: ['change'],
     }),
     register({
       name: 'decompose_carousel_image',
@@ -826,7 +907,8 @@ export function createAgentToolRegistry(
     register({
       name: 'list_content_feed',
       label: 'Reading the content feed',
-      description: 'List content items in this workspace with optional filters. Shows titles, formats, scores, and review status. The feed is WORKSPACE-WIDE — it includes items from other chats and from automations. Each row carries fromThisConversation: only a row where it is true was produced by THIS conversation, and only such a row may be described to the operator as something you just made.',
+      description: 'List content items in this workspace with optional filters. Shows titles, formats, scores, and review status. The feed is WORKSPACE-WIDE — it includes items from other chats and from automations. Each row carries fromThisConversation: only a row where it is true was produced by THIS conversation, and only such a row may be described to the operator as something you just made. '
+        + `Each row also carries caption (the post caption as saved, up to ${PIECE_CAPTION_MAX_CHARS} characters; captionTruncated: true when it was longer; absent for a written piece) and sources (each cited source's name and url, as stored on the piece). Use them to answer what a piece's caption says or which sources it used — including a piece made in an earlier message. A row with no sources key was left out for size: call again with a smaller limit.`,
       inputSchema: z.object({
         status: z.enum(['all', 'draft', 'pending_review', 'approved', 'rejected', 'published']).optional()
           .describe('Filter by review status. Default: all.'),
@@ -930,7 +1012,7 @@ export function createAgentToolRegistry(
       label: 'Reframing as opinion',
       headless: 'forbidden',
       description:
-        'After research returned a genuine no-survivors result for a request for REPORTED FACT, ask the attended operator whether to reframe the piece as clearly labelled opinion with no sources. Call only with confirm=true after explicit consent; its result says how to make the piece. Not needed when the operator already asked for a storytelling / opinion / own-experience carousel from their own copy — call generate_full_pipeline with operator_copy directly.',
+        'After research returned a genuine no-survivors result for a request for REPORTED FACT, ask the attended operator whether to reframe the piece as clearly labelled opinion with no sources. Call only with confirm=true after explicit consent; its result says how to make the piece. Not needed when the operator already asked for a storytelling / opinion / own-experience carousel from their own copy, or to use only their own copy or figures — call generate_full_pipeline with operator_copy directly.',
       inputSchema: z.object({
         confirm: z.literal(true).describe('True only after the operator explicitly chose an opinion reframe.'),
       }),
@@ -978,11 +1060,19 @@ export function createAgentToolRegistry(
         + 'an image shows, says, or contains. To STYLE a generation on the image instead, do NOT call '
         + 'this — forward the path as reference_images to generate_full_pipeline. What you read here '
         + 'is context for the conversation, NEVER a citable source: it is not a fetched page, so it can '
-        + 'never appear in a piece’s sources.',
+        + 'never appear in a piece’s sources. '
+        // ENG-978 — the limits are stated here as well as enforced, so the model can say them.
+        + 'Also READS a PDF or Word (.docx) report the operator attached (an agent-chat-documents path): free, '
+        + `returns its text page by page in \`document.sections\` — the first ${CHAT_DOCUMENT_MAX_PAGES} pages at most and up to `
+        + `${CHAT_DOCUMENT_TEXT_LIMIT_LABEL}; \`document.truncated\` says when it stopped short. A report is the `
+        + 'operator’s own material: to make a CAROUSEL from it, pass the passage VERBATIM as operator_copy to '
+        + 'generate_full_pipeline (no research_topic unless they ask); operator_copy is carousel-only, so for any other '
+        + 'format ask the operator whether to make a carousel or to research the topic. Never list a report as a source.',
       inputSchema: z.object({
         path: z.string().trim().min(1).max(4_000).describe(
           'The exact own-storage path from the attachment manifest, e.g. '
-          + 'agent-chat-attachments/{workspaceId}/{uuid}.png. A brand-kit asset path works too.',
+          + 'agent-chat-attachments/{workspaceId}/{uuid}.png or agent-chat-documents/{workspaceId}/{uuid}.pdf. '
+          + 'A brand-kit asset path works too.',
         ),
         question: z.string().trim().max(500).optional()
           .describe('Optional focus for the read, in the operator’s own words.'),
@@ -1080,6 +1170,11 @@ export function createAgentToolRegistry(
         + 'attachment the operator gave first, then ask only if something is still unclear AND the '
         + 'answer would materially change the piece. When the request is clear enough to act on, act '
         + 'instead of asking. At most one ask per piece of work. '
+        // ENG-1004 — "act instead of asking" beat the operator's own "ask me questions first" on
+        // production (piece 3799dd8d). Their ask is the exception, and the turn guard enforces it.
+        + 'EXCEPTION: when the operator asked you to ask them questions first ("ask me questions '
+        + 'first", "before you begin, ask me…", "interview me first"), call this before making '
+        + 'anything, however clear the request looks; never write those questions in your reply instead. '
         + 'Ask about choices only the operator can make — angle, length, audience, destination, '
         + 'which of two readings they meant. Never ask what you can look up, and never ask them '
         + 'to confirm something you already know. One question is better than three; ask for what '

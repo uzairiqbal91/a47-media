@@ -137,6 +137,16 @@ export interface CarouselRenderTheme {
   brandMarkUrl?: string
   /** Durable private-storage identity used by server-side exports after signed display URLs expire. */
   brandMarkStoragePath?: string
+  /**
+   * ENG-979 — `brandMarkUrl` is the logo the operator attached for this piece, not the brand kit's.
+   * The painter never paints it: the exact file is stamped wherever the deck shows a logo.
+   */
+  operatorLogo?: boolean
+  /**
+   * ENG-979 follow-up — the operator asked for the logo on every slide (`FormatIntent.logoEverySlide`):
+   * a painted slide whose style has no logo spot gets a stamped corner logo (`withLogoOnEverySlide`).
+   */
+  logoEverySlide?: boolean
   /** ENG-803 — the brand's own logo position and size; when set it wins over the reference's slot. */
   logoPlacement?: LogoPlacement | null
 }
@@ -170,6 +180,11 @@ export interface CarouselRenderSlide {
   styleArchetypeId?: string
   styleArchetypeRole?: import('@/lib/content/carousel-style-profile').CarouselArchetypeRole
   styleArchetypeReason?: string
+  /**
+   * ENG-995 — the deck's closing call to action (the brand end card, or the style's own CTA closer:
+   * `isCarouselEndCardSlide` on the stored copy meaning), never a story slide on a closer's layout.
+   */
+  endCard?: true
   asset: CarouselSlideAssetDecision
 }
 

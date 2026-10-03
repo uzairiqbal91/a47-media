@@ -50,6 +50,7 @@ function routine(overrides: Partial<EditorialRoutineRow> = {}): EditorialRoutine
     slot_times: ['13:00:00'],
     max_pieces: 3,
     silence_cap: 3,
+    deadline_silence_action: 'publish',
     publish_enabled: true,
     platforms: ['instagram'],
     scan_platforms: ['x'],
@@ -180,6 +181,26 @@ describe('the report counts a week and everything since, from the same code', ()
     expect(report.week.days_empty).toBe(1)
     expect(report.week.days_failed).toBe(1)
     expect(report.week.days_unconfirmed).toBe(0)
+  })
+
+  it('ENG-1007 — a silence day a "don\'t post it" routine held is not a day that went out unread', async () => {
+    const db = seedTypicalWeek()
+    // Day 4 (silence): every piece held because nobody approved it.
+    const dayFour = db.rows('daily_plans').find((row) => row.plan_date === '2026-09-04')!
+    for (const row of db.rows('daily_plan_items').filter((r) => r.plan_id === dayFour.id && r.kind === 'pick')) {
+      row.execution_status = 'held'
+      row.held_reason = 'no_approval'
+      row.published_at = null
+      row.published_url = null
+    }
+    const report = await buildWeeklyReview(fakeClient(db), {
+      routine: routine(),
+      weekStart: WEEK_START,
+      now: new Date('2026-09-06T04:00:00.000Z'),
+    })
+
+    expect(report.week.days_confirmed_by_silence).toBe(1)
+    expect(report.week.days_held_unapproved).toBe(1)
   })
 
   it('mirrors the week onto the top-level keys U1 declared, from ONE count', async () => {

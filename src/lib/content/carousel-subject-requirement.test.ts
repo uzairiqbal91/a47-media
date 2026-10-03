@@ -7,6 +7,9 @@ import {
   evaluateCarouselSubjectGate,
   identityNames,
   isTitleCaseCopy,
+  PHOTO_CONTRADICTS_SLIDE,
+  PHOTO_SHOWS_WRONG_PLACE,
+  UNNAMED_PERSON_IN_FRAME,
   type CarouselEntityKind,
   type CarouselSubjectRequirement,
 } from './carousel-subject-requirement'
@@ -898,5 +901,88 @@ describe('evaluateCarouselSubjectGate', () => {
     expect(requirement.requiresExactEvent).toBe(false)
     expect(venue.passed).toBe(true)
     expect(venue.reasonCodes).toContain('no_identity_claim_in_frame')
+  })
+})
+
+describe('ENG-986 — a photo of the wrong place, the opposite story, or an extra person is refused', () => {
+  // Prod 3799dd8d (1 Oct audit): the three named presenters and a fourth, unnamed woman on the cover.
+  const presenters = requirementFor({
+    protectedEntities: ['Alia Bhatt', 'Rami Malek', 'Sachin Tendulkar', 'Mumbai'],
+    identityEntities: ['Alia Bhatt', 'Rami Malek', 'Sachin Tendulkar'],
+    storyEntities: ['Alia Bhatt', 'Rami Malek', 'Sachin Tendulkar', 'Karan Johar', 'Mumbai'],
+  })
+  const presentersSeen = { entities: ['Alia Bhatt', 'Rami Malek', 'Sachin Tendulkar'], subjects: ['four portraits'], depictsIdentifiablePeople: true }
+
+  it('the right faces beside one the slide does not name: refused', () => {
+    const result = evaluateCarouselSubjectGate({
+      requirement: presenters,
+      candidateId: 'verified-source-image-1',
+      analysis: { ...presentersSeen, prominentPeople: 4 },
+      score: { entityMatch: 0.9, sameEvent: false },
+    })
+    expect(result.passed).toBe(false)
+    expect(result.reasonCodes).toContain(UNNAMED_PERSON_IN_FRAME)
+  })
+
+  it('as many main subjects as named people, or no count at all: the named faces still pass', () => {
+    for (const prominentPeople of [3, undefined]) {
+      const result = evaluateCarouselSubjectGate({
+        requirement: presenters,
+        candidateId: 'verified-source-image-1',
+        analysis: { ...presentersSeen, ...(prominentPeople === undefined ? {} : { prominentPeople }) },
+        score: { entityMatch: 0.9, sameEvent: false },
+      })
+      expect(result).toMatchObject({ passed: true, reasonCodes: ['named_entity_confirmed'] })
+    }
+  })
+
+  it('a second face the matcher recognised as another of the story\'s people is allowed for (review, round 1)', () => {
+    const result = evaluateCarouselSubjectGate({
+      requirement: requirementFor({ protectedEntities: ['Karan Johar'], identityEntities: ['Karan Johar'], storyEntities: ['Karan Johar', 'Prince William'] }),
+      candidateId: 'visual-search-image-4',
+      analysis: { entities: ['Karan Johar', 'Prince William'], subjects: ['two men at a table'], depictsIdentifiablePeople: true, prominentPeople: 2 },
+      score: { entityMatch: 0.9, sameEvent: false },
+    })
+    expect(result).toMatchObject({ passed: true, reasonCodes: ['named_entity_confirmed'] })
+    // A third face nobody recognised is still a stranger.
+    const third = evaluateCarouselSubjectGate({
+      requirement: requirementFor({ protectedEntities: ['Karan Johar'], identityEntities: ['Karan Johar'], storyEntities: ['Karan Johar', 'Prince William'] }),
+      candidateId: 'visual-search-image-4',
+      analysis: { entities: ['Karan Johar', 'Prince William'], subjects: ['three people'], depictsIdentifiablePeople: true, prominentPeople: 3 },
+      score: { entityMatch: 0.9, sameEvent: false },
+    })
+    expect(third.reasonCodes).toContain(UNNAMED_PERSON_IN_FRAME)
+  })
+
+  it('an unnamed person on a slide that names nobody is still permitted (the count is for named-person slides)', () => {
+    const result = evaluateCarouselSubjectGate({
+      requirement: requirementFor({ kind: 'generic', protectedEntities: [], identityEntities: [], storyEntities: [] }),
+      candidateId: 'visual-search-image-1',
+      analysis: { entities: [], subjects: ['shoppers at a counter'], depictsIdentifiablePeople: true, prominentPeople: 5 },
+      score: { entityMatch: 0, sameEvent: false },
+    })
+    expect(result).toMatchObject({ passed: true, reasonCodes: ['unnamed_person_permitted_on_generic_slide'] })
+  })
+
+  it('the named person in another city than the slide\'s (Karan Johar with Big Ben for a Mumbai ceremony): refused, even confirmed', () => {
+    const result = evaluateCarouselSubjectGate({
+      requirement: requirementFor({ protectedEntities: ['Karan Johar', 'Mumbai'], identityEntities: ['Karan Johar'], storyEntities: ['Karan Johar', 'Mumbai'], requiresExactEvent: true, eventLabel: 'ceremony' }),
+      candidateId: 'visual-search-image-2',
+      analysis: { entities: ['Karan Johar', 'Big Ben'], subjects: ['two men at a table'], depictsIdentifiablePeople: true, prominentPeople: 1 },
+      score: { entityMatch: 0.95, sameEvent: true, placeMismatch: true },
+    })
+    expect(result.passed).toBe(false)
+    expect(result.reasonCodes).toEqual([PHOTO_SHOWS_WRONG_PLACE])
+  })
+
+  it('a photo that says the opposite of the slide (India\'s batter on a West Indies headline): refused on any slide', () => {
+    const result = evaluateCarouselSubjectGate({
+      requirement: requirementFor({ kind: 'named_organization_or_place', protectedEntities: ['West Indies'], identityEntities: [], storyEntities: ['West Indies', 'Shubman Gill'] }),
+      candidateId: 'visual-search-image-3',
+      analysis: { entities: ['Shubman Gill'], subjects: ['batter celebrating'], depictsIdentifiablePeople: true, prominentPeople: 1 },
+      score: { entityMatch: 0.8, sameEvent: true, contradictsSlide: true },
+    })
+    expect(result.passed).toBe(false)
+    expect(result.reasonCodes).toEqual([PHOTO_CONTRADICTS_SLIDE])
   })
 })

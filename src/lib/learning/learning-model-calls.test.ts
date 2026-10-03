@@ -244,7 +244,7 @@ describe('a replayed answer keeps each lesson\'s same_as (PR #1257 r3, #4)', () 
 
 describe('the lesson check reaches the judge', () => {
   it('judges with one real request and reads a reply with prose around its JSON', async () => {
-    const lesson: WorkspaceLesson = { id: 'l-font', text: 'Keep the headline typeface identical on every slide.', targets: ['copy'], bans: [], failureSignature: 'x', hitCount: 1 }
+    const lesson: WorkspaceLesson = { id: 'l-font', text: 'Keep the headline typeface identical on every slide.', targets: ['copy'], bans: [], realPhotosOnly: false, failureSignature: 'x', hitCount: 1 }
     const loader = await import('./lessons')
     vi.spyOn(loader, 'loadWorkspaceLessons').mockResolvedValue({ ok: true, lessons: [lesson] })
     fetchMock.mockResolvedValueOnce(completion('Sure — here is the result.\n{"results": [{"n": 1, "broken": false, "quote": ""}]}\nLet me know if you need anything else.'))
@@ -281,8 +281,8 @@ describe('a model reply is read whatever surrounds its JSON (PR #1257, #4)', () 
 describe('the judge answers for every lesson it was sent (PR #1257, #5)', () => {
   it('a reply cut off before the last lesson leaves that lesson unchecked, never passed', async () => {
     const lessons: WorkspaceLesson[] = [
-      { id: 'l-font', text: 'Keep the headline typeface identical on every slide.', targets: ['copy'], bans: [], failureSignature: 'x', hitCount: 1 },
-      { id: 'l-vendor', text: 'Name the vendor in the first line of the caption.', targets: ['caption'], bans: [], failureSignature: 'y', hitCount: 1 },
+      { id: 'l-font', text: 'Keep the headline typeface identical on every slide.', targets: ['copy'], bans: [], realPhotosOnly: false, failureSignature: 'x', hitCount: 1 },
+      { id: 'l-vendor', text: 'Name the vendor in the first line of the caption.', targets: ['caption'], bans: [], realPhotosOnly: false, failureSignature: 'y', hitCount: 1 },
     ]
     const loader = await import('./lessons')
     vi.spyOn(loader, 'loadWorkspaceLessons').mockResolvedValue({ ok: true, lessons })

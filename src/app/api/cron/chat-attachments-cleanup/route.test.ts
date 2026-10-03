@@ -16,6 +16,7 @@ vi.mock('@/lib/supabase/server', () => ({ createServiceClient: async () => servi
 import { GET } from './route'
 import {
   TRANSIENT_ATTACHMENT_BUCKET,
+  TRANSIENT_DOCUMENT_BUCKET,
   TRANSIENT_VIDEO_BUCKET,
 } from '@/lib/workspace/workspace-references'
 
@@ -34,7 +35,7 @@ function makeServiceClient(opts: Opts = {}) {
   const client = {
     storage: {
       from: (bucket: string) => {
-        expect([TRANSIENT_ATTACHMENT_BUCKET, TRANSIENT_VIDEO_BUCKET]).toContain(bucket)
+        expect([TRANSIENT_ATTACHMENT_BUCKET, TRANSIENT_VIDEO_BUCKET, TRANSIENT_DOCUMENT_BUCKET]).toContain(bucket)
         const unlistable = opts.unlistable?.includes(bucket)
         return {
           list: async (folder: string) => {
@@ -42,13 +43,24 @@ function makeServiceClient(opts: Opts = {}) {
             if (unlistable) return { data: null, error: { message: 'Bucket not found' } }
             if (folder === '') {
               return {
-                data: bucket === TRANSIENT_VIDEO_BUCKET
+                data: bucket === TRANSIENT_VIDEO_BUCKET || bucket === TRANSIENT_DOCUMENT_BUCKET
                   ? [{ name: 'ws-1' }]
                   : [
                       { name: 'ws-1' }, // a workspace folder
                       { name: 'ws-2' },
                       { name: '.emptyFolderPlaceholder' }, // not a folder
                     ],
+                error: null,
+              }
+            }
+            if (bucket === TRANSIENT_DOCUMENT_BUCKET) {
+              // ENG-978 — a report and the text read from it expire together.
+              return {
+                data: [
+                  { name: 'old.pdf', created_at: new Date(now - 48 * HOUR).toISOString() },
+                  { name: 'old.pdf.json', created_at: new Date(now - 48 * HOUR).toISOString() },
+                  { name: 'fresh.pdf', created_at: new Date(now - 1 * HOUR).toISOString() },
+                ],
                 error: null,
               }
             }
@@ -114,9 +126,9 @@ describe('GET chat-attachments-cleanup', () => {
     const res = await GET(req(`Bearer ${SECRET}`))
     expect(res.status).toBe(200)
     const body = await res.json()
-    // 3 image objects + 2 video objects.
-    expect(body.scanned).toBe(5)
-    expect(body.deleted).toBe(3)
+    // 3 image objects + 2 video objects + 3 document objects.
+    expect(body.scanned).toBe(8)
+    expect(body.deleted).toBe(5)
     // Both workspace folders scanned in the image bucket; the placeholder never treated as a folder.
     expect(serviceClient.lists).toEqual([
       `${TRANSIENT_ATTACHMENT_BUCKET}:`,
@@ -124,6 +136,8 @@ describe('GET chat-attachments-cleanup', () => {
       `${TRANSIENT_ATTACHMENT_BUCKET}:ws-2`,
       `${TRANSIENT_VIDEO_BUCKET}:`,
       `${TRANSIENT_VIDEO_BUCKET}:ws-1`,
+      `${TRANSIENT_DOCUMENT_BUCKET}:`,
+      `${TRANSIENT_DOCUMENT_BUCKET}:ws-1`,
     ])
     // Each bucket's own objects are removed through that bucket, never the other.
     const byBucket = Object.fromEntries(
@@ -131,11 +145,12 @@ describe('GET chat-attachments-cleanup', () => {
     )
     expect(byBucket[TRANSIENT_ATTACHMENT_BUCKET]).toEqual(['ws-1/old.png', 'ws-2/ancient.jpg'])
     expect(byBucket[TRANSIENT_VIDEO_BUCKET]).toEqual(['ws-1/old.mp4'])
+    expect(byBucket[TRANSIENT_DOCUMENT_BUCKET]).toEqual(['ws-1/old.pdf', 'ws-1/old.pdf.json'])
     expect(body.buckets[TRANSIENT_VIDEO_BUCKET]).toMatchObject({ scanned: 2, deleted: 1 })
   })
 
   it('ENG-566 — an unlistable video bucket is reported and SKIPPED; the image sweep still runs', async () => {
-    serviceClient = makeServiceClient({ unlistable: [TRANSIENT_VIDEO_BUCKET] })
+    serviceClient = makeServiceClient({ unlistable: [TRANSIENT_VIDEO_BUCKET, TRANSIENT_DOCUMENT_BUCKET] })
     const res = await GET(req(`Bearer ${SECRET}`))
     expect(res.status).toBe(200)
     const body = await res.json()
@@ -145,7 +160,7 @@ describe('GET chat-attachments-cleanup', () => {
   })
 
   it('only a TOTAL failure is a 500', async () => {
-    serviceClient = makeServiceClient({ unlistable: [TRANSIENT_ATTACHMENT_BUCKET, TRANSIENT_VIDEO_BUCKET] })
+    serviceClient = makeServiceClient({ unlistable: [TRANSIENT_ATTACHMENT_BUCKET, TRANSIENT_VIDEO_BUCKET, TRANSIENT_DOCUMENT_BUCKET] })
     const res = await GET(req(`Bearer ${SECRET}`))
     expect(res.status).toBe(500)
     expect(serviceClient.removed).toHaveLength(0)

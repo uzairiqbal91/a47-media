@@ -21,6 +21,7 @@ import {
 } from '@/lib/content/carousel-photo-treatment'
 import {
   carouselSetHasPhotoSpot,
+  isUsablePhotoSpace,
   photoSpotOverlayRoles,
   referencePhotoSpots,
   type CarouselPhotoSpot,
@@ -39,14 +40,12 @@ import {
   otherPhotoWindowKey,
   PHOTO_DESK_ARTWORK_CLOSING_NOTE,
   PHOTO_DESK_ARTWORK_RULE,
-  PHOTO_REDRAW_CLOSING_NOTE,
-  PHOTO_REDRAW_CONTENT_AUTHORITY,
-  PHOTO_REDRAW_OUTPUT_RULE,
-  PHOTO_REDRAW_RULE,
   PHOTO_SPOT_CLOSING_NOTE,
   PHOTO_SPOT_OUTPUT_RULE,
   PHOTO_WINDOW_KEYS,
   PHOTO_WINDOW_OUTPUT_RULE,
+  PHOTOREAL_REPAINT_CLOSING_NOTE,
+  PHOTOREAL_REPAINT_RULE,
   photoWindowGate,
   prekeyReference,
   providerWindowBox,
@@ -57,6 +56,7 @@ import {
   type PhotoWindowKey,
   type PixelBox,
 } from '@/lib/content/carousel-photo-window'
+import { fullBleedCompositePhoto } from '@/lib/content/carousel-photo-full-bleed'
 import { dataImagePayload } from '@/lib/content/data-image-payload'
 import type { CarouselImageAnalysis } from '@/lib/content/carousel-image-matcher'
 import type { CarouselRenderInput, CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
@@ -70,19 +70,15 @@ import type { NormalizedBox } from '@/lib/content/carousel-photo-window-geometry
  * Per slide, wherever the photo desk ran (Andre, 29 Sep):
  *  - `window` — the slide has an approved real photo and its STYLE reference a photo spot: the
  *    painter paints the designed slide with a flat key window, and the photo goes in untouched;
- *  - `redraw` — a photo the DESK found, on a slide whose reference has no photo spot (or a cut-out
- *    set, Aurum), when the operator did not ask for real photos: the photo goes to the painter as
- *    CONTENT to be redrawn in the set's own medium, and is recorded and credited as an illustration;
- *  - `template` — a real photo that must stay real (the operator asked for real photos, or supplied
- *    it; or a named person's photo, which is never redrawn) with no photo spot or picture box to
- *    window it into: the template places it untouched (review, 1 Oct: never silently dropped);
+ *  - `template` — an approved real photo with no photo spot or picture box to window it into: the
+ *    template places it untouched (review, 1 Oct: never silently dropped);
  *  - `artwork` — no photo passed the desk: the set's picture, painted as artwork.
  *
- * On a photo ask (or the operator's own photo) a slide whose reference has no photo spot windows the
- * photo into its layout's picture box (ENG-846's box, or the measured one) instead.
+ * A slide whose reference has no photo spot windows the photo into its layout's picture box (ENG-846's
+ * box, or the measured one) instead. ENG-986 — no real photo is ever redrawn in the set's medium.
  */
 
-export type PhotoSlideMode = 'window' | 'redraw' | 'template' | 'artwork' | 'standard'
+export type PhotoSlideMode = 'window' | 'template' | 'artwork' | 'standard'
 
 export interface PhotoSlidePlan {
   mode: PhotoSlideMode
@@ -94,17 +90,10 @@ export interface PhotoSlidePlan {
   stylePosition?: number
   styleUrl?: string
   /**
-   * The photo must stay real pixels: the operator asked for real photos ("real photos", "no
-   * illustrations") or supplied it. A window that cannot be placed falls back to the template,
-   * never to a repaint.
+   * Recorded (`photo_window.keep_real`): the operator asked for real photos ("real photos", "no
+   * illustrations") or supplied it, or (ENG-986) the desk passed it. No photo is ever repainted.
    */
   keepReal?: boolean
-  /** A named-person slide whose photo shows people: never redrawn (a redrawing is still their likeness). */
-  namedPersonWithPeople?: boolean
-  /** A ShareAlike (CC BY-SA) photo: placed untouched, never redrawn. */
-  shareAlike?: boolean
-  /** Not a photo the desk approved (a non-desk slide's cited photo): never redrawn. */
-  notDeskApproved?: boolean
 }
 
 /** The layout of the reference at set position `position` (the one a manifest routes a slide to). */
@@ -134,7 +123,6 @@ export const PHOTO_WINDOW_CODES = {
   hardComposite: 'photo_window_hard_composite',
   inTemplate: 'photo_placed_in_template',
   gateFailed: 'photo_window_gate_failed',
-  redrawn: 'photo_redrawn_in_style',
   cutoutSet: 'photo_window_cutout_set',
   /**
    * ENG-891 (staging run 51373c39) — the shipped window stops well short of the photo spot it was asked
@@ -146,6 +134,11 @@ export const PHOTO_WINDOW_CODES = {
    * painted with the photo's area left plain and the untouched photo pasted over it: a review note.
    */
   spotComposite: 'photo_spot_composite',
+  /**
+   * ENG-984 — a full-bleed spot's window failed: the untouched photo was laid under the paint's copy
+   * and logo, with a copy gradient where the words needed one. A review note.
+   */
+  fullBleed: 'photo_full_bleed_composite',
 } as const
 
 const CUTOUT_TREATMENT = /\bcut[\s-]?outs?\b|\bcollage\b/i
@@ -226,77 +219,74 @@ function isOperatorPhoto(slide: Pick<CarouselRenderSlide, 'asset'>): boolean {
 }
 
 /**
- * Decide each slide's mode. `cutoutDeck` is known once the routed STYLE references are described
- * (`describePhotoSpotReferences`). Only a photo the DESK found, on a deck with no photo ask, is ever
- * redrawn; a named-person slide's photo showing people never is (a redrawing of a real person is
- * still their likeness) — it keeps its real pixels in the template.
+ * Decide each slide's mode. ENG-986 (Andre, 2 Oct) — a real photo is never redrawn: a photo the
+ * desk passed, the operator's ask or own photo, a named person's — all go in the routed reference's
+ * photo spot (a window), else the layout's picture box, else the template, as real pixels. Cut-out
+ * sets included: they used to redraw a desk photo in their medium, faceless people and all, so the
+ * photo the desk had passed never reached the slide (3 slides of the 2 Oct staging baseline).
+ * Only a cited photo the desk never checked (`relaxGate…`) keeps its old path: a window, else the
+ * slide's CONTENT reference.
  */
 export function planPhotoSlides(params: {
   input: CarouselRenderInput
   manifests: CarouselReferenceManifest[]
   analyses: Array<Pick<CarouselImageAnalysis, 'candidateId' | 'depictsIdentifiablePeople'>>
   requirements: Array<{ position: number; kind: string }>
-  cutoutDeck: boolean
   /** The operator asked for real photos (`real_photos*`, or "no illustrations"). */
   photoAsk?: boolean
 }): PhotoSlidePlan[] {
   const profile = params.input.styleProfile
-  const setHasSpot = carouselSetHasPhotoSpot(profile)
   return params.input.slides.map((slide, index) => {
     const manifest = params.manifests[index]
     const style = manifest ? styleEntry(manifest) : undefined
-    const spots = referencePhotoSpots(profile, style?.position)
+    // ENG-984 fix-up — a spot too small to show the photo (Design 5's 1080x108 strip) is never its
+    // window: the next place in Andre's order takes it (the picture box, else the template).
+    const referenceSpots = referencePhotoSpots(profile, style?.position)
+    const spots = referenceSpots.filter((spot) => isUsablePhotoSpace(spot.box, params.input))
+    const spotTooSmall = referenceSpots.length > 0 && spots.length === 0
     const hasPhoto = hasApprovedPhoto(slide)
     if (!hasPhoto) {
       return slide.asset.reasonCodes?.includes(PHOTO_DESK_NO_PHOTO_ARTWORK)
         ? { mode: 'artwork' as const, reason: 'no_photo_passed_the_desk' }
         : { mode: 'standard' as const, reason: 'no_picture_on_this_slide' }
     }
-    const keepReal = params.photoAsk === true || isOperatorPhoto(slide)
+    const asked = params.photoAsk === true || isOperatorPhoto(slide)
+    const deskApproved = slide.asset.photoDesk?.outcome === 'placed'
     const namedPerson = params.requirements.find((requirement) => requirement.position === slide.position)?.kind === 'named_person'
     const showsPeople = params.analyses.find((analysis) => analysis.candidateId === slide.asset.candidateId)?.depictsIdentifiablePeople !== false
+    // A cited photo the desk never checked is the painter's CONTENT where there is no window, except
+    // a named person's photo with people in it or a ShareAlike one: the template keeps those real.
     const namedPersonWithPeople = namedPerson && showsPeople
     const shareAlike = isShareAlikePhoto(slide)
-    // A photo that may never be redrawn: the operator's ask or own photo, a named person's, a ShareAlike one.
-    const neverRedrawn = keepReal || namedPersonWithPeople || shareAlike || slide.asset.photoDesk?.outcome !== 'placed'
-    // Only a photo the DESK approved may be redrawn. A cited photo a non-desk slide took (`relaxGate…`)
-    // never passed the desk: it goes in a window, or is the slide's CONTENT reference as before this
-    // change, never a redrawing (review, 1 Oct).
-    const deskApproved = slide.asset.photoDesk?.outcome === 'placed'
-    const flags = {
-      ...(keepReal ? { keepReal: true } : {}),
-      ...(!deskApproved ? { notDeskApproved: true } : {}),
-      ...(namedPersonWithPeople ? { namedPersonWithPeople: true } : {}),
-      ...(shareAlike ? { shareAlike: true } : {}),
-    }
+    const keepReal = asked || deskApproved
+    const flags = keepReal ? { keepReal: true } : {}
     const window = (windowSpots: CarouselPhotoSpot[], reason: string) => ({
       mode: 'window' as const,
       reason,
       spots: windowSpots.slice(0, 1),
-      extraSpots: windowSpots.length > 1,
+      // Review, round 1 — a strip left out is still a photograph STYLE shows: the painter keeps it plain.
+      extraSpots: windowSpots.length > 1 || referenceSpots.length > spots.length,
       stylePosition: style!.position,
       styleUrl: style!.url,
       ...flags,
     })
-    // A cut-out set redraws a DESK photo in its medium; a photo that may never be redrawn (a named
-    // person's on Aurum too — review, 1 Oct) still goes in the reference's window, untouched.
-    if (spots.length > 0 && style?.url && (!params.cutoutDeck || neverRedrawn)) return window(spots, 'reference_has_photo_spot')
-    if (keepReal) {
-      // ENG-846 — on a photo ask a text layout was given a picture box in its free band: the window
-      // goes there. The box is read off the SAME reference the key is painted on (the manifest's
-      // routed STYLE), never another entry the profile would resolve for the slide (review, 1 Oct).
+    if (spots.length > 0 && style?.url) return window(spots, 'reference_has_photo_spot')
+    // Review, round 1 — a photo that went in the strip as real pixels before is never handed to the
+    // painter now: it takes the picture box or the template like a kept photo.
+    if (keepReal || spotTooSmall) {
+      // ENG-846 — a text layout's picture box in its free band takes the window. The box is read off
+      // the SAME reference the key is painted on (the manifest's routed STYLE), never another entry
+      // the profile would resolve for the slide (review, 1 Oct).
       const box = style ? routedReferenceLayout(profile, style.position)?.mediaBox : undefined
-      if (box && style?.url) return window([{ box, overlayRoles: [] }], 'photo_ask_picture_box')
-      return { mode: 'template' as const, reason: 'real_photo_has_no_window', ...flags }
+      const boxTooSmall = box !== undefined && !isUsablePhotoSpace(box, params.input)
+      if (box && !boxTooSmall && style?.url) {
+        return window([{ box, overlayRoles: [] }], spotTooSmall ? 'photo_spot_too_small_picture_box' : asked ? 'photo_ask_picture_box' : 'picture_box')
+      }
+      return { mode: 'template' as const, reason: spotTooSmall || boxTooSmall ? 'photo_space_too_small' : 'real_photo_has_no_window', ...flags }
     }
     if (namedPersonWithPeople) return { mode: 'template' as const, reason: 'named_person_never_redrawn', ...flags }
     if (shareAlike) return { mode: 'template' as const, reason: 'share_alike_never_redrawn', ...flags }
-    if (!deskApproved) return { mode: 'standard' as const, reason: 'photo_not_from_the_desk', ...flags }
-    return {
-      mode: 'redraw' as const,
-      reason: params.cutoutDeck ? 'cutout_set' : setHasSpot ? 'reference_has_no_photo_spot' : 'set_has_no_photo_spot',
-      ...flags,
-    }
+    return { mode: 'standard' as const, reason: 'photo_not_from_the_desk', ...flags }
   })
 }
 
@@ -808,14 +798,6 @@ function photoWindowShortRule(short: PhotoWindowShortPaint, target: PixelBox, si
   return `- WINDOW HEIGHT — YOUR LAST PAINT LEFT THE WINDOW SHORT: ${ran}; this slide's window runs from y ${target.y0} to y ${target.y1} px. Paint it that full height. Fit ${where}${size}: set the type smaller, never the window shorter.`
 }
 
-/** The redraw rules; like the artwork rules, said again after the STYLE descriptions (`closingNote`). */
-export const PHOTO_REDRAW_PROMPT_RULES: CarouselPhotoPromptRules = {
-  contentAuthority: PHOTO_REDRAW_CONTENT_AUTHORITY,
-  picture: PHOTO_REDRAW_RULE,
-  output: PHOTO_REDRAW_OUTPUT_RULE,
-  closingNote: PHOTO_REDRAW_CLOSING_NOTE,
-}
-
 /**
  * The artwork slide's picture rule; with the slide's figure ban (ENG-889), no people at all. The same
  * on every deck, photo ask or not, and said again after the STYLE description (`closingNote`), whose
@@ -826,6 +808,15 @@ export function photoArtworkPromptRules(options: { figureBan?: boolean } = {}): 
     picture: `${noContentPictureRule({ figureBan: options.figureBan })}\n${PHOTO_DESK_ARTWORK_RULE}`,
     closingNote: PHOTO_DESK_ARTWORK_CLOSING_NOTE,
   }
+}
+
+/**
+ * ENG-985 — the picture rules of the ONE repaint of a slide whose paint read as a photograph of
+ * people or real-world signs: the artwork rules, then the illustrated rule, which has the last word.
+ */
+export function photorealRepaintPromptRules(options: { figureBan?: boolean } = {}): CarouselPhotoPromptRules {
+  const artwork = photoArtworkPromptRules(options)
+  return { picture: `${artwork.picture}\n${PHOTOREAL_REPAINT_RULE}`, closingNote: PHOTOREAL_REPAINT_CLOSING_NOTE }
 }
 
 export interface PhotoWindowCheck {
@@ -996,6 +987,40 @@ export async function compositeApprovedPhoto(params: {
   }
 }
 
+/**
+ * ENG-983 — the cover as slides 2..n see it in their DECK ANCHOR: the composite with its real photo
+ * blurred past recognition in every box it was placed in. The anchor gives type, palette and layout
+ * rhythm; a sharp photo in it was copied onto a slide with no photo of its own (prod 9edd3170 slide 2
+ * repainted the cover's street, its billboard and the same cars, although the anchor rule says "take
+ * nothing else from it"). The blur keeps the window's tones, so the anchor still shows a picture
+ * there and never a key-coloured hole or an empty panel. The sharp cover is what ships.
+ */
+export async function anchorWithoutPlacedPhoto(finish: PhotoWindowFinish): Promise<Buffer> {
+  // A window the composite could not place records a null box: nothing of the photo is there.
+  const boxes = (Array.isArray(finish.record.placed_boxes) ? finish.record.placed_boxes as Array<PixelBox | null> : [])
+    .filter((box): box is PixelBox => box != null)
+  if (boxes.length === 0) return finish.png
+  const meta = await sharp(finish.png).metadata()
+  const width = meta.width ?? 0
+  const height = meta.height ?? 0
+  const regions = (await Promise.all(boxes.map(async (box) => {
+    const left = Math.max(0, Math.floor(box.x0))
+    const top = Math.max(0, Math.floor(box.y0))
+    const regionWidth = Math.min(width, Math.ceil(box.x1)) - left
+    const regionHeight = Math.min(height, Math.ceil(box.y1)) - top
+    if (regionWidth < 2 || regionHeight < 2) return null
+    // Shrunk to a few dozen pixels and blown back up: tones and light survive, no object does.
+    const small = await sharp(finish.png)
+      .extract({ left, top, width: regionWidth, height: regionHeight })
+      .resize(Math.max(1, Math.round(regionWidth / 40)), Math.max(1, Math.round(regionHeight / 40)), { fit: 'fill' })
+      .toBuffer()
+    const input = await sharp(small).resize(regionWidth, regionHeight, { fit: 'fill', kernel: 'cubic' }).blur(8).png().toBuffer()
+    return { input, left, top }
+  }))).filter((region): region is { input: Buffer; left: number; top: number } => region !== null)
+  if (regions.length === 0) return finish.png
+  return sharp(finish.png).composite(regions).png().toBuffer()
+}
+
 /** The hard composite (fallback step 2) on a paint whose window failed the gate. */
 export async function hardCompositeApprovedPhoto(params: {
   png: Buffer
@@ -1027,6 +1052,64 @@ export async function hardCompositeApprovedPhoto(params: {
     png: result.png,
     record: {
       placed_boxes: [box],
+      edits: [...result.edits, ...(params.treatment.applied && params.treatment.treatment ? [`photo_treatment:${params.treatment.treatment.type}`] : [])],
+    },
+  }
+}
+
+/**
+ * ENG-984 — a full-bleed spot whose window failed the gate (`isFullBleedSpot`): the untouched photo
+ * across the whole requested spot, the paint's copy and logo lifted back on top, a copy gradient
+ * where the words would not read (`fullBleedCompositePhoto`). The caller re-reads the words.
+ */
+export async function fullBleedCompositeApprovedPhoto(params: {
+  png: Buffer
+  check: PhotoWindowCheck
+  photo: Buffer
+  spots: CarouselPhotoSpot[]
+  textBoxes: Array<{ x: number; y: number; width: number; height: number }>
+  /** The painted logo's area on the delivered slide: lifted with the copy. */
+  markBoxes?: PixelBox[]
+  treatment: { treatment: CarouselPhotoTreatment | null; applied: boolean }
+  /** No OCR: the copy could not be found, so it could not be kept. */
+  ocrUnavailable?: boolean
+}): Promise<PhotoWindowFinish | { refused: string; detail?: Record<string, unknown> }> {
+  if (params.ocrUnavailable) return { refused: 'ocr_unavailable' }
+  const box = params.check.requested[0]
+  const spot = params.spots[0]
+  if (!box || !spot) return { refused: 'empty_box' }
+  const { data, info } = await sharp(params.png).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+  const treated = params.treatment.applied && params.treatment.treatment
+    ? await applyPhotoTreatment(params.photo, params.treatment.treatment).catch(() => params.photo)
+    : params.photo
+  const out = await fullBleedCompositePhoto({
+    painted: data,
+    width: info.width,
+    height: info.height,
+    box,
+    photo: treated,
+    key: params.check.key,
+    textBoxes: params.textBoxes,
+    ...(params.markBoxes?.length ? { markBoxes: params.markBoxes } : {}),
+    // The reference's own gradients over its photo, over the ANALYSED spot's height (as the window's).
+    scrims: (spot.scrims ?? []).map((scrim) => ({
+      ...scrim,
+      bandPx: Math.round(scrim.extent * (spot.pixelReading?.analysedBox ?? spot.box).height * info.height),
+    })),
+  })
+  if ('refused' in out) return { refused: out.refused, ...(out.detail ? { detail: out.detail } : {}) }
+  const { result } = out
+  return {
+    png: result.png,
+    record: {
+      placed_boxes: [result.placedBox],
+      untouched_pct: result.untouchedPct,
+      full_bleed: {
+        copy_regions: result.copyRegions,
+        kept_marks: result.keptMarks,
+        copy_scrims: result.copyScrims,
+        min_contrast: result.minContrast,
+      },
       edits: [...result.edits, ...(params.treatment.applied && params.treatment.treatment ? [`photo_treatment:${params.treatment.treatment.type}`] : [])],
     },
   }
@@ -1139,7 +1222,6 @@ export function photoWindowAttemptRecord(check: PhotoWindowCheck, attempt: 'firs
 /** The slide's reason codes for its photo outcome (see {@link PHOTO_WINDOW_CODES}). */
 export function photoWindowReasonCodes(record: Record<string, unknown> | null): string[] {
   if (!record) return []
-  if (record.mode === 'redraw') return [PHOTO_WINDOW_CODES.redrawn]
   if (record.mode === 'template') return [PHOTO_WINDOW_CODES.inTemplate]
   // ENG-891 — the window that shipped is still short of the spot: a review note beside the outcome.
   const short = record.window_short ? [PHOTO_WINDOW_CODES.short] : []
@@ -1149,8 +1231,10 @@ export function photoWindowReasonCodes(record: Record<string, unknown> | null): 
     case 'window_height_repainted': return [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.repainted, ...short]
     case 'window_repainted': return [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.repainted, PHOTO_WINDOW_CODES.gateFailed, ...short]
     case 'hard_composite': return [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.hardComposite, PHOTO_WINDOW_CODES.gateFailed]
-    // The chain's last paint: the photo redrawn in the set's medium (a DESK photo only).
-    case 'redraw': return [PHOTO_WINDOW_CODES.redrawn, PHOTO_WINDOW_CODES.gateFailed]
+    // A window that passed but fell short failed no gate.
+    case 'full_bleed_composite': return record.full_bleed_trigger === 'short'
+      ? [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.fullBleed]
+      : [PHOTO_WINDOW_CODES.window, PHOTO_WINDOW_CODES.fullBleed, PHOTO_WINDOW_CODES.gateFailed]
     // ENG-916 — no window reference: painted with the spot left plain, the untouched photo pasted in.
     case 'spot_composite': return [PHOTO_WINDOW_CODES.spotComposite]
     // A photo that must stay real, with no window: the template placed it untouched. After a photo
@@ -1167,35 +1251,9 @@ export const PHOTO_WINDOW_SUMMARY_CODES: string[] = [
   PHOTO_WINDOW_CODES.short,
   PHOTO_WINDOW_CODES.spotComposite,
   PHOTO_WINDOW_CODES.hardComposite,
+  PHOTO_WINDOW_CODES.fullBleed,
   PHOTO_WINDOW_CODES.inTemplate,
-  PHOTO_WINDOW_CODES.redrawn,
   PHOTO_DESK_NO_PHOTO_ARTWORK,
 ]
-
-/**
- * A redrawn slide's content record: the picture is a redrawing (`ai_fallback`, illustration
- * register), NOT the photo — so it carries no "Photo:" credit for the caption — and it names the
- * photo it was redrawn from.
- */
-export function redrawnContentAssetRecord(record: Record<string, unknown>): Record<string, unknown> {
-  const { credit, source_url: sourceUrl, reason_codes: reasonCodes, reason_code: reasonCode, ...rest } = record
-  const codes = Array.isArray(reasonCodes) ? (reasonCodes as string[]) : []
-  // A web-found photo (a news page, an official site, Wikimedia Commons) is credited in the caption
-  // as "Illustration based on a photo by/from …" (`photo-credits.ts`), as its licence asks.
-  const webPhoto = reasonCode === 'web_search_relevant_image' || codes.includes('web_photo_placed')
-  // Any redrawing names its source, web-found or cited, so the caption credits it (review, 1 Oct).
-  return {
-    ...rest,
-    asset_type: 'ai_fallback',
-    image_register: 'illustration',
-    reason_code: PHOTO_WINDOW_CODES.redrawn,
-    reason_codes: [...codes.filter((code) => code !== 'web_photo_placed'), PHOTO_WINDOW_CODES.redrawn],
-    redraw_source: {
-      ...(sourceUrl ? { source_url: sourceUrl } : {}),
-      ...(credit ? { credit } : {}),
-      ...(webPhoto ? { web_photo: true } : {}),
-    },
-  }
-}
 
 export { otherPhotoWindowKey }

@@ -1,6 +1,10 @@
-import { createModelCallToUIChunkTransform } from '@ai-sdk/workflow'
-import { createUIMessageStreamResponse } from 'ai'
+import { toUIMessageChunk } from '@ai-sdk/workflow'
+import { createUIMessageStreamResponse, type UIMessageChunk } from 'ai'
 import { getRun, type Run } from 'workflow/api'
+
+import { createServiceClient } from '@/lib/supabase/service'
+
+import { isTerminalAgentTaskStatus, type AgentTaskStatus } from './contracts'
 import { stampFinishReason } from './ui-stream-finish'
 
 /**
@@ -35,9 +39,10 @@ export function parseStartIndex(request: Request): number | undefined {
  * "This step stopped before it finished." The article was fine the whole time.
  *
  * `start-step` is the seam: no UI part is ever open across one. So walk back to the most recent one
- * and start there. Chunks between the seam and where the client asked are replayed, which is safe —
- * the SDK reduces text parts by id and tool parts by `toolCallId`, so a replayed chunk updates the
- * part it already built rather than adding a second one.
+ * and start there. Chunks between the seam and where the client asked are replayed. Tool chunks are
+ * safe — the SDK reduces tool parts by `toolCallId`. Text is NOT reduced by id in `ai` 7 (a replayed
+ * `text-start` pushes a second part), so a replay that reaches back over text can repeat it. That is
+ * why ENG-1016 keeps a long turn inside ONE response instead of leaning on reconnects.
  *
  * Finding no seam inside the lookback leaves the cursor at the window's start, i.e. it rewinds
  * further than asked. That direction is deliberate: over-rewinding replays, under-rewinding orphans.
@@ -47,9 +52,12 @@ async function rewindToStepBoundary(
   requested: number,
   tailIndex: number,
 ): Promise<number> {
-  const absolute = requested < 0
-    ? Math.max(0, tailIndex + 1 + requested)
-    : requested
+  // ENG-1016 — clamped to what exists. A client counter can run past the tail (it counts UI chunks,
+  // the stream counts model parts), and an unclamped scan then waits on chunks nobody has written.
+  const absolute = Math.min(
+    requested < 0 ? Math.max(0, tailIndex + 1 + requested) : requested,
+    tailIndex + 1,
+  )
   if (absolute <= 0) return 0
 
   const from = Math.max(0, absolute - STEP_BOUNDARY_LOOKBACK)
@@ -134,11 +142,219 @@ function stripResumedStepMarkers<T extends { type?: string }>(): TransformStream
 }
 
 
+/**
+ * ENG-1016 — how long one response keeps re-opening the workflow read.
+ *
+ * Every route that serves this stream declares `maxDuration = 800` (raised from 300 in ENG-1016, so
+ * a five-minute carousel turn is served by ONE response). A response still open at the ceiling is
+ * killed, which reaches the browser as a network error. Ending cleanly a little before that,
+ * WITHOUT a `finish`, makes `WorkflowChatTransport` ask the reconnect route for the rest. If those
+ * routes' ceiling moves, this moves with it.
+ */
+export const STREAM_WINDOW_MS = 770_000
+
+/** Pause before re-opening a read the workflow server ended early. */
+const REOPEN_DELAY_MS = 1_000
+/** A read that ends EMPTY this fast is not the ~120 s cut; back off instead of spinning. */
+const QUICK_EMPTY_READ_MS = 5_000
+const MAX_REOPEN_DELAY_MS = 30_000
+
+/** The `{ type: 'finish' }` model part `@ai-sdk/workflow` writes right before it closes the stream. */
+function isFinishPart(part: unknown): boolean {
+  return typeof part === 'object' && part !== null && (part as { type?: unknown }).type === 'finish'
+}
+
+/**
+ * ENG-1016 — is the turn still producing output BY ITSELF, so an early end of the read is a cut
+ * rather than the end of what there is to say?
+ *
+ * `running`, `queued`, `dispatching`, and a `waiting` on an EXTERNAL job (a submitted media effect,
+ * or ENG-1001's line for a compute slot) all carry on without anyone acting. A turn parked on a
+ * person (`user_input`, `approval`) does not: its stream stays open with nothing coming, and the
+ * panel finds its card through the `finish` + active-task read, exactly as before. Terminal,
+ * `cancelling` and `needs_reconciliation` are not live either. Anything unreadable answers "not
+ * live", which is the old behaviour: a read that ends says `finish`.
+ */
+export async function turnIsStillWorking(taskId: string): Promise<boolean> {
+  try {
+    const service = await createServiceClient()
+    const { data, error } = await service
+      .from('agent_tasks')
+      .select('status, status_reason')
+      .eq('id', taskId)
+      .maybeSingle()
+    if (error || !data) return false
+    const status = data.status as AgentTaskStatus
+    if (isTerminalAgentTaskStatus(status)) return false
+    if (status === 'waiting') return data.status_reason === 'external_job'
+    return status === 'running' || status === 'queued' || status === 'dispatching'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The workflow run itself has ended. A row can say `running` after its run died (the reaper settles
+ * it later); without this, a closed stream would be re-opened until the window ran out, and the
+ * transport would come straight back for more.
+ */
+async function runHasEnded(run: Run<unknown>): Promise<boolean> {
+  try {
+    const status = await run.status
+    return status === 'completed' || status === 'failed' || status === 'cancelled'
+  } catch {
+    return false
+  }
+}
+
+/** Marks a response that ended because of the window, not because the turn did. */
+export const STREAM_CUT = Symbol('a47-stream-cut')
+type Cut = typeof STREAM_CUT
+
+/**
+ * ENG-1016 — READ THE RUN'S STREAM ACROSS THE WORKFLOW SERVER ENDING A READ EARLY.
+ *
+ * Measured on staging (tasks a9c77860 and 5d5b1d70, 2026-10-02): a read of a live run ENDS CLEANLY
+ * about 120 s after it opens — the carousel's `generate_full_pipeline` call is four silent minutes.
+ * `@workflow/core` re-opens a read only when it ERRORS, and never one opened at a negative
+ * `startIndex`, so that end looked exactly like the end of the turn. The pipeline then closed with
+ * `finish`, the panel took the turn as over (badge back to "Online", poll stopped), and the answer
+ * only appeared after a reload.
+ *
+ * So the end of a read ends the response only when it is real:
+ *   - the last part read was the SDK's own closing `finish` (`closeStream` writes it, then closes),
+ *   - or the turn is no longer working by itself (`isLive`: task row and run).
+ * Otherwise the read is re-opened at the next ABSOLUTE index — counted here, one per part — so
+ * nothing is replayed or skipped. At the window's end the response closes with `STREAM_CUT`, which
+ * tells `toUIChunks` not to say `finish`, and the transport re-attaches through the reconnect route.
+ */
+export function readAcrossCuts<T>(input: {
+  open: (startIndex: number) => ReadableStream<T>
+  startIndex: number
+  isLive: () => Promise<boolean>
+  deadlineAt: number
+  reopenDelayMs?: number
+}): ReadableStream<T | Cut> {
+  const baseDelay = input.reopenDelayMs ?? REOPEN_DELAY_MS
+  let next = input.startIndex
+  let lastWasFinish = false
+  let reader: ReadableStreamDefaultReader<T> | undefined
+  let openedAt = 0
+  let partsThisRead = 0
+  let quickEmptyReads = 0
+  let cancelled = false
+
+  const release = async () => {
+    const current = reader
+    reader = undefined
+    await current?.cancel().catch(() => {})
+  }
+  const wait = (ms: number) => new Promise((resolve) => {
+    setTimeout(resolve, Math.max(0, Math.min(ms, input.deadlineAt - Date.now())))
+  })
+
+  return new ReadableStream<T | Cut>({
+    async pull(controller) {
+      for (;;) {
+        if (cancelled) return
+        if (Date.now() >= input.deadlineAt) {
+          await release()
+          controller.enqueue(STREAM_CUT)
+          controller.close()
+          return
+        }
+        if (!reader) {
+          reader = input.open(next).getReader()
+          openedAt = Date.now()
+          partsThisRead = 0
+        }
+        const read = reader.read()
+        // If the deadline wins, this read settles after `release()` cancels it; nobody awaits it.
+        read.catch(() => {})
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const deadline = new Promise<'deadline'>((resolve) => {
+          timer = setTimeout(() => resolve('deadline'), Math.max(0, input.deadlineAt - Date.now()))
+        })
+        let result: ReadableStreamReadResult<T> | 'deadline'
+        try {
+          result = await Promise.race([read, deadline])
+        } finally {
+          clearTimeout(timer)
+        }
+        if (cancelled) return
+        if (result === 'deadline') {
+          await release()
+          controller.enqueue(STREAM_CUT)
+          controller.close()
+          return
+        }
+        if (!result.done) {
+          next += 1
+          partsThisRead += 1
+          lastWasFinish = isFinishPart(result.value)
+          controller.enqueue(result.value)
+          return
+        }
+        reader = undefined
+        if (lastWasFinish || !(await input.isLive())) {
+          if (!cancelled) controller.close()
+          return
+        }
+        if (cancelled) return
+        const quickEmpty = partsThisRead === 0 && Date.now() - openedAt < QUICK_EMPTY_READ_MS
+        quickEmptyReads = quickEmpty ? quickEmptyReads + 1 : 0
+        await wait(Math.min(baseDelay * 2 ** quickEmptyReads, MAX_REOPEN_DELAY_MS))
+      }
+    },
+    async cancel() {
+      cancelled = true
+      await release()
+    },
+  })
+}
+
+
+/**
+ * `createModelCallToUIChunkTransform()` with one difference: after `STREAM_CUT` it does not close
+ * with `finish-step`/`finish`, because the turn has not finished — that pair is exactly what told
+ * the panel it had (ENG-1016). Otherwise the vendor transform: the same opening pair and the same
+ * per-part mapping through the exported `toUIMessageChunk`.
+ */
+function toUIChunks<T>(): TransformStream<T | Cut, UIMessageChunk> {
+  let cut = false
+  return new TransformStream<T | Cut, UIMessageChunk>({
+    start(controller) {
+      controller.enqueue({ type: 'start' })
+      controller.enqueue({ type: 'start-step' })
+    },
+    transform(part, controller) {
+      if (part === STREAM_CUT) {
+        cut = true
+        return
+      }
+      const chunk = toUIMessageChunk(part as Parameters<typeof toUIMessageChunk>[0])
+      if (chunk) controller.enqueue(chunk)
+    },
+    flush(controller) {
+      if (cut) return
+      controller.enqueue({ type: 'finish-step' })
+      controller.enqueue({ type: 'finish' })
+    },
+  })
+}
+
+/** The initial route reads from this many chunks before the tail. */
+const INITIAL_TAIL_WINDOW = 50
+
 type StreamInput = {
   runId: string
   taskId: string
   conversationId?: string | null
   headers?: Record<string, string>
+  /** Test seams; production reads the task row and run, and uses the module's timings. */
+  isLive?: () => Promise<boolean>
+  windowMs?: number
+  reopenDelayMs?: number
 } & ({ mode: 'initial'; created: boolean } | { mode: 'resume'; startIndex?: number })
 
 export async function createDurableUIStreamResponse(input: StreamInput): Promise<Response> {
@@ -150,20 +366,49 @@ export async function createDurableUIStreamResponse(input: StreamInput): Promise
     'x-a47-task-id': input.taskId,
     ...(input.conversationId ? { 'x-a47-conversation-id': input.conversationId } : {}),
   }
+  const deadlineAt = Date.now() + (input.windowMs ?? STREAM_WINDOW_MS)
+  const isLive = input.isLive
+    ?? (async () => (await turnIsStillWorking(input.taskId)) && !(await runHasEnded(run)))
+  const serve = (startIndex: number) => readAcrossCuts({
+    open: (index) => run.getReadable({ startIndex: index }),
+    startIndex,
+    isLive,
+    deadlineAt,
+    reopenDelayMs: input.reopenDelayMs,
+  }).pipeThrough(toUIChunks()).pipeThrough(stampFinishReason())
+
   if (input.mode === 'initial') {
+    // Was `startIndex: -50`: the same window, resolved to an absolute index up front, because a
+    // negative index cannot be re-opened from (ENG-1016). A run this request just created has
+    // nothing behind it, and its stream may not exist yet to be asked about.
+    const start = input.created
+      ? 0 : Math.max(0, (await tailIndexOf(run)) + 1 - INITIAL_TAIL_WINDOW)
     return createUIMessageStreamResponse({
-      stream: run.getReadable({ startIndex: -50 })
-        .pipeThrough(createModelCallToUIChunkTransform()).pipeThrough(stampFinishReason()),
+      stream: serve(start),
       headers: { ...headers, 'x-a47-agent-task-created': String(input.created) },
     })
   }
-  const tailIndex = await run.getReadable().getTailIndex()
+  const tailIndex = await tailIndexOf(run)
   const resolved = input.startIndex === undefined
     ? undefined : await rewindToStepBoundary(run, input.startIndex, tailIndex)
-  const served = run.getReadable({ startIndex: resolved })
-    .pipeThrough(createModelCallToUIChunkTransform()).pipeThrough(stampFinishReason())
+  const served = serve(resolved ?? 0)
   return createUIMessageStreamResponse({
     stream: input.startIndex === undefined ? served : served.pipeThrough(stripResumedStepMarkers()),
     headers: { ...headers, 'x-workflow-stream-tail-index': String(reportedTailIndex(input.startIndex, resolved, tailIndex)) },
   })
+}
+
+/**
+ * -1 ("nothing written") when the stream cannot be asked about, e.g. before its first write. Asked
+ * twice first: on a stream that has data, a one-off failure read as -1 would replay the whole turn.
+ */
+async function tailIndexOf(run: Run<unknown>): Promise<number> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return await run.getReadable().getTailIndex()
+    } catch {
+      // Try once more, then treat the stream as empty.
+    }
+  }
+  return -1
 }

@@ -96,6 +96,28 @@ describe('asksForOlderCoverage — read from the operator\'s own words', () => {
   })
 })
 
+describe('ENG-991 — a strict (scheduled) window is never lifted by the model', () => {
+  const base = { widen: 'all' as const, olderCoverageAsked: false, operatorSetWindow: true, earlierSearchThin: true }
+
+  it('ignores a widen even after a thin search, which a chat turn would honour up to a week', () => {
+    expect(guardWidenSearch(base).widen).toBe('week')
+    expect(guardWidenSearch({ ...base, strictWindow: true })).toEqual({
+      widen: undefined, ignored: 'all', clampedTo: null, discloseLift: false,
+    })
+    expect(guardWidenSearch({ ...base, operatorSetWindow: false, strictWindow: true }).widen).toBeUndefined()
+  })
+
+  it('an instruction that asked for older coverage still gets its widen', () => {
+    expect(guardWidenSearch({ ...base, olderCoverageAsked: true, strictWindow: true }).widen).toBe('all')
+  })
+
+  it('reaches the turn-state wrapper', () => {
+    const state = { timeWordsPresent: true, olderCoverageAsked: false, thinSearchSeen: true }
+    expect(guardTurnWidenSearch('month', state).widen).toBe('week')
+    expect(guardTurnWidenSearch('month', state, true).widen).toBeUndefined()
+  })
+})
+
 describe('guardTurnWidenSearch — reads only server-held turn state', () => {
   it('fails closed with no turn state: a widen nobody can vouch for is ignored', () => {
     expect(guardTurnWidenSearch('all', undefined)).toEqual({ widen: undefined, ignored: 'all', clampedTo: null, discloseLift: false })

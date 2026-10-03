@@ -39,6 +39,7 @@ import {
   rewriteInventions,
   stripEmoji,
   stripHashtags,
+  mergedAddedSlidesLessonCheck,
   type LessonCheckRecord,
 } from './lesson-check'
 import { carouselCoverHeadline } from '@/lib/content/article-title'
@@ -52,7 +53,7 @@ const SAQIB_CAPTION = [
 ].join('\n')
 
 function lesson(over: Partial<WorkspaceLesson> & Pick<WorkspaceLesson, 'id' | 'text'>): WorkspaceLesson {
-  return { targets: ['caption'], bans: [], failureSignature: 'x', hitCount: 1, ...over }
+  return { targets: ['caption'], bans: [], realPhotosOnly: false, failureSignature: 'x', hitCount: 1, ...over }
 }
 
 const HASHTAG_BAN = lesson({ id: 'l-hashtags', text: 'Never use hashtags', bans: [{ field: 'all', pattern: 'hashtags' }] })
@@ -372,17 +373,20 @@ describe('the rewrite never invents: it may only cut, reorder or rephrase (stagi
     mocks.callOpenRouter
       .mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: true, quote: ETIHAD_QUOTE }] }))
       .mockResolvedValueOnce(JSON.stringify({ caption: ETIHAD_REWRITE }))
+      // ENG-989 — the targeted rewrite invents the same audience: refused by the same guard.
+      .mockResolvedValueOnce(JSON.stringify({ caption: ETIHAD_REWRITE }))
 
     const result = await enforceLessonsOnCarouselCopy({ client: {} as never, workspaceId: 'ws-1', metadata: {}, carouselCopy: etihadCarousel() })
 
-    // No recheck: nothing was applied.
-    expect(mocks.callOpenRouter).toHaveBeenCalledTimes(2)
+    // No recheck: nothing was applied, by either rewrite.
+    expect(mocks.callOpenRouter).toHaveBeenCalledTimes(3)
     expect(result?.carouselCopy.caption).toBe(ETIHAD_QUOTE)
     expect(result?.record).toMatchObject({
       status: 'flagged',
       failureReason: 'rewrite_refused',
       rewritten: null,
       violations: [{ lessonId: B52_LESSON.id, quote: ETIHAD_QUOTE, kind: 'judged' }],
+      targetedRewrite: { lessonIds: [B52_LESSON.id], outcome: 'rewrite_refused' },
     })
     expect(lessonCheckHold(result?.record, new Set([B52_LESSON.id]))).toEqual({ broken: true, unchecked: null })
     expect(lessonCheckBlocksAutoApproval(result?.record, new Set([B52_LESSON.id]))).toBe(true)
@@ -391,6 +395,9 @@ describe('the rewrite never invents: it may only cut, reorder or rephrase (stagi
     expect(rewriteSystem).toContain('Use ONLY what the text already says: you may cut it, reorder it or rephrase it.')
     expect(rewriteSystem).toContain('Never add a fact, number, date, name, place, audience, implication or piece of advice the text does not already contain — not even one the lesson mentions.')
     expect(rewriteSystem).toContain('If a lesson cannot be followed with the text\'s own content, leave that text unchanged')
+    const targetedSystem = String(mocks.callOpenRouter.mock.calls[2][0])
+    expect(targetedSystem).toContain('Never add a fact, number, date, name, place, audience, implication or piece of advice the post does not already contain — not even one the lesson mentions.')
+    expect(String(mocks.callOpenRouter.mock.calls[2][1])).toContain('STILL BROKEN LESSONS:')
   })
 
   it('a rewrite that returns the text unchanged, or {}, is refused the same way', async () => {
@@ -652,12 +659,14 @@ describe('enforceLessonsOnCarouselCopy', () => {
     mocks.callOpenRouter
       .mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: true, quote: '' }] }))
       .mockResolvedValueOnce(JSON.stringify({ caption: 'Google’s Gemini is rate-limiting traffic.\n\nSources: Google blog, The Verge' }))
+      .mockResolvedValueOnce(JSON.stringify({ caption: 'Google’s Gemini is rate-limiting traffic.\n\nSources: Google blog' }))
 
     const result = await enforceLessonsOnCarouselCopy(params(carousel('Gemini is rate-limiting traffic.')))
 
     expect(result?.record).toMatchObject({ status: 'flagged', failureReason: 'rewrite_carried_sources_block', rewritten: null })
     expect(result?.carouselCopy.caption).toBe('Gemini is rate-limiting traffic.')
-    expect(mocks.callOpenRouter).toHaveBeenCalledTimes(2)
+    // The first rewrite and the targeted one (ENG-989); neither is applied, so no recheck.
+    expect(mocks.callOpenRouter).toHaveBeenCalledTimes(3)
   })
 
   it('still broken after the rewrite: flagged for the reviewer', async () => {
@@ -759,9 +768,163 @@ describe('enforceLessonsOnCarouselCopy', () => {
   })
 })
 
+// ENG-989 — Aurum, 1 Oct: "Provide sufficient context on every slide … name the company and its
+// business" was flagged on decks 2d98b5a4 and 62a18961 and they shipped to the reviewer unchanged —
+// the one rewrite may only shorten a slide, and naming the company makes the cover longer.
+const CONTEXT_LESSON = lesson({
+  id: 'l-context',
+  targets: ['copy'],
+  text: 'Provide sufficient context on every slide: name the company and its business.',
+})
+function gbBondDeck() {
+  return {
+    caption: 'GB Bond, the Penang adhesive maker, saw its shares fall on Tuesday after its listing.',
+    slides: [
+      {
+        position: 1,
+        content: { headline: 'Shares fall again', body: 'The drop came on Tuesday.' },
+        copy_policy: { headline: { max_words: 8 }, body: { max_words: 10 } },
+      },
+      { position: 2, content: { headline: 'What happened', body: 'The shares fell after the listing.' } },
+    ],
+  }
+}
+
+describe('ENG-989 — one targeted rewrite, then the piece is held', () => {
+  const params = (copy: Record<string, unknown> = gbBondDeck()) =>
+    ({ client: {} as never, workspaceId: 'ws-aurum', metadata: {}, carouselCopy: copy })
+
+  it('may grow a slide field up to its slot word cap, never one without a cap, and never past the cap', () => {
+    const grown = applyLessonRewrite(gbBondDeck(), {
+      slides: [
+        { n: 1, headline: 'GB Bond shares fall again' },
+        { n: 2, headline: 'What happened to GB Bond shares' },
+      ],
+    }, { allowSlides: true, allowGrowth: true })
+    const slides = grown.copy.slides as Array<{ content: Record<string, string> }>
+    expect(slides[0].content.headline).toBe('GB Bond shares fall again')
+    expect(slides[1].content.headline).toBe('What happened')
+    expect(grown.slides).toEqual([1])
+
+    const overCap = applyLessonRewrite(gbBondDeck(), {
+      slides: [{ n: 1, headline: 'GB Bond, the Penang adhesive maker, sees its shares fall again' }],
+    }, { allowSlides: true, allowGrowth: true })
+    expect(overCap.slides).toEqual([])
+    // The first rewrite never grows a field.
+    expect(applyLessonRewrite(gbBondDeck(), { slides: [{ n: 1, headline: 'GB Bond shares fall again' }] }, { allowSlides: true }).slides).toEqual([])
+  })
+
+  it('a lesson the first rewrite could not fix is fixed by the targeted one: moved from the caption, within the cap, rechecked', async () => {
+    withLessons([CONTEXT_LESSON])
+    mocks.callOpenRouter
+      .mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: true, quote: 'Shares fall again' }] }))
+      // The first rewrite grows the cover — not allowed there: refused, so the targeted one runs.
+      .mockResolvedValueOnce(JSON.stringify({ slides: [{ n: 1, headline: 'GB Bond shares fall again' }] }))
+      .mockResolvedValueOnce(JSON.stringify({ slides: [{ n: 1, headline: 'GB Bond shares fall again', body: 'The Penang adhesive maker fell on Tuesday.' }] }))
+      .mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: false, quote: '' }] }))
+
+    const result = await enforceLessonsOnCarouselCopy(params())
+
+    expect(mocks.callOpenRouter).toHaveBeenCalledTimes(4)
+    const [targetedSystem, targetedUser] = mocks.callOpenRouter.mock.calls[2] as [string, string]
+    expect(targetedSystem).toContain('You may bring a fact, name, date or explanation the post states in one place onto a slide that lacks it')
+    expect(targetedSystem).toContain('Never take away what a slide already says happened, or any of its numbers or names')
+    expect(targetedSystem).toContain('A slide field may grow, but never past the word limit shown beside it.')
+    expect(targetedUser).toContain('Headline (at most 8 words): Shares fall again')
+    expect((mocks.callOpenRouter.mock.calls[2][2] as { tag: string }).tag).toBe('learning.lesson-rewrite-targeted')
+    expect(result?.record).toMatchObject({
+      status: 'repaired',
+      violations: [],
+      rewritten: { caption: false, slides: [1] },
+      targetedRewrite: { lessonIds: ['l-context'], outcome: 'applied' },
+    })
+    const cover = (result?.carouselCopy.slides as Array<{ content: Record<string, string> }>)[0].content
+    expect(cover).toEqual({ headline: 'GB Bond shares fall again', body: 'The Penang adhesive maker fell on Tuesday.' })
+    expect(lessonCheckHold(result?.record).broken).toBe(false)
+  })
+
+  it('the targeted rewrite is held to rewriteInventions against the WRITER\'s copy: a new name is refused and the piece held', async () => {
+    withLessons([CONTEXT_LESSON])
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    mocks.callOpenRouter
+      .mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: true, quote: 'Shares fall again' }] }))
+      .mockResolvedValueOnce(JSON.stringify({ caption: 'GB Bond, the Penang adhesive maker, saw its shares fall on Tuesday.' }))
+      .mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: true, quote: 'Shares fall again' }] }))
+      .mockResolvedValueOnce(JSON.stringify({ slides: [{ n: 1, headline: 'Bursa Malaysia: GB Bond shares fall' }] }))
+
+    const result = await enforceLessonsOnCarouselCopy(params())
+
+    // No recheck after a refused rewrite.
+    expect(mocks.callOpenRouter).toHaveBeenCalledTimes(4)
+    expect(result?.record).toMatchObject({
+      status: 'flagged',
+      failureReason: 'rewrite_refused',
+      rewritten: { caption: true, slides: [] },
+      violations: [{ lessonId: 'l-context', quote: 'Shares fall again' }],
+      targetedRewrite: { lessonIds: ['l-context'], outcome: 'rewrite_refused' },
+    })
+    // The first rewrite's copy stands; the invented one never ships.
+    expect(result?.carouselCopy.caption).toBe('GB Bond, the Penang adhesive maker, saw its shares fall on Tuesday.')
+    expect((result?.carouselCopy.slides as Array<{ content: Record<string, string> }>)[0].content.headline).toBe('Shares fall again')
+    expect(lessonCheckHold(result?.record, new Set(['l-context']))).toEqual({ broken: true, unchecked: null })
+  })
+
+  it('a targeted rewrite that leaves a lesson broken, or is never rechecked, is not kept: the judged copy is held', async () => {
+    withLessons([CONTEXT_LESSON])
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const SECOND = lesson({ id: 'l-second', targets: ['copy'], text: 'Explain what the company does.' })
+    withLessons([CONTEXT_LESSON, SECOND])
+    for (const [recheck, lastFinish] of [
+      [Promise.resolve(JSON.stringify({ results: [{ n: 1, broken: true, quote: 'GB Bond shares fall again' }, { n: 2, broken: false, quote: '' }] })), 'stop'],
+      [Promise.reject(new Error('judge down')), 'stop'],
+      // A reply cut off by the token cap: the targeted lesson was never answered on the new copy.
+      [Promise.resolve(JSON.stringify({ results: [{ n: 2, broken: false, quote: '' }] })), 'length'],
+    ] as const) {
+      recheck.catch(() => undefined)
+      mocks.callOpenRouter.mockReset()
+      mocks.callOpenRouter
+        .mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: true, quote: 'Shares fall again' }, { n: 2, broken: false, quote: '' }] }))
+        .mockResolvedValueOnce(JSON.stringify({}))
+        .mockResolvedValueOnce(JSON.stringify({ slides: [{ n: 1, headline: 'GB Bond shares fall again' }, { n: 2, body: 'The shares fell.' }] }))
+        .mockReturnValueOnce(recheck)
+      mocks.finishes.length = 0
+      mocks.finishes.push('stop', 'stop', 'stop', lastFinish)
+
+      const result = await enforceLessonsOnCarouselCopy(params())
+
+      expect(result?.carouselCopy).toEqual(gbBondDeck())
+      expect(result?.record).toMatchObject({
+        status: 'flagged',
+        failureReason: 'rewrite_refused',
+        rewritten: null,
+        violations: [{ lessonId: 'l-context', quote: 'Shares fall again' }],
+        targetedRewrite: { lessonIds: ['l-context'] },
+      })
+      expect(['not_fixed', 'not_rechecked']).toContain(result?.record.targetedRewrite?.outcome)
+      expect(result?.record.uncheckedLessonIds).toBeUndefined()
+      expect(lessonCheckHold(result?.record, new Set(['l-context']))).toEqual({ broken: true, unchecked: null })
+    }
+  })
+
+  it('a first rewrite that failed (the model, not its answer) gets no second try', async () => {
+    withLessons([CONTEXT_LESSON])
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    mocks.callOpenRouter
+      .mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: true, quote: 'Shares fall again' }] }))
+      .mockRejectedValueOnce(new Error('provider down'))
+
+    const result = await enforceLessonsOnCarouselCopy(params())
+
+    expect(mocks.callOpenRouter).toHaveBeenCalledTimes(2)
+    expect(result?.record).toMatchObject({ status: 'flagged', failureReason: 'rewrite_failed' })
+    expect(result?.record.targetedRewrite).toBeUndefined()
+  })
+})
+
 describe('after the render stores its copy (findings 8 and 15)', () => {
   function storedClient(row: Record<string, unknown>) {
     const updates: Array<Record<string, unknown>> = []
+    const filters: Array<[string, unknown]> = []
     const client = {
       from: () => {
         const chain: Record<string, unknown> = {}
@@ -770,12 +933,17 @@ describe('after the render stores its copy (findings 8 and 15)', () => {
         chain.maybeSingle = async () => ({ data: row, error: null })
         chain.update = (values: Record<string, unknown>) => {
           updates.push(values)
-          return { eq: async () => ({ error: null }) }
+          const query: Record<string, unknown> = { then: (resolve: (value: unknown) => unknown) => resolve({ error: null }) }
+          query.eq = (column: string, value: unknown) => {
+            filters.push([column, value])
+            return query
+          }
+          return query
         }
         return chain
       },
     }
-    return { client: client as never, updates }
+    return { client: client as never, updates, filters }
   }
 
   it('re-pins the record to the stored copy, so a copy-fit shortening is not "edited after this check"', async () => {
@@ -801,6 +969,20 @@ describe('after the render stores its copy (findings 8 and 15)', () => {
     await refreshLessonCheckAfterRender(client, { contentOutputId: 'co-1', workspaceId: 'ws-1' })
     expect(updates[0].lesson_check).toMatchObject({ status: 'flagged', violations: [{ lessonId: 'l-bang', quote: '!', kind: 'ban' }] })
   })
+
+  it('ENG-989 — a lesson broken on the stored copy moves a DRAFT to pending_review; a repaired record moves nothing', async () => {
+    withLessons([NO_EXCLAMATIONS])
+    const stored = carousel('Calm caption.')
+    ;(stored.slides as Array<{ content: Record<string, string> }>)[1].content.headline = 'What changed!'
+    const flagged = storedClient({ carousel_copy: stored, lesson_check: null })
+    await refreshLessonCheckAfterRender(flagged.client, { contentOutputId: 'co-1', workspaceId: 'ws-1' })
+    expect(flagged.updates[1]).toEqual({ review_status: 'pending_review' })
+    expect(flagged.filters).toContainEqual(['review_status', 'draft'])
+
+    const clean = storedClient({ carousel_copy: carousel('Calm caption.'), lesson_check: null })
+    await refreshLessonCheckAfterRender(clean.client, { contentOutputId: 'co-1', workspaceId: 'ws-1' })
+    expect(clean.updates).toEqual([])
+  })
 })
 
 describe('refreshing a record: an undo, an edit, a quote the render removed (round 2, #4)', () => {
@@ -813,6 +995,17 @@ describe('refreshing a record: an undo, an edit, a quote the render removed (rou
     }
   }
   const FREE_TIER = lesson({ id: 'l-free', text: 'Mention that the free tier is affected.' })
+
+  it('ENG-989 — keeps what the targeted rewrite did through the post-render refresh (staging 877737c6 lost it)', () => {
+    const copy = carousel('Gemini is rate-limiting traffic.')
+    const previous = {
+      ...flaggedRecord(copy, [{ lessonId: 'l-vendor', lesson: NAME_THE_VENDOR.text, quote: 'Gemini is', kind: 'judged' }]),
+      targetedRewrite: { lessonIds: ['l-vendor'], outcome: 'not_fixed' as const },
+    }
+    const next = refreshedLessonCheck(previous, copy, [NAME_THE_VENDOR], NOW)
+    expect(next?.targetedRewrite).toEqual({ lessonIds: ['l-vendor'], outcome: 'not_fixed' })
+    expect(refreshedLessonCheck(flaggedRecord(copy, []), copy, [NAME_THE_VENDOR], NOW)).not.toHaveProperty('targetedRewrite')
+  })
 
   it('drops the violation of an undone lesson, and the hold with it', () => {
     const copy = carousel('Gemini is rate-limiting traffic.')
@@ -937,5 +1130,74 @@ describe('what the reviewer sees', () => {
     const edited = { ...copy, caption: 'Edited caption' }
     expect(describeLessonCheck(record, edited)).toMatchObject({ describesCopy: false, violations: [{ lesson: 'Name the vendor.', quote: null }] })
     expect(describeLessonCheck(null, copy)).toBeNull()
+  })
+})
+
+describe('ENG-975 — an exact-copy deck: the lessons are checked, never applied', () => {
+  const exactCarousel = () => ({ ...carousel(), copy_meaning: { version: 1, totalSlides: 2, exactCopy: true } })
+  const params = () => ({ client: {} as never, workspaceId: 'ws-1', metadata: {}, carouselCopy: exactCarousel() })
+
+  it('a ban in the operator\'s own caption is flagged for the reviewer, never stripped', async () => {
+    withLessons([HASHTAG_BAN])
+    const result = await enforceLessonsOnCarouselCopy(params())
+    expect(result?.carouselCopy.caption).toBe(SAQIB_CAPTION)
+    expect(result?.record.status).toBe('flagged')
+    expect(result?.record.violations).toEqual([expect.objectContaining({ lessonId: 'l-hashtags', quote: '#AI', kind: 'ban' })])
+  })
+
+  it('a broken lesson is flagged with no rewrite asked for', async () => {
+    withLessons([NAME_THE_VENDOR])
+    mocks.callOpenRouter.mockResolvedValueOnce(JSON.stringify({ results: [{ n: 1, broken: true, quote: 'Gemini is rate-limiting production traffic' }] }))
+    const result = await enforceLessonsOnCarouselCopy(params())
+    expect(mocks.callOpenRouter).toHaveBeenCalledOnce()
+    expect(result?.record).toMatchObject({ status: 'flagged', failureReason: 'exact_copy', rewritten: null })
+    expect(result?.carouselCopy.caption).toBe(SAQIB_CAPTION)
+  })
+})
+
+describe('ENG-976 — slides added in chat: their lesson record joins the piece\'s', () => {
+  const record = (overrides: Partial<LessonCheckRecord>): LessonCheckRecord => ({
+    version: 1, status: 'passed', checkedAt: '2026-10-02T00:00:00.000Z', lessonIds: ['l-1'], bans: [], initialViolations: [], violations: [],
+    rewritten: null, notJudged: 0, failureReason: null, copyFingerprint: 'old', judgedLessonIds: ['l-1'], ...overrides,
+  })
+  const copy = { slides: [{ position: 1, content: { headline: 'A', body: 'B' } }] }
+
+  it('a lesson the added slide breaks flags the piece; the record describes the new copy', () => {
+    const broken = { lessonId: 'l-2', lesson: 'Never say "game-changer"', quote: 'game-changer', kind: 'judged' as const }
+    const merged = mergedAddedSlidesLessonCheck(
+      record({}),
+      record({ status: 'flagged', lessonIds: ['l-1', 'l-2'], violations: [broken], initialViolations: [broken], failureReason: 'rewrite_refused' }),
+      { insertAfter: 3, count: 1 },
+      copy,
+    )
+    expect(merged).toMatchObject({ status: 'flagged', violations: [broken], failureReason: 'rewrite_refused', lessonIds: ['l-1', 'l-2'] })
+    expect(merged.copyFingerprint).toBe(lessonCopyFingerprint(copy))
+    expect(lessonCheckHold(merged).broken).toBe(true)
+  })
+
+  it('a rewrite of the added slide is named at its place in the deck; earlier rewrites move with the slides after it', () => {
+    const merged = mergedAddedSlidesLessonCheck(
+      record({ status: 'repaired', rewritten: { caption: true, slides: [2, 4] } }),
+      record({ status: 'repaired', rewritten: { caption: false, slides: [1] } }),
+      { insertAfter: 3, count: 1 },
+      copy,
+    )
+    expect(merged).toMatchObject({ status: 'repaired', rewritten: { caption: true, slides: [2, 4, 5] } })
+  })
+
+  it('a judge that could not answer for the added slide leaves the piece unchecked, never passed', () => {
+    const merged = mergedAddedSlidesLessonCheck(
+      record({}),
+      record({ status: 'unchecked', failureReason: 'lesson_check_failed', uncheckedLessonIds: ['l-1'] }),
+      { insertAfter: 2, count: 1 },
+      copy,
+    )
+    expect(merged).toMatchObject({ status: 'unchecked', failureReason: 'lesson_check_failed', uncheckedLessonIds: ['l-1'] })
+    expect(lessonCheckHold(merged, new Set(['l-1'])).unchecked).not.toBeNull()
+  })
+
+  it('a piece with no record yet takes the added slide\'s', () => {
+    const merged = mergedAddedSlidesLessonCheck(null, record({ status: 'repaired', rewritten: { caption: false, slides: [1] } }), { insertAfter: 4, count: 1 }, copy)
+    expect(merged).toMatchObject({ status: 'repaired', rewritten: { caption: false, slides: [5] }, copyFingerprint: lessonCopyFingerprint(copy) })
   })
 })

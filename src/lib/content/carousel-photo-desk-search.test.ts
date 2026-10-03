@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({
   extend: vi.fn(),
   focused: vi.fn(),
   commons: vi.fn(),
+  openverse: vi.fn(),
+  queries: vi.fn(),
   fetchPhoto: vi.fn(),
 }))
 
@@ -19,6 +21,11 @@ vi.mock('@/lib/content/perplexity-visual-search', async (original) => ({
   discoverFocusedVisualSources: (...args: unknown[]) => mocks.focused(...args),
 }))
 vi.mock('@/lib/content/wikimedia-commons-photos', () => ({ searchWikimediaCommonsPhotos: (...args: unknown[]) => mocks.commons(...args) }))
+vi.mock('@/lib/content/openverse-photos', () => ({ searchOpenversePhotos: (...args: unknown[]) => mocks.openverse(...args) }))
+vi.mock('@/lib/content/photo-library-queries', async (original) => ({
+  ...(await original<typeof import('@/lib/content/photo-library-queries')>()),
+  photoLibraryQueries: (...args: unknown[]) => mocks.queries(...args),
+}))
 // The desk's fetch says why a download failed: a null from the mock is a transient failure.
 vi.mock('@/lib/content/source-photo-validation', () => ({
   fetchSourcePhotoDetailed: async (url: string) => {
@@ -58,6 +65,8 @@ beforeEach(async () => {
     ],
   })
   mocks.commons.mockResolvedValue({ status: 'completed', queries: ['Blue Line'], photos: [{ imageUrl: 'https://upload.wikimedia.org/x.jpg', sourceUrl: 'https://commons.wikimedia.org/wiki/File:X.jpg', outlet: 'A / Wikimedia Commons, CC BY 2.0', pageText: 'X' }] })
+  mocks.openverse.mockResolvedValue({ status: 'completed', queries: ['Dubai Metro train'], photos: [{ imageUrl: 'https://live.staticflickr.com/1_b.jpg', sourceUrl: 'https://www.flickr.com/photos/b/1', outlet: 'B / Flickr via Openverse, CC BY 2.0', pageText: 'Y' }] })
+  mocks.queries.mockResolvedValue({ status: 'completed', bySlide: new Map([[2, ['Dubai Metro train', 'metro station platform']], [3, ['railway construction site']]]) })
 })
 
 const runParams = (): Parameters<typeof runPhotoDeskSearch>[0] => ({
@@ -74,18 +83,22 @@ const runParams = (): Parameters<typeof runPhotoDeskSearch>[0] => ({
 const run = () => runPhotoDeskSearch(runParams())
 
 describe('ENG-891 — the photo desk\'s search', () => {
-  it('orders the pool cited → event/entity web → Commons → broader web, drops paid stock and repeats, and asks for every picture slide', async () => {
+  it('orders the pool cited → event/entity web and library photos in turn → broader web, drops paid stock and repeats, and asks for every picture slide', async () => {
     const result = await run()
     expect(mocks.focused.mock.calls[0][0]).toMatchObject({ requestedImages: 3, eventDate: '2026-09-20' })
+    // ENG-982 — the library photos (Commons, then Openverse) alternate with the news photos: on the
+    // 2 Oct baseline the news search alone filled the budget and no library photo got in.
     expect(result.candidates.map((candidate) => [candidate.id, candidate.sourceUrl])).toEqual([
       ['verified-source-image-1', 'https://cited.example/story'],
       ['visual-search-image-1', 'https://news.example/event'],
-      ['visual-search-image-2', 'https://gov.example/press'],
       ['visual-search-image-commons-1', 'https://commons.wikimedia.org/wiki/File:X.jpg'],
+      ['visual-search-image-2', 'https://gov.example/press'],
+      ['visual-search-image-openverse-1', 'https://www.flickr.com/photos/b/1'],
       ['visual-search-image-broad-1', 'https://blog.example/broad'],
     ])
     expect(result.candidates[1]).toMatchObject({ pageText: 'about https://news.example/event', outlet: 'news.example' })
-    expect(result.measured.size).toBe(5)
+    expect(result.candidates[4]).toMatchObject({ outlet: 'B / Flickr via Openverse, CC BY 2.0' })
+    expect(result.measured.size).toBe(6)
     expect(result.measured.get('visual-search-image-1')!.measurement).toMatchObject({ width: 1600, height: 1067 })
   })
 
@@ -94,16 +107,31 @@ describe('ENG-891 — the photo desk\'s search', () => {
     expect(mocks.focused).toHaveBeenCalledTimes(1)
     expect(mocks.focused.mock.calls[0][0]).toMatchObject({ requestedImages: 1, slides: [{ position: 3, headline: 's3' }] })
     expect(mocks.commons.mock.calls[0][0]).toMatchObject({ limit: 2 })
+    expect(mocks.openverse.mock.calls[0][0]).toMatchObject({ limit: 2 })
+    expect(mocks.queries.mock.calls[0][0]).toMatchObject({ slides: [{ position: 3, headline: 's3' }] })
     expect(some.searchedFor).toEqual([3])
 
     vi.clearAllMocks()
     const none = await runPhotoDeskSearch({ ...runParams(), coveredSlides: () => new Set([1, 2, 3]) })
     expect(mocks.focused).not.toHaveBeenCalled()
     expect(mocks.commons).not.toHaveBeenCalled()
+    expect(mocks.openverse).not.toHaveBeenCalled()
+    expect(mocks.queries).not.toHaveBeenCalled()
     expect(mocks.extend).not.toHaveBeenCalled()
-    expect(none).toMatchObject({ searchedFor: [], visualSearch: { status: 'skipped' }, commons: { status: 'skipped' } })
+    expect(none).toMatchObject({ searchedFor: [], visualSearch: { status: 'skipped' }, commons: { status: 'skipped' }, openverse: { status: 'skipped' } })
     expect(none.candidates.map((candidate) => candidate.id)).toEqual(['verified-source-image-1'])
     expect(none.measured.has('verified-source-image-1')).toBe(true)
+  })
+
+  it('ENG-977 fix-up — the operator ruled out outside material: no web or library search, the verified photos still matched and measured', async () => {
+    const result = await runPhotoDeskSearch({ ...runParams(), coveredSlides: () => new Set([1]), outsideSearch: false })
+    expect(mocks.focused).not.toHaveBeenCalled()
+    expect(mocks.commons).not.toHaveBeenCalled()
+    expect(mocks.openverse).not.toHaveBeenCalled()
+    expect(mocks.queries).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ searchedFor: [], visualSearch: { status: 'skipped' }, commons: { status: 'skipped' }, openverse: { status: 'skipped' } })
+    expect(result.candidates.map((candidate) => candidate.id)).toEqual(['verified-source-image-1'])
+    expect(result.measured.has('verified-source-image-1')).toBe(true)
   })
 
   it('measures each candidate\'s sharpness at every window size of the deck', async () => {
@@ -127,12 +155,12 @@ describe('ENG-891 — the photo desk\'s search', () => {
 
   it('the operator\'s photos do not use up the candidate budget; with no room for a web photo nothing is searched (review, 1 Oct)', async () => {
     const operator = Array.from({ length: 4 }, (_, index) => ({ id: `operator-photo-${index + 1}`, imageUrl: `https://storage.example/op-${index + 1}.jpg`, sourceUrl: '' }))
-    const cited = Array.from({ length: 7 }, (_, index) => ({ id: `verified-source-image-${index + 1}`, imageUrl: `https://cited.example/${index + 1}.jpg`, sourceUrl: `https://cited.example/${index + 1}` }))
+    const cited = Array.from({ length: 13 }, (_, index) => ({ id: `verified-source-image-${index + 1}`, imageUrl: `https://cited.example/${index + 1}.jpg`, sourceUrl: `https://cited.example/${index + 1}` }))
     const withOperator = await runPhotoDeskSearch({ ...runParams(), verifiedCandidates: [...operator, ...cited] })
-    // 10 - 7 cited = room for 3 web photos, whatever the 4 operator photos.
+    // 16 - 13 cited = room for 3 web photos, whatever the 4 operator photos.
     expect(withOperator.candidates.filter((candidate) => candidate.id.startsWith('visual-search-image-'))).toHaveLength(3)
     vi.clearAllMocks()
-    const full = Array.from({ length: 10 }, (_, index) => ({ id: `verified-source-image-${index + 1}`, imageUrl: `https://cited.example/${index + 1}.jpg`, sourceUrl: `https://cited.example/${index + 1}` }))
+    const full = Array.from({ length: 16 }, (_, index) => ({ id: `verified-source-image-${index + 1}`, imageUrl: `https://cited.example/${index + 1}.jpg`, sourceUrl: `https://cited.example/${index + 1}` }))
     const noRoom = await runPhotoDeskSearch({ ...runParams(), verifiedCandidates: full })
     expect(mocks.focused).not.toHaveBeenCalled()
     expect(mocks.commons).not.toHaveBeenCalled()
@@ -150,11 +178,59 @@ describe('ENG-891 — the photo desk\'s search', () => {
     expect(result.measured.has('visual-search-image-2')).toBe(true)
   })
 
+  it('ENG-982 — searches both free libraries with each uncovered slide\'s own subjects first, then its places and names', async () => {
+    await runPhotoDeskSearch({
+      ...runParams(),
+      coveredSlides: () => new Set([1]),
+      requirements: [2, 3].map((position) => ({ position, kind: 'named_organization_or_place' as const, protectedEntities: ['Al Jadaf'], storyEntities: [], requiresExactEvent: false, reasonCodes: [] })),
+    })
+    expect(mocks.queries.mock.calls[0][0]).toMatchObject({ articleTitle: 'Blue Line opens', slides: [{ position: 2 }, { position: 3 }] })
+    expect(mocks.commons.mock.calls[0][0]).toEqual({ queries: ['Dubai Metro train', 'railway construction site', 'metro station platform', 'Al Jadaf'], limit: 4 })
+    expect(mocks.openverse.mock.calls[0][0]).toEqual({ queries: ['Dubai Metro train', 'railway construction site', 'metro station platform'], limit: 4 })
+  })
+
+  it('ENG-982 — a library or query failure fails open: the other sources still fill the pool', async () => {
+    mocks.queries.mockResolvedValueOnce({ status: 'failed', bySlide: new Map(), error: 'timeout' })
+    mocks.openverse.mockRejectedValueOnce(new Error('openverse search 429'))
+    const result = await run()
+    // No slide queries: the libraries are searched with the places, names and title, as before.
+    expect(mocks.commons.mock.calls[0][0].queries).toEqual(['Blue Line opens'])
+    expect(result.openverse).toMatchObject({ status: 'failed', error: 'openverse search 429' })
+    expect(result.libraryQueries).toMatchObject({ status: 'failed' })
+    expect(result.candidates.map((candidate) => candidate.id)).toContain('visual-search-image-commons-1')
+    expect(result.candidates.map((candidate) => candidate.id)).toContain('visual-search-image-1')
+  })
+
   it('searches Commons for the places and organisations first, then a person, then the title', () => {
     expect(commonsQueriesFor({
       requirements: [{ protectedEntities: ['Mattar Al Tayer', 'Dubai Metro', 'Al Jadaf'], identityEntities: ['Mattar Al Tayer'] }],
       articleTitle: 'RTA opens the Blue Line: 14 new stations',
     })).toEqual(['Dubai Metro', 'Al Jadaf', 'Mattar Al Tayer'])
     expect(commonsQueriesFor({ requirements: [], articleTitle: 'RTA opens the Blue Line: 14 new stations' })).toEqual(['RTA opens Blue Line'])
+  })
+})
+
+describe('ENG-921 — search again, asked for in chat', () => {
+  it('leads with the operator\'s subject, runs the queries not tried before first, asks for more, and leaves out what was turned down', async () => {
+    const result = await runPhotoDeskSearch({
+      ...runParams(),
+      coveredSlides: () => new Set([1, 3]),
+      again: { subject: 'MrBeast portrait', excludePages: ['https://news.example/event'], triedQueries: ['Dubai Metro train'] },
+    })
+    // The web search runs every angle (the subject is on the slide the context load hands in).
+    expect(mocks.focused.mock.calls[0][0]).toMatchObject({ requestedImages: 5, slides: [{ position: 2, headline: 's2' }] })
+    const expected = ['MrBeast portrait', 'railway construction site', 'metro station platform', 'Blue Line opens', 'Dubai Metro train']
+    expect(mocks.commons.mock.calls[0][0]).toEqual({ queries: expected, limit: 4 })
+    expect(mocks.openverse.mock.calls[0][0]).toEqual({ queries: expected, limit: 4 })
+    // A page the last search turned down is not a candidate again.
+    expect(result.candidates.map((candidate) => candidate.sourceUrl)).not.toContain('https://news.example/event')
+    expect(result.candidates.map((candidate) => candidate.sourceUrl)).toContain('https://gov.example/press')
+  })
+
+  it('without one, the first search is exactly as before', async () => {
+    await runPhotoDeskSearch({ ...runParams(), coveredSlides: () => new Set([1, 3]) })
+    expect(mocks.focused.mock.calls[0][0]).toMatchObject({ requestedImages: 1, slides: [{ position: 2, headline: 's2' }] })
+    expect(mocks.focused.mock.calls[0][0].slides[0]).not.toHaveProperty('body')
+    expect(mocks.commons.mock.calls[0][0]).toEqual({ queries: ['Dubai Metro train', 'railway construction site', 'metro station platform', 'Blue Line opens'], limit: 2 })
   })
 })

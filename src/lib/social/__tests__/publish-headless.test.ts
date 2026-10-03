@@ -49,6 +49,11 @@ vi.mock('@/lib/social/prepare-media', () => ({
   prepareMediaForPostForMe: vi.fn(async (url: string) => `${url}?signed=1`),
 }))
 vi.mock('@/lib/content/publish-refusals', () => ({ recordPublishRefusal: vi.fn(async () => undefined) }))
+// ENG-989 — the workspace's CURRENTLY active lessons; each test sets them.
+vi.mock('@/lib/learning/lessons', async (io) => ({
+  ...(await io<typeof import('@/lib/learning/lessons')>()),
+  loadActiveLessonIds: vi.fn(async () => new Set<string>()),
+}))
 
 import { verifyContentOutputWorkspace } from '@/lib/social/verify-ownership'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
@@ -56,6 +61,7 @@ import { assertPublishAllowed, PublishBlockedError } from '@/lib/compliance/publ
 import { createPost } from '@/lib/social/postforme-client'
 import { prepareMediaForPostForMe } from '@/lib/social/prepare-media'
 import { recordPublishRefusal } from '@/lib/content/publish-refusals'
+import { loadActiveLessonIds } from '@/lib/learning/lessons'
 import {
   preparePublish,
   publishContentOutputHeadless,
@@ -103,6 +109,10 @@ interface ClientOptions {
   claim?: boolean
   /** A compliance jurisdiction configured for the workspace. */
   regulated?: boolean
+  /** The `content_outputs` row a direct read returns (ENG-987's who-approved-it read). */
+  contentOutput?: Record<string, unknown> | null
+  /** ENG-989 — the `content_outputs` check read fails. */
+  contentOutputReadError?: boolean
 }
 
 /**
@@ -129,6 +139,8 @@ function makeClient(options: ClientOptions = {}) {
         return { id: 'post-row-1' }
       case 'compliance_workspace_config':
         return options.regulated ? { jurisdiction: 'UAE' } : null
+      case 'content_outputs':
+        return options.contentOutput ?? null
       default:
         return null
     }
@@ -159,7 +171,9 @@ function makeClient(options: ClientOptions = {}) {
       builder.maybeSingle = async () =>
         table === 'social_connections' && options.connection === 'ambiguous'
           ? { data: null, error: { message: 'JSON object requested, multiple (or no) rows returned' } }
-          : { data: rowFor(table), error: null }
+          : table === 'content_outputs' && options.contentOutputReadError
+            ? { data: null, error: { message: 'connection reset' } }
+            : { data: rowFor(table), error: null }
       // Awaited directly (the `.update(...).eq(...)` writes and the notification insert).
       builder.then = (resolve: (value: { data: null; error: null }) => unknown) =>
         Promise.resolve(resolve({ data: null, error: null }))
@@ -372,7 +386,7 @@ describe('every gate refuses with its own code', () => {
     expect(result.http).toMatchObject({ body: { code: 'carousel_qa_required' } })
   })
 
-  it('template_fallback_review — a routine publish of a carousel with a template-fallback slide is held for a human', async () => {
+  it('template_fallback_needs_review — a routine publish of a carousel with a template-fallback slide is held for a human', async () => {
     // ENG-615 — the piece is shippable (html_fallback is not a hard blocker), but the routine
     // confirmed the story before the piece was made, so nobody has seen the mixed-look carousel.
     vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
@@ -400,21 +414,25 @@ describe('every gate refuses with its own code', () => {
 
     expect(result.ok).toBe(false)
     if (result.ok) return
-    expect(result.refusal.code).toBe('template_fallback_review')
-    expect(result.http).toMatchObject({ status: 409, body: { code: 'template_fallback_review' } })
+    expect(result.refusal.code).toBe('template_fallback_needs_review')
+    expect(result.http).toMatchObject({ status: 409, body: { code: 'template_fallback_needs_review' } })
     // Held, never published: the claim RPC is never reached.
     expect(rpcCalls).toHaveLength(0)
   })
 
+  // ENG-1005 — each problem refuses with ITS OWN code (= the plan row's held reason). Before, all of
+  // them refused as `template_fallback_review`, and Today told the reviewer a template slide was
+  // the problem when the real one was, e.g., painted words that did not match the copy.
   it.each([
-    ['painted_person_without_source', 'a photo of a person with no real photo behind it'],
-    ['painted_text_mismatch', 'do not match its copy'],
-    ['style_text_only_slide', 'text only where the style shows a picture'],
-    ['word_check_unavailable', 'could not be checked against its copy'],
-    ['painted_text_cut_at_edge', 'run off its edge'],
+    ['text_outside_safe_area', 'text_near_edge_needs_review', 'words too close to its edge'],
+    ['painted_person_without_source', 'painted_person_needs_review', 'a photo of a person with no real photo behind it'],
+    ['painted_text_mismatch', 'painted_words_mismatch', 'do not match its copy'],
+    ['style_text_only_slide', 'text_only_slide_needs_review', 'text only where the style shows a picture'],
+    ['word_check_unavailable', 'word_check_unavailable', 'could not be checked against its copy'],
+    ['painted_text_cut_at_edge', 'painted_words_cut', 'run off its edge'],
     // Staging, 29 Sep — artwork painted where no real photo passed, that looks like a real photograph.
-    ['painted_artwork_reads_as_photo', 'meant to be painted artwork, not a photo, but it looks like a real photograph'],
-  ])('ENG-889 — a routine publish of a painted carousel carrying %s is held for a human', async (code, sentence) => {
+    ['painted_artwork_reads_as_photo', 'painted_artwork_looks_like_photo', 'meant to be painted artwork, not a photo, but it looks like a real photograph'],
+  ])('ENG-889 / ENG-1005 — a routine publish of a carousel carrying %s is held for a human as %s', async (code, held, sentence) => {
     vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
       ...CAROUSEL_OUTPUT,
       carousel_copy: {
@@ -440,9 +458,36 @@ describe('every gate refuses with its own code', () => {
 
     expect(result.ok).toBe(false)
     if (result.ok) return
-    expect(result.refusal.code).toBe('template_fallback_review')
-    expect(result.http).toMatchObject({ status: 409, body: { code: 'template_fallback_review', error: expect.stringContaining(sentence) } })
+    expect(result.refusal.code).toBe(held)
+    expect(result.http).toMatchObject({ status: 409, body: { code: held, error: expect.stringContaining(sentence) } })
     expect(rpcCalls).toHaveLength(0)
+  })
+
+  it('ENG-1005 — two slide problems: the template slide is named first, never the shared stand-in for the other', async () => {
+    vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
+      ...CAROUSEL_OUTPUT,
+      carousel_copy: {
+        slides: [{ headline: 'a' }, { headline: 'b' }],
+        render_metadata: {
+          renderer: 'ai_reference',
+          qa_snapshot: {
+            status: 'needs_review',
+            renderedCount: 2,
+            expectedCount: 2,
+            // Order in the snapshot does not decide; the hold table's order does.
+            reasonCodes: ['ai_generated_whole_slide', 'painted_text_mismatch', 'html_fallback'],
+            safeSummary: 'two slides need a look',
+          },
+        },
+      },
+    } as never)
+    const { client } = makeClient({ specName: 'Carousel 5', connection: { postforme_account_id: 'acct-1' } })
+
+    const result = await publishContentOutputHeadless(client as never, input())
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.refusal.code).toBe('template_fallback_needs_review')
   })
 
   it('ENG-889 round 3 — a single-image Graphic with painted_text_mismatch keeps the ENG-708 behaviour: a review note, not a hold', async () => {
@@ -523,6 +568,138 @@ describe('every gate refuses with its own code', () => {
     expect(operator.refusal.code).toBe('approval_gate')
   })
 
+  describe('lesson_review (ENG-989)', () => {
+    const LESSON = 'Provide sufficient context on every slide: name the company and its business.'
+    const flagged = {
+      version: 1,
+      status: 'flagged',
+      violations: [{ lessonId: 'l-context', lesson: LESSON, quote: 'Shares fall again', kind: 'judged' }],
+    }
+
+    it('the routine holds a plan-approved piece that still breaks an active lesson', async () => {
+      vi.mocked(loadActiveLessonIds).mockResolvedValue(new Set(['l-context']))
+      vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, review_status: 'approved' } as never)
+      const { client, rpcCalls } = makeClient({
+        connection: { postforme_account_id: 'acct-1' },
+        // The plan's stamp: approved, by nobody.
+        contentOutput: { review_status: 'approved', reviewed_by: null, lesson_check: flagged },
+      })
+
+      const result = await publishContentOutputHeadless(client as never, input())
+
+      expect(result.ok).toBe(false)
+      if (result.ok) return
+      expect(result.refusal.code).toBe('lesson_review')
+      expect(result.refusal.reason).toContain(LESSON)
+      expect(result.http).toMatchObject({ status: 409, body: { code: 'lesson_review' } })
+      expect(rpcCalls).toHaveLength(0)
+    })
+
+    it('a lesson record that could not be read is not a pass: held the same way', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, review_status: 'approved' } as never)
+      const result = await publishContentOutputHeadless(makeClient({
+        connection: { postforme_account_id: 'acct-1' },
+        contentOutputReadError: true,
+      }).client as never, input())
+      expect(result.ok).toBe(false)
+      if (result.ok) return
+      expect(result.refusal.code).toBe('lesson_review')
+      expect(result.refusal.reason).toContain('could not read')
+    })
+
+    it('a person\'s approval, an operator, an undone lesson and a regulated client are never held here', async () => {
+      vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, review_status: 'approved' } as never)
+      vi.mocked(loadActiveLessonIds).mockResolvedValue(new Set(['l-context']))
+      const person = await publishContentOutputHeadless(makeClient({
+        connection: { postforme_account_id: 'acct-1' },
+        contentOutput: { review_status: 'approved', reviewed_by: 'user-reviewer', lesson_check: flagged },
+      }).client as never, input())
+      if (!person.ok) expect(person.refusal.code).not.toBe('lesson_review')
+
+      const operator = await publishContentOutputHeadless(makeClient({
+        connection: { postforme_account_id: 'acct-1' },
+        contentOutput: { review_status: 'approved', reviewed_by: null, lesson_check: flagged },
+      }).client as never, input({ reason: { kind: 'operator' } }))
+      if (!operator.ok) expect(operator.refusal.code).not.toBe('lesson_review')
+
+      const regulated = await publishContentOutputHeadless(makeClient({
+        connection: { postforme_account_id: 'acct-1' },
+        regulated: true,
+        contentOutput: { review_status: 'approved', reviewed_by: null, lesson_check: flagged },
+      }).client as never, input())
+      if (!regulated.ok) expect(regulated.refusal.code).not.toBe('lesson_review')
+
+      vi.mocked(loadActiveLessonIds).mockResolvedValue(new Set())
+      const undone = await publishContentOutputHeadless(makeClient({
+        connection: { postforme_account_id: 'acct-1' },
+        contentOutput: { review_status: 'approved', reviewed_by: null, lesson_check: flagged },
+      }).client as never, input())
+      if (!undone.ok) expect(undone.refusal.code).not.toBe('lesson_review')
+    })
+  })
+
+  describe('invented_numbers (ENG-987)', () => {
+    // The Saqib 45%: the stored pool holds 55% (and an unrelated 45%), the CURRENT copy says 45%.
+    const pool = [
+      { m: 55, b: 55, s: 1, u: '', p: true, w: ['employer', 'introduc', 'officially', 'tool', 'user'] },
+      { m: 45, b: 45, s: 1, u: '', p: true, w: ['busy', 'deliver', 'employee', 'meaningful', 'result'] },
+    ]
+    const heldCopy = {
+      caption: 'Set the rules this week.',
+      slides: [{ content: { headline: '45% of workers use AI their employer never approved.', body: '' } }],
+      number_check: { version: 1, status: 'passed', pool, allowedYears: [2026] },
+    }
+
+    it('the routine holds a piece whose CURRENT copy carries a figure its sources do not hold, even plan-approved', async () => {
+      vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, review_status: 'approved', carousel_copy: heldCopy } as never)
+      const { client, rpcCalls } = makeClient({
+        connection: { postforme_account_id: 'acct-1' },
+        // The plan's stamp: approved, by nobody.
+        contentOutput: { review_status: 'approved', reviewed_by: null },
+      })
+
+      const result = await publishContentOutputHeadless(client as never, input())
+
+      expect(result.ok).toBe(false)
+      if (result.ok) return
+      expect(result.refusal.code).toBe('invented_numbers')
+      expect(result.refusal.reason).toContain('"45%"')
+      expect(result.http).toMatchObject({ status: 409, body: { code: 'invented_numbers' } })
+      expect(rpcCalls).toHaveLength(0)
+    })
+
+    it('a REGULATED client is never held here: its compliance approver decides', async () => {
+      vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, review_status: 'pending_review', carousel_copy: heldCopy } as never)
+      const result = await publishContentOutputHeadless(makeClient({
+        connection: { postforme_account_id: 'acct-1' },
+        regulated: true,
+        contentOutput: { review_status: 'pending_review', reviewed_by: null },
+      }).client as never, input())
+      if (!result.ok) expect(result.refusal.code).not.toBe('invented_numbers')
+    })
+
+    it('a person\'s approval lets the routine publish it; an operator is never held; a clean copy is never held', async () => {
+      vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, review_status: 'approved', carousel_copy: heldCopy } as never)
+      const person = await publishContentOutputHeadless(makeClient({
+        connection: { postforme_account_id: 'acct-1' },
+        contentOutput: { review_status: 'approved', reviewed_by: 'user-reviewer' },
+      }).client as never, input())
+      if (!person.ok) expect(person.refusal.code).not.toBe('invented_numbers')
+
+      const operator = await publishContentOutputHeadless(
+        makeClient({ connection: { postforme_account_id: 'acct-1' } }).client as never,
+        input({ reason: { kind: 'operator' } }),
+      )
+      if (!operator.ok) expect(operator.refusal.code).not.toBe('invented_numbers')
+
+      const cleanCopy = { ...heldCopy, slides: [{ content: { headline: 'Tool choice', body: 'Among AI users, 55% said their most-used tool was officially introduced by their employer.' } }] }
+      vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({ ...GRAPHIC_OUTPUT, review_status: 'approved', carousel_copy: cleanCopy } as never)
+      const clean = await publishContentOutputHeadless(makeClient({ connection: { postforme_account_id: 'acct-1' } }).client as never, input())
+      if (!clean.ok) expect(clean.refusal.code).not.toBe('invented_numbers')
+    })
+  })
+
   it('claims_review — a REGULATED client is never held here: its compliance approver decides (ENG-893)', async () => {
     vi.mocked(verifyContentOutputWorkspace).mockResolvedValue({
       ...GRAPHIC_OUTPUT,
@@ -564,7 +741,7 @@ describe('every gate refuses with its own code', () => {
     const result = await publishContentOutputHeadless(client as never, input({ reason: { kind: 'operator' } }))
 
     // Whatever happens downstream, the template-fallback gate did not stop the operator.
-    if (!result.ok) expect(result.refusal.code).not.toBe('template_fallback_review')
+    if (!result.ok) expect(result.refusal.code).not.toBe('template_fallback_needs_review')
   })
 
   it('not_postable — a text-only output aimed at Instagram', async () => {

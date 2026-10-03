@@ -84,18 +84,27 @@ import {
 import { readConfirmedSourceMinimum } from '@/lib/brand/guideline-source-minimum'
 import { buildProtectedTopicPrompt } from '@/lib/content/topic-adherence'
 import { operatorBriefPromptBlock, readOperatorBrief } from '@/lib/content/operator-brief'
+import { enforceSourceNumbers, operatorNumberTexts } from '@/lib/content/source-numbers'
+import { brandClaimKind, brandNamesFor, textCarriesClaim, type BrandClaim } from '@/lib/content/brand-claims'
+import { claimsCarriedExactly, labelledKitClaims, loadBrandClaimContext } from '@/lib/brand/brand-kit-claims'
+import { enforceReaderNotesOnCaption, enforceReaderNotesOnText, recheckReaderNotesOnText } from '@/lib/content/reader-notes'
 import {
   carouselSourceNames,
   carouselTopicTexts,
   extractStoryBeats,
+  isEnglishDeck,
+  isExactCopyDeck,
   serializeCarouselCopyMeaning,
   type CarouselCopyMeaningPolicy,
 } from '@/lib/content/carousel-copy-meaning'
+import { brandEndCardAsked, brandEndCardCopy, readsAsEndCard } from '@/lib/content/carousel-end-card'
+import { loadBrandEndCardSetting, NO_BRAND_END_CARD_SETTING, type BrandEndCardSetting } from '@/lib/brand/end-card-setting'
 import { buildCarouselVoiceBlock } from '@/lib/lens/carousel-voice-block'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
-import { NO_SUPPORT_NOTE, ownCopyUnsupportedClaims, readOwnCopyArticle } from '@/lib/content/own-copy'
+import { exactCopyCaption, exactCopyDeck, NO_SUPPORT_NOTE, ownCopyDraftSlideCap, ownCopySlideCount, ownCopyUnsupportedClaims, readOwnCopyArticle, withoutBrandExemptions, type ExactCopyDeck } from '@/lib/content/own-copy'
 import { namedSubjects } from '@/lib/content/carousel-subject-requirement'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
+import { appliedArticleLength, choiceReplacesClientBand, type LengthChoice } from '@/lib/content/article-length'
 import {
   extractRedLines,
   extractStrictGuidelineRules,
@@ -135,7 +144,7 @@ import {
 import { clampAssembledLensHead } from '@/lib/lens/lens-brief'
 import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import { readRunLessonRefs } from '@/lib/learning/lessons'
-import { enforceLessonsOnCarouselCopy, persistLessonCheck, type LessonCheckRecord } from '@/lib/learning/lesson-check'
+import { enforceLessonsOnCarouselCopy, lessonCheckHold, persistLessonCheck, type LessonCheckRecord } from '@/lib/learning/lesson-check'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import { voiceCloneConfigFromStoredRow, type VoiceConfig } from '@/lib/ai/tts-provider'
 import { loadBrandIdentity, resolveWorkspaceBrandVoice } from '@/lib/brand/brand-identity'
@@ -293,6 +302,11 @@ function carouselOperatorBlock(
   })
 }
 
+/** ENG-974 — the writer's slides are the deck asked for (a missing brand end card is supplied, ENG-609). */
+function writerSlideCountFits(received: number, expected: number, endCard: boolean): boolean {
+  return received === expected || (endCard && received === expected - 1)
+}
+
 /**
  * ENG-893 — the operator copy a carousel is built from: an own-copy article's OWN stored draft
  * (never a different `format_intent.operatorCopy`), else the intent's copy (ENG-890).
@@ -303,6 +317,102 @@ function operatorCopyFor(
 ): string | undefined {
   const ownCopy = readOwnCopyArticle(news)
   return ownCopy ? ownCopy.draft || undefined : intent?.operatorCopy
+}
+
+/**
+ * ENG-918 — the most slides an own-copy draft can fill without padding, when nothing states a count
+ * (no "Slide N" layout, no number asked for): one per block of the draft (`ownCopyDraftSlideCap`), plus
+ * the brand end card. A preset or style set asking for more made the writer fill slides the draft has
+ * no words for, and it filled them with a repeated paragraph (prod f3f9428b). Null for any other run
+ * — a news deck, an exact-copy deck, a count someone stated — whose own rule stands. Only the ENG-893
+ * own-copy article: an intent's `operatorCopy` beside a news article is a few lines, not the deck.
+ */
+function ownCopyDraftSlideLimit(
+  news: { source_type?: string | null; article_detail_json?: unknown } | null | undefined,
+  intent: ReturnType<typeof readFormatIntent>,
+  endCard: boolean,
+): number | null {
+  const ownCopy = readOwnCopyArticle(news)
+  if (!ownCopy?.draft || ownCopy.exact || typeof intent?.slides === 'number' || ownCopySlideCount(ownCopy.draft) !== null) return null
+  const cap = ownCopyDraftSlideCap(ownCopy.draft)
+  return cap === null ? null : cap + (endCard ? 1 : 0)
+}
+
+/**
+ * ENG-997 review round 1 — the brand's follow-slide switch ends a deck of two or more story slides
+ * only: one slide of the operator's copy (laid out, or one block of a draft) stays a one-slide post.
+ * The handle is kept either way, for an end card asked for in chat.
+ */
+function brandEndCardSettingForDeck(
+  setting: BrandEndCardSetting,
+  news: { source_type?: string | null; article_detail_json?: unknown } | null | undefined,
+  intent: ReturnType<typeof readFormatIntent>,
+  ownCopySlides: number | null,
+): BrandEndCardSetting {
+  if (!setting.always) return setting
+  const own = readOwnCopyArticle(news)
+  const draftCap = ownCopySlides === null && own?.draft && !own.exact && typeof intent?.slides !== 'number'
+    ? ownCopyDraftSlideCap(own.draft)
+    : null
+  const storySlides = ownCopySlides ?? draftCap
+  return storySlides !== null && storySlides < 2 ? { ...NO_BRAND_END_CARD_SETTING, handle: setting.handle } : setting
+}
+
+/**
+ * ENG-980 — the brand claims a slide carries (its headline and body hold the claim's words, run for
+ * run), as the label the team sees: "Opinion" or "Brand claim". Never printed on the slide.
+ */
+function slideBrandClaims(
+  claims: readonly BrandClaim[] | undefined,
+  fitted: { headline?: string; body?: string; secondaryBody?: string },
+): Array<Pick<BrandClaim, 'text' | 'kind'>> {
+  if (!claims?.length) return []
+  const text = [fitted.headline, fitted.body, fitted.secondaryBody].filter(Boolean).join('\n')
+  // A Brand Kit claim labels a slide only word for word (PR 3 review), as the claim check reads it.
+  return claims
+    .filter((claim) => (claim.origin === 'brand_kit' ? claimsCarriedExactly(text, [claim.text]).length > 0 : textCarriesClaim(text, claim.text)))
+    .map(({ text: claimText, kind }) => ({ text: claimText, kind }))
+}
+
+/** ENG-980 PR 3 — does any slide's copy carry this claim word for word? */
+function slidesCarryClaim(slides: ReadonlyArray<Record<string, unknown>>, claim: string): boolean {
+  return slides.some((slide) => {
+    const content = (slide.content ?? {}) as { headline?: unknown; body?: unknown; secondary_body?: unknown }
+    const text = [content.headline, content.body, content.secondary_body].filter((value): value is string => typeof value === 'string').join('\n')
+    return claimsCarriedExactly(text, [claim]).length > 0
+  })
+}
+
+/** ENG-990 — left on the carousel seam's clock for the lesson check that runs after the caption's note check. */
+const READER_NOTES_LESSON_RESERVE_MS = 25_000
+
+/**
+ * ENG-990 — what the reader-note check reads besides the copy: the names our stored sources go by
+ * (never a party in the story), and the operator's own words, whose notes are theirs to keep.
+ */
+function readerNoteInputs(
+  metadata: unknown,
+  news: { title?: string | null; source_type?: string | null; article_detail_json?: unknown } | null | undefined,
+  intent: ReturnType<typeof readFormatIntent>,
+  sources: Parameters<typeof carouselSourceNames>[0],
+): { sourceNames: string[]; operatorTexts: string[]; operatorCopyOnly: boolean } {
+  const { brief, context } = readOperatorBrief(metadata)
+  const ownCopy = readOwnCopyArticle(news)
+  return {
+    sourceNames: carouselSourceNames(sources, { storyTexts: [news?.title] }),
+    operatorTexts: operatorNumberTexts({ brief, context, operatorCopy: operatorCopyFor(news, intent) }),
+    operatorCopyOnly: ownCopy?.exact === true,
+  }
+}
+
+const EXACT_COPY_NOT_SPLIT = 'The copy was asked for exactly as written, but it does not lay out slides that can be split word for word (more than 20, or slide numbers out of order), so the writer split it. Check every slide against the copy.'
+/** ENG-997 — the follow slide an exact-copy deck does not get, though the brand or the ask wanted one. */
+const EXACT_COPY_NO_END_CARD = 'No follow slide was added at the end: this deck is the copy exactly as written.'
+
+/** ENG-975 — the deck an own-copy article asked for EXACTLY is, split word for word; null for every other run. */
+function exactCopyDeckFor(news: { source_type?: string | null; article_detail_json?: unknown } | null | undefined): ExactCopyDeck | null {
+  const ownCopy = readOwnCopyArticle(news)
+  return ownCopy?.exact ? exactCopyDeck(ownCopy.draft) : null
 }
 
 /**
@@ -868,22 +978,59 @@ export async function generateStoryboardForRun(
   // an operator who had said "600-word" in plain words, and the storyboard was handed two
   // contradictory numbers — one of them wrote that confusion into its own output.
   const operatorWords = operatorWordTarget(storyboardIntent)
+  // ENG-992 — the operator's short / in-depth choice plans the outline at that band too; a standard
+  // choice is the client's band, which the lens line below already states.
+  const storyboardLengthChoice = appliedArticleLength(
+    storyboardIntent?.articleLength,
+    operatorWords,
+    storyboardConstraints.articleLength,
+  )
   // PR #1254 review, round 2 finding 10 — the style's own CTA closer is no story slide either: the
   // storyboard plans one section fewer, so the approved storyboard the writer reads matches its
   // contracts. Read from the brand kit's stored profile only (never an analysis here).
-  const storyboardStyleCloser = storyboardForCarousel && storyboardIntent?.slides && !storyboardIntent.endCard
-    ? await styleClosesOnCallToAction(run, client, storyboardIntent.slides)
+  // ENG-974 follow-up — own copy that lays out its slides is planned at its own count (ENG-975: an
+  // exact-copy deck at exactly its slides, with no closer of ours), like the writer's deck below.
+  const storyboardExactDeck = storyboardForCarousel ? exactCopyDeckFor(article) : null
+  const storyboardOwnCopySlides = storyboardForCarousel
+    ? storyboardExactDeck?.slides.length ?? ownCopySlideCount(operatorCopyFor(article, storyboardIntent))
+    : null
+  // ENG-997 — the brand's "End every carousel with a follow slide" switch counts as the ask, here as in
+  // the writer's deck below, so the storyboard plans the same slides the writer is asked for.
+  const storyboardEndCardSetting = storyboardForCarousel
+    ? brandEndCardSettingForDeck(await loadBrandEndCardSetting(client, run.client_workspace_id), article, storyboardIntent, storyboardOwnCopySlides)
+    : null
+  const storyboardEndCard = brandEndCardAsked(storyboardIntent, storyboardEndCardSetting) && !storyboardExactDeck
+  // ENG-918 — a draft that states no count is planned at most at the slides it can fill, as the
+  // writer's deck is: stated only where it lowers the default (review round 1 — else the storyboard
+  // could plan more slides than the writer is asked for), with the style's closer on top.
+  const storyboardDraftLimit = storyboardForCarousel && !storyboardOwnCopySlides
+    ? ownCopyDraftSlideLimit(article, storyboardIntent, storyboardEndCard)
+    : null
+  const storyboardDraftSlides = storyboardDraftLimit === null
+    ? null
+    : storyboardDraftLimit + (!storyboardEndCard && await styleClosesOnCallToAction(run, client, storyboardDraftLimit + 1) ? 1 : 0)
+  const storyboardSlides = storyboardOwnCopySlides
+    ? storyboardOwnCopySlides + (storyboardEndCard ? 1 : 0)
+    : storyboardDraftSlides !== null && storyboardDraftSlides < (CAROUSEL_SLIDE_COUNTS[format.spec_name] ?? 7)
+      ? storyboardDraftSlides
+      : storyboardIntent?.slides
+  const storyboardStyleCloser = storyboardForCarousel && storyboardSlides && !storyboardEndCard && !storyboardExactDeck
+    ? await styleClosesOnCallToAction(run, client, storyboardSlides)
     : false
   const intentLength = storyboardIntent
     ? [
-        operatorWords ? `~${operatorWords} words` : null,
+        operatorWords
+          ? `~${operatorWords} words`
+          : choiceReplacesClientBand(storyboardLengthChoice)
+            ? `${storyboardLengthChoice.min}-${storyboardLengthChoice.max} words`
+            : null,
         // ENG-609 — the end card is not a story slide, so the storyboard plans one section fewer.
-        storyboardIntent.slides
-          ? storyboardIntent.endCard && storyboardIntent.slides >= 2
-            ? `${storyboardIntent.slides} slides: ${storyboardIntent.slides - 1} story slide(s) + the brand end card (no facts on it)`
+        storyboardSlides
+          ? storyboardEndCard && storyboardSlides >= 2
+            ? `${storyboardSlides} slides: ${storyboardSlides - 1} story slide(s) + the brand end card (no facts on it)`
             : storyboardStyleCloser
-              ? `${storyboardIntent.slides} slides: ${storyboardIntent.slides - 1} story slide(s) + the style's call-to-action closer (a follow / save / share line, no facts on it)`
-              : `${storyboardIntent.slides} slides`
+              ? `${storyboardSlides} slides: ${storyboardSlides - 1} story slide(s) + the style's call-to-action closer (a follow / save / share line, no facts on it)`
+              : `${storyboardSlides} slides`
           : null,
         storyboardIntent.seconds ? `~${storyboardIntent.seconds}s` : null,
       ]
@@ -1137,6 +1284,8 @@ export interface ContentResult {
    * this exists so it stops being invisible, which is the whole ticket.
    */
   lengthOverride?: { requested: number; confirmedMin: number | null; confirmedMax: number | null }
+  /** ENG-992 — the operator's short / standard / in-depth choice, as the receipt recorded it. */
+  lengthChoice?: LengthChoice
   /**
    * §15 (U4 · R15) — what the compliance check decided, so the caller can tell the operator.
    *
@@ -1227,7 +1376,7 @@ export async function generateContentForRun(
         article_detail_json
       ),
       client_workspaces!runs_client_workspace_id_fkey (
-        content_language, content_languages
+        name, content_language, content_languages
       )
     `)
     .eq('id', runId)
@@ -1281,9 +1430,22 @@ export async function generateContentForRun(
   // its draft and the research that backs it, kept apart, and the draft's unsupported claims read
   // ONCE — against that research and the cited sources, never against the article, which contains
   // the draft itself. The slides are flagged with this list and the class is derived from it.
-  const ownCopyArticle = readOwnCopyArticle(news)
+  // ENG-980 PR 3 — the Brand Kit's approved claims ("What we can say about ourselves"), read from the
+  // server-owned kit: their words count as given to the invention check, and a slide that carries one
+  // word for word is labelled "Brand claim" for the team. Empty with no workspace or no list.
+  const brandClaimContext = run.client_workspace_id
+    ? await loadBrandClaimContext(client, run.client_workspace_id as string)
+    : { names: [], regulated: true, kitClaims: [] as string[] }
+  // ENG-980 fix-up — an always-checked brand (Aurum, Daman): labels saved before the switch exempt nothing.
+  const ownCopyArticle = withoutBrandExemptions(readOwnCopyArticle(news), Boolean(run.client_workspace_id) && brandClaimContext.regulated)
   // An own-copy row with no readable draft has nothing to check: no count, so its class needs review.
   const ownCopyClaims = ownCopyArticle?.draft ? ownCopyUnsupportedClaims(ownCopyArticle, provenanceSources) : undefined
+  const kitBrandClaims: BrandClaim[] = labelledKitClaims(brandClaimContext.kitClaims, { brandNames: brandClaimContext.names, regulated: brandClaimContext.regulated })
+    .map((text) => ({ text, kind: brandClaimKind(text, brandClaimContext.names), origin: 'brand_kit' as const }))
+  const deckBrandClaims: BrandClaim[] = [
+    ...(ownCopyArticle?.brandClaims ?? []),
+    ...kitBrandClaims.filter((claim) => !(ownCopyArticle?.brandClaims ?? []).some((own) => own.text === claim.text)),
+  ]
 
   const lensMarkdown = assembleLensText(lensVersion, NO_LENS_SENTINEL)
 
@@ -1336,6 +1498,16 @@ export async function generateContentForRun(
   const articleRequestContext = { intent, formatSpecName: format.spec_name }
   // ENG-848 — the shared `isArticleRun`, also read by the angles and storyboard writers.
   const isArticleTextFormat = isArticleRun(intent, format.spec_name, format.format)
+  // ENG-992 — the operator's short / standard / in-depth choice, resolved ONCE for every stage below
+  // that has an opinion about length: the length line, the token budget, the band the finished
+  // piece is counted against at the guideline check, and the receipt. A choice that reached the
+  // writer but not the check would be "repaired" back to the client's band. Null when the operator
+  // gave a word number (it wins) or made no choice.
+  const lengthChoice = appliedArticleLength(
+    intent?.articleLength,
+    operatorWordTarget(intent),
+    writerConstraints.articleLength,
+  )
   const isScalarArticleTextFormat = isTextFormat && isScalarArticleTextRequest(articleRequestContext)
 
   let contentData: any
@@ -1353,6 +1525,8 @@ export async function generateContentForRun(
   let carouselSourcesRetried = false
   /** ENG-892 — the carousel seam's clock, shared by its slop filter and the lesson check. */
   let carouselSeamDeadlineAt: number | undefined
+  /** ENG-990 — a note about its sources is still in the text body after the cut and the one rewrite. */
+  let readerNotesHeld = false
   /**
    * §15 (U4/U5) — the verdict the publish gate reads, and the record behind it.
    *
@@ -1623,13 +1797,25 @@ export async function generateContentForRun(
     // the name outlived the code path by long enough to be worth stating plainly.
     // The selected Instagram style is also a copy contract: generation receives its exact
     // position-specific slot capacities before rendering.
+    // ENG-893 — an own-copy run is built from ITS article's stored draft, whatever the intent carries
+    // (a later "make it shorter" reaches the same article through the conversation carry).
+    const operatorCopy = operatorCopyFor(news, intent)
+    // ENG-975 — "exact copy, do not change anything": the deck IS their copy, split word for word. No
+    // writer, no rewrite, no end card or closer of ours; every later stage reads `copyMeaning.exactCopy`.
+    const exactDeck = exactCopyDeckFor(news)
+    // ENG-974 — own copy that lays out its slides decides the count (plus the brand end card when
+    // one is asked for); the style set only the look. Unclamped: the contract names a count past 20.
+    const ownCopySlides = exactDeck ? exactDeck.slides.length : operatorCopy ? ownCopySlideCount(operatorCopy) : null
     // #369: a free-form carousel run can request an exact slide count; else the
     // preset's count (or 7). Clamp so a wild number can't blow up the render.
-    const requestedSlideCount = clampSlideCount(
-      intent?.slides ?? CAROUSEL_SLIDE_COUNTS[format.spec_name] ?? 7,
-    )
+    // ENG-997 — the brand's "End every carousel with a follow slide" switch, read from its own kit:
+    // every brandEndCardAsked below sees it, chat and scheduled runs alike.
+    const endCardSetting = brandEndCardSettingForDeck(await loadBrandEndCardSetting(client, run.client_workspace_id), news, intent, ownCopySlides)
+    const requestedSlideCount = ownCopySlides
+      ? ownCopySlides + (brandEndCardAsked(intent, endCardSetting) && !exactDeck ? 1 : 0)
+      : clampSlideCount(intent?.slides ?? CAROUSEL_SLIDE_COUNTS[format.spec_name] ?? 7)
     const carouselBrand = await loadBrandIdentity(run.client_workspace_id, client)
-    const styleContract = resolveCarouselStyleContract({
+    const styleContractInput = {
       selectedReferenceAssetIds:
         carouselBrand?.visualIdentity?.style_reference_asset_ids,
       selectedReferenceSlideCount:
@@ -1639,15 +1825,17 @@ export async function generateContentForRun(
       selectedReferenceKind:
         carouselBrand?.visualIdentity?.style_reference_kind,
       requestedSlideCount,
-      requestedSlideCountSource: intent?.slides
-        ? 'operator_request'
+      requestedSlideCountSource: ownCopySlides || intent?.slides
+        ? 'operator_request' as const
         : CAROUSEL_SLIDE_COUNTS[format.spec_name]
-          ? 'format_preset'
-          : 'system_default',
+          ? 'format_preset' as const
+          : 'system_default' as const,
       fidelityMode: intent?.carouselFidelityMode,
       mismatchAcknowledged: intent?.carouselStyleMismatchAcknowledged,
-    })
-    const slideCount = styleContract.slideCount
+      ownCopy: Boolean(operatorCopy),
+    }
+    let styleContract = resolveCarouselStyleContract(styleContractInput)
+    let slideCount = styleContract.slideCount
     /**
      * ENG-609 — the brand end card. `intent.endCard` comes through `readFormatIntent`, which only
      * keeps it on a carousel; a one-slide deck has no room for it and gets none. Position N's copy
@@ -1655,7 +1843,7 @@ export async function generateContentForRun(
      * is told the last slide carries no facts, and the persisted `copy_policy.archetype_role` is
      * what the renderer and the settlement gate read back.
      */
-    const endCard = intent?.endCard === true && slideCount >= 2
+    let endCard = brandEndCardAsked(intent, endCardSetting) && slideCount >= 2 && !exactDeck
     const brandStyleProfile = await resolveCarouselStyleProfile(carouselBrand, client)
     /**
      * ENG-515 (2a) — an attachment sets the selected references aside for COPY too.
@@ -1676,24 +1864,35 @@ export async function generateContentForRun(
     const styleProfile = pipelineAdHocReferences.length > 0
       ? referenceLedStyleProfile(brandStyleProfile)
       : brandStyleProfile
+    // ENG-918 — never more slides than the draft can fill: the style set or preset may only ask for
+    // fewer. The draft's count then stands as the operator's, so no reference adds slides back. A
+    // style that closes on its own call to action gets that slide on top (review round 1).
+    const draftSlideLimit = ownCopyDraftSlideLimit(news, intent, endCard)
+    if (draftSlideLimit !== null) {
+      const limit = draftSlideLimit + (!endCard && deckClosesOnCallToAction(styleProfile, { totalSlides: draftSlideLimit + 1, endCard: false }) ? 1 : 0)
+      if (slideCount > limit) {
+        const sized = resolveCarouselStyleContract({ ...styleContractInput, requestedSlideCount: limit, requestedSlideCountSource: 'operator_request' })
+        const notice = `The copy has words for ${draftSlideLimit} slide(s), so the deck has ${sized.slideCount}, not the ${slideCount} the style or format would give.`
+        styleContract = { ...sized, warning: (sized.warning ? `${notice} ${sized.warning}` : notice).slice(0, 1_000) }
+        slideCount = styleContract.slideCount
+        endCard = brandEndCardAsked(intent, endCardSetting) && slideCount >= 2 && !exactDeck
+      }
+    }
     // ENG-890 — what the copy must MEAN, whatever the style set's boxes allow (RC1), and what it
     // must answer: the operator's own words (RC2). One policy, read by the writer's contracts and by
     // the deck copy-fit below, so the words asked for and the words checked cannot disagree.
     const operatorBrief = readOperatorBrief(run.metadata)
-    // ENG-893 — an own-copy run is built from ITS article's stored draft, whatever the intent carries
-    // (a later "make it shorter" reaches the same article through the conversation carry).
-    const operatorCopy = operatorCopyFor(news, intent)
     const carouselPainted = (intent?.carouselRenderMethod ?? DEFAULT_CAROUSEL_RENDER_METHOD) === 'ai_reference'
     // PR #1254 review, round 2 findings 11 and 15 — how the deck ends, decided ONCE here and stored with
     // the policy: the contracts, the beats, the writer's rules and every copy check read this.
-    const closesOnCallToAction = deckClosesOnCallToAction(styleProfile, { totalSlides: slideCount, endCard })
+    let closesOnCallToAction = !exactDeck && deckClosesOnCallToAction(styleProfile, { totalSlides: slideCount, endCard })
     const carouselDeckTopicTexts = ownCopyArticle
       ? []
       : carouselTopicTexts(
         typeof generationContext.protectedTopic === 'string' ? generationContext.protectedTopic : null,
         news?.search_keyword,
       )
-    const copyMeaning: CarouselCopyMeaningPolicy = {
+    let copyMeaning: CarouselCopyMeaningPolicy = {
       totalSlides: slideCount,
       endCard,
       closesOnCallToAction,
@@ -1713,6 +1912,7 @@ export async function generateContentForRun(
       // provide ("UzDaily.uz provides no project values…") is a caveat slide. A name the story itself
       // carries (its topic, its title) is a party, not our source (PR #1266 review, finding 2).
       sourceNames: carouselSourceNames(provenanceSources, { storyTexts: [...carouselDeckTopicTexts, news?.title] }),
+      ...(exactDeck ? { exactCopy: true } : {}),
     }
     // ENG-890 (RC4) — each slide's job comes from the storyboard's own beats; only a news deck keeps
     // the fixed receipt/decode jobs. A deck built from the operator's copy, or asked for as a story,
@@ -1721,7 +1921,7 @@ export async function generateContentForRun(
     // not plan takes its generic job, and the brand end card never takes a beat.
     // PR #1254 review, findings 8 and 9 — nor does the style's own CTA closer (staging 7bd4c0d9 gave it
     // the Outlook beat and ended on a figure): the story's last beat goes to the slide before it.
-    const storyboardBeats = extractStoryBeats(storyboard, closesOnCallToAction ? slideCount - 1 : slideCount, { reservedLastSlide: closesOnCallToAction })
+    let storyboardBeats = extractStoryBeats(storyboard, closesOnCallToAction ? slideCount - 1 : slideCount, { reservedLastSlide: closesOnCallToAction })
     // ENG-890 follow-up — an origin / profile deck is a story deck too (`originArcRule`: the article's
     // background parts, else the ask's words; never over the operator's own copy).
     const originArc = originArcRule(intent, news, operatorCopy)
@@ -1838,7 +2038,7 @@ ${generationCopyContractPrompt}
 
 Rules:
 - EXACTLY ${slideCount} slide(s). Slide 1 is the hook. ${endCard
-  ? `Slide ${slideCount} is the BRAND END CARD: a one-line question echoing the caption's call to action as its headline, a short follow / download line as its body, and NO facts, numbers, names or claims from the story. Slide ${slideCount - 1} is therefore the LAST story slide and must complete the story on its own, ending on its takeaway — a sentence that says in words what it means for the reader, never a bare figure.`
+  ? `Slide ${slideCount} is the BRAND END CARD: its headline is exactly "Follow <this client's name, as its readers know it> for more" (the client's own short name, never the article's outlet), written in the deck's language, and its highlight_phrase, eyebrow, body and secondary_body are empty strings. NO facts, numbers, names or claims from the story. Slide ${slideCount - 1} is therefore the LAST story slide and must complete the story on its own, ending on its takeaway — a sentence that says in words what it means for the reader, never a bare figure.`
   : closesOnCallToAction
     // PR #1254 review, finding 9 — one story, one ending: the style's CTA closer carries none of it.
     ? `Slide ${slideCount} is the style's call-to-action closer: a short follow / save / share line, and NO facts, numbers, names or claims from the story. Slide ${slideCount - 1} is therefore the LAST story slide and must complete the story on its own, ending on its takeaway — a sentence that says in words what it means for the reader, never a bare figure.`
@@ -1849,12 +2049,13 @@ ${selectedStyleRule}
 - Every slide is written in the publisher's voice (VOICE FOR SLIDE COPY above). Bodies are plain and factual. No markdown, no emojis in headlines.
 - The deck tells ONE coherent story in order: each slide follows from the one before, names what it is about, and gives the reader enough context to understand it without the caption. Never a string of hook lines.
 ${storySlideWordsRule ? `${storySlideWordsRule}\n` : ''}- Never spend a slide or a sentence on what the sources do not say ("the report does not establish…", "the account provides no figures…", "<outlet> gives no dates…", "it remains unclear…", "not a forecast"), or on your own hedge about the numbers ("X is not quantified", "capacity is not actual output", "cannot establish", "read X alongside Y, not as Z"). Leave unknowns out: every slide states something the article says. The cover says what happened — never "…, but X is not known".
+- If the article covers less than the request asks (one trading partner instead of the total, one month, one company), tell the story the article DOES cover and name its real scope on the cover ("Saudi–UAE trade", never "UAE trade"). Say once, plainly, in the caption what the figures cover; never spend a slide on it. Never call the sources "supplied" or "provided".
 - Use quotation marks only for words someone in the article actually said.
 - eyebrow is OPTIONAL and usually empty. Write one only when a short signpost genuinely helps the reader place the slide in the story — an explainer's "Myth two", a long deck's "The evidence" — and never as a routine. A short news deck may have none. 1-${CAROUSEL_EYEBROW_MAX_WORDS} words, ${eyebrowLanguageRule}. NEVER a fact: no numbers or digits (write "Myth two", not "Myth 2"), no names, dates or claims. Always an empty string on slide 1${endCard ? ` and on the brand end card (slide ${slideCount})` : ''}. Never the same eyebrow on two slides.
 - Every highlight_phrase must occur verbatim inside its headline and identify the new story's key entity, outcome, statistic, or action. Never choose filler and never reuse highlighted words from the style reference.
 - Follow every position's required, optional, and forbidden slots and word limits exactly.${layeredHardCapsRule}${coverHeadlineRule ? `\n${coverHeadlineRule}` : ''}
 - Every body whose text mode is complete_prose must end as complete prose. Never truncate a claim or end on a dangling word such as "of", "to", "and", "with", or "for".
-- Match the creator lens voice. Ground every claim in the article.${operatorCopy ? ' The operator\'s own copy is the text of the deck: keep their lines as they wrote them (word for word where they asked for it exactly), even where the article does not mention a detail — a reviewer checks those. Add no claim of your own that the article does not support.' : ''}
+- Match the creator lens voice. Ground every claim in the article.${operatorCopy ? ' The operator\'s own copy is the text of the deck: keep their lines as they wrote them (word for word where they asked for it exactly), even where the article does not mention a detail — a reviewer checks those. Add no claim of your own that the article does not support. Never put the same sentence on two slides, and never pad a slide to reach its word range: a slide of their copy may be shorter than its range. Their last line ends the story: add no takeaway of your own after it.' : ''}
 
 ${NO_MODEL_SOURCES_BLOCK_RULE}
 `.trim()
@@ -1865,7 +2066,13 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
     // pipeline was thrown away and rerun (staging runs 2910a954, 0aebe570, 26 Sept).
     // ENG-848 (A3) — an unparseable reply is asked once more in-step. A truncated completion still
     // throws from `acceptFinalWriterCompletion` exactly as before; only the parse refusal retries.
-    const parsed = await withOneWriterRetry({
+    const parsed = exactDeck
+      // ENG-975 — their slides and caption as they wrote them, in the writer's shape; nothing is asked of a model.
+      ? {
+          slides: exactDeck.slides.map((slide) => ({ eyebrow: '', headline: slide.headline, highlight_phrase: '', body: slide.body })),
+          caption: exactCopyCaption(exactDeck, CAROUSEL_CAPTION_CAP),
+        }
+      : await withOneWriterRetry({
       step: 'carousel-copy',
       runId,
       attempt: async (retry) => {
@@ -1903,6 +2110,16 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
           }
         }
         if (retry === 'unverified_sources_block') carouselSourcesRetried = true
+        // ENG-974 — own copy split into a different number of slides than it lays out is asked once
+        // more, before the deck is re-shaped to the writer's count below. Copy that states no count is
+        // never pushed toward the style's.
+        if (retry === null && ownCopySlides !== null && !writerSlideCountFits(value.slides.length, slideCount, endCard)) {
+          return {
+            ok: false as const,
+            reason: 'slide_count' as const,
+            error: new Error(`Failed to generate carousel copy: expected ${slideCount} slides, received ${value.slides.length}`),
+          }
+        }
         return { ok: true as const, value }
       },
     })
@@ -1911,17 +2128,72 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
     // closer needs nothing from the article — so it is supplied here rather than thrown at. The
     // throw below is a killed step retried at the 300 s ceiling until the turn's budget is gone
     // (`format-intent.ts`, ENG-427): a credit and twenty minutes for a slide with no facts on it.
+    // ENG-995 — the client's own names (never the article's outlet) and the deck's language.
+    // ENG-997 — and the account Brand Setup names, when one is stored.
+    const endCardCopyOptions = {
+      brandNames: brandClaimContext.names,
+      english: isEnglishDeck({ language: recordedLanguage ?? undefined }),
+      handle: endCardSetting.handle,
+    }
     if (endCard && parsed.slides.length === slideCount - 1) {
-      parsed.slides.push({
-        headline: 'Want more stories like this?',
-        highlight_phrase: '',
-        body: 'Follow us for more news and stories.',
-      })
+      parsed.slides.push(brandEndCardCopy({}, endCardCopyOptions))
     }
     if (parsed.slides.length !== slideCount) {
-      throw new Error(
-        `Failed to generate carousel copy: expected ${slideCount} slides, received ${parsed.slides.length}`,
-      )
+      if (!operatorCopy || parsed.slides.length < 1) {
+        throw new Error(
+          `Failed to generate carousel copy: expected ${slideCount} slides, received ${parsed.slides.length}`,
+        )
+      }
+      // ENG-974 — never a throw over own copy: the deck takes the slides the writer made of it (up to
+      // the render band), and the contract says so for the reviewer. The shape is resolved exactly as
+      // above, at the writer's count; the end card stays only where the writer left room for one.
+      const expected = slideCount
+      const reshaped = resolveCarouselStyleContract({
+        ...styleContractInput,
+        requestedSlideCount: parsed.slides.length,
+        requestedSlideCountSource: 'operator_request',
+      })
+      slideCount = reshaped.slideCount
+      // ENG-995 review, round 1 — kept only where the writer's last slide IS its end card: an extra story
+      // slide of the operator's copy is never swapped for the follow line.
+      endCard = endCard && parsed.slides.length > expected && readsAsEndCard(parsed.slides[parsed.slides.length - 1] as Record<string, unknown>, endCardCopyOptions)
+      closesOnCallToAction = !exactDeck && deckClosesOnCallToAction(styleProfile, { totalSlides: slideCount, endCard })
+      copyMeaning = { ...copyMeaning, totalSlides: slideCount, endCard, closesOnCallToAction }
+      storyboardBeats = extractStoryBeats(storyboard, closesOnCallToAction ? slideCount - 1 : slideCount, { reservedLastSlide: closesOnCallToAction })
+      const notice = `The copy was planned as ${expected} slide(s); the writer made ${parsed.slides.length} of it, and ${slideCount} were kept. Check that no slide of the copy was merged or dropped.`
+      styleContract = {
+        ...reshaped,
+        // What was asked stays what was asked; only the count made changes.
+        requestedSlideCount: styleContract.requestedSlideCount,
+        requestedSlideCountSource: styleContract.requestedSlideCountSource,
+        warning: (reshaped.warning ? `${notice} ${reshaped.warning}` : notice).slice(0, 1_000),
+      }
+      console.warn(`[pipeline] carousel-copy run=${runId} own copy: expected ${expected} slides, writer returned ${parsed.slides.length}; deck re-shaped to ${slideCount}`)
+    }
+    // ENG-995 — the brand end card says one thing, "Follow <brand> for more", whatever the writer
+    // returned: a question plus a follow line was painted twice into a two-card Ending (prod dca6e9d0).
+    if (endCard) {
+      const last = parsed.slides[slideCount - 1] as Record<string, unknown>
+      parsed.slides[slideCount - 1] = { ...last, ...brandEndCardCopy(last, endCardCopyOptions) }
+    }
+
+    // ENG-975 (review round 1) — asked for exactly, but the copy lays out no slides it can be split into
+    // (over twenty, markers out of order): the writer splits it, and the reviewer is told so.
+    // Review round 2 — and their own "Sources:" lines, kept off the deck, are named.
+    const exactCopyNotice = ownCopyArticle?.exact && !exactDeck
+      ? EXACT_COPY_NOT_SPLIT
+      : exactDeck?.droppedSourcesLines.length
+        ? `Kept off the slides and the caption, as the piece's verified sources are cited for it: ${exactDeck.droppedSourcesLines.map((line) => `"${line}"`).join(', ')}.`
+        : null
+    // ENG-997 — the brand's follow slide is left off an exact-copy deck (their words only), and said so.
+    const exactEndCardNotice = exactDeck && brandEndCardAsked(intent, endCardSetting)
+      ? EXACT_COPY_NO_END_CARD
+      : null
+    if (exactCopyNotice || exactEndCardNotice) {
+      styleContract = {
+        ...styleContract,
+        warning: [exactCopyNotice, exactEndCardNotice, styleContract.warning].filter(Boolean).join(' ').slice(0, 1_000),
+      }
     }
 
     // ENG-126 U6 — filter each slide field and the caption BEFORE the truncation below, passing
@@ -1943,7 +2215,20 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
     // check below runs inside what is left, so the copy is saved before the request runs out.
     const carouselSeamBudget = createSeamBudget('carousel')
     carouselSeamDeadlineAt = carouselSeamBudget.deadlineAt
-    const carouselFiltered = await filterFieldsAtSeam(carouselFields, {
+    // ENG-975 — an exact-copy deck is never filtered: its words are the operator's (recorded, not skipped silently).
+    const carouselFiltered = exactDeck
+      ? {
+          values: carouselFields.map((field) => field.value),
+          metadata: withFilterRecordOnly(
+            run.metadata,
+            {
+              ...emptyRecord({ filteredAt: new Date().toISOString(), configName: resolveSlopFilterConfig(run.client_workspace_id ?? null).name, surface: 'written' }),
+              refusals: [{ guard: 'exact-copy', detail: 'the operator asked for their copy exactly as written' }],
+            },
+            'carousel',
+          ),
+        }
+      : await filterFieldsAtSeam(carouselFields, {
       seam: 'carousel',
       budget: carouselSeamBudget,
       surface: 'written',
@@ -2005,6 +2290,8 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
       ...(storyboardBeats.length > 0 ? { beats: storyboardBeats } : {}),
       newsDeck,
       ...(ownCopyClaims ? { operatorClaims: ownCopyClaims } : {}),
+      // ENG-918 — writer-made filler is cut from an own-copy draft's deck (never an exact one).
+      ownCopyFiller: Boolean(ownCopyArticle) && !exactDeck,
       runId,
     })
 
@@ -2052,11 +2339,21 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
           ...(prepared.unsupportedOperatorClaims?.length
             ? { operator_claim_unsupported: prepared.unsupportedOperatorClaims }
             : {}),
+          // ENG-980 — the brand's own claims this slide carries, labelled for the team (never printed).
+          ...(slideBrandClaims(deckBrandClaims, prepared.fitted).length
+            ? { brand_claims: slideBrandClaims(deckBrandClaims, prepared.fitted) }
+            : {}),
           // Review round 3, finding 2 — the fields marked once, here, as the operator's own words; the
           // layered render reads the mark instead of guessing again from rewritten text.
           ...(prepared.operatorFields?.length ? { operator_fields: prepared.operatorFields } : {}),
           // Review round 3, finding 7 — meaning reasons still standing: review notes, never a block.
           ...(prepared.meaningNotes?.length ? { meaning_notes: prepared.meaningNotes } : {}),
+          // ENG-988 — the cover was broader than its slides: narrowed (with the headline before), or
+          // kept with the `cover_overgeneralises` note.
+          ...(prepared.coverScope ? { cover_scope: prepared.coverScope } : {}),
+          // ENG-918 — a sentence repeated from another slide, or filler: cut before fitting, or kept
+          // and named (the operator's own repeat, an exact-copy deck).
+          ...(prepared.repeats?.length ? { repeats: prepared.repeats } : {}),
           headline: {
             presence: prepared.contract.headline.presence,
             text_mode: prepared.contract.headline.textMode,
@@ -2094,6 +2391,15 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
       copy_meaning: serializeCarouselCopyMeaning(copyMeaning),
       // ENG-893 — every claim the draft makes that no found source backs, and those no slide carries
       // (reworded or dropped): the reviewer is shown both, so the class and the flags always agree.
+      // ENG-980 — the brand's own claims in the operator's draft, and the sentences about the brand
+      // that stay checked: for the team (review screen, chat), never printed on the post. A DISPLAY
+      // copy — the claim gate reads them from the server-owned grounding row, never from here.
+      ...(ownCopyArticle?.brandClaims?.length ? { brand_claims: ownCopyArticle.brandClaims } : {}),
+      // ENG-980 PR 3 — a Brand Kit claim the slides carry word for word (display only, like the above).
+      ...(!ownCopyArticle?.brandClaims?.length && kitBrandClaims.some((claim) => slidesCarryClaim(slides, claim.text))
+        ? { brand_claims: kitBrandClaims.filter((claim) => slidesCarryClaim(slides, claim.text)) }
+        : {}),
+      ...(ownCopyArticle?.checkedBrandSentences?.length ? { brand_claims_checked: ownCopyArticle.checkedBrandSentences } : {}),
       ...(ownCopyClaims
         ? {
             own_copy_claims: {
@@ -2209,7 +2515,17 @@ ${wrapUserContent('web_source', verifiedSet.text, MAX_MULTI_SOURCE_BODY_LENGTH)}
       // (sonnet, press release, video script, caption, …) instead of matching a
       // fixed spec. The description comes from runs.metadata.format_intent.
       systemPrompt = GENERATE_FREEFORM_TEXT
-      maxTokens = getFreeformTextMaxTokens(intent.words)
+      // ENG-992 — an in-depth choice funds its band's TOP (1,800 words ≈ 8.5k tokens at the observed
+      // 3.16 tokens/word plus headroom), never less than the no-target default; a short choice keeps
+      // that default, because `max_tokens` is a ceiling and cutting it only risks a truncated run.
+      // The 240 s timeout below is the other limit: 1,800 words at the slowest recorded writer rate
+      // (~51 tokens/s, prod 30 days) is ~5.7k tokens ≈ 112 s.
+      maxTokens = intent.words
+        ? getFreeformTextMaxTokens(intent.words)
+        : Math.max(
+            getFreeformTextMaxTokens(),
+            getFreeformTextMaxTokens(choiceReplacesClientBand(lengthChoice) ? lengthChoice.max : undefined),
+          )
       // The ONE branch the ENG-571 writer bake-off measured, on 20 real client articles: 13.5s
       // typical against 36.0s, 30.1s at the tail against 101.6s, and the publish gate's verdict on
       // the drafts. Thinking off because `getFreeformTextMaxTokens` was sized for a model that does
@@ -2240,6 +2556,7 @@ ${wrapUserContent('web_source', verifiedSet.text, MAX_MULTI_SOURCE_BODY_LENGTH)}
         operatorWords: operatorWordTarget(intent),
         targetArticleWords: writerConstraints.targetArticleWords,
         articleLength: writerConstraints.articleLength,
+        lengthChoice,
       })
 
       // The run already paid for angle selection + an intent-aware storyboard
@@ -2426,6 +2743,7 @@ ${JSON.stringify(storyboard, null, 2)}
             operatorWords: operatorWordTarget(intent),
             targetArticleWords: writerConstraints.targetArticleWords,
             articleLength: writerConstraints.articleLength,
+            lengthChoice,
           })
         : ''
       writerLengthLineSent = formatSpecLengthLine
@@ -2567,6 +2885,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
       // text branches now disagree on purpose (the format-spec one sends none), and a receipt that
       // re-derived the expectation recorded every such run as a failure.
       lengthLineSent: writerLengthLineSent,
+      lengthChoice,
     })
     constraintReceiptForInsert = constraintReceipt
     if (!constraintReceipt.ok || constraintReceipt.overridden.length > 0) {
@@ -3183,6 +3502,24 @@ Transform this storyboard into publish-ready content that matches the creator's 
       }
     }
 
+    // ENG-990 — the writer's notes about its sources ("No decision was reported in the supplied
+    // coverage") never reach the reader: cut, else one rewrite, else held. HERE, before §15, because
+    // the §15 verdict hashes the shipping body; after every other mutator, before the Sources append.
+    // The record rides on `quality_checks.reader_note_check`. Never throws.
+    // Bracketed asides are read on an article only: a script's "[Note: B-roll…]" is a production cue.
+    const readerNoteOptions = { ...readerNoteInputs(run.metadata, news, intent, provenanceSources), asides: isArticleTextFormat }
+    if (isTextFormat) {
+      const readerNotes = await enforceReaderNotesOnText(parsed, readerNoteOptions)
+        .catch((err: unknown) => {
+          console.error('[reader-notes] check did not complete', { runId, error: err instanceof Error ? err.message : err })
+          return null
+        })
+      if (readerNotes) {
+        parsed = readerNotes.content as typeof parsed
+        readerNotesHeld = readerNotes.record.status === 'held'
+      }
+    }
+
     // ─────────────────────────────────────────────────────────────────────────────────────────
     // §15 COMPLIANCE — the judge, one repair, and a re-judge (U4 · R6, R7, R9, R10, R11).
     //
@@ -3265,7 +3602,10 @@ Transform this storyboard into publish-ready content that matches the creator's 
           const pass = await runGuidelineCheckPass({
             body: judgedBody,
             rules: strictRules,
-            articleBand: writerConstraints.articleLength ?? null,
+            // ENG-992 — a short / in-depth choice is the band this piece is counted against.
+            articleBand: choiceReplacesClientBand(lengthChoice)
+              ? { min: lengthChoice.min, max: lengthChoice.max }
+              : writerConstraints.articleLength ?? null,
             protectedTopic,
             maxTokens,
             deps: {
@@ -3389,6 +3729,16 @@ Transform this storyboard into publish-ready content that matches the creator's 
       }
     }
 
+    // ENG-990 — the §15 repair rewrote the body after the note check: a note it brought back holds the
+    // piece (no cut — the §15 verdict already hashed this body).
+    if (isTextFormat && guidelineRepairReplacedBody) {
+      const recheck = recheckReaderNotesOnText(parsed, readerNoteOptions)
+      if (recheck) {
+        parsed = recheck.content as typeof parsed
+        readerNotesHeld = true
+      }
+    }
+
     // ─── ENG-371 — THE WRITING-RULE COUNT, ON THE BODY THAT ACTUALLY SHIPS (KTD2, KTD3) ───
     //
     // HERE, and not at the writer's return, because five things can still rewrite the body after
@@ -3485,6 +3835,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
       is_current: true,
       status: 'final',
       ...(isTextFormat ? { hero_image: { status: 'generating' as const } } : {}),
+      ...(readerNotesHeld ? { review_status: 'pending_review' } : {}),
     }
   }
 
@@ -3493,6 +3844,58 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // record is written after the insert (`persistLessonCheck`) and never blocks it. Its model calls run
   // inside the carousel seam's clock (and never more than 30 s): with too little left they are
   // skipped, the record says `unchecked`, and the copy is still saved.
+  // ENG-987 — every figure on a slide or in the caption must be in the stored sources or the
+  // operator's own words: one targeted rewrite, else the piece is held (`carousel_copy.number_check`,
+  // `pending_review`). Before the lesson check, whose rewrite may never add a figure back.
+  if (insertPayload.carousel_copy && run.client_workspace_id) {
+    const operatorWords = readOperatorBrief(run.metadata)
+    const numbers = await enforceSourceNumbers({
+      carouselCopy: insertPayload.carousel_copy as Record<string, unknown>,
+      pool: {
+        sources: provenanceSources,
+        operatorTexts: operatorNumberTexts({
+          brief: operatorWords.brief,
+          context: operatorWords.context,
+          operatorCopy: operatorCopyFor(news, intent),
+          supportingResearch: ownCopyArticle?.supportingResearch,
+        }).concat(kitBrandClaims.map((claim) => claim.text)),
+        // ENG-980 — a marketing claim word nobody gave ("award-winning") is invented like a figure:
+        // anywhere in the operator's own copy, else where the brand speaks.
+        brandNames: brandNamesFor((run as { client_workspaces?: { name?: string | null } | null }).client_workspaces?.name),
+        ownCopy: Boolean(ownCopyArticle),
+      },
+      ...(carouselSeamDeadlineAt === undefined ? {} : { deadlineAt: carouselSeamDeadlineAt }),
+    })
+    if (numbers) {
+      insertPayload.carousel_copy = numbers.carouselCopy
+      nonCanonicalGeneratedPayload = numbers.carouselCopy
+      if (contentData?.carousel_copy) contentData = { ...contentData, carousel_copy: numbers.carouselCopy }
+      if (numbers.record.status === 'held') insertPayload.review_status = 'pending_review'
+    }
+  }
+
+  // ENG-990 — the caption (a carousel's or a Graphic's) carries no note about its sources. The slides
+  // have their own filter (`isCaveatCopy`, copy-fit). An exact-copy deck is the operator's words:
+  // flagged, never cut or held.
+  if (insertPayload.carousel_copy) {
+    const carouselCopy = insertPayload.carousel_copy as Record<string, unknown>
+    const readerNotes = await enforceReaderNotesOnCaption(carouselCopy, {
+      ...readerNoteInputs(run.metadata, news, intent, provenanceSources),
+      operatorCopyOnly: isExactCopyDeck(carouselCopy),
+      // Its one rewrite leaves the lesson check after it the time its judge and rewrite need.
+      ...(carouselSeamDeadlineAt === undefined ? {} : { deadlineAt: carouselSeamDeadlineAt - READER_NOTES_LESSON_RESERVE_MS }),
+    }).catch((err: unknown) => {
+      console.error('[reader-notes] caption check did not complete', { runId, error: err instanceof Error ? err.message : err })
+      return null
+    })
+    if (readerNotes) {
+      insertPayload.carousel_copy = readerNotes.carouselCopy
+      nonCanonicalGeneratedPayload = readerNotes.carouselCopy
+      if (contentData?.carousel_copy) contentData = { ...contentData, carousel_copy: readerNotes.carouselCopy }
+      if (readerNotes.record.status === 'held') insertPayload.review_status = 'pending_review'
+    }
+  }
+
   let lessonCheckRecord: LessonCheckRecord | null = null
   if (insertPayload.carousel_copy && run.client_workspace_id) {
     const enforced = await enforceLessonsOnCarouselCopy({
@@ -3507,6 +3910,8 @@ Transform this storyboard into publish-ready content that matches the creator's 
       nonCanonicalGeneratedPayload = enforced.carouselCopy
       if (contentData?.carousel_copy) contentData = { ...contentData, carousel_copy: enforced.carouselCopy }
       lessonCheckRecord = enforced.record
+      // ENG-989 — still broken after the rewrites: held for a person, never left a draft.
+      if (lessonCheckHold(enforced.record).broken) insertPayload.review_status = 'pending_review'
     }
   }
 
@@ -3971,6 +4376,10 @@ Transform this storyboard into publish-ready content that matches the creator's 
     // "you asked for 0 words" in front of an operator on the day they did.
     ...(constraintReceiptForInsert?.lengthOverride
       ? { lengthOverride: constraintReceiptForInsert.lengthOverride }
+      : {}),
+    // ENG-992 — off the receipt too, for the same reason.
+    ...(constraintReceiptForInsert?.lengthChoice
+      ? { lengthChoice: constraintReceiptForInsert.lengthChoice }
       : {}),
     ...(guidelineVerdict !== undefined
       ? {

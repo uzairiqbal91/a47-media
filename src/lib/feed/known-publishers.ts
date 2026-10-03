@@ -76,9 +76,34 @@ export interface KnownPublisher {
   feeds: KnownFeed[]
   /** The plain sentence a client reads when this publisher cannot be read. */
   unavailable?: string
+  /**
+   * ENG-999 — its ARTICLE pages cannot be read by our source reader, even when its feed can.
+   *
+   * A feed and an article are different doors. The FT's RSS answers our ingest every half hour,
+   * so its headlines reach the morning pack; its articles answer the reader with HTTP 403 and the
+   * subscribe page. A scheduled piece pins EXACTLY the planned source URLs, and a pinned read that
+   * fails is terminal (`pinned_read_failed`), so a morning that picked an FT story planned a piece
+   * that could only die at 11:00 (andre-trungphan, 2026-10-01). The morning pack leaves these
+   * stories out instead; the same story from a publication we CAN read stays pickable.
+   *
+   * `paywall`: the article is behind a subscription. `blocked`: the site refuses automated
+   * readers. Both are verified the same way, and BOTH readers must fail: the direct reader, and
+   * the ENG-998 second reader (Apify) a 401/403/429 falls through to. A publisher the second
+   * reader opens (Bloomberg, NDTV, Dawn, Malay Mail, ESPNcricinfo, SCMP on 2026-10-02) is NOT
+   * listed — its pieces are made through that reader. A second reader that comes back with a
+   * subscribe page, scrambled text or a cookie wall counts as a failure: the writer cannot write
+   * from it.
+   *
+   * The chat's pasted-link reader refuses a listed publisher's article without paying for the
+   * second read (ENG-998 fix-up), so `readOperatorUrl` cannot re-probe one. Re-probe before removing
+   * it: `readPageThroughProxy(<a current article>)`, then `pageFromProxiedHtml` + `barrierPageKind`.
+   */
+  articlesUnreadable?: { why: 'paywall' | 'blocked'; checked: string }
 }
 
 const ON = '2026-09-14'
+/** ENG-999 — the day the article-page probe in {@link KnownPublisher.articlesUnreadable} ran. */
+const ARTICLES_CHECKED = '2026-10-02'
 
 export const KNOWN_PUBLISHERS: readonly KnownPublisher[] = [
   // ── Finance and fintech ──────────────────────────────────────────────────────────────────────
@@ -86,6 +111,8 @@ export const KNOWN_PUBLISHERS: readonly KnownPublisher[] = [
     hosts: ['wsj.com', 'feeds.a.dj.com'],
     name: 'The Wall Street Journal',
     homepage: 'https://www.wsj.com',
+    // HTTP 401 to both readers.
+    articlesUnreadable: { why: 'paywall', checked: ARTICLES_CHECKED },
     feeds: [],
     unavailable:
       "The Wall Street Journal's public feeds stopped updating in January 2025 (Dow Jones froze them), "
@@ -95,6 +122,8 @@ export const KNOWN_PUBLISHERS: readonly KnownPublisher[] = [
     hosts: ['marketwatch.com', 'feeds.content.dowjones.io'],
     name: 'MarketWatch',
     homepage: 'https://www.marketwatch.com',
+    // HTTP 401 to both readers.
+    articlesUnreadable: { why: 'paywall', checked: ARTICLES_CHECKED },
     feeds: [
       { url: 'https://feeds.content.dowjones.io/public/rss/mw_topstories', section: 'Top stories', topics: ['markets', 'business', 'us'], regions: ['US', 'global'], verified: { on: ON, items: 10, newestAgeDays: 0 } },
     ],
@@ -111,6 +140,8 @@ export const KNOWN_PUBLISHERS: readonly KnownPublisher[] = [
     hosts: ['ft.com'],
     name: 'Financial Times',
     homepage: 'https://www.ft.com',
+    // HTTP 403; the second reader gets only the subscribe page.
+    articlesUnreadable: { why: 'paywall', checked: ARTICLES_CHECKED },
     feeds: [
       { url: 'https://www.ft.com/rss/home/international', section: null, topics: ['business', 'markets', 'economics', 'world', 'uk'], regions: ['UK', 'global'], verified: { on: ON, items: 11, newestAgeDays: 0 } },
       { url: 'https://www.ft.com/companies?format=rss', section: 'Companies', topics: ['business'], regions: ['UK', 'global'], verified: { on: ON, items: 25, newestAgeDays: 0 } },
@@ -132,6 +163,8 @@ export const KNOWN_PUBLISHERS: readonly KnownPublisher[] = [
     hosts: ['finextra.com'],
     name: 'Finextra',
     homepage: 'https://www.finextra.com',
+    // HTTP 403 to both readers.
+    articlesUnreadable: { why: 'blocked', checked: ARTICLES_CHECKED },
     feeds: [
       { url: 'https://www.finextra.com/rss/headlines.aspx', section: null, topics: ['fintech', 'banking'], regions: ['UK', 'global'], verified: { on: ON, items: 54, newestAgeDays: 0 } },
     ],
@@ -178,6 +211,8 @@ export const KNOWN_PUBLISHERS: readonly KnownPublisher[] = [
     hosts: ['sifted.eu'],
     name: 'Sifted',
     homepage: 'https://sifted.eu',
+    // HTTP 403; the second reader gets scrambled paywall text.
+    articlesUnreadable: { why: 'paywall', checked: ARTICLES_CHECKED },
     feeds: [
       { url: 'https://sifted.eu/feed', section: null, topics: ['startups', 'fintech', 'tech'], regions: ['UK', 'global'], verified: { on: ON, items: 24, newestAgeDays: 0 } },
     ],
@@ -203,6 +238,8 @@ export const KNOWN_PUBLISHERS: readonly KnownPublisher[] = [
     hosts: ['economist.com'],
     name: 'The Economist',
     homepage: 'https://www.economist.com',
+    // HTTP 403 to both readers.
+    articlesUnreadable: { why: 'paywall', checked: ARTICLES_CHECKED },
     feeds: [
       { url: 'https://www.economist.com/finance-and-economics/rss.xml', section: 'Finance & economics', topics: ['economics', 'markets', 'business'], regions: ['global', 'UK'], verified: { on: ON, items: 300, newestAgeDays: 2 } },
       { url: 'https://www.economist.com/the-world-this-week/rss.xml', section: 'The world this week', topics: ['world', 'politics'], regions: ['global', 'UK'], verified: { on: ON, items: 300, newestAgeDays: 4 } },
@@ -239,6 +276,8 @@ export const KNOWN_PUBLISHERS: readonly KnownPublisher[] = [
     hosts: ['arstechnica.com', 'feeds.arstechnica.com'],
     name: 'Ars Technica',
     homepage: 'https://arstechnica.com',
+    // HTTP 405, which the second reader is not tried for.
+    articlesUnreadable: { why: 'blocked', checked: ARTICLES_CHECKED },
     feeds: [
       { url: 'https://feeds.arstechnica.com/arstechnica/index', section: null, topics: ['tech'], regions: ['US', 'global'], verified: { on: ON, items: 20, newestAgeDays: 1 } },
     ],
@@ -284,6 +323,8 @@ export const KNOWN_PUBLISHERS: readonly KnownPublisher[] = [
     hosts: ['telegraph.co.uk'],
     name: 'The Telegraph',
     homepage: 'https://www.telegraph.co.uk',
+    // HTTP 402 (payment required).
+    articlesUnreadable: { why: 'paywall', checked: ARTICLES_CHECKED },
     feeds: [
       { url: 'https://www.telegraph.co.uk/rss.xml', section: null, topics: ['uk', 'world', 'politics'], regions: ['UK'], verified: { on: ON, items: 120, newestAgeDays: 0 } },
     ],
@@ -300,6 +341,8 @@ export const KNOWN_PUBLISHERS: readonly KnownPublisher[] = [
     hosts: ['news.sky.com', 'sky.com', 'feeds.skynews.com'],
     name: 'Sky News',
     homepage: 'https://news.sky.com',
+    // HTTP 403; the second reader gets only a cookie wall.
+    articlesUnreadable: { why: 'blocked', checked: ARTICLES_CHECKED },
     feeds: [
       { url: 'https://feeds.skynews.com/feeds/rss/world.xml', section: 'World', topics: ['world'], regions: ['UK', 'global'], verified: { on: ON, items: 10, newestAgeDays: 0 } },
       { url: 'https://feeds.skynews.com/feeds/rss/business.xml', section: 'Business', topics: ['business'], regions: ['UK'], verified: { on: ON, items: 10, newestAgeDays: 0 } },
@@ -333,6 +376,8 @@ export const KNOWN_PUBLISHERS: readonly KnownPublisher[] = [
     hosts: ['nytimes.com', 'rss.nytimes.com'],
     name: 'The New York Times',
     homepage: 'https://www.nytimes.com',
+    // HTTP 403 to both readers.
+    articlesUnreadable: { why: 'paywall', checked: ARTICLES_CHECKED },
     feeds: [
       { url: 'https://rss.nytimes.com/services/xml/rss/nyt/World.xml', section: 'World', topics: ['world'], regions: ['US', 'global'], verified: { on: ON, items: 55, newestAgeDays: 0 } },
       { url: 'https://rss.nytimes.com/services/xml/rss/nyt/Business.xml', section: 'Business', topics: ['business', 'economics'], regions: ['US', 'global'], verified: { on: ON, items: 49, newestAgeDays: 0 } },
@@ -359,6 +404,8 @@ export const KNOWN_PUBLISHERS: readonly KnownPublisher[] = [
     hosts: ['politico.com', 'rss.politico.com'],
     name: 'Politico',
     homepage: 'https://www.politico.com',
+    // HTTP 403 to both readers.
+    articlesUnreadable: { why: 'blocked', checked: ARTICLES_CHECKED },
     feeds: [
       { url: 'https://rss.politico.com/politics-news.xml', section: 'Politics', topics: ['politics', 'us'], regions: ['US'], verified: { on: ON, items: 30, newestAgeDays: 1 } },
     ],
@@ -437,6 +484,20 @@ export const KNOWN_PUBLISHERS: readonly KnownPublisher[] = [
     homepage: 'https://economictimes.indiatimes.com',
     feeds: [
       { url: 'https://economictimes.indiatimes.com/rssfeedstopstories.cms', section: 'Top stories', topics: ['business', 'markets', 'india'], regions: ['IN'], verified: { on: ON, items: 51, newestAgeDays: 0 } },
+    ],
+  },
+  {
+    // ENG-998 — ndtv.com answers 403 to every server (its homepage and `/rss` alike, any User-Agent),
+    // so a pasted NDTV address was refused three times on 2026-10-01. Its live feeds are published on
+    // FeedBurner, which the ingest reads fine. `feeds.feedburner.com` is NOT listed as a host: it
+    // serves many publishers, and claiming it would make every FeedBurner link "NDTV".
+    hosts: ['ndtv.com'],
+    name: 'NDTV',
+    homepage: 'https://www.ndtv.com',
+    feeds: [
+      { url: 'https://feeds.feedburner.com/ndtvnews-top-stories', section: null, topics: ['india', 'world', 'politics'], regions: ['IN'], verified: { on: '2026-10-02', items: 20, newestAgeDays: 0 } },
+      { url: 'https://feeds.feedburner.com/ndtvnews-world-news', section: 'World', topics: ['world'], regions: ['IN', 'global'], verified: { on: '2026-10-02', items: 20, newestAgeDays: 0 } },
+      { url: 'https://feeds.feedburner.com/ndtvprofit-latest', section: 'Profit', topics: ['business', 'markets', 'india'], regions: ['IN'], verified: { on: '2026-10-02', items: 20, newestAgeDays: 0 } },
     ],
   },
   {
@@ -608,6 +669,17 @@ export function knownPublisherForUrl(url: string): KnownPublisher | null {
     if (hit) return hit
   }
   return null
+}
+
+/**
+ * ENG-999 — the publisher of an ARTICLE address our reader cannot open, or null.
+ *
+ * Keyed on the article's own host, never on the feed it arrived through: an aggregator feed that
+ * links an FT story is an FT story to the reader.
+ */
+export function unreadableArticlePublisher(url: string): KnownPublisher | null {
+  const publisher = knownPublisherForUrl(url)
+  return publisher?.articlesUnreadable ? publisher : null
 }
 
 /** The feed a pasted homepage resolves to — the publisher's first, by the one-feed rule. */

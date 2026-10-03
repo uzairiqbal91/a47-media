@@ -53,6 +53,9 @@ export const INTENTIONAL_CHECKPOINT_STRIP_KEYS: ReadonlySet<string> = new Set([
   // fields stripped … possible provider leak" on exactly the runs the feature exists to surface —
   // defeating the mechanism that keeps that warning meaningful.
   'lengthOverride',
+  // ENG-992 — the length choice, `lengthOverride`'s sibling for the same reason: carried on the
+  // content operation's output, re-read by `finalize` from the stored receipt.
+  'lengthChoice',
   // ENG-549 review round 4 — `lengthOverride`'s sibling, and it was stripped for the same reason on
   // MORE runs: `pipeline.ts` emits it whenever a §15 verdict exists. Declaring one and not the other
   // left the warning firing on every enforced article, which is how a leak warning stops meaning
@@ -225,6 +228,15 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
       contentOutputId: checkpointId,
       sourceVariantId: checkpointId,
       status: z.enum(['recorded', 'rendered', 'failed']),
+      resultVariantId: checkpointId.optional(),
+    }).strict(),
+  },
+  change_carousel_slides: {
+    change: z.object({
+      contentOutputId: checkpointId,
+      sourceVariantId: checkpointId,
+      action: z.string().max(20),
+      status: z.string().max(20),
       resultVariantId: checkpointId.optional(),
     }).strict(),
   },

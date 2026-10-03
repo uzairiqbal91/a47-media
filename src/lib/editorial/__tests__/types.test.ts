@@ -31,6 +31,8 @@ import {
   planItemDraftSchema,
   planSourceSchema,
   routinePatchSchema,
+  resolveDeadlineSilenceAction,
+  DEADLINE_SILENCE_ACTIONS,
   routineStatusSchema,
   timeOfDaySchema,
   weeklyReviewReportSchema,
@@ -38,6 +40,10 @@ import {
 
 const MIGRATION = fs.readFileSync(
   path.resolve(__dirname, '../../../../supabase/migrations/20260905_01_editorial_routines.sql'),
+  'utf8',
+)
+const SILENCE_ACTION_MIGRATION = fs.readFileSync(
+  path.resolve(__dirname, '../../../../supabase/migrations/20261002_02_editorial_routines_deadline_silence_action.sql'),
   'utf8',
 )
 const TWENTY_PIECES_MIGRATION = fs.readFileSync(
@@ -299,6 +305,14 @@ describe('the enums match the migration this repo will apply', () => {
     expect([...ROUTINE_DEFAULTS.slot_times]).toEqual(['13:00', '17:00', '21:00'])
     expect(ROUTINE_DEFAULTS.max_pieces).toBe(3)
     expect(ROUTINE_DEFAULTS.silence_cap).toBe(3)
+    // ENG-1007 — the column default and the code default are the same answer: post it.
+    expect(ROUTINE_DEFAULTS.deadline_silence_action).toBe('publish')
+    expect(SILENCE_ACTION_MIGRATION).toMatch(/deadline_silence_action text not null default 'publish'/)
+    expect(SILENCE_ACTION_MIGRATION).toMatch(/check \(deadline_silence_action in \('publish', 'hold'\)\)/)
+    expect([...DEADLINE_SILENCE_ACTIONS]).toEqual(['publish', 'hold'])
+    expect(resolveDeadlineSilenceAction('hold')).toBe('hold')
+    expect(resolveDeadlineSilenceAction(undefined)).toBe('publish')
+    expect(routinePatchSchema.safeParse({ deadline_silence_action: 'never' }).success).toBe(false)
     expect(ROUTINE_DEFAULTS.weekend_max_pieces).toBe(2)
     expect(ROUTINE_DEFAULTS.publish_enabled).toBe(true)
     expect([...ROUTINE_DEFAULTS.platforms]).toEqual(['instagram'])

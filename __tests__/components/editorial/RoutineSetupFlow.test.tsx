@@ -77,6 +77,7 @@ function context(overrides: Record<string, unknown> = {}) {
     instagramConnected: true,
     instagramUsername: '@client',
     suggestedTimezone: 'Asia/Dubai',
+    watchedAccountChecks: [],
     ...overrides,
   }
 }
@@ -336,7 +337,7 @@ describe('a handle is checked before it joins the list (ENG-597)', () => {
     await checkAndAdd('@variety')
 
     expect(screen.getByText('@variety')).toBeInTheDocument()
-    expect(screen.getByText('Checked')).toBeInTheDocument()
+    expect(screen.getByText(/^Checked /)).toBeInTheDocument()
     // The box is cleared so the next handle can be typed straight in.
     expect(screen.getByLabelText('Handle to check')).toHaveValue('')
   })
@@ -999,8 +1000,35 @@ describe('the check badge means a check happened (ENG-597)', () => {
     })
 
     expect(screen.getByText('@variety')).toBeInTheDocument()
-    expect(screen.queryByText('Checked')).not.toBeInTheDocument()
+    expect(screen.queryByText(/^Checked/)).not.toBeInTheDocument()
     expect(screen.getByText('Not checked')).toBeInTheDocument()
+  })
+
+  it('a SAVED account opens with its stored check result, however old (ENG-1008)', async () => {
+    // Found on Andre's 1 Oct demo: every saved account showed "Not checked" though each had a
+    // stored readable check — the badge lived only in the sitting it was earned in.
+    const at = '2026-09-23T05:06:29.445+00:00'
+    const day = new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+    const account = (handle: string) => ({
+      handle, platform: 'instagram', read_for_ideas: true, clips_allowed: false, added_by: USER, added_at: at,
+    })
+    mockFetch(context({
+      routine: { ...savedRoutine, cleared_footage_accounts: [account('@lovindubai'), account('@timeoutdubai'), account('@gulfmoments')] },
+      watchedAccountChecks: [
+        { platform: 'instagram', handle: '@lovindubai', status: 'readable', checkedAt: at },
+        { platform: 'instagram', handle: '@timeoutdubai', status: 'private', checkedAt: at },
+      ],
+    }))
+    render(<RoutineSetupFlow workspaceId={WS} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
+    await screen.findByRole('heading', { name: 'Accounts we watch' })
+
+    expect(screen.getByText(`Checked ${day}`)).toBeInTheDocument()
+    expect(screen.getByText(`Private when checked · ${day}`)).toBeInTheDocument()
+    // Exactly one account has no stored check.
+    expect(screen.getAllByText('Not checked')).toHaveLength(1)
   })
 })
 

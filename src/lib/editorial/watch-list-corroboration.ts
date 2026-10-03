@@ -53,7 +53,7 @@ import {
   PRESS_RELEASE_HOSTS,
   PRESS_RELEASE_PATH_HINTS,
 } from '@/lib/ai/research-ranking-config'
-import { knownPublisherForUrl } from '@/lib/feed/known-publishers'
+import { knownPublisherForUrl, unreadableArticlePublisher } from '@/lib/feed/known-publishers'
 import { knownPublisherTier } from '@/lib/feed/recommend-feeds'
 import { hostMatchesSuffixes, isSocialHost } from '@/lib/net/social-hosts'
 import type { WorkspaceFeedSource } from '@/lib/feed/workspace-feeds'
@@ -260,7 +260,12 @@ export async function corroborateWatchList(input: CorroborateInput): Promise<Cor
       scoreFloor: SCORE_FLOOR,
     })
     if (found.status === 'unavailable') return { story, outcome: 'failed' as const, source: null }
-    const source = found.sources ? sameStoryResult(story, found.sources) : null
+    // ENG-999 — a readable report further down the list beats a paywalled one at the top: only a
+    // readable one can become a pick. The paywalled one still counts as "reported by".
+    const source = found.sources
+      ? sameStoryResult(story, found.sources.filter((s) => !unreadableArticlePublisher(s.url)))
+        ?? sameStoryResult(story, found.sources)
+      : null
     return source
       ? { story, outcome: 'found' as const, source }
       : { story, outcome: 'nothing_found' as const, source: null }
@@ -279,9 +284,13 @@ export async function corroborateWatchList(input: CorroborateInput): Promise<Cor
     const publishedAt = source.published_date ?? null
     const feed = feedForUrl(source.url, input.feeds)
     const known = feed ? null : knownPublisherForUrl(source.url)
-    if (!feed && !known) {
+    // ENG-999 — a paper whose articles we cannot open (FT, NYT…) confirms the story was REPORTED,
+    // and is said on the card as such, but never becomes a pick: a scheduled piece researches
+    // exactly its source URL and could only die on it. Checked for the client's own feeds too.
+    const unopenable = unreadableArticlePublisher(source.url)
+    if ((!feed && !known) || unopenable) {
       result.reportedBy.set(story, {
-        publisher: source.source_name ?? hostOf(source.url) ?? 'the press',
+        publisher: unopenable?.name ?? source.source_name ?? hostOf(source.url) ?? 'the press',
         url: source.url,
         publishedAt,
       })

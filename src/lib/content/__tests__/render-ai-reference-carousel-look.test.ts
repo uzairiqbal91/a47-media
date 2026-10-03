@@ -99,9 +99,11 @@ vi.mock('@/lib/content/graphic-word-check', async (original) => ({
 
 import { GraphicModerationError } from '@/lib/ai/generate-graphic-image'
 import { carouselAiSlidePlan, CAROUSEL_AI_PAINT_CONCURRENCY, carouselAiProviderWindowMs } from '@/lib/content/carousel-ai-models'
+import { PROPS_CARRY_NO_TEXT_RULE } from '@/lib/content/carousel-ai-reference-prompt'
 import { CAROUSEL_PAINT_HEDGE_USAGE_TAG } from '@/lib/content/carousel-paint-hedge'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
-import { CAROUSEL_COPY_REPAINT_USAGE_TAG, renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
+import { CAROUSEL_COPY_REPAINT_USAGE_TAG, CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG, ILLUSTRATED_REPAINT_RESERVE_MS, renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
+import { PHOTOREAL_REPAINT_CLOSING_NOTE, PHOTOREAL_REPAINT_RULE } from '@/lib/content/carousel-photo-window'
 
 /** A slide-sized PNG, so the OCR boxes below are delivered-slide coordinates with no crop. */
 const SLIDE_PNG = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: '#223344' } }).png().toBuffer()
@@ -642,6 +644,47 @@ describe('ENG-889 — the vision judge reads the painted words; a mismatch buys 
     expect(stuck.slides[0].reason_codes).toEqual(expect.arrayContaining(['painted_text_mismatch', 'painted_unexpected_text']))
   })
 
+  it('ENG-996 — a number OCR read that the copy does not have fails the paint even when the judge passed it, and the repaint is told props carry no text', async () => {
+    deck(1)
+    // The cover's copy has no numbers; the painter drew a phone reading "$1,250.00" (staging cee2812e).
+    mocks.recognize
+      .mockResolvedValueOnce(reads(`APPROVED $1,250.00 ${HEADLINE}`))
+      .mockResolvedValueOnce(reads(HEADLINE))
+    const { slides } = await render()
+    expect(mocks.generate).toHaveBeenCalledTimes(2)
+    // Told on the first paint, and again on the repaint.
+    expect(promptOf(mocks.generate.mock.calls[0])).toContain(PROPS_CARRY_NO_TEXT_RULE)
+    expect(promptOf(mocks.generate.mock.calls[1])).toContain(`stray lettering; leave a label with nothing to say out entirely. ${PROPS_CARRY_NO_TEXT_RULE}`)
+    expect(slides[0]).toMatchObject({
+      word_check: { attempts: [{ verdict: 'mismatch', unexpected_text: ['$1,250.00'] }, { verdict: 'match' }], repaint: { kept: 'repaint' } },
+    })
+
+    // Still there after the one repaint: the slide is flagged, which holds an unattended publish.
+    mocks.generate.mockClear()
+    mocks.recognize.mockReset()
+    mocks.recognize.mockResolvedValue(reads(`$1,250.00 ${HEADLINE}`))
+    const stuck = await render()
+    expect(mocks.generate).toHaveBeenCalledTimes(2)
+    expect(stuck.slides[0].reason_codes).toEqual(expect.arrayContaining(['painted_text_mismatch', 'painted_unexpected_text']))
+    expect(stuck.completed.qaSnapshot.reasonCodes).toContain('painted_text_mismatch')
+  })
+
+  it('ENG-994 — what the judge calls unexpected but is the slide\'s own copy (a number written another way) is a pass, no repaint', async () => {
+    deck(1, { overrides: { 0: { headline: 'A necklace bill adds up fast', body: 'Dh5,785 for gold + Dh1,157 making charge.' } } })
+    mocks.words.mockResolvedValue(mismatch({ unexpectedText: ['Dh5,785.00', 'Gold', 'Making charges'] }))
+    const { slides } = await render()
+    expect(mocks.generate).toHaveBeenCalledTimes(1)
+    expect(slides[0].reason_codes).not.toContain('painted_text_mismatch')
+    expect(slides[0]).toMatchObject({ word_check: { attempts: [{ verdict: 'match', note: 'only_copy_text' }] } })
+
+    // A word or number the copy never says is still stray text.
+    mocks.generate.mockClear()
+    mocks.words.mockReset()
+    mocks.words.mockResolvedValue(mismatch({ unexpectedText: ['Dh5,785.00', 'VAT (5%)', 'Total'] }))
+    const stray = await render()
+    expect(stray.slides[0]).toMatchObject({ word_check: { attempts: [{ verdict: 'mismatch', unexpected_text: ['VAT (5%)', 'Total'] }, { verdict: 'mismatch' }] } })
+  })
+
   it('the workspace logo wordmark, read once from the logo file, is the brand text too', async () => {
     deck(2, { brandMarkUrl: 'https://storage.example/logo.png' })
     const logo = await sharp({ create: { width: 300, height: 300, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).png().toBuffer()
@@ -720,15 +763,20 @@ describe('ENG-889 — the picture checks on a painted slide', () => {
     expect(slides[0].reason_codes).toContain('style_text_only_slide')
   })
 
-  it('a paint that kept a picture is not flagged; a photograph of a person with no real photo behind it is, by name in the summary', async () => {
+  it('a paint that kept a picture is not flagged; a photograph of a person with no real photo behind it buys one illustrated repaint, then goes text-only, by name in the summary', async () => {
     deck(1)
     mocks.probeAt.mockResolvedValue(photo)
     mocks.probe.mockResolvedValue(photo)
     mocks.figure.mockResolvedValue({ status: 'figure', what: 'man in a suit holding a card', confidence: 0.9 })
     const { slides, completed } = await render()
     expect(slides[0].reason_codes).not.toContain('style_text_only_slide')
-    expect(slides[0].reason_codes).toContain('painted_person_without_source')
-    expect(completed.qaSnapshot.safeSummary).toContain('Slide 1 was painted as a photo of a person with no real photo behind it')
+    // ENG-985 — the repaint as an illustration still read as a photo of a person: text-only, held.
+    expect(mocks.generate).toHaveBeenCalledTimes(2)
+    expect(optionsOf(mocks.generate.mock.calls[1]).usageTag).toBe(CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG)
+    expect(slides[0]).toMatchObject({ model: 'html', picture_repaint: { first: ['painted_person_without_source'], outcome: 'text_only' } })
+    expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'painted_photoreal_text_only']))
+    expect(completed.qaSnapshot.reasonCodes).toEqual(expect.arrayContaining(['html_fallback', 'painted_photoreal_text_only']))
+    expect(completed.qaSnapshot.safeSummary).toContain('Slide 1 was painted to look like a real photograph with no real photo behind it')
   })
 
   it('a slide painted with a story picture WE generated is checked for a photo-like person too', async () => {
@@ -736,10 +784,10 @@ describe('ENG-889 — the picture checks on a painted slide', () => {
     mocks.probe.mockResolvedValue(photo)
     mocks.figure.mockResolvedValue({ status: 'figure', what: 'a man at a lectern', confidence: 0.9 })
     const { slides } = await render()
-    // Its own picture is the reference: no STYLE probe, and never text-only.
+    // Its own picture is the reference: no STYLE probe, not even for the illustrated repaint, and never text-only.
     expect(mocks.probeAt).not.toHaveBeenCalled()
-    expect(slides[0].reason_codes).toContain('painted_person_without_source')
     expect(slides[0].reason_codes).not.toContain('style_text_only_slide')
+    expect(slides[0]).toMatchObject({ picture_repaint: { first: ['painted_person_without_source'] } })
     expect(slides[0]).toMatchObject({ style_media: { story_picture: 'generated', output: { status: 'found' }, figure: { status: 'figure' } } })
   })
 
@@ -751,8 +799,10 @@ describe('ENG-889 — the picture checks on a painted slide', () => {
 
     mocks.probe.mockClear()
     mocks.probeAt.mockResolvedValue({ status: 'none' })
+    mocks.probe.mockResolvedValue({ status: 'none' })
     const { slides } = await render()
-    expect(mocks.probe).not.toHaveBeenCalled()
+    // ENG-985 — the paint is still read (for people or signs), but a STYLE with no picture is no text-only verdict.
+    expect(mocks.probe).toHaveBeenCalledTimes(1)
     expect(slides[0].reason_codes).not.toContain('style_text_only_slide')
   })
 
@@ -761,5 +811,185 @@ describe('ENG-889 — the picture checks on a painted slide', () => {
     await render()
     expect(mocks.probeAt).not.toHaveBeenCalled()
     expect(mocks.probe).not.toHaveBeenCalled()
+  })
+})
+
+describe('ENG-985 — a painted picture that reads as a photo of people or signs', () => {
+  const photo = { status: 'found', mediaType: 'editorial_photo', confidence: 0.9, area: 0.6, photoreal: true }
+  const illustration = { status: 'found', mediaType: 'generated_illustration', confidence: 0.9, area: 0.6, photoreal: false, people: true }
+  const repaints = () => mocks.generate.mock.calls.filter((call) => optionsOf(call).usageTag === CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG)
+
+  it('one repaint as an illustration, without the story picture we generated; a clean repaint is the slide', async () => {
+    deck(1, { generatedPictures: true })
+    mocks.probe
+      .mockResolvedValueOnce({ ...photo, people: true })
+      .mockResolvedValueOnce(illustration)
+    const { slides } = await render()
+
+    expect(mocks.generate).toHaveBeenCalledTimes(2)
+    expect(repaints()).toHaveLength(1)
+    const repaint = optionsOf(repaints()[0]) as PaintOptions & { closingNote?: string }
+    // Pinned to the model that painted, no ladder; the generated story picture is not handed over.
+    expect(repaint.model).toBe('gpt-image-2')
+    expect(repaint.fallbackModels).toEqual([])
+    expect(repaint.referenceLabels).not.toContain('content')
+    expect(optionsOf(mocks.generate.mock.calls[0]).referenceLabels).toContain('content')
+    expect(promptOf(repaints()[0])).toContain(PHOTOREAL_REPAINT_RULE)
+    expect(repaint.closingNote).toBe(PHOTOREAL_REPAINT_CLOSING_NOTE)
+
+    expect(slides[0].model).toBe('gpt-image-2')
+    expect(slides[0].reason_codes).not.toContain('html_fallback')
+    expect(slides[0].reason_codes).not.toContain('painted_photoreal_people_or_signs')
+    expect(slides[0]).toMatchObject({
+      picture_repaint: { first: ['painted_photoreal_people_or_signs'], outcome: 'repainted' },
+      word_check: { repaint: { status: 'painted', kept: 'repaint', for: ['photoreal'] } },
+      // The shipped paint's own read: the illustration, read as the artwork it must be.
+      style_media: { output: { mediaType: 'generated_illustration' }, made_picture: { kind: 'artwork', reads_as_photo: false } },
+    })
+    expect(mocks.composeFallback).not.toHaveBeenCalled()
+  })
+
+  it('real-world signs in a photo-like paint buy the repaint too; a photo-like paint of neither does not', async () => {
+    deck(1, { generatedPictures: true })
+    mocks.probe.mockResolvedValueOnce({ ...photo, signage: true }).mockResolvedValueOnce(illustration)
+    await render()
+    expect(repaints()).toHaveLength(1)
+
+    mocks.generate.mockClear()
+    // A photoreal desk and coffee cup: no person, no sign — as before, no repaint.
+    mocks.probe.mockResolvedValue({ ...photo, people: false, signage: false })
+    const { slides } = await render()
+    expect(mocks.generate).toHaveBeenCalledTimes(1)
+    expect(slides[0].reason_codes).not.toContain('painted_photoreal_people_or_signs')
+    expect(slides[0]).not.toHaveProperty('picture_repaint')
+  })
+
+  it('ENG-985 follow-up — a photo-like building or landmark buys the repaint; an illustrated skyline does not', async () => {
+    deck(1, { generatedPictures: true })
+    // A photoreal tower with no sign and no person (the Bursa building case).
+    mocks.probe.mockResolvedValueOnce({ ...photo, people: false, signage: false, buildings: true }).mockResolvedValueOnce(illustration)
+    const { slides } = await render()
+    expect(repaints()).toHaveLength(1)
+    expect(slides[0]).toMatchObject({ picture_repaint: { first: ['painted_photoreal_people_or_signs'], outcome: 'repainted' } })
+
+    mocks.generate.mockClear()
+    // A stylised skyline illustration: buildings, but clearly made — passes, no repaint.
+    mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.9, area: 0.6, photoreal: false, people: false, signage: false, buildings: true })
+    const passed = await render()
+    expect(mocks.generate).toHaveBeenCalledTimes(1)
+    expect(passed.slides[0].reason_codes).not.toContain('painted_photoreal_people_or_signs')
+    expect(passed.slides[0]).not.toHaveProperty('picture_repaint')
+  })
+
+  it('still a photo after the repaint: drawn text-only with the template, no picture, the paint kept as evidence', async () => {
+    deck(1, { generatedPictures: true })
+    mocks.probe.mockResolvedValue({ ...photo, people: true })
+    const { slides, storageApi } = await render()
+
+    expect(repaints()).toHaveLength(1)
+    expect(mocks.composeFallback).toHaveBeenCalledTimes(1)
+    const fallbackSlide = (mocks.composeFallback.mock.calls[0][0] as { slide: CarouselRenderSlide }).slide
+    expect(fallbackSlide.resolvedImageUrl).toBeUndefined()
+    expect(fallbackSlide.headline).toBe(HEADLINE)
+    expect(storageApi.upload).toHaveBeenCalledWith('CarouselVariants/run-l/variant-l/slide-1-painted.png', expect.any(Buffer), expect.anything())
+    expect(slides[0]).toMatchObject({
+      model: 'html',
+      painted_url: 'https://storage.example/CarouselVariants/run-l/variant-l/slide-1-painted.png',
+      picture_repaint: { outcome: 'text_only' },
+      word_check: { repaint: { status: 'painted', kept: 'first', picture: { reason_codes: expect.arrayContaining(['painted_photoreal_people_or_signs']) } } },
+    })
+    expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'painted_photoreal_text_only']))
+  })
+
+  it('review round 1 — an end card whose STYLE shows no picture, painted with a photoreal traveller, is caught; the figure check is not spent when the probe named people', async () => {
+    deck(1)
+    mocks.probeAt.mockResolvedValue({ status: 'none' })
+    mocks.probe.mockResolvedValueOnce({ ...photo, people: true }).mockResolvedValueOnce({ status: 'none' })
+    const { slides } = await render()
+    expect(repaints()).toHaveLength(1)
+    expect(mocks.figure).not.toHaveBeenCalled()
+    expect(slides[0]).toMatchObject({ model: 'gpt-image-2', picture_repaint: { first: ['painted_photoreal_people_or_signs'], outcome: 'repainted' } })
+  })
+
+  it('review round 1 — an illustrated repaint that breaks words the first paint had right is not kept: text-only', async () => {
+    deck(1, { generatedPictures: true })
+    mocks.words.mockResolvedValueOnce(CLEAN).mockResolvedValueOnce(mismatch({ missing: [BODY] }))
+    mocks.probe.mockResolvedValueOnce({ ...photo, people: true }).mockResolvedValueOnce(illustration)
+    const { slides } = await render()
+    expect(repaints()).toHaveLength(1)
+    expect(slides[0]).toMatchObject({ model: 'html', word_check: { repaint: { kept: 'first' } }, picture_repaint: { outcome: 'text_only' } })
+  })
+
+  it('a repaint whose picture could not be read is not known to be clean: text-only', async () => {
+    deck(1)
+    mocks.probeAt.mockResolvedValue(photo)
+    mocks.probe
+      .mockResolvedValueOnce({ ...photo, people: true })
+      .mockResolvedValueOnce({ status: 'unavailable', reason: 'timeout' })
+    const { slides } = await render()
+    expect(repaints()).toHaveLength(1)
+    expect(slides[0]).toMatchObject({ model: 'html', word_check: { repaint: { kept: 'first', picture: { unread: true } } } })
+  })
+
+  it('words and picture both wrong: ONE repaint carries both corrections', async () => {
+    deck(1, { generatedPictures: true })
+    mocks.words.mockResolvedValueOnce(mismatch({ missing: [BODY] })).mockResolvedValue(CLEAN)
+    mocks.probe.mockResolvedValueOnce({ ...photo, people: true }).mockResolvedValueOnce(illustration)
+    const { slides } = await render()
+
+    expect(mocks.generate).toHaveBeenCalledTimes(2)
+    const prompt = promptOf(mocks.generate.mock.calls[1])
+    expect(optionsOf(mocks.generate.mock.calls[1]).usageTag).toBe(CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG)
+    expect(prompt).toContain(`Paint these lines exactly as written, letter for letter, and complete: "${BODY}".`)
+    expect(prompt).toContain(PHOTOREAL_REPAINT_RULE)
+    expect(slides[0]).toMatchObject({ word_check: { repaint: { kept: 'repaint', for: ['words', 'photoreal'] } }, picture_repaint: { outcome: 'repainted' } })
+  })
+
+  it('a words-only repaint that comes out a photo of people is never kept over a first paint that was not', async () => {
+    deck(1, { generatedPictures: true })
+    mocks.words.mockResolvedValueOnce(mismatch({ missing: [BODY] })).mockResolvedValue(CLEAN)
+    mocks.probe.mockResolvedValueOnce(illustration).mockResolvedValueOnce({ ...photo, people: true })
+    const { slides } = await render()
+    expect(mocks.generate).toHaveBeenCalledTimes(2)
+    expect(optionsOf(mocks.generate.mock.calls[1]).usageTag).toBe(CAROUSEL_COPY_REPAINT_USAGE_TAG)
+    expect(slides[0]).toMatchObject({ model: 'gpt-image-2', word_check: { repaint: { kept: 'first', for: ['words'] } } })
+    expect(slides[0].reason_codes).toContain('painted_text_mismatch')
+    expect(slides[0].reason_codes).not.toContain('painted_photoreal_people_or_signs')
+  })
+
+  it('too little time for the repaint and its checks: straight to text-only, and the record names the reserve', async () => {
+    deck(1, { generatedPictures: true })
+    mocks.probe.mockResolvedValue({ ...photo, people: true })
+    // 90 s to the deadline: the slide's whole budget is about 30 s, under the repaint's reserve.
+    const { slides } = await render({ deadlineAt: Date.now() + 90_000 })
+    expect(mocks.generate).toHaveBeenCalledTimes(1)
+    expect(slides[0]).toMatchObject({
+      model: 'html',
+      word_check: { repaint: { status: 'skipped', reason: 'no_time_left', reserve_ms: ILLUSTRATED_REPAINT_RESERVE_MS, for: ['photoreal'] } },
+      picture_repaint: { outcome: 'text_only' },
+    })
+  })
+
+  it('a cover going text-only is never the deck anchor', async () => {
+    deck(3)
+    mocks.probeAt.mockResolvedValue(photo)
+    // The cover and its repaint read as photos of people; slides 2..n as illustrations.
+    mocks.probe
+      .mockResolvedValueOnce({ ...photo, people: true })
+      .mockResolvedValueOnce({ ...photo, people: true })
+      .mockResolvedValue(illustration)
+    const { completed, slides } = await render()
+    expect(slides[0].model).toBe('html')
+    expect(completed.renderMetadata.deck_anchor).toMatchObject({ used: false })
+    for (const call of firstPaints().slice(1)) expect(optionsOf(call).referenceImageUrls).not.toContain(ANCHOR_URL)
+  })
+
+  it('the template could not be drawn: the paint ships flagged and held, as before', async () => {
+    deck(1, { generatedPictures: true })
+    mocks.probe.mockResolvedValue({ ...photo, people: true })
+    mocks.composeFallback.mockRejectedValue(new Error('satori failed'))
+    const { slides } = await render()
+    expect(slides[0].model).toBe('gpt-image-2')
+    expect(slides[0].reason_codes).toContain('painted_photoreal_people_or_signs')
   })
 })

@@ -1,6 +1,12 @@
 import { notifyRoutine } from '@/lib/editorial/notify'
 import { recordEvent, transitionItemExecution } from '@/lib/editorial/plan-store'
-import { FAILURE_REASONS, HELD_REASONS, failureReason, type HeldReason } from '@/lib/editorial/types'
+import {
+  FAILURE_REASONS,
+  HELD_REASONS,
+  failureReason,
+  isPublishReviewHold,
+  type HeldReason,
+} from '@/lib/editorial/types'
 import {
   publishContentOutputHeadless,
   type PublishHeadlessResult,
@@ -79,6 +85,10 @@ type RefusalAction =
  * direction that tells a client their piece is dead when it may only be waiting.
  */
 export function actionForRefusal(code: PublishRefusalCode, submitted?: 'unknown'): RefusalAction {
+  // ENG-615 / ENG-712 / ENG-889 slide checks, ENG-987 invented figures, ENG-989 broken lessons — the piece waits for a
+  // person. The publisher's code IS the held reason (ENG-1005), so the card names the real problem
+  // rather than one shared stand-in.
+  if (isPublishReviewHold(code)) return { kind: 'held', reason: code }
   switch (code) {
     case 'no_connection':
       return { kind: 'held', reason: HELD_REASONS.noConnection }
@@ -87,10 +97,6 @@ export function actionForRefusal(code: PublishRefusalCode, submitted?: 'unknown'
     case 'compliance_blocked':
       // A regulated client's piece needs its independent approver. Not broken — waiting.
       return { kind: 'held', reason: HELD_REASONS.complianceApprovalRequired }
-    case 'template_fallback_review':
-      // ENG-615 — a slide fell back to the brand template; the routine holds the mixed-look carousel
-      // for a person to see before it goes out. Not broken — waiting.
-      return { kind: 'held', reason: HELD_REASONS.templateFallbackNeedsReview }
     case 'claims_review':
       // ENG-893 — the client's own copy with a claim no source supports; a person approves it first.
       return { kind: 'held', reason: HELD_REASONS.ownCopyClaimsNeedReview }
@@ -194,7 +200,14 @@ async function dispatchOne(
     contentOutputId: item.content_output_id,
   })
   if (checksHold) {
-    return holdItem(ctx, entry, HELD_REASONS.checksNeedReview, ['made'], { blockers: checksHold })
+    // ENG-987 — a figure the sources do not hold, and ENG-989 — a client lesson still broken, are
+    // each named as their own reason (figures first); the full list rides along.
+    const reason = checksHold.some((blocker) => blocker.check === HELD_REASONS.inventedNumbers)
+      ? HELD_REASONS.inventedNumbers
+      : checksHold.some((blocker) => blocker.check === HELD_REASONS.lessonReview)
+        ? HELD_REASONS.lessonReview
+        : HELD_REASONS.checksNeedReview
+    return holdItem(ctx, entry, reason, ['made'], { blockers: checksHold })
   }
 
   const claimed = await transitionItemExecution(ctx.service, {

@@ -209,6 +209,22 @@ describe('ContentFeed — the opened detail is scoped to its conversation (ENG-1
     expect(await screen.findByText('Chat B piece')).toBeInTheDocument()
   })
 
+  it('ENG-1002 — the open piece’s own "Made in chat" switches the chat and leaves THAT piece open', async () => {
+    itemsByConversation[CONV_A] = [feedItem()]
+    itemsByConversation[CONV_B] = [feedItem({ id: 'co-b', title: 'Chat B piece' })]
+    const { rerender } = render(<Harness conversationId={CONV_A} />)
+    await openDetail('Chat A piece')
+
+    act(() => ctx!.requestChatOpen({ fromPieceId: 'co-a', conversationId: CONV_B, title: 'B', archived: false, canReply: true, messageId: null }))
+    rerender(<Harness conversationId={CONV_B} />)
+    await act(async () => { await Promise.resolve() })
+    expect(screen.getByText('Back to feed')).toBeInTheDocument()
+
+    // The exemption is spent: the NEXT switch closes it as before.
+    rerender(<Harness conversationId={CONV_A} />)
+    await waitFor(() => expect(screen.queryByText('Back to feed')).not.toBeInTheDocument())
+  })
+
   it('a New Chat (conversationId → null) closes the detail and shows the empty state (R1)', async () => {
     itemsByConversation[CONV_A] = [feedItem()]
     const { rerender } = render(<Harness conversationId={CONV_A} />)

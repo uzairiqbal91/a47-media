@@ -42,6 +42,8 @@
  * not reintroduce them here.
  */
 
+import { choiceReplacesClientBand, type AppliedArticleLength } from '@/lib/content/article-length'
+
 /**
  * House defaults, used for any constraint the lens does not state — and, since the provenance work,
  * for every client nobody has confirmed constraints for (R6).
@@ -205,9 +207,25 @@ export function buildLengthLine(args: {
   operatorWords: number | null
   targetArticleWords: number | null | undefined
   articleLength: { min: number | null; max: number | null } | null | undefined
+  /**
+   * ENG-992 — the operator's short / standard / in-depth choice, already resolved
+   * (`appliedArticleLength`, null when a word number was given). Short and in-depth state their
+   * own band; standard is the client's band and falls through to the lines below.
+   */
+  lengthChoice?: AppliedArticleLength | null
 }): string {
-  const { operatorWords, targetArticleWords, articleLength } = args
+  const { operatorWords, targetArticleWords, articleLength, lengthChoice } = args
   if (operatorWords) return `Target length: about ${operatorWords} words.`
+  if (choiceReplacesClientBand(lengthChoice)) {
+    // ENG-992 staging proof: told only "400-600 words", the writer shipped 347 (short) and 1,213
+    // (in-depth) — it treats the bottom of a band as a ceiling to approach. So the line names the
+    // middle to aim at and the floor as a floor.
+    const aim = Math.round((lengthChoice.min + lengthChoice.max) / 2 / 50) * 50
+    return `Target length: ${lengthChoice.min}-${lengthChoice.max} words — aim for about ${aim} words, `
+      + `and never fewer than ${lengthChoice.min}. The operator asked for `
+      + `${lengthChoice.choice === 'short' ? 'a short' : 'an in-depth'} article. This replaces the `
+      + `publication's usual length for this piece, and the piece is checked against it.`
+  }
 
   const confirmedBand = articleLength ?? null
   const phrase = articleLengthPhrase(targetArticleWords, confirmedBand)

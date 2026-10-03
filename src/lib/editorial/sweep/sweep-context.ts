@@ -264,7 +264,7 @@ async function listRoutinesById(
 const ROUTINE_SWEEP_COLUMNS = `
   id, client_workspace_id, owner_user_id, status, timezone,
   morning_time, deadline_time, slot_times,
-  max_pieces, silence_cap, weekend_max_pieces,
+  max_pieces, silence_cap, deadline_silence_action, weekend_max_pieces,
   publish_enabled, platforms, scan_platforms,
   format_preferences, off_limits, cleared_footage_accounts,
   paused_at, paused_by, pause_reason,

@@ -2,11 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   OWNED_SHOWCASE_POSTER,
   SHOWCASE_INTAKE_START_MS,
-  STAGING_SUPABASE_REF,
   intakeHasStarted,
   pickDailyIntake,
-  stagingDatabaseAllowsWrites,
-  stagingWriteTarget,
   toShowcaseDraft,
   type CommunityPost,
 } from '../showcase-intake'
@@ -61,14 +58,8 @@ describe('showcase intake', () => {
     expect(OWNED_SHOWCASE_POSTER).not.toMatch(/^https?:/)
   })
 
-  it('allows writes only when the URL is the staging database', () => {
-    expect(stagingDatabaseAllowsWrites(`https://db.example/${STAGING_SUPABASE_REF}`)).toBe(true)
-    expect(stagingDatabaseAllowsWrites('https://db.example/production')).toBe(false)
-    expect(stagingDatabaseAllowsWrites(undefined)).toBe(false)
+  it('starts at 10:00 Malaysia time on 25 Sep 2026', () => {
     expect(intakeHasStarted(SHOWCASE_INTAKE_START_MS - 1)).toBe(false)
     expect(intakeHasStarted(SHOWCASE_INTAKE_START_MS)).toBe(true)
-    const stagingUrl = `https://db.example/${STAGING_SUPABASE_REF}`
-    expect(stagingWriteTarget({ publicUrl: 'https://db.example/production', serviceKey: 'live', stagingUrl, stagingKey: 'stage' })).toEqual({ url: stagingUrl, key: 'stage' })
-    expect(stagingWriteTarget({ publicUrl: 'https://db.example/production', serviceKey: 'live' })).toBeNull()
   })
 })

@@ -5,7 +5,7 @@ import type {
   CarouselRenderSlide,
 } from '@/lib/content/carousel-render-contract'
 import { isNamedPersonSlideAsset } from '@/lib/content/carousel-render-contract'
-import { NO_REAL_PHOTO_TEXT_ONLY_CODE } from '@/lib/content/carousel-qa-snapshot'
+import { paintsNoPictureByRequest } from '@/lib/content/carousel-qa-snapshot'
 import { slideShowsBrandMark, type CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
 import type { GraphicWordCheck } from '@/lib/content/graphic-word-check'
 import { describeLogoPlacement, logoPlacementBox, type LogoPlacement } from '@/lib/brand/logo-placement'
@@ -613,8 +613,29 @@ export const NAMED_PERSON_FIGURE_BAN = '- NAMED-PERSON SLIDE, NO VERIFIED PHOTOG
  * painting (the LOGO reference is not sent). The painter's only job is to leave that corner clear.
  * Empty when the logo is not stamped: the prompt then reads exactly as it did.
  */
-export function stampedLogoRule(manifest: CarouselReferenceManifest, placement: LogoPlacement | null | undefined): string {
-  if (!manifest.logoStamped || !placement) return ''
+export function stampedLogoRule(
+  manifest: CarouselReferenceManifest,
+  placement: LogoPlacement | null | undefined,
+  /**
+   * ENG-979 — the slide and the painter's real canvas, for a logo stamped in the STYLE's own mark box
+   * (the operator's attached logo, `withOperatorLogoStamped`): the area is named in the painter's
+   * pixels, as `logoPlacementRule` names a painted mark's.
+   */
+  canvas?: { slide: { width: number; height: number }; trim?: { canvasPx: { width: number; height: number }; cropPx: number } | null },
+): string {
+  if (!manifest.logoStamped) return ''
+  if (!placement) {
+    const logo = manifest.logo
+    if (!logo || logo.placement === 'none' || !canvas) return ''
+    const painted = canvas.trim?.canvasPx ?? canvas.slide
+    const { x0, y0, x1, y1 } = paintedLogoArea(logo.box, canvas.slide, canvas.trim)
+    return `
+LOGO AREA — HARD CONSTRAINT:
+- The brand logo is added to this slide AFTER you paint, inside x ${x0} to ${x1} px and y ${y0} to ${y1} px of your ${painted.width} x ${painted.height} canvas${logo.placement === 'style_mark' ? ', where STYLE shows a publisher\'s mark' : ''}.
+- Leave that area clear: no text, no logo, no wordmark, no placeholder, no badge there. Keep the background there calm so the logo will read.
+- Do not paint any logo, brand name mark or watermark anywhere on the slide. A logo or placeholder visible in STYLE or LAYOUT is not to be reproduced, in its own spot or anywhere else.
+`
+  }
   const { box } = logoPlacementBox(placement)
   return `
 LOGO AREA — HARD CONSTRAINT:
@@ -634,10 +655,11 @@ function namedPersonSlide(slide: CarouselRenderSlide): boolean {
  * without this line the no-content rule below asks it for "abstract, landscape or environmental
  * imagery", which is an AI picture on the very slide the operator ruled one out of.
  */
-export const NO_ILLUSTRATIONS_TEXT_ONLY_RULE = '- TEXT-ONLY SLIDE — HARD CONSTRAINT: the operator asked for no illustrations and no real photograph passed the checks for this slide. Paint NO picture of any kind: no photograph, illustration, drawing, scene, landscape, object, icon art or figure, and none carried over from STYLE or LAYOUT. Where the reference has a picture, use a plain brand-colour field instead. The slide is typography, flat colour fields and simple shapes only.'
+export const NO_ILLUSTRATIONS_TEXT_ONLY_RULE = '- TEXT-ONLY SLIDE — HARD CONSTRAINT: this deck is real photos only (no illustrations) and this slide has no real photograph. Paint NO picture of any kind: no photograph, illustration, drawing, scene, landscape, object, icon art or figure, and none carried over from STYLE or LAYOUT. Where the reference has a picture, use a plain brand-colour field instead. The slide is typography, flat colour fields and simple shapes only.'
 
 function textOnlyByRequest(slide: CarouselRenderSlide): boolean {
-  return slide.asset?.reasonCodes?.includes(NO_REAL_PHOTO_TEXT_ONLY_CODE) === true
+  // ENG-981 — a layout text card on such a deck too: STYLE's picture is never carried onto it.
+  return paintsNoPictureByRequest(slide.asset?.reasonCodes)
 }
 
 /**
@@ -933,7 +955,7 @@ BRAND ISOLATION — HARD CONSTRAINT:
 - When STRUCTURED GUIDANCE includes layout.logo.value.box, place the approved LOGO inside that exact normalized box. Do not move it toward the subject, panel, or page centre.
 - If no LOGO reference exists, leave the logo slot empty. Never invent a logo and never use a template/reference logo as fallback.
 - The final image must not contain any residual template publisher branding underneath or beside the workspace logo.
-${stampedLogoRule(manifest, input.theme.logoPlacement)}
+${stampedLogoRule(manifest, input.theme.logoPlacement, { slide: safe.canvasPx, trim })}
 ${clientCorrectionsBlock(input)}
 ${safeAreaBlock}
 
@@ -954,6 +976,7 @@ Hard constraints:
 - One complete flat social graphic, not a mockup, screenshot, poster hanging in a room, or UI preview.
 - Preserve the reference's empty regions and image/text proportions instead of filling space with invented elements.
 - Do not add any words beyond the visible copy block.
+- ${PROPS_CARRY_NO_TEXT_RULE}
 - The TEXT SAFE AREA above outranks every layout, style and detection cue. When the reference's own copy sits closer to an edge than the safe area allows, move the copy inward and keep the reference's alignment and hierarchy.
 - Keep every text element inside the box named for it in layout.headline.value.box / layout.body.value.box, and inside its stated maxLines and maxCharacters. Those are measured capacities of the real text box.
 - layout.protectedRegions marks the logo, date pill and photographic elements the reference reserves. Do not lay copy over them.
@@ -1020,6 +1043,15 @@ export function paintedCopyCorrections(
   }
 }
 
+/**
+ * ENG-994 / ENG-996 — the painter fills the objects in its picture with text of its own: a phone reading
+ * "APPROVED / Payment Sent / $1,250.00" (staging cee2812e, slide 3), a jewellery bill with invented
+ * totals, the style set's own dates and filler copied over. Told on every paint and again on the one
+ * repaint; the deterministic check behind it is `paintedNumbersNotInCopy` and the word judge. The rule
+ * quotes no example word: a word quoted to an image model is a word it may paint.
+ */
+export const PROPS_CARRY_NO_TEXT_RULE = 'Every word, date and number in a LAYOUT or STYLE reference is a placeholder, never copy: do not paint it. Objects in the picture — a phone or laptop screen, a receipt or bill, a document, form, chart, sign or label — carry no readable words or numbers that are not in the VISIBLE COPY: draw them blank, or with plain lines where other text would be.'
+
 function copyCorrectionRule(corrections: CarouselPaintedCopyCorrections | undefined): string {
   if (!corrections || (corrections.linesToPaint.length === 0 && !corrections.removeExtraText)) return ''
   return [
@@ -1028,7 +1060,7 @@ function copyCorrectionRule(corrections: CarouselPaintedCopyCorrections | undefi
       ? ` Paint these lines exactly as written, letter for letter, and complete: ${corrections.linesToPaint.map((line) => `"${line}"`).join('; ')}.`
       : '',
     corrections.removeExtraText
-      ? ' Paint no words that are not in the VISIBLE COPY: no logo, sign, placeholder word or stray lettering; leave a label with nothing to say out entirely.'
+      ? ` Paint no words that are not in the VISIBLE COPY: no logo, sign, placeholder word or stray lettering; leave a label with nothing to say out entirely. ${PROPS_CARRY_NO_TEXT_RULE}`
       : '',
     ' Set the type smaller rather than drop or abbreviate anything.',
   ].join('')
@@ -1048,7 +1080,38 @@ function smallLabelRule(slide: CarouselRenderSlide): string {
   ].filter(Boolean)
   return `- SMALL LABELS: where STYLE shows an eyebrow, pill, category tag, date chip or other small label, ${supplied.length
     ? `fill it only with ${supplied.join(' or ')} above; leave any other such label out entirely`
-    : 'no copy is supplied for it, so leave that element out entirely'}. Never paint placeholder, template or example text in any label; fill it from the copy or omit it.`
+    : 'no copy is supplied for it, so leave that element out entirely'}. Never paint placeholder, template or example text in any label; fill it from the copy or omit it.${noHeadlineRule(slide)}`
+}
+
+/**
+ * ENG-975 — a slide whose copy has no headline (the operator's own copy, word for word: a paragraph
+ * with no headline line). Staging cee2812e: told only "render only fields that contain text", the
+ * painter filled STYLE's headline box with one of its own ("THE CHOICES LOOK DIFFERENT NOW."), twice.
+ */
+function noHeadlineRule(slide: CarouselRenderSlide): string {
+  if (clean(slide.headline) || !clean(slide.body)) return ''
+  return '\n- NO HEADLINE ON THIS SLIDE: the VISIBLE COPY has no Headline. Where STYLE shows a headline, set the Body there in its place or leave that space empty; never write a headline, title, kicker or summary line of your own.'
+}
+
+/**
+ * The area the painter is told to put the LOGO in, in px of the canvas it paints (`trim`: GPT Image
+ * paints 1080x1440 and `cropPx` rows are trimmed at each end), placed as the photo window is
+ * (`providerWindowBox`) and kept out of the trimmed rows. ENG-993 — the crop chooser keeps these rows
+ * (`chooseCarouselCropWindow` `marks`), so the prompt and the crop read one definition of where it is.
+ */
+export function paintedLogoArea(
+  box: { x: number; y: number; width: number; height: number },
+  slide: { width: number; height: number },
+  trim?: { canvasPx: { width: number; height: number }; cropPx: number } | null,
+): { x0: number; y0: number; x1: number; y1: number } {
+  const cropPx = trim?.cropPx ?? 0
+  const canvas = trim?.canvasPx ?? slide
+  const placed = providerWindowBox(box, slide, cropPx)
+  // A mark is never asked for in the rows the crop trims (the window's edge snap is for full-bleed photos).
+  const y0 = Math.max(cropPx, placed.y0)
+  const y1 = Math.min(canvas.height - cropPx, Math.max(y0 + 1, placed.y1))
+  const x0 = Math.max(0, placed.x0), x1 = Math.min(canvas.width, Math.max(x0 + 1, placed.x1))
+  return { x0, y0, x1, y1 }
 }
 
 /**
@@ -1075,13 +1138,8 @@ export function logoPlacementRule(
     return '- NO LOGO MARK ON THIS SLIDE: this slide\'s STYLE reference shows no publisher\'s mark, so the brand\'s logo is shown on another slide, not this one. Paint no logo, emblem, monogram, badge or wordmark graphic anywhere on it, including one seen on any other reference. The brand\'s name may still appear where it is part of this slide\'s VISIBLE COPY, set as that copy.\n'
   }
   if (!manifest.entries.some((entry) => entry.role === 'logo')) return ''
-  const cropPx = trim?.cropPx ?? 0
   const canvas = trim?.canvasPx ?? slide
-  const placed = providerWindowBox(logo.box, slide, cropPx)
-  // A mark is never asked for in the rows the crop trims (the window's edge snap is for full-bleed photos).
-  const y0 = Math.max(cropPx, placed.y0)
-  const y1 = Math.min(canvas.height - cropPx, Math.max(y0 + 1, placed.y1))
-  const x0 = Math.max(0, placed.x0), x1 = Math.min(canvas.width, Math.max(x0 + 1, placed.x1))
+  const { x0, y0, x1, y1 } = paintedLogoArea(logo.box, slide, trim)
   const pct = (value: number, of: number) => Math.round((value / of) * 100)
   const area = `x ${x0} to ${x1} px and y ${y0} to ${y1} px of your ${canvas.width} x ${canvas.height} canvas (about ${pct(x0, canvas.width)}% from the left and ${pct(y0, canvas.height)}% from the top, ${pct(x1 - x0, canvas.width)}% of the width by ${pct(y1 - y0, canvas.height)}% of the height)`
   if (logo.placement === 'corner') {
@@ -1116,6 +1174,18 @@ export interface CarouselPictureSubject {
  * STYLE reference shows no picture: the artwork note would tell it the opposite.
  */
 export const NO_PICTURE_CLOSING_NOTE = 'THIS SLIDE HAS NO PICTURE: its STYLE reference shows none, so whatever the STYLE description above names, paint only its type, flat colour and shapes — no photograph, illustration or painted scene, and never the DECK ANCHOR\'s picture.'
+
+/**
+ * ENG-995 — the end card's words, painted once. Production dca6e9d0: a two-card Ending got the same
+ * question and follow line in BOTH cards ("Who's watching with you?" twice).
+ */
+export const END_CARD_ONCE_RULE = '- END CARD: this is the deck\'s closing slide. Paint each of its words exactly once. Where STYLE shows more cards, panels or text boxes than this slide has words for, leave the extra ones out — never repeat a line to fill them.'
+
+/**
+ * ENG-995 — the last word on an end card painted in its cover's look (a set with no Ending of its own):
+ * the cover's page, without the cover's picture, or a middle slide's.
+ */
+export const END_CARD_COVER_LOOK_CLOSING_NOTE = 'THIS IS THE DECK\'S END CARD, IN THE COVER\'S LOOK: its background, palette, typefaces and margins are the cover\'s (STYLE and the DECK ANCHOR), with only this slide\'s words, each painted exactly once and set as the cover sets its headline. No photograph, illustration, icon or painted scene, never the cover\'s picture or its words, and no extra cards, panels or boxes.'
 
 const subjectText = (value: string, max: number) => {
   const flat = value.replace(/\s+/g, ' ').trim()
@@ -1266,7 +1336,7 @@ export function buildCarouselAiRawReferencePrompt(params: {
   copyCorrections?: CarouselPaintedCopyCorrections
   /**
    * ENG-891 — the photo desk's picture rules for this slide (`carousel-photo-window.ts`): the PHOTO
-   * WINDOW block, the redraw rule, or the artwork rule. `picture` takes the place of the no-content
+   * WINDOW block, the photo spot rule, or the artwork rule. `picture` takes the place of the no-content
    * picture rule, `output` of the no-content output rule, `contentAuthority` of the CONTENT line.
    */
   photoRules?: CarouselPhotoPromptRules
@@ -1309,7 +1379,7 @@ TEXT SAFE AREA — HARD CONSTRAINT:${trimLine}
 - Every glyph of every text element must keep a clear margin of at least ${px.top}px from the top, ${px.right}px from the right, ${px.bottom}px from the bottom and ${px.left}px from the left edge.
 - No text may be cropped or bleed off an edge. If the copy will not fit, set it smaller — never let a character leave the safe area.
 - Decorative shapes and the brand mark may extend past it. Text may not.
-${stampedLogoRule(manifest, input.theme.logoPlacement)}
+${stampedLogoRule(manifest, input.theme.logoPlacement, { slide: canvas, trim })}
 Use the attached references according to their labels:
 ${roleGuide}
 
@@ -1331,7 +1401,7 @@ Brand: ${clean(input.theme.brandName)}
 VISIBLE COPY — EXACT:
 Render only the populated fields below, and every one of them, complete. Spell them exactly. Do not add any other words, labels, dates, CTA text, source names, slide counters, or decorative copy.
 ${visibleCopy || '(No visible copy supplied.)'}
-${smallLabelRule(slide)}
+${smallLabelRule(slide)}${slide.endCard ? `\n${END_CARD_ONCE_RULE}` : ''}
 ${copyCorrectionRule(params.copyCorrections)}
 OUTPUT RULES:
 - Return one complete flat social graphic, not a mockup, screenshot, UI, contact sheet, or poster in a room.
@@ -1339,6 +1409,7 @@ OUTPUT RULES:
 - The TEXT SAFE AREA outranks STYLE. Where STYLE sets copy closer to an edge, move it inward and keep STYLE's alignment.
 - Keep all required copy legible at mobile size.
 - Preserve intentional empty space. Do not fill gaps with invented elements.
+- ${PROPS_CARRY_NO_TEXT_RULE}
 ${textOnly
   ? '- This is a TEXT-ONLY slide: no imagery at all, only type, flat colour and simple shapes.'
   : params.photoRules?.output ?? '- When no CONTENT reference is supplied, keep imagery non-identifying and never invent a person, face, product, product design, or logo.'}

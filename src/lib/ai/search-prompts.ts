@@ -204,6 +204,12 @@ Write the article as structured markdown starting with a # Title heading, follow
 ## Sources
 [Bulleted list of sources used]
 
+WHEN THE SOURCES COVER ONLY PART OF THE TOPIC:
+- Write the article about what the sources DO report, under its real scope. If the topic asks for the UAE's total trade and the sources give Saudi–UAE trade, the title and the Overview are about Saudi–UAE trade.
+- Say that scope once, plainly, in the Overview ("These figures cover Saudi Arabia's trade with the UAE only."). Never title the article, or build a section, around what the sources lack.
+- Never call the sources "supplied" or "provided", and never write about the research or the request.
+- A source on part of the topic IS about the topic. Only when NO source is about the topic at all, title the article "# No sources on [topic]" (whatever the title rule below says) and say in two sentences what the sources cover instead.
+
 IMPORTANT:
 - Start with # Title on the very first line (required for downstream parsing)
 - Do NOT wrap in code fences or JSON
@@ -268,7 +274,7 @@ ${opts.backgroundTopics.map((part) => `- ${sanitizeForPrompt(part, 120)}`).join(
     return `${TOPIC_SYNTHESIS_PROMPT}
 
 CURRENT-NEWS POSTURE:
-- Keep the protected topic as the subject while explaining why the verified development matters now.${backgroundBlock}`
+- Keep the protected topic as the subject while explaining why the verified development matters now. Where the sources cover only part of it, the part they cover is the subject (see above).${backgroundBlock}`
   }
 
   const h1Rule = opts.exactTitle === false

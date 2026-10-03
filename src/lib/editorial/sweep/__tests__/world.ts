@@ -35,6 +35,7 @@ export function routineRow(overrides: FakeRow = {}): FakeRow {
     slot_times: ['13:00:00', '17:00:00', '21:00:00'],
     max_pieces: 3,
     silence_cap: 3,
+    deadline_silence_action: 'publish',
     weekend_max_pieces: 2,
     publish_enabled: true,
     platforms: ['instagram'],

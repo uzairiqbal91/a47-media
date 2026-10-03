@@ -12,7 +12,7 @@ vi.mock('@/lib/mission-control/preview/session-store', () => ({
   resolvePreviewSession: mocks.resolve,
 }))
 vi.mock('workflow/api', () => ({ getRun: mocks.getRun }))
-vi.mock('@ai-sdk/workflow', () => ({ createModelCallToUIChunkTransform: () => new TransformStream({ flush(c) { c.enqueue({ type: 'finish' }) } }) }))
+vi.mock('@ai-sdk/workflow', () => ({ toUIMessageChunk: (part: { type?: string }) => (part.type === 'finish' ? undefined : part) }))
 
 const actor = '10000000-0000-4000-8000-000000000001'
 const sessionId = '20000000-0000-4000-8000-000000000001'

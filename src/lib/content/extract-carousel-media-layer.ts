@@ -50,6 +50,12 @@ const candidateSchema = z.object({
   evidence: z.string().max(300),
   /** Probe mode only: would the picture pass for a real photograph, generated or not? Null = unknown. */
   photoreal: z.boolean().nullable().optional(),
+  /** ENG-985, probe mode only: the picture shows one or more people (a face, a figure, a hand). */
+  people: z.boolean().nullable().optional(),
+  /** ENG-985, probe mode only: the picture shows real-world signage (see {@link PROBE_SUBJECT_LINE}). */
+  signage: z.boolean().nullable().optional(),
+  /** ENG-985 follow-up, probe mode only: the picture shows a building, skyline, landmark or real place. */
+  buildings: z.boolean().nullable().optional(),
 }).strict()
 
 export interface CarouselPrimaryMediaCandidate {
@@ -61,6 +67,11 @@ export interface CarouselPrimaryMediaCandidate {
   source: 'existing_analysis' | 'gemini_recovery'
   /** Probe mode only: the picture would pass for a real photograph (see {@link PROBE_PHOTOREAL_LINE}). */
   photoreal?: boolean
+  /** ENG-985, probe mode only: people / real-world signage in the picture (see {@link PROBE_SUBJECT_LINE}). */
+  people?: boolean
+  signage?: boolean
+  /** ENG-985 follow-up, probe mode only: buildings, skylines, landmarks, real places (see {@link PROBE_SUBJECT_LINE}). */
+  buildings?: boolean
 }
 
 export type CarouselPrimaryMediaRecovery =
@@ -149,6 +160,23 @@ taken with a camera (photographic light, lens, depth and texture), whether or no
 false when it clearly reads as made: illustration, painting, drawing, flat graphic or an obvious render.`
 
 /**
+ * ENG-985 — what a photo-like painted picture shows that makes it a fake photo worth refusing: people
+ * (Aurum's photoreal founders, a traveller from behind), or real-world signage (an invented logo on
+ * the Bursa Malaysia building, a "GB BOND" factory sign, a phone screen of headlines), or (ENG-985
+ * follow-up, Andre 3 Oct) a building, skyline, landmark or real-looking place — the Bursa building
+ * with no sign on it passed. Asked in the same call as the rest of the probe: no extra call.
+ */
+const PROBE_SUBJECT_LINE = `
+Also say whether that picture shows PEOPLE: true when any person, face, figure, silhouette or human
+hand is in it. And whether it shows SIGNAGE: true when it shows a sign, a company or brand logo or mark,
+a storefront or building name, a billboard, a flag with lettering, or a phone, laptop or other screen
+showing words or numbers. The slide's own headline and body copy are not signage. And whether it shows
+BUILDINGS: true when it shows a building, skyline, cityscape, landmark, monument, bridge, street or
+another place (a station hall or trading floor counts) rendered as it would look in a real photograph;
+false when the place is drawn, sketched, inked or painted, even in fine detail, and false for a
+close-up of objects on a desk or table.`
+
+/**
  * The detector's answer, told apart: a picture, a clear "no picture", or a reply this code could not
  * read. ENG-889 — the probe must never read the third as the second.
  */
@@ -166,6 +194,26 @@ async function recoverCandidateWithGemini(
   return detection.kind === 'found' ? detection.candidate : null
 }
 
+/**
+ * ENG-985 (staging proof, 2 Oct) — Gemini sometimes answers a box side on its native 0–1000 grid
+ * ("y": 514 beside "height": 0.486): 3 of 6 reads of one slide, each then unreadable, so a photoreal
+ * hand on a phone went unchecked. In probe mode, when a side is past 100 (so not a percentage), a side
+ * over 1 and up to 1000 is read as thousandths; anything else is left for the schema to refuse — a box
+ * on a 0–100 scale stays unreadable rather than becoming a tiny box that flags nothing (review).
+ */
+function thousandthsBoxToUnit(box: unknown): unknown {
+  if (!box || typeof box !== 'object') return box
+  const sides = Object.values(box as Record<string, unknown>)
+  if (!sides.some((value) => typeof value === 'number' && value > 100)) return box
+  return Object.fromEntries(Object.entries(box as Record<string, unknown>).map(([key, value]) => [
+    key,
+    typeof value === 'number' && value > 1 && value <= 1000 ? value / 1000 : value,
+  ]))
+}
+
+/** ENG-985 — the probe's reply budget: `~google/gemini-flash-latest` reasons before it answers. */
+const PROBE_MAX_TOKENS = 2048
+
 async function detectPrimaryMedia(
   source: Buffer,
   options: { probe?: boolean; timeoutMs?: number },
@@ -179,24 +227,26 @@ async function detectPrimaryMedia(
 could be separated as a rectangular movable image layer: an editorial photo, generated illustration,
 chart, screenshot, or document. Ignore the full-slide background, texture, grid, logo, typography,
 dividers, badges, and tiny decorative marks. Return normalized full-slide coordinates. Do not select a
-region whose main purpose is readable headline or body copy. Return one compact JSON object only.${options.probe ? `${PROBE_FULL_BLEED_LINE}${PROBE_PHOTOREAL_LINE}` : ''}`,
+region whose main purpose is readable headline or body copy. Return one compact JSON object only.${options.probe ? `${PROBE_FULL_BLEED_LINE}${PROBE_PHOTOREAL_LINE}${PROBE_SUBJECT_LINE}` : ''}`,
     [{ base64: image.toString('base64'), mimeType: 'image/jpeg' }],
     `Return exactly:
-{"found":true,"mediaType":"editorial_photo|generated_illustration|chart|screenshot|decorative",${options.probe ? '"photoreal":true|false,' : ''}"box":{"x":0,"y":0,"width":1,"height":1},"confidence":0.0,"fit":"cover|contain","evidence":"short pixel-grounded reason"}
+{"found":true,"mediaType":"editorial_photo|generated_illustration|chart|screenshot|decorative",${options.probe ? '"photoreal":true|false,"people":true|false,"signage":true|false,"buildings":true|false,' : ''}"box":{"x":0,"y":0,"width":1,"height":1},"confidence":0.0,"fit":"cover|contain","evidence":"short pixel-grounded reason"}
 If there is no separable primary visual, return found=false with a valid zero-confidence placeholder box.`,
     {
       model: GEMINI_FLASH_LATEST_MODEL,
       temperature: 0,
-      maxTokens: 800,
+      // ENG-985 — the probe's longer question (people, signage) let the model's own reasoning eat an
+      // 800-token reply: 1 in 20 came back cut mid-JSON in the offline replay, read as "unavailable".
+      maxTokens: options.probe ? PROBE_MAX_TOKENS : 800,
       timeout: options.timeoutMs ?? 60_000,
       responseFormat: { type: 'json_object' },
       ...(options.probe ? { maxRetries: 1, tag: 'carousel.style-media-probe' } : {}),
     },
   )
-  const reply = parseAIResponse(raw) as { found?: unknown } | null
+  const reply = parseAIResponse(raw) as { found?: unknown; box?: unknown } | null
   // A plain "found: false" is an answer even when its placeholder box is malformed.
   if (reply && typeof reply === 'object' && reply.found === false) return { kind: 'none' }
-  const parsed = candidateSchema.safeParse(reply)
+  const parsed = candidateSchema.safeParse(options.probe && reply && typeof reply === 'object' ? { ...reply, box: thousandthsBoxToUnit(reply.box) } : reply)
   if (!parsed.success) return { kind: 'unreadable' }
   if (!parsed.data.found) return { kind: 'none' }
   return {
@@ -209,6 +259,9 @@ If there is no separable primary visual, return found=false with a valid zero-co
       evidence: parsed.data.evidence,
       source: 'gemini_recovery',
       ...(typeof parsed.data.photoreal === 'boolean' ? { photoreal: parsed.data.photoreal } : {}),
+      ...(typeof parsed.data.people === 'boolean' ? { people: parsed.data.people } : {}),
+      ...(typeof parsed.data.signage === 'boolean' ? { signage: parsed.data.signage } : {}),
+      ...(typeof parsed.data.buildings === 'boolean' ? { buildings: parsed.data.buildings } : {}),
     },
   }
 }
@@ -222,6 +275,11 @@ export type CarouselSlideMediaProbe =
       area: number
       /** Would the picture pass for a real photograph? Absent when the detector did not say. */
       photoreal?: boolean
+      /** ENG-985 — people / real-world signage in the picture. Absent when the detector did not say. */
+      people?: boolean
+      signage?: boolean
+      /** ENG-985 follow-up — a building, skyline, landmark or real place. Absent when the detector did not say. */
+      buildings?: boolean
     }
   | { status: 'none' }
   | { status: 'unavailable'; reason: string }
@@ -247,6 +305,9 @@ export async function probeCarouselSlideMedia(
       confidence: candidate.confidence,
       area: Number(area(candidate.box).toFixed(4)),
       ...(candidate.photoreal !== undefined ? { photoreal: candidate.photoreal } : {}),
+      ...(candidate.people !== undefined ? { people: candidate.people } : {}),
+      ...(candidate.signage !== undefined ? { signage: candidate.signage } : {}),
+      ...(candidate.buildings !== undefined ? { buildings: candidate.buildings } : {}),
     }
   } catch (error) {
     return { status: 'unavailable', reason: error instanceof Error ? error.message.slice(0, 200) : String(error) }

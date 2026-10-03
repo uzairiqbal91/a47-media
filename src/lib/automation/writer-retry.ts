@@ -25,7 +25,7 @@
  * `runs.metadata.writer_diagnostics.sourcesRetry`.
  */
 
-export type WriterRetryReason = 'invalid_json' | 'unverified_sources_block'
+export type WriterRetryReason = 'invalid_json' | 'unverified_sources_block' | 'slide_count'
 
 /** What the retried call is told. Appended to the SAME user prompt; the system prompt is unchanged. */
 export const WRITER_RETRY_FEEDBACK: Record<WriterRetryReason, string> = {
@@ -37,11 +37,15 @@ yours to write. Answer the same request again with NO "Sources", "References", "
 "Further reading" or "Bibliography" list, heading or label in ANY field. Use only the facts in the
 article and the sources already listed above — the verified source list is appended for you from
 those same sources after you answer.`,
+  // ENG-974 — own copy only: the operator's copy lays out its slides, and the deck is one per slide.
+  slide_count: `YOUR PREVIOUS REPLY HAD THE WRONG NUMBER OF SLIDES. Answer the same request again with EXACTLY the
+number of slides the rules above state: one slide for each slide of the operator's copy, in its
+order. Never merge two of their slides into one, split one across two, or drop one.`,
 }
 
 /** The `ai_call_usage.tag` for a retried call, so retries can be counted apart from first calls. */
 export function writerRetryTag(tag: string, reason: WriterRetryReason): string {
-  return `${tag}.retry-${reason === 'invalid_json' ? 'json' : 'sources'}`
+  return `${tag}.retry-${reason === 'invalid_json' ? 'json' : reason === 'slide_count' ? 'slides' : 'sources'}`
 }
 
 /** The user prompt for a retried call: the original prompt, then the refusal, stated once. */

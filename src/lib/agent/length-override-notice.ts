@@ -21,6 +21,13 @@
  * ⚠ Both output-contract layers STRIP undeclared keys, so this shape and
  * `tool-output-contracts.ts` must move together or the agent never sees the notice.
  */
+import {
+  ARTICLE_LENGTH_LABELS,
+  isArticleLength,
+  type ArticleLength,
+  type LengthChoice,
+} from '@/lib/content/article-length'
+
 export interface LengthOverride {
   readonly requested: number
   readonly confirmedMin: number | null
@@ -93,5 +100,81 @@ export function lengthOverrideFields(override: LengthOverride | undefined): Leng
       confirmedBand: describeBand(override.confirmedMin, override.confirmedMax),
     },
     note: lengthOverrideNote(override),
+  }
+}
+
+/**
+ * ENG-992 — the operator's short / standard / in-depth choice, as the chat reports it.
+ *
+ * Its own key, not `note`: `note` is already contested by the length override and the queued
+ * graphic, and the choice must survive beside either. A field and not prose for the reason at the
+ * top of this file — "Generated an article" is the shape a model compresses the result into, and
+ * the length is the half that would be dropped.
+ *
+ * ⚠ The same FOUR wirings as `lengthOverride`: both producers (`executeGenerateFullPipeline` and the
+ * durable finalize) and both output-contract layers in `tool-output-contracts.ts`.
+ */
+export type ArticleLengthFields = {
+  articleLength: {
+    choice: ArticleLength
+    band: string
+    words?: number
+    said: string
+  }
+}
+
+/** Pull the choice out of a STORED receipt — the durable handler's source, like `lengthOverrideFromReceipt`. */
+export function lengthChoiceFromReceipt(receipt: unknown): LengthChoice | undefined {
+  if (!receipt || typeof receipt !== 'object') return undefined
+  const value = (receipt as { lengthChoice?: unknown }).lengthChoice
+  if (!value || typeof value !== 'object') return undefined
+  const { choice, min, max, clientMin, clientMax } = value as Record<string, unknown>
+  if (!isArticleLength(choice)) return undefined
+  const num = (n: unknown) => (typeof n === 'number' ? n : null)
+  return { choice, min: num(min), max: num(max), clientMin: num(clientMin), clientMax: num(clientMax) }
+}
+
+/**
+ * ENG-992 staging proof — the first version said "Written as a short article: 400-600 words", and
+ * the agent told the operator "It's 400–600 words" about a piece that came out at 347. The band is
+ * the TARGET; the count is a measurement. Both are stated, separately, and the sentence says which
+ * side of the target the piece landed on, so the chat cannot present a target as a result.
+ *
+ * `words` is the finished body's reader-facing count (`countArticleWords`), when the producer has
+ * the body; without it the sentence names the target only.
+ */
+export function articleLengthFields(
+  choice: LengthChoice | undefined,
+  words?: number | null,
+): ArticleLengthFields | Record<string, never> {
+  if (!choice) return {}
+  const hasBand = choice.min != null || choice.max != null
+  const band = hasBand ? describeBand(choice.min, choice.max) : "the publication's own length"
+  const hasClientBand = choice.clientMin != null || choice.clientMax != null
+  let target: string
+  if (choice.choice === 'standard') {
+    target = hasBand
+      ? `Standard length: the writer's target was ${band}, this publication's usual article length.`
+      : 'Standard length: this publication has no set article length, so the writer used the length it usually writes.'
+  } else {
+    target = `${choice.choice === 'short' ? 'Short' : 'In-depth'} article: the writer's target was ${band}, as the operator asked.`
+      + (hasClientBand
+        ? ` This publication's usual length (${describeBand(choice.clientMin, choice.clientMax)}) was not used for this piece.`
+        : '')
+  }
+  const measured = typeof words === 'number' && Number.isFinite(words) && words > 0 ? Math.round(words) : null
+  let result = ''
+  if (measured !== null) {
+    const under = choice.min != null && measured < choice.min
+    const over = choice.max != null && measured > choice.max
+    result = ` The finished piece is ${measured} words${under ? ', UNDER the target' : over ? ', OVER the target' : hasBand ? ', inside the target' : ''}.`
+  }
+  return {
+    articleLength: {
+      choice: choice.choice,
+      band: `${ARTICLE_LENGTH_LABELS[choice.choice]}: ${band}`,
+      ...(measured !== null ? { words: measured } : {}),
+      said: `${target}${result} Tell the operator the target and the actual length; never describe the target as the piece's length.`,
+    },
   }
 }

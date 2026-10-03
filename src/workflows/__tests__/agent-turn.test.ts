@@ -34,17 +34,27 @@ vi.mock('@/lib/supabase/service', () => ({
 
 import {
   bindAndLoadTask,
+  COMPUTE_SLOT_TIMEOUT_MID_TURN_NOTICE,
+  COMPUTE_SLOT_TIMEOUT_NOTICE,
   createProductionAgentRuntime,
   observeToolResults,
   runProductionAgent,
+  observeSoleCompletions,
+  stepRepliedAndCompleted,
+  holdPieceToolsUntilAsked,
+  QUESTIONS_FIRST_COMPLETION_HOLD,
+  QUESTIONS_FIRST_HOLD,
+  TOOLS_ALLOWED_BEFORE_THE_ASK,
   type WorkflowAgentStep,
   type ProductionAgentRuntime,
 } from '../agent-turn'
 import { createWorkflowToolAdapters } from '../agent-tool-adapters'
-import { agentMessageMetadataSchema } from '@/lib/agent/durable/message-store'
+import { agentMessageMetadataSchema, GENERATION_TOOL_NAMES } from '@/lib/agent/durable/message-store'
+import { AGENT_TOOL_REGISTRY } from '@/lib/agent/tool-registry'
 import { agentTaskEventMetadataSchema } from '@/lib/agent/durable/task-event-store'
 import { classifyArticleShape } from '@/lib/content/article-shape'
 import { HEADLESS_DIRECTIVE } from '@/lib/automation/agent-runner'
+import { buildNothingNewMessage } from '@/lib/ai/recency-window'
 
 const taskId = '11111111-1111-4111-8111-111111111111'
 const workspaceId = '22222222-2222-4222-8222-222222222222'
@@ -144,6 +154,8 @@ function runtime(overrides: Partial<ProductionAgentRuntime> = {}): ProductionAge
     })),
     acquireComputeSlot: vi.fn(async () => true),
     releaseComputeSlot: vi.fn(async () => true),
+    markWaitingForSlot: vi.fn(async () => true),
+    settleCancellation: vi.fn(async () => ({ status: 'cancelled', refundedCredits: 0 })),
     executeLocalTool: vi.fn(async () => ({ success: true, data: {} })),
     sendEffectCommand: vi.fn(async () => ({
       version: 1 as const,
@@ -275,6 +287,8 @@ describe('production agent turn', () => {
       [production.loadApprovalRequest, 'loadApprovalRequestFromDatabase'],
       [production.acquireComputeSlot, 'acquireComputeSlotFromStep'],
       [production.releaseComputeSlot, 'releaseComputeSlotFromStep'],
+      [production.markWaitingForSlot, 'markWaitingForSlotFromStep'],
+      [production.settleCancellation, 'settleTaskCancellationFromStep'],
       // ENG-892 — the local tool step, then (for a rejection) the learning step after it.
       [production.executeLocalTool, 'executeLocalWorkflowToolThenLearn'],
       [production.sendEffectCommand, 'sendWorkflowEffectCommandFromStep'],
@@ -2015,11 +2029,302 @@ describe('ENG-848 unattended finish line', () => {
     expect(contents).toEqual(['I could not make the draft.'])
   })
 
+  it('ENG-991 — two "nothing new" refusals end the turn with the fixed note, and the task records it', async () => {
+    const nothingNew = (topic: string) => ({
+      success: false,
+      error: buildNothingNewMessage({ topic, days: 1, newestSourceDate: null }),
+    })
+    const deps = runtime({
+      loadTask: vi.fn(async () => automationTask()),
+      runAgentStream: vi.fn(async (input) => {
+        input.finishLine?.observe('research_topic', nothingNew('Botim GCash partnership'))
+        expect(input.finishLine?.reached()).toBe(false)
+        await input.onStepEnd?.(step({ stepNumber: 0, text: 'Nothing on that; trying the wider beat.', finishReason: 'tool-calls' }))
+        input.finishLine?.observe('research_topic', nothingNew('UAE fintech news'))
+        expect(input.finishLine?.reached()).toBe(true)
+        await input.onStepEnd?.(step({ stepNumber: 1, text: 'Still nothing.', finishReason: 'tool-calls' }))
+        return { messages: [{ role: 'user' as const, content: 'Write the story' }], inputMessageCount: 1 }
+      }),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const rows = (deps.upsertMessage as ReturnType<typeof vi.fn>).mock.calls
+      .map(([row]) => row as { role: string; messageType?: string; content: string })
+      .filter((row) => row.role === 'agent' && row.messageType !== 'tool_call')
+      .map((row) => row.content)
+    expect(rows).toEqual([
+      'Nothing on that; trying the wider beat.',
+      'Nothing new today, so I made no piece rather than present older news as new. Nothing was published.'
+        + '\n\nNothing on "UAE fintech news" published in the last 24 hours could be verified.',
+    ])
+    expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'completed',
+      output: expect.objectContaining({ nothingNew: true }),
+    }))
+  })
+
+  it('ENG-991 — one "nothing new" then the model stops itself: its reply stands, the task still records it', async () => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => automationTask()),
+      runAgentStream: vi.fn(async (input) => {
+        input.finishLine?.observe('research_topic', {
+          success: false,
+          error: buildNothingNewMessage({ topic: 'MENA fintech', days: 1, newestSourceDate: null }),
+        })
+        await input.onStepEnd?.(step({ stepNumber: 0, text: 'Nothing new today on MENA fintech.', finishReason: 'stop' }))
+        return { messages: [{ role: 'user' as const, content: 'Write the story' }], inputMessageCount: 1 }
+      }),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const contents = (deps.upsertMessage as ReturnType<typeof vi.fn>).mock.calls
+      .map(([row]) => row as { role: string; content: string })
+      .filter((row) => row.role === 'agent')
+      .map((row) => row.content)
+    expect(contents).toEqual(['Nothing new today on MENA fintech.'])
+    expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({
+      output: expect.objectContaining({ nothingNew: true }),
+    }))
+  })
+
+  it('ENG-991 — a turn that made its draft never records "nothing new"', async () => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => automationTask()),
+      runAgentStream: vi.fn(async (input) => {
+        input.finishLine?.observe('research_topic', {
+          success: false,
+          error: buildNothingNewMessage({ topic: 'x', days: 1, newestSourceDate: null }),
+        })
+        input.finishLine?.observe('generate_full_pipeline', pipelineResult)
+        await input.onStepEnd?.(step({ stepNumber: 1, finishReason: 'tool-calls' }))
+        return { messages: [{ role: 'user' as const, content: 'Write the story' }], inputMessageCount: 1 }
+      }),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const terminal = (deps.markTaskTerminal as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0] as { output?: Record<string, unknown> }
+    expect(terminal.output?.nothingNew).toBeUndefined()
+  })
+
   it('never gives a chat turn a finish line — a person reads the closing reply', async () => {
     const deps = runtime()
     await runProductionAgent({ taskId, runtime: deps })
     const input = (deps.runAgentStream as ReturnType<typeof vi.fn>).mock.calls[0][0] as { finishLine?: unknown }
     expect(input.finishLine).toBeUndefined()
+  })
+  it('ENG-924 — drops the narration of the step that made the draft; the summary is the one reply', async () => {
+    const deps = runtime({
+      loadTask: vi.fn(async () => automationTask()),
+      runAgentStream: vi.fn(async (input) => {
+        await input.onStepEnd?.(step({ stepNumber: 0, text: 'I will research the story first.', finishReason: 'tool-calls' }))
+        input.finishLine?.observe('generate_full_pipeline', pipelineResult)
+        await input.onStepEnd?.(step({
+          stepNumber: 1,
+          text: 'Now I\'ll generate the carousel from this research.',
+          finishReason: 'tool-calls',
+          toolCalls: [{ type: 'tool-call', toolCallId: 'gen-1', toolName: 'generate_full_pipeline' }] as never,
+        }))
+        return {
+          messages: [{ role: 'user' as const, content: 'Write the story' }],
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const rows = (deps.upsertMessage as ReturnType<typeof vi.fn>).mock.calls
+      .map(([row]) => row as { role: string; messageType?: string; content: string })
+      .filter((row) => row.role === 'agent' && row.messageType !== 'tool_call')
+      .map((row) => row.content)
+    expect(rows).toEqual([
+      'I will research the story first.',
+      'Done. I made one Carousel 10 draft about “Fed holds rates” and saved it for review. Nothing was published.',
+    ])
+    // The chip for the pipeline call still lands.
+    expect((deps.upsertMessage as ReturnType<typeof vi.fn>).mock.calls
+      .some(([row]) => (row as { toolCallId?: string }).toolCallId === 'gen-1')).toBe(true)
+  })
+})
+
+/**
+ * ENG-924 — the chat said its answer twice: the model wrote the reply AND called complete_task in one
+ * step, then wrote the reply again after the tool's empty result (12 of 12 doubled chat replies on
+ * production, 1–2 Oct). That step is the reply now: the loop stops on it.
+ */
+describe('ENG-924 the answer is said once', () => {
+  const completeCall = (id = 'complete-1') => ({ type: 'tool-call', toolCallId: id, toolName: 'complete_task' })
+  const sole = new Set(['complete-1'])
+
+  it('treats a step with text and only complete_task as the reply', () => {
+    expect(stepRepliedAndCompleted(step({
+      text: 'The carousel is in the feed for review.',
+      finishReason: 'tool-calls',
+      toolCalls: [completeCall()] as never,
+    }), sole)).toBe(true)
+  })
+
+  it('keeps going when the step has no text, another tool beside it, or no tool at all', () => {
+    expect(stepRepliedAndCompleted(step({ text: '  ', finishReason: 'tool-calls', toolCalls: [completeCall()] as never }), sole)).toBe(false)
+    expect(stepRepliedAndCompleted(step({
+      text: 'Generating now, then I am done.',
+      finishReason: 'tool-calls',
+      toolCalls: [
+        { type: 'tool-call', toolCallId: 'gen-1', toolName: 'generate_full_pipeline' },
+        completeCall(),
+      ] as never,
+    }), new Set(['complete-1', 'gen-1']))).toBe(false)
+    expect(stepRepliedAndCompleted(step({ text: 'Here it is.', finishReason: 'stop' }), sole)).toBe(false)
+    expect(stepRepliedAndCompleted(undefined, sole)).toBe(false)
+  })
+
+  it('keeps going when a call the SDK refused for bad input sat beside complete_task', async () => {
+    // The step result never lists the refused call (buildStepResult drops `invalid` calls), so the
+    // step alone looks like a clean finish. The assistant message the tool is handed still has it.
+    const ids = new Set<string>()
+    const execute = vi.fn(async (..._args: unknown[]) => ({ success: true, completed: true }))
+    const tools = observeSoleCompletions({ complete_task: { execute } }, ids)
+    const assistant = (calls: unknown[]) => [
+      { role: 'user', content: 'Paint slide 2' },
+      { role: 'assistant', content: [{ type: 'text', text: 'Applied artwork to slide 2.' }, ...calls] },
+    ]
+
+    await tools.complete_task.execute({ summary: 'done' }, {
+      toolCallId: 'complete-1',
+      messages: assistant([
+        { type: 'tool-call', toolCallId: 'bad-1', toolName: 'resolve_no_photo_slides', input: { content_output_id: 'CAROUSEL_FORMAT' } },
+        completeCall(),
+      ]),
+    })
+    const replied = step({ text: 'Applied artwork to slide 2.', finishReason: 'tool-calls', toolCalls: [completeCall()] as never })
+    expect(stepRepliedAndCompleted(replied, ids)).toBe(false)
+
+    await tools.complete_task.execute({ summary: 'done' }, { toolCallId: 'complete-2', messages: assistant([completeCall('complete-2')]) })
+    expect(stepRepliedAndCompleted(
+      step({ text: 'Applied artwork to slide 2.', finishReason: 'tool-calls', toolCalls: [completeCall('complete-2')] as never }),
+      ids,
+    )).toBe(true)
+    expect(execute).toHaveBeenCalledTimes(2)
+  })
+})
+
+/**
+ * ENG-1004 — "Before you begin, ask me as many clarifying questions as you need" was skipped on
+ * production (piece 3799dd8d): the agent made the deck, then apologised. When the operator asks to be
+ * asked first, every piece-making tool is held until ask_operator has come back.
+ */
+describe('ENG-1004 questions first', () => {
+  function toolSet() {
+    const calls: string[] = []
+    const tool = (name: string) => ({
+      execute: vi.fn(async (..._args: unknown[]) => {
+        calls.push(name)
+        return { success: true, data: { tool: name } }
+      }),
+    })
+    return {
+      calls,
+      tools: {
+        research_topic: tool('research_topic'),
+        generate_full_pipeline: tool('generate_full_pipeline'),
+        generate_video: tool('generate_video'),
+        edit_carousel_image: tool('edit_carousel_image'),
+        ask_operator: tool('ask_operator'),
+        complete_task: tool('complete_task'),
+      },
+    }
+  }
+
+  it('changes nothing when the operator did not ask, or when ask_operator is not offered', () => {
+    const { tools } = toolSet()
+    expect(holdPieceToolsUntilAsked(tools, false)).toBe(tools)
+    const { ask_operator: _ask, ...withoutAsk } = tools
+    expect(holdPieceToolsUntilAsked(withoutAsk, true)).toBe(withoutAsk)
+  })
+
+  it('refuses every piece-making tool until the operator has been asked, then lets it run', async () => {
+    const { tools, calls } = toolSet()
+    const held = holdPieceToolsUntilAsked(tools, true)
+
+    await expect(held.generate_full_pipeline.execute({ modality: 'carousel' }, { toolCallId: 'gen-1' }))
+      .resolves.toEqual({ success: false, error: QUESTIONS_FIRST_HOLD })
+    await expect(held.generate_video.execute({}, { toolCallId: 'vid-1' }))
+      .resolves.toEqual({ success: false, error: QUESTIONS_FIRST_HOLD })
+    await expect(held.edit_carousel_image.execute({}, { toolCallId: 'edit-1' }))
+      .resolves.toEqual({ success: false, error: QUESTIONS_FIRST_HOLD })
+    // Looking at material is not making anything.
+    await held.research_topic.execute({ topic: 'metro' }, { toolCallId: 'r-1' })
+    expect(calls).toEqual(['research_topic'])
+
+    await held.ask_operator.execute({ questions: [] }, { toolCallId: 'ask-1' })
+    await held.generate_full_pipeline.execute({ modality: 'carousel' }, { toolCallId: 'gen-2' })
+    expect(calls).toEqual(['research_topic', 'ask_operator', 'generate_full_pipeline'])
+  })
+
+  it('does not count an ask that threw as asked', async () => {
+    const { tools, calls } = toolSet()
+    tools.ask_operator.execute.mockRejectedValueOnce(new Error('questions are not configured'))
+    const held = holdPieceToolsUntilAsked(tools, true)
+    await expect(held.ask_operator.execute({}, { toolCallId: 'ask-1' })).rejects.toThrow()
+    await expect(held.generate_full_pipeline.execute({}, { toolCallId: 'gen-1' }))
+      .resolves.toEqual({ success: false, error: QUESTIONS_FIRST_HOLD })
+    expect(calls).toEqual([])
+  })
+
+  it('holds a prose-question complete_task once, so ENG-924 does not end the turn before the ask', async () => {
+    const { tools, calls } = toolSet()
+    const ids = new Set<string>()
+    const held = holdPieceToolsUntilAsked(observeSoleCompletions(tools, ids), true)
+    const completeCall = (id: string) => ({ type: 'tool-call', toolCallId: id, toolName: 'complete_task' })
+    const reply = 'Before I start: who is the audience, and what tone do you want?'
+    const options = (id: string) => ({
+      toolCallId: id,
+      messages: [{ role: 'assistant', content: [{ type: 'text', text: reply }, completeCall(id)] }],
+    })
+
+    await expect(held.complete_task.execute({ summary: 'asked' }, options('c-1')))
+      .resolves.toEqual({ success: false, error: QUESTIONS_FIRST_COMPLETION_HOLD })
+    // The refused call never reached observeSoleCompletions, so the step is not the turn's end.
+    expect(stepRepliedAndCompleted(
+      step({ text: reply, finishReason: 'tool-calls', toolCalls: [completeCall('c-1')] as never }),
+      ids,
+    )).toBe(false)
+
+    // Once only: a model that will not ask can still finish its turn.
+    await held.complete_task.execute({ summary: 'asked' }, options('c-2'))
+    expect(calls).toEqual(['complete_task'])
+    expect(ids.has('c-2')).toBe(true)
+  })
+
+  it('lets complete_task through at once after the ask', async () => {
+    const { tools, calls } = toolSet()
+    const held = holdPieceToolsUntilAsked(tools, true)
+    await held.ask_operator.execute({ questions: [] }, { toolCallId: 'ask-1' })
+    await held.complete_task.execute({ summary: 'done' }, { toolCallId: 'c-1' })
+    expect(calls).toEqual(['ask_operator', 'complete_task'])
+  })
+
+  it('holds every registered tool outside the look-only allow list, including every generation tool', () => {
+    const registered = new Set(AGENT_TOOL_REGISTRY.map((tool) => tool.name as string))
+    // A stale name in the allow list would be a hole nobody sees.
+    for (const name of TOOLS_ALLOWED_BEFORE_THE_ASK) expect(registered.has(name)).toBe(true)
+    for (const name of GENERATION_TOOL_NAMES) expect(TOOLS_ALLOWED_BEFORE_THE_ASK.has(name)).toBe(false)
+    for (const name of [
+      'generate_full_pipeline', 'generate_video', 'edit_carousel_image', 'resolve_no_photo_slides', 'change_carousel_slides',
+      'decompose_carousel_image', 'render_video', 'resolve_partial_video', 'publish_content',
+      'review_content', 'reorder_video_scenes', 'reframe_as_opinion',
+    ]) {
+      expect(TOOLS_ALLOWED_BEFORE_THE_ASK.has(name)).toBe(false)
+    }
+    // Every allowed tool either only reads, or is a control tool, or looks at outside material.
+    for (const tool of AGENT_TOOL_REGISTRY) {
+      if (TOOLS_ALLOWED_BEFORE_THE_ASK.has(tool.name)) {
+        expect(['read', 'control', 'external_effect']).toContain(tool.executionClass)
+      }
+    }
   })
 })
 
@@ -2192,5 +2497,421 @@ describe('ENG-848 turn-end persistence timing', () => {
     })
     expect(deps.markTaskTerminal).toHaveBeenCalledTimes(1)
     expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({ status: 'completed' }))
+  })
+})
+
+/**
+ * ENG-1001 — a 4th request in a workspace whose 3 compute slots are busy used to fail on the spot
+ * ("Workspace agent capacity is full", `workflow_agent_failed`) with nothing in the chat. It now
+ * waits in line, shows as `waiting_for_slot`, starts by itself, and says so plainly if 10 minutes
+ * pass without a free slot.
+ */
+describe('ENG-1001 waiting in line for a compute slot', () => {
+  const base = Date.parse('2026-10-02T00:00:00.000Z')
+
+  /** A clock that moves ten seconds every time it is read, like the workflow clock across sleeps. */
+  function tickingClock(stepMs = 10_000) {
+    let t = base
+    return vi.fn(() => {
+      const now = new Date(t)
+      t += stepMs
+      return now
+    })
+  }
+
+  beforeEach(async () => {
+    const { sleep } = await import('workflow')
+    vi.mocked(sleep).mockClear()
+  })
+
+  it('parks a full-workspace turn as waiting, retries on a sleep, and runs once a slot frees', async () => {
+    const deps = runtime({
+      acquireComputeSlot: vi.fn()
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true),
+      now: tickingClock(),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toEqual({
+      status: 'completed',
+      taskId,
+    })
+
+    const { sleep } = await import('workflow')
+    expect(deps.markWaitingForSlot).toHaveBeenCalledTimes(1)
+    expect(deps.markWaitingForSlot).toHaveBeenCalledWith(taskId)
+    expect(sleep).toHaveBeenCalledTimes(2)
+    expect(sleep).toHaveBeenCalledWith('10s')
+    expect(deps.acquireComputeSlot).toHaveBeenCalledTimes(3)
+    expect(deps.runAgentStream).toHaveBeenCalledTimes(1)
+    expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({ status: 'completed' }))
+  })
+
+  it('does not park or sleep when a slot is free on the first try', async () => {
+    const deps = runtime()
+    await runProductionAgent({ taskId, runtime: deps })
+    const { sleep } = await import('workflow')
+    expect(deps.markWaitingForSlot).not.toHaveBeenCalled()
+    expect(sleep).not.toHaveBeenCalled()
+  })
+
+  it('after 10 minutes tells the operator in the chat and ends the turn without running the model', async () => {
+    const deps = runtime({
+      acquireComputeSlot: vi.fn(async () => false),
+      now: tickingClock(),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toEqual({
+      status: 'capacity_timeout',
+      taskId,
+    })
+
+    const { sleep } = await import('workflow')
+    // 10 minutes at 10 s a try, on a clock read once per try — not one try more than the window.
+    expect(vi.mocked(sleep).mock.calls.length).toBeGreaterThanOrEqual(59)
+    expect(vi.mocked(sleep).mock.calls.length).toBeLessThanOrEqual(61)
+    expect(deps.runAgentStream).not.toHaveBeenCalled()
+    expect(deps.upsertMessage).toHaveBeenCalledWith(expect.objectContaining({
+      taskId,
+      conversationId,
+      eventKey: `${taskId}:capacity-timeout`,
+      role: 'agent',
+      content: COMPUTE_SLOT_TIMEOUT_NOTICE,
+    }))
+    expect(deps.markTaskTerminal).toHaveBeenCalledTimes(1)
+    expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'failed',
+      errorCode: 'workspace_capacity_timeout',
+    }))
+    expect(deps.releaseComputeSlot).not.toHaveBeenCalled()
+  })
+
+  it('the notice it writes passes the message store schema', async () => {
+    const deps = runtime({ acquireComputeSlot: vi.fn(async () => false), now: tickingClock() })
+    await runProductionAgent({ taskId, runtime: deps })
+    const notice = vi.mocked(deps.upsertMessage).mock.calls
+      .map(([call]) => call)
+      .find((call) => call.eventKey.endsWith(':capacity-timeout'))!
+    expect(agentMessageMetadataSchema.safeParse(notice.metadata).success).toBe(true)
+  })
+
+  it('cannot loop forever on a clock that never moves', async () => {
+    const deps = runtime({
+      acquireComputeSlot: vi.fn(async () => false),
+      now: vi.fn(() => new Date(base)),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'capacity_timeout',
+    })
+    const { sleep } = await import('workflow')
+    expect(vi.mocked(sleep).mock.calls.length).toBe(120)
+  })
+
+  it('a turn coming back from an approval waits in line too, and explains itself mid-turn if it never gets back in', async () => {
+    let toolError: string | null = null
+    const deps = runtime({
+      // First acquire starts the turn; every one after the approval finds the workspace full.
+      acquireComputeSlot: vi.fn()
+        .mockResolvedValueOnce(true)
+        .mockResolvedValue(false),
+      now: tickingClock(),
+      runAgentStream: vi.fn(async (input) => {
+        try {
+          await input.requestApproval?.({
+            toolName: 'publish_content',
+            toolCallId: 'model-call-123',
+            actionType: 'publish_content',
+            safeSummary: 'Publish approved content to youtube',
+            actionHash: 'sha256:approved',
+            resourceVersions: { contentOutputId: 'out-1', version: 3 },
+            platform: null,
+            accountId: null,
+            quotedMaxCredits: 0,
+          })
+        } catch (error) {
+          // The real stream turns a tool throw into a tool result the model reads.
+          toolError = (error as Error).message
+        }
+        return {
+          messages: [{ role: 'user' as const, content: 'Write the story' }],
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toEqual({
+      status: 'capacity_timeout',
+      taskId,
+    })
+    expect(toolError).toMatch(/do not call another tool/i)
+    expect(deps.markWaitingForSlot).toHaveBeenCalledTimes(1)
+    expect(deps.upsertMessage).toHaveBeenCalledWith(expect.objectContaining({
+      eventKey: `${taskId}:capacity-timeout`,
+      content: COMPUTE_SLOT_TIMEOUT_MID_TURN_NOTICE,
+    }))
+    expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'failed',
+      errorCode: 'workspace_capacity_timeout',
+    }))
+    expect(deps.markTaskTerminal).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'completed' }))
+  })
+
+  it('a slot timeout that escapes the stream still gets the plain explanation, not the generic failure', async () => {
+    const deps = runtime({
+      acquireComputeSlot: vi.fn()
+        .mockResolvedValueOnce(true)
+        .mockResolvedValue(false),
+      now: tickingClock(),
+      runAgentStream: vi.fn(async (input) => {
+        await input.requestApproval?.({
+          toolName: 'publish_content',
+          toolCallId: 'model-call-123',
+          actionType: 'publish_content',
+          safeSummary: 'Publish approved content to youtube',
+          actionHash: 'sha256:approved',
+          resourceVersions: { contentOutputId: 'out-1', version: 3 },
+          platform: null,
+          accountId: null,
+          quotedMaxCredits: 0,
+        })
+        throw new Error('unreachable')
+      }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'capacity_timeout',
+    })
+    expect(deps.markTaskTerminal).toHaveBeenCalledTimes(1)
+    expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({
+      errorCode: 'workspace_capacity_timeout',
+    }))
+    expect(deps.upsertMessage).toHaveBeenCalledWith(expect.objectContaining({
+      content: COMPUTE_SLOT_TIMEOUT_MID_TURN_NOTICE,
+    }))
+  })
+
+  it('tells the model loop to stop after a mid-turn timeout, so it writes nothing more', async () => {
+    let stopAfterTimeout: boolean | undefined
+    const deps = runtime({
+      acquireComputeSlot: vi.fn()
+        .mockResolvedValueOnce(true)
+        .mockResolvedValue(false),
+      now: tickingClock(),
+      runAgentStream: vi.fn(async (input) => {
+        expect(input.stopTurn?.()).toBe(false)
+        await input.requestApproval?.({
+          toolName: 'publish_content',
+          toolCallId: 'model-call-123',
+          actionType: 'publish_content',
+          safeSummary: 'Publish approved content to youtube',
+          actionHash: 'sha256:approved',
+          resourceVersions: { contentOutputId: 'out-1', version: 3 },
+          platform: null,
+          accountId: null,
+          quotedMaxCredits: 0,
+        }).catch(() => undefined)
+        stopAfterTimeout = input.stopTurn?.()
+        return {
+          messages: [{ role: 'user' as const, content: 'Write the story' }],
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+    expect(stopAfterTimeout).toBe(true)
+  })
+
+  it('never gives up while a submitted long step is in flight — a paid job must not be abandoned', async () => {
+    const acquire = vi.fn().mockResolvedValueOnce(true)
+    // Far past the 10-minute window (70 tries at 10 s), then a slot frees.
+    for (let i = 0; i < 70; i += 1) acquire.mockResolvedValueOnce(false)
+    acquire.mockResolvedValue(true)
+    const deps = runtime({
+      acquireComputeSlot: acquire,
+      now: tickingClock(),
+      runAgentStream: vi.fn(async (input) => {
+        await input.waitForSubmittedEffect?.({
+          effectId: 'effect-1',
+          taskId,
+          toolCallId: 'model-call-123',
+          toolName: 'render_video',
+          operationKey: 'submit_render',
+          attempt: 1,
+        })
+        return {
+          messages: [{ role: 'user' as const, content: 'Write the story' }],
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toEqual({
+      status: 'completed',
+      taskId,
+    })
+    expect(acquire).toHaveBeenCalledTimes(72)
+    expect(deps.markTaskTerminal).not.toHaveBeenCalledWith(expect.objectContaining({
+      errorCode: 'workspace_capacity_timeout',
+    }))
+  })
+})
+
+/**
+ * ENG-1018 — Stop on a turn parked on a question or in the slot queue used to 400 in the database.
+ * With that fixed, Stop cancels the workflow run and none of this runs again. These pin the case
+ * where the cancel did NOT reach the run: the task is already `cancelling`, the next slot acquire is
+ * refused, and that refusal must end the turn as a Stop — settled, never marked `failed`, and with
+ * no model call after it.
+ */
+describe('ENG-1018 a Stop that reaches a parked turn', () => {
+  const refused = () => new Error('acquire compute slot: task cannot acquire compute from status cancelling')
+
+  function stoppedAfterFirstLoad() {
+    return vi.fn()
+      .mockResolvedValueOnce({
+        id: taskId,
+        triggerType: 'chat',
+        workspaceId,
+        actorUserId,
+        conversationId,
+        input: { message: 'Write the story' },
+        status: 'dispatching',
+      })
+      .mockResolvedValue({
+        id: taskId,
+        triggerType: 'chat',
+        workspaceId,
+        actorUserId,
+        conversationId,
+        input: { message: 'Write the story' },
+        status: 'cancelling',
+      })
+  }
+
+  beforeEach(async () => {
+    const { sleep } = await import('workflow')
+    vi.mocked(sleep).mockClear()
+  })
+
+  it('a turn stopped while waiting for a free slot ends as a Stop and never runs the model', async () => {
+    const deps = runtime({
+      loadTask: stoppedAfterFirstLoad(),
+      acquireComputeSlot: vi.fn()
+        .mockResolvedValueOnce(false)
+        .mockRejectedValue(refused()),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toEqual({
+      status: 'stopped',
+      taskId,
+    })
+    expect(deps.runAgentStream).not.toHaveBeenCalled()
+    expect(deps.settleCancellation).toHaveBeenCalledWith(taskId)
+    expect(deps.markTaskTerminal).not.toHaveBeenCalled()
+    // Never took a slot, so there is none to hand back.
+    expect(deps.releaseComputeSlot).not.toHaveBeenCalled()
+    // Stopped on the first retry: it does not keep sleeping in a line it has left.
+    const { sleep } = await import('workflow')
+    expect(sleep).toHaveBeenCalledTimes(1)
+  })
+
+  it('a turn stopped on a question card ends as a Stop, and the model gets no further step', async () => {
+    let toolResult: unknown
+    let stopAfter: boolean | undefined
+    const deps = runtime({
+      loadTask: stoppedAfterFirstLoad(),
+      // Starts the turn, then is refused on the way back from the question.
+      acquireComputeSlot: vi.fn()
+        .mockResolvedValueOnce(true)
+        .mockRejectedValue(refused()),
+      runAgentStream: vi.fn(async (input) => {
+        try {
+          toolResult = await input.askOperator?.({
+            toolCallId: 'ask-1',
+            questions: [{ question: 'Which angle?', options: ['Cost', 'Route'] }],
+          })
+        } catch (error) {
+          // The real stream turns a tool throw into a tool result the model reads.
+          toolResult = (error as Error).message
+        }
+        stopAfter = input.stopTurn?.()
+        return {
+          messages: [{ role: 'user' as const, content: 'Write the story' }],
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toEqual({
+      status: 'stopped',
+      taskId,
+    })
+    expect(String(toolResult)).toMatch(/stopped/i)
+    expect(stopAfter).toBe(true)
+    expect(deps.settleCancellation).toHaveBeenCalledWith(taskId)
+    expect(deps.markTaskTerminal).not.toHaveBeenCalled()
+  })
+
+  it('a Stop that surfaces as any other error is settled, not marked failed', async () => {
+    const deps = runtime({
+      loadTask: stoppedAfterFirstLoad(),
+      runAgentStream: vi.fn(async () => {
+        throw new Error('Agent task is cancelling')
+      }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toEqual({
+      status: 'stopped',
+      taskId,
+    })
+    expect(deps.markTaskTerminal).not.toHaveBeenCalled()
+    expect(deps.releaseComputeSlot).toHaveBeenCalledWith(taskId, `workflow-agent:${taskId}`)
+    expect(deps.settleCancellation).toHaveBeenCalledWith(taskId)
+  })
+
+  it('a stop on a submitted long step is settled through the ledger, never marked failed', async () => {
+    const deps = runtime({
+      loadTask: stoppedAfterFirstLoad(),
+      acquireComputeSlot: vi.fn()
+        .mockResolvedValueOnce(true)
+        .mockRejectedValue(refused()),
+      // The settlement keeps a task with a submitted effect in `cancelling`.
+      settleCancellation: vi.fn(async () => ({ status: 'cancelling', pendingEffectIds: ['effect-1'] })),
+      runAgentStream: vi.fn(async (input) => {
+        await input.waitForSubmittedEffect?.({
+          effectId: 'effect-1',
+          taskId,
+          toolCallId: 'model-call-123',
+          toolName: 'render_video',
+          operationKey: 'submit_render',
+          attempt: 1,
+        }).catch(() => undefined)
+        return {
+          messages: [{ role: 'user' as const, content: 'Write the story' }],
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'stopped',
+    })
+    expect(deps.settleCancellation).toHaveBeenCalledWith(taskId)
+    expect(deps.markTaskTerminal).not.toHaveBeenCalled()
+  })
+
+  it('a real failure on a task nobody stopped is still marked failed', async () => {
+    const deps = runtime({
+      runAgentStream: vi.fn(async () => {
+        throw new Error('model exploded')
+      }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).rejects.toThrow('model exploded')
+    expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed' }))
+    expect(deps.settleCancellation).not.toHaveBeenCalled()
   })
 })

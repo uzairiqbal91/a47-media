@@ -191,3 +191,27 @@ describe('messages route — ENG-492 strips the automation standing order', () =
     })
   })
 })
+
+describe('messages route — ENG-1020 hides model-directed failure notices', () => {
+  it('drops a failure notice the same turn answered, and never returns its text', async () => {
+    const row = (id: string, at: string, extra: Record<string, unknown>) => ({
+      id, role: 'agent', message_type: 'text', created_at: at, sender_id: null, task_id: 'task-1', metadata: {}, ...extra,
+    })
+    // Newest first, the order the query returns before the route flips it.
+    const messages = [
+      row('m-3', '2026-10-02T19:51:29Z', { content: 'The post is saved as a draft.' }),
+      row('m-2', '2026-10-02T19:48:52Z', {
+        content: 'Generation did not complete and nothing was saved. Do NOT tell the operator this is a backend fault.',
+        metadata: { generation_failure: { tool: 'generate_full_pipeline', run_id: null } },
+      }),
+      row('m-1', '2026-10-02T19:48:24Z', { role: 'user', content: 'write a post' }),
+    ]
+    const { client } = makeClient(messages)
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client } as never)
+
+    const body = await (await GET({} as unknown as NextRequest, { params })).json()
+
+    expect(body.messages.map((m: { id: string }) => m.id)).toEqual(['m-1', 'm-3'])
+    expect(JSON.stringify(body)).not.toMatch(/nothing was saved|Do NOT/)
+  })
+})

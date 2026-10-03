@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
+import { Fragment, useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { useChat } from '@ai-sdk/react'
 import { useWorkspace } from './WorkspaceProvider'
 import { useFirstPiece } from './useFirstPiece'
@@ -22,6 +22,7 @@ import {
   ArchiveRestore,
   Search,
   Film,
+  FileText,
 } from 'lucide-react'
 import type { ChatSearchResult } from '@/lib/agent/chat-search'
 import { toast } from 'sonner'
@@ -54,6 +55,10 @@ import {
   MAX_CHAT_VIDEO_BYTES,
   CHAT_VIDEO_ACCEPT,
   chatVideoContentType,
+  CHAT_DOCUMENT_ACCEPT,
+  CHAT_ACCEPTED_FILES_SENTENCE,
+  MAX_CHAT_DOCUMENT_BYTES,
+  chatDocumentContentType,
   directUploadFailureMessage,
   attachmentOnlyMessage,
   type ChatAttachmentRef,
@@ -62,9 +67,11 @@ import { withUploadType } from '@/lib/storage/typed-file'
 import {
   formatAgentTaskProgress,
   isChatChromeIdleStatus,
+  isWaitingForComputeSlot,
   resolveChatStopChrome,
   streamingHeaderActivityLabel,
 } from '@/lib/agent/progress-labels'
+import { COMPUTE_SLOT_TIMEOUT_ERROR_CODE } from '@/lib/agent/durable/contracts'
 import { clientVisibleUserContent } from '@/lib/automation/client-visible-instruction'
 
 import { AgentTaskStatus } from './AgentTaskStatus'
@@ -83,6 +90,8 @@ import {
   type ChatUserMessageMetadata,
 } from './chat-ui-messages'
 import { groupToolMessagesForDisplay, type ToolGroupStep } from './chat-tool-group'
+import { ChatPieceLinks } from './ChatPieceLinks'
+import type { ChatPieceLink } from '@/lib/agent/chat-piece-links'
 
 interface DbMessage {
   id: string
@@ -312,8 +321,8 @@ function formatRelativeTime(dateStr: string): string {
 }
 
 /**
- * How many times one turn may re-open a dropped stream. Each buys another `maxDuration` (300s) of
- * listening, so five bounds a turn nothing will ever finish to ~25 minutes of reconnecting instead
+ * How many times one turn may re-open a dropped stream. Each buys another `maxDuration` (800s since ENG-1016) of
+ * listening, so five bounds a turn nothing will ever finish to about an hour of reconnecting instead
  * of forever. Real turns land far inside it: the longest measured is 470s, or two attaches.
  */
 const MAX_STREAM_REATTACHES = 5
@@ -366,8 +375,8 @@ interface PendingAttachment {
   previewUrl: string
   path?: string
   uploading: boolean
-  /** ENG-566 — a video chip shows a film icon and the file size, never an `<img>`. */
-  kind?: 'image' | 'video'
+  /** ENG-566 — a video chip shows a film icon and the file size, never an `<img>`. ENG-978 — a document a page icon. */
+  kind?: 'image' | 'video' | 'document'
   /** Human-readable size, shown on a video chip so a slow upload reads as "big" rather than "stuck". */
   sizeLabel?: string
 }
@@ -384,6 +393,8 @@ interface PendingAttachment {
 async function uploadChatVideo(
   workspaceId: string,
   file: File,
+  /** ENG-978 — a PDF or Word report takes the same three steps through its own routes. */
+  kind: 'video' | 'document' = 'video',
 ): Promise<{ ok: true; path: string; name: string; signedUrl: string } | { ok: false; error: string }> {
   const failed = async (res: Response, fallback: string) => {
     const data = (await res.json().catch(() => null)) as { error?: string } | null
@@ -391,8 +402,11 @@ async function uploadChatVideo(
   }
 
   // Windows often leaves a `.mov`'s type blank: the extension names it, and storage is told the same.
-  const contentType = chatVideoContentType(file.name, file.type) ?? file.type
-  const signRes = await fetch(`/api/w/${workspaceId}/chat-video/upload`, {
+  const contentType = (kind === 'document'
+    ? chatDocumentContentType(file.name, file.type)
+    : chatVideoContentType(file.name, file.type)) ?? file.type
+  const route = kind === 'document' ? 'chat-document' : 'chat-video'
+  const signRes = await fetch(`/api/w/${workspaceId}/${route}/upload`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ fileSize: file.size, contentType }),
@@ -409,7 +423,7 @@ async function uploadChatVideo(
     return { ok: false, error: `Could not upload "${file.name}" — ${directUploadFailureMessage(uploadError.message)}` }
   }
 
-  const finalizeRes = await fetch(`/api/w/${workspaceId}/chat-video/finalize`, {
+  const finalizeRes = await fetch(`/api/w/${workspaceId}/${route}/finalize`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ objectPath: signed.objectPath, name: file.name }),
@@ -618,7 +632,17 @@ function snapshotFromActiveTask(value: unknown): ActiveAgentTaskSnapshot | null 
 
 export function ChatPanel() {
   const isPhone = useIsPhoneViewport()
-  const { workspace, viewerName, bumpFeedRefresh, feedRefreshKey, setPendingGeneration, setActiveConversationId } = useWorkspace()
+  const {
+    workspace,
+    viewerName,
+    bumpFeedRefresh,
+    feedRefreshKey,
+    setPendingGeneration,
+    setActiveConversationId,
+    chatOpenRequest,
+    clearChatOpenRequest,
+    takeChatOpenOrigin,
+  } = useWorkspace()
   /**
    * ENG-214 — the rendered list is composed, not owned:
    *   dbMessages  authoritative persisted rows (history load + end-of-turn reconcile)
@@ -641,6 +665,8 @@ export function ChatPanel() {
   const [loadingMessages, setLoadingMessages] = useState(false)
   const [jumpNote, setJumpNote] = useState<string | null>(null)
   const [pendingJump, setPendingJump] = useState<{ convId: string; messageId: string } | null>(null)
+  /** ENG-1002 — the pieces each reply made, for the OPEN conversation only (keyed so a switch never shows another chat's). */
+  const [pieceLinks, setPieceLinks] = useState<{ conversationId: string; links: Record<string, ChatPieceLink[]> } | null>(null)
   const [activeTask, setActiveTask] = useState<ActiveAgentTaskSnapshot | null>(null)
   /** ENG-495 — operator asked this tab to stop; chrome goes idle even if the row is still cancelling. */
   const [stopRequested, setStopRequested] = useState(false)
@@ -823,7 +849,7 @@ export function ChatPanel() {
   const resumeAbortRef = useRef<AbortController | null>(null)
   /**
    * Re-attaches spent on the CURRENT turn, reset the moment one finishes properly. Each buys another
-   * `maxDuration` (300s) of listening, so this bounds a turn nothing will ever finish to ~25 minutes
+   * `maxDuration` (800s) of listening, so this bounds a turn nothing will ever finish to about an hour
    * of reconnecting rather than forever. See `handleTurnFinish`.
    */
   const reattachCountRef = useRef(0)
@@ -862,6 +888,11 @@ export function ChatPanel() {
         }
         // This tab's own turn, which is what makes its questions this tab's to answer.
         setStartedTaskId(taskId)
+        // ENG-1016 — and the task a dropped stream reconnects to. When a send's response ends
+        // without `finish`, the transport re-asks `/tasks/<id>/stream` itself, and the id comes from
+        // this ref. Left as it was, that was null on a new chat (so the chat id was used: a 400) or
+        // the task this conversation was opened on, and the turn fell back to the error path.
+        resumeTaskIdRef.current = taskId
         setActiveTask((current) => current
           ? { ...current, taskId }
           : {
@@ -1055,7 +1086,7 @@ export function ChatPanel() {
     if (!finishReason) {
       // THE STREAM CLOSED BUT THE TURN DID NOT END.
       //
-      // Both the chat route and the reconnect route cap at `maxDuration = 300`, and a turn that
+      // Both the chat route and the reconnect route cap at `maxDuration` (300 then; 800 since ENG-1016), and a turn that
       // researches and then generates routinely outlives that: the two measured tonight ran 389s
       // and 470s. At 300s the request simply ends. Nothing errors, `finishReason` is absent, and
       // the early return below is correct — the server is still working and its rows are not
@@ -1070,7 +1101,7 @@ export function ChatPanel() {
       // So re-attach. If the task is still running we get a fresh stream for its remaining time; if
       // it finished while we were disconnected, `loadActiveTask` finds no active task, clears the
       // spinner, and pulls the persisted messages in. Bounded, because a re-attach that cannot stop
-      // is a poll: five reconnections cover ~25 minutes, far past any real turn. Past that bound a
+      // is a poll: five reconnections cover about an hour, far past any real turn. Past that bound a
       // still-running spinner is the hang. A `waiting` turn ending its stream is the wait-card path.
       if (reattachCountRef.current >= MAX_STREAM_REATTACHES) {
         if (activeTaskRef.current?.status !== 'waiting') {
@@ -1404,19 +1435,22 @@ export function ChatPanel() {
       runningToolGroupId,
     }
   }, [messages, streaming])
-  const activityLabel = activity.label
+  // ENG-1001 — a turn queued for a compute slot has an open stream with nothing in it, so the
+  // stream's "Thinking" is false. The queue label below (header and bubble) takes over instead.
+  const queuedForSlot = isWaitingForComputeSlot(activeTask)
+  const activityLabel = queuedForSlot ? null : activity.label
 
   const [elapsedNow, setElapsedNow] = useState(() => Date.now())
   useEffect(() => {
     if (
       !activeTask
-      || activeTask.status === 'waiting'
+      || (activeTask.status === 'waiting' && !queuedForSlot)
       || isChatChromeIdleStatus(activeTask.status)
     ) return
     setElapsedNow(Date.now())
     const timer = setInterval(() => setElapsedNow(Date.now()), 1_000)
     return () => clearInterval(timer)
-  }, [activeTask?.taskId, activeTask?.status])
+  }, [activeTask?.taskId, activeTask?.status, queuedForSlot])
 
   const elapsedLabel = useMemo(() => {
     const startedAt = Date.parse(activeTask?.createdAt ?? '')
@@ -1437,7 +1471,7 @@ export function ChatPanel() {
    * READ it. Terminal statuses fall through to "Online", which is then true.
    */
   const headerTaskLabel = useMemo(() => {
-    if (streaming || !activeTask) return null
+    if ((streaming && !queuedForSlot) || !activeTask) return null
     if (isChatChromeIdleStatus(activeTask.status)) return null
     const { primary } = formatAgentTaskProgress({
       status: activeTask.status,
@@ -1445,7 +1479,7 @@ export function ChatPanel() {
       statusReason: activeTask.statusReason,
     })
     return primary ? `${primary}...` : null
-  }, [activeTask, streaming])
+  }, [activeTask, queuedForSlot, streaming])
 
   const stopChrome = useMemo(() => resolveChatStopChrome({
     streaming,
@@ -1473,7 +1507,11 @@ export function ChatPanel() {
    * step row has no way to show, and suppressing it would hide the only warning the operator gets.
    */
   const suppressTaskStatus =
-    !!activity.runningToolGroupId && activeTask?.status !== 'needs_reconciliation'
+    !!activity.runningToolGroupId
+    && activeTask?.status !== 'needs_reconciliation'
+    // ENG-1001 — mid-turn, the approval or long step's row is still "running", but the turn is
+    // queued for a slot; only the bubble says so.
+    && !queuedForSlot
 
   /** Last observed offset and content height, so a scroll event can be read as a MOVE, not a spot. */
   const lastScrollTopRef = useRef(0)
@@ -1618,7 +1656,7 @@ export function ChatPanel() {
         if (!response.ok || cancelled) return
         const body = await response.json() as {
           task?: unknown
-          latest?: { id?: string; status?: string } | null
+          latest?: { id?: string; status?: string; errorCode?: string | null } | null
         }
         const snapshot = snapshotFromActiveTask(body)
         if (snapshot) {
@@ -1646,7 +1684,11 @@ export function ChatPanel() {
         misses += 1
         if (misses < ACTIVE_TASK_GONE_POLLS) return
         const latestStatus = body.latest?.status
-        if (latestStatus === 'completed' || latestStatus === 'cancelled') {
+        // ENG-1001 — a turn that waited out the whole slot queue wrote its own plain explanation
+        // into the conversation. Pull it in; the generic dead-turn notice would talk over it.
+        const explainedFailure = latestStatus === 'failed'
+          && body.latest?.errorCode === COMPUTE_SLOT_TIMEOUT_ERROR_CODE
+        if (latestStatus === 'completed' || latestStatus === 'cancelled' || explainedFailure) {
           cancelled = true
           resumeAbortRef.current?.abort()
           resumeAbortRef.current = null
@@ -1944,7 +1986,20 @@ export function ChatPanel() {
       setJumpNote('That match is older than the messages loaded in this chat.')
       return
     }
-    element.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    // ENG-1002 fix-up — opening a chat arms stick-to-bottom, and the list keeps settling its height
+    // after this render; each settle snapped back to the bottom and cancelled a smooth jump before
+    // it moved. Disarm the follow first (scrolling back to the bottom re-arms it), then write the
+    // offset on the list itself, as `scrollChatToBottom` does (ENG-499).
+    shouldAutoScrollRef.current = false
+    const container = messagesContainerRef.current
+    if (container && container.scrollHeight > container.clientHeight + 1) {
+      const target = element.getBoundingClientRect()
+      const offset = target.top - container.getBoundingClientRect().top
+      const centring = Math.max(0, (container.clientHeight - target.height) / 2)
+      container.scrollTop = Math.max(0, container.scrollTop + offset - centring)
+    } else {
+      element.scrollIntoView({ block: 'center', behavior: 'instant' })
+    }
     element.classList.add('ring-2', 'ring-primary/50')
     if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
     highlightTimerRef.current = setTimeout(() => {
@@ -1953,11 +2008,63 @@ export function ChatPanel() {
     }, 2_000)
   }, [conversationId, loadingMessages, messages, pendingJump])
 
+  /**
+   * ENG-1002 — a piece asked to open the chat that made it. Taken once (cleared by nonce), then the
+   * same path a search hit takes: open the conversation and scroll to the request that made it.
+   */
+  useEffect(() => {
+    if (!chatOpenRequest) return
+    clearChatOpenRequest(chatOpenRequest.nonce)
+    const { conversationId: targetId, messageId } = chatOpenRequest
+    setJumpNote(null)
+    setDropdownOpen(false)
+    setPendingJump(messageId ? { convId: targetId, messageId } : null)
+    if (conversationIdRef.current === targetId) {
+      // No switch, so the feed never reads the origin: drop it, or it would spare the piece on a later one.
+      takeChatOpenOrigin?.()
+      return
+    }
+    void switchConversation({
+      id: targetId,
+      title: chatOpenRequest.title,
+      created_at: '',
+      canReply: chatOpenRequest.canReply,
+      owner: null,
+      archived_at: chatOpenRequest.archived ? 'archived' : null,
+      archivedBy: null,
+    })
+  }, [chatOpenRequest, clearChatOpenRequest, switchConversation, takeChatOpenOrigin])
+
+  /**
+   * ENG-1002 — the "Open piece" chips. Re-read when the chat opens, when its persisted rows change
+   * (a turn ended) and when a piece lands in the feed — a piece can finish after the reply that asked
+   * for it. Separate from the transcript so refreshing it can never rewrite a message on screen.
+   */
+  const persistedCount = dbMessages.length
+  useEffect(() => {
+    if (!conversationId || loadingMessages) return
+    let cancelled = false
+    // Through a resolved promise so even a fetch that throws synchronously lands in the catch.
+    Promise.resolve()
+      .then(() => fetch(`/api/agent/${workspace.id}/conversations/${conversationId}/pieces`))
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { links?: Record<string, ChatPieceLink[]> } | null) => {
+        if (cancelled || !data?.links) return
+        setPieceLinks({ conversationId, links: data.links })
+      })
+      .catch(() => {
+        // Best effort: a chat without chips is still the chat.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [conversationId, loadingMessages, persistedCount, feedRefreshKey, workspace.id])
+
   const addFiles = useCallback(async (files: FileList | File[] | null) => {
     const list = files ? Array.from(files) : []
     if (list.length === 0) return
     if (attachments.length >= MAX_CHAT_ATTACHMENTS_PER_TURN) {
-      toast.error(`Up to ${MAX_CHAT_ATTACHMENTS_PER_TURN} images per message`)
+      toast.error(`Up to ${MAX_CHAT_ATTACHMENTS_PER_TURN} attachments per message`)
       return
     }
 
@@ -1972,17 +2079,21 @@ export function ChatPanel() {
       // Must match the upload route's ALLOWED_UPLOAD_TYPES, which must match the bucket. Offering a
       // type the bucket refuses turns into a raw storage error at the PUT.
       const isVideo = chatVideoContentType(file.name, file.type) !== null
+      // ENG-978 — a PDF or Word report; sniffed and read at finalize like a video is sniffed.
+      const isDocument = !isVideo && chatDocumentContentType(file.name, file.type) !== null
       const isImage = /^image\/(png|jpe?g|webp|gif)$/i.test(file.type)
-      if (!isVideo && !isImage) {
-        toast.error(`"${file.name}" isn't a supported file — attach a PNG, JPEG, WebP or GIF image, or an MP4, MOV or WebM video`)
+      if (!isVideo && !isImage && !isDocument) {
+        toast.error(`"${file.name}" isn't a supported file — attach ${CHAT_ACCEPTED_FILES_SENTENCE}`)
         continue
       }
-      const cap = isVideo ? MAX_CHAT_VIDEO_BYTES : MAX_CHAT_ATTACHMENT_BYTES
+      const cap = isVideo ? MAX_CHAT_VIDEO_BYTES : isDocument ? MAX_CHAT_DOCUMENT_BYTES : MAX_CHAT_ATTACHMENT_BYTES
       if (file.size > cap) {
         toast.error(
           isVideo
             ? `"${file.name}" is ${fileSizeLabel(file.size)} — videos must be under ${MAX_CHAT_VIDEO_BYTES / 1024 / 1024} MB`
-            : `"${file.name}" is over 10MB`,
+            : isDocument
+              ? `"${file.name}" is ${fileSizeLabel(file.size)} — documents must be under ${MAX_CHAT_DOCUMENT_BYTES / 1024 / 1024} MB. Export a smaller copy (or just the pages you need).`
+              : `"${file.name}" is over 10MB`,
         )
         continue
       }
@@ -1990,7 +2101,7 @@ export function ChatPanel() {
       room -= 1
       const id = crypto.randomUUID()
       // A video chip renders a film icon, so it needs no object URL to hold open.
-      const previewUrl = isVideo ? '' : URL.createObjectURL(file)
+      const previewUrl = isVideo || isDocument ? '' : URL.createObjectURL(file)
       setAttachments((current) => [
         ...current,
         {
@@ -1998,14 +2109,14 @@ export function ChatPanel() {
           name: file.name,
           previewUrl,
           uploading: true,
-          kind: isVideo ? 'video' : 'image',
-          ...(isVideo ? { sizeLabel: fileSizeLabel(file.size) } : {}),
+          kind: isVideo ? 'video' : isDocument ? 'document' : 'image',
+          ...(isVideo || isDocument ? { sizeLabel: fileSizeLabel(file.size) } : {}),
         },
       ])
       let revokePreview = false
       try {
-        if (isVideo) {
-          const result = await uploadChatVideo(workspace.id, file)
+        if (isVideo || isDocument) {
+          const result = await uploadChatVideo(workspace.id, file, isDocument ? 'document' : 'video')
           if (result.ok) {
             setAttachments((current) => current.map((attachment) => (
               // The composer chip draws a film icon; the link is for the sent message's tile (ENG-841).
@@ -2204,6 +2315,8 @@ export function ChatPanel() {
   const handleStop = useCallback(async () => {
     const taskId = activeTask?.taskId
     const stopScope = ++streamScopeRef.current
+    const stopConversation = conversationIdRef.current
+    const stoppedWhileParked = activeTask?.status === 'waiting'
     stopRequestedRef.current = true
     stoppedTaskIdRef.current = taskId ?? null
     setStopRequested(true)
@@ -2218,17 +2331,30 @@ export function ChatPanel() {
       setActiveTask(null)
       return
     }
-    setActiveTask((current) => current ? { ...current, status: 'cancelling', currentStage: 'cancelling' } : current)
+    // ENG-1018 — the wait goes with the Stop: a question card left up until the cancel returns
+    // invites an answer to a request that is ending.
+    setActiveTask((current) => current
+      ? { ...current, status: 'cancelling', currentStage: 'cancelling', statusReason: null, pendingQuestions: null }
+      : current)
     await fetch(`/api/agent/${workspace.id}/tasks/${taskId}/cancel`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
     }).catch(() => null)
+    // ENG-1018 — the cancel route writes "You stopped this request…" into the conversation. Pull
+    // it in now for a PARKED request (question, approval, slot queue), which otherwise just vanished
+    // until the next reload. Not for a live stream: the refetch hands the turn to the database and
+    // would drop the "stopped before it finished" step the operator is looking at (ENG-495). Keyed
+    // on the conversation, not the stream scope: an active-task reload can move the scope while the
+    // cancel is in flight, and the line belongs to this conversation either way.
+    if (stoppedWhileParked && stopConversation && conversationIdRef.current === stopConversation) {
+      void refreshPersistedMessages()
+    }
     if (streamScopeRef.current !== stopScope) return
     // ENG-495 — 202 `cancelling` is the normal ack. Waiting for `cancelled` left Stopping
     // on screen while the header already read Online.
     setActiveTask(null)
-  }, [activeTask?.taskId, chat, setPendingGeneration, workspace.id])
+  }, [activeTask?.status, activeTask?.taskId, chat, refreshPersistedMessages, setPendingGeneration, workspace.id])
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     // ENG-439 U16 (R25) — Enter SENDS on a desktop and inserts a NEWLINE on a phone.
@@ -2477,17 +2603,28 @@ export function ChatPanel() {
               </div>
             </div>
           ) : (
-            messages.map((msg) => (
-              <ChatMessage
-                key={msg.id}
-                message={msg}
-                onPromoteAttachment={handlePromoteAttachment}
-                progressLabel={msg.id === activity.runningToolGroupId
-                  ? runningStepProgressLabel(activeTask?.progress, elapsedLabel)
-                  : null}
-                soloOperatorThread={soloOperatorThread}
-              />
-            ))
+            messages.map((msg) => {
+              const links = pieceLinks?.conversationId === conversationId ? pieceLinks.links[msg.id] : undefined
+              return (
+                <Fragment key={msg.id}>
+                  <ChatMessage
+                    message={msg}
+                    onPromoteAttachment={handlePromoteAttachment}
+                    progressLabel={msg.id === activity.runningToolGroupId
+                      ? runningStepProgressLabel(activeTask?.progress, elapsedLabel)
+                      : null}
+                    soloOperatorThread={soloOperatorThread}
+                  />
+                  {links && (
+                    <ChatPieceLinks
+                      links={links}
+                      workspaceId={workspace.id}
+                      align={msg.role === 'user' ? 'end' : 'start'}
+                    />
+                  )}
+                </Fragment>
+              )
+            })
           )}
 
           {answeredInterviews.map((interview, index) => (
@@ -2554,6 +2691,24 @@ export function ChatPanel() {
                   )
                 }}
               />
+              {/* ENG-1018 — the composer's square becomes Send while a question is waiting (typing
+                  is how a free-text answer is given), which left no way to stop the request at
+                  all. Under the card and on the left, away from Send: picking the last option
+                  turns Send into Stop under the cursor, and this must not sit there too. */}
+              {stopChrome.showStopControl && questionAwaitingAnswer && !answeringQuestions ? (
+                <div className="mt-1.5 flex justify-start">
+                  <button
+                    type="button"
+                    onClick={() => void handleStop()}
+                    className="cq-tap-target inline-flex items-center gap-1.5 text-[11.5px]
+                      text-muted-foreground underline decoration-border underline-offset-[3px]
+                      transition-colors hover:text-destructive hover:decoration-destructive"
+                  >
+                    <Square className="h-3 w-3" aria-hidden />
+                    Stop this request
+                  </button>
+                </div>
+              ) : null}
             </div>
           ) : (
             <DelayedTaskInputCard
@@ -2603,9 +2758,9 @@ export function ChatPanel() {
                 className="relative h-14 w-14 rounded-lg border border-black/10 overflow-hidden bg-muted group"
                 title={attachment.sizeLabel ? `${attachment.name} · ${attachment.sizeLabel}` : attachment.name}
               >
-                {attachment.kind === 'video' ? (
+                {attachment.kind === 'video' || attachment.kind === 'document' ? (
                   <div className="h-full w-full flex flex-col items-center justify-center gap-0.5 px-1 text-muted-foreground">
-                    <Film className="h-4 w-4" />
+                    {attachment.kind === 'video' ? <Film className="h-4 w-4" /> : <FileText className="h-4 w-4" />}
                     <span className="text-[9px] leading-none tabular-nums">{attachment.sizeLabel}</span>
                   </div>
                 ) : (
@@ -2669,7 +2824,7 @@ export function ChatPanel() {
           <input
             ref={attachInputRef}
             type="file"
-            accept={`image/png,image/jpeg,image/webp,image/gif,${CHAT_VIDEO_ACCEPT}`}
+            accept={`image/png,image/jpeg,image/webp,image/gif,${CHAT_VIDEO_ACCEPT},${CHAT_DOCUMENT_ACCEPT}`}
             multiple
             hidden
             onChange={(event) => {
@@ -2689,7 +2844,7 @@ export function ChatPanel() {
               || attachments.length >= MAX_CHAT_ATTACHMENTS_PER_TURN
             }
             className="w-11 h-11 lg:w-9 lg:h-9 rounded-full border border-black/10 flex items-center justify-center text-muted-foreground hover:text-foreground hover:border-foreground/30 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex-shrink-0"
-            title={`Attach an image or a video (up to ${MAX_CHAT_ATTACHMENTS_PER_TURN})`}
+            title={`Attach an image, a video, or a PDF or Word (.docx) report (up to ${MAX_CHAT_ATTACHMENTS_PER_TURN})`}
           >
             <Paperclip className="h-4 w-4" />
           </button>

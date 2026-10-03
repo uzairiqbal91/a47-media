@@ -71,6 +71,8 @@ function runtime(overrides: Partial<ProductionAgentRuntime> = {}): ProductionAge
     releaseAskedUrls: vi.fn(async () => 0),
     acquireComputeSlot: vi.fn(async () => true),
     releaseComputeSlot: vi.fn(async () => true),
+    markWaitingForSlot: vi.fn(async () => true),
+    settleCancellation: vi.fn(async () => ({ status: 'cancelled', refundedCredits: 0 })),
     executeLocalTool: vi.fn(async () => ({ success: true, data: {} })),
     sendEffectCommand: vi.fn(async () => ({
       version: 1 as const,

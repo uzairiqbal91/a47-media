@@ -77,3 +77,70 @@ Sources — research exactly these and no others:
 [Automated execution run — no human is watching. Produce EXACTLY the one piece described above and nothing else. Then call generate_full_pipeline for the format named above, then call complete_task.]
 
 [Automated run — no human is watching. Produce exactly one on-brand draft for later review, then call complete_task. Never publish.]`
+
+/**
+ * ENG-974 — Stephanie's founder post, the operator copy of prod run 872c5653 (Aurum, 1 Oct), verbatim but for
+ * trailing spaces: eleven "SLIDE N" blocks and a CAPTION, against a ten-slide style set.
+ * It failed "expected 10 slides, received 11", then a retry was cut to ten.
+ */
+export const AURUM_FOUNDER_DRAFT_11 = `Aurum Story — "When Everything Still Comes Through You"
+Pillar: Ecosystem Explained | Angle: Founder readiness — the personal cost of the shift from being the answer to every problem, to building something that runs without you
+
+
+SLIDE 1
+The next stage of growth may ask a founder to stop being the person who solves everything.
+
+SLIDE 2
+In the early stages, the founder usually knows every supplier, every customer, every payment, every operational problem.
+If something goes wrong, everyone already knows who to call.
+
+SLIDE 3
+The founder is in the group chats, approving the payments, handling the customer complaint personally.
+They know exactly which part of the operation is about to become a problem, often before anyone else does.
+
+SLIDE 4
+That closeness isn't a flaw in how the business runs.
+It's part of how the business survives its early years.
+
+SLIDE 5
+Preparing for an IPO changes what's being asked of the founder.
+Board discussions. Governance matters. Disclosures. Investor expectations.
+
+SLIDE 6
+These aren't extra items on the same to-do list. They're longer-term decisions, and they need a different kind of attention than a daily fire needs.
+
+SLIDE 7
+The difficult part isn't the new work.
+It's that the work being handed over is often the work that made the founder successful in the first place.
+
+SLIDE 8
+The founder knows how to do it quickly.
+Knows the history behind every decision.
+Knows exactly where the problems are hiding.
+Handing that over can feel like handing over the advantage itself.
+
+SLIDE 9
+It's not about stepping back from the business.
+It's about whether the business can now stand on more than one person's memory of it.
+
+SLIDE 10
+Stepping back doesn't mean caring less.
+It can mean the founder has built something strong enough to grow beyond constant involvement.
+The person who once carried everything may now be building a company that more people can carry together.
+Is there a part of the business that still only runs through you?
+
+SLIDE 11 — CTA
+Save this if you're preparing your company to run without you in every room.
+Follow Aurum Story for more on what IPO-readiness actually asks of a founder.
+
+CAPTION
+The founder knows every supplier.
+Every customer. Every payment. Every problem, before it becomes one.
+That closeness isn't a flaw. It's part of how the business got this far.
+Preparing for an IPO asks for something different. Board discussions. Governance. Disclosures. Investor expectations. Longer-term decisions that don't run on instinct the way the early days did.
+The hard part isn't learning the new work. It's handing over the old work — the work the founder was good at, knew the history of, knew where the risks were hiding.
+Stepping back doesn't mean caring less.
+It can mean the business is finally strong enough to be carried by more than one person.
+Is there a part of your business that still only runs through you?
+Save this if you're preparing your company to run without you in every room.
+#IPOreadiness #MalaysiaBusiness #AurumStory`

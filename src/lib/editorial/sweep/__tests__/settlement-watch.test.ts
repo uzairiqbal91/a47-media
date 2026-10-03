@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { FAILURE_REASONS } from '@/lib/editorial/types'
+import { FAILURE_REASONS, HELD_REASONS } from '@/lib/editorial/types'
 
 import { STALE_MAKING_MS, checkFormat, runSettlementWatch } from '../settlement-watch'
 import {
@@ -723,5 +723,55 @@ describe('ENG-615 — a short carousel names the slide that did not render', () 
     await runSettlementWatch(await buildContext(db))
     const failure = String(db.row('daily_plan_items', 'item-1')?.failure_reason)
     expect(failure).toContain('a single image')
+  })
+})
+
+describe('ENG-991 — nothing new in the window holds the pick instead of failing it', () => {
+  it('holds a pick whose run found nothing new, with the plain reason, an event and a notification', async () => {
+    const db = buildDb({
+      plans: [confirmed()],
+      items: [making()],
+      agentTasks: [task({ output: { runtime: 'workflow', assistantMessageCount: 1, nothingNew: true } })],
+    })
+
+    const summary = await runSettlementWatch(await buildContext(db))
+
+    expect(summary).toMatchObject({ making: 1, held: 1, failed: 0, made: 0 })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({
+      execution_status: 'held',
+      held_reason: HELD_REASONS.nothingNew,
+    })
+    expect(eventsOfType(db, 'held')[0].payload).toMatchObject({ held_reason: 'nothing_new' })
+    expect(eventsOfType(db, 'execution_failed')).toHaveLength(0)
+    const note = notifications(db)[0]
+    expect(note?.type).toBe('morning_card_held')
+    expect(String(note?.message)).toContain('no piece was made rather than use older news')
+  })
+
+  it('still fails a run that made nothing for any other reason', async () => {
+    const db = buildDb({
+      plans: [confirmed()],
+      items: [making()],
+      agentTasks: [task({ output: { runtime: 'workflow', assistantMessageCount: 1 } })],
+    })
+
+    const summary = await runSettlementWatch(await buildContext(db))
+
+    expect(summary).toMatchObject({ failed: 1, held: 0 })
+    expect(String(db.row('daily_plan_items', 'item-1')?.failure_reason)).toContain(FAILURE_REASONS.outputMissing)
+  })
+
+  it('never holds over a piece the run did make', async () => {
+    const db = buildDb({
+      plans: [confirmed()],
+      items: [making()],
+      agentTasks: [task({ output: { nothingNew: true } })],
+      runs: [run()],
+      contentOutputs: [carousel()],
+    })
+
+    await runSettlementWatch(await buildContext(db))
+
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'made' })
   })
 })

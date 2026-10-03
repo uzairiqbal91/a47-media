@@ -119,6 +119,8 @@ async function renderHtmlVariant(params: {
       // U4's export contract: without these on the VARIANT, 'Export for Canva' cannot find the
       // clean backgrounds and fails with 'required editable assets could not be reconstructed'.
       layout_metrics: result.layoutMetrics ?? [],
+      // ENG-981 — and its exports replay the photo-only rule the render followed.
+      ...(result.noIllustrationsLessonIds?.length ? { no_illustrations_lessons: result.noIllustrationsLessonIds } : {}),
     },
   })
   return { result, variant }
@@ -280,8 +282,13 @@ export async function renderCarouselVariantsForRun(params: {
   }
 
   // ENG-892 — re-check the client's current lesson bans on the copy the render stored, and re-pin the
-  // lesson record to it (a copy-fit edit is not "edited after this check"). Never throws.
-  await refreshLessonCheckAfterRender(params.client, { contentOutputId: output.id, workspaceId: output.workspaceId })
+  // lesson record to it (a copy-fit edit is not "edited after this check"). ENG-1010 — and read the
+  // client's lessons about the pictures on the slides just rendered. Never throws.
+  await refreshLessonCheckAfterRender(params.client, {
+    contentOutputId: output.id,
+    workspaceId: output.workspaceId,
+    ...(params.deadlineAt !== undefined ? { deadlineAt: params.deadlineAt } : {}),
+  })
 
   const primary = method === 'ai_reference' ? ai : html?.result
   const variants = await listCarouselRenderVariants(params.client, output.id)

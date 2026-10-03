@@ -2,7 +2,7 @@ import {
   isCarouselStyleContractReason,
   type CarouselStyleContractReason,
 } from '@/lib/content/carousel-style-contract-reasons'
-import { clampSlideCount, MAX_REQUESTED_CAROUSEL_SLIDES } from '@/lib/content/format-intent'
+import { clampSlideCount, INTENT_BOUNDS, MAX_REQUESTED_CAROUSEL_SLIDES } from '@/lib/content/format-intent'
 import type { CarouselFidelityMode } from '@/lib/content/format-intent'
 
 export {
@@ -103,6 +103,12 @@ export interface CarouselStyleContractInput {
   requestedSlideCountSource?: CarouselStyleContract['requestedSlideCountSource']
   fidelityMode?: CarouselFidelityMode
   mismatchAcknowledged?: boolean
+  /**
+   * ENG-974 — the deck is built from the operator's OWN copy. Their count (`operator_request`) then
+   * decides the slide count up to the render band, past the preset ceiling, and a selected style
+   * only decides the look: it never overrules that count.
+   */
+  ownCopy?: boolean
 }
 
 /**
@@ -125,10 +131,16 @@ export interface CarouselStyleContractInput {
 export function resolveCarouselStyleContract(
   input: CarouselStyleContractInput,
 ): CarouselStyleContract {
+  const ownCopy = ownCopyCount(input)
   const renderableSlideCount = clampSlideCount(input.requestedSlideCount)
-  const supportedSlideCount = Math.min(renderableSlideCount, MAX_REQUESTED_CAROUSEL_SLIDES)
+  const ceiling = ownCopy ? INTENT_BOUNDS.maxSlides : MAX_REQUESTED_CAROUSEL_SLIDES
+  const supportedSlideCount = Math.min(renderableSlideCount, ceiling)
+  // ENG-974 — own copy is held only by the render band, so the count its copy laid out is the one named.
+  const askedSlideCount = ownCopy && Number.isFinite(input.requestedSlideCount)
+    ? Math.max(renderableSlideCount, Math.round(input.requestedSlideCount))
+    : renderableSlideCount
   const contract = resolveAgainstSelectedStyle(input, supportedSlideCount)
-  if (supportedSlideCount === renderableSlideCount) return contract
+  if (supportedSlideCount === askedSlideCount) return contract
 
   /**
    * Never clamp silently. QA-022 was this same shape — a preset default of 7 quietly replacing the
@@ -141,8 +153,8 @@ export function resolveCarouselStyleContract(
    * the operator got than the ceiling does, so it keeps its code and the notice leads its warning.
    */
   const notice =
-    `A ${renderableSlideCount}-slide carousel was requested, but ${MAX_REQUESTED_CAROUSEL_SLIDES} `
-    + `slides is the most any available carousel format supports. Generated `
+    `A ${askedSlideCount}-slide carousel was requested, but ${ceiling} `
+    + `slides is the most ${ownCopy ? 'a carousel can render' : 'any available carousel format supports'}. Generated `
     + `${supportedSlideCount} slide(s) instead.`
   return {
     ...contract,
@@ -155,6 +167,11 @@ export function resolveCarouselStyleContract(
     // longer branch warning loses its tail instead of costing the operator the count notice.
     warning: (contract.warning ? `${notice} ${contract.warning}` : notice).slice(0, 1_000),
   }
+}
+
+/** ENG-974 — an own-copy deck whose count the operator gave (their copy's slides, or their number). */
+function ownCopyCount(input: CarouselStyleContractInput): boolean {
+  return input.ownCopy === true && (input.requestedSlideCountSource ?? 'operator_request') === 'operator_request'
 }
 
 function resolveAgainstSelectedStyle(
@@ -327,7 +344,8 @@ function resolveAgainstSelectedStyle(
       }
     }
 
-    if (requestedFidelityMode === 'brand_adapted' && countMismatch) {
+    // ENG-974 — never for own copy: an unacknowledged override is not a reason to cut their slides.
+    if (requestedFidelityMode === 'brand_adapted' && countMismatch && !ownCopyCount(input)) {
       return {
         slideCount: resolvedReferenceSlideCount,
         requestedSlideCount,

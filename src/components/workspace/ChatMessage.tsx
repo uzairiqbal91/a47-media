@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Globe,
   Film,
+  FileText,
   BookmarkPlus,
 } from 'lucide-react'
 import { memo, useState, type ReactNode } from 'react'
@@ -16,7 +17,7 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { timeAgo } from '@/components/ai-videos/utils'
 import { bufferIncompleteMarkdown } from '@/lib/format/buffer-incomplete-markdown'
-import { isVideoAttachmentPath } from '@/lib/workspace/storage-buckets'
+import { isDocumentAttachmentPath, isVideoAttachmentPath } from '@/lib/workspace/storage-buckets'
 import { userBubbleLabel } from './chat-ui-messages'
 import {
   sourcesFromToolResult,
@@ -245,7 +246,21 @@ function UserMessage({
         <div className="flex flex-wrap justify-end gap-1.5 pr-0.5">
           {atts.map((a, i) => {
             const isVideo = isVideoAttachmentPath(a.path ?? '')
-            return a.url && isVideo ? (
+            // ENG-978 — a report opens in a new tab; it is never drawn as an <img>.
+            const isDocument = isDocumentAttachmentPath(a.path ?? '')
+            return a.url && isDocument ? (
+              <a
+                key={`${a.path ?? i}`}
+                href={a.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={a.name || 'Attached document'}
+                className="h-16 max-w-[10rem] rounded-lg border border-black/10 bg-muted flex items-center gap-1.5 px-2 text-[10px] text-muted-foreground hover:text-foreground"
+              >
+                <FileText className="h-4 w-4 flex-shrink-0" />
+                <span className="line-clamp-3 break-all">{a.name || 'Document'}</span>
+              </a>
+            ) : a.url && isVideo ? (
               <span
                 key={`${a.path ?? i}`}
                 title={a.name || 'Attached video'}
@@ -286,7 +301,7 @@ function UserMessage({
             ) : (
               <span
                 key={`${a.path ?? i}`}
-                title={a.name || (isVideo ? 'Attached video (expired)' : 'Attached image (expired)')}
+                title={a.name || (isDocument ? 'Attached document (expired)' : isVideo ? 'Attached video (expired)' : 'Attached image (expired)')}
                 className="h-16 w-16 rounded-lg border border-black/10 bg-muted flex items-center justify-center text-[9px] text-muted-foreground text-center px-1"
               >
                 expired

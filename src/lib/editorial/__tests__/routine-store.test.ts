@@ -81,6 +81,15 @@ describe('upsertRoutine', () => {
     expect(db.rows('editorial_routines')).toHaveLength(1)
   })
 
+  it('ENG-1007 — creates on "post it", and a later save that does not name the setting keeps "don\'t post it"', async () => {
+    const fresh = created(await upsertRoutine(fakeClient(db), 'ws-fresh', {}, STAFF))
+    expect(fresh.deadline_silence_action).toBe('publish')
+
+    await upsertRoutine(fakeClient(db), 'ws-fresh', { deadline_silence_action: 'hold' }, OWNER)
+    const later = created(await upsertRoutine(fakeClient(db), 'ws-fresh', { morning_time: '07:00' }, OWNER))
+    expect(later.deadline_silence_action).toBe('hold')
+  })
+
   it('MERGES a jsonb patch — toggling one off-limits class keeps the other three', async () => {
     // The wholesale-jsonb data-loss shape, applied to the four settings a client is most likely to
     // change one at a time. Replacing the object would switch three topic classes back ON and the

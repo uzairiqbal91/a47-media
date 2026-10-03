@@ -32,15 +32,19 @@ import {
   MAX_PIECES_PER_DAY,
   offLimitsSchema,
   parseTimeOfDay,
+  DEADLINE_SILENCE_ACTIONS,
+  resolveDeadlineSilenceAction,
   ROUTINE_DEFAULTS,
   timeOfDaySchema,
   WATCHED_ACCOUNT_PLATFORMS,
+  type DeadlineSilenceAction,
   type OffLimits,
   type WatchedAccountPlatform,
 } from './types'
-import { readStoredFootageAccounts } from './footage-accounts'
+import { normalizeFootageHandle, readStoredFootageAccounts } from './footage-accounts'
 import { normalizeOffLimitsExtra } from './off-limits'
 import { displayTime, type RoutineReviewInput } from './routine-review'
+import type { WatchedAccountCheckStatus } from './watched-account-check-copy'
 /**
  * ⚠ `import type`, and it must stay that way. `routine-setup.ts` is NODE-ONLY — it reaches
  * `safeFetch` (`node:dns`, `undici`) through `addWorkspaceFeed` and the markdown renderers through
@@ -66,17 +70,19 @@ export interface ClearedFootageDraft {
   /** ENG-557 — we may cut their video into a reel. THIS is what `permissionNote` records. */
   clipsAllowed: boolean
   /**
-   * ENG-597 — when this handle checked out readable, in THIS sitting.
+   * ENG-597 / ENG-1008 — what the account check last said about this handle, and when.
    *
-   * Draft-only and deliberately not sent to the server: the durable record is
-   * `watched_account_checks`, written by the check endpoint from the actor it verified. A
-   * `checkedAt` the browser sent back in the save would be a claim the client makes about itself,
-   * which is the same thing `added_by` has never been read from a request body for.
+   * Never sent to the server: the durable record is `watched_account_checks`, written by the check
+   * endpoint from the actor it verified. A result the browser sent back in the save would be a claim
+   * the client makes about itself, the same reason `added_by` has never been read from a request.
    *
-   * Optional, so an entry loaded from a routine that predates U3 is simply UNSET rather than
-   * asserted to have passed a check that never ran.
+   * Filled from that table on every load ({@link withStoredChecks}), and stamped by the Add button
+   * in the sitting it runs. ENG-1008: it used to be stamped ONLY by the Add button, so every saved
+   * account opened as "Not checked" on the next visit — and a client reasonably read that as "these
+   * accounts are not being read". Null when no check was ever recorded (an account added before the
+   * check existed, or in an environment with no vendor token).
    */
-  checkedAt?: string | null
+  lastCheck?: { status: WatchedAccountCheckStatus; checkedAt: string } | null
 }
 
 export interface RoutineDraft {
@@ -101,10 +107,15 @@ export interface RoutineDraft {
   deadlineTime: string
   slotTimes: string[]
   /**
+   * ENG-1007 — "If nobody approves by the deadline": `publish` (post it, D5's default) or `hold`
+   * (don't post it). Asked on the timing step, next to the deadline it is about.
+   */
+  deadlineSilenceAction: DeadlineSilenceAction
+  /**
    * Carried, not asked.
    *
-   * The interview has no publishing switch (D5: silence-at-deadline is a STATEMENT in v1, not a
-   * toggle), but an existing routine may have had publishing turned off elsewhere. Reading it into
+   * The interview has no publishing switch, but an existing routine may have had publishing turned
+   * off elsewhere. Reading it into
    * the draft and sending it back unchanged is what stops a settings save from silently re-arming
    * publishing for a client who had deliberately stopped it.
    */
@@ -249,6 +260,33 @@ function defaultSuggestionUrls(suggestions: readonly RoutineFeedSuggestionState[
 }
 
 /**
+ * ENG-1008 — lay the stored check results over a watch list.
+ *
+ * Matched on (platform, normalised handle), the table's primary key, so there is at most one row
+ * per account. An account with no row is left as it is.
+ *
+ * Applied on load AND to a restored browser draft: the restore never trusts a check result from
+ * browser storage (it must not, see `lastCheck`), so a draft restored without this would show every
+ * account unchecked again, which is the bug this exists to fix arriving by the other door.
+ */
+export function withStoredChecks(
+  footage: ClearedFootageDraft[],
+  checks: RoutineSetupContext['watchedAccountChecks'] | undefined,
+): ClearedFootageDraft[] {
+  if (!checks || checks.length === 0) return footage
+  const stored = new Map(
+    checks.map((check) => [
+      `${check.platform}:${normalizeFootageHandle(check.handle)}`,
+      { status: check.status, checkedAt: check.checkedAt },
+    ]),
+  )
+  return footage.map((account) => {
+    const found = stored.get(`${account.platform ?? 'instagram'}:${normalizeFootageHandle(account.handle)}`)
+    return found ? { ...account, lastCheck: found } : account
+  })
+}
+
+/**
  * The wizard's opening state.
  *
  * With a saved routine this is the EDIT path and every answer comes from the row — including
@@ -279,6 +317,7 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
       morningTime: ROUTINE_DEFAULTS.morning_time,
       deadlineTime: ROUTINE_DEFAULTS.deadline_time,
       slotTimes: [...ROUTINE_DEFAULTS.slot_times],
+      deadlineSilenceAction: ROUTINE_DEFAULTS.deadline_silence_action,
       publishEnabled: ROUTINE_DEFAULTS.publish_enabled,
       audienceLabel: context.audience.resolved.label,
       audienceRegion: context.audience.resolved.region,
@@ -307,7 +346,7 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
       : ROUTINE_DEFAULTS.format_preferences.prefer_clip_reel,
     maxPieces: routine.max_pieces,
     weekendMaxPieces: routine.weekend_max_pieces,
-    clearedFootage: footage.map((account) => ({
+    clearedFootage: withStoredChecks(footage.map((account) => ({
       handle: account.handle,
       // ENG-598 — carried out of storage and back in on save. Dropping it here would send every
       // stored TikTok account back to the server as Instagram the next time anyone opened setup
@@ -318,11 +357,12 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
       // this list meant when that entry was written.
       readForIdeas: account.read_for_ideas !== false,
       clipsAllowed: account.clips_allowed !== false,
-    })),
+    })), context.watchedAccountChecks),
     timezone: routine.timezone,
     morningTime: displayTime(routine.morning_time),
     deadlineTime: displayTime(routine.deadline_time),
     slotTimes: (routine.slot_times ?? []).map(displayTime),
+    deadlineSilenceAction: resolveDeadlineSilenceAction(routine.deadline_silence_action),
     publishEnabled: routine.publish_enabled,
     audienceLabel: context.audience.resolved.label,
     audienceRegion: context.audience.resolved.region,
@@ -378,6 +418,10 @@ export function draftForStartOver(context: RoutineSetupContext): RoutineDraft {
     offLimitsExtra: '',
     // Carried, not defaulted. See the docblock — this list is a licence record.
     clearedFootage: current?.clearedFootage ?? [],
+    // ENG-1007 — carried too. "Don't post without approval" is a client's standing instruction, and
+    // a reset that quietly put it back to "post it" would re-grant unattended publishing behind a
+    // "start again" button. It stays on the timing step, where changing it is one deliberate tap.
+    deadlineSilenceAction: current?.deadlineSilenceAction ?? fresh.deadlineSilenceAction,
     // A hand-added publication survives; the SUGGESTED ones go back to the default tick set, which
     // is what "start again" means for a choice the interview re-asks. ENG-610: that set is the
     // recommendation for the answers a fresh start opens with — no chips, the brand book's region —
@@ -442,6 +486,7 @@ export function draftToReviewInput(
     weekendMaxPieces: draft.weekendMaxPieces,
     // Not asked on this screen; a saved routine keeps its own value and a new one takes the default.
     silenceCap: context.routine?.silence_cap ?? ROUTINE_DEFAULTS.silence_cap,
+    deadlineSilenceAction: draft.deadlineSilenceAction,
     preferClipReel: draft.preferClipReel,
     offLimits: draft.offLimits,
     offLimitsExtra: normalizeOffLimitsExtra(draft.offLimitsExtra),
@@ -481,6 +526,7 @@ export function draftToRequestBody(
     morning_time: draft.morningTime,
     deadline_time: draft.deadlineTime,
     slot_times: draft.slotTimes,
+    deadline_silence_action: draft.deadlineSilenceAction,
     max_pieces: draft.maxPieces,
     weekend_max_pieces: draft.weekendMaxPieces,
     audience_label: draft.audienceLabel,
@@ -593,6 +639,7 @@ const storedFieldsSchema = z
     morningTime: timeOfDaySchema.optional(),
     deadlineTime: timeOfDaySchema.optional(),
     slotTimes: z.array(timeOfDaySchema).optional(),
+    deadlineSilenceAction: z.enum(DEADLINE_SILENCE_ACTIONS).optional(),
     publishEnabled: z.boolean().optional(),
     audienceLabel: z.string().min(1).max(AUDIENCE_LABEL_MAX_CHARS).optional(),
     audienceRegion: z.enum(AUDIENCE_REGIONS).optional(),
@@ -642,6 +689,7 @@ export function restoreRoutineDraft(
     ...kept,
     suggestionFeedUrls: (kept.suggestionFeedUrls ?? baseline.suggestionFeedUrls).filter((url) => offered.has(url)),
     customFeedIds: (kept.customFeedIds ?? baseline.customFeedIds).filter((id) => owned.has(id)),
+    clearedFootage: withStoredChecks(kept.clearedFootage ?? baseline.clearedFootage, context.watchedAccountChecks),
   }
 }
 

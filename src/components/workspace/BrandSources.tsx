@@ -18,6 +18,7 @@ import {
 import { BrandFonts } from './BrandFonts'
 import { BrandColors } from './BrandColors'
 import { LogoPlacementControl } from './LogoPlacementControl'
+import { EndCardControl } from './EndCardControl'
 
 /**
  * Brand Sources — the operator-facing trigger for brand-image ingestion.
@@ -1798,6 +1799,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
           </div>
         </div>
         <LogoPlacementControl workspaceId={workspaceId} hasLogo={Boolean(primaryLogo)} />
+        <EndCardControl workspaceId={workspaceId} />
       </div>
       <BrandColors workspaceId={workspaceId} detectedPalette={identity?.palette} />
 

@@ -14,7 +14,11 @@ vi.mock('@/lib/ingest/instagram-account-check', async (importOriginal) => {
   return { ...actual, checkInstagramAccount }
 })
 
-import { CHECK_CACHE_TTL_MS, checkWatchedAccount } from '../watched-account-check-service'
+import {
+  CHECK_CACHE_TTL_MS,
+  checkWatchedAccount,
+  listStoredWatchedAccountChecks,
+} from '../watched-account-check-service'
 
 const NOW = new Date('2026-09-10T09:00:00.000Z')
 const WORKSPACE = '4251c42c-0085-4e4a-8359-1efbd8b59a38'
@@ -262,5 +266,61 @@ describe('checkWatchedAccount', () => {
     })
     expect(result.status).toBe('readable')
     expect(result.can_add).toBe(true)
+  })
+})
+
+/**
+ * ENG-1008 — the setup screen's read. Unlike the cache above it has NO age limit: the badge asks
+ * "what did the check say, and when?", which a weeks-old row still answers.
+ */
+describe('listStoredWatchedAccountChecks', () => {
+  function listDouble(result: { data: unknown; error: { message: string } | null }) {
+    const calls: { method: string; args: unknown[] }[] = []
+    const chain: Record<string, (...args: unknown[]) => unknown> = {}
+    for (const method of ['select', 'eq', 'order']) {
+      chain[method] = (...args: unknown[]) => {
+        calls.push({ method, args })
+        return chain
+      }
+    }
+    chain.limit = async (...args: unknown[]) => {
+      calls.push({ method: 'limit', args })
+      return result
+    }
+    const client = { from: (table: string) => { calls.push({ method: 'from', args: [table] }); return chain } }
+    return { client: client as never, calls }
+  }
+
+  it('returns every stored answer for the workspace, however old, scoped to that workspace', async () => {
+    const { client, calls } = listDouble({
+      data: [
+        { platform: 'instagram', handle: '@lovindubai', status: 'readable', checked_at: '2026-09-23T05:06:29.445+00:00' },
+        { platform: 'instagram', handle: '@timeoutdubaie', status: 'not_found', checked_at: '2026-09-23T05:10:04.408+00:00' },
+      ],
+      error: null,
+    })
+    const rows = await listStoredWatchedAccountChecks(client, WORKSPACE)
+    expect(rows).toEqual([
+      { platform: 'instagram', handle: '@lovindubai', status: 'readable', checkedAt: '2026-09-23T05:06:29.445+00:00' },
+      { platform: 'instagram', handle: '@timeoutdubaie', status: 'not_found', checkedAt: '2026-09-23T05:10:04.408+00:00' },
+    ])
+    expect(calls).toContainEqual({ method: 'from', args: ['watched_account_checks'] })
+    expect(calls).toContainEqual({ method: 'eq', args: ['client_workspace_id', WORKSPACE] })
+  })
+
+  it('drops a row it could not render rather than showing it', async () => {
+    const { client } = listDouble({
+      data: [
+        { platform: 'instagram', handle: '@a', status: 'maybe', checked_at: '2026-09-23T00:00:00Z' },
+        { platform: 'threads', handle: '@b', status: 'readable', checked_at: '2026-09-23T00:00:00Z' },
+      ],
+      error: null,
+    })
+    expect(await listStoredWatchedAccountChecks(client, WORKSPACE)).toEqual([])
+  })
+
+  it('answers [] on a failed read instead of taking the settings screen down', async () => {
+    const { client } = listDouble({ data: null, error: { message: 'boom' } })
+    expect(await listStoredWatchedAccountChecks(client, WORKSPACE)).toEqual([])
   })
 })

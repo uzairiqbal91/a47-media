@@ -8,6 +8,7 @@ vi.mock('@/lib/net/safe-fetch', async (original) => ({
 }))
 
 import {
+  anchorWithoutPlacedPhoto,
   checkPhotoWindow,
   compositeApprovedPhoto,
   isCutoutTreatment,
@@ -26,10 +27,8 @@ import {
   planPhotoSlides,
   planStructuredPhotoSlides,
   photoSpotCopyLimits,
-  PHOTO_REDRAW_PROMPT_RULES,
   decodeReferenceForReading,
   readRoutedPhotoSpots,
-  redrawnContentAssetRecord,
   spotBoxClearOfCopy,
   withPixelReadPhotoSpots,
 } from '@/lib/content/carousel-photo-window-render'
@@ -62,7 +61,7 @@ const photoSlide = (position: number): CarouselRenderSlide => ({
   resolvedImageUrl: 'data:image/png;base64,iVBORw0KGgo=',
   asset: {
     assetType: 'real_photo', reasonCode: 'web_search_relevant_image', candidateId: `c${position}`,
-    // A photo the desk approved (only such a photo may be redrawn).
+    // A photo the desk approved.
     photoDesk: { outcome: 'placed', candidate_id: `c${position}`, source_url: `https://news/${position}`, scores: { total: 0.9, semantic: 0.9, entity: 0.2, same_event: true }, checks: {}, checks_passed: [] },
   },
 })
@@ -83,7 +82,7 @@ const withMediaBox = (styleProfile: CarouselStyleProfile, position: number): Car
 })
 
 describe('ENG-891 — each slide\'s photo mode', () => {
-  it('window where the routed reference shows a photo; a desk photo elsewhere is redrawn; artwork and text cards as asked', () => {
+  it('window where the routed reference shows a photo; a desk photo elsewhere keeps its pixels (ENG-986); artwork and text cards as asked', () => {
     const slides = [
       photoSlide(1),
       photoSlide(2),
@@ -95,50 +94,59 @@ describe('ENG-891 — each slide\'s photo mode', () => {
       manifests: [manifest(1, 1), manifest(2, 2), manifest(3, 1), manifest(4, 2)],
       analyses: [],
       requirements: [],
-      cutoutDeck: false,
     })
     expect(plans.map((plan) => [plan.mode, plan.reason])).toEqual([
       ['window', 'reference_has_photo_spot'],
-      // Review, 1 Oct: never a photoreal repaint recorded as the photo — a desk photo is redrawn, as such.
-      ['redraw', 'reference_has_no_photo_spot'],
+      // ENG-986 — a desk photo is never redrawn: no spot and no picture box → the template, real pixels.
+      ['template', 'real_photo_has_no_window'],
       ['artwork', 'no_photo_passed_the_desk'],
       ['standard', 'no_picture_on_this_slide'],
     ])
     // One window per slide: the largest spot; the reference's other photo is flagged for a plain panel.
     expect(plans[0]).toMatchObject({ spots: [spot], extraSpots: true, stylePosition: 1, styleUrl: 'https://set/1.png' })
-    expect(plans[0]).not.toHaveProperty('keepReal')
+    expect(plans[0]).toMatchObject({ keepReal: true })
   })
 
-  it('a DESK photo on a set with no photo spot, or a cut-out set, is redrawn; a named person\'s photo with people keeps its pixels in the template', () => {
+  it('ENG-986 — a DESK photo is never redrawn: a cut-out set windows it; with no spot it takes the picture box, else the template', () => {
     const slides = [photoSlide(1), photoSlide(2)]
-    const noSpots = planPhotoSlides({ input: input(profile({ 1: [], 2: [] }), slides), manifests: [manifest(1, 1), manifest(2, 2)], analyses: [], requirements: [], cutoutDeck: false })
-    expect(noSpots.map((plan) => [plan.mode, plan.reason])).toEqual([['redraw', 'set_has_no_photo_spot'], ['redraw', 'set_has_no_photo_spot']])
-    const cutout = planPhotoSlides({ input: input(profile({ 1: [spot] }), slides), manifests: [manifest(1, 1), manifest(2, 1)], analyses: [], requirements: [], cutoutDeck: true })
-    expect(cutout.map((plan) => [plan.mode, plan.reason])).toEqual([['redraw', 'cutout_set'], ['redraw', 'cutout_set']])
+    // Staging 2 Oct (OpenAI, Ronaldo): a cut-out set used to redraw the desk's photo with faceless people.
+    const cutout = planPhotoSlides({ input: input(profile({ 1: [spot] }), slides), manifests: [manifest(1, 1), manifest(2, 1)], analyses: [], requirements: [] })
+    expect(cutout.map((plan) => [plan.mode, plan.reason, plan.keepReal])).toEqual([
+      ['window', 'reference_has_photo_spot', true],
+      ['window', 'reference_has_photo_spot', true],
+    ])
+    // No spot: slide 1's layout has a picture box (the window goes there); slide 2's has none.
+    const noSpots = planPhotoSlides({ input: input(withMediaBox(profile({ 1: [], 2: [] }), 1), slides), manifests: [manifest(1, 1), manifest(2, 2)], analyses: [], requirements: [] })
+    expect(noSpots.map((plan) => [plan.mode, plan.reason, plan.keepReal])).toEqual([
+      ['window', 'picture_box', true],
+      ['template', 'real_photo_has_no_window', true],
+    ])
     const named = planPhotoSlides({
       input: input(profile({ 1: [] }), slides),
       manifests: [manifest(1, 1), manifest(2, 1)],
       analyses: [{ candidateId: 'c1', depictsIdentifiablePeople: true }, { candidateId: 'c2', depictsIdentifiablePeople: false }],
       requirements: [{ position: 1, kind: 'named_person' }, { position: 2, kind: 'named_person' }],
-      cutoutDeck: false,
     })
-    // Review, 1 Oct (#14): never dropped for artwork — the approved photo stays real, with the reason.
-    expect(named.map((plan) => [plan.mode, plan.reason])).toEqual([['template', 'named_person_never_redrawn'], ['redraw', 'set_has_no_photo_spot']])
-    expect(named[0]).toMatchObject({ namedPersonWithPeople: true })
+    // Review, 1 Oct (#14): never dropped for artwork — the approved photo stays real.
+    expect(named.map((plan) => [plan.mode, plan.reason])).toEqual([['template', 'real_photo_has_no_window'], ['template', 'real_photo_has_no_window']])
+    // A cited photo the desk never checked: a named person's with people in it is kept real too.
+    const cited = { ...photoSlide(1), asset: { ...photoSlide(1).asset, photoDesk: undefined } }
+    const citedNamed = planPhotoSlides({ input: input(profile({ 1: [] }), [cited]), manifests: [manifest(1, 1)], analyses: [{ candidateId: 'c1', depictsIdentifiablePeople: true }], requirements: [{ position: 1, kind: 'named_person' }] })
+    expect(citedNamed.map((plan) => [plan.mode, plan.reason, plan.keepReal])).toEqual([['template', 'named_person_never_redrawn', undefined]])
   })
 
   it('a real-photos ask or the operator\'s own photo is never redrawn: a photo spot, else the layout\'s picture box, else the template', () => {
     const slides = [photoSlide(1), photoSlide(2)]
     const noSpots = profile({ 1: [], 2: [] })
     // The ask: slide 1's layout has ENG-846's picture box (the window goes there); slide 2's has none.
-    const asked = planPhotoSlides({ input: input(withMediaBox(noSpots, 1), slides), manifests: [manifest(1, 1), manifest(2, 2)], analyses: [], requirements: [], cutoutDeck: false, photoAsk: true })
+    const asked = planPhotoSlides({ input: input(withMediaBox(noSpots, 1), slides), manifests: [manifest(1, 1), manifest(2, 2)], analyses: [], requirements: [], photoAsk: true })
     expect(asked.map((plan) => [plan.mode, plan.reason, plan.keepReal])).toEqual([
       ['window', 'photo_ask_picture_box', true],
       ['template', 'real_photo_has_no_window', true],
     ])
     expect(asked[0].spots).toEqual([{ box: { x: 0.05, y: 0.1, width: 0.9, height: 0.45 }, overlayRoles: [] }])
     // A cut-out set on a photo ask: the photo still goes in the reference's window, untouched.
-    const cutoutAsk = planPhotoSlides({ input: input(profile({ 1: [spot] }), [photoSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [], cutoutDeck: true, photoAsk: true })
+    const cutoutAsk = planPhotoSlides({ input: input(profile({ 1: [spot] }), [photoSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [], photoAsk: true })
     expect(cutoutAsk.map((plan) => [plan.mode, plan.reason])).toEqual([['window', 'reference_has_photo_spot']])
     // The operator's own photo on a deck with no ask, and a named person on it: never redrawn, never dropped.
     const operator = planPhotoSlides({
@@ -146,7 +154,6 @@ describe('ENG-891 — each slide\'s photo mode', () => {
       manifests: [manifest(1, 1)],
       analyses: [{ candidateId: 'operator-photo-1', depictsIdentifiablePeople: true }],
       requirements: [{ position: 1, kind: 'named_person' }],
-      cutoutDeck: false,
     })
     expect(operator.map((plan) => [plan.mode, plan.reason, plan.keepReal])).toEqual([['template', 'real_photo_has_no_window', true]])
   })
@@ -157,18 +164,17 @@ describe('ENG-891 — each slide\'s photo mode', () => {
       manifests: [manifest(1, 1), manifest(2, 1)],
       analyses: [{ candidateId: 'c1', depictsIdentifiablePeople: true }, { candidateId: 'c2', depictsIdentifiablePeople: false }],
       requirements: [{ position: 1, kind: 'named_person' }],
-      cutoutDeck: true,
     })
-    expect(plans.map((plan) => [plan.mode, plan.reason])).toEqual([['window', 'reference_has_photo_spot'], ['redraw', 'cutout_set']])
+    expect(plans.map((plan) => [plan.mode, plan.reason])).toEqual([['window', 'reference_has_photo_spot'], ['window', 'reference_has_photo_spot']])
   })
 
-  it('only a desk-approved photo is redrawn: a non-desk slide\'s cited photo is windowed or kept as CONTENT, as before (review, 1 Oct)', () => {
+  it('a non-desk slide\'s cited photo is windowed or kept as CONTENT, as before (review, 1 Oct)', () => {
     const cited = (position: number): CarouselRenderSlide => ({ ...photoSlide(position), asset: { assetType: 'real_photo', reasonCode: 'verified_source_relevant_image', candidateId: `verified-source-image-${position}` } })
-    const plans = planPhotoSlides({ input: input(profile({ 1: [spot], 2: [] }), [cited(1), cited(2)]), manifests: [manifest(1, 1), manifest(2, 2)], analyses: [], requirements: [], cutoutDeck: false })
+    const plans = planPhotoSlides({ input: input(profile({ 1: [spot], 2: [] }), [cited(1), cited(2)]), manifests: [manifest(1, 1), manifest(2, 2)], analyses: [], requirements: [] })
     expect(plans.map((plan) => [plan.mode, plan.reason])).toEqual([['window', 'reference_has_photo_spot'], ['standard', 'photo_not_from_the_desk']])
-    expect(plans[0]).toMatchObject({ notDeskApproved: true })
+    expect(plans[0]).not.toHaveProperty('keepReal')
     // On a cut-out set too: the window, never a redrawing.
-    const cutout = planPhotoSlides({ input: input(profile({ 1: [spot] }), [cited(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [], cutoutDeck: true })
+    const cutout = planPhotoSlides({ input: input(profile({ 1: [spot] }), [cited(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })
     expect(cutout[0]).toMatchObject({ mode: 'window' })
   })
 
@@ -237,7 +243,7 @@ describe('ENG-891 — each slide\'s photo mode', () => {
   })
 
   it('a reference whose face scan failed is never pre-keyed for the painter (review, 1 Oct)', async () => {
-    const plan = planPhotoSlides({ input: input(profile({ 1: [spot] }), [photoSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [], cutoutDeck: false })[0]
+    const plan = planPhotoSlides({ input: input(profile({ 1: [spot] }), [photoSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })[0]
     const image = { base64: (await sharp({ create: { width: 54, height: 67, channels: 3, background: '#224466' } }).png().toBuffer()).toString('base64'), mimeType: 'image/png' }
     const failed = await preparePhotoWindow({ slidePosition: 1, manifest: manifest(1, 1), plan, reference: { url: 'https://set/1.png', image, palette: [], faceScanFailed: true } })
     expect(failed).toBeNull()
@@ -245,7 +251,7 @@ describe('ENG-891 — each slide\'s photo mode', () => {
     expect(ok?.prepared.trace).not.toHaveProperty('faceScanFailed')
   })
 
-  it('staging 29 Sep — the artwork and redraw rules say again, after the STYLE description, that the picture is made', () => {
+  it('staging 29 Sep — the artwork rules say again, after the STYLE description, that the picture is made', () => {
     const rules = photoArtworkPromptRules()
     expect(rules.picture).toContain('PAINTED ARTWORK, NOT A PHOTOGRAPH')
     expect(rules.picture).toContain('belong to the reference\'s own photo, which this slide does not have')
@@ -254,15 +260,17 @@ describe('ENG-891 — each slide\'s photo mode', () => {
     // Review, round 1: nothing reads as "drop STYLE's typography".
     expect(rules.closingNote).toContain('Keep everything else from STYLE — palette, typography, light and composition — only the treatment is not photographic.')
     expect(photoArtworkPromptRules({ figureBan: true }).closingNote).toBe(rules.closingNote)
-    expect(PHOTO_REDRAW_PROMPT_RULES.closingNote).toContain('THIS SLIDE\'S PICTURE IS A REDRAWING, NOT A PHOTOGRAPH')
-    expect(PHOTO_REDRAW_PROMPT_RULES.closingNote).toContain('palette, typography, light and composition')
   })
 
   it('a CC BY-SA photo is never redrawn: placed in a window where there is one, else by the template (review, 1 Oct)', () => {
     const bySa = (position: number): CarouselRenderSlide => ({ ...photoSlide(position), asset: { ...photoSlide(position).asset, credit: 'Photo: A / Wikimedia Commons, CC BY-SA 4.0' } })
-    const noSpot = planPhotoSlides({ input: input(profile({ 1: [] }), [bySa(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [], cutoutDeck: false })
-    expect(noSpot.map((plan) => [plan.mode, plan.reason, plan.shareAlike])).toEqual([['template', 'share_alike_never_redrawn', true]])
-    const cutout = planPhotoSlides({ input: input(profile({ 1: [spot] }), [bySa(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [], cutoutDeck: true })
+    const noSpot = planPhotoSlides({ input: input(profile({ 1: [] }), [bySa(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })
+    expect(noSpot.map((plan) => [plan.mode, plan.reason])).toEqual([['template', 'real_photo_has_no_window']])
+    // A cited ShareAlike photo the desk never checked: the template too, not the painter's CONTENT.
+    const cited = { ...bySa(1), asset: { ...bySa(1).asset, photoDesk: undefined } }
+    const citedPlan = planPhotoSlides({ input: input(profile({ 1: [] }), [cited]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })
+    expect(citedPlan.map((plan) => [plan.mode, plan.reason])).toEqual([['template', 'share_alike_never_redrawn']])
+    const cutout = planPhotoSlides({ input: input(profile({ 1: [spot] }), [bySa(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })
     expect(cutout.map((plan) => plan.mode)).toEqual(['window'])
     expect(isShareAlikePhoto(photoSlide(1))).toBe(false)
   })
@@ -270,11 +278,60 @@ describe('ENG-891 — each slide\'s photo mode', () => {
   it('the picture-box window is read off the SAME reference the key is painted on (review, 1 Oct)', () => {
     const routed = withMediaBox(profile({ 1: [], 2: [] }), 2)
     // Slide 1 is routed to reference 2 by its manifest: reference 2's box, never reference 1's.
-    const plans = planPhotoSlides({ input: input(routed, [photoSlide(1)]), manifests: [manifest(1, 2)], analyses: [], requirements: [], cutoutDeck: false, photoAsk: true })
+    const plans = planPhotoSlides({ input: input(routed, [photoSlide(1)]), manifests: [manifest(1, 2)], analyses: [], requirements: [], photoAsk: true })
     expect(plans[0]).toMatchObject({ mode: 'window', reason: 'photo_ask_picture_box', stylePosition: 2 })
     const unrouted = withMediaBox(profile({ 1: [], 2: [] }), 1)
-    const none = planPhotoSlides({ input: input(unrouted, [photoSlide(1)]), manifests: [manifest(1, 2)], analyses: [], requirements: [], cutoutDeck: false, photoAsk: true })
+    const none = planPhotoSlides({ input: input(unrouted, [photoSlide(1)]), manifests: [manifest(1, 2)], analyses: [], requirements: [], photoAsk: true })
     expect(none[0]).toMatchObject({ mode: 'template', reason: 'real_photo_has_no_window' })
+  })
+
+  it('ENG-984 fix-up — a photo space too small to show the photo is never used: the picture box, else the template (Design 5, slide 2)', () => {
+    // Design 5's second reference as staging stores it: the body panel cut its photo spot to the top
+    // 8% (1080x108); its picture box is a 352x713 column on the right.
+    const strip = { box: { x: 0, y: 0, width: 1, height: 0.0797 }, overlayRoles: [] }
+    const column = { x: 0.665, y: 0.226, width: 0.326, height: 0.528 }
+    const withBox = (styleProfile: CarouselStyleProfile, box: typeof column): CarouselStyleProfile => ({
+      ...styleProfile,
+      referenceSequence: styleProfile.referenceSequence.map((entry) => entry.layout ? { ...entry, layout: { ...entry.layout, mediaBox: box } } : entry),
+    })
+    const design5 = withBox(profile({ 1: [strip] }), column)
+    const slides = [operatorSlide(1), photoSlide(2)]
+    const plans = planPhotoSlides({ input: input(design5, slides), manifests: [manifest(1, 1), manifest(2, 1)], analyses: [], requirements: [] })
+    expect(plans.map((plan) => [plan.mode, plan.reason, plan.keepReal])).toEqual([
+      ['window', 'photo_spot_too_small_picture_box', true],
+      ['window', 'photo_spot_too_small_picture_box', true],
+    ])
+    expect(plans[0].spots).toEqual([{ box: column, overlayRoles: [] }])
+    // The strip is still a photograph STYLE shows: the painter is told to keep it a plain panel.
+    expect(plans[0].extraSpots).toBe(true)
+    // A cited photo the desk never checked went in the strip as real pixels: it is never redrawn now.
+    const cited = { ...photoSlide(1), asset: { ...photoSlide(1).asset, photoDesk: undefined } }
+    expect(planPhotoSlides({ input: input(design5, [cited]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })[0])
+      .toMatchObject({ mode: 'window', reason: 'photo_spot_too_small_picture_box' })
+    // The desk sizes the same place: the column, and the slide still needs a real photo.
+    expect(photoWindowSizes({ input: input(design5, slides), styleCount: 1 }).get(1)).toEqual({ width: 352, height: 713, photoSpot: true })
+
+    // No picture box, or one that is a strip too (Aurum's 272x46): the template places it, real pixels.
+    for (const styleProfile of [profile({ 1: [strip] }), withBox(profile({ 1: [strip] }), { x: 0.1, y: 0.8, width: 0.252, height: 0.034 })]) {
+      const template = planPhotoSlides({ input: input(styleProfile, [operatorSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })
+      expect(template.map((plan) => [plan.mode, plan.reason, plan.keepReal])).toEqual([['template', 'photo_space_too_small', true]])
+      // The desk's size check keeps the strip's size, as before: there is no better window to size for.
+      expect(photoWindowSizes({ input: input(styleProfile, [operatorSlide(1)]), styleCount: 1 }).get(1)).toEqual({ width: 1080, height: 108, photoSpot: true })
+    }
+    // A picture box that is a strip with no photo spot at all: the template too, never a 46 px window.
+    const stripBox = withBox(profile({ 1: [] }), { x: 0.1, y: 0.8, width: 0.252, height: 0.034 })
+    expect(planPhotoSlides({ input: input(stripBox, [operatorSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })[0])
+      .toMatchObject({ mode: 'template', reason: 'photo_space_too_small' })
+
+    // A larger usable spot on the same reference wins over the strip; the strip is never a window, only kept plain.
+    const both = planPhotoSlides({ input: input(profile({ 1: [spot, strip] }), [photoSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })
+    expect(both[0]).toMatchObject({ mode: 'window', reason: 'reference_has_photo_spot', spots: [spot], extraSpots: true })
+    // The smallest real spaces measured stay windows: Saqib's 413x309 inset, A47's 242x235 picture box.
+    const inset = { box: { x: 0.3, y: 0.3, width: 413 / 1080, height: 309 / 1350 }, overlayRoles: [] }
+    expect(planPhotoSlides({ input: input(profile({ 1: [inset] }), [photoSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })[0].mode).toBe('window')
+    const smallBox = withBox(profile({ 1: [] }), { x: 0.5, y: 0.5, width: 242 / 1080, height: 235 / 1350 })
+    expect(planPhotoSlides({ input: input(smallBox, [operatorSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })[0])
+      .toMatchObject({ mode: 'window', reason: 'photo_ask_picture_box' })
   })
 
   it('structured mode keeps an asked-for or operator photo real (the template); other slides paint as before', () => {
@@ -316,20 +373,16 @@ describe('ENG-891 — each slide\'s photo mode', () => {
     expect(await photoWindowTreatment(undefined, full)).toEqual({ treatment: null, applied: false, reason: 'reference_unreadable' })
   })
 
-  it('names each outcome with its reason codes, and a redrawing carries no photo credit', () => {
+  it('names each outcome with its reason codes', () => {
     expect(photoWindowReasonCodes({ mode: 'window', outcome: 'window' })).toEqual(['photo_window'])
     expect(photoWindowReasonCodes({ mode: 'window', outcome: 'hard_composite' })).toEqual(['photo_window', 'photo_window_hard_composite', 'photo_window_gate_failed'])
-    // The chain's last paint is a redrawing (a DESK photo), or the template keeps the photo real.
-    expect(photoWindowReasonCodes({ mode: 'window', outcome: 'redraw' })).toEqual(['photo_redrawn_in_style', 'photo_window_gate_failed'])
+    // The chain's last step: the template keeps the photo real (ENG-986: never a redrawing).
     expect(photoWindowReasonCodes({ mode: 'window', outcome: 'template' })).toEqual(['photo_placed_in_template', 'photo_window_gate_failed'])
     expect(photoWindowReasonCodes({ mode: 'template', reason: 'named_person_never_redrawn' })).toEqual(['photo_placed_in_template'])
-    expect(photoWindowReasonCodes({ mode: 'redraw' })).toEqual(['photo_redrawn_in_style'])
     expect(photoWindowReasonCodes(null)).toEqual([])
     // ENG-891 (staging run 51373c39) — a height repaint passed the gate first time; a window still short is a note.
     expect(photoWindowReasonCodes({ mode: 'window', outcome: 'window_height_repainted' })).toEqual(['photo_window', 'photo_window_repainted'])
     expect(photoWindowReasonCodes({ mode: 'window', outcome: 'window', window_short: { measured_px: 610, target_px: 870, share: 0.701 } })).toEqual(['photo_window', 'photo_window_short'])
-    expect(redrawnContentAssetRecord({ asset_type: 'real_photo', reason_code: 'web_search_relevant_image', source_url: 'https://news/x', credit: 'Photo: news', reason_codes: ['web_photo_placed'] }))
-      .toEqual({ asset_type: 'ai_fallback', image_register: 'illustration', reason_code: 'photo_redrawn_in_style', reason_codes: ['photo_redrawn_in_style'], redraw_source: { source_url: 'https://news/x', credit: 'Photo: news', web_photo: true } })
   })
 })
 
@@ -409,7 +462,7 @@ describe('staging 29 Sep — the photo spots read off the routed references\' pi
     // Without the layout's limit the pixels alone would have run it on over the copy to the flat panel.
     expect(readReferencePhotoSpot(reference, { x: 0, y: 0, width: 1, height: 0.55 }).box.height).toBeGreaterThan(body.y + body.height)
     // The pre-keyed reference keys nothing in the body's rows.
-    const plan = planPhotoSlides({ input: input(read, [photoSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [], cutoutDeck: false })[0]
+    const plan = planPhotoSlides({ input: input(read, [photoSlide(1)]), manifests: [manifest(1, 1)], analyses: [], requirements: [] })[0]
     const png = await sharp(reference.data, { raw: { width: W, height: H, channels: 3 } }).png().toBuffer()
     const prepared = (await preparePhotoWindow({ slidePosition: 1, manifest: manifest(1, 1), plan, reference: { url: 'https://set/1.png', image: { base64: png.toString('base64'), mimeType: 'image/png' }, palette: [] } }))!
     const keyed = await sharp(Buffer.from(prepared.prepared.image!.base64, 'base64')).removeAlpha().raw().toBuffer({ resolveWithObject: true })
@@ -552,7 +605,7 @@ describe('staging 29 Sep — the photo spots read off the routed references\' pi
     const slides = [{ ...photoSlide(1), kind: 'cover' }] as CarouselRenderSlide[]
     const desk = photoWindowSizes({ input: input(read, slides), styleCount: 1 }).get(1)!
     // The render asks for (and composites into) exactly that window.
-    const plan = planPhotoSlides({ input: input(read, slides), manifests: [manifest(1, 1)], analyses: [], requirements: [], cutoutDeck: false })[0]
+    const plan = planPhotoSlides({ input: input(read, slides), manifests: [manifest(1, 1)], analyses: [], requirements: [] })[0]
     const slide = { width: 1080, height: 1350 }
     const filled = slideWindowBox(providerWindowBox(plan.spots![0].box, slide, 45), slide, 45)
     expect(filled.y1 - filled.y0).toBe(desk.height)
@@ -644,5 +697,51 @@ describe('ENG-916 — why a window reference was not ready, and the photo spot k
     expect(photoWindowReasonCodes({ mode: 'spot_composite', outcome: 'spot_composite' })).toEqual(['photo_spot_composite'])
     expect(photoWindowReasonCodes({ mode: 'spot_composite', outcome: 'template' })).toEqual(['photo_placed_in_template'])
     expect(photoWindowReasonCodes({ mode: 'window', outcome: 'template' })).toEqual(['photo_placed_in_template', 'photo_window_gate_failed'])
+  })
+})
+
+describe('ENG-983 — the cover as slides 2..n see it (DECK ANCHOR)', () => {
+  const W = 400, H = 400
+  /** A sharp checkerboard "photo" in the top half, a flat panel with a type-like bar below. */
+  const cover = () => {
+    const raw = Buffer.alloc(W * H * 3)
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const p = (y * W + x) * 3
+      const v = y < 200 ? ((Math.floor(x / 10) + Math.floor(y / 10)) % 2 ? 230 : 20) : (y > 300 && y < 320 && x > 40 && x < 360 ? 10 : 245)
+      raw[p] = v; raw[p + 1] = v; raw[p + 2] = v
+    }
+    return sharp(raw, { raw: { width: W, height: H, channels: 3 } }).png().toBuffer()
+  }
+  const rows = async (png: Buffer) => sharp(png).removeAlpha().raw().toBuffer()
+  const maxStep = (data: Buffer, y: number) => {
+    let max = 0
+    for (let x = 1; x < W; x++) max = Math.max(max, Math.abs(data[(y * W + x) * 3] - data[(y * W + x - 1) * 3]))
+    return max
+  }
+  const mean = (data: Buffer, y: number) => {
+    let sum = 0
+    for (let x = 0; x < W; x++) sum += data[(y * W + x) * 3]
+    return sum / W
+  }
+
+  it('blurs the placed photo past recognition and leaves the rest of the cover (type, panel) untouched', async () => {
+    const png = await cover()
+    const anchor = await anchorWithoutPlacedPhoto({ png, record: { placed_boxes: [{ x0: 0, y0: 0, x1: W, y1: 200 }] } })
+    const [before, after] = await Promise.all([rows(png), rows(anchor)])
+    // The photo's hard edges are gone (a 210-level step every 10 px before) …
+    expect(maxStep(before, 100)).toBeGreaterThan(150)
+    expect(maxStep(after, 100)).toBeLessThan(20)
+    // … and its tones are kept: a picture is still there, never a hole or an empty panel.
+    expect(Math.abs(mean(after, 100) - mean(before, 100))).toBeLessThan(30)
+    // Below the window, byte for byte the cover.
+    expect(after.subarray(210 * W * 3)).toEqual(before.subarray(210 * W * 3))
+  })
+
+  it('a cover with no placed box is its own anchor; a null box (a window not placed) is skipped', async () => {
+    const png = await cover()
+    expect(await anchorWithoutPlacedPhoto({ png, record: {} })).toBe(png)
+    expect(await anchorWithoutPlacedPhoto({ png, record: { placed_boxes: [null] } })).toBe(png)
+    const blurred = await anchorWithoutPlacedPhoto({ png, record: { placed_boxes: [null, { x0: 0, y0: 0, x1: W, y1: 200 }] } })
+    expect(maxStep(await rows(blurred), 100)).toBeLessThan(20)
   })
 })

@@ -314,13 +314,37 @@ function safeAreaSnapshot(
 export const NO_REAL_PHOTO_TEXT_ONLY_CODE = 'no_real_photo_text_only'
 
 /**
+ * ENG-981 — a slide whose LAYOUT holds no picture, on a "no illustrations" deck (the operator's ask or
+ * the client's photo-only lessons). No photo was searched for it, so the chat is not asked about it,
+ * but the painter must not carry STYLE's picture onto it as artwork either: it is typography only.
+ */
+export const NO_ILLUSTRATIONS_TEXT_CARD_CODE = 'no_illustrations_text_card'
+
+/** A slide the painter must paint with no picture at all: text-only by the "no illustrations" rule. */
+export function paintsNoPictureByRequest(reasonCodes: readonly string[] | undefined): boolean {
+  return Boolean(reasonCodes?.some((code) => code === NO_REAL_PHOTO_TEXT_ONLY_CODE || code === NO_ILLUSTRATIONS_TEXT_CARD_CODE))
+}
+
+/**
  * ENG-856 — the chat's sentence naming the text-only slides, or undefined when there are none. It
  * rides `safeSummary`, the field both pipeline producers hand the model as the render's result.
  */
-export function noRealPhotoTextOnlyNote(positions: readonly number[]): string | undefined {
+export function noRealPhotoTextOnlyNote(positions: readonly number[], byLessons = false): string | undefined {
   const list = slideListLabel(positions)
   if (!list) return undefined
-  return `No suitable real photo for ${list.label}, so ${list.count === 1 ? 'it is' : 'they are'} text-only (no illustrations, as asked).`
+  return `No suitable real photo for ${list.label}, so ${list.count === 1 ? 'it is' : 'they are'} text-only (${
+    byLessons ? "no illustrations: this client's lessons ask for real photos only" : 'no illustrations, as asked'}).`
+}
+
+/**
+ * ENG-981 — the render's "no illustrations" came from the client's photo-only lessons, not the
+ * operator's ask (`render_metadata.no_illustrations_lessons`).
+ */
+export function noIllustrationsFromLessons(renderMetadata: unknown): boolean {
+  const lessons = renderMetadata && typeof renderMetadata === 'object' && !Array.isArray(renderMetadata)
+    ? (renderMetadata as Record<string, unknown>).no_illustrations_lessons
+    : undefined
+  return Array.isArray(lessons) && lessons.length > 0
 }
 
 /**
@@ -364,12 +388,16 @@ export function paintedSlideReviewNote(params: {
   paintedTextMismatch: readonly number[]
   /** ENG-889 — painted as a photograph of a person with no real photo behind it. */
   personWithoutSource?: readonly number[]
-  /** Staging, 29 Sep — meant to be painted artwork (no photo passed the desk, or a redrawing), but it would pass for a photograph. */
+  /** Staging, 29 Sep — meant to be painted artwork (no photo passed the desk), but it would pass for a photograph. */
   artworkReadsAsPhoto?: readonly number[]
   /** Staging, 29 Sep (item 16) — painted with the cover's picture subject again. */
   repeatsCoverSubject?: readonly number[]
   /** ENG-891 (staging run 51373c39) — the photo window stops well short of where the style set's photo reaches. */
   windowShort?: readonly number[]
+  /** ENG-985 — painted as a photo of people or signs, still so after its illustrated repaint: drawn text-only. */
+  photorealTextOnly?: readonly number[]
+  /** ENG-985 — the same, shipped as painted only because the text-only template could not be drawn. */
+  photorealPeopleOrSigns?: readonly number[]
 }): string | undefined {
   const textOnly = slideListLabel(params.styleTextOnly)
   const mismatch = slideListLabel(params.paintedTextMismatch)
@@ -377,8 +405,12 @@ export function paintedSlideReviewNote(params: {
   const artwork = slideListLabel(params.artworkReadsAsPhoto ?? [])
   const repeat = slideListLabel(params.repeatsCoverSubject ?? [])
   const short = slideListLabel(params.windowShort ?? [])
+  const photorealTextOnly = slideListLabel(params.photorealTextOnly ?? [])
+  const photorealShipped = slideListLabel(params.photorealPeopleOrSigns ?? [])
   const capitalised = (list: { label: string; count: number }) => `${list.count === 1 ? 'Slide' : 'Slides'} ${list.label.replace(/^slides? /, '')}`
   const sentences = [
+    photorealTextOnly ? `${capitalised(photorealTextOnly)} ${photorealTextOnly.count === 1 ? 'was' : 'were'} painted to look like a real photograph with no real photo behind ${photorealTextOnly.count === 1 ? 'it' : 'them'}, and one repaint as an illustration did not fix it in the time there was, so ${photorealTextOnly.count === 1 ? 'it was' : 'they were'} drawn text-only with the template; attach a real photo or approve knowingly.` : '',
+    photorealShipped ? `${capitalised(photorealShipped)} ${photorealShipped.count === 1 ? 'was' : 'were'} painted to look like a real photo of people, signs or buildings with no real photo behind ${photorealShipped.count === 1 ? 'it' : 'them'}; replace or approve knowingly.` : '',
     person ? `${capitalised(person)} ${person.count === 1 ? 'was' : 'were'} painted as a photo of a person with no real photo behind it; make sure it cannot pass for a real person before approving.` : '',
     artwork ? `${capitalised(artwork)} ${artwork.count === 1 ? 'was' : 'were'} meant to be painted artwork, not a photo, but ${artwork.count === 1 ? 'it looks like a real photograph' : 'they look like real photographs'}; replace or approve knowingly.` : '',
     repeat ? `${capitalised(repeat)} ${repeat.count === 1 ? 'repeats' : 'repeat'} the cover's picture subject; retry ${repeat.count === 1 ? 'it' : 'them'} for a picture of ${repeat.count === 1 ? 'its' : 'their'} own.` : '',
@@ -648,7 +680,7 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
             withheldCopyNote(slides),
             noRealPhotoTextOnlyNote(slides
               .filter((slide) => slide.reasonCodes.includes(NO_REAL_PHOTO_TEXT_ONLY_CODE))
-              .map((slide) => slide.position)),
+              .map((slide) => slide.position), noIllustrationsFromLessons(metadata)),
             noRealPhotoArtworkNote(slides
               .filter((slide) => slide.reasonCodes.includes(NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE))
               .map((slide) => slide.position), 'unattended'),

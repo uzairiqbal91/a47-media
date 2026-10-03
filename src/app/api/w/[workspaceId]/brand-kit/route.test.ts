@@ -376,3 +376,93 @@ describe('ENG-803 — the logo placement setting', () => {
     expect(lastUpdate).not.toHaveProperty('logo_placement')
   })
 })
+
+/** ENG-980 PR 3 — "What we can say about ourselves": validated, never coerced, left alone when absent. */
+describe('brand claims', () => {
+  const send = (body: unknown) => ({ json: async () => body }) as never
+
+  it('stores the cleaned list', async () => {
+    const res = await POST(send({ brand_claims: ['  We make the best coffee in Dubai. ', '', 'Our app is free.'] }), context)
+    expect(res.status).toBe(200)
+    expect(lastUpdate).toMatchObject({ brand_claims: ['We make the best coffee in Dubai.', 'Our app is free.'] })
+  })
+
+  it('refuses a malformed list without writing', async () => {
+    const res = await POST(send({ brand_claims: 'We are great' }), context)
+    expect(res.status).toBe(400)
+    expect(lastUpdate).toBeNull()
+  })
+
+  it('a save that does not name them leaves them alone', async () => {
+    await POST(send({ watermark: { enabled: false } }), context)
+    expect(lastUpdate).not.toHaveProperty('brand_claims')
+  })
+})
+
+/** ENG-980 — "Always check brand claims (regulated client)": staff only, a boolean, left alone when absent. */
+describe('always check brand claims', () => {
+  const send = (body: unknown) => ({ json: async () => body }) as never
+
+  it('staff can switch it on', async () => {
+    const res = await POST(send({ brand_claims_always_checked: true }), context)
+    expect(res.status).toBe(200)
+    expect(lastUpdate).toMatchObject({ brand_claims_always_checked: true })
+  })
+
+  it('the client (a non-staff owner) cannot switch it off', async () => {
+    actorStaff = false
+    const res = await POST(send({ brand_claims_always_checked: false }), context)
+    expect(res.status).toBe(403)
+    expect(lastUpdate).toBeNull()
+  })
+
+  it('refuses a non-boolean without writing', async () => {
+    const res = await POST(send({ brand_claims_always_checked: 'yes' }), context)
+    expect(res.status).toBe(400)
+    expect(lastUpdate).toBeNull()
+  })
+
+  it('a save that does not name it (the owner saving claims) leaves it alone', async () => {
+    actorStaff = false
+    const res = await POST(send({ brand_claims: ['We roast daily.'] }), context)
+    expect(res.status).toBe(200)
+    expect(lastUpdate).not.toHaveProperty('brand_claims_always_checked')
+  })
+})
+
+/** ENG-997 — "End every carousel with a follow slide" and its handle: validated, never coerced, left alone when absent. */
+describe('the follow slide setting', () => {
+  const send = (body: unknown) => ({ json: async () => body }) as never
+
+  it('switches it on, on its own column', async () => {
+    const res = await POST(send({ always_end_card: true }), context)
+    expect(res.status).toBe(200)
+    expect(lastUpdate).toMatchObject({ always_end_card: true })
+    expect(lastUpdate).not.toHaveProperty('end_card_handle')
+  })
+
+  it('refuses a non-boolean switch without writing', async () => {
+    const res = await POST(send({ always_end_card: 'on' }), context)
+    expect(res.status).toBe(400)
+    expect(lastUpdate).toBeNull()
+  })
+
+  it('stores a handle without its @, and an empty one as none', async () => {
+    await POST(send({ end_card_handle: ' @a47.news_ ' }), context)
+    expect(lastUpdate).toMatchObject({ end_card_handle: 'a47.news_' })
+    await POST(send({ end_card_handle: '' }), context)
+    expect(lastUpdate).toHaveProperty('end_card_handle', null)
+  })
+
+  it('refuses something that is not a handle without writing', async () => {
+    const res = await POST(send({ end_card_handle: 'follow us on instagram' }), context)
+    expect(res.status).toBe(400)
+    expect(lastUpdate).toBeNull()
+  })
+
+  it('a save that does not name them (another Brand Setup control) leaves both alone', async () => {
+    await POST(send({ logo_placement: null }), context)
+    expect(lastUpdate).not.toHaveProperty('always_end_card')
+    expect(lastUpdate).not.toHaveProperty('end_card_handle')
+  })
+})
