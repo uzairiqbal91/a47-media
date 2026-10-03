@@ -123,6 +123,17 @@ describe('ENG-891 — the photo desk\'s search', () => {
     expect(none.measured.has('verified-source-image-1')).toBe(true)
   })
 
+  it('ENG-977 fix-up — the operator ruled out outside material: no web or library search, the verified photos still matched and measured', async () => {
+    const result = await runPhotoDeskSearch({ ...runParams(), coveredSlides: () => new Set([1]), outsideSearch: false })
+    expect(mocks.focused).not.toHaveBeenCalled()
+    expect(mocks.commons).not.toHaveBeenCalled()
+    expect(mocks.openverse).not.toHaveBeenCalled()
+    expect(mocks.queries).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ searchedFor: [], visualSearch: { status: 'skipped' }, commons: { status: 'skipped' }, openverse: { status: 'skipped' } })
+    expect(result.candidates.map((candidate) => candidate.id)).toEqual(['verified-source-image-1'])
+    expect(result.measured.has('verified-source-image-1')).toBe(true)
+  })
+
   it('measures each candidate\'s sharpness at every window size of the deck', async () => {
     const result = await runPhotoDeskSearch({ ...runParams(), windows: [{ width: 1080, height: 945 }, { width: 540, height: 400 }] })
     expect(Object.keys(result.measured.get('verified-source-image-1')!.measurement.sharpnessByWindow ?? {}).sort()).toEqual(['1080x945', '540x400'])

@@ -96,7 +96,7 @@ import { loadHtmlCarouselContext, NO_REAL_PHOTO_TEXT_ONLY } from '@/lib/content/
 import { NO_REAL_PHOTO_ARTWORK_CHOSEN_CODE, NO_REAL_PHOTO_ARTWORK_UNATTENDED_CODE } from '@/lib/content/carousel-qa-snapshot'
 import { PHOTO_DESK_NO_PHOTO_ARTWORK, PHOTO_DESK_MIN_SHARPNESS } from '@/lib/content/carousel-photo-desk'
 
-function fakeClient(formatIntent: Record<string, unknown>): SupabaseClient {
+function fakeClient(formatIntent: Record<string, unknown>, metadata: Record<string, unknown> = {}): SupabaseClient {
   const rows: Record<string, unknown> = {
     content_outputs: {
       id: 'output-1',
@@ -104,7 +104,7 @@ function fakeClient(formatIntent: Record<string, unknown>): SupabaseClient {
     },
     runs: {
       client_workspace_id: null,
-      metadata: { format_intent: { modality: 'carousel', description: 'A 4-slide carousel', ...formatIntent } },
+      metadata: { format_intent: { modality: 'carousel', description: 'A 4-slide carousel', ...formatIntent }, ...metadata },
       news: { title: 'Blue Line story', summary: 'The Blue Line opens.', date: '2026-09-20', sources: [] },
     },
   }
@@ -213,6 +213,47 @@ describe('ENG-891 — the photo desk in the context load', () => {
     }
     const initial = await mocks.runPhotoDeskSearch.mock.results[0].value as { initialMatch: unknown; measured: Map<string, unknown> }
     expect([...search.coveredSlides({ match: initial.initialMatch, measured: initial.measured })]).toEqual([1])
+  })
+
+  it('ENG-977 fix-up — "only my figures, no web search": the desk searches nothing outside and no cited photo is used; the slides are the style\'s artwork', async () => {
+    const brief = { generation_context: { operatorBrief: "The operator's request:\nMake a 4-slide carousel. Only my figures, no web search." } }
+    const empty = { model: 'test', status: 'matched', analyses: [], scores: [], gateResults: [], assignments: [] }
+    mocks.runPhotoDeskSearch.mockImplementationOnce(async (params: { verifiedCandidates: Array<{ id: string }> }) => ({
+      initialMatch: empty,
+      imageMatch: empty,
+      visualSearch: { provider: 'openrouter', model: '', status: 'skipped', requestedImages: 0, candidatePages: [] },
+      commons: { status: 'skipped', queries: [], photos: [] },
+      openverse: { status: 'skipped', queries: [], photos: [] },
+      libraryQueries: { status: 'skipped', bySlide: new Map() },
+      searchedFor: [],
+      candidates: params.verifiedCandidates,
+      measured: new Map(),
+    }))
+    const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos' }, brief), undefined, {
+      contentAssetModel: 'gpt-image-2.5-flare',
+      photoDesk: true,
+    })
+    expect(mocks.runPhotoDeskSearch).toHaveBeenCalledTimes(1)
+    const call = mocks.runPhotoDeskSearch.mock.calls[0][0] as { outsideSearch?: boolean; verifiedCandidates: Array<{ id: string }> }
+    expect(call.outsideSearch).toBe(false)
+    // The cited source's photo is outside material too: it is never a candidate.
+    expect(call.verifiedCandidates).toEqual([])
+    for (const slide of context!.input.slides) expect(slide.asset.reasonCodes).toEqual([PHOTO_DESK_NO_PHOTO_ARTWORK])
+    expect(context!.photoDesk).toMatchObject({ outside_ruled_out: true, searched_for: [], commons: { status: 'skipped' } })
+    expect(mocks.discoverPerplexityVisualSources).not.toHaveBeenCalled()
+  })
+
+  it('ENG-977 fix-up — a brief without that ask searches as before', async () => {
+    const brief = { generation_context: { operatorBrief: "The operator's request:\nMake a 4-slide carousel about the Blue Line." } }
+    const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos' }, brief), undefined, {
+      contentAssetModel: 'gpt-image-2.5-flare',
+      photoDesk: true,
+    })
+    expect(mocks.runPhotoDeskSearch).toHaveBeenCalledTimes(1)
+    const call = mocks.runPhotoDeskSearch.mock.calls[0][0] as { outsideSearch?: boolean; verifiedCandidates: Array<{ id: string }> }
+    expect(call.outsideSearch).toBeUndefined()
+    expect(call.verifiedCandidates.map((candidate) => candidate.id)).toEqual(['verified-source-image-1'])
+    expect(context!.photoDesk?.outside_ruled_out).toBeUndefined()
   })
 
   it('ENG-856 — on a "no illustrations" ask, a slide no photo passed stays text-only (the operator\'s ask wins over artwork), with the desk\'s record', async () => {
@@ -558,10 +599,10 @@ describe('ENG-921 — a photo asked for in chat, on the slides a repaint paints'
   const copyWith = (requests: Record<number, unknown>) => ({
     slides: [1, 2, 3, 4].map((n) => ({ position: n, content: { headline: `Headline ${n}`, body: `Body copy for slide ${n}.` }, ...(requests[n] ? { photo_request: requests[n] } : {}) })),
   })
-  function chatClient(stored: unknown = copyWith({})): SupabaseClient {
+  function chatClient(stored: unknown = copyWith({}), metadata: Record<string, unknown> = {}): SupabaseClient {
     const rows: Record<string, unknown> = {
       content_outputs: { id: 'output-1', carousel_copy: stored },
-      runs: { client_workspace_id: WS, metadata: { format_intent: { modality: 'carousel', description: 'A 4-slide carousel' } }, news: { title: 'Blue Line story', summary: 'The Blue Line opens.', date: '2026-09-20', sources: [] } },
+      runs: { client_workspace_id: WS, metadata: { format_intent: { modality: 'carousel', description: 'A 4-slide carousel' }, ...metadata }, news: { title: 'Blue Line story', summary: 'The Blue Line opens.', date: '2026-09-20', sources: [] } },
     }
     return {
       from: (table: string) => {
@@ -616,5 +657,18 @@ describe('ENG-921 — a photo asked for in chat, on the slides a repaint paints'
     expect(context!.photoDesk).toMatchObject({ search_again: { slides: [2], subject: 'Blue Line train', excluded_pages: 1 } })
     // Review round 1 — the matcher reads their subject on the slide too.
     expect((search as unknown as { slides: Array<{ position: number; body?: string }> }).slides).toEqual([{ position: 2, headline: 'Headline 2', body: 'Body copy for slide 2.\nPhoto wanted: Blue Line train' }])
+  })
+
+  it('ENG-977 fix-up — on a deck whose operator said "no web search", asking in chat to search again is their newer word: the desk searches', async () => {
+    const stored = copyWith({ 2: { kind: 'search_again', excludePages: [], triedQueries: [] } })
+    await loadHtmlCarouselContext('run-1', chatClient(stored, { generation_context: { operatorBrief: "The operator's request:\nOnly my figures, no web search." } }), WS, {
+      contentAssetModel: 'gpt-image-2.5-flare',
+      photoDesk: true,
+      repaintOnly: [2],
+      carouselCopyOverride: stored,
+    })
+    const search = mocks.runPhotoDeskSearch.mock.calls[0][0] as { again?: unknown; outsideSearch?: boolean }
+    expect(search.again).toMatchObject({ slides: [2] })
+    expect(search.outsideSearch).toBeUndefined()
   })
 })

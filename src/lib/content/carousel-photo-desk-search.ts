@@ -154,6 +154,8 @@ export async function runPhotoDeskSearch(params: {
    * are asked for twice as many photos, and the pages the last search already turned down are left out.
    */
   again?: PhotoDeskSearchAgain
+  /** ENG-977 fix-up — false: the operator ruled out outside material; the web and the libraries are not searched. */
+  outsideSearch?: false
 }): Promise<PhotoDeskSearchResult> {
   const fetchOnce = async (candidate: Pick<CarouselImageCandidate, 'id' | 'imageUrl'>): Promise<Buffer | null> => {
     if (params.isOperatorCandidate(candidate as CarouselImageCandidate)) {
@@ -203,7 +205,7 @@ export async function runPhotoDeskSearch(params: {
   // the candidate budget (review, 1 Oct). With no room left for a web photo, nothing is searched.
   const operatorCount = params.verifiedCandidates.filter((candidate) => params.isOperatorCandidate(candidate)).length
   const room = PHOTO_DESK_MAX_CANDIDATES - (params.verifiedCandidates.length - operatorCount)
-  if (uncovered.length === 0 || room <= 0) {
+  if (uncovered.length === 0 || room <= 0 || params.outsideSearch === false) {
     return {
       initialMatch,
       imageMatch: initialMatch,

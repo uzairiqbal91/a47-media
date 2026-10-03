@@ -110,6 +110,8 @@ function fakeClient(
   workspaceId: string | null = null,
   /** ENG-995 — the last slide's stored role and the deck's stored meaning. */
   deck: { lastRole?: string; copyMeaning?: Record<string, unknown> } = {},
+  /** ENG-977 fix-up — more of the run's metadata (the operator's brief). */
+  metadata: Record<string, unknown> = {},
 ): SupabaseClient {
   const rows: Record<string, unknown> = {
     content_outputs: {
@@ -124,7 +126,7 @@ function fakeClient(
     },
     runs: {
       client_workspace_id: workspaceId,
-      metadata: { format_intent: { modality: 'carousel', description: 'A 4-slide carousel', ...formatIntent } },
+      metadata: { format_intent: { modality: 'carousel', description: 'A 4-slide carousel', ...formatIntent }, ...metadata },
       news: { title: 'Merger story', summary: story.summary ?? 'A merger.', sources: [] },
     },
   }
@@ -364,6 +366,32 @@ describe('ENG-856 — "real photos, no illustrations" makes an uncovered slide t
     } finally {
       profile = PICTURE_PROFILE
     }
+  })
+})
+
+describe('ENG-977 fix-up — off the photo desk, "no external images" searches nothing and uses no cited photo', () => {
+  const brief = (text: string) => ({ generation_context: { operatorBrief: `The operator's request:\n${text}` } })
+
+  it('no web search for photos, the cited photo is not a candidate, and an uncovered slide is text-only under "no illustrations"', async () => {
+    const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos', noIllustrations: true }, {}, null, {}, brief('Make a carousel. Avoid external images.')), undefined, {
+      contentAssetModel: 'gpt-image-2.5-flare',
+    })
+    expect(mocks.discoverPerplexityVisualSources).toHaveBeenCalledTimes(1)
+    expect(mocks.discoverPerplexityVisualSources.mock.calls[0][0]).toMatchObject({ requestedImages: 0 })
+    expect(mocks.matchCarouselImages.mock.calls[0][1]).toEqual([])
+    for (const slide of context!.input.slides) {
+      expect(slide.asset.assetType).not.toBe('real_photo')
+      expect(slide.asset.assetType).not.toBe('ai_fallback')
+    }
+    expect(mocks.generateGraphicImage).not.toHaveBeenCalled()
+  })
+
+  it('the same deck without the ask is unchanged: the cited photo is matched and the web is asked for the rest', async () => {
+    const context = await loadHtmlCarouselContext('run-1', fakeClient({ photoPolicy: 'real_photos', noIllustrations: true }, {}, null, {}, brief('Make a carousel about the merger.')), undefined, {
+      contentAssetModel: 'gpt-image-2.5-flare',
+    })
+    expect(mocks.discoverPerplexityVisualSources.mock.calls[0][0].requestedImages).toBeGreaterThan(0)
+    expect(context!.input.slides[0].asset.assetType).toBe('real_photo')
   })
 })
 

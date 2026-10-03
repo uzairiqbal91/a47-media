@@ -20,6 +20,7 @@ import {
   ownCopySlideCount,
   ownCopySubject,
   ownCopyUnsupportedClaims,
+  outsidePhotosRuledOut,
   withoutBrandExemptions,
   readOwnCopyArticle,
   readOwnCopyClaims,
@@ -546,5 +547,49 @@ describe('ENG-980 — the brand\'s own claims are labelled, every other sentence
     expect(typed.success && (typed.data as { data: Record<string, unknown> }).data.brandClaims).toEqual(fields.brandClaims)
     expect(safe.success && (safe.data as { data: Record<string, unknown> }).data.brandClaims).toEqual(fields.brandClaims)
     expect(brandClaimResultFields({ slides: [] })).toEqual({})
+  })
+})
+
+describe('ENG-977 fix-up — "no web search / no external images" also rules out outside photos', () => {
+  it('Asad\'s production request and its answer rule them out, with the draft taken out', () => {
+    expect(outsidePhotosRuledOut(`The operator's request:\n${ONLY_MY_FIGURES_MESSAGE}`, ONLY_MY_FIGURES_COPY)).toBe(true)
+    expect(outsidePhotosRuledOut(ONLY_MY_FIGURES_ANSWER, ONLY_MY_FIGURES_COPY)).toBe(true)
+  })
+
+  it.each([
+    'No web search, just my numbers',
+    'Only my figures please',
+    'This is the only source of truth',
+    'No external images',
+    'Make a news carousel about the Fed. Avoid external images.',
+    "Don't use any web photos",
+    'Avoid:\n- Long paragraphs\n- Generic stock visuals\n- External images',
+    'Avoid: external images, stock photos',
+    'Avoid: - Emojis - External images',
+    'Only my figures, no web search. Get the photos from my uploads.',
+    'No web search. Pull the images from the attached PDF.',
+    'Only use my figures. Only source images from my uploads.',
+    'Only my figures.\nAvoid:\n- search for stock images',
+  ])('%s → no outside photos', (text) => {
+    expect(outsidePhotosRuledOut(text)).toBe(true)
+  })
+
+  it.each([
+    'Make a carousel from my notes',
+    'A storytelling carousel about my first year in business',
+    'Make a news carousel about the Fed decision',
+    'Not only my figures — research the rest too',
+    'Use only my figures, please search for a good stock image',
+    'Only my figures, and find a photo of the plant',
+    'Avoid generic stock visuals',
+    'Use external images where they help',
+    'Avoid:\n- jargon\n\nInclude:\n- external images of the plant',
+  ])('%s → photos searched as before', (text) => {
+    expect(outsidePhotosRuledOut(text)).toBe(false)
+  })
+
+  it('nothing to read rules nothing out', () => {
+    expect(outsidePhotosRuledOut(undefined)).toBe(false)
+    expect(outsidePhotosRuledOut('')).toBe(false)
   })
 })

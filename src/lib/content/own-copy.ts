@@ -245,15 +245,55 @@ export type OwnCopyAsk = 'story' | 'report'
  */
 export function ownCopyAsk(text: string | null | undefined, draft?: string | null): OwnCopyAsk | null {
   const story = askedPhrases(text, draft, STORY_ASK)
-  const asksResearch = askedPhrases(text, draft, RESEARCH_ASK).some((negated) => !negated)
-  // A negated own-material phrase ("not only my figures") asks for nothing either way.
-  const material = asksResearch ? [] : askedPhrases(text, draft, OWN_MATERIAL_ASK, OWN_MATERIAL_NEGATION)
   // ENG-975 — "exact copy, do not change anything": their copy is the piece, research or not — but never
   // over a report asked for in the same text ("a news carousel … don't change anything in the numbers").
   const exact = asksForReport(text, draft) ? [] : exactCopyPhrases(text, draft)
-  if ([...story, ...material, ...exact].some((negated) => !negated)) return 'story'
+  if ([...story, ...exact].some((negated) => !negated) || asksOwnMaterialOnly(text, draft)) return 'story'
   if (story.length > 0 || asksForReport(text, draft)) return 'report'
   return null
+}
+
+/**
+ * ENG-977 — an ask to use only their own material ("no web search", "only my figures", "the only source
+ * of truth") that they did not negate ("not only my figures") and did not undo with a research ask in
+ * the same text ("please research the rest").
+ */
+function asksOwnMaterialOnly(text: string | null | undefined, draft?: string | null): boolean {
+  if (askedPhrases(text, draft, RESEARCH_ASK).some((negated) => !negated)) return false
+  return askedPhrases(text, draft, OWN_MATERIAL_ASK, OWN_MATERIAL_NEGATION).some((negated) => !negated)
+}
+
+const OUTSIDE_IMAGES = String.raw`(?:external|outside|web|online|internet|third[\s-]party)\s+(?:images?|photos?|photographs?|pictures?|imagery|visuals?)`
+/**
+ * ENG-977 fix-up — "no external images", "avoid web photos", "don't use outside pictures", or the same
+ * as a bullet under "Avoid:" / "Do not use:" (Asad, 2 Oct: "Avoid: … - External images").
+ */
+const NO_OUTSIDE_IMAGES_ASK = new RegExp([
+  String.raw`\b(?:no|avoid(?:ing)?|without)\s*:?\s+(?:any\s+)?${OUTSIDE_IMAGES}\b`,
+  String.raw`${NEGATED_VERB}(?:${SEP}(?:use|using|add|adding|include|including|any))*${SEP}${OUTSIDE_IMAGES}\b`,
+  // A list after "Avoid:", on one line or several, never past a blank line (the next section).
+  String.raw`\b(?:avoid|do\s+not\s+use|don['’]?t\s+use)\s*:(?:[^\n]|\n(?![^\S\n]*\n)){0,400}?[-•*–,\n][^\S\n]*${OUTSIDE_IMAGES}\b`,
+].join('|'), 'gi')
+/**
+ * "please search for a good stock image", "and find a photo of the plant": the operator asking for a
+ * photo found for them. Asked like `RESEARCH_ASK`, so "get the photos from my uploads" or a bullet
+ * under "Avoid:" is no such ask.
+ */
+const PHOTO_SEARCH_ASK = /\b(?:please|pls|can\s+you|could\s+you|would\s+you|and)\s+(?:also\s+)?(?:search|look|find)\b(?:\s+(?:for|me|up|us|a|an|some|the|good|real|stock|web|online|suitable|relevant))*\s+(?:images?|photos?|photographs?|pictures?)\b/gi
+
+/**
+ * ENG-977 fix-up — did the operator rule out material from outside for this piece? An own-material ask
+ * ("no web search", "only my figures", "the only source of truth") or "no external images". Then the
+ * photo desk searches neither the web nor the photo libraries, and no cited source's photo is used:
+ * the slides take the operator's own photos, the style's artwork, or text-only under the existing
+ * rules (Asad's "only my figures" deck, 3 Oct, used a Wikimedia photo on slide 3). An explicit ask for
+ * a photo found for them ("use only my figures, please search for a good stock image") wins.
+ */
+export function outsidePhotosRuledOut(text: string | null | undefined, draft?: string | null): boolean {
+  if (!text) return false
+  if (askedPhrases(text, draft, PHOTO_SEARCH_ASK).some((negated) => !negated)) return false
+  if (askedPhrases(text, draft, NO_OUTSIDE_IMAGES_ASK, OWN_MATERIAL_NEGATION).some((negated) => !negated)) return true
+  return asksOwnMaterialOnly(text, draft)
 }
 
 /**

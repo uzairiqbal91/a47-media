@@ -9,7 +9,8 @@ import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { applyPhotoTreatment, measurePhotoTreatment, takesReferenceTint, type CarouselPhotoTreatment } from '@/lib/content/carousel-photo-treatment'
 import { loadWorkspaceLessons, realPhotosOnlyLessons, visualLessonsFor, type LessonsLoad } from '@/lib/learning/lessons'
 import { carouselPhotoAsk, photoPolicyPlacesPhotos, readFormatIntent, type CarouselPhotoPolicy } from '@/lib/content/format-intent'
-import { readOwnCopyArticle } from '@/lib/content/own-copy'
+import { outsidePhotosRuledOut, readOwnCopyArticle } from '@/lib/content/own-copy'
+import { readOperatorBrief } from '@/lib/content/operator-brief'
 import { withPhotoAskPictureBoxes } from '@/lib/content/carousel-photo-ask-layout'
 import sharp from 'sharp'
 import {
@@ -332,6 +333,8 @@ export interface PhotoDeskSummary {
   measured: number
   /** The picture slides the web and the free libraries were searched for: those the cited photos left uncovered. */
   searched_for: number[]
+  /** ENG-977 fix-up — the operator ruled out outside material: nothing was searched, no cited photo used. */
+  outside_ruled_out?: true
   web_searches: NonNullable<PerplexityVisualSearchResult['searches']>
   commons: { status: string; queries: string[]; photos: number; error?: string }
   /** ENG-982 — the Openverse search (absent on decks rendered before it). */
@@ -1965,6 +1968,15 @@ export async function loadHtmlCarouselContext(
         triedQueries: Array.from(new Set(searchAgainRequests.flatMap((entry) => entry.request.triedQueries))),
       }
     : undefined
+  // ENG-977 fix-up — the operator ruled out outside material ("no web search", "only my figures",
+  // "no external images"): no web or photo-library search and no cited source's photo. Their own
+  // photos are still placed; a slide none covers takes the style's artwork, or is text-only under
+  // "no illustrations" (ENG-856/917). Read from their own words (the brief, the draft taken out).
+  // Asking in chat to search again (ENG-921) is their newer word, and searches as asked.
+  const outsidePhotosOff = !illustrationsOnly && !searchAgain && outsidePhotosRuledOut(
+    readOperatorBrief((run as { metadata?: unknown } | null)?.metadata).brief,
+    readOwnCopyArticle(news)?.draft || formatIntent?.operatorCopy,
+  )
   // A photo asked for in chat makes the slides it is for a photo ask, whatever the deck's own policy.
   const chatPhotoAskCount = operatorPhotoRows.length + photoRequests.size
   const baseTheme = resolveCarouselTheme(brand)
@@ -2419,7 +2431,7 @@ export async function loadHtmlCarouselContext(
     || (!keptPhotoKeys.has(photoUrlKey(candidate.imageUrl) ?? candidate.imageUrl) && !keptPhotoKeys.has(candidate.sourceUrl))
   const verifiedCandidates: CarouselImageCandidate[] = illustrationsOnly ? [] : [
     ...operatorCandidates,
-    ...verifiedRealImageRows
+    ...(outsidePhotosOff ? [] : verifiedRealImageRows)
       .map((candidate, index) => ({ ...candidate, id: `verified-source-image-${index + 1}` }))
       // ENG-921 — searching again, a cited photo the last search turned down for the slide is left out.
       .filter((candidate) => !excludedPages.has(candidate.sourceUrl)),
@@ -2528,6 +2540,7 @@ export async function loadHtmlCarouselContext(
         webIdPrefix: WEB_PHOTO_ID_PREFIX,
         isOperatorCandidate: isOperatorPhotoCandidate,
         ...(searchAgain ? { again: searchAgain } : {}),
+        ...(outsidePhotosOff ? { outsideSearch: false as const } : {}),
         // The web and Commons are searched only for the picture slides the operator's and the cited
         // sources' photos leave uncovered — none at all when they cover every one (review, 1 Oct).
         coveredSlides: ({ match, measured }) => {
@@ -2559,7 +2572,8 @@ export async function loadHtmlCarouselContext(
       body: slide.body,
     })),
     // ENG-761 — zero under illustrations-only: the search records itself as skipped.
-    requestedImages: illustrationsOnly ? 0 : initialShortfall,
+    // ENG-977 fix-up — zero too when the operator ruled out outside material.
+    requestedImages: illustrationsOnly || outsidePhotosOff ? 0 : initialShortfall,
     protectedEntities: Array.from(new Set(
       subjectRequirements.flatMap((requirement) => requirement.protectedEntities),
     )),
@@ -3007,6 +3021,7 @@ export async function loadHtmlCarouselContext(
             candidates: photoDesk.candidates.length,
             measured: photoDesk.measured.size,
             searched_for: photoDesk.searchedFor,
+            ...(outsidePhotosOff ? { outside_ruled_out: true as const } : {}),
             web_searches: photoDesk.visualSearch.searches ?? [],
             commons: {
               status: photoDesk.commons.status,
