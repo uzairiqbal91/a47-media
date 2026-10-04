@@ -464,7 +464,9 @@ describe('Power Studio canvas', () => {
     const rail = screen.getByRole('complementary', { name: 'Canvas rail' })
     expect(rail.querySelector('[class*="writing-mode"]')).toBeNull()
     expect(within(rail).getByRole('button', { name: 'Fill in' })).toBeInTheDocument()
-    expect(within(rail).getByRole('button', { name: '+ Blocks' })).toBeInTheDocument()
+    const blocks = within(rail).getByRole('button', { name: 'Blocks' })
+    expect(blocks.querySelector('svg')).toBeTruthy()
+    expect(within(rail).queryByText('+ Blocks')).not.toBeInTheDocument()
     expect(screen.queryByRole('complementary', { name: 'Fill in' })).not.toBeInTheDocument()
 
     fireEvent.click(within(rail).getByRole('button', { name: 'Fill in' }))
@@ -553,7 +555,7 @@ describe('Power Studio canvas', () => {
     fireEvent.change(screen.getByLabelText('Node text'), { target: { value: 'A short clip' } })
     expect(container.querySelector('[data-node-id="videoGen-1"] [data-media-well="video"]')).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: '+ Blocks' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Blocks' }))
     fireEvent.click(screen.getByRole('tab', { name: 'Tools' }))
     fireEvent.click(screen.getByRole('button', { name: /Upload image/i }))
     const file = new File(['img'], 'champion.jpg', { type: 'image/jpeg' })
@@ -653,7 +655,7 @@ describe('Power Studio canvas', () => {
     const { container } = render(<PowerStudioCanvas />)
 
     fireEvent.click(container.querySelector('[data-node-id="prompt-1"]')!)
-    fireEvent.click(screen.getByRole('button', { name: '+ Blocks' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Blocks' }))
     fireEvent.click(screen.getByRole('tab', { name: 'Tools' }))
     const catalog = screen.getByRole('complementary', { name: 'Power Studio catalog' })
     fireEvent.click(within(catalog).getByRole('button', { name: /Write words on the board/i }))

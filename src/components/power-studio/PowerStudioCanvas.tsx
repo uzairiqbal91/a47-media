@@ -116,7 +116,7 @@ import { applyCameraPhrase, cameraPhrase, stripCameraPhrase } from '@/lib/ai/see
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
 import { SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS } from '@/lib/ai/ai-video-models'
 import { ProviderMark } from '@/components/shared/ProviderMark'
-import { Download, Loader2, Menu } from 'lucide-react'
+import { Download, Loader2, Menu, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import type { UgcAdBrief } from '@/lib/ai/ugc-ad-brief'
 import { UGC_AD_TEMPLATE_ID, UGC_SAMPLE_PERSON_URL } from '@/lib/power-studio/templates/ugc-ad'
@@ -2708,13 +2708,14 @@ export function PowerStudioCanvas({
           ) : null}
           <button
             type="button"
-            className="text-center text-xs font-medium leading-4 text-foreground"
+            className="flex flex-col items-center gap-1 text-center text-xs font-medium leading-4 text-foreground"
             onClick={() => {
               setFillTab('blocks')
               setRailPinnedOpen(true)
             }}
           >
-            + Blocks
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            Blocks
           </button>
         </aside>
       ) : templateId === UGC_AD_TEMPLATE_ID ? (
