@@ -354,9 +354,10 @@ export function morningSystemPrompt(profile: MorningRegionProfile): string {
     'THE FORMAT LADDER. Information density is the ladder; footage availability is the switch.',
     '  carousel     THE DEFAULT. slide_count = the cover + one slide per separate, sourced fact the story',
     '               carries + the closer, from 5 to 10. A guide with eight prices is 10; three facts is 5.',
-    '  single_card  RARE — genuine one-number news only (a fuel price, a single official announcement).',
-    '               The complete fact on ONE card, then the brand end card (2 slides). Give format_reason:',
-    '               one plain sentence on why one card is enough.',
+    '  single_card  RARE, AT MOST ONE A DAY — only a price or rate update (fuel, gold, a currency), a',
+    '               weather or traffic alert, or a final score. A new rule, service, route, deal or',
+    '               announcement is a carousel. The complete fact on ONE card, then the brand end card',
+    '               (2 slides). Give format_reason: one plain sentence on why one card is enough.',
     /**
      * ENG-603 (U9) — the video rungs come OFF the ladder while the sprint is carousel-only.
      *

@@ -304,9 +304,10 @@ const ENG_1024_REPLACEMENTS: ReadonlyArray<readonly [string, string]> = [
       + '  carousel     several facts, changes, timings, a list, tiers and prices — 5 to 7 slides',
     '  carousel     THE DEFAULT. slide_count = the cover + one slide per separate, sourced fact the story\n'
       + '               carries + the closer, from 5 to 10. A guide with eight prices is 10; three facts is 5.\n'
-      + '  single_card  RARE — genuine one-number news only (a fuel price, a single official announcement).\n'
-      + '               The complete fact on ONE card, then the brand end card (2 slides). Give format_reason:\n'
-      + '               one plain sentence on why one card is enough.',
+      + '  single_card  RARE, AT MOST ONE A DAY — only a price or rate update (fuel, gold, a currency), a\n'
+      + '               weather or traffic alert, or a final score. A new rule, service, route, deal or\n'
+      + '               announcement is a carousel. The complete fact on ONE card, then the brand end card\n'
+      + '               (2 slides). Give format_reason: one plain sentence on why one card is enough.',
   ],
   ['"slide_count": 6, "reason": "...",', '"slide_count": 6, "format_reason": null, "reason": "...",'],
 ]
