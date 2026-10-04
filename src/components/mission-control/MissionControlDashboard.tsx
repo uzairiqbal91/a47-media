@@ -42,17 +42,24 @@ const EMPTY_NEEDS_YOU = { groups: [], shown: 0, total: 0, partial: false }
 
 export function MissionControlDashboard({
   isStaff,
+  isExternal = false,
+  isMcPlaceholder = false,
+  reviewableWorkspaceIds = [],
   userId,
   model,
   opsAlerts = EMPTY_ALERTS,
   slopTells,
 }: {
   isStaff: boolean
+  isExternal?: boolean
+  /** ENG-930: confirmed email, no allowlist mapping — empty shell only. */
+  isMcPlaceholder?: boolean
+  /** ENG-885: workspaces this external user may approve/reject. Empty for staff (all). */
+  reviewableWorkspaceIds?: string[]
   userId: string
-  /** Absent for a non-staff visitor — the page does not load one for them. */
+  /** Present for staff and external users. */
   model?: LaunchpadModel
   opsAlerts?: OpsAlertList
-  /** ENG-447 — absent for a non-staff visitor; the page does not load one for them. */
   slopTells?: SlopTellsModel
 }) {
   // The folds own the accordion state; the health line needs to be able to open one. The callback
@@ -63,7 +70,8 @@ export function MissionControlDashboard({
     openNeedsYou.current = fn
   }, [])
 
-  if (!isStaff) {
+  // An external user only receives their allowlisted workspaces. Approve/reject is on those.
+  if (isMcPlaceholder || (!isStaff && !isExternal)) {
     return (
       <div className="p-4 lg:p-8">
         <StaffOnlyNotice />
@@ -81,6 +89,11 @@ export function MissionControlDashboard({
 
   return (
     <div className="space-y-6 p-4 lg:p-8">
+      {isExternal && (
+        <p className="rounded-lg border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
+          You only see your own workspace. Approve and reject there.
+        </p>
+      )}
       {clientsFailed ? (
         <div className="rounded-lg border border-border bg-card p-8">
           <h2 className="font-display text-lg font-semibold text-foreground">
@@ -108,7 +121,11 @@ export function MissionControlDashboard({
             onOpenNeedsYou={() => openNeedsYou.current?.()}
           />
 
-          <ClientTileGrid clients={model.live} />
+          <ClientTileGrid
+            clients={model.live}
+            isExternal={isExternal}
+            reviewableWorkspaceIds={reviewableWorkspaceIds}
+          />
         </>
       )}
 
@@ -119,6 +136,8 @@ export function MissionControlDashboard({
         testClients={model?.test ?? []}
         opsAlerts={opsAlerts}
         registerOpenNeedsYou={registerOpenNeedsYou}
+        isExternal={isExternal}
+        reviewableWorkspaceIds={reviewableWorkspaceIds}
       />
 
       {!clientsFailed && <ByTheNumbers totals={model.totals} clients={model.live} />}

@@ -3,12 +3,11 @@
  *
  * Determines what a user can do in Mission Control based on their role:
  * - **Staff**: Full access (all workspaces, generate, setup/config)
- * - **External**: Sees ONLY their allowlisted workspace(s) (ENG-914, Andre 30 Sep — overrides
- *   ENG-885's "see the full roster"), and may only look and approve/reject there (ENG-925): nothing
- *   that creates, edits, renders, spends, connects accounts or publishes, on any surface. Every
- *   other workspace is refused by `resolveWorkspaceActor`, reads included. Only a CONFIRMED email
- *   is matched against the allowlist (`allowlistEmail`).
- * - **None**: No Mission Control access (a regular creator, including an unconfirmed allowlisted email)
+ * - **External**: Sees only allowlisted workspace(s), and may approve/reject only on those.
+ *   A workspace they are not allowlisted for is hidden and refused. No generate, chat, brand
+ *   edits, automations, or publish (ENG-925). Only a CONFIRMED email matches the allowlist
+ *   (`allowlistEmail`).
+ * - **None**: Regular dashboard creator, or unconfirmed email — no Mission Control role
  *
  * PURE: no `next/server` import. Agent code (`agent-tools.ts`) imports this module, so keep it safe
  * for the Workflow DevKit bundle. The route helpers that return a `NextResponse` live in
@@ -38,7 +37,7 @@ export interface McCapabilities {
    * - External: allowlisted workspace IDs only
    * - None / unknown: empty array
    *
-   * For an external user this is also the whole of what they may see (ENG-914).
+   * Externals see and act only on these workspace IDs (ENG-930).
    */
   workspaceIds: string[]
 }

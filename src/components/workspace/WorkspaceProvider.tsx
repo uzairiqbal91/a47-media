@@ -1,7 +1,7 @@
 'use client'
 
 import { createContext, useContext, useState, useCallback, useEffect, useMemo, useRef } from 'react'
-import { useRouter } from 'next/navigation'
+import { usePathname, useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import type { WorkspaceWithRelations, WorkspaceContentStats } from '@/lib/workspace/workspace-types'
 import { useActiveRunsPoller, type ActiveRun } from './useActiveRunsPoller'
@@ -21,6 +21,16 @@ export interface WorkspaceContextValue {
    * type level — a required boolean makes every render site state the answer.
    */
   isStaffViewer: boolean
+  /**
+   * Is this viewer an external user (allowlist-only)? ENG-885.
+   *
+   * External users may look at Mission Control. Approve/reject is gated by `canReview`.
+   */
+  isExternalUser: boolean
+  /**
+   * Staff, or an external user on an allowlisted workspace. Hide approve/reject when false.
+   */
+  canReview: boolean
   /** Bumped by the chat when the agent finishes a turn so the feed refetches without a page refresh. */
   feedRefreshKey: number
   bumpFeedRefresh: () => void
@@ -141,12 +151,16 @@ export function WorkspaceProvider({
   stats,
   viewerName,
   isStaffViewer,
+  isExternalUser = false,
+  canReview = true,
   children,
 }: {
   workspace: WorkspaceWithRelations
   stats: WorkspaceContentStats | null
   viewerName?: string | null
   isStaffViewer: boolean
+  isExternalUser: boolean
+  canReview?: boolean
   children: React.ReactNode
 }) {
   const [feedRefreshKey, setFeedRefreshKey] = useState(0)
@@ -173,6 +187,18 @@ export function WorkspaceProvider({
   }, [])
   const bumpFeedRefresh = useCallback(() => setFeedRefreshKey((k) => k + 1), [])
   const router = useRouter()
+  const pathname = usePathname()
+  useEffect(() => {
+    if (!isExternalUser) return
+    const base = `/w/${workspace.id}`
+    const allowed =
+      pathname?.startsWith(`${base}/library`) ||
+      pathname?.startsWith(`${base}/brand`) ||
+      pathname?.startsWith(`${base}/connectors`)
+    if (!allowed) {
+      router.replace(`${base}/library`)
+    }
+  }, [isExternalUser, pathname, router, workspace.id])
   /**
    * Coalesced, for the same reason the realtime INSERT bump four lines below is (KTD3).
    *
@@ -350,6 +376,8 @@ export function WorkspaceProvider({
         stats,
         viewerName,
         isStaffViewer,
+        isExternalUser,
+        canReview,
         feedRefreshKey,
         bumpFeedRefresh,
         pendingGeneration,

@@ -422,6 +422,8 @@ export function ContentDetailPanel({
   onRequestReject,
   onRequestRetract,
   retracted,
+  canReview = true,
+  viewOnly = false,
 }: {
   contentOutputId: string
   /** The workspace this piece belongs to — the pinned bar's compliance link needs it (R14). */
@@ -441,6 +443,10 @@ export function ContentDetailPanel({
   onRequestRetract?: (id: string) => void
   /** Feed already applied a retract — hide the button without waiting for a refetch. */
   retracted?: boolean
+  /** ENG-930: hide approve/reject when this viewer may only look. */
+  canReview?: boolean
+  /** ENG-930: external users never get generate, edit, or export. */
+  viewOnly?: boolean
 }) {
   const [detail, setDetail] = useState<ContentDetail | null>(null)
   const [loading, setLoading] = useState(true)
@@ -598,13 +604,15 @@ export function ContentDetailPanel({
             onApproved={handleApproved}
             onRequestReject={onRequestReject}
             onApproveBlockedReasonChange={setApproveBlockedReason}
+            canReview={canReview}
+            viewOnly={viewOnly}
           />
         )}
       </div>
 
       {/* Outside the scroll region and outside every format branch, so no format can be missed
           (KTD5). Renders nothing on desktop and nothing for a piece not awaiting a decision. */}
-      {detail && !loading && (
+      {detail && !loading && canReview && (
         <PhoneDecisionBar
           detail={detail}
           workspaceId={workspaceId}
@@ -627,6 +635,8 @@ function DetailBody({
   onApproved,
   onRequestReject,
   onApproveBlockedReasonChange,
+  canReview = true,
+  viewOnly = false,
 }: {
   detail: ContentDetail
   workspaceId: string
@@ -640,6 +650,8 @@ function DetailBody({
    * leaves it alone.
    */
   onApproveBlockedReasonChange?: (reason: string | undefined) => void
+  canReview?: boolean
+  viewOnly?: boolean
 }) {
   const [editing, setEditing] = useState(false)
   // A different article in the same panel always exits edit mode (and clears the dirty guard).
@@ -677,13 +689,16 @@ function DetailBody({
         // ENG-708 — a Graphic is one painted picture with no slide copy to reconstruct; the
         // Canva/PPTX export would OCR words that are not carousel copy. The server refuses too.
         exportEnabled={detail.formatName !== 'Graphic'}
+        readOnly={viewOnly}
         decision={
-          <PieceDecisionRow
-            detail={detail}
-            workspaceId={workspaceId}
-            onApproved={onApproved}
-            onRequestReject={onRequestReject}
-          />
+          canReview ? (
+            <PieceDecisionRow
+              detail={detail}
+              workspaceId={workspaceId}
+              onApproved={onApproved}
+              onRequestReject={onRequestReject}
+            />
+          ) : undefined
         }
       />
       </>
@@ -722,6 +737,8 @@ function DetailBody({
         onApproved={onApproved}
         onRequestReject={onRequestReject}
         waitReason={picturesPending ? ARTICLE_PICTURES_APPROVE_WAIT : undefined}
+        canReview={canReview}
+        viewOnly={viewOnly}
       />
       <ArticleCoverPicture detail={detail} />
       {detail.heroImage?.image_url && (
@@ -733,10 +750,12 @@ function DetailBody({
             alt={detail.title}
             className="w-full rounded-xl border border-black/10"
           />
-          <ContentImageDownloadButton
-            endpoint={imageDownloadEndpoint(detail.id, 'hero')}
-            label="Download hero image"
-          />
+          {!viewOnly && (
+            <ContentImageDownloadButton
+              endpoint={imageDownloadEndpoint(detail.id, 'hero')}
+              label="Download hero image"
+            />
+          )}
         </div>
       )}
       <ArticleBodyPicturesNote detail={detail} />
@@ -764,6 +783,7 @@ function DetailBody({
           />
         ) : (
           <>
+            {!viewOnly && (
             <div className="flex items-center gap-4 border-b border-black/10 pb-2">
               <button
                 type="button"
@@ -785,6 +805,7 @@ function DetailBody({
                 waitingReason={picturesPending ? ARTICLE_PICTURES_EXPORT_WAIT : undefined}
               />
             </div>
+            )}
             <PhoneAwareArticleBody markdown={article.body} pieceId={detail.id} />
           </>
         )
@@ -878,6 +899,7 @@ function SlideViewer({
   variantId,
   aspect = '4 / 5',
   renderState,
+  readOnly = false,
 }: {
   contentId: string
   items: Array<{ image: string; headline: string }>
@@ -886,6 +908,8 @@ function SlideViewer({
   aspect?: string
   /** ENG-475 — an empty frame says whether its picture is coming, failed, or simply absent. */
   renderState: FeedRenderStatus['state']
+  /** ENG-930 — an external viewer can look, not download. */
+  readOnly?: boolean
 }) {
   const [index, setIndex] = useState(0)
   // The touch's IDENTIFIER, not just its x. Reading `touches[0]` by index meant a resting second
@@ -994,7 +1018,7 @@ function SlideViewer({
         </div>
       )}
 
-      {current?.image && (
+      {current?.image && !readOnly && (
         <div className="flex justify-center">
           <ContentImageDownloadButton
             endpoint={imageDownloadEndpoint(contentId, 'carousel', {
@@ -1226,6 +1250,7 @@ function CarouselDetail({
   renderRun,
   exportEnabled = true,
   decision,
+  readOnly = false,
 }: {
   contentId: string
   slides: DetailSlide[]
@@ -1251,6 +1276,8 @@ function CarouselDetail({
   exportEnabled?: boolean
   /** ENG-1009 — the desktop Approve/Reject, shown beside the slides and caption. */
   decision?: ReactNode
+  /** ENG-930 — hide render, edit, and export for an external viewer. */
+  readOnly?: boolean
 }) {
   // The selected variant is what the piece actually is. Slide copy / generated_image_urls
   // can still describe a later unselected HTML attempt (compacted leftover, empty slot 0).
@@ -1671,7 +1698,9 @@ function CarouselDetail({
                 The images were not rendered
               </p>
               <p className="text-[11px] text-destructive/80">
-                The copy below is saved and safe to edit. Press Render under “Re-render and Canva export” below to draw the slides again.
+                {readOnly
+                  ? 'The copy below is saved. The slides were not drawn.'
+                  : 'The copy below is saved and safe to edit. Press Render under “Re-render and Canva export” below to draw the slides again.'}
               </p>
             </div>
           )
@@ -1694,6 +1723,7 @@ function CarouselDetail({
             variantId={selectedDownloadVariantId}
             aspect={canvasAspect}
             renderState={renderState.state}
+            readOnly={readOnly}
           />
         </div>
         <div className="space-y-4">
@@ -1736,7 +1766,9 @@ function CarouselDetail({
       {styleContract && (
         <CarouselStyleContractNotice contract={styleContract} />
       )}
-      <CarouselQaDetails qa={qa} slides={slides} retryingSlide={retryingSlide} onRetrySlide={retrySlide} />
+      <CarouselQaDetails qa={qa} slides={slides} retryingSlide={retryingSlide} onRetrySlide={readOnly ? undefined : retrySlide} />
+      {!readOnly && (
+      <>
       {/* Desktop only: on a phone the per-slide edit controls sit on the attempt card under
           "Re-render and Canva export". */}
       <details className="group/edit hidden overflow-hidden rounded-xl border border-black/10 bg-background shadow-sm lg:block">
@@ -1986,6 +2018,8 @@ function CarouselDetail({
         </div>
       </details>
       {seedream.dialog}
+      </>
+      )}
     </div>
   )
 }
@@ -3068,6 +3102,8 @@ function AttentionPanel({
   onApproved,
   onRequestReject,
   waitReason,
+  canReview = true,
+  viewOnly = false,
 }: {
   detail: ContentDetail
   onEdit: () => void
@@ -3078,6 +3114,8 @@ function AttentionPanel({
    * Said beside the controls, not only in a tooltip, which never fires on a touchscreen.
    */
   waitReason?: string
+  canReview?: boolean
+  viewOnly?: boolean
 }) {
   const [approving, setApproving] = useState(false)
 
@@ -3182,7 +3220,9 @@ function AttentionPanel({
             reject call the same review endpoint the feed card's buttons call. No new authority is
             created here, and rejecting hands off to the feed's existing reason dialog rather than
             growing a second one. */}
+        {(canReview || !viewOnly) && (
         <div className="flex flex-wrap items-center gap-2 pt-1">
+          {!viewOnly && (
           <Button
             size="sm"
             variant="outline"
@@ -3193,6 +3233,7 @@ function AttentionPanel({
             <Pencil className="mr-1 h-3 w-3" />
             Edit the piece
           </Button>
+          )}
           {/*
             Hidden below `lg`: on a phone `PhoneDecisionBar` is the single decision surface (KTD5).
             Leaving these would put two Approve controls on one flagged article — one pinned, one
@@ -3201,13 +3242,13 @@ function AttentionPanel({
             AttentionPanel is FOR.
           */}
           <div className="contents max-lg:hidden">
-          {canApprove && (
+          {canReview && canApprove && (
             <Button size="sm" className="text-[11px] h-7 px-3" disabled={approving || Boolean(waitReason)} onClick={approve}>
               {approving ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : null}
               Approve as OK
             </Button>
           )}
-          {canReject && onRequestReject && (
+          {canReview && canReject && onRequestReject && (
             <Button
               size="sm"
               variant="outline"
@@ -3220,6 +3261,7 @@ function AttentionPanel({
           )}
           </div>
         </div>
+        )}
         {waitReason && <p className="text-[11px] opacity-80">{waitReason}.</p>}
       </div>
     </details>
@@ -3696,7 +3738,7 @@ function CarouselQaDetails({
   qa: CarouselQaSnapshot | CarouselQaSummary | null
   slides: DetailSlide[]
   retryingSlide: number | null
-  onRetrySlide: (position: number) => void
+  onRetrySlide?: (position: number) => void
 }) {
   // ENG-526 — `qa` is now either shape. `ai_reference` evidence parses only as the five-field
   // SUMMARY, which carries no `slides` and no `paletteStatus`; reading either off it threw
@@ -3806,6 +3848,7 @@ function CarouselQaDetails({
                       <summary className="cursor-pointer">Technical details</summary>
                       <p className="mt-1">{slide.reasonCodes.join(', ')}</p>
                     </details>
+                    {onRetrySlide && (
                     <Button
                       size="sm"
                       variant="outline"
@@ -3819,6 +3862,7 @@ function CarouselQaDetails({
                       )}
                       {retryLabel(slide.reasonCodes)}
                     </Button>
+                    )}
                   </div>
                 </div>
               )}

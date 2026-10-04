@@ -4,6 +4,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
+  type WorkspaceActorVia,
 } from '@/lib/workspace/resolve-workspace-actor'
 
 export interface AuthorizedAutomation {
@@ -15,8 +16,8 @@ export interface AuthorizedAutomation {
   ownerUserId: string
   /** The automation's client workspace, or null for a legacy row. */
   workspaceId: string | null
-  /** How the actor was authorized: 'owner' | 'staff' | 'allowlist'. ENG-885. */
-  via: 'owner' | 'staff' | 'allowlist' | null
+  /** How the actor was authorized (includes ENG-930 read-only `viewer`). */
+  via: WorkspaceActorVia | null
 }
 
 export type AuthorizeAutomationResult =

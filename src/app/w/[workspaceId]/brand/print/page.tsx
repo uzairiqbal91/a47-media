@@ -1,6 +1,7 @@
 import { notFound, redirect } from 'next/navigation'
 
-import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { createClient } from '@/lib/supabase/server'
+import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { loadBrandBook } from '@/lib/clients/brand-book'
 import { PrintableBrandBook } from '@/components/workspace/brand/PrintableBrandBook'
@@ -13,9 +14,9 @@ import { PrintableBrandBook } from '@/components/workspace/brand/PrintableBrandB
  *
  * ─── Gated exactly like the tab it prints ───
  *
- * Staff, or the workspace's own creator. A print route is a data-export route wearing different
- * clothes, and giving it a laxer gate than the surface it mirrors is how an export becomes the way
- * around a permission.
+ * Same gate as the Brand Setup tab: owner, staff, or allowlisted. A print route is a data-export
+ * route wearing different clothes, and giving it a laxer gate than the surface it mirrors is how an
+ * export becomes the way around a permission.
  *
  * ─── It inherits the workspace layout's liveness redirect, and that is not an oversight ───
  *
@@ -48,35 +49,13 @@ export default async function BrandBookPrintPage({ params, searchParams }: Props
   } = await supabase.auth.getUser()
   if (!user) redirect('/login')
 
-  const service = await createServiceClient()
-  const { data: workspaceRow } = await service
-    .from('client_workspaces')
-    .select('id, name, created_by, onboarding_status')
-    .eq('id', workspaceId)
-    .eq('workspace_kind', 'standard')
-    .is('archived_at', null)
-    .maybeSingle()
+  const actor = await resolveWorkspaceActor(workspaceId, user.id)
+  if (!actor.ok) notFound()
 
-  const workspace = workspaceRow as {
-    id: string
-    name: string
-    created_by: string | null
-    onboarding_status: string | null
-  } | null
-  if (!workspace) notFound()
-
-  const { data: publisher } = await supabase
-    .from('publishers')
-    .select('is_staff')
-    .eq('id', user.id)
-    .maybeSingle()
-  const isStaff = (publisher as { is_staff?: boolean } | null)?.is_staff === true
-  if (!isStaff && workspace.created_by !== user.id) notFound()
-
-  const data = await loadBrandBook(service, {
+  const data = await loadBrandBook(actor.client, {
     workspaceId,
-    workspaceName: workspace.name,
-    live: isWorkspaceUnlocked(workspace.onboarding_status),
+    workspaceName: actor.workspace.name,
+    live: isWorkspaceUnlocked(actor.workspace.onboarding_status),
   })
 
   return (

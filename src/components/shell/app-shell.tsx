@@ -37,8 +37,9 @@ export interface AppShellProps {
   credits: number | null
   /** Figma "Explore" switch. Off for 30 Sep (README open question 1). */
   explore?: boolean
-  /** publishers.is_staff. Sidebar and Rail show Mission Control only when this is true. */
+  /** Staff and allowlisted externals see Mission Control in the sidebar. */
   isStaff?: boolean
+  isExternal?: boolean
   /**
    * The account menu for each nav layout. The Sidebar shows avatar + name, the Rail the avatar only:
    *   renderAccount={(layout) => <DashboardAccountMenu … trigger={<AccountTrigger name={name} showName={layout === 'sidebar'} />} />}
@@ -83,6 +84,7 @@ export function AppShell({
   credits,
   explore = false,
   isStaff = false,
+  isExternal = false,
   renderAccount,
   mobileHeader,
   bleed = false,
@@ -93,10 +95,10 @@ export function AppShell({
   const [studioExpanded, setStudioExpanded] = useState(false)
 
   const sidebar = (props: { className?: string; onCollapse?: () => void }) => (
-    <Sidebar credits={credits} explore={explore} isStaff={isStaff} account={renderAccount?.('sidebar')} {...props} />
+    <Sidebar credits={credits} explore={explore} isStaff={isStaff} isExternal={isExternal} account={renderAccount?.('sidebar')} {...props} />
   )
   const rail = (props: { className?: string; onExpand?: () => void }) => (
-    <Rail credits={credits} explore={explore} isStaff={isStaff} account={renderAccount?.('rail')} {...props} />
+    <Rail credits={credits} explore={explore} isStaff={isStaff} isExternal={isExternal} account={renderAccount?.('rail')} {...props} />
   )
 
   let nav: ReactNode

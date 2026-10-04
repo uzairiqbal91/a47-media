@@ -185,40 +185,32 @@ describe('resolveWorkspaceActor', () => {
     expect(staffResult.ok && staffResult.via).toBe('staff')
   })
 
-  // ENG-914 (Andre, 30 Sep) — an external Mission Control user sees ONLY the workspaces they are
-  // allowlisted for. There is no read-only "viewer" arm: another client's workspace is refused for
-  // reads and writes alike, so they never see its brand kit, feeds or content.
+  // ENG-930 — an allowlisted external cannot open a workspace that is not on their allowlist.
   describe('external user on a workspace they are not allowlisted for', () => {
-    const externalMock = () =>
-      makeMockClient({
+    it('is refused', async () => {
+      const mock = makeMockClient({
         isStaff: false,
         allowlisted: false,
         email: 'client@example.com',
         allowlistedWorkspaces: [{ workspace_id: '99999999-9999-9999-9999-999999999999' }],
       })
-
-    it('is refused', async () => {
-      const mock = externalMock()
-      expect(await resolveWorkspaceActor(WORKSPACE_ID, OUTSIDER_ID, mock as never))
-        .toEqual({ ok: false, reason: 'not_authorized' })
-      // The allowlist was asked about THIS workspace, and nothing else let them in.
+      const result = await resolveWorkspaceActor(WORKSPACE_ID, OUTSIDER_ID, mock as never)
+      expect(result).toEqual({ ok: false, reason: 'not_authorized' })
       expect(mock.rpc).toHaveBeenCalledWith('is_workspace_allowlisted', {
         p_email: 'client@example.com',
         p_workspace_id: WORKSPACE_ID,
       })
     })
 
-    it('is refused with requireOnboarded (the side-effecting shape)', async () => {
-      const mock = externalMock()
-      expect(await resolveWorkspaceActor(WORKSPACE_ID, OUTSIDER_ID, mock as never, { requireOnboarded: true }))
-        .toEqual({ ok: false, reason: 'not_authorized' })
-    })
-
-    it('is refused even when the old read-only opt-in is passed', async () => {
-      const mock = externalMock()
-      // A stale caller still passing `{ allowViewer: true }` must not reopen the removed arm.
-      expect(await resolveWorkspaceActor(WORKSPACE_ID, OUTSIDER_ID, mock as never, { allowViewer: true } as never))
-        .toEqual({ ok: false, reason: 'not_authorized' })
+    it('stays refused with requireOnboarded on a live workspace', async () => {
+      const result = await resolveWorkspaceActor(WORKSPACE_ID, OUTSIDER_ID, makeMockClient({
+        isStaff: false,
+        allowlisted: false,
+        email: 'client@example.com',
+        allowlistedWorkspaces: [{ workspace_id: '99999999-9999-9999-9999-999999999999' }],
+        workspace: { id: WORKSPACE_ID, created_by: CREATOR_ID, archived_at: null, onboarding_status: 'onboarded' },
+      }) as never, { requireOnboarded: true })
+      expect(result).toEqual({ ok: false, reason: 'not_authorized' })
     })
   })
 

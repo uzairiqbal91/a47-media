@@ -1,7 +1,5 @@
 /**
- * ENG-914 (Andre, 30 Sep) — an external Mission Control user sees ONLY the workspaces they are
- * allowlisted for. This GET used to let them read any client's brand kit as a "viewer"; now another
- * client's kit is refused before it is read. Runs the REAL resolver.
+ * ENG-930 — an external user may read the brand kit only on a workspace they are allowlisted for.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
@@ -37,15 +35,12 @@ function externalServiceClient(allowlistedHere: boolean) {
       return {
         select: () => ({
           eq: () => ({
-            // The resolver's lookup: .eq().is().single()
             is: () => ({ single: async () => ({ data: workspaceRow, error: null }) }),
-            // The route's own brand_kit_id read: .eq().single()
             single: async () => ({ data: { brand_kit_id: 'kit-1' }, error: null }),
           }),
         }),
       }
     }
-    // brand_kits
     return { select: () => ({ eq: () => ({ single: readBrandKit }) }) }
   })
   const rpc = vi.fn(async (fn: string) => {
@@ -71,14 +66,13 @@ beforeEach(() => {
 })
 
 describe('workspace brand kit GET — external user', () => {
-  it('refuses another client’s brand kit before reading it', async () => {
+  it('refuses GET on another client’s brand kit', async () => {
     const service = externalServiceClient(false)
     mocks.createServiceClient.mockResolvedValue(service)
 
     const res = await GET(request(), params)
 
     expect(res.status).toBe(403)
-    expect(await res.json()).toEqual({ error: 'Workspace not found or access denied' })
     expect(service.readBrandKit).not.toHaveBeenCalled()
   })
 

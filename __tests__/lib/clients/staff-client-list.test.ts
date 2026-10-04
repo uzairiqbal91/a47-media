@@ -55,6 +55,8 @@ interface Fixture {
   emailConfirmedAt?: string | null
   allowlisted?: Array<{ workspace_id: string }>
   allowlistError?: { message: string }
+  /** Simulates a query builder that ignored `.in('id', …)`. */
+  skipIdFilter?: boolean
 }
 
 function makeService(fx: Fixture) {
@@ -65,7 +67,10 @@ function makeService(fx: Fixture) {
     b.select = chain
     b.is = chain
     b.order = chain
-    b.in = (column: string, values: unknown[]) => { rows = rows.filter((row) => values.includes(row[column])); return b }
+    b.in = (column: string, values: unknown[]) => {
+      if (!fx.skipIdFilter) rows = rows.filter((row) => values.includes(row[column]))
+      return b
+    }
     b.eq = (column: string, value: unknown) => { rows = rows.filter((row) => row[column] === value); return b }
     b.then = (resolve: (v: unknown) => unknown) => {
       if (table === 'client_workspaces') {
@@ -184,7 +189,7 @@ describe('listStaffClientWorkspaces', () => {
 
     const result = await listStaffClientWorkspaces(USER)
 
-    expect(result).toEqual({ isStaff: true, isExternal: false, workspaces: [], allowlistedIds: [] })
+    expect(result).toEqual({ isStaff: true, isExternal: false, isMcPlaceholder: false, workspaces: [], allowlistedIds: [] })
   })
 
   it('returns isStaff true when no client has gone live yet', async () => {
@@ -199,26 +204,46 @@ describe('listStaffClientWorkspaces', () => {
     expect(await listStaffClientWorkspaces(USER)).toEqual({
       isStaff: true,
       isExternal: false,
+      isMcPlaceholder: false,
       workspaces: [],
       allowlistedIds: [],
     })
   })
 
-  it('returns isStaff false for a non-staff caller, and no workspaces', async () => {
-    const service = makeService({ isStaff: false })
+  it('returns isStaff false for a non-staff caller without a confirmed email', async () => {
+    const service = makeService({ isStaff: false, email: 'guest@example.com', emailConfirmedAt: null })
     vi.mocked(createServiceClient).mockResolvedValue(service as never)
 
     expect(await listStaffClientWorkspaces(USER)).toEqual({
       isStaff: false,
       isExternal: false,
+      isMcPlaceholder: false,
       workspaces: [],
       allowlistedIds: [],
     })
   })
 
-  // ENG-914 (Andre, 30 Sep) — overrides ENG-885's "see the full roster". An external user must not
-  // even see another client's name in the sidebar.
-  it('shows an external user ONLY their allowlisted live workspaces', async () => {
+  // ENG-930 — an external user sees only allowlisted live workspaces.
+  it('still hides other live clients if the database id filter is dropped (ENG-914)', async () => {
+    const service = makeService({
+      isStaff: false,
+      email: 'client@example.com',
+      allowlisted: [{ workspace_id: 'w-mine' }],
+      workspaces: [
+        ws({ id: 'w-mine', name: 'Mine', slug: 'mine' }),
+        ws({ id: 'w-other', name: 'Other', slug: 'other' }),
+      ],
+      skipIdFilter: true,
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(service as never)
+
+    const result = await listStaffClientWorkspaces(USER)
+
+    expect(result.allowlistedIds).toEqual(['w-mine'])
+    expect(result.workspaces.map((row) => row.id)).toEqual(['w-mine'])
+  })
+
+  it('hides live clients an external user is not allowlisted for', async () => {
     const service = makeService({
       isStaff: false,
       email: 'client@example.com',
@@ -237,6 +262,19 @@ describe('listStaffClientWorkspaces', () => {
     expect(result.isExternal).toBe(true)
     expect(result.allowlistedIds).toEqual(['w-mine'])
     expect(result.workspaces.map((row) => row.id)).toEqual(['w-mine'])
+  })
+
+  it('marks a confirmed non-staff user with no allowlist as placeholder (ENG-930)', async () => {
+    const service = makeService({ isStaff: false, email: 'guest@example.com', allowlisted: [] })
+    vi.mocked(createServiceClient).mockResolvedValue(service as never)
+
+    expect(await listStaffClientWorkspaces(USER)).toEqual({
+      isStaff: false,
+      isExternal: false,
+      isMcPlaceholder: true,
+      workspaces: [],
+      allowlistedIds: [],
+    })
   })
 
   it('keeps the live rule for an external user: an allowlisted client still onboarding is not listed', async () => {
@@ -269,7 +307,7 @@ describe('listStaffClientWorkspaces', () => {
 
     const result = await listStaffClientWorkspaces(USER)
 
-    expect(result).toEqual({ isStaff: false, isExternal: false, workspaces: [], allowlistedIds: [] })
+    expect(result).toEqual({ isStaff: false, isExternal: false, isMcPlaceholder: false, workspaces: [], allowlistedIds: [] })
     expect(service.rpc).not.toHaveBeenCalledWith('get_allowlisted_workspaces', expect.anything())
   })
 
@@ -291,6 +329,7 @@ describe('listStaffClientWorkspaces', () => {
     expect(await listStaffClientWorkspaces(USER)).toEqual({
       isStaff: false,
       isExternal: false,
+      isMcPlaceholder: false,
       workspaces: [],
       allowlistedIds: [],
     })
@@ -305,6 +344,7 @@ describe('listStaffClientWorkspaces', () => {
     expect(await listStaffClientWorkspaces(USER)).toEqual({
       isStaff: true,
       isExternal: false,
+      isMcPlaceholder: false,
       workspaces: [],
       allowlistedIds: [],
     })

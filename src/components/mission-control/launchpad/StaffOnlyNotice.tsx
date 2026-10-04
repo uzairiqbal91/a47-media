@@ -1,22 +1,15 @@
 import Link from 'next/link'
 
-/**
- * What a non-staff visitor sees at `/mission-control`.
- *
- * The gate itself is unchanged and always was correct — the page fetched nothing for them. What was
- * wrong was the RENDER: they got the ordinary empty state, complete with a working-looking "Add
- * client" button that 403s. An invitation to do something impossible reads as a broken product; a
- * plain sentence reads as a door that is not theirs.
- */
-export function StaffOnlyNotice() {
+/** ENG-930 — external user with no staff→workspace allowlist mapping yet. */
+export function McUnmappedExternalNotice() {
   return (
     <div className="rounded-lg border border-border bg-card p-8">
       <h1 className="font-display text-lg font-semibold text-foreground">
-        Mission Control is for A47 staff
+        Nothing here for your account yet
       </h1>
       <p className="mt-2 max-w-prose text-sm text-muted-foreground">
-        This is the internal cockpit for the team that runs client workspaces. Your own work lives on
-        your dashboard.
+        Mission Control is ready, but A47 has not linked your login to a client workspace. Ask the team
+        to map your email in the allowlist, then refresh this page.
       </p>
       <Link
         href="/dashboard"
@@ -27,3 +20,6 @@ export function StaffOnlyNotice() {
     </div>
   )
 }
+
+/** @deprecated Use {@link McUnmappedExternalNotice} — kept for existing imports. */
+export const StaffOnlyNotice = McUnmappedExternalNotice

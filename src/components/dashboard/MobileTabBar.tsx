@@ -16,6 +16,8 @@ import { BottomSheet } from '@/components/dashboard/BottomSheet'
 
 interface MobileTabBarProps {
   isStaff?: boolean
+  /** ENG-885: External users can access Mission Control too. */
+  isExternal?: boolean
 }
 
 function isRouteActive(pathname: string | null, href: string): boolean {
@@ -43,11 +45,11 @@ const TAB_CLASS =
  * Takes the sidebar's `z-40` slot: it is the sidebar's mobile
  * counterpart and the two never render together.
  */
-export function MobileTabBar({ isStaff = false }: MobileTabBarProps) {
+export function MobileTabBar({ isStaff = false, isExternal = false }: MobileTabBarProps) {
   const pathname = usePathname()
   const [moreOpen, setMoreOpen] = useState(false)
   const moreTriggerRef = useRef<HTMLButtonElement>(null)
-  const { pinned, overflow } = partitionNavItems(isStaff)
+  const { pinned, overflow } = partitionNavItems(isStaff, isExternal)
 
   // Close More when the route changes — a tap inside the sheet navigates, and a
   // sheet still open over the destination reads as a stuck overlay.

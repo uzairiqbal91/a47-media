@@ -45,9 +45,10 @@ const staffMissionControlNavItem: NavItem = {
   icon: LayoutDashboard,
 }
 
-/** The single role-aware primary-navigation model consumed by desktop and mobile chrome. */
-export function navItemsForRole(isStaff: boolean): readonly NavItem[] {
-  if (!isStaff) return navItems
+/** The single role-aware primary-navigation model consumed by desktop and mobile chrome. 
+ * ENG-885: Both staff and external users can access Mission Control. */
+export function navItemsForRole(isStaff: boolean, isExternal: boolean = false): readonly NavItem[] {
+  if (!isStaff && !isExternal) return navItems
   return [...navItems, staffMissionControlNavItem]
 }
 
@@ -61,13 +62,13 @@ export const PINNED_NAV_HREFS: readonly string[] = [
   '/dashboard/library',
 ]
 
-export function partitionNavItems(isStaff: boolean): {
+export function partitionNavItems(isStaff: boolean, isExternal: boolean = false): {
   pinned: NavItem[]
   overflow: NavItem[]
 } {
   // Account destinations remain in the account menu. More holds Mission Control
-  // for staff only (ENG-725). Non-staff overflow is empty.
-  const all = navItemsForRole(isStaff)
+  // for staff OR external users (ENG-885). Non-staff, non-external overflow is empty.
+  const all = navItemsForRole(isStaff, isExternal)
 
   return {
     pinned: PINNED_NAV_HREFS.map((href) => all.find((item) => item.href === href)).filter(

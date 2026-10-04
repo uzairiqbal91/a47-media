@@ -19,13 +19,20 @@ import type { LaunchpadClient } from '@/lib/mission-control/launchpad'
  * same list it extends, and because the header's only rust element should be nothing at all
  * (the health line's "need you" owns rust on this page).
  */
-export function ClientTileGrid({ clients }: { clients: LaunchpadClient[] }) {
+export function ClientTileGrid({ 
+  clients,
+  isExternal = false,
+  reviewableWorkspaceIds = [],
+}: { 
+  clients: LaunchpadClient[]
+  isExternal?: boolean
+  reviewableWorkspaceIds?: string[]
+}) {
   const [adding, setAdding] = useState(false)
   const searchParams = useSearchParams()
 
-  // The sidebar's "Add client" link routes here with `?action=create`. Honouring it keeps that
-  // entry point working now that the roster it used to open is gone.
-  const wantsCreate = searchParams?.get('action') === 'create'
+  // The sidebar's "Add client" link routes here with `?action=create`. Staff only.
+  const wantsCreate = !isExternal && searchParams?.get('action') === 'create'
   useEffect(() => {
     if (wantsCreate) setAdding(true)
   }, [wantsCreate])
@@ -34,7 +41,13 @@ export function ClientTileGrid({ clients }: { clients: LaunchpadClient[] }) {
     <div>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {clients.map((client, i) => (
-          <ClientTile key={client.id} client={client} toneIndex={i} />
+          <ClientTile
+            key={client.id}
+            client={client}
+            toneIndex={i}
+            isExternal={isExternal}
+            canReview={!isExternal || reviewableWorkspaceIds.includes(client.id)}
+          />
         ))}
 
         {clients.length === 0 && (
@@ -46,26 +59,30 @@ export function ClientTileGrid({ clients }: { clients: LaunchpadClient[] }) {
           </div>
         )}
 
-        <button
-          type="button"
-          onClick={() => setAdding(true)}
-          className="flex min-h-[7.5rem] flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-transparent p-5 text-sm text-muted-foreground transition-colors hover:border-editorial-ink/40 hover:text-foreground focus-visible:outline-none focus-visible:border-editorial-ink/40"
-        >
-          <Plus className="h-5 w-5" aria-hidden="true" />
-          Add client
-        </button>
+        {!isExternal && (
+          <button
+            type="button"
+            onClick={() => setAdding(true)}
+            className="flex min-h-[7.5rem] flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-transparent p-5 text-sm text-muted-foreground transition-colors hover:border-editorial-ink/40 hover:text-foreground focus-visible:outline-none focus-visible:border-editorial-ink/40"
+          >
+            <Plus className="h-5 w-5" aria-hidden="true" />
+            Add client
+          </button>
+        )}
       </div>
 
-      <div className="mt-1">
-        <Link
-          href="/mission-control/archived"
-          // `inline-flex` + `min-h-[44px]` rather than a bare inline link: this is a real
-          // destination, and a 16px-tall text link is not a tap target (R20).
-          className="inline-flex min-h-[44px] items-center text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
-        >
-          View archived
-        </Link>
-      </div>
+      {!isExternal && (
+        <div className="mt-1">
+          <Link
+            href="/mission-control/archived"
+            // `inline-flex` + `min-h-[44px]` rather than a bare inline link: this is a real
+            // destination, and a 16px-tall text link is not a tap target (R20).
+            className="inline-flex min-h-[44px] items-center text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
+          >
+            View archived
+          </Link>
+        </div>
+      )}
 
       <AddClientDialog open={adding} onClose={() => setAdding(false)} />
     </div>

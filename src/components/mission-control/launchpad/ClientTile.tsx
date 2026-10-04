@@ -133,10 +133,13 @@ export function ProductionBar({
 export function ClientTile({
   client,
   toneIndex = 0,
+  isExternal = false,
+  canReview = true,
 }: {
   client: LaunchpadClient
-  /** Only varies the avatar tint; carries no meaning. */
   toneIndex?: number
+  isExternal?: boolean
+  canReview?: boolean
 }) {
   // A regulated client below the approver minimum cannot publish. `unknown` renders nothing — a
   // failed compliance read licenses no claim in either direction.
@@ -165,7 +168,7 @@ export function ClientTile({
 
         <div className="min-w-0 flex-1">
           <Link
-            href={`/w/${client.id}`}
+            href={isExternal ? `/w/${client.id}/library` : `/w/${client.id}`}
             className={cn(
               'font-display text-base font-semibold leading-tight text-foreground',
               'before:absolute before:inset-0 before:content-[""]',
@@ -174,6 +177,11 @@ export function ClientTile({
           >
             <span className="line-clamp-2">{client.name}</span>
           </Link>
+          {isExternal && !canReview && (
+            <Badge variant="outline" className="relative z-10 mt-1 text-muted-foreground">
+              View only
+            </Badge>
+          )}
           {approverGap && (
             /* `relative z-10` so it sits above the stretched-link overlay rather than under it. */
             <Badge
@@ -193,11 +201,13 @@ export function ClientTile({
 
         {/* Always visible below `lg`: a control that only appears on hover does not exist on a
             touch screen. Quiet until hover or keyboard focus from `lg`, where a pointer exists. */}
+        {!isExternal && (
         <ClientActionsMenu
           client={client}
           showBrandBook
           className="opacity-100 transition-opacity lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100"
         />
+        )}
       </div>
 
       <div className="mt-auto">

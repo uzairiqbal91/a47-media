@@ -118,9 +118,9 @@ describe('<MissionControlDashboard /> — the query failed (R26 / AE16)', () => 
 })
 
 describe('<MissionControlDashboard /> — non-staff (R23 / AE9)', () => {
-  it('shows a plain staff-only note and a dashboard link', () => {
-    render(<MissionControlDashboard isStaff={false} userId={USER} />)
-    expect(screen.getByText(/Mission Control is for A47 staff/i)).toBeTruthy()
+  it('shows the unmapped external placeholder and a dashboard link', () => {
+    render(<MissionControlDashboard isStaff={false} isMcPlaceholder userId={USER} />)
+    expect(screen.getByText(/Nothing here for your account yet/i)).toBeTruthy()
     expect(screen.getByRole('link', { name: /dashboard/i })).toBeTruthy()
   })
 

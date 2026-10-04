@@ -9,11 +9,11 @@ import { allowlistEmail } from './allowlist-email'
  *
  * Authorization is `created_by = actor OR is_staff(actor) OR is_workspace_allowlisted(actor_email, workspaceId)`.
  *
- * ─── External users see only their allowlisted workspaces (ENG-914, Andre 30 Sep) ───
+ * ─── External users (ENG-930) ───
  *
- * An external Mission Control user reaches a workspace only through the allowlist arm. There is no
- * read-only "viewer" arm: a workspace they are not allowlisted for resolves to `not_authorized`
- * for reads and writes alike, so they never see another client's brand kit, feeds or content.
+ * Allowlisted externals may open only the workspace(s) on their allowlist. A workspace they are
+ * not allowlisted for is refused, the same as a stranger. Approve/reject still requires allowlist
+ * via `assertCanReview`.
  *
  * ─── Why this exists ───
  *
@@ -181,12 +181,11 @@ export async function resolveWorkspaceActor(
           error: allowlistErr.message ?? 'allowlist RPC failed',
         }
       }
-      if (allowlistCheck !== true) {
-        // Not owner, staff or allowlisted: refused, reads included. An external user allowlisted for
-        // some OTHER workspace is not let in here (ENG-914).
+      if (allowlistCheck === true) {
+        via = 'allowlist'
+      } else {
         return { ok: false, reason: 'not_authorized' }
       }
-      via = 'allowlist'
     }
   }
 

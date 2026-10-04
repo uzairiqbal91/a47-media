@@ -70,7 +70,7 @@ const TABS: readonly WorkspaceTab[] = [...PRIMARY_TABS, ...SECONDARY_TABS]
 
 export function WorkspaceTabs({ workspaceId }: WorkspaceTabsProps) {
   const pathname = usePathname()
-  const { awaitingReviewCount } = useWorkspace()
+  const { awaitingReviewCount, isExternalUser } = useWorkspace()
   const [overflowOpen, setOverflowOpen] = useState(false)
 
   const basePath = `/w/${workspaceId}`
@@ -78,13 +78,26 @@ export function WorkspaceTabs({ workspaceId }: WorkspaceTabsProps) {
   const isActive = (href: string) =>
     href === '' ? pathname === basePath : Boolean(pathname?.startsWith(`${basePath}${href}`))
 
-  const overflowActive = SECONDARY_TABS.some((tab) => isActive(tab.href))
+  // ENG-885: External users see Content Library plus view-only Brand Setup and Connectors.
+  // Primary tabs: library only (not Today or Chat+Feed).
+  const visiblePrimaryTabs = isExternalUser
+    ? PRIMARY_TABS.filter((tab) => tab.href === '/library')
+    : PRIMARY_TABS
+
+  const visibleSecondaryTabs = isExternalUser
+    ? SECONDARY_TABS.filter((tab) => tab.href === '/brand' || tab.href === '/connectors')
+    : SECONDARY_TABS
+
+  const overflowActive = visibleSecondaryTabs.some((tab) => isActive(tab.href))
+
+  // Desktop tabs = filtered primary + filtered secondary
+  const desktopTabs = [...visiblePrimaryTabs, ...visibleSecondaryTabs]
 
   return (
     <>
-      {/* ─── Desktop: the six-tab strip, unchanged (R5) ─── */}
+      {/* ─── Desktop: the tab strip (filtered for external users) ─── */}
       <div className="hidden lg:flex gap-0 border-b border-black/10 bg-card px-4 lg:px-8 flex-shrink-0">
-        {TABS.map((tab) => (
+        {desktopTabs.map((tab) => (
           <Link
             key={tab.label}
             href={`${basePath}${tab.href}`}
@@ -102,10 +115,10 @@ export function WorkspaceTabs({ workspaceId }: WorkspaceTabsProps) {
 
       {/* ─── Phone: a two-option pill plus an overflow control (R1, R2) ───
           Replaces release 1's sideways-scrolling strip, which buried both primary destinations
-          among six small targets. */}
+          among six small targets. ENG-885: filtered for external users. */}
       <div className="lg:hidden flex items-center gap-2 border-b border-black/10 bg-card px-4 py-2 flex-shrink-0">
         <div className="flex flex-1 rounded-full border border-black/10 bg-background p-0.5">
-          {PRIMARY_TABS.map((tab) => {
+          {visiblePrimaryTabs.map((tab) => {
             const active = isActive(tab.href)
             const showCount = tab.href === '/library' && awaitingReviewCount > 0
             return (
@@ -141,6 +154,7 @@ export function WorkspaceTabs({ workspaceId }: WorkspaceTabsProps) {
           on every screen in this shell, including this one — two controls a thumb apart, one word,
           two different destinations. "Setup" names what these four actually are.
         */}
+        {visibleSecondaryTabs.length > 0 && (
         <button
           type="button"
           onClick={() => setOverflowOpen(true)}
@@ -154,16 +168,21 @@ export function WorkspaceTabs({ workspaceId }: WorkspaceTabsProps) {
         >
           Setup
         </button>
+        )}
       </div>
 
-      <BottomSheet
-        open={overflowOpen}
-        onOpenChange={setOverflowOpen}
-        title="Set up this client"
-        description="Brand Setup reads on a phone. The other three are built for a wide screen."
-      >
-        <div className="px-6 pb-2">
-          {SECONDARY_TABS.map((tab) => (
+      {/* ENG-885: Only show overflow sheet if there are visible secondary tabs */}
+      {visibleSecondaryTabs.length > 0 && (
+        <BottomSheet
+          open={overflowOpen}
+          onOpenChange={setOverflowOpen}
+          title="Set up this client"
+          description={isExternalUser
+            ? "Brand Setup and Connectors are view only."
+            : "Brand Setup reads on a phone. The other three are built for a wide screen."}
+        >
+          <div className="px-6 pb-2">
+            {visibleSecondaryTabs.map((tab) => (
             <Link
               key={tab.label}
               href={`${basePath}${tab.href}`}
@@ -186,6 +205,7 @@ export function WorkspaceTabs({ workspaceId }: WorkspaceTabsProps) {
           ))}
         </div>
       </BottomSheet>
+      )}
     </>
   )
 }

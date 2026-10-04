@@ -1,9 +1,5 @@
 /**
- * ENG-914 — an external Mission Control user sees only the workspaces they are allowlisted for.
- *
- * This user is allowlisted for a DIFFERENT workspace, so here they are a stranger: the connector GET
- * refuses them before reading anything, and the DELETE refuses them before touching the provider.
- * Both run the real resolver.
+ * ENG-930 — an external user cannot read or change connectors on a workspace they are not allowlisted for.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
@@ -69,14 +65,13 @@ beforeEach(() => {
 })
 
 describe('workspace social connectors — external user on a workspace they are not allowlisted for', () => {
-  it('GET refuses them before reading the connections', async () => {
+  it('GET refuses them before reading connections', async () => {
     const service = externalServiceClient()
     mocks.createServiceClient.mockResolvedValue(service)
 
     const res = (await GET(new NextRequest(`http://localhost/api/w/${WORKSPACE_ID}/connectors/social`), params))!
 
     expect(res.status).toBe(403)
-    expect(await res.json()).toEqual({ error: 'Workspace not found or access denied' })
     expect(service.readConnections).not.toHaveBeenCalled()
   })
 

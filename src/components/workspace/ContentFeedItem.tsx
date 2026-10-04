@@ -179,8 +179,8 @@ interface ContentFeedItemProps {
   /** #399: regulated workspace — the review route 403s Approve/Reject (the compliance gate decides),
    *  so hide those buttons rather than let the operator click into a dead 403. */
   regulated?: boolean
-  onApprove: (id: string) => void
-  onReject: (id: string) => void
+  onApprove?: (id: string) => void
+  onReject?: (id: string) => void
   onRetract?: (id: string) => void
   /**
    * ENG-147 — viewer is staff or a workspace approver. `false` hides Retract (the route 403s).
@@ -200,6 +200,8 @@ interface ContentFeedItemProps {
   isActioning?: boolean
   /** 'list' = horizontal row (default); 'grid' = vertical card with the thumbnail on top. */
   variant?: 'list' | 'grid'
+  /** ENG-885: hide generate / storyboard-edit / publish; approve/reject stay if callbacks exist. */
+  viewOnly?: boolean
   /**
    * ENG-497 — this piece came out of the chat open beside the feed.
    *
@@ -409,11 +411,13 @@ function ItemActions({
   onPublish,
   hasConnectedDestination,
   isActioning,
-}: Pick<ContentFeedItemProps, 'item' | 'workspaceId' | 'regulated' | 'onApprove' | 'onReject' | 'onRetract' | 'canRetract' | 'onPublish' | 'hasConnectedDestination' | 'isActioning'>) {
+  viewOnly = false,
+}: Pick<ContentFeedItemProps, 'item' | 'workspaceId' | 'regulated' | 'onApprove' | 'onReject' | 'onRetract' | 'canRetract' | 'onPublish' | 'hasConnectedDestination' | 'isActioning' | 'viewOnly'>) {
+  if (!onApprove || !onReject) return null
   // A multi-scene storyboard is reviewed on its own surface (per-scene edit + approve-and-render), not
   // via the generic Approve button (which would mark it approved WITHOUT starting the render). Route the
-  // operator there instead.
-  if (item.kind === AGENT_VIDEO_STORYBOARD_KIND) {
+  // operator there instead. External users stay on the feed and only approve/reject.
+  if (!viewOnly && item.kind === AGENT_VIDEO_STORYBOARD_KIND) {
     // Only a still-`storyboarding` item is in the review gate; once it is rendering / stitching /
     // rendered / completed the surface is a video to open, not a storyboard to review.
     const reviewable = item.videoStatus === 'storyboarding' || item.videoStatus == null
@@ -516,6 +520,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
   onOpen,
   isActioning,
   variant = 'list',
+  viewOnly = false,
 }: ContentFeedItemProps) {
   const formatKey = getFormatKey(item.format)
   const badge = FORMAT_BADGES[formatKey] ?? FORMAT_BADGES.text
@@ -591,7 +596,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
         </button>
         <div className="px-3 pb-3 mt-auto flex items-center justify-between gap-2">
           <span className={cn('text-[11px] font-medium', statusLabel.className)}>{statusLabel.text}</span>
-          <ItemActions item={item} workspaceId={workspaceId} regulated={regulated} onApprove={onApprove} onReject={onReject} onRetract={onRetract} canRetract={canRetract} onPublish={onPublish} hasConnectedDestination={hasConnectedDestination} isActioning={isActioning} />
+          <ItemActions item={item} workspaceId={workspaceId} regulated={regulated} onApprove={onApprove} onReject={onReject} onRetract={onRetract} canRetract={canRetract} onPublish={onPublish} hasConnectedDestination={hasConnectedDestination} isActioning={isActioning} viewOnly={viewOnly} />
         </div>
       </div>
     )
@@ -703,6 +708,7 @@ export const ContentFeedItem = React.memo(function ContentFeedItem({
           onPublish={onPublish}
           hasConnectedDestination={hasConnectedDestination}
           isActioning={isActioning}
+          viewOnly={viewOnly}
         />
       </div>
       </div>
