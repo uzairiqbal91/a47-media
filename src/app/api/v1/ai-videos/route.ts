@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
-import { classifySeedance25InputTier, seedance2OptionsFromStored, submitSeedanceJob, submitSeedance2Job, withSeedanceRuntimeOptions } from '@/lib/ai/ai-video-providers'
+import { classifySeedance25InputTier, seedance2OptionsFromStored, seedanceReferenceFileName, submitSeedanceJob, submitSeedance2Job, withSeedanceRuntimeOptions } from '@/lib/ai/ai-video-providers'
 import { withConstraintTail, foldNegativeIntoPrompt } from '@/lib/ai/seedance-prompt-kit'
 import type { Seedance2Options, Seedance2Reference, Seedance2ReferenceRole } from '@/lib/ai/ai-video-providers'
 import { submitWanJob, getDashScopeUserMessage, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
@@ -502,12 +502,16 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
       return NextResponse.json({ error: 'Audio references require at least one image or video' }, { status: 400 })
     }
 
-    validatedReferences = (refs as Array<Record<string, unknown>>).map(r => ({
-      type: r.type as 'image' | 'video' | 'audio',
-      url: r.url as string,
-      role: r.role as Seedance2ReferenceRole,
-      ...(typeof r.durationSec === 'number' && { durationSec: r.durationSec }),
-    }))
+    validatedReferences = (refs as Array<Record<string, unknown>>).map(r => {
+      const fileName = seedanceReferenceFileName(r.fileName)
+      return {
+        type: r.type as 'image' | 'video' | 'audio',
+        url: r.url as string,
+        role: r.role as Seedance2ReferenceRole,
+        ...(typeof r.durationSec === 'number' && { durationSec: r.durationSec }),
+        ...(fileName ? { fileName } : {}),
+      }
+    })
   }
 
   // Validate Gemini attach images — must be the user's own Supabase uploads (before any charge)

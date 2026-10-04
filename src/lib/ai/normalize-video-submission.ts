@@ -21,6 +21,7 @@ import {
 } from '@/lib/ai/ai-video-models'
 import {
   classifySeedance25InputTier,
+  seedanceReferenceFileName,
   type Seedance2Reference,
   type Seedance2ReferenceRole,
   type SeedanceOptions,
@@ -129,9 +130,11 @@ function normalizeSeedanceReferences(options: Record<string, unknown>, extend = 
     if (ref.type === 'image') imageCount++
     if (ref.type === 'video') videoCount++
     if (ref.type === 'audio') audioCount++
+    const fileName = seedanceReferenceFileName(ref.fileName)
     normalized.push({
       type: ref.type as Seedance2Reference['type'], url: ref.url, role,
       ...(typeof ref.durationSec === 'number' && { durationSec: ref.durationSec }),
+      ...(fileName ? { fileName } : {}),
     })
   }
 

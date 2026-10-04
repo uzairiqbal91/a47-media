@@ -271,7 +271,6 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   const [i2vImageUrl, setI2vImageUrl] = useState<string | null>(null)
   const [isUploadingI2v, setIsUploadingI2v] = useState(false)
   const [pictureName, setPictureName] = useState<string | null>(null)
-  const [isUploadingPicture, setIsUploadingPicture] = useState(false)
 
   // Hidden Wan 2.7 retries still submit and restore the canonical typed media contract.
   const [wanI2vMedia, setWanI2vMedia] = useState<WanI2vMedia[]>([])
@@ -526,26 +525,18 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   const isDashScopeModel = modelConfig.provider === 'dashscope'
   const isGoogleModel = modelConfig.provider === 'google'
   const isGoogleEdit = isGoogleModel && geminiMode === 'edit'
-  const seedancePictureModel = selectedModelId === 'seedance-2-5' || selectedModelId === 'seedance-2-0'
-  const seedancePictureBlocked = seedancePictureModel && (
-    s2Mode === 'reference' || s2References.some(reference => reference.role !== 'first_frame')
-  )
   const showPictureSlot = newDirection && (
-    (seedancePictureModel && !seedancePictureBlocked)
-    || (selectedModelId === 'gemini-omni-flash' && geminiMode === 'generate' && geminiImageUrls.length <= 1)
+    (selectedModelId === 'gemini-omni-flash' && geminiMode === 'generate' && geminiImageUrls.length <= 1)
     || selectedModelId === 'kling-3-0-turbo'
     || (selectedModelId === 'kling-3-0' && !lastFrameUrl)
     || PICTURE_I2V_MODEL[selectedModelId] !== undefined
   )
-  const pictureUrl = seedancePictureModel
-    ? s2References.find(reference => reference.role === 'first_frame')?.url ?? null
-    : selectedModelId === 'gemini-omni-flash'
-      ? geminiImageUrls[0] ?? null
-      : selectedModelId === 'kling-3-0' || selectedModelId === 'kling-3-0-turbo'
-        ? firstFrameUrl
-        : i2vImageUrl
+  const pictureUrl = selectedModelId === 'gemini-omni-flash'
+    ? geminiImageUrls[0] ?? null
+    : selectedModelId === 'kling-3-0' || selectedModelId === 'kling-3-0-turbo'
+      ? firstFrameUrl
+      : i2vImageUrl
   const pictureLabel = pictureName
-    ?? (seedancePictureModel ? s2References.find(reference => reference.role === 'first_frame')?.fileName ?? null : null)
     ?? (pictureUrl ? pictureUrl.split('/').pop()?.split('?')[0] || 'Photo' : null)
   const showCameraControl = !isGoogleEdit && !(klingMotion && (options.characterOrientation ?? 'video') === 'video')
   const cameraAssets = useMemo(
@@ -670,30 +661,6 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   }
 
   async function handleNewDirectionPicture(file: File) {
-    if (selectedModelId === 'seedance-2-5' || selectedModelId === 'seedance-2-0') {
-      if (file.size > maxFileSizeMB * 1024 * 1024) {
-        toast.error(`Image is too large (${(file.size / (1024 * 1024)).toFixed(1)} MB). Maximum file size is ${maxFileSizeMB} MB.`)
-        return
-      }
-      const { valid, error: dimError } = await validateImageDimensions(file)
-      if (!valid) {
-        toast.error(dimError ?? 'Invalid image dimensions')
-        return
-      }
-      setIsUploadingPicture(true)
-      try {
-        const uploaded = await uploadVideoReferenceFile(file, 'image')
-        setS2Mode('first_last_frame')
-        setS2References([{ type: 'image', url: uploaded.url, role: 'first_frame', fileName: file.name }])
-        setPictureName(file.name)
-      } catch (error) {
-        toast.error(error instanceof Error ? error.message : 'Failed to upload image')
-      } finally {
-        setIsUploadingPicture(false)
-      }
-      return
-    }
-
     const slot = selectedModelId === 'gemini-omni-flash' ? 'gimg'
       : selectedModelId === 'kling-3-0' || selectedModelId === 'kling-3-0-turbo' ? 'first'
       : 'i2v'
@@ -710,11 +677,6 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
 
   function clearNewDirectionPicture() {
     setPictureName(null)
-    if (selectedModelId === 'seedance-2-5' || selectedModelId === 'seedance-2-0') {
-      setS2Mode('none')
-      setS2References([])
-      return
-    }
     if (selectedModelId === 'gemini-omni-flash') {
       setGeminiImageUrls([])
       return
@@ -1001,7 +963,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       return
     }
     if (isSubmitting || isImportingReference || promptLength === 0 || promptLength > maxPromptChars) return
-    if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v || isUploadingR2vVideo || isUploadingWanMedia || isUploadingAudio || isUploadingGemini || isUploadingEditVideo || isUploadingKlingRef || isUploadingMotionVideo || isUploadingMotionImage || isUploadingPicture) return
+    if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v || isUploadingR2vVideo || isUploadingWanMedia || isUploadingAudio || isUploadingGemini || isUploadingEditVideo || isUploadingKlingRef || isUploadingMotionVideo || isUploadingMotionImage) return
 
     // I2V requires an image
     if (isI2V && hasWan27InputContract && !hasWanI2vVisualAnchor(wanI2vMedia)) {
@@ -1271,7 +1233,6 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     isUploadingAudio ||
     isUploadingGemini ||
     isUploadingEditVideo ||
-    isUploadingPicture ||
     (isGoogleEdit && !geminiEditVideoUrl) ||
     (isI2V && hasWan27InputContract && !hasWanI2vVisualAnchor(wanI2vMedia)) ||
     (isI2V && !hasWan27InputContract && !i2vImageUrl) ||
@@ -1359,6 +1320,20 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         </div>
       )}
 
+      {newDirection && isSeedance2Model && (
+        <div className="pt-4">
+          <ReferenceUploadZone
+            key={selectedModelId}
+            references={s2References}
+            onChange={setS2References}
+            mode={s2Mode}
+            onModeChange={setS2Mode}
+            disabled={isSubmitting}
+            tabs
+          />
+        </div>
+      )}
+
       {/* ── Prompt ── */}
       {/* Fish V01: one photo sits on the first row of the prompt card, then the words. */}
       <div className={newDirection
@@ -1369,7 +1344,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
             <NewDirectionPictureSlot
               url={pictureUrl}
               fileName={pictureLabel}
-              uploading={isUploadingPicture || isUploadingFirst || isUploadingI2v || isUploadingGemini}
+              uploading={isUploadingFirst || isUploadingI2v || isUploadingGemini}
               disabled={isSubmitting || isImportingReference}
               onPick={handleNewDirectionPicture}
               onClear={clearNewDirectionPicture}
@@ -1621,8 +1596,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           </div>
         )}
 
-        {/* Manual Seedance adapter; reset in-flight uploads when the model changes. */}
-        {isSeedance2Model && !showPictureSlot && (
+        {/* Current form keeps the Text / Frames / References dropdown. */}
+        {!newDirection && isSeedance2Model && (
           <ReferenceUploadZone
             key={selectedModelId}
             references={s2References}
@@ -1877,6 +1852,20 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           />
         )}
 
+        {newDirection && isSeedance2Model && hasGenerateAudio && (
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Volume2 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+              <span className="text-xs text-muted-foreground">Output sound</span>
+            </div>
+            <ToggleSwitch
+              checked={Boolean(options.generateAudio)}
+              onChange={(value) => handleOptionChange('generateAudio', value)}
+              label="Output sound"
+            />
+          </div>
+        )}
+
         <div className="rounded-xl border border-border bg-card px-3">
           <button
             type="button"
@@ -1899,7 +1888,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                 </div>
               )}
 
-              {hasGenerateAudio && (
+              {hasGenerateAudio && !(newDirection && isSeedance2Model) && (
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <Volume2 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />

@@ -443,20 +443,25 @@ describe('VideoGeneratorForm Fish picture slot', () => {
     return onSubmit
   }
 
-  it('uses one photo on Seedance and hides the mode menu and the vendor', () => {
+  it('uses Frames and References on Seedance and hides the photo slot', () => {
     renderNew()
 
     expect(screen.getByText('Model')).toBeInTheDocument()
     const model = screen.getByRole('button', { name: 'Choose video model' })
     expect(model).toHaveTextContent('Seedance 2.5')
     expect(model).not.toHaveTextContent('BytePlus')
-    expect(screen.getByRole('button', { name: 'Add a photo' })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'Frames' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('radio', { name: 'References' })).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByText('Start frame')).toBeInTheDocument()
+    expect(screen.getByText('Last frame')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: 'Output sound' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add a photo' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Text only' })).not.toBeInTheDocument()
     expect(screen.queryByRole('group', { name: 'Generation mode' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Edit video' })).not.toBeInTheDocument()
   })
 
-  it('keeps a Seedance reference retry on the reference uploader', async () => {
+  it('keeps a Seedance reference retry on the numbered grid', async () => {
     renderNew({
       model: 'seedance-2-0',
       options: {
@@ -464,8 +469,12 @@ describe('VideoGeneratorForm Fish picture slot', () => {
       },
     })
 
-    expect(await screen.findByRole('button', { name: 'Reference generation' })).toBeInTheDocument()
+    expect(await screen.findByRole('radio', { name: 'References' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByText('1 of 12')).toBeInTheDocument()
+    expect(screen.getByText('face.png')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Add a photo' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reference generation' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Follows the uploaded frame')).not.toBeInTheDocument()
   })
 
   it('keeps a Seedance start-and-end retry on both frames', async () => {
@@ -481,6 +490,8 @@ describe('VideoGeneratorForm Fish picture slot', () => {
 
     expect(await screen.findByRole('img', { name: 'First frame' })).toBeInTheDocument()
     expect(screen.getByRole('img', { name: 'Last frame' })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'Frames' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByText('Follows the first frame')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Add a photo' })).not.toBeInTheDocument()
   })
 
@@ -493,16 +504,63 @@ describe('VideoGeneratorForm Fish picture slot', () => {
       },
     })
 
-    expect(await screen.findByRole('img', { name: 'aurora-serum.jpg' })).toBeInTheDocument()
+    expect(await screen.findByRole('img', { name: 'First frame' })).toBeInTheDocument()
+    expect(screen.getByText('aurora-serum.jpg')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Text only' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /^Generate/ }))
 
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
       model: 'seedance-2-5',
       options: expect.objectContaining({
-        references: [expect.objectContaining({ role: 'first_frame', url: 'https://storage.test/aurora-serum.jpg' })],
+        references: [expect.objectContaining({ role: 'first_frame', url: 'https://storage.test/aurora-serum.jpg', fileName: 'aurora-serum.jpg' })],
       }),
     }))
+  })
+
+  it('omits references when Frames is empty and allows a last frame on its own', async () => {
+    const user = userEvent.setup()
+    const onSubmit = renderNew({ model: 'seedance-2-5', prompt: 'A quiet street' })
+    expect(await screen.findByDisplayValue('A quiet street')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    expect(onSubmit.mock.calls[0]?.[0]?.options.references).toBeUndefined()
+
+    cleanup()
+    const lastOnly = renderNew({
+      model: 'seedance-2-0',
+      prompt: 'A quiet street',
+      options: {
+        ratio: '16:9',
+        references: [{ type: 'image', url: 'https://storage.test/end.jpg', role: 'last_frame', fileName: 'end.jpg' }],
+      },
+    })
+    expect(await screen.findByRole('img', { name: 'Last frame' })).toBeInTheDocument()
+    expect(screen.queryByText('Follows the uploaded frame')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    expect(lastOnly).toHaveBeenCalledWith(expect.objectContaining({
+      model: 'seedance-2-0',
+      options: expect.objectContaining({
+        ratio: '16:9',
+        references: [expect.objectContaining({ role: 'last_frame', fileName: 'end.jpg' })],
+      }),
+    }))
+  })
+
+  it('clears the other tab when Frames and References switch', async () => {
+    const user = userEvent.setup()
+    const onSubmit = renderNew({
+      model: 'seedance-2-5',
+      prompt: 'A quiet street',
+      options: {
+        references: [{ type: 'image', url: 'https://storage.test/first.png', role: 'first_frame', fileName: 'first.png' }],
+      },
+    })
+
+    expect(await screen.findByRole('img', { name: 'First frame' })).toBeInTheDocument()
+    await user.click(screen.getByRole('radio', { name: 'References' }))
+    expect(screen.queryByRole('img', { name: 'First frame' })).not.toBeInTheDocument()
+    expect(screen.getByText('0 of 12')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /^Generate/ }))
+    expect(onSubmit.mock.calls[0]?.[0]?.options.references).toBeUndefined()
   })
 
   it('hides Text / Image / Reference on Wan and HappyHorse and animates one photo', async () => {
