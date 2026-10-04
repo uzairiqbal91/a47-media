@@ -45,7 +45,6 @@ export function CreatorNewDirectionFrame({
         credits={balance}
         isStaff={isStaff}
         bleed={bleed}
-        isStaff={isStaff}
         isExternal={isExternal}
         mobileHeader={(
           <DashboardHeader
