@@ -23,7 +23,6 @@ const TEMPLATES = [
     id: 'ugc',
     title: 'UGC ad',
     line: 'A person holds your product and talks to camera.',
-    meta: '5 s video · 6 blocks · about 11 credits.',
     src: '/power-studio/ugc/dry-hair-girl.mp4',
     video: true,
   },
@@ -31,7 +30,6 @@ const TEMPLATES = [
     id: 'product',
     title: 'Product hero',
     line: 'Your product only, in soft light. A slow push-in.',
-    meta: '5 s video · 4 blocks · about 11 credits.',
     src: '/power-studio/showreel/product-hero-tommy.mp4',
     video: true,
   },
@@ -39,7 +37,6 @@ const TEMPLATES = [
     id: 'extend',
     title: 'Extend a clip',
     line: 'Keep a finished clip going: your original plus 5 or 10 new seconds.',
-    meta: '3 blocks · about 23 credits.',
     src: '/power-studio/showreel/extend-f1.mp4',
     video: true,
   },
@@ -432,7 +429,6 @@ export function PowerStudioLanding({ initialProjects }: { initialProjects?: Proj
                 <p className="type-eyebrow text-stage-accent">Template preview</p>
                 <h1 className="type-heading-md text-stage-foreground">{selected.title}</h1>
                 <p className="type-body-lg text-stage-foreground">{selected.line}</p>
-                <p className="type-body-md text-stage-muted">{selected.meta}</p>
                 <p className="type-body-sm text-stage-muted">
                   Nothing runs until you press Run on the canvas. Fill in the photos first.
                 </p>
@@ -474,7 +470,6 @@ export function PowerStudioLanding({ initialProjects }: { initialProjects?: Proj
                       <div className="flex flex-1 flex-col gap-2 p-4">
                         <h2 className="type-title-lg text-stage-foreground">{template.title}</h2>
                         <p className="type-body-sm text-stage-muted">{template.line}</p>
-                        <p className="type-caption text-stage-muted">{template.meta}</p>
                         <button
                           type="button"
                           className="type-label-md mt-auto pt-3 text-left text-stage-accent hover:underline"

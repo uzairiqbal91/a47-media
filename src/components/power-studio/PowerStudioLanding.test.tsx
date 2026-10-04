@@ -22,12 +22,18 @@ describe('PowerStudioLanding', () => {
     expect(screen.getByRole('heading', { name: 'Start from a template, or a blank canvas.' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Power Studio' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getAllByRole('button', { name: 'Preview template →' })).toHaveLength(3)
+    expect(screen.queryByText(/s video/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/\d+ blocks/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/about \d+ credits/)).not.toBeInTheDocument()
     expect(await screen.findByRole('button', { name: 'Blank canvas' })).toBeInTheDocument()
     expect(screen.getByText('Nothing started yet. Templates stay up above.')).toBeInTheDocument()
 
     await userEvent.click(screen.getAllByRole('button', { name: 'Preview template →' })[0])
     expect(screen.getByRole('heading', { name: 'UGC ad' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Fill in this template' })).toBeInTheDocument()
+    expect(screen.queryByText(/s video/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/\d+ blocks/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/about \d+ credits/)).not.toBeInTheDocument()
 
     await userEvent.click(screen.getByRole('button', { name: '← Templates' }))
     expect(screen.getByRole('heading', { name: 'Start from a template, or a blank canvas.' })).toBeInTheDocument()
