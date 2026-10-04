@@ -5,6 +5,7 @@ import { getRun } from 'workflow/api'
 import { createServiceClient } from '@/lib/supabase/service'
 
 import { upsertTaskMessage } from './message-store'
+import { closeRunsOfStoppedTask } from './stopped-task-runs'
 import { markTaskTerminal, requestCancellation } from './task-store'
 
 /**
@@ -201,6 +202,11 @@ export async function settleTaskCancellation(taskId: string): Promise<Cancellati
   const result = data as unknown as CancellationSettlement
   if (!['cancelling', 'cancelled', 'needs_reconciliation'].includes(result.status)) {
     throw new Error('settle task cancellation: invalid status')
+  }
+  // ENG-1022 — a stopped turn's pipeline run is over too; without this the feed painted "Creating
+  // content…" until the stale-run sweep. Best-effort: the sweep still catches anything missed.
+  if (result.status === 'cancelled') {
+    await closeRunsOfStoppedTask(service, taskId).catch(() => 0)
   }
   return result
 }
