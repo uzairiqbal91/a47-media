@@ -4,6 +4,8 @@ import { HEADLESS_DIRECTIVE } from '@/lib/automation/agent-runner'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
 import type { DailyPlanItemRow } from '@/types/database'
 
+import { MAX_SLIDES, MIN_SLIDES } from '../morning-prompt'
+
 /**
  * ENG-534 (ENG-529 U4) — the instruction one scheduled piece is made from.
  *
@@ -126,10 +128,10 @@ export function agentFormatFor(format: DailyPlanItemRow['format']): ExecutableFo
   }
 }
 
-/** How many slides a carousel is asked for, clamped to the renderer's practical range. */
+/** How many slides a carousel is asked for: the plan's count, held to {@link MIN_SLIDES}–{@link MAX_SLIDES} (ENG-1024). */
 export function slideCountFor(item: Pick<DailyPlanItemRow, 'slide_count'>, fallback = 7): number {
   const raw = item.slide_count ?? fallback
-  return Math.min(Math.max(Math.round(raw), 1), 10)
+  return Math.min(Math.max(Math.round(raw), MIN_SLIDES), MAX_SLIDES)
 }
 
 /**
@@ -163,6 +165,21 @@ export const SINGLE_CARD_RECIPE =
   'Make it with generate_full_pipeline: modality "carousel", target_slides 2, end_card true, and '
   + 'say "single card" in format_description. Slide 1 is the card — the headline and the complete '
   + 'fact, self-contained. Slide 2 is the brand end card and carries no facts.'
+
+/**
+ * ENG-1024 — how a carousel is SIZED, in the maker's tool fields.
+ *
+ * The morning plan counts facts from a headline and a 300-character summary; the maker is the first
+ * step that reads the whole article (ENG-1023), so it re-counts there. It may move the count but
+ * never below {@link MIN_SLIDES}, and the padding clause is the half that matters: the writer must
+ * return exactly `target_slides`, and a count above what the facts support is how it starts inventing.
+ */
+export function carouselSizingRule(plannedSlides: number): string {
+  return `Size it by the article: the cover, one slide per separate fact the sources state, then the closer. `
+    + `The plan estimated ${plannedSlides} slides from the headline; once research_topic returns, pass target_slides `
+    + `= the article's separate facts + 2, never fewer than ${MIN_SLIDES} or more than ${MAX_SLIDES}. `
+    + 'Never pad: no slide repeats another or says anything the sources do not.'
+}
 
 /**
  * A fixed, arbitrary namespace uuid for the routine's execution turns.
@@ -236,6 +253,7 @@ export function buildExecutionInstruction(input: ExecutionInstructionInput): str
     `Format: ${formatSentence(format, slideCountFor(item))}`,
   ]
   if (format === 'single_card') lines.push(SINGLE_CARD_RECIPE)
+  else lines.push(carouselSizingRule(slideCountFor(item)))
 
   // `bucket` is a CHECK-constrained enum, so it is ours and needs no wrap. It is included because
   // the four buckets are the playbook's own vocabulary and the brand voice differs across them.

@@ -183,10 +183,16 @@ export const CANDIDATES_BLOCK_MAX_CHARS = 48_000
 export const FOOTAGE_BLOCK_MAX_CHARS = 6_000
 export const CHATTER_BLOCK_MAX_CHARS = 8_000
 
-/** Carousel slides. The renderer's practical range; the playbook's own band is 5–7. */
-export const MIN_SLIDES = 2
+/**
+ * Carousel slides (ENG-1024). The cover, one slide per separate sourced fact, and the closer: 5 to 10.
+ * The floor is enforced by `morning-validate.ts`, not just asked for — before ENG-1024 it was 2 and
+ * 72% of production pieces were 2-slide single cards while no carousel ever reached 8.
+ */
+export const MIN_SLIDES = 5
 export const MAX_SLIDES = 10
 export const DEFAULT_SLIDES = 6
+/** A single card is the card plus the brand end card — always exactly two (ENG-609). */
+export const SINGLE_CARD_SLIDES = 2
 
 /** The two formats that occupy the day's single video slot. */
 export const VIDEO_FORMATS = Object.freeze(['clip_reel', 'video_brief'] as const)
@@ -223,6 +229,8 @@ export const morningPickSchema = z.object({
   bucket: z.enum(ITEM_BUCKETS),
   format: z.enum(ITEM_FORMATS),
   slide_count: absent(z.number().int()),
+  /** ENG-1024 — why ONE card is enough. Asked for on every `single_card`; the card shows it. */
+  format_reason: absent(z.string().max(2000)),
   reason: z.string().min(1).max(2000),
   scores: z.object({
     p1: scoreSchema,
@@ -327,7 +335,8 @@ export function morningSystemPrompt(profile: MorningRegionProfile): string {
     ...profile.g4,
     '  G5 not-a-repeat — not covered in the last 3 days unless there is a new development or a new',
     '     format for a story that did well. A correction of our own earlier post is ALWAYS surfaced.',
-    '  G6 material-exists — there are enough facts for the smallest viable format.',
+    '  G6 material-exists — enough separate, sourced facts for a 5-slide carousel (cover, three facts,',
+    '     closer), or one genuine number for a single card. Pass over a thin story; never pad it.',
     '',
     'THE SCORES. Score every survivor 0-3 on each of:',
     `  P1 resident-impact  ${profile.p1}`,
@@ -343,8 +352,11 @@ export function morningSystemPrompt(profile: MorningRegionProfile): string {
     'Break ties by VARIETY: prefer the story that adds a bucket the last three days lack.',
     '',
     'THE FORMAT LADDER. Information density is the ladder; footage availability is the switch.',
-    '  single_card  one fact, one number, short reporting news — the complete fact on ONE card, posted with the brand end card (2 slides)',
-    '  carousel     several facts, changes, timings, a list, tiers and prices — 5 to 7 slides',
+    '  carousel     THE DEFAULT. slide_count = the cover + one slide per separate, sourced fact the story',
+    '               carries + the closer, from 5 to 10. A guide with eight prices is 10; three facts is 5.',
+    '  single_card  RARE — genuine one-number news only (a fuel price, a single official announcement).',
+    '               The complete fact on ONE card, then the brand end card (2 slides). Give format_reason:',
+    '               one plain sentence on why one card is enough.',
     /**
      * ENG-603 (U9) — the video rungs come OFF the ladder while the sprint is carousel-only.
      *
@@ -399,7 +411,7 @@ export function morningSystemPrompt(profile: MorningRegionProfile): string {
     'Reply with a single JSON object and nothing else:',
     '{"thin_day": false, "thin_day_reason": null,',
     ' "picks": [{"candidate_id": "c3", "headline": "...", "angle": "...",',
-    '   "bucket": "daily_brief", "format": "carousel", "slide_count": 6, "reason": "...",',
+    '   "bucket": "daily_brief", "format": "carousel", "slide_count": 6, "format_reason": null, "reason": "...",',
     '   "scores": {"p1":3,"p2":1,"p3":2,"p4":2,"p5":1,"p6":3,"p7":0},',
     '   "risk_flag": false, "risk_note": null, "footage_candidate_id": null}],',
     ' "backups": [ ... same shape ... ],',

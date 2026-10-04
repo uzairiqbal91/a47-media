@@ -345,7 +345,7 @@ describe('validateMorningPlan — regulated workspaces cannot publish video', ()
     const result = validateMorningPlan(
       pack({ videoAllowed: false }),
       response({
-        picks: [pick('c1', { format: 'carousel' }), pick('c2', { format: 'single_card' })],
+        picks: [pick('c1', { format: 'carousel' }), pick('c2', { format: 'single_card', format_reason: 'One fuel price.' })],
       }),
       ROUTINE,
     )
@@ -459,7 +459,43 @@ describe('validateMorningPlan — caps', () => {
       ROUTINE,
     )
 
-    expect(result.picks.map((item) => item.slide_count)).toEqual([10, 6, 2])
+    // ENG-1024 — a carousel's floor is 5: anything asked below it is lifted, never kept.
+    expect(result.picks.map((item) => item.slide_count)).toEqual([10, 6, 5])
+  })
+})
+
+describe('validateMorningPlan — ENG-1024 single cards are rare and say why', () => {
+  it('a single card with a reason stays a 2-slide card and carries the reason on its card', () => {
+    const result = validateMorningPlan(
+      pack(),
+      response({ picks: [pick('c1', { format: 'single_card', slide_count: 6, format_reason: 'It is one official fuel price.' })] }),
+      ROUTINE,
+    )
+    expect(result.picks[0].format).toBe('single_card')
+    expect(result.picks[0].slide_count).toBe(2)
+    expect(result.picks[0].reason).toMatch(/Single card: It is one official fuel price\.$/)
+  })
+
+  it('a single card with no reason stays a single card — never stretched to five — and the card says so', () => {
+    const result = validateMorningPlan(
+      pack(),
+      response({ picks: [pick('c1', { format: 'single_card', slide_count: 2 })], backups: [pick('c2', { format: 'single_card', format_reason: '  ' })] }),
+      ROUTINE,
+    )
+    expect(result.picks[0].format).toBe('single_card')
+    expect(result.picks[0].slide_count).toBe(2)
+    expect(result.picks[0].reason).toMatch(/Single card: the plan gave no reason why one card is enough\.$/)
+    expect(result.backups[0].format).toBe('single_card')
+    expect(result.notes.join(' ')).toMatch(/single_card with no format_reason/)
+  })
+
+  it('a long format_reason never fails the answer; the card keeps the first 400 characters', () => {
+    const result = validateMorningPlan(
+      pack(),
+      response({ picks: [pick('c1', { format: 'single_card', format_reason: 'x'.repeat(1500) })] }),
+      ROUTINE,
+    )
+    expect(result.picks[0].reason.endsWith(`Single card: ${'x'.repeat(400)}`)).toBe(true)
   })
 })
 

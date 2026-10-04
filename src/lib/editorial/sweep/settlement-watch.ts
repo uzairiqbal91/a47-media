@@ -335,6 +335,9 @@ async function settleOne(
       format_delivered: expected,
       made_at: ctx.now.toISOString(),
       failure_reason: null,
+      // ENG-1024 — the maker re-sizes a carousel against the full article, so the card's
+      // "Carousel · N slides" must show what was made; the event above keeps what was planned.
+      ...(verdict.slideCountDivergence ? { slide_count: verdict.slideCountDivergence.delivered } : {}),
     },
   })
   if (!made) return 'waiting'
