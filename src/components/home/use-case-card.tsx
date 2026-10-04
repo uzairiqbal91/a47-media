@@ -23,12 +23,14 @@ export interface UseCaseCardProps {
   title: string
   line: string
   coverSrc: string
+  /** Above-the-fold covers should be eager so the title does not paint ahead of the photo. */
+  coverLoading?: 'eager' | 'lazy'
   href?: string
   onOpen?: () => void
   className?: string
 }
 
-export function UseCaseCard({ title, line, coverSrc, href, onOpen, className }: UseCaseCardProps) {
+export function UseCaseCard({ title, line, coverSrc, coverLoading = 'lazy', href, onOpen, className }: UseCaseCardProps) {
   const classes = cn(
     'a47-press flex w-full min-w-0 flex-col gap-2 rounded-card text-left',
     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent focus-visible:ring-offset-2 focus-visible:ring-offset-stage',
@@ -38,7 +40,7 @@ export function UseCaseCard({ title, line, coverSrc, href, onOpen, className }: 
     <>
       <span className="relative block h-[142px] w-full overflow-hidden rounded-card bg-stage-card">
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={coverSrc} alt="" loading="lazy" decoding="async" className="absolute inset-0 size-full object-cover" />
+        <img src={coverSrc} alt="" loading={coverLoading} decoding="async" className="absolute inset-0 size-full object-cover" />
       </span>
       <span className="flex items-center gap-1 pt-1 text-stage-foreground">
         <span className="type-title-md truncate">{title}</span>

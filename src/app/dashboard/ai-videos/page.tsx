@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { AiVideoStudio } from '@/components/ai-videos/AiVideoStudio'
+import { AiVideoStudio, type VideoGalleryPayload } from '@/components/ai-videos/AiVideoStudio'
 import { LowCreditBanner } from '@/components/shared/LowCreditBanner'
 import { CreationModeNav } from '@/components/creation/CreationModeNav'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
@@ -13,11 +13,10 @@ export const metadata = {
   title: 'AI Videos | A47 Media Workbench',
 }
 
-export default async function AiVideosPage() {
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) redirect('/auth')
-
+async function loadVideoGallery(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  user: { id: string },
+): Promise<VideoGalleryPayload> {
   const PAGE_SIZE = 50
   const { data: videos, count: totalCount } = await supabase
     .from('ai_video_generations')
@@ -41,6 +40,19 @@ export default async function AiVideosPage() {
       .in('generation_id', videoIds)
     : { data: [] }
 
+  return {
+    videos: mergeAiVideoMetadata(videoRows, (metadataRows ?? []) as AiVideoMetadataRow[]),
+    hasMore: (totalCount ?? 0) > PAGE_SIZE,
+    totalCount: totalCount ?? 0,
+  }
+}
+
+export default async function AiVideosPage() {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) redirect('/auth')
+
+  const galleryPromise = loadVideoGallery(supabase, user)
   const maxConcurrent = parseInt(process.env.MAX_USER_CONCURRENT_JOBS ?? '2', 10) || 2
 
   // Creator New Direction (ENG-871/874): server-only flag; off on staging and production unless set.
@@ -53,9 +65,7 @@ export default async function AiVideosPage() {
       <LowCreditBanner />
       <AiVideoStudio
         autoRouterEnabled={process.env.AI_VIDEO_AUTO_ROUTER_ENABLED === 'true'}
-        initialVideos={mergeAiVideoMetadata(videoRows, (metadataRows ?? []) as AiVideoMetadataRow[])}
-        initialHasMore={(totalCount ?? 0) > PAGE_SIZE}
-        initialTotalCount={totalCount ?? 0}
+        galleryPromise={galleryPromise}
         maxConcurrent={maxConcurrent}
         {...(newDirection ? { newDirection } : {})}
       />

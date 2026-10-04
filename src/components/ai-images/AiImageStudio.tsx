@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
+import { useState, useCallback, useEffect, useRef, useMemo, type ReactNode } from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import {
@@ -34,9 +34,12 @@ import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboar
 import { animateImageToVideoPrefill, consumeCreationPrefill, importCreationReference, importInspirationReference, saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 import { categorizeImageError } from '@/lib/ai/image-error-categories'
+import { GallerySkeleton, StreamedGallery, mergeGalleryRows } from '@/components/creation/streamed-gallery'
 
 interface Props {
-  initialImages: AiImageGeneration[]
+  initialImages?: AiImageGeneration[]
+  /** Unawaited gallery load. The history grid is the only caller of `use()`. */
+  galleryPromise?: Promise<AiImageGeneration[]>
   initialDraft?: Extract<OnboardingDraft, { mode: 'image' }>
   maxConcurrent?: number
   /** Fish Creator New Direction chrome. Generate still posts to /api/v1/ai-images. */
@@ -83,11 +86,20 @@ function countActiveImages(images: AiImageGeneration[]) {
   return images.filter(image => image.status === 'pending' || image.status === 'processing').length
 }
 
-export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4, newDirection = false }: Props) {
+export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft, maxConcurrent = 4, newDirection = false }: Props) {
   const router = useRouter()
   const isPhone = useIsPhoneViewport()
   const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [images, setImages] = useState<AiImageGeneration[]>(initialImages)
+  const [galleryReady, setGalleryReady] = useState(!galleryPromise)
+  const imagesRef = useRef(initialImages)
+  imagesRef.current = images
+  const hydrateImages = useCallback((rows: AiImageGeneration[]) => {
+    const merged = mergeGalleryRows(imagesRef.current, rows)
+    imagesRef.current = merged
+    setImages(merged)
+    setGalleryReady(true)
+  }, [])
   const [isImportingReference, setIsImportingReference] = useState(false)
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
   const [referenceImages, setReferenceImages] = useState<{ url: string }[]>([])
@@ -520,6 +532,18 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4, 
     />
   )
 
+  const imageGallery = (gallery: ReactNode) => (
+    galleryPromise ? (
+      <StreamedGallery
+        promise={galleryPromise}
+        onReady={hydrateImages}
+        fallback={<GallerySkeleton label="Loading images" />}
+      >
+        {galleryReady ? gallery : null}
+      </StreamedGallery>
+    ) : gallery
+  )
+
   const resultsGrid = (
     <ImageGrid
       images={visibleImages}
@@ -579,7 +603,7 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4, 
               {promptBar(submitAndToast)}
             </div>
           )}
-          stage={(
+          stage={imageGallery(
             <NewDirectionImageStage
               images={stageImages}
               sort={resultSort}
@@ -593,7 +617,7 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4, 
               }}
               onRetry={handleRetry}
               onUseTemplate={(prompt) => promptBarRef.current?.setPrompt(prompt)}
-            />
+            />,
           )}
         />
         {lightbox}
@@ -610,7 +634,7 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4, 
       <div className="flex flex-col mobile-shell-min-height bg-background text-foreground">
         <div className="sticky top-0 z-10">{resultsToolbar(true)}</div>
 
-        <div className="flex-1 py-4">{resultsGrid}</div>
+        <div className="flex-1 py-4">{imageGallery(resultsGrid)}</div>
 
         <CreationSheet
           open={isCreateOpen}
@@ -662,7 +686,7 @@ export function AiImageStudio({ initialImages, initialDraft, maxConcurrent = 4, 
         <section aria-label="Image creations library" className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)]">
           {resultsToolbar()}
           <div ref={galleryRef} className="min-h-0 flex-1 overflow-y-auto bg-background/40 px-4 py-4 xl:px-6 xl:py-5">
-            {resultsGrid}
+            {imageGallery(resultsGrid)}
           </div>
 
           <FloatingProcessingIndicator

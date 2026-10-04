@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { AudioStudio } from '@/components/audio-studio/AudioStudio'
-import { getAudioSceneFeature } from '@/lib/ai/audio-scene-feature'
+import { AudioStudio, type AudioStudioGallery } from '@/components/audio-studio/AudioStudio'
+import { getAudioSceneFeature, type AudioSceneFeature } from '@/lib/ai/audio-scene-feature'
 import { publicAudioScene, type AudioSceneRow } from '@/lib/ai/audio-scene-api'
 import { getMusicFeature } from '@/lib/ai/music-feature'
 import { publicMusic, type MusicRow } from '@/lib/ai/music-api'
@@ -36,14 +36,19 @@ type ClonePageRow = StudioClonedVoiceServerRow & {
   ref_audio_bucket: string | null
 }
 
-export default async function AiAudioPage() {
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) redirect('/auth')
+function stockVoicesForControls(): VoiceWithSample[] {
+  return Object.values(AI_VOICE_MODELS)
+    .filter((model) => model.available)
+    .flatMap((model) => model.voices.map((voice) => ({ ...voice, sampleUrl: null })))
+}
 
+async function loadAudioStudioGallery(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  userId: string,
+  feature: AudioSceneFeature,
+  musicEnabled: boolean,
+): Promise<AudioStudioGallery> {
   const serviceClient = await createServiceClient()
-  const feature = getAudioSceneFeature()
-  const musicEnabled = getMusicFeature(user.id)
 
   const [{ data: rows }, { data: samples }, { data: cloneRows }, sceneResult, musicResult] = await Promise.all([
     // RLS scopes the read to the caller's own rows; the explicit filter is
@@ -51,7 +56,7 @@ export default async function AiAudioPage() {
     supabase
       .from('ai_voice_generations')
       .select(AI_VOICE_SELECT_COLUMNS)
-      .eq('publisher_id', user.id)
+      .eq('publisher_id', userId)
       .order('created_at', { ascending: false })
       .limit(50),
     // Public preview clips seeded for every enabled stock-voice provider.
@@ -67,17 +72,17 @@ export default async function AiAudioPage() {
         'id', 'publisher_id', 'name', 'status', 'ref_audio_path', 'sample_duration_seconds',
         'ref_audio_bucket', 'credits_charged', 'credits_refunded', 'error_code', 'created_at', 'provider_adapter',
       ].join(', '))
-      .eq('publisher_id', user.id)
+      .eq('publisher_id', userId)
       .order('created_at', { ascending: false }),
     feature.soundScene
       ? serviceClient.from('audio_scene_generations').select('*')
-        .eq('publisher_id', user.id)
+        .eq('publisher_id', userId)
         .order('created_at', { ascending: false })
         .limit(50)
       : Promise.resolve({ data: [], error: null }),
     musicEnabled
       ? serviceClient.from('music_generations').select('*')
-        .eq('publisher_id', user.id)
+        .eq('publisher_id', userId)
         .order('created_at', { ascending: false })
         .limit(50)
       : Promise.resolve({ data: [], error: null }),
@@ -86,10 +91,10 @@ export default async function AiAudioPage() {
   if (sceneResult.error) throw new Error('Could not load sound scenes.')
   if (musicResult.error) throw new Error('Could not load Music tracks.')
   const scenes = await Promise.all((sceneResult.data ?? []).map(row =>
-    publicAudioScene(serviceClient, user.id, row as AudioSceneRow),
+    publicAudioScene(serviceClient, userId, row as AudioSceneRow),
   ))
   const musicGenerations = await Promise.all((musicResult.data ?? []).map(row =>
-    publicMusic(serviceClient, user.id, row as MusicRow),
+    publicMusic(serviceClient, userId, row as MusicRow),
   ))
 
   // The output bucket is private — mint signed URLs server-side for the initial render.
@@ -138,7 +143,7 @@ export default async function AiAudioPage() {
     const bucket = row.ref_audio_bucket
     const path = row.ref_audio_path
     if ((bucket !== PRIVATE_VOICE_CLONE_BUCKET && bucket !== LEGACY_VOICE_CLONE_BUCKET)
-      || !path?.startsWith(`${user.id}/`)) continue
+      || !path?.startsWith(`${userId}/`)) continue
     clonePathsByBucket.set(bucket, [...(clonePathsByBucket.get(bucket) ?? []), path])
   }
   const cloneUrlByCoordinate = new Map<string, string>()
@@ -160,10 +165,26 @@ export default async function AiAudioPage() {
   }))
   const clones = ownedCloneRows.map((row) => mapStudioClonedVoice(
     row,
-    row.ref_audio_path?.startsWith(`${user.id}/`) && row.ref_audio_bucket
+    row.ref_audio_path?.startsWith(`${userId}/`) && row.ref_audio_bucket
       ? cloneUrlByCoordinate.get(`${row.ref_audio_bucket}:${row.ref_audio_path}`) ?? null
       : null,
   ))
+
+  return {
+    voiceover: { stockVoices: voices, initialClones: clones, initialGenerations: generations },
+    soundScene: { initialGenerations: scenes },
+    music: { initialGenerations: musicGenerations },
+  }
+}
+
+export default async function AiAudioPage() {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) redirect('/auth')
+
+  const feature = getAudioSceneFeature()
+  const musicEnabled = getMusicFeature(user.id)
+  const galleryPromise = loadAudioStudioGallery(supabase, user.id, feature, musicEnabled)
 
   // Creator New Direction: same wrapper and phone mode nav as the Image studio page (batch 1).
   const newDirection = isCreatorNewDirectionEnabled()
@@ -173,11 +194,14 @@ export default async function AiAudioPage() {
       : 'lg:flex lg:h-full lg:min-h-0 lg:flex-col'}>
       {newDirection ? <div className="bg-card lg:hidden"><CreationModeNav /></div> : <CreationModeNav />}
       <LowCreditBanner />
-      <AudioStudio feature={feature}
-        voiceover={{ stockVoices: voices, initialClones: clones, initialGenerations: generations }}
-        soundScene={{ initialGenerations: scenes }}
-        music={{ enabled: musicEnabled, initialGenerations: musicGenerations }}
-        {...(newDirection ? { newDirection } : {})} />
+      <AudioStudio
+        feature={feature}
+        galleryPromise={galleryPromise}
+        voiceover={{ stockVoices: stockVoicesForControls(), initialClones: [], initialGenerations: [] }}
+        soundScene={{ initialGenerations: [] }}
+        music={{ enabled: musicEnabled, initialGenerations: [] }}
+        {...(newDirection ? { newDirection } : {})}
+      />
     </div>
   )
 }
