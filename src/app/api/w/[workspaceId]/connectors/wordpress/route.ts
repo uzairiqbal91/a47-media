@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
-import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import {
   getWordPressConnection,
   saveWordPressConnection,
@@ -67,10 +66,6 @@ export async function POST(
 
     const actor = await resolveWorkspaceActor(workspaceId, user.id)
     if (!actor.ok) return workspaceActorErrorResponse(actor)
-    {
-      const capabilityDenial = await forbidIfExternal(actor.client, user.id)
-      if (capabilityDenial) return capabilityDenial
-    }
 
     const body = await request.json().catch(() => ({}))
     const siteUrl = normalizeSiteUrl(body.siteUrl)
@@ -132,10 +127,6 @@ export async function DELETE(
 
     const actor = await resolveWorkspaceActor(workspaceId, user.id)
     if (!actor.ok) return workspaceActorErrorResponse(actor)
-    {
-      const capabilityDenial = await forbidIfExternal(actor.client, user.id)
-      if (capabilityDenial) return capabilityDenial
-    }
 
     await deleteWordPressConnection(workspaceId)
     return NextResponse.json({ success: true })

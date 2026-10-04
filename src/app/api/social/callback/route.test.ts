@@ -35,6 +35,7 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
   workspaceActorErrorResponse: vi.fn(),
 }))
 
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 import { GET } from './route'
 
 const USER_ID = 'user-1'
@@ -195,5 +196,49 @@ describe('Post for Me social callback account selection', () => {
     expect(response.headers.get('location')).toContain('error=facebook_choose_one_page')
     expect(mocks.getAccount).not.toHaveBeenCalled()
     expect(mocks.createServiceClient).not.toHaveBeenCalled()
+  })
+})
+
+describe('social callback — allowlist user (ENG-1017)', () => {
+  it('still binds a Mission Control connect after OAuth', async () => {
+    vi.mocked(forbidExternalUser).mockResolvedValue(
+      new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403 }) as never,
+    )
+    mocks.readWorkspaceConnectContext.mockReturnValue({
+      workspaceId: 'ws-1',
+      platform: 'linkedin',
+      returnTo: '/w/ws-1/connectors',
+      createdAt: Date.now(),
+    })
+    mocks.resolveWorkspaceActor.mockResolvedValue({
+      ok: true,
+      workspace: { created_by: 'owner-1' },
+      actorUserId: 'external-1',
+    })
+    mocks.getAccount.mockResolvedValue(
+      facebookAccount('spc_li', { platform: 'linkedin', external_id: 'workspace:ws-1' }),
+    )
+    const upsert = vi.fn(async () => ({ error: null }))
+    mocks.createServiceClient.mockResolvedValue({ from: vi.fn(() => ({ upsert })) })
+
+    const response = await GET(request('isSuccess=true&provider=linkedin&accountIds=spc_li'))
+    const location = new URL(response.headers.get('location') ?? '')
+
+    expect(location.pathname).toBe('/w/ws-1/connectors')
+    expect(location.searchParams.get('linkedin')).toBe('connected')
+    expect(upsert).toHaveBeenCalled()
+  })
+
+  it('still refuses a personal dashboard connect', async () => {
+    vi.mocked(forbidExternalUser).mockResolvedValue(
+      new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403 }) as never,
+    )
+    mocks.readWorkspaceConnectContext.mockReturnValue(null)
+
+    const response = await GET(request('isSuccess=true&provider=facebook&accountIds=spc_page_1'))
+
+    expect(response.headers.get('location')).toContain('error=limited_access')
+    expect(mocks.createServiceClient).not.toHaveBeenCalled()
+    expect(mocks.getAccount).not.toHaveBeenCalled()
   })
 })

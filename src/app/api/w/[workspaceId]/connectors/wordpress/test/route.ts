@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { testWordPressConnection } from '@/lib/social/wordpress/wordpress-client'
-import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 
 // The connection test can fall through REST (30s) → XML-RPC (30s) serially, so give
 // it headroom over the ~60s worst case.
@@ -21,8 +20,6 @@ export async function POST(
 
     const actor = await resolveWorkspaceActor(workspaceId, user.id)
     if (!actor.ok) return workspaceActorErrorResponse(actor)
-    const externalDenial = await forbidIfExternal(actor.client, user.id)
-    if (externalDenial) return externalDenial
 
     const body = await request.json().catch(() => ({}))
     const siteId = String(body.siteUrl ?? '').trim()

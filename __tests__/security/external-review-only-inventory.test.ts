@@ -33,6 +33,14 @@ const REVIEW: Record<string, string> = {
   'api/v1/content/[id]/review/route.ts': 'Bearer twin of content-feed review',
 }
 
+/** ENG-1017 — allowlist users may connect / disconnect on their own Mission Control client. Staff keep the same flow. */
+const CONNECTORS: Record<string, string> = {
+  'api/w/[workspaceId]/connectors/social/connect/route.ts': 'allowlist may connect a social account on their workspace',
+  'api/w/[workspaceId]/connectors/social/route.ts': 'allowlist may disconnect a social account on their workspace',
+  'api/w/[workspaceId]/connectors/wordpress/route.ts': 'allowlist may save or disconnect WordPress on their workspace',
+  'api/w/[workspaceId]/connectors/wordpress/test/route.ts': 'allowlist may test WordPress credentials on their workspace',
+}
+
 /** Allowed: the caller's own account housekeeping, or a POST that only reads. No content, money, accounts or publishing. */
 const HOUSEKEEPING: Record<string, string> = {
   'api/notifications/[id]/read/route.ts': 'mark a notification read',
@@ -113,7 +121,7 @@ const rel = (file: string) => path.relative(APP, file).split(path.sep).join('/')
 const allFiles = walk(APP)
 const mutatingRoutes = allFiles.filter((f) => f.endsWith('route.ts') && MUTATING_EXPORT.test(readFileSync(f, 'utf8')))
 const serverActionFiles = allFiles.filter((f) => /^\s*['"]use server['"]/.test(readFileSync(f, 'utf8')))
-const classified = { ...REVIEW, ...HOUSEKEEPING, ...STAFF_ONLY, ...DELEGATED, ...MACHINE }
+const classified = { ...REVIEW, ...CONNECTORS, ...HOUSEKEEPING, ...STAFF_ONLY, ...DELEGATED, ...MACHINE }
 
 describe('ENG-925 external review-only inventory', () => {
   it('finds the route surface (guards the walker itself)', () => {

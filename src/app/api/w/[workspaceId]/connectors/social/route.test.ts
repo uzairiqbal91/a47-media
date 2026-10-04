@@ -30,16 +30,32 @@ const connections = [
   { platform: 'linkedin', connected: true, connected_at: '2026-09-01T00:00:00Z', platform_username: 'client' },
 ]
 
-function externalServiceClient() {
-  const update = vi.fn()
-  const readConnections = vi.fn(async () => ({ data: connections, error: null }))
+function externalServiceClient(opts: { allowlisted?: boolean } = {}) {
+  const updateEq = vi.fn(async () => ({ error: null }))
+  const update = vi.fn(() => ({ eq: updateEq }))
+  const maybeSingle = vi.fn(async () => ({
+    data: { id: 'row-1', postforme_account_id: 'pfm-1' },
+    error: null,
+  }))
+  const readConnections = vi.fn(function eqChain() {
+    return {
+      eq: eqChain,
+      maybeSingle,
+      then: (resolve: (value: unknown) => unknown) =>
+        Promise.resolve({ data: connections, error: null }).then(resolve),
+    }
+  })
   const from = vi.fn((table: string) => {
     if (table === 'client_workspaces') {
       return {
         select: () => ({ eq: () => ({ is: () => ({ single: async () => ({ data: workspaceRow, error: null }) }) }) }),
       }
     }
-    // social_connections
+    if (table === 'external_workspace_allowlist_block') {
+      return {
+        select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }),
+      }
+    }
     return {
       select: () => ({ eq: readConnections }),
       update,
@@ -47,8 +63,13 @@ function externalServiceClient() {
   })
   const rpc = vi.fn(async (fn: string) => {
     if (fn === 'is_staff') return { data: false, error: null }
-    if (fn === 'is_workspace_allowlisted') return { data: false, error: null }
-    if (fn === 'get_allowlisted_workspaces') return { data: [{ workspace_id: OTHER_WORKSPACE_ID }], error: null }
+    if (fn === 'is_workspace_allowlisted') return { data: opts.allowlisted === true, error: null }
+    if (fn === 'get_allowlisted_workspaces') {
+      return {
+        data: [{ workspace_id: opts.allowlisted === true ? WORKSPACE_ID : OTHER_WORKSPACE_ID }],
+        error: null,
+      }
+    }
     return { data: null, error: null }
   })
   const getUserById = vi.fn(async () => ({ data: { user: { email: 'client@example.com', email_confirmed_at: '2026-09-01T00:00:00Z' } }, error: null }))
@@ -90,5 +111,35 @@ describe('workspace social connectors — external user on a workspace they are 
     expect(res.status).toBe(403)
     expect(mocks.disconnectAccount).not.toHaveBeenCalled()
     expect(service.update).not.toHaveBeenCalled()
+  })
+})
+
+describe('workspace social connectors — allowlisted external on their own client (ENG-1017)', () => {
+  it('GET still shows connection status', async () => {
+    const service = externalServiceClient({ allowlisted: true })
+    mocks.createServiceClient.mockResolvedValue(service)
+
+    const res = (await GET(new NextRequest(`http://localhost/api/w/${WORKSPACE_ID}/connectors/social`), params))!
+
+    expect(res.status).toBe(200)
+    expect(service.readConnections).toHaveBeenCalled()
+  })
+
+  it('DELETE lets them disconnect on their own client', async () => {
+    const service = externalServiceClient({ allowlisted: true })
+    mocks.createServiceClient.mockResolvedValue(service)
+    mocks.disconnectAccount.mockResolvedValue(undefined)
+
+    const res = (await DELETE(
+      new NextRequest(`http://localhost/api/w/${WORKSPACE_ID}/connectors/social`, {
+        method: 'DELETE',
+        body: JSON.stringify({ platform: 'linkedin' }),
+      }),
+      params,
+    ))!
+
+    expect(res.status).toBe(200)
+    expect(mocks.disconnectAccount).toHaveBeenCalledWith('pfm-1')
+    expect(service.update).toHaveBeenCalled()
   })
 })
