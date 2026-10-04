@@ -154,3 +154,45 @@ export function perSourceExcerptAllowance(
   if (citedSetSize <= 0) return excerptMax
   return Math.max(floor, Math.min(excerptMax, Math.floor(total / citedSetSize)))
 }
+
+/**
+ * The excerpt ceiling a PINNED source is read at (ENG-1023): the whole evidence budget.
+ *
+ * A pinned source (an operator-pasted link, or the article a Daily Editorial pick names) is often the
+ * piece's ONLY source. Reading it at `EXCERPT_MAX_CHARS` cut long guides in half — the 4 Oct Khaleej
+ * Times "Dubai to Abu Dhabi by train, bus, car or taxi" page extracts to 7,233 chars and the car and
+ * taxi sections started at char 3,984, so the writer never saw them. Reading at the total budget and
+ * cutting ONCE in `selectCitedSurvivors` (see {@link pinnedExcerptAllowances}) lets a lone pinned
+ * source use the room five searched sources would have. Searched sources keep `EXCERPT_MAX_CHARS`.
+ */
+export const PINNED_EXCERPT_MAX_CHARS = TOTAL_EXCERPT_BUDGET
+
+/**
+ * Per-pinned-source allowances, water-filled shortest-first over what the searched sources leave of
+ * the total budget (ENG-1023).
+ *
+ * Holds three properties a reviewer should check before touching it:
+ *   - the cited set never exceeds {@link TOTAL_EXCERPT_BUDGET}, so the claim check's 24k window
+ *     (`MAX_MULTI_SOURCE_BODY_LENGTH`) still judges every excerpt whole and writer/gate parity holds;
+ *   - one pinned + four full searched sources still gives the pinned source `EXCERPT_MAX_CHARS`,
+ *     and six-plus equal pinned sources still get {@link perSourceExcerptAllowance};
+ *   - a short excerpt hands its unused share to the longer ones instead of wasting it.
+ *
+ * `pinnedLengths` are the pinned excerpts' current lengths; `searchedChars` is the total the searched
+ * half of the cited set already spends. Returns one allowance per pinned source, in input order.
+ */
+export function pinnedExcerptAllowances(
+  pinnedLengths: readonly number[],
+  searchedChars: number,
+  totalBudget: number = TOTAL_EXCERPT_BUDGET,
+): number[] {
+  const allowances = new Array<number>(pinnedLengths.length).fill(0)
+  let remaining = Math.max(0, totalBudget - searchedChars)
+  const order = pinnedLengths.map((_, i) => i).sort((a, b) => pinnedLengths[a] - pinnedLengths[b])
+  order.forEach((index, position) => {
+    const share = Math.floor(remaining / (order.length - position))
+    allowances[index] = Math.min(pinnedLengths[index], share)
+    remaining -= allowances[index]
+  })
+  return allowances
+}

@@ -23,15 +23,19 @@ import {
   TOTAL_EXCERPT_BUDGET,
   MAX_PINNED_SOURCES,
   MAX_CITED_SET_SIZE,
+  PINNED_EXCERPT_MAX_CHARS,
   derivePinnedCeiling,
   perSourceExcerptAllowance,
+  pinnedExcerptAllowances,
 } from '@/lib/content/source-budget'
 import { selectCitedSurvivors, buildSynthesisInput, buildCorroborationQuery, pinnedSubject } from '@/lib/ai/research-topic'
 import type { WebSource } from '@/lib/ai/research-topic'
 import { isPlatformLabelTitle } from '@/lib/ai/read-operator-url'
 import type { VerifiedSource } from '@/lib/ai/verify-sources'
+import { selectRelevantExcerpt } from '@/lib/ai/verify-sources'
 import { normalizeSources } from '@/lib/content/sources'
 import { buildVerifiedSet } from '@/lib/content/claim-check'
+import { MAX_MULTI_SOURCE_BODY_LENGTH } from '@/lib/ai/grounded-judge'
 
 /**
  * A body of EXACTLY `chars` characters that never ends in whitespace — the shape a real excerpt has,
@@ -177,8 +181,11 @@ describe('U4 — retrieval may add to the cited set but never remove from it (KT
     const cited = selectCitedSurvivors([], pinnedSet(6))
     const allowance = perSourceExcerptAllowance(6)
     expect(allowance).toBeLessThan(EXCERPT_MAX_CHARS)
+    // ENG-1023 — pinned shares are water-filled, so the floor's rounding remainder can land on the last
+    // one or two (3,333 vs 3,334); the total, not each share, is what the budget binds.
+    expect(cited.reduce((sum, sv) => sum + sv.excerpt.length, 0)).toBeLessThanOrEqual(TOTAL_EXCERPT_BUDGET)
     for (const sv of cited) {
-      expect(sv.excerpt.length).toBeLessThanOrEqual(allowance)
+      expect(sv.excerpt.length).toBeLessThanOrEqual(allowance + 1)
       expect(sv.excerpt.length).toBeGreaterThan(allowance - 2) // trimmed at most one trailing space
       // A slice that landed on whitespace must not persist it: `sanitizeForPrompt` trims the wrapped
       // block, so a trailing space would break byte-for-byte parity with the writer's corpus.
@@ -446,5 +453,103 @@ describe('ENG-781 — pinnedSubject: what the pasted link says it is about', () 
     const q = buildCorroborationQuery('t', [src({})])
     expect(q).not.toContain('A video on YouTube')
     expect(q).toContain('Moon Base')
+  })
+})
+
+// ── ENG-1023: a pinned source may use what the searched half leaves of the total budget ──────────
+
+describe('ENG-1023 — pinned sources share the total budget; parity with the claim check holds', () => {
+  const asPersisted = (cited: VerifiedSource[]) =>
+    cited.map((sv) => ({
+      url: sv.finalUrl,
+      source_name: sv.candidate.source_name,
+      title: sv.candidate.title,
+      excerpt: sv.excerpt,
+      excerpt_hash: sv.excerptHash,
+      excerpt_v: sv.excerptVersion,
+    }))
+  const writerCorpora = (input: string) =>
+    input
+      .split('### Source ')
+      .slice(1)
+      .map((block) => block.slice(block.indexOf('Summary: ') + 'Summary: '.length).split('\n</web_source>')[0])
+
+  it('a lone pinned source keeps the whole budget: writer, persistence and judge all see every character', () => {
+    const whole = survivor(1, { pinned: true, excerpt: body(PINNED_EXCERPT_MAX_CHARS, 'GUIDE') })
+    const cited = selectCitedSurvivors([], [whole])
+    expect(cited[0]).toBe(whole)
+    expect(writerCorpora(buildSynthesisInput('a topic', cited))).toEqual([whole.excerpt])
+    const set = buildVerifiedSet(asPersisted(cited), MAX_MULTI_SOURCE_BODY_LENGTH)
+    expect(set.trimmed).toBe(false)
+    expect(set.excerptChars).toEqual([whole.excerpt.length])
+  })
+
+  it('one pinned plus four full searched sources: the pinned source still gets EXCERPT_MAX_CHARS', () => {
+    const long = survivor(1, { pinned: true, excerpt: body(PINNED_EXCERPT_MAX_CHARS, 'GUIDE') })
+    const searched = searchedSet(4)
+    const cited = selectCitedSurvivors(searched, [long])
+    expect(cited[0].excerpt.length).toBeLessThanOrEqual(EXCERPT_MAX_CHARS)
+    expect(cited[0].excerpt.length).toBeGreaterThan(EXCERPT_MAX_CHARS - 40) // word-boundary snap
+    cited.slice(1).forEach((sv, i) => expect(sv).toBe(searched[i]))
+  })
+
+  it('one pinned plus one searched: the pinned source gets everything the searched one leaves', () => {
+    const long = survivor(1, { pinned: true, excerpt: body(PINNED_EXCERPT_MAX_CHARS, 'GUIDE') })
+    const cited = selectCitedSurvivors(searchedSet(1), [long])
+    expect(cited[0].excerpt.length).toBeGreaterThan(TOTAL_EXCERPT_BUDGET - EXCERPT_MAX_CHARS - 40)
+    expect(cited[0].excerpt.length + cited[1].excerpt.length).toBeLessThanOrEqual(TOTAL_EXCERPT_BUDGET)
+  })
+
+  it('a pinned excerpt that must shrink keeps its on-topic window, not the page chrome at its head', () => {
+    const chrome = 'Home News Sport Weather Subscribe Sign in Menu '.repeat(120)
+    const article = 'Taxi fares from Dubai to Abu Dhabi run Dh250 to Dh300 for the trip. '.repeat(60)
+    const page = survivor(1, { pinned: true, excerpt: `${chrome}${article}`.trim() })
+    page.candidate = { ...page.candidate, title: 'Dubai to Abu Dhabi taxi fares' }
+    const cited = selectCitedSurvivors(searchedSet(4), [page])
+    expect(cited[0].excerpt).toContain('Taxi fares from Dubai')
+    expect(cited[0].excerpt.startsWith('Home News')).toBe(false)
+    expect(cited[0].excerptHash).toBe(createHash('sha256').update(cited[0].excerpt).digest('hex'))
+  })
+
+  it('an untitled page that must shrink keeps its head, not a footer that names its domain', () => {
+    const text = `${body(8_000, 'OPENING')} footer pinned1.example copyright pinned1.example`
+    const page = survivor(1, { pinned: true, excerpt: text })
+    page.candidate = { ...page.candidate, title: 'pinned1.example' } // the host-label fallback
+    const cited = selectCitedSurvivors(searchedSet(4), [page])
+    expect(cited[0].excerpt.startsWith('OPENING')).toBe(true)
+  })
+
+  it('the corroboration query is what a 4,000-char read of the same page produced before', () => {
+    const chrome = 'Home News Sport Weather Subscribe Sign in Menu '.repeat(200)
+    const article = 'Taxi fares from Dubai to Abu Dhabi run Dh250 to Dh300 for the trip. '.repeat(60)
+    const title = 'Dubai to Abu Dhabi taxi fares'
+    const whole = `${chrome}${article}`.trim()
+    const page = survivor(1, { pinned: true, excerpt: whole })
+    page.candidate = { ...page.candidate, title }
+    const before = { ...page, excerpt: selectRelevantExcerpt(whole, title, EXCERPT_MAX_CHARS) }
+    expect(buildCorroborationQuery('a topic', [page])).toBe(buildCorroborationQuery('a topic', [before]))
+  })
+
+  it('writer/judge parity and the total budget hold for every pinned/searched mix', () => {
+    for (let p = 1; p <= MAX_PINNED_SOURCES; p++) {
+      for (let s = 0; s <= Math.max(0, MAX_CITED_SOURCES - p); s++) {
+        const pinned = Array.from({ length: p }, (_, i) =>
+          survivor(i + 1, { pinned: true, excerpt: body(i % 2 ? 900 : PINNED_EXCERPT_MAX_CHARS, `P${i}`) }),
+        )
+        const cited = selectCitedSurvivors(searchedSet(s), pinned)
+        const total = cited.reduce((sum, sv) => sum + sv.excerpt.length, 0)
+        expect(total).toBeLessThanOrEqual(TOTAL_EXCERPT_BUDGET)
+        expect(writerCorpora(buildSynthesisInput('a topic', cited))).toEqual(cited.map((sv) => sv.excerpt))
+        expect(buildVerifiedSet(asPersisted(cited), MAX_MULTI_SOURCE_BODY_LENGTH).trimmed).toBe(false)
+      }
+    }
+  })
+
+  it('pinnedExcerptAllowances water-fills shortest-first and never spends more than is left', () => {
+    expect(pinnedExcerptAllowances([20_000], 0)).toEqual([TOTAL_EXCERPT_BUDGET])
+    expect(pinnedExcerptAllowances([20_000], 4 * EXCERPT_MAX_CHARS)).toEqual([EXCERPT_MAX_CHARS])
+    // A short excerpt keeps its own length and hands the rest to the long one.
+    expect(pinnedExcerptAllowances([20_000, 500], 0)).toEqual([TOTAL_EXCERPT_BUDGET - 500, 500])
+    expect(pinnedExcerptAllowances([20_000, 20_000], TOTAL_EXCERPT_BUDGET)).toEqual([0, 0])
   })
 })

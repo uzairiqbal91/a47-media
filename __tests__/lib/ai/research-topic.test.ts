@@ -84,7 +84,7 @@ import { verifySources } from '@/lib/ai/verify-sources'
 import { judgeSourceRelevance } from '@/lib/ai/source-quality'
 import { readOperatorUrls } from '@/lib/ai/read-operator-url'
 import type { OperatorReadFailureReason } from '@/lib/ai/read-operator-url'
-import { MAX_PINNED_SOURCES } from '@/lib/content/source-budget'
+import { EXCERPT_MAX_CHARS, MAX_PINNED_SOURCES, PINNED_EXCERPT_MAX_CHARS } from '@/lib/content/source-budget'
 import type { VerifiedSource, VerifySourcesResult } from '@/lib/ai/verify-sources'
 import { MAX_BATCH_BYTES } from '@/lib/ai/verify-sources'
 import { callOpenRouter } from '@/lib/ai'
@@ -2346,6 +2346,24 @@ describe('ENG-176 U5 — research_topic accepts operator URLs as URLs', () => {
     const opts = vi.mocked(readOperatorUrls).mock.calls[0]?.[1] as Record<string, unknown> | undefined
     expect(opts).toBeDefined()
     expect(opts && 'costSink' in opts).toBe(false)
+  })
+
+  it('ENG-1023 — a lone pinned guide reaches the writer and news.sources whole, past 4,000 characters', async () => {
+    // The 4 Oct Khaleej Times shape: the car and taxi sections start just before the old 4,000 cut.
+    const guide = `${'Etihad Rail and bus fares between Dubai and Abu Dhabi. '.repeat(72)}Driving: what charges apply. Taxi fares from Dubai to Abu Dhabi run Dh250 to Dh300.`
+    expect(guide.length).toBeGreaterThan(EXCERPT_MAX_CHARS)
+    vi.mocked(readOperatorUrls).mockResolvedValue([pinnedRead(PASTED, {
+      source: { ...pinnedRead(PASTED).source, excerpt: guide, excerptHash: 'hash-guide', headSlice: guide },
+      excerptChars: guide.length,
+    })])
+    const { result, persisted } = await run([PASTED], null)
+
+    expect(result.ok).toBe(true)
+    const opts = vi.mocked(readOperatorUrls).mock.calls[0]?.[1] as Record<string, unknown> | undefined
+    expect(opts?.maxExcerptChars).toBe(PINNED_EXCERPT_MAX_CHARS)
+    const synthesisCall = vi.mocked(callOpenRouter).mock.calls.find((call) => String(call[1]).includes('## Web Research Results'))
+    expect(String(synthesisCall?.[1])).toContain('Taxi fares from Dubai to Abu Dhabi run Dh250 to Dh300.')
+    expect(persisted[0].excerpt).toBe(guide)
   })
 
   // ── ENG-781 — the SUBJECT of a pasted-link run is what the link says, not the model's guess ──
