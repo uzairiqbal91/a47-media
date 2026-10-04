@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AI_VOICE_MODELS, type AiVoiceGeneration } from '@/lib/ai/ai-voice-models'
@@ -142,6 +142,48 @@ describe('AudioStudio · Creator New Direction', () => {
     expect(screen.getByRole('button', { name: 'Select Serena' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Select Ethan' })).toBeInTheDocument()
     expect(screen.queryByRole('status', { name: 'Loading voiceovers' })).not.toBeInTheDocument()
+  })
+
+  it('shows the voiceover skeleton before starter voices when the gallery promise is already resolved', async () => {
+    vi.useFakeTimers()
+    navigation.mode = 'voiceover'
+    try {
+      const resolved = {
+        voiceover: {
+          stockVoices: dashscope.voices.map((voice) => ({ ...voice, provider: dashscope.provider, sampleUrl: null })) as never,
+          initialClones: [],
+          initialGenerations: [],
+        },
+        soundScene: { initialGenerations: [] },
+        music: { initialGenerations: [] },
+      }
+      render(
+        <AudioStudio
+          newDirection
+          galleryPromise={Promise.resolve(resolved)}
+          feature={{ soundScene: true, imageMode: false, timing: false }}
+          voiceover={{
+            stockVoices: dashscope.voices.map((voice) => ({ ...voice, provider: dashscope.provider, sampleUrl: null })) as never,
+            initialClones: [],
+            initialGenerations: [],
+          }}
+          soundScene={{ initialGenerations: [] }}
+        />,
+      )
+
+      expect(screen.getByRole('button', { name: /Generate voiceover/ })).toBeInTheDocument()
+      expect(screen.getByRole('status', { name: 'Loading voiceovers' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Select Maia' })).not.toBeInTheDocument()
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(80) })
+
+      expect(screen.getByRole('button', { name: 'Select Maia' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Select Serena' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Select Ethan' })).toBeInTheDocument()
+      expect(screen.queryByRole('status', { name: 'Loading voiceovers' })).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('shows real starter voices and names a WAV voiceover download as WAV', async () => {

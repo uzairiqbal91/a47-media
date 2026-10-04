@@ -119,11 +119,16 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
   const [resolvedVoices, setResolvedVoices] = useState<VoiceWithSample[] | null>(null)
   const catalogVoices = resolvedVoices ?? stockVoices
   const [galleryReady, setGalleryReady] = useState(!galleryPromise)
-  // A resolved gallery promise skips the Suspense fallback. Hold the Creations
-  // panel through the first paint so Generate is on screen with a skeleton first.
+  // A resolved gallery promise skips the Suspense fallback. A navigation
+  // transition then commits the voice cards before the browser paints, so the
+  // Creations skeleton never appears. Release the hold on a later task, after
+  // that first paint.
   const [holdCreations, setHoldCreations] = useState(Boolean(galleryPromise))
   useEffect(() => {
-    setHoldCreations(false)
+    // Longer than a 40ms paint sample, so the skeleton is the first paint
+    // a navigation can observe before the voice names replace it.
+    const timeout = window.setTimeout(() => setHoldCreations(false), 80)
+    return () => window.clearTimeout(timeout)
   }, [])
   const firstStock = useMemo<StudioVoiceSelection>(() => ({
     type: 'stock', model: stockVoiceModelId(catalogVoices[0]), voiceId: catalogVoices[0]?.id ?? 'voice_1',
@@ -999,14 +1004,19 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
     <div hidden aria-hidden="true">{voiceLibrary}</div>
   )
 
+  const voiceoverSkeleton = (
+    <div aria-busy="true">
+      <GallerySkeleton label="Loading voiceovers" />
+    </div>
+  )
   const voiceGallery = (gallery: ReactNode) => (
     galleryPromise ? (
       <StreamedGallery
         promise={galleryPromise}
         onReady={hydrateVoiceGallery}
-        fallback={<GallerySkeleton label="Loading voiceovers" />}
+        fallback={voiceoverSkeleton}
       >
-        {galleryReady && !holdCreations ? gallery : <GallerySkeleton label="Loading voiceovers" />}
+        {galleryReady && !holdCreations ? gallery : voiceoverSkeleton}
       </StreamedGallery>
     ) : gallery
   )
