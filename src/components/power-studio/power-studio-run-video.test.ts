@@ -44,7 +44,7 @@ function node(id: string, partial: Partial<PowerNodeData> & Pick<PowerNodeData, 
 
 describe('resolveVideoRunRequest', () => {
   it('builds a Seedance T2V request from prompt + defaults', () => {
-    const entry = findCatalogEntry('video-seedance-2-5')!
+    const entry = findCatalogEntry('video-seedance-2-5-frames')!
     const data = createDataFromCatalogEntry(entry)
     data.text = 'a cat walks'
     const nodes = [node('v', data)]
@@ -58,10 +58,11 @@ describe('resolveVideoRunRequest', () => {
     expect(resolved.request.draftPreview).toBe(true)
     expect(resolved.request.options.quantity).toBe(1)
     expect(resolved.request.options.resolution).toBeDefined()
+    expect(resolved.request.options.references).toBeUndefined()
   })
 
   it('writes one camera line when a video block picks a move', () => {
-    const entry = findCatalogEntry('video-seedance-2-5')!
+    const entry = findCatalogEntry('video-seedance-2-5-frames')!
     const data = createDataFromCatalogEntry(entry)
     data.text = 'a cat walks'
     data.options = { ...data.options, cameraMode: 'move', cameraMove: 'slow_push_in' }
@@ -77,7 +78,7 @@ describe('resolveVideoRunRequest', () => {
   })
 
   it('marks Seedance 2.5 draftPreview when resolution is 480p', () => {
-    const entry = findCatalogEntry('video-seedance-2-5')!
+    const entry = findCatalogEntry('video-seedance-2-5-frames')!
     const data = createDataFromCatalogEntry(entry)
     data.text = 'preview me'
     expect(data.options.resolution).toBe('480p')
@@ -88,7 +89,7 @@ describe('resolveVideoRunRequest', () => {
   })
 
   it('does not draftPreview when Seedance 2.5 resolution is 720p', () => {
-    const entry = findCatalogEntry('video-seedance-2-5')!
+    const entry = findCatalogEntry('video-seedance-2-5-frames')!
     const data = createDataFromCatalogEntry(entry)
     data.text = 'full run'
     data.options = { ...data.options, resolution: '720p' }
@@ -190,7 +191,7 @@ describe('resolveVideoRunRequest', () => {
   })
 
   it('honors Videos quantity from the cube options (Seedance max 2)', () => {
-    const entry = findCatalogEntry('video-seedance-2-5')!
+    const entry = findCatalogEntry('video-seedance-2-5-frames')!
     const data = createDataFromCatalogEntry(entry)
     data.text = 'two takes'
     data.options = { ...data.options, quantity: 2 }
@@ -209,6 +210,110 @@ describe('resolveVideoRunRequest', () => {
     expect(resolved.ok).toBe(false)
     if (resolved.ok) return
     expect(videoRunErrorMessage(resolved.error)).toMatch(/prompt/i)
+  })
+
+  it('does not start Seedance 2.5 Reference from a prompt alone', () => {
+    const entry = findCatalogEntry('video-seedance-2-5')!
+    const data = createDataFromCatalogEntry(entry)
+    data.text = 'a cat walks'
+    const resolved = resolveVideoRunRequest('v', [node('v', data)], [])
+    expect(resolved.ok).toBe(false)
+    if (resolved.ok) return
+    expect(resolved.error.code).toBe('missing_seedance_reference')
+    expect(videoRunErrorMessage(resolved.error)).toMatch(/picture or clip/i)
+  })
+
+  it('sends a first frame as first_frame and keeps the ratio adaptive', () => {
+    const entry = findCatalogEntry('video-seedance-2-5-frames')!
+    const data = createDataFromCatalogEntry(entry)
+    data.text = 'from the still'
+    data.options = { ...data.options, ratio: '16:9' }
+    const nodes = [
+      node('v', data),
+      node('img', { kind: 'uploadImage', previewUrl: 'https://cdn/start.png', status: 'done' }),
+    ]
+    const resolved = resolveVideoRunRequest('v', nodes, [
+      { id: 'e1', source: 'img', target: 'v', targetHandle: 'first-frame' },
+    ])
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.request.options.ratio).toBe('adaptive')
+    expect(resolved.request.options.references).toEqual([
+      {
+        type: 'image',
+        url: 'https://cdn/start.png',
+        role: 'first_frame',
+        fileName: 'first_frame.jpg',
+      },
+    ])
+  })
+
+  it('sends first and last frames together', () => {
+    const entry = findCatalogEntry('video-seedance-2-5-frames')!
+    const data = createDataFromCatalogEntry(entry)
+    data.text = 'from both stills'
+    const nodes = [
+      node('v', data),
+      node('start', { kind: 'uploadImage', previewUrl: 'https://cdn/start.png', status: 'done' }),
+      node('end', { kind: 'uploadImage', previewUrl: 'https://cdn/end.png', status: 'done' }),
+    ]
+    const resolved = resolveVideoRunRequest('v', nodes, [
+      { id: 'e1', source: 'start', target: 'v', targetHandle: 'first-frame' },
+      { id: 'e2', source: 'end', target: 'v', targetHandle: 'last-frame' },
+    ])
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.request.options.references).toEqual([
+      {
+        type: 'image',
+        url: 'https://cdn/start.png',
+        role: 'first_frame',
+        fileName: 'first_frame.jpg',
+      },
+      {
+        type: 'image',
+        url: 'https://cdn/end.png',
+        role: 'last_frame',
+        fileName: 'last_frame.jpg',
+      },
+    ])
+  })
+
+  it('does not start when only a last frame is wired', () => {
+    const entry = findCatalogEntry('video-seedance-2-5-frames')!
+    const data = createDataFromCatalogEntry(entry)
+    data.text = 'ending only'
+    const nodes = [
+      node('v', data),
+      node('end', { kind: 'uploadImage', previewUrl: 'https://cdn/end.png', status: 'done' }),
+    ]
+    const resolved = resolveVideoRunRequest('v', nodes, [
+      { id: 'e1', source: 'end', target: 'v', targetHandle: 'last-frame' },
+    ])
+    expect(resolved.ok).toBe(false)
+    if (resolved.ok) return
+    expect(resolved.error.code).toBe('missing_first_frame')
+    expect(videoRunErrorMessage(resolved.error)).toMatch(/first frame/i)
+  })
+
+  it('still runs a saved Seedance 2.0 board from a prompt', () => {
+    const resolved = resolveVideoRunRequest(
+      'v',
+      [
+        node('v', {
+          kind: 'videoGen',
+          modelId: 'seedance-2-0',
+          catalogId: 'video-seedance-2-0',
+          text: 'old board',
+          mode: 'multimodal',
+        }),
+      ],
+      [],
+    )
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.request.model).toBe('seedance-2-0')
+    expect(resolved.request.options.references).toBeUndefined()
   })
 })
 

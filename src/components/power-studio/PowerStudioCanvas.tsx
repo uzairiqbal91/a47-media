@@ -1249,7 +1249,7 @@ function starter(catalogId: string, id: string, position: { x: number; y: number
 const INITIAL_NODES: PowerStudioNode[] = [
   starter('tool-prompt', 'prompt-1', { x: 40, y: 120 }),
   starter('image-gpt-image-2', 'imageGen-1', { x: 360, y: 80 }),
-  starter('video-seedance-2-5', 'videoGen-1', { x: 700, y: 140 }),
+  starter('video-seedance-2-5-frames', 'videoGen-1', { x: 700, y: 140 }),
 ]
 
 const INITIAL_EDGES: Edge[] = [

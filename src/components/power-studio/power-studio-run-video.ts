@@ -11,8 +11,12 @@ import {
 import { applyCameraPhrase, cameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { seedanceExtendPrompt } from '@/lib/power-studio/video-extend'
 import type { Edge } from '@xyflow/react'
+import { seedanceCanvasPorts } from './power-studio-catalog'
 import {
+  FIRST_FRAME_HANDLE,
+  isFrameHandle,
   isReferenceHandle,
+  LAST_FRAME_HANDLE,
   NODE_OUTPUT_KIND,
   type PowerNodeKind,
 } from './power-studio-graph'
@@ -49,6 +53,8 @@ export type ResolveVideoRunError =
   | { code: 'blob_reference' }
   | { code: 'missing_image' }
   | { code: 'missing_references' }
+  | { code: 'missing_seedance_reference' }
+  | { code: 'missing_first_frame' }
   | { code: 'missing_video_duration' }
   | { code: 'video_duration_out_of_range' }
   | { code: 'extend_length' }
@@ -94,7 +100,8 @@ export function wiredMediaSources(
 
     const acceptsLegacy = handle === mediaKind
     const acceptsRef = isReferenceHandle(handle)
-    if (!acceptsLegacy && !acceptsRef) continue
+    const acceptsFrame = mediaKind === 'image' && isFrameHandle(handle)
+    if (!acceptsLegacy && !acceptsRef && !acceptsFrame) continue
 
     const url = source.data.previewUrl?.trim()
     if (!url || seen.has(url)) continue
@@ -283,6 +290,24 @@ export function readVideoDurationSecFromFile(file: File): Promise<number | null>
   })
 }
 
+function imageOnHandle(
+  nodeId: string,
+  nodes: PowerStudioVideoNode[],
+  edges: Edge[],
+  handle: string,
+): { url: string } | null {
+  for (const edge of edges) {
+    if (edge.target !== nodeId || edge.targetHandle !== handle) continue
+    const source = nodes.find(node => node.id === edge.source)
+    if (!source) continue
+    if (NODE_OUTPUT_KIND[source.data.kind as PowerNodeKind] !== 'image') continue
+    const url = source.data.previewUrl?.trim()
+    if (!url) continue
+    return { url }
+  }
+  return null
+}
+
 export function resolveVideoRunRequest(
   nodeId: string,
   nodes: PowerStudioVideoNode[],
@@ -297,12 +322,17 @@ export function resolveVideoRunRequest(
 
   const model = AI_VIDEO_MODELS[modelId as ModelId]
   const prompt = resolvePromptForNode(nodeId, nodes, edges)
+  const canvasPorts = seedanceCanvasPorts(node.data.catalogId)
+  const firstFrame =
+    canvasPorts === 'frames' ? imageOnHandle(nodeId, nodes, edges, FIRST_FRAME_HANDLE) : null
+  const lastFrame =
+    canvasPorts === 'frames' ? imageOnHandle(nodeId, nodes, edges, LAST_FRAME_HANDLE) : null
   const imageSources = wiredMediaSources(nodeId, nodes, edges, 'image')
   const videoSources = wiredMediaSources(nodeId, nodes, edges, 'video')
-  const imageUrls = imageSources.map(item => item.url)
-  const videoUrls = videoSources.map(item => item.url)
+  const imageUrls = canvasPorts === 'frames' ? [] : imageSources.map(item => item.url)
+  const videoUrls = canvasPorts === 'frames' ? [] : videoSources.map(item => item.url)
 
-  if ([...imageUrls, ...videoUrls].some(url => url.startsWith('blob:'))) {
+  if ([...imageUrls, ...videoUrls, firstFrame?.url, lastFrame?.url].some(url => url?.startsWith('blob:'))) {
     return { ok: false, error: { code: 'blob_reference' } }
   }
 
@@ -313,6 +343,18 @@ export function resolveVideoRunRequest(
   const cameraLine = cameraLineForOptions(node.data.options)
   if (cameraLine === 'missing') return { ok: false, error: { code: 'no_camera_move' } }
   const runPrompt = cameraLine ? applyCameraPhrase(prompt, cameraLine) : prompt
+
+  if (canvasPorts === 'frames' && lastFrame && !firstFrame) {
+    return { ok: false, error: { code: 'missing_first_frame' } }
+  }
+  if (
+    canvasPorts === 'reference' &&
+    node.data.options.extendTask !== true &&
+    imageUrls.length === 0 &&
+    videoUrls.length === 0
+  ) {
+    return { ok: false, error: { code: 'missing_seedance_reference' } }
+  }
 
   if (model.requiresImage && imageUrls.length === 0) {
     return { ok: false, error: { code: 'missing_image' } }
@@ -367,7 +409,27 @@ export function resolveVideoRunRequest(
     options.resolution = '720p'
   }
 
-  if (isSeedance2(modelId) && (imageUrls.length > 0 || videoUrls.length > 0)) {
+  if (canvasPorts === 'frames' && firstFrame) {
+    options.references = [
+      {
+        type: 'image' as const,
+        url: firstFrame.url,
+        role: 'first_frame' as const,
+        fileName: 'first_frame.jpg',
+      },
+      ...(lastFrame
+        ? [
+            {
+              type: 'image' as const,
+              url: lastFrame.url,
+              role: 'last_frame' as const,
+              fileName: 'last_frame.jpg',
+            },
+          ]
+        : []),
+    ]
+    options.ratio = 'adaptive'
+  } else if (isSeedance2(modelId) && (imageUrls.length > 0 || videoUrls.length > 0)) {
     const videoRefs: Array<{
       type: 'video'
       url: string
@@ -440,6 +502,10 @@ export function videoRunErrorMessage(error: ResolveVideoRunError): string {
       return 'Wire a start image into Reference 1'
     case 'missing_references':
       return 'Wire at least one reference image into a Reference port'
+    case 'missing_seedance_reference':
+      return 'Wire at least one picture or clip into a Reference port'
+    case 'missing_first_frame':
+      return 'Add a first frame. A last frame needs a start picture.'
     case 'missing_video_duration':
       return 'Re-upload the reference video so we can read its length (2–15s)'
     case 'video_duration_out_of_range':

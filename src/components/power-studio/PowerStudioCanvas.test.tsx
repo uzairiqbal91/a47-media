@@ -221,8 +221,9 @@ describe('power studio catalog', () => {
     expect(catalogByCategory('image').some(e => e.modelId === 'gpt-image-2')).toBe(true)
     const videos = catalogByCategory('video')
     expect(videos).toHaveLength(9)
-    expect(videos[0]?.title).toBe('Seedance 2.5')
-    expect(videos.map(entry => entry.title)).toEqual(expect.arrayContaining(['Seedance 2.5', 'Seedance 2.0']))
+    expect(videos[0]?.title).toBe('Seedance 2.5 Reference')
+    expect(videos[1]?.title).toBe('Seedance 2.5')
+    expect(videos.map(entry => entry.title)).not.toContain('Seedance 2.0')
     expect(videos.map(entry => entry.title)).not.toContain('Seedance 2.0 Fast')
     expect(videos.map(entry => entry.title)).not.toContain('Seedance 2.0 Mini')
     expect(catalog.some(e => e.title.toLowerCase().includes('flux'))).toBe(false)
@@ -378,8 +379,27 @@ describe('Power Studio canvas', () => {
               options: { resolution: '720p', duration: 5, ratio: '9:16', quantity: 1, generateAudio: false },
             },
           },
+          {
+            id: 'img-ref',
+            type: 'uploadImage',
+            position: { x: -280, y: 0 },
+            data: {
+              ...createPowerNodeData('uploadImage', 'Shirt'),
+              status: 'done',
+              previewUrl:
+                'https://proj.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/shirt.jpg',
+            },
+          },
         ]}
-        initialEdges={[]}
+        initialEdges={[
+          {
+            id: 'e-ref',
+            source: 'img-ref',
+            target: 'video-short',
+            sourceHandle: 'image',
+            targetHandle: 'ref-1',
+          },
+        ]}
       />,
     )
 
@@ -881,7 +901,7 @@ describe('Power Studio canvas', () => {
     const video = container.querySelector('[data-node-id="videoGen-1"]')
     const inputs = [
       'target Text required empty — click to add',
-      'target Reference 1 empty — click to add',
+      'target First Frame empty — click to add',
     ].map(label => {
       const handle = video?.querySelector(`[data-handle="${label}"]`) as HTMLElement | null
       return handle?.style.top ?? ''
@@ -889,6 +909,8 @@ describe('Power Studio canvas', () => {
     expect(inputs[0]).not.toBe('')
     expect(inputs[1]).not.toBe('')
     expect(new Set(inputs).size).toBe(2)
+    expect(video?.querySelector('[data-handle="target Last Frame empty — click to add"]')).toBeTruthy()
+    expect(within(video as HTMLElement).queryByRole('button', { name: 'Add another input' })).toBeNull()
   })
 
   it('shows an incoming port name only while that port is hovered', () => {
@@ -906,19 +928,19 @@ describe('Power Studio canvas', () => {
     expect(textName.style.color).toBe('rgb(14, 165, 233)')
     expect(textName.style.left).toBe('0px')
     expect(textName.style.transform).toContain('translate')
-    expect(video.querySelector('[data-port-label="Reference 1"]')).toBeNull()
+    expect(video.querySelector('[data-port-label="First Frame"]')).toBeNull()
 
     fireEvent.mouseLeave(text)
     expect(video.querySelector('[data-port-label]')).toBeNull()
     expect(text.getAttribute('aria-label')).toContain('Text')
 
     const ref = video.querySelector(
-      '[data-handle="target Reference 1 empty — click to add"]',
+      '[data-handle="target First Frame empty — click to add"]',
     ) as HTMLElement
     fireEvent.focus(ref)
-    const refName = video.querySelector('[data-port-label="Reference 1"]') as HTMLElement
+    const refName = video.querySelector('[data-port-label="First Frame"]') as HTMLElement
     expect(refName).toBeTruthy()
-    expect(refName.textContent).toBe('Reference 1')
+    expect(refName.textContent).toBe('First Frame')
     expect(refName.style.color).toBe('rgb(16, 185, 129)')
     fireEvent.blur(ref)
     expect(video.querySelector('[data-port-label]')).toBeNull()

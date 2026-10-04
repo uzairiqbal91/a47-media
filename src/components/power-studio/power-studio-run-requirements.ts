@@ -10,8 +10,11 @@ import {
   AI_IMAGE_MODELS,
 } from '@/lib/ai/ai-image-models'
 import { AI_VIDEO_MODELS, type ModelId } from '@/lib/ai/ai-video-models'
+import { seedanceCanvasPorts } from './power-studio-catalog'
 import {
   DEFAULT_REFERENCE_SLOT_COUNT,
+  FIRST_FRAME_HANDLE,
+  LAST_FRAME_HANDLE,
   type PowerNodeData,
   type PortKind,
   referenceHandleId,
@@ -168,6 +171,35 @@ function videoGenRequirements(data: PowerNodeData): RunRequirements {
     }
   }
 
+  if (seedanceCanvasPorts(data.catalogId) === 'frames') {
+    return {
+      inputs: [
+        TEXT,
+        {
+          id: FIRST_FRAME_HANDLE,
+          kind: 'image',
+          accept: ['image'],
+          need: 'optional',
+          label: 'First Frame',
+        },
+        {
+          id: LAST_FRAME_HANDLE,
+          kind: 'image',
+          accept: ['image'],
+          need: 'optional',
+          label: 'Last Frame',
+        },
+      ],
+      output: 'video',
+      summary: [
+        'Seedance 2.5: prompt text is required to run.',
+        'First Frame and Last Frame are optional. With both empty, the clip runs from the prompt.',
+        'A last frame needs a first frame.',
+      ],
+      canAddReferenceSlot: false,
+    }
+  }
+
   const maxSlots = maxReferenceSlotsFor(data)
   const slots = clampSlotCount(data.referenceSlotCount, maxSlots)
   /** Seedance / Omni take image + video refs; most other T2V-style cubes take stills only. */
@@ -177,6 +209,19 @@ function videoGenRequirements(data: PowerNodeData): RunRequirements {
       : frames || modelId.startsWith('kling')
         ? ['image']
         : ['image']
+
+  if (seedanceCanvasPorts(data.catalogId) === 'reference') {
+    return {
+      inputs: [TEXT, ...referencePorts(slots, { accept: ['image', 'video'], need: 'optional' })],
+      output: 'video',
+      summary: [
+        'Seedance 2.5 Reference: prompt text is required to run.',
+        'Wire at least one picture or clip into a Reference port.',
+        'Use “+ Add another input” when you need more references.',
+      ],
+      canAddReferenceSlot: slots < maxSlots,
+    }
+  }
 
   if (model.requiresImage) {
     return {
