@@ -135,7 +135,7 @@ function LocalCanvasWorkspace({ graph }: { graph: PowerGraphState }) {
   // dynamic canvas after parent credit/nav updates and felt like a full page reload.
   const [seed] = useState(() => deserializeGraphState(graph))
   return (
-    <section aria-label="Power Studio canvas" className="flex min-h-0 flex-1 flex-col gap-3">
+    <section aria-label="Power Studio canvas" className="flex min-h-0 flex-1 flex-col gap-3 lg:overflow-hidden">
       <div>
         <p className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">Canvas</p>
         <h1 className="text-xl font-semibold tracking-[-0.02em] text-foreground">Untitled (not saved)</h1>
@@ -236,7 +236,7 @@ export function PowerStudioWorkspace({
   }
 
   return (
-    <section aria-label="Power Studio canvas" className="flex min-h-0 flex-1 flex-col gap-3">
+    <section aria-label="Power Studio canvas" className="flex min-h-0 flex-1 flex-col gap-3 lg:overflow-hidden">
       <header className="flex min-h-12 items-center gap-3">
         <a href="/dashboard/power-studio" className="type-label-sm shrink-0 text-muted-foreground hover:text-foreground">
           ‹ Power Studio

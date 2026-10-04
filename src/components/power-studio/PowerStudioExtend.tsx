@@ -273,7 +273,7 @@ export function PowerStudioExtend({
           </button>
         </aside>
 
-        <div className="flex min-h-[28rem] min-w-0 flex-col lg:min-h-0">
+        <div className="flex min-h-[28rem] min-w-0 flex-col lg:h-full lg:min-h-0 lg:overflow-hidden">
           <PowerStudioCanvas
             initialNodes={boardNodes}
             initialEdges={boardEdges}

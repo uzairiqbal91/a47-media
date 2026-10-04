@@ -438,9 +438,12 @@ describe('Power Studio canvas', () => {
 
     const catalog = screen.getByRole('complementary', { name: 'Power Studio catalog' })
     expect(catalog).toBeInTheDocument()
+    expect(catalog).toHaveClass('lg:min-h-0', 'overflow-y-auto')
     expect(screen.getByRole('tab', { name: 'Image' })).toBeInTheDocument()
     expect(catalog).toHaveTextContent('GPT Image 2')
-    expect(screen.getByRole('complementary', { name: 'Node inspector' })).toBeInTheDocument()
+    const inspector = screen.getByRole('complementary', { name: 'Node inspector' })
+    expect(inspector).toHaveClass('lg:min-h-0', 'lg:overflow-y-auto')
+    expect(inspector.parentElement).toHaveClass('lg:overflow-hidden')
 
     const imageNode = document.querySelector('[data-node-id="imageGen-1"]')
     expect(imageNode).toHaveTextContent('GPT Image 2')

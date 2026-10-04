@@ -2660,7 +2660,7 @@ export function PowerStudioCanvas({
 
   return (
     <PromptChatSessionProvider>
-    <div className="flex min-h-0 flex-1 flex-col gap-3 lg:flex-row">
+    <div className="flex min-h-0 flex-1 flex-col gap-3 lg:flex-row lg:overflow-hidden">
       {hideRail ? null : railCollapsed ? (
         <aside
           className="order-3 flex w-full shrink-0 flex-row items-center gap-4 border-border bg-background px-3 py-2 lg:order-none lg:w-16 lg:flex-col lg:gap-3 lg:border-r lg:px-1 lg:py-3"
@@ -2691,7 +2691,7 @@ export function PowerStudioCanvas({
           </button>
         </aside>
       ) : templateId === UGC_AD_TEMPLATE_ID ? (
-        <aside className="order-3 flex max-h-52 w-full shrink-0 flex-col overflow-y-auto border-border bg-background lg:order-none lg:max-h-none lg:w-72 lg:border-r" aria-label="Fill in">
+        <aside className="order-3 flex max-h-52 w-full shrink-0 flex-col overflow-y-auto border-border bg-background lg:order-none lg:max-h-none lg:min-h-0 lg:w-72 lg:border-r" aria-label="Fill in">
           <div className="flex gap-4 border-b border-border px-3 pt-3">
             <button
               type="button"
@@ -2888,7 +2888,7 @@ export function PowerStudioCanvas({
         </p>
       </div>
 
-      <aside className="order-2 flex w-full shrink-0 flex-col gap-3 lg:order-none lg:w-80" aria-label="Node inspector">
+      <aside className="order-2 flex w-full shrink-0 flex-col gap-3 lg:order-none lg:min-h-0 lg:w-80 lg:overflow-y-auto lg:overscroll-y-contain" aria-label="Node inspector">
         <div>
           <h2 className="text-sm font-semibold text-foreground">Inspector</h2>
           <p className="mt-1 text-sm text-muted-foreground">
