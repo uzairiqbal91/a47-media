@@ -273,3 +273,20 @@ describe('persisted turn state — the X thread cache (ENG-792)', () => {
     expect(context.urls).toBe(loaded.urls)
   })
 })
+
+describe('persisted turn state — a headline that names an old year (ENG-1021)', () => {
+  it('saves a fresh turn whose message says "since 1996" instead of refusing it', async () => {
+    // The 4 Oct A47 routine pick, verbatim. Before the fix the derived window was ~10,870 days, the
+    // save `.parse()` threw `too_big`, and all three research retries failed the same way.
+    const { client, state } = taskClient({
+      message: 'UAE reach first Gulf Cup final against Saudi Arabia since 1996',
+    })
+
+    const loaded = await loadAgentTurnState(client, TASK_ID, WORKSPACE_ID)
+    expect(loaded.recency.timeWordsPresent).toBe(false)
+    expect(loaded.recency.requestedDays).toBeNull()
+
+    await expect(saveAgentTurnState(client, TASK_ID, WORKSPACE_ID, loaded)).resolves.toBeUndefined()
+    expect((state.input.turnState as PersistedAgentTurnState).recency.requestedDays).toBeNull()
+  })
+})

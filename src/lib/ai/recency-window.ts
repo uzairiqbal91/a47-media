@@ -45,6 +45,14 @@ export const WEEK_WINDOW_DAYS = 7
 export const RECENT_WINDOW_DAYS = 30
 /** A year — the ladder's last bounded rung. */
 export const YEAR_WINDOW_DAYS = 365
+/**
+ * ENG-1021 — the widest window an explicit phrase may ask for: a decade, the bound every persisted
+ * recency schema enforces (`turn-state-store.ts`, `message-store.ts`, `recency-window-fields.ts`).
+ *
+ * A span past it is history, not a window: "first final since 1996" in a routine headline read as a
+ * 10,870-day request, the turn state refused it, and every research retry failed the same way.
+ */
+export const MAX_REQUESTED_WINDOW_DAYS = 3_650
 
 /**
  * A window in days, or `null` for "no date floor".
@@ -638,7 +646,9 @@ export function detectRecency(message: string, now: Date): RecencyDetection {
   }
 
   const explicit = parseExplicitPhrase(text, now)
-  if (explicit) {
+  // ENG-1021 — a span past a decade is history ("since 1996"), not a window: fall through to the
+  // word map rather than persist a value every recency schema refuses.
+  if (explicit && explicit.days <= MAX_REQUESTED_WINDOW_DAYS) {
     return {
       timeWordsPresent: true,
       requestedDays: explicit.days,
