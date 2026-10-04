@@ -12,7 +12,7 @@ import { normalizeVideoSubmission, type VideoSubmissionDraft } from '@/lib/ai/no
 import {
   AUTO_VIDEO_POLICY_VERSION, autoVideoInputsSchema, autoVideoPlanSchema, autoVideoRouterCandidateSchema,
   type AutoVideoInputs, type AutoVideoOperation, type AutoVideoPlan,
-  type AutoVideoReferenceUse, type AutoVideoRouterCandidate,
+  type AutoVideoReferenceUse,
 } from '@/lib/ai/ai-video-auto-contracts'
 
 export type AutoVideoModelAvailability = Record<Provider, boolean>
@@ -238,31 +238,66 @@ export function normalizeAutoVideoCandidate(
     },
     quantity: 1, estimatedCredits: normalized.totalCost, estimateKind,
     ...operationReasons[candidate.operation],
-    warnings: [
-      ...(source === 'deterministic' ? ['Automatic selection was unavailable. This configuration uses a conservative reference mapping.'] : []),
-      ...(estimateKind !== 'exact' ? ['Credits shown are the upfront hold. Final usage is reconciled through the existing billing process.'] : []),
-    ],
+    warnings: estimateKind === 'exact'
+      ? []
+      : ['Credits shown are the upfront hold. Final usage is reconciled through the existing billing process.'],
     source,
   })
 }
 
+const NO_VIDEO_MAPPING = 'No available model can safely use these inputs. Choose a model manually or change the references.'
+
+/** Mixes the locked table refuses. The message names the mix. */
+export function autoVideoBlockedMixMessage(references: readonly { type: string }[]): string | null {
+  const images = references.filter(ref => ref.type === 'image').length
+  const videos = references.filter(ref => ref.type === 'video').length
+  const audios = references.filter(ref => ref.type === 'audio').length
+  if (audios >= 2 && images === 0 && videos === 0) return `${audios} audio files cannot be used together.`
+  if (videos >= 3) return `${videos} videos cannot be used together.`
+  if (images > 0 && videos > 0 && audios > 0) return 'A picture, a video, and audio cannot be used together.'
+  return null
+}
+
+function lockedAutoVideoOperation(inputs: AutoVideoInputs): AutoVideoOperation {
+  const images = inputs.references.filter(ref => ref.type === 'image').length
+  const videos = inputs.references.filter(ref => ref.type === 'video').length
+  const audios = inputs.references.filter(ref => ref.type === 'audio').length
+  if (images === 0 && videos === 0 && audios === 0) return 'create'
+  if (videos === 0 && images > 0) return 'reference_guided'
+  if (images === 0 && videos === 0 && audios === 1) return 'attach_audio'
+  if (images === 0 && audios === 0 && videos === 1) return 'edit_video'
+  if (images === 1 && videos === 1 && audios === 0) return 'motion_transfer'
+  throw new Error(NO_VIDEO_MAPPING)
+}
+
 export function deterministicAutoVideoPlan(rawInputs: unknown, availability: AutoVideoModelAvailability): AutoVideoPlan {
   const inputs = autoVideoInputsSchema.parse(rawInputs)
-  const cards = eligibleAutoVideoCapabilities(inputs, availability)
-  cards.sort((a, b) => policyFor(a.model, availability).policy.creativePriority - policyFor(b.model, availability).policy.creativePriority)
-  for (const card of cards) {
-    const operation: AutoVideoOperation = inputs.references.length === 0 ? 'create'
-      : inputs.references.every(ref => ref.type === 'audio') ? 'attach_audio' : 'reference_guided'
-    const candidate: AutoVideoRouterCandidate = {
-      model: card.model, operation,
-      referenceUses: inputs.references.map((ref, referenceIndex) => ({
-        referenceIndex, use: ref.type === 'image' ? 'visual_reference' : ref.type === 'video' ? 'reference_video'
-          : operation === 'attach_audio' ? 'audio_track' : 'audio_reference',
-      })),
-    }
-    try { return normalizeAutoVideoCandidate(candidate, inputs, availability, 'deterministic') } catch { /* Try the next complete generic mapping. */ }
+  const blocked = autoVideoBlockedMixMessage(inputs.references)
+  if (blocked) throw new Error(blocked)
+  const operation = lockedAutoVideoOperation(inputs)
+  const models = (Object.entries(AUTO_VIDEO_CAPABILITIES) as Array<[ModelId, AutoVideoCapabilityPolicy]>)
+    .sort((a, b) => a[1].creativePriority - b[1].creativePriority)
+    .map(([model]) => model)
+  for (const model of models) {
+    let policy: AutoVideoCapabilityPolicy
+    try { policy = policyFor(model, availability).policy } catch { continue }
+    const allowed = policy.operations[operation]
+    if (!allowed) continue
+    const referenceUses = inputs.references.map((ref, referenceIndex) => {
+      const use = allowed.find(candidate => useTypes[candidate] === ref.type)
+      return use ? { referenceIndex, use } : null
+    })
+    if (referenceUses.some(use => !use)) continue
+    try {
+      return normalizeAutoVideoCandidate(
+        { model, operation, referenceUses },
+        inputs,
+        availability,
+        'deterministic',
+      )
+    } catch { /* This model cannot take the job. Try the next preference. */ }
   }
-  throw new Error('No available model can safely use all references. Choose a model manually or change the references.')
+  throw new Error(NO_VIDEO_MAPPING)
 }
 
 /** Rebuild from current server policy; no settings or prices from the browser enter a draft. */

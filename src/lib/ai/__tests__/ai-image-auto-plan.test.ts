@@ -45,13 +45,13 @@ describe('AI image Auto plan policy', () => {
     const candidates = eligibleAutoImageModels(inputs(), allAvailable)
 
     expect(candidates.map(candidate => candidate.model)).toEqual([
-      'seedream',
-      'seedream-pro',
-      'gpt-image-2',
-      'gpt-image-2.5-flare',
       'gpt-image-2.5-sunburst',
-      'nano-banana-flash',
+      'gpt-image-2.5-flare',
+      'gpt-image-2',
       'nano-banana-pro',
+      'nano-banana-flash',
+      'seedream-pro',
+      'seedream',
     ])
     expect(candidates.map(candidate => candidate.model).sort()).toEqual(
       Object.keys(AI_IMAGE_MODELS).sort(),
@@ -99,22 +99,22 @@ describe('AI image Auto plan policy', () => {
     })
 
     expect(candidates.map(candidate => candidate.model)).toEqual([
-      'gpt-image-2',
-      'gpt-image-2.5-flare',
       'gpt-image-2.5-sunburst',
-      'nano-banana-flash',
+      'gpt-image-2.5-flare',
+      'gpt-image-2',
       'nano-banana-pro',
+      'nano-banana-flash',
     ])
   })
 
   it.each([
     ['text_layout', 'nano-banana-pro'],
     ['reference_edit', 'seedream-pro'],
-    ['precise_composition', 'seedream-pro'],
-    ['product_brand', 'nano-banana-pro'],
-    ['character_consistency', 'nano-banana-pro'],
-    ['fast_draft', 'nano-banana-flash'],
-    ['new_image', 'nano-banana-flash'],
+    ['precise_composition', 'gpt-image-2.5-sunburst'],
+    ['product_brand', 'gpt-image-2.5-sunburst'],
+    ['character_consistency', 'gpt-image-2.5-sunburst'],
+    ['fast_draft', 'gpt-image-2.5-flare'],
+    ['new_image', 'gpt-image-2.5-sunburst'],
   ] as const)('ranks %s requests to the best compatible model', (intent, expectedModel) => {
     expect(rankAutoImageModels(intent, inputs(), allAvailable)[0]?.model).toBe(expectedModel)
   })
@@ -123,6 +123,22 @@ describe('AI image Auto plan policy', () => {
     expect(rankAutoImageModels('text_layout', inputs(), {
       ...allAvailable,
       'nano-banana-pro': false,
+    })[0]?.model).toBe('gpt-image-2.5-sunburst')
+  })
+
+  it('keeps an edit on Seedream Pro and a heavy reference set on Nano Banana Pro', () => {
+    const refs = (count: number) => Array.from({ length: count }, (_, index) => `https://example.test/${index}`)
+    expect(rankAutoImageModels('reference_edit', inputs({ referenceImages: refs(2) }), allAvailable)[0]?.model).toBe('seedream-pro')
+    expect(rankAutoImageModels('product_brand', inputs({ referenceImages: refs(1) }), allAvailable)[0]?.model).toBe('seedream-pro')
+    expect(rankAutoImageModels('precise_composition', inputs({ referenceImages: refs(1) }), allAvailable)[0]?.model).toBe('seedream-pro')
+    expect(rankAutoImageModels('text_layout', inputs({ referenceImages: refs(12) }), allAvailable)[0]?.model).toBe('nano-banana-pro')
+  })
+
+  it('uses GPT Image 2 for a new picture when GPT Image 2.5 is off', () => {
+    expect(rankAutoImageModels('new_image', inputs(), {
+      ...allAvailable,
+      'gpt-image-2.5-flare': false,
+      'gpt-image-2.5-sunburst': false,
     })[0]?.model).toBe('gpt-image-2')
   })
 
@@ -178,10 +194,10 @@ describe('AI image Auto plan policy', () => {
     const plan = deterministicAutoImagePlan(inputs(), allAvailable)
 
     expect(normalizeAutoImageSubmission(plan)).toEqual({
-      model: 'seedream',
-      aspectRatio: '',
-      quality: '',
-      size: '2K',
+      model: 'gpt-image-2.5-sunburst',
+      aspectRatio: '1:1',
+      quality: 'medium',
+      size: '1:1',
       imageCount: 1,
     })
   })

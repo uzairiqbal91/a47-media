@@ -45,7 +45,7 @@ export function AutoVideoPlanPreview({ plan, onChangeSettings, disabled = false 
   return (
     <section aria-label="Automatic video configuration" aria-live="polite" className="space-y-3 rounded-xl border border-primary/25 bg-primary/5 p-3">
       <p aria-label="Selection" className="text-xs font-medium">
-        {plan.source === 'deterministic' ? 'Conservative automatic fallback' : 'Automatic recommendation'}
+        Automatic recommendation
       </p>
       <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
         {Object.entries(settings).map(([label, value]) => (

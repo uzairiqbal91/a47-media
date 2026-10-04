@@ -13,6 +13,8 @@ const availability = {
   seedream: true,
   'seedream-pro': true,
   'gpt-image-2': true,
+  'gpt-image-2.5-flare': true,
+  'gpt-image-2.5-sunburst': true,
   'nano-banana-flash': true,
   'nano-banana-pro': true,
 }
@@ -107,7 +109,7 @@ describe('routeAutoImagePlan', () => {
       durationMs: expect.any(Number),
       outcome: 'accepted',
       source: 'ai',
-      selectedModel: 'nano-banana-flash',
+      selectedModel: 'gpt-image-2.5-sunburst',
       promptTokens: 20,
       completionTokens: 15,
       totalTokens: 35,
@@ -130,7 +132,7 @@ describe('routeAutoImagePlan', () => {
     const plan = await routeAutoImagePlan(inputs, availability, thumbnails)
 
     expect(plan).toMatchObject({
-      model: 'seedream',
+      model: 'gpt-image-2.5-sunburst',
       reasonCode: 'automatic_fallback',
       source: 'deterministic',
     })
@@ -181,7 +183,7 @@ describe('routeAutoImagePlan', () => {
 
     const plan = await routeAutoImagePlan(inputs, availability, thumbnails)
 
-    expect(plan).toMatchObject({ source: 'ai', reasonCode: 'fast_single_image' })
+    expect(plan).toMatchObject({ source: 'ai', model: 'gpt-image-2.5-sunburst', reasonCode: 'prompt_fidelity' })
     const logged = logSpy.mock.calls.flat().map(value => JSON.stringify(value)).join(' ')
     expect(logged).not.toContain('MODEL_ECHOED_USER_CONTENT_CANARY')
   })
@@ -190,9 +192,9 @@ describe('routeAutoImagePlan', () => {
     ['Nano Banana Pro', {
       intent: 'text_layout', aspectRatio: '9:16', quality: 'high', size: '2K',
     }, { aspectRatio: '9:16', quality: '', size: '9:16' }],
-    ['general Nano Banana', {
+    ['GPT Image 2.5 Sunburst', {
       intent: 'new_image', aspectRatio: '9:16', quality: 'high', size: '2K',
-    }, { aspectRatio: '9:16', quality: '', size: '9:16' }],
+    }, { model: 'gpt-image-2.5-sunburst', aspectRatio: '9:16', quality: 'high', size: '9:16' }],
   ])('normalizes unsupported %s settings instead of falling back', async (_modelFamily, candidate, expected) => {
     visionDetailedMock.mockResolvedValue(completion(JSON.stringify(candidate)))
 

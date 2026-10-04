@@ -2,13 +2,14 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { STORAGE_BUCKET as IMAGE_BUCKET } from '@/lib/ai/ai-image-models'
 import { ownAiImageStoragePath } from '@/lib/ai/upload-url-guard'
+import { AUTO_VIDEO_IMAGE_MAX_BYTES } from '@/lib/ai/ai-video-auto-media'
 import { HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB } from '@/lib/ai/ai-video-models'
 import { studioPublicObjectUrl, studioSignedResponseUrl, VIDEO_SIGNED_TTL_SECONDS } from '@/lib/storage/studio-signed-playback'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 const BUCKET = 'ai_videos'
 const MAX_FILE_SIZE = 4 * 1024 * 1024   // FormData arm — Vercel body limit
-const MAX_SEEDANCE_REFERENCE_SIZE = 10 * 1024 * 1024
+const MAX_SEEDANCE_REFERENCE_SIZE = AUTO_VIDEO_IMAGE_MAX_BYTES
 const MAX_HAPPYHORSE_REFERENCE_SIZE = HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB * 1024 * 1024
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 const EXT_MAP: Record<string, string> = {

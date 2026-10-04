@@ -54,7 +54,7 @@ export const autoVideoRouterCandidateSchema = z.object({
 export const autoVideoPublicSettingsSchema = z.object({
   duration: z.union([z.number().finite().positive(), z.literal('provider_determined')]),
   ratio: z.enum(['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive', 'source_derived']),
-  resolution: z.enum(['720p', '1080p', '720P', '1080P', 'provider_determined']),
+  resolution: z.enum(['480p', '720p', '1080p', '720P', '1080P', 'provider_determined']),
   audio: z.enum(['generated', 'off', 'native', 'original', 'reference', 'track']),
 }).strict()
 

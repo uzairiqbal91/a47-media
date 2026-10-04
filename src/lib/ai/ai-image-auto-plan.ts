@@ -6,19 +6,34 @@ import {
   VALID_GPT_QUALITIES,
   VALID_GPT_SIZES,
   VALID_MODELS,
+  isGptImageModelId,
   maxBatchFor,
   maxReferenceImagesFor,
   type ImageModelId,
 } from '@/lib/ai/ai-image-models'
 
 const AUTO_MODEL_PRIORITY = [
-  'seedream',
-  'seedream-pro',
-  'gpt-image-2',
-  'gpt-image-2.5-flare',
   'gpt-image-2.5-sunburst',
-  'nano-banana-flash',
+  'gpt-image-2.5-flare',
+  'gpt-image-2',
   'nano-banana-pro',
+  'nano-banana-flash',
+  'seedream-pro',
+  'seedream',
+] as const satisfies readonly ImageModelId[]
+
+const BATCH_MODEL_ORDER = ['seedream', 'seedream-pro'] as const satisfies readonly ImageModelId[]
+
+const HEAVY_REFERENCE_ORDER = ['nano-banana-pro', 'seedream'] as const satisfies readonly ImageModelId[]
+
+const REFERENCE_SPECIALIST_ORDER = [
+  'seedream-pro',
+  'nano-banana-pro',
+  'gpt-image-2.5-sunburst',
+  'gpt-image-2.5-flare',
+  'gpt-image-2',
+  'nano-banana-flash',
+  'seedream',
 ] as const satisfies readonly ImageModelId[]
 
 const AUTO_REASON_CODES = [
@@ -75,14 +90,18 @@ export const AUTO_IMAGE_INTENT_LABELS: Record<AutoImageIntent, string> = {
   fast_draft: 'Fast draft',
 }
 
+const REFERENCE_INTENTS = new Set<AutoImageIntent>([
+  'reference_edit', 'precise_composition', 'product_brand', 'character_consistency',
+])
+
 const AUTO_MODEL_RANKINGS: Record<AutoImageIntent, readonly ImageModelId[]> = {
-  new_image: ['nano-banana-flash', 'seedream', 'gpt-image-2', 'nano-banana-pro', 'seedream-pro', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'],
-  reference_edit: ['seedream-pro', 'gpt-image-2', 'nano-banana-pro', 'nano-banana-flash', 'seedream', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'],
-  precise_composition: ['seedream-pro', 'nano-banana-pro', 'gpt-image-2', 'nano-banana-flash', 'seedream', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'],
-  text_layout: ['nano-banana-pro', 'gpt-image-2', 'nano-banana-flash', 'seedream-pro', 'seedream', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'],
-  product_brand: ['nano-banana-pro', 'seedream-pro', 'gpt-image-2', 'nano-banana-flash', 'seedream', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'],
-  character_consistency: ['nano-banana-pro', 'nano-banana-flash', 'seedream-pro', 'gpt-image-2', 'seedream', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'],
-  fast_draft: ['nano-banana-flash', 'seedream', 'gpt-image-2', 'nano-banana-pro', 'seedream-pro', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'],
+  new_image: AUTO_MODEL_PRIORITY,
+  reference_edit: REFERENCE_SPECIALIST_ORDER,
+  precise_composition: AUTO_MODEL_PRIORITY,
+  text_layout: ['nano-banana-pro', 'gpt-image-2.5-sunburst', 'gpt-image-2', 'gpt-image-2.5-flare', 'nano-banana-flash', 'seedream-pro', 'seedream'],
+  product_brand: AUTO_MODEL_PRIORITY,
+  character_consistency: AUTO_MODEL_PRIORITY,
+  fast_draft: ['gpt-image-2.5-flare', 'gpt-image-2.5-sunburst', 'gpt-image-2', 'nano-banana-flash', 'nano-banana-pro', 'seedream-pro', 'seedream'],
 }
 
 export interface AutoImagePlan {
@@ -125,7 +144,7 @@ function assertSupportedInputs(inputs: AutoImageInputs): void {
 }
 
 function supportsAspectRatio(model: ImageModelId): boolean {
-  return model === 'gpt-image-2' || model === 'nano-banana-pro' || model === 'nano-banana-flash'
+  return isGptImageModelId(model) || model === 'nano-banana-pro' || model === 'nano-banana-flash'
 }
 
 function normalizedAspectRatio(candidate: AutoImageCandidate): string {
@@ -136,17 +155,18 @@ function normalizedAspectRatio(candidate: AutoImageCandidate): string {
 }
 
 function normalizedQuality(candidate: AutoImageCandidate): string {
-  if (candidate.model !== 'gpt-image-2') return ''
-  return candidate.quality && VALID_GPT_QUALITIES.includes(candidate.quality as typeof VALID_GPT_QUALITIES[number])
-    ? candidate.quality
-    : 'medium'
+  if (!isGptImageModelId(candidate.model)) return ''
+  if (candidate.quality && VALID_GPT_QUALITIES.includes(candidate.quality as typeof VALID_GPT_QUALITIES[number])) {
+    return candidate.quality
+  }
+  return candidate.model === 'gpt-image-2.5-flare' ? 'low' : 'medium'
 }
 
 export function autoImageReasonCodeFor(model: ImageModelId, imageCount: number): AutoImageReasonCode {
   if (imageCount > 1) return 'batch_generation'
   if (model === 'seedream-pro') return 'reference_editing'
-  if (model === 'gpt-image-2') return 'prompt_fidelity'
-  if (model === 'nano-banana-flash') return 'fast_single_image'
+  if (model === 'gpt-image-2' || model === 'gpt-image-2.5-sunburst') return 'prompt_fidelity'
+  if (model === 'gpt-image-2.5-flare' || model === 'nano-banana-flash') return 'fast_single_image'
   if (model === 'nano-banana-pro') return 'text_rendering'
   return 'general_quality'
 }
@@ -180,8 +200,12 @@ export function rankAutoImageModels(
   const eligible = eligibleAutoImageModels(inputs, availability)
   const eligibleByModel = new Map(eligible.map(candidate => [candidate.model, candidate]))
   const modelOrder = inputs.imageCount > 1
-    ? ['seedream', 'seedream-pro'] as const
-    : AUTO_MODEL_RANKINGS[intent]
+    ? BATCH_MODEL_ORDER
+    : inputs.referenceImages.length > 10
+      ? HEAVY_REFERENCE_ORDER
+      : inputs.referenceImages.length > 0 && REFERENCE_INTENTS.has(intent)
+        ? REFERENCE_SPECIALIST_ORDER
+        : AUTO_MODEL_RANKINGS[intent]
 
   return modelOrder.flatMap(model => {
     const candidate = eligibleByModel.get(model)
@@ -231,7 +255,7 @@ export function deterministicAutoImagePlan(
   inputs: AutoImageInputs,
   availability: ImageModelAvailability,
 ): AutoImagePlan {
-  const candidate = eligibleAutoImageModels(inputs, availability)[0]
+  const candidate = rankAutoImageModels('new_image', inputs, availability)[0]
   if (!candidate) {
     throw new RangeError('No configured image model can accept these inputs')
   }

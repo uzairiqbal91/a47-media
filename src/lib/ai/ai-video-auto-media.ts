@@ -20,8 +20,11 @@ import {
 
 export { ownAiVideoStoragePath } from '@/lib/ai/upload-url-guard'
 
+/** Shared with the Seedance signed upload. A picture that uploads must pass Auto configure. */
+export const AUTO_VIDEO_IMAGE_MAX_BYTES = 10 * 1024 * 1024
+
 const LIMITS = {
-  image: { maxBytes: 4 * 1024 * 1024, mime: ['image/jpeg', 'image/png', 'image/webp'] },
+  image: { maxBytes: AUTO_VIDEO_IMAGE_MAX_BYTES, mime: ['image/jpeg', 'image/png', 'image/webp'] },
   video: { maxBytes: 50 * 1024 * 1024, mime: ['video/mp4', 'video/quicktime'] },
   audio: { maxBytes: 15 * 1024 * 1024, mime: ['audio/mpeg', 'audio/wav', 'audio/x-wav'] },
 } as const
