@@ -165,6 +165,7 @@ function asStaff(id = STAFF_A) {
     isMcPlaceholder: false,
     workspaces: [],
     allowlistedIds: [],
+    ownWorkspaceIds: [],
   })
 }
 
@@ -355,6 +356,7 @@ describe('/mission-control — access', () => {
       isMcPlaceholder: true,
       workspaces: [],
       allowlistedIds: [],
+      ownWorkspaceIds: [],
     })
     const results = await Promise.allSettled([
       MissionControlLayout({ children: null }),
@@ -395,6 +397,7 @@ describe('/mission-control — access', () => {
       isMcPlaceholder: true,
       workspaces: [],
       allowlistedIds: [],
+      ownWorkspaceIds: [],
     })
 
     await expect(MissionControlPage()).rejects.toThrow('__REDIRECT__:/for-business/mission-control')

@@ -38,6 +38,9 @@ type MockOpts = {
   emailConfirmedAt?: string | null
   allowlisted?: boolean
   allowlistedWorkspaces?: Array<{ workspace_id: string }>
+  domainAllowlisted?: Array<{ workspace_id: string; email: string }>
+  blocked?: boolean
+  blockedEmails?: string[]
 }
 
 /** Mirrors the helper's call chain: from().select().eq().is().single() and rpc('is_staff'). */
@@ -51,10 +54,30 @@ function makeMockClient(opts: MockOpts) {
     data: workspace ? { workspace_kind: 'standard', ...workspace } : workspace,
     error: opts.workspaceError ?? (workspace ? null : { code: 'PGRST116', message: 'no rows' }),
   })
-  const is = vi.fn().mockReturnValue({ single })
-  const eq = vi.fn().mockReturnValue({ is })
-  const select = vi.fn().mockReturnValue({ eq })
-  const from = vi.fn().mockReturnValue({ select })
+  const like = vi.fn().mockResolvedValue({
+    data: opts.domainAllowlisted ?? [],
+    error: null,
+  })
+  const is = vi.fn().mockReturnValue({ single, like })
+  const eq = vi.fn().mockReturnValue({ is, like })
+  const select = vi.fn().mockReturnValue({ eq, like })
+  const from = vi.fn((table: string) => {
+    if (table === 'external_workspace_allowlist_block') {
+      return {
+        select: () => ({
+          eq: (_column: string, value: string) => ({
+            maybeSingle: async () => {
+              const email = String(value).trim().toLowerCase()
+              const blocked =
+                opts.blocked === true || (opts.blockedEmails ?? []).includes(email)
+              return { data: blocked ? { email } : null, error: null }
+            },
+          }),
+        }),
+      }
+    }
+    return { select }
+  })
   const rpc = vi.fn().mockImplementation((fn: string) => {
     if (fn === 'is_staff') {
       return Promise.resolve({ data: opts.isStaff ?? false, error: opts.isStaffError ?? null })
@@ -158,6 +181,54 @@ describe('resolveWorkspaceActor', () => {
       p_email: 'client@example.com',
       p_workspace_id: WORKSPACE_ID,
     })
+  })
+
+  it('authorizes a confirmed coworker on the same business domain (ENG-954)', async () => {
+    const mock = makeMockClient({
+      isStaff: false,
+      allowlisted: false,
+      email: 'jane@nike.com',
+      domainAllowlisted: [{ workspace_id: WORKSPACE_ID, email: 'xyz@nike.com' }],
+    })
+    const result = await resolveWorkspaceActor(WORKSPACE_ID, OUTSIDER_ID, mock as never)
+    expect(result.ok).toBe(true)
+    if (result.ok) expect(result.via).toBe('allowlist')
+  })
+
+  it('does not authorize a second Gmail account from a Gmail allowlist row (ENG-954)', async () => {
+    const mock = makeMockClient({
+      isStaff: false,
+      allowlisted: false,
+      email: 'other@gmail.com',
+      domainAllowlisted: [{ workspace_id: WORKSPACE_ID, email: 'taza@gmail.com' }],
+    })
+    const result = await resolveWorkspaceActor(WORKSPACE_ID, OUTSIDER_ID, mock as never)
+    expect(result).toEqual({ ok: false, reason: 'not_authorized' })
+  })
+
+  it('does not authorize a blocked coworker even when a peer is mapped (ENG-956)', async () => {
+    const mock = makeMockClient({
+      isStaff: false,
+      allowlisted: false,
+      email: 'cara@acme-review.test',
+      blocked: true,
+      domainAllowlisted: [{ workspace_id: WORKSPACE_ID, email: 'anna@acme-review.test' }],
+    })
+    const result = await resolveWorkspaceActor(WORKSPACE_ID, OUTSIDER_ID, mock as never)
+    expect(result).toEqual({ ok: false, reason: 'not_authorized' })
+  })
+
+  it('still admits a coworker to a workspace mapped to a blocked address (ENG-956)', async () => {
+    const mock = makeMockClient({
+      isStaff: false,
+      allowlisted: false,
+      email: 'ben@acme-review.test',
+      blockedEmails: ['anna@acme-review.test'],
+      domainAllowlisted: [{ workspace_id: WORKSPACE_ID, email: 'anna@acme-review.test' }],
+    })
+    const result = await resolveWorkspaceActor(WORKSPACE_ID, OUTSIDER_ID, mock as never)
+    expect(result.ok).toBe(true)
+    if (result.ok) expect(result.via).toBe('allowlist')
   })
 
   // ENG-925 — anyone can sign up with a client's address. Until they confirm it, the allowlist

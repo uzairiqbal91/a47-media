@@ -135,11 +135,14 @@ export function ClientTile({
   toneIndex = 0,
   isExternal = false,
   canReview = true,
+  isOwnClient = false,
 }: {
   client: LaunchpadClient
   toneIndex?: number
   isExternal?: boolean
   canReview?: boolean
+  /** ENG-954: a small mark on the client mapped to this login, only when company clients are also listed. */
+  isOwnClient?: boolean
 }) {
   // A regulated client below the approver minimum cannot publish. `unknown` renders nothing — a
   // failed compliance read licenses no claim in either direction.
@@ -167,16 +170,26 @@ export function ClientTile({
         </div>
 
         <div className="min-w-0 flex-1">
-          <Link
-            href={isExternal ? `/w/${client.id}/library` : `/w/${client.id}`}
-            className={cn(
-              'font-display text-base font-semibold leading-tight text-foreground',
-              'before:absolute before:inset-0 before:content-[""]',
-              'hover:text-primary focus-visible:outline-none focus-visible:underline',
+          <div className="flex items-start gap-1.5">
+            <Link
+              href={isExternal ? `/w/${client.id}/library` : `/w/${client.id}`}
+              className={cn(
+                'font-display text-base font-semibold leading-tight text-foreground',
+                'before:absolute before:inset-0 before:content-[""]',
+                'hover:text-primary focus-visible:outline-none focus-visible:underline',
+              )}
+            >
+              <span className="line-clamp-2">{client.name}</span>
+            </Link>
+            {isOwnClient && (
+              <span
+                className="relative z-10 mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-editorial-ink"
+                title="Your client"
+              >
+                <span className="sr-only">Your client</span>
+              </span>
             )}
-          >
-            <span className="line-clamp-2">{client.name}</span>
-          </Link>
+          </div>
           {isExternal && !canReview && (
             <Badge variant="outline" className="relative z-10 mt-1 text-muted-foreground">
               View only

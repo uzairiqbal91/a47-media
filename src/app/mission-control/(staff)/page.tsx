@@ -156,6 +156,7 @@ export default async function MissionControlPage() {
       isStaff={clientList.isStaff}
       isExternal={clientList.isExternal}
       reviewableWorkspaceIds={clientList.allowlistedIds}
+      ownWorkspaceIds={clientList.ownWorkspaceIds}
       userId={user.id}
       model={model}
       opsAlerts={clientList.isStaff ? opsAlerts : EMPTY_OPS_ALERTS}

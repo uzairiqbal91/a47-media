@@ -54,14 +54,20 @@ interface Fixture {
   /** Defaults to confirmed. `null` = the address was never confirmed. */
   emailConfirmedAt?: string | null
   allowlisted?: Array<{ workspace_id: string }>
+  domainAllowlisted?: Array<{ workspace_id: string; email: string }>
   allowlistError?: { message: string }
   /** Simulates a query builder that ignored `.in('id', …)`. */
   skipIdFilter?: boolean
+  /** ENG-956: this email is on the allowlist block list. */
+  blocked?: boolean
+  /** ENG-956: other exact emails on the block list (a blocked source must still share). */
+  blockedEmails?: string[]
 }
 
 function makeService(fx: Fixture) {
   const build = (table: string) => {
     let rows = fx.workspaces ?? []
+    let blockEmail = ''
     const b: Record<string, unknown> = {}
     const chain = () => b
     b.select = chain
@@ -71,7 +77,28 @@ function makeService(fx: Fixture) {
       if (!fx.skipIdFilter) rows = rows.filter((row) => values.includes(row[column]))
       return b
     }
-    b.eq = (column: string, value: unknown) => { rows = rows.filter((row) => row[column] === value); return b }
+    b.eq = (column: string, value: unknown) => {
+      if (table === 'external_workspace_allowlist_block') {
+        blockEmail = String(value).trim().toLowerCase()
+        return b
+      }
+      rows = rows.filter((row) => row[column] === value)
+      return b
+    }
+    b.maybeSingle = async () => {
+      if (table === 'external_workspace_allowlist_block') {
+        const blocked =
+          fx.blocked === true || (fx.blockedEmails ?? []).includes(blockEmail)
+        return { data: blocked ? { email: blockEmail } : null, error: null }
+      }
+      return { data: null, error: null }
+    }
+    b.like = () => {
+      if (table === 'external_workspace_allowlist') {
+        return Promise.resolve({ data: fx.domainAllowlisted ?? [], error: null })
+      }
+      return b
+    }
     b.then = (resolve: (v: unknown) => unknown) => {
       if (table === 'client_workspaces') {
         return Promise.resolve({
@@ -189,7 +216,7 @@ describe('listStaffClientWorkspaces', () => {
 
     const result = await listStaffClientWorkspaces(USER)
 
-    expect(result).toEqual({ isStaff: true, isExternal: false, isMcPlaceholder: false, workspaces: [], allowlistedIds: [] })
+    expect(result).toEqual({ isStaff: true, isExternal: false, isMcPlaceholder: false, workspaces: [], allowlistedIds: [], ownWorkspaceIds: [] })
   })
 
   it('returns isStaff true when no client has gone live yet', async () => {
@@ -207,6 +234,7 @@ describe('listStaffClientWorkspaces', () => {
       isMcPlaceholder: false,
       workspaces: [],
       allowlistedIds: [],
+      ownWorkspaceIds: [],
     })
   })
 
@@ -220,6 +248,7 @@ describe('listStaffClientWorkspaces', () => {
       isMcPlaceholder: false,
       workspaces: [],
       allowlistedIds: [],
+      ownWorkspaceIds: [],
     })
   })
 
@@ -240,6 +269,7 @@ describe('listStaffClientWorkspaces', () => {
     const result = await listStaffClientWorkspaces(USER)
 
     expect(result.allowlistedIds).toEqual(['w-mine'])
+    expect(result.ownWorkspaceIds).toEqual(['w-mine'])
     expect(result.workspaces.map((row) => row.id)).toEqual(['w-mine'])
   })
 
@@ -261,7 +291,93 @@ describe('listStaffClientWorkspaces', () => {
     expect(result.isStaff).toBe(false)
     expect(result.isExternal).toBe(true)
     expect(result.allowlistedIds).toEqual(['w-mine'])
+    expect(result.ownWorkspaceIds).toEqual(['w-mine'])
     expect(result.workspaces.map((row) => row.id)).toEqual(['w-mine'])
+  })
+
+  it('lets a same-domain coworker see only the mapped live client (ENG-954)', async () => {
+    const service = makeService({
+      isStaff: false,
+      email: 'jane@nike.com',
+      allowlisted: [],
+      domainAllowlisted: [{ workspace_id: 'w-mine', email: 'xyz@nike.com' }],
+      workspaces: [
+        ws({ id: 'w-mine', name: 'Mine', slug: 'mine' }),
+        ws({ id: 'w-other', name: 'Other', slug: 'other' }),
+      ],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(service as never)
+
+    const result = await listStaffClientWorkspaces(USER)
+    expect(result.isExternal).toBe(true)
+    expect(result.allowlistedIds).toEqual(['w-mine'])
+    expect(result.ownWorkspaceIds).toEqual([])
+    expect(result.workspaces.map((row) => row.id)).toEqual(['w-mine'])
+  })
+
+  it("keeps a blocked person's client on the company list (ENG-956)", async () => {
+    const service = makeService({
+      isStaff: false,
+      email: 'ben@acme-review.test',
+      blockedEmails: ['anna@acme-review.test'],
+      allowlisted: [{ workspace_id: 'w-ben' }],
+      domainAllowlisted: [
+        { workspace_id: 'w-anna', email: 'anna@acme-review.test' },
+        { workspace_id: 'w-ben', email: 'ben@acme-review.test' },
+      ],
+      workspaces: [
+        ws({ id: 'w-anna', name: 'Preview Smoke Test', slug: 'preview-smoke' }),
+        ws({ id: 'w-ben', name: 'Torchlight 10', slug: 'torchlight-10' }),
+      ],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(service as never)
+
+    const result = await listStaffClientWorkspaces(USER)
+    expect(result.isExternal).toBe(true)
+    expect(result.ownWorkspaceIds).toEqual(['w-ben'])
+    expect(result.allowlistedIds).toEqual(['w-ben', 'w-anna'])
+    expect(result.workspaces.map((row) => row.id).sort()).toEqual(['w-anna', 'w-ben'])
+  })
+
+  it('treats a blocked coworker as unmapped (ENG-956)', async () => {
+    const service = makeService({
+      isStaff: false,
+      email: 'cara@acme-review.test',
+      blocked: true,
+      allowlisted: [],
+      domainAllowlisted: [{ workspace_id: 'w-mine', email: 'anna@acme-review.test' }],
+      workspaces: [ws({ id: 'w-mine', name: 'Mine', slug: 'mine' })],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(service as never)
+
+    const result = await listStaffClientWorkspaces(USER)
+    expect(result.isExternal).toBe(false)
+    expect(result.isMcPlaceholder).toBe(true)
+    expect(result.workspaces).toEqual([])
+  })
+
+  it('keeps own vs inherited ids when two company emails map different live clients (ENG-954)', async () => {
+    const service = makeService({
+      isStaff: false,
+      email: 'anna@nike.com',
+      allowlisted: [{ workspace_id: 'w-mine' }],
+      domainAllowlisted: [
+        { workspace_id: 'w-mine', email: 'anna@nike.com' },
+        { workspace_id: 'w-peer', email: 'ben@nike.com' },
+      ],
+      workspaces: [
+        ws({ id: 'w-peer', name: 'Peer', slug: 'peer' }),
+        ws({ id: 'w-mine', name: 'Mine', slug: 'mine' }),
+        ws({ id: 'w-other', name: 'Other', slug: 'other' }),
+      ],
+    })
+    vi.mocked(createServiceClient).mockResolvedValue(service as never)
+
+    const result = await listStaffClientWorkspaces(USER)
+    expect(result.isExternal).toBe(true)
+    expect(result.ownWorkspaceIds).toEqual(['w-mine'])
+    expect(result.allowlistedIds).toEqual(['w-mine', 'w-peer'])
+    expect(result.workspaces.map((row) => row.id).sort()).toEqual(['w-mine', 'w-peer'])
   })
 
   it('marks a confirmed non-staff user with no allowlist as placeholder (ENG-930)', async () => {
@@ -274,6 +390,7 @@ describe('listStaffClientWorkspaces', () => {
       isMcPlaceholder: true,
       workspaces: [],
       allowlistedIds: [],
+      ownWorkspaceIds: [],
     })
   })
 
@@ -307,7 +424,7 @@ describe('listStaffClientWorkspaces', () => {
 
     const result = await listStaffClientWorkspaces(USER)
 
-    expect(result).toEqual({ isStaff: false, isExternal: false, isMcPlaceholder: false, workspaces: [], allowlistedIds: [] })
+    expect(result).toEqual({ isStaff: false, isExternal: false, isMcPlaceholder: false, workspaces: [], allowlistedIds: [], ownWorkspaceIds: [] })
     expect(service.rpc).not.toHaveBeenCalledWith('get_allowlisted_workspaces', expect.anything())
   })
 
@@ -332,6 +449,7 @@ describe('listStaffClientWorkspaces', () => {
       isMcPlaceholder: false,
       workspaces: [],
       allowlistedIds: [],
+      ownWorkspaceIds: [],
     })
   })
 
@@ -347,6 +465,7 @@ describe('listStaffClientWorkspaces', () => {
       isMcPlaceholder: false,
       workspaces: [],
       allowlistedIds: [],
+      ownWorkspaceIds: [],
     })
   })
 

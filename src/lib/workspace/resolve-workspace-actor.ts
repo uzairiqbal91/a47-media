@@ -3,11 +3,13 @@ import { createServiceClient } from '@/lib/supabase/service'
 import { isWorkspaceUnlocked, type OnboardingStatus } from './workspace-types'
 import { WORKSPACE_LOCKED_REFUSAL } from '@/lib/clients/onboarding-copy'
 import { allowlistEmail } from './allowlist-email'
+import { isEmailAllowlistedForWorkspace } from './allowlist-lookup'
 
 /**
  * Resolves the human acting on a workspace, and whether they may.
  *
- * Authorization is `created_by = actor OR is_staff(actor) OR is_workspace_allowlisted(actor_email, workspaceId)`.
+ * Authorization is `created_by = actor OR is_staff(actor) OR allowlisted (exact email, or same
+ * business-domain coworker — ENG-954)`.
  *
  * ─── External users (ENG-930) ───
  *
@@ -170,18 +172,15 @@ export async function resolveWorkspaceActor(
         return { ok: false, reason: 'not_authorized' }
       }
 
-      const { data: allowlistCheck, error: allowlistErr } = await client.rpc('is_workspace_allowlisted', {
-        p_email: email,
-        p_workspace_id: workspaceId,
-      })
-      if (allowlistErr) {
+      const allowlistCheck = await isEmailAllowlistedForWorkspace(client, email, workspaceId)
+      if (!allowlistCheck.ok) {
         return {
           ok: false,
           reason: 'infra_error',
-          error: allowlistErr.message ?? 'allowlist RPC failed',
+          error: allowlistCheck.error,
         }
       }
-      if (allowlistCheck === true) {
+      if (allowlistCheck.allowed) {
         via = 'allowlist'
       } else {
         return { ok: false, reason: 'not_authorized' }

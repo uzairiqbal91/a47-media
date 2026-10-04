@@ -1,6 +1,7 @@
 import { createServiceClient } from '@/lib/supabase/server'
 import { isLiveClientWorkspace } from '@/lib/workspace/workspace-types'
 import { allowlistEmail } from '@/lib/workspace/allowlist-email'
+import { lookupAllowlistedWorkspaceIds } from '@/lib/workspace/allowlist-lookup'
 
 export interface StaffClientWorkspace {
   id: string
@@ -37,6 +38,24 @@ export interface StaffClientList {
    * Empty for staff. Empty for users with no allowlist.
    */
   allowlistedIds: string[]
+  /**
+   * Exact-email mappings only (ENG-954). Empty for staff. When a business-domain coworker also
+   * inherits other clients, those extras are in `allowlistedIds` but not here — the launchpad uses
+   * that split to put a small mark on this login's own client.
+   */
+  ownWorkspaceIds: string[]
+}
+
+function emptyList(partial: Partial<StaffClientList> = {}): StaffClientList {
+  return {
+    isStaff: false,
+    isExternal: false,
+    isMcPlaceholder: false,
+    workspaces: [],
+    allowlistedIds: [],
+    ownWorkspaceIds: [],
+    ...partial,
+  }
 }
 
 function toLiveClientList(
@@ -81,9 +100,10 @@ async function loadLiveStandardWorkspaces(
  * Client list for Mission Control: staff and external users.
  *
  * Staff users (`is_staff = true`) see ALL live client workspaces and may act on them.
- * External users (non-staff with allowlist entries) see only their allowlisted live workspaces
- * and may approve/reject only there. Non-staff with confirmed email but no allowlist
- * row get `isMcPlaceholder` (empty shell). Regular creators are redirected away from Mission Control.
+ * External users (non-staff with allowlist entries, including ENG-954 same-domain coworkers on a
+ * business email) see only their allowlisted live workspaces and may approve/reject only there.
+ * Non-staff with confirmed email but no allowlist row get `isMcPlaceholder` (empty shell). Regular
+ * creators are redirected away from Mission Control.
  *
  * ─── Why liveness and not the Definitive lens (ENG-477) ───
  *
@@ -129,51 +149,39 @@ export async function listStaffClientWorkspaces(
   })
   if (staffErr) {
     console.error('[staff-client-list] is_staff RPC failed:', staffErr)
-    return { isStaff: false, isExternal: false, isMcPlaceholder: false, workspaces: [], allowlistedIds: [] }
+    return emptyList()
   }
 
   if (isStaff === true) {
     const { rows, error } = await loadLiveStandardWorkspaces(service)
     if (error) {
       console.error('[staff-client-list] client_workspaces query failed:', error)
-      return { isStaff: true, isExternal: false, isMcPlaceholder: false, workspaces: [], allowlistedIds: [] }
+      return emptyList({ isStaff: true })
     }
-    return {
+    return emptyList({
       isStaff: true,
-      isExternal: false,
-      isMcPlaceholder: false,
       workspaces: toLiveClientList(rows),
-      allowlistedIds: [],
-    }
+    })
   }
 
   const { data: userData, error: userErr } = await service.auth.admin.getUserById(userId)
   // An unconfirmed email matches no allowlist entry (ENG-925).
   const email = userErr ? null : allowlistEmail(userData?.user)
   if (!email) {
-    return { isStaff: false, isExternal: false, isMcPlaceholder: false, workspaces: [], allowlistedIds: [] }
+    return emptyList()
   }
 
-  const { data: allowlistedIds, error: allowlistErr } = await service.rpc('get_allowlisted_workspaces', {
-    p_email: email,
-  })
-  if (allowlistErr) {
-    console.error('[staff-client-list] get_allowlisted_workspaces RPC failed:', allowlistErr)
-    return { isStaff: false, isExternal: false, isMcPlaceholder: false, workspaces: [], allowlistedIds: [] }
+  const allowlist = await lookupAllowlistedWorkspaceIds(service, email)
+  if (!allowlist.ok) {
+    console.error('[staff-client-list] get_allowlisted_workspaces RPC failed:', allowlist.error)
+    return emptyList()
   }
 
-  const workspaceIds = Array.isArray(allowlistedIds)
-    ? allowlistedIds.map((row: { workspace_id: string }) => row.workspace_id)
-    : []
+  const workspaceIds = allowlist.workspaceIds
+  const ownWorkspaceIds = allowlist.exactIds
 
   if (workspaceIds.length === 0) {
-    return {
-      isStaff: false,
-      isExternal: false,
-      isMcPlaceholder: true,
-      workspaces: [],
-      allowlistedIds: [],
-    }
+    return emptyList({ isMcPlaceholder: true })
   }
 
   // Only the workspaces this person is allowlisted for. Other clients stay hidden.
@@ -186,6 +194,7 @@ export async function listStaffClientWorkspaces(
       isMcPlaceholder: false,
       workspaces: [],
       allowlistedIds: workspaceIds,
+      ownWorkspaceIds,
     }
   }
 
@@ -196,6 +205,7 @@ export async function listStaffClientWorkspaces(
     isMcPlaceholder: false,
     workspaces: toLiveClientList(rows).filter((workspace) => allowlisted.has(workspace.id)),
     allowlistedIds: workspaceIds,
+    ownWorkspaceIds,
   }
 }
 

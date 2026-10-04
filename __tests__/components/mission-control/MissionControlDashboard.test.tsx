@@ -131,3 +131,67 @@ describe('<MissionControlDashboard /> — non-staff (R23 / AE9)', () => {
     expect(screen.queryByText(/By the numbers/i)).toBeNull()
   })
 })
+
+function liveClient(id: string, name: string) {
+  return {
+    id,
+    name,
+    amName: null,
+    lastActivity: null,
+    counts: { draft: 0, awaitingReview: 0, approved: 0, published: 0 },
+    produced: 0,
+    isTest: false,
+    onboardingStatus: 'onboarded' as const,
+    compliance: { status: 'unknown' as const },
+  }
+}
+
+const TWO_CLIENTS: LaunchpadModel = {
+  ...EMPTY_MODEL,
+  live: [liveClient('w-company', 'Torchlight 10'), liveClient('w-mine', 'Preview Smoke Test')],
+  totals: { ...EMPTY_MODEL.totals, clients: 2 },
+}
+
+describe('<MissionControlDashboard /> — own vs company marks (ENG-954)', () => {
+  it('does not mark staff tiles', () => {
+    render(<MissionControlDashboard isStaff userId={USER} model={TWO_CLIENTS} />)
+    expect(screen.queryByText('Your client')).toBeNull()
+    expect(screen.queryByText('Company')).toBeNull()
+    expect(screen.getByRole('button', { name: /Add client/i })).toBeTruthy()
+  })
+
+  it('does not mark an exact-email allowlist user (Gmail / one mapped client)', () => {
+    render(
+      <MissionControlDashboard
+        isStaff={false}
+        isExternal
+        userId={USER}
+        model={{ ...EMPTY_MODEL, live: [liveClient('w-mine', 'Preview Smoke Test')], totals: { ...EMPTY_MODEL.totals, clients: 1 } }}
+        reviewableWorkspaceIds={['w-mine']}
+        ownWorkspaceIds={['w-mine']}
+      />,
+    )
+    expect(screen.getByText(/You only see your own workspace/i)).toBeTruthy()
+    expect(screen.queryByText('Your client')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Add client/i })).toBeNull()
+  })
+
+  it('marks only the mapped client and leaves coworker tiles plain', () => {
+    render(
+      <MissionControlDashboard
+        isStaff={false}
+        isExternal
+        userId={USER}
+        model={TWO_CLIENTS}
+        reviewableWorkspaceIds={['w-mine', 'w-company']}
+        ownWorkspaceIds={['w-mine']}
+      />,
+    )
+    expect(screen.getByText('Your client')).toBeTruthy()
+    expect(screen.queryByText('Yours')).toBeNull()
+    expect(screen.queryByText('Company')).toBeNull()
+    const names = screen.getAllByRole('link').map((el) => el.textContent)
+    expect(names.indexOf('Preview Smoke Test')).toBeLessThan(names.indexOf('Torchlight 10'))
+    expect(screen.queryByRole('button', { name: /Add client/i })).toBeNull()
+  })
+})

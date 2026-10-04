@@ -23,10 +23,13 @@ export function ClientTileGrid({
   clients,
   isExternal = false,
   reviewableWorkspaceIds = [],
+  ownWorkspaceIds = [],
 }: { 
   clients: LaunchpadClient[]
   isExternal?: boolean
   reviewableWorkspaceIds?: string[]
+  /** Exact-email mappings. Used only to mark this login's own client (ENG-954). */
+  ownWorkspaceIds?: string[]
 }) {
   const [adding, setAdding] = useState(false)
   const searchParams = useSearchParams()
@@ -37,16 +40,23 @@ export function ClientTileGrid({
     if (wantsCreate) setAdding(true)
   }, [wantsCreate])
 
+  const own = new Set(ownWorkspaceIds)
+  const markCompanyShare = isExternal && clients.some((client) => !own.has(client.id))
+  const ordered = markCompanyShare
+    ? [...clients].sort((a, b) => Number(own.has(b.id)) - Number(own.has(a.id)))
+    : clients
+
   return (
     <div>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {clients.map((client, i) => (
+        {ordered.map((client, i) => (
           <ClientTile
             key={client.id}
             client={client}
             toneIndex={i}
             isExternal={isExternal}
             canReview={!isExternal || reviewableWorkspaceIds.includes(client.id)}
+            isOwnClient={markCompanyShare && own.has(client.id)}
           />
         ))}
 

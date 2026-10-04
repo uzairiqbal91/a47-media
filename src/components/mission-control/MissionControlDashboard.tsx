@@ -45,6 +45,7 @@ export function MissionControlDashboard({
   isExternal = false,
   isMcPlaceholder = false,
   reviewableWorkspaceIds = [],
+  ownWorkspaceIds = [],
   userId,
   model,
   opsAlerts = EMPTY_ALERTS,
@@ -56,6 +57,8 @@ export function MissionControlDashboard({
   isMcPlaceholder?: boolean
   /** ENG-885: workspaces this external user may approve/reject. Empty for staff (all). */
   reviewableWorkspaceIds?: string[]
+  /** Exact-email mappings. Empty for staff; used to mark this login's own client (ENG-954). */
+  ownWorkspaceIds?: string[]
   userId: string
   /** Present for staff and external users. */
   model?: LaunchpadModel
@@ -125,6 +128,7 @@ export function MissionControlDashboard({
             clients={model.live}
             isExternal={isExternal}
             reviewableWorkspaceIds={reviewableWorkspaceIds}
+            ownWorkspaceIds={ownWorkspaceIds}
           />
         </>
       )}

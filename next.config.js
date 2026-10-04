@@ -189,7 +189,8 @@ const nextConfig = {
               // keep in lockstep with ALLOWED_VIDEO_HOSTS in ai-video-providers.ts.
               // Higgsfield community review clips are served from this CloudFront host (ENG-811).
               "media-src 'self' blob: https://*.supabase.co https://*.volces.com https://*.bytepluses.com https://*.aliyuncs.com https://*.heygen.ai https://static.heygen.ai https://resource.heygen.ai https://resource2.heygen.ai https://storage.googleapis.com https://*.klingai.com https://*.kechuangai.com https://*.fal.media https://d8j0ntlcm91z4.cloudfront.net",
-              "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.volces.com https://*.bytepluses.com https://*.aliyuncs.com https://openrouter.ai https://app.cal.com https://*.klingai.com https://*.kechuangai.com https://*.fal.media https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com",
+              // Local Supabase (127.0.0.1:54321) is only reachable from `next dev`. Production stays on hosted *.supabase.co.
+              `connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.volces.com https://*.bytepluses.com https://*.aliyuncs.com https://openrouter.ai https://app.cal.com https://*.klingai.com https://*.kechuangai.com https://*.fal.media https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com${process.env.NODE_ENV === 'production' ? '' : ' http://127.0.0.1:54321 http://localhost:54321'}`,
               "frame-src 'self' https://app.cal.com https://www.youtube.com https://a47news.ai https://www.a47news.ai",
               "frame-ancestors 'none'",
             ].join('; '),

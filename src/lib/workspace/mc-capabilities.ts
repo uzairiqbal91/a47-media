@@ -6,7 +6,8 @@
  * - **External**: Sees only allowlisted workspace(s), and may approve/reject only on those.
  *   A workspace they are not allowlisted for is hidden and refused. No generate, chat, brand
  *   edits, automations, or publish (ENG-925). Only a CONFIRMED email matches the allowlist
- *   (`allowlistEmail`).
+ *   (`allowlistEmail`). On a business domain, a confirmed coworker at the same domain inherits
+ *   those workspaces (ENG-954). Public inboxes (Gmail, …) stay exact-email-only.
  * - **None**: Regular dashboard creator, or unconfirmed email — no Mission Control role
  *
  * PURE: no `next/server` import. Agent code (`agent-tools.ts`) imports this module, so keep it safe
@@ -20,6 +21,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { allowlistEmail } from './allowlist-email'
+import { lookupAllowlistedWorkspaceIds } from './allowlist-lookup'
 
 /**
  * `unknown` (ENG-925): the lookup failed (a database blip, or no service client), so we cannot tell
@@ -112,26 +114,14 @@ export async function getMcCapabilities(
   const email = allowlistEmail(userData.user)
   if (!email) return { kind: 'none', workspaceIds: [] }
 
-  const { data: allowlistedWorkspaces, error: allowlistError } = await client.rpc(
-    'get_allowlisted_workspaces',
-    { p_email: email }
-  )
-
-  if (allowlistError) {
-    console.error('[getMcCapabilities] allowlist check failed', { userId, error: allowlistError })
+  const allowlist = await lookupAllowlistedWorkspaceIds(client, email)
+  if (!allowlist.ok) {
+    console.error('[getMcCapabilities] allowlist check failed', { userId, error: allowlist.error })
     return unknownCapabilities()
   }
 
-  if (allowlistedWorkspaces && allowlistedWorkspaces.length > 0) {
-    // Map from RPC return type {workspace_id}[] to string[]
-    const workspaceIds = Array.isArray(allowlistedWorkspaces)
-      ? allowlistedWorkspaces.map(row => 
-          typeof row === 'object' && row && 'workspace_id' in row 
-            ? String(row.workspace_id) 
-            : String(row)
-        )
-      : []
-    return { kind: 'external', workspaceIds }
+  if (allowlist.workspaceIds.length > 0) {
+    return { kind: 'external', workspaceIds: allowlist.workspaceIds }
   }
 
   return { kind: 'none', workspaceIds: [] }
