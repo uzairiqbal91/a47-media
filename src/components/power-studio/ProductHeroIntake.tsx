@@ -87,7 +87,7 @@ export function ProductHeroIntake({
   }
 
   function pageNeedsManual(message: string) {
-    return /could not be opened|could not be read/i.test(message)
+    return /could not be opened|could not be read|upload a screenshot/i.test(message)
   }
 
   async function readPage() {
