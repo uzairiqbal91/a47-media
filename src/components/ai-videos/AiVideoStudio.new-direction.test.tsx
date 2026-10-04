@@ -155,9 +155,10 @@ describe('AiVideoStudio · Creator New Direction', () => {
     const library = screen.getByRole('list', { name: 'Template library' })
     expect(within(library).getAllByRole('listitem')).toHaveLength(VIDEO_TEMPLATES.length)
 
-    await user.type(screen.getByRole('searchbox', { name: 'Search video templates' }), 'jellyfish')
+    await user.type(screen.getByRole('searchbox', { name: 'Search video templates' }), 'café')
     const filtered = screen.getByRole('list', { name: 'Template library' })
     expect(within(filtered).getAllByRole('listitem')).toHaveLength(1)
+    expect(within(filtered).getByRole('button', { name: /Lifestyle/ })).toBeInTheDocument()
   })
 
   it('lists creations as cards that open the video preview', async () => {
