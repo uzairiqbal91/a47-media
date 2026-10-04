@@ -1483,40 +1483,46 @@ function UgcFillPanel({
   nodes: PowerStudioNode[]
   onPatch: (id: string, patch: Partial<PowerNodeData>) => void
 }) {
-  const image = nodes.find(node => node.id === 'uploadImage-product') ?? nodes.find(node => node.data.kind === 'uploadImage')
-  const clip = nodes.find(node => node.id === 'uploadVideo-ugc') ?? nodes.find(node => node.data.kind === 'uploadVideo')
+  const personNode = nodes.find(node => node.id === 'uploadImage-person')
+  const productNode = nodes.find(node => node.id === 'uploadImage-product')
+  const legacyVideo = personNode
+    ? undefined
+    : (nodes.find(node => node.id === 'uploadVideo-ugc') ??
+      nodes.find(node => node.data.kind === 'uploadVideo'))
+  const slot1 = personNode ?? productNode
+  const slot1Role = personNode || !productNode ? 'person' : 'product'
   const prompt = nodes.find(node => node.id === 'prompt-ugc') ?? nodes.find(node => node.data.kind === 'prompt')
-  const [uploading, setUploading] = useState<'image' | 'video' | null>(null)
+  const [uploading, setUploading] = useState<'person' | 'product' | 'video' | null>(null)
   const [pageUrl, setPageUrl] = useState('')
   const [reading, setReading] = useState(false)
   const [pageError, setPageError] = useState<string | null>(null)
 
-  async function addImage(file: File) {
-    if (!image) return
-    setUploading('image')
+  async function addImage(target: PowerStudioNode | undefined, slot: 'person' | 'product', file: File) {
+    if (!target) return
+    setUploading(slot)
     const uploaded = await uploadImageReference(file)
     setUploading(null)
     if (!uploaded.ok) {
-      onPatch(image.id, { uploadError: file.name, status: 'error', previewUrl: null })
+      onPatch(target.id, { uploadError: file.name, status: 'error', previewUrl: null })
       toast.error(uploaded.message)
       return
     }
-    onPatch(image.id, { previewUrl: uploaded.url, status: 'done', uploadError: null })
+    onPatch(target.id, { previewUrl: uploaded.url, status: 'done', uploadError: null })
   }
 
   async function addVideo(file: File) {
-    if (!clip) return
+    if (!legacyVideo) return
     setUploading('video')
     try {
       const uploaded = await uploadVideoReferenceFile(file, 'video')
       const previewUrl = await signedReviewUrl(uploaded.url)
-      onPatch(clip.id, { previewUrl, status: 'done', durationSec: null, uploadError: null })
+      onPatch(legacyVideo.id, { previewUrl, status: 'done', durationSec: null, uploadError: null })
       void readVideoDurationSecFromFile(file).then(durationSec => {
         if (durationSec == null || !Number.isFinite(durationSec) || durationSec <= 0) return
-        onPatch(clip.id, { durationSec })
+        onPatch(legacyVideo.id, { durationSec })
       })
     } catch (error) {
-      onPatch(clip.id, { uploadError: file.name, status: 'error', previewUrl: null })
+      onPatch(legacyVideo.id, { uploadError: file.name, status: 'error', previewUrl: null })
       toast.error(error instanceof Error ? error.message : 'Video upload failed')
     } finally {
       setUploading(null)
@@ -1524,7 +1530,7 @@ function UgcFillPanel({
   }
 
   function useSamples() {
-    if (clip) onPatch(clip.id, { previewUrl: UGC_SAMPLE_PERSON_URL, status: 'done' })
+    if (legacyVideo) onPatch(legacyVideo.id, { previewUrl: UGC_SAMPLE_PERSON_URL, status: 'done' })
   }
 
   async function readPage() {
@@ -1546,8 +1552,8 @@ function UgcFillPanel({
         setPageError(body?.error || 'That page could not be read.')
         return
       }
-      if (image && body.productPhotoUrl) {
-        onPatch(image.id, { previewUrl: body.productPhotoUrl, status: 'done' })
+      if (productNode && body.productPhotoUrl) {
+        onPatch(productNode.id, { previewUrl: body.productPhotoUrl, status: 'done' })
       } else if (body.productPhotoError) {
         setPageError(body.productPhotoError)
       }
@@ -1564,34 +1570,53 @@ function UgcFillPanel({
       <p className="text-sm text-muted-foreground">
         Add these and the canvas fills in. Nothing runs yet.
       </p>
-      <button type="button" className="type-label-sm w-fit text-primary" onClick={useSamples}>
-        Try it with sample photos →
-      </button>
+      {legacyVideo ? (
+        <button type="button" className="type-label-sm w-fit text-primary" onClick={useSamples}>
+          Try it with sample photos →
+        </button>
+      ) : null}
 
       <PhotoSlot
         index="1"
         title="Upload image"
-        hint="Drop a picture into the graph."
+        inputLabel={slot1Role === 'person' ? 'Upload image of the person' : 'Upload image of the product'}
+        hint={slot1Role === 'person' ? 'A photo of the person.' : 'A photo of the product.'}
         goesTo="Goes into the UGC clip."
         accept="image/jpeg,image/png,image/webp,image/*"
         emptyLabel="Drop image here"
-        previewUrl={image?.data.previewUrl ?? null}
-        uploadError={image?.data.uploadError ?? null}
-        busy={uploading === 'image'}
-        onFile={file => void addImage(file)}
+        previewUrl={slot1?.data.previewUrl ?? null}
+        uploadError={slot1?.data.uploadError ?? null}
+        busy={uploading === slot1Role}
+        onFile={file => void addImage(slot1, slot1Role, file)}
       />
-      <PhotoSlot
-        index="2"
-        title="Upload video"
-        hint="Drop a clip into the graph."
-        goesTo="Goes into the UGC clip."
-        accept="video/mp4,video/quicktime,video/*"
-        emptyLabel="Drop video here"
-        previewUrl={clip?.data.previewUrl ?? null}
-        uploadError={clip?.data.uploadError ?? null}
-        busy={uploading === 'video'}
-        onFile={file => void addVideo(file)}
-      />
+      {legacyVideo ? (
+        <PhotoSlot
+          index="2"
+          title="Upload video"
+          hint="Drop a clip into the graph."
+          goesTo="Goes into the UGC clip."
+          accept="video/mp4,video/quicktime,video/*"
+          emptyLabel="Drop video here"
+          previewUrl={legacyVideo.data.previewUrl ?? null}
+          uploadError={legacyVideo.data.uploadError ?? null}
+          busy={uploading === 'video'}
+          onFile={file => void addVideo(file)}
+        />
+      ) : (
+        <PhotoSlot
+          index="2"
+          title="Upload image"
+          inputLabel="Upload image of the product"
+          hint="A photo of the product."
+          goesTo="Goes into the UGC clip."
+          accept="image/jpeg,image/png,image/webp,image/*"
+          emptyLabel="Drop image here"
+          previewUrl={productNode?.data.previewUrl ?? null}
+          uploadError={productNode?.data.uploadError ?? null}
+          busy={uploading === 'product'}
+          onFile={file => void addImage(productNode, 'product', file)}
+        />
+      )}
 
       <div className="flex flex-col gap-1.5">
         <span className="type-label-sm text-muted-foreground">Or paste a product page</span>
@@ -1643,6 +1668,7 @@ function PhotoSlot({
   uploadError,
   busy,
   onFile,
+  inputLabel,
 }: {
   index: string
   title: string
@@ -1654,6 +1680,7 @@ function PhotoSlot({
   uploadError: string | null
   busy: boolean
   onFile: (file: File) => void
+  inputLabel?: string
 }) {
   return (
     <div className="flex flex-col gap-1.5">
@@ -1675,7 +1702,7 @@ function PhotoSlot({
           type="file"
           accept={accept}
           className="sr-only"
-          aria-label={title}
+          aria-label={inputLabel ?? title}
           onChange={event => {
             const file = event.target.files?.[0]
             if (file) onFile(file)

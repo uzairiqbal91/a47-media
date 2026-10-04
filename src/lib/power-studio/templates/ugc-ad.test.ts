@@ -24,21 +24,22 @@ describe('UGC Ad template seed', () => {
     const graph = buildUgcAdGraphState()
     const kinds = Object.fromEntries(graph.nodes.map(n => [n.id, n.data.kind]))
     expect(kinds).toMatchObject({
+      'uploadImage-person': 'uploadImage',
       'uploadImage-product': 'uploadImage',
-      'uploadVideo-ugc': 'uploadVideo',
       'prompt-ugc': 'prompt',
       'videoGen-ugc': 'videoGen',
     })
+    expect(graph.nodes.some(n => n.data.kind === 'uploadVideo')).toBe(false)
 
-    const image = graph.nodes.find(n => n.id === 'uploadImage-product')!
-    const clip = graph.nodes.find(n => n.id === 'uploadVideo-ugc')!
+    const personImage = graph.nodes.find(n => n.id === 'uploadImage-person')!
+    const productImage = graph.nodes.find(n => n.id === 'uploadImage-product')!
     const prompt = graph.nodes.find(n => n.id === 'prompt-ugc')!
-    expect(image.data.label).toBe('Upload image')
-    expect(image.data.previewUrl).toBeNull()
-    expect(image.data.status).toBe('idle')
-    expect(clip.data.label).toBe('Upload video')
-    expect(clip.data.previewUrl).toBeNull()
-    expect(clip.data.status).toBe('idle')
+    expect(personImage.data.label).toBe('Upload image')
+    expect(personImage.data.previewUrl).toBeNull()
+    expect(personImage.data.status).toBe('idle')
+    expect(productImage.data.label).toBe('Upload image')
+    expect(productImage.data.previewUrl).toBeNull()
+    expect(productImage.data.status).toBe('idle')
     expect(prompt.data.label).toBe('Prompt')
     expect(prompt.data.text).toBe('')
 
@@ -60,15 +61,15 @@ describe('UGC Ad template seed', () => {
           targetHandle: 'text',
         }),
         expect.objectContaining({
-          source: 'uploadImage-product',
+          source: 'uploadImage-person',
           target: 'videoGen-ugc',
           sourceHandle: 'image',
           targetHandle: 'ref-1',
         }),
         expect.objectContaining({
-          source: 'uploadVideo-ugc',
+          source: 'uploadImage-product',
           target: 'videoGen-ugc',
-          sourceHandle: 'video',
+          sourceHandle: 'image',
           targetHandle: 'ref-2',
         }),
       ]),
@@ -94,7 +95,7 @@ describe('UGC Ad template seed', () => {
       promptText: 'custom prompt',
       durationSec: 10,
     })
-    const person = graph.nodes.find(n => n.id === 'uploadVideo-ugc')!
+    const person = graph.nodes.find(n => n.id === 'uploadImage-person')!
     const product = graph.nodes.find(n => n.id === 'uploadImage-product')!
     const prompt = graph.nodes.find(n => n.id === 'prompt-ugc')!
     const video = graph.nodes.find(n => n.id === 'videoGen-ugc')!

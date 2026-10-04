@@ -166,6 +166,8 @@ vi.mock('sonner', () => ({
   toast: { error: vi.fn(), success: vi.fn(), message: vi.fn() },
 }))
 
+import { deserializeGraphState } from '@/lib/power-studio/graph-state'
+import { UGC_AD_GRAPH_STATE } from '@/lib/power-studio/templates/ugc-ad'
 import { getPowerStudioCatalog, catalogByCategory } from './power-studio-catalog'
 import { PowerStudioCanvas, portMenuFromConnectEnd } from './PowerStudioCanvas'
 import { createPowerNodeData } from './power-studio-graph'
@@ -235,10 +237,27 @@ describe('Power Studio canvas', () => {
     render(<PowerStudioCanvas templateId="ugc_ad" initialNodes={[]} initialEdges={[]} />)
 
     expect(screen.getByRole('complementary', { name: 'Fill in' })).toBeInTheDocument()
-    expect(screen.getByText(/Upload image/)).toBeInTheDocument()
-    expect(screen.getByText(/Upload video/)).toBeInTheDocument()
+    expect(screen.getAllByText(/Upload image/)).toHaveLength(2)
+    expect(screen.queryByText(/Upload video/)).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Upload image of the person')).toBeInTheDocument()
+    expect(screen.getByLabelText('Upload image of the product')).toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: 'What happens' })).toBeInTheDocument()
     expect(screen.queryByRole('complementary', { name: 'Power Studio catalog' })).not.toBeInTheDocument()
+  })
+
+  it('opens a UGC board with two upload image blocks and no upload video', () => {
+    const { nodes, edges } = deserializeGraphState(UGC_AD_GRAPH_STATE)
+    const { container } = render(
+      <PowerStudioCanvas templateId="ugc_ad" initialNodes={nodes} initialEdges={edges} />,
+    )
+
+    const person = container.querySelector('[data-node-id="uploadImage-person"]') as HTMLElement
+    const product = container.querySelector('[data-node-id="uploadImage-product"]') as HTMLElement
+    expect(person).toHaveTextContent('Upload image')
+    expect(within(person).getByLabelText('Upload image file')).toBeInTheDocument()
+    expect(product).toHaveTextContent('Upload image')
+    expect(within(product).getByLabelText('Upload image file')).toBeInTheDocument()
+    expect(container.querySelector('[data-node-id^="uploadVideo-"]')).toBeNull()
   })
 
   it('shows the generating screen on an image or video that is still running', () => {
