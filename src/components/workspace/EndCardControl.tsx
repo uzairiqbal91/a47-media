@@ -17,7 +17,13 @@ import { safeEndCardHandle } from '@/lib/brand/end-card-setting'
  * The switch saves on click; the handle saves with its button. Both go through the brand-kit route,
  * which validates them and writes only the field sent.
  */
-export function EndCardControl({ workspaceId }: { workspaceId: string }) {
+export function EndCardControl({
+  workspaceId,
+  canEdit = true,
+}: {
+  workspaceId: string
+  canEdit?: boolean
+}) {
   const [always, setAlways] = useState(false)
   const [handle, setHandle] = useState('')
   const [storedHandle, setStoredHandle] = useState<string | null>(null)
@@ -77,7 +83,7 @@ export function EndCardControl({ workspaceId }: { workspaceId: string }) {
 
   const typed = handle.trim().replace(/^@/, '')
   const handleChanged = typed !== (storedHandle ?? '')
-  const editable = loaded && !loadFailed && !saving
+  const editable = canEdit && loaded && !loadFailed && !saving
   const line = storedHandle ? `Follow @${storedHandle} for more` : 'Follow <brand name> for more'
 
   return (

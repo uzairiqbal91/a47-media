@@ -22,7 +22,7 @@ import {
  * own logo was. Picking a position makes it the rule for every new slide. Saves on click, the way
  * the segmented alignment controls it is modelled on do (HoneyBook's "Image alignment", Mobbin).
  */
-export function LogoPlacementControl({ workspaceId, hasLogo }: { workspaceId: string; hasLogo: boolean }) {
+export function LogoPlacementControl({ workspaceId, hasLogo, canEdit = true }: { workspaceId: string; hasLogo: boolean; canEdit?: boolean }) {
   const [placement, setPlacement] = useState<LogoPlacement | null>(null)
   const [loaded, setLoaded] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -99,7 +99,7 @@ export function LogoPlacementControl({ workspaceId, hasLogo }: { workspaceId: st
         <div className="space-y-1.5">
           <button
             type="button"
-            disabled={!loaded || saving}
+            disabled={!loaded || saving || !canEdit}
             aria-pressed={placement === null}
             onClick={() => void save(null)}
             className={segment(placement === null)}
@@ -111,7 +111,7 @@ export function LogoPlacementControl({ workspaceId, hasLogo }: { workspaceId: st
               <button
                 key={position}
                 type="button"
-                disabled={!loaded || saving}
+                disabled={!loaded || saving || !canEdit}
                 aria-pressed={placement?.position === position}
                 onClick={() => void choosePosition(position)}
                 className={segment(placement?.position === position)}
@@ -128,7 +128,7 @@ export function LogoPlacementControl({ workspaceId, hasLogo }: { workspaceId: st
               <button
                 key={size}
                 type="button"
-                disabled={!loaded || saving || placement === null}
+                disabled={!loaded || saving || placement === null || !canEdit}
                 aria-pressed={placement?.size === size}
                 onClick={() => chooseSize(size)}
                 className={segment(placement?.size === size)}

@@ -54,11 +54,13 @@ function ColorField({
   label,
   value,
   onChange,
+  disabled = false,
 }: {
   id: string
   label: string
   value: string
   onChange: (hex: string) => void
+  disabled?: boolean
 }) {
   return (
     <div className="space-y-1.5">
@@ -68,12 +70,14 @@ function ColorField({
           type="color"
           aria-label={`${label} swatch`}
           value={HEX.test(value) ? value : '#000000'}
+          disabled={disabled}
           onChange={(e) => onChange(e.target.value)}
-          className="h-9 w-12 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5"
+          className="h-9 w-12 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5 disabled:cursor-not-allowed disabled:opacity-60"
         />
         <Input
           id={id}
           value={value}
+          disabled={disabled}
           onChange={(e) => onChange(e.target.value)}
           placeholder="#ffffff"
           className="font-mono"
@@ -83,7 +87,7 @@ function ColorField({
   )
 }
 
-export function WatermarkSection({ workspaceId }: { workspaceId: string }) {
+export function WatermarkSection({ workspaceId, canEdit = true }: { workspaceId: string; canEdit?: boolean }) {
   const [form, setForm] = useState<WatermarkForm>(DEFAULTS)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -159,6 +163,7 @@ export function WatermarkSection({ workspaceId }: { workspaceId: string }) {
         <Switch
           id="wm-enabled"
           checked={form.enabled}
+          disabled={!canEdit}
           onCheckedChange={(v) => update('enabled', v)}
         />
         <div className="space-y-0.5">
@@ -180,14 +185,15 @@ export function WatermarkSection({ workspaceId }: { workspaceId: string }) {
               id="wm-text"
               value={form.text}
               maxLength={64}
+              disabled={!canEdit}
               onChange={(e) => update('text', e.target.value)}
               placeholder="Leave blank to use the masthead name"
             />
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <ColorField id="wm-bar-color" label="Bar color" value={form.barColor} onChange={(v) => update('barColor', v)} />
-            <ColorField id="wm-text-color" label="Text color" value={form.textColor} onChange={(v) => update('textColor', v)} />
+            <ColorField id="wm-bar-color" label="Bar color" value={form.barColor} onChange={(v) => update('barColor', v)} disabled={!canEdit} />
+            <ColorField id="wm-text-color" label="Text color" value={form.textColor} onChange={(v) => update('textColor', v)} disabled={!canEdit} />
           </div>
 
           <div className="space-y-1.5">
@@ -199,6 +205,7 @@ export function WatermarkSection({ workspaceId }: { workspaceId: string }) {
               max={1}
               step={0.05}
               value={form.barOpacity}
+              disabled={!canEdit}
               onChange={(e) => {
                 const n = Number(e.target.value)
                 if (!Number.isNaN(n)) update('barOpacity', Math.min(1, Math.max(0, n)))
@@ -209,6 +216,7 @@ export function WatermarkSection({ workspaceId }: { workspaceId: string }) {
         </>
       )}
 
+      {canEdit && (
       <div className="flex items-center gap-3">
         <Button onClick={save} disabled={!canSave} size="sm">
           {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Save watermark settings'}
@@ -220,6 +228,7 @@ export function WatermarkSection({ workspaceId }: { workspaceId: string }) {
           <span className="font-sans text-xs text-destructive">Colors must be #rrggbb</span>
         )}
       </div>
+      )}
     </section>
   )
 }

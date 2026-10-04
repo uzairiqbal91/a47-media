@@ -151,6 +151,11 @@ export interface WriterConstraintsCardProps {
    * back open under an operator who just closed it.
    */
   startOpen?: boolean
+  /**
+   * Staff confirm and change limits. Everyone else reads the same numbers.
+   * ENG-885: external Mission Control users must not open the editor.
+   */
+  canEdit?: boolean
 }
 
 /**
@@ -417,10 +422,11 @@ export function WriterConstraintsCard({
   state,
   applied = null,
   startOpen = false,
+  canEdit = true,
 }: WriterConstraintsCardProps) {
   const router = useRouter()
   const [draft, setDraft] = useState<Draft>(() => draftFrom(state))
-  const [editing, setEditing] = useState(startOpen)
+  const [editing, setEditing] = useState(startOpen && canEdit)
   const [isSubmitting, setIsSubmitting] = useState(false)
   /**
    * ENG-326 R11 — consent to ARMING the structure checker, separate from consent to the numbers.
@@ -815,7 +821,7 @@ export function WriterConstraintsCard({
           onEdited?.()
           setDraft((d) => ({ ...d, [key]: e.target.value }))
         }}
-        disabled={isSubmitting}
+        disabled={isSubmitting || !canEdit}
       />
       <p className="font-sans text-xs text-muted-foreground">
         {band.min}–{band.max}{optional ? ' · leave blank for none' : ''}
@@ -835,7 +841,7 @@ export function WriterConstraintsCard({
         type="checkbox"
         checked={draft[key]}
         onChange={(e) => setDraft((d) => ({ ...d, [key]: e.target.checked }))}
-        disabled={isSubmitting}
+        disabled={isSubmitting || !canEdit}
         className="h-4 w-4 rounded border-border"
       />
       {label}
@@ -966,7 +972,7 @@ export function WriterConstraintsCard({
         </p>
       ) : null}
 
-      {editing ? (
+      {editing && canEdit ? (
         <div className="space-y-3 pt-1">
           <div className="grid gap-3 sm:grid-cols-2">
             {numberField(
@@ -1287,7 +1293,7 @@ export function WriterConstraintsCard({
             </Button>
           </div>
         </div>
-      ) : (
+      ) : canEdit ? (
         <button
           type="button"
           onClick={() => {
@@ -1310,7 +1316,7 @@ export function WriterConstraintsCard({
               ? 'Change these constraints'
               : 'Review and confirm constraints'}
         </button>
-      )}
+      ) : null}
     </CardShell>
   )
 }

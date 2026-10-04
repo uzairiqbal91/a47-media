@@ -242,7 +242,7 @@ function nothingToRemove(kind: string, counts: { removed: number; kept: number }
   return kind === 'uploads' || counts.kept === 0
 }
 
-export function BrandSources({ workspaceId }: { workspaceId: string }) {
+export function BrandSources({ workspaceId, canEdit = true }: { workspaceId: string; canEdit?: boolean }) {
   const [sourceType, setSourceType] = useState<'instagram' | 'instagram_post' | 'website'>('instagram')
   const [sourceRef, setSourceRef] = useState('')
   const [triggering, setTriggering] = useState(false)
@@ -1192,7 +1192,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
 
         {/* ENG-481 round 2 — visible, not hover-only. Andre: "there's no way for you to delete
             any of these brand references" — there was, on hover, and nobody found it. */}
-        {confirmingDeleteId !== asset.id && (
+        {canEdit && confirmingDeleteId !== asset.id && (
           <div className="absolute top-1 right-1 flex gap-1 opacity-80 group-hover:opacity-100 transition-opacity">
             <button
               type="button"
@@ -1223,7 +1223,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
           </div>
         )}
 
-        {confirmingDeleteId === asset.id && (
+        {canEdit && confirmingDeleteId === asset.id && (
           <div className="absolute inset-0 bg-black/80 flex flex-col items-center justify-center gap-1.5 p-2 text-center">
             <p className="text-[10px] text-white leading-tight">
               Delete? Can&apos;t be undone — past posts keep their images.
@@ -1412,7 +1412,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
               {group.count} image{group.count === 1 ? '' : 's'} · {group.detail}
             </span>
           </span>
-          {canRemove && !confirming && (
+          {canRemove && canEdit && !confirming && (
             <button
               type="button"
               disabled={removingSourceKey !== null || armingSourceKey !== null}
@@ -1505,6 +1505,8 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
                   Instagram carousel · {carousel.slides.length} of {carousel.slideCount} slides
                 </p>
                 <div className="flex items-center gap-2">
+                  {canEdit && (
+                    <>
                   <Button
                     type="button"
                     variant={isSelectedStyle(ids) ? 'secondary' : 'outline'}
@@ -1544,6 +1546,8 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
                     {busySetIds.has(`${carousel.ingestRunId}:${carousel.postKey}`) && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
                     Edit as a set
                   </Button>
+                    </>
+                  )}
                   {carousel.postUrl && (
                     <a
                       href={carousel.postUrl}
@@ -1577,7 +1581,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
                     Assign up to one Cover, Content, and Ending reference. Missing roles use brand-safe fallback layouts.
                   </p>
                 </div>
-                {assignedStyleRoles.some((assignment) => isUsableAsset(assignment.asset_id)) && (
+                {canEdit && assignedStyleRoles.some((assignment) => isUsableAsset(assignment.asset_id)) && (
                   <Button
                     type="button"
                     variant="outline"
@@ -1606,7 +1610,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
                       >
                         Switched off for AI — turn it on to use it as a style
                       </p>
-                    ) : asset.kind === 'image' ? (
+                    ) : asset.kind === 'image' && canEdit ? (
                       <div className="space-y-1">
                         <select
                           aria-label={`Style role for ${asset.id}`}
@@ -1672,6 +1676,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
           sources, so the control that adds one is the first thing on the screen, not something
           folded away. One row: type, reference, Add, and the upload link for images a scrape
           cannot reach. */}
+      {canEdit && (
       <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-3">
         <Label className="w-28 shrink-0 font-sans text-sm font-semibold text-foreground">Add a source</Label>
         <div className="flex rounded-md border border-border overflow-hidden">
@@ -1726,6 +1731,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
           Upload references
         </Button>
       </div>
+      )}
 
       {/* Recent scrape status */}
       {runs.length > 0 && (
@@ -1755,7 +1761,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
       {/* Typefaces, then the logo, then colours — each at the full column width. These editors
           were built for it: five colour roles in a row and three font pickers do not fit in a
           third of the page, and the first cut's three-column grid collapsed them into each other. */}
-      <BrandFonts workspaceId={workspaceId} />
+      <BrandFonts workspaceId={workspaceId} canEdit={canEdit} />
       <div className="rounded-lg border border-border bg-card p-4 space-y-3">
         <div className="flex items-center gap-2">
           <ImageIcon className="h-4 w-4 text-muted-foreground" />
@@ -1783,6 +1789,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
             onChange={(event) => uploadPrimaryLogo(event.target.files?.[0] ?? null)}
           />
           <div>
+            {canEdit && (
             <Button
               type="button"
               variant="outline"
@@ -1793,15 +1800,18 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
               {uploadingLogo ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Upload className="mr-1.5 h-3.5 w-3.5" />}
               {primaryLogo ? 'Replace logo' : 'Upload logo'}
             </Button>
+            )}
+            {canEdit && (
             <p className="font-sans text-[11px] text-muted-foreground mt-1">
               Transparent PNG or WebP recommended. Original file is preserved.
             </p>
+            )}
           </div>
         </div>
-        <LogoPlacementControl workspaceId={workspaceId} hasLogo={Boolean(primaryLogo)} />
-        <EndCardControl workspaceId={workspaceId} />
+        <LogoPlacementControl workspaceId={workspaceId} hasLogo={Boolean(primaryLogo)} canEdit={canEdit} />
+        <EndCardControl workspaceId={workspaceId} canEdit={canEdit} />
       </div>
-      <BrandColors workspaceId={workspaceId} detectedPalette={identity?.palette} />
+      <BrandColors workspaceId={workspaceId} detectedPalette={identity?.palette} canEdit={canEdit} />
 
       {/* What we learned about their look — the extracted visual identity (Stage 2b) */}
       {identity &&
@@ -1895,7 +1905,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
             {groupedAssetCount} image{groupedAssetCount === 1 ? '' : 's'} from {referenceGroups.length} source{referenceGroups.length === 1 ? '' : 's'}
             {referenceSets.length > 0 ? ` · ${referenceSets.length} set${referenceSets.length === 1 ? '' : 's'}` : ''}
             {assets.some((a) => !a.usable) ? ` · ${assets.filter((a) => !a.usable).length} AI refs off` : ''}
-            {ungroupedAssets.some((a) => a.kind === 'image') && (
+            {ungroupedAssets.some((a) => a.kind === 'image') && canEdit && (
               <>
                 {' · '}
                 <button
@@ -1982,12 +1992,13 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
                     onRemoveItem={(assetId) => void editSet(set.id, { action: 'remove_item', asset_id: assetId }, () => toast.success('Slide taken out of the set — the picture stays'))}
                     onMoveItem={(assetId, toSetId) => void editSet(set.id, { action: 'move_item', asset_id: assetId, to_set_id: toSetId })}
                     onDelete={() => void deleteSet(set)}
+                    canEdit={canEdit}
                   />
                 ))}
               </div>
             </details>
           )}
-          {referenceGroups.length > 0 && renderClearLoose()}
+          {referenceGroups.length > 0 && canEdit && renderClearLoose()}
           {referenceGroups.map((group) => renderReferenceGroup(group))}
         </div>
       ) : (

@@ -47,6 +47,8 @@ export interface ReferenceSetCardProps {
   onRemoveItem: (assetId: string) => void
   onMoveItem: (assetId: string, toSetId: string) => void
   onDelete: () => void
+  /** Staff may reshape the set. ENG-885 externals see the slides only. */
+  canEdit?: boolean
 }
 
 const ORIGIN_LABEL = {
@@ -65,7 +67,7 @@ export function missingSetRoles(set: ReferenceSet, tilesById: ReadonlyMap<string
 }
 
 export function ReferenceSetCard(props: ReferenceSetCardProps) {
-  const { set, tilesById, otherSets, selected, selecting, selectingThis, busy } = props
+  const { set, tilesById, otherSets, selected, selecting, selectingThis, busy, canEdit = true } = props
   const [renaming, setRenaming] = useState(false)
   const [draft, setDraft] = useState(set.name)
   const [dragId, setDragId] = useState<string | null>(null)
@@ -136,7 +138,7 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
           flex-wrap row let the name shrink to nothing under the buttons at 390px. */}
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-          {renaming ? (
+          {canEdit && renaming ? (
             <Input
               autoFocus
               aria-label="Set name"
@@ -151,7 +153,7 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
               }}
               className="h-7 max-w-[260px] font-sans text-xs"
             />
-          ) : (
+          ) : canEdit ? (
             <button
               type="button"
               disabled={busy}
@@ -162,6 +164,8 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
               <span className="truncate">{set.name}</span>
               <Pencil className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
             </button>
+          ) : (
+            <span className="truncate font-sans text-xs font-medium text-foreground">{set.name}</span>
           )}
           <span className="whitespace-nowrap font-sans text-[11px] text-muted-foreground">
             {ORIGIN_LABEL[set.origin]} · {items.length} slide{items.length === 1 ? '' : 's'}
@@ -169,6 +173,7 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {canEdit && (
           <Button
             type="button"
             variant={selected ? 'secondary' : 'outline'}
@@ -184,12 +189,16 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
             {selectingThis && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
             {styleLabel}
           </Button>
+          )}
+          {selected && !canEdit && (
+            <span className="font-sans text-xs font-medium text-muted-foreground">Selected style</span>
+          )}
           {set.sourcePostUrl && /^https?:/.test(set.sourcePostUrl) && (
             <a href={set.sourcePostUrl} target="_blank" rel="noopener noreferrer" className="font-sans text-xs text-primary hover:underline">
               View post
             </a>
           )}
-          {!confirmingDelete ? (
+          {canEdit && (!confirmingDelete ? (
             <button
               type="button"
               disabled={busy}
@@ -204,10 +213,11 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
               <Button type="button" variant="destructive" size="sm" disabled={busy} onClick={props.onDelete} className="h-6 px-2 text-[11px]">Delete</Button>
               <Button type="button" variant="ghost" size="sm" onClick={() => setConfirmingDelete(false)} className="h-6 px-2 text-[11px]">Keep</Button>
             </span>
-          )}
+          ))}
         </div>
       </div>
 
+      {canEdit && (
       <p className="font-sans text-[11px] text-muted-foreground">
         Order is the slide order — drag a slide, or use the arrows. {contentCount} middle slide{contentCount === 1 ? '' : 's'}
         {missing.length > 0 && (
@@ -219,6 +229,7 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
           </>
         )}
       </p>
+      )}
       {restored > 0 && (
         <p className="font-sans text-[11px] text-muted-foreground" role="note">
           {restored} slide{restored === 1 ? '' : 's'} the grader had switched off {restored === 1 ? 'is' : 'are'} back on — inside a set, only you switch a slide off.
@@ -241,7 +252,7 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
               <li
                 key={item.assetId}
                 className="space-y-1"
-                draggable={!busy}
+                draggable={canEdit && !busy}
                 onDragStart={() => setDragId(item.assetId)}
                 onDragOver={(event) => { event.preventDefault(); if (overId !== item.assetId) setOverId(item.assetId) }}
                 onDragLeave={() => setOverId((current) => (current === item.assetId ? null : current))}
@@ -263,15 +274,18 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
                   <span className="absolute left-1 top-1 rounded bg-black/60 px-1 py-0.5 font-sans text-[9px] font-medium text-white">
                     {index + 1}{item.role === 'cover' ? ' · Cover' : item.role === 'closing' ? ' · Ending' : ''}
                   </span>
+                  {canEdit && (
                   <span className="absolute right-1 top-1 rounded bg-black/60 p-0.5 text-white" title="Drag to reorder" aria-hidden="true">
                     <GripVertical className="h-3 w-3" />
                   </span>
+                  )}
                   {(off || pictureOff) && (
                     <span className="absolute bottom-1 left-1 rounded bg-black/70 px-1 py-0.5 font-sans text-[9px] font-medium text-white">
                       {pictureOff ? 'AI ref off' : 'Off'}
                     </span>
                   )}
                 </div>
+                {canEdit && (
                 <div className="flex items-center justify-between gap-0.5">
                   <button type="button" disabled={busy || index === 0} onClick={() => move(item.assetId, -1)} title="Move earlier" aria-label={`Move slide ${index + 1} earlier`} className="rounded p-0.5 text-muted-foreground hover:text-foreground disabled:opacity-30">
                     <ChevronLeft className="h-3 w-3" />
@@ -293,7 +307,8 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
                     <ChevronRight className="h-3 w-3" />
                   </button>
                 </div>
-                {canHoldRole ? (
+                )}
+                {canEdit && (canHoldRole ? (
                   <select
                     aria-label={`Role for slide ${index + 1}`}
                     value={item.role ?? ''}
@@ -313,8 +328,8 @@ export function ReferenceSetCard(props: ReferenceSetCardProps) {
                   <p className="text-center font-sans text-[9px] leading-tight text-muted-foreground" data-testid={`set-role-off-${set.id}-${item.assetId}`}>
                     {pictureOff ? 'Picture off for AI' : 'Off — switch on to give it a role'}
                   </p>
-                )}
-                {otherSets.length > 0 && (
+                ))}
+                {canEdit && otherSets.length > 0 && (
                   <select
                     aria-label={`Move slide ${index + 1} to another set`}
                     value=""

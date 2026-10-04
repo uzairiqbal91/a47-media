@@ -271,3 +271,16 @@ describe('making sets', () => {
     expect(screen.getByText(/1 slide the grader had switched off is back on/)).toBeInTheDocument()
   })
 })
+
+describe('ENG-885 view-only Look', () => {
+  it('hides set edits when canEdit is false', async () => {
+    mockFetch()
+    render(<BrandSources workspaceId={WS} canEdit={false} />)
+    const card = await screen.findByTestId(`reference-set-${SET}`)
+    expect(within(card).queryByRole('button', { name: 'Use this style' })).toBeNull()
+    expect(within(card).queryByText('Delete set')).toBeNull()
+    expect(within(card).queryByLabelText('Role for slide 1')).toBeNull()
+    expect(screen.queryByText('Add a source')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Upload TTF/i })).toBeNull()
+  })
+})

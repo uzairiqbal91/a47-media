@@ -26,9 +26,11 @@ const ROLE_LABELS: Record<BrandColorRole, string> = {
 export function BrandColors({
   workspaceId,
   detectedPalette = [],
+  canEdit = true,
 }: {
   workspaceId: string
   detectedPalette?: string[]
+  canEdit?: boolean
 }) {
   const [draft, setDraft] = useState<BrandColorOverrides>({})
   const [saved, setSaved] = useState<BrandColorOverrides>({})
@@ -116,6 +118,7 @@ export function BrandColors({
             </p>
           </div>
         </div>
+        {canEdit && (
         <div className="flex gap-2">
           <Button type="button" variant="outline" size="sm" disabled={busy || Object.keys(draft).length === 0} onClick={() => void reset()}>
             <RotateCcw className="mr-1.5 h-3.5 w-3.5" />Reset to detected
@@ -125,6 +128,7 @@ export function BrandColors({
             Save colours
           </Button>
         </div>
+        )}
       </div>
 
       {detectedPalette.some(isBrandHex) && (
@@ -154,18 +158,20 @@ export function BrandColors({
                   aria-label={`${ROLE_LABELS[role]} colour picker`}
                   type="color"
                   value={valid ? value : '#000000'}
+                  disabled={!canEdit}
                   onChange={(event) => updateRole(role, event.target.value)}
-                  className="h-9 w-10 cursor-pointer rounded border border-input bg-background p-1"
+                  className="h-9 w-10 cursor-pointer rounded border border-input bg-background p-1 disabled:cursor-not-allowed disabled:opacity-60"
                 />
                 <Input
                   id={`brand-colour-${role}`}
                   value={value}
                   aria-invalid={!valid}
+                  disabled={!canEdit}
                   onChange={(event) => updateRole(role, event.target.value)}
                   className="h-9 font-mono text-xs"
                 />
               </div>
-              {manual && (
+              {canEdit && manual && (
                 <button type="button" onClick={() => useDetected(role)} className="text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">
                   Use {detectedPalette.some(isBrandHex) ? 'detected' : 'default'} {detected[role]}
                 </button>

@@ -50,6 +50,8 @@ describe('staff edit; a non-staff owner reads (R22)', () => {
     render(<VoiceScreen workspaceId="ws-1" live canEdit={false} masterLens={LENS} reviewGate="clear" />)
     expect(screen.queryByTestId('master-lens-editor')).not.toBeInTheDocument()
     expect(screen.getByTestId('voice-readonly')).toHaveTextContent('Warm and direct.')
+    expect(screen.queryByText(/stores a draft/)).toBeNull()
+    expect(screen.queryByTestId('lens-review')).toBeNull()
   })
 })
 

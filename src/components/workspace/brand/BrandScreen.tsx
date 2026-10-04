@@ -87,8 +87,8 @@ export function BrandScreen({ screen, data, canEdit, currentUserDisplayName, rev
       {screen === 'rules' && (
         <RulesScreen data={data} canEdit={canEdit} currentUserDisplayName={currentUserDisplayName} />
       )}
-      {screen === 'look' && <LookScreen data={data} />}
-      {screen === 'sound' && <SoundScreen data={data} />}
+      {screen === 'look' && <LookScreen data={data} canEdit={canEdit} />}
+      {screen === 'sound' && <SoundScreen data={data} canEdit={canEdit} />}
     </div>
   )
 }
@@ -184,6 +184,7 @@ function RulesScreen({
           currentVersionNumber={data.masterLens?.versionNumber ?? null}
           state={data.writerConstraints as never}
           applied={data.appliedConstraints}
+          canEdit={canEdit}
         />
       </div>
 
@@ -203,23 +204,23 @@ function RulesScreen({
  * The Book used to render a second "what we learned" block above Brand Sources from the same
  * `visual_identity`; one is enough, and the one inside Brand Sources sits where the sources are.
  */
-function LookScreen({ data }: { data: BrandBookData }) {
+function LookScreen({ data, canEdit }: { data: BrandBookData; canEdit: boolean }) {
   return (
     <div className="mx-auto w-full max-w-[960px] space-y-4">
-      <BrandSources workspaceId={data.workspaceId} />
-      <WatermarkSection workspaceId={data.workspaceId} />
+      <BrandSources workspaceId={data.workspaceId} canEdit={canEdit} />
+      <WatermarkSection workspaceId={data.workspaceId} canEdit={canEdit} />
     </div>
   )
 }
 
-function SoundScreen({ data }: { data: BrandBookData }) {
+function SoundScreen({ data, canEdit }: { data: BrandBookData; canEdit: boolean }) {
   return (
     <div className="mx-auto w-full max-w-[960px] space-y-8">
       {/* KTD10 — stated, not implied. Saying so here is cheaper than an operator discovering it
           from a piece that ignored these settings. */}
       <p className="font-sans text-xs text-muted-foreground">{SOUND_NOT_READ_BY_WRITER}</p>
-      <BrandVoiceSection workspaceId={data.workspaceId} />
-      <VideoConfigSection workspaceId={data.workspaceId} />
+      <BrandVoiceSection workspaceId={data.workspaceId} canEdit={canEdit} />
+      <VideoConfigSection workspaceId={data.workspaceId} canEdit={canEdit} />
     </div>
   )
 }
