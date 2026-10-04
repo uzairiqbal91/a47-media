@@ -6,7 +6,8 @@ import { listOpsAlerts } from '@/lib/mission-control/ops-alerts'
 import { loadRosterComplianceStates } from '@/lib/mission-control/roster-compliance'
 import { buildLaunchpadModel, type LaunchpadWorkspaceRow } from '@/lib/mission-control/launchpad'
 import { loadSlopTells } from '@/lib/mission-control/slop-tells'
-import { canOpenMissionControl, listStaffClientWorkspaces } from '@/lib/clients/staff-client-list'
+import { listStaffClientWorkspaces } from '@/lib/clients/staff-client-list'
+import { FOR_BUSINESS_MISSION_CONTROL_HREF } from '@/lib/dashboard/nav-items'
 
 /**
  * Empty alert list for external users with no workspaces.
@@ -66,19 +67,8 @@ export default async function MissionControlPage() {
   // ENG-885: Check access for both staff and external users
   const clientList = await listStaffClientWorkspaces(user.id)
   
-  if (!canOpenMissionControl(clientList)) {
-    redirect('/dashboard')
-  }
-
-  if (clientList.isMcPlaceholder) {
-    return (
-      <MissionControlDashboard
-        isStaff={false}
-        isExternal={false}
-        isMcPlaceholder
-        userId={user.id}
-      />
-    )
+  if (!clientList.isStaff && !clientList.isExternal) {
+    redirect(FOR_BUSINESS_MISSION_CONTROL_HREF)
   }
 
   const service = await createServiceClient()

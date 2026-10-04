@@ -7,7 +7,8 @@ import { MissionControlHeader } from '@/components/mission-control/MissionContro
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
 import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
-import { canOpenMissionControl, listStaffClientWorkspaces } from '@/lib/clients/staff-client-list'
+import { listStaffClientWorkspaces } from '@/lib/clients/staff-client-list'
+import { FOR_BUSINESS_MISSION_CONTROL_HREF } from '@/lib/dashboard/nav-items'
 import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name'
 import { workbenchTitle } from '@/lib/workspace/workbench-title'
 import { MobileTabBar } from '@/components/dashboard/MobileTabBar'
@@ -30,8 +31,8 @@ export default async function MissionControlLayout({
   }
 
   const clientList = await listStaffClientWorkspaces(user.id)
-  if (!canOpenMissionControl(clientList)) {
-    redirect('/dashboard')
+  if (!clientList.isStaff && !clientList.isExternal) {
+    redirect(FOR_BUSINESS_MISSION_CONTROL_HREF)
   }
 
   const service = await createServiceClient()
