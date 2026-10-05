@@ -168,7 +168,8 @@ vi.mock('sonner', () => ({
 
 import { deserializeGraphState } from '@/lib/power-studio/graph-state'
 import { UGC_AD_GRAPH_STATE } from '@/lib/power-studio/templates/ugc-ad'
-import { getPowerStudioCatalog, catalogByCategory } from './power-studio-catalog'
+import { GENJUTSU_RESTYLE_STYLES } from '@/lib/ai/genjutsu-restyle-styles'
+import { getPowerStudioCatalog, catalogByCategory, defaultOptionsForModel } from './power-studio-catalog'
 import { PowerStudioCanvas, portMenuFromConnectEnd } from './PowerStudioCanvas'
 import { createPowerNodeData } from './power-studio-graph'
 import { isValidPowerConnection } from './power-studio-graph'
@@ -1270,6 +1271,77 @@ describe('Power Studio canvas', () => {
     )
     expect(titles.some(t => t.includes('GPT Image'))).toBe(false)
     expect(container.querySelector('[data-node-id="videoGen-1"]')).toBeTruthy()
+  })
+
+  it('prices Restyle from the wired clip and sends the style that was picked', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ ids: ['gj-1'] }) })
+      .mockResolvedValue({ ok: true, json: async () => ({ status: 'completed', video_url: 'https://cdn/out.mp4' }) })
+    vi.stubGlobal('fetch', fetchMock)
+    const style = GENJUTSU_RESTYLE_STYLES[1]
+
+    const { container } = render(
+      <PowerStudioCanvas
+        initialNodes={[
+          {
+            id: 'clip',
+            type: 'uploadVideo',
+            position: { x: 0, y: 0 },
+            data: {
+              ...createPowerNodeData('uploadVideo', 'Clip'),
+              status: 'done',
+              previewUrl: 'https://example.test/clip.mp4',
+              durationSec: 10.2,
+            },
+          },
+          {
+            id: 'restyle',
+            type: 'videoGen',
+            position: { x: 320, y: 0 },
+            data: {
+              ...createPowerNodeData('videoGen', 'Restyle'),
+              modelId: 'genjutsu-restyle',
+              catalogId: 'video-genjutsu-restyle',
+              options: defaultOptionsForModel('genjutsu-restyle'),
+            },
+          },
+        ]}
+        initialEdges={[{ id: 'e-clip', source: 'clip', target: 'restyle', targetHandle: 'video' }]}
+      />,
+    )
+
+    fireEvent.click(container.querySelector('[data-node-id="restyle"]')!)
+    const inspector = screen.getByLabelText('Node inspector')
+    const styles = within(inspector).getByRole('listbox', { name: 'Restyle styles' })
+    expect(within(styles).getByRole('option', { name: 'Cel-Shaded CG Anime' })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(within(styles).getByRole('option', { name: style.name }))
+    expect(within(styles).getByRole('option', { name: style.name })).toHaveAttribute('aria-selected', 'true')
+    expect(within(inspector).getByLabelText('Run credit cost')).toHaveTextContent('66 credits for the first 11s at 720p')
+    expect(within(inspector).queryByRole('button', { name: 'Move' })).not.toBeInTheDocument()
+
+    fireEvent.change(within(inspector).getByLabelText('Quality'), { target: { value: '1080p' } })
+    expect(within(inspector).getByLabelText('Run credit cost')).toHaveTextContent('154 credits for the first 11s at 1080p')
+    fireEvent.change(within(inspector).getByLabelText('Quality'), { target: { value: '720p' } })
+    fireEvent.click(within(inspector).getByRole('button', { name: 'Run Model' }))
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith('/api/v1/ai-videos', expect.objectContaining({ method: 'POST' }))
+    })
+    const body = JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body) as {
+      model: string
+      client_source: string
+      draftPreview?: boolean
+      options: { presetId: string; videoUrl: string; sourceDurationSec: number; resolution: string }
+    }
+    expect(body.model).toBe('genjutsu-restyle')
+    expect(body.client_source).toBe('power-studio')
+    expect(body.draftPreview).toBeUndefined()
+    expect(body.options.presetId).toBe(style.id)
+    expect(body.options.videoUrl).toBe('https://example.test/clip.mp4')
+    expect(body.options.sourceDurationSec).toBe(10.2)
+    expect(body.options.resolution).toBe('720p')
+    vi.unstubAllGlobals()
   })
 })
 

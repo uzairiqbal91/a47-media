@@ -29,7 +29,7 @@ import {
   genjutsuCreditCost,
   genjutsuImageBounds,
   genjutsuToolOf,
-} from '@/lib/ai/genjutsu-video'
+} from '@/lib/ai/genjutsu-rules'
 import { ToggleSwitch } from './video-form/ToggleSwitch'
 import { CameraMoveControl, type CameraMode } from './video-form/CameraMoveControl'
 import { NewDirectionCameraControl } from './video-form/NewDirectionCameraControl'

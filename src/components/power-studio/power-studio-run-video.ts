@@ -9,7 +9,7 @@ import {
   type ModelId,
 } from '@/lib/ai/ai-video-models'
 import { isGenjutsuRestyleStyleId } from '@/lib/ai/genjutsu-restyle-styles'
-import { genjutsuBillableSeconds, genjutsuImageBounds, genjutsuToolOf, isGenjutsuModel } from '@/lib/ai/genjutsu-video'
+import { genjutsuBillableSeconds, genjutsuImageBounds, genjutsuToolOf, isGenjutsuModel } from '@/lib/ai/genjutsu-rules'
 import { applyCameraPhrase, cameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { seedanceExtendPrompt } from '@/lib/power-studio/video-extend'
 import type { Edge } from '@xyflow/react'
