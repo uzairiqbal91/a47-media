@@ -1261,26 +1261,53 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   }
 
   if (previewVendorsMustMock()) {
-    await Promise.all(rowIds.map(async (rowId) => {
-      const uploaded = await uploadVideoToStorage(previewMp4Buffer(), publisherId, rowId, serviceClient)
-      const { error: completeErr } = await serviceClient
-        .from('ai_video_generations')
-        .update({
-          status: 'completed',
-          video_url: uploaded.videoUrl,
-          provider_video_url: uploaded.videoUrl,
-          storage_path: uploaded.storagePath,
-          storage_provider: uploaded.storageProvider,
-          reupload_status: 'completed',
-          completed_at: new Date().toISOString(),
-          completed_via: 'sync',
-        })
-        .eq('id', rowId)
-        .eq('status', 'pending')
-      if (completeErr) {
-        console.error('[ai-videos] Preview mock completion write failed for row', rowId, ':', completeErr)
+    // The stand-in clip stays in Supabase. VIDEO_STORAGE_PROVIDER=tos would send it to
+    // BytePlus, and a branch preview must not call BytePlus.
+    const stored = await Promise.all(rowIds.map(async (rowId) => {
+      try {
+        const uploaded = await uploadVideoToStorage(
+          previewMp4Buffer(),
+          publisherId,
+          rowId,
+          serviceClient,
+          false,
+          'supabase',
+        )
+        const { error: completeErr } = await serviceClient
+          .from('ai_video_generations')
+          .update({
+            status: 'completed',
+            video_url: uploaded.videoUrl,
+            provider_video_url: uploaded.videoUrl,
+            storage_path: uploaded.storagePath,
+            storage_provider: uploaded.storageProvider,
+            reupload_status: 'completed',
+            completed_at: new Date().toISOString(),
+            completed_via: 'sync',
+          })
+          .eq('id', rowId)
+          .eq('status', 'pending')
+        if (completeErr) throw new Error(completeErr.message)
+        return true
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Preview video could not be saved.'
+        console.error('[ai-videos] Preview mock completion failed for row', rowId, ':', err)
+        const { data: claimed } = await serviceClient
+          .from('ai_video_generations')
+          .update({ status: 'failed', error_message: message.slice(0, 200) })
+          .eq('id', rowId)
+          .eq('status', 'pending')
+          .select('id')
+          .maybeSingle()
+        if (claimed) {
+          await refundVideoCredits(serviceClient, rowId, publisherId, perVideoCost, 'preview clip was not stored')
+        }
+        return false
       }
     }))
+    if (stored.some(ok => !ok)) {
+      return NextResponse.json({ error: 'Preview video could not be saved.' }, { status: 500 })
+    }
     return NextResponse.json({ ids: rowIds, status: 'completed' })
   }
 
