@@ -28,6 +28,7 @@ import { useRouter } from 'next/navigation'
 import { AlertCircle, ArrowLeft, ArrowRight, Check, Loader2, Pencil } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
+import { DeleteRoutineSection } from '@/components/editorial/DeleteRoutineSection'
 import { useViewport } from '@/hooks/useIsPhoneViewport'
 import { cn } from '@/lib/utils'
 import {
@@ -109,7 +110,14 @@ interface SaveOutcome {
   isEdit: boolean
 }
 
-export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
+export function RoutineSetupFlow({
+  workspaceId,
+  workspaceName,
+}: {
+  workspaceId: string
+  /** ENG-1059 — what the delete confirm asks the client to type. No name, no delete control. */
+  workspaceName?: string
+}) {
   const router = useRouter()
   const viewport = useViewport()
 
@@ -595,6 +603,19 @@ export function RoutineSetupFlow({ workspaceId }: { workspaceId: string }) {
             </Button>
           </div>
         </>
+      )}
+
+      {/* ENG-1059 — on every step, at the foot of the page, only once there is a routine to delete. */}
+      {context.routine && workspaceName && (
+        <DeleteRoutineSection
+          workspaceId={workspaceId}
+          workspaceName={workspaceName}
+          onDeleted={() => {
+            clearStoredDraft(workspaceId)
+            router.push(`/w/${workspaceId}/today`)
+            router.refresh()
+          }}
+        />
       )}
     </div>
   )

@@ -1,8 +1,9 @@
 /**
- * GET / PUT /api/w/[workspaceId]/routine — ENG-538 (ENG-529 U7).
+ * GET / PUT / DELETE /api/w/[workspaceId]/routine — ENG-538 (ENG-529 U7), DELETE ENG-1059.
  *
  * The daily editorial routine's settings: everything the "Set up my newsroom" interview shows, and
- * the single save it performs.
+ * the single save it performs. DELETE removes the routine and everything it owns so the client can
+ * start afresh (see the handler).
  *
  * ── Authorization ──
  * `resolveWorkspaceActor` — creator OR staff, the one workspace predicate. NOT
@@ -40,6 +41,7 @@ import {
 } from '@/lib/workspace/resolve-workspace-actor'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import { loadRoutineSetupContext, saveRoutineSetup } from '@/lib/editorial/routine-setup'
+import { deleteRoutineForWorkspace } from '@/lib/editorial/routine-store'
 import { PRIMARY_BEATS_MAX } from '@/lib/editorial/primary-beats'
 import {
   DEADLINE_SILENCE_ACTIONS,
@@ -333,6 +335,81 @@ export async function PUT(req: NextRequest, { params }: Params) {
   } catch (err) {
     console.error('[routine] save failed', err)
     return NextResponse.json({ error: 'Could not save your newsroom settings.' }, { status: 500 })
+  }
+}
+
+/**
+ * The delete's body: the workspace name exactly as the client typed it into the confirm box.
+ *
+ * The page will not enable the button until the name matches; this is the same check on the server,
+ * so a stray request (a retried fetch, a script) cannot wipe a workspace's history without it.
+ */
+const deleteBodySchema = z.object({ confirm_name: z.string().max(500) }).strict()
+
+/**
+ * ENG-1059 — delete the morning editorial so the client can start afresh (Andre, 5 Oct 2026).
+ *
+ * Deletes the routine and everything that cascades from it: settings, watch list, every past card,
+ * routine runs, routine events and weekly reviews. Pieces already made stay in the Content Library;
+ * the workspace's own publications and brand guideline are not the routine's and are kept.
+ *
+ * Creator or staff (`resolveWorkspaceActor`), never an external reviewer (`forbidIfExternal`).
+ * Not gated on go-live: deleting starts nothing.
+ *
+ * 200 → deleted
+ * 400 → malformed body, or the typed name does not match
+ * 401 / 403 → not signed in / not allowed
+ * 404 → this workspace has no morning editorial
+ * 409 → a piece is being made or posted right now
+ * 500 → the delete failed
+ */
+export async function DELETE(req: NextRequest, { params }: Params) {
+  const { workspaceId } = await params
+
+  const supabase = await createClient()
+  const {
+    data: { user },
+  } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const actor = await resolveWorkspaceActor(workspaceId, user.id)
+  if (!actor.ok) return workspaceActorErrorResponse(actor)
+  {
+    const capabilityDenial = await forbidIfExternal(actor.client, user.id)
+    if (capabilityDenial) return capabilityDenial
+  }
+
+  const parsed = deleteBodySchema.safeParse(await req.json().catch(() => null))
+  if (!parsed.success) {
+    return NextResponse.json({ error: 'Type the workspace name to confirm.' }, { status: 400 })
+  }
+  if (parsed.data.confirm_name.trim() !== actor.workspace.name.trim()) {
+    return NextResponse.json(
+      { error: 'That is not this workspace’s name, so nothing was deleted.' },
+      { status: 400 },
+    )
+  }
+
+  try {
+    const result = await deleteRoutineForWorkspace(actor.client, workspaceId)
+    if (result === 'not_found') {
+      return NextResponse.json({ error: 'This workspace has no morning editorial.' }, { status: 404 })
+    }
+    if (result === 'piece_in_flight') {
+      return NextResponse.json(
+        {
+          error:
+            'A piece from your morning card is being made or posted right now. Try again in a few minutes, once it has finished.',
+          code: result,
+        },
+        { status: 409 },
+      )
+    }
+    console.info('[routine] deleted', { workspaceId, actorUserId: actor.actorUserId, via: actor.via })
+    return NextResponse.json({ deleted: true })
+  } catch (err) {
+    console.error('[routine] delete failed', err)
+    return NextResponse.json({ error: 'Could not delete your morning editorial.' }, { status: 500 })
   }
 }
 

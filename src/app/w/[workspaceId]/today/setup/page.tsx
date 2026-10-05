@@ -20,5 +20,5 @@ import { useWorkspace } from '@/components/workspace/WorkspaceProvider'
 
 export default function RoutineSetupPage() {
   const { workspace } = useWorkspace()
-  return <RoutineSetupFlow workspaceId={workspace.id} />
+  return <RoutineSetupFlow workspaceId={workspace.id} workspaceName={workspace.name} />
 }
