@@ -1623,6 +1623,7 @@ function ellipseIoU(
 }
 
 type PhotoCircle = { cx: number; cy: number; r: number }
+type PhotoEllipse = { cx: number; cy: number; rx: number; ry: number }
 
 function solve3(matrix: number[][], target: number[]): [number, number, number] | null {
   const det = (rows: number[][]) => rows[0][0] * (rows[1][1] * rows[2][2] - rows[1][2] * rows[2][1])
