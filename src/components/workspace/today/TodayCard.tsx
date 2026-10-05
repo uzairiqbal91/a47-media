@@ -27,6 +27,7 @@ import {
   readUnverifiedSocialCount,
   statusLine,
   countHeldForNoApproval,
+  feedsFallbackNote,
 } from './today-copy'
 import { readThinReason } from '@/lib/editorial/morning-pack'
 import { resolveDeadlineSilenceAction } from '@/lib/editorial/types'
@@ -586,6 +587,13 @@ export function TodayCard({
             which feeds are switched on, and lets you add one that covers this beat.
           </p>
         </div>
+      )}
+
+      {/* ENG-1025 — a morning the watch list could not lead says so, above the picks it shaped. */}
+      {plan && picks.length > 0 && feedsFallbackNote(plan.context) && (
+        <p className="rounded-md border border-black/10 bg-muted/40 p-2.5 text-[12px] leading-relaxed text-foreground">
+          {feedsFallbackNote(plan.context)}
+        </p>
       )}
 
       {picks.length > 0 && (

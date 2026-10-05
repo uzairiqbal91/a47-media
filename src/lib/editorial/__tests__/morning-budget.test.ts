@@ -159,7 +159,8 @@ describe('the watched-account step still fits after the read cap doubled (ENG-59
   it('holds the read cap Andre set, against the storage cap it now equals', () => {
     // 10 and 10. The gap between what a client may STORE and what a morning READS is what the
     // setup screen had to apologise for in ENG-596; it now only opens for A47's 11 legacy accounts.
-    expect(WATCHED_ACCOUNTS_READ_PER_MORNING).toBe(10)
+    // ENG-1025 (5 Oct): 25 and 25, once the watch list started leading the morning.
+    expect(WATCHED_ACCOUNTS_READ_PER_MORNING).toBe(25)
     expect(WATCHED_ACCOUNTS_READ_PER_MORNING).toBeLessThanOrEqual(WATCHED_ACCOUNTS_MAX)
   })
 
@@ -167,7 +168,9 @@ describe('the watched-account step still fits after the read cap doubled (ENG-59
     // 10 accounts x 8 posts = 80 read, before the bar. Judging is a filter over an array, not a
     // vendor call, so this is a sanity ceiling rather than a budget — it exists so that raising
     // either constant makes someone look at this number.
-    expect(WATCHED_ACCOUNTS_READ_PER_MORNING * WATCHED_POSTS_PER_ACCOUNT).toBeLessThanOrEqual(100)
+    // ENG-1025: 25 x 8 = 200. The two judges after the bar (beat filter, news screen) each cap at 120
+    // STORIES — clusters of posts that cleared the bar — so 200 raw posts stay inside both.
+    expect(WATCHED_ACCOUNTS_READ_PER_MORNING * WATCHED_POSTS_PER_ACCOUNT).toBeLessThanOrEqual(200)
   })
 })
 

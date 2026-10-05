@@ -48,6 +48,8 @@ export type RoutineSetupStep = 1 | 2 | 3 | 4 | 5 | 6
  */
 export const ROUTINE_SETUP_STEP_TITLES: Record<RoutineSetupStep, string> = {
   1: 'Your beat',
+  // ENG-1025 — no longer shown (see `RoutineSetupFlow`'s STEPS); kept so old links and stored drafts
+  // that name step 2 still have a title.
   2: 'What to read',
   3: 'Accounts we watch',
   4: 'Off limits',
@@ -287,37 +289,20 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
     }`,
   })
 
-  // ── Step 2: what I read ──
+  // ── What I read — ENG-1025: the watch list leads; the publication feeds are a hidden safety net ──
+  // Step 2 ("What to read") is gone from setup. The feeds still run, so the sentence names them only
+  // as the safety net and never warns about an empty list: a workspace with no feeds is now a
+  // workspace whose morning comes from its watch list, not one with "nothing to read".
   const scans = input.scanPlatforms.map(scanLabel).filter(Boolean)
-  const scanClause =
-    scans.length > 0
-      ? `, and scan ${joinPlainList(scans)} for what your readers are talking about`
-      : ''
-  sentences.push(
-    input.feedNames.length > 0
-      ? {
-          id: 'reading',
-          step: 2,
-          tone: 'note',
-          text: `Each morning I will read ${joinPlainList(input.feedNames)}${scanClause}.`,
-        }
-      : {
-          id: 'reading',
-          step: 2,
-          tone: 'warn',
-          /**
-           * ENG-612 (folded into ENG-638) — zero publications is "nothing to read" whatever the
-           * scans say. "I will have only X and Reddit to go on" promised a morning that cannot
-           * happen: a trending scan makes LEADS, which can steer a pick and can never be one, so
-           * `assessPackThinness` answers `no_feeds` every morning and the card says "add a feed".
-           * The scan clause stays as colour, after the warning, never as a substitute.
-           */
-          text:
-            scans.length > 0
-              ? `You haven’t ticked any publications, so there is nothing for the morning to read — add at least one. ${joinPlainList(scans)} only tell me what people are talking about; they never give me a story I can make.`
-              : 'You haven’t ticked any publications, so there is nothing for the morning to read — add at least one.',
-        },
-  )
+  const scanClause = scans.length > 0 ? `, check ${joinPlainList(scans)} for what is trending,` : ''
+  sentences.push({
+    id: 'reading',
+    step: 3,
+    tone: 'note',
+    text: `Each morning I will read the accounts you watch${scanClause} and only pick a story two reputable news outlets have reported${
+      input.feedNames.length > 0 ? `; ${joinPlainList(input.feedNames)} are my safety net when your accounts are quiet` : ''
+    }.`,
+  })
 
   // ── Step 5: how much ──
   const weekendClause =

@@ -48,6 +48,7 @@ import {
   offLimitsSchema,
   timeOfDaySchema,
   WATCHED_ACCOUNT_PLATFORMS,
+  WATCHED_ACCOUNTS_MAX,
   type RoutinePatch,
 } from '@/lib/editorial/types'
 import { AUDIENCE_LABEL_MAX_CHARS, AUDIENCE_REGIONS } from '@/lib/editorial/brand-audience'
@@ -161,7 +162,7 @@ const bodySchema = z
     // ENG-644 — the brand book's own lines as step 4 leaves them. Optional: an older client that
     // never showed the list must not empty it.
     banned_beats: z.array(z.string().trim().max(BANNED_BEAT_MAX_CHARS)).max(BANNED_BEATS_MAX).optional(),
-    cleared_footage_accounts: z.array(footageAccountInputSchema).max(20),
+    cleared_footage_accounts: z.array(footageAccountInputSchema).max(WATCHED_ACCOUNTS_MAX),
     primary_beats: z.array(z.string()).max(PRIMARY_BEATS_MAX),
     /** The suggestions that should be ON. Matched against the shipped allowlist, never fetched raw. */
     suggestion_feed_urls: z.array(z.string().trim().min(1).max(2000)).max(50),

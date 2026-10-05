@@ -428,6 +428,12 @@ interface TavilySearchOptions {
    */
   startDate?: string | null
   /**
+   * ENG-1025 — the window's date CEILING as `YYYY-MM-DD`, for the Daily Editorial replay: a search
+   * run today for a past morning must not see what was published after it. Day-granular, so the
+   * caller still drops results dated after its exact cut. Omitted keeps every request unchanged.
+   */
+  endDate?: string | null
+  /**
    * ENG-276 KTD9 — how many results to ask for. Opt-in per caller; omitted keeps the shipped default
    * so every existing request is byte-for-byte unchanged.
    *
@@ -516,6 +522,7 @@ export async function tavilySearchWithStatus(
       // Opt-in per caller — omit the key entirely when off so the brand-research request is byte-for-byte unchanged.
       ...(options.includeRawContent ? { include_raw_content: true } : {}),
       ...(options.startDate ? { start_date: options.startDate } : {}),
+      ...(options.endDate ? { end_date: options.endDate } : {}),
     }),
     // A slow Tavily must not stall the whole route — abort to `null` (→ Grok fallback) on timeout.
     signal: AbortSignal.timeout(timeoutMs),

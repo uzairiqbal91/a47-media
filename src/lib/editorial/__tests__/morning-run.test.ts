@@ -70,6 +70,11 @@ function pack(over: Partial<MorningPack> = {}): MorningPack {
         tier: 'tier1',
         publishedAt: '2026-09-07T02:00:00.000Z',
         feedArticleId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+        // ENG-1025 — two separate reputable outlets, so the two-source gate has nothing to search.
+        sources: [
+          { url: 'https://www.khaleejtimes.com/one', title: 'Fuel prices for September', publisher: 'khaleejtimes', publishedAt: '2026-09-07T02:00:00.000Z' },
+          { url: 'https://www.thenationalnews.com/one', title: 'September fuel prices announced', publisher: 'The National', publishedAt: '2026-09-07T03:00:00.000Z' },
+        ],
       },
       {
         id: 'c2',
@@ -80,6 +85,10 @@ function pack(over: Partial<MorningPack> = {}): MorningPack {
         tier: 'tier1',
         publishedAt: '2026-09-07T01:00:00.000Z',
         feedArticleId: null,
+        sources: [
+          { url: 'https://gulfnews.com/two', title: 'New rules for school buses', publisher: 'gulfnews', publishedAt: '2026-09-07T01:00:00.000Z' },
+          { url: 'https://www.khaleejtimes.com/buses', title: 'School bus rules change', publisher: 'khaleejtimes', publishedAt: '2026-09-07T01:30:00.000Z' },
+        ],
       },
     ],
     leads: [],

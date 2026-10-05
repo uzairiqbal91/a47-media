@@ -50,11 +50,14 @@ function asPost(text: string): AccountPost {
 export async function listStoryDismissals(
   client: SupabaseClient,
   workspaceId: string,
+  /** ENG-1025 — replay: only the dismissals that existed at that morning. */
+  before?: Date,
 ): Promise<StoryDismissal[]> {
-  const { data, error } = await client
+  const query = client
     .from('watched_story_dismissals')
     .select('post_url, title')
     .eq('client_workspace_id', workspaceId)
+  const { data, error } = await (before ? query.lt('dismissed_at', before.toISOString()) : query)
 
   if (error) {
     // A dismissal read that fails must not blank the section: showing a story the client dismissed

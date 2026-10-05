@@ -688,7 +688,16 @@ export function feedTierForSlug(
  */
 export async function listFeedArticlesForWorkspace(
   client: SupabaseClient,
-  args: { workspaceId: string; sinceIso: string; limit?: number },
+  args: {
+    workspaceId: string
+    sinceIso: string
+    limit?: number
+    /**
+     * ENG-1025 — the replay's ceiling: only rows that were IN the table before this instant and
+     * published before it. Omitted, the query is exactly what it always was.
+     */
+    untilIso?: string
+  },
 ): Promise<WorkspaceFeedArticle[]> {
   const since = new Date(args.sinceIso)
   if (Number.isNaN(since.getTime())) {
@@ -709,7 +718,10 @@ export async function listFeedArticlesForWorkspace(
     .select('id, source, source_url, title, summary, published_at, credibility')
     .in('source', enabledSlugs)
     .or(
-      `published_at.gte."${sinceParam}",and(published_at.is.null,created_at.gte."${sinceParam}")`,
+      args.untilIso
+        ? `and(published_at.gte."${sinceParam}",published_at.lt."${untilParam(args.untilIso)}",created_at.lt."${untilParam(args.untilIso)}"),`
+          + `and(published_at.is.null,created_at.gte."${sinceParam}",created_at.lt."${untilParam(args.untilIso)}")`
+        : `published_at.gte."${sinceParam}",and(published_at.is.null,created_at.gte."${sinceParam}")`,
     )
     .order('published_at', { ascending: false, nullsFirst: false })
     .order('created_at', { ascending: false })
@@ -721,6 +733,12 @@ export async function listFeedArticlesForWorkspace(
     const article = row as unknown as Omit<WorkspaceFeedArticle, 'tier'>
     return { ...article, tier: feedTierForSlug(feeds, article.source) }
   })
+}
+
+function untilParam(iso: string): string {
+  const until = new Date(iso)
+  if (Number.isNaN(until.getTime())) throw new Error(`listFeedArticlesForWorkspace: untilIso is not a date (${iso})`)
+  return until.toISOString()
 }
 
 // ── Fetch bookkeeping (written by the ingest cron) ─────────────────────────

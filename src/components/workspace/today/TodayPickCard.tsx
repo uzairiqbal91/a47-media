@@ -24,7 +24,7 @@ import {
   type FootageView,
 } from './today-copy'
 import { TodaySources } from './TodaySources'
-import { headStartLine } from './today-copy'
+import { alsoTrendingLine, headStartLine, postedByLine, storyFromTag } from './today-copy'
 
 /**
  * ENG-533 (ENG-529 U3) — one pick on the morning card.
@@ -82,6 +82,17 @@ function readHeadStart(material: unknown): { accounts: string[]; firstBy: string
   // A recorded zero would mean the run measured no lead. It never writes one, and rendering
   // "0 hours before Gulf News" for a corrupt row is worse than saying nothing.
   return head.hours > 0 ? head : null
+}
+
+/** ENG-1025 — where the story came from, who posted it, and whether X or Reddit also carried it. */
+function readStoryOrigin(material: unknown) {
+  const parsed = itemMaterialSchema.safeParse(material ?? {})
+  if (!parsed.success) return { tag: null, postedBy: null, alsoTrending: null }
+  return {
+    tag: storyFromTag(parsed.data.story_from),
+    postedBy: parsed.data.watch_list ? postedByLine(parsed.data.watch_list) : null,
+    alsoTrending: alsoTrendingLine(parsed.data.also_trending ?? []),
+  }
 }
 
 function readFootage(material: unknown): FootageView | null {
@@ -186,6 +197,7 @@ export function TodayPickCard({
    */
   const unmakeable = readSourceCount(item.sources) === 0
   const headStart = readHeadStart(item.material)
+  const origin = readStoryOrigin(item.material)
 
   /**
    * Drop stays available until the piece is finished.
@@ -226,6 +238,7 @@ export function TodayPickCard({
       </header>
 
       <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+        {origin.tag && <span className="rounded border border-black/10 px-1.5 py-0.5">{origin.tag}</span>}
         {bucket && <span className="rounded border border-black/10 px-1.5 py-0.5">{bucket}</span>}
         <span>{formatLine(item)}</span>
         {slot && <span>· {slot}</span>}
@@ -244,10 +257,16 @@ export function TodayPickCard({
       {/* ENG-606 step 4 — the sentence the watch list exists for. Above the sources, because it is
           about how this story REACHED the card rather than about what backs it, and a client who
           reads one line reads this one. */}
+      {origin.postedBy && (
+        <p className="mt-2 text-[12px] font-medium leading-relaxed text-foreground">{origin.postedBy}</p>
+      )}
       {headStart && (
         <p className="mt-2 text-[12px] font-medium leading-relaxed text-foreground">
           {headStartLine(headStart)}
         </p>
+      )}
+      {origin.alsoTrending && (
+        <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">{origin.alsoTrending}</p>
       )}
 
       <TodaySources sources={item.sources} label={SOURCE_LABELS.making} />
