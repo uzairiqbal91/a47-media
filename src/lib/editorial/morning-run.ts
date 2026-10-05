@@ -21,6 +21,15 @@ import {
 } from './morning-prompt'
 import { morningRegionProfile } from './morning-region'
 import { validateMorningPlan, type ValidatedPlan } from './morning-validate'
+import { listWorkspaceFeeds } from '@/lib/feed/workspace-feeds'
+import { enforceTwoSources } from './two-source-gate'
+import type { TwoSourceDeps } from './two-source-search'
+import {
+  aiOutletJudge,
+  supabaseOutletVerdictStore,
+  type OutletJudge,
+  type OutletVerdictStore,
+} from './outlet-reputability'
 import { notifyRoutine } from './notify'
 import {
   claimPlanForDate,
@@ -88,6 +97,8 @@ export interface MorningRunResult {
 export interface MorningRunDeps {
   assemblePack?: typeof assembleMorningPack
   callModel?: (systemPrompt: string, userPrompt: string) => Promise<string>
+  /** ENG-1025 — the two-source gate's search and outlet judge; default live. */
+  twoSource?: Pick<TwoSourceDeps, 'search'> & { outletStore?: OutletVerdictStore; outletJudge?: OutletJudge }
 }
 
 export interface RunMorningPlanInput {
@@ -302,8 +313,22 @@ async function planTheDay(
     }
   }
 
-  const validated = validateMorningPlan(pack, asked.response, routine)
-  const context = buildPlanContext(pack, validated, asked)
+  // ENG-1025 — no pick or backup ships with fewer than two separate reputable outlets. A model that
+  // chose a feed article gets one search for its second outlet; without one, it is passed over.
+  const { plan: validated, searched: gateSearched } = await enforceTwoSources(
+    validateMorningPlan(pack, asked.response, routine),
+    pack,
+    {
+      now,
+      search: deps?.twoSource?.search,
+      outlets: {
+        feeds: await listWorkspaceFeeds(client, routine.client_workspace_id).catch(() => []),
+        store: deps?.twoSource?.outletStore ?? supabaseOutletVerdictStore(client),
+        judge: deps?.twoSource?.outletJudge ?? aiOutletJudge(),
+      },
+    },
+  )
+  const context = { ...buildPlanContext(pack, validated, asked), two_source_gate_searches: gateSearched }
 
   if (validated.thinDay || validated.picks.length === 0) {
     /**
@@ -432,7 +457,7 @@ async function planTheDay(
   }
 }
 
-type AskResult =
+export type AskResult =
   | { ok: true; response: MorningResponse; attempts: number; refusals: string[] }
   | { ok: false; reason: string; attempts: number; refusals: string[] }
 
@@ -454,7 +479,7 @@ const REFUSAL_ISSUES_KEPT = 6
  * fix what it is told imprecisely. One retry and no more — a second identical rejection is not a
  * transient fault, and a third completion costs the morning without changing the answer.
  */
-async function askTheModel(pack: MorningPack, deps?: MorningRunDeps): Promise<AskResult> {
+export async function askTheModel(pack: MorningPack, deps?: MorningRunDeps): Promise<AskResult> {
   /**
    * `callOpenRouterWithFinishReason`, not `callOpenRouter` — ENG-555 review.
    *
@@ -565,6 +590,9 @@ async function askTheModel(pack: MorningPack, deps?: MorningRunDeps): Promise<As
  */
 function buildPackContext(pack: MorningPack): PlanContext {
   return {
+    // ENG-1025 — whether the watch list led, and if not why; the card's fallback note reads these.
+    ...(pack.sourceMode ? { source_mode: pack.sourceMode } : {}),
+    ...(pack.fallbackReason ? { fallback_reason: pack.fallbackReason } : {}),
     weekday: pack.calendar.weekday,
     is_weekend: pack.calendar.isWeekend,
     holiday_note: pack.calendar.holidayNote ?? undefined,

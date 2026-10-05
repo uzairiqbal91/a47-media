@@ -421,6 +421,25 @@ export function morningSystemPrompt(profile: MorningRegionProfile): string {
   ].join('\n')
 }
 
+/**
+ * ENG-1025 — how this morning's candidates were sourced, said where the model reads them.
+ *
+ * In the USER prompt, not the system prompt: it changes every morning, and the system prompt is
+ * pinned byte-for-byte to what A47 News runs (morning-prompt.test.ts). Kept to a few lines — a
+ * longer prompt is how this morning once spent its budget thinking and returned truncated JSON.
+ */
+export function sourceModeLines(pack: Pick<MorningPack, 'sourceMode' | 'candidates'>): string[] {
+  if (pack.sourceMode === 'feeds_fallback') {
+    return ['Nothing on the watch list was reported by a major news outlet this morning, so every candidate comes from the news feeds.']
+  }
+  if (pack.sourceMode !== 'social_first') return []
+  return [
+    'SOCIAL-FIRST. Candidates marked [watch list] are what this brand\'s watched accounts are posting AND',
+    'a major news outlet reported — prefer them. The rest come from the news feeds, the safety net:',
+    'pick one for utility or breaking news, or when the watch list cannot fill the day.',
+  ]
+}
+
 /** The UAE rulebook — what every brand ran until ENG-642, and what A47 News runs today. */
 export const MORNING_SYSTEM_PROMPT = morningSystemPrompt(UAE_REGION_PROFILE)
 
@@ -530,6 +549,7 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
   }
 
   lines.push(`## Candidate stories (${pack.candidates.length})`)
+  lines.push(...sourceModeLines(pack))
   if (pack.candidates.length === 0) {
     lines.push('(none — the feeds returned nothing in the last 48 hours)')
   } else {
@@ -537,9 +557,14 @@ export function buildMorningUserPrompt(pack: MorningPack, options?: { retryError
       pack.candidates.map((candidate) => {
         const originated = candidate as OriginatedCandidate
         const agreement = agreementLine(originated.agreement)
+        const sources = candidate.sources && candidate.sources.length > 1
+          ? `    reported by: ${candidate.sources.map((source) => source.publisher).join(' and ')}`
+          : null
         return [
-          `[${candidate.id}] ${candidate.title}`,
+          `[${candidate.id}] ${originated.origin === 'watch_list' ? '[watch list] ' : ''}${candidate.title}`,
           `    publisher: ${candidate.publisher} (${candidate.tier})`,
+          ...(sources ? [sources] : []),
+          ...(candidate.alsoTrending?.length ? [`    also trending on: ${candidate.alsoTrending.join(', ')}`] : []),
           `    published: ${candidate.publishedAt ?? 'unknown'}`,
           candidate.summary
             ? `    summary: ${candidate.summary.slice(0, CANDIDATE_SUMMARY_CHARS)}`

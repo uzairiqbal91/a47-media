@@ -55,6 +55,11 @@ vi.mock('../watched-story-match', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../watched-story-match')>()),
   matchStoriesToPack: (...args: unknown[]) => matchStoriesToPack(...args),
 }))
+// ENG-1025 — the "is this news?" screen keeps everything here (its fail-open answer), so these tests
+// are about what the pack does with the stories, not about the screen.
+vi.mock('../watch-list-news-screen', () => ({
+  screenWatchListForNews: vi.fn(async (stories: unknown[]) => ({ kept: [...stories], droppedCount: 0, failedOpen: false })),
+}))
 // The web search behind the watch-list corroboration. Mocked at the module so the 2,700-line
 // research module never loads here; a test that wants a result injects `deps.search`.
 vi.mock('@/lib/ai/research-topic', () => ({
@@ -1543,18 +1548,23 @@ describe('a watch-list story the web proves (ENG-643 step 2)', () => {
     vi.mocked(readRecentPostsForAccount).mockResolvedValue({ status: 'ok', posts: [bloombergPost] } as never)
   })
 
-  it('⚠ becomes a candidate at the FRONT of the pack, with the head start, and leaves the watch list', async () => {
-    const search = vi.fn<(query: string) => Promise<{ sources: typeof article[]; status: 'ok' }>>(async () => ({ sources: [article], status: 'ok' as const }))
+  // ENG-1025 — a second, separate reputable outlet: the catalogue's Reuters beside the client's Bloomberg.
+  const reuters = { ...article, url: 'https://www.reuters.com/markets/hedge-funds-greece-2026-09-14/', source_name: 'reuters.com', published_date: '2026-09-14T13:00:00.000Z' }
+
+  it('⚠ ENG-1025 — two reputable outlets make a watch-list candidate at the FRONT, carrying both, with the head start', async () => {
+    const search = vi.fn<(query: string) => Promise<{ sources: typeof article[]; status: 'ok' }>>(async () => ({ sources: [article, reuters], status: 'ok' as const }))
     const pack = await assembleMorningPack(stubClient(), input(search))
 
     expect(pack.candidates[0]).toMatchObject({
       id: 'c1',
       publisher: 'Bloomberg (Markets)',
-      tier: 'tier1',
-      origin: 'corroborated',
+      tier: 'two_reputable_outlets',
+      origin: 'watch_list',
       feedArticleId: null,
       headStart: { firstBy: '@bloombergbusiness', hours: 3, publisher: 'Bloomberg (Markets)' },
     })
+    expect(pack.candidates[0].sources?.map((source) => source.publisher)).toEqual(['Bloomberg (Markets)', 'Reuters'])
+    expect(pack.sourceMode).toBe('social_first')
     expect(pack.unreportedSocial).toEqual([])
     expect(pack.corroboratedCount).toBe(1)
     // The search is a vendor call the run made, counted with the scans and the account reads.
@@ -1562,24 +1572,21 @@ describe('a watch-list story the web proves (ENG-643 step 2)', () => {
     const without = await assembleMorningPack(stubClient(), input(search))
     expect(pack.vendorCalls).toBe(without.vendorCalls + 1)
     expect(pack.scanSummaries.find((s) => s.platform === 'web')).toMatchObject({
-      platform_label: 'The web',
+      platform_label: 'Two-source check',
       status: 'ok',
-      note: 'searched 1 watch-list story; 1 confirmed by a publication you read',
+      note: 'searched 1 watch-list story; 1 reported by a major outlet or two reputable ones',
     })
     // The search was asked about the story, as news, inside the window.
     expect(search).toHaveBeenCalledTimes(1)
     expect(search.mock.calls[0][0]).toMatch(/^bloombergbusiness Some of the world's top hedge funds/)
   })
 
-  it('a catalogue publisher the client does not read (Reuters) still makes the candidate — Andre, 2026-09-15', async () => {
-    const reuters = { ...article, url: 'https://www.reuters.com/markets/hedge-funds-greece-2026-09-14/', source_name: 'reuters.com' }
+  it('⚠ ENG-1025 (5 Oct) — ONE major outlet (Reuters, in the catalogue) is enough on its own', async () => {
     const pack = await assembleMorningPack(stubClient(), input(vi.fn(async () => ({ sources: [reuters], status: 'ok' as const }))))
-    expect(pack.candidates[0]).toMatchObject({ publisher: 'Reuters', tier: 'tier1', origin: 'corroborated' })
+    expect(pack.candidates[0]).toMatchObject({ origin: 'watch_list', publisher: 'Reuters' })
+    expect(pack.candidates[0].sources?.map((source) => source.publisher)).toEqual(['Reuters'])
     expect(pack.unreportedSocial).toEqual([])
-    expect(pack.corroboratedCount).toBe(1)
-    expect(pack.scanSummaries.find((s) => s.platform === 'web')?.note).toBe(
-      'searched 1 watch-list story; 0 confirmed by a publication you read; 1 by a known publisher you don’t read',
-    )
+    expect(pack.sourceMode).toBe('social_first')
   })
 
   it('an outlet nobody has verified is said ON the story, which stays in the watch list', async () => {
@@ -1605,13 +1612,16 @@ describe('a watch-list story the web proves (ENG-643 step 2)', () => {
       vi.setSystemTime(new Date(NOW.getTime() + 114_000))
       return { matched: new Map(), failedOpen: false }
     })
-    const search = vi.fn(async () => ({ sources: [article], status: 'ok' as const }))
+    const search = vi.fn(async () => ({ sources: [article, reuters], status: 'ok' as const }))
     try {
       const pack = await assembleMorningPack(stubClient(), input(search))
       expect(search).toHaveBeenCalledTimes(1)
       expect(pack.corroboratedCount).toBe(1)
-      // The rule, in numbers: 285 s − one 90 s attempt − three 8 s search rounds − 10 s margin.
-      expect(CORROBORATION_SKIP_AFTER_MS).toBe(161_000)
+      // The rule, in numbers (ENG-1025): 285 s − one 90 s attempt − the two-source check (two 8 s
+      // search rounds + a 15 s outlet judge) − the post-model gate (one 8 s round + a 15 s judge) − a
+      // 10 s margin = 131 s. Still above A47 News's real 114 s pack.
+      expect(CORROBORATION_SKIP_AFTER_MS).toBe(131_000)
+      expect(CORROBORATION_SKIP_AFTER_MS).toBeGreaterThan(114_000)
     } finally {
       vi.useRealTimers()
     }
@@ -1632,7 +1642,7 @@ describe('a watch-list story the web proves (ENG-643 step 2)', () => {
       expect(search).not.toHaveBeenCalled()
       expect(pack.unreportedSocial).toHaveLength(1)
       expect(pack.scanSummaries.some((s) => s.platform === 'web')).toBe(false)
-      expect(warn).toHaveBeenCalledWith('[morning-pack] corroboration skipped — pack allowance nearly spent', expect.objectContaining({ workspaceId: 'ws-1' }))
+      expect(warn).toHaveBeenCalledWith('[morning-pack] two-source check skipped — pack allowance nearly spent', expect.objectContaining({ workspaceId: 'ws-1' }))
     } finally {
       warn.mockRestore()
       vi.useRealTimers()

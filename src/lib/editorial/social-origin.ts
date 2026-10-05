@@ -56,7 +56,8 @@ export interface OriginatedCandidate extends MorningCandidate {
    * passes gate G2 on its own terms. `social` — a watch-list story with no article — is never
    * produced any more (ENG-606); the value stays in the union so an old plan's material still reads.
    */
-  origin: 'feed' | 'social' | 'corroborated'
+  /** ENG-1025 — `watch_list`: the watch list had it and a major outlet (or two reputable ones) reported it. */
+  origin: 'feed' | 'social' | 'corroborated' | 'watch_list'
   /** Present when watched accounts were talking about this, whichever way it originated. */
   agreement?: SocialAgreement
 }

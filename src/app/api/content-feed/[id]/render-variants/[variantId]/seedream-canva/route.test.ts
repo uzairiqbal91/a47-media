@@ -39,7 +39,12 @@ vi.mock('@/lib/content/carousel-render-variants', () => ({
   updateCarouselRenderVariantMetadataIf: mocks.updateMetadataIf,
 }))
 vi.mock('@/workflows/seedream-canva-slide', () => ({ seedreamCanvaSlideWorkflow: vi.fn() }))
+vi.mock('@/lib/content/run-seedream-canva-slide', () => ({
+  startSeedreamCanvaSlide: vi.fn(async () => true),
+  continueSeedreamCanvaSlide: vi.fn(async () => true),
+}))
 
+import { continueSeedreamCanvaSlide, startSeedreamCanvaSlide } from '@/lib/content/run-seedream-canva-slide'
 import { GET, POST } from './route'
 
 const params = Promise.resolve({ id: 'output-1', variantId: '11111111-1111-4111-8111-111111111111' })
@@ -171,13 +176,11 @@ describe('Seedream Canva slide route', () => {
     expect(mocks.start).not.toHaveBeenCalled()
   })
 
-  it('marks the slide failed when the job cannot start', async () => {
-    mocks.start.mockRejectedValue(new Error('queue down'))
-    const response = await post({ action: 'scan', positions: [2] })
-    expect(response.status).toBe(500)
-    const slide = (await response.json()).slides[0]
-    expect(slide).toMatchObject({ position: 2, status: 'failed', errorKind: 'unexpected' })
-    expect(slide.error).toMatch(/Something went wrong/)
-    expect(JSON.stringify(slide)).not.toContain('queue down')
+  it('rebuilds from paid layers in this process and does not start the workflow', async () => {
+    vi.mocked(continueSeedreamCanvaSlide).mockResolvedValueOnce(false)
+    const response = await post({ action: 'prepare', positions: [1] })
+    expect(response.status).toBe(202)
+    expect(startSeedreamCanvaSlide).toHaveBeenCalled()
+    expect(mocks.start).not.toHaveBeenCalled()
   })
 })

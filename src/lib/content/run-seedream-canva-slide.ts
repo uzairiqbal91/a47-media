@@ -41,6 +41,7 @@ import {
 } from './carousel-seedream-canva-vision'
 import {
   buildSeedreamCanvaManifest,
+  buildSeedreamMissingPhotoLayer,
   buildSeedreamShadeLayer,
   findSeedreamAccentShapes,
   measureSeedreamTextLayer,
@@ -445,25 +446,55 @@ async function buildFromLayers(client: SupabaseClient, variant: CarouselRenderVa
     else keptAsImage.push('not_measurable')
   }
 
+  const pictureLayers = layers.map(({ zIndex, box }) => ({
+    zIndex,
+    bytes: layerBytes.get(zIndex)!,
+    box,
+    // An absorbed layer is never drawn again, so its lettering leaves the shade with the rest.
+    editable: text.has(zIndex) || absorbed.has(zIndex),
+  }))
+  // ENG-929 — only when the stacked layers are missing a real chunk of the photograph.
+  // Slides that already match are left on the normal text, shape, and image rules.
+  const missingPhoto = await buildSeedreamMissingPhotoLayer({
+    original,
+    background: layerBytes.get(0)!,
+    layers: pictureLayers,
+    canvas,
+    letterBoxes: [...text.values()].map(({ geometry }) => [
+      Math.round(geometry.box.x * canvas.width),
+      Math.round(geometry.box.y * canvas.height),
+      Math.round((geometry.box.x + geometry.box.width) * canvas.width),
+      Math.round((geometry.box.y + geometry.box.height) * canvas.height),
+    ]),
+  }).catch((error) => {
+    console.error('seedream missing photo recovery failed', error)
+    return null
+  })
+  const photoAbsorbed = new Set(missingPhoto?.absorbedZIndexes ?? [])
   // A missing shade only makes the Canva copy lighter than the slide; it never fails the slide.
   const shade = await buildSeedreamShadeLayer({
     original,
     background: layerBytes.get(0)!,
-    layers: layers.map(({ zIndex, box }) => ({
-      bytes: layerBytes.get(zIndex)!,
-      box,
-      // An absorbed layer is never drawn again, so its lettering leaves the shade with the rest.
-      editable: text.has(zIndex) || absorbed.has(zIndex),
-    })),
+    layers: [
+      ...pictureLayers.filter((layer) => !photoAbsorbed.has(layer.zIndex)),
+      ...(missingPhoto
+        ? [{
+          bytes: Buffer.from(missingPhoto.src.replace(/^data:image\/png;base64,/, ''), 'base64'),
+          box: missingPhoto.box,
+          editable: false,
+        }]
+        : []),
+    ],
     canvas,
   }).catch(() => null)
 
+  const hidden = new Set([...absorbed, ...photoAbsorbed])
   const manifest = buildSeedreamCanvaManifest({
     position,
     sourceVariantId: variant.id,
     canvas: { ...canvas, background: '#ffffff' },
     baseUrl: seedreamLayerAssetSrc({ decompositionId, zIndex: 0, fit: null }),
-    layers: layers.filter((layer) => !absorbed.has(layer.zIndex)).map(({ zIndex, name, box }) => ({
+    layers: layers.filter((layer) => !hidden.has(layer.zIndex)).map(({ zIndex, name, box }) => ({
       zIndex,
       name,
       box,
@@ -471,13 +502,14 @@ async function buildFromLayers(client: SupabaseClient, variant: CarouselRenderVa
     })),
     text,
     shade,
+    missingPhoto,
   })
   await writeSlide(client, variant.id, runToken, position, (current) => ({
     ...current,
     status: 'ready',
     method: 'seedream',
     manifest,
-    layerCount: layers.length - absorbed.size + 1,
+    layerCount: layers.length - hidden.size + 1 + (missingPhoto ? 1 : 0),
     textLayerCount: text.size,
     textKeptAsImage: keptAsImage.length > 0 ? keptAsImage.slice(0, 64) : undefined,
     error: undefined,
