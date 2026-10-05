@@ -1579,7 +1579,7 @@ describe('a watch-list story the web proves (ENG-643 step 2)', () => {
     })
     // The search was asked about the story, as news, inside the window.
     expect(search).toHaveBeenCalledTimes(1)
-    expect(search.mock.calls[0][0]).toMatch(/^bloombergbusiness Some of the world's top hedge funds/)
+    expect(search.mock.calls[0][0]).toMatch(/^Some of the world's top hedge funds/)
   })
 
   it('⚠ ENG-1025 (5 Oct) — ONE major outlet (Reuters, in the catalogue) is enough on its own', async () => {

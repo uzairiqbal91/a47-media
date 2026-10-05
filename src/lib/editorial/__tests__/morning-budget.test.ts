@@ -160,7 +160,8 @@ describe('the watched-account step still fits after the read cap doubled (ENG-59
     // 10 and 10. The gap between what a client may STORE and what a morning READS is what the
     // setup screen had to apologise for in ENG-596; it now only opens for A47's 11 legacy accounts.
     // ENG-1025 (5 Oct): 25 and 25, once the watch list started leading the morning.
-    expect(WATCHED_ACCOUNTS_READ_PER_MORNING).toBe(25)
+    // Andre, 6 Oct: 16 and 16 — each read is a 4 GB Apify run, all at once, under a 64 GB account limit.
+    expect(WATCHED_ACCOUNTS_READ_PER_MORNING).toBe(16)
     expect(WATCHED_ACCOUNTS_READ_PER_MORNING).toBeLessThanOrEqual(WATCHED_ACCOUNTS_MAX)
   })
 
@@ -169,10 +170,10 @@ describe('the watched-account step still fits after the read cap doubled (ENG-59
     // vendor call, so this is a sanity ceiling rather than a budget — it exists so that raising
     // either constant makes someone look at this number.
     // ENG-1025: 25 x 8 = 200. Andre, 6 Oct 2026: every post of the last 24 hours, up to 150 an
-    // account, so 25 x 150 = 3,750 raw posts at worst. The bar (more than 500 likes or 5,000 views)
+    // account, so (since the 16-account cap) 16 x 150 = 2,400 raw posts at worst. The bar (more than 500 likes or 5,000 views)
     // cleared 13–37% of a busy account's day when measured, and the two judges after it (beat filter,
     // news screen) still cap at 120 STORIES — clusters of posts that cleared the bar.
-    expect(WATCHED_ACCOUNTS_READ_PER_MORNING * WATCHED_POSTS_PER_ACCOUNT).toBeLessThanOrEqual(3_750)
+    expect(WATCHED_ACCOUNTS_READ_PER_MORNING * WATCHED_POSTS_PER_ACCOUNT).toBeLessThanOrEqual(2_400)
   })
 })
 
@@ -228,5 +229,14 @@ describe('the watched-account vendor timeouts agree with the step that runs them
     // Not a round number for its own sake: below about a minute the boot time dominates and the
     // scrape is what gets cut. If someone lowers this, the TIMED-OUT mornings come back.
     for (const reader of readers) expect(reader.timeoutSecs).toBeGreaterThanOrEqual(60)
+  })
+})
+
+describe('the watch list fits the Apify account memory limit (Andre, 6 Oct 2026)', () => {
+  it('never reads more accounts at once than 64 GB holds at 4 GB a read', () => {
+    const APIFY_ACCOUNT_MEMORY_MB = 65_536
+    const ACCOUNT_READ_MEMORY_MB = 4_096
+    expect(WATCHED_ACCOUNTS_READ_PER_MORNING * ACCOUNT_READ_MEMORY_MB).toBeLessThanOrEqual(APIFY_ACCOUNT_MEMORY_MB)
+    expect(WATCHED_ACCOUNTS_MAX).toBe(16)
   })
 })

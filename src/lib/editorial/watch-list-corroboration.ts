@@ -122,14 +122,33 @@ export interface CorroborateInput {
   search?: CorroborationSearch
 }
 
-/** The query: the account's name and the caption's first line, hashtags and pictures stripped. */
+/**
+ * The query: the caption's first line, cleaned for a NEWS search.
+ *
+ * 6 Oct 2026 (A47 News's "SALMAN KHAN IS COMING TO DUBAI TOMORROW! 🚨⁠", which Khaleej Times had
+ * reported): the query was the account's name + the raw caption. Measured on Tavily's news search:
+ *   - "gulfbuzz SALMAN KHAN IS COMING TO DUBAI TOMORROW! ⁠" → Instagram and Facebook pages only;
+ *   - "gulfbuzz Salman Khan is coming to Dubai tomorrow"     → nothing;
+ *   - "Salman Khan is coming to Dubai tomorrow"               → Gulf News, Tribune India.
+ * The handle pulls the account's own social pages, which can never back a story, so it is used only
+ * when the caption leaves nothing to search. Invisible format characters (the U+2060 word joiner
+ * Instagram captions carry) and shouting are removed too.
+ */
 export function corroborationQuery(story: UnreportedStory): string {
-  const caption = story.title
+  let caption = story.title
     .split('\n')[0]
     .replace(/#\w+/g, ' ')
     .replace(/[\p{Extended_Pictographic}️]/gu, ' ')
+    .replace(/\p{Cf}/gu, '')
+    .replace(/[!?]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
+  const letters = caption.replace(/[^\p{L}]/gu, '')
+  if (letters.length >= 8 && letters === letters.toUpperCase()) {
+    // ALL CAPS reads as one shouted token to a search engine; sentence case reads as words.
+    caption = caption.charAt(0) + caption.slice(1).toLowerCase()
+  }
+  if (caption.length >= 12) return caption.slice(0, 120).trim()
   const account = story.firstBy.replace(/^@/, '')
   return `${account} ${caption}`.slice(0, 120).trim()
 }

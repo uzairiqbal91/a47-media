@@ -1381,7 +1381,7 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
       )}
 
       {/* ⚠ ENG-596 — the STORAGE cap and the READING cap are different numbers, and the client had
-          no way to know. `WATCHED_ACCOUNTS_READ_PER_MORNING` equals the cap since ENG-1025 (25 each), so this only fires for an over-long legacy list, and the
+          no way to know. `WATCHED_ACCOUNTS_READ_PER_MORNING` equals the cap (16 each since 6 Oct 2026), so this only fires for an over-long legacy list, and the
           morning reads the first five of them, in stored order, every day. Ticking a sixth looked
           like it did something and did nothing. Raising the read cap is ENG-599's call, since it is
           the unit that decides what a morning can afford to poll — this only stops the silence. */}
