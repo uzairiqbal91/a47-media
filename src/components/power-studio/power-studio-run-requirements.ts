@@ -82,6 +82,7 @@ export function maxReferenceSlotsFor(data: PowerNodeData): number {
     if (!data.modelId || !(data.modelId in AI_VIDEO_MODELS)) return 9
     const model = AI_VIDEO_MODELS[data.modelId as ModelId]
     if ('motionControl' in model && model.motionControl === true) return 0
+    if ('genjutsu' in model) return model.genjutsu === 'restyle' ? 5 : 8
     return 9
   }
   return 0
@@ -168,6 +169,40 @@ function videoGenRequirements(data: PowerNodeData): RunRequirements {
         'Inspector: faces like video/image, sound, quality.',
       ],
       canAddReferenceSlot: false,
+    }
+  }
+
+  if ('genjutsu' in model) {
+    const restyle = model.genjutsu === 'restyle'
+    const maxSlots = restyle ? 5 : 8
+    const slots = clampSlotCount(data.referenceSlotCount, maxSlots)
+    return {
+      inputs: [
+        TEXT_OPT,
+        VIDEO,
+        ...referencePorts(slots, {
+          accept: ['image'],
+          need: 'optional',
+          ...(restyle ? {} : { firstNeed: 'required' as const }),
+        }),
+      ],
+      output: 'video',
+      summary: restyle
+        ? [
+            'Restyle: wire a clip of at least 4 seconds.',
+            'Pick a style in the inspector. The picture is the look.',
+            'Extra pictures are optional, up to 5.',
+            'A note is optional.',
+          ]
+        : [
+            `${label}: wire a clip of at least 4 seconds.`,
+            'Wire 1 to 8 pictures. The first picture is required.',
+            'A note is optional. The look comes from the pictures.',
+            ...(model.genjutsu === 'object-swap'
+              ? ['The clip’s first frame should be at least about 640×640. A smaller frame is refunded if it is rejected.']
+              : []),
+          ],
+      canAddReferenceSlot: slots < maxSlots,
     }
   }
 

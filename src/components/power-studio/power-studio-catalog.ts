@@ -10,6 +10,7 @@ import {
   type ModelId,
   type VideoGenerationMode,
 } from '@/lib/ai/ai-video-models'
+import { GENJUTSU_RESTYLE_STYLES } from '@/lib/ai/genjutsu-restyle-styles'
 import {
   POWER_NODE_KIND_LABEL,
   NODE_INPUT_KINDS,
@@ -192,6 +193,7 @@ export function defaultOptionsForModel(modelId: string | null | undefined): Reco
   }
   // Power Studio: Seedance 2.5 defaults to 480p draft (AI Videos keeps Preview as a separate CTA).
   if (modelId === 'seedance-2-5') out.resolution = '480p'
+  if (modelId === 'genjutsu-restyle') out.presetId = GENJUTSU_RESTYLE_STYLES[0].id
   return out
 }
 

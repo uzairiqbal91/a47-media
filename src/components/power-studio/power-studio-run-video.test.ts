@@ -75,6 +75,31 @@ describe('resolveVideoRunRequest', () => {
     expect(resolved.request.options.cameraMove).toBeUndefined()
     expect(videoBlockShowsCamera('seedance-2-5')).toBe(true)
     expect(videoBlockShowsCamera('kling-3-0-motion')).toBe(false)
+    expect(videoBlockShowsCamera('genjutsu-restyle')).toBe(false)
+  })
+
+  it('runs Restyle from a clip and a style, with no prompt and no draft', () => {
+    const entry = findCatalogEntry('video-genjutsu-restyle')!
+    const data = createDataFromCatalogEntry(entry)
+    const nodes = [
+      node('v', data),
+      node('vid', {
+        kind: 'uploadVideo',
+        previewUrl: 'https://cdn/clip.mp4',
+        status: 'done',
+        durationSec: 8,
+      }),
+    ]
+    const edges = [{ id: 'e1', source: 'vid', target: 'v', targetHandle: 'video' }]
+    const resolved = resolveVideoRunRequest('v', nodes, edges)
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.request.prompt).toBe('')
+    expect(resolved.request.draftPreview).toBeUndefined()
+    expect(resolved.request.options.resolution).toBe('720p')
+    expect(resolved.request.options.sourceDurationSec).toBe(8)
+    expect(resolved.request.options.presetId).toBe(data.options.presetId)
+    expect(resolved.request.options.videoUrl).toBe('https://cdn/clip.mp4')
   })
 
   it('marks Seedance 2.5 draftPreview when resolution is 480p', () => {

@@ -143,6 +143,7 @@ function videoChoiceList(option: VideoOption | undefined): string | null {
 
 function videoDuration(model: (typeof AI_VIDEO_MODELS)[ModelId], options: Record<string, VideoOption>): string {
   if (model.provider === 'google') return 'Duration: approximately 10s, set by the model'
+  if ('genjutsu' in model) return 'Duration: follows the clip (4–30s; longer clips use the first 30s)'
   if ('motionControl' in model && model.motionControl === true) return 'Duration: follows the motion video'
   const option = options.duration
   if (!option || option.min === undefined || option.max === undefined) return ''
@@ -154,6 +155,12 @@ function videoDuration(model: (typeof AI_VIDEO_MODELS)[ModelId], options: Record
 function videoInputSummary(model: (typeof AI_VIDEO_MODELS)[ModelId]): string {
   if (model.provider === 'google') {
     return 'Optional images in Generate; required video in Edit video'
+  }
+  if ('genjutsu' in model && model.genjutsu === 'restyle') {
+    return 'Required clip; pick a style; up to 5 extra pictures'
+  }
+  if ('genjutsu' in model) {
+    return 'Required clip and 1–8 pictures'
   }
   if ('motionControl' in model && model.motionControl === true) {
     return 'Required motion video and appearance image'

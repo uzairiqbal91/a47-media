@@ -14,6 +14,7 @@ import {
   type ModelId,
 } from '@/lib/ai/ai-video-models'
 import { calculateSeedance25ReservationCredits, seedance25BillableResolution } from '@/lib/ai/seedance-2-5-pricing'
+import { genjutsuBillableSeconds, genjutsuCreditCost, isGenjutsuModel } from '@/lib/ai/genjutsu-video'
 import { seedanceExtendCredits } from '@/lib/power-studio/video-extend'
 import type { PowerNodeData } from './power-studio-graph'
 import { isSeedance25DraftResolution } from './power-studio-run-video'
@@ -107,6 +108,24 @@ export function estimateVideoRunCredits(
       detail: draft
         ? `Same as AI Videos Preview 480p — about ${creditLabel(credits)} held for ${quantity === 1 ? 'a draft look' : `${quantity} draft videos`}. Convert this to 1080p keeps this take.`
         : `Same as AI Videos — about ${creditLabel(credits)} held for ${quantity === 1 ? billableResolution : `${quantity}× ${billableResolution}`} (unused credits refund after the job finishes when the provider reconciles).`,
+    }
+  }
+
+  if (isGenjutsuModel(modelId)) {
+    const resolution = typeof data.options.resolution === 'string' ? data.options.resolution : '720p'
+    const billed = typeof opts?.sourceSeconds === 'number' ? genjutsuBillableSeconds(opts.sourceSeconds) : null
+    if (billed == null) {
+      return {
+        credits: 0,
+        label: 'Add a clip',
+        detail: 'Credits follow the clip. 4 seconds minimum, first 30 seconds. 3, 6, or 14 credits per second at 480p, 720p, and 1080p.',
+      }
+    }
+    const credits = genjutsuCreditCost(resolution, billed) * quantity
+    return {
+      credits,
+      label: creditLabel(credits),
+      detail: `${creditLabel(credits)} for the first ${billed}s at ${resolution}.`,
     }
   }
 

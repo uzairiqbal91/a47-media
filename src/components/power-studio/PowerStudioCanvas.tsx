@@ -115,6 +115,9 @@ import { CameraMoveField } from './CameraMoveField'
 import { applyCameraPhrase, cameraPhrase, stripCameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
 import { SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS } from '@/lib/ai/ai-video-models'
+import { isGenjutsuModel } from '@/lib/ai/genjutsu-video'
+import { GENJUTSU_RESTYLE_STYLES } from '@/lib/ai/genjutsu-restyle-styles'
+import { GenjutsuStyleGrid } from '@/components/ai-videos/GenjutsuStyleGrid'
 import { ProviderMark } from '@/components/shared/ProviderMark'
 import { Download, Loader2, Menu, Plus } from 'lucide-react'
 import { toast } from 'sonner'
@@ -957,7 +960,9 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
     const source = flowNodes.find(node => node.id === edge.source)
     return source ? NODE_OUTPUT_KIND[(source.data as PowerNodeData).kind] === 'video' : false
   })
-  const sourceSeconds = data.options.extendTask === true ? wiredVideoDurationSec(id, flowNodes, edges) : null
+  const sourceSeconds = data.options.extendTask === true || (data.modelId != null && isGenjutsuModel(data.modelId))
+    ? wiredVideoDurationSec(id, flowNodes, edges)
+    : null
   const creditEstimate = estimateRunCredits(data, { hasWiredVideo, sourceSeconds })
   const canRunImage = data.kind === 'imageGen'
   const canRunVideo = data.kind === 'videoGen'
@@ -1292,6 +1297,7 @@ function VideoOptionFields({
   return (
     <div className="grid gap-3">
       {Object.entries(specs).map(([key, spec]) => {
+        if (key === 'duration' && isGenjutsuModel(modelId)) return null
         const value = options[key] ?? spec.default
         if (spec.type === 'boolean') {
           return (
@@ -1421,6 +1427,15 @@ function VideoOptionFields({
         }
         return null
       })}
+      {modelId === 'genjutsu-restyle' ? (
+        <div className="grid gap-1">
+          <span className="text-sm text-muted-foreground">Style</span>
+          <GenjutsuStyleGrid
+            selectedId={typeof options.presetId === 'string' ? options.presetId : GENJUTSU_RESTYLE_STYLES[0].id}
+            onSelect={id => onChange('presetId', id)}
+          />
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -3193,6 +3208,7 @@ export function PowerStudioCanvas({
                 return source ? NODE_OUTPUT_KIND[source.data.kind] === 'video' : false
               })
               const sourceSeconds = selected.data.options.extendTask === true
+                || (selected.data.modelId != null && isGenjutsuModel(selected.data.modelId))
                 ? wiredVideoDurationSec(selected.id, nodes, edges)
                 : null
               const credits = estimateRunCredits(selected.data, { hasWiredVideo, sourceSeconds })

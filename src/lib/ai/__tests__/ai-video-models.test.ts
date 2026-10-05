@@ -41,7 +41,7 @@ import {
 describe('model family presentation', () => {
   it('groups visible model variants under product families', () => {
     const groups = getVisibleModelGroups()
-    expect(groups.map(group => group.label)).toEqual(['Seedance', 'Gemini', 'HappyHorse', 'Wan', 'Kling'])
+    expect(groups.map(group => group.label)).toEqual(['Seedance', 'Gemini', 'HappyHorse', 'Wan', 'Kling', 'Genjutsu'])
     expect(groups.find(group => group.family === 'wan')?.models).toEqual([
       'wan3.0-t2v',
       'wan3.0-i2v',
@@ -119,7 +119,13 @@ describe('model family presentation', () => {
 
   it('groups picker products by provider and collapses T2V/I2V/R2V', () => {
     const groups = getVisibleProviderGroups()
-    expect(groups.map(group => group.provider)).toEqual(['byteplus', 'google', 'dashscope', 'kling'])
+    expect(groups.map(group => group.provider)).toEqual(['byteplus', 'google', 'dashscope', 'kling', 'higgsfield'])
+    expect(groups.find(group => group.provider === 'higgsfield')?.label).toBe('Genjutsu')
+    expect(groups.find(group => group.provider === 'higgsfield')?.products.map(product => product.label)).toEqual([
+      'Motion transfer',
+      'Object swap',
+      'Restyle',
+    ])
     expect(groups.find(group => group.provider === 'byteplus')?.products.map(product => product.label)).toEqual([
       'Seedance 2.5',
       'Seedance 2.0',
@@ -351,6 +357,9 @@ describe('Kling registry entries (ENG-205)', () => {
       'kling-3-0-turbo',
       'kling-3-0-omni',
       'kling-3-0-motion',
+      'genjutsu-motion-transfer',
+      'genjutsu-object-swap',
+      'genjutsu-restyle',
     ])
   })
 
@@ -458,6 +467,9 @@ describe('registry-derived bounds match the pre-refactor route behaviour (ENG-20
     ['kling-3-0-turbo',    { min: 3, max: 15, resDefault: '720p', audio: undefined }], // audio always-on native, no toggle
     ['kling-3-0-omni',     { min: 3, max: 15, resDefault: '720p', audio: false }],
     ['kling-3-0-motion',   { min: 3, max: 30, resDefault: '720p', audio: true }], // audio free on MC; route pins billing to the orientation cap
+    ['genjutsu-motion-transfer', { min: 4, max: 30, resDefault: '720p', audio: undefined }],
+    ['genjutsu-object-swap', { min: 4, max: 30, resDefault: '720p', audio: undefined }],
+    ['genjutsu-restyle', { min: 4, max: 30, resDefault: '720p', audio: undefined }],
   ]
 
   it('covers every model in the registry — a new model must be added to this table deliberately', () => {

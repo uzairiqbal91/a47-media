@@ -222,7 +222,12 @@ describe('power studio catalog', () => {
     expect(catalogByCategory('image')).toHaveLength(7)
     expect(catalogByCategory('image').some(e => e.modelId === 'gpt-image-2')).toBe(true)
     const videos = catalogByCategory('video')
-    expect(videos).toHaveLength(9)
+    expect(videos).toHaveLength(12)
+    expect(videos.map(entry => entry.title)).toEqual(expect.arrayContaining([
+      'Motion transfer',
+      'Object swap',
+      'Restyle',
+    ]))
     expect(videos[0]?.title).toBe('Seedance 2.5 Reference')
     expect(videos[1]?.title).toBe('Seedance 2.5')
     expect(videos.map(entry => entry.title)).not.toContain('Seedance 2.0')

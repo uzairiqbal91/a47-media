@@ -25,6 +25,15 @@ describe('runRequirementsFor', () => {
     ])
   })
 
+  it('requires a clip and pictures for Genjutsu motion transfer', () => {
+    const entry = findCatalogEntry('video-genjutsu-motion-transfer')!
+    const req = runRequirementsFor(createDataFromCatalogEntry(entry))
+    expect(req.inputs.find(port => port.id === 'text')?.need).toBe('optional')
+    expect(req.inputs.find(port => port.id === 'video')?.need).toBe('required')
+    expect(req.inputs.find(port => port.id === 'ref-1')?.need).toBe('required')
+    expect(req.canAddReferenceSlot).toBe(true)
+  })
+
   it('requires image + video for Kling Motion Control (fixed ports)', () => {
     const motion = getPowerStudioCatalog().find(e => e.title === 'Kling Motion Control')!
     const req = runRequirementsFor(createDataFromCatalogEntry(motion))
