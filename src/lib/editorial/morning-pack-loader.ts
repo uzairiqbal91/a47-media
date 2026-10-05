@@ -25,7 +25,6 @@ import { dismissedFilter, listStoryDismissals } from './watched-story-dismissals
 import { headStartHours, listOpenLeads, recordLeads, resolveLeads, type HeadStart } from './watched-story-leads'
 import { filterStoriesToBeat } from './watched-story-beat'
 import { matchStoriesToPack } from './watched-story-match'
-import { buildJevShadowReport, runJevShadow, type JevDeps } from './watched-story-jev'
 import { corroborateWatchList, type CorroborationSearch } from './watch-list-corroboration'
 import {
   isClearedFootageAccount,
@@ -217,8 +216,8 @@ export interface AssembleMorningPackInput {
   /** The plan's `id` and `attempt`, so each scan charges once per attempt and not once per retry. */
   planId: string
   attempt: number
-  /** Test seams. `search` replaces the Tavily call behind the watch-list corroboration; `jev` the shadow's vendor call. */
-  deps?: { search?: CorroborationSearch; jev?: JevDeps }
+  /** Test seam. `search` replaces the Tavily call behind the watch-list corroboration. */
+  deps?: { search?: CorroborationSearch }
 }
 
 /** The web check's own worst case: three rounds of Tavily's 8 s timeout (six stories, three at a time). */
@@ -438,21 +437,10 @@ export async function assembleMorningPack(
    * the card said nobody did. Both judges run together — neither waits on the other — and only a
    * story the beat judge KEPT can take a match. See `watched-story-match.ts`.
    */
-  const [beatFiltered, meaning, jev] = await Promise.all([
+  const [beatFiltered, meaning] = await Promise.all([
     filterStoriesToBeat(onBeat, beat),
     matchStoriesToPack(onBeat, originated.candidates),
-    // ENG-796 — Jev's answers to the same two questions, recorded beside the judges' and acted on by
-    // nothing. Never throws; without a key it costs one `if`. See `watched-story-jev.ts`.
-    runJevShadow({ stories: onBeat, beat, candidates: originated.candidates, deps: input.deps?.jev }),
   ])
-  const jevShadow = buildJevShadowReport({
-    stories: onBeat,
-    candidates: originated.candidates,
-    openrouterBeat: beatFiltered,
-    openrouterMatch: meaning,
-    jev,
-    now,
-  })
   const reported = reportedByMeaning(onBeat, beatFiltered.kept, meaning.matched, originated.candidates, now)
   const unreportedSocial = beatFiltered.kept.filter((story) => !reported.stories.has(story))
 
@@ -585,7 +573,6 @@ export async function assembleMorningPack(
     // Counted, not `scanSummaries.length`: the watched step files a summary even when it made no
     // vendor call at all, and one of the two is a spend record.
     vendorCalls: scans.summaries.length + watched.vendorCalls + (corroboration?.searched ?? 0),
-    jevShadow,
   }
 }
 
