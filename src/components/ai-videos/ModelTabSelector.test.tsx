@@ -31,7 +31,7 @@ describe('ModelTabSelector', () => {
     expect(screen.getByRole('option', { name: /Wan 3\.0.*text, image, or reference/i })).toBeInTheDocument()
     expect(screen.queryByRole('option', { name: /Wan 3\.0 I2V/i })).not.toBeInTheDocument()
     expect(screen.queryByRole('option', { name: /Wan 2\.7/i })).not.toBeInTheDocument()
-    expect(screen.getAllByRole('option')).toHaveLength(10)
+    expect(screen.getAllByRole('option')).toHaveLength(13)
   })
 
   it('selects the product default and closes the menu', () => {
@@ -94,9 +94,14 @@ describe('ModelTabSelector', () => {
     expect(trigger.querySelector('img')).toHaveAttribute('src', '/provider-marks/byteplus.svg')
 
     fireEvent.click(trigger)
+    const menu = screen.getByRole('listbox', { name: 'Video models' })
     const klingRow = screen.getByRole('option', { name: /Kling 3\.0 Omni/i })
     expect(klingRow.querySelector('img')).toHaveAttribute('src', '/provider-marks/kling.svg')
     expect(klingRow).not.toHaveTextContent(/^Kling 3\.0 OmniKling/)
+
+    const genjutsu = within(menu).getByRole('group', { name: 'Genjutsu' })
+    expect(genjutsu.querySelector('img')).toHaveAttribute('src', '/provider-marks/higgsfield.svg')
+    expect(within(genjutsu).getByRole('option', { name: /Motion transfer/i }).querySelector('img')).toHaveAttribute('src', '/provider-marks/higgsfield.svg')
   })
 
   it('hides the vendor on the closed row when the new panel asks', () => {
