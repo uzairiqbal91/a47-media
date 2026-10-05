@@ -5,6 +5,7 @@ vi.mock('@/lib/ai/research-topic', () => ({
 }))
 
 const {
+  aiOutletJudge,
   hardNoReason,
   judgeOutlets,
   memoryOutletVerdictStore,
@@ -502,5 +503,40 @@ describe('ENG-1025 follow-up — the social-first prompt asks for the watch-list
     expect(lines).toMatch(/same story, keep the \[watch list\] one/)
     expect(lines).toMatch(/Every \[watch list\] candidate you do not pick or back up goes in "rejected"/)
     expect(sourceModeLines({ sourceMode: 'feeds_fallback', candidates: [] } as never).join(' ')).not.toMatch(/\[watch list\]/)
+  })
+})
+
+describe('outlet judge — an unreadable answer is asked once more (berita ks, 6 Oct)', () => {
+  const good = JSON.stringify({ verdicts: [{ n: 1, verdict: 'reputable', reason: 'Malaysian daily' }] })
+
+  it('retries once when the first answer yields no verdict, and uses the second', async () => {
+    const call = vi.fn().mockResolvedValueOnce('not json at all').mockResolvedValueOnce(good)
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const out = await aiOutletJudge({ call: call as never })([{ host: 'sinarharian.com.my', sampleTitle: 'x' }])
+    expect(call).toHaveBeenCalledTimes(2)
+    expect(out?.get('sinarharian.com.my')).toMatchObject({ verdict: 'reputable' })
+  })
+
+  it('the post-model gate asks once — its reserved time has no room for a retry', async () => {
+    const call = vi.fn().mockResolvedValue('not json')
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const out = await aiOutletJudge({ call: call as never, attempts: 1 })([{ host: 'sinarharian.com.my', sampleTitle: 'x' }])
+    expect(call).toHaveBeenCalledTimes(1)
+    expect(out).toBeNull()
+  })
+
+  it('a readable first answer is not asked again', async () => {
+    const call = vi.fn().mockResolvedValue(good)
+    await aiOutletJudge({ call: call as never })([{ host: 'sinarharian.com.my', sampleTitle: 'x' }])
+    expect(call).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('outlet judge — a bare array answer is read, not lost (6 Oct)', () => {
+  it('parses `[{"n":1,...}]` the same as `{"verdicts":[...]}`', () => {
+    const bare = JSON.stringify([{ n: 1, verdict: 'reputable', reason: 'Malaysian daily' }, { n: 2, verdict: 'not_reputable', reason: 'blog' }])
+    const parsed = parseOutletVerdicts(bare, ['sinarharian.com.my', 'someblog.example'])
+    expect(parsed?.get('sinarharian.com.my')).toMatchObject({ verdict: 'reputable' })
+    expect(parsed?.get('someblog.example')).toMatchObject({ verdict: 'not_reputable' })
   })
 })

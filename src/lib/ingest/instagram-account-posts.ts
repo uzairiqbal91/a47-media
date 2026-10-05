@@ -152,7 +152,8 @@ export interface AccountPost {
   /**
    * ENG-598 (U4) — VIEWS, kept apart from every other number here.
    *
-   * Added because Andre's trending bar is "100 likes OR 5,000 views" (ENG-599), and a bar with two
+   * Added because Andre's trending bar has two halves — likes OR views (ENG-599; since 6 Oct 2026
+   * "more than 500 likes or more than 5,000 views") — and a bar with two
    * halves cannot be measured from a shape that carries one. Without this the rule would have been
    * silently reduced to its likes half, and its own tests would have agreed.
    *
@@ -304,7 +305,7 @@ export type AccountPostsOutcome = Readonly<
  * @param sink   ledger + alert target. Omit only where there is no workspace to bill.
  */
 export async function listRecentPostsForAccount(
-  input: { handle: string; limit: number; now?: Date; windowHours?: number },
+  input: Parameters<typeof readRecentPostsForAccount>[0],
   sink?: CostSink,
 ): Promise<AccountPost[]> {
   const outcome = await readRecentPostsForAccount(input, sink)
@@ -317,7 +318,18 @@ export async function listRecentPostsForAccount(
  * Never throws either — a caller that must tell a human still must not take the turn down.
  */
 export async function readRecentPostsForAccount(
-  input: { handle: string; limit: number; now?: Date; windowHours?: number },
+  input: {
+    handle: string
+    limit: number
+    now?: Date
+    windowHours?: number
+    /**
+     * Daily Editorial (Andre, 6 Oct): the morning reads EVERY post an account made in the window, so
+     * it lifts the agent tool's {@link ACCOUNT_POSTS_MAX} and spend cap for its own read only.
+     */
+    maxPosts?: number
+    maxChargeUsd?: number
+  },
   sink?: CostSink,
 ): Promise<AccountPostsOutcome> {
   const handle = bareHandle(input.handle)
@@ -330,7 +342,7 @@ export async function readRecentPostsForAccount(
     return { status: 'not_configured', posts: [], windowHours: requestedWindow }
   }
 
-  const limit = Math.max(1, Math.min(Math.round(input.limit), ACCOUNT_POSTS_MAX))
+  const limit = Math.max(1, Math.min(Math.round(input.limit), input.maxPosts ?? ACCOUNT_POSTS_MAX))
   // ENG-577 — the window is a caller's DURATION, still turned into a timestamp from our own clock.
   // The agent tool needs it because an operator asking for "the last 24 hours" must not be answered
   // out of a 48-hour pull and told it was 24. Clamped to the morning's ceiling in both directions so
@@ -358,7 +370,7 @@ export async function readRecentPostsForAccount(
       {
         timeoutSecs: ACCOUNT_POSTS_TIMEOUT_SECS,
         waitMs: ACCOUNT_POSTS_WAIT_MS,
-        maxChargeUsd: ACCOUNT_POSTS_MAX_CHARGE_USD,
+        maxChargeUsd: input.maxChargeUsd ?? ACCOUNT_POSTS_MAX_CHARGE_USD,
       },
     )
 

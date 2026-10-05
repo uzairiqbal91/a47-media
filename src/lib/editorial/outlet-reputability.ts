@@ -197,6 +197,12 @@ export function memoryOutletVerdictStore(seed: readonly OutletVerdictRow[] = [])
 }
 
 export const OUTLET_JUDGE_TIMEOUT_MS = 15_000
+/** An answer that yields no verdict is asked once more (see `aiOutletJudge`)… */
+export const OUTLET_JUDGE_ATTEMPTS = 2
+/** …with a shorter timeout, so the retry costs the morning's reserved time 8 s, not another 15. */
+export const OUTLET_JUDGE_RETRY_TIMEOUT_MS = 8_000
+/** The pre-model judge's worst case including its one retry — what the morning reserves for it. */
+export const OUTLET_JUDGE_WORST_MS = OUTLET_JUDGE_TIMEOUT_MS + OUTLET_JUDGE_RETRY_TIMEOUT_MS
 /** Every host a morning can produce (8 stories × 8 results, plus the gate's) fits one call. */
 export const OUTLET_JUDGE_MAX_HOSTS = 80
 
@@ -237,7 +243,10 @@ export function parseOutletVerdicts(
   } catch {
     return null
   }
-  const list = (parsed as { verdicts?: unknown })?.verdicts
+  // The asked-for shape is `{"verdicts": [...]}`, but the model sometimes answers with the bare array
+  // (caught 6 Oct replaying A47 News; the likely cause of berita ks's lost answer the night before).
+  // Both carry the same verdicts, so both are read.
+  const list = Array.isArray(parsed) ? parsed : (parsed as { verdicts?: unknown })?.verdicts
   if (!Array.isArray(list)) return null
   const out = new Map<string, { verdict: OutletVerdict; reason: string }>()
   for (const entry of list) {
@@ -251,29 +260,49 @@ export function parseOutletVerdicts(
   return out
 }
 
-export function aiOutletJudge(deps?: { call?: typeof callOpenRouter }): OutletJudge {
+export function aiOutletJudge(deps?: {
+  call?: typeof callOpenRouter
+  /**
+   * 1 for the post-model gate, whose reserved time has no room for a retry; the pre-model
+   * two-source check (where berita ks's 6 Oct answer was lost) takes the default and retries once.
+   */
+  attempts?: number
+}): OutletJudge {
   const call = deps?.call ?? callOpenRouter
+  const attempts = Math.max(1, deps?.attempts ?? OUTLET_JUDGE_ATTEMPTS)
   return async (items) => {
     if (items.length === 0) return new Map()
     const hosts = items.map((item) => item.host)
     const numbered = items
       .map((item, index) => `${index + 1}. host: ${item.host} — sample headline: ${item.sampleTitle.slice(0, 160)}`)
       .join('\n')
-    try {
-      const raw = await call(JUDGE_SYSTEM_PROMPT, wrapUserContent('outlets', numbered), {
-        model: SMALL_JOB_MODEL,
-        temperature: 0,
-        maxTokens: 3_000,
-        timeout: OUTLET_JUDGE_TIMEOUT_MS,
-        maxRetries: 1,
-        responseFormat: { type: 'json_object' },
-        tag: 'editorial.outlet-judge',
-      })
-      return parseOutletVerdicts(raw, hosts)
-    } catch (error) {
-      console.warn('[outlet-reputability] judge failed', { error: error instanceof Error ? error.message : String(error) })
-      return null
+    // ENG-1025 follow-up (berita ks, 6 Oct): the judge answered (HTTP 200, 375 tokens) but its answer
+    // yielded no verdict, so every outlet fell to `judge_failed` and all 16 watch-list stories failed
+    // the outlet check — silently. An unreadable answer is now logged and asked once more.
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      try {
+        const raw = await call(JUDGE_SYSTEM_PROMPT, wrapUserContent('outlets', numbered), {
+          model: SMALL_JOB_MODEL,
+          temperature: 0,
+          maxTokens: 3_000,
+          timeout: attempt === 1 ? OUTLET_JUDGE_TIMEOUT_MS : OUTLET_JUDGE_RETRY_TIMEOUT_MS,
+          maxRetries: 1,
+          responseFormat: { type: 'json_object' },
+          tag: 'editorial.outlet-judge',
+        })
+        const parsed = parseOutletVerdicts(raw, hosts)
+        if (parsed && parsed.size > 0) return parsed
+        console.warn('[outlet-reputability] judge answer yielded no verdict', {
+          attempt,
+          hosts: hosts.length,
+          head: raw.slice(0, 300),
+        })
+      } catch (error) {
+        console.warn('[outlet-reputability] judge failed', { attempt, error: error instanceof Error ? error.message : String(error) })
+        return null
+      }
     }
+    return null
   }
 }
 

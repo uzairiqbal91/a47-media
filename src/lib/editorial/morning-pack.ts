@@ -73,16 +73,19 @@ export const MAX_FOOTAGE_ACCOUNTS = 5
 export const FOOTAGE_REELS_PER_ACCOUNT = 8
 
 /**
- * ENG-558 — accounts READ for ideas each morning, and how many of each account's posts.
- *
- * Separate from {@link MAX_FOOTAGE_ACCOUNTS} because they bound different lists and different
- * money: that one caps the accounts whose CLIPS we may cut, this one caps the accounts we merely
- * read. A client may watch a dozen competitors and license none of them.
- *
- * Five and eight are the same shape as the footage caps for the same reason §8 gives: a longer list
- * is a slower morning, not a better one.
+ * Accounts are read for EVERY post in {@link WATCHED_POSTS_WINDOW_HOURS} (Andre, 6 Oct 2026). This is
+ * only the ceiling per account, a cost guard: the busiest account measured, @gulfnews, posted 111 in
+ * 24 hours. It was 8 newest posts, which covered 2.3 hours of @gulfnews and 8.5 of @khaleejtimes.
  */
-export const WATCHED_POSTS_PER_ACCOUNT = 8
+export const WATCHED_POSTS_PER_ACCOUNT = 150
+/** The watch-list read's window: the last 24 hours (Andre, 6 Oct 2026). Feed articles keep 48. */
+export const WATCHED_POSTS_WINDOW_HOURS = 24
+/**
+ * Spend ceiling for one account's morning read. Measured 6 Oct: ≈ $0.0022 a post, so @gulfnews's 111
+ * posts cost $0.24. 150 posts is ≈ $0.33; the ceiling sits just above it.
+ */
+export const WATCHED_READ_MAX_CHARGE_USD = 0.4
+
 
 /**
  * The whole watched-account step gives up after this. A lead is never worth the morning.

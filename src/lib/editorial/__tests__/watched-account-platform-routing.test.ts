@@ -76,6 +76,13 @@ describe('reading watched accounts', () => {
     expect(readRecentPostsForAccount).not.toHaveBeenCalled()
   })
 
+  it('never gives TikTok a spend cap below the $0.50 its actor accepts (review of the 24-hour read)', async () => {
+    await readPostsForWatchedAccount(account({ platform: 'tiktok' }), sink as never)
+    const input = readRecentTikTokPostsForAccount.mock.calls[0][0] as { maxChargeUsd?: number; windowHours?: number }
+    expect(input.maxChargeUsd === undefined || input.maxChargeUsd >= 0.5).toBe(true)
+    expect(input.windowHours).toBe(24)
+  })
+
   it('sends an Instagram handle to Instagram and never to TikTok', async () => {
     readRecentPostsForAccount.mockResolvedValue({ status: 'ok', posts: [post('https://instagram.com/p/a')] })
     await readPostsForWatchedAccount(account({ platform: 'instagram' }), sink as never)

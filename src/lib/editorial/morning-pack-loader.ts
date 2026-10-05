@@ -38,6 +38,7 @@ import type { SourceSearch } from './two-source-search'
 import {
   aiOutletJudge,
   OUTLET_JUDGE_TIMEOUT_MS,
+  OUTLET_JUDGE_WORST_MS,
   supabaseOutletVerdictStore,
   type OutletJudge,
   type OutletVerdictStore,
@@ -63,6 +64,8 @@ import {
   MAX_FOOTAGE_ACCOUNTS,
   WATCHED_ACCOUNTS_READ_PER_MORNING,
   WATCHED_POSTS_PER_ACCOUNT,
+  WATCHED_POSTS_WINDOW_HOURS,
+  WATCHED_READ_MAX_CHARGE_USD,
   TRENDING_MIN_LIKES,
   TRENDING_MIN_VIEWS,
   WATCHED_TOTAL_BUDGET_MS,
@@ -147,10 +150,18 @@ export async function readPostsForWatchedAccount(
   account: ClearedFootageAccount,
   sink: CostSink,
 ): Promise<WatchedReadOutcome> {
-  const input = { handle: account.handle, limit: WATCHED_POSTS_PER_ACCOUNT }
+  // Every post in the last 24 hours, up to the per-account ceiling (Andre, 6 Oct 2026).
+  const input = {
+    handle: account.handle,
+    limit: WATCHED_POSTS_PER_ACCOUNT,
+    maxPosts: WATCHED_POSTS_PER_ACCOUNT,
+    windowHours: WATCHED_POSTS_WINDOW_HOURS,
+  }
+  // The spend cap is Instagram's only. The TikTok actor REFUSES a cap under $0.50
+  // (`max-total-charge-usd-below-minimum`), so it keeps its own, which already sits at that floor.
   return (account.platform ?? 'instagram') === 'tiktok'
     ? readRecentTikTokPostsForAccount(input, sink)
-    : readRecentPostsForAccount(input, sink)
+    : readRecentPostsForAccount({ ...input, maxChargeUsd: WATCHED_READ_MAX_CHARGE_USD }, sink)
 }
 
 /**
@@ -165,8 +176,9 @@ export async function readPostsForWatchedAccount(
  * layer applies when it turns `-1` into null.
  */
 export function clearsTrendingBar(post: AccountPost): boolean {
-  if (post.likes !== null && post.likes >= TRENDING_MIN_LIKES) return true
-  if (post.views !== null && post.views >= TRENDING_MIN_VIEWS) return true
+  // MORE THAN, not at least (Andre, 6 Oct 2026: "more than 500 likes or more than 5,000 views").
+  if (post.likes !== null && post.likes > TRENDING_MIN_LIKES) return true
+  if (post.views !== null && post.views > TRENDING_MIN_VIEWS) return true
   return false
 }
 
@@ -276,7 +288,7 @@ export interface MorningIo {
  * 8 s timeout, then the one outlet-judge call.
  */
 export const CORROBORATION_WORST_MS =
-  Math.ceil(SOCIAL_FIRST_STORY_CAP / SOCIAL_FIRST_SEARCH_POOL) * 8_000 + OUTLET_JUDGE_TIMEOUT_MS
+  Math.ceil(SOCIAL_FIRST_STORY_CAP / SOCIAL_FIRST_SEARCH_POOL) * 8_000 + OUTLET_JUDGE_WORST_MS
 
 /**
  * ENG-1025 — the post-model two-source gate's worst case: its searches run in one round (at most

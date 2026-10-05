@@ -324,7 +324,8 @@ async function planTheDay(
       outlets: {
         feeds: await listWorkspaceFeeds(client, routine.client_workspace_id).catch(() => []),
         store: deps?.twoSource?.outletStore ?? supabaseOutletVerdictStore(client),
-        judge: deps?.twoSource?.outletJudge ?? aiOutletJudge(),
+        // One attempt: the gate's reserved time (`TWO_SOURCE_GATE_WORST_MS`) has no room for a retry.
+        judge: deps?.twoSource?.outletJudge ?? aiOutletJudge({ attempts: 1 }),
       },
     },
   )

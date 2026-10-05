@@ -563,7 +563,7 @@ describe('watched accounts can be proposed, and can never be cited', () => {
     engagement: 240,
     // ENG-577 split the halves out of `engagement`; the morning card still reads only the sum, so
     // these carry the split that produces it rather than a pair nobody added up.
-    likes: 200,
+    likes: 650,
     comments: 40,
     // ENG-598 — `views` joined the shape so ENG-599's "100 likes OR 5,000 views" bar has both
     // halves. Null is honest for a Sidecar: a still image reports no view count.
@@ -659,7 +659,8 @@ describe('watched accounts can be proposed, and can never be cited', () => {
     })
 
     expect(readRecentPostsForAccount).toHaveBeenCalledWith(
-      expect.objectContaining({ handle: '@legacy' }),
+      // Andre, 6 Oct 2026: EVERY post of the last 24 hours, up to the per-account ceiling.
+      expect.objectContaining({ handle: '@legacy', windowHours: 24, limit: 150, maxPosts: 150, maxChargeUsd: 0.4 }),
       // Every run is billed to the routine's owner: there is no acting human in a cron.
       expect.objectContaining({ workspaceId: 'ws-1' }),
     )
@@ -1618,9 +1619,9 @@ describe('a watch-list story the web proves (ENG-643 step 2)', () => {
       expect(search).toHaveBeenCalledTimes(1)
       expect(pack.corroboratedCount).toBe(1)
       // The rule, in numbers (ENG-1025): 285 s − one 90 s attempt − the two-source check (two 8 s
-      // search rounds + a 15 s outlet judge) − the post-model gate (one 8 s round + a 15 s judge) − a
-      // 10 s margin = 131 s. Still above A47 News's real 114 s pack.
-      expect(CORROBORATION_SKIP_AFTER_MS).toBe(131_000)
+      // search rounds + a 15 s outlet judge + its one 8 s retry, 6 Oct) − the post-model gate (one 8 s
+      // round + a 15 s judge) − a 10 s margin = 123 s. Still above A47 News's real 114 s pack.
+      expect(CORROBORATION_SKIP_AFTER_MS).toBe(123_000)
       expect(CORROBORATION_SKIP_AFTER_MS).toBeGreaterThan(114_000)
     } finally {
       vi.useRealTimers()

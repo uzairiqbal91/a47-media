@@ -168,9 +168,11 @@ describe('the watched-account step still fits after the read cap doubled (ENG-59
     // 10 accounts x 8 posts = 80 read, before the bar. Judging is a filter over an array, not a
     // vendor call, so this is a sanity ceiling rather than a budget — it exists so that raising
     // either constant makes someone look at this number.
-    // ENG-1025: 25 x 8 = 200. The two judges after the bar (beat filter, news screen) each cap at 120
-    // STORIES — clusters of posts that cleared the bar — so 200 raw posts stay inside both.
-    expect(WATCHED_ACCOUNTS_READ_PER_MORNING * WATCHED_POSTS_PER_ACCOUNT).toBeLessThanOrEqual(200)
+    // ENG-1025: 25 x 8 = 200. Andre, 6 Oct 2026: every post of the last 24 hours, up to 150 an
+    // account, so 25 x 150 = 3,750 raw posts at worst. The bar (more than 500 likes or 5,000 views)
+    // cleared 13–37% of a busy account's day when measured, and the two judges after it (beat filter,
+    // news screen) still cap at 120 STORIES — clusters of posts that cleared the bar.
+    expect(WATCHED_ACCOUNTS_READ_PER_MORNING * WATCHED_POSTS_PER_ACCOUNT).toBeLessThanOrEqual(3_750)
   })
 })
 

@@ -236,6 +236,12 @@ describe('listRecentPostsForAccount', () => {
     })
   })
 
+  it('lets the morning lift the ceiling and the cap for its own read only (Andre, 6 Oct 2026)', async () => {
+    await listRecentPostsForAccount({ handle: '@a', limit: 150, maxPosts: 150, maxChargeUsd: 0.4, windowHours: 24 })
+    expect(vi.mocked(runActorBounded).mock.calls[0][1]).toMatchObject({ resultsLimit: 150 })
+    expect((vi.mocked(runActorBounded).mock.calls[0][2] as { maxChargeUsd?: number }).maxChargeUsd).toBe(0.4)
+  })
+
   it('carries a cost cap — this runs unattended', async () => {
     await listRecentPostsForAccount({ handle: '@a', limit: 3 })
     const options = vi.mocked(runActorBounded).mock.calls[0][2] as { maxChargeUsd?: number }
