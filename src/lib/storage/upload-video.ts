@@ -24,8 +24,8 @@ export async function uploadVideoToStorage(
   rowId: string,
   serviceClient: SupabaseClient,
   upsert = false,
-  provider: StorageProvider = getStorageProvider(),
 ): Promise<UploadResult> {
+  const provider = getStorageProvider()
   const storagePath = `${publisherId}/${rowId}.mp4`
 
   if (provider === 'tos') {
