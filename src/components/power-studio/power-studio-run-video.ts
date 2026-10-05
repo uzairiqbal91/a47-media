@@ -8,6 +8,8 @@ import {
   isSeedance2,
   type ModelId,
 } from '@/lib/ai/ai-video-models'
+import { isGenjutsuRestyleStyleId } from '@/lib/ai/genjutsu-restyle-styles'
+import { genjutsuBillableSeconds, genjutsuImageBounds, genjutsuToolOf, isGenjutsuModel } from '@/lib/ai/genjutsu-rules'
 import { applyCameraPhrase, cameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { seedanceExtendPrompt } from '@/lib/power-studio/video-extend'
 import type { Edge } from '@xyflow/react'
@@ -59,10 +61,15 @@ export type ResolveVideoRunError =
   | { code: 'video_duration_out_of_range' }
   | { code: 'extend_length' }
   | { code: 'no_camera_move' }
+  | { code: 'missing_genjutsu_video' }
+  | { code: 'genjutsu_clip_too_short' }
+  | { code: 'genjutsu_images' }
+  | { code: 'missing_style' }
 
 /** Camera chips stay off models that already take their motion from a reference video. */
 export function videoBlockShowsCamera(modelId: string | null | undefined): boolean {
   if (!modelId || !(modelId in AI_VIDEO_MODELS)) return false
+  if (isGenjutsuModel(modelId)) return false
   const model = AI_VIDEO_MODELS[modelId as ModelId]
   return !('motionControl' in model && model.motionControl)
 }
@@ -175,7 +182,7 @@ export async function ensureAiVideoReferenceImageUrl(
     }
     const asset = await assetResponse.blob()
     if (!asset.type.startsWith('image/')) {
-      return { ok: false, message: 'Reference must be an image to use with Seedance' }
+      return { ok: false, message: 'Reference must be an image' }
     }
     const form = new FormData()
     const ext = asset.type.includes('png') ? 'png' : asset.type.includes('webp') ? 'webp' : 'jpg'
@@ -211,6 +218,26 @@ export async function bridgeSeedanceImageReferences(
   imageSources: Array<{ url: string; generationId: string | null }>,
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ ok: true; request: ResolvedVideoRun } | { ok: false; message: string }> {
+  if (isGenjutsuModel(request.model)) {
+    const imageUrls = request.options.imageUrls
+    if (!Array.isArray(imageUrls) || imageUrls.length === 0) return { ok: true, request }
+    const byUrl = new Map(imageSources.map(source => [source.url, source.generationId]))
+    const nextUrls: string[] = []
+    for (const url of imageUrls) {
+      if (typeof url !== 'string') continue
+      const bridged = await ensureAiVideoReferenceImageUrl({
+        url,
+        generationId: byUrl.get(url) ?? null,
+        fetchImpl,
+      })
+      if (!bridged.ok) return bridged
+      nextUrls.push(bridged.url)
+    }
+    return {
+      ok: true,
+      request: { ...request, options: { ...request.options, imageUrls: nextUrls } },
+    }
+  }
   if (!isSeedance2(request.model)) return { ok: true, request }
   const refs = request.options.references
   if (!Array.isArray(refs) || refs.length === 0) return { ok: true, request }
@@ -337,7 +364,7 @@ export function resolveVideoRunRequest(
   }
 
   // Motion / I2V / R2V can run without text; multimodal T2V needs a prompt.
-  const needsPrompt = !model.requiresImage && !model.requiresReferences && !('motionControl' in model && model.motionControl)
+  const needsPrompt = !model.requiresImage && !model.requiresReferences && !('motionControl' in model && model.motionControl) && !isGenjutsuModel(modelId)
   if (needsPrompt && !prompt) return { ok: false, error: { code: 'no_prompt' } }
 
   const cameraLine = cameraLineForOptions(node.data.options)
@@ -354,6 +381,21 @@ export function resolveVideoRunRequest(
     videoUrls.length === 0
   ) {
     return { ok: false, error: { code: 'missing_seedance_reference' } }
+  }
+
+  const genjutsuTool = genjutsuToolOf(modelId)
+  if (genjutsuTool) {
+    if (videoSources.length === 0) return { ok: false, error: { code: 'missing_genjutsu_video' } }
+    const billed = genjutsuBillableSeconds(videoSources[0]?.durationSec ?? Number.NaN)
+    if (billed == null) return { ok: false, error: { code: 'genjutsu_clip_too_short' } }
+    const bounds = genjutsuImageBounds(genjutsuTool)
+    if (imageUrls.length < bounds.min || imageUrls.length > bounds.max) {
+      return { ok: false, error: { code: 'genjutsu_images' } }
+    }
+    if (genjutsuTool === 'restyle') {
+      const presetId = typeof node.data.options.presetId === 'string' ? node.data.options.presetId : ''
+      if (!isGenjutsuRestyleStyleId(presetId)) return { ok: false, error: { code: 'missing_style' } }
+    }
   }
 
   if (model.requiresImage && imageUrls.length === 0) {
@@ -467,6 +509,12 @@ export function resolveVideoRunRequest(
       })),
       ...videoRefs,
     ]
+  } else if (genjutsuTool && videoSources[0]) {
+    const bounds = genjutsuImageBounds(genjutsuTool)
+    options.videoUrl = videoSources[0].url
+    options.imageUrls = imageUrls.slice(0, bounds.max)
+    options.sourceDurationSec = videoSources[0].durationSec
+    if (genjutsuTool === 'restyle') options.presetId = node.data.options.presetId
   } else if (model.requiresImage && imageUrls[0]) {
     options.imgUrl = imageUrls[0]
   } else if (model.requiresReferences) {
@@ -514,6 +562,14 @@ export function videoRunErrorMessage(error: ResolveVideoRunError): string {
       return 'Seedance can extend a clip between 4 and 30 seconds, and it needs a length on the file.'
     case 'no_camera_move':
       return 'Pick a camera shot, or switch Camera back to Static.'
+    case 'missing_genjutsu_video':
+      return 'Wire a clip into the video port'
+    case 'genjutsu_clip_too_short':
+      return 'The clip must be at least 4 seconds, and the board needs its length'
+    case 'genjutsu_images':
+      return 'Motion transfer and object swap need 1 to 8 pictures. Restyle takes up to 5.'
+    case 'missing_style':
+      return 'Pick a restyle style'
     default:
       return 'Cannot run video'
   }

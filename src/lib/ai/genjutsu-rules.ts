@@ -1,0 +1,118 @@
+import { isGenjutsuRestyleStyleId } from '@/lib/ai/genjutsu-restyle-styles'
+
+/**
+ * Browser-safe Genjutsu rules: which tool, how many pictures, and the credit price.
+ *
+ * The clip reader and the Higgsfield send live in `genjutsu-video.ts`. That file downloads
+ * the upload and reuses the Kling duration helper, which loads the server image tool `sharp`.
+ * AI Videos and Power Studio import this file only. Importing the server file from a browser
+ * page pulls `sharp` into the preview build, and the build stops because it cannot find `fs`.
+ */
+export const GENJUTSU_BILLING_POLICY = 'genjutsu-list-v1'
+export const GENJUTSU_MIN_SOURCE_SECONDS = 4
+export const GENJUTSU_MAX_SOURCE_SECONDS = 30
+/** Higgsfield list price, turned into whole credits. 480p 3, 720p 6, 1080p 14. */
+export const GENJUTSU_CREDITS_PER_SECOND = { '480p': 3, '720p': 6, '1080p': 14 } as const
+
+export type GenjutsuTool = 'motion-transfer' | 'object-swap' | 'restyle'
+export type GenjutsuModelId = 'genjutsu-motion-transfer' | 'genjutsu-object-swap' | 'genjutsu-restyle'
+
+const MODEL_TOOLS: Record<GenjutsuModelId, GenjutsuTool> = {
+  'genjutsu-motion-transfer': 'motion-transfer',
+  'genjutsu-object-swap': 'object-swap',
+  'genjutsu-restyle': 'restyle',
+}
+
+export function isGenjutsuModel(modelId: string): modelId is GenjutsuModelId {
+  return modelId in MODEL_TOOLS
+}
+
+export function genjutsuToolOf(modelId: string): GenjutsuTool | null {
+  return isGenjutsuModel(modelId) ? MODEL_TOOLS[modelId] : null
+}
+
+export function genjutsuImageBounds(tool: GenjutsuTool): { min: number; max: number } {
+  if (tool === 'restyle') return { min: 0, max: 5 }
+  return { min: 1, max: 8 }
+}
+
+/** Round the clip up to a whole second, cap at 30, and refuse anything under 4 seconds. */
+export function genjutsuBillableSeconds(sourceSeconds: number): number | null {
+  if (!Number.isFinite(sourceSeconds) || sourceSeconds < GENJUTSU_MIN_SOURCE_SECONDS) return null
+  return Math.min(GENJUTSU_MAX_SOURCE_SECONDS, Math.ceil(sourceSeconds))
+}
+
+export function genjutsuCreditCost(resolution: string, billedSeconds: number): number {
+  const rate = GENJUTSU_CREDITS_PER_SECOND[resolution as keyof typeof GENJUTSU_CREDITS_PER_SECOND] ?? GENJUTSU_CREDITS_PER_SECOND['720p']
+  return billedSeconds * rate
+}
+
+export interface GenjutsuNormalizedInput {
+  videoUrl: string
+  imageUrls: string[]
+  presetId?: string
+  sourceDurationSec: number
+  billedSeconds: number
+  prompt?: string
+}
+
+export function normalizeGenjutsuInput(
+  modelId: string,
+  options: Record<string, unknown>,
+  prompt: string,
+): { ok: true; value: GenjutsuNormalizedInput } | { ok: false; message: string } {
+  const tool = genjutsuToolOf(modelId)
+  if (!tool) return { ok: false, message: 'Not a Genjutsu tool' }
+  const videoUrl = typeof options.videoUrl === 'string' ? options.videoUrl.trim() : ''
+  if (!videoUrl) return { ok: false, message: 'Add a video clip first.' }
+  const imageUrls = Array.isArray(options.imageUrls)
+    ? options.imageUrls.filter((url): url is string => typeof url === 'string' && url.length > 0)
+    : []
+  const bounds = genjutsuImageBounds(tool)
+  if (imageUrls.length < bounds.min || imageUrls.length > bounds.max) {
+    return {
+      ok: false,
+      message: tool === 'restyle'
+        ? 'Restyle takes up to 5 extra pictures.'
+        : 'Add between 1 and 8 pictures.',
+    }
+  }
+  let presetId: string | undefined
+  if (tool === 'restyle') {
+    presetId = typeof options.presetId === 'string' ? options.presetId : ''
+    if (!presetId || !isGenjutsuRestyleStyleId(presetId)) {
+      return { ok: false, message: 'Pick a style.' }
+    }
+  }
+  const sourceDurationSec = Number(options.sourceDurationSec)
+  const billedSeconds = genjutsuBillableSeconds(sourceDurationSec)
+  if (billedSeconds == null) {
+    return { ok: false, message: 'The clip must be at least 4 seconds.' }
+  }
+  const trimmed = prompt.trim()
+  return {
+    ok: true,
+    value: {
+      videoUrl,
+      imageUrls,
+      ...(presetId ? { presetId } : {}),
+      sourceDurationSec,
+      billedSeconds,
+      ...(trimmed && trimmed !== '.' ? { prompt: trimmed } : {}),
+    },
+  }
+}
+
+export function genjutsuSubmitBody(
+  input: GenjutsuNormalizedInput,
+  resolution: string,
+  fetchable: { videoUrl: string; imageUrls: string[] },
+): Record<string, unknown> {
+  return {
+    video_url: fetchable.videoUrl,
+    resolution,
+    ...(fetchable.imageUrls.length > 0 ? { image_urls: fetchable.imageUrls } : {}),
+    ...(input.presetId ? { preset_id: input.presetId } : {}),
+    ...(input.prompt ? { prompt: input.prompt } : {}),
+  }
+}

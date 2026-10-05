@@ -135,7 +135,8 @@ export function ModelTabSelector({ selectedModel, onSelect, showAuto = true, aut
           </button>}
           {PROVIDER_GROUPS.map(group => (
             <div key={group.provider} role="group" aria-label={group.label}>
-              <div className="sticky top-0 z-10 border-b border-border bg-muted/80 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <div className="sticky top-0 z-10 flex items-center gap-1.5 border-b border-border bg-muted/80 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                {group.provider === 'higgsfield' ? <ProviderMark provider={group.provider} className="h-4 w-4" /> : null}
                 {group.label}
               </div>
               {group.products.map(product => {

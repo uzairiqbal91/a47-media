@@ -1038,6 +1038,119 @@ export const AI_VIDEO_MODELS = {
       },
     },
   },
+  // Genjutsu (Higgsfield video-to-video). Three separate products. The form hides the
+  // duration slider — the price is the clip length, rounded up, capped at 30 seconds.
+  'genjutsu-motion-transfer': {
+    label: 'Motion transfer',
+    provider: 'higgsfield' as const,
+    modelId: 'higgsfield/genjutsu/motion-transfer/v1.0',
+    description: 'Genjutsu — copy the motion from a clip onto pictures you upload',
+    maxPromptChars: 10000,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    genjutsu: 'motion-transfer' as const,
+    options: {
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 4,
+        max: 30,
+        step: 1,
+        default: 4,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Quality',
+        type: 'pill-group' as const,
+        choices: ['480p', '720p', '1080p'] as const,
+        default: '720p',
+      },
+      quantity: {
+        label: 'Videos',
+        type: 'range' as const,
+        min: 1,
+        max: 1,
+        step: 1,
+        default: 1,
+        suffix: '',
+      },
+    },
+  },
+  'genjutsu-object-swap': {
+    label: 'Object swap',
+    provider: 'higgsfield' as const,
+    modelId: 'higgsfield/genjutsu/object-swap/v1.0',
+    description: 'Genjutsu — swap an object in a clip using pictures you upload',
+    maxPromptChars: 10000,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    genjutsu: 'object-swap' as const,
+    options: {
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 4,
+        max: 30,
+        step: 1,
+        default: 4,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Quality',
+        type: 'pill-group' as const,
+        choices: ['480p', '720p', '1080p'] as const,
+        default: '720p',
+      },
+      quantity: {
+        label: 'Videos',
+        type: 'range' as const,
+        min: 1,
+        max: 1,
+        step: 1,
+        default: 1,
+        suffix: '',
+      },
+    },
+  },
+  'genjutsu-restyle': {
+    label: 'Restyle',
+    provider: 'higgsfield' as const,
+    modelId: 'higgsfield/genjutsu/restyle/v1.0',
+    description: 'Genjutsu — redraw a clip in a style you pick',
+    maxPromptChars: 10000,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    genjutsu: 'restyle' as const,
+    options: {
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 4,
+        max: 30,
+        step: 1,
+        default: 4,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Quality',
+        type: 'pill-group' as const,
+        choices: ['480p', '720p', '1080p'] as const,
+        default: '720p',
+      },
+      quantity: {
+        label: 'Videos',
+        type: 'range' as const,
+        min: 1,
+        max: 1,
+        step: 1,
+        default: 1,
+        suffix: '',
+      },
+    },
+  },
 } as const
 
 export type ModelId = keyof typeof AI_VIDEO_MODELS
@@ -1045,7 +1158,7 @@ export type ModelId = keyof typeof AI_VIDEO_MODELS
 /** Default model when AI Videos opens with no saved choice (ENG-882). */
 export const DEFAULT_VIDEO_MODEL_ID = 'seedance-2-5' satisfies ModelId
 export type Provider = (typeof AI_VIDEO_MODELS)[ModelId]['provider']
-export type VideoModelFamily = 'seedance' | 'wan' | 'happyhorse' | 'kling' | 'gemini'
+export type VideoModelFamily = 'seedance' | 'wan' | 'happyhorse' | 'kling' | 'gemini' | 'genjutsu'
 export type VideoGenerationMode = 't2v' | 'i2v' | 'r2v' | 'multimodal' | 'motion'
 
 export interface VideoModelPresentation {
@@ -1085,6 +1198,9 @@ export const VIDEO_MODEL_PRESENTATION: Record<ModelId, VideoModelPresentation> =
   'kling-3-0-turbo': { family: 'kling', familyLabel: 'Kling', version: '3.0 Turbo', mode: 'multimodal', modeLabel: 'Text / Image' },
   'kling-3-0-omni': { family: 'kling', familyLabel: 'Kling', version: '3.0 Omni', mode: 'r2v', modeLabel: 'Omni reference' },
   'kling-3-0-motion': { family: 'kling', familyLabel: 'Kling', version: '3.0', mode: 'motion', modeLabel: 'Motion control' },
+  'genjutsu-motion-transfer': { family: 'genjutsu', familyLabel: 'Genjutsu', version: '1.0', mode: 'motion', modeLabel: 'Motion transfer' },
+  'genjutsu-object-swap': { family: 'genjutsu', familyLabel: 'Genjutsu', version: '1.0', mode: 'motion', modeLabel: 'Object swap' },
+  'genjutsu-restyle': { family: 'genjutsu', familyLabel: 'Genjutsu', version: '1.0', mode: 'motion', modeLabel: 'Restyle' },
 }
 
 export interface VideoModelGroup {
@@ -1245,6 +1361,8 @@ export const PROVIDER_LABELS: Record<Provider, string> = {
   google: 'Google',
   dashscope: 'DashScope',
   kling: 'Kling',
+  // The transport is Higgsfield. The picker group is the product name.
+  higgsfield: 'Genjutsu',
 }
 
 /** Tolerant lookup for callers holding an unnarrowed provider string (e.g. a historical DB row). */

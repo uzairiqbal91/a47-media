@@ -9,7 +9,7 @@ vi.mock('@/lib/ai/openrouter', () => ({
 
 import { routeAutoVideoPlan } from '@/lib/ai/ai-video-auto-router'
 
-const availability = { byteplus: true, google: true, dashscope: true, kling: true }
+const availability = { byteplus: true, google: true, dashscope: true, kling: true, higgsfield: false }
 const inputs = {
   prompt: 'A quiet tracking shot through a rainy city',
   references: [] as Array<{ id: string; type: 'image' | 'video' | 'audio'; url: string }>,

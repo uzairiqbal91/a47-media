@@ -41,6 +41,15 @@ import {
   submitPowerStudioHiggsfieldJobs,
 } from '@/lib/ai/power-studio-seedance-higgsfield'
 import { isHiggsfieldConfigured } from '@/lib/studio/higgsfield-client'
+import {
+  GENJUTSU_BILLING_POLICY,
+  genjutsuBillableSeconds,
+  genjutsuCreditCost,
+  isGenjutsuModel,
+  normalizeGenjutsuInput,
+  readGenjutsuSourceSeconds,
+  submitGenjutsuJobs,
+} from '@/lib/ai/genjutsu-video'
 
 // 300s: Gemini Omni Flash is SYNCHRONOUS — the request blocks for the full generation
 // (~34s measured) + up to a 60s file-poll. generateGeminiVideo self-bounds to OVERALL_BUDGET_MS
@@ -260,7 +269,13 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
       draft = { ...submissionDraftFromAutoPlan(autoEnvelope.autoPlan, autoEnvelope.autoInputs, getAutoVideoModelAvailability()) }
     } catch { return autoPlanStale() }
   }
-  const { prompt, negativePrompt, model, options, parentVideoId } = draft
+  const { negativePrompt, model, options, parentVideoId } = draft
+  // A blank Genjutsu note is stored as one character so the prompt column check passes.
+  // The provider call drops that placeholder.
+  let prompt = draft.prompt
+  if (typeof model === 'string' && isGenjutsuModel(model) && (typeof prompt !== 'string' || prompt.trim().length === 0)) {
+    prompt = '.'
+  }
 
   // Server-side validation
   if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
@@ -809,6 +824,38 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   perVideoCost = submission.perVideoCost
   totalCost = submission.totalCost
 
+  // Genjutsu bills the file we can read, not the length the browser claimed.
+  if (isGenjutsuModel(model)) {
+    const videoUrl = typeof submission.providerOptions.videoUrl === 'string'
+      ? submission.providerOptions.videoUrl
+      : ''
+    let sourceSeconds: number
+    try {
+      sourceSeconds = await readGenjutsuSourceSeconds(videoUrl)
+    } catch (err) {
+      return NextResponse.json(
+        { error: err instanceof Error ? err.message : 'Could not read the clip.' },
+        { status: 400 },
+      )
+    }
+    const billedSeconds = genjutsuBillableSeconds(sourceSeconds)
+    if (billedSeconds == null) {
+      return NextResponse.json({ error: 'The clip must be at least 4 seconds.' }, { status: 400 })
+    }
+    const probedCost = genjutsuCreditCost(resolution, billedSeconds)
+    duration = billedSeconds
+    perVideoCost = probedCost
+    totalCost = probedCost * quantity
+    submission.duration = billedSeconds
+    submission.perVideoCost = probedCost
+    submission.totalCost = totalCost
+    submission.providerOptions = {
+      ...submission.providerOptions,
+      sourceDurationSec: sourceSeconds,
+      billedSeconds,
+    }
+  }
+
   // Power Studio Seedance 2.5 temporarily executes on Higgsfield. The registry provider stays
   // byteplus so AI Videos is unchanged; only this request's executionProvider flips.
   // Higgsfield accepts 480p and 720p. 1080p stays on BytePlus.
@@ -1164,6 +1211,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
       billing_policy_version: seedance25PolicyVersionForResolution(resolution),
       usage_reconciliation_status: 'pending',
     }),
+    ...(isGenjutsuModel(model) && { billing_policy_version: GENJUTSU_BILLING_POLICY }),
     ...(submission.seedanceDraftRole === 'preview' && { seedance_draft_role: 'preview' }),
     ...(hasWan3VideoReference && {
       usage_reconciliation_status: 'pending' as const,
@@ -1249,6 +1297,30 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
 
   if ((executionProvider === 'fal' || executionProvider === 'higgsfield') && isSeedance2Model) {
     return NextResponse.json({ ids: rowIds, status: 'pending' }, { status: 202 })
+  }
+
+  if (isGenjutsuModel(model)) {
+    const parsed = normalizeGenjutsuInput(model, submission.providerOptions, prompt.trim())
+    if (!parsed.ok) {
+      await Promise.all(rowIds.map(async (rowId) => {
+        await serviceClient
+          .from('ai_video_generations')
+          .update({ status: 'failed', error_message: parsed.message })
+          .eq('id', rowId)
+          .eq('status', 'pending')
+        await refundVideoCredits(serviceClient, rowId, publisherId, perVideoCost, parsed.message)
+      }))
+      return NextResponse.json({ ids: rowIds, status: 'failed' }, { status: 202 })
+    }
+    await submitGenjutsuJobs(serviceClient, {
+      modelId: model,
+      rowIds,
+      publisherId,
+      perVideoCost,
+      input: parsed.value,
+      resolution,
+    })
+    return NextResponse.json({ ids: rowIds, status: 'processing' }, { status: 202 })
   }
 
   if (provider === 'byteplus') {

@@ -22,6 +22,14 @@ import {
 } from './video-form/image-constants'
 import { FrameUploadSlot } from './video-form/FrameUploadSlot'
 import { ImageDropZone } from './video-form/ImageDropZone'
+import { GenjutsuStyleGrid } from './GenjutsuStyleGrid'
+import { GENJUTSU_RESTYLE_STYLES } from '@/lib/ai/genjutsu-restyle-styles'
+import {
+  genjutsuBillableSeconds,
+  genjutsuCreditCost,
+  genjutsuImageBounds,
+  genjutsuToolOf,
+} from '@/lib/ai/genjutsu-rules'
 import { ToggleSwitch } from './video-form/ToggleSwitch'
 import { CameraMoveControl, type CameraMode } from './video-form/CameraMoveControl'
 import { NewDirectionCameraControl } from './video-form/NewDirectionCameraControl'
@@ -310,6 +318,13 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   const [isUploadingMotionVideo, setIsUploadingMotionVideo] = useState(false)
   const [isUploadingMotionImage, setIsUploadingMotionImage] = useState(false)
 
+  const [genjutsuVideoUrl, setGenjutsuVideoUrl] = useState<string | null>(null)
+  const [genjutsuVideoDurationSec, setGenjutsuVideoDurationSec] = useState<number | null>(null)
+  const [genjutsuImageUrls, setGenjutsuImageUrls] = useState<string[]>([])
+  const [genjutsuPresetId, setGenjutsuPresetId] = useState(GENJUTSU_RESTYLE_STYLES[0].id)
+  const [isUploadingGenjutsuVideo, setIsUploadingGenjutsuVideo] = useState(false)
+  const [isUploadingGenjutsuImages, setIsUploadingGenjutsuImages] = useState(false)
+
   // Audio upload (T2V + I2V)
   const [audioUrl, setAudioUrl] = useState<string | null>(null)
   const [audioFileName, setAudioFileName] = useState<string | null>(null)
@@ -381,6 +396,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   const klingMaxRefs = klingSupportsRefs && 'maxReferenceImages' in modelConfig && typeof modelConfig.maxReferenceImages === 'number'
     ? modelConfig.maxReferenceImages : 0
   const klingMotion = isKlingProvider && 'motionControl' in modelConfig && modelConfig.motionControl === true
+  const genjutsuTool = genjutsuToolOf(selectedModelId)
+  const isGenjutsu = genjutsuTool != null
+  const genjutsuPictures = genjutsuTool ? genjutsuImageBounds(genjutsuTool) : { min: 0, max: 0 }
 
   const clearModelSpecificInputs = useCallback(() => {
     setFirstFrameUrl(null)
@@ -401,6 +419,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     setMotionVideoUrl(null)
     setMotionImageUrl(null)
     setMotionVideoDurationSec(null)
+    setGenjutsuVideoUrl(null)
+    setGenjutsuVideoDurationSec(null)
+    setGenjutsuImageUrls([])
+    setGenjutsuPresetId(GENJUTSU_RESTYLE_STYLES[0].id)
     setAudioUrl(null)
     setAudioFileName(null)
     setLegacyReferenceImageUrl(null)
@@ -430,7 +452,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     if (prefillData) {
       clearModelSpecificInputs()
       if (prefillData.prompt !== undefined) {
-        setPrompt(prefillData.prompt)
+        const storedNote = prefillData.prompt === '.' && prefillData.model && genjutsuToolOf(prefillData.model)
+          ? ''
+          : prefillData.prompt
+        setPrompt(storedNote)
         setOriginalPrompt(null) // fresh base from Try Again → drop any enhance-undo state
         setLastEnhanced(null)
       }
@@ -454,6 +479,12 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       if (typeof prefillData.options?.motionVideoUrl === 'string') setMotionVideoUrl(prefillData.options.motionVideoUrl)
       if (typeof prefillData.options?.motionImageUrl === 'string') setMotionImageUrl(prefillData.options.motionImageUrl)
       if (typeof prefillData.options?.motionVideoDurationSec === 'number') setMotionVideoDurationSec(prefillData.options.motionVideoDurationSec)
+      if (typeof prefillData.options?.videoUrl === 'string') setGenjutsuVideoUrl(prefillData.options.videoUrl)
+      if (typeof prefillData.options?.sourceDurationSec === 'number') setGenjutsuVideoDurationSec(prefillData.options.sourceDurationSec)
+      if (Array.isArray(prefillData.options?.imageUrls)) {
+        setGenjutsuImageUrls((prefillData.options.imageUrls as unknown[]).filter((url): url is string => typeof url === 'string'))
+      }
+      if (typeof prefillData.options?.presetId === 'string') setGenjutsuPresetId(prefillData.options.presetId)
       const prefillModel = prefillData.model && prefillData.model in AI_VIDEO_MODELS
         ? AI_VIDEO_MODELS[prefillData.model as ModelId]
         : undefined
@@ -538,7 +569,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       : i2vImageUrl
   const pictureLabel = pictureName
     ?? (pictureUrl ? pictureUrl.split('/').pop()?.split('?')[0] || 'Photo' : null)
-  const showCameraControl = !isGoogleEdit && !(klingMotion && (options.characterOrientation ?? 'video') === 'video')
+  const showCameraControl = !isGoogleEdit && !isGenjutsu && !(klingMotion && (options.characterOrientation ?? 'video') === 'video')
   const cameraAssets = useMemo(
     () => collectCameraAssets({
       seedance2: isSeedance2Model,
@@ -588,13 +619,13 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   }, [options.duration, wanR2vDurationBounds])
 
   // Multi-file upload handler for ImageDropZone (I2V + R2V + Kling refs)
-  async function handleMultiFileUpload(slot: 'i2v' | 'r2v' | 'gimg' | 'kref', files: File[]) {
+  async function handleMultiFileUpload(slot: 'i2v' | 'r2v' | 'gimg' | 'kref' | 'gpic', files: File[]) {
     for (const file of files) {
       await handleFrameUpload(slot, file)
     }
   }
 
-  async function handleFrameUpload(slot: 'first' | 'last' | 'i2v' | 'r2v' | 'gimg' | 'kref' | 'mimg', file: File) {
+  async function handleFrameUpload(slot: 'first' | 'last' | 'i2v' | 'r2v' | 'gimg' | 'kref' | 'mimg' | 'gpic', file: File) {
     if (file.size > maxFileSizeMB * 1024 * 1024) {
       const sizeMB = (file.size / (1024 * 1024)).toFixed(1)
       toast.error(`Image is too large (${sizeMB} MB). Maximum file size is ${maxFileSizeMB} MB.`)
@@ -613,6 +644,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       : slot === 'gimg' ? setIsUploadingGemini
       : slot === 'kref' ? setIsUploadingKlingRef
       : slot === 'mimg' ? setIsUploadingMotionImage
+      : slot === 'gpic' ? setIsUploadingGenjutsuImages
       : setIsUploadingR2v
     setUploading(true)
     try {
@@ -654,6 +686,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       else if (slot === 'gimg') setGeminiImageUrls(prev => [...prev, url])
       else if (slot === 'kref') setKlingRefUrls(prev => prev.length < klingMaxRefs ? [...prev, url] : prev)
       else if (slot === 'mimg') setMotionImageUrl(url)
+      else if (slot === 'gpic') setGenjutsuImageUrls(prev => prev.length < genjutsuPictures.max ? [...prev, url] : prev)
       return url
     } finally {
       setUploading(false)
@@ -814,6 +847,40 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   }
 
   // Kling Motion Control: motion reference video via the shared signed-URL flow
+  async function handleGenjutsuVideoUpload(file: File) {
+    setIsUploadingGenjutsuVideo(true)
+    try {
+      const duration = await new Promise<number>((resolve, reject) => {
+        const objectUrl = URL.createObjectURL(file)
+        const video = document.createElement('video')
+        video.preload = 'metadata'
+        video.onloadedmetadata = () => {
+          URL.revokeObjectURL(objectUrl)
+          resolve(video.duration)
+        }
+        video.onerror = () => {
+          URL.revokeObjectURL(objectUrl)
+          reject(new Error('Could not read video duration'))
+        }
+        video.src = objectUrl
+      })
+      if (!Number.isFinite(duration) || duration < 4) {
+        toast.error('The clip must be at least 4 seconds.')
+        return
+      }
+      const url = await uploadVideoViaSignedUrl(file)
+      if (url) {
+        setGenjutsuVideoUrl(url)
+        setGenjutsuVideoDurationSec(duration)
+        if (duration > 30) toast.info('Clips longer than 30 seconds use the first 30.')
+      }
+    } catch {
+      toast.error('Could not read the clip. Use an MP4 or MOV.')
+    } finally {
+      setIsUploadingGenjutsuVideo(false)
+    }
+  }
+
   async function handleMotionVideoUpload(file: File) {
     setIsUploadingMotionVideo(true)
     try {
@@ -962,8 +1029,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       toast.error(HIDDEN_VIDEO_MODEL_UNAVAILABLE)
       return
     }
-    if (isSubmitting || isImportingReference || promptLength === 0 || promptLength > maxPromptChars) return
-    if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v || isUploadingR2vVideo || isUploadingWanMedia || isUploadingAudio || isUploadingGemini || isUploadingEditVideo || isUploadingKlingRef || isUploadingMotionVideo || isUploadingMotionImage) return
+    if (isSubmitting || isImportingReference || (!isGenjutsu && promptLength === 0) || promptLength > maxPromptChars) return
+    if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v || isUploadingR2vVideo || isUploadingWanMedia || isUploadingAudio || isUploadingGemini || isUploadingEditVideo || isUploadingKlingRef || isUploadingMotionVideo || isUploadingMotionImage || isUploadingGenjutsuVideo || isUploadingGenjutsuImages) return
 
     // I2V requires an image
     if (isI2V && hasWan27InputContract && !hasWanI2vVisualAnchor(wanI2vMedia)) {
@@ -997,6 +1064,22 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       return
     }
 
+    if (isGenjutsu) {
+      const billed = genjutsuVideoDurationSec == null ? null : genjutsuBillableSeconds(genjutsuVideoDurationSec)
+      if (!genjutsuVideoUrl || billed == null) {
+        toast.error('Add a clip of at least 4 seconds.')
+        return
+      }
+      if (genjutsuImageUrls.length < genjutsuPictures.min || genjutsuImageUrls.length > genjutsuPictures.max) {
+        toast.error(genjutsuTool === 'restyle' ? 'Restyle takes up to 5 extra pictures.' : 'Add between 1 and 8 pictures.')
+        return
+      }
+      if (genjutsuTool === 'restyle' && !genjutsuPresetId) {
+        toast.error('Pick a style.')
+        return
+      }
+    }
+
     if (showCameraControl && cameraMode === 'move' && !cameraMoveKey) {
       toast.error('Pick a camera shot, or switch Camera back to Static.')
       return
@@ -1024,6 +1107,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       'firstFrameUrl', 'lastFrameUrl', 'referenceImageUrl', 'referenceImageUrls',
       'motionVideoUrl', 'motionImageUrl', 'motionVideoDurationSec', 'references',
       'imgUrl', 'img_url', 'media', 'referenceUrls', 'editVideoUrl', 'audioUrl',
+      'videoUrl', 'imageUrls', 'presetId', 'sourceDurationSec', 'billedSeconds',
     ]) {
       delete submitOptions[key]
     }
@@ -1052,6 +1136,13 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     // Kling Motion Control inputs. The pills highlight "Follow video" when the value was
     // never stored (Auto → Manual prefill, Try again with a partial options object). Send
     // that highlighted choice; do not leave the field blank for the server to reject.
+    if (isGenjutsu && genjutsuVideoUrl && genjutsuVideoDurationSec != null) {
+      submitOptions.videoUrl = genjutsuVideoUrl
+      submitOptions.imageUrls = genjutsuImageUrls
+      submitOptions.sourceDurationSec = genjutsuVideoDurationSec
+      if (genjutsuTool === 'restyle') submitOptions.presetId = genjutsuPresetId
+    }
+
     if (klingMotion) {
       submitOptions.characterOrientation = options.characterOrientation === 'image' ? 'image' : 'video'
       submitOptions.motionVideoUrl = motionVideoUrl
@@ -1107,7 +1198,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     }
 
     const result = await onSubmit({
-      prompt: submitPrompt,
+      prompt: isGenjutsu && submitPrompt.trim().length === 0 ? '.' : submitPrompt,
       negativePrompt: isSeedance2Model ? undefined : (negativePrompt.trim() || undefined),
       model: selectedModelId,
       options: submitOptions,
@@ -1196,7 +1287,12 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     (sum, reference) => reference.role === 'reference_video' ? sum + (reference.durationSec ?? 0) : sum,
     0,
   )
-  const perVideoCost = seedance25Tier
+  const genjutsuBilled = isGenjutsu && genjutsuVideoDurationSec != null
+    ? genjutsuBillableSeconds(genjutsuVideoDurationSec)
+    : null
+  const perVideoCost = isGenjutsu
+    ? (genjutsuBilled == null ? 0 : genjutsuCreditCost(resolution, genjutsuBilled))
+    : seedance25Tier
     ? calculateSeedance25ReservationCredits(
       estimateDurationSec,
       seedance25Tier,
@@ -1221,7 +1317,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     hiddenSelectedModel ||
     isSubmitting ||
     isImportingReference ||
-    promptLength === 0 ||
+    (!isGenjutsu && promptLength === 0) ||
     promptLength > maxPromptChars ||
     negativePrompt.length > maxNegativeChars ||
     isUploadingFirst ||
@@ -1234,6 +1330,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     isUploadingGemini ||
     isUploadingEditVideo ||
     (isGoogleEdit && !geminiEditVideoUrl) ||
+    isUploadingGenjutsuVideo ||
+    isUploadingGenjutsuImages ||
+    (isGenjutsu && (genjutsuBilled == null || genjutsuImageUrls.length < genjutsuPictures.min || (genjutsuTool === 'restyle' && !genjutsuPresetId))) ||
     (isI2V && hasWan27InputContract && !hasWanI2vVisualAnchor(wanI2vMedia)) ||
     (isI2V && !hasWan27InputContract && !i2vImageUrl) ||
     (isR2V && hasWan27InputContract && !wanR2vMedia.some(item => item.type === 'reference_image' || item.type === 'reference_video')) ||
@@ -1353,7 +1452,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         )}
         <div className={cn('flex items-center justify-between mb-2', showPictureSlot && 'sr-only')}>
           <label htmlFor="prompt" className="text-sm font-semibold text-foreground">
-            {isGoogleEdit ? 'Describe the edit' : hasStartFrame ? 'Describe the motion' : isR2V ? 'Describe the scene' : klingMotion ? 'Describe outfit, scene & extras' : 'Describe your video'}
+            {isGoogleEdit ? 'Describe the edit' : isGenjutsu ? 'Optional note' : hasStartFrame ? 'Describe the motion' : isR2V ? 'Describe the scene' : klingMotion ? 'Describe outfit, scene & extras' : 'Describe your video'}
           </label>
           <div className="flex items-center gap-2">
             {promptLength > 0 && (
@@ -1383,6 +1482,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           placeholder={
             isImportingReference ? 'Suggesting what should move… you can edit this'
             : isGoogleEdit ? 'Make the mirror ripple when she touches it. Keep everything else the same...'
+            : isGenjutsu ? 'Optional. Leave this blank if the clip and pictures are enough.'
             : klingMotion ? 'A man in an emerald green suit, dancing in a sunlit plaza, palm trees behind... (motion comes from your video)'
             : hasStartFrame ? 'The subject slowly turns to face the camera, hair blowing in the wind...'
             : isR2V && hasWan27InputContract ? 'Image 1, the orange cat, walks through a rainy neon street. Slow tracking shot.'
@@ -1684,6 +1784,68 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           </div>
         )}
 
+        {isGenjutsu && (
+          <>
+            <div>
+              <label className="text-xs text-muted-foreground mb-2 block">
+                Clip <span className="text-destructive">*</span>
+              </label>
+              {genjutsuVideoUrl ? (
+                <div className="relative overflow-hidden rounded-lg border border-border">
+                  <video src={genjutsuVideoUrl} className="w-full max-h-40 object-contain bg-black" controls muted />
+                  <button
+                    type="button"
+                    onClick={() => { setGenjutsuVideoUrl(null); setGenjutsuVideoDurationSec(null) }}
+                    className="absolute top-1.5 right-1.5 rounded-full bg-background/80 p-1 hover:bg-background"
+                    aria-label="Remove clip"
+                  >
+                    <XIcon className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <label className={cn(
+                  'flex items-center justify-center gap-2 rounded-lg border border-dashed border-border px-3 py-6 text-xs text-muted-foreground cursor-pointer hover:border-primary/50 transition-colors',
+                  isUploadingGenjutsuVideo && 'opacity-60 pointer-events-none',
+                )}>
+                  {isUploadingGenjutsuVideo ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+                  {isUploadingGenjutsuVideo ? 'Uploading…' : 'Drop a clip (MP4/MOV, 4–30s, under 50 MB)'}
+                  <input
+                    type="file" accept="video/mp4,video/quicktime" className="hidden"
+                    onChange={e => { const f = e.target.files?.[0]; if (f) void handleGenjutsuVideoUpload(f); e.target.value = '' }}
+                  />
+                </label>
+              )}
+              <p className="mt-1.5 text-[10px] text-muted-foreground/60 leading-snug">
+                {genjutsuTool === 'object-swap'
+                  ? 'The first frame should be at least about 640×640. A smaller frame is refunded if it is rejected. Clips over 30 seconds use the first 30.'
+                  : 'Credits follow the clip: 3, 6, or 14 per second at 480p, 720p, and 1080p. Clips over 30 seconds use the first 30.'}
+              </p>
+            </div>
+            <div>
+              <label className="text-xs text-muted-foreground mb-2 block">
+                Pictures {genjutsuPictures.min > 0 ? <span className="text-destructive">*</span> : <span className="text-muted-foreground/50">(optional, up to {genjutsuPictures.max})</span>}
+              </label>
+              <ImageDropZone
+                urls={genjutsuImageUrls}
+                maxFiles={genjutsuPictures.max}
+                isUploading={isUploadingGenjutsuImages}
+                onUpload={(files) => handleMultiFileUpload('gpic', files)}
+                onClear={(index) => setGenjutsuImageUrls(prev => prev.filter((_, item) => item !== index))}
+                maxSizeMB={maxFileSizeMB}
+                helpText={genjutsuTool === 'restyle'
+                  ? 'Optional extra pictures. The style picture below is what sets the look.'
+                  : '1 to 8 pictures. The look comes from these, not from a preset.'}
+              />
+            </div>
+            {genjutsuTool === 'restyle' && (
+              <div>
+                <label className="text-xs text-muted-foreground mb-2 block">Style</label>
+                <GenjutsuStyleGrid selectedId={genjutsuPresetId} onSelect={setGenjutsuPresetId} />
+              </div>
+            )}
+          </>
+        )}
+
         {/* Kling Motion Control: motion video + appearance image + orientation */}
         {klingMotion && (
           <>
@@ -1821,7 +1983,15 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
             <span className="text-xs text-muted-foreground">follows your motion video</span>
           </div>
         )}
-        {hasDuration && !isGoogleModel && !klingMotion && (newDirection ? (() => {
+        {hasDuration && isGenjutsu && (
+          <div className="flex items-center justify-between">
+            <label className="text-xs text-muted-foreground">Duration</label>
+            <span className="text-xs text-muted-foreground">
+              {genjutsuBilled == null ? 'follows your clip' : `${genjutsuBilled}s billed`}
+            </span>
+          </div>
+        )}
+        {hasDuration && !isGoogleModel && !klingMotion && !isGenjutsu && (newDirection ? (() => {
           const durationOption = wanR2vDurationBounds ? { ...modelOptions.duration, ...wanR2vDurationBounds } : modelOptions.duration
           return (
             <SliderRow

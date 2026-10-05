@@ -173,14 +173,20 @@ export function isAmbiguousSubmitFailure(err: unknown): boolean {
   return err.kind === 'network' || err.kind === 'unreadable' || (err.kind === 'server' && (err.status >= 500 || err.status === 408))
 }
 
-/** Submit a generation. The webhook URL rides on the `hf_webhook` query parameter. */
+/**
+ * Submit a generation. The webhook URL rides on the `hf_webhook` query parameter.
+ * A missing prompt is refused unless `allowMissingPrompt` is set AND the body carries an
+ * https video_url. An empty POST once queued a paid Kling job; that guard stays the default.
+ */
 export async function submitGeneration(
   endpoint: string,
   body: Record<string, unknown>,
   webhookUrl?: string,
+  options?: { allowMissingPrompt?: boolean },
 ): Promise<HiggsfieldSubmitResult> {
   const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : ''
-  if (!prompt) {
+  const videoUrl = typeof body.video_url === 'string' ? body.video_url : ''
+  if (!prompt && !(options?.allowMissingPrompt && videoUrl.startsWith('https://'))) {
     throw new HiggsfieldError('Refusing to submit a generation without a prompt.', 0, 'validation')
   }
   const query = webhookUrl ? `?hf_webhook=${encodeURIComponent(webhookUrl)}` : ''
