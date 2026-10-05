@@ -26,6 +26,7 @@ import { headStartHours, listOpenLeads, recordLeads, resolveLeads, type HeadStar
 import { filterStoriesToBeat } from './watched-story-beat'
 import { matchStoriesToPack } from './watched-story-match'
 import { type CorroborationSearch } from './watch-list-corroboration'
+import { aiSameStoryJudge, type SameStoryJudge } from './same-story-judge'
 import { screenWatchListForNews } from './watch-list-news-screen'
 import {
   SOCIAL_FIRST_SEARCH_POOL,
@@ -37,6 +38,7 @@ import {
 import type { SourceSearch } from './two-source-search'
 import {
   aiOutletJudge,
+  loadWorkspaceOutletTrust,
   OUTLET_JUDGE_TIMEOUT_MS,
   OUTLET_JUDGE_WORST_MS,
   supabaseOutletVerdictStore,
@@ -268,6 +270,10 @@ export interface MorningIo {
   requireDatedBefore?: boolean
   outletStore?: OutletVerdictStore
   outletJudge?: OutletJudge
+  /** ENG-1070 — the AI same-event check; defaults to the live one. */
+  sameStory?: SameStoryJudge
+  /** ENG-1070 — this workspace's own site decisions; defaults to reading `editorial_outlet_trust`. */
+  workspaceTrust?: ReadonlyMap<string, boolean>
   rankMode?: SocialRankMode
   /** `false` keeps `watched_story_leads` untouched (replay). */
   recordLeads?: boolean
@@ -616,7 +622,9 @@ export async function assembleMorningPack(
           feeds,
           store: input.io?.outletStore ?? supabaseOutletVerdictStore(client),
           judge: input.io?.outletJudge ?? aiOutletJudge(),
+          workspaceTrust: input.io?.workspaceTrust ?? await loadWorkspaceOutletTrust(client, routine.client_workspace_id),
         },
+        sameStory: input.io?.sameStory ?? aiSameStoryJudge(),
       },
     })
     : null

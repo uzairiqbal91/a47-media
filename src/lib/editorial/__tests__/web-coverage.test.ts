@@ -1,0 +1,180 @@
+/**
+ * ENG-1070 — the AI same-story check, the two-website rule and the owner's one-click trust
+ * (Andre, 6 Oct 2026), on the cases that prompted them: A47 News's Salman Khan post that Khaleej
+ * Times had reported, and Snoopy Beats, which only What's On and a sponsored Lovin page carried.
+ */
+import { describe, expect, it, vi } from 'vitest'
+
+vi.mock('@/lib/ai/research-topic', () => ({
+  tavilySearchWithStatus: vi.fn(async () => ({ sources: null, status: 'unavailable' })),
+}))
+
+const { memoryOutletVerdictStore } = await import('../outlet-reputability')
+const { findTwoReputableSources, isPostersOwnSite, isSponsoredReport } = await import('../two-source-search')
+const { parseSameStoryAnswer, worthAsking, aiSameStoryJudge } = await import('../same-story-judge')
+const { decideConfirmation, hasPendingOutlets } = await import('../plan-store')
+const { HELD_REASONS } = await import('../types')
+
+const NOW = new Date('2026-10-05T17:04:00.000Z')
+const report = (url: string, title: string) => ({ url, title, summary: title, source_name: new URL(url).hostname, published_date: '2026-10-05T07:20:00.000Z', key_facts: [] })
+const unsureJudge = vi.fn(async (items: readonly { host: string }[]) =>
+  new Map(items.map((item) => [item.host, { verdict: 'unsure' as const, reason: 'events guide' }])))
+const outlets = (over: Record<string, unknown> = {}) => ({ feeds: [], store: memoryOutletVerdictStore(), judge: unsureJudge, ...over })
+
+const SNOOPY = { key: 's', query: 'Snoopy Beats is back in the UAE', matchText: 'Snoopy Beats is back in the UAE', web: true, posters: ['@timeoutdubai'] }
+
+describe('the two-website rule', () => {
+  it('two independent sites carry a story no news outlet has; unsure sites are pending', async () => {
+    const search = vi.fn(async (_q: string, topic: string) => ({
+      status: 'ok' as const,
+      sources: topic === 'news' ? [] : [
+        report('https://www.dubaiweek.ae/events/snoopy-beats-fujairah-beach-festival/', 'Snoopy Beats is back in the UAE for a beach festival in Fujairah'),
+        report('https://www.sheerluxe.me/events/snoopy-beats-fujairah', 'Snoopy Beats is back in the UAE this Halloween'),
+      ],
+    }))
+    const { results } = await findTwoReputableSources([SNOOPY], { now: NOW, search, outlets: outlets() })
+    const r = results.get('s')!
+    expect(r).toMatchObject({ qualifies: true, viaWeb: true, status: 'two' })
+    expect(r.pending.map((p) => p.host).sort()).toEqual(['dubaiweek.ae', 'sheerluxe.me'])
+    expect(search.mock.calls.map((c) => c[1]).sort()).toEqual(['general', 'news'])
+  })
+
+  it('⚠ never counts the poster\'s own site or a sponsored page (Andre\'s Snoopy Beats example)', async () => {
+    const search = vi.fn(async (_q: string, topic: string) => ({
+      status: 'ok' as const,
+      sources: topic === 'news' ? [] : [
+        report('https://www.dubaiweek.ae/events/snoopy-beats-fujairah-beach-festival/', 'Snoopy Beats is back in the UAE for a beach festival in Fujairah'),
+        report('https://lovin.co/dubai/en/sponsored/snoopy-beats-is-turning-fujairah-into-milkshake-ranch/', 'Snoopy Beats is back in the UAE as Milkshake Ranch'),
+        report('https://www.snoopybeats.com/fujairah', 'Snoopy Beats is back in the UAE in Fujairah'),
+      ],
+    }))
+    const { results } = await findTwoReputableSources([{ ...SNOOPY, posters: ['@snoopybeats'] }], { now: NOW, search, outlets: outlets() })
+    // Lovin's page is sponsored; snoopybeats.com is the poster's own site — only one site is left.
+    expect(results.get('s')).toMatchObject({ qualifies: false, viaWeb: false })
+  })
+
+  it('a site the owner trusted is no longer pending; one they refused never counts', async () => {
+    const search = vi.fn(async (_q: string, topic: string) => ({
+      status: 'ok' as const,
+      sources: topic === 'news' ? [] : [
+        report('https://www.dubaiweek.ae/x', 'Snoopy Beats is back in the UAE for a beach festival'),
+        report('https://www.sheerluxe.me/y', 'Snoopy Beats is back in the UAE this Halloween'),
+      ],
+    }))
+    const trusted = await findTwoReputableSources([SNOOPY], { now: NOW, search, outlets: outlets({ workspaceTrust: new Map([['dubaiweek.ae', true]]) }) })
+    expect(trusted.results.get('s')!.pending.map((p) => p.host)).toEqual(['sheerluxe.me'])
+    const refused = await findTwoReputableSources([SNOOPY], { now: NOW, search, outlets: outlets({ workspaceTrust: new Map([['dubaiweek.ae', false]]) }) })
+    expect(refused.results.get('s')).toMatchObject({ qualifies: false })
+  })
+
+  it('stays off for a story without `web` (the post-model gate\'s feed picks)', async () => {
+    const search = vi.fn(async () => ({ status: 'ok' as const, sources: [report('https://www.dubaiweek.ae/x', 'Snoopy Beats is back in the UAE')] }))
+    const { results } = await findTwoReputableSources([{ ...SNOOPY, web: false }], { now: NOW, search, outlets: outlets() })
+    expect(search).toHaveBeenCalledTimes(1)
+    expect(results.get('s')).toMatchObject({ qualifies: false, viaWeb: false })
+  })
+})
+
+describe('the AI same-story check (A47 News, Salman Khan, 5 Oct)', () => {
+  const SALMAN = { key: 'k', query: 'Salman khan is coming to dubai tomorrow', matchText: 'SALMAN KHAN IS COMING TO DUBAI TOMORROW!', web: true, posters: ['@gulfbuzz', '@lovindubai'] }
+  const kt = report('https://www.khaleejtimes.com/lifestyle/salman-khan-dubai-beautyworld-middle-east-kenz-de-rasasi-launch', 'Salman Khan is coming to Dubai for Kenz De Rasasi launch at Beautyworld 2026')
+  const pilot = report('https://gulfnews.com/entertainment/salman-khan-flydubai-pilot', 'Shah Rukh Khan and Salman Khan applaud flydubai pilot')
+
+  it('a page the word matcher turned down is used when the model says it is the same event', async () => {
+    const search = vi.fn(async () => ({ status: 'ok' as const, sources: [kt, pilot] }))
+    const sameStory = vi.fn(async () => new Map([['k', new Set([0])]]))
+    const { results } = await findTwoReputableSources([SALMAN], { now: NOW, search, outlets: outlets(), sameStory })
+    // Khaleej Times is in the catalogue: a major outlet carries it alone.
+    expect(results.get('k')).toMatchObject({ qualifies: true, viaWeb: false })
+    expect(results.get('k')!.reports.map((r) => r.url)).toEqual([kt.url])
+    // Both pages were put to the model; the pilot story was not accepted.
+    expect(((sameStory.mock.calls as unknown as unknown[][])[0][0] as { results: unknown[] }[])[0].results).toHaveLength(2)
+  })
+
+  it('without the model\'s yes, the story is not carried', async () => {
+    const search = vi.fn(async () => ({ status: 'ok' as const, sources: [kt, pilot] }))
+    const { results } = await findTwoReputableSources([SALMAN], { now: NOW, search, outlets: outlets(), sameStory: async () => new Map() })
+    expect(results.get('k')).toMatchObject({ qualifies: false })
+  })
+
+  it('a failing model call means no extra matches, never a thrown morning', async () => {
+    const call = vi.fn(async () => { throw new Error('timeout') })
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const out = await aiSameStoryJudge({ call: call as never })([{ key: 'k', text: 'x', results: [{ title: 'y' }] }])
+    expect(out.size).toBe(0)
+  })
+})
+
+describe('helpers', () => {
+  it('parses the answer, wrapped or bare, keeping only asked keys and in-range numbers', () => {
+    const asked = new Map([['k', 2]])
+    expect(parseSameStoryAnswer('{"matches":[{"post":"k","results":[1,9]},{"post":"z","results":[1]}]}', asked)?.get('k')).toEqual(new Set([0]))
+    expect(parseSameStoryAnswer('[{"post":"k","results":[2]}]', asked)?.get('k')).toEqual(new Set([1]))
+    expect(parseSameStoryAnswer('nope', asked)).toBeNull()
+  })
+
+  it('only asks about pages that share a distinctive word with the post', () => {
+    expect(worthAsking('Salman Khan is coming to Dubai', { title: 'Salman Khan praises pilot' })).toBe(true)
+    expect(worthAsking('Salman Khan is coming to Dubai', { title: 'Nobel prize for medicine announced in Dubai' })).toBe(false)
+  })
+
+  it('sponsored pages and the poster\'s own site are recognised', () => {
+    expect(isSponsoredReport('https://lovin.co/dubai/en/sponsored/x/', 'x')).toBe(true)
+    expect(isSponsoredReport('https://whatson.ae/2026/09/x/', 'Sponsored: a festival')).toBe(true)
+    expect(isSponsoredReport('https://whatson.ae/2026/09/x/', 'A festival is coming')).toBe(false)
+    expect(isPostersOwnSite('https://lovin.co/dubai/x', ['@lovindubai'])).toBe(true)
+    expect(isPostersOwnSite('https://whatson.ae/x', ['@lovindubai'])).toBe(false)
+    expect(isPostersOwnSite('https://www.timeoutdubai.com/x', ['@timeoutdubai'])).toBe(true)
+  })
+})
+
+describe('the hold: shown, but held until the owner answers (Andre, 6 Oct)', () => {
+  const item = (over: Record<string, unknown> = {}) => ({
+    id: 'i1', kind: 'pick', decision: null, execution_status: 'pending', risk_flag: true, swapped_from_item_id: null, swapped_with_item_id: null, position: 1,
+    material: { story_from: 'watch_list', via_web: true, pending_outlets: [{ host: 'whatson.ae', publisher: 'whatson.ae', url: 'https://whatson.ae/x' }] },
+    ...over,
+  }) as never
+
+  it('is held on a person\'s Confirm as well as on silence', () => {
+    for (const kind of ['human', 'silence'] as const) {
+      const [decision] = decideConfirmation([item()], kind, 3, 'publish')
+      expect(decision).toMatchObject({ target: 'held', heldReason: HELD_REASONS.outletTrustPending })
+    }
+  })
+
+  it('a story with nothing pending is queued as before', () => {
+    const [decision] = decideConfirmation([item({ material: { story_from: 'watch_list', via_web: true, pending_outlets: [] } })], 'human', 3, 'publish')
+    expect(decision.target).toBe('queued')
+    expect(hasPendingOutlets({ material: {} } as never)).toBe(false)
+  })
+})
+
+describe('⚠ review 4: the two websites must report the same story as each other', () => {
+  it('a roundup matched on its two halves by two different sites does not qualify', async () => {
+    const roundup = { key: 'r', query: 'Today in Dubai', matchText: 'Today: a new Snoopy Beats beach festival in Fujairah and a Mina Creamery ice cream shop opens in Dubai', web: true, posters: ['@timeoutdubai'] }
+    const search = vi.fn(async (_q: string, topic: string) => ({
+      status: 'ok' as const,
+      sources: topic === 'news' ? [] : [
+        report('https://www.dubaiweek.ae/a', 'Snoopy Beats beach festival comes to Fujairah'),
+        report('https://www.sheerluxe.me/b', 'Mina Creamery opens its first Dubai ice cream shop'),
+      ],
+    }))
+    const { results } = await findTwoReputableSources([roundup], { now: NOW, search, outlets: outlets() })
+    expect(results.get('r')).toMatchObject({ qualifies: false })
+  })
+})
+
+describe('⚠ review round 2 C: a shared name alone never pairs two events', () => {
+  it('two sites about two different things one person did do not qualify', async () => {
+    const story = { key: 'm', query: 'Sheikh Mohammed', matchText: 'Sheikh Mohammed opens a new park and approves a housing plan', web: true, posters: ['@dubaimediaoffice'] }
+    const search = vi.fn(async (_q: string, topic: string) => ({
+      status: 'ok' as const,
+      sources: topic === 'news' ? [] : [
+        report('https://www.dubaiweek.ae/a', 'Sheikh Mohammed opens a new park in Al Barsha'),
+        report('https://www.sheerluxe.me/b', 'Sheikh Mohammed approves a housing plan for citizens'),
+      ],
+    }))
+    const { results } = await findTwoReputableSources([story], { now: NOW, search, outlets: outlets() })
+    expect(results.get('m')).toMatchObject({ qualifies: false })
+  })
+})

@@ -58,10 +58,30 @@ function isSourced(item: PlanItemDraft, judged: Map<string, OutletJudgement>): b
   const reputable = reputableOutlets(sources, judged).size
   if (reputable >= 2) return true
   if (reputable >= 1 && isPopularWatchItem(item)) return true
+  if (isCarriedByTwoWebsites(item, judged)) return true
   return sources.some((source) => {
     const verdict = judged.get(outletHost(source.url) ?? '')
     return verdict?.verdict === 'reputable' && isMajorOutlet(verdict.basis) && !unreadableArticlePublisher(source.url)
   })
+}
+
+/**
+ * ENG-1070 — a watch-list item the morning found on two independent WEBSITES: it stands when its
+ * sources are still two separate outlets judged reputable, trusted by this workspace, or `unsure`
+ * (the owner is asked on the card, and the item is held until they answer).
+ */
+function isCarriedByTwoWebsites(item: PlanItemDraft, judged: Map<string, OutletJudgement>): boolean {
+  const material = item.material as ItemMaterial | undefined
+  if (material?.story_from !== 'watch_list' || material.via_web !== true) return false
+  const outlets = new Set<string>()
+  for (const source of item.sources) {
+    const host = outletHost(source.url)
+    const key = outletKey(source.url)
+    if (!host || !key || unreadableArticlePublisher(source.url)) continue
+    const verdict = judged.get(host)?.verdict
+    if (verdict === 'reputable' || verdict === 'unsure') outlets.add(key)
+  }
+  return outlets.size >= 2
 }
 
 function reputableOutlets(sources: readonly PlanSource[], judged: Map<string, OutletJudgement>): Set<string> {

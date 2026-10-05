@@ -380,6 +380,11 @@ export const planEventTypeSchema = z.string().min(1).max(64)
 export const HELD_REASONS = {
   /** §7's narrowing: the agent flagged a risk and nobody answered, so it does not go out unread. */
   riskFlaggedOnSilence: 'risk_flagged_on_silence',
+  /**
+   * ENG-1070 — the story rests on a website the owner has not yet said they trust. Held on ANY
+   * confirmation, human or silence, until they answer the question on the card (Andre, 6 Oct).
+   */
+  outletTrustPending: 'outlet_trust_pending',
   /** §7's hard daily cap: silence may not publish more than the routine's `silence_cap`. */
   silenceCap: 'silence_cap',
   /**
@@ -995,6 +1000,20 @@ export const itemMaterialSchema = z
       .optional(),
     /** ENG-1025 — the trending scans that also carried the story ("X", "Reddit"). A boost, never a source. */
     also_trending: z.array(z.string().max(40)).max(5).optional(),
+    /**
+     * ENG-1070 — carried by two independent WEBSITES rather than a news outlet (Andre, 6 Oct), and the
+     * sites the workspace owner has not yet said they trust. The card asks "trust this site?" about
+     * each; while any remain the item is held (`outlet_trust_pending`) and is never made or posted.
+     */
+    via_web: z.boolean().optional(),
+    pending_outlets: z
+      .array(z.object({ host: z.string().max(253), publisher: z.string().max(200), url: z.string().max(2000) }))
+      .max(4)
+      .optional(),
+    /** ENG-1070 — the risk flag was set only for the pending sites, so answering clears it. */
+    outlet_flag_only: z.boolean().optional(),
+    /** ENG-1070 — sites the owner said cannot be trusted; the story is cancelled at confirm. */
+    outlet_refused: z.array(z.string().max(253)).max(4).optional(),
   })
   .loose()
 export type ItemMaterial = z.infer<typeof itemMaterialSchema>

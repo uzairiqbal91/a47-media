@@ -62,6 +62,11 @@ vi.mock('../watch-list-news-screen', () => ({
 }))
 // The web search behind the watch-list corroboration. Mocked at the module so the 2,700-line
 // research module never loads here; a test that wants a result injects `deps.search`.
+// ENG-1070 — the AI same-event check never calls a real model here; tests that need it pass io.sameStory.
+vi.mock('../same-story-judge', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../same-story-judge')>()),
+  aiSameStoryJudge: () => async () => new Map(),
+}))
 vi.mock('@/lib/ai/research-topic', () => ({
   tavilySearchWithStatus: vi.fn(async () => ({ sources: null, status: 'empty' })),
 }))
@@ -1575,10 +1580,11 @@ describe('a watch-list story the web proves (ENG-643 step 2)', () => {
     expect(pack.scanSummaries.find((s) => s.platform === 'web')).toMatchObject({
       platform_label: 'Two-source check',
       status: 'ok',
-      note: 'searched 1 watch-list story; 1 reported by a major outlet, two reputable ones, or one for a popular post',
+      note: 'searched 1 watch-list story; 1 reported by a major outlet, two reputable ones, one for a popular post, or two independent websites',
     })
-    // The search was asked about the story, as news, inside the window.
-    expect(search).toHaveBeenCalledTimes(1)
+    // The search was asked about the story as news AND, at once, on the open web (ENG-1070).
+    expect(search).toHaveBeenCalledTimes(2)
+    expect((search.mock.calls as unknown as unknown[][]).map((call) => call[1]).sort()).toEqual(['general', 'news'])
     expect(search.mock.calls[0][0]).toMatch(/^Some of the world's top hedge funds/)
   })
 
@@ -1616,7 +1622,8 @@ describe('a watch-list story the web proves (ENG-643 step 2)', () => {
     const search = vi.fn(async () => ({ sources: [article, reuters], status: 'ok' as const }))
     try {
       const pack = await assembleMorningPack(stubClient(), input(search))
-      expect(search).toHaveBeenCalledTimes(1)
+      // One story, searched as news and on the open web at once (ENG-1070).
+      expect(search).toHaveBeenCalledTimes(2)
       expect(pack.corroboratedCount).toBe(1)
       // The rule, in numbers (ENG-1025): 285 s − one 90 s attempt − the two-source check (two 8 s
       // search rounds + a 15 s outlet judge + its one 8 s retry, 6 Oct) − the post-model gate (one 8 s

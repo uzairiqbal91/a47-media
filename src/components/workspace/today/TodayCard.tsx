@@ -626,6 +626,15 @@ export function TodayCard({
                     if (!result.ok) setRefusal(result.error ?? null)
                   })
                 }
+                onTrustOutlet={(host, trusted) => {
+                  // Busy while the answer saves, so a second click cannot race the first (review, 6 Oct).
+                  setBusyItemId(item.id)
+                  void post(`/api/w/${workspaceId}/today/outlet-trust`, { host, trusted })
+                    .then((result) => {
+                      if (!result.ok) setRefusal(result.error ?? null)
+                    })
+                    .finally(() => setBusyItemId(null))
+                }}
               />
             )
           })}

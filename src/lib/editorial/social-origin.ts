@@ -60,6 +60,12 @@ export interface OriginatedCandidate extends MorningCandidate {
   origin: 'feed' | 'social' | 'corroborated' | 'watch_list'
   /** Present when watched accounts were talking about this, whichever way it originated. */
   agreement?: SocialAgreement
+  /**
+   * ENG-1070 — carried by two independent WEBSITES rather than a news outlet, and the sites among
+   * them the workspace owner has not yet said they trust. A pick with any is held until they answer.
+   */
+  viaWeb?: boolean
+  pendingOutlets?: readonly { host: string; publisher: string; url: string }[]
 }
 
 /** `AccountPost` → the text we match a news article against. */

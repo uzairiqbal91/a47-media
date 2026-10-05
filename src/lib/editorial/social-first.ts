@@ -168,6 +168,9 @@ export async function sourceTheWatchList(input: SocialFirstInput): Promise<Socia
         ? [{ url: item.feedCandidate.url, title: item.feedCandidate.title, publishedAt: item.feedCandidate.publishedAt }]
         : [],
       popular: isPopularWatchStory(item.story.accounts.length, item.story.topEngagement),
+      // ENG-1070 — a story only the watch list has may be carried by two independent websites.
+      web: !item.feedCandidate,
+      posters: item.story.accounts,
     })),
     { pool: SOCIAL_FIRST_SEARCH_POOL, ...input.two },
   )
@@ -236,7 +239,7 @@ export async function sourceTheWatchList(input: SocialFirstInput): Promise<Socia
         ? `${searched} watch-list ${searched === 1 ? 'story' : 'stories'} could not be searched`
         : [
           `searched ${searched} watch-list ${searched === 1 ? 'story' : 'stories'}`,
-          `${confirmed} reported by a major outlet, two reputable ones, or one for a popular post`,
+          `${confirmed} reported by a major outlet, two reputable ones, one for a popular post, or two independent websites`,
           ...(failed > 0 ? [`${failed} ${failed === 1 ? 'search' : 'searches'} failed`] : []),
         ].join('; '),
     },
@@ -258,11 +261,13 @@ function buildWatchCandidate(id: string, item: WatchStory, result: TwoSourceResu
     summary: first.summary.replace(/\s+/g, ' ').trim().slice(0, CANDIDATE_SUMMARY_CHARS),
     publisher: first.publisher,
     url: first.url,
-    // What actually backs it, said to the model: two outlets, one major one, or one reputable outlet
-    // behind a popular post (6 Oct). It was 'two_reputable_outlets' for all three.
-    tier: result.reports.length >= 2
-      ? 'two_reputable_outlets'
-      : isMajorOutlet(first.basis) ? 'major_outlet' : 'one_reputable_outlet_popular_post',
+    // What actually backs it, said to the model: two outlets, one major one, one reputable outlet
+    // behind a popular post (6 Oct), or two independent websites (ENG-1070).
+    tier: result.viaWeb
+      ? 'two_independent_websites'
+      : result.reports.length >= 2
+        ? 'two_reputable_outlets'
+        : isMajorOutlet(first.basis) ? 'major_outlet' : 'one_reputable_outlet_popular_post',
     publishedAt: first.publishedAt,
     feedArticleId: null,
     origin: 'watch_list',
@@ -270,6 +275,7 @@ function buildWatchCandidate(id: string, item: WatchStory, result: TwoSourceResu
     sources: result.reports.map(reportToSource),
     ...(item.alsoTrending.length > 0 ? { alsoTrending: item.alsoTrending } : {}),
     ...(headStart ? { headStart } : {}),
+    ...(result.viaWeb ? { viaWeb: true, pendingOutlets: result.pending } : {}),
   }
 }
 

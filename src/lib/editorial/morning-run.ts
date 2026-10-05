@@ -26,6 +26,7 @@ import { enforceTwoSources } from './two-source-gate'
 import type { TwoSourceDeps } from './two-source-search'
 import {
   aiOutletJudge,
+  loadWorkspaceOutletTrust,
   supabaseOutletVerdictStore,
   type OutletJudge,
   type OutletVerdictStore,
@@ -326,6 +327,8 @@ async function planTheDay(
         store: deps?.twoSource?.outletStore ?? supabaseOutletVerdictStore(client),
         // One attempt: the gate's reserved time (`TWO_SOURCE_GATE_WORST_MS`) has no room for a retry.
         judge: deps?.twoSource?.outletJudge ?? aiOutletJudge({ attempts: 1 }),
+        // ENG-1070 — the owner's own site decisions count here exactly as they did before the model.
+        workspaceTrust: await loadWorkspaceOutletTrust(client, routine.client_workspace_id),
       },
     },
   )

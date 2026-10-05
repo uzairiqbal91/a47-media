@@ -765,6 +765,18 @@ export interface ConfirmationDecision {
   heldReason: HeldReason | null
 }
 
+/** ENG-1070 — the owner refused a site behind this item; it is never made. */
+export function hasRefusedOutlet(item: Pick<DailyPlanItemRow, 'material'>): boolean {
+  const refused = (item.material as { outlet_refused?: unknown } | null)?.outlet_refused
+  return Array.isArray(refused) && refused.length > 0
+}
+
+/** ENG-1070 — any site behind this item the owner has not yet said they trust. */
+export function hasPendingOutlets(item: Pick<DailyPlanItemRow, 'material'>): boolean {
+  const pending = (item.material as { pending_outlets?: unknown } | null)?.pending_outlets
+  return Array.isArray(pending) && pending.length > 0
+}
+
 /**
  * What confirming this plan would do to each item. PURE — no clock, no client, no actor.
  *
@@ -831,6 +843,30 @@ export function decideConfirmation(
         patch: { execution_status: 'held', held_reason: HELD_REASONS.noApproval },
         target: 'held',
         heldReason: HELD_REASONS.noApproval,
+      })
+      continue
+    }
+
+    // ENG-1070 — the owner said a site behind this story cannot be trusted: it is finished, whatever a
+    // later Keep set its decision to (review, 6 Oct — "No, then Keep" must not publish from it).
+    if (hasRefusedOutlet(item)) {
+      decisions.push({ itemId: item.id, patch: { execution_status: 'cancelled', held_reason: null }, target: 'cancelled', heldReason: null })
+      continue
+    }
+
+    // ENG-1070 — a story resting on a website the owner has not yet answered about is held on ANY
+    // confirmation, a person's Confirm included (Andre, 6 Oct: "shown, but held until you click").
+    // It spends no silence slot; the trust route releases it to `queued` once nothing is pending.
+    if (hasPendingOutlets(item)) {
+      decisions.push({
+        itemId: item.id,
+        patch: {
+          execution_status: 'held',
+          held_reason: HELD_REASONS.outletTrustPending,
+          ...(item.kind === 'pick' && item.decision === null ? { decision: 'keep' as const, auto_approved: bySilence } : {}),
+        },
+        target: 'held',
+        heldReason: HELD_REASONS.outletTrustPending,
       })
       continue
     }

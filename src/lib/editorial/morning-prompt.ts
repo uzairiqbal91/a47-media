@@ -441,6 +441,9 @@ export function sourceModeLines(pack: Pick<MorningPack, 'sourceMode' | 'candidat
     // the watch list also carried, and two of its watch-list rejections were unrecorded.
     'When a [watch list] candidate and a feed candidate are the same story, keep the [watch list] one.',
     'Every [watch list] candidate you do not pick or back up goes in "rejected" with its gate.',
+    // ENG-1070 — a lifestyle or events story no news outlet covers, backed by two independent sites.
+    'A [watch list] candidate backed by "two_independent_websites" has no news outlet behind it but two',
+    'independent websites; it may be picked on the same gates — the client confirms the sites before it is made.',
   ]
 }
 

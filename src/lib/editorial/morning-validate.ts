@@ -109,7 +109,18 @@ function storyFromMaterial(candidate: MorningCandidate): Partial<ItemMaterial> {
       }
       : {}),
     ...(candidate.alsoTrending?.length ? { also_trending: [...candidate.alsoTrending].slice(0, 5) } : {}),
+    // ENG-1070 — carried by two websites, and the ones the owner is asked about on the card.
+    ...(originated.viaWeb ? { via_web: true } : {}),
+    ...(originated.pendingOutlets?.length
+      ? { pending_outlets: originated.pendingOutlets.slice(0, 4).map((o) => ({ host: o.host, publisher: o.publisher, url: o.url })) }
+      : {}),
   }
+}
+
+/** ENG-1070 — the risk note a two-website story carries while its sites wait for the owner. */
+export function pendingOutletsNote(pending: readonly { publisher: string }[]): string {
+  const names = pending.map((o) => o.publisher)
+  return `Waiting for you to say whether ${names.join(' and ')} can be trusted before this is made.`
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -250,6 +261,8 @@ export function validateMorningPlan(
 
 interface ResolvedPick {
   candidate: MorningCandidate
+  /** ENG-1070 — the model's own risk flag, before a pending site forced one. */
+  modelFlagged?: boolean
   headline: string
   angle: string | null
   bucket: PlanItemDraft['bucket']
@@ -323,8 +336,16 @@ function resolvePick(
     slideCount: clampSlides(pick.slide_count),
     reason: pick.reason.trim(),
     scores: pick.scores,
-    riskFlag: pick.risk_flag,
-    riskNotes: pick.risk_note?.trim() ? [pick.risk_note.trim()] : [],
+    // ENG-1070 — a story resting on a site the owner has not yet trusted is always flagged, whatever
+    // the model said, so the card says why it is waiting.
+    modelFlagged: pick.risk_flag,
+    riskFlag: pick.risk_flag || Boolean((candidate as OriginatedCandidate).pendingOutlets?.length),
+    riskNotes: [
+      ...(pick.risk_note?.trim() ? [pick.risk_note.trim()] : []),
+      ...((candidate as OriginatedCandidate).pendingOutlets?.length
+        ? [pendingOutletsNote((candidate as OriginatedCandidate).pendingOutlets!)]
+        : []),
+    ],
     footage: null,
     footageStatus: 'none',
     slotTime: null,
@@ -515,6 +536,8 @@ function toDraft(entry: ResolvedPick): PlanItemDraft {
        */
       ...(entry.candidate.headStart ? { head_start: entry.candidate.headStart } : {}),
       ...storyFromMaterial(entry.candidate),
+      // ENG-1070 — the flag is there ONLY because a site awaits the owner; answering clears it.
+      ...(!entry.modelFlagged && (entry.candidate as OriginatedCandidate).pendingOutlets?.length ? { outlet_flag_only: true } : {}),
       footage: {
         status: entry.footageStatus,
         source_post_url: entry.footage?.postUrl ?? null,

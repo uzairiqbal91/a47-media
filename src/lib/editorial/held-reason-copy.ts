@@ -25,6 +25,12 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     note: 'we flagged it as sensitive and nobody looked at the card, so it is waiting for you',
     phrase: 'nobody answered and we had flagged them',
   },
+  // ENG-1070 — answered by the "trust this site?" buttons on the same card.
+  [HELD_REASONS.outletTrustPending]: {
+    card: 'Held until you say whether the website behind it can be trusted — answer below.',
+    note: 'it rests on a website you have not yet said you trust',
+    phrase: 'they rested on a website nobody had yet said was trustworthy',
+  },
   // ENG-1007 — the routine is set to "don't post it" if nobody approves by the deadline.
   [HELD_REASONS.noApproval]: {
     card: 'Held because nobody approved it by the deadline, and this newsroom is set not to post without approval.',
