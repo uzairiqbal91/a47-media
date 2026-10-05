@@ -257,6 +257,31 @@ describe('durable task cancellation', () => {
     expect(schema).not.toHaveBeenCalled()
   })
 
+  // ENG-1022 — a Stop that settles `cancelled` closes the task's pipeline run straight away, so the
+  // feed stops painting "Creating content…"; a Stop still waiting on its effects leaves it alone.
+  it('closes the stopped task\'s in-flight runs only once the cancellation has settled', async () => {
+    const runFilters: Array<[string, string]> = []
+    const runsQuery = {
+      select: vi.fn(() => runsQuery),
+      eq: vi.fn((column: string, value: string) => {
+        runFilters.push([column, value])
+        return runsQuery
+      }),
+      then: (resolve: (value: unknown) => void) => resolve({ data: [], error: null }),
+    }
+    const from = vi.fn(() => runsQuery)
+    const settled = { rpc: vi.fn(async () => ({ data: { status: 'cancelled', refundedCredits: 0 }, error: null })), from }
+    mocks.createServiceClient.mockResolvedValue(settled)
+    await settleTaskCancellation(taskId)
+    expect(from).toHaveBeenCalledWith('runs')
+    expect(runFilters).toEqual([['status', 'generating'], ['metadata->>agent_task_id', taskId]])
+
+    const waiting = { rpc: vi.fn(async () => ({ data: { status: 'cancelling', pendingEffectIds: ['e1'] }, error: null })), from: vi.fn() }
+    mocks.createServiceClient.mockResolvedValue(waiting)
+    await settleTaskCancellation(taskId)
+    expect(waiting.from).not.toHaveBeenCalled()
+  })
+
   it('marks cancelled only after every effect has a proven terminal cancellation or failure', async () => {
     const settlement = settlementService([
       { id: 'effect-1', state: 'cancelled', refunded_credits: 2 },

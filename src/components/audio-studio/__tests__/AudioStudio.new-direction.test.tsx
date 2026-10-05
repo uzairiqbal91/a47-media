@@ -1,10 +1,32 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AI_VOICE_MODELS, type AiVoiceGeneration } from '@/lib/ai/ai-voice-models'
 import type { PublicAudioScene } from '@/lib/ai/audio-scene-model'
 import { inspirationCatalog } from '@/lib/dashboard/inspiration-catalog'
-import { AudioStudio } from '../AudioStudio'
+import { AudioStudio, type AudioStudioGallery } from '../AudioStudio'
+
+/** Server flight promises notify `.then()` listeners and return undefined. */
+function flightThenable<T>(settle: (resolve: (value: T) => void) => void): Promise<T> {
+  const listeners: Array<(value: T) => void> = []
+  let settled: T | undefined
+  let ready = false
+  const thenable = {
+    then(onFulfilled?: (value: T) => unknown) {
+      if (onFulfilled) {
+        if (ready) onFulfilled(settled as T)
+        else listeners.push(onFulfilled)
+      }
+      return undefined
+    },
+  }
+  settle((value) => {
+    ready = true
+    settled = value
+    listeners.splice(0).forEach((listener) => listener(value))
+  })
+  return thenable as unknown as Promise<T>
+}
 
 const navigation = vi.hoisted(() => ({ mode: null as string | null, replace: vi.fn() }))
 vi.mock('next/navigation', () => ({
@@ -82,6 +104,86 @@ describe('AudioStudio · Creator New Direction', () => {
     expect(within(dialog).getByRole('group', { name: 'Audio viewer' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Edit scene' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Download MP3' })).toBeInTheDocument()
+  })
+
+  it('shows a voiceover skeleton before starter voices when the gallery promise is still loading', async () => {
+    navigation.mode = 'voiceover'
+    let publish!: (gallery: AudioStudioGallery) => void
+    const galleryPromise = flightThenable<AudioStudioGallery>((resolve) => { publish = resolve })
+    render(
+      <AudioStudio
+        newDirection
+        galleryPromise={galleryPromise}
+        feature={{ soundScene: true, imageMode: false, timing: false }}
+        voiceover={{
+          stockVoices: dashscope.voices.map((voice) => ({ ...voice, provider: dashscope.provider, sampleUrl: null })) as never,
+          initialClones: [],
+          initialGenerations: [],
+        }}
+        soundScene={{ initialGenerations: [] }}
+      />,
+    )
+
+    expect(screen.getByRole('button', { name: /Generate voiceover/ })).toBeInTheDocument()
+    expect(screen.getByRole('status', { name: 'Loading voiceovers' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Select Maia' })).not.toBeInTheDocument()
+
+    publish({
+      voiceover: {
+        stockVoices: dashscope.voices.map((voice) => ({ ...voice, provider: dashscope.provider, sampleUrl: null })) as never,
+        initialClones: [],
+        initialGenerations: [],
+      },
+      soundScene: { initialGenerations: [] },
+      music: { initialGenerations: [] },
+    })
+
+    expect(await screen.findByRole('button', { name: 'Select Maia' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Select Serena' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Select Ethan' })).toBeInTheDocument()
+    expect(screen.queryByRole('status', { name: 'Loading voiceovers' })).not.toBeInTheDocument()
+  })
+
+  it('shows the voiceover skeleton before starter voices when the gallery promise is already resolved', async () => {
+    vi.useFakeTimers()
+    navigation.mode = 'voiceover'
+    try {
+      const resolved = {
+        voiceover: {
+          stockVoices: dashscope.voices.map((voice) => ({ ...voice, provider: dashscope.provider, sampleUrl: null })) as never,
+          initialClones: [],
+          initialGenerations: [],
+        },
+        soundScene: { initialGenerations: [] },
+        music: { initialGenerations: [] },
+      }
+      render(
+        <AudioStudio
+          newDirection
+          galleryPromise={Promise.resolve(resolved)}
+          feature={{ soundScene: true, imageMode: false, timing: false }}
+          voiceover={{
+            stockVoices: dashscope.voices.map((voice) => ({ ...voice, provider: dashscope.provider, sampleUrl: null })) as never,
+            initialClones: [],
+            initialGenerations: [],
+          }}
+          soundScene={{ initialGenerations: [] }}
+        />,
+      )
+
+      expect(screen.getByRole('button', { name: /Generate voiceover/ })).toBeInTheDocument()
+      expect(screen.getByRole('status', { name: 'Loading voiceovers' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Select Maia' })).not.toBeInTheDocument()
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(80) })
+
+      expect(screen.getByRole('button', { name: 'Select Maia' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Select Serena' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Select Ethan' })).toBeInTheDocument()
+      expect(screen.queryByRole('status', { name: 'Loading voiceovers' })).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('shows real starter voices and names a WAV voiceover download as WAV', async () => {

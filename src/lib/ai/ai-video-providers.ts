@@ -86,6 +86,8 @@ export interface Seedance2Reference {
   role: Seedance2ReferenceRole
   /** Estimate metadata only; omitted from the provider request content. */
   durationSec?: number
+  /** Display name for the composer and the clip. Omitted from the BytePlus body. */
+  fileName?: string
   /**
    * Our storage path for the original file. The provider only receives `url`
    * (`asset://` once a portrait is active). The detail view signs this path.
@@ -130,12 +132,22 @@ function seedance2ReferenceFromStored(value: unknown): Seedance2Reference | null
   const role = ref.role as Seedance2ReferenceRole
   const expectedType = role === 'reference_video' ? 'video' : role === 'reference_audio' ? 'audio' : 'image'
   if (ref.type !== expectedType) return null
+  const fileName = seedanceReferenceFileName(ref.fileName)
   return {
     type: ref.type,
     url: ref.url,
     role,
     ...(typeof ref.durationSec === 'number' && Number.isFinite(ref.durationSec) ? { durationSec: ref.durationSec } : {}),
+    ...(fileName ? { fileName } : {}),
   }
+}
+
+/** Short label stored on the job. A path is reduced to its last segment. */
+export function seedanceReferenceFileName(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const base = value.split(/[/\\]/).pop()?.replace(/[\u0000-\u001f]/g, '').trim() ?? ''
+  if (!base) return undefined
+  return base.slice(0, 80)
 }
 
 /**

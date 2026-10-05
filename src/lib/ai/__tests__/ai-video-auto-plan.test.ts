@@ -271,29 +271,38 @@ describe('Auto plan materialization', () => {
   })
 })
 
-describe('conservative fallback', () => {
+describe('locked file jobs', () => {
   it.each([
-    [[], 'create', []], [['image'], 'reference_guided', ['visual_reference']],
-    [['audio'], 'attach_audio', ['audio_track']],
-    [['image', 'audio'], 'reference_guided', ['visual_reference', 'audio_reference']],
-  ] as const)('uses every reference for %j without inventing specialist intent', (types, operation, uses) => {
+    [[], 'seedance-2-5', 'create', [], { duration: 5, ratio: 'adaptive', resolution: '480p', audio: 'generated' }, 6, 'provider_reconciled'],
+    [['image'], 'seedance-2-5', 'reference_guided', ['visual_reference'], { resolution: '480p', audio: 'generated' }, 6, 'provider_reconciled'],
+    [['image', 'audio'], 'seedance-2-5', 'reference_guided', ['visual_reference', 'audio_reference'], { resolution: '480p', audio: 'reference' }, 6, 'provider_reconciled'],
+    [['audio'], 'wan3.0-t2v', 'attach_audio', ['audio_track'], { duration: 5, ratio: '16:9', resolution: '720P', audio: 'track' }, 5, 'exact'],
+    [['video'], 'gemini-omni-flash', 'edit_video', ['edit_video'], { duration: 'provider_determined', ratio: 'source_derived', resolution: '720p', audio: 'native' }, 10, 'maximum_hold'],
+    [['image', 'video'], 'kling-3-0-motion', 'motion_transfer', ['appearance_image', 'motion_video'], { duration: 'provider_determined', audio: 'original' }, 30, 'maximum_hold'],
+  ] as const)('maps %j to %s', (types, model, operation, uses, settings, credits, estimateKind) => {
     const input = inputs(...types)
     const plan = deterministicAutoVideoPlan(input, allAvailable)
-    expect(plan).toMatchObject({ source: 'deterministic', operation })
+    expect(plan).toMatchObject({ source: 'deterministic', model, operation, estimatedCredits: credits, estimateKind, settings })
     expect(plan.referenceUses.map(ref => ref.use)).toEqual(uses)
-    expect(plan.warnings.length).toBeGreaterThan(0)
     expect(deterministicAutoVideoPlan(input, allAvailable)).toEqual(plan)
   })
 
-  it('fails when only specialist interpretations or incomplete mappings remain', () => {
+  it('uses the next preference-list model when Seedance 2.5 is unavailable', () => {
+    expect(deterministicAutoVideoPlan(inputs(), { ...allAvailable, byteplus: false }).model).toBe('gemini-omni-flash')
+  })
+
+  it('names the mixes that cannot be made', () => {
+    expect(() => deterministicAutoVideoPlan(inputs('audio', 'audio'), allAvailable)).toThrow(/2 audio files/)
+    expect(() => deterministicAutoVideoPlan(inputs('video', 'video', 'video'), allAvailable)).toThrow(/3 videos/)
+    expect(() => deterministicAutoVideoPlan(inputs('image', 'video', 'audio'), allAvailable)).toThrow(/picture, a video, and audio/)
+  })
+
+  it('fails when no available model can do the job', () => {
     for (const [input, available] of [
-      [inputs('video'), { ...noneAvailable, google: true }],
-      [inputs('video'), allAvailable],
-      [inputs('image', 'video', 'audio'), allAvailable],
-      [inputs('image'), { ...noneAvailable, kling: false }],
-      [inputs('image', 'video'), { ...noneAvailable, kling: true }],
-      [inputs('audio', 'audio'), allAvailable],
+      [inputs('image'), noneAvailable],
+      [inputs('video'), { ...noneAvailable, google: false }],
+      [inputs('image', 'video'), { ...noneAvailable, kling: false }],
       [inputs(), noneAvailable],
-    ] as const) expect(() => deterministicAutoVideoPlan(input, available)).toThrow()
+    ] as const) expect(() => deterministicAutoVideoPlan(input, available)).toThrow(/No available model/)
   })
 })

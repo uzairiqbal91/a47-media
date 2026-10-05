@@ -49,5 +49,21 @@ describe('runRequirementsFor', () => {
     const ref = req.inputs.find(p => p.id === 'ref-1')
     expect(ref?.accept).toEqual(['image', 'video'])
     expect(req.canAddReferenceSlot).toBe(true)
+    expect(req.inputs.map(port => port.label)).toEqual(['Text', 'Reference 1'])
+  })
+
+  it('Seedance 2.5 frames uses First Frame and Last Frame, not extra reference slots', () => {
+    const entry = findCatalogEntry('video-seedance-2-5-frames')!
+    const data = createDataFromCatalogEntry(entry)
+    expect(data.referenceSlotCount).toBe(0)
+    expect(data.modelId).toBe('seedance-2-5')
+    const req = runRequirementsFor(data)
+    expect(req.inputs.map(port => [port.id, port.need, port.label, port.accept])).toEqual([
+      ['text', 'required', 'Text', ['text']],
+      ['first-frame', 'optional', 'First Frame', ['image']],
+      ['last-frame', 'optional', 'Last Frame', ['image']],
+    ])
+    expect(req.canAddReferenceSlot).toBe(false)
+    expect(req.summary.join(' ')).not.toMatch(/\b(t2v|i2v|r2v)\b/i)
   })
 })

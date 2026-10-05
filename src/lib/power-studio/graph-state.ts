@@ -126,7 +126,7 @@ export const DEFAULT_GRAPH_STATE: PowerGraphState = {
   nodes: [
     starterNode('tool-prompt', 'prompt-1', { x: 40, y: 120 }),
     starterNode('image-gpt-image-2', 'imageGen-1', { x: 360, y: 80 }),
-    starterNode('video-seedance-2-5', 'videoGen-1', { x: 700, y: 140 }),
+    starterNode('video-seedance-2-5-frames', 'videoGen-1', { x: 700, y: 140 }),
   ],
   edges: [
     {

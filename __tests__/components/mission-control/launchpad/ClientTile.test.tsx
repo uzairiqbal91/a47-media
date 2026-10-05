@@ -163,6 +163,15 @@ describe('<ClientTile />', () => {
     expect(classes).toContain('bg-editorial-teal')
     expect(classes).toContain('bg-editorial-ink')
   })
+
+  it('ENG-954 — a small mark on the mapped client, nothing on a coworker client', () => {
+    const { rerender } = render(<ClientTile client={client()} isOwnClient />)
+    expect(screen.getByText('Your client')).toBeTruthy()
+    expect(screen.queryByText('Yours')).toBeNull()
+    expect(screen.queryByText('Company')).toBeNull()
+    rerender(<ClientTile client={client()} />)
+    expect(screen.queryByText('Your client')).toBeNull()
+  })
 })
 
 describe('formatRelativeActivity', () => {

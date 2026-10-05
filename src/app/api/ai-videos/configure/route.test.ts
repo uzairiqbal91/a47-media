@@ -18,7 +18,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/supabase/server', () => ({ createClient: mocks.createClient, createServiceClient: mocks.createServiceClient }))
 vi.mock('@/lib/ai/byteplus-accounts', () => ({ getAccountCount: mocks.accounts }))
 vi.mock('@/lib/ai/openrouter', () => ({ IMAGE_AUTO_ROUTER_MODEL: 'google/gemini-3.1-flash-lite', callOpenRouterVisionDetailed: mocks.vision }))
-vi.mock('@/lib/ai/ai-video-providers', () => ({ submitSeedanceJob: mocks.generate, submitSeedance2Job: mocks.generate }))
+vi.mock('@/lib/ai/ai-video-providers', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ai/ai-video-providers')>()),
+  submitSeedanceJob: mocks.generate,
+  submitSeedance2Job: mocks.generate,
+}))
 vi.mock('@/lib/ai/dashscope-video-provider', () => ({ submitWanJob: mocks.generate }))
 vi.mock('@/lib/ai/gemini-video-provider', () => ({ generateGeminiVideo: mocks.generate }))
 vi.mock('@/lib/ai/kling-video-provider', () => ({ submitKlingJob: mocks.generate }))
@@ -103,10 +107,8 @@ describe('POST /api/ai-videos/configure', () => {
     selection('gemini-omni-flash', 'edit_video', [{ referenceIndex: 0, use: 'edit_video' }])
     const response = await POST(request({ ...body, references: [{ ...ref('video'), durationSec: 5, width: 1920, height: 1080 }] }))
     expect(response.status).toBe(200)
-    expect((await response.json()).plan).toMatchObject({ model: 'gemini-omni-flash', operation: 'edit_video' })
-    const context = JSON.parse(mocks.vision.mock.calls[0][2])
-    expect(context.capabilities.some((card: { model: string }) => card.model.startsWith('seedance-'))).toBe(false)
-    expect(context.references).toEqual([{ index: 0, type: 'video', advisoryDurationSec: 5, advisoryWidth: 1920, advisoryHeight: 1080 }])
+    expect((await response.json()).plan).toMatchObject({ model: 'gemini-omni-flash', operation: 'edit_video', source: 'deterministic' })
+    expect(mocks.vision).not.toHaveBeenCalled()
   })
 
   it.each(['', 'false', 'TRUE'])('returns 404 without auth or body reads when the flag is %j', async flag => {
@@ -187,10 +189,12 @@ describe('POST /api/ai-videos/configure', () => {
     })))
     const response = await POST(request({ ...body, references }))
     expect(response.status).toBe(200)
-    expect((await response.json()).plan.referenceUses).toHaveLength(12)
+    const payload = await response.json()
+    expect(payload.plan).toMatchObject({ model: 'seedance-2-5', operation: 'reference_guided' })
+    expect(payload.plan.referenceUses).toHaveLength(12)
     expect(mocks.info).toHaveBeenCalledTimes(12)
     expect(mocks.download).toHaveBeenCalledTimes(images + videos)
-    expect(mocks.vision).toHaveBeenCalledOnce()
+    expect(mocks.vision).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -210,7 +214,7 @@ describe('POST /api/ai-videos/configure', () => {
     const limited = await POST(request(body))
     expect(limited.status).toBe(429)
     expect(limited.headers.get('Retry-After')).toBe('60')
-    expect(mocks.vision).toHaveBeenCalledTimes(10)
+    expect(mocks.vision).not.toHaveBeenCalled()
     mocks.getUser.mockResolvedValueOnce({ data: { user: { id: 'another-user' } }, error: null })
     expect((await POST(request(body))).status).toBe(200)
     vi.mocked(Date.now).mockReturnValue(61_000)
@@ -223,12 +227,11 @@ describe('POST /api/ai-videos/configure', () => {
     vi.stubEnv('GEMINI_API_KEY', '')
     vi.stubEnv('DASHSCOPE_API_KEY', '')
     selection('kling-3-0')
-    expect((await POST(request(body))).status).toBe(200)
+    const klingOnly = await POST(request(body))
+    expect(klingOnly.status).toBe(200)
+    expect((await klingOnly.json()).plan.model).toBe('kling-3-0')
     expect(availability).toHaveBeenCalledOnce()
-    const cards = JSON.parse(mocks.vision.mock.calls[0][2]).capabilities
-    expect(cards.map((card: { model: string }) => card.model)).toEqual(expect.arrayContaining(['kling-3-0']))
-    expect(cards.every((card: { model: string }) => card.model.startsWith('kling-'))).toBe(true)
-    mocks.vision.mockClear()
+    expect(mocks.vision).not.toHaveBeenCalled()
     const tooLongForKling = await POST(request({ ...body, prompt: 'x'.repeat(5_000) }))
     expect(tooLongForKling.status).toBe(400)
     expect(mocks.vision).not.toHaveBeenCalled()
@@ -305,12 +308,9 @@ describe('POST /api/ai-videos/configure', () => {
     selection('kling-3-0-motion', 'motion_transfer', [{ referenceIndex: 0, use: 'motion_video' }, { referenceIndex: 1, use: 'appearance_image' }])
     const response = await POST(request({ ...body, prompt: '  PRIVATE_PROMPT_CANARY  ', references }))
     expect(response.status).toBe(200)
-    expect((await response.json()).plan).toMatchObject({ source: 'ai', model: 'kling-3-0-motion', quantity: 1 })
+    expect((await response.json()).plan).toMatchObject({ source: 'deterministic', model: 'kling-3-0-motion', operation: 'motion_transfer', quantity: 1 })
     expect(mocks.info.mock.calls).toEqual([[`${USER}/uploads/2`], [`${USER}/uploads/1`]])
-    expect(mocks.vision).toHaveBeenCalledOnce()
-    const media = mocks.vision.mock.calls[0][1] as Array<{ base64: string }>
-    expect(await Promise.all(media.map(async item => (await sharp(Buffer.from(item.base64, 'base64')).metadata()).width))).toEqual([30, 10])
-    expect(JSON.parse(mocks.vision.mock.calls[0][2]).prompt).toBe('PRIVATE_PROMPT_CANARY')
+    expect(mocks.vision).not.toHaveBeenCalled()
   })
 
   it('uses a warned deterministic fallback after a verified router failure', async () => {
@@ -319,11 +319,10 @@ describe('POST /api/ai-videos/configure', () => {
     const response = await POST(request({ ...body, references: [ref('image')] }))
     expect(response.status).toBe(200)
     const { plan } = await response.json()
-    expect(plan).toMatchObject({ source: 'deterministic', operation: 'reference_guided', quantity: 1 })
-    expect(plan.warnings.join(' ')).toMatch(/fallback/i)
+    expect(plan).toMatchObject({ source: 'deterministic', model: 'seedance-2-5', operation: 'reference_guided', quantity: 1 })
     expect(mocks.info).toHaveBeenCalledOnce()
     expect(mocks.download).toHaveBeenCalledOnce()
-    expect(mocks.vision).toHaveBeenCalledOnce()
+    expect(mocks.vision).not.toHaveBeenCalled()
   })
 
   it('permits warned fallback when analysis fails after every media object was verified', async () => {
@@ -343,12 +342,12 @@ describe('POST /api/ai-videos/configure', () => {
     object(ftyp(), 'video/mp4')
     mocks.accounts.mockReturnValue(0)
     vi.stubEnv('DASHSCOPE_API_KEY', '')
+    vi.stubEnv('GEMINI_API_KEY', '')
     vi.stubEnv('KLING_API_KEY', '')
-    mocks.vision.mockRejectedValue(new Error('PRIVATE_ROUTER_FAILURE'))
     const response = await POST(request({ ...body, references: [ref('video')] }))
     expect(response.status).toBe(400)
     expect((await response.json()).error).toMatch(/manual|references/i)
-    expect(mocks.vision).toHaveBeenCalledOnce()
+    expect(mocks.vision).not.toHaveBeenCalled()
   })
 
   it('logs only safe enums, counts, timing, and token usage', async () => {
@@ -357,6 +356,6 @@ describe('POST /api/ai-videos/configure', () => {
     expect((await POST(request({ ...body, references: [ref('image')] }))).status).toBe(200)
     const logs = JSON.stringify([vi.mocked(console.info).mock.calls, vi.mocked(console.warn).mock.calls, vi.mocked(console.error).mock.calls])
     for (const secret of ['PRIVATE_', USER, ORIGIN, '/uploads/', 'base64']) expect(logs).not.toContain(secret)
-    expect(console.info).toHaveBeenCalledWith('[ai-video-auto-configure]', expect.objectContaining({ outcome: 'configured', source: 'ai', imageCount: 1, videoCount: 0, audioCount: 0, durationMs: expect.any(Number) }))
+    expect(console.info).toHaveBeenCalledWith('[ai-video-auto-configure]', expect.objectContaining({ outcome: 'configured', source: 'deterministic', imageCount: 1, videoCount: 0, audioCount: 0, durationMs: expect.any(Number) }))
   })
 })

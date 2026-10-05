@@ -124,7 +124,7 @@ describe('POST /api/ai-images/configure', () => {
       outcome: 'configured',
       durationMs: expect.any(Number),
       source: 'deterministic',
-      selectedModel: 'seedream',
+      selectedModel: 'gpt-image-2.5-sunburst',
     })
     const event = logSpy.mock.calls.find(([label]) => label === '[ai-image-auto-configure]')
     const serialized = JSON.stringify(event)
@@ -231,6 +231,8 @@ describe('POST /api/ai-images/configure', () => {
       seedream: true,
       'seedream-pro': true,
       'gpt-image-2': true,
+      'gpt-image-2.5-flare': true,
+      'gpt-image-2.5-sunburst': true,
       'nano-banana-flash': true,
       'nano-banana-pro': true,
     }, thumbnails)
@@ -269,7 +271,7 @@ describe('POST /api/ai-images/configure', () => {
     const payload = await response.json()
 
     expect(response.status).toBe(200)
-    expect(payload.plan).toMatchObject({ model: 'seedream', source: 'deterministic' })
+    expect(payload.plan).toMatchObject({ model: 'gpt-image-2.5-sunburst', source: 'deterministic' })
     expect(payload.plan.warnings).toContain('Reference images could not be safely analyzed. Automatic recommendation fallback was used.')
     expect(mocks.routePlan).not.toHaveBeenCalled()
   })
@@ -285,7 +287,7 @@ describe('POST /api/ai-images/configure', () => {
     const payload = await response.json()
 
     expect(response.status).toBe(200)
-    expect(payload.plan).toMatchObject({ model: 'seedream', source: 'deterministic' })
+    expect(payload.plan).toMatchObject({ model: 'gpt-image-2.5-sunburst', source: 'deterministic' })
     expect(payload.plan.warnings).toContain('Reference images could not be safely analyzed. Automatic recommendation fallback was used.')
     expect(mocks.routePlan).not.toHaveBeenCalled()
   })
@@ -297,7 +299,7 @@ describe('POST /api/ai-images/configure', () => {
     const payload = await response.json()
 
     expect(response.status).toBe(200)
-    expect(payload.plan).toMatchObject({ model: 'seedream', source: 'deterministic' })
+    expect(payload.plan).toMatchObject({ model: 'gpt-image-2.5-sunburst', source: 'deterministic' })
     expect(payload.plan.warnings).toContain('Automatic recommendation fallback was used.')
   })
 

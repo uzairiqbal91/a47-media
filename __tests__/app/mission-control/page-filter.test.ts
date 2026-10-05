@@ -159,6 +159,14 @@ beforeEach(() => {
 function asStaff(id = STAFF_A) {
   getUser.mockResolvedValue({ data: { user: { id } } })
   userRpc.mockResolvedValue({ data: true, error: null })
+  vi.mocked(listStaffClientWorkspaces).mockResolvedValue({
+    isStaff: true,
+    isExternal: false,
+    isMcPlaceholder: false,
+    workspaces: [],
+    allowlistedIds: [],
+    ownWorkspaceIds: [],
+  })
 }
 
 describe('/mission-control — the launchpad query', () => {
@@ -168,7 +176,7 @@ describe('/mission-control — the launchpad query', () => {
 
     await MissionControlPage()
 
-    expect(userRpc).toHaveBeenCalledWith('is_staff', { uid: STAFF_A })
+    expect(listStaffClientWorkspaces).toHaveBeenCalledWith(STAFF_A)
     expect(createServiceClient).toHaveBeenCalledOnce()
     expect(workspacesChain.is).toHaveBeenCalledWith('archived_at', null)
   })
@@ -340,21 +348,26 @@ describe('/mission-control — access', () => {
     expect(model.live.map((row) => row.id)).toEqual(['live'])
     expect(workspacesChain.eq).toHaveBeenCalledWith('workspace_kind', 'standard')
   })
-  it.each([
-    [false, null, '__REDIRECT__:/dashboard'],
-    [null, { message: 'connection reset' }, 'Unable to verify Mission Control access'],
-  ])('guards both concurrently rendered route boundaries before staff reads (%s)', async (data, error, expected) => {
+  it('guards both route boundaries for an unmapped user before staff reads', async () => {
     getUser.mockResolvedValue({ data: { user: { id: NON_STAFF } } })
-    userRpc.mockResolvedValue({ data, error })
+    vi.mocked(listStaffClientWorkspaces).mockResolvedValue({
+      isStaff: false,
+      isExternal: false,
+      isMcPlaceholder: true,
+      workspaces: [],
+      allowlistedIds: [],
+      ownWorkspaceIds: [],
+    })
     const results = await Promise.allSettled([
       MissionControlLayout({ children: null }),
       MissionControlPage(),
     ])
     for (const result of results) {
       expect(result.status).toBe('rejected')
-      if (result.status === 'rejected') expect(result.reason.message).toBe(expected)
+      if (result.status === 'rejected') {
+        expect(result.reason.message).toBe('__REDIRECT__:/for-business/mission-control')
+      }
     }
-    expect(listStaffClientWorkspaces).not.toHaveBeenCalled()
     expect(getCreditsWithAutoInit).not.toHaveBeenCalled()
     expect(createServiceClient).not.toHaveBeenCalled()
     expect(listExceptions).not.toHaveBeenCalled()
@@ -367,33 +380,27 @@ describe('/mission-control — access', () => {
     await MissionControlLayout({ children: null })
     expect(listStaffClientWorkspaces).toHaveBeenCalledWith(STAFF_A)
     expect(getCreditsWithAutoInit).toHaveBeenCalledWith(STAFF_A, expect.objectContaining({ auth: { getUser } }))
-    expect(userRpc.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(listStaffClientWorkspaces).mock.invocationCallOrder[0])
-    expect(userRpc.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(getCreditsWithAutoInit).mock.invocationCallOrder[0])
   })
 
   it('places the layout redirect before starting parallel staff loaders', () => {
     const source = readFileSync('src/app/mission-control/(staff)/layout.tsx', 'utf8')
-    const gate = source.indexOf("if (!isStaff) redirect('/dashboard')")
+    const gate = source.indexOf('redirect(FOR_BUSINESS_MISSION_CONTROL_HREF)')
     expect(gate).toBeGreaterThan(-1)
     expect(gate).toBeLessThan(source.indexOf('await Promise.all'))
   })
 
   it('redirects a non-staff user before any service-client lookup', async () => {
     getUser.mockResolvedValue({ data: { user: { id: NON_STAFF } } })
-    userRpc.mockResolvedValue({ data: false, error: null })
+    vi.mocked(listStaffClientWorkspaces).mockResolvedValue({
+      isStaff: false,
+      isExternal: false,
+      isMcPlaceholder: true,
+      workspaces: [],
+      allowlistedIds: [],
+      ownWorkspaceIds: [],
+    })
 
-    await expect(MissionControlPage()).rejects.toThrow('__REDIRECT__:/dashboard')
-
-    expect(createServiceClient).not.toHaveBeenCalled()
-    expect(serviceClient.from).not.toHaveBeenCalled()
-    expect(listExceptions).not.toHaveBeenCalled()
-  })
-
-  it('throws an infrastructure error when the is_staff RPC fails', async () => {
-    getUser.mockResolvedValue({ data: { user: { id: NON_STAFF } } })
-    userRpc.mockResolvedValue({ data: null, error: { message: 'connection reset' } })
-
-    await expect(MissionControlPage()).rejects.toThrow('Unable to verify Mission Control access')
+    await expect(MissionControlPage()).rejects.toThrow('__REDIRECT__:/for-business/mission-control')
 
     expect(createServiceClient).not.toHaveBeenCalled()
     expect(serviceClient.from).not.toHaveBeenCalled()

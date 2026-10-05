@@ -38,17 +38,35 @@ export const accountMenuItems = [
   { label: 'Help Center', href: '/dashboard/help', icon: HelpCircle },
 ] as const
 
+/** Live workbench — staff and allowlisted clients only. */
+export const MISSION_CONTROL_HREF = '/mission-control'
+
+/** Fish's public preview — everyone else who clicks Mission Control (ENG-950). */
+export const FOR_BUSINESS_MISSION_CONTROL_HREF = '/for-business/mission-control'
+
 /** The live Mission Control destination used for staff. */
 const staffMissionControlNavItem: NavItem = {
   label: 'Mission Control',
-  href: '/mission-control',
+  href: MISSION_CONTROL_HREF,
   icon: LayoutDashboard,
 }
 
-/** The single role-aware primary-navigation model consumed by desktop and mobile chrome. */
-export function navItemsForRole(isStaff: boolean): readonly NavItem[] {
-  if (!isStaff) return navItems
-  return [...navItems, staffMissionControlNavItem]
+const previewMissionControlNavItem: NavItem = {
+  label: 'Mission Control',
+  href: FOR_BUSINESS_MISSION_CONTROL_HREF,
+  icon: LayoutDashboard,
+}
+
+export function missionControlHref(isStaff: boolean, isExternal: boolean = false): string {
+  return isStaff || isExternal ? MISSION_CONTROL_HREF : FOR_BUSINESS_MISSION_CONTROL_HREF
+}
+
+/** The single role-aware primary-navigation model consumed by desktop and mobile chrome.
+ * Staff and allowlisted clients open the workbench. Everyone else opens Fish's preview. */
+export function navItemsForRole(isStaff: boolean, isExternal: boolean = false): readonly NavItem[] {
+  const missionControl =
+    isStaff || isExternal ? staffMissionControlNavItem : previewMissionControlNavItem
+  return [...navItems, missionControl]
 }
 
 /** Staff-only contextual navigation retained for help content. */
@@ -61,13 +79,13 @@ export const PINNED_NAV_HREFS: readonly string[] = [
   '/dashboard/library',
 ]
 
-export function partitionNavItems(isStaff: boolean): {
+export function partitionNavItems(isStaff: boolean, isExternal: boolean = false): {
   pinned: NavItem[]
   overflow: NavItem[]
 } {
   // Account destinations remain in the account menu. More holds Mission Control
-  // for staff only (ENG-725). Non-staff overflow is empty.
-  const all = navItemsForRole(isStaff)
+  // for everyone: workbench for staff/allowlisted, Fish preview for everyone else.
+  const all = navItemsForRole(isStaff, isExternal)
 
   return {
     pinned: PINNED_NAV_HREFS.map((href) => all.find((item) => item.href === href)).filter(
@@ -92,8 +110,10 @@ export function partitionNavItems(isStaff: boolean): {
 export function isMissionControlTabActive(pathname: string | null): boolean {
   if (!pathname) return false
   return (
-    pathname === '/mission-control' ||
-    pathname.startsWith('/mission-control/') ||
+    pathname === MISSION_CONTROL_HREF ||
+    pathname.startsWith(`${MISSION_CONTROL_HREF}/`) ||
+    pathname === FOR_BUSINESS_MISSION_CONTROL_HREF ||
+    pathname.startsWith(`${FOR_BUSINESS_MISSION_CONTROL_HREF}/`) ||
     pathname === '/w' ||
     pathname.startsWith('/w/')
   )

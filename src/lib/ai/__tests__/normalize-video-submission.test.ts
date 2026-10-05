@@ -79,6 +79,27 @@ describe('normalizeVideoSubmission', () => {
     expect(result.value.resolution).toBe('480p')
   })
 
+  it('keeps a display file name on a Seedance reference and reduces a path to its last segment', () => {
+    const result = normalize({
+      prompt: 'Animate the portrait',
+      model: 'seedance-2-0',
+      options: {
+        references: [{
+          type: 'image',
+          role: 'reference_image',
+          url: OWN('face.jpg'),
+          fileName: 'C:\\uploads\\face.jpg',
+        }],
+      },
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value.providerOptions).toEqual(expect.objectContaining({
+      references: [{ type: 'image', role: 'reference_image', url: OWN('face.jpg'), fileName: 'face.jpg' }],
+    }))
+  })
+
   it('normalizes Seedance references and keeps runtime metadata out of stored options', () => {
     const result = normalize({
       prompt: 'Animate the source clip',

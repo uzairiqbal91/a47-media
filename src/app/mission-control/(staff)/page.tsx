@@ -6,14 +6,31 @@ import { listOpsAlerts } from '@/lib/mission-control/ops-alerts'
 import { loadRosterComplianceStates } from '@/lib/mission-control/roster-compliance'
 import { buildLaunchpadModel, type LaunchpadWorkspaceRow } from '@/lib/mission-control/launchpad'
 import { loadSlopTells } from '@/lib/mission-control/slop-tells'
+import { listStaffClientWorkspaces } from '@/lib/clients/staff-client-list'
+import { FOR_BUSINESS_MISSION_CONTROL_HREF } from '@/lib/dashboard/nav-items'
 
 /**
- * Mission Control — the launchpad (ENG-436).
+ * Empty alert list for external users with no workspaces.
+ * Must match OpsAlertList structure to prevent crashes in LaunchpadFolds.
+ */
+const EMPTY_OPS_ALERTS = {
+  alerts: [],
+  totals: { open: 0, acked: 0, resolved: 0 },
+  partial: false,
+}
+
+/**
+ * Mission Control — the launchpad (ENG-436, ENG-885).
  *
  * RLS on `client_workspaces` is single-owner (`created_by = auth.uid()`), so the user-bound client
  * would bifurcate visibility across staff — staff A could not see workspaces created by staff B. We
- * fetch via the service client AFTER verifying `is_staff`, which preserves the shared-visibility
- * actor invariant (mirrors `/dashboard/clients/page.tsx`).
+ * fetch via the service client AFTER verifying `is_staff` OR checking external allowlist, which 
+ * preserves the shared-visibility actor invariant (mirrors `/dashboard/clients/page.tsx`).
+ * 
+ * ─── ENG-885: External user allowlist ───
+ * 
+ * Both staff (all workspaces) and external users can access Mission Control. An external user
+ * sees only the live workspaces on their allowlist, and may approve/reject only on those.
  *
  * ─── One query feeds the whole page ───
  *
@@ -47,13 +64,17 @@ export default async function MissionControlPage() {
 
   if (!user) redirect('/auth/login')
 
-  const { data: isStaff, error: staffError } = await supabase.rpc('is_staff', { uid: user.id })
-  if (staffError) throw new Error('Unable to verify Mission Control access')
-  if (!isStaff) redirect('/dashboard')
+  // ENG-885: Check access for both staff and external users
+  const clientList = await listStaffClientWorkspaces(user.id)
+  
+  if (!clientList.isStaff && !clientList.isExternal) {
+    redirect(FOR_BUSINESS_MISSION_CONTROL_HREF)
+  }
 
   const service = await createServiceClient()
 
-  const { data: rawWorkspaces, error: workspacesError } = await service
+  // Build query for workspace data
+  let query = service
     .from('client_workspaces')
     .select(`
       id, name, onboarding_status, am_user_id, updated_at, is_personal, is_test,
@@ -68,6 +89,10 @@ export default async function MissionControlPage() {
     .eq('workspace_kind', 'standard')
     .is('archived_at', null)
     .order('created_at', { ascending: false })
+
+  if (clientList.isExternal) query = query.in('id', clientList.allowlistedIds)
+
+  const { data: rawWorkspaces, error: workspacesError } = await query
 
   if (workspacesError) {
     console.error('[mission-control] client query failed:', workspacesError)
@@ -122,14 +147,19 @@ export default async function MissionControlPage() {
   // workspace ids that partition produces. Passing the ids in rather than re-deriving them here is
   // the point: a test or onboarding workspace's throwaway drafts are excluded by exactly the
   // mechanism that excludes them everywhere else, rather than by a second rule free to drift.
-  const slopTells = await loadSlopTells(service, model.live.map((c) => c.id))
+  const slopTells = clientList.isStaff
+    ? await loadSlopTells(service, model.live.map((c) => c.id))
+    : undefined
 
   return (
     <MissionControlDashboard
-      isStaff
+      isStaff={clientList.isStaff}
+      isExternal={clientList.isExternal}
+      reviewableWorkspaceIds={clientList.allowlistedIds}
+      ownWorkspaceIds={clientList.ownWorkspaceIds}
       userId={user.id}
       model={model}
-      opsAlerts={opsAlerts}
+      opsAlerts={clientList.isStaff ? opsAlerts : EMPTY_OPS_ALERTS}
       slopTells={slopTells}
     />
   )

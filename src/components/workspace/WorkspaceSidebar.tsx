@@ -32,6 +32,8 @@ interface WorkspaceSidebarProps {
   workspaces: WorkspaceListItem[]
   /** ENG-721: the viewer's Studio results that are ready and not yet looked at. */
   studioNewCount?: number
+  /** ENG-885: Hide staff-only surfaces (Studio, Add Client) for external users. */
+  isExternalUser?: boolean
 }
 
 const SIDEBAR_STORAGE_KEY = 'a47-workspace-sidebar-collapsed'
@@ -99,7 +101,7 @@ function RailNavLink({
   )
 }
 
-export function WorkspaceSidebar({ workspaces, studioNewCount = 0 }: WorkspaceSidebarProps) {
+export function WorkspaceSidebar({ workspaces, studioNewCount = 0, isExternalUser = false }: WorkspaceSidebarProps) {
   const pathname = usePathname()
   const [collapsed, setCollapsed] = useState(false)
   const [allowWidthTransition, setAllowWidthTransition] = useState(false)
@@ -202,14 +204,17 @@ export function WorkspaceSidebar({ workspaces, studioNewCount = 0 }: WorkspaceSi
             icon={Zap}
           />
 
-          <RailNavLink
-            href="/mission-control/studio"
-            collapsed={collapsed}
-            active={pathname?.startsWith('/mission-control/studio') ?? false}
-            label="Studio"
-            icon={Clapperboard}
-            badgeCount={studioNewCount}
-          />
+          {/* ENG-885: Studio is staff-only, hidden for external users */}
+          {!isExternalUser && (
+            <RailNavLink
+              href="/mission-control/studio"
+              collapsed={collapsed}
+              active={pathname?.startsWith('/mission-control/studio') ?? false}
+              label="Studio"
+              icon={Clapperboard}
+              badgeCount={studioNewCount}
+            />
+          )}
 
           {collapsed ? (
             <div role="separator" aria-label="Clients" className="mx-2 my-2 border-t border-sidebar-border" />
@@ -276,13 +281,16 @@ export function WorkspaceSidebar({ workspaces, studioNewCount = 0 }: WorkspaceSi
             )
           })}
 
-          <RailNavLink
-            href="/mission-control?action=create"
-            collapsed={collapsed}
-            label="Add Client"
-            icon={Plus}
-            className="mt-1 border border-dashed border-sidebar-border text-muted-foreground hover:border-white/30 hover:text-white/70"
-          />
+          {/* ENG-885: Add Client is staff-only, hidden for external users */}
+          {!isExternalUser && (
+            <RailNavLink
+              href="/mission-control?action=create"
+              collapsed={collapsed}
+              label="Add Client"
+              icon={Plus}
+              className="mt-1 border border-dashed border-sidebar-border text-muted-foreground hover:border-white/30 hover:text-white/70"
+            />
+          )}
         </div>
 
         {/* Bottom */}

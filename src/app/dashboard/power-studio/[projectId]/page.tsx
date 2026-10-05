@@ -11,7 +11,7 @@ export default async function PowerStudioProjectPage({
 }) {
   const { projectId } = await params
   return (
-    <div className="flex h-full min-h-[36rem] flex-col">
+    <div className="flex h-full min-h-[36rem] flex-col lg:min-h-0 lg:overflow-hidden">
       <PowerStudioWorkspace projectId={projectId} />
     </div>
   )

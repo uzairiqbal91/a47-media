@@ -126,19 +126,23 @@ export function VoiceScreen({ workspaceId, live, canEdit, masterLens, reviewGate
         </div>
       )}
 
-      <p className="font-sans text-xs text-muted-foreground">
-        {live
-          ? 'Saving a section here stores a draft. The writer and the rules keep the current version until the review is applied, or you apply without one.'
-          : 'Saving a section here rebuilds the rules underneath it. Nothing reaches the writer until this client goes live.'}
-      </p>
+      {canEdit && (
+        <p className="font-sans text-xs text-muted-foreground">
+          {live
+            ? 'Saving a section here stores a draft. The writer and the rules keep the current version until the review is applied, or you apply without one.'
+            : 'Saving a section here rebuilds the rules underneath it. Nothing reaches the writer until this client goes live.'}
+        </p>
+      )}
 
-      <div ref={reviewRef} className="scroll-mt-24">
-        <LensReviewCard
-          workspaceId={workspaceId}
-          revealed={reviewRevealed}
-          onApplied={() => router.refresh()}
-        />
-      </div>
+      {canEdit && (
+        <div ref={reviewRef} className="scroll-mt-24">
+          <LensReviewCard
+            workspaceId={workspaceId}
+            revealed={reviewRevealed}
+            onApplied={() => router.refresh()}
+          />
+        </div>
+      )}
     </ScreenFrame>
   )
 }

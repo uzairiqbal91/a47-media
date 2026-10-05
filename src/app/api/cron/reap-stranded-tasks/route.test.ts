@@ -48,6 +48,9 @@ vi.mock('@/lib/ai/process-music', () => ({
   markMusicIndeterminate: (...args: unknown[]) => markMusic(...args),
 }))
 let staleGenerating: { id: string }[] = []
+/** ENG-1022 — what the stopped-task effect sweep is asked for, and how many rows it settles. */
+let stoppedEffectSweepCalls: Record<string, unknown>[] = []
+let stoppedEffectsToSettle = 0
 let staleRendering: Record<string, unknown>[] = []
 let staleAwaiting: Record<string, unknown>[] = []
 let contentOutputCount = 0
@@ -193,6 +196,10 @@ function makeClient() {
 
   return {
     async rpc(name: string, args: Record<string, unknown>) {
+      if (name === 'settle_stale_claimed_effects_of_cancelled_tasks') {
+        stoppedEffectSweepCalls.push(args)
+        return { data: stoppedEffectsToSettle, error: null }
+      }
       if (name === 'claim_stale_music_indeterminate_alerts') {
         const rows = musicRows.filter(row => row.status === 'indeterminate'
           && String(row.updated_at) < String(args.p_stale_before)
@@ -764,6 +771,16 @@ vi.mock('@/lib/supabase/server', () => ({ createServiceClient: async () => makeC
 import { GET } from './route'
 
 const SECRET = 'cron-sekret'
+describe('stopped-task effect sweep (ENG-1022)', () => {
+  it('settles claimed effects of cancelled tasks through the service-only function and reports the count', async () => {
+    stoppedEffectsToSettle = 2
+    const response = await GET(req(`Bearer ${SECRET}`))
+    const body = await response.json()
+    expect(stoppedEffectSweepCalls).toEqual([{ p_limit: 100 }])
+    expect(body.reaped.stoppedEffectsSettled).toBe(2)
+    expect(body.ok).toBe(true)
+  })
+})
 describe('Sound Scene recovery', () => {
   it('retries failed refunds on later ticks without redispatching paid generation work', async () => {
     audioScenes = [
@@ -861,6 +878,8 @@ const queuedFailWrite = () =>
   sweeps.find((s) => s.table === 'runs' && s.update?.status === 'failed' && String(s.update?.skip_reason ?? '').includes('queue never picked'))
 
 beforeEach(() => {
+  stoppedEffectSweepCalls = []
+  stoppedEffectsToSettle = 0
   sweeps = []
   audioScenes = []
   musicRows = []

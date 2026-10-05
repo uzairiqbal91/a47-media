@@ -5,8 +5,8 @@ const title = 'Mission Control preview: A47 Media'
 const description =
   'A month with a sample company in about three minutes: A47 learns how you write, reads the news in your industry every morning and drafts the posts your customers will care about.'
 
-// A link BD sends to prospects. It is public but unlisted: not in the nav or the sitemap, and not indexed.
-// Mission Control itself stays staff-only (/mission-control/**).
+// Public preview (ENG-950): unmapped dashboard users land here when they click Mission Control.
+// Not in the marketing sitemap. The live workbench stays /mission-control for staff and allowlisted clients.
 export const metadata: Metadata = {
   metadataBase: new URL('https://a47media.com'),
   title,

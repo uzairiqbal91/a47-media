@@ -19,7 +19,15 @@ import type { LaunchpadClient } from '@/lib/mission-control/launchpad'
  * onboarding board (its workspace would bounce off the unlock redirect), a live test client opens
  * its workspace. Sending both to the same place would make one of the two rows a dead end.
  */
-export function ClientRow({ client }: { client: LaunchpadClient }) {
+export function ClientRow({
+  client,
+  isExternal = false,
+  canReview = true,
+}: {
+  client: LaunchpadClient
+  isExternal?: boolean
+  canReview?: boolean
+}) {
   const isLive = client.onboardingStatus === 'onboarded'
   const href = isLive ? `/w/${client.id}` : `/mission-control/onboard/${client.id}`
 
@@ -38,6 +46,11 @@ export function ClientRow({ client }: { client: LaunchpadClient }) {
             >
               {client.name}
             </Link>
+            {isExternal && !canReview && (
+              <Badge variant="outline" className="relative z-10 text-muted-foreground">
+                View only
+              </Badge>
+            )}
             {approverGap && (
               <Badge variant="outline" className="relative z-10 gap-1 border-destructive/40 text-destructive">
                 <ShieldAlert className="h-3 w-3" aria-hidden="true" />
@@ -51,7 +64,9 @@ export function ClientRow({ client }: { client: LaunchpadClient }) {
         </div>
 
         {/* A live test client has a Brand Book; an onboarding one bounces off the unlock redirect. */}
-        <ClientActionsMenu client={client} showBrandBook={isLive} />
+        {!isExternal && (
+          <ClientActionsMenu client={client} showBrandBook={isLive} />
+        )}
       </div>
     </li>
   )

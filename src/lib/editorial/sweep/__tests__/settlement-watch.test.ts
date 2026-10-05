@@ -476,6 +476,8 @@ describe('the settlement watch records a slide-count divergence', () => {
     // The whole point of option B: it is recorded, not punished.
     expect(eventsOfType(db, 'made')).toHaveLength(1)
     expect(eventsOfType(db, 'format_mismatch')).toHaveLength(0)
+    // ENG-1024 — the maker re-sizes against the full article, so the card shows what was made.
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ slide_count: 7 })
   })
 
   it('records nothing when the piece is the length that was asked for', async () => {
@@ -491,6 +493,7 @@ describe('the settlement watch records a slide-count divergence', () => {
 
     expect(eventsOfType(db, 'slide_count_divergence')).toHaveLength(0)
     expect(eventsOfType(db, 'made')).toHaveLength(1)
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ slide_count: 7 })
   })
 })
 

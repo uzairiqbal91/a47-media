@@ -134,18 +134,25 @@ function videoReferences(
   add("image", "Appearance reference", options.motionImageUrl);
 
   if (Array.isArray(options.references)) {
-    options.references.forEach((value, index) => {
+    let referenceNumber = 0;
+    options.references.forEach((value) => {
       if (!value || typeof value !== "object") return;
       const reference = value as Record<string, unknown>;
       const kind = referenceKind(reference.type);
       const role = nonEmptyString(reference.role);
-      const fallbackLabel =
-        role === "first_frame"
+      const fileName = nonEmptyString(reference.fileName);
+      const isFrame = role === "first_frame" || role === "last_frame";
+      if (!isFrame) referenceNumber += 1;
+      const fallbackLabel = isFrame
+        ? role === "first_frame"
           ? "First frame"
-          : role === "last_frame"
-            ? "Last frame"
-            : `${kind === "image" ? "Image" : kind === "video" ? "Video" : "Audio"} reference ${index + 1}`;
-      const label = nonEmptyString(reference.fileName) ?? fallbackLabel;
+          : "Last frame"
+        : `${kind === "image" ? "Image" : kind === "video" ? "Video" : "Audio"} reference ${referenceNumber}`;
+      const label = isFrame
+        ? fallbackLabel
+        : fileName
+          ? `${referenceNumber} · ${fileName}`
+          : fallbackLabel;
       const preview = nonEmptyString(reference.previewUrl);
       const stored = nonEmptyString(reference.url);
       const display = preview ?? (stored && !stored.startsWith("asset://") ? stored : null);

@@ -185,18 +185,30 @@ export function HomeHero({
   titleId,
   children,
   className,
+  showCopy = true,
 }: {
   title?: string
   titleId: string
   children: ReactNode
   className?: string
+  /** Keep the hero shell up, but hide the headline and prompt until cover images are ready. */
+  showCopy?: boolean
 }) {
   return (
-    <section aria-labelledby={titleId} className={cn('stage-deep-surface flex min-h-[488px] flex-col items-center justify-center gap-8 px-6 py-12', className)}>
-      <h1 id={titleId} className="type-display-lg text-center text-stage-foreground">
-        {title}
-      </h1>
-      {children}
+    <section
+      {...(showCopy
+        ? { 'aria-labelledby': titleId }
+        : { 'aria-busy': true, 'aria-label': 'Loading covers' })}
+      className={cn('stage-deep-surface flex min-h-[488px] flex-col items-center justify-center gap-8 px-6 py-12', className)}
+    >
+      {showCopy && (
+        <>
+          <h1 id={titleId} className="type-display-lg text-center text-stage-foreground">
+            {title}
+          </h1>
+          {children}
+        </>
+      )}
     </section>
   )
 }

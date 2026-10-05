@@ -1,11 +1,12 @@
 'use client'
 
-import { useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { HeroPrompt, HomeHero, type HeroType } from '@/components/home/hero-prompt'
 import { SectionHeader } from '@/components/home/section-header'
 import { UseCaseCard } from '@/components/home/use-case-card'
+import { GallerySkeleton, StreamedGallery } from '@/components/creation/streamed-gallery'
 import { a47Button } from '@/components/creation/button-types'
 import {
   InspirationVariationSheet,
@@ -70,6 +71,29 @@ function landingClip(id: string, rank: number): VideoInspirationItem {
   }
 }
 
+function whenCoversReady(srcs: readonly string[]): Promise<void> {
+  const unique = [...new Set(srcs.filter(Boolean))]
+  if (unique.length === 0) return Promise.resolve()
+  return Promise.all(unique.map((src) => new Promise<void>((resolve) => {
+    const image = new Image()
+    image.onload = () => resolve()
+    image.onerror = () => resolve()
+    image.src = src
+  }))).then(() => undefined)
+}
+
+/** Cards are already unwrapped by `use()`. Preload their covers with a real promise. */
+function InspirationAfterCovers({ srcKey, onReady }: { srcKey: string; onReady: () => void }) {
+  useEffect(() => {
+    let cancelled = false
+    whenCoversReady(srcKey ? srcKey.split('\0') : []).then(() => {
+      if (!cancelled) onReady()
+    })
+    return () => { cancelled = true }
+  }, [srcKey, onReady])
+  return <GallerySkeleton label="Loading inspiration" />
+}
+
 const UGC_CLIPS: readonly VideoInspirationItem[] = [
   landingClip('plateddish', 1),
   landingClip('terracedoor', 2),
@@ -91,10 +115,12 @@ const UGC_CLIPS: readonly VideoInspirationItem[] = [
 
 export function CreatorNewDirectionHome({
   publishedCards = [],
+  publishedCardsPromise,
 }: {
   soundSceneEnabled?: boolean
   soundSceneTimingEnabled?: boolean
   publishedCards?: InspirationItem[]
+  publishedCardsPromise?: Promise<InspirationItem[]>
 }) {
   const router = useRouter()
   const [selectedItem, setSelectedItem] = useState<InspirationItem | null>(null)
@@ -109,6 +135,8 @@ export function CreatorNewDirectionHome({
   )
   const starters = [...publishedCards, ...images].slice(0, 4)
   const ugc = UGC_CLIPS
+  const [coverReady, setCoverReady] = useState(!publishedCardsPromise)
+  const markCoversReady = useCallback(() => setCoverReady(true), [])
 
   const createFromHero = ({ type, prompt }: { type: HeroType; prompt: string }) => {
     if (submittingRef.current) return
@@ -157,7 +185,7 @@ export function CreatorNewDirectionHome({
 
   return (
     <div className="theme-creator theme-a47 min-h-full bg-stage text-stage-foreground">
-      <HomeHero titleId={HERO_TITLE_ID}>
+      <HomeHero titleId={HERO_TITLE_ID} showCopy={coverReady}>
         <HeroPrompt
           labelledBy={HERO_TITLE_ID}
           onCreate={createFromHero}
@@ -187,7 +215,39 @@ export function CreatorNewDirectionHome({
       )}
 
       <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-10 px-4 py-8 sm:px-6">
-        {starters.length > 0 && (
+        {publishedCardsPromise ? (
+          <StreamedGallery promise={publishedCardsPromise} fallback={<GallerySkeleton label="Loading inspiration" />}>
+            {(cards) => {
+              console.log('cards fn')
+              const streamedStarters = [...cards, ...images].slice(0, 4)
+              if (!coverReady) {
+                const srcKey = [
+                  ...ugc.map((item) => item.posterSrc),
+                  ...streamedStarters.map(coverFor),
+                ].join('\0')
+                return <InspirationAfterCovers srcKey={srcKey} onReady={markCoversReady} />
+              }
+              if (streamedStarters.length === 0) return null
+              return (
+                <section aria-labelledby="home-start-heading">
+                  <SectionHeader id="home-start-heading" title="A good place to start" />
+                  <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+                    {streamedStarters.map((item) => (
+                      <UseCaseCard
+                        key={item.id}
+                        title={item.title}
+                        line={item.prompt}
+                        coverSrc={coverFor(item)}
+                        coverLoading="eager"
+                        onOpen={() => setSelectedItem(item)}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )
+            }}
+          </StreamedGallery>
+        ) : starters.length > 0 && (
           <section aria-labelledby="home-start-heading">
             <SectionHeader id="home-start-heading" title="A good place to start" />
             <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -197,6 +257,7 @@ export function CreatorNewDirectionHome({
                   title={item.title}
                   line={item.prompt}
                   coverSrc={coverFor(item)}
+                  coverLoading="eager"
                   onOpen={() => setSelectedItem(item)}
                 />
               ))}
@@ -204,7 +265,7 @@ export function CreatorNewDirectionHome({
           </section>
         )}
 
-        {ugc.length > 0 && (
+        {coverReady && ugc.length > 0 && (
           <section aria-labelledby="home-ugc-heading">
             <SectionHeader id="home-ugc-heading" title="UGC" />
             <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -214,6 +275,7 @@ export function CreatorNewDirectionHome({
                   title={item.title}
                   line={item.prompt}
                   coverSrc={coverFor(item)}
+                  coverLoading="eager"
                   onOpen={() => setSelectedItem(item)}
                 />
               ))}

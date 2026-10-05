@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { ArrowUp, ImageIcon, Mic2, Video } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import { InspirationGallery } from '@/components/dashboard/InspirationGallery'
+import { GallerySkeleton, StreamedGallery } from '@/components/creation/streamed-gallery'
 import {
   InspirationVariationSheet,
   type InspirationVariation,
@@ -49,7 +50,7 @@ function scatterAudioInspirations(items: readonly InspirationItem[]): Inspiratio
 
 const scatteredInspirationCatalog = scatterAudioInspirations(inspirationCatalog)
 
-export function DashboardCreatorHome({ soundSceneEnabled = false, soundSceneTimingEnabled = false, publishedCards = [] }: { soundSceneEnabled?: boolean; soundSceneTimingEnabled?: boolean; publishedCards?: InspirationItem[] }) {
+export function DashboardCreatorHome({ soundSceneEnabled = false, soundSceneTimingEnabled = false, publishedCards = [], publishedCardsPromise }: { soundSceneEnabled?: boolean; soundSceneTimingEnabled?: boolean; publishedCards?: InspirationItem[]; publishedCardsPromise?: Promise<InspirationItem[]> }) {
   const router = useRouter()
   const [mode, setMode] = useState<CreatorMode>('image')
   const [modeMenuOpen, setModeMenuOpen] = useState(false)
@@ -91,7 +92,15 @@ export function DashboardCreatorHome({ soundSceneEnabled = false, soundSceneTimi
       <CreatorPageHeader title="Home" />
 
       <section aria-label="Inspiration">
-        <InspirationGallery items={inspirationItems} onSelect={setSelectedItem} />
+        {publishedCardsPromise ? (
+          <StreamedGallery promise={publishedCardsPromise} fallback={<GallerySkeleton label="Loading inspiration" />}>
+            {(cards) => (
+              <InspirationGallery items={[...cards, ...starterItems]} onSelect={setSelectedItem} />
+            )}
+          </StreamedGallery>
+        ) : (
+          <InspirationGallery items={inspirationItems} onSelect={setSelectedItem} />
+        )}
       </section>
 
       <section

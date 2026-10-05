@@ -10,6 +10,7 @@ import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvide
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
 import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
 import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name'
+import { getMcCapabilities } from '@/lib/workspace/mc-capabilities'
 import { isCreatorNewDirectionEnabled } from '@/lib/dashboard/creator-new-direction'
 import { CreatorNewDirectionFrame } from '@/components/dashboard/CreatorNewDirectionFrame'
 
@@ -81,6 +82,9 @@ export default async function DashboardLayout({
   // route to Home now that the ops pages are gone.
   const isUnlocked = publisherResult.data.full_platform_access
   const isStaff = publisherResult.data.is_staff
+  const serviceForMc = await createServiceClient()
+  const mcCapabilities = await getMcCapabilities(serviceForMc, user.id)
+  const isExternal = mcCapabilities.kind === 'external'
   const publisherName = formatPublisherDisplayName(publisherResult.data)
   const avatarUrl = publisherResult.data.avatar_url && publisherResult.data.updated_at
     ? `${publisherResult.data.avatar_url}${publisherResult.data.avatar_url.includes('?') ? '&' : '?'}v=${new Date(publisherResult.data.updated_at).getTime()}`
@@ -109,7 +113,7 @@ export default async function DashboardLayout({
     <div className="theme-creator flex h-screen w-full overflow-hidden bg-background">
       <CreditBalanceErrorBoundary>
         <CreditBalanceProvider userId={user.id} initialBalance={creditBalance}>
-          <DashboardNav user={user} avatarUrl={avatarUrl} publisherName={publisherName} isStaff={isStaff} />
+          <DashboardNav user={user} avatarUrl={avatarUrl} publisherName={publisherName} isStaff={isStaff} isExternal={isExternal} />
 
           <div className="flex h-screen flex-1 flex-col overflow-hidden transition-[padding] duration-200 lg:pl-48 lg:[--dashboard-sidebar-width:12rem] lg:peer-data-[collapsed=true]:pl-20 lg:peer-data-[collapsed=true]:[--dashboard-sidebar-width:5rem]">
             <DashboardHeader user={user} avatarUrl={avatarUrl} publisherName={publisherName} isStaff={isStaff} />
@@ -130,7 +134,7 @@ export default async function DashboardLayout({
       {/* Everything below is `fixed` and therefore OUTSIDE the `flex h-screen` row
           above — a static or sticky sibling of `<main>` becomes a horizontal flex
           item and eats a whole column (mobile-sidebar-blank-column-flex-layout). */}
-      <MobileTabBar isStaff={isStaff} />
+      <MobileTabBar isStaff={isStaff} isExternal={isExternal} />
 
       <AnalyticsIdentity userId={user.id} isStaff={isStaff} />
       <DashboardRouteGuard isUnlocked={isUnlocked} />
@@ -150,6 +154,7 @@ export default async function DashboardLayout({
             avatarUrl={avatarUrl}
             publisherName={publisherName}
             isStaff={isStaff}
+            isExternal={isExternal}
             isUnlocked={isUnlocked}
             modal={modal}
           >

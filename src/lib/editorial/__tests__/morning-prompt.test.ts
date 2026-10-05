@@ -283,10 +283,38 @@ describe('buildMorningUserPrompt — the reel preference reaches the model', () 
  * ⚠ Rendered under `CAROUSEL_ONLY_SPRINT === true`. Flipping that flag changes the ladder block for
  * every brand and must recapture the fixture on purpose.
  */
-const A47_NEWS_PROMPT_2026_09_14 = readFileSync(
+const A47_NEWS_PROMPT_2026_09_14_AS_CAPTURED = readFileSync(
   join(__dirname, 'fixtures', 'morning-system-prompt-2026-09-14.txt'),
   'utf8',
 )
+
+/**
+ * ENG-1024's recorded change to the captured prompt, and nothing else: the G6 gate, the format ladder
+ * (carousel first, 5–10 sized by facts; single card rare with a stated reason) and the example's new
+ * `format_reason` key. Each `from` must be found exactly once, so a fixture drift fails loudly.
+ */
+const ENG_1024_REPLACEMENTS: ReadonlyArray<readonly [string, string]> = [
+  [
+    '  G6 material-exists — there are enough facts for the smallest viable format.',
+    '  G6 material-exists — enough separate, sourced facts for a 5-slide carousel (cover, three facts,\n'
+      + '     closer), or one genuine number for a single card. Pass over a thin story; never pad it.',
+  ],
+  [
+    '  single_card  one fact, one number, short reporting news — the complete fact on ONE card, posted with the brand end card (2 slides)\n'
+      + '  carousel     several facts, changes, timings, a list, tiers and prices — 5 to 7 slides',
+    '  carousel     THE DEFAULT. slide_count = the cover + one slide per separate, sourced fact the story\n'
+      + '               carries + the closer, from 5 to 10. A guide with eight prices is 10; three facts is 5.\n'
+      + '  single_card  RARE, AT MOST ONE A DAY — only a price or rate update (fuel, gold, a currency), a\n'
+      + '               weather or traffic alert, or a final score. A new rule, service, route, deal or\n'
+      + '               announcement is a carousel. The complete fact on ONE card, then the brand end card\n'
+      + '               (2 slides). Give format_reason: one plain sentence on why one card is enough.',
+  ],
+  ['"slide_count": 6, "reason": "...",', '"slide_count": 6, "format_reason": null, "reason": "...",'],
+]
+const A47_NEWS_PROMPT_2026_09_14 = ENG_1024_REPLACEMENTS.reduce((text, [from, to]) => {
+  if (text.split(from).length !== 2) throw new Error(`ENG-1024 fixture anchor not found exactly once: ${from.slice(0, 40)}`)
+  return text.replace(from, to)
+}, A47_NEWS_PROMPT_2026_09_14_AS_CAPTURED)
 
 describe('morningSystemPrompt — the region profile (ENG-642)', () => {
   it('⚠ the UAE profile renders BYTE-IDENTICAL to the prompt A47 News ran on 2026-09-14, plus exactly the G0 gate', () => {

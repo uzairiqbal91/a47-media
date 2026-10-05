@@ -41,6 +41,7 @@ import { VoiceCard } from '@/components/creation/audio-cards'
 import { useBlobDownload } from '@/components/creation/use-blob-download'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
+import { GallerySkeleton, StreamedGallery, mergeGalleryRows } from '@/components/creation/streamed-gallery'
 
 const PREVIEW_EVENT = 'a47:voice-preview'
 
@@ -61,12 +62,20 @@ function stockVoiceProviderMark(voice: VoiceWithSample | undefined) {
   return voice?.provider === 'dashscope' ? 'qwen' : 'ilmu'
 }
 
+export interface VoiceStudioGallery {
+  stockVoices: VoiceWithSample[]
+  initialClones: StudioClonedVoice[]
+  initialGenerations: AiVoiceGeneration[]
+}
+
 interface VoiceStudioProps {
   active?: boolean
   modeSwitcher?: ReactNode
   stockVoices: VoiceWithSample[]
   initialClones: StudioClonedVoice[]
   initialGenerations: AiVoiceGeneration[]
+  /** Unawaited voiceover history. Only the library list calls `use()`. */
+  galleryPromise?: Promise<VoiceStudioGallery>
   initialDraft?: Extract<OnboardingDraft, { mode: 'voice' }>
   /** Creator New Direction (flag on): the A47 studio layout (AU08 / AU10). */
   newDirection?: boolean
@@ -104,13 +113,29 @@ function isAmbiguousCloneLifecycle(voice: StudioClonedVoice) {
 
 type PendingClone = { id: string; name: string; seenOnServer: boolean }
 
-export function VoiceStudio({ stockVoices, initialClones, initialGenerations, initialDraft, active = true, modeSwitcher, newDirection = false }: VoiceStudioProps) {
+export function VoiceStudio({ stockVoices, initialClones, initialGenerations, galleryPromise, initialDraft, active = true, modeSwitcher, newDirection = false }: VoiceStudioProps) {
   const { balance: availableCredits, refresh: refreshCredits } = useCreditBalance()
   const isPhone = useIsPhoneViewport()
+  const [resolvedVoices, setResolvedVoices] = useState<VoiceWithSample[] | null>(null)
+  const catalogVoices = resolvedVoices ?? stockVoices
+  const [galleryReady, setGalleryReady] = useState(!galleryPromise)
+  // A resolved gallery promise skips the Suspense fallback. A navigation
+  // transition then commits the voice cards before the browser paints, so the
+  // Creations skeleton never appears. Release the hold on a later task, after
+  // that first paint.
+  const [holdCreations, setHoldCreations] = useState(Boolean(galleryPromise))
+  useEffect(() => {
+    // Longer than a 40ms paint sample, so the skeleton is the first paint
+    // a navigation can observe before the voice names replace it.
+    const timeout = window.setTimeout(() => setHoldCreations(false), 80)
+    return () => window.clearTimeout(timeout)
+  }, [])
   const firstStock = useMemo<StudioVoiceSelection>(() => ({
-    type: 'stock', model: stockVoiceModelId(stockVoices[0]), voiceId: stockVoices[0]?.id ?? 'voice_1',
-  }), [stockVoices])
+    type: 'stock', model: stockVoiceModelId(catalogVoices[0]), voiceId: catalogVoices[0]?.id ?? 'voice_1',
+  }), [catalogVoices])
   const [generations, setGenerations] = useState<AiVoiceGeneration[]>(initialGenerations)
+  const generationsRef = useRef(initialGenerations)
+  generationsRef.current = generations
   const [openVoiceoverId, setOpenVoiceoverId] = useState<string | null>(null)
   const [voiceoverMetadata, setVoiceoverMetadata] = useState<Record<string, { title?: string; isFavorite?: boolean }>>({})
   const [clones, setClones] = useState<StudioClonedVoice[]>(initialClones)
@@ -177,6 +202,20 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
       return next
     })
   }, [])
+
+  const hydrateVoiceGallery = useCallback((gallery: VoiceStudioGallery) => {
+    setResolvedVoices(gallery.stockVoices)
+    const merged = mergeGalleryRows(generationsRef.current, gallery.initialGenerations)
+    generationsRef.current = merged
+    setGenerations(merged)
+    setClones((current) => {
+      const incomingIds = new Set(gallery.initialClones.map((voice) => voice.id))
+      const localOnly = current.filter((voice) => !incomingIds.has(voice.id))
+      return [...localOnly, ...gallery.initialClones]
+    })
+    syncPendingClones(gallery.initialClones)
+    setGalleryReady(true)
+  }, [syncPendingClones])
 
   useEffect(() => {
     const draft = initialDraft ?? consumeCreationPrefill('voice')
@@ -252,6 +291,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
   }, [active, pendingGenerationIds, refreshCredits])
 
   useEffect(() => {
+    if (galleryPromise) return
     setClones(() => {
       const next = initialClones.map((voice) => {
         const tombstone = deletionTombstonesRef.current.get(voice.id)
@@ -265,7 +305,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
       return next
     })
     syncPendingClones(initialClones)
-  }, [initialClones, syncPendingClones])
+  }, [galleryPromise, initialClones, syncPendingClones])
 
   const stopStockPreview = useCallback(() => {
     const audio = sampleAudioRef.current
@@ -451,7 +491,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
 
     const optimisticVoiceLabel = selection.type === 'clone'
       ? clones.find((voice) => voice.id === selection.cloneId)?.name ?? 'Cloned voice'
-      : stockVoices.find((voice) => voice.id === selection.voiceId && stockVoiceModelId(voice) === selection.model)?.label ?? 'Stock voice'
+      : catalogVoices.find((voice) => voice.id === selection.voiceId && stockVoiceModelId(voice) === selection.model)?.label ?? 'Stock voice'
     const optimisticGeneration: AiVoiceGeneration = {
       id: attemptId,
       model: selection.type === 'clone' ? ILMU_TTS_MODEL : selection.model,
@@ -656,7 +696,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
   }
 
   const selectedStockVoice = selection.type === 'stock'
-    ? stockVoices.find((voice) => voice.id === selection.voiceId && stockVoiceModelId(voice) === selection.model)
+    ? catalogVoices.find((voice) => voice.id === selection.voiceId && stockVoiceModelId(voice) === selection.model)
     : null
   const selectedVoiceLabel = selection.type === 'clone'
     ? clones.find((voice) => voice.id === selection.cloneId)?.name ?? 'Cloned voice'
@@ -700,7 +740,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
   const stockVoiceOptions = (
     <div data-testid="stock-voice-groups" className="grid min-w-0 grid-cols-1 gap-4">
       {STOCK_VOICE_GROUPS.map((group) => {
-        const voices = stockVoices.filter((voice) => voice.group === group.id)
+        const voices = catalogVoices.filter((voice) => voice.group === group.id)
         if (voices.length === 0) return null
         const headingId = `stock-voice-group-${group.id}`
         return (
@@ -964,11 +1004,28 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
     <div hidden aria-hidden="true">{voiceLibrary}</div>
   )
 
+  const voiceoverSkeleton = (
+    <div aria-busy="true">
+      <GallerySkeleton label="Loading voiceovers" />
+    </div>
+  )
+  const voiceGallery = (gallery: ReactNode) => (
+    galleryPromise ? (
+      <StreamedGallery
+        promise={galleryPromise}
+        onReady={hydrateVoiceGallery}
+        fallback={voiceoverSkeleton}
+      >
+        {galleryReady && !holdCreations ? gallery : voiceoverSkeleton}
+      </StreamedGallery>
+    ) : gallery
+  )
+
   if (newDirection) {
     const listed = visibleGenerations.filter((generation) => generation.status !== 'failed')
     const starterVoices = [
-      ...STARTER_VOICE_LABELS.map((label) => stockVoices.find((voice) => voice.label === label)),
-      ...stockVoices,
+      ...STARTER_VOICE_LABELS.map((label) => catalogVoices.find((voice) => voice.label === label)),
+      ...catalogVoices,
     ].filter((voice, index, all): voice is VoiceWithSample => Boolean(voice) && all.indexOf(voice) === index).slice(0, 3)
     const creditsLabel = creditCost === null
       ? 'Pricing unavailable'
@@ -1031,7 +1088,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
         {activeVoiceovers > 0 && <p className="type-caption text-muted-foreground">{activeVoiceovers} of {MAX_ACTIVE_VOICEOVERS} voiceovers running</p>}
       </div>
     </>
-    const stage = (
+    const stage = voiceGallery(
       <Tabs value="creations" className="flex min-h-0 flex-1 flex-col">
         <StageHeader tab="creations" count={listed.length} noun="voiceover" templatesLabel={null} sort={resultSort} onSortChange={setResultSort} />
         <StagePanel value="creations">
@@ -1061,7 +1118,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
                 const working = generation.status === 'pending' || generation.status === 'processing'
                 const format = generation.audio_format === 'wav' ? 'WAV' : 'MP3'
                 const title = voiceoverMetadata[generation.id]?.title
-                const voiceLabel = generation.voice_label ?? stockVoices.find((voice) => voice.id === generation.voice_id)?.label ?? generation.voice_id
+                const voiceLabel = generation.voice_label ?? catalogVoices.find((voice) => voice.id === generation.voice_id)?.label ?? generation.voice_id
                 const characters = generation.char_count ?? Array.from(generation.input_text.trim()).length
                 const key = `voice:${generation.id}`
                 return (
@@ -1103,7 +1160,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
             </ul>
           )}
         </StagePanel>
-      </Tabs>
+      </Tabs>,
     )
     return (
       <>
@@ -1126,7 +1183,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
             )}
           </div>
           <div className="flex-1 py-4">
-            <VoiceHistoryList active={active} generations={visibleGenerations} voices={stockVoices} onOpen={generation => setOpenVoiceoverId(generation.id)} onDelete={handleDeleteGeneration} showHeading={false} />
+            {voiceGallery(<VoiceHistoryList active={active} generations={visibleGenerations} voices={catalogVoices} onOpen={generation => setOpenVoiceoverId(generation.id)} onDelete={handleDeleteGeneration} showHeading={false} />)}
           </div>
           <CreationSheet
             open={active && creationOpen}
@@ -1167,7 +1224,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, in
               showViewToggle={false}
             />
             <div className="min-h-0 flex-1 overflow-y-auto bg-background/40 px-4 py-4 xl:px-6 xl:py-5">
-              <VoiceHistoryList active={active} generations={visibleGenerations} voices={stockVoices} onOpen={generation => setOpenVoiceoverId(generation.id)} onDelete={handleDeleteGeneration} showHeading={false} />
+              {voiceGallery(<VoiceHistoryList active={active} generations={visibleGenerations} voices={catalogVoices} onOpen={generation => setOpenVoiceoverId(generation.id)} onDelete={handleDeleteGeneration} showHeading={false} />)}
             </div>
           </section>
         </div>

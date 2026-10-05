@@ -27,6 +27,7 @@ import {
   MAX_BATCH_BYTES,
   PER_SOURCE_TIMEOUT_MS,
   VERIFY_CONCURRENCY,
+  selectRelevantExcerpt,
   type ByteBudget,
   type VerifiedSource,
   type VerifySourcesResult,
@@ -86,7 +87,10 @@ import {
   MAX_CITED_SOURCES,
   MAX_PINNED_SOURCES,
   MAX_CITED_SET_SIZE,
+  PINNED_EXCERPT_MAX_CHARS,
+  TOTAL_EXCERPT_BUDGET,
   perSourceExcerptAllowance,
+  pinnedExcerptAllowances,
 } from '@/lib/content/source-budget'
 import { resolveSourceImageUrl } from '@/lib/content/source-image'
 import { hasNonSocialSource } from '@/lib/content/content-class'
@@ -1537,9 +1541,30 @@ export function selectCitedSurvivors(
     searchedCited.push(sv)
   }
 
-  const cited = [...pinnedCited, ...searchedCited]
-  const allowance = perSourceExcerptAllowance(cited.length)
-  return cited.map((sv) => applyExcerptAllowance(sv, allowance))
+  // ENG-1023 — searched sources keep the flat per-source allowance; pinned sources (read at
+  // `PINNED_EXCERPT_MAX_CHARS`) share whatever the searched half leaves of the total budget, so a
+  // lone pinned guide is written from the whole article rather than its first 4,000 characters.
+  const allowance = perSourceExcerptAllowance(pinnedCited.length + searchedCited.length)
+  const searchedOut = searchedCited.map((sv) => applyExcerptAllowance(sv, allowance))
+  const searchedChars = searchedOut.reduce((sum, sv) => sum + sv.excerpt.length, 0)
+  const pinnedAllowances = pinnedExcerptAllowances(pinnedCited.map((sv) => sv.excerpt.length), searchedChars)
+  const pinnedOut = pinnedCited.map((sv, i) => applyExcerptAllowance(sv, pinnedAllowances[i], pinnedReadSubject(sv)))
+  return [...pinnedOut, ...searchedOut]
+}
+
+/**
+ * ENG-1023 — the subject `pinnedSurvivorFromPage` scored this page's windows against: its headline or
+ * document title, or `''` when it had neither. `candidate.title` falls back to the bare host in that
+ * case, and scoring against the host would steer the window to a footer that names the domain.
+ */
+function pinnedReadSubject(sv: VerifiedSource): string {
+  const title = sv.candidate.title || ''
+  try {
+    if (title === new URL(sv.finalUrl || sv.candidate.url).hostname.replace(/^www\./, '')) return ''
+  } catch {
+    // An unparseable URL cannot have produced a host-label title.
+  }
+  return title
 }
 
 /**
@@ -1549,8 +1574,22 @@ export function selectCitedSurvivors(
  * unconditionally would still produce the same string, but returning the SAME OBJECT makes the
  * "byte-identical to before ENG-176" claim structural rather than something re-derived per call.
  */
-function applyExcerptAllowance(sv: VerifiedSource, allowance: number): VerifiedSource {
+function applyExcerptAllowance(
+  sv: VerifiedSource,
+  allowance: number,
+  /**
+   * ENG-1023 — a pinned excerpt arrives at up to the whole budget, so a head slice would keep the
+   * page's opening (often chrome) rather than the window `pinnedSurvivorFromPage` would have chosen.
+   * Re-selecting against the page's own title keeps a page ≤ the read ceiling byte-identical to a
+   * direct `selectRelevantExcerpt(page, subject, allowance)`.
+   */
+  subject?: string,
+): VerifiedSource {
   if (sv.excerpt.length <= allowance) return sv
+  if (subject !== undefined) {
+    const excerpt = selectRelevantExcerpt(sv.excerpt, subject, allowance)
+    return { ...sv, excerpt, excerptHash: createHash('sha256').update(excerpt).digest('hex') }
+  }
   // `.trim()` is load-bearing, not tidiness. `sanitizeForPrompt` TRIMS the wrapped block, so an
   // excerpt ending in whitespace reaches the writer one character shorter than the string we persist
   // — and ENG-170's parity is byte-for-byte equality, not "the same modulo trailing space". A raw
@@ -1693,8 +1732,11 @@ ${survivors
       // `sources[].excerpt`, NOT the search provider's parse of the same URL. See the note above.
       const corpus = sv.excerpt
       const framingChars = buildSourceBlock(sv, '').length
+      // ENG-1023 — a pinned excerpt may exceed `EXCERPT_MAX_CHARS`; the cap follows the excerpt
+      // (bounded by the total budget) or the writer would be cut back to 4,000 while the gate judged more.
+      const corpusCap = Math.min(TOTAL_EXCERPT_BUDGET, Math.max(EXCERPT_MAX_CHARS, corpus.length))
       return `### Source ${i + 1}
-${wrapUserContent('web_source', buildSourceBlock(sv, corpus), EXCERPT_MAX_CHARS + framingChars)}`
+${wrapUserContent('web_source', buildSourceBlock(sv, corpus), corpusCap + framingChars)}`
     })
     .join('\n\n')}
 
@@ -1827,7 +1869,9 @@ export function buildCorroborationQuery(topic: string, pinned: VerifiedSource[])
 
 /** The pinned source's body with URLs stripped (a `t.co` link is noise) and whitespace collapsed. */
 function pinnedLeadText(source: VerifiedSource): string {
-  return (source.excerpt || '')
+  // ENG-1023 — a pinned excerpt may now be the whole page, head chrome included; lead with the
+  // window a 4,000-char read would have kept so the query and the subject are unchanged.
+  return selectRelevantExcerpt(source.excerpt || '', pinnedReadSubject(source), EXCERPT_MAX_CHARS)
     .replace(/\bhttps?:\/\/\S+/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim()
@@ -2522,6 +2566,8 @@ export async function researchTopicToArticle(params: {
       ...(params.blockedPageReader ? { blockedPageReader: params.blockedPageReader } : {}),
       // ENG-998 fix-up — a paywall or cookie page is never read as the article.
       refuseBarrierPages: true,
+      // ENG-1023 — read at the whole budget; `selectCitedSurvivors` cuts it to this source's share.
+      maxExcerptChars: PINNED_EXCERPT_MAX_CHARS,
     }))
 
     // TERMINAL only for a URL the OPERATOR pasted (R14/R16/KTD3). No search substitute, no partial

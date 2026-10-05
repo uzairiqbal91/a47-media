@@ -17,6 +17,7 @@ import {
   SINGLE_CARD_RECIPE,
   agentFormatFor,
   buildExecutionInstruction,
+  carouselSizingRule,
   directiveSourceUrls,
   executionClientRequestId,
   formatSentence,
@@ -57,6 +58,15 @@ describe('the execution directive (ENG-534)', () => {
 
     const carousel = buildExecutionInstruction({ item: item(), format: 'carousel' })
     expect(carousel).not.toContain('end_card')
+  })
+
+  it('ENG-1024 — a carousel is sized against the full article, 5 to 10, with a no-padding clause', () => {
+    const carousel = buildExecutionInstruction({ item: item({ slide_count: 8 }), format: 'carousel' })
+    expect(carousel).toContain(carouselSizingRule(8))
+    expect(carouselSizingRule(8)).toMatch(/target_slides = the article's separate facts \+ 2, never fewer than 5 or more than 10/)
+    expect(carouselSizingRule(8)).toMatch(/Never pad/)
+    const single = buildExecutionInstruction({ item: item({ format: 'single_card' }), format: 'single_card' })
+    expect(single).not.toContain('Size it by the article')
   })
 
   it('wraps every client-influenced string in a REGISTERED tag', () => {
@@ -182,7 +192,9 @@ describe('the execution directive (ENG-534)', () => {
   it('clamps the slide count to what the renderer can actually produce', () => {
     expect(slideCountFor({ slide_count: null })).toBe(7)
     expect(slideCountFor({ slide_count: 99 })).toBe(10)
-    expect(slideCountFor({ slide_count: 0 })).toBe(1)
+    // ENG-1024 — never below the carousel floor of five.
+    expect(slideCountFor({ slide_count: 0 })).toBe(5)
+    expect(slideCountFor({ slide_count: 2 })).toBe(5)
     expect(slideCountFor({ slide_count: 5 })).toBe(5)
   })
 })

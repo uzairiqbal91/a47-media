@@ -34,6 +34,9 @@ import { socialConnectionErrorMessage } from '@/lib/social/connection-scope'
  * All six social platforms are workspace-scoped Post for Me connections.
  * Provider credentials remain in Post for Me; this UI only receives public
  * connection status and display names from our server.
+ *
+ * ENG-1017: allowlist users (and staff) connect and disconnect on their client. Staff keep the
+ * same flow. Workspace APIs must not call `forbidIfExternal` here.
  */
 
 const TikTokIcon = ({ className }: { className?: string }) => (

@@ -8,6 +8,7 @@ import type { AgentTaskStatus, AgentWaitReason } from './contracts'
 import { dispatchAgentTask } from './dispatcher'
 import { ownEnvironmentFilter } from './origin-env'
 import { settleTaskCancellation } from './cancellation'
+import { closeRunsOfStoppedTask } from './stopped-task-runs'
 
 export type ReconciliationAction =
   | 'dispatch_task'
@@ -496,6 +497,11 @@ async function createDefaultReconcilerDeps(): Promise<ReconcilerDeps> {
             : { last_reconciled_at: new Date().toISOString() }
       const { error } = await service.from('agent_tasks').update(patch).eq('id', taskId)
       if (error) throw new Error(`mirror workflow terminal: ${error.message}`)
+      // ENG-1022 — a stopped turn's pipeline run is over too. Best-effort: the stale-run sweep
+      // still catches it, and a failure here must not undo the terminal write above.
+      if (status.status === 'cancelled') {
+        await closeRunsOfStoppedTask(service, taskId).catch(() => 0)
+      }
     },
     async recordDeadTurnNotice(task, errorCode) {
       // Best-effort: this runs on a path that is already settling the turn. A thrown insert must

@@ -15,7 +15,7 @@
  * Fits a 1280 × 720 screen (about 595 px of page): only the nav list scrolls, so credits and the account
  * stay put, and at 720 px tall or less the gap is 8 and the workspace row 48.
  * Props from Figma: Explore (bool, off), Credits, Name. Active comes from the route.
- * Staff see Mission Control after Library. Non-staff do not (see shell-nav.ts).
+ * Mission Control is added for staff and allowlisted externals (see shell-nav.ts).
  * The wide sidebar keeps that name on one line. The narrow rail wraps it (see nav-item.tsx).
  */
 
@@ -50,8 +50,9 @@ export interface SidebarProps {
   credits: number | null
   /** Figma "Explore" boolean. Off until the thin-Explore call (README open question 1). */
   explore?: boolean
-  /** publishers.is_staff. Adds Mission Control after Library. */
+  /** Staff and allowlisted externals get a Mission Control row. */
   isStaff?: boolean
+  isExternal?: boolean
   /** The account menu, e.g. <DashboardAccountMenu trigger={<AccountTrigger name=… />} />. CODE.md › Shell. */
   account?: ReactNode
   /** Defaults to the static "Personal workspace" row. */
@@ -63,7 +64,7 @@ export interface SidebarProps {
   className?: string
 }
 
-export function Sidebar({ credits, explore = false, isStaff = false, account, workspace, onCollapse, onNavigate, className }: SidebarProps) {
+export function Sidebar({ credits, explore = false, isStaff = false, isExternal = false, account, workspace, onCollapse, onNavigate, className }: SidebarProps) {
   const pathname = usePathname()
 
   return (
@@ -91,7 +92,7 @@ export function Sidebar({ credits, explore = false, isStaff = false, account, wo
       {/* The only part that scrolls. -mx-1 px-1 pb-1 leaves room for the focus rings. */}
       <div className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1 pb-1">
         <ul role="list" className="flex flex-col gap-2 pt-2">
-          {shellNavItems(explore, isStaff).map((item) => (
+          {shellNavItems(explore, { isStaff, isExternal }).map((item) => (
             <li key={item.href}>
               <NavItem {...item} layout="row" active={isNavActive(pathname, item.href)} onNavigate={onNavigate} />
               {isCreateNavItem(item) && (

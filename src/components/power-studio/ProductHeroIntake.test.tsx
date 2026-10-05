@@ -37,6 +37,21 @@ describe('ProductHeroIntake', () => {
     vi.stubGlobal('fetch', fetchMock)
   })
 
+  it('opens the photo upload when the shop asks for a screenshot', async () => {
+    fetchMock.mockResolvedValue(json({
+      error: 'Allbirds didn’t let Studio read that page. Take the link out of your idea and upload a screenshot of the item instead.',
+    }, 422))
+    render(<ProductHeroIntake open onOpenChange={() => {}} />)
+    fireEvent.change(screen.getByLabelText('Product URL'), {
+      target: { value: 'https://www.allbirds.com/products/runner' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Read the page' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Allbirds')
+    expect(screen.getByLabelText('Shot plan')).toBeInTheDocument()
+    expect(screen.getByLabelText('Upload product photo')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open canvas' })).toBeDisabled()
+  })
+
   it('shows the hero template and a photo upload when the page cannot be opened', async () => {
     fetchMock.mockResolvedValue(json({ error: 'This page could not be opened.' }, 422))
     render(<ProductHeroIntake open onOpenChange={() => {}} />)

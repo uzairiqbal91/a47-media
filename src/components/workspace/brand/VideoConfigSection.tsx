@@ -49,7 +49,7 @@ import {
 
 const NONE = '__none__'
 
-export function VideoConfigSection({ workspaceId }: { workspaceId: string }) {
+export function VideoConfigSection({ workspaceId, canEdit = true }: { workspaceId: string; canEdit?: boolean }) {
   const [config, setConfig] = useState<VideoConfig>(defaultVideoConfig())
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -134,6 +134,7 @@ export function VideoConfigSection({ workspaceId }: { workspaceId: string }) {
           <Label htmlFor="vc-style">Visual style</Label>
           <Select
             value={config.visualStyle ?? NONE}
+            disabled={!canEdit}
             onValueChange={(v) =>
               update('visualStyle', v === NONE ? null : (v as VideoConfig['visualStyle']))
             }
@@ -157,6 +158,7 @@ export function VideoConfigSection({ workspaceId }: { workspaceId: string }) {
           <Label htmlFor="vc-aspect">Aspect ratio</Label>
           <Select
             value={config.aspectRatio}
+            disabled={!canEdit}
             onValueChange={(v) => update('aspectRatio', v as VideoConfig['aspectRatio'])}
           >
             <SelectTrigger id="vc-aspect">
@@ -174,6 +176,7 @@ export function VideoConfigSection({ workspaceId }: { workspaceId: string }) {
 
       </div>
 
+      {canEdit && (
       <div className="flex items-center gap-3">
         <Button onClick={save} disabled={saving || !dirty} size="sm">
           {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Save video defaults'}
@@ -182,6 +185,7 @@ export function VideoConfigSection({ workspaceId }: { workspaceId: string }) {
           <span className="font-sans text-xs text-muted-foreground">Unsaved changes</span>
         )}
       </div>
+      )}
     </section>
   )
 }

@@ -1,5 +1,5 @@
 /**
- * The load-bearing regression: staff see Mission Control; strangers do not (ENG-725).
+ * Staff / allowlisted clients open the live workbench. Everyone else opens Fish's preview (ENG-950).
  * Retired ops entries (Dashboard / Create / Templates / Automations / Clients) remain gone.
  */
 import { beforeEach, describe, it, expect, vi } from 'vitest'
@@ -30,7 +30,10 @@ describe('NavSheetContent — simplified navigation', () => {
     expect(screen.getByRole('link', { name: 'Home' })).toHaveAttribute('href', '/dashboard')
     expect(screen.getByRole('link', { name: 'Home' })).toHaveAttribute('aria-current', 'page')
     expect(screen.queryByRole('link', { name: 'Help Center' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: /Mission Control/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
+      'href',
+      '/for-business/mission-control'
+    )
 
     for (const label of REMOVED_FROM_SIDEBAR) {
       expect(screen.queryByRole('link', { name: label })).not.toBeInTheDocument()
@@ -54,10 +57,13 @@ describe('NavSheetContent — simplified navigation', () => {
     expect(screen.queryByText('Coming Soon')).not.toBeInTheDocument()
   })
 
-  it('hides Mission Control from non-staff', () => {
+  it('sends non-staff Mission Control to the Fish preview', () => {
     render(<NavSheetContent isStaff={false} />)
 
-    expect(screen.queryByRole('link', { name: /Mission Control/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
+      'href',
+      '/for-business/mission-control'
+    )
     expect(screen.queryByText('Coming Soon')).not.toBeInTheDocument()
   })
 

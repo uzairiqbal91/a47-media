@@ -95,7 +95,7 @@ describe('power-studio graph_state helpers', () => {
     expect(image?.data.outputRuns?.length).toBe(1)
     expect(image?.data.activeOutputRunId).toBeTruthy()
     const video = serialized.nodes.find(n => n.id === 'videoGen-1')
-    expect(video?.data.catalogId).toBe('video-seedance-2-5')
+    expect(video?.data.catalogId).toBe('video-seedance-2-5-frames')
     expect(video?.data.modelId).toBe('seedance-2-5')
   })
 

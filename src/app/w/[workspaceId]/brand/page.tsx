@@ -1,6 +1,7 @@
 import { notFound, redirect } from 'next/navigation'
 
-import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { createClient } from '@/lib/supabase/server'
+import { isStaffActor, resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { loadBrandBook } from '@/lib/clients/brand-book'
 import { loadUndoableReonboarding } from '@/lib/clients/reonboarding-history'
@@ -34,9 +35,10 @@ import { DesktopOnly } from '@/components/workspace/DesktopOnly'
  * ─── The gate ───
  *
  * The workspace layout already refuses a locked workspace and bounces it to onboarding, so a
- * request that reaches here is for a workspace the caller may see. Staff get the editors; a
- * non-staff owner gets the same document, read-only (`canEdit`) — it is THEIR brand document, and
- * the thing they must not be able to do is change what the writer is held to.
+ * request that reaches here is for a workspace the caller may see. Admission is the same predicate
+ * as the layout (`resolveWorkspaceActor`): owner, staff, or allowlisted. Staff get the editors; a
+ * non-staff owner or allowlisted client gets the same document, read-only (`canEdit`) — they may
+ * read their brand, and the thing they must not be able to do is change what the writer is held to.
  */
 
 export const dynamic = 'force-dynamic'
@@ -56,39 +58,17 @@ export default async function WorkspaceBrandPage({ params, searchParams }: Props
   } = await supabase.auth.getUser()
   if (!user) redirect('/auth/login')
 
-  const service = await createServiceClient()
-  const { data: workspaceRow } = await service
-    .from('client_workspaces')
-    .select('id, name, created_by, onboarding_status')
-    .eq('id', workspaceId)
-    .eq('workspace_kind', 'standard')
-    .is('archived_at', null)
-    .maybeSingle()
-
-  const workspace = workspaceRow as {
-    id: string
-    name: string
-    created_by: string | null
-    onboarding_status: string | null
-  } | null
-  if (!workspace) notFound()
-
-  const { data: publisher } = await supabase
-    .from('publishers')
-    .select('is_staff')
-    .eq('id', user.id)
-    .maybeSingle()
-  const isStaff = (publisher as { is_staff?: boolean } | null)?.is_staff === true
-
-  // ONE predicate, the one this codebase uses everywhere: the creator, or staff.
-  if (!isStaff && workspace.created_by !== user.id) notFound()
+  const actor = await resolveWorkspaceActor(workspaceId, user.id)
+  if (!actor.ok) notFound()
+  const { workspace, client } = actor
+  const isStaff = await isStaffActor(client, user.id)
 
   const live = isWorkspaceUnlocked(workspace.onboarding_status)
   const [data, currentUserDisplayName, sound] = await Promise.all([
-    loadBrandBook(service, { workspaceId, workspaceName: workspace.name, live }),
-    resolvePublisherDisplayName(service, user.id),
+    loadBrandBook(client, { workspaceId, workspaceName: workspace.name, live }),
+    resolvePublisherDisplayName(client, user.id),
     // Only the overview's Sound card needs the voice settings; the screens do not.
-    screen ? Promise.resolve(null) : loadBrandSoundSummary(service, workspaceId),
+    screen ? Promise.resolve(null) : loadBrandSoundSummary(client, workspaceId),
   ])
 
   if (!screen) {
@@ -111,7 +91,7 @@ export default async function WorkspaceBrandPage({ params, searchParams }: Props
     })
     // ENG-564 — read only for the operators who could act on it. A non-staff owner is never
     // offered the undo, so resolving it for them would be a query whose answer is discarded.
-    const lastChange = isStaff && live ? await loadUndoableReonboarding(service, workspaceId) : null
+    const lastChange = isStaff && live ? await loadUndoableReonboarding(client, workspaceId) : null
 
     return (
       <BrandSetupOverview
@@ -128,7 +108,7 @@ export default async function WorkspaceBrandPage({ params, searchParams }: Props
   // the review card disagrees with.
   const reviewGate =
     screen === 'voice' && data.masterLens
-      ? await lensReviewGateState(service, workspaceId, {
+      ? await lensReviewGateState(client, workspaceId, {
           versionId: data.masterLens.versionId,
           versionNumber: data.masterLens.versionNumber,
         })

@@ -1,9 +1,10 @@
 'use client'
 
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, type RefObject } from 'react'
 import { toast } from 'sonner'
 import { X as XIcon, Film, ChevronDown, ImagePlus } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { Segmented } from '@/components/creation/segmented'
 import type { Seedance2ReferenceRole } from '@/lib/ai/ai-video-providers'
 import {
   VideoReferenceUploader, uploadVideoReferenceFile, REFERENCE_IMAGE_TYPES, MAX_REFERENCE_IMAGE_BYTES,
@@ -29,6 +30,8 @@ interface ReferenceUploadZoneProps {
   mode: Seedance2Mode
   onModeChange: (mode: Seedance2Mode) => void
   disabled?: boolean
+  /** New Direction: Frames | References. The dropdown stays for the current form. */
+  tabs?: boolean
 }
 
 const IMAGES_ONLY = REFERENCE_IMAGE_TYPES.join(',')
@@ -50,7 +53,12 @@ const MODE_OPTIONS: { value: Seedance2Mode; label: string; description: string }
   { value: 'reference', label: 'Reference generation', description: 'Images, videos, audio' },
 ]
 
-export function ReferenceUploadZone({ references, onChange, mode, onModeChange, disabled }: ReferenceUploadZoneProps) {
+const FRAME_TABS = [
+  { value: 'first_last_frame' as const, label: 'Frames' },
+  { value: 'reference' as const, label: 'References' },
+]
+
+export function ReferenceUploadZone({ references, onChange, mode, onModeChange, disabled, tabs = false }: ReferenceUploadZoneProps) {
   const firstFrameRef = useRef<HTMLInputElement>(null)
   const lastFrameRef = useRef<HTMLInputElement>(null)
   const frameUploadBusy = useRef(false)
@@ -98,7 +106,10 @@ export function ReferenceUploadZone({ references, onChange, mode, onModeChange, 
     setIsUploading(true)
     try {
       const uploaded = await uploadVideoReferenceFile(file, 'image')
-      if (mounted.current) onChange([...references.filter(ref => ref.role !== slot), { type: 'image', url: uploaded.url, role: slot, fileName: file.name }])
+      if (mounted.current) {
+        if (tabs && mode !== 'first_last_frame') onModeChange('first_last_frame')
+        onChange([...references.filter(ref => ref.role !== slot), { type: 'image', url: uploaded.url, role: slot, fileName: file.name }])
+      }
     } catch (error) {
       if (mounted.current) toast.error(error instanceof Error ? error.message : 'Failed to upload image')
     } finally {
@@ -115,6 +126,84 @@ export function ReferenceUploadZone({ references, onChange, mode, onModeChange, 
   }
 
   const currentModeOption = MODE_OPTIONS.find(option => option.value === mode) ?? MODE_OPTIONS[0]
+
+  function pickTab(next: 'first_last_frame' | 'reference') {
+    if (disabled || isUploading) return
+    if (next === 'reference') {
+      if (mode === 'reference') return
+      if (references.length > 0) onChange([])
+      onModeChange('reference')
+      return
+    }
+    if (mode !== 'reference') {
+      if (mode === 'none') onModeChange('first_last_frame')
+      return
+    }
+    if (references.length > 0) onChange([])
+    onModeChange('first_last_frame')
+  }
+
+  if (tabs) {
+    const frames = mode !== 'reference'
+    return (
+      <div className="space-y-3">
+        <Segmented label="Video input" options={FRAME_TABS} value={frames ? 'first_last_frame' : 'reference'} onChange={pickTab} />
+        {frames ? (
+          <>
+            <div className="grid grid-cols-2 gap-2">
+              <FrameCard
+                title="Start frame"
+                alt="First frame"
+                inputLabel="Upload first frame"
+                removeLabel="Remove first frame"
+                fileName={firstFrame?.fileName}
+                url={firstFrame?.url}
+                inputRef={firstFrameRef}
+                disabled={disabled || isUploading}
+                onPick={file => { void handleFrameUpload('first_frame', file) }}
+                onClear={() => onChange(references.filter(ref => ref.role !== 'first_frame'))}
+              />
+              <FrameCard
+                title="Last frame"
+                alt="Last frame"
+                inputLabel="Upload last frame"
+                removeLabel="Remove last frame"
+                fileName={lastFrame?.fileName}
+                url={lastFrame?.url}
+                inputRef={lastFrameRef}
+                disabled={disabled || isUploading}
+                onPick={file => { void handleFrameUpload('last_frame', file) }}
+                onClear={() => onChange(references.filter(ref => ref.role !== 'last_frame'))}
+              />
+            </div>
+            <p className="text-[11px] leading-snug text-muted-foreground">
+              Optional. Leave both empty and the video is made from the prompt. A last frame can stand on its own.
+            </p>
+          </>
+        ) : (
+          <>
+            <VideoReferenceUploader
+              references={clientReferences}
+              onChange={refs => onChange(refs.map(ref => ({
+                ...ref,
+                role: ref.type === 'image' ? 'reference_image' : ref.type === 'video' ? 'reference_video' : 'reference_audio',
+              })))}
+              requireVisualCompanionForAudio
+              validateVideoMetadata={validateSeedanceVideo}
+              formatHint="Pictures, video, or audio. Up to 9 pictures, 3 videos, and 3 audio."
+              presentation="grid"
+              disabled={disabled}
+            />
+            {references.length > 0 && (
+              <p className="text-[11px] text-muted-foreground">
+                Use @Image 1, @Video 1, or @Audio 1 in the prompt to point at a file.
+              </p>
+            )}
+          </>
+        )}
+      </div>
+    )
+  }
 
   return (
     <div className="space-y-2">
@@ -253,6 +342,68 @@ export function ReferenceUploadZone({ references, onChange, mode, onModeChange, 
               Tip: Use @Image 1, @Video 1, @Audio 1 in your prompt to reference uploads.
             </p>
           )}
+        </>
+      )}
+    </div>
+  )
+}
+
+function FrameCard({
+  title, alt, inputLabel, removeLabel, fileName, url, inputRef, disabled, onPick, onClear,
+}: {
+  title: string
+  alt: string
+  inputLabel: string
+  removeLabel: string
+  fileName?: string
+  url?: string
+  inputRef: RefObject<HTMLInputElement | null>
+  disabled: boolean
+  onPick: (file: File) => void
+  onClear: () => void
+}) {
+  return (
+    <div
+      className={cn(
+        'relative flex min-h-28 flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-border bg-muted px-2 py-3 text-center',
+        !url && !disabled && 'cursor-pointer',
+        disabled && 'pointer-events-none opacity-60',
+      )}
+      onClick={() => { if (!disabled && !url) inputRef.current?.click() }}
+    >
+      <input
+        ref={inputRef}
+        type="file"
+        aria-label={inputLabel}
+        disabled={disabled}
+        accept={IMAGES_ONLY}
+        className="hidden"
+        onChange={event => {
+          const file = event.target.files?.[0]
+          if (file) onPick(file)
+          event.target.value = ''
+        }}
+      />
+      {url ? (
+        <>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={url} alt={alt} className="h-16 w-full rounded-lg object-cover" />
+          {fileName && <span className="max-w-full truncate text-[11px] text-foreground">{fileName}</span>}
+          <button
+            type="button"
+            disabled={disabled}
+            aria-label={removeLabel}
+            onClick={event => { event.stopPropagation(); onClear() }}
+            className="absolute right-1.5 top-1.5 flex h-4 w-4 items-center justify-center rounded-full border border-border bg-background text-muted-foreground hover:text-destructive"
+          >
+            <XIcon className="h-2.5 w-2.5" />
+          </button>
+        </>
+      ) : (
+        <>
+          <ImagePlus className="h-4 w-4 text-muted-foreground" />
+          <span className="text-xs font-medium text-foreground">{title}</span>
+          <span className="text-[10px] text-muted-foreground">Optional</span>
         </>
       )}
     </div>

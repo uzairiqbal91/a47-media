@@ -11,8 +11,8 @@
  * Template Library (V02)
  *   "Video templates" + one line, a search over title and prompt, then Library template cards.
  *   V02's category chips (All · UGC · Short story · Product showcase) aren't built: the catalog has no
- *   categories yet (Build note). Figma's Aurora templates are stand-ins; the build shows the catalog's
- *   real A47 video templates.
+ *   categories yet (Build note). ENG-960 supplies the real Video Studio list (UGC ad, Product hero,
+ *   Fashion, Food, Lifestyle, Cinematic) — separate from Home's inspiration videos.
  * A template card opens the Template preview (V03); the caller owns that dialog too.
  */
 
@@ -27,11 +27,11 @@ import { StageGrid, StageHeader, StagePanel, type StageTab } from '@/components/
 import { a47Button } from '@/components/creation/button-types'
 import type { CreationResultSort, CreationResultView } from '@/components/creation/CreationResultsToolbar'
 import { videoModelDisplay, type AiVideoGeneration } from '@/lib/ai/ai-video-models'
-import { inspirationCatalog, type VideoInspirationItem } from '@/lib/dashboard/inspiration-catalog'
+import type { VideoInspirationItem } from '@/lib/dashboard/inspiration-catalog'
+import { VIDEO_STUDIO_TEMPLATES } from '@/lib/dashboard/video-studio-templates'
 
-export const VIDEO_TEMPLATES = inspirationCatalog.filter(
-  (item): item is VideoInspirationItem => item.type === 'video',
-)
+/** ENG-960: Video Studio owns this list. Home still uses inspirationCatalog videos. */
+export const VIDEO_TEMPLATES = VIDEO_STUDIO_TEMPLATES
 
 const IN_PROGRESS = new Set(['pending', 'processing', 'downloading'])
 

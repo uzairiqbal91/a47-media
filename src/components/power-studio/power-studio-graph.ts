@@ -152,6 +152,14 @@ export const NODE_INPUT_KINDS: Record<PowerNodeKind, PortKind[]> = {
 
 const REFERENCE_HANDLE_RE = /^ref-(\d+)$/
 
+/** Seedance 2.5 frames block. Image only — a clip stays on the Reference block. */
+export const FIRST_FRAME_HANDLE = 'first-frame'
+export const LAST_FRAME_HANDLE = 'last-frame'
+
+export function isFrameHandle(handle: string | null | undefined): boolean {
+  return handle === FIRST_FRAME_HANDLE || handle === LAST_FRAME_HANDLE
+}
+
 export function isReferenceHandle(handle: string | null | undefined): boolean {
   return typeof handle === 'string' && REFERENCE_HANDLE_RE.test(handle)
 }
@@ -248,5 +256,6 @@ export function isValidPowerConnection(args: {
   if (isReferenceHandle(targetHandle)) {
     return out === 'image' || out === 'video'
   }
+  if (isFrameHandle(targetHandle)) return out === 'image'
   return false
 }

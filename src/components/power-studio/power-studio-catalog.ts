@@ -46,6 +46,19 @@ export const CATALOG_CATEGORY_SUBTITLE: Record<CatalogCategory, string> = {
   video: 'Generate from text or image',
 }
 
+/** Existing boards, UGC, Product Hero, and Extend stay on this id so they keep reference-to-video. */
+export const SEEDANCE_25_REFERENCE_CATALOG_ID = 'video-seedance-2-5'
+/** First frame, last frame, or prompt-only. A blank board starts here. */
+export const SEEDANCE_25_FRAMES_CATALOG_ID = 'video-seedance-2-5-frames'
+
+export function seedanceCanvasPorts(
+  catalogId: string | null | undefined,
+): 'reference' | 'frames' | null {
+  if (catalogId === SEEDANCE_25_REFERENCE_CATALOG_ID) return 'reference'
+  if (catalogId === SEEDANCE_25_FRAMES_CATALOG_ID) return 'frames'
+  return null
+}
+
 const TOOL_ENTRIES: CatalogEntry[] = [
   {
     id: 'tool-prompt',
@@ -84,13 +97,13 @@ function imageEntries(): CatalogEntry[] {
 
 function videoEntries(): CatalogEntry[] {
   return getVisibleProviderGroups().flatMap(group =>
-    group.products.map(product => {
+    group.products.flatMap(product => {
+      // Seedance 2.0 stays in the video registry for old clips. It leaves this add list only.
+      if (product.defaultModelId === 'seedance-2-0') return []
       const key = `${product.family}:${product.version}:${product.defaultModelId}`
-      return {
-        id: `video-${product.defaultModelId}`,
+      const shared = {
         category: 'video' as const,
         boxKind: 'videoGen' as const,
-        title: product.label,
         subtitle: product.description,
         provider: group.label,
         modelId: product.defaultModelId,
@@ -101,6 +114,28 @@ function videoEntries(): CatalogEntry[] {
           label: mode.label,
         })),
       }
+      if (product.defaultModelId === 'seedance-2-5') {
+        return [
+          {
+            ...shared,
+            id: SEEDANCE_25_REFERENCE_CATALOG_ID,
+            title: 'Seedance 2.5 Reference',
+          },
+          {
+            ...shared,
+            id: SEEDANCE_25_FRAMES_CATALOG_ID,
+            title: 'Seedance 2.5',
+            videoProductKey: `${key}:frames`,
+          },
+        ]
+      }
+      return [
+        {
+          ...shared,
+          id: `video-${product.defaultModelId}`,
+          title: product.label,
+        },
+      ]
     }),
   )
 }
@@ -182,7 +217,12 @@ export function createDataFromCatalogEntry(entry: CatalogEntry): PowerNodeData {
     options: entry.boxKind === 'videoGen' ? defaultOptionsForModel(modelId) : {},
     mode,
     catalogId: entry.id,
-    referenceSlotCount: entry.boxKind === 'imageGen' || entry.boxKind === 'videoGen' ? 1 : 0,
+    referenceSlotCount:
+      entry.id === SEEDANCE_25_FRAMES_CATALOG_ID
+        ? 0
+        : entry.boxKind === 'imageGen' || entry.boxKind === 'videoGen'
+          ? 1
+          : 0,
     durationSec: null,
   }
 }

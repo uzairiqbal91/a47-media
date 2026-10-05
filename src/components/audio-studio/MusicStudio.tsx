@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AudioLines, Music2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -23,12 +23,13 @@ import { Segmented } from '@/components/creation/segmented'
 import { AudioRow } from '@/components/creation/audio-row'
 import { useBlobDownload } from '@/components/creation/use-blob-download'
 import { AudioModeSegmented } from './AudioModeSegmented'
+import { GallerySkeleton, StreamedGallery, mergeGalleryRows } from '@/components/creation/streamed-gallery'
 
 const pending = (generation: PublicMusicGeneration) => ['queued', 'generating', 'indeterminate'].includes(generation.status)
 const shouldPoll = (generation: PublicMusicGeneration) => pending(generation)
   || (generation.status === 'failed' && !generation.creditsRefunded)
 
-export function MusicStudio({ active, mode, onModeChange, availableModes, initialGenerations, newDirection = false }: MusicStudioSlotProps) {
+export function MusicStudio({ active, mode, onModeChange, availableModes, initialGenerations, galleryPromise, newDirection = false }: MusicStudioSlotProps) {
   const { balance, refresh } = useCreditBalance()
   const [trackType, setTrackType] = useState<MusicTrackType>('song')
   const [length, setLength] = useState<MusicLength>('clip')
@@ -36,6 +37,19 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
   const [lyricMode, setLyricMode] = useState<Exclude<MusicLyricMode, null>>('generated')
   const [providedLyrics, setProvidedLyrics] = useState('')
   const [generations, setGenerations] = useState(initialGenerations)
+  const generationsRef = useRef(initialGenerations)
+  generationsRef.current = generations
+  const [galleryReady, setGalleryReady] = useState(!galleryPromise)
+  const [holdCreations, setHoldCreations] = useState(Boolean(galleryPromise))
+  useEffect(() => {
+    setHoldCreations(false)
+  }, [])
+  const hydrateMusic = useCallback((rows: PublicMusicGeneration[]) => {
+    const merged = mergeGalleryRows(generationsRef.current, rows)
+    generationsRef.current = merged
+    setGenerations(merged)
+    setGalleryReady(true)
+  }, [])
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [resultSort, setResultSort] = useState<CreationResultSort>('newest')
@@ -178,6 +192,18 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
     setMusicMetadata(current => ({ ...current, [item.id]: { title: body.metadata?.displayName ?? update.title ?? current[item.id]?.title, isFavorite: body.metadata?.isFavorite ?? update.isFavorite ?? current[item.id]?.isFavorite } }))
   }
 
+  const musicGallery = (gallery: ReactNode) => (
+    galleryPromise ? (
+      <StreamedGallery
+        promise={galleryPromise}
+        onReady={hydrateMusic}
+        fallback={<GallerySkeleton label="Loading music" />}
+      >
+        {galleryReady && !holdCreations ? gallery : <GallerySkeleton label="Loading music" />}
+      </StreamedGallery>
+    ) : gallery
+  )
+
   if (newDirection) {
     const creditsLabel = `${cost} credit${cost === 1 ? '' : 's'}`
     const fieldClass = 'type-body-md rounded-control border-0 bg-muted placeholder:text-placeholder'
@@ -217,7 +243,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
         {balance === null && <p className="type-body-sm text-muted-foreground">Checking your credit balance…</p>}
       </div>
     </>
-    const stage = <Tabs value="creations" className="flex min-h-0 flex-1 flex-col">
+    const stage = musicGallery(<Tabs value="creations" className="flex min-h-0 flex-1 flex-col">
       <StageHeader tab="creations" count={generations.length} noun="track" templatesLabel={null} />
       <StagePanel value="creations">
         {generations.length === 0 ? <div className="mx-auto flex w-full max-w-5xl flex-col items-center py-6">
@@ -259,7 +285,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
           })}
         </ul>}
       </StagePanel>
-    </Tabs>
+    </Tabs>)
     return <>
       <StudioShell responsive panelLabel="Music creation controls" stageLabel="Music creations library" panel={panel} stage={stage} />
       <MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={mediaItems}
@@ -334,8 +360,8 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
       <CreationResultsToolbar resultCount={visibleGenerations.length} itemLabel="track" sort={resultSort}
         onSortChange={setResultSort} showViewToggle={false} />
       <div className="min-h-0 flex-1 overflow-y-auto bg-background/40 p-4 sm:p-5 sm:px-6">
-        <MusicHistoryList generations={visibleGenerations} active={active} onOpen={generation => setOpenMusicId(generation.id)}
-          onDelete={id => void deleteGeneration(id).catch(() => {})} deletingId={deletingId} />
+        {musicGallery(<MusicHistoryList generations={visibleGenerations} active={active} onOpen={generation => setOpenMusicId(generation.id)}
+          onDelete={id => void deleteGeneration(id).catch(() => {})} deletingId={deletingId} />)}
       </div>
     </section>
     </div>

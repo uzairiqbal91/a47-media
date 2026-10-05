@@ -19,22 +19,45 @@ import type { LaunchpadClient } from '@/lib/mission-control/launchpad'
  * same list it extends, and because the header's only rust element should be nothing at all
  * (the health line's "need you" owns rust on this page).
  */
-export function ClientTileGrid({ clients }: { clients: LaunchpadClient[] }) {
+export function ClientTileGrid({ 
+  clients,
+  isExternal = false,
+  reviewableWorkspaceIds = [],
+  ownWorkspaceIds = [],
+}: { 
+  clients: LaunchpadClient[]
+  isExternal?: boolean
+  reviewableWorkspaceIds?: string[]
+  /** Exact-email mappings. Used only to mark this login's own client (ENG-954). */
+  ownWorkspaceIds?: string[]
+}) {
   const [adding, setAdding] = useState(false)
   const searchParams = useSearchParams()
 
-  // The sidebar's "Add client" link routes here with `?action=create`. Honouring it keeps that
-  // entry point working now that the roster it used to open is gone.
-  const wantsCreate = searchParams?.get('action') === 'create'
+  // The sidebar's "Add client" link routes here with `?action=create`. Staff only.
+  const wantsCreate = !isExternal && searchParams?.get('action') === 'create'
   useEffect(() => {
     if (wantsCreate) setAdding(true)
   }, [wantsCreate])
 
+  const own = new Set(ownWorkspaceIds)
+  const markCompanyShare = isExternal && clients.some((client) => !own.has(client.id))
+  const ordered = markCompanyShare
+    ? [...clients].sort((a, b) => Number(own.has(b.id)) - Number(own.has(a.id)))
+    : clients
+
   return (
     <div>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {clients.map((client, i) => (
-          <ClientTile key={client.id} client={client} toneIndex={i} />
+        {ordered.map((client, i) => (
+          <ClientTile
+            key={client.id}
+            client={client}
+            toneIndex={i}
+            isExternal={isExternal}
+            canReview={!isExternal || reviewableWorkspaceIds.includes(client.id)}
+            isOwnClient={markCompanyShare && own.has(client.id)}
+          />
         ))}
 
         {clients.length === 0 && (
@@ -46,26 +69,30 @@ export function ClientTileGrid({ clients }: { clients: LaunchpadClient[] }) {
           </div>
         )}
 
-        <button
-          type="button"
-          onClick={() => setAdding(true)}
-          className="flex min-h-[7.5rem] flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-transparent p-5 text-sm text-muted-foreground transition-colors hover:border-editorial-ink/40 hover:text-foreground focus-visible:outline-none focus-visible:border-editorial-ink/40"
-        >
-          <Plus className="h-5 w-5" aria-hidden="true" />
-          Add client
-        </button>
+        {!isExternal && (
+          <button
+            type="button"
+            onClick={() => setAdding(true)}
+            className="flex min-h-[7.5rem] flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-transparent p-5 text-sm text-muted-foreground transition-colors hover:border-editorial-ink/40 hover:text-foreground focus-visible:outline-none focus-visible:border-editorial-ink/40"
+          >
+            <Plus className="h-5 w-5" aria-hidden="true" />
+            Add client
+          </button>
+        )}
       </div>
 
-      <div className="mt-1">
-        <Link
-          href="/mission-control/archived"
-          // `inline-flex` + `min-h-[44px]` rather than a bare inline link: this is a real
-          // destination, and a 16px-tall text link is not a tap target (R20).
-          className="inline-flex min-h-[44px] items-center text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
-        >
-          View archived
-        </Link>
-      </div>
+      {!isExternal && (
+        <div className="mt-1">
+          <Link
+            href="/mission-control/archived"
+            // `inline-flex` + `min-h-[44px]` rather than a bare inline link: this is a real
+            // destination, and a 16px-tall text link is not a tap target (R20).
+            className="inline-flex min-h-[44px] items-center text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
+          >
+            View archived
+          </Link>
+        </div>
+      )}
 
       <AddClientDialog open={adding} onClose={() => setAdding(false)} />
     </div>

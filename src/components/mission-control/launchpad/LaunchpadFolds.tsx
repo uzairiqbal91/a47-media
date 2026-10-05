@@ -38,14 +38,17 @@ export function LaunchpadFolds({
   testClients,
   opsAlerts,
   registerOpenNeedsYou,
+  isExternal = false,
+  reviewableWorkspaceIds = [],
 }: {
   userId: string
   needsYou: NeedsYouModel
   onboarding: LaunchpadClient[]
   testClients: LaunchpadClient[]
   opsAlerts: OpsAlertList
-  /** Handed the "open Needs you" callback so the health line above can call it. */
   registerOpenNeedsYou?: (open: () => void) => void
+  isExternal?: boolean
+  reviewableWorkspaceIds?: string[]
 }) {
   const [open, setOpen] = useState<string[]>([])
   const needsYouRef = useRef<HTMLDivElement | null>(null)
@@ -74,9 +77,9 @@ export function LaunchpadFolds({
   // header counts what it can see plus what it knows was outside the page at load. Derived, not
   // pushed up through an effect — the count and the list can never disagree this way.
   const unresolvedBeyondCap =
-    opsAlerts.totals.open +
-    opsAlerts.totals.acked -
-    opsAlerts.alerts.filter((a) => a.status !== 'resolved').length
+    (opsAlerts?.totals?.open ?? 0) +
+    (opsAlerts?.totals?.acked ?? 0) -
+    (opsAlerts?.alerts?.filter((a) => a.status !== 'resolved').length ?? 0)
   const alertCount =
     alerts.filter((a) => a.status !== 'resolved').length + Math.max(0, unresolvedBeyondCap)
 
@@ -155,7 +158,12 @@ export function LaunchpadFolds({
         ) : (
           <ul className="border-t border-border">
             {onboarding.map((client) => (
-              <ClientRow key={client.id} client={client} />
+              <ClientRow
+                key={client.id}
+                client={client}
+                isExternal={isExternal}
+                canReview={!isExternal || reviewableWorkspaceIds.includes(client.id)}
+              />
             ))}
           </ul>
         )}
@@ -170,7 +178,12 @@ export function LaunchpadFolds({
         ) : (
           <ul className="border-t border-border">
             {testClients.map((client) => (
-              <ClientRow key={client.id} client={client} />
+              <ClientRow
+                key={client.id}
+                client={client}
+                isExternal={isExternal}
+                canReview={!isExternal || reviewableWorkspaceIds.includes(client.id)}
+              />
             ))}
           </ul>
         )}
@@ -181,14 +194,14 @@ export function LaunchpadFolds({
         that FAILED is not zero — it renders the row with no number rather than vanishing, because a
         missing row and a healthy platform must not be the same screen.
       */}
-      {(alertCount > 0 || opsAlerts.partial) && (
+      {(alertCount > 0 || (opsAlerts?.partial ?? false)) && (
         <FoldItem
           id="platform-alerts"
           title="Platform alerts"
-          count={opsAlerts.partial ? null : alertCount}
+          count={(opsAlerts?.partial ?? false) ? null : alertCount}
         >
           <div className="px-5 pb-4">
-            {opsAlerts.partial ? (
+            {(opsAlerts?.partial ?? false) ? (
               <p className="text-sm text-muted-foreground">
                 Platform alerts could not be loaded. This is not the same as none — reload to try
                 again.

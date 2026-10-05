@@ -7,10 +7,10 @@ import {
   type AutoVideoPlan,
 } from '@/lib/ai/ai-video-auto-contracts'
 import {
-  deterministicAutoVideoPlan, eligibleAutoVideoCapabilities, getAutoVideoModelAvailability,
+  autoVideoBlockedMixMessage, deterministicAutoVideoPlan, eligibleAutoVideoCapabilities, getAutoVideoModelAvailability,
 } from '@/lib/ai/ai-video-auto-plan'
 import { ownAiVideoStoragePath, prepareAutoVideoRouterMedia } from '@/lib/ai/ai-video-auto-media'
-import { routeAutoVideoPlan, type AutoVideoRouterMedia } from '@/lib/ai/ai-video-auto-router'
+import { routeAutoVideoPlan } from '@/lib/ai/ai-video-auto-router'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 // Up to twelve sequential five-second media reads plus the eight-second router attempt.
@@ -104,6 +104,8 @@ export async function POST(request: NextRequest) {
     })
   }
   const availability = getAutoVideoModelAvailability()
+  const blockedMix = autoVideoBlockedMixMessage(inputs.references)
+  if (blockedMix) return reject(blockedMix, 400, 'no_mapping')
   if (eligibleAutoVideoCapabilities(inputs, availability).length === 0) return reject(NO_MAPPING, 400, 'no_mapping')
   const fallbackResponse = (warning: string) => {
     try {
@@ -114,7 +116,6 @@ export async function POST(request: NextRequest) {
     } catch { return reject(NO_MAPPING, 400, 'no_mapping') }
   }
 
-  let media: AutoVideoRouterMedia = []
   if (inputs.references.length) {
     try {
       const serviceClient = await createServiceClient()
@@ -123,7 +124,6 @@ export async function POST(request: NextRequest) {
         return fallbackResponse('Verified references could not be analyzed. Automatic recommendation fallback was used.')
       }
       if (!prepared.ok) return reject('References could not be verified. Check the uploaded files and video thumbnails, then try again.', 400, 'media_rejected')
-      media = prepared.media
     } catch {
       // Preparation includes object and signature checks; an unknown failure cannot prove verification.
       return reject('References could not be verified. Upload them again and retry.', 400, 'media_rejected')
@@ -131,7 +131,7 @@ export async function POST(request: NextRequest) {
   }
 
   let plan: AutoVideoPlan
-  try { plan = await routeAutoVideoPlan(inputs, availability, media) }
+  try { plan = await routeAutoVideoPlan(inputs, availability) }
   catch { return fallbackResponse('Automatic recommendation fallback was used.') }
   log('configured', plan)
   return NextResponse.json({ plan })

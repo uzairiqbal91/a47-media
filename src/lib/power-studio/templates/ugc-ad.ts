@@ -63,7 +63,7 @@ export function ugcAdStarterPromptText(durationSec = UGC_AD_DEFAULT_DURATION_SEC
   })
 }
 
-/** Pre-wired empty UGC board: Upload image + Upload video + Prompt → Seedance 2.5. */
+/** Pre-wired empty UGC board: person photo + product photo + Prompt → Seedance 2.5. */
 export function buildUgcAdGraphState(opts?: {
   promptText?: string
   durationSec?: number
@@ -71,8 +71,9 @@ export function buildUgcAdGraphState(opts?: {
   const durationSec = opts?.durationSec ?? UGC_AD_DEFAULT_DURATION_SEC
   const promptText = opts?.promptText ?? ''
 
-  const image = catalogNode('tool-upload-image', 'uploadImage-product', { x: 40, y: 40 })
-  const video = catalogNode('tool-upload-video', 'uploadVideo-ugc', { x: 40, y: 280 })
+  // Image 1 is the person. Image 2 is the product. Matches the locked UGC prompt.
+  const person = catalogNode('tool-upload-image', 'uploadImage-person', { x: 40, y: 40 })
+  const product = catalogNode('tool-upload-image', 'uploadImage-product', { x: 40, y: 280 })
   const prompt = catalogNode('tool-prompt', 'prompt-ugc', { x: 320, y: 140 }, {
     text: promptText,
   })
@@ -90,7 +91,7 @@ export function buildUgcAdGraphState(opts?: {
 
   return {
     version: GRAPH_STATE_VERSION,
-    nodes: [image, video, prompt, videoGen],
+    nodes: [person, product, prompt, videoGen],
     edges: [
       {
         id: 'e-prompt-video',
@@ -100,17 +101,17 @@ export function buildUgcAdGraphState(opts?: {
         targetHandle: 'text',
       },
       {
-        id: 'e-image-ref1',
-        source: 'uploadImage-product',
+        id: 'e-person-ref1',
+        source: 'uploadImage-person',
         target: 'videoGen-ugc',
         sourceHandle: 'image',
         targetHandle: 'ref-1',
       },
       {
-        id: 'e-video-ref2',
-        source: 'uploadVideo-ugc',
+        id: 'e-product-ref2',
+        source: 'uploadImage-product',
         target: 'videoGen-ugc',
-        sourceHandle: 'video',
+        sourceHandle: 'image',
         targetHandle: 'ref-2',
       },
     ],
@@ -148,7 +149,7 @@ export function createProjectFromUgcSnapshot(snapshot: UgcAdProjectSnapshot = {}
   return {
     ...graph,
     nodes: graph.nodes.map(node => {
-      if (node.id === 'uploadVideo-ugc' && personUrl) {
+      if (node.id === 'uploadImage-person' && personUrl) {
         return {
           ...node,
           data: { ...node.data, previewUrl: personUrl.slice(0, 4_000), status: 'done' as const },

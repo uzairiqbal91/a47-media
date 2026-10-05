@@ -151,7 +151,7 @@ function FeedGroupHeading({ label, count }: { label: string; count: number }) {
 }
 
 export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversationId, pinConversationId, viewMode = 'list' }: ContentFeedProps) {
-  const { workspace, feedRefreshKey, bumpFeedRefresh, pendingGeneration, pendingGenerationConversationId, refreshWorkspaceStats, takeChatOpenOrigin } =
+  const { workspace, feedRefreshKey, bumpFeedRefresh, pendingGeneration, pendingGenerationConversationId, refreshWorkspaceStats, canReview, isExternalUser, takeChatOpenOrigin } =
     useWorkspace()
   const { runs: activeRuns } = useActiveRuns()
   const scoped = conversationId !== undefined
@@ -1269,14 +1269,15 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           fromThisChat={!!pinConversationId && item.conversationId === pinConversationId}
           regulated={regulated}
           canRetract={canRetract}
-          onApprove={handleApprove}
-          onReject={handleReject}
-          onRetract={handleRetract}
-          onPublish={handlePublish}
+          onApprove={canReview ? handleApprove : undefined}
+          onReject={canReview ? handleReject : undefined}
+          onRetract={!isExternalUser && canReview ? handleRetract : undefined}
+          onPublish={!isExternalUser && canReview ? handlePublish : undefined}
           hasConnectedDestination={hasConnectedDestination}
           onOpen={setOpenId}
           isActioning={actioningId === item.id}
           variant={viewMode}
+          viewOnly={isExternalUser}
         />
       ))}
     </div>
@@ -1296,9 +1297,11 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           // same sheet over the piece rather than growing a second reason-collection surface with
           // its own copy of the same rules. `handleRejectConfirm` closes the piece once the
           // rejection is ACCEPTED; a refusal leaves it open with the reason showing.
-          onRequestReject={(id) => setRejectingId(id)}
-          onRequestRetract={(id) => setRetractingId(id)}
+          onRequestReject={canReview ? (id) => setRejectingId(id) : undefined}
+          onRequestRetract={!isExternalUser && canReview ? (id) => setRetractingId(id) : undefined}
           retracted={items.find((entry) => entry.id === openId)?.compliancePieceStatus === 'retracted'}
+          canReview={canReview}
+          viewOnly={isExternalUser}
         />
         {overlays}
       </>

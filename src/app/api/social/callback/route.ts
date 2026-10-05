@@ -72,12 +72,15 @@ export async function GET(req: NextRequest) {
       settingsUrl.searchParams.set('error', 'not_authenticated')
       return redirectAndClear(settingsUrl)
     }
-    // Connecting an account is refused for an external (review-only) user (ENG-925). The connect
-    // POST already refuses them; this closes the callback leg too.
-    const externalDenial = await forbidExternalUser(user.id)
-    if (externalDenial) {
-      settingsUrl.searchParams.set('error', externalDenial.status === 503 ? 'try_again' : 'limited_access')
-      return redirectAndClear(settingsUrl)
+    // Personal dashboard connect stays review-only (ENG-925). Mission Control connect
+    // (ENG-1017) is allowed for an allowlist user on their own client — `resolveWorkspaceActor`
+    // below is the gate for that path.
+    if (!workspaceContext) {
+      const externalDenial = await forbidExternalUser(user.id)
+      if (externalDenial) {
+        settingsUrl.searchParams.set('error', externalDenial.status === 503 ? 'try_again' : 'limited_access')
+        return redirectAndClear(settingsUrl)
+      }
     }
 
     const callbackSucceeded = req.nextUrl.searchParams.get('isSuccess')

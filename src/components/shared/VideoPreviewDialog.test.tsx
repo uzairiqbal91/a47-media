@@ -142,8 +142,9 @@ describe("VideoPreviewDialog states", () => {
       "src",
       "https://media.example/first.jpg",
     );
-    expect(screen.getByLabelText("Camera reference").tagName).toBe("VIDEO");
-    expect(screen.getByLabelText("Sound reference")).toBeInTheDocument();
+    expect(screen.getByAltText("1 · Lighting reference")).toBeInTheDocument();
+    expect(screen.getByLabelText("2 · Camera reference").tagName).toBe("VIDEO");
+    expect(screen.getByLabelText("3 · Sound reference")).toBeInTheDocument();
     expect(screen.getByAltText("Gemini reference 1")).toHaveAttribute(
       "src",
       "https://media.example/gemini-reference.jpg",

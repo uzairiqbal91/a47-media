@@ -19,10 +19,6 @@ import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 
 const ROUTER_WARNING = 'Automatic recommendation fallback was used.'
 
-function supportsAspectRatio(model: ImageModelId): boolean {
-  return model === 'gpt-image-2' || model === 'nano-banana-pro' || model === 'nano-banana-flash'
-}
-
 function invalidCandidateReason(candidate: unknown, _eligibleModels: readonly ImageModelId[]): string | null {
   if (!candidate || typeof candidate !== 'object') return 'invalid_shape'
   const proposed = candidate as { intent?: unknown }

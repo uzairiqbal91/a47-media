@@ -40,7 +40,7 @@ export function CatalogSidebar({
     <aside
       className={cn(
         'flex w-full shrink-0 flex-col gap-3 bg-background',
-        bare ? 'min-h-0 flex-1 overflow-y-auto' : 'order-3 max-h-52 overflow-y-auto border-border lg:order-none lg:max-h-none lg:w-72 lg:border-r',
+        bare ? 'min-h-0 flex-1 overflow-y-auto' : 'order-3 max-h-52 overflow-y-auto border-border lg:order-none lg:max-h-none lg:min-h-0 lg:w-72 lg:border-r',
       )}
       aria-label="Power Studio catalog"
     >

@@ -45,7 +45,7 @@ describe('AutoVideoPlanPreview', () => {
       ...plan, source: 'deterministic', referenceUses: [], warnings: [], estimatedCredits: 1,
       settings: { duration: 'provider_determined', ratio: 'source_derived', resolution: 'provider_determined', audio: 'native' },
     }} />)
-    expect(screen.getByLabelText('Selection')).toHaveTextContent('Conservative automatic fallback')
+    expect(screen.getByLabelText('Selection')).toHaveTextContent('Automatic recommendation')
     expect(screen.getByLabelText('Duration')).toHaveTextContent('Provider determined')
     expect(screen.getByLabelText('Aspect ratio')).toHaveTextContent('From source')
     expect(screen.getByLabelText('Resolution')).toHaveTextContent('Provider determined')

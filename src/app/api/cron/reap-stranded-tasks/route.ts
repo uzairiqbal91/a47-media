@@ -43,6 +43,7 @@ import { queryQwenAudioVoice } from '@/lib/ai/dashscope-qwen-audio-voice-clones'
 import { deleteVoiceCloneSample, PRIVATE_VOICE_CLONE_BUCKET } from '@/lib/ai/voice-clone-storage'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { reapStrandedRenderVariants } from '@/lib/content/reap-stranded-render-variants'
+import { closeStrandedRun } from '@/lib/agent/durable/stopped-task-runs'
 
 export const maxDuration = 60
 
@@ -449,20 +450,24 @@ export async function GET(request: NextRequest) {
   let runsFailed = 0
 
   for (const run of staleRuns ?? []) {
-    const { count } = await client
-      .from('content_outputs')
-      .select('id', { count: 'exact', head: true })
-      .eq('run_id', run.id)
+    // ENG-1022 — one rule, shared with the Stop paths: `completed` if it produced a piece.
+    const closed = await closeStrandedRun(client, run.id)
+    if (closed === 'completed') runsCompleted++
+    else if (closed === 'failed') runsFailed++
+  }
 
-    const produced = (count ?? 0) > 0
-    const { error } = await client
-      .from('runs')
-      .update({ status: produced ? 'completed' : 'failed' })
-      .eq('id', run.id)
-      .eq('status', 'generating') // CAS: never overwrite a status the real path just wrote
-    if (error) continue
-    if (produced) runsCompleted++
-    else runsFailed++
+  // ENG-1022 — effect rows a Stop left `claimed` on an already-`cancelled` task. The rule (lease
+  // expired 15+ minutes ago, zero credits, no tracked submission in flight) lives in the function, which reads
+  // `agent_tasks` but writes only the private effect ledger. Best-effort: a miss waits a minute.
+  let stoppedEffectsSettled = 0
+  try {
+    const { data, error } = await client.rpc('settle_stale_claimed_effects_of_cancelled_tasks', {
+      p_limit: STRANDED_RUNS_BATCH,
+    })
+    if (error) console.error('[reap-stranded] stopped-task effect sweep failed:', error.message)
+    else stoppedEffectsSettled = typeof data === 'number' ? data : 0
+  } catch (error) {
+    console.error('[reap-stranded] stopped-task effect sweep failed:', error instanceof Error ? error.message : error)
   }
 
   /** A process death after the provider call is first converted into the same
@@ -896,6 +901,7 @@ export async function GET(request: NextRequest) {
   if (
     runsFailed ||
     runsCompleted ||
+    stoppedEffectsSettled ||
     voiceRefunded ||
     voiceRefundFailed ||
     imagesRefunded ||
@@ -911,6 +917,7 @@ export async function GET(request: NextRequest) {
     console.warn('[reap-stranded] released', {
       runsFailed,
       runsCompleted,
+      stoppedEffectsSettled,
       voiceRefunded,
       // Not routine: the user is still out of pocket and a refund alert was raised.
       voiceRefundFailed,
@@ -965,6 +972,7 @@ export async function GET(request: NextRequest) {
       musicMarkedIndeterminate,
       runsFailed,
       runsCompleted,
+      stoppedEffectsSettled,
       voiceRefunded,
       voiceRefundFailed,
       imagesRefunded,

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   LATEST_WINDOW_DAYS,
+  MAX_REQUESTED_WINDOW_DAYS,
   NEWS_DEFAULT_WINDOW_DAYS,
   NOTHING_NEW_PREFIX,
   RECENT_WINDOW_DAYS,
@@ -265,5 +266,27 @@ describe('ENG-991 — the strict window of a scheduled run', () => {
     expect(buildNothingNewMessage({ topic: 't', days: 7, newestSourceDate: 'Mon, 28 Sep 2026' })).toContain('in the last 7 days')
     expect(parseNothingNewFinding('I searched going back 30 days')).toBeNull()
     expect(parseNothingNewFinding(undefined)).toBeNull()
+  })
+})
+
+describe('detectRecency — a span past a decade is history, not a window (ENG-1021)', () => {
+  it('ignores "since <year>" more than ten years back', () => {
+    const detection = detectRecency('UAE reach first Gulf Cup final against Saudi Arabia since 1996', NOW)
+    expect(detection).toEqual({ timeWordsPresent: false, requestedDays: null, matchedPhrase: null, source: 'none' })
+  })
+
+  it('ignores a relative span past the cap too', () => {
+    expect(daysFor('how the league changed over the last 20 years')).toBeNull()
+  })
+
+  it('falls through to the word map when the old year sits beside a real time word', () => {
+    expect(daysFor('the latest on their first final since 1996')).toBe(LATEST_WINDOW_DAYS)
+  })
+
+  it('keeps every span up to the cap', () => {
+    expect(daysFor('everything since 2020')).toBeGreaterThan(YEAR_WINDOW_DAYS)
+    expect(daysFor('everything since 2020')).toBeLessThanOrEqual(MAX_REQUESTED_WINDOW_DAYS)
+    expect(daysFor('in the last 10 years')).toBe(MAX_REQUESTED_WINDOW_DAYS)
+    expect(daysFor(`in the last ${MAX_REQUESTED_WINDOW_DAYS + 1} days`)).toBeNull()
   })
 })

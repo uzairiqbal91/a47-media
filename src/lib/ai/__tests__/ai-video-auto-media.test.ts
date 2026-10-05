@@ -108,7 +108,7 @@ describe('verifyAutoVideoUploads', () => {
 
   it.each([
     ['image', 'video/mp4', 100], ['video', 'image/png', 100], ['audio', 'audio/ogg', 100],
-    ['image', 'image/png', 4 * 1024 * 1024 + 1],
+    ['image', 'image/png', 10 * 1024 * 1024 + 1],
     ['video', 'video/mp4', 50 * 1024 * 1024 + 1],
     ['audio', 'audio/mpeg', 15 * 1024 * 1024 + 1],
     ['image', 'image/png', 0], ['image', 'image/png', Number.NaN],
@@ -317,7 +317,7 @@ describe('prepareAutoVideoRouterMedia', () => {
   })
 
   it('bounds actual image bytes even when stored size is dishonest', async () => {
-    const store = storage({ [key()]: { bytes: Buffer.alloc(4 * 1024 * 1024 + 1), mime: 'image/png', size: 10 } })
+    const store = storage({ [key()]: { bytes: Buffer.alloc(10 * 1024 * 1024 + 1), mime: 'image/png', size: 10 } })
     expect((await prepareAutoVideoRouterMedia(store.client, USER, [reference('image')])).ok).toBe(false)
   })
 

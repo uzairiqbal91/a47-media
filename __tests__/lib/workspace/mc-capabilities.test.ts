@@ -22,11 +22,15 @@ function makeClient(opts: {
   /** Defaults to confirmed. `null` = the address was never confirmed. */
   emailConfirmedAt?: string | null
   allowlisted?: Array<{ workspace_id: string }>
+  /** Rows returned from `external_workspace_allowlist` (ENG-954 domain share). */
+  domainAllowlisted?: Array<{ workspace_id: string; email: string }>
   /** `client_workspaces.created_by` by workspace id (ENG-925 owner review). */
   owners?: Record<string, string>
   ownerLookupError?: boolean
   /** Which lookup fails (ENG-925 fail-closed tests). */
   failing?: 'is_staff' | 'get_allowlisted_workspaces' | 'getUserById'
+  /** ENG-956 */
+  blocked?: boolean
 }) {
   return {
     from: vi.fn((table: string) => {
@@ -38,7 +42,16 @@ function makeClient(opts: {
           id = value
           return q
         },
+        like: async () => {
+          if (table === 'external_workspace_allowlist') {
+            return { data: opts.domainAllowlisted ?? [], error: null }
+          }
+          return { data: [], error: null }
+        },
         maybeSingle: async () => {
+          if (table === 'external_workspace_allowlist_block') {
+            return { data: opts.blocked ? { email: opts.email } : null, error: null }
+          }
           if (opts.ownerLookupError) return { data: null, error: { message: 'connection reset' } }
           const owner = table === 'client_workspaces' ? opts.owners?.[id] : undefined
           return { data: owner ? { created_by: owner } : null, error: null }
@@ -118,6 +131,46 @@ describe('getMcCapabilities', () => {
       p_email: 'client@example.com',
     })
   })
+
+  it('lets a confirmed coworker on the same business domain inherit the mapped client (ENG-954)', async () => {
+    const client = makeClient({
+      isStaff: false,
+      email: 'jane@nike.com',
+      allowlisted: [],
+      domainAllowlisted: [{ workspace_id: OWN, email: 'xyz@nike.com' }],
+    })
+    await expect(getMcCapabilities(client as never, USER)).resolves.toEqual({
+      kind: 'external',
+      workspaceIds: [OWN],
+    })
+  })
+
+  it('does not let a second Gmail account inherit a Gmail allowlist row (ENG-954)', async () => {
+    const client = makeClient({
+      isStaff: false,
+      email: 'other@gmail.com',
+      allowlisted: [],
+      domainAllowlisted: [{ workspace_id: OWN, email: 'taza@gmail.com' }],
+    })
+    await expect(getMcCapabilities(client as never, USER)).resolves.toEqual({
+      kind: 'none',
+      workspaceIds: [],
+    })
+  })
+
+  it('treats a blocked coworker as none even when a peer is mapped (ENG-956)', async () => {
+    const client = makeClient({
+      isStaff: false,
+      email: 'cara@acme-review.test',
+      blocked: true,
+      allowlisted: [],
+      domainAllowlisted: [{ workspace_id: OWN, email: 'anna@acme-review.test' }],
+    })
+    await expect(getMcCapabilities(client as never, USER)).resolves.toEqual({
+      kind: 'none',
+      workspaceIds: [],
+    })
+  })
 })
 
 describe('getMcCapabilities — unconfirmed email (ENG-925)', () => {
@@ -174,6 +227,19 @@ describe('assertCanReview — who may approve or reject (ENG-925)', () => {
     expect(denied?.status).toBe(403)
   })
 
+  it('lets a same-domain coworker review the inherited client (ENG-954)', async () => {
+    const coworker = makeClient({
+      isStaff: false,
+      email: 'jane@nike.com',
+      allowlisted: [],
+      domainAllowlisted: [{ workspace_id: OWN, email: 'xyz@nike.com' }],
+      owners: { [OWN]: 'somebody-else' },
+    })
+    await expect(assertCanReview(coworker as never, USER, OWN)).resolves.toBeNull()
+    const denied = await assertCanReview(coworker as never, USER, OTHER)
+    expect(denied?.status).toBe(403)
+  })
+
   it('lets staff review a workspace they do not own', async () => {
     const staff = makeClient({ isStaff: true, email: 'staff@a47.ae', owners: { [OWN]: 'somebody-else' } })
     await expect(assertCanReview(staff as never, USER, OWN)).resolves.toBeNull()
@@ -212,6 +278,24 @@ describe('generation and setup gates', () => {
       expect(denied?.status).toBe(403)
       await expect(gate(regular as never, USER)).resolves.toBeNull()
       await expect(gate(staff as never, USER)).resolves.toBeNull()
+    }
+  })
+
+  it('blocks a company-email coworker the same way as an exact allowlist user (ENG-954)', async () => {
+    const coworker = makeClient({
+      isStaff: false,
+      email: 'jane@nike.com',
+      allowlisted: [],
+      domainAllowlisted: [{ workspace_id: OWN, email: 'xyz@nike.com' }],
+      owners: { [OWN]: 'somebody-else' },
+    })
+
+    await expect(canUserGenerate(coworker as never, USER)).resolves.toBe(false)
+    await expect(assertCanReview(coworker as never, USER, OWN)).resolves.toBeNull()
+    for (const gate of gates) {
+      const denied = await gate(coworker as never, USER)
+      expect(denied).toBeInstanceOf(Response)
+      expect(denied?.status).toBe(403)
     }
   })
 })

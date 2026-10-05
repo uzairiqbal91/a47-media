@@ -2,7 +2,7 @@
 
 import { CircleHelp, ImagePlus, Plus, X } from 'lucide-react'
 import Image from 'next/image'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { AUDIO_SCENE_DURATION, AUDIO_SCENE_MAX_PROMPT_CHARS, AUDIO_SCENE_MAX_REFERENCE_BYTES, AUDIO_SCENE_MODEL, calculateAudioSceneCredits, type PublicAudioScene, type AudioSceneSourceMode, type AudioSceneOutputConfig } from '@/lib/ai/audio-scene-model'
 import type { SoundSceneStudioSlotProps } from './AudioStudio'
@@ -28,6 +28,7 @@ import { SoundCard } from '@/components/creation/audio-cards'
 import { a47Button } from '@/components/creation/button-types'
 import { useBlobDownload } from '@/components/creation/use-blob-download'
 import { AudioModeSegmented } from './AudioModeSegmented'
+import { GallerySkeleton, StreamedGallery, mergeGalleryRows } from '@/components/creation/streamed-gallery'
 
 const audioInspirations = inspirationCatalog.filter((item): item is AudioInspirationItem => item.type === 'audio')
 
@@ -43,7 +44,7 @@ function draftFromPrompt(prompt: string): SoundScenePromptInitialDraft {
   return { parts, references: [], text: prompt, referenceLabels: {} }
 }
 
-export function SoundSceneStudio({ active, mode, onModeChange, feature, initialGenerations, availableModes, newDirection = false }: SoundSceneStudioSlotProps) {
+export function SoundSceneStudio({ active, mode, onModeChange, feature, initialGenerations, galleryPromise, availableModes, newDirection = false }: SoundSceneStudioSlotProps) {
   const { balance, refresh } = useCreditBalance()
   const [sourceMode, setSourceMode] = useState<AudioSceneSourceMode>('text')
   const [draft, setDraft] = useState<SoundScenePromptDraft>({ parts: [], references: [], text: '', hasInvalidTiming: false })
@@ -59,8 +60,25 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
   const [duration, setDuration] = useState(30)
   const [config, setConfig] = useState<AudioSceneOutputConfig>({ speechRate: 0, loudness: 0, pitch: 0, format: 'mp3', sampleRate: 44100 })
   const [generations, setGenerations] = useState(initialGenerations)
+  const generationsRef = useRef(initialGenerations)
+  generationsRef.current = generations
+  const [galleryReady, setGalleryReady] = useState(!galleryPromise)
+  const [holdCreations, setHoldCreations] = useState(Boolean(galleryPromise))
+  useEffect(() => {
+    setHoldCreations(false)
+  }, [])
   // The new look opens on Creations even when empty: its empty state is the intro + starter sounds (AU07).
-  const [libraryTab, setLibraryTab] = useState<'creations' | 'inspirations'>(initialGenerations.length || newDirection ? 'creations' : 'inspirations')
+  // While the gallery is still loading, stay on Creations so the skeleton is the visible panel.
+  const [libraryTab, setLibraryTab] = useState<'creations' | 'inspirations'>(
+    galleryPromise ? 'creations' : (initialGenerations.length || newDirection ? 'creations' : 'inspirations'),
+  )
+  const hydrateScenes = useCallback((rows: PublicAudioScene[]) => {
+    const merged = mergeGalleryRows(generationsRef.current, rows)
+    generationsRef.current = merged
+    setGenerations(merged)
+    if (rows.length === 0 && !newDirection) setLibraryTab('inspirations')
+    setGalleryReady(true)
+  }, [newDirection])
   const [selectedInspiration, setSelectedInspiration] = useState<AudioInspirationItem | null>(null)
   const [inspirationNotice, setInspirationNotice] = useState('')
   const libraryRef = useRef<HTMLElement>(null)
@@ -284,6 +302,18 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
     setOpenSceneId(null)
   }
 
+  const sceneGallery = (gallery: ReactNode) => (
+    galleryPromise ? (
+      <StreamedGallery
+        promise={galleryPromise}
+        onReady={hydrateScenes}
+        fallback={<GallerySkeleton label="Loading sound scenes" />}
+      >
+        {galleryReady && !holdCreations ? gallery : <GallerySkeleton label="Loading sound scenes" />}
+      </StreamedGallery>
+    ) : gallery
+  )
+
   if (newDirection) {
     const creditsLabel = cost === null ? '— credits' : `${cost} credit${cost === 1 ? '' : 's'}`
     const generateState = submitting ? 'loading' : canGenerate ? 'default' : 'disabled'
@@ -359,7 +389,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
     </>
     const starterSounds = audioInspirations.slice(0, 3)
     const soundCards = (items: AudioInspirationItem[]) => items.map(item => <SoundCard key={item.id} title={item.title} coverSrc={item.posterSrc} onOpen={() => setSelectedInspiration(item)} />)
-    const stage = <Tabs value={stageTab} onValueChange={value => setLibraryTab(value === 'templates' ? 'inspirations' : 'creations')} className="flex min-h-0 flex-1 flex-col">
+    const stage = sceneGallery(<Tabs value={stageTab} onValueChange={value => setLibraryTab(value === 'templates' ? 'inspirations' : 'creations')} className="flex min-h-0 flex-1 flex-col">
       <StageHeader tab={stageTab} count={generations.length} noun="sound scene" templatesLabel="Inspirations" />
       <StagePanel value="creations">
         {generations.length === 0 ? <div className="mx-auto flex w-full max-w-5xl flex-col items-center gap-10 py-6">
@@ -409,7 +439,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
         <p className="type-body-sm mb-4 text-stage-muted">Listen to a scene and see the prompt behind it.</p>
         <StageGrid label="Inspirations">{soundCards(audioInspirations)}</StageGrid>
       </StagePanel>
-    </Tabs>
+    </Tabs>)
     return <>
       <StudioShell responsive panelLabel="Sound scene creation controls" stageLabel="Sound scene media panel" panel={panel} stage={stage} />
       <MediaDetailDialog appearance="new-direction" open={Boolean(openItem)} item={openItem} items={mediaItems} onOpenChange={open => { if (!open) setOpenSceneId(null) }} onOpenItem={item => setOpenSceneId(item.id)} onUpdate={updateMetadata} onDelete={async item => { await deleteGeneration(item.id) }} onCreate={createFromItem} />
@@ -506,7 +536,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
           <p className="mt-2 text-xs text-muted-foreground">{libraryTab === 'creations' ? `${generations.length} sound scene${generations.length === 1 ? '' : 's'}` : 'Listen to a scene and see the prompt behind it.'}</p>
         </div>
         <TabsContent value="creations" className="mt-0 min-h-0 flex-1 overflow-y-auto bg-background/40 p-4 sm:p-5 sm:px-6">
-          <SoundSceneHistoryList generations={generations} active={active} onOpen={scene => setOpenSceneId(scene.id)} onDelete={id => void deleteGeneration(id)} deletingId={deletingId} showHeading={false} />
+          {sceneGallery(<SoundSceneHistoryList generations={generations} active={active} onOpen={scene => setOpenSceneId(scene.id)} onDelete={id => void deleteGeneration(id)} deletingId={deletingId} showHeading={false} />)}
         </TabsContent>
         <TabsContent value="inspirations" className="mt-0 min-h-0 flex-1 overflow-y-auto bg-background/40 p-4 sm:p-5 sm:px-6">
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{audioInspirations.map(item => <button key={item.id} type="button" aria-label={`Explore ${item.title}`} onClick={() => setSelectedInspiration(item)} className="overflow-hidden rounded-xl border border-border bg-card text-left shadow-sm transition-shadow hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">

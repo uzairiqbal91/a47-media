@@ -166,6 +166,8 @@ vi.mock('sonner', () => ({
   toast: { error: vi.fn(), success: vi.fn(), message: vi.fn() },
 }))
 
+import { deserializeGraphState } from '@/lib/power-studio/graph-state'
+import { UGC_AD_GRAPH_STATE } from '@/lib/power-studio/templates/ugc-ad'
 import { getPowerStudioCatalog, catalogByCategory } from './power-studio-catalog'
 import { PowerStudioCanvas, portMenuFromConnectEnd } from './PowerStudioCanvas'
 import { createPowerNodeData } from './power-studio-graph'
@@ -221,8 +223,9 @@ describe('power studio catalog', () => {
     expect(catalogByCategory('image').some(e => e.modelId === 'gpt-image-2')).toBe(true)
     const videos = catalogByCategory('video')
     expect(videos).toHaveLength(9)
-    expect(videos[0]?.title).toBe('Seedance 2.5')
-    expect(videos.map(entry => entry.title)).toEqual(expect.arrayContaining(['Seedance 2.5', 'Seedance 2.0']))
+    expect(videos[0]?.title).toBe('Seedance 2.5 Reference')
+    expect(videos[1]?.title).toBe('Seedance 2.5')
+    expect(videos.map(entry => entry.title)).not.toContain('Seedance 2.0')
     expect(videos.map(entry => entry.title)).not.toContain('Seedance 2.0 Fast')
     expect(videos.map(entry => entry.title)).not.toContain('Seedance 2.0 Mini')
     expect(catalog.some(e => e.title.toLowerCase().includes('flux'))).toBe(false)
@@ -234,10 +237,27 @@ describe('Power Studio canvas', () => {
     render(<PowerStudioCanvas templateId="ugc_ad" initialNodes={[]} initialEdges={[]} />)
 
     expect(screen.getByRole('complementary', { name: 'Fill in' })).toBeInTheDocument()
-    expect(screen.getByText(/Upload image/)).toBeInTheDocument()
-    expect(screen.getByText(/Upload video/)).toBeInTheDocument()
+    expect(screen.getAllByText(/Upload image/)).toHaveLength(2)
+    expect(screen.queryByText(/Upload video/)).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Upload image of the person')).toBeInTheDocument()
+    expect(screen.getByLabelText('Upload image of the product')).toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: 'What happens' })).toBeInTheDocument()
     expect(screen.queryByRole('complementary', { name: 'Power Studio catalog' })).not.toBeInTheDocument()
+  })
+
+  it('opens a UGC board with two upload image blocks and no upload video', () => {
+    const { nodes, edges } = deserializeGraphState(UGC_AD_GRAPH_STATE)
+    const { container } = render(
+      <PowerStudioCanvas templateId="ugc_ad" initialNodes={nodes} initialEdges={edges} />,
+    )
+
+    const person = container.querySelector('[data-node-id="uploadImage-person"]') as HTMLElement
+    const product = container.querySelector('[data-node-id="uploadImage-product"]') as HTMLElement
+    expect(person).toHaveTextContent('Upload image')
+    expect(within(person).getByLabelText('Upload image file')).toBeInTheDocument()
+    expect(product).toHaveTextContent('Upload image')
+    expect(within(product).getByLabelText('Upload image file')).toBeInTheDocument()
+    expect(container.querySelector('[data-node-id^="uploadVideo-"]')).toBeNull()
   })
 
   it('shows the generating screen on an image or video that is still running', () => {
@@ -378,8 +398,27 @@ describe('Power Studio canvas', () => {
               options: { resolution: '720p', duration: 5, ratio: '9:16', quantity: 1, generateAudio: false },
             },
           },
+          {
+            id: 'img-ref',
+            type: 'uploadImage',
+            position: { x: -280, y: 0 },
+            data: {
+              ...createPowerNodeData('uploadImage', 'Shirt'),
+              status: 'done',
+              previewUrl:
+                'https://proj.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/shirt.jpg',
+            },
+          },
         ]}
-        initialEdges={[]}
+        initialEdges={[
+          {
+            id: 'e-ref',
+            source: 'img-ref',
+            target: 'video-short',
+            sourceHandle: 'image',
+            targetHandle: 'ref-1',
+          },
+        ]}
       />,
     )
 
@@ -425,7 +464,9 @@ describe('Power Studio canvas', () => {
     const rail = screen.getByRole('complementary', { name: 'Canvas rail' })
     expect(rail.querySelector('[class*="writing-mode"]')).toBeNull()
     expect(within(rail).getByRole('button', { name: 'Fill in' })).toBeInTheDocument()
-    expect(within(rail).getByRole('button', { name: '+ Blocks' })).toBeInTheDocument()
+    const blocks = within(rail).getByRole('button', { name: 'Blocks' })
+    expect(blocks.querySelector('svg')).toBeTruthy()
+    expect(within(rail).queryByText('+ Blocks')).not.toBeInTheDocument()
     expect(screen.queryByRole('complementary', { name: 'Fill in' })).not.toBeInTheDocument()
 
     fireEvent.click(within(rail).getByRole('button', { name: 'Fill in' }))
@@ -438,9 +479,12 @@ describe('Power Studio canvas', () => {
 
     const catalog = screen.getByRole('complementary', { name: 'Power Studio catalog' })
     expect(catalog).toBeInTheDocument()
+    expect(catalog).toHaveClass('lg:min-h-0', 'overflow-y-auto')
     expect(screen.getByRole('tab', { name: 'Image' })).toBeInTheDocument()
     expect(catalog).toHaveTextContent('GPT Image 2')
-    expect(screen.getByRole('complementary', { name: 'Node inspector' })).toBeInTheDocument()
+    const inspector = screen.getByRole('complementary', { name: 'Node inspector' })
+    expect(inspector).toHaveClass('lg:min-h-0', 'lg:overflow-y-auto')
+    expect(inspector.parentElement).toHaveClass('lg:overflow-hidden')
 
     const imageNode = document.querySelector('[data-node-id="imageGen-1"]')
     expect(imageNode).toHaveTextContent('GPT Image 2')
@@ -511,7 +555,7 @@ describe('Power Studio canvas', () => {
     fireEvent.change(screen.getByLabelText('Node text'), { target: { value: 'A short clip' } })
     expect(container.querySelector('[data-node-id="videoGen-1"] [data-media-well="video"]')).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: '+ Blocks' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Blocks' }))
     fireEvent.click(screen.getByRole('tab', { name: 'Tools' }))
     fireEvent.click(screen.getByRole('button', { name: /Upload image/i }))
     const file = new File(['img'], 'champion.jpg', { type: 'image/jpeg' })
@@ -611,7 +655,7 @@ describe('Power Studio canvas', () => {
     const { container } = render(<PowerStudioCanvas />)
 
     fireEvent.click(container.querySelector('[data-node-id="prompt-1"]')!)
-    fireEvent.click(screen.getByRole('button', { name: '+ Blocks' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Blocks' }))
     fireEvent.click(screen.getByRole('tab', { name: 'Tools' }))
     const catalog = screen.getByRole('complementary', { name: 'Power Studio catalog' })
     fireEvent.click(within(catalog).getByRole('button', { name: /Write words on the board/i }))
@@ -878,7 +922,7 @@ describe('Power Studio canvas', () => {
     const video = container.querySelector('[data-node-id="videoGen-1"]')
     const inputs = [
       'target Text required empty — click to add',
-      'target Reference 1 empty — click to add',
+      'target First Frame empty — click to add',
     ].map(label => {
       const handle = video?.querySelector(`[data-handle="${label}"]`) as HTMLElement | null
       return handle?.style.top ?? ''
@@ -886,6 +930,8 @@ describe('Power Studio canvas', () => {
     expect(inputs[0]).not.toBe('')
     expect(inputs[1]).not.toBe('')
     expect(new Set(inputs).size).toBe(2)
+    expect(video?.querySelector('[data-handle="target Last Frame empty — click to add"]')).toBeTruthy()
+    expect(within(video as HTMLElement).queryByRole('button', { name: 'Add another input' })).toBeNull()
   })
 
   it('shows an incoming port name only while that port is hovered', () => {
@@ -903,19 +949,19 @@ describe('Power Studio canvas', () => {
     expect(textName.style.color).toBe('rgb(14, 165, 233)')
     expect(textName.style.left).toBe('0px')
     expect(textName.style.transform).toContain('translate')
-    expect(video.querySelector('[data-port-label="Reference 1"]')).toBeNull()
+    expect(video.querySelector('[data-port-label="First Frame"]')).toBeNull()
 
     fireEvent.mouseLeave(text)
     expect(video.querySelector('[data-port-label]')).toBeNull()
     expect(text.getAttribute('aria-label')).toContain('Text')
 
     const ref = video.querySelector(
-      '[data-handle="target Reference 1 empty — click to add"]',
+      '[data-handle="target First Frame empty — click to add"]',
     ) as HTMLElement
     fireEvent.focus(ref)
-    const refName = video.querySelector('[data-port-label="Reference 1"]') as HTMLElement
+    const refName = video.querySelector('[data-port-label="First Frame"]') as HTMLElement
     expect(refName).toBeTruthy()
-    expect(refName.textContent).toBe('Reference 1')
+    expect(refName.textContent).toBe('First Frame')
     expect(refName.style.color).toBe('rgb(16, 185, 129)')
     fireEvent.blur(ref)
     expect(video.querySelector('[data-port-label]')).toBeNull()

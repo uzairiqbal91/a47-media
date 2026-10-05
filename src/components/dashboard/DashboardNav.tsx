@@ -15,6 +15,8 @@ interface DashboardNavProps {
   avatarUrl?: string | null
   publisherName?: string | null
   isStaff?: boolean
+  /** ENG-885: External users can access Mission Control too. */
+  isExternal?: boolean
 }
 
 const SIDEBAR_STORAGE_KEY = 'a47-dashboard-sidebar-collapsed'
@@ -27,7 +29,7 @@ function formatCredits(balance: number | null): string {
   return creditFormatter.format(Math.max(0, balance))
 }
 
-export function DashboardNav({ user, avatarUrl, publisherName, isStaff = false }: DashboardNavProps) {
+export function DashboardNav({ user, avatarUrl, publisherName, isStaff = false, isExternal = false }: DashboardNavProps) {
   const router = useRouter()
   const { balance } = useCreditBalance()
   const [collapsed, setCollapsed] = useState(false)
@@ -93,6 +95,7 @@ export function DashboardNav({ user, avatarUrl, publisherName, isStaff = false }
       <NavSheetContent
         showLabels={!collapsed}
         isStaff={isStaff}
+        isExternal={isExternal}
         headerAction={
           <button
             type="button"

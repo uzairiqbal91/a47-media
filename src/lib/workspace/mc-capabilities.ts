@@ -3,12 +3,12 @@
  *
  * Determines what a user can do in Mission Control based on their role:
  * - **Staff**: Full access (all workspaces, generate, setup/config)
- * - **External**: Sees ONLY their allowlisted workspace(s) (ENG-914, Andre 30 Sep — overrides
- *   ENG-885's "see the full roster"), and may only look and approve/reject there (ENG-925): nothing
- *   that creates, edits, renders, spends, connects accounts or publishes, on any surface. Every
- *   other workspace is refused by `resolveWorkspaceActor`, reads included. Only a CONFIRMED email
- *   is matched against the allowlist (`allowlistEmail`).
- * - **None**: No Mission Control access (a regular creator, including an unconfirmed allowlisted email)
+ * - **External**: Sees only allowlisted workspace(s), and may approve/reject only on those.
+ *   A workspace they are not allowlisted for is hidden and refused. No generate, chat, brand
+ *   edits, automations, or publish (ENG-925). Only a CONFIRMED email matches the allowlist
+ *   (`allowlistEmail`). On a business domain, a confirmed coworker at the same domain inherits
+ *   those workspaces (ENG-954). Public inboxes (Gmail, …) stay exact-email-only.
+ * - **None**: Regular dashboard creator, or unconfirmed email — no Mission Control role
  *
  * PURE: no `next/server` import. Agent code (`agent-tools.ts`) imports this module, so keep it safe
  * for the Workflow DevKit bundle. The route helpers that return a `NextResponse` live in
@@ -21,6 +21,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { allowlistEmail } from './allowlist-email'
+import { lookupAllowlistedWorkspaceIds } from './allowlist-lookup'
 
 /**
  * `unknown` (ENG-925): the lookup failed (a database blip, or no service client), so we cannot tell
@@ -38,7 +39,7 @@ export interface McCapabilities {
    * - External: allowlisted workspace IDs only
    * - None / unknown: empty array
    *
-   * For an external user this is also the whole of what they may see (ENG-914).
+   * Externals see and act only on these workspace IDs (ENG-930).
    */
   workspaceIds: string[]
 }
@@ -113,26 +114,14 @@ export async function getMcCapabilities(
   const email = allowlistEmail(userData.user)
   if (!email) return { kind: 'none', workspaceIds: [] }
 
-  const { data: allowlistedWorkspaces, error: allowlistError } = await client.rpc(
-    'get_allowlisted_workspaces',
-    { p_email: email }
-  )
-
-  if (allowlistError) {
-    console.error('[getMcCapabilities] allowlist check failed', { userId, error: allowlistError })
+  const allowlist = await lookupAllowlistedWorkspaceIds(client, email)
+  if (!allowlist.ok) {
+    console.error('[getMcCapabilities] allowlist check failed', { userId, error: allowlist.error })
     return unknownCapabilities()
   }
 
-  if (allowlistedWorkspaces && allowlistedWorkspaces.length > 0) {
-    // Map from RPC return type {workspace_id}[] to string[]
-    const workspaceIds = Array.isArray(allowlistedWorkspaces)
-      ? allowlistedWorkspaces.map(row => 
-          typeof row === 'object' && row && 'workspace_id' in row 
-            ? String(row.workspace_id) 
-            : String(row)
-        )
-      : []
-    return { kind: 'external', workspaceIds }
+  if (allowlist.workspaceIds.length > 0) {
+    return { kind: 'external', workspaceIds: allowlist.workspaceIds }
   }
 
   return { kind: 'none', workspaceIds: [] }

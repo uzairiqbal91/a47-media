@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useState, useRef, useEffect, useCallback, type ReactNode } from 'react'
 import { toast } from 'sonner'
 
 import { VideoGeneratorForm, type VideoFormSnapshot, type VideoGeneratorFormHandle } from './VideoGeneratorForm'
@@ -27,6 +27,7 @@ import { DEFAULT_VIDEO_MODEL_ID, type AiVideoGeneration } from '@/lib/ai/ai-vide
 import type { VideoInspirationItem } from '@/lib/dashboard/inspiration-catalog'
 import { categorizeVideoError } from '@/lib/ai/video-error-categories'
 import { overflowConfirmCopy } from '@/lib/ai/seedance-face-route'
+import { GallerySkeleton, StreamedGallery, mergeGalleryRows } from '@/components/creation/streamed-gallery'
 
 export interface SubmitFormData {
   prompt: string
@@ -56,10 +57,18 @@ function cancellableSleep(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
+export interface VideoGalleryPayload {
+  videos: AiVideoGeneration[]
+  hasMore: boolean
+  totalCount: number
+}
+
 interface AiVideoStudioProps {
-  initialVideos: AiVideoGeneration[]
+  initialVideos?: AiVideoGeneration[]
   initialHasMore?: boolean
   initialTotalCount?: number
+  /** Unawaited gallery load. The history list is the only caller of `use()`. */
+  galleryPromise?: Promise<VideoGalleryPayload>
   maxConcurrent: number
   autoRouterEnabled?: boolean
   initialDraft?: Extract<OnboardingDraft, { mode: 'video' }>
@@ -67,7 +76,7 @@ interface AiVideoStudioProps {
   newDirection?: boolean
 }
 
-export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTotalCount = initialVideos.length, maxConcurrent, initialDraft, autoRouterEnabled = false, newDirection = false }: AiVideoStudioProps) {
+export function AiVideoStudio({ initialVideos = [], initialHasMore = false, initialTotalCount, galleryPromise, maxConcurrent, initialDraft, autoRouterEnabled = false, newDirection = false }: AiVideoStudioProps) {
   const isPhone = useIsPhoneViewport()
   const [creationMode, setCreationMode] = useState<'auto' | 'manual'>(autoRouterEnabled && !initialDraft ? 'auto' : 'manual')
   const [autoPrompt, setAutoPrompt] = useState('')
@@ -76,7 +85,23 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
   const [hasMore, setHasMore] = useState(initialHasMore)
   const [isLoadingMore, setIsLoadingMore] = useState(false)
   const [serverVideoCount, setServerVideoCount] = useState(initialVideos.length)
-  const [totalVideoCount, setTotalVideoCount] = useState(initialTotalCount)
+  const [totalVideoCount, setTotalVideoCount] = useState(initialTotalCount ?? initialVideos.length)
+  const [galleryReady, setGalleryReady] = useState(!galleryPromise)
+  const videosRef = useRef(initialVideos)
+  videosRef.current = videos
+  const resumeVideosRef = useRef(initialVideos)
+  const hydrateVideos = useCallback((payload: VideoGalleryPayload) => {
+    const current = videosRef.current
+    const extras = current.filter((video) => !payload.videos.some((item) => item.id === video.id))
+    const merged = mergeGalleryRows(current, payload.videos)
+    videosRef.current = merged
+    resumeVideosRef.current = merged
+    setVideos(merged)
+    setHasMore(payload.hasMore)
+    setServerVideoCount(payload.videos.length)
+    setTotalVideoCount(payload.totalCount + extras.length)
+    setGalleryReady(true)
+  }, [])
   const [resultSort, setResultSort] = useState<CreationResultSort>('newest')
   const [resultView, setResultView] = useState<CreationResultView>('grid')
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -244,9 +269,10 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
     }
   }
 
-  // Resume polling for any in-progress videos on mount (handles page refresh)
+  // Resume polling for any in-progress videos once the gallery is available (handles page refresh).
   useEffect(() => {
-    const inProgress = initialVideos.filter(v => ['pending', 'processing', 'downloading'].includes(v.status))
+    if (!galleryReady) return
+    const inProgress = resumeVideosRef.current.filter(v => ['pending', 'processing', 'downloading'].includes(v.status))
     inProgress.forEach(v => {
       if (!abortMapRef.current.has(v.id)) {
         pollJob(v.id)
@@ -258,7 +284,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
       abortMapRef.current.forEach(controller => controller.abort())
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [galleryReady])
 
   // Returns the submit-result contract (KTD12). The form clears its prompt and every upload
   // only on an acceptance — a rejection (402/429/413/any !ok) must leave the operator's
@@ -553,6 +579,18 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
     }
   }
 
+  const videoGallery = (gallery: ReactNode) => (
+    galleryPromise ? (
+      <StreamedGallery
+        promise={galleryPromise}
+        onReady={hydrateVideos}
+        fallback={<GallerySkeleton label="Loading videos" />}
+      >
+        {galleryReady ? gallery : null}
+      </StreamedGallery>
+    ) : gallery
+  )
+
   const resultsList = (
     <VideoHistoryList
       videos={videos}
@@ -649,7 +687,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
           panelLabel="Video creation controls"
           stageLabel="Video creations library"
           panel={renderCreationControls()}
-          stage={(
+          stage={videoGallery(
             <NewDirectionVideoStage
               videos={videos}
               count={totalVideoCount}
@@ -663,7 +701,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
               onLoadMore={handleLoadMore}
               onOpen={video => setPreviewId(video.id)}
               onPreviewTemplate={setTemplatePreview}
-            />
+            />,
           )}
         />
 
@@ -735,7 +773,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
 
         {/* The credit balance moved to the shared mobile header (U4/R21) — it is visible
             before the user opens this page's creation sheet, not only beside its results. */}
-        <div className="flex-1 py-4">{resultsList}</div>
+        <div className="flex-1 py-4">{videoGallery(resultsList)}</div>
 
         <CreationSheet
           open={isCreateOpen}
@@ -772,7 +810,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, initialTo
 
           {/* Scrollable gallery */}
           <div ref={galleryRef} className="min-h-0 flex-1 overflow-y-auto bg-background/40 px-4 py-4 xl:px-6 xl:py-5">
-            {resultsList}
+            {videoGallery(resultsList)}
           </div>
 
           <FloatingProcessingIndicator

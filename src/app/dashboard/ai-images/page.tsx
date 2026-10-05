@@ -12,11 +12,10 @@ export const metadata = {
   title: 'AI Images | A47 Media Workbench',
 }
 
-export default async function AiImagesPage() {
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) redirect('/auth')
-
+async function loadImageGallery(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  user: { id: string },
+): Promise<AiImageGeneration[]> {
   const { data: images } = await supabase
     .from('ai_image_generations')
     .select('*')
@@ -29,7 +28,6 @@ export default async function AiImagesPage() {
 
   let imageRows = (images ?? []) as AiImageGeneration[]
   imageRows = await withStudioImagePlayback(await createServiceClient(), user, imageRows)
-  const maxConcurrent = parseInt(process.env.MAX_USER_CONCURRENT_IMAGES ?? '4', 10) || 4
   const imageIds = imageRows.map(image => image.id)
   const { data: metadataRows } = imageIds.length
     ? await (supabase.from('media_asset_metadata' as never) as any)
@@ -38,6 +36,17 @@ export default async function AiImagesPage() {
       .eq('media_type', 'image')
       .in('generation_id', imageIds)
     : { data: [] }
+
+  return mergeAiImageMetadata(imageRows, (metadataRows ?? []) as AiImageMetadataRow[])
+}
+
+export default async function AiImagesPage() {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) redirect('/auth')
+
+  const galleryPromise = loadImageGallery(supabase, user)
+  const maxConcurrent = parseInt(process.env.MAX_USER_CONCURRENT_IMAGES ?? '4', 10) || 4
 
   // No extra scroll wrapper here — the other five studio pages have none, and this one's
   // `flex-1 overflow-auto` div was inert anyway (`<main>` is not a flex container, so
@@ -51,7 +60,7 @@ export default async function AiImagesPage() {
       {newDirection ? <div className="bg-card lg:hidden"><CreationModeNav /></div> : <CreationModeNav />}
       <LowCreditBanner />
       <AiImageStudio
-        initialImages={mergeAiImageMetadata(imageRows, (metadataRows ?? []) as AiImageMetadataRow[])}
+        galleryPromise={galleryPromise}
         maxConcurrent={maxConcurrent}
         newDirection={newDirection}
       />

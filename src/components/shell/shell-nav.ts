@@ -3,9 +3,9 @@
  * Goes to: src/components/shell/shell-nav.ts
  *
  * Reuses the app's own nav model (src/lib/dashboard/nav-items.ts, routes.ts) so hrefs and the
- * active-route rule stay in one place. Staff get Mission Control after Library, the same item
- * navItemsForRole appends. Active state uses isDashboardRouteActive, so /mission-control and
- * its children highlight and /w/* does not (that extra match is mobile-tab-only).
+ * active-route rule stay in one place. Staff and an allowlisted external get Mission Control
+ * after Library, the same item navItemsForRole appends. Active state uses isDashboardRouteActive,
+ * so /mission-control and its children highlight and /w/* does not (that extra match is mobile-tab-only).
  */
 
 import { Compass, Image as ImageIcon, Music, SquarePlay, Workflow, type LucideIcon } from 'lucide-react'
@@ -27,9 +27,15 @@ export type ShellNavEntry = {
 /** TBC: Explore's route. The thin-Explore call is open (README open question 1); off by default. */
 export const EXPLORE_HREF = '/dashboard/explore'
 
-/** Home, Create, (Explore), Library, and Mission Control for staff, in that order. */
-export function shellNavItems(explore = false, isStaff = false): ShellNavEntry[] {
-  const items: ShellNavEntry[] = navItemsForRole(isStaff).map(({ label, href, icon }) => ({ label, href, icon }))
+/** Home, Create, (Explore), Library, and Mission Control for staff or an allowlisted external. */
+export function shellNavItems(
+  explore = false,
+  role: boolean | { isStaff?: boolean; isExternal?: boolean } = {},
+): ShellNavEntry[] {
+  const flags = typeof role === 'boolean' ? { isStaff: role } : role
+  const items: ShellNavEntry[] = navItemsForRole(Boolean(flags.isStaff), Boolean(flags.isExternal)).map(
+    ({ label, href, icon }) => ({ label, href, icon }),
+  )
   if (!explore) return items
   const createIndex = items.findIndex(isCreateNavItem)
   items.splice(createIndex + 1, 0, { label: 'Explore', href: EXPLORE_HREF, icon: Compass })

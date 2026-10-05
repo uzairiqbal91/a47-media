@@ -24,7 +24,7 @@ interface FontSelection { role: FontRole; system_font_id?: string | null; upload
 const ROLE_LABELS: Record<FontRole, string> = { heading: 'Heading', body: 'Body', accent: 'Accent' }
 const ROLE_TARGET_WEIGHT: Record<FontRole, number> = { heading: 800, body: 500, accent: 700 }
 
-export function BrandFonts({ workspaceId }: { workspaceId: string }) {
+export function BrandFonts({ workspaceId, canEdit = true }: { workspaceId: string; canEdit?: boolean }) {
   const [fonts, setFonts] = useState<BrandFont[]>([])
   const [catalog, setCatalog] = useState<CatalogFont[]>([])
   const [selections, setSelections] = useState<Partial<Record<FontRole, FontSelection>>>({})
@@ -98,7 +98,14 @@ export function BrandFonts({ workspaceId }: { workspaceId: string }) {
     <div className="space-y-4 rounded-lg border border-border p-4">
       <div className="flex items-center gap-2">
         <FileType2 className="h-4 w-4 text-muted-foreground" />
-        <div><h4 className="font-sans text-sm font-medium">Brand fonts</h4><p className="font-sans text-xs text-muted-foreground">Choose deterministic heading, body, and accent families. The renderer records the exact face and fallback reason.</p></div>
+        <div>
+          <h4 className="font-sans text-sm font-medium">Brand fonts</h4>
+          <p className="font-sans text-xs text-muted-foreground">
+            {canEdit
+              ? 'Choose deterministic heading, body, and accent families. The renderer records the exact face and fallback reason.'
+              : 'Heading, body, and accent families. View only.'}
+          </p>
+        </div>
       </div>
       <div className="grid gap-3 sm:grid-cols-3">
         {FONT_ROLES.map((role) => {
@@ -106,7 +113,7 @@ export function BrandFonts({ workspaceId }: { workspaceId: string }) {
           const value = selected?.system_font_id ? `system:${selected.system_font_id}` : selected?.uploaded_font_id ? `upload:${selected.uploaded_font_id}` : ''
           return <div key={role} className="space-y-1">
             <Label htmlFor={`catalog-${role}-font`} className="text-xs">{ROLE_LABELS[role]} font</Label>
-            <select id={`catalog-${role}-font`} value={value} disabled={busy} onChange={(event) => void selectFont(role, event.target.value)} className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
+            <select id={`catalog-${role}-font`} value={value} disabled={busy || !canEdit} onChange={(event) => void selectFont(role, event.target.value)} className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
               <option value="" disabled>Select a font</option>
               {fonts.filter((font) => font.status === 'active').map((font) => <option key={`upload:${font.id}`} value={`upload:${font.id}`}>{font.family_name} · uploaded</option>)}
               {catalogByRole[role].map((font) => <option key={`system:${font.id}`} value={`system:${font.id}`}>{font.family_name} · {font.font_weight} · {font.category}</option>)}
@@ -114,17 +121,23 @@ export function BrandFonts({ workspaceId }: { workspaceId: string }) {
           </div>
         })}
       </div>
+      {canEdit && (
       <div className="grid gap-2 sm:grid-cols-[180px_1fr_auto]">
         <div><Label htmlFor="font-role" className="text-xs">Use uploaded font for</Label><select id="font-role" value={uploadRole} onChange={(event) => setUploadRole(event.target.value as FontRole)} className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm">{FONT_ROLES.map((role) => <option key={role} value={role}>{ROLE_LABELS[role]}</option>)}</select></div>
         <div><Label htmlFor="font-license" className="text-xs">Licence name</Label><Input id="font-license" value={licenseName} onChange={(event) => setLicenseName(event.target.value)} /></div>
         <div className="flex items-end"><Button type="button" variant="outline" disabled={busy || !attested} onClick={() => inputRef.current?.click()}>{busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Upload className="mr-2 h-4 w-4" />}Upload TTF/OTF</Button></div>
       </div>
+      )}
+      {canEdit && (
       <label className="flex items-start gap-2 text-xs text-muted-foreground"><input type="checkbox" checked={attested} onChange={(event) => setAttested(event.target.checked)} className="mt-0.5" />I confirm this client has the right to use this font in generated brand content.</label>
+      )}
       <input ref={inputRef} type="file" accept=".ttf,.otf,font/ttf,font/otf" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (file) void upload(file) }} />
       {fonts.filter((font) => font.status === 'active').map((font) => (
         <div key={font.id} className="flex items-center justify-between rounded-md bg-muted/40 px-3 py-2 text-xs">
           <span><strong>{font.family_name}</strong> · {font.font_weight} {font.font_style} · {font.license_name}</span>
-          <button type="button" disabled={busy} onClick={() => void remove(font.id)} title="Remove font"><Trash2 className="h-3.5 w-3.5" /></button>
+          {canEdit && (
+            <button type="button" disabled={busy} onClick={() => void remove(font.id)} title="Remove font"><Trash2 className="h-3.5 w-3.5" /></button>
+          )}
         </div>
       ))}
     </div>

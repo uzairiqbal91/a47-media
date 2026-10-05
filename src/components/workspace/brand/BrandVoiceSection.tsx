@@ -76,7 +76,7 @@ const PREVIEW_MAX_CHARS = 200
 const DEFAULT_PREVIEW_TEXT =
   'Here is how this voice sounds reading a line of our copy, at the pace of a finished piece.'
 
-export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
+export function BrandVoiceSection({ workspaceId, canEdit = true }: { workspaceId: string; canEdit?: boolean }) {
   const [state, setState] = useState<BrandVoiceState | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState<string | null>(null)
@@ -284,8 +284,9 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
         </p>
       </div>
       <p className="font-sans text-sm text-muted-foreground">
-        One voice reads everything: every video voiceover and every audio piece. Choosing a voice
-        replaces the one before it.
+        {canEdit
+          ? 'One voice reads everything: every video voiceover and every audio piece. Choosing a voice replaces the one before it.'
+          : 'One voice reads everything: every video voiceover and every audio piece. View only.'}
       </p>
 
       {readyClones.length > 0 && (
@@ -319,7 +320,7 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
                       <Check className="h-3.5 w-3.5" aria-hidden="true" />
                       In use
                     </span>
-                  ) : (
+                  ) : canEdit ? (
                     <Button
                       type="button" variant="outline" size="sm"
                       disabled={saving === `clone:${clone.id}`}
@@ -329,7 +330,8 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
                       {saving === `clone:${clone.id}` && <Loader2 className="mr-1 h-3 w-3 animate-spin" aria-hidden="true" />}
                       Use
                     </Button>
-                  )}
+                  ) : null}
+                  {canEdit && (
                   <Button
                     type="button" variant="ghost" size="sm"
                     onClick={() => setConfirmRemove(clone.id)}
@@ -338,9 +340,11 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   </Button>
+                  )}
                 </div>
 
                 {/* Hear it say your own words — the recorded sample cannot tell you that. */}
+                {canEdit && (
                 <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2.5">
                   <Input
                     value={previewText[clone.id] ?? DEFAULT_PREVIEW_TEXT}
@@ -362,8 +366,9 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
                     Hear it — 1 credit
                   </Button>
                 </div>
+                )}
 
-                {confirmRemove === clone.id && (
+                {canEdit && confirmRemove === clone.id && (
                   <div
                     role="alertdialog"
                     aria-label={`Confirm removing ${clone.name}`}
@@ -419,6 +424,7 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
             “{clone.name}” could not be built{clone.errorMessage ? `: ${clone.errorMessage}` : '.'}
             {' '}{refundSentence(clone)}
           </p>
+          {canEdit && (
           <Button
             type="button" variant="ghost" size="sm"
             onClick={() => setConfirmRemove(clone.id)}
@@ -427,6 +433,7 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
           >
             Remove
           </Button>
+          )}
           {confirmRemove === clone.id && (
             <Button
               type="button" variant="destructive" size="sm"
@@ -441,6 +448,7 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
         </div>
       ))}
 
+      {canEdit && (
       <div className="space-y-3 rounded-lg border border-border bg-card p-4">
         <h4 className="font-display text-sm font-semibold text-foreground">Clone their voice</h4>
         <p className="font-sans text-sm text-muted-foreground">
@@ -469,6 +477,7 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
           Record or upload a sample
         </Button>
       </div>
+      )}
 
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -523,7 +532,7 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
                       <Check className="h-3.5 w-3.5" aria-hidden="true" />
                       In use
                     </span>
-                  ) : (
+                  ) : canEdit ? (
                     <Button
                       type="button" variant="outline" size="sm"
                       disabled={saving === `stock:${voice.slug}`}
@@ -533,7 +542,7 @@ export function BrandVoiceSection({ workspaceId }: { workspaceId: string }) {
                       {saving === `stock:${voice.slug}` && <Loader2 className="mr-1 h-3 w-3 animate-spin" aria-hidden="true" />}
                       Use
                     </Button>
-                  )}
+                  ) : null}
                 </div>
               )
             })}

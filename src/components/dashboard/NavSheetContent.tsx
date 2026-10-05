@@ -26,6 +26,8 @@ interface NavSheetContentProps {
   headerAction?: React.ReactNode
   footer?: React.ReactNode
   isStaff?: boolean
+  /** ENG-885 / ENG-930: External allowlisted users see Mission Control in nav. */
+  isExternal?: boolean
 }
 
 /** Every role gets Mission Control without changing the shared creator rows. */
@@ -35,9 +37,10 @@ export function NavSheetContent({
   headerAction,
   footer,
   isStaff = false,
+  isExternal = false,
 }: NavSheetContentProps) {
   const pathname = usePathname()
-  const visibleNavItems = navItemsForRole(isStaff)
+  const visibleNavItems = navItemsForRole(isStaff, isExternal)
 
   return (
     <TooltipProvider delayDuration={150}>

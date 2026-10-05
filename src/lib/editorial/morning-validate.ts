@@ -8,6 +8,7 @@ import {
   MAX_REJECTED,
   MAX_SLIDES,
   MIN_SLIDES,
+  SINGLE_CARD_SLIDES,
   VIDEO_FORMATS,
   type MorningPick,
   type MorningResponse,
@@ -366,11 +367,29 @@ function resolvePick(
     return entry
   }
 
+  /**
+   * ENG-1024 — a single card is the RARE format and must say why one card is enough; the reason
+   * rides on the card's "Because:" line so a client can disagree with it. One that came back with no
+   * reason stays a single card and the card says so: turning it into a 5-slide carousel would ask
+   * the writer to stretch a one-fact story, and refusing the answer would cost the morning its retry.
+   */
+  if (entry.format === 'single_card') {
+    const why = pick.format_reason?.trim().slice(0, SINGLE_CARD_REASON_MAX_CHARS)
+    entry.slideCount = SINGLE_CARD_SLIDES
+    entry.reason = `${entry.reason} Single card: ${why || 'the plan gave no reason why one card is enough.'}`
+    if (!why) notes.push(`"${entry.headline}" was a single_card with no format_reason`)
+    return entry
+  }
+
   if (entry.format === 'carousel') entry.slideCount = entry.slideCount ?? DEFAULT_SLIDES
 
   return entry
 }
 
+/** What of `format_reason` reaches the card; the schema accepts more so a long one never fails the answer. */
+const SINGLE_CARD_REASON_MAX_CHARS = 400
+
+/** A carousel's count, floored at {@link MIN_SLIDES} (ENG-1024). A single card is set to 2 in `resolvePick`. */
 function clampSlides(raw: number | undefined): number | null {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return null
   return Math.min(MAX_SLIDES, Math.max(MIN_SLIDES, Math.round(raw)))

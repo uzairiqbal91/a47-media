@@ -1,5 +1,7 @@
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { canReviewWorkspace, getMcCapabilities } from '@/lib/workspace/mc-capabilities'
+import Link from 'next/link'
 import { redirect, notFound } from 'next/navigation'
 import { AppToaster } from '@/components/shell/AppToaster'
 import { AnalyticsIdentity } from '@/components/analytics/AnalyticsIdentity'
@@ -61,6 +63,13 @@ export default async function WorkspaceLayout({
     notFound()
   }
 
+  // ENG-885: Determine if user is external (limited access) via capability model
+  // Do NOT use actor.via === 'allowlist' — owner short-circuit would show ChatPanel to allowlisted owners
+  const service = await createServiceClient()
+  const capabilities = await getMcCapabilities(service, user.id)
+  const isExternalUser = capabilities.kind === 'external'
+  const canReview = canReviewWorkspace(capabilities, workspaceId)
+
   // Authorize the production workspace before credits or any workspace content is loaded.
   const [workspaceResult, sidebarRows, creditsResult, viewerResult, staffResult] = await Promise.all([
     actor.client
@@ -100,7 +109,9 @@ export default async function WorkspaceLayout({
   // that literal rendered as unlocked, while the server's own gate failed CLOSED on the same column.
   // `isWorkspaceUnlocked` is the shared predicate and it fails closed, so the two halves cannot
   // drift again. The query param lets the destination say WHY it bounced.
-  if (!isWorkspaceUnlocked((workspace as { onboarding_status?: string }).onboarding_status)) {
+  const unlocked = isWorkspaceUnlocked((workspace as { onboarding_status?: string }).onboarding_status)
+  const waitingForLive = isExternalUser && !unlocked
+  if (!unlocked && !isExternalUser) {
     redirect(`/mission-control/onboard/${workspaceId}?locked=master_lens`)
   }
 
@@ -140,7 +151,7 @@ export default async function WorkspaceLayout({
       use padding to move its own bottom edge.)
     */
     <div className="flex h-dvh w-full overflow-hidden bg-background">
-      <WorkspaceSidebar workspaces={sidebarWorkspaces} />
+      <WorkspaceSidebar workspaces={sidebarWorkspaces} isExternalUser={isExternalUser} />
 
       <div className="flex-1 flex flex-col h-dvh overflow-hidden">
         <CreditBalanceErrorBoundary>
@@ -157,6 +168,8 @@ export default async function WorkspaceLayout({
               stats={stats}
               viewerName={viewerName}
               isStaffViewer={isStaffViewer}
+              isExternalUser={isExternalUser}
+              canReview={canReview}
             >
               {/*
                 INSIDE the provider (ENG-439 KTD1). The phone pill carries a live count of pieces
@@ -168,12 +181,27 @@ export default async function WorkspaceLayout({
               <WorkspaceTabs workspaceId={workspaceId} />
 
               <div className="flex-1 flex overflow-hidden">
-                {/* ChatPanel persists across tab navigation (hidden via CSS when not on chat tab) */}
-                <ChatPanelWrapper workspaceId={workspaceId} />
+                {/* ChatPanel hidden for external users (ENG-885: view/approve/publish only) */}
+                {!isExternalUser && <ChatPanelWrapper workspaceId={workspaceId} />}
                 {/* Scroll owner for document tabs (Brand, Automations, Config). Feed/Library pages fit
                     with h-full and keep their own internal scroll, so they never double-scroll here. */}
                 <main className="flex-1 min-h-0 overflow-y-auto mobile-nav-clearance empty:hidden">
-                  {children}
+                  {waitingForLive ? (
+                    <div className="mx-auto max-w-lg space-y-3 p-8">
+                      <h1 className="font-display text-lg font-semibold text-foreground">
+                        A47 is still setting this client up
+                      </h1>
+                      <p className="text-sm text-muted-foreground">
+                        You will be able to approve or reject work here once it is live. Nothing to
+                        do yet.
+                      </p>
+                      <Link href="/mission-control" className="text-sm font-medium text-primary hover:underline">
+                        Back to Mission Control
+                      </Link>
+                    </div>
+                  ) : (
+                    children
+                  )}
                 </main>
               </div>
             </WorkspaceProvider>
@@ -183,7 +211,7 @@ export default async function WorkspaceLayout({
 
       {/* Outside the `flex h-dvh` row, for the same reason as the dashboard and Mission Control
           shells: a non-fixed sibling of `<main>` becomes a flex item and eats a column. */}
-      <MobileTabBar isStaff={isStaffViewer} />
+      <MobileTabBar isStaff={isStaffViewer} isExternal={isExternalUser} />
 
       <AnalyticsIdentity userId={user.id} isStaff={isStaffViewer} />
       <AppToaster />

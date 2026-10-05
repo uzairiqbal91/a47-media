@@ -31,6 +31,8 @@ interface VideoReferenceUploaderProps {
   onUploadingChange?: (isUploading: boolean) => void
   validateVideoMetadata?: (metadata: VideoReferenceMetadata) => string | undefined
   formatHint?: string
+  /** `chips` is the current form. `grid` is the numbered New Direction tray. */
+  presentation?: 'chips' | 'grid'
 }
 
 export const REFERENCE_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp']
@@ -180,9 +182,15 @@ function inspectVideo(file: File): Promise<VideoReferenceMetadata & { routerThum
   })
 }
 
+function referenceSeconds(durationSec: number | undefined): string | null {
+  if (typeof durationSec !== 'number' || !Number.isFinite(durationSec)) return null
+  return `${Math.round(durationSec)}s`
+}
+
 export function VideoReferenceUploader({
   references, onChange, requireVisualCompanionForAudio, disabled, validateVideoMetadata, onUploadingChange,
   formatHint = 'IMG: jpg/png/webp (≤10MB) · VID: mp4/mov (≤50MB) · AUD: wav/mp3 (≤15MB)',
+  presentation = 'chips',
 }: VideoReferenceUploaderProps) {
   const inputRef = useRef<HTMLInputElement>(null)
   const busy = useRef(false)
@@ -253,22 +261,115 @@ export function VideoReferenceUploader({
     }
   }
 
+  const fileInput = (
+    <input ref={inputRef} type="file" aria-label="Upload references" accept={ACCEPTED_TYPES} className="hidden" multiple disabled={locked}
+      onChange={event => {
+        const files = Array.from(event.target.files ?? [])
+        event.target.value = ''
+        void handleFiles(files)
+      }}
+    />
+  )
+
+  const clearAll = references.length > 1 ? (
+    <button
+      type="button"
+      onClick={() => onChange([])}
+      disabled={locked}
+      className="text-[10px] text-destructive transition-colors hover:text-destructive/80"
+    >
+      Clear all
+    </button>
+  ) : null
+
+  if (presentation === 'grid') {
+    return (
+      <div className="space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-medium text-foreground">{references.length} of {MAX_TOTAL}</span>
+          {clearAll}
+        </div>
+        <div
+          className="grid grid-cols-3 gap-2.5"
+          onDragOver={event => { event.preventDefault(); if (!locked) setIsDragging(true) }}
+          onDragLeave={event => { event.preventDefault(); setIsDragging(false) }}
+          onDrop={event => {
+            event.preventDefault()
+            event.stopPropagation()
+            setIsDragging(false)
+            void handleFiles(Array.from(event.dataTransfer.files))
+          }}
+        >
+          {references.map((ref, index) => {
+            const seconds = referenceSeconds(ref.durationSec)
+            return (
+              <div key={ref.id} className="relative aspect-square overflow-hidden rounded-xl border border-border bg-muted">
+                {ref.type === 'image' ? (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img src={ref.url} alt="" className="h-full w-full object-cover" />
+                ) : (
+                  <div className="flex h-full flex-col items-center justify-center gap-1 px-2 text-center">
+                    <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                      {ref.type === 'video' ? 'Video' : 'Audio'}
+                    </span>
+                    <span className="max-w-full truncate text-xs font-medium text-foreground">{ref.fileName}</span>
+                    {ref.type === 'video' && seconds && (
+                      <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{seconds}</span>
+                    )}
+                  </div>
+                )}
+                <span className="absolute left-1.5 top-1.5 rounded-full bg-background/90 px-1.5 text-[11px] font-semibold text-foreground">{index + 1}</span>
+                <button
+                  type="button"
+                  onClick={() => onChange(references.filter(item => item.id !== ref.id))}
+                  disabled={locked}
+                  aria-label={`Remove ${ref.fileName}`}
+                  className="absolute right-1.5 top-1.5 flex h-[18px] w-[18px] items-center justify-center rounded-full bg-foreground text-[11px] text-background"
+                >
+                  <XIcon className="h-2.5 w-2.5" />
+                </button>
+                {ref.type === 'image' && (
+                  <span className="absolute inset-x-1.5 bottom-1.5 truncate rounded-md bg-background/90 px-1.5 py-1 text-[11px] text-foreground" title={ref.fileName}>
+                    {ref.fileName}
+                  </span>
+                )}
+              </div>
+            )
+          })}
+          {references.length < MAX_TOTAL && (
+            <button
+              type="button"
+              disabled={locked}
+              onClick={() => { if (!locked) inputRef.current?.click() }}
+              className={cn(
+                'flex aspect-square flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-border bg-muted text-xs font-medium text-muted-foreground',
+                isDragging && 'border-primary bg-accent',
+                locked && 'pointer-events-none opacity-60',
+              )}
+            >
+              {isUploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+              {isUploading ? statusLabel : 'Add'}
+            </button>
+          )}
+        </div>
+        {fileInput}
+        {isUploading && (
+          <div role="status" className="text-xs text-muted-foreground">
+            {statusLabel} {uploadingCount} file{uploadingCount !== 1 ? 's' : ''}...
+          </div>
+        )}
+        <p className="text-[11px] leading-snug text-muted-foreground">{formatHint}</p>
+      </div>
+    )
+  }
+
   return (
     <div className="space-y-2">
       {references.length > 0 && (
         <>
           <div className="flex items-center justify-between">
             <span className="text-xs text-muted-foreground">Reference files ({references.length}/{MAX_TOTAL})</span>
-            {references.length > 1 && (
-              <button
-                type="button"
-                onClick={() => onChange([])}
-                disabled={locked}
-                className="text-[10px] text-destructive transition-colors hover:text-destructive/80"
-              >
-                Clear all
-              </button>
-            )}
+            {clearAll}
           </div>
           <div className="flex flex-wrap gap-2">
             {references.map(ref => (
@@ -311,13 +412,7 @@ export function VideoReferenceUploader({
           }}
           onClick={() => { if (!locked) inputRef.current?.click() }}
         >
-          <input ref={inputRef} type="file" aria-label="Upload references" accept={ACCEPTED_TYPES} className="hidden" multiple disabled={locked}
-            onChange={event => {
-              const files = Array.from(event.target.files ?? [])
-              event.target.value = ''
-              void handleFiles(files)
-            }}
-          />
+          {fileInput}
           {isUploading ? (
             <div role="status" className="flex items-center justify-center gap-2 text-xs text-muted-foreground">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />

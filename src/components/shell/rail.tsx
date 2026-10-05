@@ -33,8 +33,9 @@ import { CreditsBalance, LOGO_SRC, shellFocusRing } from './sidebar'
 export interface RailProps {
   credits: number | null
   explore?: boolean
-  /** publishers.is_staff. Adds Mission Control after Library. */
+  /** Staff and allowlisted externals get Mission Control after Library. */
   isStaff?: boolean
+  isExternal?: boolean
   /** The account menu with a compact trigger: <AccountTrigger showName={false} … />. */
   account?: ReactNode
   onExpand?: () => void
@@ -42,7 +43,7 @@ export interface RailProps {
   className?: string
 }
 
-export function Rail({ credits, explore = false, isStaff = false, account, onExpand, onNavigate, className }: RailProps) {
+export function Rail({ credits, explore = false, isStaff = false, isExternal = false, account, onExpand, onNavigate, className }: RailProps) {
   const pathname = usePathname()
 
   return (
@@ -79,7 +80,7 @@ export function Rail({ credits, explore = false, isStaff = false, account, onExp
       {/* The only part that scrolls. py-1 leaves room for the focus rings. */}
       <div className="min-h-0 w-full flex-1 overflow-y-auto py-1">
         <ul role="list" className="flex flex-col items-center gap-4 [@media(max-height:720px)]:gap-3">
-          {shellNavItems(explore, isStaff).map((item) => (
+          {shellNavItems(explore, { isStaff, isExternal }).map((item) => (
             <li key={item.href} className="flex flex-col items-center">
               <NavItem {...item} layout="tile" active={isNavActive(pathname, item.href)} onNavigate={onNavigate} />
               {isCreateNavItem(item) && (

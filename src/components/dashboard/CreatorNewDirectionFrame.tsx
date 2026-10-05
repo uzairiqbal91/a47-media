@@ -17,6 +17,7 @@ export function CreatorNewDirectionFrame({
   avatarUrl,
   publisherName,
   isStaff,
+  isExternal = false,
   isUnlocked,
   children,
   modal,
@@ -25,6 +26,7 @@ export function CreatorNewDirectionFrame({
   avatarUrl: string | null
   publisherName: string | null
   isStaff: boolean
+  isExternal?: boolean
   isUnlocked: boolean
   children: ReactNode
   modal: ReactNode
@@ -43,6 +45,7 @@ export function CreatorNewDirectionFrame({
         credits={balance}
         isStaff={isStaff}
         bleed={bleed}
+        isExternal={isExternal}
         mobileHeader={(
           <DashboardHeader
             user={user}
@@ -70,7 +73,7 @@ export function CreatorNewDirectionFrame({
         {children}
       </AppShell>
       {modal}
-      <MobileTabBar isStaff={isStaff} />
+      <MobileTabBar isStaff={isStaff} isExternal={isExternal} />
       <DashboardRouteGuard isUnlocked={isUnlocked} />
     </>
   )
