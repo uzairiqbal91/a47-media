@@ -21,21 +21,26 @@ export interface SameStoryQuestion {
   key: string
   /** The post's caption (or a story's title and summary). */
   text: string
-  results: readonly { title: string; summary?: string | null }[]
+  results: readonly { title: string; summary?: string | null; url?: string; publishedAt?: string | null }[]
 }
 
 /** story key → indices into its `results` the model says report the same event. */
-export type SameStoryJudge = (questions: readonly SameStoryQuestion[]) => Promise<Map<string, Set<number>>>
+export type SameStoryJudge = (
+  questions: readonly SameStoryQuestion[],
+  /** `YYYY-MM-DD`. Every post is from the day before it; pages may be older (the second engine's are undated). */
+  context?: { today?: string },
+) => Promise<Map<string, Set<number>>>
 
 export const SAME_STORY_TIMEOUT_MS = 15_000
 /** Results per story put to the model, after the cheap pre-filter. Bounds the prompt. */
 export const SAME_STORY_RESULTS_PER_STORY = 6
 /**
  * The prompt's ceiling. `wrapUserContent` SILENTLY truncates at 10,000 characters by default, and a
- * full morning is 16 stories × (a 300-char post + 6 × ~360-char results) ≈ 40,000 — the last stories
- * would be cut off unseen. Sized above that worst case instead.
+ * full morning is 16 stories × (a 300-char post + 12 × ~520-char results — six from each search
+ * engine — each with its address and date) ≈ 105,000 — the last stories would be cut off unseen.
+ * Sized above that worst case instead.
  */
-const SAME_STORY_PROMPT_MAX_CHARS = 48_000
+const SAME_STORY_PROMPT_MAX_CHARS = 112_000
 
 const STOPWORDS = new Set([
   'this', 'that', 'with', 'from', 'have', 'will', 'your', 'about', 'what', 'when', 'where', 'which',
@@ -70,6 +75,13 @@ const SYSTEM_PROMPT = [
   '',
   'NOT THE SAME: a different event involving the same person, place or brand. "Salman Khan is',
   'coming to Dubai" and "Salman Khan praises a flydubai pilot" are NOT the same event.',
+  '',
+  'AN EARLIER OCCURRENCE is NOT the same event: last year\'s edition of a festival, a previous visit,',
+  'an earlier announcement of the same kind. Every post is recent (today\'s date is given); a page',
+  'about an EARLIER instance of something that recurs is not a match, even when the names agree.',
+  'Each page shows its date, or "date unknown". A page with an unknown date is the same event only',
+  'when its own words tie it to THIS occurrence (this year, these dates, these details); if it could',
+  'as easily be an older one, it is NOT THE SAME.',
   '',
   'A ROUNDUP POST that covers several unrelated items ("Today: X happened… and Y opened") has NO',
   'same-event page: list nothing for it.',
@@ -113,7 +125,7 @@ export function parseSameStoryAnswer(
 
 export function aiSameStoryJudge(deps?: { call?: typeof callOpenRouter }): SameStoryJudge {
   const call = deps?.call ?? callOpenRouter
-  return async (questions) => {
+  return async (questions, context) => {
     const asked = new Map<string, number>()
     const blocks: string[] = []
     for (const question of questions) {
@@ -124,14 +136,17 @@ export function aiSameStoryJudge(deps?: { call?: typeof callOpenRouter }): SameS
           `POST ${question.key}: ${question.text.replace(/\s+/g, ' ').slice(0, 300)}`,
           ...question.results.map(
             (result, index) =>
-              `  ${index + 1}. ${result.title.slice(0, 160)}${result.summary ? ` — ${result.summary.replace(/\s+/g, ' ').slice(0, 200)}` : ''}`,
+              `  ${index + 1}. [${result.publishedAt ? `dated ${result.publishedAt.slice(0, 10)}` : 'date unknown'}${result.url ? ` · ${result.url.slice(0, 120)}` : ''}] `
+              + `${result.title.slice(0, 160)}${result.summary ? ` — ${result.summary.replace(/\s+/g, ' ').slice(0, 200)}` : ''}`,
           ),
         ].join('\n'),
       )
     }
     if (asked.size === 0) return new Map()
     try {
-      const raw = await call(SYSTEM_PROMPT, wrapUserContent('posts_and_pages', blocks.join('\n\n'), SAME_STORY_PROMPT_MAX_CHARS), {
+      const today = context?.today ? `Today is ${context.today}.\n\n` : ''
+      const prompt = `${today}${wrapUserContent('posts_and_pages', blocks.join('\n\n'), SAME_STORY_PROMPT_MAX_CHARS)}`
+      const raw = await call(SYSTEM_PROMPT, prompt, {
         model: SMALL_JOB_MODEL,
         temperature: 0,
         maxTokens: 2_000,

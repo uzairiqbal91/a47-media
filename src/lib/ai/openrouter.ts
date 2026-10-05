@@ -468,6 +468,8 @@ export async function callOpenRouterWithCitations(
     maxTokens?: number
     timeout?: number
     maxResults?: number
+    /** The web plugin's search engine. Exa returns article pages; Perplexity is the long-standing default. */
+    engine?: 'perplexity' | 'exa'
     /** ENG-571 — the job name recorded on the usage meter. */
     tag?: string | null
   } = {},
@@ -478,6 +480,7 @@ export async function callOpenRouterWithCitations(
     maxTokens = 1600,
     timeout = 45_000,
     maxResults = 10,
+    engine = 'perplexity',
   } = options
   const started = nowMs()
   const meterBase = { label: 'citations', tag: options.tag ?? null, requestedModel: model }
@@ -501,7 +504,7 @@ export async function callOpenRouterWithCitations(
         temperature,
         max_tokens: maxTokens,
         stream: false,
-        plugins: [{ id: 'web', engine: 'perplexity', max_results: maxResults }],
+        plugins: [{ id: 'web', engine, max_results: maxResults }],
       }),
       signal: AbortSignal.timeout(timeout),
     })

@@ -27,6 +27,7 @@ import { filterStoriesToBeat } from './watched-story-beat'
 import { matchStoriesToPack } from './watched-story-match'
 import { type CorroborationSearch } from './watch-list-corroboration'
 import { aiSameStoryJudge, type SameStoryJudge } from './same-story-judge'
+import { exaWebSearch } from './second-search'
 import { screenWatchListForNews } from './watch-list-news-screen'
 import {
   SOCIAL_FIRST_SEARCH_POOL,
@@ -266,6 +267,8 @@ export interface MorningIo {
   scans?: boolean
   /** The two-source search; defaults to Tavily. */
   search?: SourceSearch
+  /** The second search engine beside it; defaults to Exa (`second-search.ts`), `null` turns it off. */
+  secondSearch?: SourceSearch | null
   /** A replay drops search results with no date, which cannot prove they predate the morning. */
   requireDatedBefore?: boolean
   outletStore?: OutletVerdictStore
@@ -290,8 +293,9 @@ export interface MorningIo {
 }
 
 /**
- * The two-source check's own worst case (ENG-1025): ceil(8 stories / 4 at a time) rounds of Tavily's
- * 8 s timeout, then the one outlet-judge call.
+ * The two-source check's own worst case (ENG-1025): ceil(stories / pool) rounds of Tavily's 8 s
+ * timeout, then the one outlet-judge call. The second engine (`second-search.ts`) searches in the
+ * same round under the same 8 s timeout, so it adds nothing here.
  */
 export const CORROBORATION_WORST_MS =
   Math.ceil(SOCIAL_FIRST_STORY_CAP / SOCIAL_FIRST_SEARCH_POOL) * 8_000 + OUTLET_JUDGE_WORST_MS
@@ -617,6 +621,7 @@ export async function assembleMorningPack(
       two: {
         now,
         search: input.io?.search ?? input.deps?.search,
+        secondSearch: input.io?.secondSearch === null ? undefined : input.io?.secondSearch ?? exaWebSearch,
         requireDatedBefore: input.io?.requireDatedBefore,
         outlets: {
           feeds,

@@ -178,3 +178,82 @@ describe('⚠ review round 2 C: a shared name alone never pairs two events', () 
     expect(results.get('m')).toMatchObject({ qualifies: false })
   })
 })
+
+describe('the second search engine (Andre, 6 Oct: Khaleej Times was not in the first engine at all)', () => {
+  const SALMAN = { key: 'k', query: 'Salman Khan is coming to Dubai tomorrow', matchText: 'SALMAN KHAN IS COMING TO DUBAI TOMORROW!', web: true, posters: ['@gulfbuzz'] }
+  // As the second engine returns it: no publish date.
+  const kt = { ...report('https://www.khaleejtimes.com/lifestyle/salman-khan-dubai-beautyworld-middle-east-kenz-de-rasasi-launch', 'Salman Khan is coming to Dubai for Kenz De Rasasi launch at Beautyworld 2026'), published_date: undefined }
+  const pilot = report('https://gulfnews.com/entertainment/salman-khan-flydubai-pilot', 'Shah Rukh Khan and Salman Khan applaud flydubai pilot')
+  const firstEngine = vi.fn(async () => ({ status: 'ok' as const, sources: [pilot] }))
+
+  it('finds the page the first engine never had, once the same-story judge confirms it', async () => {
+    const secondSearch = vi.fn(async () => ({ status: 'ok' as const, sources: [kt] }))
+    const sameStory = vi.fn(async (questions: readonly { results: readonly { title: string }[] }[]) =>
+      new Map([['k', new Set([questions[0].results.findIndex((r) => r.title.includes('Beautyworld'))])]]))
+    const { results } = await findTwoReputableSources([SALMAN], { now: NOW, search: firstEngine, secondSearch, outlets: outlets(), sameStory })
+    expect(secondSearch).toHaveBeenCalledTimes(1)
+    // Khaleej Times is in the catalogue: one major outlet carries it.
+    expect(results.get('k')).toMatchObject({ qualifies: true, viaWeb: false })
+    expect(results.get('k')!.reports.map((r) => r.url)).toEqual([kt.url])
+    // The judge was told today's date, so an earlier visit is not taken for this one.
+    expect((sameStory.mock.calls[0] as unknown[])[1]).toEqual({ today: '2026-10-05' })
+  })
+
+  it('⚠ an undated page from the second engine never counts on matching words alone', async () => {
+    const lookalike = { ...kt, title: 'SALMAN KHAN IS COMING TO DUBAI TOMORROW!' }
+    const secondSearch = vi.fn(async () => ({ status: 'ok' as const, sources: [lookalike] }))
+    const sameStory = vi.fn(async () => new Map<string, Set<number>>())
+    const { results } = await findTwoReputableSources([SALMAN], { now: NOW, search: firstEngine, secondSearch, outlets: outlets(), sameStory })
+    expect(results.get('k')).toMatchObject({ qualifies: false })
+    expect(((sameStory.mock.calls as unknown as unknown[][])[0][0] as { results: { title: string }[] }[])[0].results.map((r) => r.title)).toContain(lookalike.title)
+  })
+
+  it('is not searched without the judge, and its outage alone is not a failed search', async () => {
+    const secondSearch = vi.fn(async () => ({ status: 'unavailable' as const, sources: null }))
+    await findTwoReputableSources([SALMAN], { now: NOW, search: firstEngine, secondSearch, outlets: outlets() })
+    expect(secondSearch).not.toHaveBeenCalled()
+    const { results, failed } = await findTwoReputableSources([SALMAN], { now: NOW, search: firstEngine, secondSearch, outlets: outlets(), sameStory: async () => new Map() })
+    expect(failed).toBe(0)
+    expect(results.get('k')!.searchFailed).toBe(false)
+  })
+
+  it('⚠ the first engine down is still reported as down, even when the second carries the story', async () => {
+    const down = vi.fn(async () => ({ status: 'unavailable' as const, sources: null }))
+    const secondSearch = vi.fn(async () => ({ status: 'ok' as const, sources: [kt] }))
+    const { results, failed } = await findTwoReputableSources([SALMAN], { now: NOW, search: down, secondSearch, outlets: outlets(), sameStory: async () => new Map([['k', new Set([0])]]) })
+    expect(results.get('k')).toMatchObject({ qualifies: true, searchFailed: true })
+    expect(failed).toBe(1)
+  })
+
+  it('the judge is shown each page\'s date or "date unknown", and its address', async () => {
+    const call = vi.fn(async () => '{"matches": []}')
+    await aiSameStoryJudge({ call: call as never })(
+      [{ key: 'k', text: 'Salman Khan is coming to Dubai', results: [
+        { title: 'A', url: 'https://www.khaleejtimes.com/lifestyle/a', publishedAt: null },
+        { title: 'B', url: 'https://gulfnews.com/b', publishedAt: '2026-10-05T07:20:00.000Z' },
+      ] }],
+      { today: '2026-10-05' },
+    )
+    const prompt = (call.mock.calls[0] as unknown as string[])[1]
+    expect(prompt).toContain('Today is 2026-10-05.')
+    expect(prompt).toContain('1. [date unknown · https://www.khaleejtimes.com/lifestyle/a] A')
+    expect(prompt).toContain('2. [dated 2026-10-05 · https://gulfnews.com/b] B')
+  })
+
+  it('a page the first engine dated after the morning does not return as the second engine\'s undated copy', async () => {
+    const later = { ...pilot, url: 'https://gulfnews.com/later', title: 'Salman Khan Dubai later page', published_date: '2026-10-06T09:00:00.000Z' }
+    const first = vi.fn(async () => ({ status: 'ok' as const, sources: [later] }))
+    const secondSearch = vi.fn(async () => ({ status: 'ok' as const, sources: [{ ...later, published_date: undefined }] }))
+    const sameStory = vi.fn(async () => new Map<string, Set<number>>())
+    await findTwoReputableSources([SALMAN], { now: NOW, search: first, secondSearch, outlets: outlets(), sameStory })
+    expect(sameStory).not.toHaveBeenCalled()
+  })
+
+  it('a page both engines found is asked about once, under either spelling', async () => {
+    const both = vi.fn(async () => ({ status: 'ok' as const, sources: [pilot] }))
+    const secondSearch = vi.fn(async () => ({ status: 'ok' as const, sources: [{ ...pilot, url: 'https://www.gulfnews.com/entertainment/salman-khan-flydubai-pilot/' }] }))
+    const sameStory = vi.fn(async () => new Map<string, Set<number>>())
+    await findTwoReputableSources([SALMAN], { now: NOW, search: both, secondSearch, outlets: outlets(), sameStory })
+    expect(((sameStory.mock.calls as unknown as unknown[][])[0][0] as { results: unknown[] }[])[0].results).toHaveLength(1)
+  })
+})

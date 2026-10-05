@@ -57,6 +57,10 @@ vi.mock('../watched-story-match', async (importOriginal) => ({
 }))
 // ENG-1025 — the "is this news?" screen keeps everything here (its fail-open answer), so these tests
 // are about what the pack does with the stories, not about the screen.
+// The second search engine is a paid call: never reached from these tests, key or no key.
+vi.mock('../second-search', () => ({
+  exaWebSearch: vi.fn(async () => ({ sources: null, status: 'unavailable' })),
+}))
 vi.mock('../watch-list-news-screen', () => ({
   screenWatchListForNews: vi.fn(async (stories: unknown[]) => ({ kept: [...stories], droppedCount: 0, failedOpen: false })),
 }))

@@ -119,6 +119,12 @@ export interface TwoSourceDeps {
   /** ENG-1070 — the AI same-event check for results the word matcher turned down. */
   sameStory?: SameStoryJudge
   search?: SourceSearch
+  /**
+   * A second engine searched beside `search` for every story (`second-search.ts`). A page only it
+   * found counts only once the same-story judge confirms it — never on words alone, because it
+   * carries no publish date — so it does nothing without `sameStory`.
+   */
+  secondSearch?: SourceSearch
   /** Replay: a result with no `published_date` cannot prove it predates `now`, so it is dropped. */
   requireDatedBefore?: boolean
   windowDays?: number
@@ -126,6 +132,8 @@ export interface TwoSourceDeps {
 }
 
 export const TWO_SOURCE_RESULTS_PER_SEARCH = 8
+/** Pages only the second engine found that are put to the same-story judge, beside the first engine's. */
+export const SECOND_SEARCH_RESULTS_ASKED = 6
 export const TWO_SOURCE_WINDOW_DAYS = 2
 const SCORE_FLOOR = 0.3
 
@@ -162,6 +170,16 @@ function datedBefore(publishedAt: string | undefined | null, now: Date, required
   const at = Date.parse(publishedAt)
   if (!Number.isFinite(at)) return !required
   return at < now.getTime()
+}
+
+/** One page under two spellings (`www.`, a trailing slash, a tracking query) is one page. */
+function pageKey(url: string): string {
+  try {
+    const parsed = new URL(url)
+    return `${parsed.hostname.replace(/^www\./, '').toLowerCase()}${parsed.pathname.replace(/\/+$/, '')}`
+  } catch {
+    return url
+  }
 }
 
 async function mapPool<T, R>(items: readonly T[], size: number, work: (item: T) => Promise<R>): Promise<R[]> {
@@ -245,26 +263,39 @@ export async function findTwoReputableSources(
     const options = { maxResults: TWO_SOURCE_RESULTS_PER_SEARCH, startDate, endDate, scoreFloor: SCORE_FLOOR }
     // ENG-1070 — the news search and the open-web search run AT ONCE, so a web story costs the
     // morning no extra round.
-    const [news, web] = await Promise.all([
+    // The second engine runs in the same round too: it finds pages the first never indexed.
+    const [news, web, second] = await Promise.all([
       search(story.query, 'news', options),
       story.web ? search(story.query, 'general', options) : Promise.resolve(null),
+      deps.secondSearch && deps.sameStory ? deps.secondSearch(story.query, 'general', options) : Promise.resolve(null),
     ])
-    const newsFailed = news.status === 'unavailable'
-    const failed = newsFailed && (!story.web || web?.status === 'unavailable')
+    // A failed search is still the FIRST engine's outage, as before: the second engine answering must
+    // not hide it, or a feed story the gate would have re-searched is marked as searched (review, 6 Oct).
+    const failed = news.status === 'unavailable' && (!story.web || web?.status === 'unavailable')
     const seen = new Set<string>()
-    const usable = [...(news.sources ?? []), ...(web?.sources ?? [])].filter((source) => {
-      if (!source.url || !source.title?.trim() || !datedBefore(source.published_date, deps.now, required)) return false
-      if (seen.has(source.url)) return false
-      seen.add(source.url)
-      return true
-    })
+    const fresh = (source: WebSource) => {
+      if (!source.url || !source.title?.trim()) return false
+      // Seen BEFORE the date check: a page the first engine dated after `now` must not come back as
+      // the second engine's undated copy.
+      const key = pageKey(source.url)
+      if (seen.has(key)) return false
+      seen.add(key)
+      return datedBefore(source.published_date, deps.now, required)
+    }
+    const usable = [...(news.sources ?? []), ...(web?.sources ?? [])].filter(fresh)
+    const secondOnly = (second?.sources ?? []).filter(fresh)
     const wordMatched = sameStoryReports(story.matchText, usable)
-    const rest = deps.sameStory
+    const firstRest = deps.sameStory
       ? usable
         .filter((source) => !wordMatched.includes(source) && worthAsking(story.matchText, source))
         .slice(0, SAME_STORY_RESULTS_PER_STORY)
       : []
-    return { story, failed, wordMatched, rest }
+    // Undated, so asked even when the words match: the judge sees each page's date or "date
+    // unknown", the word matcher sees neither.
+    const secondRest = deps.sameStory
+      ? secondOnly.filter((source) => worthAsking(story.matchText, source)).slice(0, SECOND_SEARCH_RESULTS_ASKED)
+      : []
+    return { story, failed, wordMatched, firstRest, secondRest, rest: [...firstRest, ...secondRest] }
   })
 
   // Judged and asked AT ONCE: the outlet judge sees every host (word matches first, so the host cap
@@ -273,17 +304,23 @@ export async function findTwoReputableSources(
   const everyReport = [
     ...stories.flatMap((story) => (story.known ?? []).map(toReport)),
     ...found.flatMap((f) => f.wordMatched.map(toReport)),
-    ...found.flatMap((f) => f.rest.map(toReport)),
+    ...found.flatMap((f) => f.firstRest.map(toReport)),
+    // The second engine's pages LAST: the outlet judge caps how many hosts it is shown, and its many
+    // unfamiliar sites must not push out a later story's first-engine pages (review, 6 Oct).
+    ...found.flatMap((f) => f.secondRest.map(toReport)),
   ]
   const toAsk = found.filter((f) => f.rest.length > 0)
   const [judged, aiSame] = await Promise.all([
     judgeOutlets(everyReport, deps.outlets),
     deps.sameStory && toAsk.length > 0
-      ? deps.sameStory(toAsk.map((f) => ({
-        key: f.story.key,
-        text: f.story.matchText,
-        results: f.rest.map((r) => ({ title: r.title, summary: r.summary ?? null })),
-      })))
+      ? deps.sameStory(
+        toAsk.map((f) => ({
+          key: f.story.key,
+          text: f.story.matchText,
+          results: f.rest.map((r) => ({ title: r.title, summary: r.summary ?? null, url: r.url, publishedAt: r.published_date ?? null })),
+        })),
+        { today: endDate },
+      )
       : Promise.resolve(new Map<string, Set<number>>()),
   ])
 
