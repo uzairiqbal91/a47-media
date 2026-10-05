@@ -155,3 +155,26 @@ describe('readBeat', () => {
     expect(readBeat(null, []).topics.size).toBe(0)
   })
 })
+
+describe('recommendFeeds — a Malaysian brand (berita ks, 6 Oct 2026)', () => {
+  // berita ks's region is MY and its beat is Malaysian politics. With Malay Mail the catalogue's only
+  // Malaysian outlet, its September setup was offered world wires; its 5 Oct morning had nothing local.
+  const BERITA_KS = {
+    region: 'MY' as const,
+    beat: 'Malaysian government; Federal-state politics; Policy and parliament · Readers: General Malaysian public',
+    primaryBeats: ['Malaysian politics'],
+    tier1Publications: [] as string[],
+  }
+
+  it('opens with Malaysian outlets ticked, Malay-language dailies among them', () => {
+    const ticked = names(BERITA_KS)
+    const malaysian = ['Malaysiakini', 'Free Malaysia Today', 'New Straits Times', 'Berita Harian', 'Utusan Malaysia', 'Sinar Harian', 'Astro Awani', 'Malay Mail']
+    const hits = ticked.filter((name) => malaysian.some((m) => name.startsWith(m)))
+    expect(hits.length).toBeGreaterThanOrEqual(4)
+    expect(ticked.some((name) => /Berita Harian|Utusan|Sinar Harian|Astro Awani/.test(name))).toBe(true)
+  })
+
+  it('never offers a Gulf daily to a Malaysian brand', () => {
+    expect(names(BERITA_KS).some((name) => /Gulf News|Khaleej|The National — UAE/.test(name))).toBe(false)
+  })
+})

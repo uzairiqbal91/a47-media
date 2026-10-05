@@ -102,6 +102,8 @@ export interface KnownPublisher {
 }
 
 const ON = '2026-09-14'
+/** The Malaysian entries' verification date. */
+const ON_MY = '2026-10-06'
 /** ENG-999 — the day the article-page probe in {@link KnownPublisher.articlesUnreadable} ran. */
 const ARTICLES_CHECKED = '2026-10-02'
 
@@ -476,6 +478,67 @@ export const KNOWN_PUBLISHERS: readonly KnownPublisher[] = [
     homepage: 'https://www.malaymail.com',
     feeds: [
       { url: 'https://www.malaymail.com/feed/rss/malaysia', section: 'Malaysia', topics: ['malaysia', 'asia'], regions: ['MY'], verified: { on: ON, items: 50, newestAgeDays: 0 } },
+    ],
+  },
+  // ── Malaysia (6 Oct 2026). berita ks's region is MY, and Malay Mail was the only Malaysian outlet
+  // here, so its setup offered world wires instead. Each URL verified with the ingest User-Agent
+  // (looksLikeFeed + items > 0) on ON_MY. Malay-language dailies included: the brand writes in Malay.
+  // The tabloids (Harian Metro, Kosmo) are deliberately NOT here: a catalogue outlet is a MAJOR outlet
+  // to the social-first outlet check and carries a story alone. A client may still add them by hand.
+  {
+    hosts: ['malaysiakini.com'],
+    name: 'Malaysiakini',
+    homepage: 'https://www.malaysiakini.com',
+    feeds: [
+      { url: 'https://www.malaysiakini.com/rss/en/news.rss', section: null, topics: ['malaysia', 'politics', 'asia'], regions: ['MY'], verified: { on: ON_MY, items: 10, newestAgeDays: 0 } },
+    ],
+  },
+  {
+    hosts: ['freemalaysiatoday.com'],
+    name: 'Free Malaysia Today',
+    homepage: 'https://www.freemalaysiatoday.com',
+    feeds: [
+      { url: 'https://www.freemalaysiatoday.com/category/nation/feed/', section: 'Nation', topics: ['malaysia', 'politics', 'asia'], regions: ['MY'], verified: { on: ON_MY, items: 50, newestAgeDays: 0 } },
+    ],
+  },
+  {
+    hosts: ['nst.com.my'],
+    name: 'New Straits Times',
+    homepage: 'https://www.nst.com.my',
+    feeds: [
+      { url: 'https://www.nst.com.my/feed', section: null, topics: ['malaysia', 'asia'], regions: ['MY'], verified: { on: ON_MY, items: 50, newestAgeDays: 0 } },
+    ],
+  },
+  {
+    hosts: ['bharian.com.my'],
+    name: 'Berita Harian',
+    homepage: 'https://www.bharian.com.my',
+    feeds: [
+      { url: 'https://www.bharian.com.my/feed', section: null, topics: ['malaysia', 'asia'], regions: ['MY'], verified: { on: ON_MY, items: 50, newestAgeDays: 0 } },
+    ],
+  },
+  {
+    hosts: ['utusan.com.my'],
+    name: 'Utusan Malaysia',
+    homepage: 'https://www.utusan.com.my',
+    feeds: [
+      { url: 'https://www.utusan.com.my/feed/', section: null, topics: ['malaysia', 'asia'], regions: ['MY'], verified: { on: ON_MY, items: 10, newestAgeDays: 0 } },
+    ],
+  },
+  {
+    hosts: ['sinarharian.com.my'],
+    name: 'Sinar Harian',
+    homepage: 'https://www.sinarharian.com.my',
+    feeds: [
+      { url: 'https://www.sinarharian.com.my/rssFeed/211', section: null, topics: ['malaysia', 'politics', 'asia'], regions: ['MY'], verified: { on: ON_MY, items: 50, newestAgeDays: 0 } },
+    ],
+  },
+  {
+    hosts: ['astroawani.com'],
+    name: 'Astro Awani',
+    homepage: 'https://www.astroawani.com',
+    feeds: [
+      { url: 'https://www.astroawani.com/rss/latest/public', section: 'Terkini', topics: ['malaysia', 'asia'], regions: ['MY'], verified: { on: ON_MY, items: 25, newestAgeDays: 0 } },
     ],
   },
   {
