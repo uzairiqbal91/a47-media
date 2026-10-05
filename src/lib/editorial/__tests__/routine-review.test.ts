@@ -103,8 +103,9 @@ describe('the default, fully connected routine', () => {
     expect(sentence(HAPPY, 'beat')).toBe(
       'I will weigh UAE business and fintech alongside the beat I already know from your brand voice.',
     )
+    // ENG-1025 — the watch list leads; the publications are the safety net, named as such.
     expect(sentence(HAPPY, 'reading')).toBe(
-      'Each morning I will read Khaleej Times — UAE, Gulf News and The National — UAE, and scan X and Reddit for what your readers are talking about.',
+      'Each morning I will read the accounts you watch, check X and Reddit for what is trending, and only pick a story a major news outlet, or two other reputable ones, has reported; Khaleej Times — UAE, Gulf News and The National — UAE are my safety net when your accounts are quiet.',
     )
   })
 
@@ -176,33 +177,17 @@ describe('who it writes for (ENG-641)', () => {
 })
 
 describe('what it reads', () => {
-  it('⚠ zero publications is "nothing to read" even with the scans on (ENG-612)', () => {
-    /**
-     * "I will have only X and Reddit to go on" promised a morning that cannot happen: a trending
-     * scan makes leads, never a pick, so the card says "add a feed" the next day. Both branches
-     * have to say what the morning will actually do — nothing.
-     */
+  it('⚠ ENG-1025 — zero publications is no longer a warning: the watch list leads and the feeds are hidden', () => {
     const input = { ...HAPPY, feedNames: [] }
     const text = sentence(input, 'reading') ?? ''
-    expect(text).toMatch(/nothing for the morning to read — add at least one/)
-    expect(text).not.toMatch(/to go on/)
-    // The scans stay as colour, and are honest about what they are.
-    expect(text).toMatch(/X and Reddit only tell me what people are talking about/)
-    expect(tone(input, 'reading')).toBe('warn')
-  })
-
-  it('says the same with no scan switched on, without the colour', () => {
-    const input = { ...HAPPY, feedNames: [], scanPlatforms: [] }
-    const text = sentence(input, 'reading') ?? ''
-    expect(text).toMatch(/nothing for the morning to read — add at least one/)
-    expect(text).not.toMatch(/Reddit/)
-    expect(tone(input, 'reading')).toBe('warn')
+    expect(text).toBe('Each morning I will read the accounts you watch, check X and Reddit for what is trending, and only pick a story a major news outlet, or two other reputable ones, has reported.')
+    expect(tone(input, 'reading')).toBe('note')
   })
 
   it('drops the scan clause when no platform is switched on', () => {
     const text = sentence({ ...HAPPY, scanPlatforms: [] }, 'reading') ?? ''
-    expect(text).not.toMatch(/scan/)
-    expect(text).toMatch(/Each morning I will read Khaleej Times/)
+    expect(text).not.toMatch(/trending/)
+    expect(text).toMatch(/Khaleej Times — UAE, Gulf News and The National — UAE are my safety net/)
   })
 })
 

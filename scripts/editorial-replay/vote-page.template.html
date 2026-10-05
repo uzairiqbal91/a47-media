@@ -1,0 +1,168 @@
+<title>Morning Card Blind Vote</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600&family=Public+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: one reading column; each morning is a two-up comparison that stacks on phones, vote bar under it. */
+:root {
+  --bg: #f6f7f4; --surface: #ffffff; --ink: #1b1f1c; --muted: #5d665f; --line: #d9ded8;
+  --accent: #2f5d50; --accent-ink: #ffffff; --chosen: #e3efe9;
+  --display: "Fraunces", Georgia, serif; --body: "Public Sans", system-ui, -apple-system, sans-serif;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #141816; --surface: #1d2320; --ink: #e8ece9; --muted: #9aa59e; --line: #2f3833;
+  --accent: #7fb8a5; --accent-ink: #0f1412; --chosen: #24372f; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #141816; --surface: #1d2320; --ink: #e8ece9; --muted: #9aa59e; --line: #2f3833;
+  --accent: #7fb8a5; --accent-ink: #0f1412; --chosen: #24372f; color-scheme: dark }
+body { background: var(--bg); color: var(--ink); font-family: var(--body); line-height: 1.5; }
+.wrap { max-width: 980px; margin: 0 auto; padding-inline: 16px; padding-block: 28px 64px; display: grid; gap: 28px; }
+h1 { font-family: var(--display); font-weight: 600; font-size: clamp(26px, 4vw, 34px); line-height: 1.15; margin: 0; text-wrap: balance; }
+h2 { font-family: var(--display); font-weight: 600; font-size: 20px; margin: 0; }
+.lede { color: var(--muted); max-width: 65ch; margin: 8px 0 0; }
+.status { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.group { display: grid; gap: 18px; }
+.morning { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: grid; gap: 14px; }
+.morning header { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.date { font-weight: 600; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+@media (max-width: 640px) { .pair { grid-template-columns: 1fr; } }
+.card { min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 12px; display: grid; gap: 10px; align-content: start; }
+.card.chosen { background: var(--chosen); border-color: var(--accent); }
+.label { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.pick { display: grid; gap: 3px; padding-top: 8px; border-top: 1px solid var(--line); }
+.pick:first-of-type { border-top: 0; padding-top: 0; }
+.pick h3 { font-size: 15px; margin: 0; font-weight: 600; text-wrap: balance; }
+.fmt { font-size: 12px; color: var(--muted); }
+.pick p { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.why { color: var(--muted); }
+.empty { color: var(--muted); font-size: 13px; font-style: italic; }
+.vote { display: flex; gap: 8px; flex-wrap: wrap; }
+.vote button { font: inherit; font-size: 14px; padding: 8px 14px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
+.vote button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.vote button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.vote button:disabled { opacity: .55; cursor: default; }
+.notice { font-size: 13px; color: var(--muted); align-self: center; }
+.outlets { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; }
+.outlets span { color: var(--muted); font-variant-numeric: tabular-nums; }
+textarea { font: inherit; font-size: 14px; width: 100%; box-sizing: border-box; padding: 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+</style>
+
+<div class="wrap">
+  <div>
+    <h1>Which morning card would you rather run?</h1>
+    <p class="lede">Each box is one real morning from 28 Sep to 4 Oct. Card A and card B are two different plans for that same morning. One is the card that actually ran, the other is from a new way of choosing stories. They are shuffled, so you can't tell which is which. Pick the card you'd rather have posted, or "About the same".</p>
+    <p class="lede"><strong>__ROUND_NOTE__</strong></p>
+    <p class="status" id="status">Loading your saved votes…</p>
+  </div>
+  <div id="list" class="group"></div>
+  <section class="morning" aria-labelledby="outlets-title">
+    <h2 id="outlets-title">Spot check: the outlets behind the new cards</h2>
+    <p class="lede">Every story in the new design needs a major news outlet, or two other reputable ones, that reported it before that morning. These are all the outlets it relied on across the 14 mornings, with how often. If any of them is not a news source you'd trust, name it below.</p>
+    <ul id="outlets" class="outlets"></ul>
+    <label for="outlet-note" class="label">Outlets you would not trust (optional)</label>
+    <textarea id="outlet-note" rows="3" placeholder="e.g. none — or the outlet's name and why"></textarea>
+    <div class="vote"><button type="button" id="save-note">Save note</button><span class="notice" id="note-status"></span></div>
+  </section>
+</div>
+
+<script>
+const MORNINGS = /*__MORNINGS__*/[];
+const OUTLETS = /*__OUTLETS__*/[];
+const state = { choices: {}, uid: null, db: null, canSave: false };
+
+function el(tag, attrs = {}, text) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function cardFor(morning, side) {
+  const card = el('div', { class: 'card' + (state.choices[morning.id] === side ? ' chosen' : '') });
+  card.append(el('div', { class: 'label' }, 'Card ' + side));
+  const picks = morning[side];
+  if (!picks.length) card.append(el('p', { class: 'empty' }, 'No picks this morning.'));
+  for (const pick of picks) {
+    const box = el('div', { class: 'pick' });
+    box.append(el('h3', {}, pick.headline));
+    if (pick.format) box.append(el('div', { class: 'fmt' }, pick.format));
+    if (pick.angle) box.append(el('p', {}, pick.angle));
+    if (pick.reason) box.append(el('p', { class: 'why' }, 'Because: ' + pick.reason));
+    card.append(box);
+  }
+  return card;
+}
+
+function render() {
+  const list = document.getElementById('list');
+  list.textContent = '';
+  let current = '';
+  for (const morning of MORNINGS) {
+    if (morning.workspace !== current) {
+      current = morning.workspace;
+      list.append(el('h2', {}, current));
+    }
+    const section = el('section', { class: 'morning', 'aria-label': morning.workspace + ' ' + morning.date });
+    const header = el('header');
+    header.append(el('span', { class: 'date' }, new Date(morning.date + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })));
+    section.append(header);
+    const pair = el('div', { class: 'pair' });
+    pair.append(cardFor(morning, 'A'), cardFor(morning, 'B'));
+    section.append(pair);
+    const vote = el('div', { class: 'vote', role: 'group', 'aria-label': 'Your vote' });
+    for (const [value, text] of [['A', 'A is better'], ['B', 'B is better'], ['same', 'About the same']]) {
+      const button = el('button', { type: 'button', 'aria-pressed': String(state.choices[morning.id] === value), id: 'vote-' + morning.id + '-' + value }, text);
+      if (!state.canSave) button.disabled = true;
+      button.addEventListener('click', () => choose(morning.id, value));
+      vote.append(button);
+    }
+    section.append(vote);
+    list.append(section);
+  }
+  const done = MORNINGS.filter((m) => state.choices[m.id]).length;
+  document.getElementById('status').textContent = state.canSave
+    ? `You have judged ${done} of ${MORNINGS.length} mornings. Your votes save as you go.`
+    : 'Sign in to claude.ai with access to this page to vote. You can still read every card.';
+}
+
+let saving = Promise.resolve();
+function choose(id, value) {
+  state.choices[id] = value;
+  render();
+  const snapshot = { choices: { ...state.choices }, outletNote: state.note ?? '', updatedAt: new Date().toISOString() };
+  saving = saving.then(() => state.db.doc('votes/' + state.uid).set(snapshot)).catch(() => {
+    document.getElementById('status').textContent = 'Your last vote could not be saved. Check you are signed in and try again.';
+  });
+}
+
+const outletList = document.getElementById('outlets');
+for (const [host, count] of OUTLETS) {
+  const li = el('li', {}, host + ' ');
+  li.append(el('span', {}, '×' + count));
+  outletList.append(li);
+}
+document.getElementById('save-note').addEventListener('click', () => {
+  if (!state.canSave) return;
+  state.note = document.getElementById('outlet-note').value.slice(0, 2000);
+  saving = saving.then(() => state.db.doc('votes/' + state.uid).set({ choices: { ...state.choices }, outletNote: state.note, updatedAt: new Date().toISOString() }))
+    .then(() => { document.getElementById('note-status').textContent = 'Saved.' })
+    .catch(() => { document.getElementById('note-status').textContent = 'Could not save. Check you are signed in and try again.' });
+});
+
+render();
+(async () => {
+  const [db, user] = await Promise.all([window.claude?.use('db'), window.claude?.use('user')]);
+  const uid = user ? await user.id() : null;
+  if (!db || !uid) { render(); return; }
+  state.db = db; state.uid = uid; state.canSave = true;
+  try {
+    const snap = await db.doc('votes/' + uid).get();
+    const saved = snap.data()?.choices;
+    if (typeof snap.data()?.outletNote === 'string') { state.note = snap.data().outletNote; document.getElementById('outlet-note').value = state.note; }
+    if (saved && typeof saved === 'object') {
+      for (const m of MORNINGS) if (['A', 'B', 'same'].includes(saved[m.id])) state.choices[m.id] = saved[m.id];
+    }
+  } catch { /* first visit, or the read failed: start with no votes */ }
+  render();
+})();
+</script>

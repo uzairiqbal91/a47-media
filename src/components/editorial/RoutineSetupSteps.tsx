@@ -996,7 +996,7 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
    * it out later is how the two lists drift apart.
    */
   const [pendingHandle, setPendingHandle] = useState('')
-  const [pendingPlatform, setPendingPlatform] = useState<'instagram' | 'tiktok'>('instagram')
+  const [pendingPlatformTyped, setPendingPlatform] = useState<'instagram' | 'tiktok'>('instagram')
   const [checking, setChecking] = useState(false)
   const [refusal, setRefusal] = useState<string | null>(null)
 
@@ -1011,16 +1011,19 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
           === handle.trim().replace(/^@+/, '').toLowerCase(),
     )
 
-  const checkAndAdd = async () => {
-    const typed = pendingHandle.trim()
-    if (!typed || checking) return
+  const checkAndAdd = async (
+    typed = pendingHandle.trim(),
+    pendingPlatform: 'instagram' | 'tiktok' = pendingPlatformTyped,
+    fromSuggestion = false,
+  ): Promise<boolean> => {
+    if (!typed || checking) return false
     setRefusal(null)
 
     // Answered without spending: the check endpoint would happily bill for a handle whose answer is
     // already on the screen, and `stampClearedFootageAccounts` would dedupe it away afterwards.
     if (alreadyListed(typed, pendingPlatform)) {
       setRefusal('That account is already on the list.')
-      return
+      return false
     }
 
     setChecking(true)
@@ -1046,13 +1049,13 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
       }
       if (!res.ok) {
         setRefusal(payload.error ?? 'The check could not run. Try again in a moment.')
-        return
+        return false
       }
       if (!payload.can_add) {
         // The refusal keeps the typed handle in the box. A client whose answer was "check the
         // spelling" cannot act on it if we clear the field they were asked to correct.
-        setRefusal(payload.message ?? 'That account cannot be added.')
-        return
+        setRefusal(fromSuggestion ? `${typed}: ${payload.message ?? 'that account cannot be added.'}` : (payload.message ?? 'That account cannot be added.'))
+        return false
       }
       patch({
         clearedFootage: [
@@ -1075,9 +1078,11 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
           },
         ],
       })
-      setPendingHandle('')
+      if (!fromSuggestion) setPendingHandle('')
+      return true
     } catch {
       setRefusal('The check could not run. Try again in a moment.')
+      return false
     } finally {
       setChecking(false)
     }
@@ -1091,6 +1096,43 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
    * one while storing zero. And the read warning counted rows the save would drop, firing when
    * there was nothing to warn about. `storableFootageAccounts` is the single predicate.
    */
+  /**
+   * ENG-1025 — the AI suggests accounts; the client ticks. "Add" runs the same check as a typed
+   * handle, so a suggested account that does not exist (or is private) is refused before it is saved.
+   */
+  const [suggesting, setSuggesting] = useState(false)
+  const [suggestions, setSuggestions] = useState<{ platform: 'instagram' | 'tiktok'; handle: string; name: string; why: string }[] | null>(null)
+  const suggest = async () => {
+    if (suggesting) return
+    setSuggesting(true)
+    setRefusal(null)
+    try {
+      const res = await fetch(`/api/w/${workspaceId}/routine/watched-accounts/suggest`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          audience: draft.audienceLabel,
+          region: draft.audienceRegion,
+          existing: storableFootageAccounts(draft.clearedFootage).map((account) => ({
+            platform: account.platform ?? 'instagram',
+            handle: account.handle,
+          })),
+        }),
+        signal: AbortSignal.timeout(80_000),
+      })
+      const payload = (await res.json()) as { suggestions?: typeof suggestions; error?: string }
+      if (!res.ok) {
+        setRefusal(payload.error ?? 'Suggestions could not be made. Try again in a moment.')
+        return
+      }
+      setSuggestions(payload.suggestions ?? [])
+    } catch {
+      setRefusal('Suggestions could not be made. Try again in a moment.')
+    } finally {
+      setSuggesting(false)
+    }
+  }
+
   const storable = storableFootageAccounts(draft.clearedFootage)
   const atCap = storable.length >= WATCHED_ACCOUNTS_MAX
   const readForIdeasCount = storable.filter((account) => account.readForIdeas).length
@@ -1108,6 +1150,49 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
           note records. Clips from accounts not ticked for it wait for a human, and those pieces are
           made as carousels instead.
         </p>
+
+        {/* ENG-1025 — the watch list now leads the morning, so who is on it decides the day. */}
+        <div className="mb-3 rounded-lg border border-dashed border-border p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-muted-foreground">
+              Not sure who to watch? I can suggest accounts on your beat, not only newspapers. Several
+              accounts posting the same story is how I tell a big story from a small one.
+            </p>
+            <Button type="button" variant="outline" size="sm" disabled={suggesting || atCap} onClick={() => void suggest()}>
+              {suggesting ? 'Finding accounts…' : 'Suggest accounts'}
+            </Button>
+          </div>
+          {suggestions && suggestions.length === 0 && (
+            <p className="mt-2 text-xs text-muted-foreground">No new accounts to suggest right now.</p>
+          )}
+          {suggestions && suggestions.length > 0 && (
+            <ul className="mt-2 grid gap-1.5">
+              {suggestions.map((suggestion) => (
+                <li key={`${suggestion.platform}:${suggestion.handle}`} className="flex items-center gap-2 text-sm">
+                  <span className="min-w-0 flex-1 truncate">
+                    <span className="font-medium text-foreground">{suggestion.handle}</span>
+                    <span className="ml-2 text-[11px] text-muted-foreground">
+                      {suggestion.platform === 'tiktok' ? 'TikTok' : 'Instagram'}
+                      {suggestion.why ? ` · ${suggestion.why}` : ''}
+                    </span>
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={checking || atCap}
+                    onClick={async () => {
+                      const added = await checkAndAdd(suggestion.handle, suggestion.platform, true)
+                      if (added) setSuggestions((list) => (list ?? []).filter((s) => s !== suggestion))
+                    }}
+                  >
+                    Add
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
 
         <div className="grid gap-3">
           {draft.clearedFootage.map((account, index) => (
@@ -1218,7 +1303,7 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
                   key={option}
                   type="button"
                   role="radio"
-                  aria-checked={pendingPlatform === option}
+                  aria-checked={pendingPlatformTyped === option}
                   disabled={checking}
                   onClick={() => {
                     setPendingPlatform(option)
@@ -1226,7 +1311,7 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
                   }}
                   className={cn(
                     'rounded-md border px-3 py-1.5 text-xs font-medium transition-colors',
-                    pendingPlatform === option
+                    pendingPlatformTyped === option
                       ? 'border-primary bg-primary text-primary-foreground'
                       : 'border-border bg-card hover:bg-muted/50',
                     checking && 'cursor-not-allowed opacity-60',
@@ -1272,7 +1357,7 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
             {checking && (
               <p className="text-xs text-muted-foreground" role="status">
                 Looking up {pendingHandle.trim()} on{' '}
-                {pendingPlatform === 'instagram' ? 'Instagram' : 'TikTok'}…
+                {pendingPlatformTyped === 'instagram' ? 'Instagram' : 'TikTok'}…
               </p>
             )}
             {refusal && !checking && (
@@ -1296,7 +1381,7 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
       )}
 
       {/* ⚠ ENG-596 — the STORAGE cap and the READING cap are different numbers, and the client had
-          no way to know. `WATCHED_ACCOUNTS_READ_PER_MORNING` is 5: a client can hold ten accounts here and the
+          no way to know. `WATCHED_ACCOUNTS_READ_PER_MORNING` equals the cap since ENG-1025 (25 each), so this only fires for an over-long legacy list, and the
           morning reads the first five of them, in stored order, every day. Ticking a sixth looked
           like it did something and did nothing. Raising the read cap is ENG-599's call, since it is
           the unit that decides what a morning can afford to poll — this only stops the silence. */}

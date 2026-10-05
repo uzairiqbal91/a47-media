@@ -426,9 +426,27 @@ export function draftForStartOver(context: RoutineSetupContext): RoutineDraft {
     // is what "start again" means for a choice the interview re-asks. ENG-610: that set is the
     // recommendation for the answers a fresh start opens with — no chips, the brand book's region —
     // not for the chips this reset has just cleared.
-    suggestionFeedUrls: recommendedUrls({ primaryBeats: [], audienceRegion: context.audience.inferred.region }, context),
+    // ENG-1025 — the feeds screen is hidden now, so a reset ADDS the recommendation and never
+    // unticks a feed the workspace already reads: a client cannot see, let alone undo, that change.
+    suggestionFeedUrls: keepEnabledFeeds(
+      recommendedUrls({ primaryBeats: [], audienceRegion: context.audience.inferred.region }, context),
+      context,
+    ),
     customFeedIds: current?.customFeedIds ?? [...fresh.customFeedIds],
   }
+}
+
+/**
+ * ENG-1025 — every suggested feed the workspace holds switched ON stays ticked. Setup no longer shows
+ * the feeds step, so no draft path (a reset, a browser-restored draft from before the step was
+ * hidden) may switch one off behind the client's back.
+ */
+export function keepEnabledFeeds(urls: readonly string[], context: Pick<RoutineSetupContext, 'suggestions'>): string[] {
+  const out = [...urls]
+  for (const suggestion of context.suggestions) {
+    if (suggestion.enabled && !out.includes(suggestion.feedUrl)) out.push(suggestion.feedUrl)
+  }
+  return out
 }
 
 /** Names for the feeds the draft says will be read, in the order the client sees them. */
@@ -687,8 +705,16 @@ export function restoreRoutineDraft(
   return {
     ...baseline,
     ...kept,
-    suggestionFeedUrls: (kept.suggestionFeedUrls ?? baseline.suggestionFeedUrls).filter((url) => offered.has(url)),
-    customFeedIds: (kept.customFeedIds ?? baseline.customFeedIds).filter((id) => owned.has(id)),
+    suggestionFeedUrls: keepEnabledFeeds(
+      (kept.suggestionFeedUrls ?? baseline.suggestionFeedUrls).filter((url) => offered.has(url)),
+      context,
+    ),
+    customFeedIds: [
+      ...new Set([
+        ...(kept.customFeedIds ?? baseline.customFeedIds).filter((id) => owned.has(id)),
+        ...context.customFeeds.filter((feed) => feed.enabled).map((feed) => feed.id),
+      ]),
+    ],
     clearedFootage: withStoredChecks(kept.clearedFootage ?? baseline.clearedFootage, context.watchedAccountChecks),
   }
 }

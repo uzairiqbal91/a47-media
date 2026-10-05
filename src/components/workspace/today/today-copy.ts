@@ -1065,3 +1065,53 @@ export const SOURCE_LABELS = {
   /** Backups, passed over, parked: not being made, so read it and disagree. */
   notMaking: 'Read it',
 } as const
+
+/**
+ * ENG-1025 — the social/news tag on a pick: where the story came from this morning.
+ */
+export function storyFromTag(storyFrom: 'watch_list' | 'feeds' | undefined): string | null {
+  if (storyFrom === 'watch_list') return 'From your watch list'
+  if (storyFrom === 'feeds') return 'From the news'
+  return null
+}
+
+/**
+ * ENG-1025 — "Posted by 4 accounts you watch: …", with the best engagement seen. Engagement is
+ * "about" because it is what the run saw that morning and keeps growing afterwards.
+ */
+export function postedByLine(watch: { accounts: readonly string[]; first_by: string; top_engagement?: number | null }): string {
+  const named = watch.accounts.slice(0, 3).join(', ')
+  const rest = watch.accounts.length > 3 ? ` and ${watch.accounts.length - 3} more` : ''
+  const who = watch.accounts.length > 1
+    ? `Posted by ${watch.accounts.length} accounts you watch: ${named}${rest}`
+    : `Posted by ${watch.accounts[0] ?? watch.first_by}, an account you watch`
+  const engagement = typeof watch.top_engagement === 'number' && watch.top_engagement > 0
+    ? ` · about ${watch.top_engagement.toLocaleString('en-US')} likes and comments`
+    : ''
+  return `${who}${engagement}.`
+}
+
+/** ENG-1025 — "Also trending on X and Reddit." */
+export function alsoTrendingLine(platforms: readonly string[]): string | null {
+  if (platforms.length === 0) return null
+  return `Also trending on ${platforms.length === 1 ? platforms[0] : `${platforms.slice(0, -1).join(', ')} and ${platforms[platforms.length - 1]}`}.`
+}
+
+/**
+ * ENG-1025 — the card's note on a morning the watch list could not lead. Three different asks of the
+ * client, so three sentences: nothing for them to do, a read we failed, an empty list they can fill.
+ */
+export function feedsFallbackNote(context: unknown): string | null {
+  const c = (context ?? {}) as { source_mode?: unknown; fallback_reason?: unknown }
+  if (c.source_mode !== 'feeds_fallback') return null
+  switch (c.fallback_reason) {
+    case 'watch_list_unread':
+      return 'We could not read your watch list this morning, so today’s picks come from the news.'
+    case 'no_watch_list':
+      return 'You are not watching any accounts yet, so today’s picks come from the news. Add accounts in Routine settings.'
+    case 'none_read_for_ideas':
+      return 'None of your watched accounts is ticked “read for ideas”, so today’s picks come from the news. Tick it in Routine settings.'
+    default:
+      return 'Nothing on your watch list had been reported by a major news outlet today, so these come from the news.'
+  }
+}

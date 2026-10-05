@@ -6,10 +6,11 @@
  *
  * SECOND VENDOR. Every other model call in this repo goes through OpenRouter (AGENTS.md: the single
  * LLM gateway). Andre approved TypeSafe as a second vendor on 2026-09-22 (ENG-796). This client is
- * the one place a `TYPESAFE_API_KEY` is read, and today it serves two NON-GATING shadows — the
- * claim check (`claim-check-shadow.ts`) and the watch-list beat/story-match twins
- * (`editorial/watched-story-jev.ts`). Each names its own `tag`, so the two are read apart in
- * `ai_call_usage`. Letting Jev DECIDE anything is a product decision, not a refactor.
+ * the one place a `TYPESAFE_API_KEY` is read, and today it serves one NON-GATING shadow — the
+ * claim check (`claim-check-shadow.ts`, tag `judge.claim-check-shadow` in `ai_call_usage`). The
+ * watch-list beat/story-match twins were removed on 2026-10-05 after a week on production: 69%
+ * agreement on the beat question, scores bunched around 0.5 (ENG-796). Letting Jev DECIDE anything
+ * is a product decision, not a refactor.
  *
  * Shape follows `embeddings.ts`: direct `fetch` with `AbortSignal.timeout`, the usage meter recorded
  * on every exit path, errors thrown as plain `Error`s for the caller to contain.

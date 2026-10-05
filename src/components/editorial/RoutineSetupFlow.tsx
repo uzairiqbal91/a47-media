@@ -66,7 +66,13 @@ import {
 } from './RoutineSetupSteps'
 import { RoutineChangeHistory } from './RoutineChangeHistory'
 
-const STEPS: RoutineSetupStep[] = [1, 2, 3, 4, 5, 6]
+/**
+ * ENG-1025 — step 2 ("What to read") is no longer shown: the watch list leads the morning and the
+ * publication feeds run in the background as its safety net. The draft still carries the feeds the
+ * workspace already reads (and a new workspace's recommended set), so a save keeps them exactly as
+ * they were — removing the screen must not switch anyone's feeds off.
+ */
+const STEPS: RoutineSetupStep[] = [1, 3, 4, 5, 6]
 const LAST_STEP = STEPS[STEPS.length - 1]
 
 /**

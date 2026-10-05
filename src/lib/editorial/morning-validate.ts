@@ -15,7 +15,8 @@ import {
 } from './morning-prompt'
 import { plainReason, plainReasonOrNull } from './plain-reason'
 import { CAROUSEL_ONLY_SPRINT, MAX_BACKUPS } from './types'
-import type { ItemFormat, PlanItemDraft, PlanSource } from './types'
+import type { ItemFormat, ItemMaterial, PlanItemDraft, PlanSource } from './types'
+import type { OriginatedCandidate } from './social-origin'
 
 /**
  * ENG-532 (ENG-529 U2) — the HARD validator. What the model said, checked against what we read.
@@ -64,6 +65,19 @@ export interface ValidatedPlan {
  * card; an item citing a tweet is a published lie.
  */
 export function sourcesForCandidate(candidate: MorningCandidate): PlanSource[] {
+  // ENG-1025 — a watch-list candidate carries every outlet behind it; each goes on the item, so the
+  // card shows both and the maker researches both. Same social-host rule, per source.
+  if (candidate.sources && candidate.sources.length > 0) {
+    return candidate.sources
+      .filter((source) => source.url && !isSocialHost(source.url))
+      .map((source) => ({
+        title: source.title,
+        url: source.url,
+        publisher: source.publisher,
+        published_at: source.publishedAt,
+        feed_article_id: source.url === candidate.url && isUuid(candidate.feedArticleId) ? candidate.feedArticleId : null,
+      }))
+  }
   if (!candidate.url || isSocialHost(candidate.url)) return []
   return [
     {
@@ -76,6 +90,26 @@ export function sourcesForCandidate(candidate: MorningCandidate): PlanSource[] {
       feed_article_id: isUuid(candidate.feedArticleId) ? candidate.feedArticleId : null,
     },
   ]
+}
+
+/** ENG-1025 — the card's social/news tag, "posted by", and "also trending on". */
+function storyFromMaterial(candidate: MorningCandidate): Partial<ItemMaterial> {
+  const originated = candidate as OriginatedCandidate
+  const agreement = originated.agreement
+  return {
+    story_from: originated.origin === 'watch_list' ? 'watch_list' : 'feeds',
+    ...(agreement
+      ? {
+        watch_list: {
+          accounts: [...agreement.accounts].slice(0, 50),
+          first_by: agreement.firstBy,
+          top_engagement: agreement.topEngagement,
+          post_url: agreement.postUrl || null,
+        },
+      }
+      : {}),
+    ...(candidate.alsoTrending?.length ? { also_trending: [...candidate.alsoTrending].slice(0, 5) } : {}),
+  }
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -480,6 +514,7 @@ function toDraft(entry: ResolvedPick): PlanItemDraft {
        * one was measured.
        */
       ...(entry.candidate.headStart ? { head_start: entry.candidate.headStart } : {}),
+      ...storyFromMaterial(entry.candidate),
       footage: {
         status: entry.footageStatus,
         source_post_url: entry.footage?.postUrl ?? null,

@@ -676,14 +676,15 @@ export type OffLimitsPatch = z.infer<typeof offLimitsPatchSchema>
  * ENG-596 — how many accounts one workspace may watch.
  *
  * Ten, per Andre 2026-09-10, sized against what a morning can afford to poll rather than what a
- * form can hold: each account is one Apify run every morning.
+ * form can hold: each account is one Apify run every morning. ENG-1025 (5 Oct): twenty-five, once the
+ * watch list started LEADING the morning — the cost bar is $5 per workspace per day.
  *
  * ⚠ IT LIVES HERE SO THE WIZARD CAN SAY IT. Before this the ONLY cap was `.max(20)` on the route,
  * which meant a 21st row returned 400 for the WHOLE save with nothing on screen naming the cause —
  * a client lost every other answer on the form to a limit they were never shown. A cap the UI
  * cannot read is a cap that only ever arrives as a failure.
  */
-export const WATCHED_ACCOUNTS_MAX = 10
+export const WATCHED_ACCOUNTS_MAX = 25
 
 /**
  * ENG-558 — accounts READ for ideas each morning, and how many of each account's posts.
@@ -709,7 +710,7 @@ export const WATCHED_ACCOUNTS_MAX = 10
  * a module a client component may import from. This repo has failed three deployments on exactly
  * that edge (see `primary-beats.ts`), and `tsc` and vitest are both green while it is broken.
  */
-export const WATCHED_ACCOUNTS_READ_PER_MORNING = 10
+export const WATCHED_ACCOUNTS_READ_PER_MORNING = 25
 
 /**
  * ENG-599 — the traction a watched post must have before it can reach the card.
@@ -872,6 +873,9 @@ export const planContextSchema = z
     model: z.string().max(200).optional(),
     credits_charged: z.number().min(0).optional(),
     vendor_cost_usd: z.number().min(0).optional(),
+    /** ENG-1025 — did the watch list lead this morning; if not, why (the card's fallback note). */
+    source_mode: z.enum(['social_first', 'feeds_fallback']).optional(),
+    fallback_reason: z.enum(['no_watch_list', 'none_read_for_ideas', 'watch_list_unread', 'nothing_newsworthy']).optional(),
   })
   .loose()
 export type PlanContext = z.infer<typeof planContextSchema>
@@ -985,6 +989,26 @@ export const itemMaterialSchema = z
         publisher: z.string(),
       })
       .optional(),
+    /**
+     * ENG-1025 — the social/news tag on the card: `watch_list` when the watch list led and two
+     * reputable outlets reported it; `feeds` when it came from the news feeds (the safety net).
+     */
+    story_from: z.enum(['watch_list', 'feeds']).optional(),
+    /**
+     * ENG-1025 — "Posted by 4 accounts you watch". Recorded for every pick the watch list backed,
+     * watch-list or feed, because it is a statement about THIS morning: the accounts, who posted it
+     * first, the best engagement seen (approximate — engagement keeps growing after the morning).
+     */
+    watch_list: z
+      .object({
+        accounts: z.array(z.string()).max(50),
+        first_by: z.string(),
+        top_engagement: z.number().nullish(),
+        post_url: z.string().max(2000).nullish(),
+      })
+      .optional(),
+    /** ENG-1025 — the trending scans that also carried the story ("X", "Reddit"). A boost, never a source. */
+    also_trending: z.array(z.string().max(40)).max(5).optional(),
   })
   .loose()
 export type ItemMaterial = z.infer<typeof itemMaterialSchema>

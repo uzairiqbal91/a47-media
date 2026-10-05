@@ -2,7 +2,6 @@ import type { EditorialRoutineRow } from '@/types/database'
 import type { BrandAudience } from './brand-audience'
 import type { UnreportedStory } from './social-origin'
 import type { HeadStart, ResolvedLead } from './watched-story-leads'
-import type { JevShadowReport } from './watched-story-jev'
 
 import { z } from 'zod'
 
@@ -155,6 +154,25 @@ export interface MorningCandidate {
    * did. Display only: it changes what the card SAYS about a pick, never whether it can be made.
    */
   headStart?: HeadStart
+  /**
+   * ENG-1025 — every outlet behind the story, first one = `url`. Set on a `watch_list` candidate,
+   * which carries two separate reputable outlets; absent on a feed article, whose one source is `url`.
+   */
+  sources?: readonly CandidateSource[]
+  /** ENG-1025 — the trending scans that also carried this story ("X", "Reddit"). A boost, never a source. */
+  alsoTrending?: readonly string[]
+  /**
+   * ENG-1025 — the two-source search already looked for a second outlet behind this feed article and
+   * found none, so the post-model gate refuses it without paying for the same search again.
+   */
+  secondSourceSearched?: boolean
+}
+
+export interface CandidateSource {
+  url: string
+  title: string
+  publisher: string
+  publishedAt: string | null
 }
 
 /**
@@ -242,7 +260,18 @@ export interface MorningGuardrails {
   regulated: boolean
 }
 
+/**
+ * ENG-1025 — where the morning's stories came from.
+ *   social_first     the watch list led; feeds were the safety net.
+ *   feeds_fallback   the watch list could not lead (`fallbackReason` says why), so the day comes from
+ *                    the news feeds — and the card says so.
+ */
+export type MorningSourceMode = 'social_first' | 'feeds_fallback'
+export type MorningFallbackReason = 'no_watch_list' | 'none_read_for_ideas' | 'watch_list_unread' | 'nothing_newsworthy'
+
 export interface MorningPack {
+  sourceMode?: MorningSourceMode
+  fallbackReason?: MorningFallbackReason
   /**
    * ENG-606 (U10) — watch-list stories no news source has reported.
    *
@@ -344,12 +373,6 @@ export interface MorningPack {
    * `vendor_calls` was wrong in one direction or the other every morning.
    */
   vendorCalls: number
-  /**
-   * ENG-796 — what Jev would have said about the watch-list stories, beside what the OpenRouter
-   * judges did say. Diagnostic only: the run persists it and nothing reads it back. Absent when
-   * the watch-list step did not run.
-   */
-  jevShadow?: JevShadowReport
 }
 
 /**
