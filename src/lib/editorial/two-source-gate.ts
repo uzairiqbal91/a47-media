@@ -123,7 +123,7 @@ export async function enforceTwoSources(
   const notes = [...plan.notes]
   const passOver = (item: PlanItemDraft, kind: 'pick' | 'backup') => {
     const down = searchFailed.has(item)
-    notes.push(`passed over a ${kind} without two reputable outlets${down ? ' (search unavailable)' : ''}: "${item.headline}"`)
+    notes.push(`passed over a ${kind} without a major outlet or two reputable ones${down ? ' (search unavailable)' : ''}: "${item.headline}"`)
     rejected.push({
       ...item,
       slot_time: null,

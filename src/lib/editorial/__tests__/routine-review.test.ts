@@ -105,7 +105,7 @@ describe('the default, fully connected routine', () => {
     )
     // ENG-1025 — the watch list leads; the publications are the safety net, named as such.
     expect(sentence(HAPPY, 'reading')).toBe(
-      'Each morning I will read the accounts you watch, check X and Reddit for what is trending, and only pick a story two reputable news outlets have reported; Khaleej Times — UAE, Gulf News and The National — UAE are my safety net when your accounts are quiet.',
+      'Each morning I will read the accounts you watch, check X and Reddit for what is trending, and only pick a story a major news outlet, or two other reputable ones, has reported; Khaleej Times — UAE, Gulf News and The National — UAE are my safety net when your accounts are quiet.',
     )
   })
 
@@ -180,7 +180,7 @@ describe('what it reads', () => {
   it('⚠ ENG-1025 — zero publications is no longer a warning: the watch list leads and the feeds are hidden', () => {
     const input = { ...HAPPY, feedNames: [] }
     const text = sentence(input, 'reading') ?? ''
-    expect(text).toBe('Each morning I will read the accounts you watch, check X and Reddit for what is trending, and only pick a story two reputable news outlets have reported.')
+    expect(text).toBe('Each morning I will read the accounts you watch, check X and Reddit for what is trending, and only pick a story a major news outlet, or two other reputable ones, has reported.')
     expect(tone(input, 'reading')).toBe('note')
   })
 

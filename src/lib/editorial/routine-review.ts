@@ -299,7 +299,7 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
     id: 'reading',
     step: 3,
     tone: 'note',
-    text: `Each morning I will read the accounts you watch${scanClause} and only pick a story two reputable news outlets have reported${
+    text: `Each morning I will read the accounts you watch${scanClause} and only pick a story a major news outlet, or two other reputable ones, has reported${
       input.feedNames.length > 0 ? `; ${joinPlainList(input.feedNames)} are my safety net when your accounts are quiet` : ''
     }.`,
   })

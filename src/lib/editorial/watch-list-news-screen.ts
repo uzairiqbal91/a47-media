@@ -13,7 +13,7 @@ import type { UnreportedStory } from './social-origin'
  * small-model call, numbered list in, numbers out.
  *
  * It FAILS OPEN — a failed or unusable answer keeps everything — because what follows it is the
- * stricter gate: a promo nobody reported cannot find two reputable outlets and never becomes a
+ * stricter gate: a promo nobody reported finds no major outlet and never becomes a
  * candidate. A screen that failed closed would empty the morning on a vendor blip.
  */
 
