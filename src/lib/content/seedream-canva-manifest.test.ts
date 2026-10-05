@@ -2,6 +2,7 @@ import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
 import {
   buildSeedreamCanvaManifest,
+  buildSeedreamMissingPhotoLayer,
   buildSeedreamShadeLayer,
   fitLayerToBox,
   findSeedreamAccentShapes,
@@ -681,6 +682,338 @@ describe('buildSeedreamShadeLayer', () => {
     const person = await grey(200, 120, 200)
     const original = await sharp(background).composite([{ input: person, left: 0, top: 0 }]).png().toBuffer()
     expect(await buildSeedreamShadeLayer({ original, background, layers: [{ bytes: person, box: [0, 0, 200, 120] }], canvas })).toBeNull()
+  })
+})
+
+describe('buildSeedreamMissingPhotoLayer', () => {
+  const solid = (width: number, height: number, rgb: { r: number; g: number; b: number }) => sharp({
+    create: { width, height, channels: 3, background: rgb },
+  }).png().toBuffer()
+  const varied = (width: number, height: number) => {
+    const raw = Buffer.alloc(width * height * 3)
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const index = (y * width + x) * 3
+        raw[index] = (x * 13 + y * 7) % 256
+        raw[index + 1] = (x * 3 + y * 19) % 256
+        raw[index + 2] = (x * 17 + y * 5) % 256
+      }
+    }
+    return sharp(raw, { raw: { width, height, channels: 3 } }).png().toBuffer()
+  }
+
+  it('puts back a photograph Seedream replaced with the brand background', async () => {
+    const canvas = { width: 200, height: 200 }
+    const navy = { r: 12, g: 18, b: 48 }
+    const sky = { r: 240, g: 120, b: 70 }
+    const train = { r: 180, g: 200, b: 210 }
+    const background = await solid(200, 200, navy)
+    const trainCutout = await solid(120, 50, train)
+    const original = await sharp(await solid(200, 200, navy))
+      .composite([
+        { input: await solid(120, 90, sky), left: 70, top: 100 },
+        { input: trainCutout, left: 70, top: 140 },
+      ])
+      .png()
+      .toBuffer()
+    const recovered = await buildSeedreamMissingPhotoLayer({
+      original,
+      background,
+      layers: [{ zIndex: 1, bytes: trainCutout, box: [70, 140, 190, 190] }],
+      canvas,
+    })
+    expect(recovered).not.toBeNull()
+    expect(recovered!.src.startsWith('data:image/png;base64,')).toBe(true)
+    expect(recovered!.absorbedZIndexes).toEqual([])
+    const [x1, y1, x2, y2] = recovered!.box
+    expect(x1).toBeLessThanOrEqual(80)
+    expect(y1).toBeLessThanOrEqual(110)
+    expect(x2).toBeGreaterThanOrEqual(180)
+    expect(y2).toBeGreaterThan(130)
+    expect(y2).toBeLessThanOrEqual(145)
+  })
+
+  it('does not copy original lettering that Canva will redraw as live text', async () => {
+    const canvas = { width: 200, height: 200 }
+    const navy = { r: 12, g: 18, b: 48 }
+    const sky = { r: 240, g: 120, b: 70 }
+    const train = { r: 180, g: 200, b: 210 }
+    const lettering = { r: 250, g: 250, b: 255 }
+    const background = await solid(200, 200, navy)
+    const trainCutout = await solid(120, 50, train)
+    const original = await sharp(await solid(200, 200, navy))
+      .composite([
+        { input: await solid(80, 50, lettering), left: 8, top: 8 },
+        { input: await solid(120, 90, sky), left: 70, top: 100 },
+        { input: trainCutout, left: 70, top: 140 },
+      ])
+      .png()
+      .toBuffer()
+    const recovered = await buildSeedreamMissingPhotoLayer({
+      original,
+      background,
+      layers: [
+        { bytes: trainCutout, box: [70, 140, 190, 190] },
+        { bytes: await solid(80, 50, { r: 20, g: 30, b: 60 }), box: [8, 8, 88, 58], editable: true },
+      ],
+      canvas,
+    })
+    expect(recovered).not.toBeNull()
+    const [x1, y1, x2, y2] = recovered!.box
+    expect(x1).toBeGreaterThan(50)
+    expect(y1).toBeGreaterThan(80)
+    expect(x2).toBeGreaterThanOrEqual(180)
+    expect(y2).toBeGreaterThan(130)
+    expect(y2).toBeLessThanOrEqual(145)
+  })
+
+  it('still recovers the photograph when Seedream gives live text a full-slide box', async () => {
+    const canvas = { width: 200, height: 200 }
+    const navy = { r: 12, g: 18, b: 48 }
+    const sky = { r: 240, g: 120, b: 70 }
+    const train = { r: 180, g: 200, b: 210 }
+    const lettering = { r: 250, g: 250, b: 255 }
+    const background = await solid(200, 200, navy)
+    const trainCutout = await solid(120, 50, train)
+    const original = await sharp(await solid(200, 200, navy))
+      .composite([
+        { input: await solid(80, 50, lettering), left: 8, top: 8 },
+        { input: await solid(120, 90, sky), left: 70, top: 100 },
+        { input: trainCutout, left: 70, top: 140 },
+      ])
+      .png()
+      .toBuffer()
+    const textLayer = await sharp({
+      create: { width: 200, height: 200, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+    })
+      .composite([{ input: await solid(80, 50, lettering), left: 8, top: 8 }])
+      .png()
+      .toBuffer()
+    const recovered = await buildSeedreamMissingPhotoLayer({
+      original,
+      background,
+      layers: [
+        { bytes: trainCutout, box: [70, 140, 190, 190] },
+        { bytes: textLayer, box: [0, 0, 200, 200], editable: true },
+      ],
+      canvas,
+      letterBoxes: [[8, 8, 88, 58]],
+    })
+    expect(recovered).not.toBeNull()
+    const [x1, y1, x2, y2] = recovered!.box
+    expect(x1).toBeGreaterThan(50)
+    expect(y1).toBeGreaterThan(80)
+    expect(x2).toBeGreaterThanOrEqual(180)
+    expect(y2).toBeGreaterThan(130)
+    expect(y2).toBeLessThanOrEqual(145)
+  })
+
+  it('clips a circular photo window instead of leaving a rectangle of sky', async () => {
+    const canvas = { width: 200, height: 200 }
+    const navy = { r: 12, g: 18, b: 48 }
+    const sky = { r: 240, g: 120, b: 70 }
+    const train = { r: 180, g: 200, b: 210 }
+    const originalSvg = Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+        <rect width="200" height="200" fill="rgb(12,18,48)"/>
+        <circle cx="140" cy="155" r="72" fill="rgb(240,120,70)"/>
+        <rect x="90" y="140" width="100" height="40" fill="rgb(180,200,210)"/>
+      </svg>`,
+    )
+    const original = await sharp(originalSvg).png().toBuffer()
+    const background = await solid(200, 200, navy)
+    const trainCutout = await varied(100, 40)
+    const recovered = await buildSeedreamMissingPhotoLayer({
+      original,
+      background,
+      layers: [{ zIndex: 1, bytes: trainCutout, box: [90, 140, 190, 180] }],
+      canvas,
+    })
+    expect(recovered).not.toBeNull()
+    expect(recovered!.absorbedZIndexes).toEqual([1])
+    const [x1, y1, x2, y2] = recovered!.box
+    const png = Buffer.from(recovered!.src.replace(/^data:image\/png;base64,/, ''), 'base64')
+    const { data, info } = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+    const alpha = (x: number, y: number) => data[(y * info.width + x) * 4 + 3]
+    // Corners of the recovered box sit outside a circle and must stay empty.
+    expect(alpha(2, 2)).toBeLessThan(32)
+    expect(alpha(info.width - 3, 2)).toBeLessThan(32)
+    const insideX = Math.min(info.width - 1, Math.max(0, 140 - x1))
+    const insideY = Math.min(info.height - 1, Math.max(0, 100 - y1))
+    expect(alpha(insideX, insideY)).toBeGreaterThan(200)
+    expect(x2 - x1).toBeGreaterThan(80)
+    expect(y2 - y1).toBeGreaterThan(80)
+  })
+
+  it('keeps a circular window when the cut-out opens onto the slide edge', async () => {
+    const canvas = { width: 200, height: 200 }
+    const navy = { r: 12, g: 18, b: 48 }
+    const train = { r: 180, g: 200, b: 210 }
+    const mark = { r: 220, g: 40, b: 60 }
+    const originalSvg = Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+        <rect width="200" height="200" fill="rgb(12,18,48)"/>
+        <circle cx="200" cy="170" r="120" fill="rgb(240,120,70)"/>
+        <rect x="90" y="130" width="110" height="50" fill="rgb(180,200,210)"/>
+        <polygon points="168,70 200,70 200,108" fill="rgb(220,40,60)"/>
+        <rect x="8" y="170" width="40" height="28" fill="rgb(220,40,60)"/>
+      </svg>`,
+    )
+    const original = await sharp(originalSvg).png().toBuffer()
+    const background = await solid(200, 200, navy)
+    const trainCutout = await varied(110, 50)
+    const shapeMark = await solid(32, 38, mark)
+    const logoMark = await solid(40, 28, mark)
+    const recovered = await buildSeedreamMissingPhotoLayer({
+      original,
+      background,
+      layers: [
+        { zIndex: 1, bytes: trainCutout, box: [90, 130, 200, 180] },
+        { zIndex: 2, bytes: shapeMark, box: [168, 70, 200, 108] },
+        { zIndex: 3, bytes: logoMark, box: [8, 170, 48, 198] },
+      ],
+      canvas,
+    })
+    expect(recovered).not.toBeNull()
+    expect(recovered!.absorbedZIndexes).toEqual([1])
+    const [x1, y1, x2, y2] = recovered!.box
+    const png = Buffer.from(recovered!.src.replace(/^data:image\/png;base64,/, ''), 'base64')
+    const { data, info } = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+    const alpha = (x: number, y: number) => data[(y * info.width + x) * 4 + 3]
+    expect(alpha(2, 2)).toBeLessThan(32)
+    expect(x2).toBeGreaterThan(190)
+    expect(y2).toBeGreaterThan(170)
+    expect(x2 - x1).toBeGreaterThan(100)
+    expect(y2 - y1).toBeGreaterThan(90)
+    const insideX = Math.min(info.width - 1, Math.max(0, 150 - x1))
+    const insideY = Math.min(info.height - 1, Math.max(0, 150 - y1))
+    expect(alpha(insideX, insideY)).toBeGreaterThan(200)
+  })
+
+  it('joins the straight cut back into the original circle and leaves the shape layer alone', async () => {
+    const canvas = { width: 200, height: 200 }
+    const navy = { r: 12, g: 18, b: 48 }
+    const train = { r: 180, g: 200, b: 210 }
+    const mark = { r: 220, g: 40, b: 60 }
+    const originalSvg = Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+        <rect width="200" height="200" fill="rgb(12,18,48)"/>
+        <circle cx="190" cy="150" r="80" fill="rgb(240,120,70)"/>
+        <rect x="120" y="115" width="80" height="55" fill="rgb(180,200,210)"/>
+        <rect x="155" y="78" width="45" height="36" fill="rgb(220,40,60)"/>
+        <rect x="8" y="170" width="40" height="28" fill="rgb(220,40,60)"/>
+      </svg>`,
+    )
+    const original = await sharp(originalSvg).png().toBuffer()
+    const background = await solid(200, 200, navy)
+    const trainCutout = await varied(80, 55)
+    const shapeMark = await solid(45, 36, mark)
+    const logoMark = await solid(40, 28, mark)
+    const recovered = await buildSeedreamMissingPhotoLayer({
+      original,
+      background,
+      layers: [
+        { zIndex: 1, bytes: trainCutout, box: [120, 115, 200, 170] },
+        { zIndex: 2, bytes: shapeMark, box: [155, 78, 200, 114] },
+        { zIndex: 3, bytes: logoMark, box: [8, 170, 48, 198] },
+      ],
+      canvas,
+    })
+    expect(recovered).not.toBeNull()
+    expect(recovered!.absorbedZIndexes).toEqual([1])
+    const [x1, y1] = recovered!.box
+    const png = Buffer.from(recovered!.src.replace(/^data:image\/png;base64,/, ''), 'base64')
+    const { data, info } = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+    const alpha = (x: number, y: number) => {
+      const localX = x - x1
+      const localY = y - y1
+      if (localX < 0 || localY < 0 || localX >= info.width || localY >= info.height) return 0
+      return data[(localY * info.width + localX) * 4 + 3]
+    }
+    // Behind the straight cut, still inside the original circle.
+    expect(alpha(160, 140)).toBeGreaterThan(200)
+    // Left side of the same circle.
+    expect(alpha(115, 150)).toBeGreaterThan(200)
+    // The red shape stays its own layer, so the photo is empty there.
+    expect(alpha(170, 90)).toBeLessThan(32)
+    // Outside the circle.
+    expect(alpha(40, 40)).toBeLessThan(32)
+  })
+
+  it('does not fold a logo or a shape sitting on the photograph into the recovered image', async () => {
+    const canvas = { width: 200, height: 200 }
+    const navy = { r: 12, g: 18, b: 48 }
+    const train = { r: 180, g: 200, b: 210 }
+    const mark = { r: 220, g: 40, b: 60 }
+    const originalSvg = Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+        <rect width="200" height="200" fill="rgb(12,18,48)"/>
+        <circle cx="140" cy="155" r="72" fill="rgb(240,120,70)"/>
+        <rect x="90" y="140" width="100" height="40" fill="rgb(180,200,210)"/>
+        <rect x="175" y="100" width="28" height="28" fill="rgb(220,40,60)"/>
+        <rect x="8" y="170" width="40" height="28" fill="rgb(220,40,60)"/>
+      </svg>`,
+    )
+    const original = await sharp(originalSvg).png().toBuffer()
+    const background = await solid(200, 200, navy)
+    const trainCutout = await varied(100, 40)
+    const shapeMark = await solid(28, 28, mark)
+    const logoMark = await solid(40, 28, mark)
+    const recovered = await buildSeedreamMissingPhotoLayer({
+      original,
+      background,
+      layers: [
+        { zIndex: 1, bytes: trainCutout, box: [90, 140, 190, 180] },
+        { zIndex: 2, bytes: shapeMark, box: [175, 100, 203, 128] },
+        { zIndex: 3, bytes: logoMark, box: [8, 170, 48, 198] },
+      ],
+      canvas,
+    })
+    expect(recovered).not.toBeNull()
+    expect(recovered!.absorbedZIndexes).toEqual([1])
+  })
+
+  it('does not fold a logo outside the photograph into the recovered image', async () => {
+    const canvas = { width: 200, height: 200 }
+    const navy = { r: 12, g: 18, b: 48 }
+    const sky = { r: 240, g: 120, b: 70 }
+    const train = { r: 180, g: 200, b: 210 }
+    const logo = { r: 220, g: 40, b: 60 }
+    const background = await solid(200, 200, navy)
+    const trainCutout = await solid(120, 50, train)
+    const logoMark = await solid(40, 28, logo)
+    const original = await sharp(await solid(200, 200, navy))
+      .composite([
+        { input: await solid(120, 90, sky), left: 70, top: 100 },
+        { input: trainCutout, left: 70, top: 140 },
+        { input: logoMark, left: 8, top: 170 },
+      ])
+      .png()
+      .toBuffer()
+    const recovered = await buildSeedreamMissingPhotoLayer({
+      original,
+      background,
+      layers: [
+        { zIndex: 1, bytes: trainCutout, box: [70, 140, 190, 190] },
+        { zIndex: 3, bytes: logoMark, box: [8, 170, 48, 198] },
+      ],
+      canvas,
+    })
+    expect(recovered).not.toBeNull()
+    expect(recovered!.absorbedZIndexes).toEqual([])
+  })
+
+  it('finds nothing when the stacked layers already match the original', async () => {
+    const canvas = { width: 200, height: 200 }
+    const background = await solid(200, 200, { r: 12, g: 18, b: 48 })
+    const trainCutout = await solid(120, 50, { r: 180, g: 200, b: 210 })
+    const original = await sharp(background).composite([{ input: trainCutout, left: 70, top: 140 }]).png().toBuffer()
+    expect(await buildSeedreamMissingPhotoLayer({
+      original,
+      background,
+      layers: [{ bytes: trainCutout, box: [70, 140, 190, 190] }],
+      canvas,
+    })).toBeNull()
   })
 })
 

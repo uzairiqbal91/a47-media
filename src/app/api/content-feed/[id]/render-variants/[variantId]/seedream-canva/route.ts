@@ -23,10 +23,14 @@ import {
   type SeedreamCanvaState,
 } from '@/lib/content/carousel-seedream-canva'
 import { carouselEditableExportPreparationEnabled } from '@/lib/content/carousel-editable-export-flag'
-import type { SeedreamCanvaSlideAction } from '@/lib/content/run-seedream-canva-slide'
+import {
+  continueSeedreamCanvaSlide,
+  startSeedreamCanvaSlide,
+  type SeedreamCanvaSlideAction,
+} from '@/lib/content/run-seedream-canva-slide'
 import { seedreamCanvaSlideWorkflow } from '@/workflows/seedream-canva-slide'
 
-export const maxDuration = 60
+export const maxDuration = 120
 
 const bodySchema = z.strictObject({
   action: z.enum(['prepare', 'fix', 'regenerate', 'approve_fix', 'reject_fix', 'continue_anyway', 'scan']),
@@ -242,6 +246,21 @@ export async function POST(
   const failures: Array<{ position: number; runToken: string; message: string }> = []
   for (const job of jobs) {
     try {
+      // Prepare-again reuses layers already paid for. Rebuild the Canva file in this process so
+      // local code actually runs; the workflow world can keep an older bundle and would overwrite it.
+      if (job.job === 'prepare') {
+        const params = {
+          client: loaded.service,
+          variantId: loaded.variant.id,
+          position: job.position,
+          runToken: job.runToken,
+          action: 'prepare' as const,
+        }
+        const waiting = await startSeedreamCanvaSlide(params)
+        if (!waiting) continue
+        const stillWaiting = await continueSeedreamCanvaSlide(params)
+        if (!stillWaiting) continue
+      }
       await start(seedreamCanvaSlideWorkflow, [{
         variantId: loaded.variant.id,
         position: job.position,
@@ -255,7 +274,15 @@ export async function POST(
       })
     }
   }
-  if (failures.length === 0) return responseFor(claim.variant, jobs.length > 0 ? 202 : 200)
+  if (failures.length === 0) {
+    const { data: row } = await loaded.service
+      .from('content_render_variants')
+      .select('*')
+      .eq('id', loaded.variant.id)
+      .single()
+    const latest = row ? mapCarouselRenderVariant(row as Record<string, unknown>) : claim.variant
+    return responseFor(latest, jobs.length > 0 ? 202 : 200)
+  }
 
   const failed = await updateCarouselRenderVariantMetadataIf({
     client: loaded.service,
