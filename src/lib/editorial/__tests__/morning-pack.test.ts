@@ -1574,7 +1574,7 @@ describe('a watch-list story the web proves (ENG-643 step 2)', () => {
     expect(pack.scanSummaries.find((s) => s.platform === 'web')).toMatchObject({
       platform_label: 'Two-source check',
       status: 'ok',
-      note: 'searched 1 watch-list story; 1 reported by a major outlet or two reputable ones',
+      note: 'searched 1 watch-list story; 1 reported by a major outlet, two reputable ones, or one for a popular post',
     })
     // The search was asked about the story, as news, inside the window.
     expect(search).toHaveBeenCalledTimes(1)

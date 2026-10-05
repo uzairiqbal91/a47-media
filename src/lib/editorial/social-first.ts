@@ -1,7 +1,15 @@
 import type { MorningLead } from './morning-pack'
 import type { OriginatedCandidate, UnreportedStory } from './social-origin'
 import { buildWordWeights, sameStory } from './story-clusters'
-import { findTwoReputableSources, type SourcedReport, type TwoSourceDeps, type TwoSourceResult } from './two-source-search'
+import {
+  findTwoReputableSources,
+  isMajorOutlet,
+  sameStoryReports,
+  isPopularWatchStory,
+  type SourcedReport,
+  type TwoSourceDeps,
+  type TwoSourceResult,
+} from './two-source-search'
 import { corroborationQuery } from './watch-list-corroboration'
 import { headStartHours, type HeadStart } from './watched-story-leads'
 import { CANDIDATE_SUMMARY_CHARS } from './morning-pack'
@@ -159,6 +167,7 @@ export async function sourceTheWatchList(input: SocialFirstInput): Promise<Socia
       known: item.feedCandidate
         ? [{ url: item.feedCandidate.url, title: item.feedCandidate.title, publishedAt: item.feedCandidate.publishedAt }]
         : [],
+      popular: isPopularWatchStory(item.story.accounts.length, item.story.topEngagement),
     })),
     { pool: SOCIAL_FIRST_SEARCH_POOL, ...input.two },
   )
@@ -227,7 +236,7 @@ export async function sourceTheWatchList(input: SocialFirstInput): Promise<Socia
         ? `${searched} watch-list ${searched === 1 ? 'story' : 'stories'} could not be searched`
         : [
           `searched ${searched} watch-list ${searched === 1 ? 'story' : 'stories'}`,
-          `${confirmed} reported by a major outlet or two reputable ones`,
+          `${confirmed} reported by a major outlet, two reputable ones, or one for a popular post`,
           ...(failed > 0 ? [`${failed} ${failed === 1 ? 'search' : 'searches'} failed`] : []),
         ].join('; '),
     },
@@ -249,7 +258,11 @@ function buildWatchCandidate(id: string, item: WatchStory, result: TwoSourceResu
     summary: first.summary.replace(/\s+/g, ' ').trim().slice(0, CANDIDATE_SUMMARY_CHARS),
     publisher: first.publisher,
     url: first.url,
-    tier: 'two_reputable_outlets',
+    // What actually backs it, said to the model: two outlets, one major one, or one reputable outlet
+    // behind a popular post (6 Oct). It was 'two_reputable_outlets' for all three.
+    tier: result.reports.length >= 2
+      ? 'two_reputable_outlets'
+      : isMajorOutlet(first.basis) ? 'major_outlet' : 'one_reputable_outlet_popular_post',
     publishedAt: first.publishedAt,
     feedArticleId: null,
     origin: 'watch_list',
@@ -258,4 +271,19 @@ function buildWatchCandidate(id: string, item: WatchStory, result: TwoSourceResu
     ...(item.alsoTrending.length > 0 ? { alsoTrending: item.alsoTrending } : {}),
     ...(headStart ? { headStart } : {}),
   }
+}
+
+/**
+ * ENG-1025 follow-up (6 Oct) — the feed candidates that are NOT the same story as any watch-list
+ * candidate, in order. A feed copy of a watch-list story is left out so the watch-list copy is the
+ * only one the model can keep: on A47 News's first social-first morning it rejected the watch-list
+ * "Golden Visas for teachers" as a duplicate of the Khaleej Times feed copy, and kept the feed copy.
+ */
+export function withoutWatchListDuplicates<T extends { title: string; summary?: string | null }>(
+  feedCandidates: readonly T[],
+  watchCandidates: readonly { title: string; summary?: string | null }[],
+): T[] {
+  if (watchCandidates.length === 0) return [...feedCandidates]
+  const watchTexts = watchCandidates.map((c) => ({ title: c.title, summary: c.summary ?? '' }))
+  return feedCandidates.filter((c) => sameStoryReports(`${c.title} ${c.summary ?? ''}`, watchTexts).length === 0)
 }

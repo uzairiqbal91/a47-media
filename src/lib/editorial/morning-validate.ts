@@ -144,7 +144,7 @@ export function validateMorningPlan(
     return {
       picks: [],
       backups: [],
-      rejected: rejectionDrafts(response, byId, notes),
+      rejected: rejectionDrafts(response, byId, notes, pack.candidates),
       parked: parkedDrafts(response, byId, notes),
       thinDay: true,
       // ENG-608 — the model's sentence, with our gate and score labels translated out. Done HERE,
@@ -237,7 +237,7 @@ export function validateMorningPlan(
   return {
     picks: capped.map(toDraft),
     backups: backups.slice(0, MAX_BACKUPS).map(toDraft),
-    rejected: rejectionDrafts(response, byId, notes),
+    rejected: rejectionDrafts(response, byId, notes, pack.candidates),
     parked: parkedDrafts(response, byId, notes),
     thinDay: capped.length === 0,
     thinDayReason:
@@ -543,6 +543,7 @@ function rejectionDrafts(
   response: MorningResponse,
   byId: Map<string, MorningCandidate>,
   notes: string[],
+  candidates: readonly MorningCandidate[],
 ): PlanItemDraft[] {
   const drafts: PlanItemDraft[] = []
   for (const rejection of response.rejected) {
@@ -564,13 +565,53 @@ function rejectionDrafts(
       scores: null,
       risk_flag: false,
       risk_note: null,
-      material: {},
+      // ENG-1025 follow-up — the watch-list tag survives a rejection. It was `{}`, so on A47 News's
+      // first social-first morning two rejected watch-list stories read as ordinary feed rejections.
+      material: storyFromMaterial(candidate),
       rejection_gate: rejection.gate,
       rejection_reason: plainReason(rejection.reason.trim()),
     })
   }
-  return drafts.slice(0, MAX_REJECTED)
+  // ENG-1025 follow-up — a watch-list story the model neither chose nor rejected is still recorded:
+  // the client asked us to follow those accounts, and "it was considered" must not depend on the
+  // model remembering to say so.
+  const mentioned = new Set([
+    ...response.picks.map((entry) => entry.candidate_id),
+    ...response.backups.map((entry) => entry.candidate_id),
+    ...response.rejected.map((entry) => entry.candidate_id),
+    ...response.parked.map((entry) => entry.candidate_id),
+  ])
+  for (const candidate of candidates) {
+    if ((candidate as OriginatedCandidate).origin !== 'watch_list' || mentioned.has(candidate.id)) continue
+    drafts.push({
+      headline: candidate.title.slice(0, 500),
+      angle: null,
+      bucket: null,
+      format: null,
+      slide_count: null,
+      slot_time: null,
+      sources: sourcesForCandidate(candidate),
+      reason: UNCHOSEN_WATCH_REASON,
+      scores: null,
+      risk_flag: false,
+      risk_note: null,
+      material: storyFromMaterial(candidate),
+      // Its own code, not null: the weekly review tallies a null gate as "No reason was recorded",
+      // and these rows are uncapped, so on a social-first week they would top that report falsely.
+      rejection_gate: UNCHOSEN_WATCH_GATE,
+      rejection_reason: UNCHOSEN_WATCH_REASON,
+    })
+  }
+  // The cap trims feed rejections only: a watch-list rejection is never the one dropped.
+  const isWatch = (draft: PlanItemDraft) => (draft.material as ItemMaterial | undefined)?.story_from === 'watch_list'
+  let room = Math.max(0, MAX_REJECTED - drafts.filter(isWatch).length)
+  return drafts.filter((draft) => isWatch(draft) || room-- > 0)
 }
+
+/** ENG-1025 follow-up — what the card says for a watch-list story the model passed over silently. */
+export const UNCHOSEN_WATCH_REASON = 'Considered this morning, but not chosen.'
+/** …and the gate code it is tallied under (labelled in `today-copy.ts`). */
+export const UNCHOSEN_WATCH_GATE = 'unchosen'
 
 function parkedDrafts(
   response: MorningResponse,
@@ -596,7 +637,7 @@ function parkedDrafts(
       scores: null,
       risk_flag: false,
       risk_note: null,
-      material: {},
+      material: storyFromMaterial(candidate),
       rejection_gate: null,
       rejection_reason: null,
     })

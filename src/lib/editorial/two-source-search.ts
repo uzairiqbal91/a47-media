@@ -8,7 +8,8 @@ import { buildWordWeights, sameStory } from './story-clusters'
  * ENG-1025 — find the reputable outlets that had reported a story by the morning.
  *
  * The rule the social-first morning rests on (softened 5 Oct, see `qualifies`): a story is pickable
- * with one MAJOR outlet, or with two different reputable newsrooms. "Different" is the registrable domain (`edition.cnn.com` and
+ * with one MAJOR outlet, or with two different reputable newsrooms — or, for a POPULAR watch-list
+ * post (6 Oct, {@link isPopularWatchStory}), with one reputable newsroom of any kind. "Different" is the registrable domain (`edition.cnn.com` and
  * `cnn.com` are one outlet), "reputable" is `outlet-reputability.ts`, and "by the morning" is the
  * caller's `now`: a result dated after it is dropped, and a replay (`requireDatedBefore`) also drops
  * a result with no date at all, because it cannot prove the article existed at that morning's card
@@ -32,6 +33,8 @@ export interface StoryToSource {
   matchText: string
   /** Reports already in hand — a feed article the story matched counts as its first outlet. */
   known?: readonly { url: string; title: string; publishedAt: string | null }[]
+  /** ENG-1025 follow-up — a popular watch-list post qualifies on ONE reputable outlet. */
+  popular?: boolean
 }
 
 export interface SourcedReport {
@@ -58,7 +61,11 @@ export interface TwoSourceResult {
    * Andre, 5 Oct (after the round-2 blind vote went 9–4 against the strict rule): a story is
    * pickable with ONE MAJOR outlet — a publication the client reads, or the hand-verified catalogue
    * (Gulf News, Khaleej Times, The National, Reuters…) — or with TWO separate reputable outlets of any
-   * other kind. An outlet only the AI judge vouched for never carries a story alone.
+   * other kind.
+   *
+   * Andre, 6 Oct (after A47 News's first social-first morning took nothing from its watch list): a
+   * POPULAR watch-list post ({@link isPopularWatchStory}) is pickable with ONE outlet the AI judges
+   * reputable, of any kind. Every other story still needs one major outlet or two reputable ones.
    */
   qualifies: boolean
 }
@@ -66,6 +73,21 @@ export interface TwoSourceResult {
 /** A major outlet carries a story on its own: the client's own feeds and the verified catalogue. */
 export function isMajorOutlet(basis: OutletBasis): boolean {
   return basis === 'client_feed' || basis === 'catalogue'
+}
+
+/** ENG-1025 follow-up — posted by at least this many watched accounts makes a post popular… */
+export const POPULAR_MIN_ACCOUNTS = 2
+/** …or at least this many likes and comments on its best post. */
+export const POPULAR_MIN_ENGAGEMENT = 1_000
+
+/**
+ * ENG-1025 follow-up (Andre, 6 Oct) — a watch-list story popular enough to be picked on ONE reputable
+ * outlet: posted by {@link POPULAR_MIN_ACCOUNTS}+ watched accounts, or {@link POPULAR_MIN_ENGAGEMENT}+
+ * likes and comments on one post. The ONE definition both the pre-model check
+ * (`findTwoReputableSources`) and the post-model gate (`two-source-gate.ts`) ask, so they cannot drift.
+ */
+export function isPopularWatchStory(accountCount: number, topEngagement: number | null | undefined): boolean {
+  return accountCount >= POPULAR_MIN_ACCOUNTS || (topEngagement ?? 0) >= POPULAR_MIN_ENGAGEMENT
 }
 
 export interface TwoSourceDeps {
@@ -209,7 +231,10 @@ export async function findTwoReputableSources(
     if (searchFailed) failed += 1
     const status: TwoSourceStatus =
       chosen.length >= 2 ? 'two' : chosen.length === 1 ? 'one' : searchFailed ? 'failed' : 'none'
-    const qualifies = chosen.length >= 2 || chosen.some((report) => isMajorOutlet(report.basis))
+    const qualifies =
+      chosen.length >= 2
+      || chosen.some((report) => isMajorOutlet(report.basis))
+      || (story.popular === true && chosen.length === 1)
     results.set(story.key, { status, reports: chosen, otherReport, searchFailed, qualifies })
   }
   return { results, searched: stories.length, failed }

@@ -27,7 +27,13 @@ import { filterStoriesToBeat } from './watched-story-beat'
 import { matchStoriesToPack } from './watched-story-match'
 import { type CorroborationSearch } from './watch-list-corroboration'
 import { screenWatchListForNews } from './watch-list-news-screen'
-import { SOCIAL_FIRST_SEARCH_POOL, SOCIAL_FIRST_STORY_CAP, sourceTheWatchList, type SocialRankMode } from './social-first'
+import {
+  SOCIAL_FIRST_SEARCH_POOL,
+  SOCIAL_FIRST_STORY_CAP,
+  sourceTheWatchList,
+  withoutWatchListDuplicates,
+  type SocialRankMode,
+} from './social-first'
 import type { SourceSearch } from './two-source-search'
 import {
   aiOutletJudge,
@@ -612,7 +618,12 @@ export async function assembleMorningPack(
   const feedSide = sourcing?.feedCandidates ?? feedWithAgreement
   const stillUnreported = sourcing?.stillUnreported ?? screened.kept
 
-  const resolvedLeads = resolveLeads(openLeads, [...watchCandidates, ...feedSide], now)
+  // ENG-1025 follow-up — the feed copies of watch-list stories are left out BEFORE leads resolve, so a
+  // lead that matched the feed copy credits the watch-list copy the model will actually see.
+  const watchSide = [...watchCandidates, ...feedSide.filter((c) => c.origin === 'watch_list')]
+  const feedOnly = feedSide.filter((c) => c.origin !== 'watch_list')
+  const feedKept = withoutWatchListDuplicates(feedOnly, watchSide)
+  const resolvedLeads = resolveLeads(openLeads, [...watchSide, ...feedKept], now)
   const headStarts = new Map(resolvedLeads.map((r) => [r.candidateId, r.headStart]))
 
   if (input.io?.recordLeads !== false) {
@@ -632,8 +643,18 @@ export async function assembleMorningPack(
       ?? reported.byCandidate.get(candidate.id)?.headStart
     return headStart ? { ...candidate, headStart } : candidate
   }
-  const watchList = [...watchCandidates, ...feedSide.filter((c) => c.origin === 'watch_list')].map(withHeadStart)
-  const fromFeeds = feedSide.filter((c) => c.origin !== 'watch_list').map(withHeadStart)
+  const watchList = watchSide.map(withHeadStart)
+  // ENG-1025 follow-up (6 Oct) — a feed article that is the SAME story as a watch-list candidate is
+  // left out, so the watch-list copy is the only one the model can keep. On A47 News's first
+  // social-first morning the model rejected the watch-list "Golden Visas for teachers" as a duplicate
+  // of the Khaleej Times feed copy and made the feed copy a backup: the safety net won over the lead.
+  const fromFeeds = feedKept.map(withHeadStart)
+  const feedDuplicates = feedOnly.length - fromFeeds.length
+  if (feedDuplicates > 0 && sourcing?.summary) {
+    sourcing.summary.note = [sourcing.summary.note, `${feedDuplicates} feed ${feedDuplicates === 1 ? 'copy' : 'copies'} of watch-list stories left out`]
+      .filter(Boolean)
+      .join('; ')
+  }
   const { sourceMode, fallbackReason } = morningSourceMode(watched, watchList.length, sourcing === null)
 
   return {

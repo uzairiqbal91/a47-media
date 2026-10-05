@@ -7,8 +7,8 @@ import type {
   MorningFootageCandidate,
   MorningPack,
 } from '../morning-pack'
-import type { MorningPick, MorningResponse } from '../morning-prompt'
-import { validateMorningPlan } from '../morning-validate'
+import { MAX_REJECTED, type MorningPick, type MorningResponse } from '../morning-prompt'
+import { UNCHOSEN_WATCH_GATE, UNCHOSEN_WATCH_REASON, validateMorningPlan } from '../morning-validate'
 import {
   CAROUSEL_ONLY_SPRINT,
   ITEM_FORMATS,
@@ -750,5 +750,78 @@ describe('validateMorningPlan — a source we cannot open is never planned (ENG-
 
     expect(result.picks).toEqual([])
     expect(result.thinDay).toBe(true)
+  })
+})
+
+// ── ENG-1025 follow-up (6 Oct): on A47 News's first social-first morning two rejected watch-list
+// stories were saved with `material: {}` and read as feed rejections, and the third fell to the
+// 8-rejection cap. A watch-list story is now always on the card, tagged, whatever the model said.
+
+describe('ENG-1025 follow-up — watch-list rejections keep their tag and are never capped away', () => {
+  const watch = (id: string) => candidate(id, {
+    origin: 'watch_list',
+    agreement: { accounts: ['@lovindubai', '@gulfbuzz'], firstBy: '@gulfbuzz', topEngagement: 2_247, postUrl: 'https://www.instagram.com/p/x' },
+  } as Partial<MorningCandidate>)
+
+  it('a rejected watch-list story is tagged watch_list, with the accounts that posted it', () => {
+    const plan = validateMorningPlan(
+      pack({ candidates: [candidate('c1'), watch('w1')] }),
+      response({ rejected: [{ candidate_id: 'w1', gate: 'G4', reason: 'War is off-limits.' }] }),
+      {},
+    )
+    expect(plan.rejected[0]).toMatchObject({
+      rejection_gate: 'G4',
+      material: { story_from: 'watch_list', watch_list: { accounts: ['@lovindubai', '@gulfbuzz'], top_engagement: 2_247 } },
+    })
+  })
+
+  it('a feed rejection is tagged feeds', () => {
+    const plan = validateMorningPlan(pack(), response({ rejected: [{ candidate_id: 'c2', gate: 'G0', reason: 'Off beat.' }] }), {})
+    expect(plan.rejected[0].material).toMatchObject({ story_from: 'feeds' })
+  })
+
+  it('a watch-list story the model never mentioned is recorded as considered, not chosen', () => {
+    const plan = validateMorningPlan(pack({ candidates: [candidate('c1'), watch('w1')] }), response(), {})
+    expect(plan.rejected).toHaveLength(1)
+    expect(plan.rejected[0]).toMatchObject({
+      headline: 'Story w1',
+      rejection_gate: UNCHOSEN_WATCH_GATE,
+      rejection_reason: UNCHOSEN_WATCH_REASON,
+      material: { story_from: 'watch_list' },
+    })
+  })
+
+  it('a picked or backed-up watch-list story is not ALSO recorded as unchosen', () => {
+    const plan = validateMorningPlan(
+      pack({ candidates: [candidate('c1'), watch('w1'), watch('w2')] }),
+      response({ picks: [pick('w1')], backups: [pick('w2')] }),
+      {},
+    )
+    expect(plan.rejected).toEqual([])
+  })
+
+  it('the 8-rejection cap trims feed rejections, never a watch-list one', () => {
+    const feeds = Array.from({ length: MAX_REJECTED + 2 }, (_, i) => candidate(`f${i}`))
+    const plan = validateMorningPlan(
+      pack({ candidates: [candidate('c1'), ...feeds, watch('w1')] }),
+      response({
+        rejected: [
+          ...feeds.map((c) => ({ candidate_id: c.id, gate: 'G6' as const, reason: 'Thin.' })),
+          { candidate_id: 'w1', gate: 'G0' as const, reason: 'Off beat.' },
+        ],
+      }),
+      {},
+    )
+    expect(plan.rejected).toHaveLength(MAX_REJECTED)
+    expect(plan.rejected.some((item) => item.headline === 'Story w1')).toBe(true)
+  })
+
+  it('a parked watch-list story keeps its tag too', () => {
+    const plan = validateMorningPlan(
+      pack({ candidates: [candidate('c1'), watch('w1')] }),
+      response({ parked: [{ candidate_id: 'w1', target_day: 'Saturday', reason: 'Weekend piece.' }] }),
+      {},
+    )
+    expect(plan.parked[0].material).toMatchObject({ story_from: 'watch_list' })
   })
 })

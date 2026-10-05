@@ -176,6 +176,11 @@ export const REJECTION_GATE_LABELS: Record<string, string> = {
    */
   score: 'It did not clear the bar today',
   /**
+   * ENG-1025 follow-up — a watch-list story the model neither picked nor rejected. Recorded so it
+   * cannot vanish from the card; it has no gate because the model gave none.
+   */
+  unchosen: 'Considered, but other stories were chosen',
+  /**
    * NOT a run code. `weekly-review.ts` writes the literal string `'unknown'` for a rejected row
    * whose `rejection_gate` is null, and `weekly-review-copy.ts` renders whatever it is given —
    * so without this the report told a client, in quotation marks, that the reason we passed over

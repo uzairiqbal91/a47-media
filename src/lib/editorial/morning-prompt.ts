@@ -435,8 +435,12 @@ export function sourceModeLines(pack: Pick<MorningPack, 'sourceMode' | 'candidat
   if (pack.sourceMode !== 'social_first') return []
   return [
     'SOCIAL-FIRST. Candidates marked [watch list] are what this brand\'s watched accounts are posting AND',
-    'a major news outlet reported — prefer them. The rest come from the news feeds, the safety net:',
+    'a reputable news outlet reported — prefer them. The rest come from the news feeds, the safety net:',
     'pick one for utility or breaking news, or when the watch list cannot fill the day.',
+    // ENG-1025 follow-up (6 Oct): on A47 News's first morning the model kept the FEED copy of a story
+    // the watch list also carried, and two of its watch-list rejections were unrecorded.
+    'When a [watch list] candidate and a feed candidate are the same story, keep the [watch list] one.',
+    'Every [watch list] candidate you do not pick or back up goes in "rejected" with its gate.',
   ]
 }
 
