@@ -1155,8 +1155,8 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
         <div className="mb-3 rounded-lg border border-dashed border-border p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs text-muted-foreground">
-              Not sure who to watch? I can suggest news accounts for your beat. Several accounts posting
-              the same story is how I tell a big story from a small one.
+              Not sure who to watch? I can suggest accounts on your beat, not only newspapers. Several
+              accounts posting the same story is how I tell a big story from a small one.
             </p>
             <Button type="button" variant="outline" size="sm" disabled={suggesting || atCap} onClick={() => void suggest()}>
               {suggesting ? 'Finding accounts…' : 'Suggest accounts'}
