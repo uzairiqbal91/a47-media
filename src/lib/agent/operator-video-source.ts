@@ -38,6 +38,7 @@ import {
   isFacebookPostUrl,
 } from '@/lib/ingest/social-post-media'
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
+import { refundCreditsOrReport } from '@/lib/ops/report-refund-failure'
 import { MAX_WATCH_VIDEO_PER_TURN, WATCH_VIDEO_CREDIT_COST, WatchVideoError } from './watch-video'
 import { MAX_VIDEO_SOURCES_PER_RESEARCH, READ_IMAGE_URL_CREDIT_COST } from './tool-costs'
 import { watchVideoTarget } from './watch-video-run'
@@ -191,14 +192,12 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
       } catch (error) {
         // Refund the whole post-charge region in ONE place, exactly as the tool does: an unavailable
         // video, a vendor error and a timeout all give the credits back.
-        const { error: refundError } = await deps.serviceClient.rpc('refund_credits', {
-          p_publisher_id: deps.actorUserId,
-          p_amount: WATCH_VIDEO_CREDIT_COST,
-          p_description: 'video source read refund',
-          p_related_id: null,
-          p_video_gen_id: null,
+        await refundCreditsOrReport(deps.serviceClient, {
+          publisherId: deps.actorUserId,
+          amount: WATCH_VIDEO_CREDIT_COST,
+          description: 'video source read refund',
+          dedupeKey: dedupeId,
         })
-        if (refundError) console.error('[video-source] refund failed:', refundError.message)
         return { ok: false, reason: reasonFor(error) }
       }
     },
@@ -260,14 +259,12 @@ async function readPostSource(
       },
     }
   } catch (error) {
-    const { error: refundError } = await deps.serviceClient.rpc('refund_credits', {
-      p_publisher_id: deps.actorUserId,
-      p_amount: READ_IMAGE_URL_CREDIT_COST,
-      p_description: 'post source read refund',
-      p_related_id: null,
-      p_video_gen_id: null,
+    await refundCreditsOrReport(deps.serviceClient, {
+      publisherId: deps.actorUserId,
+      amount: READ_IMAGE_URL_CREDIT_COST,
+      description: 'post source read refund',
+      dedupeKey: dedupeId,
     })
-    if (refundError) console.error('[post-source] refund failed:', refundError.message)
     return { ok: false, reason: reasonFor(error) }
   }
 }

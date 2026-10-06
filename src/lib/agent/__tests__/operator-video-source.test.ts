@@ -23,6 +23,9 @@ vi.mock('@/lib/ingest/social-post-media', async (orig) => {
 })
 const downloadMock = vi.fn()
 const readSlidesMock = vi.fn()
+// ENG-1041 — a refund that fails must reach staff as an alert, not just a log line.
+const reportOpsAlertMock = vi.fn()
+vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: (...a: unknown[]) => reportOpsAlertMock(...a) }))
 vi.mock('@/lib/agent/carousel-slide-read', () => ({
   downloadSlideParts: (...a: unknown[]) => downloadMock(...a),
   readCarouselSlides: (...a: unknown[]) => readSlidesMock(...a),
@@ -56,12 +59,15 @@ const WATCHED = {
 let calls: Array<{ fn: string; args: Record<string, unknown> }>
 let client: SupabaseClient
 
-function makeClient(opts: { deductError?: string } = {}) {
+function makeClient(opts: { deductError?: string; refundError?: string } = {}) {
   return {
     rpc: async (fn: string, args: Record<string, unknown>) => {
       calls.push({ fn, args })
       if (fn === 'deduct_credits' && opts.deductError) {
         return { data: null, error: { message: opts.deductError } }
+      }
+      if (fn === 'refund_credits' && opts.refundError) {
+        return { data: null, error: { message: opts.refundError } }
       }
       return { data: null, error: null }
     },
@@ -186,6 +192,24 @@ describe('refunds — a watch that did not happen is given back', () => {
     const out = await makeReader().read(TIKTOK)
     expect(out.ok).toBe(false)
     expect(calls.map((c) => c.fn)).toEqual(['deduct_credits', 'refund_credits'])
+  })
+
+  it('ENG-1041 — a refund that fails raises a staff alert keyed on the charge', async () => {
+    client = makeClient({ refundError: 'fk violation' })
+    watchMock.mockRejectedValueOnce(new WatchVideoError('vendor_error', 'nope'))
+    const out = await makeReader().read(TIKTOK)
+    expect(out.ok).toBe(false)
+    expect(reportOpsAlertMock).toHaveBeenCalledTimes(1)
+    const [, report] = reportOpsAlertMock.mock.calls[0] as [unknown, { kind: string; dedupeKey: string; context: Record<string, unknown> }]
+    expect(report.kind).toBe('refund_failure')
+    expect(report.dedupeKey).toBe(calls[0].args.p_dedupe_id)
+    expect(report.context).toMatchObject({ amount: WATCH_VIDEO_CREDIT_COST, error: 'fk violation' })
+  })
+
+  it('ENG-1041 — a refund that succeeds raises no alert', async () => {
+    watchMock.mockRejectedValueOnce(new WatchVideoError('vendor_error', 'nope'))
+    await makeReader().read(TIKTOK)
+    expect(reportOpsAlertMock).not.toHaveBeenCalled()
   })
 })
 

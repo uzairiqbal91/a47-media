@@ -323,7 +323,18 @@ export async function recordApifyCost(
   run: { runId: string; costUsd: number | null },
   operation: string,
 ): Promise<void> {
-  if (!sink || run.costUsd == null) return
+  if (!sink) return
+  if (run.costUsd == null) {
+    // A started run is billed whether or not we could read its price. No row would read as "free",
+    // so staff are told instead (ENG-1041; the reconcile cron can backfill it from the run id).
+    await reportOpsAlert(sink.service, {
+      kind: 'apify_cost_unrecorded',
+      dedupeKey: run.runId,
+      message: `An Apify run (${operation}) finished but its cost could not be read, so it is not in the cost ledger.`,
+      context: { runId: run.runId, operation, workspaceId: sink.workspaceId },
+    })
+    return
+  }
   const { error } = await sink.service.from('workspace_cost_ledger').insert({
     client_workspace_id: sink.workspaceId,
     actor_user_id: sink.actorUserId ?? null,
@@ -367,13 +378,16 @@ async function runReelActor(usernames: string[], resultsLimit: number): Promise<
       status: run.status,
     }
   }
-  return {
-    items: await fetchDatasetItems(run.datasetId),
-    runId: run.runId,
-    costUsd: run.costUsd,
-    indeterminate: false,
-    status: run.status,
+  // ENG-1041 — a dataset read that throws must not take the run's cost with it: both callers record
+  // the cost from what this returns, so a throw here skipped the ledger row for a billed run.
+  let items: unknown[]
+  try {
+    items = await fetchDatasetItems(run.datasetId)
+  } catch (error) {
+    console.warn('[clip-reel] dataset read failed:', error instanceof Error ? error.message : error)
+    return { items: [], runId: run.runId, costUsd: run.costUsd, indeterminate: false, status: 'DATASET_READ_FAILED' }
   }
+  return { items, runId: run.runId, costUsd: run.costUsd, indeterminate: false, status: run.status }
 }
 
 /* ────────────────────────────── public API ────────────────────────────── */

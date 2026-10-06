@@ -43,9 +43,8 @@ type SweepOutcome =
 /**
  * Expire one bucket's objects, spending at most `budget` deletes.
  *
- * The budget is SHARED across buckets (ENG-566 added a second one) rather than per-bucket: the cap
- * exists so a run finishes inside `maxDuration`, and two independent caps would double the worst
- * case. Video objects are far larger and far fewer than images, so in practice the images spend it.
+ * The run's cap exists so it finishes inside `maxDuration`; the caller splits it into one share per
+ * bucket (see GET) so no bucket can spend another's.
  */
 async function sweepBucket(
   serviceClient: Awaited<ReturnType<typeof createServiceClient>>,
@@ -144,19 +143,36 @@ export async function GET(request: NextRequest) {
   let deleted = 0
   const failures: string[] = []
 
-  for (const bucket of buckets) {
-    const outcome = await sweepBucket(serviceClient, bucket, cutoff, MAX_DELETES_PER_RUN - deleted)
+  // ENG-1041 (ENG-575 item 9) — every bucket gets its own share of the run's budget first. With one
+  // shared budget spent in fixed order, a busy image bucket used all of it and the video bucket was
+  // never even listed, so 200 MB downloads outlived their 24 h. Whatever a bucket leaves of its
+  // share goes, in a second pass, to the buckets that used all of theirs.
+  const share = Math.max(1, Math.floor(MAX_DELETES_PER_RUN / buckets.length))
+  const record = (bucket: string, outcome: SweepOutcome) => {
+    const prior = perBucket[bucket]
     scanned += outcome.scanned
     deleted += outcome.deleted
     perBucket[bucket] = {
-      scanned: outcome.scanned,
-      deleted: outcome.deleted,
+      scanned: (prior?.scanned ?? 0) + outcome.scanned,
+      deleted: (prior?.deleted ?? 0) + outcome.deleted,
       ...(outcome.ok ? {} : { error: outcome.error }),
     }
     if (!outcome.ok) {
       console.error(`[chat-attachments-cleanup] list root error (${bucket}):`, outcome.error)
-      failures.push(bucket)
+      // A bucket counts once, however many passes failed on it — the 500 below compares DISTINCT
+      // failed buckets against the bucket list.
+      if (!failures.includes(bucket)) failures.push(bucket)
     }
+  }
+
+  for (const bucket of buckets) {
+    record(bucket, await sweepBucket(serviceClient, bucket, cutoff, Math.min(share, MAX_DELETES_PER_RUN - deleted)))
+  }
+  for (const bucket of buckets) {
+    const remaining = MAX_DELETES_PER_RUN - deleted
+    if (remaining <= 0) break
+    if (perBucket[bucket].error || perBucket[bucket].deleted < share) continue
+    record(bucket, await sweepBucket(serviceClient, bucket, cutoff, remaining))
   }
 
   // Only a total failure is a 500: one unlistable bucket is reported and the rest still ran.

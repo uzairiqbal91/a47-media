@@ -3,8 +3,8 @@
  * age-based deletion (KTD5 — Supabase Storage has no native TTL, so this job IS the expiry).
  *
  * ENG-566 added a SECOND bucket (chat video uploads) on the same clock, which brought two
- * properties worth pinning: the delete budget is shared across buckets so a run still finishes
- * inside `maxDuration`, and a bucket that cannot be listed at all — legitimately absent on a
+ * properties worth pinning: each bucket gets its own share of the delete budget (ENG-1041) so a run
+ * still finishes inside `maxDuration` without one bucket starving another, and a bucket that cannot be listed at all — legitimately absent on a
  * preview, since buckets are created by hand — is reported and skipped rather than taking the
  * other bucket's sweep down with it.
  */
@@ -37,8 +37,18 @@ function makeServiceClient(opts: Opts = {}) {
       from: (bucket: string) => {
         expect([TRANSIENT_ATTACHMENT_BUCKET, TRANSIENT_VIDEO_BUCKET, TRANSIENT_DOCUMENT_BUCKET]).toContain(bucket)
         const unlistable = opts.unlistable?.includes(bucket)
+        const gone = (folder: string, result: { data: Array<{ name: string }> | null; error: unknown }) =>
+          folder === '' || !result.data
+            ? result
+            : { ...result, data: result.data.filter((f) => !removed.some((r) => r.bucket === bucket && r.paths.includes(`${folder}/${f.name}`))) }
         return {
-          list: async (folder: string) => {
+          list: async (folder: string) => gone(folder, await listRaw(folder)),
+          remove: async (paths: string[]) => {
+            removed.push({ bucket, paths })
+            return { error: null }
+          },
+        }
+        async function listRaw(folder: string): Promise<{ data: Array<{ name: string; created_at?: string }> | null; error: unknown }> {
             lists.push(`${bucket}:${folder}`)
             if (unlistable) return { data: null, error: { message: 'Bucket not found' } }
             if (folder === '') {
@@ -83,11 +93,6 @@ function makeServiceClient(opts: Opts = {}) {
               }
             }
             return { data: [{ name: 'ancient.jpg', created_at: new Date(now - 96 * HOUR).toISOString() }], error: null }
-          },
-          remove: async (paths: string[]) => {
-            removed.push({ bucket, paths })
-            return { error: null }
-          },
         }
       },
     },
@@ -157,6 +162,39 @@ describe('GET chat-attachments-cleanup', () => {
     expect(body.deleted).toBe(2) // the images still expired
     expect(body.buckets[TRANSIENT_VIDEO_BUCKET].error).toMatch(/Bucket not found/)
     expect(serviceClient.removed.every((r) => r.bucket === TRANSIENT_ATTACHMENT_BUCKET)).toBe(true)
+  })
+
+  it('ENG-1041 — the video bucket is swept even when the images could spend the whole budget', async () => {
+    // Two expired images sort first; with one shared budget of 2 they used it all and the video
+    // bucket was never listed, so its 200 MB downloads outlived their 24 h.
+    vi.stubEnv('CHAT_ATTACHMENTS_CLEANUP_MAX', '2')
+    vi.resetModules()
+    try {
+      const { GET: cappedGET } = await import('./route')
+      const res = await cappedGET(req(`Bearer ${SECRET}`))
+      const body = await res.json()
+      expect(body.deleted).toBe(2)
+      expect(body.buckets[TRANSIENT_VIDEO_BUCKET]).toMatchObject({ deleted: 1 })
+      expect(serviceClient.removed.find((r) => r.bucket === TRANSIENT_VIDEO_BUCKET)?.paths).toEqual(['ws-1/old.mp4'])
+    } finally {
+      vi.unstubAllEnvs()
+      vi.resetModules()
+    }
+  })
+
+  it('a bucket\'s unused share goes to a bucket that used all of its own', async () => {
+    vi.stubEnv('CHAT_ATTACHMENTS_CLEANUP_MAX', '6')
+    vi.resetModules()
+    try {
+      // share = 2 each; images have 2 expired, video 1, documents 2 → video leaves 1 unused, but
+      // nothing is left to delete, so the total is every expired object.
+      const { GET: cappedGET } = await import('./route')
+      const body = await (await cappedGET(req(`Bearer ${SECRET}`))).json()
+      expect(body.deleted).toBe(5)
+    } finally {
+      vi.unstubAllEnvs()
+      vi.resetModules()
+    }
   })
 
   it('only a TOTAL failure is a 500', async () => {

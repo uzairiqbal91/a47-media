@@ -34,6 +34,9 @@ describe('OpenRouter vision compatibility and metadata', () => {
       model: 'google/gemini-3.1-flash-lite',
       usage: { promptTokens: 12, completionTokens: 8, totalTokens: 20 },
       annotationUrls: [],
+      // ENG-1041 — the cost and request id, so a call can be charged to a client.
+      costUsd: expect.toSatisfy((v: unknown) => v === null || typeof v === 'number'),
+      requestId: expect.toSatisfy((v: unknown) => v === null || typeof v === 'string'),
     })
   })
 

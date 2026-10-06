@@ -384,6 +384,10 @@ async function settledCostUsd(
   }
 }
 
+const MAX_CONSECUTIVE_POLL_FAILURES = 2
+const POLL_FAILURE_BACKOFF_MS = 1_000
+const SETTLE_READ_ATTEMPTS = 3
+
 /**
  * Start an actor and wait for it with a HARD deadline, aborting the run if the deadline passes.
  *
@@ -421,36 +425,63 @@ export async function runActorBounded(
   })
 
   const runClient = client.run(started.id)
-  const deadline = Date.now() + options.waitMs
-  let run = started
-  while (NON_TERMINAL_RUN_STATUSES.has(run.status)) {
-    const remainingSecs = Math.floor((deadline - Date.now()) / 1000)
-    if (remainingSecs <= 0) {
-      await runClient.abort().catch(() => undefined)
-      // The abort is a REQUEST, not an outcome. Re-read the run: between the last poll and the
-      // abort landing it may have SUCCEEDED — and been charged — and reporting that as a failure
-      // would lose both a usable result and a real ledger row. Anything still unsettled is
-      // returned as INDETERMINATE for the caller to escalate.
-      const settled = await runClient.get().catch(() => null)
-      if (settled && !NON_TERMINAL_RUN_STATUSES.has(settled.status)) {
-        return {
-          status: settled.status,
-          datasetId: settled.defaultDatasetId ?? null,
-          costUsd: await settledCostUsd(settled, () => runClient.get()),
-          runId: started.id,
-          indeterminate: settled.status !== 'SUCCEEDED',
-        }
-      }
+
+  const abortAndSettle = async (): Promise<BoundedRunResult> => {
+    await runClient.abort().catch(() => undefined)
+    // The abort is a REQUEST, not an outcome. Re-read the run: between the last poll and the
+    // abort landing it may have SUCCEEDED — and been charged — and reporting that as a failure
+    // would lose both a usable result and a real ledger row. Anything still unsettled is
+    // returned as INDETERMINATE for the caller to escalate.
+    // ENG-1041 — the poll may have failed because Apify's API is down, and then a single re-read
+    // fails for the same reason and the run is returned with no cost at all. Re-read a few times.
+    let settled: Awaited<ReturnType<typeof runClient.get>> | null = null
+    for (let attempt = 0; attempt < SETTLE_READ_ATTEMPTS && !settled; attempt++) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, POLL_FAILURE_BACKOFF_MS))
+      settled = await runClient.get().catch(() => null) ?? null
+    }
+    if (settled && !NON_TERMINAL_RUN_STATUSES.has(settled.status)) {
       return {
-        status: settled?.status ?? 'UNKNOWN',
-        datasetId: settled?.defaultDatasetId ?? null,
-        costUsd: runCostUsd(settled),
+        status: settled.status,
+        datasetId: settled.defaultDatasetId ?? null,
+        costUsd: await settledCostUsd(settled, () => runClient.get()),
         runId: started.id,
-        indeterminate: true,
+        indeterminate: settled.status !== 'SUCCEEDED',
       }
     }
+    return {
+      status: settled?.status ?? 'UNKNOWN',
+      datasetId: settled?.defaultDatasetId ?? null,
+      costUsd: runCostUsd(settled),
+      runId: started.id,
+      indeterminate: true,
+    }
+  }
+
+  const deadline = Date.now() + options.waitMs
+  let run = started
+  let pollFailures = 0
+  while (NON_TERMINAL_RUN_STATUSES.has(run.status)) {
+    const remainingSecs = Math.floor((deadline - Date.now()) / 1000)
+    if (remainingSecs <= 0) return abortAndSettle()
     // `waitForFinish` caps each API-side wait at 60s internally; this loop owns the real deadline.
-    run = await runClient.waitForFinish({ waitSecs: Math.min(remainingSecs, 30) })
+    try {
+      run = await runClient.waitForFinish({ waitSecs: Math.min(remainingSecs, 30) })
+      pollFailures = 0
+    } catch (error) {
+      // ENG-1041 (ENG-575 item 2) — a poll that THROWS (an Apify 5xx, a dropped socket) used to
+      // escape this function, so the caller's catch skipped both the abort and its cost row: a
+      // started run billed on with nothing in `workspace_cost_ledger`. One transient failure is
+      // retried; a second in a row stops the run and returns what it cost, like the deadline does.
+      pollFailures += 1
+      if (pollFailures >= MAX_CONSECUTIVE_POLL_FAILURES) {
+        console.warn(
+          `[apify] run ${started.id} poll failed ${pollFailures}x; aborting:`,
+          error instanceof Error ? error.message : error,
+        )
+        return abortAndSettle()
+      }
+      await new Promise((resolve) => setTimeout(resolve, POLL_FAILURE_BACKOFF_MS))
+    }
   }
 
   return {

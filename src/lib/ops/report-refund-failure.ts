@@ -37,3 +37,29 @@ export async function reportRefundFailure(
     context: report.context,
   })
 }
+
+/**
+ * ENG-1041 (ENG-575 item 1) — `refund_credits`, and a deduplicated staff alert when it errors. The video paths used to `console.error` a failed refund and move on, which is exactly the
+ * shape of the incident above. `dedupeKey` should be the charge's own dedupe id, so a retried
+ * failure bumps one alert instead of opening several.
+ */
+export async function refundCreditsOrReport(
+  serviceClient: SupabaseClient,
+  refund: { publisherId: string; amount: number; description: string; dedupeKey: string },
+): Promise<void> {
+  const { error } = await serviceClient.rpc('refund_credits', {
+    p_publisher_id: refund.publisherId,
+    p_amount: refund.amount,
+    p_description: refund.description,
+    p_related_id: null,
+    p_video_gen_id: null,
+  })
+  if (!error) return
+  const failure = error.message
+  console.error(`[refund] ${refund.description} — refund of ${refund.amount} credits FAILED:`, failure)
+  await reportRefundFailure(serviceClient, {
+    dedupeKey: refund.dedupeKey,
+    message: `${refund.description} — refund of ${refund.amount} credits FAILED`,
+    context: { rpc: 'refund_credits', publisherId: refund.publisherId, amount: refund.amount, error: failure },
+  })
+}

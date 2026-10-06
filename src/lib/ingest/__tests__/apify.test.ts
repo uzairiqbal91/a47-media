@@ -327,6 +327,47 @@ describe('runActorBounded — ENG-790 cost at settle', () => {
   })
 })
 
+describe('runActorBounded — ENG-1041 a poll that throws still aborts and returns the cost', () => {
+  const FLAT = { pricingInfo: { pricingModel: 'FLAT_PRICE_PER_MONTH' } }
+
+  beforeEach(() => {
+    startMock.mockResolvedValue({ id: 'run-5xx', status: 'RUNNING' })
+    abortMock.mockResolvedValue(undefined)
+  })
+
+  it('two poll failures in a row abort the run and return its settled cost instead of throwing', async () => {
+    vi.useFakeTimers()
+    try {
+      waitForFinishMock.mockRejectedValue(new Error('Apify 502 Bad Gateway'))
+      runGetMock.mockResolvedValue({ ...FLAT, status: 'ABORTED', defaultDatasetId: 'ds', usageTotalUsd: 0.0033 })
+      const pending = runActorBounded('some/actor', {}, { timeoutSecs: 30, waitMs: 30_000 })
+      await vi.advanceTimersByTimeAsync(5_000)
+      const run = await pending
+      expect(abortMock).toHaveBeenCalledTimes(1)
+      expect(run).toMatchObject({ runId: 'run-5xx', costUsd: 0.0033, indeterminate: true, status: 'ABORTED' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('one transient poll failure is retried and the run finishes normally', async () => {
+    vi.useFakeTimers()
+    try {
+      waitForFinishMock
+        .mockRejectedValueOnce(new Error('socket hang up'))
+        .mockResolvedValue({ ...FLAT, status: 'SUCCEEDED', defaultDatasetId: 'ds', usageTotalUsd: 0.005 })
+      const pending = runActorBounded('some/actor', {}, { timeoutSecs: 30, waitMs: 30_000 })
+      await vi.advanceTimersByTimeAsync(5_000)
+      const run = await pending
+      expect(abortMock).not.toHaveBeenCalled()
+      expect(run).toMatchObject({ status: 'SUCCEEDED', costUsd: 0.005 })
+      expect(run.indeterminate).toBeFalsy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('isUsableDataset — SUCCEEDED is not success', () => {
   it('rejects an empty dataset — a private profile scrapes cleanly and produces nothing', async () => {
     // Apify reports SUCCEEDED when the actor EXITED cleanly, including when it exited cleanly
