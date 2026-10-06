@@ -131,6 +131,7 @@ export function TodayPickCard({
   onDropAfterConfirm,
   onTrustOutlet,
   approvalLine = null,
+  refreshApproval = null,
 }: {
   workspaceId: string
   item: DailyPlanItemRow
@@ -164,6 +165,11 @@ export function TodayPickCard({
   onTrustOutlet?: (host: string, trusted: boolean) => void
   /** ENG-1006 — "Approved automatically at 11:00" once the day is locked; `pickApprovalLine`. */
   approvalLine?: string | null
+  /**
+   * ENG-1072 — a story a refresh brought in, waiting for this person's Approve. Nothing is made
+   * until they press it; Skip moves it to the passed-over stories (Andre, 6 Oct 2026).
+   */
+  refreshApproval?: { newSince: string | null; onApprove: () => void; onSkip: () => void } | null
 }) {
   const [footageOpen, setFootageOpen] = useState(false)
   const [clipUrl, setClipUrl] = useState('')
@@ -228,6 +234,7 @@ export function TodayPickCard({
    */
   const stoppable =
     !answerable &&
+    !refreshApproval &&
     Boolean(onDropAfterConfirm) &&
     !TERMINAL_EXECUTION_STATUSES.includes(item.execution_status)
 
@@ -287,6 +294,38 @@ export function TodayPickCard({
       )}
 
       <TodaySources sources={item.sources} label={SOURCE_LABELS.making} />
+
+      {refreshApproval && (
+        <div
+          className="mt-2.5 space-y-2 rounded-md border border-emerald-600/30 bg-emerald-600/5 p-2.5"
+          data-testid="refresh-approval"
+        >
+          <p className="text-[11.5px] leading-relaxed text-foreground">
+            <span className="font-semibold">
+              {refreshApproval.newSince ? `New since ${refreshApproval.newSince}.` : 'New from your refresh.'}
+            </span>{' '}
+            Nothing is made until you approve it.
+          </p>
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={refreshApproval.onApprove}
+              className="min-h-[44px] flex-1 rounded-md border border-black/15 bg-card text-[13px] font-semibold text-foreground disabled:opacity-50"
+            >
+              Approve
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={refreshApproval.onSkip}
+              className="min-h-[44px] flex-1 rounded-md border border-black/15 bg-card text-[13px] font-semibold text-muted-foreground disabled:opacity-50"
+            >
+              Skip
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* ENG-1070 — no news outlet carried this story, two websites did. Each one the owner has not
           yet answered about is asked here; the story is held, never made or posted, until they do.

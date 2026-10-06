@@ -279,6 +279,28 @@ describe('assembleMorningPack', () => {
     expect(pack.creditsCharged).toBe(2)
   })
 
+  it('ENG-1072 — a refresh charges its scans under its own key and offers no feed article', async () => {
+    scanTrendingForWorkspace.mockResolvedValue(scanOk(1))
+    listFeedArticlesForWorkspace.mockResolvedValue([
+      { id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', source: 'kt', source_url: 'https://www.khaleejtimes.com/one', title: 'Fuel prices for September', summary: 'x', published_at: '2026-09-07T02:00:00.000Z', credibility: 0.9, tier: 'tier1' },
+    ])
+
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine(),
+      planDate: '2026-09-07',
+      now: NOW,
+      planId: 'plan-1',
+      attempt: 1,
+      refresh: { since: new Date(NOW.getTime() - 3 * 3_600_000), key: '2026-09-07T12:00:00.000Z' },
+    })
+
+    expect(scanTrendingForWorkspace.mock.calls[0][1].idempotencyKey).toBe(
+      'editorial-refresh:plan-1:2026-09-07T12:00:00.000Z:x',
+    )
+    // The morning offered the feeds' articles; a refresh offers only what the watch list posted since.
+    expect(pack.candidates).toEqual([])
+  })
+
   it('a failed scan is recorded and the morning continues', async () => {
     scanTrendingForWorkspace
       .mockResolvedValueOnce({ ok: false, reason: 'scan_failed', message: 'boom', charged: true, refunded: true })

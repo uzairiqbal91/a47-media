@@ -84,8 +84,13 @@ function localToday(timezone: string | null, now: Date): string {
  */
 function isAnswerable(plan: PlanRow, now: Date): boolean {
   if (OPEN_PLAN_STATUSES.has(plan.status)) return true
-  return plan.status === 'completed' && plan.plan_date === localToday(plan.timezone, now)
+  // ENG-1072 — a refresh can bring a story onto today's EMPTY card (or one whose morning failed
+  // after proposing); its website question must be answerable there too.
+  return REOPENABLE_TODAY.has(plan.status) && plan.plan_date === localToday(plan.timezone, now)
 }
+
+/** Today's card in one of these is reopened to `executing` when a story on it is released. */
+const REOPENABLE_TODAY = new Set(['completed', 'empty', 'failed'])
 const ON_THEIR_WAY = ['queued', 'making', 'made', 'scheduled', 'publishing', 'published']
 const WRITE_ATTEMPTS = 3
 
@@ -152,8 +157,8 @@ export async function recordOutletTrust(
           result.released += 1
           // A released piece on a card the completion sweep already closed: reopen it, so the
           // sweep follows the piece out and closes the card again afterwards.
-          if (plan.status === 'completed') {
-            await client.from('daily_plans').update({ status: 'executing' }).eq('id', plan.id).eq('status', 'completed')
+          if (REOPENABLE_TODAY.has(plan.status)) {
+            await client.from('daily_plans').update({ status: 'executing' }).eq('id', plan.id).in('status', [...REOPENABLE_TODAY])
           }
         }
         if (outcome === 'dropped') result.dropped += 1
@@ -242,6 +247,8 @@ async function silenceHold(
   modelFlagged: boolean,
 ): Promise<HeldReason | null> {
   if (plan.confirmation_kind !== 'silence') return null
+  // ENG-1072 — a person approved this story themselves after a refresh; no silence rule applies.
+  if ((item.material as { approved_after_refresh_at?: unknown } | null)?.approved_after_refresh_at) return null
   if (modelFlagged && item.decided_by === null) return HELD_REASONS.riskFlaggedOnSilence
   const [{ data: routine }, { count }] = await Promise.all([
     client.from('editorial_routines').select('silence_cap').eq('id', plan.routine_id).maybeSingle(),

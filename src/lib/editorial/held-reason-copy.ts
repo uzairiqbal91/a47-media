@@ -31,6 +31,12 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     note: 'it rests on a website you have not yet said you trust',
     phrase: 'they rested on a website nobody had yet said was trustworthy',
   },
+  // ENG-1072 — answered by Approve / Skip on the same card.
+  [HELD_REASONS.refreshAwaitingApproval]: {
+    card: 'New since your last card — it waits for you to approve it. Nothing is made until you do.',
+    note: 'a refresh brought it in and it waits for you to approve it',
+    phrase: 'a refresh brought them in and nobody had approved them yet',
+  },
   // ENG-1007 — the routine is set to "don't post it" if nobody approves by the deadline.
   [HELD_REASONS.noApproval]: {
     card: 'Held because nobody approved it by the deadline, and this newsroom is set not to post without approval.',

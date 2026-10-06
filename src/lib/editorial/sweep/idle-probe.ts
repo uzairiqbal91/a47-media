@@ -26,7 +26,6 @@ const HOT_ITEM_STATUSES = ['queued', 'making', 'scheduled', 'publishing'] as con
 const UNFINISHED_ITEM_STATUSES = [
   'queued',
   'making',
-  'made',
   'scheduled',
   'publishing',
 ] as const
@@ -131,6 +130,19 @@ async function hasCompletionDue(service: SupabaseClient): Promise<boolean> {
   if (itemError) throw new Error(`editorial idle probe (completion items) failed: ${itemError.message}`)
   if ((unfinished?.length ?? 0) === ACTIVE_ITEM_PROBE_CAP) return true
 
+  // A `made` piece is unfinished only while it has a slot to go out at. One with none waits for a
+  // person (ENG-1072, `waitsForAPerson` in plan-completion.ts), so it must not hold a day open.
+  const { data: madeSlotted, error: madeError } = await service
+    .from('daily_plan_items')
+    .select('plan_id')
+    .in('plan_id', openIds)
+    .eq('execution_status', 'made')
+    .not('slot_at', 'is', null)
+    .limit(ACTIVE_ITEM_PROBE_CAP)
+
+  if (madeError) throw new Error(`editorial idle probe (completion made) failed: ${madeError.message}`)
+  if ((madeSlotted?.length ?? 0) === ACTIVE_ITEM_PROBE_CAP) return true
+
   // Pending backups that were never swapped in are not effective picks; they must not hide a
   // completion-ready day. Pending picks are the half-finished-confirm case.
   const { data: pendingPicks, error: pendingError } = await service
@@ -146,6 +158,7 @@ async function hasCompletionDue(service: SupabaseClient): Promise<boolean> {
 
   const unfinishedPlans = new Set([
     ...(unfinished ?? []).map((row) => row.plan_id),
+    ...(madeSlotted ?? []).map((row) => row.plan_id),
     ...(pendingPicks ?? []).map((row) => row.plan_id),
   ])
   return openIds.some((id) => !unfinishedPlans.has(id))
@@ -181,6 +194,10 @@ async function hasDueInFlightItems(service: SupabaseClient, now: Date): Promise<
     .select('id')
     .eq('execution_status', 'made')
     .is('slot_at', null)
+    // ENG-1072 — a refreshed story approved after the day's last slot is made with no slot BY
+    // DESIGN and waits for a person; it is not work for the sweep, and would otherwise wake it
+    // every minute for good.
+    .is('material->>approved_after_refresh_at', null)
     .limit(1)
 
   if (nullError) throw new Error(`editorial idle probe (made unslotted) failed: ${nullError.message}`)

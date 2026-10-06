@@ -128,13 +128,23 @@ export function deriveStatus(items: readonly DailyPlanItemRow[]): 'completed' | 
   // list of every report that reads this table.
   if (effective.length === 0) return 'completed'
 
-  if (effective.every((item) => TERMINAL_ITEM_STATES.includes(item.execution_status))) {
+  if (effective.every((item) => TERMINAL_ITEM_STATES.includes(item.execution_status) || waitsForAPerson(item))) {
     return 'completed'
   }
-  if (effective.some((item) => IN_FLIGHT_ITEM_STATES.includes(item.execution_status))) {
+  if (effective.some((item) => IN_FLIGHT_ITEM_STATES.includes(item.execution_status) && !waitsForAPerson(item))) {
     return 'executing'
   }
   return null
+}
+
+/**
+ * A piece made with no posting time: no sweep will ever publish it (`slot_at <= now` matches no
+ * null), so it waits in the Content Library for a person — a refreshed story approved after the
+ * day's last slot (ENG-1072, Andre 6 Oct), or a pick past the routine's last slot. Nothing further
+ * happens to it without a person, exactly like `held`.
+ */
+function waitsForAPerson(item: Pick<DailyPlanItemRow, 'execution_status' | 'slot_at'>): boolean {
+  return item.execution_status === 'made' && !item.slot_at
 }
 
 function summarise(items: readonly DailyPlanItemRow[]): Record<string, number> {

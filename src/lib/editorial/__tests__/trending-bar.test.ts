@@ -65,3 +65,30 @@ describe('clearsTrendingBar', () => {
     expect(TRENDING_MIN_VIEWS).toBe(5_000)
   })
 })
+
+describe('ENG-1072 — a refresh judges a post on a bar scaled to its age', () => {
+  const now = new Date('2026-09-10T07:00:00.000Z')
+  it('a three-hour-old post needs about 63 likes, not 500', async () => {
+    const { trendingBarScale } = await import('../morning-pack-loader')
+    const threeHours = post({ postedAt: '2026-09-10T04:00:00.000Z' })
+    expect(trendingBarScale(threeHours, now)).toBeCloseTo(3 / 24)
+    expect(clearsTrendingBar({ ...threeHours, likes: 64 }, now)).toBe(true)
+    expect(clearsTrendingBar({ ...threeHours, likes: 62 }, now)).toBe(false)
+    // Without the scale it is the full bar, exactly as every morning has it.
+    expect(clearsTrendingBar({ ...threeHours, likes: 64 })).toBe(false)
+  })
+
+  it('counts from one hour, keeps the full bar past a day, and the full bar for a post with no time', async () => {
+    const { trendingBarScale } = await import('../morning-pack-loader')
+    expect(trendingBarScale(post({ postedAt: '2026-09-10T06:50:00.000Z' }), now)).toBeCloseTo(1 / 24)
+    expect(trendingBarScale(post({ postedAt: '2026-09-08T07:00:00.000Z' }), now)).toBe(1)
+    expect(trendingBarScale(post({ postedAt: null }), now)).toBe(1)
+  })
+
+  it('reads the hours since the last card: at least one, at most the day', async () => {
+    const { refreshWindowHours } = await import('../morning-pack-loader')
+    expect(refreshWindowHours(new Date('2026-09-10T00:30:00.000Z'), now)).toBe(7)
+    expect(refreshWindowHours(new Date('2026-09-10T06:59:00.000Z'), now)).toBe(1)
+    expect(refreshWindowHours(new Date('2026-09-08T00:00:00.000Z'), now)).toBe(24)
+  })
+})

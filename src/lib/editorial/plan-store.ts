@@ -59,7 +59,7 @@ export const PLAN_COLUMNS = `
   id, routine_id, client_workspace_id, plan_date, timezone, status, attempt,
   thin_day, thin_day_reason, confirmation_kind, confirmed_by, confirmed_at,
   deadline_at, proposed_at, completed_at, context, failure_reason,
-  created_at, updated_at
+  refreshing_since, created_at, updated_at
 `
 
 /** Every `daily_plan_items` column. Exported for the same reason as {@link PLAN_COLUMNS}. */
@@ -299,6 +299,61 @@ export async function writeProposedPlan(
   })
 
   return { written: true, plan: proposed, items }
+}
+
+/**
+ * ENG-1072 — write a refresh's new stories onto today's card and replace the ones nobody decided on.
+ *
+ * The new stories go in FIRST and `held` for a person's Approve (`refresh_awaiting_approval`): no
+ * confirmation, deadline or sweep path reads a held item, so for the moment both sets exist the new
+ * ones cannot be made. Then `supersede_for_refresh` replaces, in one statement, every story the
+ * product rule lets a refresh replace (see the migration: never posted, made, being made, or chosen
+ * by a person). If that fails the new rows are deleted, as `writeProposedPlan` does after a lost
+ * propose. Slots are given at Approve, not here: a slot chosen now may have passed by then.
+ *
+ * Refuses a plan that was cancelled (the routine paused mid-refresh) or reclaimed by a morning retry.
+ */
+export async function writeRefreshedItems(
+  client: SupabaseClient,
+  planId: string,
+  input: { picks: PlanItemDraft[]; refreshedAt: Date },
+): Promise<{ written: true; inserted: DailyPlanItemRow[]; replaced: string[] } | { written: false; reason: 'plan_moved' }> {
+  const plan = await readPlanBy(client, { planId })
+  if (!plan || plan.status === 'cancelled' || plan.status === 'planning') return { written: false, reason: 'plan_moved' }
+
+  const { data: last } = await client
+    .from('daily_plan_items')
+    .select('position')
+    .eq('plan_id', planId)
+    .order('position', { ascending: false })
+    .limit(1)
+  const start = ((last ?? []) as { position: number | null }[])[0]?.position ?? 0
+
+  const rows = input.picks.map((draft, index) => ({
+    ...buildItemRow(plan, { ...draft, slot_time: null }, 'pick', start + index + 1),
+    execution_status: 'held',
+    held_reason: HELD_REASONS.refreshAwaitingApproval,
+  }))
+  const insert = await client.from('daily_plan_items').insert(rows).select(ITEM_COLUMNS)
+  if (insert.error) throw new Error(`refreshed items insert failed: ${insert.error.message}`)
+  const inserted = (insert.data ?? []) as unknown as DailyPlanItemRow[]
+
+  const superseded = await client.rpc('supersede_for_refresh', {
+    p_plan_id: planId,
+    p_keep_ids: inserted.map((item) => item.id),
+    p_at: input.refreshedAt.toISOString(),
+  })
+  if (superseded.error) {
+    const cleanup = await client.from('daily_plan_items').delete().in('id', inserted.map((item) => item.id))
+    if (cleanup.error) {
+      console.error('[plan-store] failed to clean up refreshed items after a failed supersede', { planId, error: cleanup.error.message })
+    }
+    throw new Error(`supersede_for_refresh failed: ${superseded.error.message}`)
+  }
+  const replaced = ((superseded.data ?? []) as unknown[]).map((row) =>
+    typeof row === 'string' ? row : String((row as { supersede_for_refresh?: string }).supersede_for_refresh ?? ''),
+  )
+  return { written: true, inserted, replaced }
 }
 
 function buildItemRow(

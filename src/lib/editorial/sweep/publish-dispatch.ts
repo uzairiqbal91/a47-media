@@ -236,7 +236,8 @@ async function dispatchOne(
         kind: 'daily_routine',
         planId: plan.id,
         planItemId: item.id,
-        decisionKind: plan.confirmation_kind ?? 'silence',
+        // ENG-1072 — a piece a person approved on its own (a refreshed story) is a human decision.
+        decisionKind: item.decided_by ? 'human' : plan.confirmation_kind ?? 'silence',
       },
     })
   } catch (error) {

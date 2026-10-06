@@ -211,6 +211,19 @@ export class FakeSupabase {
     return this.rows(table).find((r) => r.id === id)
   }
 
+  /**
+   * ENG-1072 — Postgres functions a test registers by name (`db.rpcs.name = (db, args) => …`). A
+   * function the test did not register is an error, not an empty answer: the SQL itself is tested
+   * against a real database, so a fake standing in for it must be stated by the test that uses it.
+   */
+  readonly rpcs: Record<string, (db: FakeSupabase, args: Record<string, unknown>) => Result> = {}
+
+  async rpc(name: string, args: Record<string, unknown> = {}): Promise<Result> {
+    const handler = this.rpcs[name]
+    if (!handler) return { data: null, error: { code: 'PGRST202', message: `FakeSupabase: no rpc "${name}"` } }
+    return handler(this, args)
+  }
+
   from(table: string) {
     return new FakeQuery(this, table)
   }
@@ -416,7 +429,33 @@ class FakeQuery implements PromiseLike<Result> {
     return this
   }
 
+  /**
+   * PostgREST's `.or('a.is.null,a.lt.X')` — ENG-1072's stale-lock take. Only `is.null`, `eq` and
+   * `lt` are understood; anything else throws rather than matching by accident.
+   */
+  or(expression: string) {
+    const tests = expression.split(',').map((part) => {
+      const [column, operator, ...rest] = part.split('.')
+      const value = rest.join('.')
+      if (operator === 'is' && value === 'null') return (row: FakeRow) => (readPath(row, column) ?? null) === null
+      if (operator === 'eq') return (row: FakeRow) => String(readPath(row, column)) === value
+      if (operator === 'lt') {
+        return (row: FakeRow) => {
+          const left = readPath(row, column)
+          return left !== null && left !== undefined && String(left) < value
+        }
+      }
+      throw new Error(`FakeSupabase: unsupported .or() term "${part}"`)
+    })
+    this.filters.push({ apply: (row) => tests.some((test) => test(row)) })
+    return this
+  }
+
   not(column: string, operator: string, value: unknown) {
+    if (operator === 'is') {
+      this.filters.push({ apply: (row) => (readPath(row, column) ?? null) !== value })
+      return this
+    }
     if (operator !== 'in') throw new Error(`FakeSupabase: unsupported .not() operator "${operator}"`)
     const excluded = parseInList(String(value))
     this.filters.push({ apply: (row) => !excluded.includes(String(readPath(row, column))) })

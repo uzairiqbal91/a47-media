@@ -276,6 +276,8 @@ export const ROUTINE_RUN_KINDS = [
   'deadline_sweep',
   'publish',
   'weekly_review',
+  /** ENG-1072 — a refresh of today's card. */
+  'refresh',
 ] as const
 export type RoutineRunKind = (typeof ROUTINE_RUN_KINDS)[number]
 export const routineRunKindSchema = z.enum(ROUTINE_RUN_KINDS)
@@ -358,6 +360,8 @@ export const PLAN_EVENT_TYPES = [
   'footage_supplied',
   'paused',
   'resumed',
+  /** ENG-1072 — a refresh of today's card ran; `payload.counted` says whether it used up an owner refresh. */
+  'refreshed',
 ] as const
 export type KnownPlanEventType = (typeof PLAN_EVENT_TYPES)[number]
 export type PlanEventType = KnownPlanEventType | (string & {})
@@ -385,6 +389,12 @@ export const HELD_REASONS = {
    * confirmation, human or silence, until they answer the question on the card (Andre, 6 Oct).
    */
   outletTrustPending: 'outlet_trust_pending',
+  /**
+   * ENG-1072 — a story a refresh of today's card brought in. It waits for a person's Approve and is
+   * never approved by silence, the deadline or any sweep (Andre, 6 Oct 2026). Held, not pending, so
+   * no confirmation path reads it.
+   */
+  refreshAwaitingApproval: 'refresh_awaiting_approval',
   /** §7's hard daily cap: silence may not publish more than the routine's `silence_cap`. */
   silenceCap: 'silence_cap',
   /**

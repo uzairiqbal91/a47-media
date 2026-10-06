@@ -37,6 +37,7 @@ import { NextRequest, NextResponse } from 'next/server'
 
 import { createClient } from '@/lib/supabase/server'
 import {
+  isStaffActor,
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
@@ -68,7 +69,9 @@ export async function GET(req: NextRequest, { params }: Params) {
 
   try {
     const view = await loadTodayView(actor.client, { workspaceId, date })
-    return NextResponse.json(view)
+    // ENG-1072 — the Refresh button shows an owner their two a day; staff are not limited.
+    const viewerIsStaff = actor.via === 'staff' || (await isStaffActor(actor.client, actor.actorUserId).catch(() => false))
+    return NextResponse.json({ ...view, viewerIsStaff })
   } catch (err) {
     console.error('[today] view load failed', { workspaceId, err })
     return NextResponse.json({ error: 'Could not load today’s card.' }, { status: 500 })

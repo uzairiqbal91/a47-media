@@ -109,6 +109,8 @@ export interface TodayView {
   instagramConnected: boolean
   feedHealth: FeedHealth | null
   history: TodayHistoryEntry[]
+  /** ENG-1072 — the viewer is A47 staff, whose refreshes are not limited. Set by the route. */
+  viewerIsStaff?: boolean
 }
 
 /** Days in the history strip. Seven is the brief's number and one screen's worth on a phone. */
