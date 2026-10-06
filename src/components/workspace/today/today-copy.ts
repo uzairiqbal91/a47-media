@@ -375,9 +375,7 @@ export function statusLine(input: StatusLineInput): string {
         return `Approve ${when} — nothing posts without your approval.`
       }
       const waiting = input.awaitingRefreshApproval ?? 0
-      const fresh = waiting > 0
-        ? `${waiting} new ${waiting === 1 ? 'story' : 'stories'} from your refresh ${waiting === 1 ? 'waits' : 'wait'} for you to approve ${waiting === 1 ? 'it' : 'them'}`
-        : ''
+      const fresh = refreshWaitingSentence(waiting)
       // Nothing would go out on silence and the only stories left are the refresh's: say what is
       // actually waiting, not "0 pieces go out".
       if (waiting > 0 && preview.willPublish === 0 && preview.willHold === 0) {
@@ -401,14 +399,18 @@ export function statusLine(input: StatusLineInput): string {
       // without them, and when.
       // ENG-1007 — a routine set to "don't post it" approved nothing at the deadline. The day is
       // locked all the same, so it says HELD, and why, at the plan's own deadline.
+      // ENG-1075 — refreshed stories still waiting are said on a locked card too: the day's lock
+      // never approved them, and the header is the first thing read.
+      const waitingNote = refreshWaitingSentence(input.awaitingRefreshApproval ?? 0)
+      const plus = waitingNote ? ` ${waitingNote}.` : ''
       if (plan.confirmation_kind === 'silence' && input.heldForNoApproval > 0) {
         const at = clockAt(plan.deadline_at, plan.timezone)
-        return `Held — nobody approved ${at ? `by ${at}` : 'by the deadline'}, and this routine is set not to post without approval.`
+        return `Held — nobody approved ${at ? `by ${at}` : 'by the deadline'}, and this routine is set not to post without approval.${plus}`
       }
       const how = approvedHow(plan, confirmedByName)
       // "Nobody confirmed", not "nobody answered": a client may have kept or dropped single stories
       // and still not pressed Confirm, and telling them nobody answered would be false.
-      return plan.confirmation_kind === 'silence' ? `${how} — nobody confirmed it by the deadline.` : `${how}.`
+      return plan.confirmation_kind === 'silence' ? `${how} — nobody confirmed it by the deadline.${plus}` : `${how}.${plus}`
     }
     default:
       return 'This day is not in a state the card knows how to describe.'
@@ -421,10 +423,14 @@ export function statusLine(input: StatusLineInput): string {
  * was finished after the setting changed): the header must not say "Held" over a piece going out.
  */
 export function countHeldForNoApproval(
-  items: readonly Pick<DailyPlanItemRow, 'held_reason' | 'auto_approved'>[],
+  items: readonly (Pick<DailyPlanItemRow, 'held_reason' | 'auto_approved'> & Partial<Pick<DailyPlanItemRow, 'material'>>)[],
 ): number {
   if (items.some((item) => item.auto_approved)) return 0
-  return items.filter((item) => item.held_reason === HELD_REASONS.noApproval).length
+  // ENG-1075 — a story a refresh replaced keeps the hold it had in `material.replaced_held_reason`,
+  // so a day the deadline held is not re-read as "approved automatically" once a refresh ran.
+  const replacedHold = (item: { material?: unknown }) =>
+    (item.material as { replaced_held_reason?: unknown } | null | undefined)?.replaced_held_reason
+  return items.filter((item) => item.held_reason === HELD_REASONS.noApproval || replacedHold(item) === HELD_REASONS.noApproval).length
 }
 
 /**
@@ -1184,6 +1190,12 @@ export function refreshNote(
     case 'plan_moved':
       return 'The last refresh did not finish. Nothing on your card changed — try again.'
   }
+}
+
+/** ENG-1075 — "2 new stories from your refresh wait for you to approve them" (no full stop), or ''. */
+function refreshWaitingSentence(waiting: number): string {
+  if (waiting <= 0) return ''
+  return `${waiting} new ${waiting === 1 ? 'story' : 'stories'} from your refresh ${waiting === 1 ? 'waits' : 'wait'} for you to approve ${waiting === 1 ? 'it' : 'them'}`
 }
 
 /** Whether the Refresh button is offered, and the line beside it ("1 refresh left today"). */

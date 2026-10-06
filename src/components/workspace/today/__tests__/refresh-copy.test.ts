@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from 'vitest'
 
-import { pickApprovalLine, refreshButtonState, refreshNote, statusLine } from '../today-copy'
+import { countHeldForNoApproval, pickApprovalLine, refreshButtonState, refreshNote, statusLine } from '../today-copy'
 import { item, plan } from './today-fixtures'
 
 const NOW = new Date('2026-09-07T12:00:00.000Z')
@@ -87,5 +87,25 @@ describe('ENG-1075 — the status line after a refresh', () => {
   it('a card with no refresh reads exactly as before', () => {
     expect(statusLine({ ...base, preview: { willPublish: 3, willHold: 0 } })).toBe('Do nothing by 11:00 and 3 pieces go out as proposed.')
     expect(statusLine({ ...base, preview: { willPublish: 0, willHold: 0 } })).toBe('Do nothing by 11:00 and 0 pieces go out as proposed.')
+  })
+})
+
+describe('ENG-1075 — production check (6 Oct): a refresh on a held "don\'t post it" card', () => {
+  const routine = { status: 'active' as const, deadline_time: '11:00:00', timezone: 'Asia/Kuala_Lumpur', pause_reason: null, deadline_silence_action: 'hold' }
+  const locked = plan({ status: 'executing', confirmation_kind: 'silence', confirmed_at: '2026-10-06T04:56:00.000Z', deadline_at: '2026-10-06T03:00:00.000Z', timezone: 'Asia/Kuala_Lumpur' })
+
+  it('still says Held once the refresh replaced the held picks — never "approved automatically"', () => {
+    const items = [
+      item({ id: 'a', execution_status: 'cancelled', decision: 'drop', auto_approved: false, material: { replaced_by_refresh_at: '2026-10-06T05:47:00.000Z', replaced_held_reason: 'no_approval' } as never }),
+      item({ id: 'b', execution_status: 'held', held_reason: 'refresh_awaiting_approval', auto_approved: false }),
+    ]
+    const line = statusLine({ plan: locked, routine, preview: null, confirmedByName: null, historical: false, heldForNoApproval: countHeldForNoApproval(items), awaitingRefreshApproval: 1 })
+    expect(line).toBe('Held — nobody approved by 11:00, and this routine is set not to post without approval. 1 new story from your refresh waits for you to approve it.')
+  })
+
+  it('a card approved by a person names the waiting refreshed stories too', () => {
+    const human = plan({ status: 'executing', confirmation_kind: 'human', confirmed_at: '2026-10-06T02:00:00.000Z', timezone: 'Asia/Kuala_Lumpur' })
+    expect(statusLine({ plan: human, routine, preview: null, confirmedByName: 'Amna', historical: false, heldForNoApproval: 0, awaitingRefreshApproval: 2 }))
+      .toBe('Approved by Amna at 10:00. 2 new stories from your refresh wait for you to approve them.')
   })
 })

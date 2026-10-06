@@ -228,8 +228,8 @@ function installSupersede(db: FakeSupabase) {
       if (row.held_reason && !REPLACEABLE_HOLDS.includes(row.held_reason as string)) continue
       row.execution_status = 'cancelled'
       if (row.kind === 'pick') row.decision = 'drop'
+      row.material = { ...((row.material as object) ?? {}), replaced_by_refresh_at: args.p_at, ...(row.held_reason ? { replaced_held_reason: row.held_reason } : {}) }
       row.held_reason = null
-      row.material = { ...((row.material as object) ?? {}), replaced_by_refresh_at: args.p_at }
       replaced.push(row.id as string)
     }
     return { data: replaced, error: null }
