@@ -81,6 +81,8 @@ export const reelWatchReplySchema = z.object({
   language: text(60).transform((s) => s || 'unknown'),
   spoken_words: text(6000),
   on_screen_text: text(3000),
+  /** ENG-1038 — the said and shown words in English, when the clip is in another language. */
+  english_translation: text(6000),
   has_own_headline: z.boolean().catch(false).default(false),
   keep_clear: z.array(z.object({
     top: num.pipe(z.number().min(0).max(1)),
@@ -102,6 +104,7 @@ export const REEL_WATCH_EXAMPLE = {
   language: 'English',
   spoken_words: 'Everyone, these are for you. Thank you so much!',
   on_screen_text: 'BOSS SURPRISES TEAM',
+  english_translation: '',
   has_own_headline: true,
   keep_clear: [{ top: 0.08, bottom: 0.2, kind: 'text' }, { top: 0.3, bottom: 0.62, kind: 'face' }],
 } satisfies z.input<typeof reelWatchReplySchema>
@@ -125,6 +128,7 @@ export const REEL_WATCH_SYSTEM = [
   '- language: the main spoken language (e.g. "English", "Arabic"), or "none";',
   '- spoken_words: what is SAID inside your window, verbatim, in its own language;',
   '- on_screen_text: the words SHOWN on screen inside your window, verbatim;',
+  '- english_translation: if spoken_words or on_screen_text are not in English, their English translation; else "";',
   '- has_own_headline: true if the video already shows its own title or headline text;',
   '- keep_clear: horizontal bands of the frame where faces or burned-in text usually sit during your window,',
   '  as fractions of the frame height (0 = top, 1 = bottom). Our headline will avoid them.',
@@ -340,6 +344,7 @@ export async function watchReel(params: WatchReelParams): Promise<ReelWatchResul
         language: reply.language,
         spoken_words: reply.spoken_words,
         on_screen_text: reply.on_screen_text,
+        english_translation: reply.english_translation,
         has_own_headline: reply.has_own_headline,
         keepClear: reply.keep_clear.filter((band) => band.bottom > band.top),
       },

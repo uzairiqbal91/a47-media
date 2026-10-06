@@ -680,9 +680,11 @@ export async function callOpenRouterWithFinishReason(
     tag?: string | null
     /** ENG-571 — see {@link OpenRouterReasoning}. Omitted entirely when not set. */
     reasoning?: OpenRouterReasoning
+    /** ENG-1038 — the client the call is for, on its `ai_call_usage` row. */
+    workspaceId?: string | null
   } = {}
 ): Promise<OpenRouterCompletion> {
-  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, maxRetries, provider, tag, reasoning } = options
+  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, maxRetries, provider, tag, reasoning, workspaceId } = options
   const payload: OpenRouterRequest & { response_format?: OpenRouterResponseFormat; provider?: OpenRouterProviderRouting } = {
     model: model || MODEL,
     messages: [
@@ -696,7 +698,7 @@ export async function callOpenRouterWithFinishReason(
     ...(provider && { provider }),
     ...(reasoning && { reasoning }),
   }
-  return callOpenRouterBaseDetailed(payload, timeout, 'API', maxRetries, tag)
+  return callOpenRouterBaseDetailed(payload, timeout, 'API', maxRetries, tag, workspaceId)
 }
 
 /**
