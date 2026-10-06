@@ -5,6 +5,8 @@ import { runPublisherImagePost } from '@/app/api/v1/ai-images/route'
 import { runPublisherVideoPost } from '@/app/api/v1/ai-videos/route'
 import { deterministicAutoImagePlan } from '@/lib/ai/ai-image-auto-plan'
 import {
+  GPT_IMAGE_2_QUALITIES,
+  GPT_IMAGE_2_SIZES,
   IMAGE_CREDITS_PER_IMAGE,
   VALID_GPT_QUALITIES,
   VALID_GPT_SIZES,
@@ -77,44 +79,85 @@ function imageAvailability() {
   }
 }
 
-function chosen(value: string | undefined): string | null {
+function aliasKey(value: string): string {
+  return value.trim().toLowerCase().replace(/\s+/g, ' ')
+}
+
+function listed<T extends string>(value: string, allowed: readonly T[]): value is T {
+  return (allowed as readonly string[]).includes(value)
+}
+
+/** Ratio codes, plus Square / Portrait / Landscape and the parenthetical labels. */
+const SHAPE_ALIASES = new Map<string, (typeof VALID_GPT_SIZES)[number]>()
+for (const ratio of VALID_GPT_SIZES) {
+  const label = GPT_IMAGE_2_SIZES[ratio]
+  SHAPE_ALIASES.set(ratio, ratio)
+  SHAPE_ALIASES.set(aliasKey(label), ratio)
+  const word = label.split(' ')[0]
+  if (word) SHAPE_ALIASES.set(aliasKey(word), ratio)
+}
+
+/** Low, Medium, and High. The longer Studio blurbs are not tool labels. */
+const QUALITY_ALIASES = new Map<string, (typeof VALID_GPT_QUALITIES)[number]>()
+for (const quality of VALID_GPT_QUALITIES) {
+  QUALITY_ALIASES.set(quality, quality)
+  const word = GPT_IMAGE_2_QUALITIES[quality].split(/[\s—]/)[0]
+  if (word) QUALITY_ALIASES.set(aliasKey(word), quality)
+}
+
+function resolveAdvertised<T extends string>(
+  value: string | undefined,
+  aliases: ReadonlyMap<string, T>,
+  error: string,
+): { error: string } | { value: T | null } {
   const text = value?.trim()
-  if (!text || text === 'auto') return null
-  return text
+  if (!text || aliasKey(text) === 'auto') return { value: null }
+  const mapped = aliases.get(aliasKey(text))
+  if (!mapped) return { error }
+  return { value: mapped }
+}
+
+function resolveModel(value: string | undefined): { error: string } | { model: ImageModelId | null } {
+  const text = value?.trim()
+  if (!text || aliasKey(text) === 'auto') return { model: null }
+  if (!(VALID_MODELS as readonly string[]).includes(text)) {
+    return { error: 'That model is not a choice. Use Auto or one of the listed models.' }
+  }
+  return { model: text as ImageModelId }
 }
 
 function imageRequest(input: ImageStart): { error: string } | { body: Record<string, unknown> } {
   const count = Math.min(4, Math.max(1, Math.floor(input.count ?? 1)))
-  const shape = chosen(input.shape)
-  const quality = chosen(input.quality)
-  const askedModel = chosen(input.model)
-  if (shape && !(VALID_GPT_SIZES as readonly string[]).includes(shape)) {
-    return { error: 'Shape must be Square (1:1), Portrait (9:16), Landscape (16:9), or Auto.' }
-  }
-  if (quality && !(VALID_GPT_QUALITIES as readonly string[]).includes(quality)) {
-    return { error: 'Quality must be Low, Medium, High, or Auto.' }
-  }
-  if (askedModel && !(VALID_MODELS as readonly string[]).includes(askedModel)) {
-    return { error: 'That model is not a choice. Use Auto or one of the listed models.' }
-  }
+  const shape = resolveAdvertised(
+    input.shape,
+    SHAPE_ALIASES,
+    'Shape must be Square (1:1), Portrait (9:16), Landscape (16:9), or Auto.',
+  )
+  if ('error' in shape) return shape
+  const quality = resolveAdvertised(
+    input.quality,
+    QUALITY_ALIASES,
+    'Quality must be Low, Medium, High, or Auto.',
+  )
+  if ('error' in quality) return quality
+  const askedModel = resolveModel(input.model)
+  if ('error' in askedModel) return askedModel
 
-  let model: ImageModelId = IMAGE_MODEL
-  let gptSize = shape ?? '1:1'
-  let gptQuality = quality ?? 'low'
-  if (!askedModel && input.model === 'auto') {
+  let model: ImageModelId = askedModel.model ?? IMAGE_MODEL
+  let gptSize = shape.value ?? '1:1'
+  let gptQuality = quality.value ?? 'low'
+  if (!askedModel.model || shape.value === null || quality.value === null) {
     try {
       const plan = deterministicAutoImagePlan(
         { prompt: input.prompt, referenceImages: [], imageCount: count },
         imageAvailability(),
       )
-      model = plan.model
-      if (!shape && (VALID_GPT_SIZES as readonly string[]).includes(plan.aspectRatio)) gptSize = plan.aspectRatio
-      if (!quality && (VALID_GPT_QUALITIES as readonly string[]).includes(plan.quality)) gptQuality = plan.quality
+      if (!askedModel.model) model = plan.model
+      if (shape.value === null && listed(plan.aspectRatio, VALID_GPT_SIZES)) gptSize = plan.aspectRatio
+      if (quality.value === null && listed(plan.quality, VALID_GPT_QUALITIES)) gptQuality = plan.quality
     } catch {
-      model = IMAGE_MODEL
+      if (!askedModel.model) model = IMAGE_MODEL
     }
-  } else if (askedModel) {
-    model = askedModel as ImageModelId
   }
 
   const usesAspect = isGptImageModelId(model) || model === 'nano-banana-pro' || model === 'nano-banana-flash'
@@ -124,8 +167,8 @@ function imageRequest(input: ImageStart): { error: string } | { body: Record<str
     count: Math.min(count, maxBatchFor(model)),
   }
   if (usesAspect) {
-    body.gpt_size = shape ?? gptSize
-    if (isGptImageModelId(model)) body.quality = quality ?? gptQuality
+    body.gpt_size = gptSize
+    if (isGptImageModelId(model)) body.quality = gptQuality
   } else {
     body.size = '2K'
   }
