@@ -501,11 +501,20 @@ describe('executeAgentEffectCommand', () => {
       content_language: null, content_languages: null,
     }
     const externalClient = {
-      from: () => ({
-        select: () => ({
-          eq: () => ({ is: () => ({ single: async () => ({ data: workspaceRow, error: null }) }) }),
-        }),
-      }),
+      from: (table: string) => {
+        if (table === 'external_workspace_allowlist_block') {
+          return {
+            select: () => ({
+              eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }),
+            }),
+          }
+        }
+        return {
+          select: () => ({
+            eq: () => ({ is: () => ({ single: async () => ({ data: workspaceRow, error: null }) }) }),
+          }),
+        }
+      },
       rpc: vi.fn(async (fn: string) => {
         if (fn === 'is_staff') return { data: false, error: null }
         if (fn === 'is_workspace_allowlisted') return { data: false, error: null }

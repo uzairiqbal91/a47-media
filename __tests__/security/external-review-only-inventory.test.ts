@@ -90,6 +90,10 @@ const MACHINE: Record<string, string> = {
   'api/webhook/stripe/route.ts': 'provider webhook',
   'api/social/webhook/route.ts': 'provider webhook',
   'api/internal/agent-effects/route.ts': 'internal signed request',
+  // ENG-947 — OAuth protocol calls from Claude/ChatGPT. No newsroom session to gate.
+  // Consent (human click) and API-key revoke are gated; these two are not a user.
+  'oauth/mcp/register/route.ts': 'public dynamic client registration; redirect URIs are allowlisted in code',
+  'oauth/mcp/token/route.ts': 'token exchange for a client; the publisher was bound when they consented',
 }
 
 /** `'use server'` files that are not workspace actions. */

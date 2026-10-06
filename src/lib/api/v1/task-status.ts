@@ -33,8 +33,8 @@ function denied(): DeskReadResult<AgentTaskStatusRead> {
 }
 
 /**
- * Read one durable agent task. Authorization is the workspace predicate
- * (`created_by` or staff). A miss and a denial share `not_found`.
+ * Read one durable agent task. Authorization is `resolveWorkspaceActor`
+ * (owner, staff, or an allowlisted email). A miss and a denial share `not_found`.
  */
 export async function readAgentTaskStatus(
   supabase: ServiceClient,
