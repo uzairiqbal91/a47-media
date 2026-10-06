@@ -1,15 +1,18 @@
 /**
  * ENG-538 — "Set up my newsroom", the wizard.
  *
- * The claim this file exists to hold honest is the TAP COUNT. "Six taps, no typing" is the reason
- * this replaces a blank automation-instruction textarea at all, and it is only true if every step
- * opens already answered — which is a property of the rendered screens, not of the draft builder
- * that `routine-draft.test.ts` covers. So the default path is walked here, click by click, and the
- * request body it produces is asserted against the defaults.
+ * The claim this file exists to hold honest is the TAP COUNT. Every step opens already answered,
+ * which is a property of the rendered screens, not of the draft builder that `routine-draft.test.ts`
+ * covers. So the default path is walked here, click by click, and the request body it produces is
+ * asserted against the defaults.
+ *
+ * ENG-1025 hid "What to read". The wizard is five steps — Your beat, Accounts we watch, Off limits,
+ * Formats, When — then Review and Save (six taps, no typing). The publication feeds still go out
+ * on the save as the safety net; the client is not asked to tick them. `goTo` walks that list.
  *
  * The rest is what a client can see and reach: the read-only context blocks that stop a step being a
- * question, the unavailable feeds shown WITH their reason rather than as a tickable option, the
- * review's "Change" jumping back to the right step, and the whole thing rendering on a phone.
+ * question, the review's "Change" jumping back to the right step, and the whole thing rendering on
+ * a phone.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, fireEvent, within } from '@testing-library/react'
@@ -154,7 +157,7 @@ function mockFetch(ctx: Record<string, unknown>) {
       return runNowResponse ?? { ok: true, json: async () => ({ outcome: 'proposed' }) }
     }
     if (init?.method === 'POST') {
-      return feedAddResponse ?? { ok: true, json: async () => ({ feed: { id: 'new-feed' } }) }
+      return { ok: true, json: async () => ({ feed: { id: 'new-feed' } }) }
     }
     return { ok: true, json: async () => ctx }
   })
@@ -168,9 +171,6 @@ function normaliseTestHandle(raw: string): string {
 
 /** ENG-603 — override for `POST /today/run-now`. Null means "it worked". Cleared between tests. */
 let runNowResponse: { ok: boolean; status?: number; json: () => Promise<unknown> } | null = null
-
-/** ENG-638 — override for `POST /feeds` (add a publication). Null means "it was added". */
-let feedAddResponse: { ok: boolean; status?: number; json: () => Promise<unknown> } | null = null
 
 /** Per-handle overrides for the check endpoint. Cleared between tests. */
 const checkResponses = new Map<string, { ok?: boolean; body: Record<string, unknown> }>()
@@ -216,11 +216,51 @@ async function ready() {
   await screen.findByRole('heading', { name: 'Your beat' })
 }
 
+/**
+ * ENG-1025 — screens the wizard actually shows, in order.
+ * "What to read" is not one of them.
+ */
+const VISIBLE_STEPS = ['Your beat', 'Accounts we watch', 'Off limits', 'Formats', 'When'] as const
+type VisibleStep = (typeof VISIBLE_STEPS)[number]
+
+/** From step 1, click Next until `heading` is the step on screen. */
+async function goTo(heading: VisibleStep) {
+  const hops = VISIBLE_STEPS.indexOf(heading)
+  for (let i = 0; i < hops; i += 1) {
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+  }
+  await screen.findByRole('heading', { name: heading })
+}
+
+async function goToReview() {
+  await goTo('When')
+  fireEvent.click(screen.getByRole('button', { name: /^Review$/ }))
+  await screen.findByRole('heading', { name: 'Here is what I will do' })
+}
+
+/** The publication form lived on the hidden feeds step. It must not reappear on a later screen. */
+function expectNoPublicationForm() {
+  expect(screen.queryByRole('heading', { name: 'What to read' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /Add publication/ })).not.toBeInTheDocument()
+  expect(screen.queryByLabelText('Publication name')).not.toBeInTheDocument()
+  expect(screen.queryByLabelText('Feed link')).not.toBeInTheDocument()
+}
+
+/** Walk every visible step once, starting from step 1, and run `check` on each screen. */
+async function eachVisibleStep(check: () => void) {
+  for (let i = 0; i < VISIBLE_STEPS.length; i += 1) {
+    await screen.findByRole('heading', { name: VISIBLE_STEPS[i] })
+    check()
+    if (i < VISIBLE_STEPS.length - 1) {
+      fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
+    }
+  }
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   checkResponses.clear()
   runNowResponse = null
-  feedAddResponse = null
   // ENG-639 — the draft lives in the browser between visits; a test must not inherit another's.
   window.localStorage.clear()
   setViewport(false)
@@ -238,20 +278,22 @@ afterEach(() => {
  * cap on it was `.max(20)` on the route — so a 21st row returned 400 for the WHOLE save, with
  * nothing on screen naming the cause. A client lost every other answer on the form to a limit they
  * were never shown.
+ *
+ * ENG-1025 — it is now step 2 of 5, straight after the beat. "What to read" is no longer between them.
  */
 describe('Accounts we watch (ENG-596)', () => {
   async function toWatchlist() {
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
-    await screen.findByRole('heading', { name: 'Accounts we watch' })
+    await goTo('Accounts we watch')
   }
 
-  it('sits between what we read and the ban list', async () => {
+  it('is step 2 of 5, after the beat and before the ban list', async () => {
     await toWatchlist()
-    expect(screen.getByText(/Step 3 of 6 · Accounts we watch/)).toBeInTheDocument()
+    expect(screen.getByText(/Step 2 of 5 · Accounts we watch/)).toBeInTheDocument()
+    expect(screen.getByText(/Next: Off limits/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Check and add/ })).toBeInTheDocument()
+    expectNoPublicationForm()
   })
 
   it('stops at the cap, and says so before the save does', async () => {
@@ -312,13 +354,15 @@ describe('Accounts we watch (ENG-596)', () => {
     expect(screen.queryByText(/each morning I read/i)).not.toBeInTheDocument()
   })
 
-  it('a new row claims no footage licence', async () => {
-    // A licence should be an act, not what happens when somebody adds an account. The note field
-    // only appears once the client explicitly ticks "we may use their clips".
+  it('a new row reads posts and may repost videos, and asks for no footage licence (ENG-1034)', async () => {
+    // The old "we may use their clips" tick meant "we hold written permission". That no longer
+    // decides anything, so the tick and its permission note are gone. A new row reads their posts,
+    // and reposting their videos is on until the team turns it off.
     await toWatchlist()
     await checkAndAdd('@variety')
     expect(screen.getByLabelText('Read posts for ideas 1')).toBeChecked()
-    expect(screen.getByLabelText('We may use their clips 1')).not.toBeChecked()
+    expect(screen.getByLabelText('Repost videos from this account 1')).toBeChecked()
+    expect(screen.queryByLabelText(/We may use their clips/)).not.toBeInTheDocument()
     expect(screen.queryByLabelText('How do we have permission 1')).not.toBeInTheDocument()
   })
 })
@@ -327,9 +371,7 @@ describe('a handle is checked before it joins the list (ENG-597)', () => {
   async function toWatchlist() {
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
-    await screen.findByRole('heading', { name: 'Accounts we watch' })
+    await goTo('Accounts we watch')
   }
 
   it('adds a handle that checks out, and marks it checked', async () => {
@@ -425,13 +467,15 @@ describe('a handle is checked before it joins the list (ENG-597)', () => {
   })
 })
 
-describe('the default path is SEVEN taps and no typing', () => {
-  // ENG-596 — one more tap than before, because the watch list is its own step now. The count is
-  // asserted rather than inferred: "everything is already answered" is the whole promise of this
-  // wizard, and a step that quietly demands typing breaks it without breaking a heading assertion.
-  it('Next ×5, Review, Save — and the body is the defaults', async () => {
+describe('the default path is six taps and no typing', () => {
+  // ENG-1025 — one fewer tap than ENG-596's seven, because "What to read" is no longer a step.
+  // The count is asserted rather than inferred: "everything is already answered" is the whole
+  // promise of this wizard, and a step that quietly demands typing breaks it without breaking a
+  // heading assertion.
+  it('Next ×4, Review, Save — and the body is the defaults', async () => {
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
+    expect(screen.getByText(/Five short questions/)).toBeInTheDocument()
 
     let taps = 0
     const tap = (name: RegExp | string) => {
@@ -439,8 +483,6 @@ describe('the default path is SEVEN taps and no typing', () => {
       taps += 1
     }
 
-    tap(/^Next$/)
-    await screen.findByRole('heading', { name: 'What to read' })
     tap(/^Next$/)
     await screen.findByRole('heading', { name: 'Accounts we watch' })
     tap(/^Next$/)
@@ -451,9 +493,12 @@ describe('the default path is SEVEN taps and no typing', () => {
     await screen.findByRole('heading', { name: 'When' })
     tap(/^Review$/)
     await screen.findByRole('heading', { name: 'Here is what I will do' })
+    // The feeds step never appeared, and the recommended feed is still in the save below.
+    expect(screen.queryByRole('heading', { name: 'What to read' })).not.toBeInTheDocument()
+    expect(screen.getByText(/Khaleej Times — UAE are my safety net/)).toBeInTheDocument()
     tap(/^Save and start$/)
 
-    expect(taps).toBe(7)
+    expect(taps).toBe(6)
 
     await waitFor(() => {
       expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true)
@@ -482,9 +527,8 @@ describe('the default path is SEVEN taps and no typing', () => {
   it('lands on a confirmation that names what happened, not a bare tick', async () => {
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    for (const name of [/^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Review$/, /^Save and start$/]) {
-      fireEvent.click(screen.getByRole('button', { name }))
-    }
+    await goToReview()
+    fireEvent.click(screen.getByRole('button', { name: /^Save and start$/ }))
     await screen.findByRole('heading', { name: 'Your newsroom is set up' })
     expect(screen.getByText(/Added Khaleej Times/)).toBeInTheDocument()
     expect(screen.getByText(/brand book now carries 4 off-limits lines/)).toBeInTheDocument()
@@ -507,101 +551,71 @@ describe('every step shows what the platform already knows', () => {
     expect(screen.getByText('UAE business')).toBeInTheDocument()
   })
 
-  it('names the brand book’s trusted publications as a HINT, never as a tickable source', async () => {
+  it('does not show the brand book’s publications as a tickable source (ENG-638)', async () => {
+    // The hint used to live on "What to read". That step is gone, so the names must not come back
+    // as a checkbox on any screen that is still shown. The recommended feed is the safety net.
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    await screen.findByRole('heading', { name: 'What to read' })
-
-    // ENG-638 — a sentence a client can act on, not the field verbatim plus "they are not feeds".
-    expect(
-      screen.getByText(/Your brand book names The National and Khaleej Times as trusted/),
-    ).toBeInTheDocument()
-    expect(screen.queryByText(/They are not feeds/)).not.toBeInTheDocument()
-    // And it is not one of the checkboxes.
-    const boxes = screen.getAllByRole('checkbox').map((el) => el.textContent ?? '')
-    expect(boxes.some((text) => text.includes('The National and Khaleej Times'))).toBe(false)
+    await eachVisibleStep(() => {
+      expectNoPublicationForm()
+      expect(screen.queryByText(/Your brand book names The National and Khaleej Times as trusted/)).not.toBeInTheDocument()
+      expect(screen.queryByText(/They are not feeds/)).not.toBeInTheDocument()
+      const boxes = screen.queryAllByRole('checkbox').map((el) => el.textContent ?? '')
+      expect(boxes.some((text) => text.includes('The National'))).toBe(false)
+    })
+    fireEvent.click(screen.getByRole('button', { name: /^Review$/ }))
+    expect(await screen.findByText(/Khaleej Times — UAE are my safety net/)).toBeInTheDocument()
   })
 
   it('hides the brand-book line when the book names no publication (regulators, registries)', async () => {
     // Fintech Futures' book lists FCA, PRA, EBA, OCC, MAS — the server sends an empty list.
+    // There is no feeds step left to hide the line on; it must not appear on the five that remain.
     mockFetch(context({ tier1Publications: [] }))
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    await screen.findByRole('heading', { name: 'What to read' })
-
-    expect(screen.queryByText(/Your brand book names/)).not.toBeInTheDocument()
-    expect(screen.queryByText(/brand notes mention/)).not.toBeInTheDocument()
+    await eachVisibleStep(() => {
+      expect(screen.queryByText(/Your brand book names/)).not.toBeInTheDocument()
+      expect(screen.queryByText(/brand notes mention/)).not.toBeInTheDocument()
+    })
   })
 
-  it('the kind picker says what each choice DOES, without "UAE" (ENG-638)', async () => {
+  it('does not offer the publication kind picker on any step (ENG-638)', async () => {
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    await screen.findByRole('heading', { name: 'What to read' })
-
-    expect(screen.getByRole('radio', { name: /Main news source/ })).toBeInTheDocument()
-    expect(screen.getByRole('radio', { name: /Lifestyle & listings/ })).toBeInTheDocument()
-    expect(screen.getByRole('radio', { name: /World news/ })).toBeInTheDocument()
-    // The PICKER, not the page: Al Jazeera's own card calls itself a "second international wire".
-    expect(screen.queryByRole('radio', { name: /UAE paper of record/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('radio', { name: /international wire/i })).not.toBeInTheDocument()
+    await eachVisibleStep(() => {
+      expect(screen.queryByRole('radio', { name: /Main news source/ })).not.toBeInTheDocument()
+      expect(screen.queryByRole('radio', { name: /Lifestyle & listings/ })).not.toBeInTheDocument()
+      expect(screen.queryByRole('radio', { name: /World news/ })).not.toBeInTheDocument()
+      expect(screen.queryByRole('radio', { name: /UAE paper of record/ })).not.toBeInTheDocument()
+      expect(screen.queryByRole('radio', { name: /international wire/i })).not.toBeInTheDocument()
+    })
   })
 
-  it('says "Added: Bloomberg (Markets), from bloomberg.com" when the catalogue knew the site (ENG-640)', async () => {
+  it('has nowhere to paste a publication during setup (ENG-640)', async () => {
+    // "Added: Bloomberg (Markets), from bloomberg.com" was the success line on the feeds step.
+    // Setup no longer asks for a link, so that sentence — and a POST to /feeds — cannot happen here.
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    await screen.findByRole('heading', { name: 'What to read' })
-
-    feedAddResponse = {
-      ok: true,
-      json: async () => ({
-        feed: { id: 'new-feed', feed_url: 'https://www.bloomberg.com/feeds/markets/news.rss' },
-        discoveredFrom: 'https://www.bloomberg.com/',
-        discoveredTitle: 'Bloomberg (Markets)',
-      }),
-    }
-    fireEvent.change(screen.getByLabelText('Publication name'), { target: { value: 'Bloomberg' } })
-    fireEvent.change(screen.getByLabelText('Feed link'), { target: { value: 'https://www.bloomberg.com/' } })
-    fireEvent.click(screen.getByRole('button', { name: /Add publication/ }))
-
-    expect(await screen.findByText('Added: Bloomberg (Markets), from bloomberg.com.')).toBeInTheDocument()
-    expect(screen.queryByText('Couldn’t read')).not.toBeInTheDocument()
-    // A UAE brand's main paper goes into the UAE pool — the tag this fixture's region decides.
-    const post = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith('/feeds') && init?.method === 'POST')!
-    expect(JSON.parse(post[1].body as string)).toMatchObject({ jurisdiction: 'UAE' })
+    await goToReview()
+    expect(screen.queryByText(/Added: Bloomberg/)).not.toBeInTheDocument()
+    expect(
+      fetchMock.mock.calls.some(([url, init]) => String(url).endsWith('/feeds') && (init as RequestInit | undefined)?.method === 'POST'),
+    ).toBe(false)
   })
 
-  it('⚠ "Couldn’t read" lists only the sites THIS client pasted, with the reason (ENG-638)', async () => {
+  it('⚠ does not list outlets nobody asked for (ENG-638)', async () => {
     /**
-     * Until 2026-09-14 this box was a hard-coded list of seven UAE outlets — Zawya, Arabian
-     * Business, WAM… — with HTTP status codes, shown as "Asked for, but not available" to every
-     * workspace. Nobody had asked. It opens empty now and fills only with what the person in front
-     * of the screen tried.
+     * Until 2026-09-14 the feeds step showed a hard-coded list of seven UAE outlets — Zawya,
+     * Arabian Business, WAM… — with HTTP status codes, as "Asked for, but not available", to every
+     * workspace. Nobody had asked. The step is gone; that list must not have moved onto another one.
      */
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    await screen.findByRole('heading', { name: 'What to read' })
-
-    expect(screen.queryByText('Asked for, but not available')).not.toBeInTheDocument()
-    expect(screen.queryByText('Couldn’t read')).not.toBeInTheDocument()
-    expect(screen.queryByText(/Zawya|Arabian Business/)).not.toBeInTheDocument()
-
-    const refusal =
-      'wsj.com blocks automated readers. Paste its feed address if you know it, or pick a similar publication below.'
-    feedAddResponse = { ok: false, status: 422, json: async () => ({ error: refusal }) }
-    fireEvent.change(screen.getByLabelText('Publication name'), { target: { value: 'Wall Street Journal' } })
-    fireEvent.change(screen.getByLabelText('Feed link'), { target: { value: 'https://www.wsj.com' } })
-    fireEvent.click(screen.getByRole('button', { name: /Add publication/ }))
-
-    expect(await screen.findByText('Couldn’t read')).toBeInTheDocument()
-    expect(screen.getAllByText(new RegExp(refusal.slice(0, 30))).length).toBeGreaterThan(0)
-    expect(screen.getByText('Wall Street Journal')).toBeInTheDocument()
-    const boxes = screen.getAllByRole('checkbox').map((el) => el.textContent ?? '')
-    expect(boxes.some((text) => text.includes('Wall Street Journal'))).toBe(false)
+    await eachVisibleStep(() => {
+      expect(screen.queryByText('Asked for, but not available')).not.toBeInTheDocument()
+      expect(screen.queryByText('Couldn’t read')).not.toBeInTheDocument()
+      expect(screen.queryByText(/Zawya|Arabian Business/)).not.toBeInTheDocument()
+    })
   })
 
   it('shows the brand book’s existing banned beats before asking about the four classes', async () => {
@@ -609,11 +623,7 @@ describe('every step shows what the platform already knows', () => {
     // honest if the person saving has been shown every line it covers.
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
-    // ENG-596 — a third Next: the watch list is its own step between "What to read" and "Off limits".
-    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
-    await screen.findByRole('heading', { name: 'Off limits' })
+    await goTo('Off limits')
 
     // ENG-644 — the lines are chips now, editable; still shown before the safeguards, and the save
     // still stamps `confirmed by AM` on a field the person saving has seen in full.
@@ -625,8 +635,7 @@ describe('every step shows what the platform already knows', () => {
     mockFetch(context({ instagramConnected: false, instagramUsername: null }))
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    for (let i = 0; i < 5; i += 1) fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    await screen.findByRole('heading', { name: 'When' })
+    await goTo('When')
 
     expect(screen.getByText(/Instagram is not connected, so nothing will post/)).toBeInTheDocument()
     // The link uses the ROUTE's workspace id, which is the only one available on a first run.
@@ -647,10 +656,7 @@ describe('the off-limits step', () => {
   it('⚠ opens with the brand book\'s own rules as editable chips, and removing one is sent to the save (ENG-644)', async () => {
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
-    await screen.findByRole('heading', { name: 'Off limits' })
+    await goTo('Off limits')
 
     expect(screen.getByText('What your brand book says never to cover')).toBeInTheDocument()
     expect(screen.getByText('gambling — house rule')).toBeInTheDocument()
@@ -677,10 +683,7 @@ describe('the off-limits step', () => {
     mockFetch(context({ ownBannedBeats: ['War and armed conflict of any kind', 'gambling — house rule'] }))
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
-    await screen.findByRole('heading', { name: 'Off limits' })
+    await goTo('Off limits')
     openSafeguards()
 
     expect(screen.queryByRole('switch', { name: OFF_LIMITS_PROMPTS.war_conflict.title })).not.toBeInTheDocument()
@@ -694,11 +697,7 @@ describe('the off-limits step', () => {
   it('opens with all four classes ON, each with its plain explanation', async () => {
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
-    // ENG-596 — a third Next: the watch list is its own step between "What to read" and "Off limits".
-    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
-    await screen.findByRole('heading', { name: 'Off limits' })
+    await goTo('Off limits')
     openSafeguards()
 
     for (const key of OFF_LIMITS_KEYS) {
@@ -711,11 +710,7 @@ describe('the off-limits step', () => {
   it('sends the class the client switched off, and only that one', async () => {
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
-    // ENG-596 — a third Next: the watch list is its own step between "What to read" and "Off limits".
-    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
-    await screen.findByRole('heading', { name: 'Off limits' })
+    await goTo('Off limits')
     openSafeguards()
 
     fireEvent.click(screen.getByRole('switch', { name: OFF_LIMITS_PROMPTS.politics_elections.title }))
@@ -740,11 +735,7 @@ describe('the off-limits step', () => {
     mockFetch(context({ hasGuideline: false, ownBannedBeats: [] }))
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
-    // ENG-596 — a third Next: the watch list is its own step between "What to read" and "Off limits".
-    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
-    await screen.findByRole('heading', { name: 'Off limits' })
+    await goTo('Off limits')
 
     expect(screen.getByLabelText('A rule just for this routine')).toBeDisabled()
     expect(screen.getByText(/no brand book yet, so there is nowhere to keep it/)).toBeInTheDocument()
@@ -759,8 +750,7 @@ describe('pieces a day, and the posting times that follow (ENG-645)', () => {
   async function toFormats() {
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    for (let i = 0; i < 4; i += 1) fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    await screen.findByRole('heading', { name: 'Formats' })
+    await goTo('Formats')
   }
 
   it('offers 1 to the ceiling with what each day costs, from the balance', async () => {
@@ -831,15 +821,17 @@ describe('the review page', () => {
   async function toReview() {
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    for (let i = 0; i < 5; i += 1) fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /^Review$/ }))
-    await screen.findByRole('heading', { name: 'Here is what I will do' })
+    await goToReview()
   }
 
   it('describes the routine in sentences a client can read', async () => {
     await toReview()
     expect(screen.getByText(/I will weigh UAE business alongside the beat I already know/)).toBeInTheDocument()
-    expect(screen.getByText(/Each morning I will read Khaleej Times — UAE/)).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        /Each morning I will read the accounts you watch, check X and Reddit for what is trending, and only pick a story a major news outlet, or two other reputable ones, has reported; Khaleej Times — UAE are my safety net/,
+      ),
+    ).toBeInTheDocument()
     expect(
       screen.getByText(/The card lands at 08:30 Dubai time and you have until 11:00/),
     ).toBeInTheDocument()
@@ -876,11 +868,7 @@ describe('the EDIT path', () => {
     await screen.findByRole('heading', { name: 'Your daily routine' })
     expect(screen.getByText(/Saving updates the routine you already have/)).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
-    // ENG-596 — a third Next: the watch list is its own step between "What to read" and "Off limits".
-    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
-    await screen.findByRole('heading', { name: 'Off limits' })
+    await goTo('Off limits')
     openSafeguards()
 
     // The stored object has only `war_conflict: false`; the three it does not mention default to ON.
@@ -910,8 +898,7 @@ describe('the EDIT path', () => {
     mockFetch(context({ routine: { ...savedRoutine, status: 'paused' } }))
     render(<RoutineSetupFlow workspaceId={WS} />)
     await screen.findByRole('heading', { name: 'Your daily routine' })
-    for (let i = 0; i < 5; i += 1) fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /^Review$/ }))
+    await goToReview()
     expect(await screen.findByText(/This routine is paused/)).toBeInTheDocument()
   })
 })
@@ -923,7 +910,8 @@ describe('the phone', () => {
     await ready()
     expect(screen.queryByText(/bigger screen/i)).not.toBeInTheDocument()
     expect(screen.getByRole('progressbar')).toBeInTheDocument()
-    expect(screen.getByText(/Step 1 of 6 · Your beat/)).toBeInTheDocument()
+    expect(screen.getByText(/Step 1 of 5 · Your beat/)).toBeInTheDocument()
+    expect(screen.getByText(/Five short questions/)).toBeInTheDocument()
   })
 })
 
@@ -962,9 +950,7 @@ describe('blank rows are not accounts (ENG-596)', () => {
      */
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
-    await screen.findByRole('heading', { name: 'Accounts we watch' })
+    await goTo('Accounts we watch')
 
     // The one control that adds anything demands a handle first.
     expect(screen.getByRole('button', { name: /Check and add/ })).toBeDisabled()
@@ -987,9 +973,7 @@ describe('the check badge means a check happened (ENG-597)', () => {
     })
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
-    await screen.findByRole('heading', { name: 'Accounts we watch' })
+    await goTo('Accounts we watch')
 
     fireEvent.change(screen.getByLabelText('Handle to check'), {
       target: { value: '@variety' },
@@ -1021,9 +1005,7 @@ describe('the check badge means a check happened (ENG-597)', () => {
     }))
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
-    await screen.findByRole('heading', { name: 'Accounts we watch' })
+    await goTo('Accounts we watch')
 
     expect(screen.getByText(`Checked ${day}`)).toBeInTheDocument()
     expect(screen.getByText(`Private when checked · ${day}`)).toBeInTheDocument()
@@ -1036,9 +1018,7 @@ describe('a watched account names its platform (ENG-598)', () => {
   async function toWatchlist() {
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /^Next$/ }))
-    await screen.findByRole('heading', { name: 'Accounts we watch' })
+    await goTo('Accounts we watch')
   }
 
   it('asks the check endpoint about the platform the client picked', async () => {
@@ -1112,9 +1092,8 @@ describe('the first card is made on Save (ENG-603)', () => {
   const finishSetup = async () => {
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    for (const name of [/^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Review$/, /^Save and start$/]) {
-      fireEvent.click(screen.getByRole('button', { name }))
-    }
+    await goToReview()
+    fireEvent.click(screen.getByRole('button', { name: /^Save and start$/ }))
     await screen.findByRole('heading', { name: 'Your newsroom is set up' })
   }
 
@@ -1193,8 +1172,7 @@ describe('the first card is made on Save (ENG-603)', () => {
     mockFetch(context({ routine: savedRoutine }))
     render(<RoutineSetupFlow workspaceId={WS} />)
     await screen.findByRole('heading', { name: 'Your daily routine' })
-    for (let i = 0; i < 5; i += 1) fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /^Review$/ }))
+    await goToReview()
     fireEvent.click(await screen.findByRole('button', { name: /^Save changes$/ }))
 
     await screen.findByRole('heading', { name: 'Routine updated' })
@@ -1218,9 +1196,7 @@ describe('who the newsroom writes for, on step 1 (ENG-641)', () => {
     // Untouched, so no way back to offer.
     expect(screen.queryByText(/Back to what your brand book says/)).not.toBeInTheDocument()
 
-    for (const name of [/^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Review$/]) {
-      fireEvent.click(screen.getByRole('button', { name }))
-    }
+    await goToReview()
     expect(await screen.findByText('I write for UAE residents, in the UAE.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /^Save and start$/ }))
     await screen.findByRole('heading', { name: 'Your newsroom is set up' })
@@ -1249,9 +1225,7 @@ describe('who the newsroom writes for, on step 1 (ENG-641)', () => {
     fireEvent.change(screen.getByLabelText('Where the readers are'), { target: { value: 'UK' } })
     expect(screen.getByText(/Back to what your brand book says/)).toBeInTheDocument()
 
-    for (const name of [/^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Review$/]) {
-      fireEvent.click(screen.getByRole('button', { name }))
-    }
+    await goToReview()
     expect(await screen.findByText('I write for UK and global fintech professionals, in the UK.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /^Save and start$/ }))
     await screen.findByRole('heading', { name: 'Your newsroom is set up' })
@@ -1287,8 +1261,7 @@ describe('leaving before Save keeps the answers (ENG-639)', () => {
     await ready()
     await addBeat('football and the Premier League')
     // Walk on a step, so "resumes at step 1" is a claim and not the default.
-    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    await screen.findByRole('heading', { name: 'What to read' })
+    await goTo('Accounts we watch')
     first.unmount()
 
     render(<RoutineSetupFlow workspaceId={WS} />)
@@ -1296,7 +1269,7 @@ describe('leaving before Save keeps the answers (ENG-639)', () => {
     expect(screen.getByText('football and the Premier League')).toBeInTheDocument()
     expect(screen.getByText('UAE business')).toBeInTheDocument()
     expect(screen.getByTestId('routine-setup-resumed')).toHaveTextContent(/Picked up where you left off/)
-    expect(screen.getByText(/Step 1 of 6/)).toBeInTheDocument()
+    expect(screen.getByText(/Step 1 of 5/)).toBeInTheDocument()
   })
 
   it('⚠ a draft never creates a routine, a plan or a run — only Save talks to the server', async () => {
@@ -1318,9 +1291,8 @@ describe('leaving before Save keeps the answers (ENG-639)', () => {
     await addBeat('football and the Premier League')
     expect(window.localStorage.getItem(`a47:routine-draft:${WS}`)).not.toBeNull()
 
-    for (const name of [/^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Next$/, /^Review$/, /^Save and start$/]) {
-      fireEvent.click(screen.getByRole('button', { name }))
-    }
+    await goToReview()
+    fireEvent.click(screen.getByRole('button', { name: /^Save and start$/ }))
     await screen.findByRole('heading', { name: 'Your newsroom is set up' })
     expect(window.localStorage.getItem(`a47:routine-draft:${WS}`)).toBeNull()
   })
@@ -1360,8 +1332,9 @@ describe('leaving before Save keeps the answers (ENG-639)', () => {
   })
 })
 
-describe('step 2 recommends what to read, from the beat as typed (ENG-610)', () => {
+describe('the hidden feeds still follow the beat (ENG-610)', () => {
   const GUARDIAN_PL = 'https://www.theguardian.com/football/premierleague/rss'
+  const FINEXTRA = 'https://www.finextra.com/rss/headlines.aspx'
 
   /** Fintech Futures as the server would send it: UK, a fintech beat, no feeds held yet. */
   function fintechFutures() {
@@ -1375,28 +1348,36 @@ describe('step 2 recommends what to read, from the beat as typed (ENG-610)', () 
       tier1Publications: [],
       // The server's list is the recommendation for the saved state; the flow re-judges it live.
       suggestions: [
-        { name: 'Finextra', feedUrl: 'https://www.finextra.com/rss/headlines.aspx', homepageUrl: 'https://www.finextra.com', tier: 'tier1', jurisdiction: 'GLOBAL', note: 'Finextra.', feedId: null, enabled: false, recommended: true, reason: 'Covers fintech and banking — your beat.', why: 'beat' },
+        { name: 'Finextra', feedUrl: FINEXTRA, homepageUrl: 'https://www.finextra.com', tier: 'tier1', jurisdiction: 'GLOBAL', note: 'Finextra.', feedId: null, enabled: false, recommended: true, reason: 'Covers fintech and banking — your beat.', why: 'beat' },
       ],
     })
   }
 
-  it('⚠ a paper a UK brand pastes is tagged GLOBAL, never UAE — the pool boundary follows the region (ENG-642)', async () => {
+  it('⚠ a UK brand is not offered a UAE paper, and setup does not ask them to paste one (ENG-642)', async () => {
+    // Pasting a paper used to tag the pool from the brand's region (GLOBAL, never UAE). The form
+    // is gone with the feeds step. What remains: the hidden recommendation follows the region,
+    // and a UK brand's save does not pick up a Gulf feed.
     mockFetch(fintechFutures())
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
-    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    await screen.findByRole('heading', { name: 'What to read' })
-
-    fireEvent.change(screen.getByLabelText('Publication name'), { target: { value: 'City A.M.' } })
-    fireEvent.change(screen.getByLabelText('Feed link'), { target: { value: 'https://www.cityam.com/feed/' } })
-    fireEvent.click(screen.getByRole('button', { name: /Add publication/ }))
-    await waitFor(() => expect(fetchMock.mock.calls.some(([url, init]) => String(url).endsWith('/feeds') && init?.method === 'POST')).toBe(true))
-
-    const post = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith('/feeds') && init?.method === 'POST')!
-    expect(JSON.parse(post[1].body as string)).toMatchObject({ tier: 'tier1', jurisdiction: 'GLOBAL' })
+    await eachVisibleStep(() => {
+      expectNoPublicationForm()
+      expect(screen.queryByText(/Khaleej Times/)).not.toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /^Review$/ }))
+    await screen.findByRole('heading', { name: 'Here is what I will do' })
+    expect(screen.getByText(/safety net/)).toHaveTextContent('Finextra')
+    expect(screen.queryByText(/Khaleej Times/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Save and start$/ }))
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true))
+    const urls = JSON.parse(
+      fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')![1].body as string,
+    ).suggestion_feed_urls as string[]
+    expect(urls).toContain(FINEXTRA)
+    expect(urls.some((url) => /khaleej|kt\.example/i.test(url))).toBe(false)
   })
 
-  it('⚠ add "football and the Premier League" on step 1 → The Guardian\'s Premier League feed is on step 2, ticked, with its reason — before any save', async () => {
+  it('⚠ add "football and the Premier League" on step 1 → the save asks for The Guardian\'s Premier League feed, named on the review, before the client ever sees a feeds screen', async () => {
     mockFetch(fintechFutures())
     render(<RoutineSetupFlow workspaceId={WS} />)
     await ready()
@@ -1405,22 +1386,18 @@ describe('step 2 recommends what to read, from the beat as typed (ENG-610)', () 
     fireEvent.click(screen.getByRole('button', { name: /^Add$/ }))
     expect(await screen.findByText('football and the Premier League')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-    await screen.findByRole('heading', { name: 'What to read' })
-    const card = screen.getByText('The Guardian (Premier League)').closest('button')!
-    expect(card).toHaveAttribute('aria-checked', 'true')
-    expect(within(card).getByText('Covers football — your beat.')).toBeInTheDocument()
-    expect(screen.getByText('Finextra').closest('button')).toHaveAttribute('aria-checked', 'true')
-    expect(screen.queryByText(/Khaleej Times/)).not.toBeInTheDocument()
-
-    // And the save asks for it by its allowlisted URL, so the server adds the row.
-    for (const heading of ['Accounts we watch', 'Off limits', 'Formats', 'When']) {
-      fireEvent.click(screen.getByRole('button', { name: /^Next$/ }))
-      await screen.findByRole('heading', { name: heading })
-    }
+    // Next is the watch list. The Guardian card used to be ticked on "What to read"; that screen
+    // is hidden, so the name shows up as the safety net on the review instead.
+    await eachVisibleStep(() => {
+      expectNoPublicationForm()
+      expect(screen.queryByText('The Guardian (Premier League)')).not.toBeInTheDocument()
+    })
     fireEvent.click(screen.getByRole('button', { name: /^Review$/ }))
     await screen.findByRole('heading', { name: 'Here is what I will do' })
-    expect(screen.getByText(/Each morning I will read/)).toHaveTextContent('The Guardian (Premier League)')
+    const reading = screen.getByText(/Each morning I will read/)
+    expect(reading).toHaveTextContent('The Guardian (Premier League)')
+    expect(reading).toHaveTextContent('Finextra')
+    expect(reading).toHaveTextContent('safety net')
     fireEvent.click(screen.getByRole('button', { name: /^Save and start$/ }))
     await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true))
     const put = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')!
