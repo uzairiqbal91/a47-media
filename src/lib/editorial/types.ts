@@ -255,11 +255,16 @@ export const ITEM_FORMATS = ['carousel', 'single_card', 'clip_reel', 'video_brie
 export const CAROUSEL_ONLY_SPRINT = true
 
 /**
- * ENG-1033 / ENG-1032 — whether the morning offers reposted video reels at all. Off while the sprint
- * gate is on; ENG-1032 splits `clip_reel` out of the gate and turns this on.
+ * ENG-1033 / ENG-1032 — whether the morning offers reposted video reels at all. The morning model's
+ * own prompt and validator still treat every video format as gated (`CAROUSEL_ONLY_SPRINT`): the
+ * reposted videos are chosen by their own step (`morning-videos.ts`), so the carousel prompt is
+ * unchanged.
  */
 export function clipReelsEnabled(): boolean {
-  return !CAROUSEL_ONLY_SPRINT
+  // ENG-1032 — OPT-IN until the card can approve a finished video (ENG-1039): a video nobody can
+  // approve is money spent with no way forward. `NEXT_PUBLIC_` so the setup screen (a client
+  // component) reads the same switch as the morning run; it is fixed at build time.
+  return process.env.NEXT_PUBLIC_CLIP_REELS_ON === '1'
 }
 
 /** The formats that gate closes off. Named so a reader can find every site that cares. */
@@ -931,6 +936,17 @@ export const planContextSchema = z
         offered: z.number().int().min(0),
       })
       .optional(),
+    /**
+     * ENG-1032 — which of the offered videos the video check chose, and why it passed over the rest.
+     * `checked: false` = the check could not run, so no video was chosen today.
+     */
+    video_pick: z
+      .object({
+        checked: z.boolean(),
+        chosen: z.number().int().min(0),
+        passed: z.array(z.object({ account: z.string(), post_url: z.string(), reason: z.string() })).max(20),
+      })
+      .optional(),
   })
   .loose()
 export type PlanContext = z.infer<typeof planContextSchema>
@@ -1083,6 +1099,23 @@ export const itemMaterialSchema = z
     outlet_flag_only: z.boolean().optional(),
     /** ENG-1070 — sites the owner said cannot be trusted; the story is cancelled at confirm. */
     outlet_refused: z.array(z.string().max(253)).max(4).optional(),
+    /**
+     * ENG-1032 — the trending watch-list video a `clip_reel` reposts. It IS the story (no news source,
+     * no 2-source rule — Andre, 5 Oct); the creator is credited in the caption, never on screen.
+     */
+    video: z
+      .object({
+        post_url: z.string().max(2000),
+        account: z.string().max(200),
+        platform: z.enum(['instagram', 'tiktok']),
+        caption: z.string().max(2000),
+        views: z.number().nullish(),
+        likes: z.number().nullish(),
+        duration_seconds: z.number().nullish(),
+        posted_at: z.string().nullish(),
+        also_posted_by: z.array(z.string().max(200)).max(20).optional(),
+      })
+      .optional(),
   })
   .loose()
 export type ItemMaterial = z.infer<typeof itemMaterialSchema>

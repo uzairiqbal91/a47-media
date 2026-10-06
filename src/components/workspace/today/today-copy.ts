@@ -659,6 +659,22 @@ export function footageSentence(footage: FootageView | null | undefined, deadlin
   }
 }
 
+/**
+ * ENG-1032 — the trending watch-list video a morning reel reposts, or null for any other item. It is
+ * the story itself: it has no news source to cite, and needs none.
+ */
+export function readRepostVideo(material: unknown): { account: string; platform: string; postUrl: string } | null {
+  const video = (material as { video?: { account?: unknown; platform?: unknown; post_url?: unknown } } | null)?.video
+  if (!video || typeof video.account !== 'string' || typeof video.post_url !== 'string') return null
+  return { account: video.account, platform: video.platform === 'tiktok' ? 'TikTok' : 'Instagram', postUrl: video.post_url }
+}
+
+/** ENG-1032 — what the card says about a reposted video before the finished one can be watched. */
+export function repostVideoSentence(video: { account: string; platform: string }): string {
+  const who = video.account.startsWith('@') ? video.account : `@${video.account}`
+  return `A trending video from ${who} on ${video.platform}, credited to them in the caption. It is made this morning, and it posts only after you watch and approve the finished video.`
+}
+
 /** True while a client can still change what a clip reel is made from. */
 export function footageIsAnswerable(footage: FootageView | null | undefined): boolean {
   if (!footage) return true

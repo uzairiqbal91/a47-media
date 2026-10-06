@@ -8,6 +8,9 @@ import type { ReelCostRef } from './reel-watch'
 
 export type ReelStatus = 'queued' | 'making' | 'ready' | 'failed' | 'skipped'
 
+/** The reason a video is skipped when its story was dropped, swapped out or cancelled. */
+export const STORY_GONE_REASON = 'This story was dropped, so its video is not made.'
+
 export interface EditorialReelRow {
   id: string
   plan_item_id: string

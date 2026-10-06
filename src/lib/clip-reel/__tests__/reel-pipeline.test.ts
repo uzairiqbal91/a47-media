@@ -69,6 +69,8 @@ const REEL = {
   source_caption: 'caption', attempts: 1,
 }
 
+const storyStatus: { value: string; decision: string | null } = { value: 'pending', decision: null }
+
 function service() {
   const itemUpdates: unknown[] = []
   const ledgerInserts: unknown[] = []
@@ -80,6 +82,10 @@ function service() {
         maybeSingle: async () => {
           if (table === 'daily_plans') return { data: { routine_id: 'r1', editorial_routines: { owner_user_id: 'owner-1' } }, error: null }
           if (table === 'client_workspaces') return { data: { name: 'Torchlight 10' }, error: null }
+          if (table === 'daily_plan_items') {
+            if (storyStatus.value === 'read-error') return { data: null, error: { message: 'timeout' } }
+            return { data: { execution_status: storyStatus.value, decision: storyStatus.decision }, error: null }
+          }
           return { data: null, error: null }
         },
         update: (patch: unknown) => { itemUpdates.push({ table, patch }); return { eq: async () => ({ error: null }) } },
@@ -223,6 +229,29 @@ describe('prepareReel', () => {
     const out = await prepareReel(service().svc, 'reel-1')
     expect(out).toMatchObject({ status: 'skipped' })
     expect(mocks.acquire).not.toHaveBeenCalled()
+  })
+
+  it('a story that was dropped or paused gets no video, before any download', async () => {
+    storyStatus.value = 'cancelled'
+    const out = await prepareReel(service().svc, 'reel-1')
+    storyStatus.value = 'pending'
+    expect(out).toMatchObject({ status: 'skipped', reason: 'This story was dropped, so its video is not made.' })
+    expect(mocks.acquire).not.toHaveBeenCalled()
+  })
+
+  it.each(['drop', 'swap'])('a story the reviewer chose to %s gets no video', async (decision) => {
+    storyStatus.decision = decision
+    const out = await prepareReel(service().svc, 'reel-1')
+    storyStatus.decision = null
+    expect(out).toMatchObject({ status: 'skipped' })
+    expect(mocks.acquire).not.toHaveBeenCalled()
+  })
+
+  it('a story that cannot be READ fails honestly — it is never called dropped', async () => {
+    storyStatus.value = 'read-error'
+    const out = await prepareReel(service().svc, 'reel-1')
+    storyStatus.value = 'pending'
+    expect(out).toMatchObject({ status: 'failed', reason: 'The video could not be made.' })
   })
 
   it('a reel another worker already claimed is left alone', async () => {

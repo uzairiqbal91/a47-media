@@ -3,7 +3,7 @@ import { z } from 'zod'
 
 import { PREPARE_BUDGET_MS, prepareReel } from '@/lib/clip-reel/prepare-reel'
 import { REEL_COLUMNS, type EditorialReelRow } from '@/lib/clip-reel/reel-store'
-import { REEL_STALE_AFTER_MS, notifyWhenVideosSettle } from '@/lib/editorial/reel-card-notice'
+import { REEL_STALE_AFTER_MS, notifyUnannouncedVideoPlans, notifyWhenVideosSettle } from '@/lib/editorial/reel-card-notice'
 import { createServiceClient } from '@/lib/supabase/service'
 
 /**
@@ -104,8 +104,17 @@ export async function GET(request: Request) {
     }
   }
 
-  for (const planId of touchedPlans) await notifyWhenVideosSettle(service, planId).catch(() => undefined)
-  return NextResponse.json({ failedStale, made })
+  for (const planId of touchedPlans) {
+    await notifyWhenVideosSettle(service, planId).catch((error: unknown) => {
+      console.error('[editorial-reels] card notice failed; retried below and next minute', { planId, error: (error as Error).message })
+    })
+  }
+  // 3 — any day with videos that was never announced (a notice lost to one failed call).
+  const announced = await notifyUnannouncedVideoPlans(service, now).catch((error: unknown) => {
+    console.error('[editorial-reels] the unannounced-day check failed', { error: (error as Error).message })
+    return 0
+  })
+  return NextResponse.json({ failedStale, made, announced })
 }
 
 async function settlePlanOf(service: Awaited<ReturnType<typeof createServiceClient>>, reelId: string): Promise<void> {

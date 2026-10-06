@@ -43,7 +43,7 @@ import {
   safeguardsCoveredByBrandBook,
 } from '@/lib/editorial/off-limits'
 import {
-  CAROUSEL_ONLY_SPRINT,
+  clipReelsEnabled,
   MAX_PIECES_PER_DAY,
   WATCHED_ACCOUNTS_READ_PER_MORNING,
   OFF_LIMITS_KEYS,
@@ -918,17 +918,16 @@ export function StepFormats({ draft, patch, context }: StepProps) {
       <div className="flex items-start justify-between gap-4 rounded-lg border border-border bg-card p-4">
         <label htmlFor="prefer-clip-reel" className="min-w-0 flex-1 cursor-pointer">
           <span className="block text-sm font-medium text-foreground">
-            Prefer a short clip reel when we have footage we can use
+            Make reels from trending videos on my watch list
           </span>
           <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
-            Reels reach roughly a hundred times what a carousel does on this account. Off, everything
-            is made as a carousel.
+            Up to three a day, beside your carousels, credited to the creator in the caption. You watch
+            each finished video before it posts. Off, everything is made as a carousel. Newsrooms in a
+            regulated industry get carousels only.
           </span>
-          {/* ENG-603 — the switch STAYS (Andre: reel preferences remain settable), but while the
-              sprint gate is on it changes nothing, and a control that silently does nothing is the
-              same lie as a sentence that is no longer true. Say so, next to the switch, rather than
-              leaving the line above implying that ON produces reels. */}
-          {CAROUSEL_ONLY_SPRINT && (
+          {/* The switch is saved either way; while reels are not yet switched on for everyone, say so
+              next to it rather than let the line above promise what the morning will not do. */}
+          {!clipReelsEnabled() && (
             <span className="mt-1.5 block text-xs font-medium leading-relaxed text-foreground">
               Right now every piece is made as a carousel whichever way this is set. Your choice is
               saved and will apply when reels come back.
@@ -937,7 +936,7 @@ export function StepFormats({ draft, patch, context }: StepProps) {
         </label>
         <Switch
           id="prefer-clip-reel"
-          aria-label="Prefer a short clip reel when we have footage we can use"
+          aria-label="Make reels from trending videos on my watch list"
           checked={draft.preferClipReel}
           onCheckedChange={(checked) => patch({ preferClipReel: checked })}
         />

@@ -27,14 +27,14 @@ import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { MAX_SOURCE_VIDEO_BYTES } from '@/lib/agent/watch-video'
 import { acquireSocialVideo, classifyWatchUrl } from '@/lib/ingest/social-post-media'
 
-import { DEFAULT_REEL_TEMPLATE, isReelTemplateId, type ReelTemplateId } from './brand-reel-layout'
+import { DEFAULT_REEL_TEMPLATE, type ReelTemplateId } from './brand-reel-layout'
 import { probeMedia } from './compose-seventy-thirty'
 import { createClipReelContentOutput } from './create-reel-output'
 import { loadReelBranding } from './reel-brand'
 import { writeReelCopy } from './reel-copy'
 import { pickCoverFrame } from './reel-cover'
 import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ReelCostRef } from './reel-watch'
-import { claimReel, costRefRows, updateReel, type EditorialReelRow } from './reel-store'
+import { STORY_GONE_REASON, claimReel, costRefRows, updateReel, type EditorialReelRow } from './reel-store'
 import { renderBrandReel } from './render-brand-reel'
 import { deleteStoredReel, storeClipReel, type StoredReel } from './store-reel'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
@@ -72,23 +72,29 @@ interface ItemContext {
   ownerUserId: string
   brandName: string
   template: ReelTemplateId
+  /** The story was dropped, or the day paused or cancelled: the video is not worth paying for. */
+  storyGone: boolean
 }
 
 async function loadItemContext(service: SupabaseClient, reel: EditorialReelRow): Promise<ItemContext> {
-  const [{ data: routine }, { data: workspace }, { data: kit }] = await Promise.all([
+  const [{ data: routine }, { data: workspace }, { data: item, error: itemError }] = await Promise.all([
     service.from('daily_plans').select('routine_id, editorial_routines(owner_user_id)').eq('id', reel.plan_id).maybeSingle(),
     service.from('client_workspaces').select('name').eq('id', reel.client_workspace_id).maybeSingle(),
-    service.from('brand_kits').select('*').eq('client_workspace_id', reel.client_workspace_id).maybeSingle(),
+    service.from('daily_plan_items').select('execution_status, decision').eq('id', reel.plan_item_id).maybeSingle(),
   ])
   const owner = (routine as { editorial_routines?: { owner_user_id?: string } | null } | null)?.editorial_routines?.owner_user_id
   if (!owner) throw new Error('the routine behind this video could not be read')
-  // ENG-1036 — the brand's chosen reel template; template 1 when none is chosen (or the column is
-  // not there yet on this database).
-  const stored = (kit as { reel_template?: unknown } | null)?.reel_template
+  // A failed read is an error (the video fails honestly and can be retried), never "the story was dropped".
+  if (itemError) throw new Error(`the story behind this video could not be read: ${itemError.message}`)
+  const story = item as { execution_status?: string; decision?: string | null } | null
+  // ENG-1036 sets the brand's chosen template (through the brand-kit resolver, never a direct
+  // `brand_kits` read — critical invariant); until then every reel uses template 1.
   return {
     ownerUserId: owner,
     brandName: (workspace as { name?: string } | null)?.name ?? 'this brand',
-    template: isReelTemplateId(stored) ? stored : DEFAULT_REEL_TEMPLATE,
+    template: DEFAULT_REEL_TEMPLATE as ReelTemplateId,
+    // `swap` = a backup is standing in for this story, so its video is not wanted either.
+    storyGone: !story || story.execution_status === 'cancelled' || story.decision === 'drop' || story.decision === 'swap',
   }
 }
 
@@ -126,6 +132,7 @@ export async function prepareReel(
 
     const context = await loadItemContext(service, reel)
     ownerUserId = context.ownerUserId
+    if (context.storyGone) return finish('skipped', STORY_GONE_REASON)
     const sink = { service, workspaceId: reel.client_workspace_id, actorUserId: context.ownerUserId }
 
     // 1 — the clip. A plain vendor failure is retried once (Phase 0: an Instagram read that failed

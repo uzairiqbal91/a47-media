@@ -45,12 +45,12 @@ export async function notifyRoutine(
     href: string
     planId?: string | null
   },
-): Promise<void> {
+): Promise<boolean> {
   const { ownerUserId, type, title, message, href, planId } = params
 
   if (!ownerUserId) {
     console.error('[notifyRoutine] no owner user id; notification dropped', { type, planId })
-    return
+    return false
   }
 
   try {
@@ -67,8 +67,11 @@ export async function notifyRoutine(
         planId,
         error: error.message,
       })
+      return false
     }
+    return true
   } catch (err) {
     console.error('[notifyRoutine] threw writing notification:', err)
+    return false
   }
 }

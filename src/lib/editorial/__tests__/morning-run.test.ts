@@ -7,6 +7,13 @@ import { runMorningPlan } from '../morning-run'
 import { MORNING_MODEL, MORNING_SYSTEM_PROMPT } from '../morning-prompt'
 import { FakeSupabase, fakeClient } from './fake-supabase'
 
+// ENG-1032 — the reels table write is the one store call replaced here (the fake has no upsert).
+const reelMocks = vi.hoisted(() => ({ insert: vi.fn() }))
+vi.mock('@/lib/clip-reel/reel-store', async (orig) => ({
+  ...(await orig<typeof import('@/lib/clip-reel/reel-store')>()),
+  insertReels: reelMocks.insert,
+}))
+
 /**
  * ENG-532 — the morning run, end to end, against a small real database.
  *
@@ -746,5 +753,84 @@ describe('runMorningPlan — a regulated workspace', () => {
     const pick = db.rows('daily_plan_items').find((item) => item.kind === 'pick')
     expect(pick?.format).toBe('carousel')
     expect(String(pick?.risk_note)).toMatch(/video is not available for regulated workspaces/)
+  })
+})
+
+
+describe('runMorningPlan — ENG-1032 the morning videos', () => {
+  const VIDEOS = [
+    { id: 'v1', postUrl: 'https://www.instagram.com/reel/aaa/', account: '@lovindubai', platform: 'instagram' as const, caption: 'A rider helps a stranded driver', postedAt: null, views: 90_000, likes: 7_000, engagement: 7_100, durationSeconds: 40, alsoPostedBy: [] },
+    { id: 'v2', postUrl: 'https://www.instagram.com/reel/bbb/', account: '@gulfmoments', platform: 'instagram' as const, caption: 'A crash on the E11', postedAt: null, views: 200_000, likes: 9_000, engagement: 9_100, durationSeconds: 30, alsoPostedBy: [] },
+  ]
+  const PICK = JSON.stringify({ picks: [{ id: 'v1', headline: 'Rider stops to help a driver', bucket: 'local_flavor', reason: 'People share kindness on the road.' }], passed: [{ id: 'v2', reason: 'a crash is never the video' }] })
+  const completion = (content: string) => ({ content, finishReason: 'stop', model: 'm', usage: null, costUsd: 0.001, requestId: 'gen-1' })
+
+  beforeEach(() => {
+    reelMocks.insert.mockReset()
+    reelMocks.insert.mockImplementation(async (_svc: unknown, reels: Array<{ planItemId: string }>) => reels.map((r, i) => ({ id: `reel-${i}`, plan_item_id: r.planItemId })))
+  })
+
+  it('adds the chosen video beside the carousels, starts making it, and holds the card notice for it', async () => {
+    const dispatchReels = vi.fn(async (ids: readonly string[]) => ({ started: [...ids], failed: [] }))
+    const result = await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: { ...deps({ pack: pack({ videoCandidates: VIDEOS }) }), videoModel: (async () => completion(PICK)) as never, dispatchReels },
+    })
+    expect(result.outcome).toBe('proposed')
+    const picks = db.rows('daily_plan_items').filter((item) => item.kind === 'pick')
+    expect(picks.map((p) => p.format)).toEqual(['carousel', 'clip_reel'])
+    const reel = picks.find((p) => p.format === 'clip_reel')!
+    expect(reel).toMatchObject({ slot_time: '13:45', sources: [] })
+    expect(reelMocks.insert).toHaveBeenCalledTimes(1)
+    expect((reelMocks.insert.mock.calls[0] as unknown[])[1]).toEqual([expect.objectContaining({ planItemId: reel.id, sourcePostUrl: 'https://www.instagram.com/reel/aaa/', account: '@lovindubai' })])
+    expect(dispatchReels).toHaveBeenCalledWith(['reel-0'])
+    // The notice waits for the video (notifyWhenVideosSettle sends it).
+    expect(db.rows('notifications')).toHaveLength(0)
+    // What was passed over, and why, is on the plan.
+    expect(db.rows('daily_plans')[0].context).toMatchObject({ video_pick: { checked: true, chosen: 1, passed: [{ account: '@gulfmoments', reason: 'a crash is never the video' }] } })
+  })
+
+  it('a video check that fails: no video, the carousels go out, and the card is announced now', async () => {
+    await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: { ...deps({ pack: pack({ videoCandidates: VIDEOS }) }), videoModel: (async () => { throw new Error('timeout') }) as never, dispatchReels: vi.fn() },
+    })
+    expect(db.rows('daily_plan_items').filter((item) => item.kind === 'pick').map((p) => p.format)).toEqual(['carousel'])
+    expect(reelMocks.insert).not.toHaveBeenCalled()
+    expect(db.rows('notifications')).toHaveLength(1)
+    expect(db.rows('daily_plans')[0].context).toMatchObject({ video_pick: { checked: false, chosen: 0 } })
+  })
+
+  it('reels that cannot be recorded: the card is announced now, and the video item is held at its slot', async () => {
+    reelMocks.insert.mockRejectedValueOnce(new Error('db down'))
+    await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: { ...deps({ pack: pack({ videoCandidates: VIDEOS }) }), videoModel: (async () => completion(PICK)) as never, dispatchReels: vi.fn() },
+    })
+    expect(db.rows('notifications')).toHaveLength(1)
+    expect(db.rows('notifications')[0].title).toContain('2 to approve')
+  })
+
+  it('never reposts the same post twice: a video already made for this client is not offered again', async () => {
+    db = new FakeSupabase({
+      client_workspaces: [{ id: WS, created_by: OWNER, archived_at: null }],
+      editorial_reels: [{ id: 'old', client_workspace_id: WS, source_post_url: 'https://www.instagram.com/reel/aaa/', created_at: '2026-09-01T05:00:00.000Z' }],
+    })
+    const videoModel = vi.fn(async () => completion(JSON.stringify({ picks: [], passed: [] })))
+    await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: { ...deps({ pack: pack({ videoCandidates: VIDEOS }) }), videoModel: videoModel as never } })
+    const user = (videoModel.mock.calls[0] as unknown as [string, string])[1]
+    expect(user).not.toContain('[v1]')
+    expect(user).toContain('[v2]')
+  })
+
+  it('no trending video offered: no video call at all, and the morning is exactly as before', async () => {
+    const videoModel = vi.fn()
+    await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: { ...deps(), videoModel: videoModel as never } })
+    expect(videoModel).not.toHaveBeenCalled()
+    expect(db.rows('daily_plans')[0].context).not.toHaveProperty('video_pick')
+    expect(db.rows('notifications')).toHaveLength(1)
   })
 })

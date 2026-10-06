@@ -240,6 +240,8 @@ export async function loadVideoCandidates(params: {
   readHandles: ReadonlySet<string>
   guardrails: VideoScreenGuardrails
   deps: ScreenVideoDeps
+  /** False skips the brand-fit screen; the shortlist is offered as it is (`screened: false`). */
+  screen?: boolean
 }): Promise<{ candidates: MorningVideoCandidate[]; summary: VideoReadSummary }> {
   const { shortlist, videosSeen, repostable, repostableRead } = selectVideoCandidates(params.posts, params.accounts, params.readHandles)
   const base = { videos_seen: videosSeen, shortlisted: shortlist.length, dropped_off_brand: 0, screened: true, offered: 0 }
@@ -247,7 +249,9 @@ export async function loadVideoCandidates(params: {
   if (params.accounts === null) return { candidates: [], summary: { ...base, status: 'watch_list_unread' } }
   if (repostable === 0) return { candidates: [], summary: { ...base, status: 'no_repostable_accounts' } }
   if (repostableRead === 0) return { candidates: [], summary: { ...base, status: 'watch_list_unread' } }
-  const screen = await screenVideoCandidates(shortlist, params.guardrails, params.deps)
+  const screen = params.screen === false
+    ? { kept: [...shortlist], dropped: [], screened: false }
+    : await screenVideoCandidates(shortlist, params.guardrails, params.deps)
   // Renumbered after the screen so the ids the model sees are short and contiguous.
   const candidates = screen.kept.slice(0, VIDEO_CANDIDATES_OFFERED).map((c, i) => ({ ...c, id: `v${i + 1}` }))
   return {

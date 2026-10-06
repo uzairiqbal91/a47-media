@@ -733,6 +733,10 @@ export async function assembleMorningPack(
         readHandles: watched.readHandles,
         guardrails: { brandName: 'this news brand', beat, audience: audience.label, offLimits: expandOffLimits(routine.off_limits) },
         deps: { service: client, workspaceId: routine.client_workspace_id, actorUserId: routine.owner_user_id },
+        // ENG-1032 review — not here: a 12 s call inside pack assembly is time the carousel morning
+        // never budgeted, paid even on days no video can be chosen. The video check after the
+        // carousels (`morning-videos.ts`) applies the same gates and more.
+        screen: false,
       })
     : null
 

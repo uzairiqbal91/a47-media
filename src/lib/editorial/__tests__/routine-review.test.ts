@@ -6,7 +6,7 @@
  * `buildRoutineReview` has a case, because each of them describes a routine that behaves differently
  * and the client's only warning is the sentence.
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 
 import {
   buildRoutineReview,
@@ -210,12 +210,16 @@ describe('how much', () => {
     expect(sentence(HAPPY, 'volume')).toMatch(/up to 3 pieces a day/)
   })
 
-  it('says what happens when the clip-reel preference is off', () => {
-    // ENG-1033 review — reels are not promised while the morning does not make them (ENG-1032 turns them on).
-    expect(sentence(HAPPY, 'volume')).not.toMatch(/reel/)
+  it('says what happens with the clip-reel preference on and off', () => {
+    // ENG-1032 — reels are promised only where they are switched on (opt-in until ENG-1039).
+    vi.stubEnv('NEXT_PUBLIC_CLIP_REELS_ON', '1')
+    // ENG-1032 — reels are made now, so ON promises them, and says the finished video is watched first.
+    expect(sentence({ ...HAPPY, preferClipReel: true }, 'volume')).toMatch(/branded reel — you watch each one before it posts/)
     expect(sentence({ ...HAPPY, preferClipReel: false }, 'volume')).toMatch(
       /make everything as a carousel/,
     )
+    vi.unstubAllEnvs()
+    expect(sentence({ ...HAPPY, preferClipReel: true }, 'volume')).not.toMatch(/reel/)
   })
 })
 

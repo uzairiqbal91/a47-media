@@ -5,15 +5,22 @@ import { UNKNOWN_CALL_ESTIMATE_USD, overVideoBudget, videoSpendForDay } from '..
 
 /* ───────────── budget ───────────── */
 
-function budgetService(reels: Array<{ cost_refs: unknown[] }>, ledger: Array<{ provider: string; external_id: string; cost_usd: number }>) {
+function budgetService(
+  reels: Array<{ cost_refs: unknown[] }>,
+  ledger: Array<{ provider: string; external_id: string; cost_usd: number }>,
+  choices: Array<{ cost_usd: number }> = [],
+) {
   return {
     from(table: string) {
       const filters: Record<string, unknown> = {}
       const chain: Record<string, unknown> = {
         select: () => chain,
         eq: (c: string, v: unknown) => { filters[c] = v; return chain },
+        // The choosing calls: `.in('operation', …).gte('created_at', …)`.
+        gte: () => Promise.resolve({ data: choices, error: null }),
         in: (c: string, v: unknown[]) => {
           filters[c] = v
+          if (c === 'operation') return chain
           const rows = ledger.filter((row) => row.provider === filters.provider && (v as string[]).includes(row.external_id))
           return Promise.resolve({ data: rows, error: null })
         },
@@ -46,6 +53,11 @@ describe('videoSpendForDay — the cap reads the ledger, not the call', () => {
     const spend = await videoSpendForDay(service, 'ws', '2026-10-07')
     expect(spend).toMatchObject({ reportedUsd: 0.006, unknownCalls: 1 })
     expect(spend.totalUsd).toBeCloseTo(0.006 + UNKNOWN_CALL_ESTIMATE_USD, 6)
+  })
+
+  it('the calls that CHOSE the day\'s videos count toward the cap too', async () => {
+    const spend = await videoSpendForDay(budgetService([], [], [{ cost_usd: 0.002 }, { cost_usd: 0.001 }]), 'ws', '2026-10-07')
+    expect(spend.totalUsd).toBeCloseTo(0.003, 6)
   })
 
   it('the cap is $2 per client per day', () => {

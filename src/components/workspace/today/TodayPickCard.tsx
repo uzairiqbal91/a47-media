@@ -19,6 +19,8 @@ import {
   formatMismatchSentence,
   footageIsAnswerable,
   footageSentence,
+  readRepostVideo,
+  repostVideoSentence,
   shortTime,
   SOURCE_LABELS,
   type FootageView,
@@ -192,8 +194,10 @@ export function TodayPickCard({
   // ENG-1072 — a refreshed story's Approve box already says it waits; the held sentence would repeat it.
   const execution = refreshApproval ? null : executionSentence(item, timezone)
   const mismatch = formatMismatchSentence(item)
+  // ENG-1032 — a reposted watch-list video is its own story: no source to cite, no clip to add.
+  const repostVideo = item.format === 'clip_reel' ? readRepostVideo(item.material) : null
   const footageLine =
-    item.format === 'clip_reel' ? footageSentence(footage ?? { status: 'none' }, deadline) : null
+    item.format === 'clip_reel' && !repostVideo ? footageSentence(footage ?? { status: 'none' }, deadline) : null
   const decision: PickDecision = (item.decision as PickDecision | null) ?? 'keep'
 
   /**
@@ -217,7 +221,7 @@ export function TodayPickCard({
    * a fixture with a legitimately flagged, sourceless pick — nothing to do with social — caught it
    * about to tell that client "your watched accounts have it".
    */
-  const unmakeable = readSourceCount(item.sources) === 0
+  const unmakeable = !repostVideo && readSourceCount(item.sources) === 0
   const headStart = readHeadStart(item.material)
   const origin = readStoryOrigin(item.material)
   const pendingOutlets = readPendingOutlets(item.material)
@@ -404,6 +408,15 @@ export function TodayPickCard({
                 ? ' — held unless you keep it.'
                 : ' — you have kept it, so it will go out.'
             : ''}
+        </p>
+      )}
+
+      {repostVideo && (
+        <p className="mt-2.5 rounded-md border border-black/10 bg-background p-2 text-[11.5px] leading-relaxed text-muted-foreground">
+          {repostVideoSentence(repostVideo)}{' '}
+          <a href={repostVideo.postUrl} target="_blank" rel="noopener noreferrer" className="font-semibold text-foreground underline underline-offset-2">
+            See the original post
+          </a>
         </p>
       )}
 

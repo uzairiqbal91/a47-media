@@ -23,10 +23,14 @@ export interface VideoSpend {
   unknownCalls: number
 }
 
+/** ENG-1032 review — the calls that CHOOSE a morning's videos belong to its video spend too. */
+export const VIDEO_CHOICE_OPERATIONS = ['reel_pick', 'reel_candidate_screen'] as const
+
 export async function videoSpendForDay(
   service: SupabaseClient,
   workspaceId: string,
   planDate: string,
+  now: Date = new Date(),
 ): Promise<VideoSpend> {
   const { data, error } = await service
     .from('editorial_reels')
@@ -52,7 +56,16 @@ export async function videoSpendForDay(
     }
   }
 
-  let fromLedgerUsd = 0
+  // The choosing calls carry no reel; they are read from the ledger over the last 24 hours.
+  const { data: choiceRows, error: choiceError } = await service
+    .from('workspace_cost_ledger')
+    .select('cost_usd')
+    .eq('client_workspace_id', workspaceId)
+    .in('operation', [...VIDEO_CHOICE_OPERATIONS])
+    .gte('created_at', new Date(now.getTime() - 24 * 3_600_000).toISOString())
+  if (choiceError) throw new Error(`video spend ledger read failed: ${choiceError.message}`)
+
+  let fromLedgerUsd = ((choiceRows ?? []) as Array<{ cost_usd: number | string }>).reduce((sum, row) => sum + Number(row.cost_usd), 0)
   let reportedUsd = 0
   let unknownCalls = 0
   for (const ref of refs) {
