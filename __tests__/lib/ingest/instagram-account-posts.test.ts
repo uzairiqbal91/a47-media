@@ -80,6 +80,8 @@ describe('parseAccountPost', () => {
       // halves. This fixture is a Sidecar (a still carousel), which reports no view count — so null
       // here is the honest value and not a placeholder.
       views: null,
+      // ENG-1033 — the video's length, for the 8 s–5 min rule. A Sidecar has none.
+      durationSeconds: null,
     })
   })
 
