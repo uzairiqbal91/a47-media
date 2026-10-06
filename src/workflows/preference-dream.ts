@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { finishPreferenceDream } from '@/lib/chat-preferences/dream-state'
 import { scanWorkspacePassiveNap } from '@/lib/chat-preferences/run-nap'
 import { DREAM_CONVERSATION_HARD_CAP, loadWorkspaceConversationsForNap } from '@/lib/chat-preferences/store'
 import { createServiceClient } from '@/lib/supabase/service'
@@ -7,6 +8,7 @@ import { createServiceClient } from '@/lib/supabase/service'
 const preferenceDreamInputSchema = z.strictObject({
   workspaceId: z.string().uuid(),
   actorUserId: z.string().uuid(),
+  inputHash: z.string().regex(/^[a-f0-9]{32}$/),
 })
 
 const conversationSchema = z.strictObject({
@@ -92,6 +94,11 @@ export async function preferenceDreamWorkflow(
     empty += outcome.empty
     if (outcome.error) errors += 1
   }
+  await recordPreferenceDreamFromStep({
+    workspaceId: parsed.workspaceId,
+    inputHash: parsed.inputHash,
+    status: errors === 0 ? 'dreamed' : 'failed',
+  })
   return {
     workspaceId: parsed.workspaceId,
     checked: listed.conversations.length,
@@ -100,4 +107,14 @@ export async function preferenceDreamWorkflow(
     capped: listed.capped,
     errors,
   }
+}
+
+async function recordPreferenceDreamFromStep(input: {
+  workspaceId: string
+  inputHash: string
+  status: 'dreamed' | 'failed'
+}): Promise<void> {
+  'use step'
+  const client = await createServiceClient()
+  await finishPreferenceDream(client, input)
 }

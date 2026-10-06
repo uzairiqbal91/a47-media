@@ -49,7 +49,7 @@ export async function recordExplicitPreference(input: {
   conversationId: string | null
   candidate: string
 }): Promise<RecordExplicitResult> {
-  const distilled = await distillExplicitPreference(input.candidate)
+  const distilled = await distillExplicitPreference(input.candidate, input.workspaceId)
   if (!distilled.keep) {
     return { status: 'dropped', drop_reason: distilled.drop_reason || 'dropped' }
   }
@@ -85,6 +85,7 @@ async function runPassiveNap(input: PreferenceNapInput): Promise<PreferenceNapRe
   const distilled = await distillPassivePreference(
     window,
     existing.map((pref) => pref.signature),
+    input.workspaceId,
   )
   if (input.dryRun) {
     return {
@@ -172,8 +173,8 @@ export async function scanWorkspacePassiveNap(input: {
 
     const distilled =
       input.quality === 'dream'
-        ? await distillDreamPreference(window, signatures)
-        : await distillPassivePreference(window, signatures)
+        ? await distillDreamPreference(window, signatures, input.workspaceId)
+        : await distillPassivePreference(window, signatures, input.workspaceId)
     threads.push({
       conversationId: conversation.id,
       title: conversation.title,
@@ -222,7 +223,7 @@ export async function runPreferenceNap(input: PreferenceNapInput): Promise<Prefe
     case 'explicit': {
       const client = await createServiceClient()
       if (input.dryRun) {
-        const distilled = await distillExplicitPreference(input.userMessage)
+        const distilled = await distillExplicitPreference(input.userMessage, input.workspaceId)
         return {
           status: 'preview',
           keep: distilled.keep,

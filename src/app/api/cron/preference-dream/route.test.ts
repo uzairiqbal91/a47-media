@@ -3,8 +3,11 @@ import vercelConfig from '../../../../../vercel.json'
 
 const dreamMock = vi.fn(async () => ({
   eligible: 2,
+  skipped: 0,
   started: 2,
   errors: 0,
+  skippedWindows: 0,
+  startedWindows: 2,
   workspaces: [
     { workspaceId: '11111111-1111-4111-8111-111111111111', started: true, runId: 'run-a' },
     { workspaceId: '22222222-2222-4222-8222-222222222222', started: true, runId: 'run-b' },
@@ -55,10 +58,10 @@ describe('GET /api/cron/preference-dream', () => {
     expect(body.workspaces).toHaveLength(2)
   })
 
-  it('is registered as an every-4-hour Vercel cron', () => {
+  it('is registered as a daily Vercel cron', () => {
     expect(vercelConfig.crons).toContainEqual({
       path: '/api/cron/preference-dream',
-      schedule: '0 */4 * * *',
+      schedule: '0 5 * * *',
     })
   })
 })

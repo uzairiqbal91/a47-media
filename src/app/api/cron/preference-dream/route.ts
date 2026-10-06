@@ -1,9 +1,13 @@
 /**
- * Preference dream (ENG-321).
+ * Preference dream (ENG-321, ENG-849).
  *
- * Every four hours (UTC 00, 04, 08, 12, 16, 20) start one durable pipeline
- * per live desk. This route only dispatches; each workspace then walks its
+ * Once a day (05:00 UTC) start one durable pipeline per live desk whose
+ * user-message windows changed since its last dream. Unchanged desks are
+ * skipped. This route only dispatches; each changed workspace then walks its
  * own open chats. Never auto-deletes Memory.
+ *
+ * Daily is enough: a dream stores a durable working habit, not a feed that
+ * goes stale in a few hours.
  *
  * Auth: Vercel sends Authorization: Bearer <CRON_SECRET> automatically.
  */
@@ -26,7 +30,7 @@ export async function GET(request: NextRequest) {
   try {
     const result = await dispatchOvernightDreams()
     console.log(
-      `[preference-dream] eligible=${result.eligible} started=${result.started} errors=${result.errors}`,
+      `[preference-dream] eligible=${result.eligible} skipped=${result.skipped} started=${result.started} errors=${result.errors} skippedWindows=${result.skippedWindows} startedWindows=${result.startedWindows}`,
     )
     return NextResponse.json(result)
   } catch (err) {

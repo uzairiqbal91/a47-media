@@ -195,10 +195,13 @@ export async function countConversationUserMessages(
   return count
 }
 
+/** Last user texts the dream and the passive nap distill. Keep in step with the fingerprint SQL. */
+export const DREAM_MESSAGE_WINDOW = 4
+
 export async function loadRecentUserMessages(
   client: SupabaseClient,
   conversationId: string,
-  limit = 4,
+  limit = DREAM_MESSAGE_WINDOW,
 ): Promise<string[]> {
   const { data, error } = await client
     .from('agent_messages')
