@@ -122,12 +122,16 @@ function postBody(body: Record<string, unknown>) {
 }
 
 function expectNoPaidSideEffects() {
-  expect(mocks.createServiceClient).not.toHaveBeenCalled()
+  // The capability gate opens a service client and reads is_staff before validation.
+  // That lookup does not charge credits or call an image provider. The auto-router
+  // (OpenRouter) is not on this generate path and must stay uncalled.
+  const rpcNames = mocks.serviceClient.rpc.mock.calls.map(call => call[0])
+  expect(rpcNames.every(name => name === 'is_staff')).toBe(true)
   expect(mocks.serviceClient.from).not.toHaveBeenCalled()
-  expect(mocks.serviceClient.rpc).not.toHaveBeenCalled()
   expect(mocks.generateSingleImage).not.toHaveBeenCalled()
   expect(mocks.generateGptImage).not.toHaveBeenCalled()
   expect(mocks.callGeminiImageGen).not.toHaveBeenCalled()
+  expect(mocks.routeAutoImagePlan).not.toHaveBeenCalled()
 }
 
 beforeEach(() => {

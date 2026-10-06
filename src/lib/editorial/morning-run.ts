@@ -26,6 +26,7 @@ import { enforceTwoSources } from './two-source-gate'
 import type { TwoSourceDeps } from './two-source-search'
 import {
   aiOutletJudge,
+  loadWorkspaceOutletTrust,
   supabaseOutletVerdictStore,
   type OutletJudge,
   type OutletVerdictStore,
@@ -313,21 +314,7 @@ async function planTheDay(
     }
   }
 
-  // ENG-1025 — no pick or backup ships with fewer than two separate reputable outlets. A model that
-  // chose a feed article gets one search for its second outlet; without one, it is passed over.
-  const { plan: validated, searched: gateSearched } = await enforceTwoSources(
-    validateMorningPlan(pack, asked.response, routine),
-    pack,
-    {
-      now,
-      search: deps?.twoSource?.search,
-      outlets: {
-        feeds: await listWorkspaceFeeds(client, routine.client_workspace_id).catch(() => []),
-        store: deps?.twoSource?.outletStore ?? supabaseOutletVerdictStore(client),
-        judge: deps?.twoSource?.outletJudge ?? aiOutletJudge(),
-      },
-    },
-  )
+  const { validated, gateSearched } = await validateAndSource(client, { pack, routine, response: asked.response, now, deps })
   const context = { ...buildPlanContext(pack, validated, asked), two_source_gate_searches: gateSearched }
 
   if (validated.thinDay || validated.picks.length === 0) {
@@ -455,6 +442,35 @@ async function planTheDay(
       credits: pack.creditsCharged,
     },
   }
+}
+
+/**
+ * ENG-1025 — the model's answer, validated, and no pick or backup without a major outlet or two
+ * reputable ones: a model that chose a feed article gets one search for its second outlet; without
+ * one, it is passed over. ENG-1072 — shared with the refresh, so the two cannot drift.
+ */
+export async function validateAndSource(
+  client: SupabaseClient,
+  input: { pack: MorningPack; routine: EditorialRoutineRow; response: MorningResponse; now: Date; deps?: MorningRunDeps },
+): Promise<{ validated: ValidatedPlan; gateSearched: number }> {
+  const { pack, routine, response, now, deps } = input
+  const { plan: validated, searched } = await enforceTwoSources(
+    validateMorningPlan(pack, response, routine),
+    pack,
+    {
+      now,
+      search: deps?.twoSource?.search,
+      outlets: {
+        feeds: await listWorkspaceFeeds(client, routine.client_workspace_id).catch(() => []),
+        store: deps?.twoSource?.outletStore ?? supabaseOutletVerdictStore(client),
+        // One attempt: the gate's reserved time (`TWO_SOURCE_GATE_WORST_MS`) has no room for a retry.
+        judge: deps?.twoSource?.outletJudge ?? aiOutletJudge({ attempts: 1 }),
+        // ENG-1070 — the owner's own site decisions count here exactly as they did before the model.
+        workspaceTrust: await loadWorkspaceOutletTrust(client, routine.client_workspace_id),
+      },
+    },
+  )
+  return { validated, gateSearched: searched }
 }
 
 export type AskResult =

@@ -74,8 +74,8 @@ describe('corroborateWatchList', () => {
     })
     expect(result.summary).toMatchObject({ platform: 'web', status: 'ok', topics_found: 1 })
     expect(result.summary?.note).toBe('searched 1 watch-list story; 1 confirmed by a publication you read')
-    // The query names the account and the caption, minus the flag and the dash.
-    expect(search.mock.calls[0][0]).toMatch(/^bloombergbusiness Some of the world's top hedge funds are opening offices in Greece/)
+    // The query is the caption, minus the flag and the dash — no handle, which pulls social pages (6 Oct).
+    expect(search.mock.calls[0][0]).toMatch(/^Some of the world's top hedge funds are opening offices in Greece/)
     expect(search.mock.calls[0][1]).toBe('news')
     expect(search.mock.calls[0][2]).toMatchObject({ startDate: '2026-09-12', maxResults: 5 })
   })
@@ -214,7 +214,15 @@ describe('corroborateWatchList', () => {
 })
 
 describe('corroborationQuery', () => {
-  it('names the account and the first line, without hashtags or pictures', () => {
-    expect(corroborationQuery(story('Revolut confirms data breach 🚨 #fintech\nMore below'))).toBe('bloombergbusiness Revolut confirms data breach')
+  it('searches the first line, without hashtags or pictures — and without the handle, which pulls social pages', () => {
+    expect(corroborationQuery(story('Revolut confirms data breach 🚨 #fintech\nMore below'))).toBe('Revolut confirms data breach')
+  })
+
+  it('⚠ A47 News, 5 Oct: a shouted caption with an invisible word joiner becomes a plain news query', () => {
+    expect(corroborationQuery(story('SALMAN KHAN IS COMING TO DUBAI TOMORROW! 🚨\u2060'))).toBe('Salman khan is coming to dubai tomorrow')
+  })
+
+  it('falls back to the handle only when the caption leaves too little to search', () => {
+    expect(corroborationQuery(story('🔥🔥 #dubai'))).toBe('bloombergbusiness')
   })
 })

@@ -87,10 +87,12 @@ import {
   MAX_CITED_SOURCES,
   MAX_PINNED_SOURCES,
   MAX_CITED_SET_SIZE,
+  MIN_EXCERPT_CHARS,
   PINNED_EXCERPT_MAX_CHARS,
   TOTAL_EXCERPT_BUDGET,
   perSourceExcerptAllowance,
   pinnedExcerptAllowances,
+  waterFillAllowances,
 } from '@/lib/content/source-budget'
 import { resolveSourceImageUrl } from '@/lib/content/source-image'
 import { hasNonSocialSource } from '@/lib/content/content-class'
@@ -1548,14 +1550,25 @@ export function selectCitedSurvivors(
     searchedCited.push(sv)
   }
 
-  // ENG-1023 — searched sources keep the flat per-source allowance; pinned sources (read at
-  // `PINNED_EXCERPT_MAX_CHARS`) share whatever the searched half leaves of the total budget, so a
-  // lone pinned guide is written from the whole article rather than its first 4,000 characters.
+  // ENG-1023 — the operator's link is read IN FULL FIRST (Andre, 5 Oct). The reverse order (searched
+  // first, pinned takes the remainder) passed on staging and failed on production: four full searched
+  // pages left the 7,233-char Khaleej Times guide 4,592 characters, and the car and taxi prices fell
+  // outside it.
+  //
+  // Pinned sources water-fill the budget less a RESERVE: every searched page keeps at least
+  // `MIN_EXCERPT_CHARS` (or its whole text, if shorter). Without the reserve a long paste squeezed the
+  // searched half out entirely, and two callers need it present: a background part is covered only by
+  // its searched page (an empty share is a false `background_uncovered` 422), and a social-only paste
+  // is corroborated only by one (an empty share saves the piece `social_only`, which the publish gate
+  // blocks). The searched pages then water-fill what the pinned ones left, shortest-first.
   const allowance = perSourceExcerptAllowance(pinnedCited.length + searchedCited.length)
-  const searchedOut = searchedCited.map((sv) => applyExcerptAllowance(sv, allowance))
-  const searchedChars = searchedOut.reduce((sum, sv) => sum + sv.excerpt.length, 0)
-  const pinnedAllowances = pinnedExcerptAllowances(pinnedCited.map((sv) => sv.excerpt.length), searchedChars)
+  const searchedWanted = searchedCited.map((sv) => Math.min(sv.excerpt.length, allowance))
+  const reserve = searchedWanted.reduce((sum, len) => sum + Math.min(len, MIN_EXCERPT_CHARS), 0)
+  const pinnedAllowances = pinnedExcerptAllowances(pinnedCited.map((sv) => sv.excerpt.length), reserve)
   const pinnedOut = pinnedCited.map((sv, i) => applyExcerptAllowance(sv, pinnedAllowances[i], pinnedReadSubject(sv)))
+  const pinnedChars = pinnedOut.reduce((sum, sv) => sum + sv.excerpt.length, 0)
+  const searchedAllowances = waterFillAllowances(searchedWanted, TOTAL_EXCERPT_BUDGET - pinnedChars)
+  const searchedOut = searchedCited.map((sv, i) => applyExcerptAllowance(sv, searchedAllowances[i]))
   return [...pinnedOut, ...searchedOut]
 }
 

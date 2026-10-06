@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { publicApiKeyRow } from '@/lib/api-keys/studio-api-keys'
 import type { StudioApiKeyPublic } from '@/lib/api-keys/types'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 export const dynamic = 'force-dynamic'
 
@@ -20,6 +21,9 @@ export async function POST(_request: Request, { params }: Params) {
   if (!user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
+
+  const externalDenial = await forbidExternalUser(user.id)
+  if (externalDenial) return externalDenial
 
   const service = await createServiceClient()
   const { data, error } = await service

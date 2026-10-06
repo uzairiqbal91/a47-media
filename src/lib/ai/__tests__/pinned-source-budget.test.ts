@@ -27,6 +27,7 @@ import {
   derivePinnedCeiling,
   perSourceExcerptAllowance,
   pinnedExcerptAllowances,
+  waterFillAllowances,
 } from '@/lib/content/source-budget'
 import { selectCitedSurvivors, buildSynthesisInput, buildCorroborationQuery, pinnedSubject } from '@/lib/ai/research-topic'
 import type { WebSource } from '@/lib/ai/research-topic'
@@ -458,7 +459,7 @@ describe('ENG-781 — pinnedSubject: what the pasted link says it is about', () 
 
 // ── ENG-1023: a pinned source may use what the searched half leaves of the total budget ──────────
 
-describe('ENG-1023 — pinned sources share the total budget; parity with the claim check holds', () => {
+describe('ENG-1023 — the pasted link is read in full first; parity with the claim check holds', () => {
   const asPersisted = (cited: VerifiedSource[]) =>
     cited.map((sv) => ({
       url: sv.finalUrl,
@@ -484,28 +485,79 @@ describe('ENG-1023 — pinned sources share the total budget; parity with the cl
     expect(set.excerptChars).toEqual([whole.excerpt.length])
   })
 
-  it('one pinned plus four full searched sources: the pinned source still gets EXCERPT_MAX_CHARS', () => {
-    const long = survivor(1, { pinned: true, excerpt: body(PINNED_EXCERPT_MAX_CHARS, 'GUIDE') })
-    const searched = searchedSet(4)
-    const cited = selectCitedSurvivors(searched, [long])
-    expect(cited[0].excerpt.length).toBeLessThanOrEqual(EXCERPT_MAX_CHARS)
-    expect(cited[0].excerpt.length).toBeGreaterThan(EXCERPT_MAX_CHARS - 40) // word-boundary snap
-    cited.slice(1).forEach((sv, i) => expect(sv).toBe(searched[i]))
+  it('the pasted link is read in full FIRST; searched sources share what it leaves (the 5 Oct prod case)', () => {
+    // Production, 5 Oct: the Khaleej Times guide (7,233 chars after extraction) plus four searched
+    // pages of 4,000 / 3,407 / 4,000 / 4,000. The old searched-first order left the guide 4,592 and
+    // the car and taxi prices fell outside it.
+    const guide = survivor(1, { pinned: true, excerpt: body(7_233, 'GUIDE') })
+    const searched = [
+      survivor(1, { excerpt: body(4_000, 'S1') }),
+      survivor(2, { excerpt: body(3_407, 'S2') }),
+      survivor(3, { excerpt: body(4_000, 'S3') }),
+      survivor(4, { excerpt: body(4_000, 'S4') }),
+    ]
+    const cited = selectCitedSurvivors(searched, [guide])
+    expect(cited[0]).toBe(guide) // whole, untouched
+    // All four corroborating pages stay, sharing the 12,767 left.
+    expect(cited).toHaveLength(5)
+    cited.slice(1).forEach((sv, i) => {
+      expect(sv.candidate.url).toBe(searched[i].candidate.url)
+      expect(sv.excerpt.length).toBeGreaterThanOrEqual(MIN_EXCERPT_CHARS)
+    })
+    expect(cited.reduce((sum, sv) => sum + sv.excerpt.length, 0)).toBeLessThanOrEqual(TOTAL_EXCERPT_BUDGET)
   })
 
-  it('one pinned plus one searched: the pinned source gets everything the searched one leaves', () => {
+  it('a paste as long as the whole budget still leaves every searched page its minimum share', () => {
+    // Review of #1424: without the reserve a 19k paste squeezed the searched half out, so a background
+    // part lost its only page (a false background_uncovered 422) and a social-only paste lost its
+    // corroboration (saved social_only, blocked at publish).
     const long = survivor(1, { pinned: true, excerpt: body(PINNED_EXCERPT_MAX_CHARS, 'GUIDE') })
+    const cited = selectCitedSurvivors(searchedSet(4), [long])
+    expect(cited).toHaveLength(5)
+    cited.slice(1).forEach((sv) => expect(sv.excerpt.length).toBeGreaterThanOrEqual(MIN_EXCERPT_CHARS))
+    expect(cited[0].excerpt.length).toBeGreaterThanOrEqual(TOTAL_EXCERPT_BUDGET - 4 * MIN_EXCERPT_CHARS - 40)
+    expect(cited.reduce((sum, sv) => sum + sv.excerpt.length, 0)).toBeLessThanOrEqual(TOTAL_EXCERPT_BUDGET)
+  })
+
+  it('one long paste plus one corroborating page: the page keeps its share, the paste gets the rest', () => {
+    const long = survivor(1, { pinned: true, excerpt: body(19_000, 'POST') })
     const cited = selectCitedSurvivors(searchedSet(1), [long])
+    expect(cited).toHaveLength(2)
+    expect(cited[1].excerpt.length).toBeGreaterThanOrEqual(MIN_EXCERPT_CHARS)
     expect(cited[0].excerpt.length).toBeGreaterThan(TOTAL_EXCERPT_BUDGET - EXCERPT_MAX_CHARS - 40)
-    expect(cited[0].excerpt.length + cited[1].excerpt.length).toBeLessThanOrEqual(TOTAL_EXCERPT_BUDGET)
   })
 
-  it('a pinned excerpt that must shrink keeps its on-topic window, not the page chrome at its head', () => {
+  it('a short searched page is kept whole and its unused share goes to the others', () => {
+    const guide = survivor(1, { pinned: true, excerpt: body(15_000, 'GUIDE') })
+    const short = survivor(1, { excerpt: body(1_300, 'SHORT') })
+    const cited = selectCitedSurvivors([short, ...searchedSet(3).slice(1)], [guide])
+    expect(cited[1]).toBe(short)
+  })
+
+  it('with nothing pinned, five searched sources are byte-identical to before', () => {
+    const searched = searchedSet(MAX_CITED_SOURCES)
+    const cited = selectCitedSurvivors(searched, [])
+    cited.forEach((sv, i) => expect(sv).toBe(searched[i]))
+  })
+
+  it('waterFillAllowances never spends more than the budget and favours short excerpts', () => {
+    expect(waterFillAllowances([4_000, 3_407, 4_000, 4_000], 12_767)).toEqual([3_192, 3_191, 3_192, 3_192])
+    expect(waterFillAllowances([500, 9_000], 4_000)).toEqual([500, 3_500])
+    expect(waterFillAllowances([1_000], -5)).toEqual([0])
+  })
+
+  it('pinned excerpts that must shrink keep their on-topic window, not the page chrome at their head', () => {
     const chrome = 'Home News Sport Weather Subscribe Sign in Menu '.repeat(120)
     const article = 'Taxi fares from Dubai to Abu Dhabi run Dh250 to Dh300 for the trip. '.repeat(60)
-    const page = survivor(1, { pinned: true, excerpt: `${chrome}${article}`.trim() })
-    page.candidate = { ...page.candidate, title: 'Dubai to Abu Dhabi taxi fares' }
-    const cited = selectCitedSurvivors(searchedSet(4), [page])
+    // Five ~9,800-char pages pinned together exceed the 20,000 budget, so each is cut to ~4,000.
+    const pages = [1, 2, 3, 4, 5].map((i) => {
+      const page = survivor(i, { pinned: true, excerpt: `${chrome}${article}`.trim() })
+      page.candidate = { ...page.candidate, title: 'Dubai to Abu Dhabi taxi fares' }
+      return page
+    })
+    const cited = selectCitedSurvivors(searchedSet(2), pages)
+    expect(cited).toHaveLength(5) // nothing left for searched pages
+    expect(cited[0].excerpt.length).toBeLessThan(pages[0].excerpt.length)
     expect(cited[0].excerpt).toContain('Taxi fares from Dubai')
     expect(cited[0].excerpt.startsWith('Home News')).toBe(false)
     expect(cited[0].excerptHash).toBe(createHash('sha256').update(cited[0].excerpt).digest('hex'))
@@ -515,7 +567,10 @@ describe('ENG-1023 — pinned sources share the total budget; parity with the cl
     const text = `${body(8_000, 'OPENING')} footer pinned1.example copyright pinned1.example`
     const page = survivor(1, { pinned: true, excerpt: text })
     page.candidate = { ...page.candidate, title: 'pinned1.example' } // the host-label fallback
-    const cited = selectCitedSurvivors(searchedSet(4), [page])
+    // Two more long pins push the set past the budget, so this page must shrink.
+    const others = [2, 3].map((i) => survivor(i, { pinned: true, excerpt: body(9_000, `P${i}`) }))
+    const cited = selectCitedSurvivors(searchedSet(4), [page, ...others])
+    expect(cited[0].excerpt.length).toBeLessThan(text.length)
     expect(cited[0].excerpt.startsWith('OPENING')).toBe(true)
   })
 

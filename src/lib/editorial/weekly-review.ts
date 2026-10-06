@@ -271,6 +271,8 @@ function tallyItems(tally: Tally, plan: DailyPlanRow, items: readonly DailyPlanI
       bump(tally.gates, item.rejection_gate ?? 'unknown')
       continue
     }
+    // ENG-1072 — a story a refresh replaced was not dropped by anyone; nobody had decided on it.
+    if ((item.material as { replaced_by_refresh_at?: unknown } | null)?.replaced_by_refresh_at) continue
     if (item.kind === 'pick' && item.decision === 'drop') tally.pieces_dropped += 1
     if (item.kind === 'backup' && item.swapped_from_item_id) tally.pieces_swapped_in += 1
     if (item.kind === 'pick' && item.risk_flag) {

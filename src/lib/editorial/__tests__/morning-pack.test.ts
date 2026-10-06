@@ -57,11 +57,20 @@ vi.mock('../watched-story-match', async (importOriginal) => ({
 }))
 // ENG-1025 — the "is this news?" screen keeps everything here (its fail-open answer), so these tests
 // are about what the pack does with the stories, not about the screen.
+// The second search engine is a paid call: never reached from these tests, key or no key.
+vi.mock('../second-search', () => ({
+  exaWebSearch: vi.fn(async () => ({ sources: null, status: 'unavailable' })),
+}))
 vi.mock('../watch-list-news-screen', () => ({
   screenWatchListForNews: vi.fn(async (stories: unknown[]) => ({ kept: [...stories], droppedCount: 0, failedOpen: false })),
 }))
 // The web search behind the watch-list corroboration. Mocked at the module so the 2,700-line
 // research module never loads here; a test that wants a result injects `deps.search`.
+// ENG-1070 — the AI same-event check never calls a real model here; tests that need it pass io.sameStory.
+vi.mock('../same-story-judge', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../same-story-judge')>()),
+  aiSameStoryJudge: () => async () => new Map(),
+}))
 vi.mock('@/lib/ai/research-topic', () => ({
   tavilySearchWithStatus: vi.fn(async () => ({ sources: null, status: 'empty' })),
 }))
@@ -268,6 +277,28 @@ describe('assembleMorningPack', () => {
     )
     expect(pack.leads).toHaveLength(4)
     expect(pack.creditsCharged).toBe(2)
+  })
+
+  it('ENG-1072 — a refresh charges its scans under its own key and offers no feed article', async () => {
+    scanTrendingForWorkspace.mockResolvedValue(scanOk(1))
+    listFeedArticlesForWorkspace.mockResolvedValue([
+      { id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', source: 'kt', source_url: 'https://www.khaleejtimes.com/one', title: 'Fuel prices for September', summary: 'x', published_at: '2026-09-07T02:00:00.000Z', credibility: 0.9, tier: 'tier1' },
+    ])
+
+    const pack = await assembleMorningPack(stubClient(), {
+      routine: routine(),
+      planDate: '2026-09-07',
+      now: NOW,
+      planId: 'plan-1',
+      attempt: 1,
+      refresh: { since: new Date(NOW.getTime() - 3 * 3_600_000), key: '2026-09-07T12:00:00.000Z' },
+    })
+
+    expect(scanTrendingForWorkspace.mock.calls[0][1].idempotencyKey).toBe(
+      'editorial-refresh:plan-1:2026-09-07T12:00:00.000Z:x',
+    )
+    // The morning offered the feeds' articles; a refresh offers only what the watch list posted since.
+    expect(pack.candidates).toEqual([])
   })
 
   it('a failed scan is recorded and the morning continues', async () => {
@@ -563,7 +594,7 @@ describe('watched accounts can be proposed, and can never be cited', () => {
     engagement: 240,
     // ENG-577 split the halves out of `engagement`; the morning card still reads only the sum, so
     // these carry the split that produces it rather than a pair nobody added up.
-    likes: 200,
+    likes: 650,
     comments: 40,
     // ENG-598 — `views` joined the shape so ENG-599's "100 likes OR 5,000 views" bar has both
     // halves. Null is honest for a Sidecar: a still image reports no view count.
@@ -659,7 +690,8 @@ describe('watched accounts can be proposed, and can never be cited', () => {
     })
 
     expect(readRecentPostsForAccount).toHaveBeenCalledWith(
-      expect.objectContaining({ handle: '@legacy' }),
+      // Andre, 6 Oct 2026: EVERY post of the last 24 hours, up to the per-account ceiling.
+      expect.objectContaining({ handle: '@legacy', windowHours: 24, limit: 150, maxPosts: 150, maxChargeUsd: 0.4 }),
       // Every run is billed to the routine's owner: there is no acting human in a cron.
       expect.objectContaining({ workspaceId: 'ws-1' }),
     )
@@ -1574,11 +1606,12 @@ describe('a watch-list story the web proves (ENG-643 step 2)', () => {
     expect(pack.scanSummaries.find((s) => s.platform === 'web')).toMatchObject({
       platform_label: 'Two-source check',
       status: 'ok',
-      note: 'searched 1 watch-list story; 1 reported by a major outlet or two reputable ones',
+      note: 'searched 1 watch-list story; 1 reported by a major outlet, two reputable ones, one for a popular post, or two independent websites',
     })
-    // The search was asked about the story, as news, inside the window.
-    expect(search).toHaveBeenCalledTimes(1)
-    expect(search.mock.calls[0][0]).toMatch(/^bloombergbusiness Some of the world's top hedge funds/)
+    // The search was asked about the story as news AND, at once, on the open web (ENG-1070).
+    expect(search).toHaveBeenCalledTimes(2)
+    expect((search.mock.calls as unknown as unknown[][]).map((call) => call[1]).sort()).toEqual(['general', 'news'])
+    expect(search.mock.calls[0][0]).toMatch(/^Some of the world's top hedge funds/)
   })
 
   it('⚠ ENG-1025 (5 Oct) — ONE major outlet (Reuters, in the catalogue) is enough on its own', async () => {
@@ -1615,12 +1648,13 @@ describe('a watch-list story the web proves (ENG-643 step 2)', () => {
     const search = vi.fn(async () => ({ sources: [article, reuters], status: 'ok' as const }))
     try {
       const pack = await assembleMorningPack(stubClient(), input(search))
-      expect(search).toHaveBeenCalledTimes(1)
+      // One story, searched as news and on the open web at once (ENG-1070).
+      expect(search).toHaveBeenCalledTimes(2)
       expect(pack.corroboratedCount).toBe(1)
       // The rule, in numbers (ENG-1025): 285 s − one 90 s attempt − the two-source check (two 8 s
-      // search rounds + a 15 s outlet judge) − the post-model gate (one 8 s round + a 15 s judge) − a
-      // 10 s margin = 131 s. Still above A47 News's real 114 s pack.
-      expect(CORROBORATION_SKIP_AFTER_MS).toBe(131_000)
+      // search rounds + a 15 s outlet judge + its one 8 s retry, 6 Oct) − the post-model gate (one 8 s
+      // round + a 15 s judge) − a 10 s margin = 123 s. Still above A47 News's real 114 s pack.
+      expect(CORROBORATION_SKIP_AFTER_MS).toBe(123_000)
       expect(CORROBORATION_SKIP_AFTER_MS).toBeGreaterThan(114_000)
     } finally {
       vi.useRealTimers()

@@ -95,6 +95,18 @@ function readStoryOrigin(material: unknown) {
   }
 }
 
+/** ENG-1070 — sites the owner said cannot be trusted. */
+function readRefusedOutlets(material: unknown): string[] {
+  const parsed = itemMaterialSchema.safeParse(material ?? {})
+  return parsed.success ? parsed.data.outlet_refused ?? [] : []
+}
+
+/** ENG-1070 — the websites behind this story the owner has not yet said they trust. */
+function readPendingOutlets(material: unknown): { host: string; publisher: string; url: string }[] {
+  const parsed = itemMaterialSchema.safeParse(material ?? {})
+  return parsed.success ? parsed.data.pending_outlets ?? [] : []
+}
+
 function readFootage(material: unknown): FootageView | null {
   const parsed = itemMaterialSchema.safeParse(material ?? {})
   if (!parsed.success || !parsed.data.footage) return null
@@ -117,7 +129,9 @@ export function TodayPickCard({
   onOpenSwap,
   onSupplyFootage,
   onDropAfterConfirm,
+  onTrustOutlet,
   approvalLine = null,
+  refreshApproval = null,
 }: {
   workspaceId: string
   item: DailyPlanItemRow
@@ -147,8 +161,15 @@ export function TodayPickCard({
   }) => Promise<{ ok: boolean; error?: string }>
   /** Post-confirmation Drop. Absent while the plan is still answerable. */
   onDropAfterConfirm?: () => void
+  /** ENG-1070 — the owner's one-click answer to "can this website be trusted?". */
+  onTrustOutlet?: (host: string, trusted: boolean) => void
   /** ENG-1006 — "Approved automatically at 11:00" once the day is locked; `pickApprovalLine`. */
   approvalLine?: string | null
+  /**
+   * ENG-1072 — a story a refresh brought in, waiting for this person's Approve. Nothing is made
+   * until they press it; Skip moves it to the passed-over stories (Andre, 6 Oct 2026).
+   */
+  refreshApproval?: { newSince: string | null; onApprove: () => void; onSkip: () => void } | null
 }) {
   const [footageOpen, setFootageOpen] = useState(false)
   const [clipUrl, setClipUrl] = useState('')
@@ -168,7 +189,8 @@ export function TodayPickCard({
   const footage = readFootage(item.material)
   const bucket = bucketLabel(item.bucket, region)
   const slot = shortTime(item.slot_time)
-  const execution = executionSentence(item, timezone)
+  // ENG-1072 — a refreshed story's Approve box already says it waits; the held sentence would repeat it.
+  const execution = refreshApproval ? null : executionSentence(item, timezone)
   const mismatch = formatMismatchSentence(item)
   const footageLine =
     item.format === 'clip_reel' ? footageSentence(footage ?? { status: 'none' }, deadline) : null
@@ -198,6 +220,8 @@ export function TodayPickCard({
   const unmakeable = readSourceCount(item.sources) === 0
   const headStart = readHeadStart(item.material)
   const origin = readStoryOrigin(item.material)
+  const pendingOutlets = readPendingOutlets(item.material)
+  const refusedOutlets = readRefusedOutlets(item.material)
 
   /**
    * Drop stays available until the piece is finished.
@@ -211,6 +235,7 @@ export function TodayPickCard({
    */
   const stoppable =
     !answerable &&
+    !refreshApproval &&
     Boolean(onDropAfterConfirm) &&
     !TERMINAL_EXECUTION_STATUSES.includes(item.execution_status)
 
@@ -271,6 +296,88 @@ export function TodayPickCard({
 
       <TodaySources sources={item.sources} label={SOURCE_LABELS.making} />
 
+      {refreshApproval && (
+        <div
+          className="mt-2.5 space-y-2 rounded-md border border-emerald-600/30 bg-emerald-600/5 p-2.5"
+          data-testid="refresh-approval"
+        >
+          <p className="text-[11.5px] leading-relaxed text-foreground">
+            <span className="font-semibold">
+              {refreshApproval.newSince ? `New since ${refreshApproval.newSince}.` : 'New from your refresh.'}
+            </span>{' '}
+            Nothing is made until you approve it.
+          </p>
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={refreshApproval.onApprove}
+              className="min-h-[44px] flex-1 rounded-md border border-black/15 bg-card text-[13px] font-semibold text-foreground disabled:opacity-50"
+            >
+              Approve
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={refreshApproval.onSkip}
+              className="min-h-[44px] flex-1 rounded-md border border-black/15 bg-card text-[13px] font-semibold text-muted-foreground disabled:opacity-50"
+            >
+              Skip
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ENG-1070 — no news outlet carried this story, two websites did. Each one the owner has not
+          yet answered about is asked here; the story is held, never made or posted, until they do.
+          The answer holds for this newsroom from now on. */}
+      {refusedOutlets.length > 0 && (
+        <p className="mt-2.5 rounded-md border border-black/15 bg-muted/40 p-2 text-[11.5px] leading-relaxed text-foreground">
+          You said {refusedOutlets.join(' and ')} cannot be trusted, so this story will not be made.
+        </p>
+      )}
+      {pendingOutlets.length > 0 && (
+        <div
+          className="mt-2.5 space-y-2 rounded-md border border-sky-500/30 bg-sky-500/5 p-2.5"
+          data-testid="outlet-trust-prompt"
+        >
+          <p className="text-[11.5px] leading-relaxed text-foreground">
+            No news outlet reported this, but these websites did. Can we trust them? I will only make it
+            once you say yes, and I will remember your answer.
+          </p>
+          {pendingOutlets.map((outlet) => (
+            <div key={outlet.host} className="flex flex-wrap items-center justify-between gap-2">
+              <a
+                href={outlet.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[12px] font-semibold text-foreground underline underline-offset-2"
+              >
+                {outlet.publisher}
+              </a>
+              <span className="flex gap-1.5">
+                <button
+                  type="button"
+                  disabled={busy || !onTrustOutlet}
+                  onClick={() => onTrustOutlet?.(outlet.host, true)}
+                  className="min-h-[36px] rounded-md border border-black/15 bg-card px-3 text-[11.5px] font-semibold text-foreground disabled:opacity-50"
+                >
+                  Yes, trust it
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || !onTrustOutlet}
+                  onClick={() => onTrustOutlet?.(outlet.host, false)}
+                  className="min-h-[36px] rounded-md border border-black/15 bg-card px-3 text-[11.5px] font-semibold text-muted-foreground disabled:opacity-50"
+                >
+                  No
+                </button>
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* ALWAYS visible when flagged — see the docblock. The second sentence changes with what the
           flag will actually do, so a client who has already kept it is not told it will be held. */}
       {/* ENG-601 — an unverified story gets its OWN box, not the generic risk chip.
@@ -288,7 +395,9 @@ export function TodayPickCard({
       {item.risk_flag && (
         <p className="mt-2.5 rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[11.5px] font-medium leading-relaxed text-amber-700">
           Flagged: {item.risk_note?.trim() || 'this one needs a person to look at it.'}
-          {answerable
+          {pendingOutlets.length > 0
+            ? ' — held until you answer below.'
+            : answerable
             ? deadlineHoldsUnapproved
               ? ' — it goes out only if you confirm today’s plan.'
               : willBeHeldOnSilence

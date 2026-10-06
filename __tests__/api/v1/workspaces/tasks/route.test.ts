@@ -83,13 +83,37 @@ function mockDb(opts: {
   const from = vi.fn((table: string) => {
     if (table === 'client_workspaces') return workspaceChain
     if (table === 'agent_tasks') return taskChain
+    if (table === 'external_workspace_allowlist_block') {
+      return {
+        select: () => ({
+          eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }),
+        }),
+      }
+    }
     throw new Error(`unexpected table ${table}`)
   })
   const rpc = vi.fn(async (fn: string) => {
-    if (fn !== 'is_staff') throw new Error(`unexpected rpc ${fn}`)
-    return { data: opts.isStaff ?? false, error: opts.staffError ?? null }
+    if (fn === 'is_staff') return { data: opts.isStaff ?? false, error: opts.staffError ?? null }
+    if (fn === 'is_workspace_allowlisted') return { data: false, error: null }
+    throw new Error(`unexpected rpc ${fn}`)
   })
-  vi.mocked(createServiceClient).mockImplementation(async () => ({ from, rpc }) as never)
+  vi.mocked(createServiceClient).mockImplementation(async () => ({
+    from,
+    rpc,
+    auth: {
+      admin: {
+        getUserById: async () => ({
+          data: {
+            user: {
+              email: 'stranger@example.com',
+              email_confirmed_at: '2026-09-01T00:00:00Z',
+            },
+          },
+          error: null,
+        }),
+      },
+    },
+  }) as never)
   return { from, rpc, taskChain, workspaceChain }
 }
 

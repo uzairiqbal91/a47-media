@@ -1069,6 +1069,7 @@ export type EditorialRoutineRunKindValue =
   | 'deadline_sweep'
   | 'publish'
   | 'weekly_review'
+  | 'refresh'
 export type EditorialRoutineRunStatusValue = 'running' | 'succeeded' | 'failed' | 'skipped'
 
 /** `editorial_routines` — one per workspace (UNIQUE `client_workspace_id`). */
@@ -1160,6 +1161,8 @@ export interface DailyPlanRow {
   confirmed_by: string | null
   confirmed_at: string | null
   deadline_at: string
+  /** ENG-1072 — set while a refresh of this card runs; stale after six minutes. */
+  refreshing_since?: string | null
   proposed_at: string | null
   completed_at: string | null
   context: Json

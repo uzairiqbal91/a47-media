@@ -31,6 +31,13 @@ const workspaceRow = {
 function externalServiceClient(allowlistedHere: boolean) {
   const readBrandKit = vi.fn(async () => ({ data: { id: 'kit-1', colors: null, templates: null }, error: null }))
   const from = vi.fn((table: string) => {
+    if (table === 'external_workspace_allowlist_block') {
+      return {
+        select: () => ({
+          eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }),
+        }),
+      }
+    }
     if (table === 'client_workspaces') {
       return {
         select: () => ({

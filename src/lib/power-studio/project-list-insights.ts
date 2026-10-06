@@ -3,6 +3,8 @@
  * Layout + wires + media thumbs from persisted graph_state (not a full screenshot).
  */
 
+import { studioDurablePointer } from '@/lib/storage/studio-signed-playback'
+
 export type ProjectPreviewNodeKind =
   | 'prompt'
   | 'uploadImage'
@@ -57,14 +59,22 @@ function previewKindFor(kind: ProjectPreviewNodeKind, url: string | null): 'imag
   return 'image'
 }
 
+function durableCoverUrl(url: string): string {
+  try {
+    return studioDurablePointer(url.trim())
+  } catch {
+    return url.trim()
+  }
+}
+
 function firstPreviewUrl(data: Record<string, unknown>): string | null {
   const versions = Array.isArray(data.outputVersions) ? data.outputVersions : []
   for (const version of versions) {
     if (version && typeof version === 'object' && isHttpUrl((version as { url?: unknown }).url)) {
-      return (version as { url: string }).url.trim()
+      return durableCoverUrl((version as { url: string }).url)
     }
   }
-  if (isHttpUrl(data.previewUrl)) return data.previewUrl.trim()
+  if (isHttpUrl(data.previewUrl)) return durableCoverUrl(data.previewUrl)
   return null
 }
 

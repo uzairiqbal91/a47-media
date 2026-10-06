@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { isRefreshing } from '@/lib/editorial/refresh-state'
 import type { TodayView } from '@/lib/editorial/today-view'
 
 import { TODAY_DATE_PARAM } from './today-date-param'
@@ -96,7 +97,10 @@ export function useTodayPlan(workspaceId: string, date: string | null): UseToday
       if (!mountedRef.current) return
       setError(null)
       setView(data)
-      liveRef.current = Boolean(data.today && LIVE_STATUSES.has(data.today.plan.status))
+      // ENG-1072 — a refresh running on any card (a completed one included) is something changing.
+      liveRef.current = Boolean(
+        data.today && (LIVE_STATUSES.has(data.today.plan.status) || isRefreshing(data.today.plan, new Date())),
+      )
     } catch (err) {
       if ((err as Error).name === 'AbortError') return
       if (mountedRef.current) setError('Could not reach the server. Check your connection.')

@@ -9,6 +9,7 @@ const PROVIDER_MARKS = {
   qwen: { label: 'Qwen', src: '/provider-marks/qwen.svg' },
   kling: { label: 'Kling', src: '/provider-marks/kling.svg' },
   ilmu: { label: 'ILMU', src: '/provider-marks/ilmu.svg' },
+  higgsfield: { label: 'Higgsfield', src: '/provider-marks/higgsfield.svg' },
 } as const
 
 export type ProviderMarkId = keyof typeof PROVIDER_MARKS
@@ -24,6 +25,8 @@ const PROVIDER_ALIASES: Record<string, ProviderMarkId> = {
   qwen: 'qwen',
   kling: 'kling',
   ilmu: 'ilmu',
+  higgsfield: 'higgsfield',
+  genjutsu: 'higgsfield',
 }
 
 interface ProviderMarkProps {
@@ -52,7 +55,8 @@ export function ProviderMark({ provider, className }: ProviderMarkProps) {
         alt=""
         src={mark.src}
         className={cn(
-          'h-4 w-4 object-contain grayscale',
+          'h-4 w-4 object-contain',
+          id !== 'higgsfield' && 'grayscale',
           id === 'ilmu' && 'h-auto w-6 brightness-0',
         )}
       />

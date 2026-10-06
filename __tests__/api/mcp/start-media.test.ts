@@ -27,10 +27,18 @@ vi.mock('@/lib/ai/audio-scene-api', () => ({
     errorMessage: row.status === 'failed' ? 'The sound scene failed.' : null,
   })),
 }))
+vi.mock('@/lib/ai/ai-image-auto-plan', () => ({
+  deterministicAutoImagePlan: vi.fn(() => ({
+    model: 'gpt-image-2.5-sunburst',
+    aspectRatio: '16:9',
+    quality: 'medium',
+  })),
+}))
 
 import { runPublisherAudioScenePost } from '@/app/api/audio-scenes/route'
 import { runPublisherImagePost } from '@/app/api/v1/ai-images/route'
 import { runPublisherVideoPost } from '@/app/api/v1/ai-videos/route'
+import { deterministicAutoImagePlan } from '@/lib/ai/ai-image-auto-plan'
 
 const IMAGE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const VIDEO_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
@@ -102,6 +110,65 @@ describe('start media', () => {
       quality: 'high',
       count: 1,
     })
+    expect(deterministicAutoImagePlan).not.toHaveBeenCalled()
+  })
+
+  it('accepts advertised shape and quality labels and plans Auto or a missing field', async () => {
+    vi.mocked(runPublisherImagePost).mockResolvedValue(NextResponse.json({
+      images: [{ id: IMAGE_ID, status: 'completed', image_url: 'https://cdn.example/image.png' }],
+    }))
+
+    const rejected = await startImage(PUBLISHER_ID, { prompt: 'a red paper boat', shape: 'Triangle' })
+    expect(rejected).toMatch(/Shape must be Square/)
+    expect(runPublisherImagePost).not.toHaveBeenCalled()
+
+    await startImage(PUBLISHER_ID, {
+      prompt: 'a red paper boat',
+      model: 'gpt-image-2',
+      shape: 'SQUARE (1:1)',
+      quality: 'High',
+    })
+    const labeled = vi.mocked(runPublisherImagePost).mock.calls[0][0] as NextRequest
+    await expect(labeled.json()).resolves.toMatchObject({
+      model: 'gpt-image-2',
+      gpt_size: '1:1',
+      quality: 'high',
+    })
+    expect(deterministicAutoImagePlan).not.toHaveBeenCalled()
+
+    await startImage(PUBLISHER_ID, {
+      prompt: 'a red paper boat',
+      shape: 'Portrait',
+      quality: 'Auto',
+    })
+    const planned = vi.mocked(runPublisherImagePost).mock.calls[1][0] as NextRequest
+    await expect(planned.json()).resolves.toMatchObject({
+      model: 'gpt-image-2.5-sunburst',
+      gpt_size: '9:16',
+      quality: 'medium',
+    })
+
+    await startImage(PUBLISHER_ID, {
+      prompt: 'a red paper boat',
+      model: 'gpt-image-2',
+      shape: 'Auto',
+      quality: 'High',
+    })
+    const shapeAuto = vi.mocked(runPublisherImagePost).mock.calls[2][0] as NextRequest
+    await expect(shapeAuto.json()).resolves.toMatchObject({
+      model: 'gpt-image-2',
+      gpt_size: '16:9',
+      quality: 'high',
+    })
+
+    await startImage(PUBLISHER_ID, 'a red paper boat')
+    const omitted = vi.mocked(runPublisherImagePost).mock.calls[3][0] as NextRequest
+    await expect(omitted.json()).resolves.toMatchObject({
+      model: 'gpt-image-2.5-sunburst',
+      gpt_size: '16:9',
+      quality: 'medium',
+    })
+    expect(deterministicAutoImagePlan).toHaveBeenCalledTimes(3)
   })
 
   it('returns the video id without a link', async () => {

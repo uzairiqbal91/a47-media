@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { normalizeVideoSubmission } from '@/lib/ai/normalize-video-submission'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
 import { calculateVideoCreditCost, HIDDEN_VIDEO_MODEL_UNAVAILABLE } from '@/lib/ai/ai-video-models'
+import { GENJUTSU_RESTYLE_STYLES } from '@/lib/ai/genjutsu-restyle-styles'
 
 const OWN = (name: string) => `https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/${name}`
 
@@ -297,5 +298,35 @@ describe('normalizeVideoSubmission', () => {
   it('clamps quantity with the model-specific maximum', () => {
     expect(normalize({ prompt: 'A scene', model: 'seedance-2-0', options: { quantity: 99 } }))
       .toMatchObject({ ok: true, value: { quantity: 2 } })
+  })
+
+  it('stores a blank Genjutsu note as a dot and prices the clip, not a duration slider', () => {
+    const result = normalize({
+      prompt: '   ',
+      model: 'genjutsu-restyle',
+      options: {
+        videoUrl: OWN('clip.mp4'),
+        imageUrls: [],
+        presetId: GENJUTSU_RESTYLE_STYLES[0].id,
+        sourceDurationSec: 10.2,
+        resolution: '720p',
+      },
+    })
+    expect(result).toMatchObject({
+      ok: true,
+      value: {
+        prompt: '.',
+        provider: 'higgsfield',
+        duration: 11,
+        perVideoCost: 66,
+        providerOptions: expect.objectContaining({
+          videoUrl: OWN('clip.mp4'),
+          billedSeconds: 11,
+          presetId: GENJUTSU_RESTYLE_STYLES[0].id,
+        }),
+      },
+    })
+    if (!result.ok) return
+    expect(result.value.providerOptions.prompt).toBeUndefined()
   })
 })

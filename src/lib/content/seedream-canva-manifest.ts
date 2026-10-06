@@ -1072,6 +1072,8 @@ export function buildSeedreamCanvaManifest(params: {
     accents?: SeedreamAccentShape[]
   }>
   shade?: SeedreamShade | null
+  /** ENG-929 — original photograph pixels Seedream dropped when it cut the subject out. */
+  missingPhoto?: SeedreamMissingPhoto | null
 }): EditableCarouselManifest {
   const prefix = `slide-${params.position}-seedream`
   const textByZ = fitSeedreamCanvaFonts(params.text, params.canvas)
@@ -1091,6 +1093,23 @@ export function buildSeedreamCanvaManifest(params: {
     objectPosition: '50% 50%',
     alt: 'Background',
   }]
+  if (params.missingPhoto) {
+    // Under Seedream's subject cut-out (z ≥ 1) so the photograph's own background returns first.
+    elements.push({
+      id: `${prefix}-missing-photo`,
+      name: 'Photo',
+      type: 'image',
+      src: params.missingPhoto.src,
+      box: normalizedBox(params.missingPhoto.box, params.canvas),
+      zIndex: 1,
+      locked: false,
+      origin: 'detected',
+      warnings: [],
+      fit: 'fill',
+      objectPosition: '50% 50%',
+      alt: 'Photo',
+    })
+  }
   for (const layer of [...params.layers].sort((left, right) => left.zIndex - right.zIndex)) {
     const name = (layer.name ?? `Layer ${layer.zIndex}`).slice(0, 120)
     const text = textByZ.get(layer.zIndex)
@@ -1239,6 +1258,15 @@ export type SeedreamShade = {
   box: [number, number, number, number]
 }
 
+export type SeedreamMissingPhoto = {
+  /** Original photograph pixels as a PNG data URL, transparent where the stack already matches. */
+  src: string
+  /** [x1, y1, x2, y2] in canvas pixels. */
+  box: [number, number, number, number]
+  /** Subject cut-outs now painted into this photograph. The caller must not draw them again. */
+  absorbedZIndexes: number[]
+}
+
 /** The shade is found at this fraction of the canvas size; it is smooth, so detail is not lost. */
 const SHADE_SCALE = 0.25
 /** Stacked pixels darker than this carry too little light to say how much a shade darkened them. */
@@ -1354,5 +1382,738 @@ export async function buildSeedreamShadeLayer(params: {
   return {
     src: `data:image/png;base64,${png.toString('base64')}`,
     box: [toCanvas(x1, canvas.width), toCanvas(y1, canvas.height), toCanvas(x2 + 1, canvas.width), toCanvas(y2 + 1, canvas.height)],
+  }
+}
+
+/** Sum of channel gaps this large is a missing photograph, not compression noise or a fade. */
+const PHOTO_MIN_CHANNEL_SUM = 72
+/** At least this fraction of the slide must be missing picture, or it is noise. */
+const PHOTO_MIN_COVERAGE = 0.012
+
+function dilateBinaryMask(mask: Buffer, width: number, height: number, pad: number): Buffer {
+  const horiz = Buffer.alloc(width * height)
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      if (!mask[y * width + x]) continue
+      horiz.fill(1, y * width + Math.max(0, x - pad), y * width + Math.min(width, x + pad + 1))
+    }
+  }
+  const out = Buffer.alloc(width * height)
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      if (!horiz[y * width + x]) continue
+      const y1 = Math.max(0, y - pad)
+      const y2 = Math.min(height, y + pad + 1)
+      for (let row = y1; row < y2; row += 1) out[row * width + x] = 1
+    }
+  }
+  return out
+}
+
+function keepMaskTouching(mask: Buffer, seed: Buffer, width: number, height: number): Buffer {
+  const out = Buffer.alloc(mask.length)
+  const stack: number[] = []
+  for (let index = 0; index < mask.length; index += 1) {
+    if (!mask[index] || !seed[index]) continue
+    out[index] = 1
+    stack.push(index)
+  }
+  while (stack.length > 0) {
+    const index = stack.pop()!
+    const x = index % width
+    const y = (index / width) | 0
+    const next = [
+      x > 0 ? index - 1 : -1,
+      x + 1 < width ? index + 1 : -1,
+      y > 0 ? index - width : -1,
+      y + 1 < height ? index + width : -1,
+    ]
+    for (const neighbour of next) {
+      if (neighbour < 0 || !mask[neighbour] || out[neighbour]) continue
+      out[neighbour] = 1
+      stack.push(neighbour)
+    }
+  }
+  return out
+}
+
+function keepLargestComponent(mask: Buffer, width: number, height: number): { mask: Buffer; count: number } {
+  const labels = new Int32Array(mask.length)
+  const queue = new Int32Array(mask.length)
+  let best = 0
+  let bestSize = 0
+  let label = 0
+  for (let start = 0; start < mask.length; start += 1) {
+    if (!mask[start] || labels[start]) continue
+    label += 1
+    let size = 0
+    let head = 0
+    let tail = 0
+    queue[tail++] = start
+    labels[start] = label
+    while (head < tail) {
+      const index = queue[head++]
+      size += 1
+      const x = index % width
+      const y = (index / width) | 0
+      const next = [
+        x > 0 ? index - 1 : -1,
+        x + 1 < width ? index + 1 : -1,
+        y > 0 ? index - width : -1,
+        y + 1 < height ? index + width : -1,
+      ]
+      for (const neighbour of next) {
+        if (neighbour < 0 || !mask[neighbour] || labels[neighbour]) continue
+        labels[neighbour] = label
+        queue[tail++] = neighbour
+      }
+    }
+    if (size > bestSize) {
+      best = label
+      bestSize = size
+    }
+  }
+  const kept = Buffer.alloc(mask.length)
+  if (!best) return { mask: kept, count: 0 }
+  for (let index = 0; index < mask.length; index += 1) {
+    if (labels[index] === best) kept[index] = 1
+  }
+  return { mask: kept, count: bestSize }
+}
+
+function isCornerMark(box: [number, number, number, number], canvas: { width: number; height: number }) {
+  const area = Math.max(0, box[2] - box[0]) * Math.max(0, box[3] - box[1])
+  if (area > canvas.width * canvas.height * 0.08) return false
+  const cx = ((box[0] + box[2]) / 2) / canvas.width
+  const cy = ((box[1] + box[3]) / 2) / canvas.height
+  return (cx < 0.18 || cx > 0.82) && (cy < 0.18 || cy > 0.82)
+}
+
+function placedLayerMask(
+  alpha: Buffer,
+  box: [number, number, number, number],
+  canvas: { width: number; height: number },
+  layerWidth: number,
+  layerHeight: number,
+): Buffer {
+  const out = Buffer.alloc(canvas.width * canvas.height)
+  for (let y = 0; y < layerHeight; y += 1) {
+    const cy = box[1] + y
+    if (cy < 0 || cy >= canvas.height) continue
+    for (let x = 0; x < layerWidth; x += 1) {
+      const cx = box[0] + x
+      if (cx < 0 || cx >= canvas.width) continue
+      if (alpha[y * layerWidth + x] > 16) out[cy * canvas.width + cx] = 1
+    }
+  }
+  return out
+}
+
+type OwnedEdges = { left: boolean; right: boolean; top: boolean; bottom: boolean }
+
+/** Canvas edges the photograph already sits on. A cut-out that opens onto those edges is still inside the window. */
+function photoOwnedEdges(mask: Buffer, width: number, height: number): OwnedEdges {
+  let left = 0
+  let right = 0
+  let top = 0
+  let bottom = 0
+  for (let y = 0; y < height; y += 1) {
+    if (mask[y * width]) left += 1
+    if (mask[y * width + width - 1]) right += 1
+  }
+  for (let x = 0; x < width; x += 1) {
+    if (mask[x]) top += 1
+    if (mask[(height - 1) * width + x]) bottom += 1
+  }
+  const run = Math.max(8, Math.round(Math.min(width, height) * 0.08))
+  return {
+    left: left >= run,
+    right: right >= run,
+    top: top >= run,
+    bottom: bottom >= run,
+  }
+}
+
+function floodOutsideMask(mask: Buffer, width: number, height: number, blocked?: OwnedEdges): Buffer {
+  const outside = Buffer.alloc(width * height)
+  const stack: number[] = []
+  const push = (x: number, y: number) => {
+    if (x < 0 || y < 0 || x >= width || y >= height) return
+    const index = y * width + x
+    if (mask[index] || outside[index]) return
+    outside[index] = 1
+    stack.push(index)
+  }
+  const ownedCount = blocked
+    ? Number(blocked.left) + Number(blocked.right) + Number(blocked.top) + Number(blocked.bottom)
+    : 0
+  // Three owned edges is a full-bleed picture; flooding from nowhere would fill the whole slide.
+  const block = ownedCount > 0 && ownedCount < 3 ? blocked : undefined
+  for (let x = 0; x < width; x += 1) {
+    if (!block?.top) push(x, 0)
+    if (!block?.bottom) push(x, height - 1)
+  }
+  for (let y = 0; y < height; y += 1) {
+    if (!block?.left) push(0, y)
+    if (!block?.right) push(width - 1, y)
+  }
+  while (stack.length > 0) {
+    const index = stack.pop()!
+    const x = index % width
+    const y = (index / width) | 0
+    push(x - 1, y)
+    push(x + 1, y)
+    push(x, y - 1)
+    push(x, y + 1)
+  }
+  return outside
+}
+
+function fillMaskHoles(mask: Buffer, width: number, height: number): Buffer {
+  const outside = floodOutsideMask(mask, width, height)
+  const filled = Buffer.from(mask)
+  for (let index = 0; index < filled.length; index += 1) {
+    if (!outside[index]) filled[index] = 1
+  }
+  return filled
+}
+
+/** The biggest enclosed hole in `mask` (a cut-out subject). Empty when the photograph has no hole. */
+function largestEnclosedHole(
+  mask: Buffer,
+  width: number,
+  height: number,
+  blocked?: OwnedEdges,
+): { mask: Buffer; count: number } {
+  const outside = floodOutsideMask(mask, width, height, blocked)
+  const holes = Buffer.alloc(mask.length)
+  for (let index = 0; index < mask.length; index += 1) {
+    if (!mask[index] && !outside[index]) holes[index] = 1
+  }
+  return keepLargestComponent(holes, width, height)
+}
+
+function ellipseIoU(
+  mask: Buffer,
+  width: number,
+  height: number,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+): number {
+  if (rx < 1 || ry < 1) return 0
+  let inter = 0
+  let union = 0
+  const x1 = Math.max(0, Math.floor(cx - rx) - 1)
+  const y1 = Math.max(0, Math.floor(cy - ry) - 1)
+  const x2 = Math.min(width, Math.ceil(cx + rx) + 1)
+  const y2 = Math.min(height, Math.ceil(cy + ry) + 1)
+  for (let y = y1; y < y2; y += 1) {
+    for (let x = x1; x < x2; x += 1) {
+      const inMask = mask[y * width + x] !== 0
+      const dx = (x + 0.5 - cx) / rx
+      const dy = (y + 0.5 - cy) / ry
+      const inShape = dx * dx + dy * dy <= 1
+      if (inMask || inShape) union += 1
+      if (inMask && inShape) inter += 1
+    }
+  }
+  return union === 0 ? 0 : inter / union
+}
+
+type PhotoCircle = { cx: number; cy: number; r: number }
+type PhotoEllipse = { cx: number; cy: number; rx: number; ry: number }
+
+function solve3(matrix: number[][], target: number[]): [number, number, number] | null {
+  const det = (rows: number[][]) => rows[0][0] * (rows[1][1] * rows[2][2] - rows[1][2] * rows[2][1])
+    - rows[0][1] * (rows[1][0] * rows[2][2] - rows[1][2] * rows[2][0])
+    + rows[0][2] * (rows[1][0] * rows[2][1] - rows[1][1] * rows[2][0])
+  const base = det(matrix)
+  if (Math.abs(base) < 1e-4) return null
+  const column = (index: number) => matrix.map((row, rowIndex) => row.map((value, columnIndex) => (
+    columnIndex === index ? target[rowIndex] : value
+  )))
+  return [det(column(0)) / base, det(column(1)) / base, det(column(2)) / base]
+}
+
+/**
+ * The curved edge of a missing photograph, ignoring the straight cut where another layer covers it.
+ * A circle fitted to that curve is the original window, including the part hidden behind the cut-out.
+ */
+function fitCircleToArc(
+  mask: Buffer,
+  covered: Buffer | null,
+  width: number,
+  height: number,
+): PhotoCircle | null {
+  let sumX = 0
+  let sumY = 0
+  let sumXX = 0
+  let sumYY = 0
+  let sumXY = 0
+  let sumZ = 0
+  let sumZX = 0
+  let sumZY = 0
+  let count = 0
+  let maskCount = 0
+  for (let y = 1; y < height - 1; y += 1) {
+    for (let x = 1; x < width - 1; x += 1) {
+      const index = y * width + x
+      if (!mask[index]) continue
+      maskCount += 1
+      const open = [
+        !mask[index - 1] && !covered?.[index - 1],
+        !mask[index + 1] && !covered?.[index + 1],
+        !mask[index - width] && !covered?.[index - width],
+        !mask[index + width] && !covered?.[index + width],
+      ].some(Boolean)
+      if (!open) continue
+      const px = x + 0.5
+      const py = y + 0.5
+      const z = px * px + py * py
+      sumX += px
+      sumY += py
+      sumXX += px * px
+      sumYY += py * py
+      sumXY += px * py
+      sumZ += z
+      sumZX += z * px
+      sumZY += z * py
+      count += 1
+    }
+  }
+  if (count < 24 || maskCount < 1) return null
+  const solved = solve3(
+    [
+      [sumXX, sumXY, sumX],
+      [sumXY, sumYY, sumY],
+      [sumX, sumY, count],
+    ],
+    [-sumZX, -sumZY, -sumZ],
+  )
+  if (!solved) return null
+  const [d, e, f] = solved
+  const cx = -d / 2
+  const cy = -e / 2
+  const r2 = cx * cx + cy * cy - f
+  if (!(r2 > 0)) return null
+  const r = Math.sqrt(r2)
+  const minSide = Math.min(width, height)
+  if (r < minSide * 0.12 || r > Math.max(width, height) * 1.4) return null
+  let error = 0
+  let inside = 0
+  let seen = 0
+  const tolerance = Math.max(1.5, minSide * 0.015)
+  for (let y = 1; y < height - 1; y += 1) {
+    for (let x = 1; x < width - 1; x += 1) {
+      const index = y * width + x
+      if (!mask[index]) continue
+      seen += 1
+      const distance = Math.hypot(x + 0.5 - cx, y + 0.5 - cy)
+      if (distance <= r + tolerance) inside += 1
+      const open = [
+        !mask[index - 1] && !covered?.[index - 1],
+        !mask[index + 1] && !covered?.[index + 1],
+        !mask[index - width] && !covered?.[index - width],
+        !mask[index + width] && !covered?.[index + width],
+      ].some(Boolean)
+      if (open) error += Math.abs(distance - r)
+    }
+  }
+  if (error / count > tolerance || inside / seen < 0.9) return null
+  return { cx, cy, r }
+}
+
+function paintRecoveredCircle(
+  rgba: Buffer,
+  original: Buffer,
+  background: Buffer,
+  skip: Buffer,
+  circle: PhotoCircle,
+  subject: Buffer | null,
+  blocked: Buffer | null,
+  width: number,
+  height: number,
+) {
+  rgba.fill(0)
+  const x1 = Math.max(0, Math.floor(circle.cx - circle.r) - 2)
+  const y1 = Math.max(0, Math.floor(circle.cy - circle.r) - 2)
+  const x2 = Math.min(width - 1, Math.ceil(circle.cx + circle.r) + 2)
+  const y2 = Math.min(height - 1, Math.ceil(circle.cy + circle.r) + 2)
+  for (let y = y1; y <= y2; y += 1) {
+    for (let x = x1; x <= x2; x += 1) {
+      const index = y * width + x
+      if (skip[index]) continue
+      const distance = Math.hypot(x + 0.5 - circle.cx, y + 0.5 - circle.cy)
+      const inCircle = distance <= circle.r + 0.5
+      const breakout = Boolean(subject?.[index]) && !inCircle
+      if (!inCircle && !breakout) continue
+      if (inCircle && blocked?.[index]) continue
+      if (breakout) {
+        const pixel = index * 3
+        const gap = Math.abs(original[pixel] - background[pixel])
+          + Math.abs(original[pixel + 1] - background[pixel + 1])
+          + Math.abs(original[pixel + 2] - background[pixel + 2])
+        if (gap < PHOTO_MIN_CHANNEL_SUM) continue
+      }
+      const out = index * 4
+      const pixel = index * 3
+      rgba[out] = original[pixel]
+      rgba[out + 1] = original[pixel + 1]
+      rgba[out + 2] = original[pixel + 2]
+      const fade = inCircle ? Math.min(1, circle.r + 0.5 - distance) : 1
+      rgba[out + 3] = fade >= 1 ? 255 : Math.round(255 * Math.max(0, fade))
+    }
+  }
+}
+
+async function layerLuminanceSpread(bytes: Buffer): Promise<number> {
+  const { data } = await sharp(bytes).resize(24, 24, { fit: 'fill' }).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+  let count = 0
+  let sum = 0
+  let sumSquares = 0
+  for (let index = 0; index < data.length; index += 4) {
+    if (data[index + 3] < 16) continue
+    const light = 0.2126 * data[index] + 0.7152 * data[index + 1] + 0.0722 * data[index + 2]
+    sum += light
+    sumSquares += light * light
+    count += 1
+  }
+  if (count < 8) return 0
+  const mean = sum / count
+  return Math.sqrt(Math.max(0, sumSquares / count - mean * mean))
+}
+
+function fitPhotoWindowEllipse(
+  mask: Buffer,
+  canvas: { width: number; height: number },
+  box: { x1: number; y1: number; x2: number; y2: number },
+): PhotoEllipse | null {
+  const { width, height } = canvas
+  const filled = fillMaskHoles(mask, width, height)
+  const boxW = box.x2 - box.x1 + 1
+  const boxH = box.y2 - box.y1 + 1
+  const boxArea = boxW * boxH
+  let filledCount = 0
+  for (let y = box.y1; y <= box.y2; y += 1) {
+    for (let x = box.x1; x <= box.x2; x += 1) {
+      if (filled[y * width + x]) filledCount += 1
+    }
+  }
+  // A window that already fills its box is a rectangle; clipping it to a circle would crop the photo.
+  if (filledCount > boxArea * 0.9) return null
+
+  const candidates: PhotoEllipse[] = []
+  for (let i = 0; i <= 4; i += 1) {
+    for (let j = 0; j <= 4; j += 1) {
+      const cx = box.x1 + (boxW * i) / 4
+      const cy = box.y1 + (boxH * j) / 4
+      const rx = Math.max(cx - box.x1, box.x2 + 1 - cx, 1)
+      const ry = Math.max(cy - box.y1, box.y2 + 1 - cy, 1)
+      candidates.push({ cx, cy, rx, ry })
+      const radius = Math.min(rx, ry)
+      candidates.push({ cx, cy, rx: radius, ry: radius })
+    }
+  }
+  if (box.x2 >= width - 2) {
+    for (let j = 0; j <= 4; j += 1) {
+      const cy = box.y1 + (boxH * j) / 4
+      const ry = Math.max(cy - box.y1, box.y2 + 1 - cy, 1)
+      const rx = Math.max(width - box.x1, 1)
+      candidates.push({ cx: width, cy, rx, ry })
+      const radius = Math.min(rx, ry)
+      candidates.push({ cx: width, cy, rx: radius, ry: radius })
+    }
+  }
+  if (box.y2 >= height - 2) {
+    for (let i = 0; i <= 4; i += 1) {
+      const cx = box.x1 + (boxW * i) / 4
+      const rx = Math.max(cx - box.x1, box.x2 + 1 - cx, 1)
+      const ry = Math.max(height - box.y1, 1)
+      candidates.push({ cx, cy: height, rx, ry })
+      const radius = Math.min(rx, ry)
+      candidates.push({ cx, cy: height, rx: radius, ry: radius })
+    }
+  }
+  let best = candidates[0]
+  let bestIoU = 0
+  for (const candidate of candidates) {
+    const score = ellipseIoU(filled, width, height, candidate.cx, candidate.cy, candidate.rx, candidate.ry)
+    if (score > bestIoU) {
+      best = candidate
+      bestIoU = score
+    }
+  }
+  return bestIoU < 0.62 ? null : best
+}
+
+/**
+ * The original photo often sits in a circle or oval, not the bounding box of the missing pixels.
+ * When a circle or oval fits, paint the original into that whole window so the cut-out's background
+ * returns in the original shape — not only the unmatched scraps.
+ */
+function fillRecoveredPhotoWindow(
+  rgba: Buffer,
+  original: Buffer,
+  skip: Buffer,
+  canvas: { width: number; height: number },
+  box: { x1: number; y1: number; x2: number; y2: number },
+): void {
+  const { width, height } = canvas
+  const mask = Buffer.alloc(width * height)
+  for (let y = box.y1; y <= box.y2; y += 1) {
+    for (let x = box.x1; x <= box.x2; x += 1) {
+      if (rgba[(y * width + x) * 4 + 3] > 0) mask[y * width + x] = 1
+    }
+  }
+  const ellipse = fitPhotoWindowEllipse(mask, canvas, box)
+  if (!ellipse) return
+  const x1 = Math.max(0, Math.floor(ellipse.cx - ellipse.rx) - 1)
+  const y1 = Math.max(0, Math.floor(ellipse.cy - ellipse.ry) - 1)
+  const x2 = Math.min(width - 1, Math.ceil(ellipse.cx + ellipse.rx) + 1)
+  const y2 = Math.min(height - 1, Math.ceil(ellipse.cy + ellipse.ry) + 1)
+  for (let y = y1; y <= y2; y += 1) {
+    for (let x = x1; x <= x2; x += 1) {
+      const out = (y * width + x) * 4
+      const dx = (x + 0.5 - ellipse.cx) / ellipse.rx
+      const dy = (y + 0.5 - ellipse.cy) / ellipse.ry
+      const d = Math.sqrt(dx * dx + dy * dy)
+      if (d > 1) {
+        if (rgba[out + 3] === 0) continue
+        const over = (d - 1) * Math.min(ellipse.rx, ellipse.ry)
+        rgba[out + 3] = over >= 1 ? 0 : Math.round(rgba[out + 3] * (1 - over))
+        continue
+      }
+      if (skip[y * width + x]) continue
+      const pixel = (y * width + x) * 3
+      rgba[out] = original[pixel]
+      rgba[out + 1] = original[pixel + 1]
+      rgba[out + 2] = original[pixel + 2]
+      const over = (1 - d) * Math.min(ellipse.rx, ellipse.ry)
+      rgba[out + 3] = over >= 1 ? 255 : Math.max(rgba[out + 3], Math.round(255 * over))
+    }
+  }
+}
+
+/**
+ * ENG-929 — Seedream often cuts a photograph into a straight-edged piece and fills the rest with the
+ * brand background. The original slide still has the real window (circle, oval, or rectangle). Copy
+ * that window from the original, and hide only the photographic piece that sat on it. Flat shapes,
+ * logos, and live text stay on their own layers. Slides that already match are left unchanged.
+ */
+export async function buildSeedreamMissingPhotoLayer(params: {
+  original: Buffer
+  background: Buffer
+  layers: Array<{ zIndex?: number; bytes: Buffer; box: [number, number, number, number]; editable?: boolean }>
+  canvas: { width: number; height: number }
+  /** Tight measured text boxes, in canvas pixels. Ignored when they cover most of the slide. */
+  letterBoxes?: Array<[number, number, number, number]>
+}): Promise<SeedreamMissingPhoto | null> {
+  const { canvas } = params
+  const skip = Buffer.alloc(canvas.width * canvas.height)
+  // A text box is the rectangle around the words, and it often overlaps the photograph.
+  // Skipping that rectangle cuts a straight edge out of the picture. Leave the text layer alone
+  // and only keep the letter pixels themselves out of the photo.
+  const editable = params.layers.filter((layer) => layer.editable)
+  if (editable.length > 0) {
+    const lettering = await Promise.all(editable.map(async ({ bytes, box }) => ({
+      input: await sharp(bytes)
+        .ensureAlpha()
+        .resize(Math.max(1, box[2] - box[0]), Math.max(1, box[3] - box[1]), { fit: 'fill' })
+        .png()
+        .toBuffer(),
+      left: box[0],
+      top: box[1],
+    })))
+    const alpha = await sharp({
+      create: { width: canvas.width, height: canvas.height, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+    })
+      .composite(lettering.filter(({ left, top }) => left < canvas.width && top < canvas.height).map(({ input, left, top }) => ({ input, left, top })))
+      .png()
+      .toBuffer()
+      .then((image) => sharp(image).extractChannel(3).raw().toBuffer())
+    const ink = Buffer.alloc(canvas.width * canvas.height)
+    for (let index = 0; index < ink.length; index += 1) {
+      if (alpha[index] > 16) ink[index] = 1
+    }
+    const dilated = dilateBinaryMask(ink, canvas.width, canvas.height, 2)
+    let inkSkip = 0
+    for (let index = 0; index < dilated.length; index += 1) {
+      if (!dilated[index]) continue
+      skip[index] = 1
+      inkSkip += 1
+    }
+    // A text layer that is opaque across the slide is a box, not letters. Do not let it cut the photo.
+    if (inkSkip > canvas.width * canvas.height * 0.2) skip.fill(0)
+  }
+  const overlays = await Promise.all(params.layers.map(async ({ bytes, box }) => ({
+    input: await sharp(bytes)
+      .ensureAlpha()
+      .resize(Math.max(1, box[2] - box[0]), Math.max(1, box[3] - box[1]), { fit: 'fill' })
+      .png()
+      .toBuffer(),
+    left: box[0],
+    top: box[1],
+  })))
+  const stack = await sharp(params.background)
+    .resize(canvas.width, canvas.height, { fit: 'fill' })
+    .composite(overlays.filter(({ left, top }) => left < canvas.width && top < canvas.height).map(({ input, left, top }) => ({ input, left, top })))
+    .png()
+    .toBuffer()
+
+  const raw = async (image: Buffer) => (await sharp(image)
+    .resize(canvas.width, canvas.height, { fit: 'fill' })
+    .removeAlpha()
+    .raw()
+    .toBuffer())
+  const [stacked, original, backgroundRaw] = await Promise.all([raw(stack), raw(params.original), raw(params.background)])
+
+  const rgba = Buffer.alloc(canvas.width * canvas.height * 4)
+  let strong = 0
+  let x1 = canvas.width
+  let y1 = canvas.height
+  let x2 = -1
+  let y2 = -1
+  for (let y = 0; y < canvas.height; y += 1) {
+    for (let x = 0; x < canvas.width; x += 1) {
+      if (skip[y * canvas.width + x]) continue
+      const pixel = (y * canvas.width + x) * 3
+      const gap = Math.abs(original[pixel] - stacked[pixel])
+        + Math.abs(original[pixel + 1] - stacked[pixel + 1])
+        + Math.abs(original[pixel + 2] - stacked[pixel + 2])
+      if (gap < PHOTO_MIN_CHANNEL_SUM) continue
+      const out = (y * canvas.width + x) * 4
+      rgba[out] = original[pixel]
+      rgba[out + 1] = original[pixel + 1]
+      rgba[out + 2] = original[pixel + 2]
+      rgba[out + 3] = 255
+      strong += 1
+      x1 = Math.min(x1, x)
+      y1 = Math.min(y1, y)
+      x2 = Math.max(x2, x)
+      y2 = Math.max(y2, y)
+    }
+  }
+  if (x2 < x1 || strong < canvas.width * canvas.height * PHOTO_MIN_COVERAGE) return null
+
+  const unmatched = Buffer.alloc(canvas.width * canvas.height)
+  for (let y = y1; y <= y2; y += 1) {
+    for (let x = x1; x <= x2; x += 1) {
+      if (rgba[(y * canvas.width + x) * 4 + 3] > 0) unmatched[y * canvas.width + x] = 1
+    }
+  }
+  const largest = keepLargestComponent(unmatched, canvas.width, canvas.height)
+  if (largest.count < canvas.width * canvas.height * PHOTO_MIN_COVERAGE) return null
+  for (let index = 0; index < unmatched.length; index += 1) {
+    if (!largest.mask[index]) rgba[index * 4 + 3] = 0
+  }
+
+  // A flat layer is a shape or a logo. A varied layer is a piece of the photograph.
+  const placed: Array<{ zIndex?: number; mask: Buffer; spread: number; box: [number, number, number, number] }> = []
+  for (const layer of params.layers) {
+    if (layer.editable) continue
+    const layerWidth = Math.max(1, layer.box[2] - layer.box[0])
+    const layerHeight = Math.max(1, layer.box[3] - layer.box[1])
+    const alpha = await sharp(layer.bytes)
+      .ensureAlpha()
+      .resize(layerWidth, layerHeight, { fit: 'fill' })
+      .extractChannel(3)
+      .raw()
+      .toBuffer()
+    placed.push({
+      zIndex: layer.zIndex,
+      box: layer.box,
+      mask: placedLayerMask(alpha, layer.box, canvas, layerWidth, layerHeight),
+      spread: await layerLuminanceSpread(layer.bytes),
+    })
+  }
+  const blocked = Buffer.alloc(canvas.width * canvas.height)
+  for (const layer of placed) {
+    if (!isCornerMark(layer.box, canvas) && layer.spread >= 8) continue
+    for (let index = 0; index < blocked.length; index += 1) {
+      if (layer.mask[index]) blocked[index] = 1
+    }
+  }
+  const photo = Buffer.alloc(canvas.width * canvas.height)
+  for (let index = 0; index < photo.length; index += 1) {
+    if (skip[index] || blocked[index]) continue
+    const pixel = index * 3
+    const gap = Math.abs(original[pixel] - backgroundRaw[pixel])
+      + Math.abs(original[pixel + 1] - backgroundRaw[pixel + 1])
+      + Math.abs(original[pixel + 2] - backgroundRaw[pixel + 2])
+    if (gap >= PHOTO_MIN_CHANNEL_SUM) photo[index] = 1
+  }
+  const windowMask = keepMaskTouching(photo, largest.mask, canvas.width, canvas.height)
+  // The pixels that are actually missing always stay. A shape or logo must not erase them.
+  for (let index = 0; index < largest.mask.length; index += 1) {
+    if (largest.mask[index] && !skip[index]) windowMask[index] = 1
+  }
+  rgba.fill(0)
+  for (let index = 0; index < windowMask.length; index += 1) {
+    if (!windowMask[index]) continue
+    const pixel = index * 3
+    const out = index * 4
+    rgba[out] = original[pixel]
+    rgba[out + 1] = original[pixel + 1]
+    rgba[out + 2] = original[pixel + 2]
+    rgba[out + 3] = 255
+  }
+
+  const absorbedZIndexes: number[] = []
+  for (const layer of placed) {
+    if (layer.zIndex === undefined || isCornerMark(layer.box, canvas) || layer.spread < 8) continue
+    let content = 0
+    let inside = 0
+    let coversHole = 0
+    for (let index = 0; index < layer.mask.length; index += 1) {
+      if (!layer.mask[index]) continue
+      if (largest.mask[index]) coversHole += 1
+      const pixel = index * 3
+      const gap = Math.abs(original[pixel] - backgroundRaw[pixel])
+        + Math.abs(original[pixel + 1] - backgroundRaw[pixel + 1])
+        + Math.abs(original[pixel + 2] - backgroundRaw[pixel + 2])
+      if (gap < PHOTO_MIN_CHANNEL_SUM) continue
+      content += 1
+      if (windowMask[index]) inside += 1
+    }
+    const fillsWindow = content >= 12 && inside / content >= 0.72
+    const paintsOverHole = coversHole >= largest.count * 0.45
+    if (fillsWindow || paintsOverHole) absorbedZIndexes.push(layer.zIndex)
+  }
+
+  x1 = canvas.width
+  y1 = canvas.height
+  x2 = -1
+  y2 = -1
+  strong = 0
+  for (let y = 0; y < canvas.height; y += 1) {
+    for (let x = 0; x < canvas.width; x += 1) {
+      if (rgba[(y * canvas.width + x) * 4 + 3] < 8) continue
+      strong += 1
+      x1 = Math.min(x1, x)
+      y1 = Math.min(y1, y)
+      x2 = Math.max(x2, x)
+      y2 = Math.max(y2, y)
+    }
+  }
+  if (x2 < x1) return null
+
+  const cropWidth = x2 - x1 + 1
+  const cropHeight = y2 - y1 + 1
+  const crop = Buffer.alloc(cropWidth * cropHeight * 4)
+  for (let y = 0; y < cropHeight; y += 1) {
+    for (let x = 0; x < cropWidth; x += 1) {
+      const from = ((y + y1) * canvas.width + x + x1) * 4
+      crop.set(rgba.subarray(from, from + 4), (y * cropWidth + x) * 4)
+    }
+  }
+  const png = await sharp(crop, { raw: { width: cropWidth, height: cropHeight, channels: 4 } })
+    .png({ compressionLevel: 9 })
+    .toBuffer()
+  return {
+    src: `data:image/png;base64,${png.toString('base64')}`,
+    box: [x1, y1, x2 + 1, y2 + 1],
+    absorbedZIndexes,
   }
 }

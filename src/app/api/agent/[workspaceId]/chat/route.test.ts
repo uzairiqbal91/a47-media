@@ -24,6 +24,14 @@ vi.mock('@/lib/supabase/server', () => ({
       if (name === 'get_allowlisted_workspaces') return { data: mocks.allowlisted, error: null }
       return { data: null, error: null }
     }),
+    from: (table: string) => {
+      if (table !== 'external_workspace_allowlist_block') throw new Error(`unexpected table ${table}`)
+      return {
+        select: () => ({
+          eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }),
+        }),
+      }
+    },
     auth: {
       admin: {
         getUserById: vi.fn(async () => ({

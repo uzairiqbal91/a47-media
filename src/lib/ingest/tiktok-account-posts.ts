@@ -202,7 +202,7 @@ export async function listRecentTikTokPostsForAccount(
  * Never throws either.
  */
 export async function readRecentTikTokPostsForAccount(
-  input: { handle: string; limit: number; now?: Date; windowHours?: number },
+  input: { handle: string; limit: number; now?: Date; windowHours?: number; maxPosts?: number; maxChargeUsd?: number },
   sink?: CostSink,
 ): Promise<WatchedReadOutcome> {
   const handle = bareHandle(input.handle)
@@ -213,7 +213,7 @@ export async function readRecentTikTokPostsForAccount(
     1,
     Math.min(Math.round(input.windowHours ?? ACCOUNT_POSTS_WINDOW_HOURS), ACCOUNT_POSTS_WINDOW_HOURS),
   )
-  const limit = Math.max(1, Math.min(Math.round(input.limit), ACCOUNT_POSTS_MAX))
+  const limit = Math.max(1, Math.min(Math.round(input.limit), input.maxPosts ?? ACCOUNT_POSTS_MAX))
   const since = new Date((input.now?.getTime() ?? Date.now()) - windowHours * 3_600_000)
 
   try {
@@ -236,7 +236,7 @@ export async function readRecentTikTokPostsForAccount(
       {
         timeoutSecs: TIKTOK_ACCOUNT_POSTS_TIMEOUT_SECS,
         waitMs: TIKTOK_ACCOUNT_POSTS_WAIT_MS,
-        maxChargeUsd: TIKTOK_ACCOUNT_POSTS_MAX_CHARGE_USD,
+        maxChargeUsd: input.maxChargeUsd ?? TIKTOK_ACCOUNT_POSTS_MAX_CHARGE_USD,
       },
     )
 

@@ -17,6 +17,11 @@ const patchProjectSchema = z
     message: 'Nothing to update',
   })
 
+function durableGraphState(raw: unknown): unknown {
+  const parsed = parseGraphStateInput(raw)
+  return parsed.ok ? parsed.state : raw
+}
+
 function projectJson(row: {
   id: string
   name: string
@@ -29,7 +34,7 @@ function projectJson(row: {
     id: row.id,
     name: row.name,
     templateId: row.template_id,
-    graphState: row.graph_state,
+    graphState: durableGraphState(row.graph_state),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }

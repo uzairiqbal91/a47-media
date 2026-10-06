@@ -19,6 +19,7 @@ import {
   type ModelId,
   type Provider,
 } from '@/lib/ai/ai-video-models'
+import { genjutsuCreditCost, isGenjutsuModel, normalizeGenjutsuInput } from '@/lib/ai/genjutsu-video'
 import {
   classifySeedance25InputTier,
   seedanceReferenceFileName,
@@ -160,7 +161,10 @@ export function normalizeVideoSubmission(
   const { model, options } = draft
   if (!isValidModelId(model)) return invalid('invalid_model', 'Invalid model')
   const modelConfig = AI_VIDEO_MODELS[model]
-  const prompt = draft.prompt?.trim()
+  let prompt = draft.prompt?.trim() ?? ''
+  // The generations table requires a prompt of at least one character. A blank Genjutsu
+  // note is stored as "." and is not sent to the provider as a creative prompt.
+  if (isGenjutsuModel(model) && !prompt) prompt = '.'
   if (!prompt) return invalid('invalid_prompt', 'Prompt is required')
   if (isHiddenVideoModel(model)) return invalid('model_hidden', HIDDEN_VIDEO_MODEL_UNAVAILABLE)
   if (!isModelReadyForSubmission(model)) return invalid('model_not_ready', 'This video model is not ready for submission')
@@ -208,11 +212,12 @@ export function normalizeVideoSubmission(
   if (!resolution) return invalid('invalid_resolution', `Resolution must be one of: ${getModelResolutionChoices(model).join(', ')}`)
 
   const isKlingMotion = 'motionControl' in modelConfig && modelConfig.motionControl === true
+  const isGenjutsu = isGenjutsuModel(model)
   const { min, max } = model === 'wan2.7-r2v' && wan27Media
     ? getWanR2vDurationBounds(wan27Media as WanR2vMedia[])
     : getModelDurationBounds(model)
   const rawDuration = Number(options.duration ?? 5)
-  const duration = isKlingMotion
+  let duration = isKlingMotion
     ? klingMotionCapSeconds(options.characterOrientation)
     : (isSeedance2Model && rawDuration === -1)
       ? -1
@@ -311,6 +316,25 @@ export function normalizeVideoSubmission(
       }
     }
     if (model === 'wan2.7-t2v' && audioUrl) referencedUploads.push({ url: audioUrl, type: 'audio' })
+  } else if (isGenjutsu) {
+    const parsed = normalizeGenjutsuInput(model, options, prompt)
+    if (!parsed.ok) return invalid('invalid_media', parsed.message)
+    duration = parsed.value.billedSeconds
+    providerOptions = {
+      resolution,
+      videoUrl: parsed.value.videoUrl,
+      imageUrls: parsed.value.imageUrls,
+      sourceDurationSec: parsed.value.sourceDurationSec,
+      billedSeconds: parsed.value.billedSeconds,
+      ...(parsed.value.presetId ? { presetId: parsed.value.presetId } : {}),
+      ...(parsed.value.prompt ? { prompt: parsed.value.prompt } : {}),
+    }
+    referencedUploads.push({
+      url: parsed.value.videoUrl,
+      type: 'video',
+      durationSec: parsed.value.sourceDurationSec,
+    })
+    for (const url of parsed.value.imageUrls) referencedUploads.push({ url, type: 'image' })
   } else {
     const wanOptions: WanOptions = { duration, resolution, watermark: false, prompt_extend: typeof options.promptExtend === 'boolean' ? options.promptExtend : false }
     if (!modelConfig.requiresImage) wanOptions.ratio = ['16:9', '4:3', '1:1', '3:4', '9:16'].includes(options.ratio as string) ? options.ratio as string : '16:9'
@@ -336,7 +360,9 @@ export function normalizeVideoSubmission(
   const referenceVideoDuration = references.reduce((sum, ref) => ref.role === 'reference_video' ? sum + (ref.durationSec ?? 0) : sum, 0)
   const holdSeconds = references.some(ref => ref.role === 'reference_video')
     ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : referenceVideoDuration
-  const perVideoCost = seedance25Tier
+  const perVideoCost = isGenjutsu
+    ? genjutsuCreditCost(resolution, duration)
+    : seedance25Tier
     ? calculateSeedance25ReservationCredits(
       billableDuration,
       seedance25Tier,

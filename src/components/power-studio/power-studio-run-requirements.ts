@@ -9,7 +9,11 @@ import {
   type ImageModelId,
   AI_IMAGE_MODELS,
 } from '@/lib/ai/ai-image-models'
-import { AI_VIDEO_MODELS, type ModelId } from '@/lib/ai/ai-video-models'
+import {
+  AI_VIDEO_MODELS,
+  HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES,
+  type ModelId,
+} from '@/lib/ai/ai-video-models'
 import { seedanceCanvasPorts } from './power-studio-catalog'
 import {
   DEFAULT_REFERENCE_SLOT_COUNT,
@@ -49,6 +53,28 @@ const TEXT: PortSpec = { id: 'text', kind: 'text', accept: ['text'], need: 'requ
 const TEXT_OPT: PortSpec = { id: 'text', kind: 'text', accept: ['text'], need: 'optional', label: 'Text' }
 const IMAGE: PortSpec = { id: 'image', kind: 'image', accept: ['image'], need: 'required', label: 'Image' }
 const VIDEO: PortSpec = { id: 'video', kind: 'video', accept: ['video'], need: 'required', label: 'Video' }
+const FIRST_FRAME: PortSpec = {
+  id: FIRST_FRAME_HANDLE,
+  kind: 'image',
+  accept: ['image'],
+  need: 'optional',
+  label: 'First Frame',
+}
+const LAST_FRAME: PortSpec = {
+  id: LAST_FRAME_HANDLE,
+  kind: 'image',
+  accept: ['image'],
+  need: 'optional',
+  label: 'Last Frame',
+}
+const PICTURE: PortSpec = {
+  id: FIRST_FRAME_HANDLE,
+  kind: 'image',
+  accept: ['image'],
+  need: 'optional',
+  label: 'Picture',
+}
+const PICTURE_REQUIRED: PortSpec = { ...PICTURE, need: 'required' }
 
 function clampSlotCount(raw: number | undefined, max: number): number {
   const n = typeof raw === 'number' && Number.isFinite(raw) ? Math.floor(raw) : DEFAULT_REFERENCE_SLOT_COUNT
@@ -82,6 +108,19 @@ export function maxReferenceSlotsFor(data: PowerNodeData): number {
     if (!data.modelId || !(data.modelId in AI_VIDEO_MODELS)) return 9
     const model = AI_VIDEO_MODELS[data.modelId as ModelId]
     if ('motionControl' in model && model.motionControl === true) return 0
+    if ('genjutsu' in model) return model.genjutsu === 'restyle' ? 5 : 8
+    if (data.modelId === 'gemini-omni-flash') return 4
+    if (data.modelId === 'kling-3-0-omni') return 7
+    if (data.modelId === 'wan3.0-r2v') return 5
+    if (data.modelId === 'happyhorse-1.1-r2v') return HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES
+    if (
+      data.modelId === 'kling-3-0' ||
+      data.modelId === 'kling-3-0-turbo' ||
+      data.modelId.endsWith('-t2v') ||
+      data.modelId.endsWith('-i2v')
+    ) {
+      return 0
+    }
     return 9
   }
   return 0
@@ -171,6 +210,40 @@ function videoGenRequirements(data: PowerNodeData): RunRequirements {
     }
   }
 
+  if ('genjutsu' in model) {
+    const restyle = model.genjutsu === 'restyle'
+    const maxSlots = restyle ? 5 : 8
+    const slots = clampSlotCount(data.referenceSlotCount, maxSlots)
+    return {
+      inputs: [
+        TEXT_OPT,
+        VIDEO,
+        ...referencePorts(slots, {
+          accept: ['image'],
+          need: 'optional',
+          ...(restyle ? {} : { firstNeed: 'required' as const }),
+        }),
+      ],
+      output: 'video',
+      summary: restyle
+        ? [
+            'Restyle: wire a clip of at least 4 seconds.',
+            'Pick a style in the inspector. The picture is the look.',
+            'Extra pictures are optional, up to 5.',
+            'A note is optional.',
+          ]
+        : [
+            `${label}: wire a clip of at least 4 seconds.`,
+            'Wire 1 to 8 pictures. The first picture is required.',
+            'A note is optional. The look comes from the pictures.',
+            ...(model.genjutsu === 'object-swap'
+              ? ['The clip’s first frame should be at least about 640×640. A smaller frame is refunded if it is rejected.']
+              : []),
+          ],
+      canAddReferenceSlot: slots < maxSlots,
+    }
+  }
+
   if (seedanceCanvasPorts(data.catalogId) === 'frames') {
     return {
       inputs: [
@@ -210,6 +283,80 @@ function videoGenRequirements(data: PowerNodeData): RunRequirements {
         ? ['image']
         : ['image']
 
+  if (modelId === 'kling-3-0') {
+    return {
+      inputs: [TEXT, FIRST_FRAME, LAST_FRAME],
+      output: 'video',
+      summary: [
+        'Kling 3.0: prompt text is required to run.',
+        'First Frame and Last Frame are optional. With both empty, the clip runs from the prompt.',
+        'A last frame needs a first frame. Shape hides once a first frame is wired.',
+      ],
+      canAddReferenceSlot: false,
+    }
+  }
+
+  if (modelId === 'kling-3-0-turbo') {
+    return {
+      inputs: [TEXT, PICTURE],
+      output: 'video',
+      summary: [
+        'Kling 3.0 Turbo: prompt text is required to run.',
+        'Picture is optional. With it empty, the clip runs from the prompt.',
+        'This model has no last frame. Shape hides once a picture is wired. Sound is always on.',
+      ],
+      canAddReferenceSlot: false,
+    }
+  }
+
+  if (modelId === 'kling-3-0-omni') {
+    return {
+      inputs: [
+        TEXT,
+        FIRST_FRAME,
+        LAST_FRAME,
+        ...referencePorts(slots, { accept: ['image'], need: 'optional' }),
+      ],
+      output: 'video',
+      summary: [
+        'Kling 3.0 Omni: prompt text is required to run.',
+        'First Frame, Last Frame, and reference pictures are optional. With nothing wired, the clip runs from the prompt.',
+        'Up to 7 reference pictures. Shape hides once a first frame is wired.',
+      ],
+      canAddReferenceSlot: slots < maxSlots,
+    }
+  }
+
+  if (modelId === 'gemini-omni-flash') {
+    return {
+      inputs: [TEXT, ...referencePorts(slots, { accept: ['image'], need: 'optional' })],
+      output: 'video',
+      summary: [
+        'Gemini Omni Flash: prompt text is required to run.',
+        'Reference pictures are optional, up to 4. With none wired, the clip runs from the prompt.',
+        'Length is about 10 seconds and quality is 720p.',
+      ],
+      canAddReferenceSlot: slots < maxSlots,
+    }
+  }
+
+  if (
+    (modelId.startsWith('happyhorse') || modelId.startsWith('wan')) &&
+    !model.requiresImage &&
+    !model.requiresReferences
+  ) {
+    return {
+      inputs: [TEXT, PICTURE],
+      output: 'video',
+      summary: [
+        `${label}: prompt text is required to run.`,
+        'Picture is optional. With it empty, the clip runs from the prompt and shape stays available.',
+        'A picture becomes the start frame and hides shape.',
+      ],
+      canAddReferenceSlot: false,
+    }
+  }
+
   if (seedanceCanvasPorts(data.catalogId) === 'reference') {
     return {
       inputs: [TEXT, ...referencePorts(slots, { accept: ['image', 'video'], need: 'optional' })],
@@ -224,6 +371,17 @@ function videoGenRequirements(data: PowerNodeData): RunRequirements {
   }
 
   if (model.requiresImage) {
+    if (modelId.startsWith('happyhorse') || modelId.startsWith('wan')) {
+      return {
+        inputs: [TEXT_OPT, PICTURE_REQUIRED],
+        output: 'video',
+        summary: [
+          `${label}: a start picture is required.`,
+          'Text prompt is optional. Shape follows the picture.',
+        ],
+        canAddReferenceSlot: false,
+      }
+    }
     return {
       inputs: [
         TEXT_OPT,
@@ -240,10 +398,11 @@ function videoGenRequirements(data: PowerNodeData): RunRequirements {
   }
 
   if (model.requiresReferences) {
+    const accept: PortKind[] = modelId === 'wan3.0-r2v' ? ['image', 'video'] : ['image']
     return {
       inputs: [
         TEXT_OPT,
-        ...referencePorts(slots, { accept: ['image'], need: 'optional', firstNeed: 'required' }),
+        ...referencePorts(slots, { accept, need: 'optional', firstNeed: 'required' }),
       ],
       output: 'video',
       summary: [

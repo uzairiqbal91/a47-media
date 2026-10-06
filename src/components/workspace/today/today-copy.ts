@@ -42,6 +42,7 @@ import type {
   DailyPlanRow,
   EditorialRoutineRow,
 } from '@/types/database'
+import { OWNER_REFRESHES_PER_DAY, isRefreshing, refreshRecordOf } from '@/lib/editorial/refresh-state'
 
 // ─── Chips and labels ────────────────────────────────────────────────────────────────────────────
 
@@ -176,6 +177,11 @@ export const REJECTION_GATE_LABELS: Record<string, string> = {
    */
   score: 'It did not clear the bar today',
   /**
+   * ENG-1025 follow-up — a watch-list story the model neither picked nor rejected. Recorded so it
+   * cannot vanish from the card; it has no gate because the model gave none.
+   */
+  unchosen: 'Considered, but other stories were chosen',
+  /**
    * NOT a run code. `weekly-review.ts` writes the literal string `'unknown'` for a rejected row
    * whose `rejection_gate` is null, and `weekly-review-copy.ts` renders whatever it is given —
    * so without this the report told a client, in quotation marks, that the reason we passed over
@@ -284,6 +290,11 @@ export interface StatusLineInput {
   confirmedByName: string | null
   /** True when this is a past card being read rather than today's live one. */
   historical: boolean
+  /**
+   * ENG-1075 — stories a refresh brought in that wait for a person's Approve. Silence never sends
+   * them, so the deadline preview does not count them, and "0 pieces go out" read as an empty card.
+   */
+  awaitingRefreshApproval?: number
 }
 
 /**
@@ -363,13 +374,23 @@ export function statusLine(input: StatusLineInput): string {
       if (resolveDeadlineSilenceAction(routine.deadline_silence_action) === 'hold') {
         return `Approve ${when} — nothing posts without your approval.`
       }
+      const waiting = input.awaitingRefreshApproval ?? 0
+      const fresh = waiting > 0
+        ? `${waiting} new ${waiting === 1 ? 'story' : 'stories'} from your refresh ${waiting === 1 ? 'waits' : 'wait'} for you to approve ${waiting === 1 ? 'it' : 'them'}`
+        : ''
+      // Nothing would go out on silence and the only stories left are the refresh's: say what is
+      // actually waiting, not "0 pieces go out".
+      if (waiting > 0 && preview.willPublish === 0 && preview.willHold === 0) {
+        return `${fresh.charAt(0).toUpperCase()}${fresh.slice(1)} — nothing goes out on its own.`
+      }
       const going = `${preview.willPublish} ${preview.willPublish === 1 ? 'piece goes' : 'pieces go'} out`
+      const also = waiting > 0 ? ` ${fresh.charAt(0).toUpperCase()}${fresh.slice(1)}.` : ''
       if (preview.willHold > 0) {
         return `Do nothing ${when} and ${going}; ${preview.willHold} ${
           preview.willHold === 1 ? 'is' : 'are'
-        } held for you.`
+        } held for you.${also}`
       }
-      return `Do nothing ${when} and ${going} as proposed.`
+      return `Do nothing ${when} and ${going} as proposed.${also}`
     }
     case 'confirmed':
     case 'executing':
@@ -433,6 +454,7 @@ const HOLDS_AWAITING_APPROVAL: ReadonlySet<string> = new Set<string>([
   HELD_REASONS.checksNeedReview,
   HELD_REASONS.ownCopyClaimsNeedReview,
   HELD_REASONS.complianceApprovalRequired,
+  HELD_REASONS.refreshAwaitingApproval,
 ])
 
 /**
@@ -442,10 +464,17 @@ const HOLDS_AWAITING_APPROVAL: ReadonlySet<string> = new Set<string>([
  * held in place of approval (its held sentence says why).
  */
 export function pickApprovalLine(
-  item: Pick<DailyPlanItemRow, 'kind' | 'decision' | 'execution_status' | 'held_reason' | 'auto_approved'>,
+  item: Pick<DailyPlanItemRow, 'kind' | 'decision' | 'execution_status' | 'held_reason' | 'auto_approved'> &
+    Partial<Pick<DailyPlanItemRow, 'material'>>,
   plan: Pick<DailyPlanRow, 'status' | 'confirmation_kind' | 'confirmed_at' | 'timezone'> | null,
   confirmedByName: string | null,
 ): string | null {
+  // ENG-1072 — a refreshed story is approved on its own, whatever the morning's confirmation was.
+  if ((item.material as { approved_after_refresh_at?: unknown } | null | undefined)?.approved_after_refresh_at) {
+    if (item.execution_status === 'cancelled' || item.decision === 'drop') return null
+    if (item.execution_status === 'held' && HOLDS_AWAITING_APPROVAL.has(item.held_reason ?? '')) return null
+    return 'Approved after the refresh.'
+  }
   if (!plan?.confirmation_kind) return null
   if (plan.status !== 'confirmed' && plan.status !== 'executing' && plan.status !== 'completed') return null
   if (item.kind !== 'pick' || item.decision === 'drop' || item.decision === 'swap') return null
@@ -494,11 +523,13 @@ export function executionSentence(
     case 'held':
       return heldSentence(item.held_reason)
     case 'queued':
-      return slot ? `Queued to be made, for ${slot}.` : 'Queued to be made.'
+      return slot ? `Queued to be made, for ${slot}.` : 'Queued to be made. No posting time is left today, so it will wait in the Content Library for you to post.'
     case 'making':
       return 'Being made now.'
     case 'made':
-      return slot ? `Made — going out at ${slot}.` : 'Made and waiting for its slot.'
+      // ENG-1072 — a piece with no posting time is never posted by itself (`slot_at` null matches no
+      // sweep); it waits for a person, so say where it is.
+      return slot ? `Made — going out at ${slot}.` : 'Made — it is in the Content Library for you to post.'
     case 'scheduled':
       return slot ? `Scheduled for ${slot}.` : 'Scheduled.'
     case 'publishing':
@@ -1113,5 +1144,62 @@ export function feedsFallbackNote(context: unknown): string | null {
       return 'None of your watched accounts is ticked “read for ideas”, so today’s picks come from the news. Tick it in Routine settings.'
     default:
       return 'Nothing on your watch list had been reported by a major news outlet today, so these come from the news.'
+  }
+}
+
+// ─── ENG-1072 — refreshing today's card ──────────────────────────────────────────────────────────
+
+/** How long the outcome of the last refresh stays on the card. */
+const REFRESH_NOTE_FRESH_MS = 2 * 60 * 60 * 1000
+
+/**
+ * The sentence under the header about the card's refresh: running, nothing new, did not finish, or
+ * what the last one brought. Null when there is nothing worth saying.
+ */
+export function refreshNote(
+  plan: Pick<DailyPlanRow, 'context' | 'refreshing_since' | 'timezone'> | null,
+  now: Date,
+): string | null {
+  if (!plan) return null
+  if (isRefreshing(plan, now)) {
+    return 'Refreshing — about three minutes. Your card stays as it is until the new stories arrive.'
+  }
+  const last = refreshRecordOf(plan).last_refresh
+  if (!last || now.getTime() - Date.parse(last.at) > REFRESH_NOTE_FRESH_MS) return null
+  const since = clockAt(last.since, plan.timezone)
+  switch (last.outcome) {
+    case 'nothing_new':
+      return since
+        ? `Nothing new since ${since} — your card is unchanged. That refresh did not count towards today’s two.`
+        : 'Nothing new since the last card — your card is unchanged.'
+    case 'refreshed': {
+      const added = last.new ?? 0
+      const replaced = last.replaced ?? 0
+      const at = clockAt(last.at, plan.timezone)
+      return `Refreshed${at ? ` at ${at}` : ''}: ${added} new ${added === 1 ? 'story' : 'stories'} to approve${
+        replaced > 0 ? `, ${replaced} replaced` : ''
+      }.`
+    }
+    case 'failed':
+    case 'plan_moved':
+      return 'The last refresh did not finish. Nothing on your card changed — try again.'
+  }
+}
+
+/** Whether the Refresh button is offered, and the line beside it ("1 refresh left today"). */
+export function refreshButtonState(
+  plan: Pick<DailyPlanRow, 'status' | 'proposed_at' | 'context' | 'refreshing_since'> | null,
+  input: { historical: boolean; routineActive: boolean; viewerIsStaff: boolean; now: Date },
+): { show: boolean; disabled: boolean; left: string | null } {
+  if (!plan || input.historical || !input.routineActive) return { show: false, disabled: true, left: null }
+  if (plan.status === 'planning' || plan.status === 'cancelled') return { show: false, disabled: true, left: null }
+  if (plan.status === 'failed' && !plan.proposed_at) return { show: false, disabled: true, left: null }
+  const running = isRefreshing(plan, input.now)
+  if (input.viewerIsStaff) return { show: true, disabled: running, left: null }
+  const remaining = Math.max(0, OWNER_REFRESHES_PER_DAY - (refreshRecordOf(plan).owner_refreshes ?? 0))
+  return {
+    show: true,
+    disabled: running || remaining === 0,
+    left: remaining === 0 ? 'No refreshes left today' : `${remaining} ${remaining === 1 ? 'refresh' : 'refreshes'} left today`,
   }
 }

@@ -234,9 +234,10 @@ async function callOpenRouterBase(
   timeout: number,
   label: string,
   maxRetries: number = MAX_RETRIES,
-  tag?: string | null
+  tag?: string | null,
+  workspaceId?: string | null,
 ): Promise<string> {
-  return (await callOpenRouterBaseDetailed(payload, timeout, label, maxRetries, tag)).content
+  return (await callOpenRouterBaseDetailed(payload, timeout, label, maxRetries, tag, workspaceId)).content
 }
 
 /** The tags already warned about a `maxRetries` below 1 — once per tag, so each caller is named. */
@@ -272,14 +273,20 @@ async function callOpenRouterBaseDetailed(
   timeout: number,
   label: string,
   requestedAttempts: number = MAX_RETRIES,
-  tag?: string | null
+  tag?: string | null,
+  workspaceId?: string | null,
 ): Promise<OpenRouterCompletion> {
   const maxRetries = attemptBudget(requestedAttempts, tag)
   let lastError: Error | null = null
   const requestedModel = typeof (payload as { model?: unknown }).model === 'string'
     ? (payload as { model: string }).model
     : 'unknown'
-  const meterBase = { label: `chat:${label}`, tag: tag ?? null, requestedModel }
+  const meterBase = {
+    label: `chat:${label}`,
+    tag: tag ?? null,
+    requestedModel,
+    workspaceId: workspaceId ?? null,
+  }
 
   for (let attempt = 0; attempt < maxRetries; attempt++) {
     // ENG-571 — one meter row per ATTEMPT. `recorded` stops the catch block from writing a second
@@ -468,6 +475,8 @@ export async function callOpenRouterWithCitations(
     maxTokens?: number
     timeout?: number
     maxResults?: number
+    /** The web plugin's search engine. Exa returns article pages; Perplexity is the long-standing default. */
+    engine?: 'perplexity' | 'exa'
     /** ENG-571 — the job name recorded on the usage meter. */
     tag?: string | null
   } = {},
@@ -478,6 +487,7 @@ export async function callOpenRouterWithCitations(
     maxTokens = 1600,
     timeout = 45_000,
     maxResults = 10,
+    engine = 'perplexity',
   } = options
   const started = nowMs()
   const meterBase = { label: 'citations', tag: options.tag ?? null, requestedModel: model }
@@ -501,7 +511,7 @@ export async function callOpenRouterWithCitations(
         temperature,
         max_tokens: maxTokens,
         stream: false,
-        plugins: [{ id: 'web', engine: 'perplexity', max_results: maxResults }],
+        plugins: [{ id: 'web', engine, max_results: maxResults }],
       }),
       signal: AbortSignal.timeout(timeout),
     })
@@ -576,11 +586,13 @@ export async function callOpenRouterWithMessages(
     provider?: OpenRouterProviderRouting
     /** ENG-571 — the job name recorded on the usage meter ('writer.article', 'judge.red-line', …). */
     tag?: string | null
+    /** Desk this call is for. Recorded on `ai_call_usage.workspace_id`. */
+    workspaceId?: string | null
     /** ENG-571 — see {@link OpenRouterReasoning}. Omitted entirely when not set. */
     reasoning?: OpenRouterReasoning
   } = {}
 ): Promise<string> {
-  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, provider, tag, reasoning } = options
+  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, provider, tag, workspaceId, reasoning } = options
 
   const payload = {
     model: model || MODEL,
@@ -593,7 +605,7 @@ export async function callOpenRouterWithMessages(
     ...(reasoning && { reasoning }),
   }
 
-  return callOpenRouterBase(payload, timeout, 'Messages API', undefined, tag)
+  return callOpenRouterBase(payload, timeout, 'Messages API', undefined, tag, workspaceId)
 }
 
 /**
@@ -612,11 +624,13 @@ export async function callOpenRouter(
     provider?: OpenRouterProviderRouting
     /** ENG-571 — the job name recorded on the usage meter ('writer.article', 'judge.red-line', …). */
     tag?: string | null
+    /** Desk this call is for. Recorded on `ai_call_usage.workspace_id`. */
+    workspaceId?: string | null
     /** ENG-571 — see {@link OpenRouterReasoning}. Omitted entirely when not set. */
     reasoning?: OpenRouterReasoning
   } = {}
 ): Promise<string> {
-  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, maxRetries, provider, tag, reasoning } = options
+  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, maxRetries, provider, tag, workspaceId, reasoning } = options
 
   const payload: OpenRouterRequest & { response_format?: OpenRouterResponseFormat; provider?: OpenRouterProviderRouting } = {
     model: model || MODEL,
@@ -632,7 +646,7 @@ export async function callOpenRouter(
     ...(reasoning && { reasoning }),
   }
 
-  return callOpenRouterBase(payload, timeout, 'API', maxRetries, tag)
+  return callOpenRouterBase(payload, timeout, 'API', maxRetries, tag, workspaceId)
 }
 
 /**

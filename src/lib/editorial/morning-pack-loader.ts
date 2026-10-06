@@ -26,12 +26,22 @@ import { headStartHours, listOpenLeads, recordLeads, resolveLeads, type HeadStar
 import { filterStoriesToBeat } from './watched-story-beat'
 import { matchStoriesToPack } from './watched-story-match'
 import { type CorroborationSearch } from './watch-list-corroboration'
+import { aiSameStoryJudge, type SameStoryJudge } from './same-story-judge'
+import { exaWebSearch } from './second-search'
 import { screenWatchListForNews } from './watch-list-news-screen'
-import { SOCIAL_FIRST_SEARCH_POOL, SOCIAL_FIRST_STORY_CAP, sourceTheWatchList, type SocialRankMode } from './social-first'
+import {
+  SOCIAL_FIRST_SEARCH_POOL,
+  SOCIAL_FIRST_STORY_CAP,
+  sourceTheWatchList,
+  withoutWatchListDuplicates,
+  type SocialRankMode,
+} from './social-first'
 import type { SourceSearch } from './two-source-search'
 import {
   aiOutletJudge,
+  loadWorkspaceOutletTrust,
   OUTLET_JUDGE_TIMEOUT_MS,
+  OUTLET_JUDGE_WORST_MS,
   supabaseOutletVerdictStore,
   type OutletJudge,
   type OutletVerdictStore,
@@ -57,6 +67,8 @@ import {
   MAX_FOOTAGE_ACCOUNTS,
   WATCHED_ACCOUNTS_READ_PER_MORNING,
   WATCHED_POSTS_PER_ACCOUNT,
+  WATCHED_POSTS_WINDOW_HOURS,
+  WATCHED_READ_MAX_CHARGE_USD,
   TRENDING_MIN_LIKES,
   TRENDING_MIN_VIEWS,
   WATCHED_TOTAL_BUDGET_MS,
@@ -140,11 +152,21 @@ import { TREND_SCAN_CREDITS, type ClearedFootageAccount, type PlanScanSummary } 
 export async function readPostsForWatchedAccount(
   account: ClearedFootageAccount,
   sink: CostSink,
+  /** ENG-1072 — a refresh reads only the hours since the last card. */
+  windowHours: number = WATCHED_POSTS_WINDOW_HOURS,
 ): Promise<WatchedReadOutcome> {
-  const input = { handle: account.handle, limit: WATCHED_POSTS_PER_ACCOUNT }
+  // Every post in the last 24 hours, up to the per-account ceiling (Andre, 6 Oct 2026).
+  const input = {
+    handle: account.handle,
+    limit: WATCHED_POSTS_PER_ACCOUNT,
+    maxPosts: WATCHED_POSTS_PER_ACCOUNT,
+    windowHours,
+  }
+  // The spend cap is Instagram's only. The TikTok actor REFUSES a cap under $0.50
+  // (`max-total-charge-usd-below-minimum`), so it keeps its own, which already sits at that floor.
   return (account.platform ?? 'instagram') === 'tiktok'
     ? readRecentTikTokPostsForAccount(input, sink)
-    : readRecentPostsForAccount(input, sink)
+    : readRecentPostsForAccount({ ...input, maxChargeUsd: WATCHED_READ_MAX_CHARGE_USD }, sink)
 }
 
 /**
@@ -158,10 +180,29 @@ export async function readPostsForWatchedAccount(
  * has not demonstrated traction, it has merely declined to say. That is the same rule the parse
  * layer applies when it turns `-1` into null.
  */
-export function clearsTrendingBar(post: AccountPost): boolean {
-  if (post.likes !== null && post.likes >= TRENDING_MIN_LIKES) return true
-  if (post.views !== null && post.views >= TRENDING_MIN_VIEWS) return true
+export function clearsTrendingBar(post: AccountPost, scaledAt?: Date): boolean {
+  const scale = scaledAt ? trendingBarScale(post, scaledAt) : 1
+  // MORE THAN, not at least (Andre, 6 Oct 2026: "more than 500 likes or more than 5,000 views").
+  if (post.likes !== null && post.likes > TRENDING_MIN_LIKES * scale) return true
+  if (post.views !== null && post.views > TRENDING_MIN_VIEWS * scale) return true
   return false
+}
+
+/**
+ * ENG-1072 — a refresh's bar, scaled to the post's age (Andre, 6 Oct 2026): the 24-hour bar, pro
+ * rata, so a three-hour-old post needs 500 × 3/24 ≈ 63 likes. Counted from one hour, so a post from
+ * ten minutes ago is not asked for almost nothing; a post with no time keeps the full bar.
+ */
+export function trendingBarScale(post: Pick<AccountPost, 'postedAt'>, now: Date): number {
+  const at = post.postedAt ? Date.parse(post.postedAt) : Number.NaN
+  if (!Number.isFinite(at)) return 1
+  const hours = Math.max(1, (now.getTime() - at) / 3_600_000)
+  return Math.min(1, hours / WATCHED_POSTS_WINDOW_HOURS)
+}
+
+/** ENG-1072 — the hours a refresh reads: since the last card, at least one, at most the day. */
+export function refreshWindowHours(since: Date, now: Date): number {
+  return Math.min(WATCHED_POSTS_WINDOW_HOURS, Math.max(1, Math.ceil((now.getTime() - since.getTime()) / 3_600_000)))
 }
 
 export async function loadFootageCandidates(
@@ -235,6 +276,13 @@ export interface AssembleMorningPackInput {
    * only what existed then and write nothing. Every field defaults to the live behaviour.
    */
   io?: MorningIo
+  /**
+   * ENG-1072 — a refresh of today's card: read only the watched posts since `since` (the last card),
+   * with the age-scaled bar, offer only those, and charge its scans under its own key (`key` is the
+   * instant this refresh took the card's lock — unique per refresh, even one that crashed before it
+   * recorded anything), never the morning's: a shared key would skip the charge and mint a refund.
+   */
+  refresh?: { since: Date; key: string }
 }
 
 export interface MorningIo {
@@ -246,10 +294,16 @@ export interface MorningIo {
   scans?: boolean
   /** The two-source search; defaults to Tavily. */
   search?: SourceSearch
+  /** The second search engine beside it; defaults to Exa (`second-search.ts`), `null` turns it off. */
+  secondSearch?: SourceSearch | null
   /** A replay drops search results with no date, which cannot prove they predate the morning. */
   requireDatedBefore?: boolean
   outletStore?: OutletVerdictStore
   outletJudge?: OutletJudge
+  /** ENG-1070 — the AI same-event check; defaults to the live one. */
+  sameStory?: SameStoryJudge
+  /** ENG-1070 — this workspace's own site decisions; defaults to reading `editorial_outlet_trust`. */
+  workspaceTrust?: ReadonlyMap<string, boolean>
   rankMode?: SocialRankMode
   /** `false` keeps `watched_story_leads` untouched (replay). */
   recordLeads?: boolean
@@ -266,11 +320,12 @@ export interface MorningIo {
 }
 
 /**
- * The two-source check's own worst case (ENG-1025): ceil(8 stories / 4 at a time) rounds of Tavily's
- * 8 s timeout, then the one outlet-judge call.
+ * The two-source check's own worst case (ENG-1025): ceil(stories / pool) rounds of Tavily's 8 s
+ * timeout, then the one outlet-judge call. The second engine (`second-search.ts`) searches in the
+ * same round under the same 8 s timeout, so it adds nothing here.
  */
 export const CORROBORATION_WORST_MS =
-  Math.ceil(SOCIAL_FIRST_STORY_CAP / SOCIAL_FIRST_SEARCH_POOL) * 8_000 + OUTLET_JUDGE_TIMEOUT_MS
+  Math.ceil(SOCIAL_FIRST_STORY_CAP / SOCIAL_FIRST_SEARCH_POOL) * 8_000 + OUTLET_JUDGE_WORST_MS
 
 /**
  * ENG-1025 — the post-model two-source gate's worst case: its searches run in one round (at most
@@ -423,7 +478,7 @@ export async function assembleMorningPack(
 
   const scans = input.io?.scans === false
     ? { leads: [], summaries: [], creditsCharged: 0 }
-    : await runScans(client, { routine, planId, attempt })
+    : await runScans(client, { routine, planId, attempt, refreshKey: input.refresh?.key })
   const unsearchedPlatforms = describeUnsearchedPlatforms(routine.scan_platforms ?? [])
 
   const clearedAccounts = clearedAccountsOf(routine)
@@ -443,7 +498,15 @@ export async function assembleMorningPack(
     input.io?.recentOutput ? Promise.resolve(input.io.recentOutput) : readRecentOutput(client, routine.client_workspace_id, now, input.io?.asOf),
     input.io?.recentPicks ? Promise.resolve(input.io.recentPicks) : readRecentPicks(client, routine.client_workspace_id, now, input.io?.asOf),
     input.io?.footage === false ? Promise.resolve([]) : loadFootageCandidates(client, { routine, accounts: clearedAccounts ?? [] }),
-    loadWatchedAccountLeads(clearedAccounts, sink, input.io?.readWatchedPosts),
+    loadWatchedAccountLeads(
+      clearedAccounts,
+      sink,
+      input.io?.readWatchedPosts
+        ?? (input.refresh
+          ? (account, accountSink) => readPostsForWatchedAccount(account, accountSink, refreshWindowHours(input.refresh!.since, now))
+          : undefined),
+      input.refresh ? { since: input.refresh.since, now } : undefined,
+    ),
     listStoryDismissals(client, routine.client_workspace_id, input.io?.asOf ? now : undefined),
     input.io?.openLeads === false ? Promise.resolve([]) : listOpenLeads(client, routine.client_workspace_id, now),
   ])
@@ -593,12 +656,15 @@ export async function assembleMorningPack(
       two: {
         now,
         search: input.io?.search ?? input.deps?.search,
+        secondSearch: input.io?.secondSearch === null ? undefined : input.io?.secondSearch ?? exaWebSearch,
         requireDatedBefore: input.io?.requireDatedBefore,
         outlets: {
           feeds,
           store: input.io?.outletStore ?? supabaseOutletVerdictStore(client),
           judge: input.io?.outletJudge ?? aiOutletJudge(),
+          workspaceTrust: input.io?.workspaceTrust ?? await loadWorkspaceOutletTrust(client, routine.client_workspace_id),
         },
+        sameStory: input.io?.sameStory ?? aiSameStoryJudge(),
       },
     })
     : null
@@ -612,7 +678,12 @@ export async function assembleMorningPack(
   const feedSide = sourcing?.feedCandidates ?? feedWithAgreement
   const stillUnreported = sourcing?.stillUnreported ?? screened.kept
 
-  const resolvedLeads = resolveLeads(openLeads, [...watchCandidates, ...feedSide], now)
+  // ENG-1025 follow-up — the feed copies of watch-list stories are left out BEFORE leads resolve, so a
+  // lead that matched the feed copy credits the watch-list copy the model will actually see.
+  const watchSide = [...watchCandidates, ...feedSide.filter((c) => c.origin === 'watch_list')]
+  const feedOnly = feedSide.filter((c) => c.origin !== 'watch_list')
+  const feedKept = withoutWatchListDuplicates(feedOnly, watchSide)
+  const resolvedLeads = resolveLeads(openLeads, [...watchSide, ...feedKept], now)
   const headStarts = new Map(resolvedLeads.map((r) => [r.candidateId, r.headStart]))
 
   if (input.io?.recordLeads !== false) {
@@ -632,8 +703,18 @@ export async function assembleMorningPack(
       ?? reported.byCandidate.get(candidate.id)?.headStart
     return headStart ? { ...candidate, headStart } : candidate
   }
-  const watchList = [...watchCandidates, ...feedSide.filter((c) => c.origin === 'watch_list')].map(withHeadStart)
-  const fromFeeds = feedSide.filter((c) => c.origin !== 'watch_list').map(withHeadStart)
+  const watchList = watchSide.map(withHeadStart)
+  // ENG-1025 follow-up (6 Oct) — a feed article that is the SAME story as a watch-list candidate is
+  // left out, so the watch-list copy is the only one the model can keep. On A47 News's first
+  // social-first morning the model rejected the watch-list "Golden Visas for teachers" as a duplicate
+  // of the Khaleej Times feed copy and made the feed copy a backup: the safety net won over the lead.
+  const fromFeeds = feedKept.map(withHeadStart)
+  const feedDuplicates = feedOnly.length - fromFeeds.length
+  if (feedDuplicates > 0 && sourcing?.summary) {
+    sourcing.summary.note = [sourcing.summary.note, `${feedDuplicates} feed ${feedDuplicates === 1 ? 'copy' : 'copies'} of watch-list stories left out`]
+      .filter(Boolean)
+      .join('; ')
+  }
   const { sourceMode, fallbackReason } = morningSourceMode(watched, watchList.length, sourcing === null)
 
   return {
@@ -644,7 +725,9 @@ export async function assembleMorningPack(
     ...(fallbackReason ? { fallbackReason } : {}),
     // ⚠ FIRST. The prompt's candidate block is cut from the END when it is over budget, and a full
     // feed pack fills it; appended, the watch-list stories would be exactly the ones dropped.
-    candidates: [...watchList, ...fromFeeds],
+    // ENG-1072 — a refresh offers only what the watch list posted since the last card: the feeds'
+    // articles were the morning's to offer, and re-offering them would make "nothing new" impossible.
+    candidates: input.refresh ? [...watchList] : [...watchList, ...fromFeeds],
     unreportedSocial: stillUnreported,
     storiesMatchedByMeaning: reported.stories.size,
     corroboratedCount: watchList.length,
@@ -696,9 +779,9 @@ interface ScanOutcome {
  */
 async function runScans(
   client: SupabaseClient,
-  params: { routine: EditorialRoutineRow; planId: string; attempt: number },
+  params: { routine: EditorialRoutineRow; planId: string; attempt: number; refreshKey?: string },
 ): Promise<ScanOutcome> {
-  const { routine, planId, attempt } = params
+  const { routine, planId, attempt, refreshKey } = params
   const leads: MorningLead[] = []
   const summaries: PlanScanSummary[] = []
   let creditsCharged = 0
@@ -714,7 +797,9 @@ async function runScans(
       subject: null,
       // One charge per platform per ATTEMPT. A reclaimed day is a genuinely new vendor call and
       // pays for itself; a retry inside one attempt cannot double-charge.
-      idempotencyKey: `editorial-morning:${planId}:${attempt}:${platform}`,
+      idempotencyKey: refreshKey
+        ? `editorial-refresh:${planId}:${refreshKey}:${platform}`
+        : `editorial-morning:${planId}:${attempt}:${platform}`,
     })
 
     if (!outcome.ok) {
@@ -824,6 +909,8 @@ async function loadWatchedAccountLeads(
   accounts: ClearedFootageAccount[] | null,
   sink: CostSink,
   readAccountPosts: (account: ClearedFootageAccount, sink: CostSink) => Promise<WatchedReadOutcome> = readPostsForWatchedAccount,
+  /** ENG-1072 — a refresh: only posts since the last card, judged on the age-scaled bar. */
+  fresh?: { since: Date; now: Date },
 ): Promise<WatchedAccountsRead> {
   // `null` means the routine's `cleared_footage_accounts` could not be read AT ALL. That is our
   // failure, and reporting it to the client as "you have not asked us to watch anyone" is the same
@@ -970,8 +1057,11 @@ async function loadWatchedAccountLeads(
    * accounts were quiet" from "your accounts were busy about things nobody engaged with", and those
    * are different mornings that deserve different sentences.
    */
-  const posts = readPosts.filter(clearsTrendingBar)
-  const belowBar = readPosts.length - posts.length
+  const sinceLastCard = fresh
+    ? readPosts.filter((post) => post.postedAt !== null && Date.parse(post.postedAt) >= fresh.since.getTime())
+    : readPosts
+  const posts = sinceLastCard.filter((post) => clearsTrendingBar(post, fresh?.now))
+  const belowBar = sinceLastCard.length - posts.length
 
   /**
    * ENG-600 (U6) — one story from several accounts is ONE lead, ranked above one account's big post.
@@ -1153,7 +1243,7 @@ async function readRecentOutput(
 }
 
 /** The last seven days of PROPOSED picks. Longer than the output window: a proposal is a commitment. */
-async function readRecentPicks(
+export async function readRecentPicks(
   client: SupabaseClient,
   workspaceId: string,
   now: Date,

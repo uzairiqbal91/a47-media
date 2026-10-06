@@ -21,6 +21,7 @@ import {
   startSoundScene,
   startVideo,
 } from '@/lib/mcp/start-media'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 300
@@ -99,7 +100,7 @@ const handler = createMcpHandler(
       async ({ prompt, model, shape, quality, count }, ctx) => {
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return textResult(LINK_NOT_FOUND)
-        if (!actor.canSpend) return textResult(CANNOT_SPEND)
+        if (!actor.canSpend || await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
         return readText(startImage(actor.publisherId, { prompt, model, shape, quality, count }))
       },
     )
@@ -115,7 +116,7 @@ const handler = createMcpHandler(
       async ({ prompt }, ctx) => {
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return textResult(LINK_NOT_FOUND)
-        if (!actor.canSpend) return textResult(CANNOT_SPEND)
+        if (!actor.canSpend || await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
         return readText(startVideo(actor.publisherId, prompt))
       },
     )
@@ -131,7 +132,7 @@ const handler = createMcpHandler(
       async ({ prompt }, ctx) => {
         const actor = actorFromAuth(ctx.http?.authInfo)
         if (!actor) return textResult(LINK_NOT_FOUND)
-        if (!actor.canSpend) return textResult(CANNOT_SPEND)
+        if (!actor.canSpend || await externalSpendRefused(actor.publisherId)) return textResult(CANNOT_SPEND)
         return readText(startSoundScene(actor.publisherId, prompt))
       },
     )
@@ -155,6 +156,12 @@ const handler = createMcpHandler(
     serverInfo: { name: 'a47', version: '0.1.0' },
   },
 )
+
+/** Review-only Mission Control users must not spend through a personal media key (ENG-925). */
+async function externalSpendRefused(publisherId: string): Promise<boolean> {
+  const denial = await forbidExternalUser(publisherId)
+  return denial !== null
+}
 
 function publisherIdFromAuth(authInfo: AuthInfo | undefined): string | null {
   return actorFromAuth(authInfo)?.publisherId ?? null

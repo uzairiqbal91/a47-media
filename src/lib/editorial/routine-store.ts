@@ -348,3 +348,24 @@ export async function setRoutineStatus(
   if (error) throw new Error(`editorial_routines status write failed: ${error.message}`)
   return (data as EditorialRoutineRow | null) ?? null
 }
+
+export type DeleteRoutineResult = 'deleted' | 'not_found' | 'piece_in_flight'
+
+/**
+ * ENG-1059 — delete a workspace's morning editorial so the client can start afresh.
+ *
+ * Everything the routine owns cascades with it: every past card (plans, items, events), routine runs,
+ * routine events and weekly reviews. Made pieces stay in the Content Library. The check and the
+ * delete are ONE locked statement in `delete_editorial_routine`: a piece that is being made or is
+ * already handed to the poster refuses the delete rather than losing the record of an effect that is
+ * out in the world.
+ */
+export async function deleteRoutineForWorkspace(
+  client: SupabaseClient,
+  workspaceId: string,
+): Promise<DeleteRoutineResult> {
+  const { data, error } = await client.rpc('delete_editorial_routine', { p_workspace_id: workspaceId })
+  if (error) throw new Error(`delete_editorial_routine failed: ${error.message}`)
+  if (data === 'deleted' || data === 'not_found' || data === 'piece_in_flight') return data
+  throw new Error(`delete_editorial_routine returned an unknown result: ${String(data)}`)
+}

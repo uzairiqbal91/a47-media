@@ -3,11 +3,12 @@ import { unreadableArticlePublisher } from '@/lib/feed/known-publishers'
 import type { MorningPack } from './morning-pack'
 import type { ValidatedPlan } from './morning-validate'
 import { judgeOutlets, outletHost, outletKey, type OutletJudgement } from './outlet-reputability'
-import { findTwoReputableSources, isMajorOutlet, type TwoSourceDeps } from './two-source-search'
-import type { PlanItemDraft, PlanSource } from './types'
+import { findTwoReputableSources, isMajorOutlet, isPopularWatchStory, type SourceEngine, type TwoSourceDeps } from './two-source-search'
+import type { ItemMaterial, PlanItemDraft, PlanSource } from './types'
 
 /**
- * ENG-1025 — the guarantee, in code: no pick or backup ships without TWO separate REPUTABLE outlets.
+ * ENG-1025 — the guarantee, in code: no pick or backup ships without one MAJOR outlet or TWO separate
+ * REPUTABLE ones — or, for a popular watch-list post (6 Oct, `isPopularWatchStory`), one reputable one.
  *
  * Every source on every chosen item is judged (`outlet-reputability.ts` — mostly rule hits and
  * remembered verdicts, so usually no model call), and only reputable, openable outlets count. A
@@ -24,7 +25,7 @@ import type { PlanItemDraft, PlanSource } from './types'
 
 export const TWO_SOURCE_GATE = 'G2'
 export const ONE_OUTLET_REASON =
-  'No major news outlet, or two reputable ones, had reported this by the morning.'
+  'No major news outlet, or two reputable ones (one, for a popular watch-list post), had reported this by the morning.'
 export const SEARCH_DOWN_REASON =
   'The news search was unavailable this morning, so a second reputable outlet could not be checked.'
 /** The gate's searches run all at once (at most picks + backups), so its worst case is one round. */
@@ -37,13 +38,50 @@ export interface TwoSourceGateResult {
   searchUnavailable: boolean
 }
 
-/** One major outlet, or two separate reputable ones (Andre, 5 Oct — see `TwoSourceResult.qualifies`). */
-function isSourced(sources: readonly PlanSource[], judged: Map<string, OutletJudgement>): boolean {
-  if (reputableOutlets(sources, judged).size >= 2) return true
+/**
+ * ENG-1025 follow-up (Andre, 6 Oct) — a watch-list item popular enough to stand on ONE reputable
+ * outlet. Read from the item's own `material`, which records the accounts and best engagement the
+ * morning saw; the same {@link isPopularWatchStory} the pre-model check asks.
+ */
+function isPopularWatchItem(item: PlanItemDraft): boolean {
+  const material = item.material as ItemMaterial | undefined
+  if (material?.story_from !== 'watch_list' || !material.watch_list) return false
+  return isPopularWatchStory(material.watch_list.accounts.length, material.watch_list.top_engagement)
+}
+
+/**
+ * One major outlet, or two separate reputable ones (Andre, 5 Oct — see `TwoSourceResult.qualifies`),
+ * or one reputable outlet behind a popular watch-list post (6 Oct).
+ */
+function isSourced(item: PlanItemDraft, judged: Map<string, OutletJudgement>): boolean {
+  const sources = item.sources
+  const reputable = reputableOutlets(sources, judged).size
+  if (reputable >= 2) return true
+  if (reputable >= 1 && isPopularWatchItem(item)) return true
+  if (isCarriedByTwoWebsites(item, judged)) return true
   return sources.some((source) => {
     const verdict = judged.get(outletHost(source.url) ?? '')
     return verdict?.verdict === 'reputable' && isMajorOutlet(verdict.basis) && !unreadableArticlePublisher(source.url)
   })
+}
+
+/**
+ * ENG-1070 — a watch-list item the morning found on two independent WEBSITES: it stands when its
+ * sources are still two separate outlets judged reputable, trusted by this workspace, or `unsure`
+ * (the owner is asked on the card, and the item is held until they answer).
+ */
+function isCarriedByTwoWebsites(item: PlanItemDraft, judged: Map<string, OutletJudgement>): boolean {
+  const material = item.material as ItemMaterial | undefined
+  if (material?.story_from !== 'watch_list' || material.via_web !== true) return false
+  const outlets = new Set<string>()
+  for (const source of item.sources) {
+    const host = outletHost(source.url)
+    const key = outletKey(source.url)
+    if (!host || !key || unreadableArticlePublisher(source.url)) continue
+    const verdict = judged.get(host)?.verdict
+    if (verdict === 'reputable' || verdict === 'unsure') outlets.add(key)
+  }
+  return outlets.size >= 2
 }
 
 function reputableOutlets(sources: readonly PlanSource[], judged: Map<string, OutletJudgement>): Set<string> {
@@ -71,7 +109,7 @@ export async function enforceTwoSources(
   const needsSearch = items.filter(
     (item) =>
       item.sources.length > 0
-      && !isSourced(item.sources, judged)
+      && !isSourced(item, judged)
       && !byUrl.get(item.sources[0].url)?.secondSourceSearched,
   )
 
@@ -82,6 +120,7 @@ export async function enforceTwoSources(
         query: (item.sources[0].title || item.headline).slice(0, 120),
         matchText: `${item.sources[0].title} ${item.headline}`,
         known: item.sources.map((source) => ({ url: source.url, title: source.title, publishedAt: source.published_at ?? null })),
+        popular: isPopularWatchItem(item),
       })),
       { ...deps, pool: TWO_SOURCE_GATE_POOL },
     )
@@ -96,13 +135,15 @@ export async function enforceTwoSources(
     const feedArticleId = item.sources.find((source) => source.feed_article_id)
     completed.set(item, {
       ...item,
-      sources: result.reports.map((report: { url: string; title: string; publisher: string; publishedAt: string | null }) => ({
+      sources: result.reports.map((report: { url: string; title: string; publisher: string; publishedAt: string | null; foundBy: SourceEngine[] }) => ({
         title: report.title,
         url: report.url,
         publisher: report.publisher,
         published_at: report.publishedAt,
         // The ingested row points at ITS url only — never re-attached to a different outlet's link.
         feed_article_id: feedArticleId && feedArticleId.url === report.url ? feedArticleId.feed_article_id : null,
+        // A source the item already carried keeps the record it was written with.
+        found_by: item.sources.find((source) => source.url === report.url)?.found_by ?? report.foundBy,
       })),
     })
   })
@@ -116,7 +157,7 @@ export async function enforceTwoSources(
 
   const qualified = (item: PlanItemDraft): PlanItemDraft | null => {
     const done = completed.get(item) ?? item
-    return isSourced(done.sources, judged) ? done : null
+    return isSourced(done, judged) ? done : null
   }
 
   const rejected = [...plan.rejected]

@@ -84,19 +84,28 @@ describe('authorizeAutomationById (client-scoped)', () => {
       onboarding_status: 'onboarded', content_language: null, content_languages: null,
     }
     const svc = {
-      from: (table: string) => ({
-        select: () => ({
-          eq: () => ({
-            single: async () => ({
-              data: table === 'automations'
-                ? { id: 'a1', publisher_id: OWNER, client_workspace_id: WS }
-                : workspaceRow,
-              error: null,
+      from: (table: string) => {
+        if (table === 'external_workspace_allowlist_block') {
+          return {
+            select: () => ({
+              eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }),
             }),
-            is: () => ({ single: async () => ({ data: workspaceRow, error: null }) }),
+          }
+        }
+        return {
+          select: () => ({
+            eq: () => ({
+              single: async () => ({
+                data: table === 'automations'
+                  ? { id: 'a1', publisher_id: OWNER, client_workspace_id: WS }
+                  : workspaceRow,
+                error: null,
+              }),
+              is: () => ({ single: async () => ({ data: workspaceRow, error: null }) }),
+            }),
           }),
-        }),
-      }),
+        }
+      },
       rpc: vi.fn(async (fn: string) => {
         if (fn === 'is_staff') return { data: false, error: null }
         if (fn === 'is_workspace_allowlisted') return { data: false, error: null }

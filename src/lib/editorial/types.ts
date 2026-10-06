@@ -276,6 +276,8 @@ export const ROUTINE_RUN_KINDS = [
   'deadline_sweep',
   'publish',
   'weekly_review',
+  /** ENG-1072 — a refresh of today's card. */
+  'refresh',
 ] as const
 export type RoutineRunKind = (typeof ROUTINE_RUN_KINDS)[number]
 export const routineRunKindSchema = z.enum(ROUTINE_RUN_KINDS)
@@ -358,6 +360,8 @@ export const PLAN_EVENT_TYPES = [
   'footage_supplied',
   'paused',
   'resumed',
+  /** ENG-1072 — a refresh of today's card ran; `payload.counted` says whether it used up an owner refresh. */
+  'refreshed',
 ] as const
 export type KnownPlanEventType = (typeof PLAN_EVENT_TYPES)[number]
 export type PlanEventType = KnownPlanEventType | (string & {})
@@ -380,6 +384,17 @@ export const planEventTypeSchema = z.string().min(1).max(64)
 export const HELD_REASONS = {
   /** §7's narrowing: the agent flagged a risk and nobody answered, so it does not go out unread. */
   riskFlaggedOnSilence: 'risk_flagged_on_silence',
+  /**
+   * ENG-1070 — the story rests on a website the owner has not yet said they trust. Held on ANY
+   * confirmation, human or silence, until they answer the question on the card (Andre, 6 Oct).
+   */
+  outletTrustPending: 'outlet_trust_pending',
+  /**
+   * ENG-1072 — a story a refresh of today's card brought in. It waits for a person's Approve and is
+   * never approved by silence, the deadline or any sweep (Andre, 6 Oct 2026). Held, not pending, so
+   * no confirmation path reads it.
+   */
+  refreshAwaitingApproval: 'refresh_awaiting_approval',
   /** §7's hard daily cap: silence may not publish more than the routine's `silence_cap`. */
   silenceCap: 'silence_cap',
   /**
@@ -679,12 +694,16 @@ export type OffLimitsPatch = z.infer<typeof offLimitsPatchSchema>
  * form can hold: each account is one Apify run every morning. ENG-1025 (5 Oct): twenty-five, once the
  * watch list started LEADING the morning — the cost bar is $5 per workspace per day.
  *
+ * Andre, 6 Oct 2026: SIXTEEN. Every watched account is read at once, each read is a 4 GB Apify run,
+ * and the Apify account's memory limit is 64 GB — so a 17th concurrent read is refused outright
+ * ("exceed the memory limit of 65536MB"), and the account shows as "could not be read".
+ *
  * ⚠ IT LIVES HERE SO THE WIZARD CAN SAY IT. Before this the ONLY cap was `.max(20)` on the route,
  * which meant a 21st row returned 400 for the WHOLE save with nothing on screen naming the cause —
  * a client lost every other answer on the form to a limit they were never shown. A cap the UI
  * cannot read is a cap that only ever arrives as a failure.
  */
-export const WATCHED_ACCOUNTS_MAX = 25
+export const WATCHED_ACCOUNTS_MAX = 16
 
 /**
  * ENG-558 — accounts READ for ideas each morning, and how many of each account's posts.
@@ -710,46 +729,28 @@ export const WATCHED_ACCOUNTS_MAX = 25
  * a module a client component may import from. This repo has failed three deployments on exactly
  * that edge (see `primary-beats.ts`), and `tsc` and vitest are both green while it is broken.
  */
-export const WATCHED_ACCOUNTS_READ_PER_MORNING = 25
+/** 16, the same as the storage cap (Andre, 6 Oct 2026 — see {@link WATCHED_ACCOUNTS_MAX}). */
+export const WATCHED_ACCOUNTS_READ_PER_MORNING = 16
 
 /**
- * ENG-599 — the traction a watched post must have before it can reach the card.
+ * The traction a watched post must have before it can reach the card: MORE THAN this many likes…
  *
- * ⚠ MEASURED, not chosen. A week of A47 News's real 11 accounts, 2026-09-10, 334 posts:
+ * Andre, 6 Oct 2026: "all the posts from the last 24 hours with more than 500 likes or more than 5,000
+ * views". It was 100 (ENG-599, measured 2026-09-10) while the morning read only an account's newest
+ * 8 posts — which covered 2.3 hours of @gulfnews and 8.5 of @khaleejtimes, not the 48 claimed. Now the
+ * read takes every post in the window, so the bar is what narrows it. Measured 6 Oct over a full day:
+ * @gulfnews 111 posts → 14 clear it (81 cleared 100); @bernamaofficial 79 → 4; @sinarharian 38 → 14.
  *
- *   bar   posts a morning sees (5 accts)   mornings with NOTHING
- *   100          5.0                        1 of 8      ← this
- *   200          3.5                        3 of 8
- *   300          2.5                        3 of 8
- *
- * The plan's worry was that 100 was too LOW — that everything would qualify and ENG-600's ranking
- * would have nothing left to do. The measurement says the opposite: at 200 more than a third of
- * mornings are empty and ENG-602's quiet-day fallback ends up doing the work it exists to avoid.
- * Raising this empties the card.
- *
- * ONE shared number for every client, not per-client and not adaptive (Andre, 2026-09-10). The same
- * measurement shows a single bar behaves very differently per ACCOUNT — @timeoutdubai clears it with
- * 100% of what it posts, @socialkandura with 34% — which is ENG-600's job to sort out, not this
- * one's. A bar is a floor against noise, not a ranking.
+ * ONE shared number for every client (Andre, 2026-09-10). A floor against noise, not a ranking.
  */
-export const TRENDING_MIN_LIKES = 100
+export const TRENDING_MIN_LIKES = 500
 
 /**
- * ENG-599 — the other half of the bar, and MUCH smaller than it looks.
+ * …or MORE THAN this many views (Andre, 6 Oct 2026 — see {@link TRENDING_MIN_LIKES}).
  *
- * ⚠ Instagram reports a view count on VIDEO ONLY. Measured over the same 334 posts:
- *
- *   Video     143 posts   100% carry views
- *   Sidecar   133 posts     0% carry views
- *   Image      58 posts     0% carry views
- *
- * So this clause is blind to 57% of Instagram posts — including every carousel, which is the format
- * ENG-603 standardises the routine on. Over a whole week it admitted SIX posts that the likes half
- * had not already caught (1.8%).
- *
- * Kept because it is free and it is the only traction signal a silent-but-watched video has, and
- * because TikTok reports it on every post. But it is a video tiebreak, not half a rule, and no
- * client-facing copy may describe it as applying to carousels.
+ * ⚠ Instagram reports views on VIDEO ONLY (measured 2026-09-10: 0% of carousels and images carry
+ * them), so for most Instagram posts the likes half decides; TikTok reports views on every post. No
+ * client-facing copy may describe this half as applying to carousels.
  */
 export const TRENDING_MIN_VIEWS = 5_000
 
@@ -894,6 +895,11 @@ export const planSourceSchema = z.object({
   publisher: z.string().max(200).nullish(),
   published_at: z.string().nullish(),
   feed_article_id: z.string().uuid().nullish(),
+  /**
+   * ENG-1071 — who found this source: the client's own feed, the first search engine (Tavily) or the
+   * second (Exa). Audit only; nothing branches on it. Absent on rows written before 6 Oct 2026.
+   */
+  found_by: z.array(z.enum(['feed', 'tavily', 'exa'])).max(3).nullish(),
 })
 export type PlanSource = z.infer<typeof planSourceSchema>
 
@@ -1009,6 +1015,20 @@ export const itemMaterialSchema = z
       .optional(),
     /** ENG-1025 — the trending scans that also carried the story ("X", "Reddit"). A boost, never a source. */
     also_trending: z.array(z.string().max(40)).max(5).optional(),
+    /**
+     * ENG-1070 — carried by two independent WEBSITES rather than a news outlet (Andre, 6 Oct), and the
+     * sites the workspace owner has not yet said they trust. The card asks "trust this site?" about
+     * each; while any remain the item is held (`outlet_trust_pending`) and is never made or posted.
+     */
+    via_web: z.boolean().optional(),
+    pending_outlets: z
+      .array(z.object({ host: z.string().max(253), publisher: z.string().max(200), url: z.string().max(2000) }))
+      .max(4)
+      .optional(),
+    /** ENG-1070 — the risk flag was set only for the pending sites, so answering clears it. */
+    outlet_flag_only: z.boolean().optional(),
+    /** ENG-1070 — sites the owner said cannot be trusted; the story is cancelled at confirm. */
+    outlet_refused: z.array(z.string().max(253)).max(4).optional(),
   })
   .loose()
 export type ItemMaterial = z.infer<typeof itemMaterialSchema>

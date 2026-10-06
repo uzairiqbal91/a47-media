@@ -324,6 +324,7 @@ describe('runPreferenceNap', () => {
       2,
       ['Always use LinkedIn carousel.'],
       ['default_format_linkedin'],
+      '11111111-1111-4111-8111-111111111111',
     )
     expect(mocks.insertDreamedPreference).not.toHaveBeenCalled()
   })

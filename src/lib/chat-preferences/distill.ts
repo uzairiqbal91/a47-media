@@ -113,6 +113,7 @@ export function assertDreamQuality(distilled: DistilledPreference): DistilledPre
 async function distillWithSystem(
   system: string,
   user: string,
+  workspaceId?: string | null,
 ): Promise<DistilledPreference> {
   try {
     const response = await callOpenRouter(system, user, {
@@ -122,6 +123,7 @@ async function distillWithSystem(
       timeout: 15_000,
       maxRetries: 1,
       tag: 'chat.preference-distill',
+      workspaceId: workspaceId ?? null,
     })
     return parseDistilled(response)
   } catch (err) {
@@ -134,16 +136,24 @@ async function distillWithSystem(
 }
 
 /** Distill an explicit-remember message. Fail closed: Haiku errors do not store the raw text. */
-export async function distillExplicitPreference(message: string): Promise<DistilledPreference> {
+export async function distillExplicitPreference(
+  message: string,
+  workspaceId?: string | null,
+): Promise<DistilledPreference> {
   const trimmed = message.trim()
   if (!trimmed) return emptyDrop('empty')
-  return distillWithSystem(DISTILL_SYSTEM, `Operator message:\n${trimmed.slice(0, 2000)}`)
+  return distillWithSystem(
+    DISTILL_SYSTEM,
+    `Operator message:\n${trimmed.slice(0, 2000)}`,
+    workspaceId,
+  )
 }
 
 /** Distill 0 or 1 preference from a short user-message window. Fail closed. */
 export async function distillPassivePreference(
   window: string[],
   existingSignatures: string[],
+  workspaceId?: string | null,
 ): Promise<DistilledPreference> {
   const lines = window.map((text) => text.trim()).filter(Boolean)
   if (lines.length === 0) return emptyDrop('empty')
@@ -158,6 +168,7 @@ export async function distillPassivePreference(
   return distillWithSystem(
     PASSIVE_DISTILL_SYSTEM,
     `Existing signatures: ${signatures}\n\nOperator window:\n${body.slice(0, 2000)}`,
+    workspaceId,
   )
 }
 
@@ -165,6 +176,7 @@ export async function distillPassivePreference(
 export async function distillDreamPreference(
   window: string[],
   existingSignatures: string[],
+  workspaceId?: string | null,
 ): Promise<DistilledPreference> {
   const lines = window.map((text) => text.trim()).filter(Boolean)
   if (lines.length === 0) return emptyDrop('empty')
@@ -179,6 +191,7 @@ export async function distillDreamPreference(
   const distilled = await distillWithSystem(
     DREAM_DISTILL_SYSTEM,
     `Existing signatures: ${signatures}\n\nOperator window:\n${body.slice(0, 2000)}`,
+    workspaceId,
   )
   return assertDreamQuality(distilled)
 }

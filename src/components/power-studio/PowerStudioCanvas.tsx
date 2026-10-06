@@ -47,6 +47,7 @@ import { AI_VIDEO_MODELS, type ModelId } from '@/lib/ai/ai-video-models'
 import { cn } from '@/lib/utils'
 import {
   CATALOG_CATEGORY_LABEL,
+  canvasVideoModeChoices,
   catalogByCategory,
   catalogEntriesForAcceptedPorts,
   catalogEntriesThatAcceptPort,
@@ -58,6 +59,7 @@ import {
   type CatalogEntry,
 } from './power-studio-catalog'
 import {
+  FIRST_FRAME_HANDLE,
   isLongRunning,
   isReferenceHandle,
   isValidPowerConnection,
@@ -95,6 +97,9 @@ import {
   runVideoGeneration,
   pollVideoGenerationIds,
   bridgeSeedanceImageReferences,
+  canvasRatioLockedAdaptive,
+  canvasSettingChoiceLabel,
+  hideCanvasVideoSetting,
   readVideoDurationSecFromFile,
   readVideoDurationSecFromUrl,
   SEEDANCE_25_CANVAS_RESOLUTIONS,
@@ -115,6 +120,9 @@ import { CameraMoveField } from './CameraMoveField'
 import { applyCameraPhrase, cameraPhrase, stripCameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
 import { SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS } from '@/lib/ai/ai-video-models'
+import { isGenjutsuModel } from '@/lib/ai/genjutsu-rules'
+import { GENJUTSU_RESTYLE_STYLES } from '@/lib/ai/genjutsu-restyle-styles'
+import { GenjutsuStyleGrid } from '@/components/ai-videos/GenjutsuStyleGrid'
 import { ProviderMark } from '@/components/shared/ProviderMark'
 import { Download, Loader2, Menu, Plus } from 'lucide-react'
 import { toast } from 'sonner'
@@ -957,7 +965,9 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
     const source = flowNodes.find(node => node.id === edge.source)
     return source ? NODE_OUTPUT_KIND[(source.data as PowerNodeData).kind] === 'video' : false
   })
-  const sourceSeconds = data.options.extendTask === true ? wiredVideoDurationSec(id, flowNodes, edges) : null
+  const sourceSeconds = data.options.extendTask === true || (data.modelId != null && isGenjutsuModel(data.modelId))
+    ? wiredVideoDurationSec(id, flowNodes, edges)
+    : null
   const creditEstimate = estimateRunCredits(data, { hasWiredVideo, sourceSeconds })
   const canRunImage = data.kind === 'imageGen'
   const canRunVideo = data.kind === 'videoGen'
@@ -1267,11 +1277,15 @@ function VideoOptionFields({
   options,
   onChange,
   promote1080,
+  hasStartFrame,
+  lockRatio,
 }: {
   modelId: string
   options: Record<string, PowerNodeOptionValue>
   onChange: (key: string, value: PowerNodeOptionValue) => void
   promote1080?: { label: string; busy: boolean; onClick: () => void } | null
+  hasStartFrame: boolean
+  lockRatio: boolean
 }) {
   if (!(modelId in AI_VIDEO_MODELS)) return null
   const specs = AI_VIDEO_MODELS[modelId as ModelId].options as Record<
@@ -1292,7 +1306,9 @@ function VideoOptionFields({
   return (
     <div className="grid gap-3">
       {Object.entries(specs).map(([key, spec]) => {
-        const value = options[key] ?? spec.default
+        if (key === 'duration' && isGenjutsuModel(modelId)) return null
+        if (hideCanvasVideoSetting(modelId, key, spec, hasStartFrame)) return null
+        const value = lockRatio && key === 'ratio' ? 'adaptive' : (options[key] ?? spec.default)
         if (spec.type === 'boolean') {
           return (
             <label key={key} className="flex items-center justify-between gap-2 text-sm">
@@ -1373,7 +1389,9 @@ function VideoOptionFields({
                 SEEDANCE_25_CANVAS_RESOLUTIONS.find(item => item.value === choice)?.label ?? choice
               )
             }
+            if (lockRatio && key === 'ratio' && choice === 'adaptive') return 'Adaptive'
             return (
+              canvasSettingChoiceLabel(key, choice) ??
               choiceLabels?.[choice] ??
               (Array.isArray(spec.labels) ? spec.labels[index] : undefined) ??
               choice
@@ -1390,9 +1408,12 @@ function VideoOptionFields({
               <select
                 aria-label={spec.label}
                 className={fieldClass}
-                value={selectValue}
+                value={lockRatio && key === 'ratio' ? 'adaptive' : selectValue}
                 onChange={event => onChange(key, event.target.value)}
-                disabled={!isSeedance25Resolution && spec.choices.length <= 1}
+                disabled={
+                  (lockRatio && key === 'ratio') ||
+                  (!isSeedance25Resolution && spec.choices.length <= 1)
+                }
               >
                 {choices.map((choice, index) => (
                   <option key={choice} value={choice}>
@@ -1400,6 +1421,9 @@ function VideoOptionFields({
                   </option>
                 ))}
               </select>
+              {lockRatio && key === 'ratio' ? (
+                <span className="text-xs text-muted-foreground">Shape follows the frame.</span>
+              ) : null}
               {isSeedance25Resolution ? (
                 <span className="text-xs text-muted-foreground">
                   480p runs as a draft (same as AI Videos Preview). 720p and 1080p are full paid
@@ -1421,6 +1445,21 @@ function VideoOptionFields({
         }
         return null
       })}
+      {modelId === 'genjutsu-restyle' ? (
+        <div className="grid gap-1">
+          <span className="text-sm text-muted-foreground">Style</span>
+          <GenjutsuStyleGrid
+            selectedId={typeof options.presetId === 'string' ? options.presetId : GENJUTSU_RESTYLE_STYLES[0].id}
+            onSelect={id => onChange('presetId', id)}
+          />
+        </div>
+      ) : null}
+      {modelId === 'kling-3-0-motion' ? (
+        <div className="flex items-center justify-between gap-2 text-sm">
+          <span className="text-muted-foreground">Duration</span>
+          <span className="text-xs text-muted-foreground">follows the motion video</span>
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -1435,24 +1474,27 @@ function ImageOptionFields({
   onChange: (key: string, value: PowerNodeOptionValue) => void
 }) {
   if (!(modelId in AI_IMAGE_MODELS)) return null
-  if (isGptImageModelId(modelId)) {
+  const nano = modelId === 'nano-banana-pro' || modelId === 'nano-banana-flash'
+  if (isGptImageModelId(modelId) || nano) {
     return (
       <div className="grid gap-3">
-        <label className="grid gap-1 text-sm">
-          <span className="text-muted-foreground">Quality</span>
-          <select
-            aria-label="Quality"
-            className={fieldClass}
-            value={String(options.quality ?? 'medium')}
-            onChange={event => onChange('quality', event.target.value)}
-          >
-            {Object.entries(GPT_IMAGE_2_QUALITIES).map(([id, label]) => (
-              <option key={id} value={id}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
+        {isGptImageModelId(modelId) ? (
+          <label className="grid gap-1 text-sm">
+            <span className="text-muted-foreground">Quality</span>
+            <select
+              aria-label="Quality"
+              className={fieldClass}
+              value={String(options.quality ?? 'medium')}
+              onChange={event => onChange('quality', event.target.value)}
+            >
+              {Object.entries(GPT_IMAGE_2_QUALITIES).map(([id, label]) => (
+                <option key={id} value={id}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
         <label className="grid gap-1 text-sm">
           <span className="text-muted-foreground">Size</span>
           <select
@@ -3082,8 +3124,7 @@ export function PowerStudioCanvas({
               />
             ) : null}
             {selected.data.kind === 'videoGen' &&
-            selectedCatalog?.videoModes &&
-            selectedCatalog.videoModes.length > 1 ? (
+            canvasVideoModeChoices(selectedCatalog?.videoModes, selected.data.modelId).length > 1 ? (
               <label className="grid gap-1 text-sm">
                 <span className="text-muted-foreground">Mode</span>
                 <select
@@ -3091,11 +3132,14 @@ export function PowerStudioCanvas({
                   className={fieldClass}
                   value={selected.data.modelId ?? ''}
                   onChange={event => {
-                    const mode = selectedCatalog.videoModes?.find(item => item.modelId === event.target.value)
+                    const mode = canvasVideoModeChoices(
+                      selectedCatalog?.videoModes,
+                      selected.data.modelId,
+                    ).find(item => item.modelId === event.target.value)
                     if (mode) switchVideoMode(mode.modelId, mode.mode)
                   }}
                 >
-                  {selectedCatalog.videoModes.map(mode => (
+                  {canvasVideoModeChoices(selectedCatalog?.videoModes, selected.data.modelId).map(mode => (
                     <option key={mode.modelId} value={mode.modelId}>
                       {mode.label}
                     </option>
@@ -3146,6 +3190,18 @@ export function PowerStudioCanvas({
                 modelId={selected.data.modelId}
                 options={selected.data.options}
                 onChange={patchSelectedOption}
+                hasStartFrame={edges.some(
+                  edge =>
+                    edge.target === selected.id &&
+                    (edge.targetHandle === FIRST_FRAME_HANDLE || edge.targetHandle === 'image'),
+                )}
+                lockRatio={canvasRatioLockedAdaptive(
+                  selected.data.modelId,
+                  selected.data.catalogId,
+                  edges.some(
+                    edge => edge.target === selected.id && edge.targetHandle === FIRST_FRAME_HANDLE,
+                  ),
+                )}
                 promote1080={(() => {
                   const draftDone =
                     selected.data.modelId === 'seedance-2-5' &&
@@ -3193,6 +3249,7 @@ export function PowerStudioCanvas({
                 return source ? NODE_OUTPUT_KIND[source.data.kind] === 'video' : false
               })
               const sourceSeconds = selected.data.options.extendTask === true
+                || (selected.data.modelId != null && isGenjutsuModel(selected.data.modelId))
                 ? wiredVideoDurationSec(selected.id, nodes, edges)
                 : null
               const credits = estimateRunCredits(selected.data, { hasWiredVideo, sourceSeconds })

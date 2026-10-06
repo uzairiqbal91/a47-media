@@ -25,6 +25,15 @@ describe('runRequirementsFor', () => {
     ])
   })
 
+  it('requires a clip and pictures for Genjutsu motion transfer', () => {
+    const entry = findCatalogEntry('video-genjutsu-motion-transfer')!
+    const req = runRequirementsFor(createDataFromCatalogEntry(entry))
+    expect(req.inputs.find(port => port.id === 'text')?.need).toBe('optional')
+    expect(req.inputs.find(port => port.id === 'video')?.need).toBe('required')
+    expect(req.inputs.find(port => port.id === 'ref-1')?.need).toBe('required')
+    expect(req.canAddReferenceSlot).toBe(true)
+  })
+
   it('requires image + video for Kling Motion Control (fixed ports)', () => {
     const motion = getPowerStudioCatalog().find(e => e.title === 'Kling Motion Control')!
     const req = runRequirementsFor(createDataFromCatalogEntry(motion))
@@ -33,14 +42,39 @@ describe('runRequirementsFor', () => {
     expect(req.canAddReferenceSlot).toBe(false)
   })
 
-  it('requires Reference 1 for HappyHorse image-to-video mode', () => {
+  it('requires a picture for HappyHorse image-to-video mode', () => {
     const entry = findCatalogEntry('video-happyhorse-1.1-t2v')!
     const data = createDataFromCatalogEntry(entry)
     const i2v = entry.videoModes?.find(m => m.mode === 'i2v')!
     data.modelId = i2v.modelId
     data.mode = i2v.mode
     const req = runRequirementsFor(data)
-    expect(req.inputs.find(p => p.id === 'ref-1')?.need).toBe('required')
+    expect(req.inputs.find(p => p.id === 'first-frame')?.need).toBe('required')
+    expect(req.canAddReferenceSlot).toBe(false)
+  })
+
+  it('keeps an optional picture on HappyHorse text mode', () => {
+    const entry = findCatalogEntry('video-happyhorse-1.1-t2v')!
+    const req = runRequirementsFor(createDataFromCatalogEntry(entry))
+    expect(req.inputs.map(port => [port.id, port.need, port.label])).toEqual([
+      ['text', 'required', 'Text'],
+      ['first-frame', 'optional', 'Picture'],
+    ])
+  })
+
+  it('gives Kling 3.0 optional first and last frames', () => {
+    const entry = findCatalogEntry('video-kling-3-0')!
+    const req = runRequirementsFor(createDataFromCatalogEntry(entry))
+    expect(req.inputs.map(port => port.label)).toEqual(['Text', 'First Frame', 'Last Frame'])
+    expect(req.canAddReferenceSlot).toBe(false)
+  })
+
+  it('caps Gemini Omni reference pictures at 4', () => {
+    const entry = findCatalogEntry('video-gemini-omni-flash')!
+    const data = createDataFromCatalogEntry(entry)
+    data.referenceSlotCount = 9
+    const req = runRequirementsFor(data)
+    expect(req.inputs.filter(port => port.id.startsWith('ref-'))).toHaveLength(4)
   })
 
   it('Seedance accepts image and video on Reference slots', () => {

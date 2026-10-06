@@ -91,3 +91,12 @@ describe('the plan’s own status, derived from its items (ENG-534)', () => {
     expect(db.row('daily_plans', 'plan-1')).toMatchObject({ status: 'executing' })
   })
 })
+
+describe('ENG-1072 — a made piece with no posting time waits for a person', () => {
+  it('counts as finished, like held: no sweep will ever publish it', () => {
+    expect(deriveStatus([kept('published', { id: 'a' }), kept('made', { id: 'b', slot_at: null })])).toBe('completed')
+  })
+  it('a made piece WITH a slot is still in flight', () => {
+    expect(deriveStatus([kept('made', { id: 'a', slot_at: '2026-09-07T13:00:00.000Z' })])).toBe('executing')
+  })
+})

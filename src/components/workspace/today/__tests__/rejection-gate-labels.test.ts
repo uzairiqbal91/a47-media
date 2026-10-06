@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { MORNING_SYSTEM_PROMPT, morningRejectionSchema } from '@/lib/editorial/morning-prompt'
 import { REJECTION_GATE_LABELS, rejectionGateLabel } from '../today-copy'
+import { UNCHOSEN_WATCH_GATE } from '@/lib/editorial/morning-validate'
 
 /**
  * The chip on the card must name the gate the RUN applied.
@@ -59,13 +60,14 @@ const LABEL_MUST_MENTION: Record<keyof typeof GATE_DEFINITIONS, RegExp> = {
 }
 
 /**
- * Keys the card must label that the RUN never writes.
+ * Keys the card must label that the MODEL never writes.
  *
- * Just one: `weekly-review.ts` substitutes the literal string `'unknown'` for a rejected row whose
- * `rejection_gate` is null, and the report renders whatever it is handed. `'score'` is NOT here —
- * it is inside `morningRejectionSchema`'s enum, so the derivation below already demands it.
+ * `weekly-review.ts` substitutes the literal string `'unknown'` for a rejected row whose
+ * `rejection_gate` is null, and the report renders whatever it is handed. ENG-1025 follow-up: the
+ * validator writes `UNCHOSEN_WATCH_GATE` for a watch-list story the model never mentioned. `'score'`
+ * is NOT here — it is inside `morningRejectionSchema`'s enum, so the derivation below demands it.
  */
-const NON_GATE_KEYS = ['unknown'] as const
+const NON_GATE_KEYS = ['unknown', UNCHOSEN_WATCH_GATE] as const
 
 describe('every code the run can write has a sentence', () => {
   it('labels exactly the values the schema admits, plus the non-gate keys we write ourselves', () => {

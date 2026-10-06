@@ -28,9 +28,12 @@ import {
   statusLine,
   countHeldForNoApproval,
   feedsFallbackNote,
+  clockAt,
+  refreshButtonState,
+  refreshNote,
 } from './today-copy'
 import { readThinReason } from '@/lib/editorial/morning-pack'
-import { resolveDeadlineSilenceAction } from '@/lib/editorial/types'
+import { HELD_REASONS, resolveDeadlineSilenceAction } from '@/lib/editorial/types'
 import { plainReason } from '@/lib/editorial/plain-reason'
 import { useTodayPlan } from './useTodayPlan'
 import { TodayResearchReceipt } from './TodayResearchReceipt'
@@ -80,6 +83,22 @@ const DECISIONS_LOCKED = 'Today’s plan is already locked in.'
  */
 export const FALLBACK_CLEARANCE_PX = 160
 
+/** ENG-1072 — when a refresh replaced this story, or null. */
+function replacedAt(item: DailyPlanItemRow): string | null {
+  const at = (item.material as { replaced_by_refresh_at?: unknown } | null)?.replaced_by_refresh_at
+  return typeof at === 'string' ? at : null
+}
+
+/** ENG-1072 — a refreshed story a person has approved. */
+function approvedAfterRefresh(item: DailyPlanItemRow): boolean {
+  return Boolean((item.material as { approved_after_refresh_at?: unknown } | null)?.approved_after_refresh_at)
+}
+
+/** ENG-1072 — a story a refresh brought in that waits for a person's Approve. */
+function awaitsRefreshApproval(item: DailyPlanItemRow): boolean {
+  return item.execution_status === 'held' && item.held_reason === HELD_REASONS.refreshAwaitingApproval
+}
+
 export function TodayCard({
   workspaceId,
   date,
@@ -113,6 +132,7 @@ export function TodayCard({
    */
   const [notice, setNotice] = useState<string | null>(null)
   const [swapFor, setSwapFor] = useState<string | null>(null)
+  const [refreshBusy, setRefreshBusy] = useState(false)
   const [pauseOpen, setPauseOpen] = useState(false)
   const [pauseReason, setPauseReason] = useState('')
   const [pauseBusy, setPauseBusy] = useState(false)
@@ -131,8 +151,11 @@ export function TodayCard({
   const plan = view?.today?.plan ?? null
   const routine = view?.routine ?? null
 
-  const picks = useMemo(() => items.filter((item) => item.kind === 'pick'), [items])
-  const backups = useMemo(() => items.filter((item) => item.kind === 'backup'), [items])
+  // ENG-1072 — a story a refresh replaced keeps its kind in the record; on the card it moves to its
+  // own short list, labelled with the refresh's time, rather than standing among today's picks.
+  const replaced = useMemo(() => items.filter(replacedAt), [items])
+  const picks = useMemo(() => items.filter((item) => item.kind === 'pick' && !replacedAt(item)), [items])
+  const backups = useMemo(() => items.filter((item) => item.kind === 'backup' && !replacedAt(item)), [items])
   const rejected = useMemo(() => items.filter((item) => item.kind === 'rejected'), [items])
   const parked = useMemo(() => items.filter((item) => item.kind === 'parked'), [items])
   const byId = useMemo(() => new Map(items.map((item) => [item.id, item])), [items])
@@ -230,6 +253,31 @@ export function TodayCard({
       return result
     },
     [plan, post, showRefusal, workspaceId],
+  )
+
+  /** ENG-1072 — start a refresh. The card then shows "Refreshing…" from the plan row until it lands. */
+  const startRefresh = useCallback(async () => {
+    setRefreshBusy(true)
+    setRefusal(null)
+    setNotice(null)
+    const result = await post(`/api/w/${workspaceId}/today/refresh`)
+    setRefreshBusy(false)
+    if (!result.ok) showRefusal(result)
+  }, [post, showRefusal, workspaceId])
+
+  const approveRefreshed = useCallback(
+    async (item: DailyPlanItemRow) => {
+      setBusyItemId(item.id)
+      setRefusal(null)
+      setNotice(null)
+      const result = await post(`/api/w/${workspaceId}/today/items/${item.id}/approve`)
+      setBusyItemId(null)
+      if (!result.ok) showRefusal(result)
+      else if (result.data && result.data.slotAt === null && result.data.waitingFor === 'nothing') {
+        setNotice('Approved. No posting time is left today, so it will be made and wait in the Content Library for you to post.')
+      }
+    },
+    [post, showRefusal, workspaceId],
   )
 
   const confirm = useCallback(async () => {
@@ -371,6 +419,14 @@ export function TodayCard({
   if (!view || !routine) return <div className="hidden lg:block" aria-hidden />
 
   const heading = view.planDate ? planDateHeading(view.planDate) : ''
+  const refreshNow = new Date()
+  const refreshButton = refreshButtonState(plan, {
+    historical: view.historical,
+    routineActive: routine.status === 'active',
+    viewerIsStaff: Boolean(view.viewerIsStaff),
+    now: refreshNow,
+  })
+  const cardRefreshNote = view.historical ? null : refreshNote(plan, refreshNow)
   const status = statusLine({
     plan,
     routine,
@@ -378,6 +434,7 @@ export function TodayCard({
     confirmedByName: view.confirmedByName,
     historical: view.historical,
     heldForNoApproval: countHeldForNoApproval(items),
+    awaitingRefreshApproval: items.filter(awaitsRefreshApproval).length,
   })
 
   // ─── State 2 of 3: the feeds could not be read. NOT "nothing worth posting". ───
@@ -431,17 +488,45 @@ export function TodayCard({
               working had no way back into its own settings, which is what every "I can't change
               the feeds / times / off-limits topics" report turned out to be. Rendered whenever a
               routine exists, including on a historical card — the settings are not that day's. */}
-          <Link
-            href={todaySetupHref(workspaceId)}
-            className="inline-flex min-h-[44px] shrink-0 items-center rounded-lg border border-black/15 bg-card px-3 text-[11.5px] font-semibold text-foreground"
-          >
-            Routine settings
-          </Link>
+          <div className="flex shrink-0 items-start gap-2">
+            {refreshButton.show && (
+              <div className="flex flex-col items-end">
+                <button
+                  type="button"
+                  data-testid="refresh-card"
+                  disabled={refreshButton.disabled || refreshBusy}
+                  onClick={() => void startRefresh()}
+                  className="inline-flex min-h-[44px] items-center rounded-lg border border-black/15 bg-card px-3 text-[11.5px] font-semibold text-foreground disabled:opacity-50"
+                >
+                  {refreshBusy ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden /> : null}
+                  Refresh
+                </button>
+                {refreshButton.left && (
+                  <span className="mt-0.5 text-[10.5px] text-muted-foreground">{refreshButton.left}</span>
+                )}
+              </div>
+            )}
+            <Link
+              href={todaySetupHref(workspaceId)}
+              className="inline-flex min-h-[44px] shrink-0 items-center rounded-lg border border-black/15 bg-card px-3 text-[11.5px] font-semibold text-foreground"
+            >
+              Routine settings
+            </Link>
+          </div>
         </div>
         <h1 className="font-display text-[24px] font-bold leading-tight text-foreground lg:text-[28px]">
           {heading}
         </h1>
         <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">{status}</p>
+        {cardRefreshNote && (
+          <p
+            role="status"
+            data-testid="refresh-note"
+            className="mt-2 rounded-md border border-black/10 bg-muted/40 px-3 py-2 text-[12.5px] leading-snug text-foreground"
+          >
+            {cardRefreshNote}
+          </p>
+        )}
         {view.fromFallback && (
           <p className="mt-1 text-[11.5px] leading-relaxed text-muted-foreground">
             This is the newest card we have. The routine’s time zone changed, so it is not filed
@@ -605,7 +690,21 @@ export function TodayCard({
                 key={item.id}
                 workspaceId={workspaceId}
                 item={item}
-                answerable={Boolean(answerable)}
+                // ENG-1072 — a refreshed story is answered by Approve, then is already on its way:
+                // the morning's Keep / Swap / Drop never applies to it, even on a card still open.
+                answerable={Boolean(answerable) && !awaitsRefreshApproval(item) && !approvedAfterRefresh(item)}
+                refreshApproval={
+                  awaitsRefreshApproval(item) && !view.historical
+                    ? {
+                      newSince: clockAt(item.created_at, plan?.timezone ?? routine.timezone),
+                      onApprove: () => void approveRefreshed(item),
+                      onSkip: () =>
+                        void post(`/api/w/${workspaceId}/today/items/${item.id}/drop`).then((result) => {
+                          if (!result.ok) setRefusal(result.error ?? null)
+                        }),
+                    }
+                    : null
+                }
                 deadline={deadline}
                 timezone={plan?.timezone ?? routine.timezone}
                 region={planRegion}
@@ -626,6 +725,15 @@ export function TodayCard({
                     if (!result.ok) setRefusal(result.error ?? null)
                   })
                 }
+                onTrustOutlet={(host, trusted) => {
+                  // Busy while the answer saves, so a second click cannot race the first (review, 6 Oct).
+                  setBusyItemId(item.id)
+                  void post(`/api/w/${workspaceId}/today/outlet-trust`, { host, trusted })
+                    .then((result) => {
+                      if (!result.ok) setRefusal(result.error ?? null)
+                    })
+                    .finally(() => setBusyItemId(null))
+                }}
               />
             )
           })}
@@ -724,6 +832,28 @@ export function TodayCard({
                 )}
               </li>
             ))}
+          </ul>
+        </section>
+      )}
+
+      {replaced.length > 0 && (
+        <section className="mt-5" aria-label="Replaced by a refresh">
+          <h2 className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
+            Replaced by a refresh
+          </h2>
+          <ul className="mt-2 space-y-2">
+            {replaced.map((item) => {
+              const at = clockAt(replacedAt(item), plan?.timezone ?? routine.timezone)
+              return (
+                <li key={item.id} className="rounded-lg border border-black/10 bg-background p-3">
+                  <p className="text-[13.5px] font-semibold leading-snug text-foreground">{item.headline}</p>
+                  <p className="mt-0.5 text-[12px] leading-relaxed text-muted-foreground">
+                    {at ? `Replaced by the ${at} refresh.` : 'Replaced by a refresh.'} Nobody had approved it, so it was not made.
+                  </p>
+                  <TodaySources sources={item.sources} label={SOURCE_LABELS.notMaking} />
+                </li>
+              )
+            })}
           </ul>
         </section>
       )}

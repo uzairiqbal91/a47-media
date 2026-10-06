@@ -16,7 +16,7 @@ import {
   type PowerOutputRun,
   type PowerStudioNode,
 } from '@/components/power-studio/power-studio-graph'
-import { studioDurablePointer } from '@/lib/storage/studio-signed-playback'
+import { studioDurablePointer, studioDurableValue } from '@/lib/storage/studio-signed-playback'
 
 /** Matches DB CHECK pg_column_size(graph_state) < 524288 */
 export const GRAPH_STATE_MAX_BYTES = 524_288
@@ -401,5 +401,10 @@ export function parseGraphStateInput(raw: unknown):
   if (!parsed.success) {
     return { ok: false, error: parsed.error.issues[0]?.message ?? 'Invalid graph_state', status: 400 }
   }
-  return { ok: true, state: parsed.data }
+  // The browser plays a short-lived signed URL. Postgres keeps the public-shaped pointer only.
+  try {
+    return { ok: true, state: studioDurableValue(parsed.data) }
+  } catch {
+    return { ok: true, state: parsed.data }
+  }
 }

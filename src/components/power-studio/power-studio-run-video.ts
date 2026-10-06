@@ -8,6 +8,8 @@ import {
   isSeedance2,
   type ModelId,
 } from '@/lib/ai/ai-video-models'
+import { isGenjutsuRestyleStyleId } from '@/lib/ai/genjutsu-restyle-styles'
+import { genjutsuBillableSeconds, genjutsuImageBounds, genjutsuToolOf, isGenjutsuModel } from '@/lib/ai/genjutsu-rules'
 import { applyCameraPhrase, cameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { seedanceExtendPrompt } from '@/lib/power-studio/video-extend'
 import type { Edge } from '@xyflow/react'
@@ -59,10 +61,68 @@ export type ResolveVideoRunError =
   | { code: 'video_duration_out_of_range' }
   | { code: 'extend_length' }
   | { code: 'no_camera_move' }
+  | { code: 'missing_genjutsu_video' }
+  | { code: 'genjutsu_clip_too_short' }
+  | { code: 'genjutsu_images' }
+  | { code: 'missing_style' }
+  | { code: 'missing_motion_video' }
+
+/** Shape is omitted once a start picture is attached. Seedance 2.5 locks to adaptive instead. */
+export function hideCanvasVideoSetting(
+  modelId: string,
+  key: string,
+  spec: { min?: number; max?: number; choices?: readonly unknown[] },
+  hasStartFrame: boolean,
+): boolean {
+  if (key === 'quantity' && spec.min != null && spec.max != null && spec.min === spec.max) return true
+  if (key === 'quantity' && hasStartFrame && modelId.endsWith('-t2v')) return true
+  if (
+    key === 'duration' &&
+    (modelId === 'kling-3-0-motion' ||
+      (spec.min != null && spec.max != null && spec.min === spec.max))
+  ) {
+    return true
+  }
+  if (key === 'resolution' && spec.choices && spec.choices.length <= 1) return true
+  if (
+    key === 'ratio' &&
+    hasStartFrame &&
+    (modelId === 'kling-3-0' ||
+      modelId === 'kling-3-0-turbo' ||
+      modelId === 'kling-3-0-omni' ||
+      modelId.endsWith('-t2v'))
+  ) {
+    return true
+  }
+  return false
+}
+
+/** Seedance 2.5 with a first frame submits adaptive, and the menu should say so. */
+export function canvasRatioLockedAdaptive(
+  modelId: string,
+  catalogId: string | null | undefined,
+  hasStartFrame: boolean,
+): boolean {
+  return modelId === 'seedance-2-5' && seedanceCanvasPorts(catalogId) === 'frames' && hasStartFrame
+}
+
+export function canvasSettingChoiceLabel(key: string, choice: string): string | null {
+  if (key !== 'characterOrientation') return null
+  if (choice === 'video') return 'Follow video (≤30s)'
+  if (choice === 'image') return 'Follow image (≤10s)'
+  return null
+}
+
+function imageToVideoSibling(modelId: string): ModelId | null {
+  if (!modelId.endsWith('-t2v')) return null
+  const next = modelId.replace(/-t2v$/, '-i2v')
+  return next in AI_VIDEO_MODELS ? (next as ModelId) : null
+}
 
 /** Camera chips stay off models that already take their motion from a reference video. */
 export function videoBlockShowsCamera(modelId: string | null | undefined): boolean {
   if (!modelId || !(modelId in AI_VIDEO_MODELS)) return false
+  if (isGenjutsuModel(modelId)) return false
   const model = AI_VIDEO_MODELS[modelId as ModelId]
   return !('motionControl' in model && model.motionControl)
 }
@@ -175,7 +235,7 @@ export async function ensureAiVideoReferenceImageUrl(
     }
     const asset = await assetResponse.blob()
     if (!asset.type.startsWith('image/')) {
-      return { ok: false, message: 'Reference must be an image to use with Seedance' }
+      return { ok: false, message: 'Reference must be an image to use with this video' }
     }
     const form = new FormData()
     const ext = asset.type.includes('png') ? 'png' : asset.type.includes('webp') ? 'webp' : 'jpg'
@@ -191,58 +251,118 @@ export async function ensureAiVideoReferenceImageUrl(
     if (!uploadResponse.ok || typeof uploaded?.url !== 'string' || !uploaded.url.trim()) {
       return {
         ok: false,
-        message: uploaded?.error || 'Could not prepare image for Seedance (upload-frame)',
+        message: uploaded?.error || 'Could not prepare the picture for this video',
       }
     }
     const durable = uploaded.url.trim()
     bridgedImageUrlCache.set(args.url, durable)
     return { ok: true, url: durable }
   } catch {
-    return { ok: false, message: 'Could not prepare image for Seedance' }
+    return { ok: false, message: 'Could not prepare the picture for this video' }
   }
 }
 
 /**
- * Rewrite Seedance image reference URLs so they pass /api/v1/ai-videos ownership
- * (reuse upload-frame; leave source cubes on ai-generated-images for Image Gen).
+ * Copy wired pictures into the video uploads folder so every model passes the
+ * same ownership check Seedance already uses. Leaves the source cube unchanged.
  */
 export async function bridgeSeedanceImageReferences(
   request: ResolvedVideoRun,
   imageSources: Array<{ url: string; generationId: string | null }>,
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ ok: true; request: ResolvedVideoRun } | { ok: false; message: string }> {
-  if (!isSeedance2(request.model)) return { ok: true, request }
-  const refs = request.options.references
-  if (!Array.isArray(refs) || refs.length === 0) return { ok: true, request }
+  if (isGenjutsuModel(request.model)) {
+    const imageUrls = request.options.imageUrls
+    if (!Array.isArray(imageUrls) || imageUrls.length === 0) return { ok: true, request }
+    const byUrl = new Map(imageSources.map(source => [source.url, source.generationId]))
+    const nextUrls: string[] = []
+    for (const url of imageUrls) {
+      if (typeof url !== 'string') continue
+      const bridged = await ensureAiVideoReferenceImageUrl({
+        url,
+        generationId: byUrl.get(url) ?? null,
+        fetchImpl,
+      })
+      if (!bridged.ok) return bridged
+      nextUrls.push(bridged.url)
+    }
+    return {
+      ok: true,
+      request: { ...request, options: { ...request.options, imageUrls: nextUrls } },
+    }
+  }
 
   const byUrl = new Map(imageSources.map(source => [source.url, source.generationId]))
-  const nextRefs: unknown[] = []
-  for (const entry of refs) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-      nextRefs.push(entry)
-      continue
-    }
-    const ref = entry as Record<string, unknown>
-    if (ref.type !== 'image' || typeof ref.url !== 'string') {
-      nextRefs.push(entry)
-      continue
-    }
-    const bridged = await ensureAiVideoReferenceImageUrl({
-      url: ref.url,
-      generationId: byUrl.get(ref.url) ?? null,
+  const nextOptions: Record<string, unknown> = { ...request.options }
+
+  async function bridgeOne(url: string): Promise<{ ok: true; url: string } | { ok: false; message: string }> {
+    return ensureAiVideoReferenceImageUrl({
+      url,
+      generationId: byUrl.get(url) ?? null,
       fetchImpl,
     })
-    if (!bridged.ok) return bridged
-    nextRefs.push({ ...ref, url: bridged.url })
   }
 
-  return {
-    ok: true,
-    request: {
-      ...request,
-      options: { ...request.options, references: nextRefs },
-    },
+  if (Array.isArray(nextOptions.references)) {
+    const nextRefs: unknown[] = []
+    for (const entry of nextOptions.references) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        nextRefs.push(entry)
+        continue
+      }
+      const ref = entry as Record<string, unknown>
+      if (ref.type !== 'image' || typeof ref.url !== 'string') {
+        nextRefs.push(entry)
+        continue
+      }
+      const bridged = await bridgeOne(ref.url)
+      if (!bridged.ok) return bridged
+      nextRefs.push({ ...ref, url: bridged.url })
+    }
+    nextOptions.references = nextRefs
   }
+
+  for (const key of ['imgUrl', 'firstFrameUrl', 'lastFrameUrl', 'motionImageUrl'] as const) {
+    const value = nextOptions[key]
+    if (typeof value !== 'string' || !value) continue
+    const bridged = await bridgeOne(value)
+    if (!bridged.ok) return bridged
+    nextOptions[key] = bridged.url
+  }
+
+  for (const key of ['referenceImageUrls', 'referenceUrls'] as const) {
+    const value = nextOptions[key]
+    if (!Array.isArray(value)) continue
+    const nextUrls: string[] = []
+    for (const entry of value) {
+      if (typeof entry !== 'string' || !entry) continue
+      const bridged = await bridgeOne(entry)
+      if (!bridged.ok) return bridged
+      nextUrls.push(bridged.url)
+    }
+    nextOptions[key] = nextUrls
+  }
+
+  if (Array.isArray(nextOptions.media)) {
+    const nextMedia: unknown[] = []
+    for (const entry of nextOptions.media) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        nextMedia.push(entry)
+        continue
+      }
+      const medium = entry as Record<string, unknown>
+      if (medium.type !== 'image' || typeof medium.url !== 'string') {
+        nextMedia.push(entry)
+        continue
+      }
+      const bridged = await bridgeOne(medium.url)
+      if (!bridged.ok) return bridged
+      nextMedia.push({ ...medium, url: bridged.url })
+    }
+    nextOptions.media = nextMedia
+  }
+
+  return { ok: true, request: { ...request, options: nextOptions } }
 }
 
 /** Seedance API requires reference_video durationSec in [2, 15]. */
@@ -308,6 +428,28 @@ function imageOnHandle(
   return null
 }
 
+function videoOnHandle(
+  nodeId: string,
+  nodes: PowerStudioVideoNode[],
+  edges: Edge[],
+  handle: string,
+): { url: string; durationSec: number | null } | null {
+  for (const edge of edges) {
+    if (edge.target !== nodeId || edge.targetHandle !== handle) continue
+    const source = nodes.find(node => node.id === edge.source)
+    if (!source) continue
+    if (NODE_OUTPUT_KIND[source.data.kind as PowerNodeKind] !== 'video') continue
+    const url = source.data.previewUrl?.trim()
+    if (!url) continue
+    const durationSec =
+      typeof source.data.durationSec === 'number' && Number.isFinite(source.data.durationSec)
+        ? source.data.durationSec
+        : null
+    return { url, durationSec }
+  }
+  return null
+}
+
 export function resolveVideoRunRequest(
   nodeId: string,
   nodes: PowerStudioVideoNode[],
@@ -337,7 +479,7 @@ export function resolveVideoRunRequest(
   }
 
   // Motion / I2V / R2V can run without text; multimodal T2V needs a prompt.
-  const needsPrompt = !model.requiresImage && !model.requiresReferences && !('motionControl' in model && model.motionControl)
+  const needsPrompt = !model.requiresImage && !model.requiresReferences && !('motionControl' in model && model.motionControl) && !isGenjutsuModel(modelId)
   if (needsPrompt && !prompt) return { ok: false, error: { code: 'no_prompt' } }
 
   const cameraLine = cameraLineForOptions(node.data.options)
@@ -354,6 +496,21 @@ export function resolveVideoRunRequest(
     videoUrls.length === 0
   ) {
     return { ok: false, error: { code: 'missing_seedance_reference' } }
+  }
+
+  const genjutsuTool = genjutsuToolOf(modelId)
+  if (genjutsuTool) {
+    if (videoSources.length === 0) return { ok: false, error: { code: 'missing_genjutsu_video' } }
+    const billed = genjutsuBillableSeconds(videoSources[0]?.durationSec ?? Number.NaN)
+    if (billed == null) return { ok: false, error: { code: 'genjutsu_clip_too_short' } }
+    const bounds = genjutsuImageBounds(genjutsuTool)
+    if (imageUrls.length < bounds.min || imageUrls.length > bounds.max) {
+      return { ok: false, error: { code: 'genjutsu_images' } }
+    }
+    if (genjutsuTool === 'restyle') {
+      const presetId = typeof node.data.options.presetId === 'string' ? node.data.options.presetId : ''
+      if (!isGenjutsuRestyleStyleId(presetId)) return { ok: false, error: { code: 'missing_style' } }
+    }
   }
 
   if (model.requiresImage && imageUrls.length === 0) {
@@ -408,6 +565,11 @@ export function resolveVideoRunRequest(
     // when draftPreview is set, and the stored options stay on a registry resolution.
     options.resolution = '720p'
   }
+
+  let submitModel = modelId as ModelId
+  const motion = 'motionControl' in model && model.motionControl === true
+  const handledStart = imageOnHandle(nodeId, nodes, edges, FIRST_FRAME_HANDLE)
+  const handledLast = imageOnHandle(nodeId, nodes, edges, LAST_FRAME_HANDLE)
 
   if (canvasPorts === 'frames' && firstFrame) {
     options.references = [
@@ -467,21 +629,77 @@ export function resolveVideoRunRequest(
       })),
       ...videoRefs,
     ]
+  } else if (genjutsuTool && videoSources[0]) {
+    const bounds = genjutsuImageBounds(genjutsuTool)
+    options.videoUrl = videoSources[0].url
+    options.imageUrls = imageUrls.slice(0, bounds.max)
+    options.sourceDurationSec = videoSources[0].durationSec
+    if (genjutsuTool === 'restyle') options.presetId = node.data.options.presetId
+  } else if (motion) {
+    const appearance = imageOnHandle(nodeId, nodes, edges, 'image') ?? imageSources[0] ?? null
+    const clip = videoOnHandle(nodeId, nodes, edges, 'video') ?? videoSources[0] ?? null
+    if (!appearance) return { ok: false, error: { code: 'missing_image' } }
+    if (!clip) return { ok: false, error: { code: 'missing_motion_video' } }
+    options.motionImageUrl = appearance.url
+    options.motionVideoUrl = clip.url
+    if (clip.durationSec != null && clip.durationSec > 0) options.motionVideoDurationSec = clip.durationSec
+  } else if (modelId === 'kling-3-0' || modelId === 'kling-3-0-omni') {
+    const start = handledStart ?? (!handledLast ? imageSources[0] ?? null : null)
+    const end = handledLast ?? (!handledStart && imageSources.length > 1 ? imageSources[1] : null)
+    if (end && !start) return { ok: false, error: { code: 'missing_first_frame' } }
+    if (start) options.firstFrameUrl = start.url
+    if (end) options.lastFrameUrl = end.url
+    if (modelId === 'kling-3-0-omni') {
+      const used = new Set([start?.url, end?.url].filter((url): url is string => Boolean(url)))
+      const refs = imageSources.filter(source => !used.has(source.url)).slice(0, 7)
+      if (refs.length > 0) options.referenceImageUrls = refs.map(source => source.url)
+    }
+  } else if (modelId === 'kling-3-0-turbo') {
+    const start = handledStart ?? imageSources[0] ?? null
+    if (start) options.firstFrameUrl = start.url
+  } else if (modelId === 'gemini-omni-flash') {
+    const refs = imageSources.slice(0, 4)
+    if (refs.length > 0) options.referenceUrls = refs.map(source => source.url)
   } else if (model.requiresImage && imageUrls[0]) {
     options.imgUrl = imageUrls[0]
   } else if (model.requiresReferences) {
-    options.media = imageUrls.map((url, index) => ({
-      type: 'image',
-      url,
+    const images = imageSources.map((source, index) => ({
+      type: 'image' as const,
+      url: source.url,
       name: `ref_${index + 1}.jpg`,
     }))
+    const videos =
+      modelId === 'wan3.0-r2v'
+        ? videoSources.map((source, index) => {
+            if (source.durationSec == null) return null
+            return {
+              type: 'video' as const,
+              url: source.url,
+              name: `ref_video_${index + 1}.mp4`,
+              durationSec: source.durationSec,
+            }
+          })
+        : []
+    if (modelId === 'wan3.0-r2v' && videos.some(entry => entry == null)) {
+      return { ok: false, error: { code: 'missing_video_duration' } }
+    }
+    options.media = [...images, ...videos.filter((entry): entry is NonNullable<typeof entry> => entry != null)]
+  } else {
+    const sibling = imageToVideoSibling(modelId)
+    const start = handledStart ?? imageSources[0] ?? null
+    if (sibling && start) {
+      options.imgUrl = start.url
+      delete options.ratio
+      delete options.quantity
+      submitModel = sibling
+    }
   }
 
   return {
     ok: true,
     request: {
-        prompt: outboundPrompt,
-      model: modelId as ModelId,
+      prompt: outboundPrompt,
+      model: submitModel,
       options,
       ...(draftPreview ? { draftPreview: true } : {}),
     },
@@ -499,7 +717,7 @@ export function videoRunErrorMessage(error: ResolveVideoRunError): string {
     case 'blob_reference':
       return 'Finish uploading wired media before Run'
     case 'missing_image':
-      return 'Wire a start image into Reference 1'
+      return 'Wire a start picture.'
     case 'missing_references':
       return 'Wire at least one reference image into a Reference port'
     case 'missing_seedance_reference':
@@ -514,6 +732,16 @@ export function videoRunErrorMessage(error: ResolveVideoRunError): string {
       return 'Seedance can extend a clip between 4 and 30 seconds, and it needs a length on the file.'
     case 'no_camera_move':
       return 'Pick a camera shot, or switch Camera back to Static.'
+    case 'missing_genjutsu_video':
+      return 'Wire a clip into the video port'
+    case 'genjutsu_clip_too_short':
+      return 'The clip must be at least 4 seconds, and the board needs its length'
+    case 'genjutsu_images':
+      return 'Motion transfer and object swap need 1 to 8 pictures. Restyle takes up to 5.'
+    case 'missing_style':
+      return 'Pick a restyle style'
+    case 'missing_motion_video':
+      return 'Wire the motion clip into Video.'
     default:
       return 'Cannot run video'
   }

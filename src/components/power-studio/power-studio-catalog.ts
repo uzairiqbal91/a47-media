@@ -10,6 +10,7 @@ import {
   type ModelId,
   type VideoGenerationMode,
 } from '@/lib/ai/ai-video-models'
+import { GENJUTSU_RESTYLE_STYLES } from '@/lib/ai/genjutsu-restyle-styles'
 import {
   POWER_NODE_KIND_LABEL,
   NODE_INPUT_KINDS,
@@ -57,6 +58,26 @@ export function seedanceCanvasPorts(
   if (catalogId === SEEDANCE_25_REFERENCE_CATALOG_ID) return 'reference'
   if (catalogId === SEEDANCE_25_FRAMES_CATALOG_ID) return 'frames'
   return null
+}
+
+/**
+ * HappyHorse and Wan keep Reference as its own mode. Text and Image are one choice:
+ * an empty picture port runs from the prompt, and a wired picture becomes the start frame.
+ */
+export function canvasVideoModeChoices(
+  modes: { mode: VideoGenerationMode; modelId: string; label: string }[] | undefined,
+  currentModelId: string | null | undefined,
+): { mode: VideoGenerationMode; modelId: string; label: string }[] {
+  if (!modes || modes.length === 0) return []
+  const text = modes.find(mode => mode.mode === 't2v')
+  const image = modes.find(mode => mode.mode === 'i2v')
+  const reference = modes.find(mode => mode.mode === 'r2v')
+  if (!text || !image) return modes
+  const textChoice = currentModelId === image.modelId ? image : text
+  return [
+    { ...textChoice, label: 'Text / Image' },
+    ...(reference ? [{ ...reference, label: 'Reference' }] : []),
+  ]
 }
 
 const TOOL_ENTRIES: CatalogEntry[] = [
@@ -192,6 +213,7 @@ export function defaultOptionsForModel(modelId: string | null | undefined): Reco
   }
   // Power Studio: Seedance 2.5 defaults to 480p draft (AI Videos keeps Preview as a separate CTA).
   if (modelId === 'seedance-2-5') out.resolution = '480p'
+  if (modelId === 'genjutsu-restyle') out.presetId = GENJUTSU_RESTYLE_STYLES[0].id
   return out
 }
 

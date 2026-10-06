@@ -5,14 +5,15 @@ vi.mock('@/lib/ai/research-topic', () => ({
 }))
 
 const {
+  aiOutletJudge,
   hardNoReason,
   judgeOutlets,
   memoryOutletVerdictStore,
   outletKey,
   parseOutletVerdicts,
 } = await import('../outlet-reputability')
-const { findTwoReputableSources } = await import('../two-source-search')
-const { alsoTrendingOn, rankWatchStories, sourceTheWatchList } = await import('../social-first')
+const { findTwoReputableSources, isPopularWatchStory, POPULAR_MIN_ACCOUNTS, POPULAR_MIN_ENGAGEMENT } = await import('../two-source-search')
+const { alsoTrendingOn, rankWatchStories, sourceTheWatchList, withoutWatchListDuplicates } = await import('../social-first')
 const { enforceTwoSources, ONE_OUTLET_REASON } = await import('../two-source-gate')
 const { parseNewsIndices } = await import('../watch-list-news-screen')
 const { sourcesForCandidate } = await import('../morning-validate')
@@ -387,5 +388,155 @@ describe('ENG-1025 — beside a major paper, only another major paper is added',
     const result = results.get('s1')!
     expect(result.qualifies).toBe(true)
     expect(result.reports.map((r) => r.outlet)).toEqual(['khaleejtimes.com'])
+  })
+})
+
+// ── ENG-1025 follow-ups (Andre, 6 Oct): A47 News's first social-first morning took nothing from its
+// watch list. One reputable outlet now carries a POPULAR watch-list post; the feed copy of a
+// watch-list story is left out; a rejected watch-list story keeps its tag and is never capped away.
+
+describe('ENG-1025 follow-up — a popular watch-list post needs only one reputable outlet', () => {
+  it('popular = 2+ watched accounts, or 1,000+ likes and comments on one post', () => {
+    expect(POPULAR_MIN_ACCOUNTS).toBe(2)
+    expect(POPULAR_MIN_ENGAGEMENT).toBe(1_000)
+    expect(isPopularWatchStory(2, 0)).toBe(true)
+    expect(isPopularWatchStory(1, 1_000)).toBe(true)
+    expect(isPopularWatchStory(1, 999)).toBe(false)
+    expect(isPopularWatchStory(1, null)).toBe(false)
+  })
+
+  const oneMinor = vi.fn(async () => ({
+    status: 'ok' as const,
+    sources: [report('https://www.gulftoday.ae/salman', 'Salman Khan to visit Dubai tomorrow for film launch')],
+  }))
+  const salman = { key: 's', query: 'Salman Khan Dubai', matchText: 'Salman Khan is coming to Dubai tomorrow for his film launch' }
+
+  it('one outlet the AI judges reputable qualifies a popular story, and only a popular one', async () => {
+    const outlets = { feeds: FEEDS, store: memoryOutletVerdictStore(), judge: minorJudge }
+    const popular = await findTwoReputableSources([{ ...salman, popular: true }], { now: NOW, search: oneMinor, outlets })
+    expect(popular.results.get('s')).toMatchObject({ status: 'one', qualifies: true })
+    const quiet = await findTwoReputableSources([salman], { now: NOW, search: oneMinor, outlets })
+    expect(quiet.results.get('s')).toMatchObject({ status: 'one', qualifies: false })
+  })
+
+  it('an outlet judged NOT reputable still carries nothing, however popular the post', async () => {
+    const outlets = { feeds: FEEDS, store: memoryOutletVerdictStore(), judge: neverJudge }
+    const out = await findTwoReputableSources([{ ...salman, popular: true }], { now: NOW, search: oneMinor, outlets })
+    expect(out.results.get('s')).toMatchObject({ status: 'none', qualifies: false })
+  })
+
+  const gateDraft = (accounts: string[], engagement: number | null, storyFrom: 'watch_list' | 'feeds' = 'watch_list') => ({
+    headline: 'Salman Khan is coming to Dubai',
+    angle: null,
+    bucket: 'local_flavor' as const,
+    format: 'carousel' as const,
+    slide_count: 5,
+    slot_time: '13:00',
+    sources: [{ title: 'Salman Khan to visit Dubai', url: 'https://www.gulftoday.ae/salman', publisher: null, published_at: null, feed_article_id: null }],
+    reason: 'r',
+    scores: null,
+    risk_flag: false,
+    risk_note: null,
+    material: { story_from: storyFrom, watch_list: { accounts, first_by: accounts[0], top_engagement: engagement } },
+    rejection_gate: null,
+    rejection_reason: null,
+  })
+  const gatePlan = (pick: ReturnType<typeof gateDraft>) => ({
+    picks: [pick], backups: [], rejected: [], parked: [], thinDay: false, thinDayReason: null, notes: [],
+  })
+
+  it('the post-model gate agrees: a popular watch-list pick stands on one reputable outlet, without a search', async () => {
+    const search = vi.fn(async () => ({ status: 'ok' as const, sources: [] }))
+    const outlets = { feeds: FEEDS, store: memoryOutletVerdictStore(), judge: minorJudge }
+    const { plan: out, searched } = await enforceTwoSources(
+      gatePlan(gateDraft(['@lovindubai', '@gulfbuzz'], 1_084)),
+      { candidates: [] },
+      { now: NOW, search, outlets },
+    )
+    expect(searched).toBe(0)
+    expect(out.picks).toHaveLength(1)
+  })
+
+  it('…and passes over the same pick when only one account posted it with under 1,000 engagement', async () => {
+    const search = vi.fn(async () => ({ status: 'ok' as const, sources: [] }))
+    const outlets = { feeds: FEEDS, store: memoryOutletVerdictStore(), judge: minorJudge }
+    const { plan: out } = await enforceTwoSources(
+      gatePlan(gateDraft(['@gulfbuzz'], 435)),
+      { candidates: [] },
+      { now: NOW, search, outlets },
+    )
+    expect(out.picks).toHaveLength(0)
+    expect(out.rejected[0]).toMatchObject({ rejection_gate: 'G2', rejection_reason: ONE_OUTLET_REASON })
+  })
+
+  it('a FEED pick is never popular, whatever the material says about the watch list', async () => {
+    const search = vi.fn(async () => ({ status: 'ok' as const, sources: [] }))
+    const outlets = { feeds: FEEDS, store: memoryOutletVerdictStore(), judge: minorJudge }
+    const feedPick = gateDraft(['@lovindubai', '@gulfbuzz'], 5_000, 'feeds')
+    const { plan: out } = await enforceTwoSources(gatePlan(feedPick), { candidates: [] }, { now: NOW, search, outlets })
+    expect(out.picks).toHaveLength(0)
+  })
+})
+
+describe('ENG-1025 follow-up — the feed copy of a watch-list story is left out', () => {
+  it('drops the Khaleej Times feed copy of the watch-list Golden Visa story (A47 News, 5 Oct), keeps the rest', () => {
+    const watch = [{
+      title: 'Dubai awards Golden Visas to outstanding educators in celebration of World Teachers’ Day',
+      summary: 'A select group of educators who have demonstrated exceptional performance were awarded the Golden Visa in Dubai on World Teachers Day.',
+    }]
+    const feeds = [
+      { id: 'c20', title: 'Dubai gives Golden Visas to private school teachers', summary: 'Outstanding educators at Dubai private schools receive the Golden Visa to mark World Teachers Day.' },
+      { id: 'c31', title: 'Dubai Safari Park opens its eighth season on October 12', summary: 'The park reopens with new animal encounters and night safaris.' },
+    ]
+    expect(withoutWatchListDuplicates(feeds, watch).map((c) => c.id)).toEqual(['c31'])
+  })
+
+  it('with no watch-list candidates every feed candidate stays', () => {
+    const feeds = [{ id: 'c1', title: 'a', summary: '' }]
+    expect(withoutWatchListDuplicates(feeds, [])).toEqual(feeds)
+  })
+})
+
+describe('ENG-1025 follow-up — the social-first prompt asks for the watch-list copy and every watch-list rejection', () => {
+  it('says so in the social-first lines only', () => {
+    const lines = sourceModeLines({ sourceMode: 'social_first', candidates: [] } as never).join(' ')
+    expect(lines).toMatch(/same story, keep the \[watch list\] one/)
+    expect(lines).toMatch(/Every \[watch list\] candidate you do not pick or back up goes in "rejected"/)
+    expect(sourceModeLines({ sourceMode: 'feeds_fallback', candidates: [] } as never).join(' ')).not.toMatch(/\[watch list\]/)
+  })
+})
+
+describe('outlet judge — an unreadable answer is asked once more (berita ks, 6 Oct)', () => {
+  const good = JSON.stringify({ verdicts: [{ n: 1, verdict: 'reputable', reason: 'Malaysian daily' }] })
+
+  it('retries once when the first answer yields no verdict, and uses the second', async () => {
+    const call = vi.fn().mockResolvedValueOnce('not json at all').mockResolvedValueOnce(good)
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const out = await aiOutletJudge({ call: call as never })([{ host: 'sinarharian.com.my', sampleTitle: 'x' }])
+    expect(call).toHaveBeenCalledTimes(2)
+    expect(out?.get('sinarharian.com.my')).toMatchObject({ verdict: 'reputable' })
+  })
+
+  it('the post-model gate asks once — its reserved time has no room for a retry', async () => {
+    const call = vi.fn().mockResolvedValue('not json')
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const out = await aiOutletJudge({ call: call as never, attempts: 1 })([{ host: 'sinarharian.com.my', sampleTitle: 'x' }])
+    expect(call).toHaveBeenCalledTimes(1)
+    expect(out).toBeNull()
+  })
+
+  it('a readable first answer is not asked again', async () => {
+    const call = vi.fn().mockResolvedValue(good)
+    await aiOutletJudge({ call: call as never })([{ host: 'sinarharian.com.my', sampleTitle: 'x' }])
+    expect(call).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('outlet judge — a bare array answer is read, not lost (6 Oct)', () => {
+  it('parses `[{"n":1,...}]` the same as `{"verdicts":[...]}`', () => {
+    const bare = JSON.stringify([{ n: 1, verdict: 'reputable', reason: 'Malaysian daily' }, { n: 2, verdict: 'not_reputable', reason: 'blog' }])
+    const parsed = parseOutletVerdicts(bare, ['sinarharian.com.my', 'someblog.example'])
+    expect(parsed?.get('sinarharian.com.my')).toMatchObject({ verdict: 'reputable' })
+    expect(parsed?.get('someblog.example')).toMatchObject({ verdict: 'not_reputable' })
   })
 })

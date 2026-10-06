@@ -10,6 +10,7 @@ import { Sidebar } from '../sidebar'
 import { Rail } from '../rail'
 import { SHELL_TOOLS, isNavActive, isToolActive, shellNavItems } from '../shell-nav'
 import { ALLOWED_ROUTES_FOR_GATED_USERS } from '@/lib/constants/feature-gating'
+import { FOR_BUSINESS_MISSION_CONTROL_HREF, MISSION_CONTROL_HREF } from '@/lib/dashboard/nav-items'
 
 let mockPathname = '/dashboard/ai-videos'
 vi.mock('next/navigation', () => ({
@@ -30,7 +31,7 @@ function navLinkNames() {
 }
 
 describe('shellNavItems', () => {
-  it('appends Mission Control after Library for staff only', () => {
+  it('appends Mission Control after Library, live for staff and allowlisted, preview for everyone else', () => {
     expect(shellNavItems(false, true).map((item) => item.label)).toEqual([
       'Home',
       'Create',
@@ -39,10 +40,20 @@ describe('shellNavItems', () => {
     ])
     expect(shellNavItems(false, true).at(-1)).toMatchObject({
       label: 'Mission Control',
-      href: '/mission-control',
+      href: MISSION_CONTROL_HREF,
     })
-    expect(shellNavItems().map((item) => item.label)).toEqual(['Home', 'Create', 'Library'])
-    expect(shellNavItems(false, false).some((item) => item.href === '/mission-control')).toBe(false)
+    expect(shellNavItems(false, { isExternal: true }).at(-1)).toMatchObject({
+      label: 'Mission Control',
+      href: MISSION_CONTROL_HREF,
+    })
+    expect(shellNavItems().map((item) => item.label)).toEqual([
+      'Home',
+      'Create',
+      'Library',
+      'Mission Control',
+    ])
+    expect(shellNavItems().at(-1)?.href).toBe(FOR_BUSINESS_MISSION_CONTROL_HREF)
+    expect(shellNavItems(false, false).some((item) => item.href === MISSION_CONTROL_HREF)).toBe(false)
   })
 
   it('keeps Explore between Create and Library, with Mission Control last for staff', () => {
@@ -132,16 +143,25 @@ describe('Sidebar', () => {
   it('shows Mission Control after Library for staff and keeps the name on one line', () => {
     render(<Sidebar credits={12} isStaff />)
     const link = screen.getByRole('link', { name: 'Mission Control' })
-    expect(link).toHaveAttribute('href', '/mission-control')
+    expect(link).toHaveAttribute('href', MISSION_CONTROL_HREF)
     expect(link.querySelector('span.type-nav-md')).toHaveClass('whitespace-nowrap')
 
     const names = navLinkNames()
     expect(names[names.indexOf('Library') + 1]).toBe('Mission Control')
   })
 
-  it('hides Mission Control from non-staff', () => {
-    render(<Sidebar credits={12} />)
-    expect(screen.queryByRole('link', { name: 'Mission Control' })).not.toBeInTheDocument()
+  it('sends non-staff to the preview and allowlisted clients to the workbench', () => {
+    const { rerender } = render(<Sidebar credits={12} />)
+    expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
+      'href',
+      FOR_BUSINESS_MISSION_CONTROL_HREF,
+    )
+
+    rerender(<Sidebar credits={12} isExternal />)
+    expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
+      'href',
+      MISSION_CONTROL_HREF,
+    )
   })
 
   it('highlights Mission Control on /mission-control routes, not on /w', () => {
@@ -177,15 +197,21 @@ describe('Rail', () => {
     expect(screen.getByRole('link', { name: 'Image' })).not.toHaveAttribute('aria-current')
   })
 
-  it('shows Mission Control after Library for staff only', () => {
+  it('shows the live workbench for staff and allowlisted clients, and the preview for everyone else', () => {
     const { rerender } = render(<Rail credits={12} isStaff />)
     const link = screen.getByRole('link', { name: 'Mission Control' })
-    expect(link).toHaveAttribute('href', '/mission-control')
+    expect(link).toHaveAttribute('href', MISSION_CONTROL_HREF)
     const names = navLinkNames()
     expect(names[names.indexOf('Library') + 1]).toBe('Mission Control')
 
+    rerender(<Rail credits={12} isExternal />)
+    expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute('href', MISSION_CONTROL_HREF)
+
     rerender(<Rail credits={12} />)
-    expect(screen.queryByRole('link', { name: 'Mission Control' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
+      'href',
+      FOR_BUSINESS_MISSION_CONTROL_HREF,
+    )
   })
 
   it('wraps Mission Control inside the rail instead of one clipped line', () => {

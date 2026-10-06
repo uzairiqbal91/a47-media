@@ -182,8 +182,11 @@ async function main() {
       const readWatchedPosts = async (account: { platform?: string; handle: string }) => {
         const cached = postsByHandle.get(`${account.platform ?? 'instagram'}:${account.handle.replace(/^@/, '').toLowerCase()}`)
         if (!cached || cached.status !== 'ok') return { status: 'unavailable' as const, posts: [], detail: 'the replay read failed' }
-        const from = now.getTime() - 48 * 3_600_000
-        const posts = cached.posts.filter((p) => p.postedAt && Date.parse(p.postedAt) >= from && Date.parse(p.postedAt) < now.getTime())
+        // The live morning reads the last 24 hours, up to 150 posts an account (6 Oct 2026).
+        const from = now.getTime() - 24 * 3_600_000
+        const posts = cached.posts
+          .filter((p) => p.postedAt && Date.parse(p.postedAt) >= from && Date.parse(p.postedAt) < now.getTime())
+          .slice(0, 150)
         return posts.length > 0 ? { status: 'ok' as const, posts } : { status: 'nothing_in_window' as const, posts: [] }
       }
       const io = {
