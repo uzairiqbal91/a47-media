@@ -88,8 +88,9 @@ import {
   type MorningSourceMode,
 } from './morning-pack'
 import { normalizeFootageHandle } from './footage-accounts'
+import { loadVideoCandidates } from './video-candidates'
 import { isWeekendInTz, maxPiecesForDay, resolveRoutineTimezone } from './time'
-import { TREND_SCAN_CREDITS, type ClearedFootageAccount, type PlanScanSummary } from './types'
+import { TREND_SCAN_CREDITS, clipReelsEnabled, type ClearedFootageAccount, type PlanScanSummary } from './types'
 
 /**
  * ENG-532 (ENG-529 U2) — the reads behind the morning pack. The NODE half.
@@ -313,6 +314,8 @@ export interface MorningIo {
   openLeads?: boolean
   /** `false` lists no footage (replay: a live Apify read of today's reels, and carousels need none). */
   footage?: boolean
+  /** ENG-1033 — `false` skips the video candidates (and their brand-fit screen). */
+  videos?: boolean
   /**
    * Replay: the repeat gate's evidence. A replayed morning must see the REPLAY's own earlier picks,
    * not the cards that actually ran — or the new design repeats yesterday's story and is judged for it.
@@ -719,6 +722,20 @@ export async function assembleMorningPack(
   }
   const { sourceMode, fallbackReason } = morningSourceMode(watched, watchList.length, sourcing === null)
 
+  // ENG-1033 — the day's trending videos, from the posts the watch list already returned (no second
+  // read). Only for a client who wants reels and can publish video, and only once reposts are on.
+  // Not on a refresh: a refreshed card offers stories, and a screen there would be paid for and unread.
+  const wantsVideo = clipReelsEnabled() && !regulated && prefersClipReel(routine) && input.io?.videos !== false && !input.refresh
+  const video = wantsVideo
+    ? await loadVideoCandidates({
+        posts: watched.readPosts,
+        accounts: clearedAccounts,
+        readHandles: watched.readHandles,
+        guardrails: { brandName: 'this news brand', beat, audience: audience.label, offLimits: expandOffLimits(routine.off_limits) },
+        deps: { service: client, workspaceId: routine.client_workspace_id, actorUserId: routine.owner_user_id },
+      })
+    : null
+
   return {
     routineId: routine.id,
     workspaceId: routine.client_workspace_id,
@@ -743,6 +760,8 @@ export async function assembleMorningPack(
     // prompt, the validator and `SOCIAL_HOST_SUFFIXES` already treat that kind correctly.
     leads: [...scans.leads, ...watched.leads],
     footage,
+    videoCandidates: video?.candidates ?? [],
+    videoRead: video?.summary ?? null,
     recentOutput,
     recentPicks,
     calendar,
@@ -881,6 +900,10 @@ interface WatchedAccountsRead {
   /** Accounts the morning tried to read, and how many answered. ENG-1025: none answering is a fallback. */
   polled: number
   readOk: number
+  /** ENG-1033 — every post the read returned (de-duplicated), the video candidates' only source. */
+  readPosts: AccountPost[]
+  /** ENG-1033 — `platform:@handle` of every account the read reached, so a partial read is told apart. */
+  readHandles: Set<string>
 }
 
 /**
@@ -924,6 +947,8 @@ async function loadWatchedAccountLeads(
       vendorCalls: 0,
       polled: 0,
       readOk: 0,
+      readPosts: [],
+      readHandles: new Set<string>(),
       summary: {
         platform: 'instagram_watch',
         // ENG-556 records a label on every summary; the card renders it verbatim rather
@@ -943,6 +968,8 @@ async function loadWatchedAccountLeads(
       vendorCalls: 0,
       polled: 0,
       readOk: 0,
+      readPosts: [],
+      readHandles: new Set<string>(),
       summary: {
         platform: 'instagram_watch',
         platform_label: 'Watched accounts',
@@ -962,6 +989,8 @@ async function loadWatchedAccountLeads(
       vendorCalls: 0,
       polled: 0,
       readOk: 0,
+      readPosts: [],
+      readHandles: new Set<string>(),
       summary: {
         platform: 'instagram_watch',
         platform_label: 'Watched accounts',
@@ -1117,6 +1146,12 @@ async function loadWatchedAccountLeads(
     vendorCalls: polled.length,
     polled: polled.length,
     readOk,
+    readPosts,
+    readHandles: new Set(
+      results
+        .filter((r) => r.outcome.status !== 'unavailable' && r.outcome.status !== 'indeterminate')
+        .map((r) => `${r.account.platform ?? 'instagram'}:${normalizeFootageHandle(r.account.handle)}`),
+    ),
     summary: {
       platform: 'instagram_watch',
       platform_label: 'Watched accounts',

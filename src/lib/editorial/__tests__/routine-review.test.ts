@@ -211,7 +211,8 @@ describe('how much', () => {
   })
 
   it('says what happens when the clip-reel preference is off', () => {
-    expect(sentence(HAPPY, 'volume')).toMatch(/prefer a short clip reel/)
+    // ENG-1033 review — reels are not promised while the morning does not make them (ENG-1032 turns them on).
+    expect(sentence(HAPPY, 'volume')).not.toMatch(/reel/)
     expect(sentence({ ...HAPPY, preferClipReel: false }, 'volume')).toMatch(
       /make everything as a carousel/,
     )

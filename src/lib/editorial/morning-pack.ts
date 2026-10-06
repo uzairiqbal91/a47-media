@@ -1,5 +1,6 @@
 import type { EditorialRoutineRow } from '@/types/database'
 import type { BrandAudience } from './brand-audience'
+import type { MorningVideoCandidate, VideoReadSummary } from './video-candidates'
 import type { UnreportedStory } from './social-origin'
 import type { HeadStart, ResolvedLead } from './watched-story-leads'
 import type { SourceEngine } from './two-source-search'
@@ -331,6 +332,14 @@ export interface MorningPack {
   candidates: MorningCandidate[]
   leads: MorningLead[]
   footage: MorningFootageCandidate[]
+  /**
+   * ENG-1033 — the day's trending videos from the watch list (one per story, switch on, on-brand).
+   * Empty when the client does not want reels, cannot publish video, or reposts are off. Optional so
+   * every pack built before it (fixtures, replays) stays valid; absent reads as none.
+   */
+  videoCandidates?: MorningVideoCandidate[]
+  /** ENG-1033 — what the video read found, for the card's one plain line. Null/absent when not asked. */
+  videoRead?: VideoReadSummary | null
   recentOutput: string[]
   recentPicks: string[]
   calendar: MorningCalendar

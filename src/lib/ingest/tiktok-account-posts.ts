@@ -167,6 +167,8 @@ export function parseTikTokAccountPost(
     likes,
     comments,
     views,
+    // ENG-1033 — the video's length, when the actor reports it.
+    durationSeconds: r.videoMeta && typeof r.videoMeta === 'object' ? num(r.videoMeta as Record<string, unknown>, 'duration') : null,
   }
 }
 

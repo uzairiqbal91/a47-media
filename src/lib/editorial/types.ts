@@ -254,6 +254,14 @@ export const ITEM_FORMATS = ['carousel', 'single_card', 'clip_reel', 'video_brie
  */
 export const CAROUSEL_ONLY_SPRINT = true
 
+/**
+ * ENG-1033 / ENG-1032 — whether the morning offers reposted video reels at all. Off while the sprint
+ * gate is on; ENG-1032 splits `clip_reel` out of the gate and turns this on.
+ */
+export function clipReelsEnabled(): boolean {
+  return !CAROUSEL_ONLY_SPRINT
+}
+
 /** The formats that gate closes off. Named so a reader can find every site that cares. */
 export const GATED_VIDEO_FORMATS = ['clip_reel', 'video_brief'] as const
 
@@ -909,6 +917,20 @@ export const planContextSchema = z
     /** ENG-1025 — did the watch list lead this morning; if not, why (the card's fallback note). */
     source_mode: z.enum(['social_first', 'feeds_fallback']).optional(),
     fallback_reason: z.enum(['no_watch_list', 'none_read_for_ideas', 'watch_list_unread', 'nothing_newsworthy']).optional(),
+    /**
+     * ENG-1033 — what the morning's video read found: the card's one plain line when no video was
+     * offered ("No video on your watch list was strong enough today"), never silence (ENG-593).
+     */
+    video_read: z
+      .object({
+        status: z.enum(['found', 'none_strong_enough', 'watch_list_unread', 'no_repostable_accounts']),
+        videos_seen: z.number().int().min(0),
+        shortlisted: z.number().int().min(0),
+        dropped_off_brand: z.number().int().min(0),
+        screened: z.boolean(),
+        offered: z.number().int().min(0),
+      })
+      .optional(),
   })
   .loose()
 export type PlanContext = z.infer<typeof planContextSchema>

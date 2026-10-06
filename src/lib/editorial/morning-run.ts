@@ -609,6 +609,7 @@ function buildPackContext(pack: MorningPack): PlanContext {
     // ENG-1025 — whether the watch list led, and if not why; the card's fallback note reads these.
     ...(pack.sourceMode ? { source_mode: pack.sourceMode } : {}),
     ...(pack.fallbackReason ? { fallback_reason: pack.fallbackReason } : {}),
+    ...(pack.videoRead ? { video_read: pack.videoRead } : {}),
     weekday: pack.calendar.weekday,
     is_weekend: pack.calendar.isWeekend,
     holiday_note: pack.calendar.holidayNote ?? undefined,

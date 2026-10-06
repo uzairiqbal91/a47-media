@@ -201,6 +201,8 @@ async function main() {
         recordLeads: false,
         openLeads: false,
         footage: false,
+        // ENG-1033 — a replay must not bill the real client for a video screen.
+        videos: false,
         // Last 7 days of the replay's own picks for the repeat gate; the last 3 as "posted" output.
         recentPicks: ownPicks.filter((p) => p.at >= now.getTime() - 7 * 86_400_000).map((p) => p.headline),
         recentOutput: ownPicks.filter((p) => p.at >= now.getTime() - 3 * 86_400_000).map((p) => p.headline),
