@@ -123,6 +123,64 @@ export function outletKey(url: string): string | null {
   return TWO_LABEL_SUFFIXES.has(lastTwo) ? parts.slice(-3).join('.') : lastTwo
 }
 
+/** The outlet key without its public suffix: `porsche.com` → `porsche`, `thenationalnews.com` → `thenationalnews`. */
+export function brandWord(key: string): string {
+  const parts = key.split('.')
+  const lastTwo = parts.slice(-2).join('.')
+  return (TWO_LABEL_SUFFIXES.has(lastTwo) ? parts.slice(0, -2) : parts.slice(0, -1)).join('.')
+}
+
+/**
+ * ENG-1078 (Andre, 6 Oct) — two outlet keys that read as ONE owner: the same key, or one brand word
+ * inside the other (`porsche.com` and `iconsofporsche.com`, `lovin.co` and `lovindubai.com`). Five
+ * letters or more, so a short word like `news` or `uae` never joins two newsrooms. Used wherever a
+ * rule needs two DIFFERENT outlets: a company's own two sites are its own publicity, not two reports.
+ */
+export function sameOwner(a: string, b: string): boolean {
+  if (a === b) return true
+  const x = brandWord(a)
+  const y = brandWord(b)
+  // One name under two GENERIC endings (aljazeera.com / .net) is one owner; under two COUNTRY
+  // endings it is two papers (thestar.com.my / thestar.com, people.com / people.cn) — review, 6 Oct.
+  if (x === y) return GENERIC_TLDS.has(publicSuffix(a)) && GENERIC_TLDS.has(publicSuffix(b))
+  const [short, long] = x.length <= y.length ? [x, y] : [y, x]
+  return short.length >= 5 && !GENERIC_MASTHEAD_WORDS.has(short) && long.includes(short)
+}
+
+const GENERIC_TLDS = new Set(['com', 'net', 'org', 'info'])
+
+function publicSuffix(key: string): string {
+  return key.slice(brandWord(key).length + 1)
+}
+
+/**
+ * Newspaper words that are names on their own and parts of many unrelated mastheads: `today.com`
+ * is not `gulftoday.ae` or `indiatoday.in` (measured on production's reputable outlets, 6 Oct).
+ */
+const GENERIC_MASTHEAD_WORDS = new Set([
+  'today', 'times', 'daily', 'herald', 'gazette', 'journal', 'national', 'tribune', 'express',
+  'mirror', 'guardian', 'observer', 'telegraph', 'standard', 'independent', 'chronicle', 'insider',
+  'review', 'weekly', 'online', 'media', 'world', 'global', 'digital', 'report', 'monitor', 'record',
+  // Review, 6 Oct: words inside unrelated mastheads (thenationalnews / nation.com.pk, economist /
+  // gulfeconomist, metro / hmetro, thenews / thenewsminute) and places every local site is named for.
+  'nation', 'economist', 'metro', 'people', 'thenews', 'thestar', 'thesun', 'dubai', 'abudhabi',
+  'sharjah', 'ajman', 'fujairah', 'emirates', 'arabia', 'qatar', 'saudi', 'riyadh', 'jeddah', 'kuwait',
+  'bahrain', 'muscat', 'india', 'pakistan', 'malaysia', 'singapore', 'london',
+])
+
+/** ENG-1078 — how many different owners a set of outlet keys has. */
+export function distinctOwners(keys: Iterable<string>): number {
+  // Grouped through every link, so the order the keys arrive in never changes the count (review).
+  const groups: string[][] = []
+  for (const key of new Set(keys)) {
+    const linked = groups.filter((group) => group.some((member) => sameOwner(member, key)))
+    const merged = [key, ...linked.flat()]
+    for (const group of linked) groups.splice(groups.indexOf(group), 1)
+    groups.push(merged)
+  }
+  return groups.length
+}
+
 /** Why a URL can never count as a reputable outlet, or null when the no-list does not apply. */
 export function hardNoReason(url: string): string | null {
   const host = outletHost(url)
@@ -134,6 +192,9 @@ export function hardNoReason(url: string): string | null {
   if (hostMatchesSuffixes(url, BLOG_AND_FORUM_HOSTS)) return 'a blog or forum platform'
   if (hostMatchesSuffixes(url, CONTENT_FARM_HOSTS)) return 'a content farm or aggregator'
   if (/(^|[.-])(blog|forum|forums)([.-]|$)/.test(host)) return 'a blog or forum'
+  // ENG-1078 — a company's own press room is its publicity, never a report about it.
+  // Only a sub-address: newsroom.co.nz is a newspaper, newsroom.porsche.com a press office (review).
+  if (/^(newsroom|press|pressroom)\./.test(host) && host !== outletKey(url)) return 'a company press room'
   let path = ''
   try {
     path = new URL(url).pathname.toLowerCase()
