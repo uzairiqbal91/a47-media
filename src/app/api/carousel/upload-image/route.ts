@@ -49,7 +49,7 @@ export async function POST(request: NextRequest) {
     // Upload to Supabase via service client (same pattern as generate-image route)
     const serviceClient = await createServiceClient()
     const ext = EXT_MAP[file.type] || 'png'
-    const fileName = `uploads/${user.id.slice(0, 8)}_${Date.now()}.${ext}`
+    const fileName = `${user.id}/uploads/${Date.now()}.${ext}`
 
     const { error: uploadError } = await serviceClient.storage
       .from(STORAGE_BUCKET)

@@ -1,4 +1,6 @@
--- AI Images — reproducible public bucket for generated images and references.
+-- AI Images — private bucket for generated images and references.
+-- ENG-691: objects are owner-only. The browser receives a signed URL at read time.
+-- A public bucket here is the User B leak. Do not set public = true.
 --
 -- Apply through the Supabase SQL editor or infrastructure deployment lane.
 -- Do not move this into supabase/migrations/: the real-Postgres replay harness
@@ -10,25 +12,17 @@
 -- Idempotent.
 
 INSERT INTO storage.buckets (id, name, public)
-VALUES ('ai-generated-images', 'ai-generated-images', true)
+VALUES ('ai-generated-images', 'ai-generated-images', false)
 ON CONFLICT (id) DO UPDATE
   SET public = EXCLUDED.public;
 
--- Generated images are intentionally public by URL. Authenticated users may
--- upload/delete only objects under their own {user_id}/ folder; server-side
--- generation uses the service role and bypasses these policies.
+-- No public SELECT. Authenticated users may upload/delete only objects under
+-- their own {user_id}/ folder; server-side generation uses the service role
+-- and bypasses these policies.
+DROP POLICY IF EXISTS "Public read for ai-generated-images" ON storage.objects;
+
 DO $$
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies
-    WHERE schemaname = 'storage'
-      AND tablename = 'objects'
-      AND policyname = 'Public read for ai-generated-images'
-  ) THEN
-    CREATE POLICY "Public read for ai-generated-images"
-      ON storage.objects FOR SELECT
-      USING (bucket_id = 'ai-generated-images');
-  END IF;
 
   IF NOT EXISTS (
     SELECT 1 FROM pg_policies

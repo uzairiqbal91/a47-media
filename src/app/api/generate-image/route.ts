@@ -173,7 +173,7 @@ export async function POST(request: NextRequest) {
 
     // 8. Upload to Supabase Storage
     const serviceClient = await createServiceClient()
-    const fileName = `gen_${user.id.slice(0, 8)}_${Date.now()}.${ext}`
+    const fileName = `${user.id}/gen_${Date.now()}.${ext}`
 
     const { error: uploadError } = await serviceClient.storage
       .from(STORAGE_BUCKET)

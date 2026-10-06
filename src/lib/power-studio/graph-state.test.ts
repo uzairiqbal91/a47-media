@@ -166,6 +166,20 @@ describe('power-studio graph_state helpers', () => {
         'https://proj.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/clip.mp4',
       )
       expect(savedUpload).not.toContain('token=')
+      const signedSave = parseGraphStateInput({
+        ...DEFAULT_GRAPH_STATE,
+        nodes: DEFAULT_GRAPH_STATE.nodes.map(node =>
+          node.id === 'videoGen-1'
+            ? { ...node, data: { ...node.data, previewUrl: 'https://proj.supabase.co/storage/v1/object/sign/ai_videos/user-1/uploads/clip.mp4?token=fresh', status: 'done' as const } }
+            : node,
+        ),
+      })
+      expect(signedSave.ok).toBe(true)
+      if (signedSave.ok) {
+        const stored = signedSave.state.nodes.find(node => node.id === 'videoGen-1')?.data.previewUrl
+        expect(stored).toBe('https://proj.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/clip.mp4')
+        expect(stored).not.toContain('token=')
+      }
     } finally {
       if (previousSupabaseUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL
       else process.env.NEXT_PUBLIC_SUPABASE_URL = previousSupabaseUrl
