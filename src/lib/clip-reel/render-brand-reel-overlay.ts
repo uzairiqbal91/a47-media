@@ -26,6 +26,12 @@ import type { ReelLayout, ReelTemplateId } from './brand-reel-layout'
 import { REEL_FRAME, boxInside, type ReelBox } from './reel-safe-zone'
 
 export const MAX_REEL_HEADLINE_LINES = 3
+/**
+ * The smaller sizes may take a fourth line. Measured on a real 13-word headline (6 Oct): it needed
+ * four lines even at 42 px, and a three-line cap dropped it as "too long".
+ */
+export const MAX_REEL_HEADLINE_LINES_SMALL = 4
+const SMALL_HEADLINE_PX = 48
 /** Sizes offered, largest first. */
 export const REEL_HEADLINE_SIZES = [64, 56, 48, 42] as const
 const LINE_HEIGHT_RATIO = 1.18
@@ -63,7 +69,8 @@ export function fitReelHeadline(text: string, maxWidth: number): ReelHeadlineFit
     const lines = wrapTextToWidth(clean, maxWidth * WRAP_SAFETY, fontSize, 700)
     // `wrapTextToWidth` shortens a single word wider than the line with an ellipsis. A headline is
     // never cut, so a size where any word had to be shortened is not offered.
-    if (lines.length === 0 || lines.length > MAX_REEL_HEADLINE_LINES || lines.join(' ') !== clean) continue
+    const maxLines = fontSize <= SMALL_HEADLINE_PX ? MAX_REEL_HEADLINE_LINES_SMALL : MAX_REEL_HEADLINE_LINES
+    if (lines.length === 0 || lines.length > maxLines || lines.join(' ') !== clean) continue
     const lineHeight = Math.round(fontSize * LINE_HEIGHT_RATIO)
     fits.push({ fontSize, lineHeight, lines, blockHeight: lines.length * lineHeight })
   }

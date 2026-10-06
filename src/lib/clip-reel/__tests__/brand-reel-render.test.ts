@@ -45,7 +45,7 @@ describe('fitReelHeadline — never cut off', () => {
     expect(fits.length).toBeGreaterThan(0)
     for (const fit of fits) {
       expect(fit.lines.join(' ')).toBe(text)
-      expect(fit.lines.length).toBeLessThanOrEqual(MAX_REEL_HEADLINE_LINES)
+      expect(fit.lines.length).toBeLessThanOrEqual(fit.fontSize <= 48 ? MAX_REEL_HEADLINE_LINES + 1 : MAX_REEL_HEADLINE_LINES)
     }
     expect(fits.map((f) => f.fontSize)).toEqual([...fits.map((f) => f.fontSize)].sort((a, b) => b - a))
   })
@@ -55,8 +55,14 @@ describe('fitReelHeadline — never cut off', () => {
     for (const fit of fits) expect(fit.lines.join(' ')).not.toContain('…')
   })
 
-  it('offers nothing for a headline too long for three lines at the smallest size', () => {
+  it('offers nothing for a headline too long for four lines at the smallest size', () => {
     expect(fitReelHeadline('word '.repeat(80), 894)).toEqual([])
+  })
+
+  it('a real 13-word headline of names fits on four lines at a small size (live test, 6 Oct)', () => {
+    const fits = fitReelHeadline('Video shows Mohamed Khalifa Al Mubarak discussing cultural heritage’s role in connecting societies.', 894)
+    expect(fits.length).toBeGreaterThan(0)
+    for (const fit of fits) expect(fit.lines.length).toBeLessThanOrEqual(fit.fontSize <= 48 ? 4 : 3)
   })
 })
 

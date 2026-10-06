@@ -28,6 +28,8 @@ import { sanitizeReelHeadline } from './render-brand-reel-overlay'
 import type { ReelCostRef } from './reel-watch'
 
 export const REEL_HEADLINE_MAX_WORDS = 14
+/** Long words make long lines: a 14-word headline of names can still need five lines. */
+export const REEL_HEADLINE_MAX_CHARS = 90
 export const REEL_COPY_ATTEMPTS = 2
 export const REEL_COPY_TAG = 'reel.copy'
 export const REEL_COPY_LEDGER_OPERATION = 'reel_copy'
@@ -157,7 +159,7 @@ export function reelCopySystem(brand: ReelBrandVoice): string {
     `You write the on-screen headline and the caption for a reposted video on ${brand.brandName}'s Instagram.`,
     '',
     'HEADLINE — all of these:',
-    `- ONE complete English sentence of at most ${REEL_HEADLINE_MAX_WORDS} words that tells a viewer what they are watching and why it matters.`,
+    `- ONE complete English sentence of at most ${REEL_HEADLINE_MAX_WORDS} words and ${REEL_HEADLINE_MAX_CHARS} characters that tells a viewer what they are watching and why it matters.`,
     '- Add context the video does not already give. NEVER repeat the words already shown on screen.',
     '- NEUTRAL: nothing in the clip is confirmed by a news outlet, so never state its claim as fact.',
     '  Use "Video shows…", "Footage appears to show…", or a plain description of what is on screen.',
@@ -273,6 +275,7 @@ export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCo
     lastGuard = guard
     const problems: string[] = []
     if (words > REEL_HEADLINE_MAX_WORDS) problems.push(`the headline has ${words} words; the most is ${REEL_HEADLINE_MAX_WORDS}.`)
+    if (headline.length > REEL_HEADLINE_MAX_CHARS) problems.push(`the headline has ${headline.length} characters; the most is ${REEL_HEADLINE_MAX_CHARS}.`)
     if (!guard.ok) problems.push(`it named things the clip does not: ${[...guard.unsupportedNames, ...guard.unsupportedNumbers].join(', ')}.`)
     if (problems.length > 0) {
       feedback = problems.join(' ')

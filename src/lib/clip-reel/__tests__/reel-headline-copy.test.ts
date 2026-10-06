@@ -165,6 +165,16 @@ describe('writeReelCopy', () => {
     expect(out.error).toMatch(/named something the clip does not show/)
   })
 
+  it('a headline over 90 characters is sent back once with the count named', async () => {
+    const long = 'Video shows a delivery rider stopping to help a stranded driver in Dubai on a very busy day.'
+    const call = vi.fn()
+      .mockResolvedValueOnce(reply({ headline: long, summary: 'A rider helps.' }))
+      .mockResolvedValueOnce(reply({ headline: 'Video shows a delivery rider helping a driver in Dubai.', summary: 'A rider helps.' }))
+    const out = await writeReelCopy(params(call))
+    expect((call.mock.calls[1] as string[])[1]).toMatch(/characters; the most is 90/)
+    expect(out.headline).toBe('Video shows a delivery rider helping a driver in Dubai.')
+  })
+
   it('emoji in the answer are stripped from the headline', async () => {
     const call = vi.fn(async () => reply({ headline: 'Video shows a rider helping a driver in Dubai 🙌', summary: 'A rider helps.' }))
     expect((await writeReelCopy(params(call))).headline).toBe('Video shows a rider helping a driver in Dubai')
