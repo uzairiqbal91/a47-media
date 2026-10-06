@@ -76,6 +76,7 @@ export function sourcesForCandidate(candidate: MorningCandidate): PlanSource[] {
         publisher: source.publisher,
         published_at: source.publishedAt,
         feed_article_id: source.url === candidate.url && isUuid(candidate.feedArticleId) ? candidate.feedArticleId : null,
+        ...(source.foundBy && source.foundBy.length > 0 ? { found_by: [...source.foundBy] } : {}),
       }))
   }
   if (!candidate.url || isSocialHost(candidate.url)) return []
@@ -88,6 +89,8 @@ export function sourcesForCandidate(candidate: MorningCandidate): PlanSource[] {
       // The pack's ids come from `feed_articles.id`, which is a uuid. Anything else (a future pack
       // built from research rows) is carried as null rather than written into a uuid column.
       feed_article_id: isUuid(candidate.feedArticleId) ? candidate.feedArticleId : null,
+      // ENG-1071 — a candidate with no searched sources is the feed article itself.
+      ...(isUuid(candidate.feedArticleId) ? { found_by: ['feed' as const] } : {}),
     },
   ]
 }

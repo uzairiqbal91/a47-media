@@ -53,6 +53,13 @@ export interface PendingOutlet {
   url: string
 }
 
+/**
+ * ENG-1071 — where a source came from: the client's own feed (a report already in hand), the first
+ * search engine (Tavily in production), or the second (Exa). A page both engines returned is both.
+ * Kept on the plan item's sources as `found_by`, so a morning's card can be counted by engine.
+ */
+export type SourceEngine = 'feed' | 'tavily' | 'exa'
+
 export interface SourcedReport {
   url: string
   title: string
@@ -61,6 +68,7 @@ export interface SourcedReport {
   publishedAt: string | null
   outlet: string
   basis: OutletBasis
+  foundBy: SourceEngine[]
 }
 
 export type TwoSourceStatus = 'two' | 'one' | 'none' | 'failed'
@@ -272,6 +280,18 @@ export async function findTwoReputableSources(
     // A failed search is still the FIRST engine's outage, as before: the second engine answering must
     // not hide it, or a feed story the gate would have re-searched is marked as searched (review, 6 Oct).
     const failed = news.status === 'unavailable' && (!story.web || web?.status === 'unavailable')
+    // Every page each engine returned, before any is filtered: a page both returned is both's find.
+    const engines = new Map<string, Set<SourceEngine>>()
+    const note = (sources: readonly WebSource[] | null | undefined, engine: SourceEngine) => {
+      for (const source of sources ?? []) {
+        if (!source.url) continue
+        const key = pageKey(source.url)
+        engines.set(key, (engines.get(key) ?? new Set<SourceEngine>()).add(engine))
+      }
+    }
+    note(news.sources, 'tavily')
+    note(web?.sources, 'tavily')
+    note(second?.sources, 'exa')
     const seen = new Set<string>()
     const fresh = (source: WebSource) => {
       if (!source.url || !source.title?.trim()) return false
@@ -295,7 +315,7 @@ export async function findTwoReputableSources(
     const secondRest = deps.sameStory
       ? secondOnly.filter((source) => worthAsking(story.matchText, source)).slice(0, SECOND_SEARCH_RESULTS_ASKED)
       : []
-    return { story, failed, wordMatched, firstRest, secondRest, rest: [...firstRest, ...secondRest] }
+    return { story, failed, wordMatched, firstRest, secondRest, rest: [...firstRest, ...secondRest], engines }
   })
 
   // Judged and asked AT ONCE: the outlet judge sees every host (word matches first, so the host cap
@@ -326,7 +346,13 @@ export async function findTwoReputableSources(
 
   const results = new Map<string, TwoSourceResult>()
   let failed = 0
-  for (const { story, failed: searchFailed, wordMatched, rest } of found) {
+  for (const { story, failed: searchFailed, wordMatched, rest, engines } of found) {
+    const knownPages = new Set((story.known ?? []).map((k) => pageKey(k.url)))
+    const foundBy = (url: string): SourceEngine[] => {
+      const key = pageKey(url)
+      const searched = engines.get(key) ?? new Set<SourceEngine>()
+      return (['feed', 'tavily', 'exa'] as const).filter((engine) => (engine === 'feed' ? knownPages.has(key) : searched.has(engine)))
+    }
     const confirmed = aiSame.get(story.key) ?? new Set<number>()
     const aiMatched = rest.filter((_, index) => confirmed.has(index))
     const aiUrls = new Set(aiMatched.map((m) => m.url))
@@ -373,6 +399,7 @@ export async function findTwoReputableSources(
         publishedAt: report.publishedAt,
         outlet: outlet!,
         basis: verdict!.basis,
+        foundBy: foundBy(report.url),
       })
     }
     if (searchFailed) failed += 1
@@ -425,6 +452,7 @@ export async function findTwoReputableSources(
         publishedAt: report.publishedAt,
         outlet,
         basis: verdict.basis,
+        foundBy: foundBy(report.url),
       })),
       otherReport,
       searchFailed,

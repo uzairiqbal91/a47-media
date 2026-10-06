@@ -885,6 +885,11 @@ export const planSourceSchema = z.object({
   publisher: z.string().max(200).nullish(),
   published_at: z.string().nullish(),
   feed_article_id: z.string().uuid().nullish(),
+  /**
+   * ENG-1071 — who found this source: the client's own feed, the first search engine (Tavily) or the
+   * second (Exa). Audit only; nothing branches on it. Absent on rows written before 6 Oct 2026.
+   */
+  found_by: z.array(z.enum(['feed', 'tavily', 'exa'])).max(3).nullish(),
 })
 export type PlanSource = z.infer<typeof planSourceSchema>
 

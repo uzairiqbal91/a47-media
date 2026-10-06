@@ -123,7 +123,7 @@ export interface SocialFirstResult {
 }
 
 function reportToSource(report: SourcedReport) {
-  return { url: report.url, title: report.title, publisher: report.publisher, publishedAt: report.publishedAt }
+  return { url: report.url, title: report.title, publisher: report.publisher, publishedAt: report.publishedAt, foundBy: report.foundBy }
 }
 
 export async function sourceTheWatchList(input: SocialFirstInput): Promise<SocialFirstResult> {

@@ -257,3 +257,52 @@ describe('the second search engine (Andre, 6 Oct: Khaleej Times was not in the f
     expect(((sameStory.mock.calls as unknown as unknown[][])[0][0] as { results: unknown[] }[])[0].results).toHaveLength(1)
   })
 })
+
+describe('ENG-1071: which engine found each source', () => {
+  const STORY = { key: 'k', query: 'Salman Khan is coming to Dubai tomorrow', matchText: 'SALMAN KHAN IS COMING TO DUBAI TOMORROW!', web: true, posters: ['@gulfbuzz'] }
+  const kt = { ...report('https://www.khaleejtimes.com/lifestyle/salman-khan-dubai-beautyworld', 'Salman Khan is coming to Dubai for Kenz De Rasasi launch at Beautyworld 2026'), published_date: undefined }
+  const gn = report('https://gulfnews.com/entertainment/salman-khan-coming-to-dubai-tomorrow', 'Salman Khan is coming to Dubai tomorrow')
+  const confirmAll = vi.fn(async (questions: readonly { key: string; results: readonly unknown[] }[]) =>
+    new Map(questions.map((q) => [q.key, new Set(q.results.map((_, i) => i))])))
+
+  it('a page only the second engine returned is "exa"; one the first returned is "tavily"', async () => {
+    const onlySecond = await findTwoReputableSources([STORY], {
+      now: NOW, outlets: outlets(), sameStory: confirmAll,
+      search: vi.fn(async () => ({ status: 'ok' as const, sources: [] })),
+      secondSearch: vi.fn(async () => ({ status: 'ok' as const, sources: [kt] })),
+    })
+    expect(onlySecond.results.get('k')!.reports.map((r) => r.foundBy)).toEqual([['exa']])
+    const onlyFirst = await findTwoReputableSources([STORY], {
+      now: NOW, outlets: outlets(), sameStory: confirmAll,
+      search: vi.fn(async () => ({ status: 'ok' as const, sources: [gn] })),
+      secondSearch: vi.fn(async () => ({ status: 'ok' as const, sources: [] })),
+    })
+    expect(onlyFirst.results.get('k')!.reports.map((r) => r.foundBy)).toEqual([['tavily']])
+  })
+
+  it('a page both engines returned, under either spelling, is both', async () => {
+    const { results } = await findTwoReputableSources([STORY], {
+      now: NOW, outlets: outlets(), sameStory: confirmAll,
+      search: vi.fn(async () => ({ status: 'ok' as const, sources: [gn] })),
+      secondSearch: vi.fn(async () => ({ status: 'ok' as const, sources: [{ ...gn, url: `${gn.url.replace('https://', 'https://www.')}/?utm=x` }] })),
+    })
+    expect(results.get('k')!.reports[0].foundBy).toEqual(['tavily', 'exa'])
+  })
+
+  it('a report already in hand from the client\'s feed is "feed"', async () => {
+    const { results } = await findTwoReputableSources([{ ...STORY, web: false, known: [{ url: gn.url, title: gn.title, publishedAt: gn.published_date }] }], {
+      now: NOW, outlets: outlets(),
+      search: vi.fn(async () => ({ status: 'ok' as const, sources: [] })),
+    })
+    expect(results.get('k')!.reports[0].foundBy).toEqual(['feed'])
+  })
+})
+
+describe('ENG-1071: the plan item keeps the record', () => {
+  it('the saved source format carries found_by rather than silently dropping it', async () => {
+    const { planSourceSchema } = await import('../types')
+    const parsed = planSourceSchema.parse({ title: 'T', url: 'https://www.khaleejtimes.com/x', found_by: ['tavily', 'exa'] })
+    expect(parsed.found_by).toEqual(['tavily', 'exa'])
+    expect(planSourceSchema.parse({ title: 'T', url: 'https://x.com/a' }).found_by).toBeUndefined()
+  })
+})

@@ -3,7 +3,7 @@ import { unreadableArticlePublisher } from '@/lib/feed/known-publishers'
 import type { MorningPack } from './morning-pack'
 import type { ValidatedPlan } from './morning-validate'
 import { judgeOutlets, outletHost, outletKey, type OutletJudgement } from './outlet-reputability'
-import { findTwoReputableSources, isMajorOutlet, isPopularWatchStory, type TwoSourceDeps } from './two-source-search'
+import { findTwoReputableSources, isMajorOutlet, isPopularWatchStory, type SourceEngine, type TwoSourceDeps } from './two-source-search'
 import type { ItemMaterial, PlanItemDraft, PlanSource } from './types'
 
 /**
@@ -135,13 +135,15 @@ export async function enforceTwoSources(
     const feedArticleId = item.sources.find((source) => source.feed_article_id)
     completed.set(item, {
       ...item,
-      sources: result.reports.map((report: { url: string; title: string; publisher: string; publishedAt: string | null }) => ({
+      sources: result.reports.map((report: { url: string; title: string; publisher: string; publishedAt: string | null; foundBy: SourceEngine[] }) => ({
         title: report.title,
         url: report.url,
         publisher: report.publisher,
         published_at: report.publishedAt,
         // The ingested row points at ITS url only — never re-attached to a different outlet's link.
         feed_article_id: feedArticleId && feedArticleId.url === report.url ? feedArticleId.feed_article_id : null,
+        // A source the item already carried keeps the record it was written with.
+        found_by: item.sources.find((source) => source.url === report.url)?.found_by ?? report.foundBy,
       })),
     })
   })

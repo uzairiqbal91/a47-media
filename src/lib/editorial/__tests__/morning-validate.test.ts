@@ -168,6 +168,7 @@ describe('validateMorningPlan — what the model said, checked against what we r
         publisher: 'khaleejtimes',
         published_at: '2026-09-05T04:00:00.000Z',
         feed_article_id: '11111111-2222-4333-8444-555555555555',
+        found_by: ['feed'],
       },
     ])
   })

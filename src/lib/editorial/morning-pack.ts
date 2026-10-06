@@ -2,6 +2,7 @@ import type { EditorialRoutineRow } from '@/types/database'
 import type { BrandAudience } from './brand-audience'
 import type { UnreportedStory } from './social-origin'
 import type { HeadStart, ResolvedLead } from './watched-story-leads'
+import type { SourceEngine } from './two-source-search'
 
 import { z } from 'zod'
 
@@ -176,6 +177,8 @@ export interface CandidateSource {
   title: string
   publisher: string
   publishedAt: string | null
+  /** ENG-1071 — which engine (or the client's feed) found it; becomes the plan source's `found_by`. */
+  foundBy?: readonly SourceEngine[]
 }
 
 /**
