@@ -1,0 +1,130 @@
+/**
+ * ENG-1032 — `editorial_reels`, one row per morning video. See the migration for why it exists.
+ * Service-role only: every reader and writer here is the server.
+ */
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import type { ReelCostRef } from './reel-watch'
+
+export type ReelStatus = 'queued' | 'making' | 'ready' | 'failed' | 'skipped'
+
+export interface EditorialReelRow {
+  id: string
+  plan_item_id: string
+  plan_id: string
+  client_workspace_id: string
+  plan_date: string
+  status: ReelStatus
+  source_post_url: string
+  platform: 'instagram' | 'tiktok'
+  account: string
+  source_caption: string | null
+  source_seconds: number | null
+  source_width: number | null
+  source_height: number | null
+  window_start: number | null
+  window_end: number | null
+  window_reason: string | null
+  trim_checked: boolean | null
+  trim_adjustments: string[]
+  analysis: Record<string, unknown> | null
+  headline: string | null
+  caption: string | null
+  headline_note: string | null
+  template: string | null
+  layout: Record<string, unknown> | null
+  content_output_id: string | null
+  video_url: string | null
+  cover_url: string | null
+  cover_seconds: number | null
+  cost_refs: Array<{ provider: string; external_id: string | null; cost_usd: number | null; recorded: boolean }>
+  attempts: number
+  error: string | null
+  claimed_at: string | null
+  made_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export const REEL_COLUMNS = `
+  id, plan_item_id, plan_id, client_workspace_id, plan_date, status, source_post_url, platform, account,
+  source_caption, source_seconds, source_width, source_height, window_start, window_end, window_reason,
+  trim_checked, trim_adjustments, analysis, headline, caption, headline_note, template, layout,
+  content_output_id, video_url, cover_url, cover_seconds, cost_refs, attempts, error, claimed_at,
+  made_at, created_at, updated_at
+`
+
+export function costRefRows(refs: readonly ReelCostRef[]): EditorialReelRow['cost_refs'] {
+  return refs.map((ref) => ({ provider: ref.provider, external_id: ref.externalId, cost_usd: ref.costUsd, recorded: ref.recorded }))
+}
+
+export interface NewReel {
+  planItemId: string
+  planId: string
+  workspaceId: string
+  planDate: string
+  sourcePostUrl: string
+  platform: 'instagram' | 'tiktok'
+  account: string
+  sourceCaption: string | null
+  sourceSeconds: number | null
+}
+
+/** One row per video item. A second insert for the same item is a no-op (`plan_item_id` UNIQUE). */
+export async function insertReels(service: SupabaseClient, reels: readonly NewReel[]): Promise<EditorialReelRow[]> {
+  if (reels.length === 0) return []
+  const { data, error } = await service
+    .from('editorial_reels')
+    .upsert(
+      reels.map((reel) => ({
+        plan_item_id: reel.planItemId,
+        plan_id: reel.planId,
+        client_workspace_id: reel.workspaceId,
+        plan_date: reel.planDate,
+        source_post_url: reel.sourcePostUrl,
+        platform: reel.platform,
+        account: reel.account,
+        source_caption: reel.sourceCaption,
+        source_seconds: reel.sourceSeconds,
+      })),
+      { onConflict: 'plan_item_id', ignoreDuplicates: true },
+    )
+    .select(REEL_COLUMNS)
+  if (error) throw new Error(`editorial_reels insert failed: ${error.message}`)
+  return (data ?? []) as unknown as EditorialReelRow[]
+}
+
+/** Claim a queued reel for making. Null when another worker has it, or it is no longer queued. */
+export async function claimReel(service: SupabaseClient, reelId: string, now: Date): Promise<EditorialReelRow | null> {
+  const { data: current } = await service.from('editorial_reels').select('attempts').eq('id', reelId).maybeSingle()
+  const attempts = ((current as { attempts?: number } | null)?.attempts ?? 0) + 1
+  const { data, error } = await service
+    .from('editorial_reels')
+    .update({ status: 'making', claimed_at: now.toISOString(), attempts, updated_at: now.toISOString() })
+    .eq('id', reelId)
+    .eq('status', 'queued')
+    .select(REEL_COLUMNS)
+    .maybeSingle()
+  if (error) throw new Error(`editorial_reels claim failed: ${error.message}`)
+  return (data as unknown as EditorialReelRow | null) ?? null
+}
+
+export async function updateReel(service: SupabaseClient, reelId: string, patch: Partial<EditorialReelRow>): Promise<void> {
+  const { error } = await service
+    .from('editorial_reels')
+    .update({ ...patch, updated_at: new Date().toISOString() })
+    .eq('id', reelId)
+  if (error) throw new Error(`editorial_reels update failed: ${error.message}`)
+}
+
+export async function listReelsForPlan(service: SupabaseClient, planId: string): Promise<EditorialReelRow[]> {
+  const { data, error } = await service.from('editorial_reels').select(REEL_COLUMNS).eq('plan_id', planId)
+  if (error) throw new Error(`editorial_reels read failed: ${error.message}`)
+  return (data ?? []) as unknown as EditorialReelRow[]
+}
+
+export async function getReelForItem(service: SupabaseClient, itemId: string): Promise<EditorialReelRow | null> {
+  const { data, error } = await service.from('editorial_reels').select(REEL_COLUMNS).eq('plan_item_id', itemId).maybeSingle()
+  if (error) throw new Error(`editorial_reels read failed: ${error.message}`)
+  return (data as unknown as EditorialReelRow | null) ?? null
+}

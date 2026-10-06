@@ -210,6 +210,8 @@ export interface WriteReelCopyParams {
   actorUserId: string | null
   brand: ReelBrandVoice
   facts: ReelClipFacts
+  /** ENG-1032 — asked before the second attempt: false when the slot has no room for it. */
+  mayRetry?: () => boolean
   /** Test seam. */
   callModel?: typeof callOpenRouterWithFinishReason
 }
@@ -227,6 +229,7 @@ export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCo
   let attempts = 0
 
   while (attempts < REEL_COPY_ATTEMPTS) {
+    if (attempts > 0 && params.mayRetry && !params.mayRetry()) break
     attempts += 1
     let completion: OpenRouterCompletion
     try {
@@ -245,6 +248,8 @@ export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCo
       })
     } catch (e) {
       error = e instanceof Error ? e.message : String(e)
+      // A call that timed out may still have been billed: UNKNOWN, never zero.
+      costRefs.push({ provider: 'openrouter', externalId: null, costUsd: null, recorded: false })
       continue
     }
     const recorded = await recordOpenRouterCost(params.service, {

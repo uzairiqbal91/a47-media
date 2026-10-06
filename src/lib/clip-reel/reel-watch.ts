@@ -253,6 +253,10 @@ export interface WatchReelParams {
   platform: string
   caption?: string | null
   seedTranscript?: string | null
+  /** ENG-1032 — asked before the second attempt: false when the slot has no room for it. */
+  mayRetry?: () => boolean
+  /** ENG-1032 — each attempt's timeout, from what is left of the slot (default 120 s). */
+  attemptTimeoutMs?: () => number
   /** Test seam. Production passes none. */
   callModel?: typeof callOpenRouterVideoDetailed
 }
@@ -290,6 +294,7 @@ export async function watchReel(params: WatchReelParams): Promise<ReelWatchResul
 
   const call = params.callModel ?? callOpenRouterVideoDetailed
   while (attempts < REEL_WATCH_ATTEMPTS) {
+    if (attempts > 0 && params.mayRetry && !params.mayRetry()) break
     attempts += 1
     let completion: OpenRouterCompletion
     try {
@@ -298,7 +303,9 @@ export async function watchReel(params: WatchReelParams): Promise<ReelWatchResul
         provider: { only: [OPENROUTER_PROVIDER_GOOGLE_VERTEX], allow_fallbacks: false },
         maxTokens: 6_000,
         reasoning: { effort: 'low' },
-        timeout: 120_000,
+        timeout: Math.max(10_000, Math.min(120_000, params.attemptTimeoutMs?.() ?? 120_000)),
+        // `maxRetries` counts ATTEMPTS: 1 = this one call, no client retry. The one retry is this
+        // loop's (Andre: retry a failed watch ONCE).
         maxRetries: 1,
         tag: REEL_WATCH_TAG,
         workspaceId: params.workspaceId,

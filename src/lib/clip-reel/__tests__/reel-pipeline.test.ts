@@ -1,0 +1,232 @@
+// @vitest-environment node
+/**
+ * ENG-1032 / ENG-1041 / ENG-1040 — the morning video pipeline's rules, each one settled on 5 Oct:
+ * the $2 cap from RECORDED costs, an unknown cost never read as zero, a silent clip skipped, a failed
+ * download retried once, a sharp cover picked by measurement.
+ */
+import sharp from 'sharp'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { coverSampleTimes, scoreFrame } from '../reel-cover'
+
+/* ───────────── cover ───────────── */
+
+describe('the cover frame (ENG-1040)', () => {
+  it('samples only inside the reel, never its first or last half second', () => {
+    const times = coverSampleTimes(20)
+    expect(times).toHaveLength(8)
+    expect(Math.min(...times)).toBeGreaterThanOrEqual(0.5)
+    expect(Math.max(...times)).toBeLessThanOrEqual(19.5)
+  })
+
+  it('scores a sharp frame above a blurred copy of it, and calls a flat frame flat', async () => {
+    const checker = await sharp(Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="270" height="480">${Array.from({ length: 12 }, (_, i) => `<rect x="${(i % 4) * 68}" y="${Math.floor(i / 4) * 160}" width="34" height="80" fill="#fff"/>`).join('')}<rect width="270" height="480" fill="none"/></svg>`,
+    )).flatten({ background: '#000' }).png().toBuffer()
+    const blurred = await sharp(checker).blur(6).png().toBuffer()
+    const flat = await sharp({ create: { width: 270, height: 480, channels: 3, background: '#111111' } }).png().toBuffer()
+    const [sharpScore, blurScore, flatScore] = await Promise.all([scoreFrame(checker), scoreFrame(blurred), scoreFrame(flat)])
+    expect(sharpScore.sharpness).toBeGreaterThan(blurScore.sharpness)
+    expect(flatScore.flat).toBe(true)
+    expect(sharpScore.flat).toBe(false)
+  })
+})
+
+/* ───────────── prepareReel ───────────── */
+
+const mocks = vi.hoisted(() => ({
+  claim: vi.fn(),
+  update: vi.fn(async (..._args: unknown[]): Promise<void> => undefined),
+  spend: vi.fn(async () => ({ totalUsd: 0, fromLedgerUsd: 0, reportedUsd: 0, unknownCalls: 0 })),
+  acquire: vi.fn(),
+  probe: vi.fn(),
+  watch: vi.fn(),
+  copy: vi.fn(),
+  render: vi.fn(),
+  cover: vi.fn(async () => ({ seconds: 3.2, png: Buffer.from('png'), sharpness: 900 })),
+  store: vi.fn(async () => ({ videoUrl: 'https://cdn/reel.mp4', thumbnailUrl: 'https://cdn/cover.png', storagePath: 'p', storageProvider: 's', thumbnailPath: 't' })),
+  create: vi.fn(async () => ({ ok: true, contentOutputId: 'out-9', runId: 'run-9' })),
+  remove: vi.fn(async () => ({ ok: true })),
+}))
+vi.mock('../reel-store', async (orig) => ({ ...(await orig<typeof import('../reel-store')>()), claimReel: mocks.claim, updateReel: mocks.update }))
+vi.mock('../video-budget', async (orig) => ({ ...(await orig<typeof import('../video-budget')>()), videoSpendForDay: mocks.spend }))
+vi.mock('@/lib/ingest/social-post-media', () => ({ classifyWatchUrl: () => ({ ok: true, platform: 'instagram', url: 'https://www.instagram.com/reel/x/' }), acquireSocialVideo: mocks.acquire }))
+vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof import('../compose-seventy-thirty')>()), probeMedia: mocks.probe }))
+vi.mock('../reel-watch', async (orig) => ({ ...(await orig<typeof import('../reel-watch')>()), watchReel: mocks.watch }))
+vi.mock('../reel-copy', () => ({ writeReelCopy: mocks.copy }))
+vi.mock('../render-brand-reel', () => ({ renderBrandReel: mocks.render }))
+vi.mock('../reel-cover', async (orig) => ({ ...(await orig<typeof import('../reel-cover')>()), pickCoverFrame: mocks.cover }))
+vi.mock('../store-reel', () => ({ storeClipReel: mocks.store, deleteStoredReel: mocks.remove }))
+vi.mock('../create-reel-output', () => ({ createClipReelContentOutput: mocks.create }))
+vi.mock('../reel-brand', () => ({ loadReelBranding: async () => ({ colors: { groundHex: '#000', accentHex: '#f00', inkHex: '#fff' }, fontSource: 'template_default', logo: null, logoSource: 'none' }) }))
+vi.mock('@/lib/brand/brand-identity', () => ({ loadBrandIdentity: async () => ({ lensVoiceBrief: 'Warm.', guidelines: null }) }))
+
+import { prepareReel } from '../prepare-reel'
+
+const REEL = {
+  id: 'reel-1', plan_item_id: 'item-1', plan_id: 'plan-1', client_workspace_id: 'ws-1', plan_date: '2026-10-07',
+  status: 'making', source_post_url: 'https://www.instagram.com/reel/x/', platform: 'instagram', account: '@lovindubai',
+  source_caption: 'caption', attempts: 1,
+}
+
+function service() {
+  const itemUpdates: unknown[] = []
+  const ledgerInserts: unknown[] = []
+  const svc = {
+    from(table: string) {
+      const chain: Record<string, unknown> = {
+        select: () => chain,
+        eq: () => chain,
+        maybeSingle: async () => {
+          if (table === 'daily_plans') return { data: { routine_id: 'r1', editorial_routines: { owner_user_id: 'owner-1' } }, error: null }
+          if (table === 'client_workspaces') return { data: { name: 'Torchlight 10' }, error: null }
+          return { data: null, error: null }
+        },
+        update: (patch: unknown) => { itemUpdates.push({ table, patch }); return { eq: async () => ({ error: null }) } },
+        insert: async (row: unknown) => { ledgerInserts.push(row); return { error: null } },
+      }
+      return chain
+    },
+  }
+  return { svc: svc as never, itemUpdates, ledgerInserts }
+}
+
+const okAcquire = { ok: true, platform: 'instagram', path: '/tmp/x.mp4', bytes: 1000, sourceUrl: 'u', caption: 'c', runId: 'run-a', costUsd: 0.001 }
+const okWatch = {
+  window: { startSeconds: 10, endSeconds: 34, reason: 'r', trimChecked: true, adjustments: [] },
+  analysis: { story_point: 's', payoff_seconds: null, outro_starts_seconds: null, sentence_end_seconds: [], language: 'English', spoken_words: 'w', on_screen_text: '', english_translation: '', has_own_headline: false, keepClear: [] },
+  costRefs: [{ provider: 'openrouter', externalId: 'gen-w', costUsd: 0.006, recorded: true }],
+  attempts: 1,
+}
+
+describe('prepareReel', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.claim.mockResolvedValue(REEL)
+    mocks.probe.mockResolvedValue({ durationSeconds: 60, width: 1080, height: 1920, hasAudio: true })
+    mocks.watch.mockResolvedValue(okWatch)
+    mocks.copy.mockResolvedValue({ headline: 'Video shows a rider helping a driver.', summary: 's', caption: 's\n\n🎥 @lovindubai on Instagram', guard: null, costRefs: [{ provider: 'openrouter', externalId: 'gen-c', costUsd: 0.002, recorded: true }], attempts: 1 })
+    mocks.render.mockResolvedValue({ path: '/tmp/reel.mp4', durationSeconds: 24, fileSizeBytes: 1, hasAudio: true, layout: { mode: 'full', shape: 'portrait', headline: { position: 'upper' }, logo: null }, headlineFit: null, headlineLeftOut: null, overlayPng: Buffer.from('') })
+  })
+
+  it('makes the video, attaches it to its story, and names every cost it caused', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    const { svc, itemUpdates } = service()
+    const out = await prepareReel(svc, 'reel-1')
+    expect(out).toEqual({ status: 'ready', reelId: 'reel-1', contentOutputId: 'out-9' })
+    expect(itemUpdates).toContainEqual({ table: 'daily_plan_items', patch: { content_output_id: 'out-9' } })
+    const ready = (mocks.update.mock.calls.at(-1) as unknown[] | undefined)?.[2] as Record<string, unknown>
+    expect(ready).toMatchObject({ status: 'ready', headline: 'Video shows a rider helping a driver.', cover_seconds: 3.2, window_start: 10, window_end: 34 })
+    expect((ready.cost_refs as Array<{ provider: string }>).map((r) => r.provider)).toEqual(['apify', 'openrouter', 'openrouter', 'ffmpeg'])
+    // No news sources and no on-screen credit: the credit is in the caption.
+    expect((mocks.create.mock.calls[0] as unknown[])[1]).toMatchObject({ sources: [], credit: '', caption: expect.stringMatching(/🎥 @lovindubai on Instagram$/) })
+  })
+
+  it('a failed download is retried once, and BOTH runs are on the row', async () => {
+    mocks.acquire.mockResolvedValueOnce({ ok: false, code: 'vendor_error', reason: 'fetch failed', runId: 'run-0', costUsd: 0.001 }).mockResolvedValueOnce(okAcquire)
+    const out = await prepareReel(service().svc, 'reel-1')
+    expect(mocks.acquire).toHaveBeenCalledTimes(2)
+    expect(out.status).toBe('ready')
+    const ready = (mocks.update.mock.calls.at(-1) as unknown[] | undefined)?.[2] as { cost_refs: Array<{ provider: string; external_id: string | null }> }
+    expect(ready.cost_refs.filter((r) => r.provider === 'apify').map((r) => r.external_id)).toEqual(['run-0', 'run-a'])
+  })
+
+  it.each(['indeterminate', 'unavailable'])('a %s download is NOT retried: it may still be running, or cannot succeed', async (code) => {
+    mocks.acquire.mockResolvedValue({ ok: false, code, reason: 'x' })
+    const out = await prepareReel(service().svc, 'reel-1')
+    expect(mocks.acquire).toHaveBeenCalledTimes(1)
+    expect(out.status).toBe('failed')
+    const failed = (mocks.update.mock.calls.at(-1) as unknown[] | undefined)?.[2] as { cost_refs: Array<{ recorded: boolean; cost_usd: number | null }> }
+    // A failure with no run id is an UNKNOWN cost, never zero.
+    expect(failed.cost_refs).toEqual([{ provider: 'apify', external_id: null, cost_usd: null, recorded: false }])
+  })
+
+  it('no retry when the slot has no room left for it', async () => {
+    mocks.acquire.mockResolvedValue({ ok: false, code: 'vendor_error', reason: 'fetch failed' })
+    await prepareReel(service().svc, 'reel-1', new Date(), { deadlineMs: Date.now() + 60_000 })
+    expect(mocks.acquire).toHaveBeenCalledTimes(1)
+  })
+
+  it('saves the costs after each paid step, so a slot that dies part-way leaves them on the row', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    mocks.copy.mockRejectedValue(new Error('killed'))
+    await prepareReel(service().svc, 'reel-1')
+    const saved = mocks.update.mock.calls.map((c) => (c as unknown[])[2] as { cost_refs?: unknown[]; status?: string }).filter((p) => p.cost_refs && !p.status)
+    expect(saved.length).toBeGreaterThanOrEqual(2)
+    expect(saved.at(-1)?.cost_refs).toHaveLength(2) // the download and the watch, before the copy died
+  })
+
+  it('a download that THROWS after a paid run is counted as an unknown cost, not lost', async () => {
+    mocks.acquire.mockRejectedValue(new Error('dataset read failed'))
+    const out = await prepareReel(service().svc, 'reel-1')
+    expect(out.status).toBe('failed')
+    expect(mocks.acquire).toHaveBeenCalledTimes(1)
+    const failed = (mocks.update.mock.calls.at(-1) as unknown[] | undefined)?.[2] as { cost_refs: unknown[] }
+    expect(failed.cost_refs).toEqual([{ provider: 'apify', external_id: null, cost_usd: null, recorded: false }])
+  })
+
+  it('a slot with no room left for an honest watch is stopped before it, not killed during it', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    const out = await prepareReel(service().svc, 'reel-1', new Date(), { deadlineMs: Date.now() + 100_000 })
+    expect(out).toMatchObject({ status: 'failed', reason: 'Making this video took too long, so it was stopped.' })
+    expect(mocks.watch).not.toHaveBeenCalled()
+  })
+
+  it('a failure after the files were stored but before the piece was saved deletes the files', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    mocks.create.mockResolvedValueOnce({ ok: false } as never)
+    await prepareReel(service().svc, 'reel-1')
+    expect(mocks.remove).toHaveBeenCalledTimes(1)
+  })
+
+  it('once the piece is saved, a later failure keeps the files the piece points at', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    mocks.update.mockImplementation(async (...args: unknown[]) => {
+      if ((args[2] as { status?: string }).status === 'ready') throw new Error('db down')
+    })
+    const out = await prepareReel(service().svc, 'reel-1')
+    expect(out.status).toBe('failed')
+    expect(mocks.remove).not.toHaveBeenCalled()
+    mocks.update.mockImplementation(async () => undefined)
+  })
+
+  it('a budget read that throws still settles the video as failed, never stuck making', async () => {
+    mocks.spend.mockRejectedValueOnce(new Error('db down'))
+    const out = await prepareReel(service().svc, 'reel-1')
+    expect(out.status).toBe('failed')
+  })
+
+  it('a story link that fails after the reel was stored leaves the reel failed, not ready', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    const { svc } = service()
+    const real = svc as unknown as { from: (t: string) => Record<string, unknown> }
+    const from = real.from.bind(real)
+    real.from = (table: string) => {
+      const chain = from(table)
+      if (table === 'daily_plan_items') chain.update = () => ({ eq: async () => ({ error: { message: 'boom' } }) })
+      return chain
+    }
+    const out = await prepareReel(svc, 'reel-1')
+    expect(out).toMatchObject({ status: 'failed', reason: 'The finished video could not be attached to its story.' })
+  })
+
+  it('a clip with no sound is skipped before any model is paid', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    mocks.probe.mockResolvedValue({ durationSeconds: 60, width: 1080, height: 1920, hasAudio: false })
+    const out = await prepareReel(service().svc, 'reel-1')
+    expect(out).toMatchObject({ status: 'skipped', reason: 'This clip has no sound, so it is not used.' })
+    expect(mocks.watch).not.toHaveBeenCalled()
+  })
+
+  it('over the day\'s $2 budget: skipped before any download', async () => {
+    mocks.spend.mockResolvedValueOnce({ totalUsd: 2.01, fromLedgerUsd: 2.01, reportedUsd: 0, unknownCalls: 0 })
+    const out = await prepareReel(service().svc, 'reel-1')
+    expect(out).toMatchObject({ status: 'skipped' })
+    expect(mocks.acquire).not.toHaveBeenCalled()
+  })
+
+  it('a reel another worker already claimed is left alone', async () => {
+    mocks.claim.mockResolvedValue(null)
+    expect(await prepareReel(service().svc, 'reel-1')).toEqual({ status: 'not_claimed', reelId: 'reel-1' })
+  })
+})

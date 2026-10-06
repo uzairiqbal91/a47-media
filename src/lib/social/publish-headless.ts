@@ -1053,12 +1053,17 @@ export async function publishContentOutputHeadless(
 async function resolveMedia(
   output: ContentOutputDetails,
   postType: PostType,
-): Promise<Array<{ url: string }>> {
+): Promise<Array<{ url: string; thumbnail_timestamp_ms?: number }>> {
   const items: Array<{ url: string }> = []
 
   if (VIDEO_POST_TYPES.has(postType) && output.video_url) {
     const signedUrl = await prepareMediaForPostForMe(output.video_url)
-    return [{ url: signedUrl }]
+    // ENG-1040 — a morning reel names its sharpest frame as the cover; Instagram otherwise takes the
+    // first frame. Only a video that recorded one sends it, so every other video posts as before.
+    const coverSeconds = (output.content as { cover_seconds?: unknown } | null | undefined)?.cover_seconds
+    return typeof coverSeconds === 'number' && Number.isFinite(coverSeconds) && coverSeconds >= 0
+      ? [{ url: signedUrl, thumbnail_timestamp_ms: Math.round(coverSeconds * 1000) }]
+      : [{ url: signedUrl }]
   }
   if (!IMAGE_POST_TYPES.has(postType)) return items
 

@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AgentTurnOutcome, RunWorkspaceAgentTurnParams } from '@/lib/automation/agent-runner'
 import { FAILURE_REASONS, HELD_REASONS } from '@/lib/editorial/types'
 
-import type { ClipReelRunner } from '../clip-reel-port'
 import { runExecutionDispatch } from '../execution-dispatch'
 import { EXECUTION_DIRECTIVE, executionClientRequestId } from '../execution-directive'
 import {
@@ -37,11 +36,6 @@ const okTurn: AgentTurnOutcome = {
   conversationId: '66666666-6666-4666-8666-666666666666',
 }
 
-const refusingClipReel: ClipReelRunner = async () => ({
-  ok: false,
-  stage: 'download',
-  reason: 'that clip is 4s — a reel needs at least 10s of footage',
-})
 
 describe('the execution run (ENG-534)', () => {
   it('dispatches a carousel with the plan’s own headline, angle and sources', async () => {
@@ -120,80 +114,51 @@ describe('the execution run (ENG-534)', () => {
     expect(seen).toEqual(['making'])
   })
 
-  it('makes a clip reel inline and leaves its approval to a person (ENG-1030)', async () => {
+  it('ENG-1032 — releases a video PREPARED in the morning and approved by a person: nothing is made at the slot', async () => {
     const db = buildDb({
       plans: [confirmed()],
-      items: [
-        queued({
-          format: 'clip_reel',
-          material: { footage: { status: 'candidate', source_post_url: 'https://www.instagram.com/gulfnews/reel/abc/' } },
-        }),
-      ],
-      contentOutputs: [
-        { id: 'out-1', run_id: 'run-1', client_workspace_id: WS, review_status: 'pending_review', is_current: true },
-      ],
-    })
-    const clipReel: ClipReelRunner = async () => ({
-      ok: true,
-      contentOutputId: 'out-1',
-      videoUrl: 'https://cdn.test/reel.mp4',
-      durationSeconds: 18,
+      items: [queued({ format: 'clip_reel', content_output_id: 'out-1', video_approved_at: '2026-09-06T06:00:00.000Z', video_approved_by: OWNER })],
+      contentOutputs: [{ id: 'out-1', run_id: 'run-1', client_workspace_id: WS, review_status: 'approved', is_current: true }],
+      reels: [{ id: 'reel-1', plan_item_id: 'item-1', status: 'ready', content_output_id: 'out-1' }],
     })
     const runAgentTurn = turnRunner(okTurn)
 
-    const summary = await runExecutionDispatch(await buildContext(db), { runAgentTurn, clipReel })
+    const summary = await runExecutionDispatch(await buildContext(db), { runAgentTurn })
 
     expect(summary).toMatchObject({ clipReels: 1, dispatched: 0 })
     expect(runAgentTurn).not.toHaveBeenCalled()
-    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({
-      execution_status: 'made',
-      content_output_id: 'out-1',
-      format_delivered: 'clip_reel',
-    })
-    // ENG-1030 — a video is NEVER approved from the plan: only a person watching the finished
-    // video approves it. The refusal is recorded, and the output waits for that person.
-    expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'pending_review' })
-    expect(eventsOfType(db, 'approved_from_plan')[0].payload).toMatchObject({
-      stamped: false,
-      skip_reason: 'video_needs_person',
-    })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'made', content_output_id: 'out-1', format_delivered: 'clip_reel' })
+    // The person's approval stands; the plan never stamps a video.
+    expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'approved' })
+    expect(eventsOfType(db, 'approved_from_plan')).toHaveLength(0)
   })
 
-  it('falls back to a carousel when the clip cannot be used, and RECORDS the swap', async () => {
+  it('ENG-1032 — a queued video with no prepared reel or no approval is HELD, never made blind at the slot', async () => {
     const db = buildDb({
       plans: [confirmed()],
       items: [queued({ format: 'clip_reel', material: { footage: { status: 'candidate', source_post_url: 'https://www.instagram.com/gulfnews/reel/abc/' } } })],
     })
     const runAgentTurn = turnRunner(okTurn)
 
-    const summary = await runExecutionDispatch(await buildContext(db), {
-      runAgentTurn,
-      clipReel: refusingClipReel,
+    await runExecutionDispatch(await buildContext(db), { runAgentTurn })
+
+    expect(runAgentTurn).not.toHaveBeenCalled()
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'held', held_reason: HELD_REASONS.videoNotWatched })
+  })
+
+  it.each([
+    ['the piece is not approved', { review_status: 'pending_review' }, { status: 'ready' }],
+    ['the reel failed after the story was linked', { review_status: 'approved' }, { status: 'failed' }],
+    ['the reel names another piece', { review_status: 'approved' }, { status: 'ready', content_output_id: 'out-other' }],
+  ])('ENG-1032 review — an approved item is still HELD, not failed at its slot, when %s', async (_why, output, reel) => {
+    const db = buildDb({
+      plans: [confirmed()],
+      items: [queued({ format: 'clip_reel', content_output_id: 'out-1', video_approved_at: '2026-09-06T06:00:00.000Z', video_approved_by: OWNER })],
+      contentOutputs: [{ id: 'out-1', run_id: 'run-1', client_workspace_id: WS, is_current: true, ...output }],
+      reels: [{ id: 'reel-1', plan_item_id: 'item-1', content_output_id: 'out-1', ...reel }],
     })
-
-    expect(summary).toMatchObject({ fallbacks: 1, dispatched: 1 })
-
-    // The row keeps saying `clip_reel` — that is what was PLANNED. `format_delivered` records what
-    // was actually made, at settlement.
-    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({
-      format: 'clip_reel',
-      execution_status: 'making',
-      agent_task_id: okTurn.taskId,
-    })
-
-    const fallback = eventsOfType(db, 'format_fallback')
-    expect(fallback).toHaveLength(1)
-    expect(fallback[0].payload).toMatchObject({ from: 'clip_reel', to: 'carousel', stage: 'download' })
-
-    // The client is told, in their own words, with the compositor's reason passed through.
-    const told = notifications(db).find((row) => row.type === 'system')
-    expect(String(told?.message)).toContain('at least 10s of footage')
-    expect(String(told?.message)).toContain('made as a carousel instead')
-
-    // And the agent was asked for a carousel, with the substitution stated in the instruction.
-    const call = runAgentTurn.mock.calls[0][0]
-    expect(call.instruction).toContain('a carousel with 7 slides')
-    expect(call.instruction).toContain('could not be used')
+    await runExecutionDispatch(await buildContext(db), { runAgentTurn: turnRunner(okTurn) })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'held', held_reason: HELD_REASONS.videoNotWatched })
   })
 
   it('records a fallback when the plan named no format at all', async () => {

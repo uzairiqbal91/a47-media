@@ -28,8 +28,8 @@
  *
  * ─── review_status ───
  *
- * `pending_review`, never `published`. The routine's execution run stamps approval from the plan
- * row's recorded decision and publishes at the slot time.
+ * `pending_review`, never `published`. ENG-1032: a person approves the FINISHED video on the card
+ * (ENG-1039), which approves this row; approving the story from the plan never does.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { resolveRunAnchors } from '@/lib/agent/media-bridge'
@@ -75,6 +75,10 @@ export interface CreateReelOutputParams {
   planItemId?: string | null
   conversationId?: string | null
   language?: string | null
+  /** ENG-1040 — where in the reel its cover frame is; the publisher hands it to Instagram. */
+  coverSeconds?: number | null
+  /** ENG-1033 — where the clip came from. Instagram when not said (every reel before this). */
+  platform?: 'instagram' | 'tiktok'
 }
 
 export type CreateReelOutputResult =
@@ -104,6 +108,8 @@ export function buildReelContent(params: {
   footage: ReelFootageProvenance
   thumbnailUrl?: string | null
   planItemId?: string | null
+  coverSeconds?: number | null
+  platform?: 'instagram' | 'tiktok'
 }): Record<string, unknown> {
   return {
     kind: CLIP_REEL_KIND,
@@ -121,9 +127,11 @@ export function buildReelContent(params: {
     // posting registry's image validators, the social post route, the WordPress featured image and
     // the detail panel — putting a video's poster there offers the reel as a photo post.
     ...(params.thumbnailUrl ? { thumbnail_url: params.thumbnailUrl } : {}),
+    // ENG-1040 — the cover's place in the reel, for the publisher (Post for Me thumbnail_timestamp_ms).
+    ...(typeof params.coverSeconds === 'number' ? { cover_seconds: params.coverSeconds } : {}),
     // Provenance for the review checklist's third-party-media item.
     footage: {
-      platform: 'instagram',
+      platform: params.platform ?? 'instagram',
       source_post_url: params.footage.source_post_url,
       owner_handle: params.footage.owner_handle,
       licence_note: params.footage.licence_note ?? null,
