@@ -355,6 +355,12 @@ export const PLAN_EVENT_TYPES = [
    * whether the piece was auto-approved — this is the audit trail for the D5 reversal.
    */
   'approved_from_plan',
+  /** ENG-1039 — a person watched the FINISHED video and approved it (the only way a video posts). */
+  'video_approved',
+  /** ENG-1039 — that approval was taken back before the video posted. */
+  'video_approval_withdrawn',
+  /** ENG-1039 — a person asked for a new headline, a new trim or a different clip. */
+  'video_change_requested',
   /**
    * ENG-635: Today stop withdrew a plan stamp on `content_outputs.review_status`
    * (`approved` → `draft`). Same CAS + audit posture as `approved_from_plan`. Not written when a

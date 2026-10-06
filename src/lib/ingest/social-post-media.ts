@@ -985,7 +985,7 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
   const fetched = await fetchInstagramPostClip({ postUrl: target.url }, options.sink)
   if (!fetched.ok) {
     if (fetched.indeterminate) return { ok: false, code: 'indeterminate', reason: fetched.reason, ...runOf(fetched) }
-    if (/no downloadable video|photo|private/i.test(fetched.reason)) return { ok: false, code: 'unavailable', reason: fetched.reason, ...runOf(fetched) }
+    if (/no downloadable video|photo|private|restricted/i.test(fetched.reason)) return { ok: false, code: 'unavailable', reason: fetched.reason, ...runOf(fetched) }
     // A clip over the length limit fails the same way every time: never worth a second paid run.
     if (/too long to use/i.test(fetched.reason)) return { ok: false, code: 'unsupported_post', reason: fetched.reason, ...runOf(fetched) }
     return { ok: false, code: 'vendor_error', reason: fetched.reason, ...runOf(fetched) }

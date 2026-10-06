@@ -84,7 +84,7 @@ function localToday(timezone: string | null, now: Date): string {
  * answerable when completed (a release reopens it to `executing`); an older card is not, so last
  * Monday's piece is never made and posted on Wednesday.
  */
-function isAnswerable(plan: PlanRow, now: Date): boolean {
+export function isAnswerable(plan: Pick<PlanRow, 'status' | 'plan_date' | 'timezone'>, now: Date): boolean {
   if (OPEN_PLAN_STATUSES.has(plan.status)) return true
   // ENG-1072 — a refresh can bring a story onto today's EMPTY card (or one whose morning failed
   // after proposing); its website question must be answerable there too.
@@ -92,7 +92,7 @@ function isAnswerable(plan: PlanRow, now: Date): boolean {
 }
 
 /** Today's card in one of these is reopened to `executing` when a story on it is released. */
-const REOPENABLE_TODAY = new Set(['completed', 'empty', 'failed'])
+export const REOPENABLE_TODAY = new Set(['completed', 'empty', 'failed'])
 const ON_THEIR_WAY = ['queued', 'making', 'made', 'scheduled', 'publishing', 'published']
 const WRITE_ATTEMPTS = 3
 

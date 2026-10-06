@@ -1,0 +1,297 @@
+/**
+ * ENG-1039 — a person reviews the FINISHED morning video on the card (Andre, 5 Oct).
+ *
+ * Three acts, each on the persisted rows and never on request fields:
+ *  - APPROVE: the only way a video can post. Allowed only for a reel that is `ready`, whose piece is
+ *    the one the story points at, with no change waiting. It stamps the item (`video_approved_at/by`)
+ *    and approves the piece as that person. A video already held at its slot for want of approval is
+ *    released back to the queue.
+ *  - WITHDRAW: takes that approval back before the video posts.
+ *  - CHANGE: a new headline, a new trim, or a different clip. The approval is taken back at once (the
+ *    video they approved is no longer the one that would post), the change waits on the reel row,
+ *    and the next making slot applies it. The previous video stays until the new one is ready.
+ *
+ * Only while the story is still to come: pending, queued or held — never once made or posted.
+ */
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import { getReelForItem, type EditorialReelRow, type ReelEdit } from '@/lib/clip-reel/reel-store'
+import { REEL_HEADLINE_MAX_CHARS, REVIEW_TRIM_MAX_SECONDS, REVIEW_TRIM_MIN_SECONDS } from '@/lib/clip-reel/reel-limits'
+import type { DailyPlanItemRow } from '@/types/database'
+
+import { REOPENABLE_TODAY, isAnswerable } from './outlet-trust'
+import { recordEvent, transitionItemExecution } from './plan-store'
+import { HELD_REASONS } from './types'
+
+export type VideoReviewRefusal =
+  | 'not_found'
+  | 'not_a_video'
+  | 'too_late'
+  | 'not_ready'
+  | 'change_waiting'
+  | 'bad_change'
+  | 'not_approved'
+
+export class VideoReviewRefusedError extends Error {
+  constructor(public readonly code: VideoReviewRefusal, message: string) {
+    super(message)
+    this.name = 'VideoReviewRefusedError'
+  }
+}
+
+
+const OPEN_STATUSES = new Set(['pending', 'queued', 'held'])
+
+const OPEN_ITEM_STATUSES = ['pending', 'queued', 'held']
+
+interface Loaded {
+  item: DailyPlanItemRow
+  planId: string
+  plan: { id: string; client_workspace_id: string; status: string; plan_date: string; timezone: string | null; routine_id: string }
+  reel: EditorialReelRow
+}
+
+async function load(service: SupabaseClient, params: { workspaceId: string; itemId: string }): Promise<Loaded> {
+  const { data: itemRow, error } = await service.from('daily_plan_items').select('*').eq('id', params.itemId).maybeSingle()
+  if (error) throw new Error(`daily_plan_items read failed: ${error.message}`)
+  const item = itemRow as DailyPlanItemRow | null
+  const { data: planRow, error: planError } = item
+    ? await service.from('daily_plans').select('id, client_workspace_id, status, plan_date, timezone, routine_id').eq('id', item.plan_id).maybeSingle()
+    : { data: null, error: null }
+  if (planError) throw new Error(`daily_plans read failed: ${planError.message}`)
+  const plan = planRow as Loaded['plan'] | null
+  // The workspace comes from the persisted plan, never the request.
+  if (!item || !plan || plan.client_workspace_id !== params.workspaceId) {
+    throw new VideoReviewRefusedError('not_found', 'That story is not on this newsroom’s card.')
+  }
+  if (item.format !== 'clip_reel') throw new VideoReviewRefusedError('not_a_video', 'This story is not a video.')
+  // Last Monday's video is never made and posted on Wednesday (the outlet-trust rule, review of ENG-1039).
+  if (!isAnswerable(plan, new Date())) {
+    throw new VideoReviewRefusedError('too_late', 'This day has passed, so its video can no longer be approved or changed.')
+  }
+  if (plan.status === 'cancelled' || !OPEN_STATUSES.has(item.execution_status)) {
+    throw new VideoReviewRefusedError('too_late', 'This video can no longer be changed: it has already been made, posted or stopped.')
+  }
+  const reel = await getReelForItem(service, item.id)
+  if (!reel) throw new VideoReviewRefusedError('not_ready', 'This video has not been made yet.')
+  return { item, planId: plan.id, plan, reel }
+}
+
+export async function approveFinishedVideo(
+  service: SupabaseClient,
+  params: { workspaceId: string; itemId: string; actorUserId: string; now: Date },
+): Promise<{ released: boolean }> {
+  const { item, planId, plan, reel } = await load(service, params)
+  if (reel.status !== 'ready' || !reel.content_output_id || reel.content_output_id !== item.content_output_id) {
+    throw new VideoReviewRefusedError('not_ready', 'The finished video is not ready to approve yet.')
+  }
+  if (reel.edit) throw new VideoReviewRefusedError('change_waiting', 'Your change is still being made. Approve the new video when it is ready.')
+  // The piece must carry the very video the card plays: a half-written change could otherwise get a
+  // video nobody watched approved.
+  const { data: piece } = await service.from('content_outputs').select('video_url').eq('id', reel.content_output_id).maybeSingle()
+  if ((piece as { video_url?: string | null } | null)?.video_url !== reel.video_url) {
+    // Only a change that stopped half-way leaves these apart (a change in progress is caught above).
+    throw new VideoReviewRefusedError('not_ready', 'The last change did not finish. Make the change again before approving.')
+  }
+
+  const at = params.now.toISOString()
+  const { data: stamped, error: itemError } = await service
+    .from('daily_plan_items')
+    .update({ video_approved_at: at, video_approved_by: params.actorUserId })
+    .eq('id', item.id)
+    .is('video_approved_at', null)
+    .in('execution_status', OPEN_ITEM_STATUSES)
+    .select('id')
+    .maybeSingle()
+  if (itemError) throw new Error(`video approval write failed: ${itemError.message}`)
+  // Already approved — a double tap, or an approval whose piece write or release never finished
+  // (a crash, or a paused routine that has since resumed). Finish that job; stamp and record nothing new.
+  let approver = params.actorUserId
+  let current: Pick<DailyPlanItemRow, 'execution_status' | 'held_reason'> = item
+  if (!stamped) {
+    const { data: again } = await service
+      .from('daily_plan_items')
+      .select('video_approved_at, video_approved_by, execution_status, held_reason')
+      .eq('id', item.id)
+      .maybeSingle()
+    const row = again as (Pick<DailyPlanItemRow, 'execution_status' | 'held_reason'> & { video_approved_at: string | null; video_approved_by: string | null }) | null
+    if (!row?.video_approved_at) return { released: false }
+    approver = row.video_approved_by ?? params.actorUserId
+    current = row
+  }
+  const { error: outputError } = await service
+    .from('content_outputs')
+    .update({ review_status: 'approved', reviewed_by: approver, reviewed_at: at })
+    .eq('id', reel.content_output_id)
+    .eq('client_workspace_id', params.workspaceId)
+    .neq('review_status', 'approved')
+  if (outputError) throw new Error(`video piece approval failed: ${outputError.message}`)
+
+  // A change requested while this approval was being written: it approved a video that is about to
+  // be replaced, so it is taken back (review of ENG-1039).
+  const after = await getReelForItem(service, item.id)
+  if (!after || after.status !== 'ready' || after.edit || after.version !== reel.version || after.video_url !== reel.video_url) {
+    await clearApproval(service, { item: { ...item, video_approved_at: at }, planId, plan, reel }, params.workspaceId)
+    throw new VideoReviewRefusedError('change_waiting', 'The video changed while you approved it. Approve the new video when it is ready.')
+  }
+
+  // A video already held at its slot for want of approval goes back on the queue — only on a day that
+  // is still running and a routine that is not paused (the outlet-trust rules).
+  let released = false
+  if (current.execution_status === 'held' && current.held_reason === HELD_REASONS.videoNotWatched) {
+    const { data: routine } = await service.from('editorial_routines').select('status').eq('id', plan.routine_id).maybeSingle()
+    if ((routine as { status?: string } | null)?.status === 'active') {
+      released = Boolean(await transitionItemExecution(service, { itemId: item.id, from: ['held'], to: 'queued', patch: { held_reason: null } }))
+      if (released && REOPENABLE_TODAY.has(plan.status)) {
+        await service.from('daily_plans').update({ status: 'executing' }).eq('id', plan.id).in('status', [...REOPENABLE_TODAY])
+      }
+    }
+  }
+  if (!stamped) return { released }
+  await recordEvent(service, {
+    planId,
+    itemId: item.id,
+    workspaceId: params.workspaceId,
+    eventType: 'video_approved',
+    actorKind: 'human',
+    actorUserId: params.actorUserId,
+    payload: { content_output_id: reel.content_output_id, version: reel.version, released, headline: item.headline },
+  })
+  return { released }
+}
+
+/** Take back an approval (the video stays; it just will not post). Also used before any change. */
+async function clearApproval(service: SupabaseClient, loaded: Loaded, workspaceId: string): Promise<boolean> {
+  if (!loaded.item.video_approved_at) return false
+  const { error } = await service
+    .from('daily_plan_items')
+    .update({ video_approved_at: null, video_approved_by: null })
+    .eq('id', loaded.item.id)
+    .in('execution_status', OPEN_ITEM_STATUSES)
+  if (error) throw new Error(`video approval withdrawal failed: ${error.message}`)
+  if (loaded.reel.content_output_id) {
+    const { error: outputError } = await service
+      .from('content_outputs')
+      .update({ review_status: 'pending_review', reviewed_by: null, reviewed_at: null })
+      .eq('id', loaded.reel.content_output_id)
+      .eq('client_workspace_id', workspaceId)
+      .eq('review_status', 'approved')
+    if (outputError) throw new Error(`video piece withdrawal failed: ${outputError.message}`)
+  }
+  return true
+}
+
+export async function withdrawVideoApproval(
+  service: SupabaseClient,
+  params: { workspaceId: string; itemId: string; actorUserId: string },
+): Promise<void> {
+  const loaded = await load(service, params)
+  if (!(await clearApproval(service, loaded, params.workspaceId))) {
+    throw new VideoReviewRefusedError('not_approved', 'This video was not approved.')
+  }
+  await recordEvent(service, {
+    planId: loaded.planId,
+    itemId: loaded.item.id,
+    workspaceId: params.workspaceId,
+    eventType: 'video_approval_withdrawn',
+    actorKind: 'human',
+    actorUserId: params.actorUserId,
+    payload: { content_output_id: loaded.reel.content_output_id },
+  })
+}
+
+export type VideoChange =
+  | { kind: 'headline'; headline: string }
+  | { kind: 'trim'; start: number; end: number }
+  | { kind: 'swap'; url: string }
+
+/** The change, checked against the kept facts of the reel. Null when it is fine. */
+export function videoChangeProblem(change: VideoChange, reel: Pick<EditorialReelRow, 'source_seconds' | 'headline' | 'window_start' | 'window_end'>): string | null {
+  if (change.kind === 'headline') {
+    const headline = change.headline.trim()
+    if (!headline) return 'Write a headline, or keep the one it has.'
+    if (headline.length > REEL_HEADLINE_MAX_CHARS) return `Keep the headline to ${REEL_HEADLINE_MAX_CHARS} characters so it fits on the video.`
+    if (headline === (reel.headline ?? '').trim()) return 'That is the headline it already has.'
+    return null
+  }
+  if (change.kind === 'trim') {
+    const length = reel.source_seconds ?? 0
+    const span = change.end - change.start
+    if (!Number.isFinite(change.start) || !Number.isFinite(change.end) || change.start < 0 || change.end > length + 0.5) {
+      return 'The trim has to stay inside the clip.'
+    }
+    const shortest = Math.min(REVIEW_TRIM_MIN_SECONDS, length)
+    if (span < shortest - 0.01) return `A reel needs at least ${shortest} seconds.`
+    if (span > REVIEW_TRIM_MAX_SECONDS + 0.01) return `A reel can be at most ${REVIEW_TRIM_MAX_SECONDS} seconds.`
+    if (Math.abs(change.start - (reel.window_start ?? -1)) < 0.05 && Math.abs(change.end - (reel.window_end ?? -1)) < 0.05) {
+      return 'That is the trim it already has.'
+    }
+    return null
+  }
+  try {
+    const host = new URL(change.url).hostname.toLowerCase()
+    if (!/(^|\.)instagram\.com$|(^|\.)tiktok\.com$/.test(host)) return 'Paste a link to an Instagram or TikTok video.'
+    return null
+  } catch {
+    return 'Paste a link to an Instagram or TikTok video.'
+  }
+}
+
+/** Ask for a change. Returns the reel to hand to a making slot. */
+export async function requestVideoChange(
+  service: SupabaseClient,
+  params: { workspaceId: string; itemId: string; actorUserId: string; change: VideoChange; now: Date },
+): Promise<{ reelId: string; approvalWithdrawn: boolean }> {
+  const loaded = await load(service, params)
+  const { reel } = loaded
+  if (reel.status !== 'ready' || !reel.content_output_id) {
+    throw new VideoReviewRefusedError('not_ready', 'Wait for the video to finish before changing it.')
+  }
+  if (reel.edit) throw new VideoReviewRefusedError('change_waiting', 'A change is already being made.')
+  const problem = videoChangeProblem(params.change, reel)
+  if (problem) throw new VideoReviewRefusedError('bad_change', problem)
+
+  const requested = { requested_by: params.actorUserId, requested_at: params.now.toISOString() }
+  const edit: ReelEdit = params.change.kind === 'headline'
+    ? { kind: 'headline', headline: params.change.headline.trim(), ...requested }
+    : params.change.kind === 'trim'
+      ? { kind: 'trim', start: Math.round(params.change.start * 10) / 10, end: Math.round(params.change.end * 10) / 10, ...requested }
+      : { kind: 'swap', url: params.change.url.trim(), ...requested }
+
+  // The video they approved is no longer the one that would post.
+  const approvalWithdrawn = await clearApproval(service, loaded, params.workspaceId)
+  const { data: claimed, error } = await service
+    .from('editorial_reels')
+    .update({ edit, edit_error: null, status: 'queued', updated_at: params.now.toISOString() })
+    .eq('id', reel.id)
+    .eq('status', 'ready')
+    .is('edit', null)
+    .select('id')
+    .maybeSingle()
+  if (error) throw new Error(`editorial_reels change write failed: ${error.message}`)
+  if (!claimed) {
+    // The approval was still taken back above: say so in the record.
+    if (approvalWithdrawn) {
+      await recordEvent(service, {
+        planId: loaded.planId, itemId: loaded.item.id, workspaceId: params.workspaceId,
+        eventType: 'video_approval_withdrawn', actorKind: 'human', actorUserId: params.actorUserId,
+        payload: { reason: 'a change was asked for while another was being made' },
+      })
+    }
+    throw new VideoReviewRefusedError('change_waiting', 'A change is already being made.')
+  }
+  // An approval stamped between our read and the claim was for the video being replaced: take it
+  // back now, whatever the snapshot said (review of ENG-1039).
+  await clearApproval(service, { ...loaded, item: { ...loaded.item, video_approved_at: loaded.item.video_approved_at ?? 'unknown' } }, params.workspaceId)
+
+  await recordEvent(service, {
+    planId: loaded.planId,
+    itemId: loaded.item.id,
+    workspaceId: params.workspaceId,
+    eventType: 'video_change_requested',
+    actorKind: 'human',
+    actorUserId: params.actorUserId,
+    payload: { kind: edit.kind, approval_withdrawn: approvalWithdrawn },
+  })
+  return { reelId: reel.id, approvalWithdrawn }
+}

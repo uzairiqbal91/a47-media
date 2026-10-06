@@ -47,6 +47,8 @@ const mocks = vi.hoisted(() => ({
   store: vi.fn(async () => ({ videoUrl: 'https://cdn/reel.mp4', thumbnailUrl: 'https://cdn/cover.png', storagePath: 'p', storageProvider: 's', thumbnailPath: 't' })),
   create: vi.fn(async () => ({ ok: true, contentOutputId: 'out-9', runId: 'run-9' })),
   remove: vi.fn(async () => ({ ok: true })),
+  updateOutput: vi.fn(async () => ({ ok: true })),
+  keep: vi.fn(async () => ({ videoUrl: 'https://cdn/src.mp4', storagePath: 'o/src.mp4', storageProvider: 'supabase' })),
 }))
 vi.mock('../reel-store', async (orig) => ({ ...(await orig<typeof import('../reel-store')>()), claimReel: mocks.claim, updateReel: mocks.update }))
 vi.mock('../video-budget', async (orig) => ({ ...(await orig<typeof import('../video-budget')>()), videoSpendForDay: mocks.spend }))
@@ -57,7 +59,9 @@ vi.mock('../reel-copy', () => ({ writeReelCopy: mocks.copy }))
 vi.mock('../render-brand-reel', () => ({ renderBrandReel: mocks.render }))
 vi.mock('../reel-cover', async (orig) => ({ ...(await orig<typeof import('../reel-cover')>()), pickCoverFrame: mocks.cover }))
 vi.mock('../store-reel', () => ({ storeClipReel: mocks.store, deleteStoredReel: mocks.remove }))
-vi.mock('../create-reel-output', () => ({ createClipReelContentOutput: mocks.create }))
+vi.mock('../create-reel-output', () => ({ createClipReelContentOutput: mocks.create, updateClipReelContentOutput: mocks.updateOutput }))
+vi.mock('@/lib/storage/upload-video', () => ({ uploadVideoToStorage: mocks.keep }))
+vi.mock('node:fs/promises', async (orig) => ({ ...(await orig<typeof import('node:fs/promises')>()), readFile: async () => Buffer.from('mp4') }))
 vi.mock('../reel-brand', () => ({ loadReelBranding: async () => ({ colors: { groundHex: '#000', accentHex: '#f00', inkHex: '#fff' }, fontSource: 'template_default', logo: null, logoSource: 'none' }) }))
 vi.mock('@/lib/brand/brand-identity', () => ({ loadBrandIdentity: async () => ({ lensVoiceBrief: 'Warm.', guidelines: null }) }))
 
@@ -66,7 +70,7 @@ import { prepareReel } from '../prepare-reel'
 const REEL = {
   id: 'reel-1', plan_item_id: 'item-1', plan_id: 'plan-1', client_workspace_id: 'ws-1', plan_date: '2026-10-07',
   status: 'making', source_post_url: 'https://www.instagram.com/reel/x/', platform: 'instagram', account: '@lovindubai',
-  source_caption: 'caption', attempts: 1,
+  source_caption: 'caption', attempts: 1, version: 1, edit: null, content_output_id: null,
 }
 
 const storyStatus: { value: string; decision: string | null } = { value: 'pending', decision: null }
@@ -257,5 +261,77 @@ describe('prepareReel', () => {
   it('a reel another worker already claimed is left alone', async () => {
     mocks.claim.mockResolvedValue(null)
     expect(await prepareReel(service().svc, 'reel-1')).toEqual({ status: 'not_claimed', reelId: 'reel-1' })
+  })
+})
+
+
+/* ───────────── ENG-1039: a reviewer's change ───────────── */
+
+describe('prepareReel — a reviewer\'s change to a finished video', () => {
+  const FINISHED = {
+    ...REEL, content_output_id: 'out-1', version: 1, video_url: 'https://cdn/v1.mp4', headline: 'Old headline.',
+    caption: 'caption\n\n🎥 @lovindubai on Instagram', window_start: 10, window_end: 34, source_seconds: 60,
+    source_video_url: 'https://cdn/src.mp4', analysis: { keepClear: [] }, cost_refs: [{ provider: 'apify', external_id: 'run-a', cost_usd: 0.001, recorded: true }],
+  }
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.probe.mockResolvedValue({ durationSeconds: 60, width: 1080, height: 1920, hasAudio: true })
+    mocks.render.mockResolvedValue({ path: '/tmp/reel.mp4', durationSeconds: 24, fileSizeBytes: 1, hasAudio: true, layout: { mode: 'full', shape: 'portrait', headline: { position: 'upper' }, logo: null }, headlineFit: null, headlineLeftOut: null, overlayPng: Buffer.from('') })
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(10) })))
+  })
+
+  it('a new headline re-renders the kept clip: no download, no model, the same piece updated, version 2', async () => {
+    mocks.claim.mockResolvedValue({ ...FINISHED, edit: { kind: 'headline', headline: 'A rider stops to help.', requested_by: 'u', requested_at: 't' } })
+    const out = await prepareReel(service().svc, 'reel-1')
+    expect(out).toEqual({ status: 'ready', reelId: 'reel-1', contentOutputId: 'out-1' })
+    expect(mocks.acquire).not.toHaveBeenCalled()
+    expect(mocks.watch).not.toHaveBeenCalled()
+    expect(mocks.copy).not.toHaveBeenCalled()
+    expect((mocks.render.mock.calls[0] as unknown[])[0]).toMatchObject({ headline: 'A rider stops to help.', startSeconds: 10, durationSeconds: 24 })
+    expect(mocks.create).not.toHaveBeenCalled()
+    expect((mocks.updateOutput.mock.calls[0] as unknown[])[1]).toBe('out-1')
+    const ready = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
+    expect(ready).toMatchObject({ status: 'ready', edit: null, version: 2, headline: 'A rider stops to help.' })
+    // The earlier costs stay on the row; the edit adds the compose.
+    expect((ready.cost_refs as Array<{ provider: string }>).map((r) => r.provider)).toEqual(['apify', 'ffmpeg'])
+  })
+
+  it('a new trim re-renders the window the reviewer chose', async () => {
+    mocks.claim.mockResolvedValue({ ...FINISHED, edit: { kind: 'trim', start: 5, end: 25, requested_by: 'u', requested_at: 't' } })
+    await prepareReel(service().svc, 'reel-1')
+    expect((mocks.render.mock.calls[0] as unknown[])[0]).toMatchObject({ startSeconds: 5, durationSeconds: 20, headline: 'Old headline.' })
+  })
+
+  it('a change that fails keeps the previous video and says why', async () => {
+    mocks.claim.mockResolvedValue({ ...FINISHED, edit: { kind: 'trim', start: 5, end: 25, requested_by: 'u', requested_at: 't' } })
+    mocks.render.mockRejectedValue(new Error('ffmpeg died'))
+    const out = await prepareReel(service().svc, 'reel-1')
+    expect(out.status).toBe('failed')
+    const last = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
+    expect(last).toMatchObject({ status: 'ready', edit: null, edit_error: 'The change could not be made. The previous video is kept.' })
+    expect(last).not.toHaveProperty('video_url')
+  })
+
+  it('a swapped clip is downloaded, watched and written afresh, and credited to ITS creator', async () => {
+    mocks.claim.mockResolvedValue({ ...FINISHED, edit: { kind: 'swap', url: 'https://www.instagram.com/reel/zzz/', requested_by: 'u', requested_at: 't' } })
+    mocks.acquire.mockResolvedValue({ ...okAcquire, authorHandle: '@gulfmoments' })
+    mocks.watch.mockResolvedValue(okWatch)
+    mocks.copy.mockResolvedValue({ headline: 'New.', summary: 's', caption: 'c\n\n🎥 @gulfmoments on Instagram', guard: null, costRefs: [], attempts: 1 })
+    const out = await prepareReel(service().svc, 'reel-1')
+    expect(out.status).toBe('ready')
+    expect((mocks.copy.mock.calls[0] as unknown[])[0]).toMatchObject({ facts: { account: 'gulfmoments' } })
+    const ready = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
+    expect(ready).toMatchObject({ source_post_url: 'https://www.instagram.com/reel/zzz/', account: '@gulfmoments', version: 2, source_video_url: 'https://cdn/src.mp4' })
+  })
+})
+
+describe('downloadFailureSentence', () => {
+  it('names a geo-restricted post as restricted, not private', async () => {
+    const { downloadFailureSentence } = await import('../prepare-reel')
+    expect(downloadFailureSentence('unavailable', 'That post is restricted in some countries, so it could not be downloaded.'))
+      .toBe('Instagram would not let us download this post: it is restricted in some countries.')
+    expect(downloadFailureSentence('unavailable', 'That post has no downloadable video — it may be a photo, or private.'))
+      .toMatch(/private, removed, or not a video/)
+    expect(downloadFailureSentence('vendor_error', 'fetch failed')).toBe('The video could not be downloaded from the post.')
   })
 })

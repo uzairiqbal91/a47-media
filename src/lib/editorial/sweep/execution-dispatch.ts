@@ -345,13 +345,16 @@ async function releasePreparedVideo(ctx: SweepContext, entry: SweepItem): Promis
 async function videoIsReleasable(ctx: SweepContext, item: SweepItem['item']): Promise<boolean> {
   if (!item.content_output_id || !item.video_approved_at) return false
   const [{ data: reel }, { data: output }] = await Promise.all([
-    ctx.service.from('editorial_reels').select('status, content_output_id').eq('plan_item_id', item.id).maybeSingle(),
-    ctx.service.from('content_outputs').select('review_status').eq('id', item.content_output_id).maybeSingle(),
+    ctx.service.from('editorial_reels').select('status, content_output_id, video_url').eq('plan_item_id', item.id).maybeSingle(),
+    ctx.service.from('content_outputs').select('review_status, video_url').eq('id', item.content_output_id).maybeSingle(),
   ])
-  const r = reel as { status?: string; content_output_id?: string | null } | null
+  const r = reel as { status?: string; content_output_id?: string | null; video_url?: string | null } | null
+  const piece = output as { review_status?: string; video_url?: string | null } | null
   return r?.status === 'ready'
     && r.content_output_id === item.content_output_id
-    && (output as { review_status?: string } | null)?.review_status === 'approved'
+    && piece?.review_status === 'approved'
+    // The piece carries the very video the reviewer watched (ENG-1039).
+    && piece.video_url === r.video_url
 }
 
 /** Start the agent turn that makes a carousel or a single card. */

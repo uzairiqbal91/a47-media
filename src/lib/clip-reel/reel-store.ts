@@ -47,14 +47,30 @@ export interface EditorialReelRow {
   made_at: string | null
   created_at: string
   updated_at: string
+  /** ENG-1039 — the downloaded source, kept so an edit re-renders without a second paid download. */
+  source_storage_path: string | null
+  source_storage_provider: string | null
+  source_video_url: string | null
+  /** ENG-1039 — a reviewer's pending change (see {@link ReelEdit}); null when none is waiting. */
+  edit: ReelEdit | null
+  /** ENG-1039 — why the last change could not be made; the previous video stays. */
+  edit_error: string | null
+  version: number
 }
+
+/** ENG-1039 — what a reviewer asked to change. Applied by the next making slot. */
+export type ReelEdit =
+  | { kind: 'headline'; headline: string; requested_by: string; requested_at: string }
+  | { kind: 'trim'; start: number; end: number; requested_by: string; requested_at: string }
+  | { kind: 'swap'; url: string; requested_by: string; requested_at: string }
 
 export const REEL_COLUMNS = `
   id, plan_item_id, plan_id, client_workspace_id, plan_date, status, source_post_url, platform, account,
   source_caption, source_seconds, source_width, source_height, window_start, window_end, window_reason,
   trim_checked, trim_adjustments, analysis, headline, caption, headline_note, template, layout,
   content_output_id, video_url, cover_url, cover_seconds, cost_refs, attempts, error, claimed_at,
-  made_at, created_at, updated_at
+  made_at, created_at, updated_at, source_storage_path, source_storage_provider, source_video_url,
+  edit, edit_error, version
 `
 
 export function costRefRows(refs: readonly ReelCostRef[]): EditorialReelRow['cost_refs'] {

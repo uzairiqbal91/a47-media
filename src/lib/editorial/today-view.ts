@@ -56,6 +56,67 @@ export interface TodayViewPlan {
   plan: DailyPlanRow
   items: DailyPlanItemRow[]
   events: DailyPlanEventRow[]
+  /** ENG-1039 — each video item's finished reel, by item id. Absent on a day with no videos. */
+  reels?: Record<string, TodayReel>
+}
+
+/** ENG-1039 — what the card shows and lets a person do with one morning video. */
+export interface TodayReel {
+  id: string
+  status: 'queued' | 'making' | 'ready' | 'failed' | 'skipped'
+  error: string | null
+  videoUrl: string | null
+  coverUrl: string | null
+  headline: string | null
+  caption: string | null
+  headlineNote: string | null
+  account: string
+  platform: 'instagram' | 'tiktok'
+  sourcePostUrl: string
+  sourceSeconds: number | null
+  windowStart: number | null
+  windowEnd: number | null
+  /** A change is waiting or being made; the video shown is the previous one. */
+  changing: 'headline' | 'trim' | 'swap' | null
+  changeError: string | null
+  version: number
+}
+
+async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanItemRow[]): Promise<Record<string, TodayReel> | undefined> {
+  const ids = items.filter((item) => item.format === 'clip_reel').map((item) => item.id)
+  if (ids.length === 0) return undefined
+  const { data, error } = await client
+    .from('editorial_reels')
+    .select('id, plan_item_id, status, error, video_url, cover_url, headline, caption, headline_note, account, platform, source_post_url, source_seconds, window_start, window_end, edit, edit_error, version')
+    .in('plan_item_id', ids)
+  if (error) {
+    console.error('[today-view] editorial_reels read failed', { error: error.message })
+    return undefined
+  }
+  const reels: Record<string, TodayReel> = {}
+  for (const row of (data ?? []) as Array<Record<string, unknown>>) {
+    const edit = row.edit as { kind?: TodayReel['changing'] } | null
+    reels[row.plan_item_id as string] = {
+      id: row.id as string,
+      status: row.status as TodayReel['status'],
+      error: (row.error as string | null) ?? null,
+      videoUrl: (row.video_url as string | null) ?? null,
+      coverUrl: (row.cover_url as string | null) ?? null,
+      headline: (row.headline as string | null) ?? null,
+      caption: (row.caption as string | null) ?? null,
+      headlineNote: (row.headline_note as string | null) ?? null,
+      account: row.account as string,
+      platform: row.platform as TodayReel['platform'],
+      sourcePostUrl: row.source_post_url as string,
+      sourceSeconds: (row.source_seconds as number | null) ?? null,
+      windowStart: (row.window_start as number | null) ?? null,
+      windowEnd: (row.window_end as number | null) ?? null,
+      changing: edit?.kind ?? null,
+      changeError: (row.edit_error as string | null) ?? null,
+      version: (row.version as number | null) ?? 1,
+    }
+  }
+  return reels
 }
 
 /** What silence at the deadline would do, from `decideConfirmation` and nowhere else. */
@@ -208,12 +269,13 @@ export async function loadTodayView(
     fromFallback = today?.fromFallback ?? false
   }
 
-  const [events, instagramConnected, feedHealth, history, dismissals] = await Promise.all([
+  const [events, instagramConnected, feedHealth, history, dismissals, reels] = await Promise.all([
     planWithItems ? listPlanEvents(client, planWithItems.plan.id) : Promise.resolve([]),
     isInstagramConnected(client, workspaceId),
     readFeedHealth(client, workspaceId),
     loadHistory(client, routine.id),
     listStoryDismissals(client, workspaceId),
+    planWithItems ? loadTodayReels(client, planWithItems.items) : Promise.resolve(undefined),
   ])
 
   const preview = planWithItems ? previewSilence(
@@ -231,7 +293,7 @@ export async function loadTodayView(
     historical: Boolean(requestedDate),
     fromFallback,
     today: planWithItems
-      ? { ...planWithItems, plan: withoutDismissedStories(planWithItems.plan, dismissals), events }
+      ? { ...planWithItems, plan: withoutDismissedStories(planWithItems.plan, dismissals), events, ...(reels ? { reels } : {}) }
       : null,
     preview,
     confirmedByName,

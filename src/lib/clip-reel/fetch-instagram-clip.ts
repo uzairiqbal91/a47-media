@@ -448,6 +448,16 @@ export async function fetchInstagramPostClip(
   }
 
   const clip = rows.items.map(parseReelItem).find((item): item is InstagramReelCandidate => item !== null)
+  // ENG-1032 (staging, 6 Oct) — the actor answers a geo-blocked post with `error: 'restricted_page'`.
+  // Said as what it is, so the card does not blame the post for being private.
+  if (!clip && rows.items.some((item) => (item as { error?: unknown }).error === 'restricted_page')) {
+    return {
+      ok: false,
+      reason: 'That post is restricted in some countries, so it could not be downloaded.',
+      runId: rows.runId,
+      costUsd: rows.costUsd,
+    }
+  }
   if (!clip) {
     return {
       ok: false,

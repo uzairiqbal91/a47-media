@@ -92,6 +92,8 @@ export function videoPickSystemPrompt(pack: Pick<MorningPack, 'audience' | 'guar
     '  G1 news-not-advert — not an advert, sponsored post, giveaway, or a company promoting its own event or product.',
     ...profile.g4,
     '  G5 not-a-repeat — not a story in RECENT OUTPUT, and not the same story as one of TODAY\'S PIECES.',
+    '  ONE STORY, ONE VIDEO — never choose two videos about the same story or subject, even from different',
+    '     accounts or with different wording (two weather videos are one story: keep the better one).',
     '  A video of an accident, a crime, a death or a disaster is never chosen, however much it is shared.',
     g.offLimits.length > 0 ? `Off limits: ${g.offLimits.join('; ')}` : '',
     g.bannedBeats.length > 0 ? `Never covered: ${g.bannedBeats.join('; ')}` : '',

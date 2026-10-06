@@ -24,12 +24,13 @@ import { callOpenRouterWithFinishReason, parseAIResponse, type OpenRouterComplet
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { NO_REASONING, WRITER_TEXT_MODEL } from '@/lib/ai/text-models'
 
+import { REEL_HEADLINE_MAX_CHARS } from './reel-limits'
 import { sanitizeReelHeadline } from './render-brand-reel-overlay'
 import type { ReelCostRef } from './reel-watch'
 
 export const REEL_HEADLINE_MAX_WORDS = 14
 /** Long words make long lines: a 14-word headline of names can still need five lines. */
-export const REEL_HEADLINE_MAX_CHARS = 90
+export { REEL_HEADLINE_MAX_CHARS }
 export const REEL_COPY_ATTEMPTS = 2
 export const REEL_COPY_TAG = 'reel.copy'
 export const REEL_COPY_LEDGER_OPERATION = 'reel_copy'

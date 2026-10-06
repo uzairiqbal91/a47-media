@@ -275,3 +275,39 @@ export async function createClipReelContentOutput(
 
   return { ok: true, contentOutputId: output.id, runId: run.id }
 }
+
+/**
+ * ENG-1039 — a reviewer's change re-renders the SAME piece: the content row is updated in place (new
+ * video, cover, headline, caption) and goes back to `pending_review`, because the video a person
+ * approved is no longer the one that would post. One row per story, never a second piece in the
+ * Library for each edit.
+ */
+export async function updateClipReelContentOutput(
+  service: SupabaseClient,
+  contentOutputId: string,
+  params: Omit<CreateReelOutputParams, 'workspaceId' | 'ownerUserId' | 'sources' | 'conversationId' | 'language'>,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const content = buildReelContent({
+    headline: params.headline,
+    caption: params.caption,
+    credit: params.credit,
+    durationSeconds: params.durationSeconds,
+    footage: params.footage,
+    thumbnailUrl: params.thumbnailUrl,
+    planItemId: params.planItemId,
+    coverSeconds: params.coverSeconds,
+    platform: params.platform,
+  })
+  const { error } = await service
+    .from('content_outputs')
+    .update({
+      content,
+      video_url: params.videoUrl,
+      video_status: 'completed',
+      review_status: 'pending_review',
+      reviewed_by: null,
+      reviewed_at: null,
+    })
+    .eq('id', contentOutputId)
+  return error ? { ok: false, reason: error.message } : { ok: true }
+}

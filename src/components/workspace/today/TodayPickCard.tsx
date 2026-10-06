@@ -26,6 +26,11 @@ import {
   type FootageView,
 } from './today-copy'
 import { TodaySources } from './TodaySources'
+import { TodayVideoReview, type VideoReviewAction } from './TodayVideoReview'
+import type { TodayReel } from '@/lib/editorial/today-view'
+
+/** A video can be watched, changed and approved only while its story is still to come. */
+const VIDEO_EDITABLE_STATUSES = new Set(['pending', 'queued', 'held'])
 import { alsoTrendingLine, headStartLine, postedByLine, storyFromTag } from './today-copy'
 
 /**
@@ -134,6 +139,8 @@ export function TodayPickCard({
   onTrustOutlet,
   approvalLine = null,
   refreshApproval = null,
+  reel = null,
+  onVideoAction,
 }: {
   workspaceId: string
   item: DailyPlanItemRow
@@ -172,6 +179,10 @@ export function TodayPickCard({
    * until they press it; Skip moves it to the passed-over stories (Andre, 6 Oct 2026).
    */
   refreshApproval?: { newSince: string | null; onApprove: () => void; onSkip: () => void } | null
+  /** ENG-1039 — the finished morning video for a reposted-video story, when one exists. */
+  reel?: TodayReel | null
+  /** ENG-1039 — approve / take back / change the finished video. Absent on a past day's card. */
+  onVideoAction?: (body: VideoReviewAction) => Promise<{ ok: boolean; error?: string }>
 }) {
   const [footageOpen, setFootageOpen] = useState(false)
   const [clipUrl, setClipUrl] = useState('')
@@ -411,7 +422,18 @@ export function TodayPickCard({
         </p>
       )}
 
-      {repostVideo && (
+      {/* ENG-1039 — the finished video, to watch, change and approve. */}
+      {repostVideo && onVideoAction && (
+        <TodayVideoReview
+          reel={reel}
+          plannedAt={item.created_at}
+          approvedAt={item.video_approved_at ?? null}
+          slot={slot}
+          editable={VIDEO_EDITABLE_STATUSES.has(item.execution_status)}
+          onAction={onVideoAction}
+        />
+      )}
+      {repostVideo && !onVideoAction && (
         <p className="mt-2.5 rounded-md border border-black/10 bg-background p-2 text-[11.5px] leading-relaxed text-muted-foreground">
           {repostVideoSentence(repostVideo)}{' '}
           <a href={repostVideo.postUrl} target="_blank" rel="noopener noreferrer" className="font-semibold text-foreground underline underline-offset-2">

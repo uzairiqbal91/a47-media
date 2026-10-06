@@ -118,8 +118,8 @@ describe('the execution run (ENG-534)', () => {
     const db = buildDb({
       plans: [confirmed()],
       items: [queued({ format: 'clip_reel', content_output_id: 'out-1', video_approved_at: '2026-09-06T06:00:00.000Z', video_approved_by: OWNER })],
-      contentOutputs: [{ id: 'out-1', run_id: 'run-1', client_workspace_id: WS, review_status: 'approved', is_current: true }],
-      reels: [{ id: 'reel-1', plan_item_id: 'item-1', status: 'ready', content_output_id: 'out-1' }],
+      contentOutputs: [{ id: 'out-1', run_id: 'run-1', client_workspace_id: WS, review_status: 'approved', is_current: true, video_url: 'https://cdn/v1.mp4' }],
+      reels: [{ id: 'reel-1', plan_item_id: 'item-1', status: 'ready', content_output_id: 'out-1', video_url: 'https://cdn/v1.mp4' }],
     })
     const runAgentTurn = turnRunner(okTurn)
 
@@ -150,12 +150,13 @@ describe('the execution run (ENG-534)', () => {
     ['the piece is not approved', { review_status: 'pending_review' }, { status: 'ready' }],
     ['the reel failed after the story was linked', { review_status: 'approved' }, { status: 'failed' }],
     ['the reel names another piece', { review_status: 'approved' }, { status: 'ready', content_output_id: 'out-other' }],
+    ['the piece carries a different video than the one approved', { review_status: 'approved', video_url: 'https://cdn/v2.mp4' }, { status: 'ready' }],
   ])('ENG-1032 review — an approved item is still HELD, not failed at its slot, when %s', async (_why, output, reel) => {
     const db = buildDb({
       plans: [confirmed()],
       items: [queued({ format: 'clip_reel', content_output_id: 'out-1', video_approved_at: '2026-09-06T06:00:00.000Z', video_approved_by: OWNER })],
-      contentOutputs: [{ id: 'out-1', run_id: 'run-1', client_workspace_id: WS, is_current: true, ...output }],
-      reels: [{ id: 'reel-1', plan_item_id: 'item-1', content_output_id: 'out-1', ...reel }],
+      contentOutputs: [{ id: 'out-1', run_id: 'run-1', client_workspace_id: WS, is_current: true, video_url: 'https://cdn/v1.mp4', ...output }],
+      reels: [{ id: 'reel-1', plan_item_id: 'item-1', content_output_id: 'out-1', video_url: 'https://cdn/v1.mp4', ...reel }],
     })
     await runExecutionDispatch(await buildContext(db), { runAgentTurn: turnRunner(okTurn) })
     expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'held', held_reason: HELD_REASONS.videoNotWatched })

@@ -60,22 +60,22 @@ export async function GET(request: Request) {
   //     saved stay on the row, plus one UNKNOWN entry for the step it died in — never read as $0.
   const { data: staleRows } = await service
     .from('editorial_reels')
-    .select('id, plan_id, cost_refs')
+    .select('id, plan_id, cost_refs, edit, content_output_id')
     .eq('status', 'making')
     .lt('claimed_at', new Date(now.getTime() - REEL_STALE_AFTER_MS).toISOString())
     .limit(20)
   const touchedPlans = new Set<string>()
   let failedStale = 0
-  for (const row of (staleRows ?? []) as Array<{ id: string; plan_id: string; cost_refs: unknown }>) {
+  for (const row of (staleRows ?? []) as Array<{ id: string; plan_id: string; cost_refs: unknown; edit: unknown; content_output_id: string | null }>) {
     const kept = Array.isArray(row.cost_refs) ? row.cost_refs : []
+    const costs = [...kept, { provider: 'unknown', external_id: null, cost_usd: null, recorded: false }]
+    // ENG-1039 — a reviewer's change that died keeps the previous, finished video.
+    const wasEdit = Boolean(row.edit) && Boolean(row.content_output_id)
     const { data: failed } = await service
       .from('editorial_reels')
-      .update({
-        status: 'failed',
-        error: 'Making this video took too long, so it was stopped.',
-        cost_refs: [...kept, { provider: 'unknown', external_id: null, cost_usd: null, recorded: false }],
-        updated_at: now.toISOString(),
-      })
+      .update(wasEdit
+        ? { status: 'ready', edit: null, edit_error: 'Making your change took too long, so it was stopped. The previous video is kept.', cost_refs: costs, updated_at: now.toISOString() }
+        : { status: 'failed', error: 'Making this video took too long, so it was stopped.', cost_refs: costs, updated_at: now.toISOString() })
       .eq('id', row.id)
       .eq('status', 'making')
       .select('id')
