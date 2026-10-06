@@ -1,7 +1,7 @@
 import { MEDIA_READ_SCOPE } from '@/lib/api/v1/api-key-auth'
 import { mcpResourceUrl } from '@/lib/mcp/oauth/metadata'
 import { isAllowedRedirectUri, registeredRedirectMatches } from '@/lib/mcp/oauth/redirect'
-import { requestedMediaScopes } from '@/lib/mcp/oauth/scopes'
+import { requestedMediaScopes, scopeQueryValue } from '@/lib/mcp/oauth/scopes'
 import { findClient, type McpOAuthClient } from '@/lib/mcp/oauth/store'
 
 export type AuthorizeRequest = {
@@ -19,6 +19,17 @@ export type AuthorizeParseError = {
   errorDescription: string
   redirectUri: string | null
   state: string | null
+}
+
+export function pageSearchParams(
+  raw: Record<string, string | string[] | undefined>,
+): URLSearchParams {
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(raw)) {
+    const values = typeof value === 'string' ? [value] : Array.isArray(value) ? value : []
+    for (const part of values) params.append(key, part)
+  }
+  return params
 }
 
 export async function parseAuthorizeRequest(
@@ -57,7 +68,7 @@ export async function parseAuthorizeRequest(
   if (challenge.length < 43 || challenge.length > 128) return fail('invalid_request', 'code_challenge is invalid')
   if (resource !== mcpResourceUrl(origin)) return fail('invalid_target', 'resource does not match this MCP server')
 
-  const scopes = requestedMediaScopes(params.get('scope'))
+  const scopes = requestedMediaScopes(scopeQueryValue(params))
   if (!scopes || !scopes.includes(MEDIA_READ_SCOPE)) return fail('invalid_scope', 'scope must include media:read')
 
   const client = await findClient(clientId)

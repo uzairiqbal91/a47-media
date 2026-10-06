@@ -8,6 +8,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { POST } from '@/app/api/mcp/route'
 import { authenticatePersonalApiKey } from '@/lib/api/v1/api-key-auth'
 import { signAccessToken } from '@/lib/mcp/oauth/crypto'
+import { CANNOT_SPEND } from '@/lib/mcp/start-media'
 import { MCP_PUBLIC_TOOLS } from '@/lib/mcp/public-tools'
 import {
   getGenerationLink,
@@ -452,7 +453,9 @@ describe('POST /api/mcp', () => {
   it('returns 401 for a missing bearer', async () => {
     const res = await post({}, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
     expect(res.status).toBe(401)
-    expect(res.headers.get('www-authenticate') ?? '').toContain('resource_metadata')
+    const challenge = res.headers.get('www-authenticate') ?? ''
+    expect(challenge).toContain('resource_metadata')
+    expect(challenge).toContain('scope="media:read media:write"')
     expect(createServiceClient).not.toHaveBeenCalled()
   })
 
@@ -544,6 +547,28 @@ describe('POST /api/mcp', () => {
     expect(createServiceClient).not.toHaveBeenCalled()
     const tools = (await rpcPayload(res)).result?.tools ?? []
     expect(tools.map((tool) => tool.name)).toContain('list_library_links')
+  })
+
+  it('refuses start_image for a read-only OAuth token', async () => {
+    process.env.MCP_OAUTH_SIGNING_SECRET = 'mcp-oauth-test-secret-mcp-oauth-test-secret'
+    const { token } = await signAccessToken({
+      publisherId: PUBLISHER_ID,
+      clientId: 'oauth-client-not-the-publisher',
+      scopes: ['media:read'],
+      issuer: 'http://localhost:3000',
+      audience: 'http://localhost:3000/api/mcp',
+    })
+    const res = await post(
+      {
+        Authorization: `Bearer ${token}`,
+        host: 'localhost:3000',
+        'x-forwarded-proto': 'http',
+      },
+      toolCall('start_image', { prompt: 'a red square', model: 'gpt-image-2', shape: 'Square', quality: 'Low' }),
+    )
+    expect(res.status).toBe(200)
+    await expect(toolText(res)).resolves.toBe(CANNOT_SPEND)
+    expect(createServiceClient).not.toHaveBeenCalled()
   })
 
   it('puts the reply guide on every tool', async () => {
