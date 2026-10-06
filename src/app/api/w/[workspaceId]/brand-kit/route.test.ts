@@ -466,3 +466,29 @@ describe('the follow slide setting', () => {
     expect(lastUpdate).not.toHaveProperty('end_card_handle')
   })
 })
+
+describe('ENG-1036 — the reel style', () => {
+  const save = (body: unknown) => POST({ json: async () => body } as never, context)
+
+  it('stores one of the three templates on its own column', async () => {
+    const res = await save({ reel_template: 'brand_frame' })
+    expect(res.status).toBe(200)
+    expect(lastUpdate).toMatchObject({ reel_template: 'brand_frame' })
+  })
+
+  it('null clears it (template 1)', async () => {
+    await save({ reel_template: null })
+    expect(lastUpdate).toHaveProperty('reel_template', null)
+  })
+
+  it('refuses a style that is not one of the three, and writes nothing', async () => {
+    const res = await save({ reel_template: 'cinematic' })
+    expect(res.status).toBe(400)
+    expect(lastUpdate).toBeNull()
+  })
+
+  it('a save that does not mention it leaves it alone', async () => {
+    await save({ guidelines: 'x' })
+    expect(lastUpdate).not.toHaveProperty('reel_template')
+  })
+})

@@ -27,10 +27,10 @@ import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { MAX_SOURCE_VIDEO_BYTES } from '@/lib/agent/watch-video'
 import { acquireSocialVideo, classifyWatchUrl } from '@/lib/ingest/social-post-media'
 
-import { DEFAULT_REEL_TEMPLATE, type ReelTemplateId } from './brand-reel-layout'
+import type { ReelTemplateId } from './brand-reel-layout'
 import { probeMedia } from './compose-seventy-thirty'
 import { createClipReelContentOutput, updateClipReelContentOutput } from './create-reel-output'
-import { loadReelBranding } from './reel-brand'
+import { loadReelBranding, loadReelTemplate } from './reel-brand'
 import { writeReelCopy } from './reel-copy'
 import { pickCoverFrame } from './reel-cover'
 import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ReelCostRef, type ReelWatchResult } from './reel-watch'
@@ -87,7 +87,7 @@ interface ItemContext {
 async function loadItemContext(service: SupabaseClient, reel: EditorialReelRow): Promise<ItemContext> {
   const [{ data: routine }, { data: workspace }, { data: item, error: itemError }] = await Promise.all([
     service.from('daily_plans').select('routine_id, editorial_routines(owner_user_id)').eq('id', reel.plan_id).maybeSingle(),
-    service.from('client_workspaces').select('name').eq('id', reel.client_workspace_id).maybeSingle(),
+    service.from('client_workspaces').select('name, brand_kit_id').eq('id', reel.client_workspace_id).maybeSingle(),
     service.from('daily_plan_items').select('execution_status, decision').eq('id', reel.plan_item_id).maybeSingle(),
   ])
   const owner = (routine as { editorial_routines?: { owner_user_id?: string } | null } | null)?.editorial_routines?.owner_user_id
@@ -95,12 +95,13 @@ async function loadItemContext(service: SupabaseClient, reel: EditorialReelRow):
   // A failed read is an error (the video fails honestly and can be retried), never "the story was dropped".
   if (itemError) throw new Error(`the story behind this video could not be read: ${itemError.message}`)
   const story = item as { execution_status?: string; decision?: string | null } | null
-  // ENG-1036 sets the brand's chosen template (through the brand-kit resolver, never a direct
-  // `brand_kits` read — critical invariant); until then every reel uses template 1.
+  // ENG-1036 — the brand's chosen reel style, read by the workspace's own kit id
+  // (`client_workspaces.brand_kit_id`, the key Brand Setup writes by). Template 1 when none is chosen.
+  const template = await loadReelTemplate(service, (workspace as { brand_kit_id?: string | null } | null)?.brand_kit_id ?? null)
   return {
     ownerUserId: owner,
     brandName: (workspace as { name?: string } | null)?.name ?? 'this brand',
-    template: DEFAULT_REEL_TEMPLATE as ReelTemplateId,
+    template,
     // `swap` = a backup is standing in for this story, so its video is not wanted either.
     storyGone: !story || story.execution_status === 'cancelled' || story.decision === 'drop' || story.decision === 'swap',
     storyOpen: Boolean(story && ['pending', 'queued', 'held'].includes(story.execution_status ?? '')),

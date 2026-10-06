@@ -62,7 +62,10 @@ vi.mock('../store-reel', () => ({ storeClipReel: mocks.store, deleteStoredReel: 
 vi.mock('../create-reel-output', () => ({ createClipReelContentOutput: mocks.create, updateClipReelContentOutput: mocks.updateOutput }))
 vi.mock('@/lib/storage/upload-video', () => ({ uploadVideoToStorage: mocks.keep }))
 vi.mock('node:fs/promises', async (orig) => ({ ...(await orig<typeof import('node:fs/promises')>()), readFile: async () => Buffer.from('mp4') }))
-vi.mock('../reel-brand', () => ({ loadReelBranding: async () => ({ colors: { groundHex: '#000', accentHex: '#f00', inkHex: '#fff' }, fontSource: 'template_default', logo: null, logoSource: 'none' }) }))
+vi.mock('../reel-brand', async (orig) => ({
+  ...(await orig<typeof import('../reel-brand')>()),
+  loadReelBranding: async () => ({ colors: { groundHex: '#000', accentHex: '#f00', inkHex: '#fff' }, fontSource: 'template_default', logo: null, logoSource: 'none' }),
+}))
 vi.mock('@/lib/brand/brand-identity', () => ({ loadBrandIdentity: async () => ({ lensVoiceBrief: 'Warm.', guidelines: null }) }))
 
 import { prepareReel } from '../prepare-reel'
@@ -74,6 +77,7 @@ const REEL = {
 }
 
 const storyStatus: { value: string; decision: string | null } = { value: 'pending', decision: null }
+const kitStyle: { value: string | null } = { value: null }
 
 function service() {
   const itemUpdates: unknown[] = []
@@ -85,7 +89,8 @@ function service() {
         eq: () => chain,
         maybeSingle: async () => {
           if (table === 'daily_plans') return { data: { routine_id: 'r1', editorial_routines: { owner_user_id: 'owner-1' } }, error: null }
-          if (table === 'client_workspaces') return { data: { name: 'Torchlight 10' }, error: null }
+          if (table === 'client_workspaces') return { data: { name: 'Torchlight 10', brand_kit_id: kitStyle.value ? 'kit-1' : null }, error: null }
+          if (table === 'brand_kits') return { data: { reel_template: kitStyle.value }, error: null }
           if (table === 'daily_plan_items') {
             if (storyStatus.value === 'read-error') return { data: null, error: { message: 'timeout' } }
             return { data: { execution_status: storyStatus.value, decision: storyStatus.decision }, error: null }
@@ -134,6 +139,16 @@ describe('prepareReel', () => {
     expect((ready.cost_refs as Array<{ provider: string }>).map((r) => r.provider)).toEqual(['apify', 'openrouter', 'openrouter', 'ffmpeg'])
     // No news sources and no on-screen credit: the credit is in the caption.
     expect((mocks.create.mock.calls[0] as unknown[])[1]).toMatchObject({ sources: [], credit: '', caption: expect.stringMatching(/🎥 @lovindubai on Instagram$/) })
+  })
+
+  it('ENG-1036 — the video is made in the reel style the brand picked; none picked is template 1', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    kitStyle.value = 'brand_frame'
+    await prepareReel(service().svc, 'reel-1')
+    kitStyle.value = null
+    expect((mocks.render.mock.calls[0] as unknown[])[0]).toMatchObject({ template: 'brand_frame' })
+    await prepareReel(service().svc, 'reel-1')
+    expect((mocks.render.mock.calls[1] as unknown[])[0]).toMatchObject({ template: 'headline_top' })
   })
 
   it('a failed download is retried once, and BOTH runs are on the row', async () => {

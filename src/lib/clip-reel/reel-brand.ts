@@ -21,6 +21,7 @@ import { registerUploadedHeadingFont } from '@/lib/content/carousel-satori-fonts
 import { resolveCarouselTheme } from '@/lib/content/carousel-theme'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 
+import { DEFAULT_REEL_TEMPLATE, isReelTemplateId, type ReelTemplateId } from './brand-reel-layout'
 import type { ReelBrandColors } from './render-brand-reel-overlay'
 
 /** The largest a logo is drawn on a reel. */
@@ -120,4 +121,20 @@ export async function loadReelBranding(service: SupabaseClient, workspaceId: str
     logo,
     logoSource: logo ? 'brand_kit' : 'none',
   }
+}
+
+/**
+ * ENG-1036 — the reel style this brand picked in Brand Setup, by the workspace's own kit id (never a
+ * `publisher_id` lookup — critical invariant). Template 1 when none is chosen, or the read fails:
+ * a missing choice must not cost the morning its video.
+ */
+export async function loadReelTemplate(service: SupabaseClient, brandKitId: string | null): Promise<ReelTemplateId> {
+  if (!brandKitId) return DEFAULT_REEL_TEMPLATE
+  const { data, error } = await service.from('brand_kits').select('reel_template').eq('id', brandKitId).maybeSingle()
+  if (error) {
+    console.warn('[reel-brand] reel style read failed; template 1', { error: error.message })
+    return DEFAULT_REEL_TEMPLATE
+  }
+  const stored = (data as { reel_template?: unknown } | null)?.reel_template
+  return isReelTemplateId(stored) ? stored : DEFAULT_REEL_TEMPLATE
 }
