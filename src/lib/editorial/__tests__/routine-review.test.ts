@@ -353,12 +353,12 @@ describe('footage', () => {
   it('names the cleared accounts and what happens to everything else', () => {
     const text = sentence(HAPPY, 'footage') ?? ''
     expect(text).toMatch(/@dubaifoodie/)
-    expect(text).toMatch(/Clips from anywhere else wait for a human/)
+    expect(text).toMatch(/repost videos from/)
+    expect(text).toMatch(/credited in the caption/)
   })
 
   it('says what happens when no account is cleared', () => {
     const text = sentence({ ...HAPPY, clearedFootageHandles: [] }, 'footage') ?? ''
-    expect(text).toMatch(/not cleared any accounts/)
-    expect(text).toMatch(/made as carousels instead/)
+    expect(text).toMatch(/No account on your watch list is set to have its videos reposted/)
   })
 })

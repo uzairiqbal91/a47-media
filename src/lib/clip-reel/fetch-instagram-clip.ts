@@ -189,6 +189,8 @@ export function clearedEntryFor(
     // defaults it TRUE, and a raw object read straight off the row (this function accepts those)
     // must behave the same way rather than revoking a licence on a parse it never went through.
     if (entry.clips_allowed === false) continue
+    // ENG-1034 — the team's takedown switch is honoured on every video path.
+    if (entry.repost_videos === false) continue
     return entry
   }
   return null

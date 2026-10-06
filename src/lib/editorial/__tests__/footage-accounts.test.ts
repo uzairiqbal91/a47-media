@@ -27,6 +27,7 @@ const GOOD = {
   permission_note: 'written agreement, 12 Aug',
   read_for_ideas: true,
   clips_allowed: true,
+  repost_videos: true,
   added_by: OTHER,
   added_at: '2026-08-12T00:00:00.000Z',
 }
@@ -48,7 +49,8 @@ describe('normalizeFootageHandle', () => {
 
 describe('readStoredFootageAccounts', () => {
   it('returns a well-formed list unchanged', () => {
-    expect(readStoredFootageAccounts([GOOD])).toEqual([GOOD])
+    // ENG-1034 — the switch reads as ON for an entry stored before it existed.
+    expect(readStoredFootageAccounts([GOOD])).toEqual([{ ...GOOD, repost_videos: true }])
   })
 
   it('answers empty for a value that is not a list, rather than throwing', () => {
@@ -101,6 +103,9 @@ describe('stampClearedFootageAccounts', () => {
         // client just recorded a note for.
         read_for_ideas: true,
         clips_allowed: true,
+        // ENG-1034 — a new account starts ON, with no stamp: nobody changed anything.
+        repost_videos: true,
+        repost_videos_changed_by: null,
         added_by: ACTOR,
         added_at: NOW.toISOString(),
       },
@@ -252,5 +257,42 @@ describe('stampClearedFootageAccounts', () => {
     for (const account of out) {
       expect(clearedFootageAccountSchema.safeParse(account).success).toBe(true)
     }
+  })
+})
+
+describe('ENG-1034 — the "repost videos" switch', () => {
+  it('starts ON for every account, including one whose old "clips" mark was off (start fresh)', () => {
+    // A row stored before the switch existed: no `repost_videos` key at all.
+    const { repost_videos: _absent, ...legacy } = GOOD
+    void _absent
+    const stored = readStoredFootageAccounts([{ ...legacy, clips_allowed: false }])
+    expect(stored[0].repost_videos).toBe(true)
+    expect(clearedFootageAccountSchema.parse({ handle: '@x' }).repost_videos).toBe(true)
+  })
+
+  it('a flip OFF is stamped with who and when, from the verified actor', () => {
+    const stored = readStoredFootageAccounts([GOOD])
+    const [account] = stampClearedFootageAccounts([{ handle: '@dubaifoodie', platform: 'instagram', repost_videos: false }], stored, ACTOR, NOW)
+    expect(account).toMatchObject({ repost_videos: false, repost_videos_changed_by: ACTOR, repost_videos_changed_at: NOW.toISOString() })
+  })
+
+  it('an unrelated save keeps the switch and its stamp; a save that does not mention it keeps it too', () => {
+    const off = { ...GOOD, repost_videos: false, repost_videos_changed_by: OTHER, repost_videos_changed_at: '2026-10-01T00:00:00.000Z' }
+    const stored = readStoredFootageAccounts([off])
+    const [same] = stampClearedFootageAccounts([{ handle: '@dubaifoodie', platform: 'instagram', repost_videos: false }], stored, ACTOR, NOW)
+    expect(same).toMatchObject({ repost_videos: false, repost_videos_changed_by: OTHER, repost_videos_changed_at: '2026-10-01T00:00:00.000Z' })
+    const [silent] = stampClearedFootageAccounts([{ handle: '@dubaifoodie', platform: 'instagram' }], stored, ACTOR, NOW)
+    expect(silent.repost_videos).toBe(false)
+  })
+
+  it('a new account starts ON with no stamp — nobody changed anything', () => {
+    const [account] = stampClearedFootageAccounts([{ handle: '@new', platform: 'tiktok' }], [], ACTOR, NOW)
+    expect(account).toMatchObject({ repost_videos: true, repost_videos_changed_by: null })
+  })
+
+  it('the old clips mark and its note are left exactly as stored', () => {
+    const stored = readStoredFootageAccounts([GOOD])
+    const [account] = stampClearedFootageAccounts([{ handle: '@dubaifoodie', platform: 'instagram', permission_note: GOOD.permission_note, clips_allowed: true, repost_videos: false }], stored, ACTOR, NOW)
+    expect(account).toMatchObject({ clips_allowed: true, permission_note: GOOD.permission_note })
   })
 })

@@ -155,3 +155,50 @@ describe('the watch-list label does not claim a footage licence (ENG-597)', () =
     ).toBe('Where the readers are: was nothing, now United Kingdom.')
   })
 })
+
+describe('ENG-1034 — a "repost videos" flip names the account', () => {
+  const account = (handle: string, repost: boolean) => ({ handle, read_for_ideas: true, clips_allowed: false, repost_videos: repost, has_permission_note: false })
+
+  it('turning one off reads as that account, not as a count', () => {
+    const line = changeSentence(entry({
+      field: 'cleared_footage_accounts',
+      before: [account('@a', true), account('@b', true)],
+      after: [account('@a', true), account('@b', false)],
+    }))
+    expect(line).toBe('Reposting videos from @b on Instagram: turned off.')
+  })
+
+  it('turning it back on is said too', () => {
+    const line = changeSentence(entry({ field: 'cleared_footage_accounts', before: [account('@b', false)], after: [account('@b', true)] }))
+    expect(line).toBe('Reposting videos from @b on Instagram: turned back on.')
+  })
+
+  it('an added account and a flip in one save keep the count and name the flip', () => {
+    const line = changeSentence(entry({
+      field: 'cleared_footage_accounts',
+      before: [account('@a', true)],
+      after: [account('@a', false), account('@c', true)],
+    }))
+    expect(line).toBe('Accounts we watch: was 1 account, now 2 accounts. Reposting videos from @a on Instagram: turned off.')
+  })
+})
+
+describe('ENG-1034 review — the same handle on two platforms', () => {
+  const acct = (handle: string, platform: string, repost: boolean) => ({ handle, platform, repost_videos: repost })
+  it('an added account next to an IG/TikTok pair invents no flip', () => {
+    const line = changeSentence(entry({
+      field: 'cleared_footage_accounts',
+      before: [acct('@v', 'instagram', true), acct('@v', 'tiktok', false)],
+      after: [acct('@v', 'instagram', true), acct('@v', 'tiktok', false), acct('@new', 'instagram', true)],
+    }))
+    expect(line).toBe('Accounts we watch: was 2 accounts, now 3 accounts.')
+  })
+  it('a flip on the TikTok one names TikTok', () => {
+    const line = changeSentence(entry({
+      field: 'cleared_footage_accounts',
+      before: [acct('@v', 'instagram', true), acct('@v', 'tiktok', true)],
+      after: [acct('@v', 'instagram', true), acct('@v', 'tiktok', false)],
+    }))
+    expect(line).toBe('Reposting videos from @v on TikTok: turned off.')
+  })
+})

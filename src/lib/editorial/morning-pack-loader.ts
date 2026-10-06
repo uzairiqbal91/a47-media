@@ -220,7 +220,9 @@ export async function loadFootageCandidates(
   // was the single value the schema admitted. Licensed TikTok footage is not a capability this
   // unit adds; scoping the filter is therefore the correct fix, not widening the reader.
   const licensed = params.accounts.filter(
-    (account) => account.clips_allowed !== false && (account.platform ?? 'instagram') === 'instagram',
+    (account) => account.clips_allowed !== false
+      && account.repost_videos !== false // ENG-1034 — switched off after a takedown
+      && (account.platform ?? 'instagram') === 'instagram',
   )
   if (licensed.length === 0) return []
 

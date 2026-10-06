@@ -243,6 +243,8 @@ describe('the EDIT path — pre-filled from the saved routine', () => {
         permissionNote: 'written agreement, 12 Aug',
         readForIdeas: true,
         clipsAllowed: true,
+        // ENG-1034 — on unless the team switched it off.
+        repostVideos: true,
       },
     ])
   })
@@ -373,6 +375,18 @@ describe('the audience on the draft (ENG-641)', () => {
   })
 })
 
+describe('ENG-1034 — the repost switch is sent only when the person flipped it', () => {
+  const base = { handle: '@a', platform: 'instagram' as const, permissionNote: '', readForIdeas: true, clipsAllowed: false }
+  it('an untouched switch is left out, so a takedown made after the page loaded stands', () => {
+    const draft = { ...draftFromContext(context({ routine: routine() })), clearedFootage: [{ ...base, repostVideos: true }] }
+    expect(draftToRequestBody(draft).cleared_footage_accounts).toEqual([expect.not.objectContaining({ repost_videos: expect.anything() })])
+  })
+  it('a flipped switch is sent', () => {
+    const draft = { ...draftFromContext(context({ routine: routine() })), clearedFootage: [{ ...base, repostVideos: false, repostVideosTouched: true }] }
+    expect(draftToRequestBody(draft).cleared_footage_accounts).toEqual([expect.objectContaining({ repost_videos: false })])
+  })
+})
+
 describe('draftToRequestBody', () => {
   it('drops a footage account with no permission note instead of failing the whole interview', () => {
     // The route requires the note. A half-filled row left behind in the form must not be able to
@@ -478,6 +492,7 @@ describe('draftForStartOver', () => {
         permissionNote: 'DM from the owner, 4 Sept',
         readForIdeas: true,
         clipsAllowed: true,
+        repostVideos: true,
       },
     ])
   })

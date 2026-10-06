@@ -1145,10 +1145,9 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
             row carries its own platform label. */}
         <p className="text-sm font-medium text-foreground">Accounts we watch</p>
         <p className="mb-3 text-xs text-muted-foreground">
-          Two separate permissions per account. Reading what an account posts needs no permission and
-          only steers what we write about. Using their video in a reel does, and that is what the
-          note records. Clips from accounts not ticked for it wait for a human, and those pieces are
-          made as carousels instead.
+          We read what these accounts post to steer what we cover. We may also repost their trending
+          videos in your style, with the creator credited in the caption. Every video waits for a
+          person to watch it before it posts.
         </p>
 
         {/* ENG-1025 — the watch list now leads the morning, so who is on it decides the day. */}
@@ -1241,46 +1240,34 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
                   <span>
                     <span className="font-medium">Read their posts for ideas.</span>{' '}
                     <span className="text-muted-foreground">
-                      Steers what we cover. We never republish their pictures or video.
+                      Steers what we cover. We never republish their pictures.
                     </span>
                   </span>
                 </label>
+                {/* ENG-1034 — the team's manual switch after a takedown. The old "we may use their
+                    clips" tick and its permission note are no longer asked: they meant "we hold
+                    written permission", which no longer decides anything (Andre, 5 Oct). Their
+                    stored values are kept as they are. */}
                 <label className="flex cursor-pointer items-start gap-2 text-xs text-foreground">
                   <input
                     type="checkbox"
                     className="mt-0.5"
-                    aria-label={`We may use their clips ${index + 1}`}
-                    checked={account.clipsAllowed}
-                    onChange={(event) => setFootage(index, { clipsAllowed: event.target.checked })}
+                    aria-label={`Repost videos from this account ${index + 1}`}
+                    checked={account.repostVideos !== false}
+                    onChange={(event) => setFootage(index, { repostVideos: event.target.checked, repostVideosTouched: true })}
                   />
                   <span>
-                    <span className="font-medium">We may use their clips.</span>{' '}
-                    <span className="text-muted-foreground">Needs a note below.</span>
+                    <span className="font-medium">Repost videos from this account.</span>{' '}
+                    <span className="text-muted-foreground">
+                      Turn off if the creator asks us to stop or a post is taken down.
+                    </span>
                   </span>
                 </label>
               </div>
 
-              {account.clipsAllowed && (
-                <Input
-                  aria-label={`How do we have permission ${index + 1}`}
-                  className="mt-2"
-                  placeholder="How do we have permission? e.g. written agreement, 12 Aug"
-                  value={account.permissionNote}
-                  maxLength={2000}
-                  onChange={(event) => setFootage(index, { permissionNote: event.target.value })}
-                />
-              )}
-              {account.handle.trim() && account.clipsAllowed && !account.permissionNote.trim() && (
-                // Said here rather than at the last screen: the playbook's hard limit is never using
-                // a clip without a recorded permission, so an account with no note is the state
-                // that limit exists to prevent.
-                <p className="mt-2 text-xs text-destructive">
-                  Say how we have permission, or their clips will not be saved.
-                </p>
-              )}
               {account.handle.trim() && !account.readForIdeas && !account.clipsAllowed && (
                 <p className="mt-2 text-xs text-destructive">
-                  Tick at least one, or remove the account.
+                  Read their posts, or remove the account. We only find their videos by reading them.
                 </p>
               )}
             </div>

@@ -115,7 +115,10 @@ export interface RoutineReviewInput {
   bannedBeats?: readonly string[]
   /** The client's free "anything else" line, as typed. */
   offLimitsExtra: string | null
-  /** Accounts whose CLIPS we may cut — `clips_allowed` with a recorded note. A §8 licence claim. */
+  /**
+   * ENG-1034 — accounts whose videos may be reposted (read, and "repost videos" left on). Credited
+   * in the caption; the team switches an account off after a takedown.
+   */
   clearedFootageHandles: readonly string[]
   /**
    * Accounts we merely READ for ideas. No permission claimed, and none needed.
@@ -477,16 +480,16 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
           step: 3,
           tone: 'note',
           text:
-            `I can pull clips from ${joinPlainList(input.clearedFootageHandles)}, where you have `
-            + 'recorded permission. Clips from anywhere else wait for a human.',
+            `I may repost videos from ${joinPlainList(input.clearedFootageHandles)}, with the creator `
+            + 'credited in the caption. Every video waits for a person to watch it before it posts.',
         }
       : {
           id: 'footage',
           step: 3,
           tone: 'note',
           text:
-            'You have not cleared any accounts for footage, so every clip waits for a human and '
-            + 'those pieces are made as carousels instead.',
+            'No account on your watch list is set to have its videos reposted, so the morning will '
+            + 'not propose any video.',
         },
   )
 

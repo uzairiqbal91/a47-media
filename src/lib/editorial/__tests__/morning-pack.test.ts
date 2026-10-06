@@ -478,6 +478,7 @@ describe('loadFootageCandidates — the ENG-535 seam, wired by ENG-557', () => {
     handle,
     read_for_ideas: true,
     clips_allowed: true,
+    repost_videos: true,
     ...over,
   })
 
@@ -607,6 +608,7 @@ describe('watched accounts can be proposed, and can never be cited', () => {
     handle,
     read_for_ideas: true,
     clips_allowed: false,
+    repost_videos: true,
     ...over,
   })
 

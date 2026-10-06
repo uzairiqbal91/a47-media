@@ -818,6 +818,21 @@ export const clearedFootageAccountSchema = z.object({
    * clearance, and treating the list as undifferentiated is the whole hazard of merging the two.
    */
   clips_allowed: z.boolean().default(true),
+  /**
+   * ENG-1034 — the team's manual "don't repost videos" switch (Andre, 5 Oct 2026). Any account on
+   * the watch list may be reposted, credited in the caption; after a takedown or a creator's
+   * request the team turns this OFF by hand. The agent never flips it. The account is still read
+   * for story ideas while it is off.
+   *
+   * ON by default for every account, including those with `clips_allowed = false`: that old flag
+   * meant "we hold written permission", set under a rule that no longer decides anything, and its
+   * marks do not carry over ("start fresh", Andre, 5 Oct). `clips_allowed` and `permission_note`
+   * stay stored, untouched, and no longer decide anything about video.
+   */
+  repost_videos: z.boolean().default(true),
+  /** Who last flipped `repost_videos`, and when. Server-stamped from the verified actor. */
+  repost_videos_changed_by: z.string().uuid().nullish(),
+  repost_videos_changed_at: z.string().optional(),
   added_by: z.string().uuid().nullish(),
   added_at: z.string().optional(),
 })

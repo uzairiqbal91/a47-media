@@ -134,7 +134,39 @@ export function changeSentence(entry: RoutineChangeEntry): string {
       : entry.field === 'deadline_silence_action' && typeof side === 'string' && side in SILENCE_ACTION_LABELS
         ? SILENCE_ACTION_LABELS[side]
         : valueLabel(side)
+  // ENG-1034 — a "repost videos" flip names the account, not "was 4 accounts, now 4 accounts".
+  if (entry.field === 'cleared_footage_accounts') {
+    const flips = repostFlips(entry.before, entry.after)
+    const keys = (side: Json | null) => (Array.isArray(side) ? side.map(accountKey).filter(Boolean).sort().join('|') : '')
+    const sameAccounts = Array.isArray(entry.before) && Array.isArray(entry.after) && keys(entry.before) === keys(entry.after)
+    if (flips.length > 0 && sameAccounts) return flips.join(' ')
+    if (flips.length > 0) return `${fieldLabel(entry.field)}: was ${value(entry.before)}, now ${value(entry.after)}. ${flips.join(' ')}`
+  }
   return `${fieldLabel(entry.field)}: was ${value(entry.before)}, now ${value(entry.after)}.`
+}
+
+/** `platform:handle` — the same handle on two platforms is two accounts. */
+function accountKey(entry: Json): string | null {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry) || typeof entry.handle !== 'string') return null
+  return `${typeof entry.platform === 'string' ? entry.platform : 'instagram'}:${entry.handle}`
+}
+
+function repostFlips(before: Json | null, after: Json | null): string[] {
+  if (!Array.isArray(before) || !Array.isArray(after)) return []
+  const on = (entry: Json) => !(entry && typeof entry === 'object' && !Array.isArray(entry) && entry.repost_videos === false)
+  const was = new Map(before.map((entry) => [accountKey(entry), entry] as const))
+  const out: string[] = []
+  for (const entry of after) {
+    const key = accountKey(entry)
+    if (!key || !was.has(key)) continue
+    const prior = was.get(key) as Json
+    if (on(prior) !== on(entry)) {
+      const [platform, handle] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)]
+      const where = platform === 'tiktok' ? ' on TikTok' : ' on Instagram'
+      out.push(on(entry) ? `Reposting videos from ${handle}${where}: turned back on.` : `Reposting videos from ${handle}${where}: turned off.`)
+    }
+  }
+  return out
 }
 
 /** "Andre", or an honest statement that the name is gone. */
