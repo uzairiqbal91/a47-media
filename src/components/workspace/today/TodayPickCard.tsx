@@ -189,7 +189,8 @@ export function TodayPickCard({
   const footage = readFootage(item.material)
   const bucket = bucketLabel(item.bucket, region)
   const slot = shortTime(item.slot_time)
-  const execution = executionSentence(item, timezone)
+  // ENG-1072 — a refreshed story's Approve box already says it waits; the held sentence would repeat it.
+  const execution = refreshApproval ? null : executionSentence(item, timezone)
   const mismatch = formatMismatchSentence(item)
   const footageLine =
     item.format === 'clip_reel' ? footageSentence(footage ?? { status: 'none' }, deadline) : null

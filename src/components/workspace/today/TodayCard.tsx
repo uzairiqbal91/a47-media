@@ -89,6 +89,11 @@ function replacedAt(item: DailyPlanItemRow): string | null {
   return typeof at === 'string' ? at : null
 }
 
+/** ENG-1072 — a refreshed story a person has approved. */
+function approvedAfterRefresh(item: DailyPlanItemRow): boolean {
+  return Boolean((item.material as { approved_after_refresh_at?: unknown } | null)?.approved_after_refresh_at)
+}
+
 /** ENG-1072 — a story a refresh brought in that waits for a person's Approve. */
 function awaitsRefreshApproval(item: DailyPlanItemRow): boolean {
   return item.execution_status === 'held' && item.held_reason === HELD_REASONS.refreshAwaitingApproval
@@ -684,7 +689,9 @@ export function TodayCard({
                 key={item.id}
                 workspaceId={workspaceId}
                 item={item}
-                answerable={Boolean(answerable) && !awaitsRefreshApproval(item)}
+                // ENG-1072 — a refreshed story is answered by Approve, then is already on its way:
+                // the morning's Keep / Swap / Drop never applies to it, even on a card still open.
+                answerable={Boolean(answerable) && !awaitsRefreshApproval(item) && !approvedAfterRefresh(item)}
                 refreshApproval={
                   awaitsRefreshApproval(item) && !view.historical
                     ? {

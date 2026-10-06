@@ -93,3 +93,30 @@ describe('refreshing today’s card', () => {
     expect(screen.queryByTestId('refresh-card')).toBeNull()
   })
 })
+
+describe('staging click-through (6 Oct)', () => {
+  it('an approved refreshed story on an open card shows how it was approved, not Keep / Swap / Drop', async () => {
+    const approved = item({
+      id: 'fresh-2',
+      position: 5,
+      headline: 'UAE targets 25-fold jump in global digital connectivity',
+      execution_status: 'queued',
+      decision: 'keep',
+      decided_by: 'u1',
+      slot_time: '21:00:00',
+      material: { approved_after_refresh_at: '2026-09-05T11:12:00.000Z' } as never,
+    })
+    serve(view({ today: { plan: plan({ status: 'proposed' }), items: [approved] } as never }))
+    render(<TodayCard workspaceId={WORKSPACE_ID} date={null} />)
+    await screen.findByText('UAE targets 25-fold jump in global digital connectivity')
+    expect(screen.queryByRole('group', { name: /What to do with/ })).toBeNull()
+    expect(screen.getByText('Approved after the refresh.')).toBeTruthy()
+  })
+
+  it('the waiting story says it once, in the Approve box', async () => {
+    serve(view({ today: { plan: plan({ status: 'proposed' }), items: [waiting] } as never }))
+    render(<TodayCard workspaceId={WORKSPACE_ID} date={null} />)
+    await screen.findByTestId('refresh-approval')
+    expect(screen.queryByText(/New since your last card/)).toBeNull()
+  })
+})
