@@ -1241,6 +1241,9 @@ export interface DailyPlanItemRow {
   post_id: string | null
   published_url: string | null
   failure_reason: string | null
+  /** ENG-1039 — when a PERSON approved the finished video. NULL = held at confirmation (ENG-1030). */
+  video_approved_at: string | null
+  video_approved_by: string | null
   created_at: string
   updated_at: string
 }
@@ -1283,6 +1286,8 @@ export interface DailyPlanItemInsert {
   post_id?: string | null
   published_url?: string | null
   failure_reason?: string | null
+  video_approved_at?: string | null
+  video_approved_by?: string | null
   created_at?: string
   updated_at?: string
 }

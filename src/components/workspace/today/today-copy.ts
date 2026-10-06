@@ -461,6 +461,8 @@ const HOLDS_AWAITING_APPROVAL: ReadonlySet<string> = new Set<string>([
   HELD_REASONS.ownCopyClaimsNeedReview,
   HELD_REASONS.complianceApprovalRequired,
   HELD_REASONS.refreshAwaitingApproval,
+  // ENG-1030 — a video waits for a person to watch and approve the finished video.
+  HELD_REASONS.videoNotWatched,
 ])
 
 /**

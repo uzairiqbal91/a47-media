@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import {
+  ITEM_COLUMNS,
   MAX_PLAN_ATTEMPTS,
   cancelUnexecutedItems,
   claimPlanForDate,
@@ -426,6 +427,72 @@ describe('setItemDecision', () => {
     // Left attached, the backup would be effective for a decision that never landed.
     expect(backup.swapped_from_item_id).toBeNull()
     expect(backup.slot_at).toBeNull()
+  })
+})
+
+describe('decideConfirmation — ENG-1030 a video posts only once a person approved the finished video', () => {
+  const APPROVED = { video_approved_at: '2026-10-07T02:00:00Z', video_approved_by: HUMAN }
+
+  it.each([
+    ['silence', 'publish', null],
+    ['silence', 'publish', 'keep'],
+    ['silence', 'hold', 'keep'],
+    ['silence', 'hold', null],
+    ['human', 'publish', 'keep'],
+  ] as const)('%s confirmation, routine set to %s, pick decision %s, video not approved → held "nobody watched"', (kind, action, decision) => {
+    const video = item({ id: 'v', position: 1, format: 'clip_reel', decision, decided_by: decision ? HUMAN : null, video_approved_at: null })
+    const [d] = decideConfirmation([video], kind, 3, action)
+    expect(d).toMatchObject({ itemId: 'v', target: 'held', heldReason: 'video_not_watched' })
+  })
+
+  it.each([
+    ['silence', 'publish'],
+    ['silence', 'hold'],
+    ['human', 'publish'],
+  ] as const)('%s confirmation, routine set to %s, video approved → goes out, counted as a person\'s approval', (kind, action) => {
+    const video = item({ id: 'v', position: 1, format: 'clip_reel', ...APPROVED })
+    const [d] = decideConfirmation([video], kind, 3, action)
+    expect(d.target).toBe('queued')
+    expect(d.patch.auto_approved).toBe(false)
+  })
+
+  it('an approved video spends no silence slot, so the cap of 3 stays for carousels', () => {
+    const items = [
+      item({ id: 'v1', position: 1, format: 'clip_reel', ...APPROVED }),
+      item({ id: 'v2', position: 2, format: 'clip_reel' }),
+      item({ id: 'a', position: 3, format: 'carousel' }),
+      item({ id: 'b', position: 4, format: 'carousel' }),
+      item({ id: 'c', position: 5, format: 'carousel' }),
+      item({ id: 'd', position: 6, format: 'carousel' }),
+    ]
+    const decisions = decideConfirmation(items, 'silence', 3, 'publish')
+    expect(decisions.map((d) => [d.itemId, d.target, d.heldReason])).toEqual([
+      ['v1', 'queued', null],
+      ['v2', 'held', 'video_not_watched'],
+      ['a', 'queued', null],
+      ['b', 'queued', null],
+      ['c', 'queued', null],
+      ['d', 'held', 'silence_cap'],
+    ])
+  })
+
+  it('an already-queued video from a crashed run does not eat a slot either', () => {
+    const items = [
+      item({ id: 'v', position: 1, format: 'clip_reel', execution_status: 'queued', ...APPROVED }),
+      item({ id: 'a', position: 2, format: 'carousel' }),
+    ]
+    expect(decideConfirmation(items, 'silence', 1, 'publish').map((d) => d.target)).toEqual(['queued'])
+  })
+
+  it('a risk-flagged approved video is not held for silence — a person watched it', () => {
+    const video = item({ id: 'v', position: 1, format: 'clip_reel', risk_flag: true, ...APPROVED })
+    expect(decideConfirmation([video], 'silence', 3, 'publish')[0].target).toBe('queued')
+  })
+
+  it('carousels keep today\'s rules exactly', () => {
+    const c = item({ id: 'c', position: 1, format: 'carousel' })
+    expect(decideConfirmation([c], 'silence', 3, 'hold')[0].heldReason).toBe('no_approval')
+    expect(decideConfirmation([c], 'silence', 3, 'publish')[0].target).toBe('queued')
   })
 })
 
@@ -948,5 +1015,16 @@ describe('cancelUnexecutedItems', () => {
     // A terminal plan is not re-cancelled either — the status predicate excludes it.
     expect(result.plan?.failure_reason).toBe('the model timed out')
     expect(result.plan?.status).toBe('failed')
+  })
+})
+
+describe('ITEM_COLUMNS — every daily_plan_items column is actually read', () => {
+  it('names every field of a full item row (a column missing here reads as undefined everywhere)', async () => {
+    // ENG-1039 review: video_approved_at was added to the type but not to this list, so every
+    // approved video would have read as unapproved. The fixture is a COMPLETE row (tsc enforces it).
+    const { item: fullItem } = await import('@/components/workspace/today/__tests__/today-fixtures')
+    const listed = new Set(ITEM_COLUMNS.split(',').map((c) => c.trim()).filter(Boolean))
+    const missing = Object.keys(fullItem({ id: 'x' })).filter((key) => !listed.has(key))
+    expect(missing).toEqual([])
   })
 })

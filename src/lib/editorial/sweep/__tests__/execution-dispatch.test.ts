@@ -120,7 +120,7 @@ describe('the execution run (ENG-534)', () => {
     expect(seen).toEqual(['making'])
   })
 
-  it('makes a clip reel inline and carries the plan’s decision onto the output', async () => {
+  it('makes a clip reel inline and leaves its approval to a person (ENG-1030)', async () => {
     const db = buildDb({
       plans: [confirmed()],
       items: [
@@ -150,18 +150,12 @@ describe('the execution run (ENG-534)', () => {
       content_output_id: 'out-1',
       format_delivered: 'clip_reel',
     })
-    // A reel never goes through an agent turn, so the settlement watch will never see it — the
-    // approval has to be stamped here or the publish gate refuses it at its slot.
-    // ENG-892 — stamped, but recorded as nobody's review; the decider rides the event.
-    expect(db.row('content_outputs', 'out-1')).toMatchObject({
-      review_status: 'approved',
-      reviewed_by: null,
-    })
+    // ENG-1030 — a video is NEVER approved from the plan: only a person watching the finished
+    // video approves it. The refusal is recorded, and the output waits for that person.
+    expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'pending_review' })
     expect(eventsOfType(db, 'approved_from_plan')[0].payload).toMatchObject({
-      stamped: true,
-      decision_kind: 'silence',
-      auto_approved: true,
-      decided_by: OWNER,
+      stamped: false,
+      skip_reason: 'video_needs_person',
     })
   })
 

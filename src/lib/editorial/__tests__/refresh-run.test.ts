@@ -398,6 +398,14 @@ describe('approveRefreshedItem — a person says yes', () => {
     })
   })
 
+  it('ENG-1030: approving a refreshed VIDEO story keeps the video held until a person watches it', async () => {
+    db = seed([waiting({ format: 'clip_reel', video_approved_at: null })])
+    await approveRefreshedItem(fakeClient(db), { routine: routine(), itemId: 'item-1', actorUserId: OWNER, now: LATER })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({
+      execution_status: 'held', held_reason: HELD_REASONS.videoNotWatched, decision: 'keep', decided_by: OWNER,
+    })
+  })
+
   it('with no posting time left it is still approved, with no slot — made and left for the person', async () => {
     db = seed([waiting()])
     const late = new Date('2026-09-07T18:00:00.000Z')

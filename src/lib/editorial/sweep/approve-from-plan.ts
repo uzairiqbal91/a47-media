@@ -4,7 +4,7 @@ import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { carouselQaHasHardBlocker, readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapshot'
 import { isRefusingGuidelineVerdict } from '@/lib/content/guideline-verdict'
 import { recordEvent } from '@/lib/editorial/plan-store'
-import { HELD_REASONS } from '@/lib/editorial/types'
+import { HELD_REASONS, needsFinishedVideoApproval } from '@/lib/editorial/types'
 import { INVENTED_NUMBERS_HOLD, inventedNumbersSentence, numberCheckHold } from '@/lib/content/source-numbers'
 import { READER_NOTES_HOLD, readerNoteHold, readerNotesSentence } from '@/lib/content/reader-notes'
 import { activeLessonFindings, lessonCheckBlocksAutoApproval, lessonCheckHold } from '@/lib/learning/lesson-check'
@@ -45,6 +45,9 @@ import type { DailyPlanItemRow, DailyPlanRow, EditorialRoutineRow } from '@/type
  * left unapproved, and then HELD at its slot with `compliance_approval_required`, which is what the
  * client is told. The routine's own decision authorises PUBLISHING, never compliance.
  *
+ * ENG-1030 narrows it for every VIDEO: a video is approved only by a person watching the finished
+ * video, so it is never stamped here, whatever the story decision was.
+ *
  * ENG-893 narrows it once more: a piece of the client's own copy with a claim no source supports
  * (`content_class = 'own_copy_unsupported'`) is not stamped either. The publish sweep holds it at its
  * slot (`own_copy_claims_need_review`) until a person approves it.
@@ -78,6 +81,11 @@ export type ApprovalSkipReason =
   | 'not_found'
   /** ENG-892 — the piece's own checks failed; a person decides. */
   | 'checks_failed'
+  /**
+   * ENG-1030 — a video. Its approval is a person watching the FINISHED video ("Approve video" on the
+   * card), never the story decision, so the plan never stamps it.
+   */
+  | 'video_needs_person'
 
 export type ApprovalOutcome =
   | { stamped: true; decidedBy: string }
@@ -177,9 +185,19 @@ export async function stampApprovalFromPlan(
     item: DailyPlanItemRow
     routine: EditorialRoutineRow
     contentOutputId: string
+    /**
+     * The format actually MADE, when it differs from the plan's: a clip reel whose clip failed is
+     * made as a carousel, and that carousel is approved like any carousel. Defaults to `item.format`.
+     */
+    deliveredFormat?: string | null
   },
 ): Promise<ApprovalOutcome> {
   const { plan, item, routine, contentOutputId } = params
+
+  if (needsFinishedVideoApproval(params.deliveredFormat ?? item.format)) {
+    await recordApproval(service, params, { stamped: false, reason: 'video_needs_person' })
+    return { stamped: false, reason: 'video_needs_person' }
+  }
 
   if (await isRegulatedWorkspace(service, plan.client_workspace_id)) {
     await recordApproval(service, params, { stamped: false, reason: 'regulated' })

@@ -261,7 +261,9 @@ function tallyPlan(tally: Tally, plan: DailyPlanRow, items: readonly DailyPlanIt
 /** ENG-1007 — the deadline held every piece of the day because nobody approved it. */
 function heldForNoApproval(items: readonly DailyPlanItemRow[]): boolean {
   const pieces = effectivePicksFromItems(items)
-  return pieces.length > 0 && pieces.every((piece) => piece.held_reason === HELD_REASONS.noApproval)
+  // ENG-1030 — an unwatched video is held on every card, so it does not make a held day "approved".
+  return pieces.some((piece) => piece.held_reason === HELD_REASONS.noApproval)
+    && pieces.every((piece) => piece.held_reason === HELD_REASONS.noApproval || piece.held_reason === HELD_REASONS.videoNotWatched)
 }
 
 /** One plan's items. `items` must be exactly that plan's rows. */

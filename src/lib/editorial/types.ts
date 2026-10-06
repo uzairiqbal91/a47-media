@@ -256,6 +256,17 @@ export const CAROUSEL_ONLY_SPRINT = true
 
 /** The formats that gate closes off. Named so a reader can find every site that cares. */
 export const GATED_VIDEO_FORMATS = ['clip_reel', 'video_brief'] as const
+
+/**
+ * ENG-1030 — the formats whose FINISHED piece a person must approve before it may publish. Keeping
+ * the story is not enough, under either routine setting. Every video format: a reposted clip reel
+ * and a produced video alike.
+ */
+export const WATCH_BEFORE_PUBLISH_FORMATS = ['clip_reel', 'video_brief'] as const
+
+export function needsFinishedVideoApproval(format: string | null | undefined): boolean {
+  return (WATCH_BEFORE_PUBLISH_FORMATS as readonly string[]).includes(format ?? '')
+}
 export type ItemFormat = (typeof ITEM_FORMATS)[number]
 export const itemFormatSchema = z.enum(ITEM_FORMATS)
 
@@ -479,6 +490,12 @@ export const HELD_REASONS = {
    * story; nothing old went out dressed as today's news.
    */
   nothingNew: 'nothing_new',
+  /**
+   * ENG-1030 / ENG-1039. A video is held unless a PERSON approved the finished video — under both
+   * routine settings, at any confirmation, even when the story pick was kept (Andre, 5 Oct 2026).
+   * Answered by "Approve video" on the card, which releases it to its slot.
+   */
+  videoNotWatched: 'video_not_watched',
 } as const
 export type HeldReason = (typeof HELD_REASONS)[keyof typeof HELD_REASONS]
 
