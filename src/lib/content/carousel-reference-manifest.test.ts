@@ -681,3 +681,24 @@ describe('ENG-891 (staging run 51373c39) — the brand\'s mark fitted into a mas
     expect(fitted.slice(1)).toEqual(manifests.slice(1))
   })
 })
+
+describe('ENG-1081 — a complete deck stretched past its length is painted by role', () => {
+  it('7 slides from a 4-slide complete style: only the last slide draws the closer', () => {
+    const styleProfile = {
+      referenceKind: 'complete_carousel',
+      referenceSequence: [
+        { position: 1, archetypeId: 'cover', slideClass: 'cover' },
+        { position: 2, archetypeId: 'text-editorial', slideClass: 'content' },
+        { position: 3, archetypeId: 'photo-explainer', slideClass: 'content' },
+        { position: 4, archetypeId: 'close-cta', slideClass: 'closing' },
+      ],
+    }
+    const slides = [1, 2, 3, 4, 5, 6, 7].map((position) => ({ position, kind: position === 1 ? 'cover' : position === 7 ? 'close' : 'news' }))
+    const styleReferences = [1, 2, 3, 4].map((n) => ({ url: `https://example.com/ref-${n}.png` }))
+    const manifests = buildRawCarouselReferenceManifests({ input: { slides, styleProfile, theme: { brandMarkUrl: undefined } } as never, styleReferences } as never)
+    const drawn = manifests.map((manifest) => (manifest.entries.find((entry) => entry.role === 'style') as { url?: string } | undefined)?.url?.match(/ref-(\d)/)?.[1])
+    expect(drawn[0]).toBe('1')
+    expect(drawn[6]).toBe('4')
+    expect(drawn.slice(1, 6).every((n) => n === '2' || n === '3')).toBe(true)
+  })
+})

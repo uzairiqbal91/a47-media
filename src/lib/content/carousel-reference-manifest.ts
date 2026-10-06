@@ -111,8 +111,14 @@ function sampledStyleIndex(index: number, targetCount: number, referenceCount: n
 function referenceSetRoleIndexes(
   profile: CarouselRenderInput['styleProfile'] | undefined,
   referenceCount: number,
+  targetCount: number,
 ): { cover: number[]; content: number[]; closing: number[] } | null {
-  if (profile?.referenceKind !== 'reference_set' || referenceCount === 0) return null
+  if (referenceCount === 0) return null
+  // ENG-1081 — a complete deck STRETCHED past its own length is routed by role too: positional
+  // sampling would paint the deck's closer onto a middle slide (7 slides from 4: slides 6 and 7
+  // both drew the closer). Equal or shorter decks keep their exact positions.
+  const stretched = profile?.referenceKind === 'complete_carousel' && targetCount > referenceCount
+  if (profile?.referenceKind !== 'reference_set' && !stretched) return null
   const byRole = { cover: [] as number[], content: [] as number[], closing: [] as number[] }
   for (let index = 0; index < referenceCount; index += 1) {
     const slideClass = profile.referenceSequence.find((entry) => entry.position === index + 1)?.slideClass ?? 'content'
@@ -149,7 +155,7 @@ export function buildRawCarouselReferenceManifests(params: {
   contentReferenceUrls?: Array<string | undefined>
 }): CarouselReferenceManifest[] {
   const targetCount = params.input.slides.length
-  const byRole = referenceSetRoleIndexes(params.input.styleProfile, params.styleReferences.length)
+  const byRole = referenceSetRoleIndexes(params.input.styleProfile, params.styleReferences.length, targetCount)
   return params.input.slides.map((slide, index) => {
     const entries: CarouselReferenceManifestEntry[] = []
     if (params.styleReferences.length > 0) {

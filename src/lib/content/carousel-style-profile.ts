@@ -632,7 +632,26 @@ export function resolveCarouselReferenceEntry(
       const last = profile.referenceSequence[profile.referenceSequence.length - 1]
       if (last) return last
     }
-    return profile.referenceSequence.find((entry) => entry.position === slide.position)
+    // ENG-1081 — a deck stretched past its style's length. The deck's LAST slide takes the style's
+    // closer; a middle slide never does (position matching put a 4-slide style's call-to-action on
+    // slide 4 of 7), and a middle slide past the style's length reuses its content slides in order
+    // instead of falling back to a generic layout. Decks as long as the style, or shorter, keep
+    // exact position matching.
+    const isCloser = (entry: (typeof profile.referenceSequence)[number]) =>
+      entry.slideClass === 'closing'
+      || profile.slideArchetypes.find((candidate) => candidate.id === entry.archetypeId)?.role === 'close_cta'
+    const positional = profile.referenceSequence.find((entry) => entry.position === slide.position)
+    const lastReference = profile.referenceSequence.reduce((max, entry) => Math.max(max, entry.position), 0)
+    if (profile.referenceKind === 'complete_carousel' && slide.position > 1) {
+      if (slide.kind === 'close' && slide.position > lastReference) {
+        return profile.referenceSequence.find(isCloser) ?? positional
+      }
+      if (slide.kind !== 'close' && (!positional || isCloser(positional))) {
+        const content = profile.referenceSequence.filter((entry) => entry.position > 1 && !isCloser(entry))
+        if (content.length > 0) return content[referenceSetContentOrdinal(slide.position, content.length)]
+      }
+    }
+    return positional
   }
 
   const reference = profile.referenceSequence[0]

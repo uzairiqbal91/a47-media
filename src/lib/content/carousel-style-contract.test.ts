@@ -247,18 +247,34 @@ describe('resolveCarouselStyleContract', () => {
     })
   })
 
-  it('uses the selected style as the baseline when the count came from an internal preset', () => {
+  it('ENG-1081 — a SHORTER style no longer cuts a preset-sized carousel: the style stretches', () => {
     expect(resolveCarouselStyleContract({
-      selectedReferenceAssetIds: ['cover', 'second'],
-      selectedReferenceSlideCount: 2,
+      selectedReferenceAssetIds: ['cover', 'second', 'third', 'end'],
+      selectedReferenceSlideCount: 4,
       selectedReferenceComplete: true,
       requestedSlideCount: 7,
       requestedSlideCountSource: 'format_preset',
     })).toMatchObject({
-      slideCount: 2,
+      slideCount: 7,
       requestedSlideCount: 7,
       requestedSlideCountSource: 'format_preset',
-      countMismatch: false,
+      fidelityMode: 'brand_adapted',
+      exactPositionMapping: false,
+      countMismatch: true,
+      reasonCode: 'selected_style_stretched_to_story',
+    })
+  })
+
+  it('a LONGER style still sets the count when the count came from an internal preset', () => {
+    expect(resolveCarouselStyleContract({
+      selectedReferenceAssetIds: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'],
+      selectedReferenceSlideCount: 9,
+      selectedReferenceComplete: true,
+      requestedSlideCount: 7,
+      requestedSlideCountSource: 'format_preset',
+    })).toMatchObject({
+      slideCount: 9,
+      fidelityMode: 'exact_reference',
       reasonCode: 'selected_style_count_defaulted',
       warning: null,
     })
