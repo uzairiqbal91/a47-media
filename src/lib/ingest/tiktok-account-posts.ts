@@ -171,6 +171,14 @@ export function parseTikTokAccountPost(
 }
 
 /** The window edge, as the actor's day-granular filter wants it: `YYYY-MM-DD`. */
+/**
+ * ENG-1082 — the actor's marker for a date filter that matched no video. Measured 6 Oct 2026 on
+ * @lovindubai and @dubai: both quiet in the 24 h window, both returned only this row.
+ */
+export function isEmptyWindowMarker(detail: string): boolean {
+  return /no videos found to match the filter/i.test(detail)
+}
+
 export function oldestPostDateFor(since: Date): string {
   return since.toISOString().slice(0, 10)
 }
@@ -282,9 +290,11 @@ export async function readRecentTikTokPostsForAccount(
       .slice(0, limit)
 
     if (posts.length === 0 && markers.length > 0) {
-      const marker = markers[0]
-      const detail = String(marker.errorDescription ?? marker.error ?? marker.note)
-      return { status: 'unavailable', posts: [], detail }
+      const details = markers.map((marker) => String(marker.errorDescription ?? marker.error ?? marker.note))
+      // ENG-1082 — "No videos found to match the filter" is the actor saying the account posted
+      // nothing in the window, not that it could not read it. A quiet account is not a broken one.
+      if (details.every(isEmptyWindowMarker)) return { status: 'nothing_in_window', posts: [] }
+      return { status: 'unavailable', posts: [], detail: details[0] }
     }
     return posts.length === 0
       ? { status: 'nothing_in_window', posts: [] }
