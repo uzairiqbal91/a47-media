@@ -290,6 +290,11 @@ export interface StatusLineInput {
   confirmedByName: string | null
   /** True when this is a past card being read rather than today's live one. */
   historical: boolean
+  /**
+   * ENG-1075 — stories a refresh brought in that wait for a person's Approve. Silence never sends
+   * them, so the deadline preview does not count them, and "0 pieces go out" read as an empty card.
+   */
+  awaitingRefreshApproval?: number
 }
 
 /**
@@ -369,13 +374,23 @@ export function statusLine(input: StatusLineInput): string {
       if (resolveDeadlineSilenceAction(routine.deadline_silence_action) === 'hold') {
         return `Approve ${when} — nothing posts without your approval.`
       }
+      const waiting = input.awaitingRefreshApproval ?? 0
+      const fresh = waiting > 0
+        ? `${waiting} new ${waiting === 1 ? 'story' : 'stories'} from your refresh ${waiting === 1 ? 'waits' : 'wait'} for you to approve ${waiting === 1 ? 'it' : 'them'}`
+        : ''
+      // Nothing would go out on silence and the only stories left are the refresh's: say what is
+      // actually waiting, not "0 pieces go out".
+      if (waiting > 0 && preview.willPublish === 0 && preview.willHold === 0) {
+        return `${fresh.charAt(0).toUpperCase()}${fresh.slice(1)} — nothing goes out on its own.`
+      }
       const going = `${preview.willPublish} ${preview.willPublish === 1 ? 'piece goes' : 'pieces go'} out`
+      const also = waiting > 0 ? ` ${fresh.charAt(0).toUpperCase()}${fresh.slice(1)}.` : ''
       if (preview.willHold > 0) {
         return `Do nothing ${when} and ${going}; ${preview.willHold} ${
           preview.willHold === 1 ? 'is' : 'are'
-        } held for you.`
+        } held for you.${also}`
       }
-      return `Do nothing ${when} and ${going} as proposed.`
+      return `Do nothing ${when} and ${going} as proposed.${also}`
     }
     case 'confirmed':
     case 'executing':

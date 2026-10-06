@@ -434,6 +434,7 @@ export function TodayCard({
     confirmedByName: view.confirmedByName,
     historical: view.historical,
     heldForNoApproval: countHeldForNoApproval(items),
+    awaitingRefreshApproval: items.filter(awaitsRefreshApproval).length,
   })
 
   // ─── State 2 of 3: the feeds could not be read. NOT "nothing worth posting". ───

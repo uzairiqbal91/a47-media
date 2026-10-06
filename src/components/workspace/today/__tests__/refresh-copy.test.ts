@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from 'vitest'
 
-import { pickApprovalLine, refreshButtonState, refreshNote } from '../today-copy'
+import { pickApprovalLine, refreshButtonState, refreshNote, statusLine } from '../today-copy'
 import { item, plan } from './today-fixtures'
 
 const NOW = new Date('2026-09-07T12:00:00.000Z')
@@ -64,5 +64,28 @@ describe('pickApprovalLine — a refreshed story', () => {
   it('is not called approved while it waits', () => {
     const waiting = item({ id: 'a', execution_status: 'held', held_reason: 'refresh_awaiting_approval' })
     expect(pickApprovalLine(waiting, silence, null)).toBeNull()
+  })
+})
+
+describe('ENG-1075 — the status line after a refresh', () => {
+  const routine = { status: 'active' as const, deadline_time: '11:00:00', timezone: 'Asia/Dubai', pause_reason: null, deadline_silence_action: 'publish' }
+  const proposed = plan({ status: 'proposed' })
+  const base = { plan: proposed, routine, confirmedByName: null, historical: false, heldForNoApproval: 0 }
+
+  it('says what is waiting instead of "0 pieces go out"', () => {
+    expect(statusLine({ ...base, preview: { willPublish: 0, willHold: 0 }, awaitingRefreshApproval: 2 }))
+      .toBe('2 new stories from your refresh wait for you to approve them — nothing goes out on its own.')
+    expect(statusLine({ ...base, preview: { willPublish: 0, willHold: 0 }, awaitingRefreshApproval: 1 }))
+      .toBe('1 new story from your refresh waits for you to approve it — nothing goes out on its own.')
+  })
+
+  it('adds the waiting stories beside what the deadline would send', () => {
+    expect(statusLine({ ...base, preview: { willPublish: 2, willHold: 0 }, awaitingRefreshApproval: 1 }))
+      .toBe('Do nothing by 11:00 and 2 pieces go out as proposed. 1 new story from your refresh waits for you to approve it.')
+  })
+
+  it('a card with no refresh reads exactly as before', () => {
+    expect(statusLine({ ...base, preview: { willPublish: 3, willHold: 0 } })).toBe('Do nothing by 11:00 and 3 pieces go out as proposed.')
+    expect(statusLine({ ...base, preview: { willPublish: 0, willHold: 0 } })).toBe('Do nothing by 11:00 and 0 pieces go out as proposed.')
   })
 })

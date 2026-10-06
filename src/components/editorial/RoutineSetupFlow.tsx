@@ -394,7 +394,7 @@ export function RoutineSetupFlow({
         <p className="mt-1 text-sm text-muted-foreground">
           {context.routine
             ? 'Change any of it. Saving updates the routine you already have.'
-            : 'Six short questions. Everything is already answered — change what is wrong.'}
+            : 'Five short questions. Everything is already answered — change what is wrong.'}
         </p>
       </header>
 
