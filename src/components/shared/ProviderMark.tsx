@@ -26,6 +26,7 @@ const PROVIDER_ALIASES: Record<string, ProviderMarkId> = {
   kling: 'kling',
   ilmu: 'ilmu',
   higgsfield: 'higgsfield',
+  genjutsu: 'higgsfield',
 }
 
 interface ProviderMarkProps {

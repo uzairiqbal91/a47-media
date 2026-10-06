@@ -507,6 +507,9 @@ describe('Power Studio canvas', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Video' }))
     const seedance = [...catalog.querySelectorAll('button')].find(btn => btn.textContent?.includes('Seedance 2.5'))
     expect(seedance?.querySelector('img')).toHaveAttribute('src', '/provider-marks/byteplus.svg')
+
+    const objectSwap = [...catalog.querySelectorAll('button')].find(btn => btn.textContent?.includes('Object swap'))
+    expect(objectSwap?.querySelector('img')).toHaveAttribute('src', '/provider-marks/higgsfield.svg')
   })
 
   it('shows a provider logo on the GPT Image 2 canvas node', () => {
