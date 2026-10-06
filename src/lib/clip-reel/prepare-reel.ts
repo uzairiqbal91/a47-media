@@ -44,6 +44,8 @@ import { overVideoBudget, videoSpendForDay, VIDEO_DAILY_CAP_USD } from './video-
 /** Vercel Fluid compute at 3009 MB, GB-seconds — the same rate the 70/30 compositor records. */
 const COMPOSE_USD_PER_SECOND = 0.0000185 * 3
 const GUIDELINES_MAX_CHARS = 3_000
+/** Where `uploadVideoToStorage` keeps videos on the Supabase provider. */
+const KEPT_SOURCE_BUCKET = 'ai_videos'
 
 /**
  * The slot is 300 s; this leaves room to record the outcome. A retry is only started while enough of
@@ -158,7 +160,7 @@ export async function prepareReel(
     if (edit && edit.kind !== 'swap') {
       // A new headline or a new trim: the kept source, re-rendered. No download, no model.
       if (!reel.source_video_url) return finish('failed', 'The original clip was not kept, so this change cannot be made. Swap in the clip again instead.')
-      const kept = await fetchKeptSource(reel.source_video_url, join(workDir, 'source.mp4'))
+      const kept = await fetchKeptSource(service, reel, join(workDir, 'source.mp4'))
       if (!kept) return finish('failed', 'The original clip could not be read back. Try again, or swap in the clip again.')
       source = { path: kept.path, bytes: kept.bytes, caption: reel.source_caption, seedTranscript: null, account: reel.account, platform: reel.platform, postUrl: reel.source_post_url }
       analysis = reel.analysis as ReelWatchResult['analysis']
@@ -447,12 +449,30 @@ async function keepSource(
   }
 }
 
-/** Read the kept source back to disk, bounded. Null when it cannot be read. */
-async function fetchKeptSource(url: string, dest: string): Promise<{ path: string; bytes: number } | null> {
+/**
+ * Read the kept source back to disk, bounded. Null when it cannot be read.
+ *
+ * Through the storage API with the service client, not the public link: a bucket's public setting is
+ * not this code's to assume (staging's video bucket was found private on 6 Oct, and every edit there
+ * failed reading its own clip back). The public link is only the fallback for other providers.
+ */
+async function fetchKeptSource(
+  service: SupabaseClient,
+  reel: Pick<EditorialReelRow, 'source_storage_path' | 'source_storage_provider' | 'source_video_url'>,
+  dest: string,
+): Promise<{ path: string; bytes: number } | null> {
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(60_000) })
-    if (!res.ok) return null
-    const buffer = Buffer.from(await res.arrayBuffer())
+    let buffer: Buffer
+    if (reel.source_storage_provider === 'supabase' && reel.source_storage_path) {
+      const { data, error } = await service.storage.from(KEPT_SOURCE_BUCKET).download(reel.source_storage_path)
+      if (error || !data) return null
+      buffer = Buffer.from(await data.arrayBuffer())
+    } else {
+      if (!reel.source_video_url) return null
+      const res = await fetch(reel.source_video_url, { signal: AbortSignal.timeout(60_000) })
+      if (!res.ok) return null
+      buffer = Buffer.from(await res.arrayBuffer())
+    }
     if (buffer.length === 0 || buffer.length > MAX_SOURCE_VIDEO_BYTES) return null
     await writeFile(dest, buffer)
     return { path: dest, bytes: buffer.length }

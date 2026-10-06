@@ -98,7 +98,11 @@ function service() {
       return chain
     },
   }
-  return { svc: svc as never, itemUpdates, ledgerInserts }
+  const downloads: string[] = []
+  ;(svc as Record<string, unknown>).storage = {
+    from: (bucket: string) => ({ download: async (path: string) => { downloads.push(`${bucket}/${path}`); return { data: new Blob([new Uint8Array(10)]), error: null } } }),
+  }
+  return { svc: svc as never, itemUpdates, ledgerInserts, downloads }
 }
 
 const okAcquire = { ok: true, platform: 'instagram', path: '/tmp/x.mp4', bytes: 1000, sourceUrl: 'u', caption: 'c', runId: 'run-a', costUsd: 0.001 }
@@ -294,6 +298,15 @@ describe('prepareReel — a reviewer\'s change to a finished video', () => {
     expect(ready).toMatchObject({ status: 'ready', edit: null, version: 2, headline: 'A rider stops to help.' })
     // The earlier costs stay on the row; the edit adds the compose.
     expect((ready.cost_refs as Array<{ provider: string }>).map((r) => r.provider)).toEqual(['apify', 'ffmpeg'])
+  })
+
+  it('reads the kept clip through the storage API, never its public link (a private bucket must not break edits)', async () => {
+    mocks.claim.mockResolvedValue({ ...FINISHED, source_storage_provider: 'supabase', source_storage_path: 'owner/src.mp4', edit: { kind: 'trim', start: 5, end: 25, requested_by: 'u', requested_at: 't' } })
+    const { svc, downloads } = service()
+    const out = await prepareReel(svc, 'reel-1')
+    expect(out.status).toBe('ready')
+    expect(downloads).toEqual(['ai_videos/owner/src.mp4'])
+    expect(fetch).not.toHaveBeenCalled()
   })
 
   it('a new trim re-renders the window the reviewer chose', async () => {

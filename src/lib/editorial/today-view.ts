@@ -70,6 +70,8 @@ export interface TodayReel {
   headline: string | null
   caption: string | null
   headlineNote: string | null
+  /** True when the headline is burned into the video; false when it was left off (the note says why). */
+  headlineOnVideo: boolean
   account: string
   platform: 'instagram' | 'tiktok'
   sourcePostUrl: string
@@ -105,6 +107,8 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
       headline: (row.headline as string | null) ?? null,
       caption: (row.caption as string | null) ?? null,
       headlineNote: (row.headline_note as string | null) ?? null,
+      // `prepareReel` writes a note exactly when the headline did not go on the video.
+      headlineOnVideo: Boolean(row.headline) && !row.headline_note,
       account: row.account as string,
       platform: row.platform as TodayReel['platform'],
       sourcePostUrl: row.source_post_url as string,

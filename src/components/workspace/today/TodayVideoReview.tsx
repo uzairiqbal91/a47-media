@@ -135,7 +135,7 @@ export function TodayVideoReview({
         )}
         <div className="min-w-0 flex-1 space-y-1.5 text-[12px] leading-relaxed">
           <p className="text-foreground">
-            <span className="font-semibold">Headline on the video:</span>{' '}
+            <span className="font-semibold">{reel.headlineOnVideo ? 'Headline on the video:' : 'Headline (not on the video):'}</span>{' '}
             {reel.headline ?? <span className="text-muted-foreground">none</span>}
           </p>
           {reel.headlineNote && <p className="text-muted-foreground">{reel.headlineNote}</p>}

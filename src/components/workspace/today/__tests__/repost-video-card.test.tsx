@@ -52,7 +52,7 @@ describe('a reposted video on the card', () => {
 
 const READY_REEL = {
   id: 'reel-1', status: 'ready' as const, error: null, videoUrl: 'https://cdn/v1.mp4', coverUrl: 'https://cdn/c1.png',
-  headline: 'A rider stops to help a stranded driver.', caption: 'c', headlineNote: null, account: '@lovindubai', platform: 'instagram' as const,
+  headline: 'A rider stops to help a stranded driver.', caption: 'c', headlineNote: null, headlineOnVideo: true, account: '@lovindubai', platform: 'instagram' as const,
   sourcePostUrl: 'https://www.instagram.com/reel/aaa/', sourceSeconds: 62, windowStart: 10, windowEnd: 34, changing: null, changeError: null, version: 1,
 }
 
@@ -68,6 +68,13 @@ function serveWith(reel: Record<string, unknown> | null, itemOver: Record<string
 }
 
 describe('the finished video on the card (ENG-1039)', () => {
+  it('a headline that was left off the video is never called the headline on the video', async () => {
+    serveWith({ ...READY_REEL, headlineOnVideo: false, headlineNote: 'No headline: faces or the video\'s own text fill every spot it could go.' })
+    render(<TodayCard workspaceId={WORKSPACE_ID} date={null} />)
+    expect(await screen.findByText('Headline (not on the video):')).toBeTruthy()
+    expect(screen.queryByText('Headline on the video:')).toBeNull()
+  })
+
   it('a story whose video never started says so, instead of "making" forever', async () => {
     serveWith(null, { created_at: '2026-10-06T06:00:00.000Z' })
     render(<TodayCard workspaceId={WORKSPACE_ID} date={null} />)
