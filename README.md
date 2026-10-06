@@ -19,7 +19,7 @@ npm install
 
 # Set up .env.local (see Environment Variables below)
 
-npm run dev      # Dev server on :3000 — uses --webpack + 8GB heap (Turbopack OOMs on Konva deps)
+npm run dev      # Dev server on :3000 — uses --webpack + 8GB heap
 npm run build    # next build
 ```
 
