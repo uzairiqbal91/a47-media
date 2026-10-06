@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from 'vitest'
 import { createDataFromCatalogEntry, findCatalogEntry } from './power-studio-catalog'
 import {
   bridgeSeedanceImageReferences,
+  canvasRatioLockedAdaptive,
   ensureAiVideoReferenceImageUrl,
+  hideCanvasVideoSetting,
   looksLikeAiVideoUploadUrl,
   resolveVideoRunRequest,
   runVideoGeneration,
@@ -319,6 +321,132 @@ describe('resolveVideoRunRequest', () => {
     if (resolved.ok) return
     expect(resolved.error.code).toBe('missing_first_frame')
     expect(videoRunErrorMessage(resolved.error)).toMatch(/first frame/i)
+  })
+
+  it('runs Kling 3.0 from a prompt and sends a first frame when one is wired', () => {
+    const entry = findCatalogEntry('video-kling-3-0')!
+    const data = createDataFromCatalogEntry(entry)
+    data.text = 'a street'
+    const plain = resolveVideoRunRequest('v', [node('v', data)], [])
+    expect(plain.ok).toBe(true)
+    if (!plain.ok) return
+    expect(plain.request.model).toBe('kling-3-0')
+    expect(plain.request.options.firstFrameUrl).toBeUndefined()
+    expect(plain.request.options.ratio).toBe('16:9')
+
+    const framed = resolveVideoRunRequest(
+      'v',
+      [
+        node('v', data),
+        node('img', { kind: 'uploadImage', previewUrl: 'https://cdn/start.png', status: 'done' }),
+      ],
+      [{ id: 'e1', source: 'img', target: 'v', targetHandle: 'first-frame' }],
+    )
+    expect(framed.ok).toBe(true)
+    if (!framed.ok) return
+    expect(framed.request.options.firstFrameUrl).toBe('https://cdn/start.png')
+    expect(hideCanvasVideoSetting('kling-3-0', 'ratio', {}, true)).toBe(true)
+    expect(hideCanvasVideoSetting('kling-3-0', 'quantity', { min: 1, max: 1 }, false)).toBe(true)
+  })
+
+  it('refuses Kling 3.0 when only a last frame is wired', () => {
+    const entry = findCatalogEntry('video-kling-3-0')!
+    const data = createDataFromCatalogEntry(entry)
+    data.text = 'ending'
+    const resolved = resolveVideoRunRequest(
+      'v',
+      [
+        node('v', data),
+        node('end', { kind: 'uploadImage', previewUrl: 'https://cdn/end.png', status: 'done' }),
+      ],
+      [{ id: 'e1', source: 'end', target: 'v', targetHandle: 'last-frame' }],
+    )
+    expect(resolved.ok).toBe(false)
+    if (resolved.ok) return
+    expect(resolved.error.code).toBe('missing_first_frame')
+  })
+
+  it('sends Kling Motion Control the appearance picture and the motion clip', () => {
+    const entry = findCatalogEntry('video-kling-3-0-motion')!
+    const data = createDataFromCatalogEntry(entry)
+    const resolved = resolveVideoRunRequest(
+      'v',
+      [
+        node('v', data),
+        node('img', { kind: 'uploadImage', previewUrl: 'https://cdn/person.png', status: 'done' }),
+        node('vid', {
+          kind: 'uploadVideo',
+          previewUrl: 'https://cdn/move.mp4',
+          status: 'done',
+          durationSec: 8,
+        }),
+      ],
+      [
+        { id: 'e1', source: 'img', target: 'v', targetHandle: 'image' },
+        { id: 'e2', source: 'vid', target: 'v', targetHandle: 'video' },
+      ],
+    )
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.request.options.motionImageUrl).toBe('https://cdn/person.png')
+    expect(resolved.request.options.motionVideoUrl).toBe('https://cdn/move.mp4')
+    expect(resolved.request.options.motionVideoDurationSec).toBe(8)
+    expect(hideCanvasVideoSetting('kling-3-0-motion', 'duration', { min: 3, max: 30 }, false)).toBe(true)
+  })
+
+  it('sends Gemini Omni reference pictures and hides the locked settings', () => {
+    const entry = findCatalogEntry('video-gemini-omni-flash')!
+    const data = createDataFromCatalogEntry(entry)
+    data.text = 'a wave'
+    const resolved = resolveVideoRunRequest(
+      'v',
+      [
+        node('v', data),
+        node('img', { kind: 'uploadImage', previewUrl: 'https://cdn/ref.png', status: 'done' }),
+      ],
+      [{ id: 'e1', source: 'img', target: 'v', targetHandle: 'ref-1' }],
+    )
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.request.options.referenceUrls).toEqual(['https://cdn/ref.png'])
+    expect(resolved.request.options.imgUrl).toBeUndefined()
+    expect(hideCanvasVideoSetting('gemini-omni-flash', 'duration', { min: 10, max: 10 }, false)).toBe(true)
+    expect(hideCanvasVideoSetting('gemini-omni-flash', 'resolution', { choices: ['720p'] }, false)).toBe(true)
+    expect(hideCanvasVideoSetting('gemini-omni-flash', 'ratio', { choices: ['16:9', '9:16'] }, false)).toBe(false)
+  })
+
+  it('turns a HappyHorse text cube with a picture into image-to-video', () => {
+    const entry = findCatalogEntry('video-happyhorse-1.1-t2v')!
+    const data = createDataFromCatalogEntry(entry)
+    data.text = 'walk'
+    const plain = resolveVideoRunRequest('v', [node('v', data)], [])
+    expect(plain.ok).toBe(true)
+    if (!plain.ok) return
+    expect(plain.request.model).toBe('happyhorse-1.1-t2v')
+    expect(plain.request.options.ratio).toBe('16:9')
+
+    const pictured = resolveVideoRunRequest(
+      'v',
+      [
+        node('v', data),
+        node('img', { kind: 'uploadImage', previewUrl: 'https://cdn/start.png', status: 'done' }),
+      ],
+      [{ id: 'e1', source: 'img', target: 'v', targetHandle: 'first-frame' }],
+    )
+    expect(pictured.ok).toBe(true)
+    if (!pictured.ok) return
+    expect(pictured.request.model).toBe('happyhorse-1.1-i2v')
+    expect(pictured.request.options.imgUrl).toBe('https://cdn/start.png')
+    expect(pictured.request.options.ratio).toBeUndefined()
+    expect(pictured.request.options.quantity).toBeUndefined()
+    expect(hideCanvasVideoSetting('happyhorse-1.1-t2v', 'ratio', {}, true)).toBe(true)
+    expect(hideCanvasVideoSetting('happyhorse-1.1-t2v', 'quantity', { min: 1, max: 2 }, true)).toBe(true)
+  })
+
+  it('locks Seedance 2.5 shape once a first frame is wired', () => {
+    expect(canvasRatioLockedAdaptive('seedance-2-5', 'video-seedance-2-5-frames', true)).toBe(true)
+    expect(canvasRatioLockedAdaptive('seedance-2-5', 'video-seedance-2-5-frames', false)).toBe(false)
+    expect(canvasRatioLockedAdaptive('seedance-2-5', 'video-seedance-2-5', true)).toBe(false)
   })
 
   it('still runs a saved Seedance 2.0 board from a prompt', () => {

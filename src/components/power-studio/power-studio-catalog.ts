@@ -60,6 +60,26 @@ export function seedanceCanvasPorts(
   return null
 }
 
+/**
+ * HappyHorse and Wan keep Reference as its own mode. Text and Image are one choice:
+ * an empty picture port runs from the prompt, and a wired picture becomes the start frame.
+ */
+export function canvasVideoModeChoices(
+  modes: { mode: VideoGenerationMode; modelId: string; label: string }[] | undefined,
+  currentModelId: string | null | undefined,
+): { mode: VideoGenerationMode; modelId: string; label: string }[] {
+  if (!modes || modes.length === 0) return []
+  const text = modes.find(mode => mode.mode === 't2v')
+  const image = modes.find(mode => mode.mode === 'i2v')
+  const reference = modes.find(mode => mode.mode === 'r2v')
+  if (!text || !image) return modes
+  const textChoice = currentModelId === image.modelId ? image : text
+  return [
+    { ...textChoice, label: 'Text / Image' },
+    ...(reference ? [{ ...reference, label: 'Reference' }] : []),
+  ]
+}
+
 const TOOL_ENTRIES: CatalogEntry[] = [
   {
     id: 'tool-prompt',

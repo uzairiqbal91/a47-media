@@ -105,6 +105,20 @@ describe('resolveImageRunRequest', () => {
     ])
   })
 
+  it('passes Nano Banana the chosen aspect ratio', () => {
+    const nodes = [
+      node('img', {
+        kind: 'imageGen',
+        text: 'a poster',
+        modelId: 'nano-banana-pro',
+        options: { size: '9:16' },
+      }),
+    ]
+    const resolved = resolveImageRunRequest('img', nodes, [])
+    expect(resolved.ok && resolved.request.size).toBe('9:16')
+    expect(resolved.ok && resolved.request.gpt_size).toBe('9:16')
+  })
+
   it('uses 2K size for Seedream', () => {
     const nodes = [node('img', { kind: 'imageGen', text: 'city', modelId: 'seedream' })]
     const resolved = resolveImageRunRequest('img', nodes, [])
