@@ -39,6 +39,9 @@ import { renderBrandReel } from './render-brand-reel'
 import { deleteStoredReel, storeClipReel, type StoredReel } from './store-reel'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { uploadVideoToStorage } from '@/lib/storage/upload-video'
+import { TRANSIENT_VIDEO_BUCKET } from '@/lib/workspace/workspace-references'
+import { parseUploadObjectPath } from '@/lib/agent/chat-video-upload'
+import { handleFromPostUrl } from './reel-limits'
 import { overVideoBudget, videoSpendForDay, VIDEO_DAILY_CAP_USD } from './video-budget'
 
 /** Vercel Fluid compute at 3009 MB, GB-seconds — the same rate the 70/30 compositor records. */
@@ -169,6 +172,24 @@ export async function prepareReel(
       window = { startSeconds: start, endSeconds: end, reason: edit.kind === 'trim' ? 'Set by the reviewer.' : reel.window_reason ?? '', trimChecked: true, adjustments: edit.kind === 'trim' ? ['set by the reviewer'] : reel.trim_adjustments ?? [] }
       headline = edit.kind === 'headline' ? edit.headline : reel.headline
       caption = reel.caption ?? ''
+    } else if (edit?.kind === 'swap' && edit.storage_path) {
+      // ENG-569 — a file the reviewer uploaded (a post Instagram would not let us download). No paid
+      // download; read from the video bucket with the service client. The link is still the
+      // provenance, and the credit is the handle they named or the one the link carries.
+      const target = classifyWatchUrl(edit.url)
+      if (!target.ok || (target.platform !== 'instagram' && target.platform !== 'tiktok')) {
+        return finish('failed', 'That post link could not be read as an Instagram or TikTok video.')
+      }
+      // The link's own handle wins; a typed one only fills in for a link that names nobody.
+      const account = handleFromUrl(edit.url) ?? edit.account
+      if (!account) return finish('failed', 'Say whose video it is (their @handle), so it can be credited.')
+      const uploaded = await readUploadedSource(service, edit.storage_path, reel.client_workspace_id, join(workDir, 'source.mp4'))
+      if (!uploaded) return finish('failed', 'The uploaded video could not be read. Try uploading it again.')
+      source = { path: uploaded.path, bytes: uploaded.bytes, caption: null, seedTranscript: null, account, platform: target.platform as 'instagram' | 'tiktok', postUrl: edit.url }
+      window = { startSeconds: 0, endSeconds: 0, reason: '', trimChecked: false, adjustments: [] }
+      analysis = null
+      headline = null
+      caption = ''
     } else {
       // 1 — the clip (a swap reads the reviewer's link). A plain vendor failure is retried once
       //     (Phase 0: an Instagram read that failed and then worked). An `indeterminate` run may
@@ -190,12 +211,13 @@ export async function prepareReel(
       let acquired = await download()
       if (!acquired.ok && acquired.code === 'vendor_error' && timeLeft() > DOWNLOAD_RETRY_NEEDS_MS) acquired = await download()
       if (!acquired.ok) {
-      console.warn('[prepare-reel] download failed', { reelId: reel.id, code: acquired.code, reason: acquired.reason })
-      return finish('failed', downloadFailureSentence(acquired.code, acquired.reason))
-    }
+        console.warn('[prepare-reel] download failed', { reelId: reel.id, code: acquired.code, reason: acquired.reason })
+        return finish('failed', downloadFailureSentence(acquired.code, acquired.reason))
+      }
       const platform = target.platform as 'instagram' | 'tiktok'
       // A swapped clip is credited to ITS creator, not the first one's.
-      const swapAccount = edit?.kind === 'swap' ? (acquired.authorHandle ?? handleFromUrl(postUrl)) : null
+      // The creator the platform reports wins; a typed handle only fills in when nothing else names them.
+      const swapAccount = edit?.kind === 'swap' ? (acquired.authorHandle ?? handleFromUrl(postUrl) ?? edit.account ?? null) : null
       // A swapped clip whose creator cannot be named is not used: crediting the previous one would be false.
       if (edit?.kind === 'swap' && !swapAccount) return finish('failed', 'We could not tell who posted that video, so it cannot be credited. Try another link.')
       const account = swapAccount ?? reel.account
@@ -428,10 +450,7 @@ function readCostRefs(rows: EditorialReelRow['cost_refs']): ReelCostRef[] {
 }
 
 /** `@handle` from an Instagram or TikTok post link, when the link names one. */
-function handleFromUrl(url: string): string | null {
-  const match = /(?:instagram\.com|tiktok\.com)\/@?([A-Za-z0-9._]+)\/(?:reel|p|video)\//.exec(url)
-  return match ? `@${match[1]}` : null
-}
+const handleFromUrl = handleFromPostUrl
 
 /** ENG-1039 — keep the downloaded source in storage; a failure only means a later edit re-downloads. */
 async function keepSource(
@@ -473,6 +492,24 @@ async function fetchKeptSource(
       if (!res.ok) return null
       buffer = Buffer.from(await res.arrayBuffer())
     }
+    if (buffer.length === 0 || buffer.length > MAX_SOURCE_VIDEO_BYTES) return null
+    await writeFile(dest, buffer)
+    return { path: dest, bytes: buffer.length }
+  } catch {
+    return null
+  }
+}
+
+/** ENG-569 — a reviewer's uploaded clip (`agent-chat-video/<workspace>/<file>`), read to disk, bounded. */
+async function readUploadedSource(service: SupabaseClient, storagePath: string, workspaceId: string, dest: string): Promise<{ path: string; bytes: number } | null> {
+  const prefix = `${TRANSIENT_VIDEO_BUCKET}/`
+  // The same check the route made: only this workspace's own upload, in the exact minted shape.
+  const objectPath = storagePath.startsWith(prefix) ? parseUploadObjectPath(storagePath.slice(prefix.length), workspaceId) : null
+  if (!objectPath) return null
+  try {
+    const { data, error } = await service.storage.from(TRANSIENT_VIDEO_BUCKET).download(objectPath)
+    if (error || !data) return null
+    const buffer = Buffer.from(await data.arrayBuffer())
     if (buffer.length === 0 || buffer.length > MAX_SOURCE_VIDEO_BYTES) return null
     await writeFile(dest, buffer)
     return { path: dest, bytes: buffer.length }

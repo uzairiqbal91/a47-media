@@ -16,7 +16,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { getReelForItem, type EditorialReelRow, type ReelEdit } from '@/lib/clip-reel/reel-store'
-import { REEL_HEADLINE_MAX_CHARS, REVIEW_TRIM_MAX_SECONDS, REVIEW_TRIM_MIN_SECONDS } from '@/lib/clip-reel/reel-limits'
+import { REEL_HEADLINE_MAX_CHARS, REVIEW_TRIM_MAX_SECONDS, REVIEW_TRIM_MIN_SECONDS, handleFromPostUrl, isInstagramOrTikTokUrl } from '@/lib/clip-reel/reel-limits'
 import type { DailyPlanItemRow } from '@/types/database'
 
 import { REOPENABLE_TODAY, isAnswerable } from './outlet-trust'
@@ -203,7 +203,7 @@ export async function withdrawVideoApproval(
 export type VideoChange =
   | { kind: 'headline'; headline: string }
   | { kind: 'trim'; start: number; end: number }
-  | { kind: 'swap'; url: string }
+  | { kind: 'swap'; url: string; storagePath?: string; account?: string }
 
 /** The change, checked against the kept facts of the reel. Null when it is fine. */
 export function videoChangeProblem(change: VideoChange, reel: Pick<EditorialReelRow, 'source_seconds' | 'headline' | 'window_start' | 'window_end'>): string | null {
@@ -228,13 +228,19 @@ export function videoChangeProblem(change: VideoChange, reel: Pick<EditorialReel
     }
     return null
   }
-  try {
-    const host = new URL(change.url).hostname.toLowerCase()
-    if (!/(^|\.)instagram\.com$|(^|\.)tiktok\.com$/.test(host)) return 'Paste a link to an Instagram or TikTok video.'
-    return null
-  } catch {
-    return 'Paste a link to an Instagram or TikTok video.'
+  if (!isInstagramOrTikTokUrl(change.url)) return 'Paste a link to an Instagram or TikTok video.'
+  // An uploaded file names nobody: it can only be credited by the link or a typed handle. Refused here,
+  // before the approval is taken back or anything is queued (review of ENG-569).
+  if (change.storagePath && !handleFromPostUrl(change.url) && !change.account?.trim()) {
+    return 'Say whose video it is (their @handle) — this link does not show it.'
   }
+  return null
+}
+
+/** `@handle`, from whatever a person typed (`handle`, `@handle`, a profile link). */
+export function normaliseHandle(raw: string): string {
+  const trimmed = raw.trim().replace(/^https?:\/\/(www\.)?(instagram|tiktok)\.com\//i, '').replace(/[/?#].*$/, '')
+  return `@${trimmed.replace(/^@+/, '')}`
 }
 
 /** Ask for a change. Returns the reel to hand to a making slot. */
@@ -256,7 +262,13 @@ export async function requestVideoChange(
     ? { kind: 'headline', headline: params.change.headline.trim(), ...requested }
     : params.change.kind === 'trim'
       ? { kind: 'trim', start: Math.round(params.change.start * 10) / 10, end: Math.round(params.change.end * 10) / 10, ...requested }
-      : { kind: 'swap', url: params.change.url.trim(), ...requested }
+      : {
+          kind: 'swap',
+          url: params.change.url.trim(),
+          ...(params.change.storagePath ? { storage_path: params.change.storagePath } : {}),
+          ...(params.change.account ? { account: normaliseHandle(params.change.account) } : {}),
+          ...requested,
+        }
 
   // The video they approved is no longer the one that would post.
   const approvalWithdrawn = await clearApproval(service, loaded, params.workspaceId)

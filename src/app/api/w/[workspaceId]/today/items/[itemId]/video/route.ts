@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 
 import { dispatchReelPrep } from '@/lib/clip-reel/reel-dispatch'
+import { verifyUploadedClip } from '@/lib/clip-reel/uploaded-clip'
 import {
   VideoReviewRefusedError,
   approveFinishedVideo,
@@ -31,7 +32,15 @@ const bodySchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('withdraw') }),
   z.object({ action: z.literal('headline'), headline: z.string().max(400) }),
   z.object({ action: z.literal('trim'), start: z.number(), end: z.number() }),
-  z.object({ action: z.literal('swap'), url: z.string().url().max(2000) }),
+  z.object({
+    action: z.literal('swap'),
+    /** The original post — always: it is the provenance and, usually, the credit. */
+    url: z.string().url().max(2000),
+    /** ENG-569 — a file the browser uploaded straight to the video bucket (`chat-video/finalize`). */
+    storagePath: z.string().trim().min(1).max(600).optional(),
+    /** Whose video it is, when the link does not name them (an Instagram /reel/ link does not). */
+    account: z.string().trim().regex(/^@?[A-Za-z0-9._]{1,60}$/, 'Write the handle like @lovindubai.').optional(),
+  }),
 ])
 
 const REFUSAL_STATUS: Record<string, number> = { not_found: 404, bad_change: 422, not_a_video: 422 }
@@ -71,7 +80,13 @@ export async function POST(request: NextRequest, { params }: Params) {
       ? { kind: 'headline' as const, headline: body.headline }
       : body.action === 'trim'
         ? { kind: 'trim' as const, start: body.start, end: body.end }
-        : { kind: 'swap' as const, url: body.url }
+        : { kind: 'swap' as const, url: body.url, storagePath: undefined as string | undefined, account: body.account }
+    if (body.action === 'swap' && body.storagePath) {
+      // The path is caller-supplied: only this workspace's own object, existing, and sniffing as a video.
+      const uploaded = await verifyUploadedClip(actor.client, workspaceId, body.storagePath)
+      if (!uploaded.ok) return NextResponse.json({ error: uploaded.error, code: 'bad_upload' }, { status: 422 })
+      if (change.kind === 'swap') change.storagePath = uploaded.path
+    }
     const result = await requestVideoChange(service, { workspaceId, itemId, actorUserId: user.id, change, now })
     // Its own making slot; the per-minute sweep picks it up if this hand-off is lost.
     await dispatchReelPrep([result.reelId]).catch(() => undefined)

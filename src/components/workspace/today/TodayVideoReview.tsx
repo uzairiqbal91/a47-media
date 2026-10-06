@@ -12,15 +12,22 @@
 import { useState } from 'react'
 import { Loader2 } from 'lucide-react'
 
-import { REEL_HEADLINE_MAX_CHARS, REVIEW_TRIM_MAX_SECONDS, REVIEW_TRIM_MIN_SECONDS } from '@/lib/clip-reel/reel-limits'
+import {
+  REEL_HEADLINE_MAX_CHARS,
+  REVIEW_TRIM_MAX_SECONDS,
+  REVIEW_TRIM_MIN_SECONDS,
+  handleFromPostUrl,
+  isInstagramOrTikTokUrl,
+} from '@/lib/clip-reel/reel-limits'
 import type { TodayReel } from '@/lib/editorial/today-view'
+import { uploadChatVideo } from '@/lib/workspace/upload-chat-video'
 
 export type VideoReviewAction =
   | { action: 'approve' }
   | { action: 'withdraw' }
   | { action: 'headline'; headline: string }
   | { action: 'trim'; start: number; end: number }
-  | { action: 'swap'; url: string }
+  | { action: 'swap'; url: string; storagePath?: string; account?: string }
 
 /** `1:02` from seconds. */
 export function clock(seconds: number | null | undefined): string {
@@ -38,6 +45,7 @@ const CHANGE_LABEL: Record<NonNullable<TodayReel['changing']>, string> = {
 const NEVER_STARTED_AFTER_MS = 5 * 60_000
 
 export function TodayVideoReview({
+  workspaceId,
   reel,
   plannedAt,
   approvedAt,
@@ -45,6 +53,7 @@ export function TodayVideoReview({
   editable,
   onAction,
 }: {
+  workspaceId: string
   reel: TodayReel | null
   /** `daily_plan_items.created_at` — when the story was planned. */
   plannedAt: string
@@ -63,6 +72,57 @@ export function TodayVideoReview({
   const [start, setStart] = useState(reel?.windowStart ?? 0)
   const [end, setEnd] = useState(reel?.windowEnd ?? 0)
   const [swapUrl, setSwapUrl] = useState('')
+  /** ENG-569 — a file to use instead of downloading the post (Instagram refuses some downloads). */
+  const [swapFile, setSwapFile] = useState<File | null>(null)
+  const [swapHandle, setSwapHandle] = useState('')
+  const [uploading, setUploading] = useState(false)
+  /** A finished upload of `swapFile`, reused when a refused Save is tried again (never uploaded twice). */
+  const [uploadedPath, setUploadedPath] = useState<{ file: File; path: string } | null>(null)
+
+  const resetSwap = () => {
+    setSwapUrl('')
+    setSwapFile(null)
+    setSwapHandle('')
+    setUploadedPath(null)
+  }
+
+  const swap = async () => {
+    const url = swapUrl.trim()
+    const account = swapHandle.trim()
+    // Checked BEFORE any upload, so a bad link or a missing credit never costs a 200 MB upload.
+    if (!isInstagramOrTikTokUrl(url)) {
+      setError('Paste a link to an Instagram or TikTok video.')
+      return
+    }
+    if (swapFile && !handleFromPostUrl(url) && !account) {
+      setError('Say whose video it is (their @handle) — this link does not show it.')
+      return
+    }
+    if (!swapFile) {
+      await run({ action: 'swap', url, ...(account ? { account } : {}) })
+      return
+    }
+    let path = uploadedPath?.file === swapFile ? uploadedPath.path : null
+    if (!path) {
+      setUploading(true)
+      setError(null)
+      try {
+        const uploaded = await uploadChatVideo(workspaceId, swapFile)
+        if (!uploaded.ok) {
+          setError(uploaded.error)
+          return
+        }
+        path = uploaded.path
+        setUploadedPath({ file: swapFile, path })
+      } catch {
+        setError('The upload failed. Check your connection and try again.')
+        return
+      } finally {
+        setUploading(false)
+      }
+    }
+    await run({ action: 'swap', url, storagePath: path, ...(account ? { account } : {}) })
+  }
 
   const run = async (body: VideoReviewAction) => {
     setBusy(true)
@@ -74,7 +134,7 @@ export function TodayVideoReview({
       return
     }
     setEditing(null)
-    setSwapUrl('')
+    resetSwap()
   }
 
   // No video row long after the story was planned: it was never started, so it will not post.
@@ -201,8 +261,47 @@ export function TodayVideoReview({
             placeholder="https://www.instagram.com/reel/…"
             className="min-h-[44px] w-full rounded-md border border-black/15 bg-card px-2 text-[13px]"
           />
-          <p className="text-[11px] text-muted-foreground">It is credited to whoever posted it. The new video is made in about a minute.</p>
-          <EditButtons busy={busy} disabled={!swapUrl.trim()} onSave={() => void run({ action: 'swap', url: swapUrl.trim() })} onCancel={() => setEditing(null)} />
+          <label className="block text-[11.5px] font-semibold text-foreground" htmlFor={`swap-file-${reel.id}`}>
+            Instagram won’t let us download it? Upload the video file instead (optional)
+          </label>
+          <input
+            id={`swap-file-${reel.id}`}
+            type="file"
+            accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm"
+            onChange={(event) => setSwapFile(event.target.files?.[0] ?? null)}
+            className="block min-h-[44px] w-full text-[12px] file:mr-2 file:min-h-[44px] file:rounded-md file:border file:border-black/15 file:bg-card file:px-3 file:text-[12px] file:font-semibold"
+          />
+          <label className="block text-[11.5px] font-semibold text-foreground" htmlFor={`swap-handle-${reel.id}`}>
+            Whose video is it?{' '}
+            <span className="font-normal text-muted-foreground">Only needed when the link doesn’t show the @handle.</span>
+          </label>
+          <input
+            id={`swap-handle-${reel.id}`}
+            type="text"
+            value={swapHandle}
+            onChange={(event) => setSwapHandle(event.target.value)}
+            placeholder="@lovindubai"
+            className="min-h-[44px] w-full rounded-md border border-black/15 bg-card px-2 text-[13px]"
+          />
+          <p className="text-[11px] text-muted-foreground">
+            It is credited in the caption to whoever posted it. The new video is made in about a minute.
+          </p>
+          {uploading && (
+            <p className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              Uploading the video…
+            </p>
+          )}
+          <EditButtons
+            busy={busy || uploading}
+            disabled={!swapUrl.trim()}
+            onSave={() => void swap()}
+            onCancel={() => {
+              setEditing(null)
+              resetSwap()
+              setError(null)
+            }}
+          />
         </div>
       )}
 
@@ -217,6 +316,8 @@ export function TodayVideoReview({
                 setHeadline(reel.headline ?? '')
                 setStart(reel.windowStart ?? 0)
                 setEnd(reel.windowEnd ?? 0)
+                resetSwap()
+                setError(null)
                 setEditing(kind)
               }}
               className="min-h-[44px] rounded-md border border-black/15 bg-card px-3 text-[12px] font-semibold text-foreground disabled:opacity-50"

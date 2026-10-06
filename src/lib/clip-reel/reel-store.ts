@@ -62,7 +62,12 @@ export interface EditorialReelRow {
 export type ReelEdit =
   | { kind: 'headline'; headline: string; requested_by: string; requested_at: string }
   | { kind: 'trim'; start: number; end: number; requested_by: string; requested_at: string }
-  | { kind: 'swap'; url: string; requested_by: string; requested_at: string }
+  /**
+   * `url` is the original post (provenance and the credit). ENG-569: `storage_path` is a file the
+   * reviewer uploaded instead (a post Instagram would not let us download); `account` is whose it is
+   * when the link does not name them.
+   */
+  | { kind: 'swap'; url: string; storage_path?: string; account?: string; requested_by: string; requested_at: string }
 
 export const REEL_COLUMNS = `
   id, plan_item_id, plan_id, client_workspace_id, plan_date, status, source_post_url, platform, account,

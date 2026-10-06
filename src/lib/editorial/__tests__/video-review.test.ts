@@ -118,6 +118,11 @@ describe('requestVideoChange', () => {
     expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'pending_review' })
   })
 
+  it('ENG-569 — a swap from an uploaded file keeps the path and the handle the person named', async () => {
+    await requestVideoChange(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, change: { kind: 'swap', url: 'https://www.instagram.com/reel/zzz/', storagePath: 'agent-chat-video/ws-1/abc.mp4', account: 'gulfnews' }, now: NOW })
+    expect(db.row('editorial_reels', 'reel-1')!.edit).toMatchObject({ kind: 'swap', storage_path: 'agent-chat-video/ws-1/abc.mp4', account: '@gulfnews' })
+  })
+
   it('refuses a second change while one is being made', async () => {
     seed({ reel: { edit: { kind: 'headline' } } })
     await expect(requestVideoChange(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, change: { kind: 'headline', headline: 'New.' }, now: NOW }))
@@ -136,6 +141,10 @@ describe('videoChangeProblem', () => {
     [{ kind: 'headline' as const, headline: '  ' }, /Write a headline/],
     [{ kind: 'swap' as const, url: 'https://www.youtube.com/watch?v=1' }, /Instagram or TikTok/],
     [{ kind: 'swap' as const, url: 'https://www.tiktok.com/@a/video/1' }, null],
+    // ENG-569 review — an uploaded file is refused BEFORE any change when nobody can be credited.
+    [{ kind: 'swap' as const, url: 'https://www.instagram.com/reel/zzz/', storagePath: 'agent-chat-video/ws/x.mp4' }, /whose video it is/],
+    [{ kind: 'swap' as const, url: 'https://www.instagram.com/reel/zzz/', storagePath: 'agent-chat-video/ws/x.mp4', account: '@gulfnews' }, null],
+    [{ kind: 'swap' as const, url: 'https://www.instagram.com/gulfnews/reel/zzz/', storagePath: 'agent-chat-video/ws/x.mp4' }, null],
   ])('%j', (change, expected) => {
     const problem = videoChangeProblem(change, reel)
     if (expected === null) expect(problem).toBeNull()

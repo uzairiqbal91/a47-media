@@ -9,3 +9,18 @@ export const REEL_HEADLINE_MAX_CHARS = 90
 /** ENG-1039 — a reel's shortest and longest window when a person sets the trim. */
 export const REVIEW_TRIM_MIN_SECONDS = 8
 export const REVIEW_TRIM_MAX_SECONDS = 60
+
+/** `@handle` from an Instagram or TikTok post link, when the link names one (a /reel/ link does not). */
+export function handleFromPostUrl(url: string): string | null {
+  const match = /(?:instagram\.com|tiktok\.com)\/@?([A-Za-z0-9._]+)\/(?:reel|p|video)\//.exec(url)
+  return match ? `@${match[1]}` : null
+}
+
+/** True for an Instagram or TikTok link. */
+export function isInstagramOrTikTokUrl(url: string): boolean {
+  try {
+    return /(^|\.)instagram\.com$|(^|\.)tiktok\.com$/.test(new URL(url).hostname.toLowerCase())
+  } catch {
+    return false
+  }
+}

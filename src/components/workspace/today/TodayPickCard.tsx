@@ -425,6 +425,7 @@ export function TodayPickCard({
       {/* ENG-1039 — the finished video, to watch, change and approve. */}
       {repostVideo && onVideoAction && (
         <TodayVideoReview
+          workspaceId={workspaceId}
           reel={reel}
           plannedAt={item.created_at}
           approvedAt={item.video_approved_at ?? null}

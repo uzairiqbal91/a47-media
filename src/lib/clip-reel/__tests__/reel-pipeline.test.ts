@@ -309,6 +309,43 @@ describe('prepareReel — a reviewer\'s change to a finished video', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
+  it('ENG-569 — an uploaded swap is read from the video bucket: no paid download, credited to the handle given', async () => {
+    mocks.claim.mockResolvedValue({ ...FINISHED, client_workspace_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', edit: { kind: 'swap', url: 'https://www.instagram.com/reel/zzz/', storage_path: 'agent-chat-video/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/11111111-1111-4111-8111-111111111111.mp4', account: '@gulfnews', requested_by: 'u', requested_at: 't' } })
+    mocks.watch.mockResolvedValue(okWatch)
+    mocks.copy.mockResolvedValue({ headline: 'New.', summary: 's', caption: 'c\n\n🎥 @gulfnews on Instagram', guard: null, costRefs: [], attempts: 1 })
+    const { svc, downloads } = service()
+    const out = await prepareReel(svc, 'reel-1')
+    expect(out.status).toBe('ready')
+    expect(mocks.acquire).not.toHaveBeenCalled()
+    expect(downloads).toEqual(['agent-chat-video/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/11111111-1111-4111-8111-111111111111.mp4'])
+    expect((mocks.copy.mock.calls[0] as unknown[])[0]).toMatchObject({ facts: { account: 'gulfnews' } })
+    const ready = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
+    expect(ready).toMatchObject({ source_post_url: 'https://www.instagram.com/reel/zzz/', account: '@gulfnews' })
+  })
+
+  it('ENG-569 review — an upload path from another workspace is never read, even though the row says so', async () => {
+    mocks.claim.mockResolvedValue({ ...FINISHED, client_workspace_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', edit: { kind: 'swap', url: 'https://www.instagram.com/reel/zzz/', storage_path: 'agent-chat-video/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/11111111-1111-4111-8111-111111111111.mp4', account: '@x', requested_by: 'u', requested_at: 't' } })
+    const { svc, downloads } = service()
+    const out = await prepareReel(svc, 'reel-1')
+    expect(out.status).toBe('failed')
+    expect(downloads).toEqual([])
+  })
+
+  it('ENG-569 review — on a link swap, the creator the platform reports beats a typed handle', async () => {
+    mocks.claim.mockResolvedValue({ ...FINISHED, edit: { kind: 'swap', url: 'https://www.instagram.com/reel/zzz/', account: '@typo', requested_by: 'u', requested_at: 't' } })
+    mocks.acquire.mockResolvedValue({ ...okAcquire, authorHandle: '@gulfmoments' })
+    mocks.watch.mockResolvedValue(okWatch)
+    mocks.copy.mockResolvedValue({ headline: 'New.', summary: 's', caption: 'c', guard: null, costRefs: [], attempts: 1 })
+    await prepareReel(service().svc, 'reel-1')
+    expect((mocks.copy.mock.calls[0] as unknown[])[0]).toMatchObject({ facts: { account: 'gulfmoments' } })
+  })
+
+  it('ENG-569 — an uploaded swap with no handle and a link that names nobody is refused, never credited to the old creator', async () => {
+    mocks.claim.mockResolvedValue({ ...FINISHED, client_workspace_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', edit: { kind: 'swap', url: 'https://www.instagram.com/reel/zzz/', storage_path: 'agent-chat-video/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/11111111-1111-4111-8111-111111111111.mp4', requested_by: 'u', requested_at: 't' } })
+    const out = await prepareReel(service().svc, 'reel-1')
+    expect(out).toMatchObject({ status: 'failed', reason: expect.stringMatching(/whose video it is/) })
+  })
+
   it('a new trim re-renders the window the reviewer chose', async () => {
     mocks.claim.mockResolvedValue({ ...FINISHED, edit: { kind: 'trim', start: 5, end: 25, requested_by: 'u', requested_at: 't' } })
     await prepareReel(service().svc, 'reel-1')
