@@ -19,13 +19,29 @@ import { withPortraitReferencePreviews } from '@/lib/ai/byteplus-library'
 import { advanceHiggsfieldPublisherJob } from '@/lib/ai/power-studio-seedance-higgsfield'
 import { cancelGeneration } from '@/lib/studio/higgsfield-client'
 import { withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
+import { persistProviderVideo, providerVideoStillSaveable } from '@/lib/storage/persist-provider-video'
 
 function isStorageProvider(v: unknown): v is StorageProvider {
   return v === 'supabase' || v === 'tos'
 }
 
-// No longer downloading/uploading in poll — just DB writes + external API poll. Keep 30s.
-export const maxDuration = 30
+/** Copy a finished provider file into Supabase before the temporary link dies. */
+async function saveProviderVideo(
+  serviceClient: Awaited<ReturnType<typeof createServiceClient>>,
+  row: { id: string; reupload_status?: string | null; completed_at?: string | null },
+): Promise<void> {
+  if (row.reupload_status !== 'pending' && row.reupload_status !== 'uploading') return
+  if (!providerVideoStillSaveable(row.completed_at ?? null)) return
+  try {
+    await persistProviderVideo(serviceClient, row.id)
+  } catch (err) {
+    console.error('[ai-videos] provider video save failed', row.id, err instanceof Error ? err.message : err)
+  }
+}
+
+// The poll that sees a finished clip also copies it into Supabase. Staging has no
+// reupload cron, so this request is the copy. The download needs the longer budget.
+export const maxDuration = 120
 
 // GET /api/ai-videos/[id] — poll status; marks completed with CDN URL on success
 export async function GET(
@@ -55,9 +71,24 @@ export async function GET(
   // Terminal statuses — return immediately, no external API call needed
   if (['completed', 'failed', 'cancelled'].includes(row.status)) {
     if (row.status === 'completed') {
+      const needsSave = row.reupload_status === 'pending' || row.reupload_status === 'uploading'
+      await saveProviderVideo(serviceClient, row)
+      let playbackRow = row
+      if (needsSave) {
+        const { data: stored } = await serviceClient
+          .from('ai_video_generations')
+          .select('*')
+          .eq('id', row.id)
+          .eq('publisher_id', user.id)
+          .maybeSingle()
+        if (stored) {
+          delete (stored as Record<string, unknown>).account_index
+          playbackRow = stored
+        }
+      }
       const [signed] = await withPortraitReferencePreviews(
         serviceClient,
-        await withStudioVideoPlayback(serviceClient, user, [row]),
+        await withStudioVideoPlayback(serviceClient, user, [playbackRow]),
       )
       return NextResponse.json(signed)
     }
@@ -274,13 +305,22 @@ export async function GET(
           drainPendingJobs(serviceClient).catch(err =>
             console.error('[ai-videos] Background drain failed:', err)
           )
-          // Re-fetch the completed row to return fresh data to client
+          // Copy the provider file into Supabase before handing the player a link.
+          // The live-site cron does not run against staging, so this request is the copy.
+          await saveProviderVideo(serviceClient, { id: row.id, reupload_status: 'pending', completed_at: new Date().toISOString() })
+          // Re-fetch the completed row, then swap our file for a one-hour signed link.
           const { data: completedRow } = await serviceClient
             .from('ai_video_generations')
             .select('*')
             .eq('id', row.id)
             .maybeSingle()
-          return NextResponse.json(completedRow ?? { ...row, status: 'completed', video_url: completionResult.videoUrl })
+          const playbackRow = completedRow ?? { ...row, status: 'completed', video_url: completionResult.videoUrl }
+          delete (playbackRow as Record<string, unknown>).account_index
+          const [signed] = await withPortraitReferencePreviews(
+            serviceClient,
+            await withStudioVideoPlayback(serviceClient, user, [playbackRow]),
+          )
+          return NextResponse.json(signed)
         }
 
         if (completionResult.retryable) {

@@ -6,8 +6,19 @@ import { redirect } from 'next/navigation'
 const USER_ID = '11111111-1111-4111-8111-111111111111'
 const ownedPath = `${USER_ID}/clones/clone-1/original.wav`
 
+type AudioGallery = {
+  voiceover: {
+    stockVoices: Array<Record<string, unknown>>
+    initialClones: Array<Record<string, unknown>>
+    initialGenerations: Array<Record<string, unknown>>
+  }
+  soundScene: { initialGenerations: Array<Record<string, unknown>> }
+  music: { initialGenerations: Array<Record<string, unknown>> }
+}
+
 let studioProps: Record<string, unknown> | null = null
 let audioProps: Record<string, unknown> | null = null
+let galleryPromise: Promise<AudioGallery> | null = null
 let sceneRows: Record<string, unknown>[] = []
 let musicRows: Record<string, unknown>[] = []
 let authenticated = true
@@ -99,9 +110,10 @@ vi.mock('@/lib/supabase/server', () => ({
 }))
 
 vi.mock('@/components/audio-studio/AudioStudio', () => ({
-  AudioStudio: (props: { voiceover: Record<string, unknown> }) => {
+  AudioStudio: (props: { voiceover: Record<string, unknown>; galleryPromise?: Promise<AudioGallery> }) => {
     audioProps = props
     studioProps = props.voiceover
+    galleryPromise = props.galleryPromise ?? null
     return <div data-testid="voice-studio" />
   },
 }))
@@ -114,10 +126,16 @@ vi.mock('next/navigation', () => ({
 
 import AiVoicePage from './page'
 
+async function loadedGallery(): Promise<AudioGallery> {
+  if (!galleryPromise) throw new Error('AudioStudio did not receive galleryPromise')
+  return galleryPromise
+}
+
 describe('AI Voice server page clone loading', () => {
   beforeEach(() => {
     authenticated = true
     audioProps = null
+    galleryPromise = null
     sceneRows = []
     musicRows = []
     vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_ENABLED', 'false')
@@ -192,17 +210,18 @@ describe('AI Voice server page clone loading', () => {
       { ...base, id: 'scene-2', status: 'generating', output_path: `${USER_ID}/generations/scene-2/output.mp3` },
     ]
     render(await AiVoicePage())
+    const gallery = await loadedGallery()
     expect(sceneQuery.eq).toHaveBeenCalledWith('publisher_id', USER_ID)
     expect(sceneQuery.neq).not.toHaveBeenCalled()
     expect(sceneQuery.order).toHaveBeenCalledWith('created_at', { ascending: false })
     expect(sceneQuery.limit).toHaveBeenCalledWith(50)
     expect(createSignedUrl).toHaveBeenCalledExactlyOnceWith(`${USER_ID}/generations/scene-1/output.mp3`, 900)
     expect(audioProps?.feature).toEqual({ soundScene: true, imageMode: false, timing: false })
-    expect(audioProps?.soundScene).toEqual({ initialGenerations: [
+    expect(gallery.soundScene).toEqual({ initialGenerations: [
       expect.objectContaining({ id: 'scene-1', outputUrl: 'https://signed.example/scene' }),
       expect.objectContaining({ id: 'scene-2', outputUrl: null }),
     ] })
-    expect(JSON.stringify(audioProps?.soundScene)).not.toMatch(/output_path|provider_request_id|private provider message/)
+    expect(JSON.stringify(gallery.soundScene)).not.toMatch(/output_path|provider_request_id|private provider message/)
     expect(screen.getByText('Low credit banner')).toBeVisible()
   })
 
@@ -226,13 +245,15 @@ describe('AI Voice server page clone loading', () => {
       provider_interaction_id: 'secret-interaction', error_code: null, error_message: null,
     }]
     render(await AiVoicePage())
+    const gallery = await loadedGallery()
     expect(musicQuery.eq).toHaveBeenCalledWith('publisher_id', USER_ID)
     expect(musicQuery.neq).not.toHaveBeenCalled()
     expect(musicQuery.limit).toHaveBeenCalledWith(50)
-    expect(audioProps?.music).toEqual({ enabled: true, initialGenerations: [
+    expect(audioProps?.music).toMatchObject({ enabled: true })
+    expect(gallery.music.initialGenerations).toEqual([
       expect.objectContaining({ id: 'music-1', outputUrl: expect.any(String) }),
-    ] })
-    expect(JSON.stringify(audioProps?.music)).not.toMatch(/output_path|provider_interaction_id|secret-interaction/)
+    ])
+    expect(JSON.stringify(gallery.music)).not.toMatch(/output_path|provider_interaction_id|secret-interaction/)
   })
 
   it('does not query Music when the rollout is disabled', async () => {
@@ -246,8 +267,9 @@ describe('AI Voice server page clone loading', () => {
     dashscope.available = true
     try {
       render(await AiVoicePage())
+      const gallery = await loadedGallery()
 
-      expect(studioProps?.stockVoices).toEqual(expect.arrayContaining([
+      expect(gallery.voiceover.stockVoices).toEqual(expect.arrayContaining([
         expect.objectContaining({
           id: 'voice_1', provider: 'ilmu', providerLabel: 'ILMU',
           languageOrCharacter: 'Bahasa Melayu, English, and code-switched Manglish',
@@ -273,6 +295,7 @@ describe('AI Voice server page clone loading', () => {
 
   it('maps owned lifecycle rows to safe browser clones and signs only owner-prefixed paths', async () => {
     render(await AiVoicePage())
+    const gallery = await loadedGallery()
     expect(screen.getByTestId('voice-studio')).toBeInTheDocument()
     expect(screen.getByTestId('voice-studio').parentElement).toHaveClass(
       'lg:flex',
@@ -287,7 +310,7 @@ describe('AI Voice server page clone loading', () => {
     expect(cloneEq).toHaveBeenCalledWith('publisher_id', USER_ID)
     expect(createSignedUrls).toHaveBeenCalledWith([ownedPath], 3600)
     expect(storageFrom).toHaveBeenCalledWith('voice-clone-samples')
-    expect(studioProps?.initialClones).toEqual([
+    expect(gallery.voiceover.initialClones).toEqual([
       {
         id: 'clone-1', name: 'Maya', status: 'ready', sampleDurationSeconds: 24,
         sampleUrl: 'https://signed.example/maya', creditsCharged: 5, creditsRefunded: false,
@@ -305,7 +328,7 @@ describe('AI Voice server page clone loading', () => {
         createdAt: '2026-08-18T00:02:00.000Z', requiresStatusRefresh: false,
       },
     ])
-    expect(JSON.stringify(studioProps?.initialClones)).not.toMatch(
+    expect(JSON.stringify(gallery.voiceover.initialClones)).not.toMatch(
       /dashscope|provider_adapter|qwen_audio|preferred_name|ref_audio_path|ref_text|provider raw detail|someone-else/,
     )
   })
@@ -316,6 +339,7 @@ describe('AI Voice server page clone loading', () => {
     first.ref_audio_bucket = 'voice-samples'
     try {
       render(await AiVoicePage())
+      await loadedGallery()
       expect(storageFrom).toHaveBeenCalledWith('voice-samples')
       expect(createSignedUrls).toHaveBeenCalledWith([ownedPath], 3600)
     } finally {
@@ -343,28 +367,31 @@ describe('AI Voice server page clone loading', () => {
     }]
 
     render(await AiVoicePage())
+    const gallery = await loadedGallery()
 
-    const generation = (studioProps?.initialGenerations as Array<Record<string, unknown>>)[0]
+    const generation = gallery.voiceover.initialGenerations[0]
     expect(generation.audio_format).toBe('wav')
     expect(generation).not.toHaveProperty('storage_path')
-    expect(JSON.stringify(studioProps?.initialGenerations)).not.toContain(`${USER_ID}/generation-1.wav`)
+    expect(JSON.stringify(gallery.voiceover.initialGenerations)).not.toContain(`${USER_ID}/generation-1.wav`)
   })
 
   it('uses a null preview when private sample signing fails', async () => {
     signedResult = { data: null, error: new Error('signing unavailable') }
 
     render(await AiVoicePage())
+    const gallery = await loadedGallery()
 
-    expect((studioProps?.initialClones as Array<{ sampleUrl: string | null }>)[0].sampleUrl).toBeNull()
-    expect(JSON.stringify(studioProps?.initialClones)).not.toContain(ownedPath)
+    expect(gallery.voiceover.initialClones[0].sampleUrl).toBeNull()
+    expect(JSON.stringify(gallery.voiceover.initialClones)).not.toContain(ownedPath)
   })
 
   it('keeps the page safe when private sample signing throws', async () => {
     createSignedUrls.mockRejectedValueOnce(new Error(`failed for ${ownedPath}`))
 
     render(await AiVoicePage())
+    const gallery = await loadedGallery()
 
-    expect((studioProps?.initialClones as Array<{ sampleUrl: string | null }>)[0].sampleUrl).toBeNull()
-    expect(JSON.stringify(studioProps?.initialClones)).not.toContain(ownedPath)
+    expect(gallery.voiceover.initialClones[0].sampleUrl).toBeNull()
+    expect(JSON.stringify(gallery.voiceover.initialClones)).not.toContain(ownedPath)
   })
 })

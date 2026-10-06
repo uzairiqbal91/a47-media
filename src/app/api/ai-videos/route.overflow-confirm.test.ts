@@ -22,6 +22,7 @@ vi.mock('@/lib/ai/seedance-face-portrait', () => ({
     scans: [{ url: 'https://projectref.supabase.co/storage/v1/object/public/ai_videos/user-1/uploads/frame.png', verdict: 'portrait' }],
   })),
   retrySeedanceReferencesAsPortraits: vi.fn(),
+  uploadScannedPortraits: vi.fn(async () => ({ rejected: null })),
 }))
 
 vi.mock('@/lib/ai/ai-video-providers', async (importOriginal) => {
@@ -35,6 +36,9 @@ vi.mock('@/lib/ai/ai-video-providers', async (importOriginal) => {
 
 vi.mock('@/lib/ai/byteplus-accounts', () => ({
   getAccountCounts: vi.fn(async () => new Map([[0, 0]])),
+  getAccountCount: vi.fn(() => 1),
+  portraitAccountCandidates: vi.fn(() => [0]),
+  accountForSeedanceJob: vi.fn(() => 0),
   pickLeastLoadedAccount: vi.fn(() => 0),
   getKeyForAccount: vi.fn(() => 'bp-key'),
   getMaxGlobalConcurrent: vi.fn(() => 200),
@@ -46,6 +50,7 @@ vi.mock('@/lib/ai/byteplus-library', () => ({
     pending: false,
     rejected: null,
   })),
+  existingPortraitAccount: vi.fn(async () => null),
 }))
 
 vi.mock('server-only', () => ({}))

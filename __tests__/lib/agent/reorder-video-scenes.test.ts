@@ -4,6 +4,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
   resolveWorkspaceActor: vi.fn(),
 }))
+vi.mock('@/lib/workspace/mc-capabilities', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/workspace/mc-capabilities')>()
+  return { ...actual, canUserGenerate: vi.fn(async () => true) }
+})
 vi.mock('@/lib/agent/tool-policy', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/agent/tool-policy')>()
   return { ...actual, assertToolEnabled: vi.fn(async () => undefined) }
