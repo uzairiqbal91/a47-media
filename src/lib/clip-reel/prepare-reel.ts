@@ -325,6 +325,7 @@ export async function prepareReel(
       branding,
       headline: headline ?? '',
       keepClear: analysis?.keepClear,
+      ownLogoCorners: analysis?.ownLogoCorners,
     })
     const composeRef = await recordComposeCost(service, {
       workspaceId: reel.client_workspace_id,

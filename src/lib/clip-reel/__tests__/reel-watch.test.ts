@@ -31,6 +31,13 @@ describe('the prompt and the schema agree', () => {
     expect(reelWatchReplySchema.safeParse(REEL_WATCH_EXAMPLE).success).toBe(true)
     expect(reelWatchReplySchema.safeParse({ ...REEL_WATCH_EXAMPLE, payoff_seconds: null, outro_starts_seconds: null }).success).toBe(true)
     expect(REEL_WATCH_SYSTEM).toContain(JSON.stringify(REEL_WATCH_EXAMPLE))
+    // The creator's own logo corners: unknown values and repeats are dropped, a missing field is "none".
+    expect(reelWatchReplySchema.parse({ ...REEL_WATCH_EXAMPLE, own_logo_corners: ['top_right', 'top_right'] }).own_logo_corners).toEqual(['top_right'])
+    expect(reelWatchReplySchema.parse({ ...REEL_WATCH_EXAMPLE, own_logo_corners: ['middle'] }).own_logo_corners).toEqual([])
+    expect(reelWatchReplySchema.parse({ ...REEL_WATCH_EXAMPLE, own_logo_corners: ['top_right', 'top_center'] }).own_logo_corners).toEqual(['top_right'])
+    expect(reelWatchReplySchema.parse({ ...REEL_WATCH_EXAMPLE, own_logo_corners: 'top_right' }).own_logo_corners).toEqual([])
+    const { own_logo_corners: _omit, ...withoutCorners } = REEL_WATCH_EXAMPLE
+    expect(reelWatchReplySchema.parse(withoutCorners).own_logo_corners).toEqual([])
   })
 
   it('review P1: "no payoff" (null) stays null — it is never read as a payoff at 0 s', () => {

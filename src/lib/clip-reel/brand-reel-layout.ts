@@ -79,6 +79,10 @@ export interface KeepClearBand {
   kind: 'face' | 'text'
 }
 
+/** Corners of the SOURCE frame that carry the creator's own logo or watermark (from the watch). */
+export const OWN_LOGO_CORNERS = ['top_left', 'top_right', 'bottom_left', 'bottom_right'] as const
+export type OwnLogoCorner = (typeof OWN_LOGO_CORNERS)[number]
+
 export interface ReelLayoutInput {
   template: ReelTemplateId
   sourceWidth: number
@@ -91,6 +95,11 @@ export interface ReelLayoutInput {
   /** The logo's drawn size and its clear space, or null when the brand has no usable logo. */
   logo: { width: number; height: number; clearSpace: number } | null
   keepClear?: KeepClearBand[]
+  /**
+   * Where the clip's own logo sits. On a full-screen clip our logo never takes that corner: drawn
+   * over a creator's watermark, neither mark can be read (7 Oct, staging: A47 over Lovin, top right).
+   */
+  ownLogoCorners?: OwnLogoCorner[]
 }
 
 export type HeadlinePosition = 'upper' | 'lower' | 'above_video' | 'below_video'
@@ -170,7 +179,10 @@ function planFullScreen(input: ReelLayoutInput, shape: ClipShape, scale: number,
     const order: Array<keyof typeof spots> = input.template === 'brand_frame'
       ? ['bottom', 'top_left', 'top_right']
       : input.template === 'headline_strip' ? ['top_right', 'top_left', 'bottom'] : ['top_left', 'top_right', 'bottom']
-    const clearSpot = order.find((spot) => !keepClearOnFrame.some((band) => verticalOverlap(spots[spot], band) > 0))
+    const takenCorners = new Set(input.ownLogoCorners ?? [])
+    const clearSpot = order.find((spot) =>
+      !(spot !== 'bottom' && takenCorners.has(spot)) &&
+      !keepClearOnFrame.some((band) => verticalOverlap(spots[spot], band) > 0))
     if (clearSpot) {
       logoBox = spots[clearSpot]
       if (clearSpot === 'bottom') lowerReserve = logo.height + 2 * cs
