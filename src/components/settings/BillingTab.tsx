@@ -1,317 +1,326 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+/**
+ * Settings → Billing (ENG-1143): the plan, extra usage and auto-reload.
+ *
+ * - No plan: the four monthly plans. Choosing one (with an optional promo code — never on
+ *   Publisher) goes to Stripe Checkout through POST /api/checkout/session.
+ * - A plan: what it is, when it renews, and "Manage plan" (the Stripe customer portal: switch plan,
+ *   cancel, update card). A failed payment pauses the weekly usage until an invoice is paid.
+ * - Extra usage ($20 / $50 / $100 / $500, valid 12 months) for people on a plan, and auto-reload
+ *   ($20 at a time, up to a monthly cap).
+ *
+ * Usage numbers come from CreditBalanceProvider; plan state from GET /api/billing.
+ */
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { Zap } from 'lucide-react'
-import { motion } from 'motion/react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
-import { Badge } from '@/components/ui/badge'
-import { AnimatedCreditCounter } from './AnimatedCreditCounter'
-import { CreditPurchaseSheet } from './CreditPurchaseSheet'
+import { cn } from '@/lib/utils'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
-import { useReducedMotion } from '@/hooks/useReducedMotion'
-import { PRICING_TIERS } from '@/lib/credits/constants'
-import { PackCard } from '@/components/account/pack-card'
 import { formatUsageDollars } from '@/lib/usage/prices'
 import { STAFF_UNLIMITED_BALANCE, weeklyLeftCents } from '@/lib/usage/usage-snapshot'
-import { packUsageCents } from '@/lib/usage/pack-usage'
+import {
+  AUTO_RELOAD_AMOUNT_CENTS,
+  AUTO_RELOAD_DEFAULT_CAP_CENTS,
+  AUTO_RELOAD_THRESHOLD_CENTS,
+  EXTRA_USAGE_AMOUNTS_USD,
+  EXTRA_USAGE_CEILING_CENTS,
+  EXTRA_USAGE_VALID_MONTHS,
+  PAID_PLANS,
+  paidPlanInfo,
+  type ExtraUsageAmountUsd,
+  type PaidPlan,
+} from '@/lib/billing/plans'
+import type { BillingStatus } from '@/lib/billing/status-types'
 
-type PricingTier = (typeof PRICING_TIERS)[number]
-/** `credits.balance` ceiling (cents) — a pack that would cross it cannot be bought. */
-const EXTRA_USAGE_CEILING_CENTS = 10_000_000
-const PRE_CHECKOUT_BALANCE_KEY = 'a47:billing:pre-checkout-balance'
+type Appearance = 'live' | 'new-direction'
 
-function consumePreCheckoutBalance(): number | null {
-  const stored = sessionStorage.getItem(PRE_CHECKOUT_BALANCE_KEY)
-  sessionStorage.removeItem(PRE_CHECKOUT_BALANCE_KEY)
-  if (stored === null) return null
-  const value = Number(stored)
-  return Number.isFinite(value) && value >= 0 ? value : null
+function usd(cents: number): string {
+  return cents % 100 === 0 ? `$${(cents / 100).toLocaleString('en-US')}` : formatUsageDollars(cents)
 }
 
-function usageBreakdown(weeklyLeft: number | null, extraCents: number, isStaff: boolean): string {
-  if (isStaff) return 'Staff use is never limited. Every charge is still recorded.'
-  const extra = `${formatUsageDollars(extraCents)} extra usage`
-  return weeklyLeft === null ? extra : `${formatUsageDollars(weeklyLeft)} left this week + ${extra}`
+function shortDate(iso: string | null): string | null {
+  if (!iso) return null
+  const date = new Date(iso)
+  return Number.isNaN(date.getTime()) ? null : date.toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' })
 }
 
-/** "$1.33 of usage per $1" — what a pack is worth against its price. */
-function packBonusLabel(credits: number, price: number): string {
-  const perDollar = packUsageCents(credits) / 100 / price
-  return `${formatUsageDollars(Math.round(perDollar * 100))} of usage per $1`
+async function postForUrl(path: string, body?: unknown): Promise<{ url?: string; error?: string }> {
+  const response = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  const data = await response.json().catch(() => ({})) as { url?: string; error?: string }
+  if (!response.ok || !data.url) return { error: data.error ?? 'Something went wrong. Try again.' }
+  return { url: data.url }
 }
 
-export function BillingTab({ appearance = 'live' }: { appearance?: 'live' | 'new-direction' } = {}) {
-  // ENG-1142: `balance` is usage LEFT in US cents (weekly allowance left + extra usage).
+function Section({ id, title, children, appearance }: { id: string; title: string; children: ReactNode; appearance: Appearance }) {
+  return (
+    <section aria-labelledby={id} className={cn('flex flex-col gap-4 border border-border bg-card p-5 sm:p-6', appearance === 'new-direction' ? 'rounded-card' : 'rounded-xl')}>
+      <h3 id={id} className="font-sans text-xl font-semibold tracking-tight text-foreground">{title}</h3>
+      {children}
+    </section>
+  )
+}
+
+export function BillingTab({ appearance = 'live' }: { appearance?: Appearance } = {}) {
   const { balance: liveBalance, usage, refresh } = useCreditBalance()
-  const isStaff = usage?.isStaff === true || liveBalance === STAFF_UNLIMITED_BALANCE
-  const balance = isStaff ? 0 : (liveBalance ?? 0)
-  const extraCents = usage?.extraCents ?? balance
-  const weeklyLeft = usage ? weeklyLeftCents(usage) : null
-  const overCeiling = (tier: PricingTier) => extraCents + packUsageCents(tier.credits) > EXTRA_USAGE_CEILING_CENTS
   const searchParams = useSearchParams()
   const router = useRouter()
-  const reducedMotion = useReducedMotion()
-  const [selectedTier, setSelectedTier] = useState<PricingTier | null>(null)
-  const [isCheckingOut, setIsCheckingOut] = useState(false)
-  const [checkoutError, setCheckoutError] = useState<string | null>(null)
-  const [creditsAdded, setCreditsAdded] = useState<number | null>(null)
-  const [animateCounter, setAnimateCounter] = useState(false)
-  const previousBalance = useRef<number | null>(liveBalance)
-  const preCheckoutBalance = useRef<number | null>(null)
+  const [billing, setBilling] = useState<BillingStatus | null>(null)
+  const [loadError, setLoadError] = useState(false)
+  const [selectedPlan, setSelectedPlan] = useState<PaidPlan | null>(null)
+  const [promoCode, setPromoCode] = useState('')
+  const [busy, setBusy] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [reloadOn, setReloadOn] = useState(false)
+  const [capUsd, setCapUsd] = useState(String(AUTO_RELOAD_DEFAULT_CAP_CENTS / 100))
+  const [reloadMessage, setReloadMessage] = useState<string | null>(null)
+
+  const isStaff = usage?.isStaff === true || liveBalance === STAFF_UNLIMITED_BALANCE
+  const extraCents = billing?.extraCents ?? usage?.extraCents ?? 0
+  const weeklyLeft = usage ? weeklyLeftCents(usage) : null
+
+  const loadBilling = useCallback(async () => {
+    try {
+      const response = await fetch('/api/billing')
+      if (!response.ok) throw new Error(String(response.status))
+      const data = await response.json() as BillingStatus
+      setBilling(data)
+      setReloadOn(data.autoReload.enabled)
+      setCapUsd(String(Math.round(data.autoReload.monthlyCapCents / 100)))
+      setLoadError(false)
+    } catch {
+      setLoadError(true)
+    }
+  }, [])
+
+  useEffect(() => { void loadBilling() }, [loadBilling])
 
   useEffect(() => {
-    if (liveBalance === null) return
-    const previous = previousBalance.current
-    if (previous !== null && liveBalance > previous) {
-      setAnimateCounter(true)
-      if (preCheckoutBalance.current !== null && liveBalance > preCheckoutBalance.current) {
-        setCreditsAdded(liveBalance - preCheckoutBalance.current)
-        preCheckoutBalance.current = null
-      }
-    }
-    previousBalance.current = liveBalance
-  }, [liveBalance])
-  useEffect(() => {
-    if (searchParams.get('success') === 'true') {
-      const beforeCheckout = consumePreCheckoutBalance()
-      if (beforeCheckout !== null) {
-        if (liveBalance !== null && liveBalance > beforeCheckout) {
-          setCreditsAdded(liveBalance - beforeCheckout)
-        } else {
-          preCheckoutBalance.current = beforeCheckout
-        }
-      }
+    const success = searchParams.get('success')
+    if (success) {
+      toast.message(success === 'plan' ? 'Thanks — your plan is starting. It can take a few seconds to show.' : 'Thanks — your extra usage is on its way.')
       void refresh()
+      void loadBilling()
       router.replace('/dashboard/settings?tab=billing')
     } else if (searchParams.get('cancelled') === 'true') {
-      sessionStorage.removeItem(PRE_CHECKOUT_BALANCE_KEY)
-      toast.message('Purchase cancelled. No charges were made.')
+      toast.message('Checkout cancelled. No charges were made.')
       router.replace('/dashboard/settings?tab=billing')
     }
-  }, [searchParams, router, refresh])
+  }, [searchParams, router, refresh, loadBilling])
 
-  const confirmPurchase = async () => {
-    if (!selectedTier || isCheckingOut) return
-    setIsCheckingOut(true)
-    setCheckoutError(null)
+  const go = async (key: string, path: string, body?: unknown) => {
+    if (busy) return
+    setBusy(key)
+    setError(null)
     try {
-      const response = await fetch('/api/checkout/session', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tierName: selectedTier.name }),
-      })
-      const data = await response.json() as { url?: string; error?: string }
-      if (!response.ok || !data.url) {
-        setCheckoutError(data.error ?? 'Failed to start checkout')
-        return
-      }
-      if (typeof liveBalance === 'number' && Number.isFinite(liveBalance) && liveBalance >= 0) {
-        sessionStorage.setItem(PRE_CHECKOUT_BALANCE_KEY, String(liveBalance))
-      }
-      window.location.href = data.url
+      const result = await postForUrl(path, body)
+      if (result.error) setError(result.error)
+      else if (result.url) window.location.href = result.url
     } catch {
-      setCheckoutError('Failed to start checkout')
+      setError('Something went wrong. Try again.')
     } finally {
-      setIsCheckingOut(false)
+      setBusy(null)
     }
   }
 
-  const purchaseSheet = selectedTier && (
-    <CreditPurchaseSheet
-      open
-      onOpenChange={(open) => {
-        if (!open && !isCheckingOut) {
-          setSelectedTier(null)
-          setCheckoutError(null)
-        }
-      }}
-      tier={selectedTier}
-      balance={balance}
-      extraCents={extraCents}
-      onConfirm={() => void confirmPurchase()}
-      isSubmitting={isCheckingOut}
-      error={checkoutError}
-      appearance={appearance}
-    />
-  )
-
-  // Creator New Direction, S4 (Plan & credits) + S5/S6. Same checkout, success and cancel handling as below.
-  if (appearance === 'new-direction') {
-    return (
-      <div className="flex flex-col gap-10">
-        <section aria-labelledby="credit-balance-heading" className="flex flex-wrap items-center gap-6 rounded-card border border-border bg-card p-6">
-          <div className="flex items-end gap-3">
-            {isStaff
-              ? <span className="type-title-lg text-foreground">Staff — unlimited</span>
-              : <AnimatedCreditCounter value={balance} animate={animateCounter} onAnimationComplete={() => setAnimateCounter(false)} />}
-            {!isStaff && <span className="type-body-md mb-1 text-muted-foreground">usage left</span>}
-          </div>
-          <div className="min-w-0 flex-1">
-            <p id="credit-balance-heading" className="type-title-md text-foreground">Usage</p>
-            <p className="type-body-sm text-muted-foreground">{usageBreakdown(weeklyLeft, extraCents, isStaff)}</p>
-            <p className="type-body-sm text-muted-foreground">Plans are coming soon. Until then, a pack adds extra usage.</p>
-          </div>
-          {creditsAdded && (
-            <p role="status" className="type-body-sm w-full rounded-control bg-accent px-4 py-3 text-foreground">
-              <Zap className="mr-2 inline size-4 text-primary" aria-hidden="true" />
-              Usage added: +{formatUsageDollars(creditsAdded)}. Your balance is up to date.
-            </p>
-          )}
-        </section>
-
-        <section aria-labelledby="credit-packages-heading" className="flex flex-col gap-4">
-          <div>
-            <h3 id="credit-packages-heading" className="type-heading-md text-foreground">Choose a pack</h3>
-            <p className="type-body-sm mt-1 text-muted-foreground">One-time purchase. Review it before secure checkout with Stripe.</p>
-          </div>
-          <ul role="list" aria-label="Credit packages" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            {PRICING_TIERS.map((tier) => (
-              <li key={tier.name} className="min-w-0">
-                <PackCard
-                  name={tier.name}
-                  credits={tier.credits}
-                  price={tier.price}
-                  perCredit={tier.perCredit}
-                  bestValue={'isPopular' in tier && Boolean(tier.isPopular)}
-                  selected={selectedTier?.name === tier.name}
-                  disabled={overCeiling(tier)}
-                  onChoose={() => {
-                    setCheckoutError(null)
-                    setSelectedTier(tier)
-                  }}
-                />
-              </li>
-            ))}
-          </ul>
-        </section>
-        {purchaseSheet}
-      </div>
-    )
+  const saveAutoReload = async () => {
+    if (busy) return
+    setBusy('auto-reload')
+    setReloadMessage(null)
+    try {
+      const response = await fetch('/api/billing/auto-reload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: reloadOn, monthlyCapUsd: Number(capUsd) }),
+      })
+      const data = await response.json().catch(() => ({})) as { error?: string }
+      setReloadMessage(response.ok ? 'Saved.' : data.error ?? 'Could not save auto-reload.')
+      if (response.ok) void loadBilling()
+    } catch {
+      setReloadMessage('Could not save auto-reload.')
+    } finally {
+      setBusy(null)
+    }
   }
 
+  const hasPlan = billing?.planState === 'active' || billing?.planState === 'paused'
+  const currentPlan = billing?.subscribedPlan ? paidPlanInfo(billing.subscribedPlan) : null
+  const selected = selectedPlan ? paidPlanInfo(selectedPlan) : null
+
   return (
-    <div className="space-y-8">
-      <section
-        aria-labelledby="credit-balance-heading"
-        className="rounded-xl border border-primary/15 bg-primary/5 p-5 sm:p-6"
-      >
-        <p id="credit-balance-heading" className="text-sm font-medium text-muted-foreground">
-          Usage
-        </p>
-        <div className="mt-2 flex items-end gap-4">
-          {isStaff ? (
-            <span className="font-sans text-3xl font-bold text-foreground">Staff — unlimited</span>
-          ) : (
-            <AnimatedCreditCounter
-              value={balance}
-              animate={animateCounter}
-              onAnimationComplete={() => setAnimateCounter(false)}
-            />
-          )}
-          {!isStaff && <span className="mb-1 text-lg text-muted-foreground">usage left</span>}
-        </div>
-        <p className="mt-2 text-sm text-muted-foreground">{usageBreakdown(weeklyLeft, extraCents, isStaff)}</p>
-        <p className="mt-1 text-sm text-muted-foreground">Plans are coming soon. Until then, a pack adds extra usage.</p>
-        {creditsAdded && (
-          <p
-            role="status"
-            className="mt-4 rounded-lg border border-primary/20 bg-background/70 px-4 py-3 text-sm font-medium text-foreground"
-          >
-            <Zap className="mr-2 inline h-4 w-4 text-primary" aria-hidden="true" />
-            Usage added: +{formatUsageDollars(creditsAdded)}. Your balance is up to date.
+    <div className="flex flex-col gap-6">
+      <Section id="usage-heading" title="Usage" appearance={appearance}>
+        {isStaff ? (
+          <p className="text-sm text-muted-foreground">Staff — unlimited. Every charge is still recorded.</p>
+        ) : (
+          <p data-testid="usage-breakdown" className="text-sm text-muted-foreground">
+            {weeklyLeft === null ? '' : `${formatUsageDollars(weeklyLeft)} left this week · `}
+            {formatUsageDollars(extraCents)} extra usage left
           </p>
         )}
-      </section>
-
-      <section aria-labelledby="credit-packages-heading">
-        <div className="mb-4">
-          <h3 id="credit-packages-heading" className="font-sans text-2xl font-semibold tracking-tight text-foreground">
-            Credit packages
-          </h3>
-          <p className="mt-1 text-sm text-muted-foreground">
-            One-time purchases. Choose a package, then review it before checkout.
+        {billing?.nextExpiry && (
+          <p className="text-sm text-muted-foreground">
+            {formatUsageDollars(billing.nextExpiry.cents)} of extra usage expires on {shortDate(billing.nextExpiry.at)}.
           </p>
-        </div>
-        <div role="list" aria-label="Credit packages" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {PRICING_TIERS.map((tier, index) => {
-            const popular = 'isPopular' in tier && tier.isPopular
-            const overLimit = overCeiling(tier)
+        )}
+      </Section>
 
-            return (
-              <motion.article
-                role="listitem"
-                key={tier.name}
-                data-credit-package={tier.name}
-                className="group relative isolate flex min-h-full flex-col rounded-xl border border-border bg-card p-5 shadow-sm transition-[border-color,box-shadow] duration-200 focus-within:border-primary/45 focus-within:shadow-[0_14px_32px_-20px_hsl(var(--primary)/0.65)] hover:border-primary/35 hover:shadow-[0_14px_32px_-20px_hsl(var(--primary)/0.65)]"
-                initial={reducedMotion ? false : { opacity: 0, y: 12 }}
-                animate={{ opacity: 1, y: 0 }}
-                whileHover={reducedMotion ? undefined : { y: -3, transition: { duration: 0.18, delay: 0 } }}
-                whileTap={reducedMotion ? undefined : { scale: 0.985, transition: { duration: 0.12, delay: 0 } }}
-                transition={{ duration: 0.22, delay: reducedMotion ? 0 : index * 0.055, ease: 'easeOut' }}
-                onPointerMove={(event) => {
-                  if (reducedMotion) return
-                  const bounds = event.currentTarget.getBoundingClientRect()
-                  event.currentTarget.style.setProperty('--spotlight-x', `${event.clientX - bounds.left}px`)
-                  event.currentTarget.style.setProperty('--spotlight-y', `${event.clientY - bounds.top}px`)
-                }}
-              >
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 -z-10 rounded-[inherit] opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100"
-                  style={{ background: 'radial-gradient(260px circle at var(--spotlight-x, 50%) var(--spotlight-y, 45%), hsl(var(--primary) / 0.10), transparent 68%)' }}
-                />
-                {popular && (
-                  <Badge className="absolute -top-3 left-4 z-10 rounded-full">Most popular</Badge>
+      <Section id="plan-heading" title="Plan" appearance={appearance}>
+        {loadError && <p role="alert" className="text-sm text-destructive">Couldn&apos;t load your plan. Refresh to try again.</p>}
+        {!billing && !loadError ? (
+          <p className="text-sm text-muted-foreground">Loading your plan…</p>
+        ) : hasPlan && currentPlan ? (
+          <div className="flex flex-col gap-3">
+            <p className="text-base text-foreground">
+              <span className="font-semibold">{currentPlan.label}</span> · {usd(currentPlan.monthlyCents)} a month · {formatUsageDollars(currentPlan.weeklyLimitCents)} of usage a week
+            </p>
+            {billing?.planState === 'paused' ? (
+              <p role="alert" className="text-sm text-destructive">
+                Your last payment didn&apos;t go through, so your weekly usage is paused. Update your card in Manage plan. Extra usage you bought still works.
+              </p>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                {billing?.cancelAtPeriodEnd
+                  ? `Ends on ${shortDate(billing.currentPeriodEnd) ?? 'the end of this period'}.`
+                  : `Renews on ${shortDate(billing?.currentPeriodEnd ?? null) ?? 'your next billing date'}.`}
+              </p>
+            )}
+            <div>
+              <Button type="button" className="min-h-11" disabled={busy !== null} onClick={() => void go('portal', '/api/billing/portal')}>
+                {busy === 'portal' ? 'Opening…' : 'Manage plan'}
+              </Button>
+              <p className="mt-2 text-xs text-muted-foreground">Switch plans, update your card, see invoices or cancel.</p>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-4">
+            <p className="text-sm text-muted-foreground">One plan per person, billed monthly. Your week starts the day your plan starts.</p>
+            <ul role="list" aria-label="Plans" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {PAID_PLANS.map((p) => (
+                <li key={p.plan} className="min-w-0">
+                  <button
+                    type="button"
+                    data-plan={p.plan}
+                    aria-pressed={selectedPlan === p.plan}
+                    onClick={() => { setSelectedPlan(p.plan); setError(null); if (!p.promoAllowed) setPromoCode('') }}
+                    className={cn(
+                      'flex h-full w-full flex-col gap-1 rounded-xl border p-4 text-left transition-colors',
+                      selectedPlan === p.plan ? 'border-primary bg-accent' : 'border-border bg-card hover:border-primary/40',
+                      'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
+                    )}
+                  >
+                    <span className="font-semibold text-foreground">{p.label}</span>
+                    <span className="font-sans text-2xl font-bold tabular-nums text-foreground">{usd(p.monthlyCents)}<span className="text-sm font-normal text-muted-foreground"> /month</span></span>
+                    <span className="text-sm text-muted-foreground">{formatUsageDollars(p.weeklyLimitCents)} of usage a week</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {selected && (
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                {selected.promoAllowed ? (
+                  <label className="flex flex-col gap-1 text-sm text-foreground">
+                    Promo code (optional)
+                    <input
+                      value={promoCode}
+                      onChange={(event) => setPromoCode(event.target.value)}
+                      className="min-h-11 rounded-md border border-input bg-background px-3 text-sm"
+                      autoComplete="off"
+                      maxLength={64}
+                    />
+                  </label>
+                ) : (
+                  <p className="text-sm text-muted-foreground">Promo codes don&apos;t apply to {selected.label}.</p>
                 )}
-                <p className="font-medium text-foreground">{tier.name}</p>
-                <p
-                  data-testid={`credit-amount-${tier.name}`}
-                  className="mt-4 font-sans text-3xl font-bold tracking-tight text-foreground tabular-nums transition-transform duration-200 motion-reduce:transition-none group-hover:scale-[1.02] group-focus-within:scale-[1.02]"
-                >
-                  {formatUsageDollars(packUsageCents(tier.credits))}
-                </p>
-                <p className="text-sm text-muted-foreground">of extra usage</p>
-                <p className="mt-4 font-sans text-lg font-semibold text-foreground tabular-nums transition-transform duration-200 motion-reduce:transition-none group-hover:scale-[1.02] group-focus-within:scale-[1.02]">${tier.price}</p>
-                <p className="text-sm text-muted-foreground">
-                  {packBonusLabel(tier.credits, tier.price)}
-                </p>
                 <Button
                   type="button"
-                  variant={popular ? 'default' : 'outline'}
-                  className="mt-auto min-h-11 w-full"
-                  disabled={overLimit}
-                  onClick={() => {
-                    setCheckoutError(null)
-                    setSelectedTier(tier)
-                  }}
+                  className="min-h-11"
+                  disabled={busy !== null}
+                  onClick={() => void go('plan', '/api/checkout/session', {
+                    kind: 'plan',
+                    plan: selected.plan,
+                    ...(selected.promoAllowed && promoCode.trim() ? { promoCode: promoCode.trim() } : {}),
+                  })}
                 >
-                  {overLimit ? 'Exceeds limit' : `Choose ${tier.name}`}
+                  {busy === 'plan' ? 'Opening checkout…' : `Continue to secure payment — ${usd(selected.monthlyCents)}/month`}
                 </Button>
-              </motion.article>
-            )
-          })}
-        </div>
-      </section>
+              </div>
+            )}
+          </div>
+        )}
+      </Section>
 
-      {selectedTier && (
-        <CreditPurchaseSheet
-          open
-          onOpenChange={(open) => {
-            if (!open && !isCheckingOut) {
-              setSelectedTier(null)
-              setCheckoutError(null)
-            }
-          }}
-          tier={selectedTier}
-          balance={balance}
-          extraCents={extraCents}
-          onConfirm={() => void confirmPurchase()}
-          isSubmitting={isCheckingOut}
-          error={checkoutError}
-        />
+      <Section id="extra-usage-heading" title="Extra usage" appearance={appearance}>
+        <p className="text-sm text-muted-foreground">
+          Used only after your weekly usage runs out. $1 buys $1 of usage, valid {EXTRA_USAGE_VALID_MONTHS} months.
+        </p>
+        {billing?.canBuyExtraUsage ? (
+          <ul role="list" aria-label="Extra usage amounts" className="flex flex-wrap gap-3">
+            {EXTRA_USAGE_AMOUNTS_USD.map((amount: ExtraUsageAmountUsd) => {
+              const overLimit = extraCents + amount * 100 > EXTRA_USAGE_CEILING_CENTS
+              return (
+                <li key={amount}>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="min-h-11 min-w-24"
+                    disabled={busy !== null || overLimit}
+                    onClick={() => void go(`extra-${amount}`, '/api/checkout/session', { kind: 'extra_usage', amountUsd: amount })}
+                  >
+                    {overLimit ? 'Over limit' : `Buy $${amount}`}
+                  </Button>
+                </li>
+              )
+            })}
+          </ul>
+        ) : (
+          <p className="text-sm text-muted-foreground">Extra usage is for people on a plan. Choose a plan first.</p>
+        )}
+      </Section>
+
+      {billing?.planState === 'active' && (
+        <Section id="auto-reload-heading" title="Auto-reload" appearance={appearance}>
+          <p className="text-sm text-muted-foreground">
+            When your week is used up and extra usage drops below {usd(AUTO_RELOAD_THRESHOLD_CENTS)}, buy {usd(AUTO_RELOAD_AMOUNT_CENTS)} of extra usage on your saved card, up to a monthly limit.
+          </p>
+          {billing.autoReload.disabledReason && !billing.autoReload.enabled && (
+            <p role="alert" className="text-sm text-destructive">{billing.autoReload.disabledReason}</p>
+          )}
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+            <label className="flex min-h-11 items-center gap-2 text-sm text-foreground">
+              <input type="checkbox" checked={reloadOn} onChange={(event) => setReloadOn(event.target.checked)} className="size-4" />
+              Auto-reload on
+            </label>
+            <label className="flex flex-col gap-1 text-sm text-foreground">
+              Monthly limit ($)
+              <input
+                type="number"
+                inputMode="numeric"
+                min={20}
+                max={10000}
+                step={1}
+                value={capUsd}
+                onChange={(event) => setCapUsd(event.target.value)}
+                className="min-h-11 w-32 rounded-md border border-input bg-background px-3 text-sm"
+              />
+            </label>
+            <Button type="button" variant="outline" className="min-h-11" disabled={busy !== null} onClick={() => void saveAutoReload()}>
+              {busy === 'auto-reload' ? 'Saving…' : 'Save'}
+            </Button>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            This month: {usd(billing.autoReload.spentThisMonthCents)} of {usd(billing.autoReload.monthlyCapCents)}.
+          </p>
+          {reloadMessage && <p role="status" className="text-sm text-foreground">{reloadMessage}</p>}
+        </Section>
       )}
+
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     </div>
   )
 }

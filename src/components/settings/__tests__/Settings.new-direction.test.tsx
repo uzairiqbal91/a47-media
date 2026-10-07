@@ -3,7 +3,6 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { User } from '@supabase/supabase-js'
 import type { Publisher } from '@/types/database'
-import { PRICING_TIERS } from '@/lib/credits/constants'
 
 const { search, refresh, replace } = vi.hoisted(() => ({ search: { value: '' }, refresh: vi.fn(), replace: vi.fn() }))
 
@@ -49,17 +48,18 @@ describe('Settings · Creator New Direction', () => {
     expect(await screen.findByText(/No keys yet/)).toBeInTheDocument()
   })
 
-  it('shows every pack with its usage per dollar and reviews before checkout', async () => {
+  it('shows the plans in the new look and starts a plan checkout (ENG-1143)', async () => {
+    const fetchMock = vi.fn(async (url: string) => new Response(JSON.stringify(url === '/api/billing'
+      ? { plan: 'free', subscribedPlan: null, planState: 'none', currentPeriodEnd: null, cancelAtPeriodEnd: false, hasCustomer: false, isStaff: false, canBuyExtraUsage: false, extraCents: 0, nextExpiry: null, autoReload: { enabled: false, monthlyCapCents: 10000, spentThisMonthCents: 0, disabledReason: null } }
+      : { error: 'nope' }), { status: url === '/api/billing' ? 200 : 500 }))
+    vi.stubGlobal('fetch', fetchMock)
     render(<BillingTab appearance="new-direction" />)
-    const packs = screen.getByRole('list', { name: 'Credit packages' })
-    for (const tier of PRICING_TIERS) expect(within(packs).getByRole('button', { name: `Choose ${tier.name}` })).toBeInTheDocument()
-    expect(within(packs).getAllByText(/of usage per \$1$/)).toHaveLength(PRICING_TIERS.length)
-    expect(within(packs).getByText('Best value')).toBeInTheDocument()
+    const plans = await screen.findByRole('list', { name: 'Plans' })
+    for (const label of ['Creator', 'Editor', 'Producer', 'Publisher']) expect(within(plans).getByText(label)).toBeInTheDocument()
 
-    await userEvent.click(within(packs).getByRole('button', { name: 'Choose Starter' }))
-    const review = await screen.findByRole('dialog', { name: 'Review purchase' })
-    expect(within(review).getByRole('button', { name: 'Continue to secure payment — $15' })).toBeEnabled()
-    expect(within(review).getByText('$10.84')).toBeInTheDocument()
+    await userEvent.click(within(plans).getByRole('button', { name: /Creator/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'Continue to secure payment — $19/month' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/checkout/session', expect.objectContaining({ body: JSON.stringify({ kind: 'plan', plan: 'creator' }) })))
   })
 
   it('saves the default studio through the onboarding API', async () => {

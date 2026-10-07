@@ -1,0 +1,27 @@
+/**
+ * ENG-1143 — the GET /api/billing response shape. Browser-safe (types only).
+ */
+import type { PaidPlan } from '@/lib/billing/plans'
+import type { UsagePlan } from '@/lib/usage/prices'
+
+export interface BillingStatus {
+  /** The plan granted right now (`none` while a failed payment pauses it). */
+  plan: UsagePlan
+  /** The paid plan on file, even while paused. */
+  subscribedPlan: PaidPlan | null
+  planState: 'none' | 'active' | 'paused' | 'ended'
+  currentPeriodEnd: string | null
+  cancelAtPeriodEnd: boolean
+  hasCustomer: boolean
+  isStaff: boolean
+  canBuyExtraUsage: boolean
+  extraCents: number
+  /** The soonest-expiring bought extra usage still unspent. */
+  nextExpiry: { at: string; cents: number } | null
+  autoReload: {
+    enabled: boolean
+    monthlyCapCents: number
+    spentThisMonthCents: number
+    disabledReason: string | null
+  }
+}

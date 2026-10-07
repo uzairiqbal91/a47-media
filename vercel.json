@@ -9,6 +9,10 @@
       "schedule": "*/5 * * * *"
     },
     {
+      "path": "/api/cron/billing",
+      "schedule": "* * * * *"
+    },
+    {
       "path": "/api/cron/automation",
       "schedule": "* * * * *"
     },

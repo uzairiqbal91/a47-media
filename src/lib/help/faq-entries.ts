@@ -12,7 +12,7 @@
  * self-serve in tier.
  */
 import {
-  renderPricingTiers,
+  renderPlanPrices,
   renderVideoModels,
   renderVideoCapabilities,
   renderVideoCosts,
@@ -200,10 +200,10 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
     id: 'buy-credits',
     topic: 'credits',
     question: 'How do I buy more usage?',
-    summary: 'Choose an extra-usage pack and complete checkout securely.',
+    summary: 'Choose a plan, or add extra usage on top of your plan.',
     answer:
-      'Open Settings → Billing, choose a pack, and review the usage you will have before continuing to Stripe checkout. Extra usage is used after your weekly usage runs out. After payment succeeds, return to the app and your usage and activity will refresh. Plans are coming soon.',
-    bullets: bulletsFrom(renderPricingTiers()),
+      'Open Settings → Billing. Choose a plan and continue to Stripe checkout; your week starts the day your plan starts. On a plan you can buy extra usage, which is used after your weekly usage runs out, and turn on auto-reload. Use Manage plan to switch plans, update your card or cancel.',
+    bullets: bulletsFrom(renderPlanPrices()),
     action: { label: 'Buy extra usage', href: '/dashboard/settings?tab=credits' },
   },
   {

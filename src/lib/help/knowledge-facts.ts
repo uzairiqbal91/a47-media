@@ -2,7 +2,7 @@
  * Derived help facts — the single place volatile product facts become help content.
  *
  * Every renderer here reads a constant that ALREADY drives the UI. There is no parallel registry —
- * that would recreate the same bug at one remove. A price change in `PRICING_TIERS` or a new entry
+ * that would recreate the same bug at one remove. A price change in `PAID_PLANS` or a new entry
  * in `AI_VIDEO_MODELS` flows into Help & Docs with no content edit.
  *
  * Rules for anything added here:
@@ -11,7 +11,13 @@
  *   3. If a cost is computed at request time rather than stored in a constant, it does NOT get a
  *      renderer. The narrative says the cost is shown on the generate screen before you confirm.
  */
-import { PRICING_TIERS, DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
+import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
+import {
+  AUTO_RELOAD_AMOUNT_CENTS,
+  EXTRA_USAGE_AMOUNTS_USD,
+  EXTRA_USAGE_VALID_MONTHS,
+  PAID_PLANS as BILLING_PLANS,
+} from '@/lib/billing/plans'
 import { CONTENT_CREDIT_COSTS } from '@/lib/credits/content-costs'
 import {
   CAROUSEL_SLIDE_CENTS,
@@ -26,7 +32,6 @@ import {
   weeklyShare,
   type UsagePlan,
 } from '@/lib/usage/prices'
-import { packUsageCents } from '@/lib/usage/pack-usage'
 import {
   AI_VIDEO_MODELS,
   HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES,
@@ -370,22 +375,15 @@ export function renderMusicCosts(): string {
 
 // ── Usage & pricing ─────────────────────────────────────────────────────────
 
-const PAID_PLANS: ReadonlyArray<{ plan: UsagePlan; label: string }> = [
-  { plan: 'creator', label: 'Creator' },
-  { plan: 'editor', label: 'Editor' },
-  { plan: 'producer', label: 'Producer' },
-  { plan: 'publisher', label: 'Publisher' },
-]
-
 /** How usage works: dollars, a weekly limit per plan, extra usage on top, staff unlimited. */
 export function renderUsagePlans(): string {
-  const paid = PAID_PLANS.map(({ plan, label }) => `${label} ${usdShort(PLAN_WEEKLY_LIMIT_CENTS[plan])}`).join(', ')
+  const paid = BILLING_PLANS.map(({ plan, label }) => `${label} ${usdShort(PLAN_WEEKLY_LIMIT_CENTS[plan as UsagePlan])}`).join(', ')
   return [
     '- Usage is counted in dollars. Paid actions show their price before they run.',
     `- Free: ${usdShort(PLAN_WEEKLY_LIMIT_CENTS.free)} of usage every week once your email is confirmed.`,
-    `- Weekly limits on paid plans (coming soon): ${paid}.`,
+    `- Weekly usage on paid plans: ${paid}.`,
     '- The week resets 7 days after it started; unused weekly usage does not roll over.',
-    '- Extra usage is used only after the week runs out, and it does not reset.',
+    `- Extra usage is used only after the week runs out; bought extra usage lasts ${EXTRA_USAGE_VALID_MONTHS} months.`,
   ].join('\n')
 }
 
@@ -400,12 +398,15 @@ export function renderContentCosts(): string {
     .join('\n')
 }
 
-/** Extra-usage packs (today's checkout; plans replace them), with the popular flag from the constant. */
-export function renderPricingTiers(): string {
-  return PRICING_TIERS.map((tier) => {
-    const popular = 'isPopular' in tier && tier.isPopular ? ' — Most Popular' : ''
-    return `- ${tier.name}: ${usd(packUsageCents(tier.credits))} of extra usage for $${tier.price}${popular}`
-  }).join('\n')
+/** The plans and extra-usage amounts Settings → Billing sells (ENG-1143), from the same constants. */
+export function renderPlanPrices(): string {
+  const plans = BILLING_PLANS.map((p) =>
+    `- ${p.label}: ${usdShort(p.monthlyCents)} a month for ${usdShort(p.weeklyLimitCents)} of usage a week`)
+  const amounts = EXTRA_USAGE_AMOUNTS_USD.map((a) => `$${a}`).join(', ')
+  return plans.concat(
+    `- Extra usage (people on a plan): ${amounts}. $1 buys $1 of usage, valid ${EXTRA_USAGE_VALID_MONTHS} months.`,
+    `- Auto-reload (optional): ${usdShort(AUTO_RELOAD_AMOUNT_CENTS)} at a time, up to a monthly limit you set.`,
+  ).join('\n')
 }
 
 export function renderNewAccountBalance(): string {

@@ -62,6 +62,8 @@ const STAFF_ONLY: Record<string, string> = {
   'api/ae-templates/route.ts': 'ADMIN_USER_IDS',
   'api/ae-templates/upload-url/route.ts': 'ADMIN_USER_IDS',
   'api/w/[workspaceId]/today/review/run-now/route.ts': 'isStaffActor',
+  // ENG-1143 — builds the Stripe catalog + portal configuration; staff only.
+  'api/billing/catalog/route.ts': 'is_staff RPC',
 }
 
 /** Refused inside a shared handler module; the module must carry the gate. */

@@ -1,0 +1,183 @@
+/**
+ * ENG-1143 — the app's own Stripe catalog, created idempotently by `lookup_key`.
+ *
+ * Products have fixed ids (`a47_plan_creator`, `a47_extra_usage_20`, …); prices are found by their
+ * lookup keys (`a47_plan_creator_monthly`, `a47_extra_usage_20`, …). A missing product or price is
+ * created; a price whose amount no longer matches is replaced (the lookup key moves to the new
+ * price). Nothing is stored in the database: every caller resolves price ids from Stripe, cached in
+ * memory for a few minutes. Runs from the staff-only POST /api/billing/catalog and lazily on the
+ * first checkout that needs a missing price. Test and live mode are separate Stripe catalogs, so
+ * the same function builds both.
+ */
+import type Stripe from 'stripe'
+import {
+  EXTRA_USAGE_AMOUNTS_USD,
+  EXTRA_USAGE_CENTS_PER_DOLLAR,
+  PAID_PLANS,
+  extraUsageLookupKey,
+  extraUsageProductId,
+} from '@/lib/billing/plans'
+
+export interface CatalogItem {
+  lookupKey: string
+  productId: string
+  productName: string
+  unitAmountCents: number
+  recurring: boolean
+  metadata: Record<string, string>
+}
+
+export const CATALOG: readonly CatalogItem[] = [
+  ...PAID_PLANS.map((p) => ({
+    lookupKey: p.lookupKey,
+    productId: p.productId,
+    productName: `A47 ${p.label}`,
+    unitAmountCents: p.monthlyCents,
+    recurring: true,
+    metadata: { a47_kind: 'plan', a47_plan: p.plan },
+  })),
+  ...EXTRA_USAGE_AMOUNTS_USD.map((usd) => ({
+    lookupKey: extraUsageLookupKey(usd),
+    productId: extraUsageProductId(usd),
+    productName: `A47 extra usage $${usd}`,
+    unitAmountCents: usd * EXTRA_USAGE_CENTS_PER_DOLLAR,
+    recurring: false,
+    metadata: { a47_kind: 'extra_usage', a47_extra_usage_cents: String(usd * EXTRA_USAGE_CENTS_PER_DOLLAR) },
+  })),
+]
+
+export type CatalogPrices = Record<string, string>
+
+const CACHE_MS = 5 * 60 * 1000
+let cache: { prices: CatalogPrices; at: number } | null = null
+
+/** Forget cached price ids (tests; after a catalog change). */
+export function resetCatalogCache(): void {
+  cache = null
+  portalCache = null
+}
+
+function priceMatches(price: Stripe.Price, item: CatalogItem): boolean {
+  if (!price.active || price.currency !== 'usd' || price.unit_amount !== item.unitAmountCents) return false
+  const productId = typeof price.product === 'string' ? price.product : price.product?.id
+  if (productId !== item.productId) return false
+  if (item.recurring) return price.recurring?.interval === 'month' && price.recurring.interval_count === 1
+  return price.type === 'one_time'
+}
+
+function isMissing(err: unknown): boolean {
+  return (err as { code?: string; statusCode?: number })?.code === 'resource_missing'
+    || (err as { statusCode?: number })?.statusCode === 404
+}
+
+async function ensureProduct(stripe: Stripe, item: CatalogItem): Promise<void> {
+  try {
+    const product = await stripe.products.retrieve(item.productId)
+    if (!product.active) await stripe.products.update(item.productId, { active: true })
+  } catch (err) {
+    if (!isMissing(err)) throw err
+    await stripe.products.create(
+      { id: item.productId, name: item.productName, metadata: item.metadata },
+      { idempotencyKey: `a47-product-${item.productId}` },
+    )
+  }
+}
+
+/** Read every catalog price by lookup key; create what is missing or wrong. Returns lookupKey → price id. */
+export async function ensureStripeCatalog(stripe: Stripe): Promise<CatalogPrices> {
+  const existing = await stripe.prices.list({
+    lookup_keys: CATALOG.map((i) => i.lookupKey),
+    active: true,
+    limit: 100,
+  })
+  const byKey = new Map(existing.data.map((p) => [p.lookup_key, p]))
+  const prices: CatalogPrices = {}
+  for (const item of CATALOG) {
+    const found = byKey.get(item.lookupKey)
+    if (found && priceMatches(found, item)) {
+      prices[item.lookupKey] = found.id
+      continue
+    }
+    await ensureProduct(stripe, item)
+    const created = await stripe.prices.create(
+      {
+        product: item.productId,
+        currency: 'usd',
+        unit_amount: item.unitAmountCents,
+        lookup_key: item.lookupKey,
+        transfer_lookup_key: true,
+        metadata: item.metadata,
+        ...(item.recurring ? { recurring: { interval: 'month' as const, interval_count: 1 } } : {}),
+      },
+      { idempotencyKey: `a47-price-${item.lookupKey}-${item.unitAmountCents}-${found?.id ?? 'new'}` },
+    )
+    prices[item.lookupKey] = created.id
+  }
+  cache = { prices, at: Date.now() }
+  return prices
+}
+
+/** Price ids for the catalog, from the cache or Stripe (creating anything missing). */
+export async function catalogPrices(stripe: Stripe): Promise<CatalogPrices> {
+  if (cache && Date.now() - cache.at < CACHE_MS) return cache.prices
+  return ensureStripeCatalog(stripe)
+}
+
+export async function priceIdFor(stripe: Stripe, lookupKey: string): Promise<string> {
+  const prices = await catalogPrices(stripe)
+  const id = prices[lookupKey]
+  if (!id) throw new Error(`No Stripe price for ${lookupKey}`)
+  return id
+}
+
+// ── Customer portal ─────────────────────────────────────────────────────────────────────
+const PORTAL_MARKER = 'a47_portal'
+const PORTAL_VERSION = 'v1'
+let portalCache: { id: string; at: number } | null = null
+
+/**
+ * The portal lets a subscriber switch between the four plan prices, cancel (at period end) and
+ * update their card. Promotion codes are NOT allowed in the portal (`default_allowed_updates` is
+ * price only) — promo codes go only through our checkout, which enforces the floor.
+ */
+export function portalFeatures(prices: CatalogPrices): Stripe.BillingPortal.ConfigurationCreateParams.Features {
+  return {
+    customer_update: { enabled: true, allowed_updates: ['email', 'address', 'name'] },
+    invoice_history: { enabled: true },
+    payment_method_update: { enabled: true },
+    subscription_cancel: { enabled: true, mode: 'at_period_end' },
+    subscription_update: {
+      enabled: true,
+      default_allowed_updates: ['price'],
+      proration_behavior: 'create_prorations',
+      products: PAID_PLANS.map((p) => ({ product: p.productId, prices: [prices[p.lookupKey]!] })),
+    },
+  }
+}
+
+/** Find (by metadata) or create the portal configuration; keep its features current. */
+export async function ensurePortalConfiguration(stripe: Stripe, prices?: CatalogPrices): Promise<string> {
+  if (portalCache && Date.now() - portalCache.at < CACHE_MS) return portalCache.id
+  const catalog = prices ?? await catalogPrices(stripe)
+  const features = portalFeatures(catalog)
+  const list = await stripe.billingPortal.configurations.list({ active: true, limit: 100 })
+  const found = list.data.find((c) => c.metadata?.[PORTAL_MARKER] === PORTAL_VERSION)
+  let id: string
+  if (found) {
+    await stripe.billingPortal.configurations.update(found.id, { features })
+    id = found.id
+  } else {
+    const created = await stripe.billingPortal.configurations.create(
+      {
+        name: 'A47 plans',
+        features,
+        business_profile: { headline: 'Manage your A47 plan' },
+        metadata: { [PORTAL_MARKER]: PORTAL_VERSION },
+      },
+      { idempotencyKey: `a47-portal-${PORTAL_VERSION}` },
+    )
+    id = created.id
+  }
+  portalCache = { id, at: Date.now() }
+  return id
+}

@@ -88,8 +88,9 @@ export function stripeSecretMode(
   key: string | undefined = process.env.STRIPE_SECRET_KEY,
 ): StripeSecretMode {
   if (!key?.trim()) return 'unset'
-  if (key.startsWith('sk_test_')) return 'test'
-  if (key.startsWith('sk_live_')) return 'live'
+  // ENG-1143: restricted keys (rk_) carry the same mode prefix as secret keys (sk_).
+  if (key.startsWith('sk_test_') || key.startsWith('rk_test_')) return 'test'
+  if (key.startsWith('sk_live_') || key.startsWith('rk_live_')) return 'live'
   return 'unknown'
 }
 
