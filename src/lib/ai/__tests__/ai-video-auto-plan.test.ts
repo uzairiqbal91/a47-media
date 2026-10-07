@@ -208,7 +208,7 @@ describe('Auto plan materialization', () => {
   })
 
   it('uses registry defaults and public settings that describe provider-determined output honestly', () => {
-    expect(normalizeAutoVideoCandidate(candidate('seedance-2-0', 'create'), inputs(), allAvailable)).toMatchObject({ quantity: 1, settings: { duration: 5, ratio: 'adaptive', resolution: '720p', audio: 'generated' }, estimatedCredits: 5, estimateKind: 'exact' })
+    expect(normalizeAutoVideoCandidate(candidate('seedance-2-0', 'create'), inputs(), allAvailable)).toMatchObject({ quantity: 1, settings: { duration: 5, ratio: 'adaptive', resolution: '720p', audio: 'generated' }, estimatedCredits: 10, estimateKind: 'exact' })
     expect(normalizeAutoVideoCandidate(candidate('gemini-omni-flash', 'edit_video', 'edit_video'), inputs('video'), allAvailable)).toMatchObject({ settings: { duration: 'provider_determined', ratio: 'source_derived', audio: 'native' }, estimatedCredits: 10, estimateKind: 'maximum_hold' })
     expect(normalizeAutoVideoCandidate(candidate('kling-3-0-motion', 'motion_transfer', 'appearance_image', 'motion_video'), inputs('image', 'video'), allAvailable)).toMatchObject({ settings: { duration: 'provider_determined', ratio: 'source_derived', audio: 'original' }, estimatedCredits: 30, estimateKind: 'maximum_hold' })
   })

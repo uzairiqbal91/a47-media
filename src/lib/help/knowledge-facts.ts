@@ -27,6 +27,7 @@ import {
   GPT_IMAGE_2_SIZES,
   IMAGE_CREDITS_PER_IMAGE,
   isGptImageModelId,
+  HIGH_QUALITY_IMAGE_CREDITS,
   MAX_BATCH_SIZE,
   MAX_REFERENCE_IMAGES,
   maxBatchFor,
@@ -230,11 +231,14 @@ export function renderVideoCapabilities(): string {
 export function renderVideoCosts(): string {
   const rate720 = calculateVideoCreditCost('', 1, '720p')
   const rate1080 = calculateVideoCreditCost('', 1, '1080p')
+  const seedance720 = calculateVideoCreditCost('seedance-2-0', 1, '720p')
+  const seedance1080 = calculateVideoCreditCost('seedance-2-0', 1, '1080p')
   const rate4kSeedance = calculateVideoCreditCost('seedance-2-0', 1, '4k')
   const rate4kKling = calculateVideoCreditCost('kling-3-0', 1, '4k')
   const example = calculateVideoCreditCost('', 5, '720p')
   return [
     `- AI Video: ${rate720} credit per second at 720p, ${rate1080} credits per second at 1080p`,
+    `  Seedance 2.0: ${seedance720} credits per second at 720p, ${seedance1080} at 1080p (unused credits come back once the clip's real cost is known)`,
     `  4K: ${rate4kSeedance} credits per second on Seedance 2.0, ${rate4kKling} on Kling 3.0/Omni`,
     `  (a 5-second 720p clip costs ${example} credits)`,
   ].join('\n')
@@ -290,7 +294,7 @@ export function renderImageCosts(): string {
     .filter((id) => maxBatchFor(id) !== MAX_BATCH_SIZE)
     .map((id) => `${AI_IMAGE_MODELS[id].label}: ${maxBatchFor(id)} per request`)
   const suffix = exceptions.length > 0 ? ` (${exceptions.join('; ')})` : ''
-  return `- AI Image: ${IMAGE_CREDITS_PER_IMAGE} ${unit} per image, up to ${MAX_BATCH_SIZE} images per batch${suffix}`
+  return `- AI Image: ${IMAGE_CREDITS_PER_IMAGE} ${unit} per image (${HIGH_QUALITY_IMAGE_CREDITS} at High quality on GPT models), up to ${MAX_BATCH_SIZE} images per batch${suffix}`
 }
 
 /** Plain-language Auto mode guide, with the reference limit and credit wording sourced from

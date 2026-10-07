@@ -1,6 +1,6 @@
 /** Shown in Settings and in the downloadable skill. The MCP route must register these names. */
 export const MCP_PUBLIC_TOOLS = [
-  { name: 'start_image', line: 'Makes one image. Costs 1 credit. Ask shape, model, quality, and how many first. Auto is a choice.' },
+  { name: 'start_image', line: 'Makes one image. Costs 1 credit, 3 at High quality. Ask shape, model, quality, and how many first. Auto is a choice.' },
   { name: 'start_video', line: 'Starts a 3-second video. Costs 3 credits.' },
   { name: 'start_sound_scene', line: 'Starts a 5-second sound scene. Costs 1 credit.' },
   { name: 'list_library_links', line: 'Links to your newest images, videos and voice files. Free.' },

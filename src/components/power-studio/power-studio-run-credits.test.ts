@@ -11,6 +11,12 @@ describe('estimateImageRunCredits', () => {
     expect(estimate.label).toBe('1 credit')
     expect(estimate.detail).toMatch(/AI Images/)
   })
+
+  it('prices a High-quality GPT image node at 3 credits, like AI Images (ENG-1140)', () => {
+    expect(estimateImageRunCredits({ modelId: 'gpt-image-2.5-flare', options: { quality: 'high' } }).credits).toBe(3)
+    expect(estimateImageRunCredits({ modelId: 'gpt-image-2.5-flare', options: { quality: 'medium' } }).credits).toBe(1)
+    expect(estimateImageRunCredits({ modelId: 'seedream', options: { quality: 'high' } }).credits).toBe(1)
+  })
 })
 
 describe('estimateVideoRunCredits', () => {

@@ -201,9 +201,17 @@ export const SEEDREAM_ENDPOINT = 'https://ark.ap-southeast.bytepluses.com/api/v3
 export const MAX_PROMPT_LENGTH = 1000
 export const MAX_NEGATIVE_PROMPT_LENGTH = 500
 export const MAX_BATCH_SIZE = 4
-/** Credits charged per generated image, model-independent. Single source of truth for the
- *  route's deduction and for help content, which must never hand-copy a price. */
+/** Base credits per generated image. Single source of truth for the route's deduction and for
+ *  help content, which must never hand-copy a price. */
 export const IMAGE_CREDITS_PER_IMAGE = 1
+/** ENG-1140: a high-quality GPT image costs us ~31¢ against ~17¢ a credit. */
+export const HIGH_QUALITY_IMAGE_CREDITS = 3
+
+/** Credits per image by quality. Only GPT models take a quality (rows store null for the rest),
+ *  so this stays model-agnostic: anything but `high` pays the base price. */
+export function imageCreditsPerImage(quality: string | null | undefined): number {
+  return quality === 'high' ? HIGH_QUALITY_IMAGE_CREDITS : IMAGE_CREDITS_PER_IMAGE
+}
 export const MAX_REFERENCE_IMAGE_SIZE = 10 * 1024 * 1024 // 10MB
 export const MAX_REFERENCE_IMAGES = 14
 /** Pro hard-errors above 10 refs (BytePlus contract). */

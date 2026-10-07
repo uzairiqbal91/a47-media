@@ -107,7 +107,7 @@ function autoPlan(overrides: Record<string, unknown> = {}) {
     reasonCode: 'prompt_fidelity',
     reason: 'Best for precise prompt following and detailed single images.',
     warnings: [],
-    estimatedCredits: 1,
+    estimatedCredits: 3,
     source: 'ai',
     ...overrides,
   }
@@ -219,6 +219,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
         size: '2K',
         reasonCode: 'general_quality',
         reason: 'Best for fast, high-quality image generation.',
+        estimatedCredits: 1,
       }),
     })
 
@@ -439,6 +440,29 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
       '1:1',
       undefined,
     )
+  })
+
+  it('charges a High-quality GPT image 3 credits and refunds all 3 when it fails (ENG-1140)', async () => {
+    mocks.generateGptImage.mockRejectedValueOnce(new Error('provider down'))
+    const response = await postBody({
+      prompt: 'A high quality poster',
+      model: 'gpt-image-2.5-flare',
+      quality: 'high',
+      gpt_size: '1:1',
+      count: 1,
+    })
+
+    expect(response.status).toBe(200)
+    const calls = mocks.serviceClient.rpc.mock.calls as unknown as [string, Record<string, unknown>][]
+    expect(calls).toContainEqual(['deduct_credits', expect.objectContaining({ p_amount: 3 })])
+    expect(calls).toContainEqual(['refund_credits', expect.objectContaining({ p_amount: 3 })])
+  })
+
+  it('keeps a Medium-quality GPT image at 1 credit (ENG-1140)', async () => {
+    await postBody({ prompt: 'A medium poster', model: 'gpt-image-2.5-flare', quality: 'medium', gpt_size: '1:1', count: 1 })
+
+    const calls = mocks.serviceClient.rpc.mock.calls as unknown as [string, Record<string, unknown>][]
+    expect(calls).toContainEqual(['deduct_credits', expect.objectContaining({ p_amount: 1 })])
   })
 
   it('preserves Manual validation precedence when model and prompt are invalid', async () => {

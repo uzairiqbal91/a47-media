@@ -908,8 +908,10 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
         }
         const faceVendor = claimed?.vendor ?? 'byteplus'
         if (faceVendor === 'higgsfield' || faceVendor === 'fal') {
-          const quoted = falSeedanceOverflowCredits(model, duration, resolution)
           const byteplusCreditCost = perVideoCost
+          // ENG-1140: the overflow quote is flat per second, so at 1080p it can sit below the
+          // BytePlus hold. Never quote the overflow cheaper than the line the user was moved off.
+          const quoted = Math.max(falSeedanceOverflowCredits(model, duration, resolution), byteplusCreditCost)
           if (raw.confirmOverflowCredits !== quoted) {
             return NextResponse.json({
               error: 'BytePlus is full. Confirm the higher price to continue.',

@@ -8,7 +8,7 @@ import { GenerateButton } from '@/components/creation/generate-button'
 import { Spinner } from '@/components/ui/spinner'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import {
-  IMAGE_CREDITS_PER_IMAGE,
+  imageCreditsPerImage,
   MAX_REFERENCE_IMAGES,
   MAX_PROMPT_LENGTH,
   MAX_NEGATIVE_PROMPT_LENGTH,
@@ -46,6 +46,8 @@ interface Props {
   isAuto?: boolean
   hasAutoPlan?: boolean
   autoPlanPreview?: ReactNode
+  /** The approved Auto plan's charge; the plan, not this bar, knows its quality. */
+  autoPlanCredits?: number
   onFingerprintInputChange?: () => void
   model: ImageModelId
   gptQuality: GptImage2Quality
@@ -72,7 +74,7 @@ const GPT_IMAGE_25_VARIANTS = [
 ] as const
 
 export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
-  function ImagePromptBar({ initialPrompt, onGenerate, isGenerating = false, availableSlots = 4, isConfiguring = false, isImportingReference = false, isAuto = false, hasAutoPlan = false, autoPlanPreview, onFingerprintInputChange, model, gptQuality, gptSize, onQualityChange, onSizeChange, onModelChange, referenceImages, onAddReference, onRemoveReference, onClearAllReferences, newDirection = false }, ref) {
+  function ImagePromptBar({ initialPrompt, onGenerate, isGenerating = false, availableSlots = 4, isConfiguring = false, isImportingReference = false, isAuto = false, hasAutoPlan = false, autoPlanPreview, autoPlanCredits, onFingerprintInputChange, model, gptQuality, gptSize, onQualityChange, onSizeChange, onModelChange, referenceImages, onAddReference, onRemoveReference, onClearAllReferences, newDirection = false }, ref) {
     const [prompt, setPrompt] = useState('')
     const maxRefs = isAuto ? MAX_REFERENCE_IMAGES : maxReferenceImagesFor(model)
     // Auto configuration is deliberately one image per request: users supply only
@@ -161,7 +163,9 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
 
     const isBusy = isGenerating || isConfiguring || isUploading || isSubmitting
     const canGenerate = prompt.trim().length > 0 && !isBusy && !isImportingReference && availableSlots > 0 && overCapBy <= 0
-    const creditCost = effectiveCount * IMAGE_CREDITS_PER_IMAGE
+    const creditCost = isAuto && autoPlanCredits !== undefined
+      ? autoPlanCredits
+      : effectiveCount * imageCreditsPerImage(isGptImageModelId(model) ? gptQuality : null)
 
     const handleSubmit = () => {
       if (!canGenerate) return

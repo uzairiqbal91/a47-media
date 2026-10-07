@@ -307,14 +307,21 @@ describe('Kling registry entries (ENG-205)', () => {
     expect(resolveModelResolution('kling-3-0-turbo', '4k')).toBeNull()
   })
 
-  it('charges Seedance 2.0 Standard 1080p at two credits per output second', () => {
-    expect(calculateVideoCreditCost('seedance-2-0', 4, '1080p')).toBe(8)
-    expect(calculateVideoCreditCost('seedance-2-0', 15, '1080p')).toBe(30)
+  it('charges Seedance 2.0 at two credits per second at 720p and four at 1080p (ENG-1140)', () => {
+    expect(calculateVideoCreditCost('seedance-2-0', 5, '720p')).toBe(10)
+    expect(calculateVideoCreditCost('seedance-2-0', 4, '1080p')).toBe(16)
+    expect(calculateVideoCreditCost('seedance-2-0', 15, '1080p')).toBe(60)
+  })
+
+  it('quotes a 4K Seedance 2.0 reference clip at $0.46656 per combined second (ENG-1140)', () => {
+    // 5 s out + 15 s held reference = 20 s × $0.46656 ÷ ($0.1667 × 0.7) → 80, above 45 output-only.
+    expect(calculateVideoCreditCost('seedance-2-0', 5, '4k', 15)).toBe(80)
+    expect(calculateVideoCreditCost('seedance-2-0', 5, '4k')).toBe(45)
   })
 
   it('rounds a Seedance reference-video hold once per generation', () => {
-    expect(calculateVideoCreditCost('seedance-2-0', 11, '720p', 15)).toBe(21)
-    expect(calculateVideoCreditCost('seedance-2-0', 5, '1080p', 4)).toBe(18)
+    expect(calculateVideoCreditCost('seedance-2-0', 11, '720p', 15)).toBe(22)
+    expect(calculateVideoCreditCost('seedance-2-0', 5, '1080p', 4)).toBe(20)
     expect(calculateVideoCreditCost('seedance-2-0-fast', 5, '720p', 4)).toBe(6)
     expect(calculateVideoCreditCost('seedance-2-0-mini', 5, '720p', 4)).toBe(5)
   })
@@ -391,9 +398,8 @@ describe('Kling registry entries (ENG-205)', () => {
     ])
   })
 
-  it('bills Kling identically to Seedance at 720p and 1080p (R6)', () => {
+  it('bills Kling at 1 credit per second at 720p and 2 at 1080p (R6; Seedance 2.0 is 2 / 4 since ENG-1140)', () => {
     for (const id of KLING_IDS) {
-      expect(calculateVideoCreditCost(id, 5, '720p')).toBe(calculateVideoCreditCost('seedance-2-0', 5, '720p'))
       expect(calculateVideoCreditCost(id, 5, '720p')).toBe(5)
       expect(calculateVideoCreditCost(id, 5, '1080p')).toBe(10)
     }

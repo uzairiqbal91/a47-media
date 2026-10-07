@@ -1601,20 +1601,27 @@ const TARGET_GROSS_MARGIN = 0.30
 const NET_PROVIDER_BUDGET_PER_CREDIT_USD = MIN_REVENUE_PER_CREDIT_USD * (1 - TARGET_GROSS_MARGIN)
 
 const SEEDANCE_WITH_VIDEO_PROVIDER_USD_PER_COMBINED_SECOND: Partial<Record<ModelId, Partial<Record<string, number>>>> = {
-  'seedance-2-0': { '720p': 0.09288, '1080p': 0.22842, '4k': 0.9498444 },
+  // ENG-1140: 4K with a reference video = $2.4/M × 194,400 tokens/s (was 0.9498444, ~2× over).
+  'seedance-2-0': { '720p': 0.09288, '1080p': 0.22842, '4k': 0.46656 },
   'seedance-2-0-fast': { '720p': 0.07128 },
   'seedance-2-0-mini': { '720p': 0.04536 },
 }
 
-/** ENG-693: Seedance 2.0 4K = 9 cr/s; Kling 3.0/Omni 4K = 3 cr/s. 720p/1080p stay 1/2. */
+/**
+ * ENG-693: Seedance 2.0 4K = 9 cr/s; Kling 3.0/Omni 4K = 3 cr/s. Everything else 1/2 at 720p/1080p.
+ * ENG-1140: Seedance 2.0 is 2/4 at 720p/1080p — without a reference video BytePlus charges
+ * ~$0.163/s and ~$0.404/s after tax, above 1/2 credits at $0.1667. The token reconcile hands
+ * back whatever the real cost did not use.
+ */
 function outputCreditsPerSecond(model: string, resolution: string): number {
   const res = resolution.toLowerCase()
+  const seedance20 = model === 'seedance-2-0'
   if (res === '4k') {
     if (model === 'kling-3-0' || model === 'kling-3-0-omni') return 3
     return 9
   }
-  if (res === '1080p') return 2
-  return 1
+  if (res === '1080p') return seedance20 ? 4 : 2
+  return seedance20 ? 2 : 1
 }
 
 const WAN3_PROVIDER_USD_PER_COMBINED_SECOND: Partial<Record<string, number>> = {
@@ -1632,7 +1639,7 @@ export function calculateVideoCreditCost(
   resolution: string,
   inputVideoDuration = 0,
 ): number {
-  // 1 cr/s @ 720p, 2 @ 1080p. 4K is per-SKU (ENG-693): Seedance 2.0 = 9, Kling 3.0/Omni = 3.
+  // 1 cr/s @ 720p, 2 @ 1080p (Seedance 2.0: 2 / 4). 4K is per-SKU (ENG-693): Seedance 2.0 = 9, Kling 3.0/Omni = 3.
   const rate = outputCreditsPerSecond(model, resolution)
   const outputOnlyCost = duration * rate
   if (inputVideoDuration <= 0) return outputOnlyCost

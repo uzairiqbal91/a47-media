@@ -159,7 +159,8 @@ describe('AI image Auto plan policy', () => {
       quality,
       reasonCode: 'prompt_fidelity',
       reason: 'Best for precise prompt following and detailed single images.',
-      estimatedCredits: IMAGE_CREDITS_PER_IMAGE,
+      // ENG-1140: High costs 3 credits; Low and Medium stay at 1.
+      estimatedCredits: quality === 'high' ? 3 : 1,
       source: 'ai',
     })
   })

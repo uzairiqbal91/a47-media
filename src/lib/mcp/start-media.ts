@@ -7,7 +7,7 @@ import { deterministicAutoImagePlan } from '@/lib/ai/ai-image-auto-plan'
 import {
   GPT_IMAGE_2_QUALITIES,
   GPT_IMAGE_2_SIZES,
-  IMAGE_CREDITS_PER_IMAGE,
+  imageCreditsPerImage,
   VALID_GPT_QUALITIES,
   VALID_GPT_SIZES,
   VALID_MODELS,
@@ -190,12 +190,13 @@ export async function startImage(publisherId: string, promptOrInput: string | Im
   const id = (row as { id?: unknown }).id
   const imageStatus = (row as { status?: unknown }).status
   if (typeof id !== 'string') return 'The image did not start.'
+  const spent = imageCreditsPerImage(typeof request.body.quality === 'string' ? request.body.quality : null)
   if (imageStatus === 'failed') return `The image failed.\n${LINK_NOT_READY}\nid: ${id}`
   if (imageStatus === 'completed') {
     const link = await getGenerationLink(publisherId, { kind: 'image', id })
-    return `Started. This spent ${creditPhrase(IMAGE_CREDITS_PER_IMAGE)}.\n${link}`
+    return `Started. This spent ${creditPhrase(spent)}.\n${link}`
   }
-  return `Image started. This spent ${creditPhrase(IMAGE_CREDITS_PER_IMAGE)}.\n${LINK_NOT_READY}\nid: ${id}`
+  return `Image started. This spent ${creditPhrase(spent)}.\n${LINK_NOT_READY}\nid: ${id}`
 }
 
 export async function startVideo(publisherId: string, prompt: string): Promise<string> {

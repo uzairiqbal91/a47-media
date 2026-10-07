@@ -1,7 +1,7 @@
 import { createHash } from 'crypto'
 import { z } from 'zod'
 import {
-  IMAGE_CREDITS_PER_IMAGE,
+  imageCreditsPerImage,
   MAX_REFERENCE_IMAGES,
   VALID_GPT_QUALITIES,
   VALID_GPT_SIZES,
@@ -246,7 +246,7 @@ export function normalizeAutoImageCandidate(
     reasonCode: parsedCandidate.reasonCode,
     reason: REASON_COPY[parsedCandidate.reasonCode],
     warnings,
-    estimatedCredits: inputs.imageCount * IMAGE_CREDITS_PER_IMAGE,
+    estimatedCredits: inputs.imageCount * imageCreditsPerImage(quality),
     source: 'ai',
   }
 }

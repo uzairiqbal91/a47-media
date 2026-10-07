@@ -512,6 +512,7 @@ export function AiImageStudio({ initialImages = [], galleryPromise, initialDraft
       autoPlanPreview={autoPlan
         ? <AutoImagePlanPreview plan={autoPlan} onChangeSettings={changeAutoSettings} />
         : null}
+      autoPlanCredits={autoPlan?.estimatedCredits}
       onFingerprintInputChange={invalidateAutoPlan}
       model={manualModel}
       gptQuality={gptQuality}

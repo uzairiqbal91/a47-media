@@ -18,7 +18,7 @@ import {
   MAX_PROMPT_LENGTH,
   MAX_NEGATIVE_PROMPT_LENGTH,
   MAX_BATCH_SIZE,
-  IMAGE_CREDITS_PER_IMAGE,
+  imageCreditsPerImage,
   maxBatchFor,
   MAX_REFERENCE_IMAGE_SIZE,
   STORAGE_BUCKET,
@@ -218,7 +218,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
         && autoPlan.size === normalizedAutoPlan.size
         && autoPlan.imageCount === normalizedAutoPlan.imageCount
         && autoPlan.imageCount === count
-        && autoPlan.estimatedCredits === count * IMAGE_CREDITS_PER_IMAGE
+        && autoPlan.estimatedCredits === count * imageCreditsPerImage(normalizedAutoPlan.quality)
       if (!exactSettings) {
         logAutoGenerationRejection('validation_rejected')
         return NextResponse.json({ error: 'Invalid approved image configuration.' }, { status: 400 })
@@ -343,8 +343,9 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
       }, { status: 429 })
     }
 
-    // Deduct credits before generation (1 credit per image, atomic)
-    const creditCost = batchCount * IMAGE_CREDITS_PER_IMAGE
+    // Deduct credits before generation (priced by quality, atomic)
+    const creditsPerImage = imageCreditsPerImage(isGpt ? quality : null)
+    const creditCost = batchCount * creditsPerImage
     const imageModel = isGpt
       ? persistImageModel(model)
       : isGemini
@@ -571,10 +572,11 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
 
     // Refund credits for failed images
     if (failedCount > 0) {
+      const failedCredits = failedCount * creditsPerImage
       try { // rpc-trycatch-ok: best-effort refund — { error } logged below; try guards a network throw
         const { error: refundError } = await serviceClient.rpc('refund_credits', {
           p_publisher_id: publisherId,
-          p_amount: failedCount,
+          p_amount: failedCredits,
           p_description: `AI Image refund: ${failedCount} image(s) failed`,
           p_related_id: null,
           p_video_gen_id: null,
@@ -584,16 +586,16 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
           console.error('[AI Images] Refund for failed images failed:', refundError)
           await reportRefundFailure(serviceClient, {
             dedupeKey: insertedRows[0].id, // the batch's first row id — stable per request
-            message: `AI Images refund of ${failedCount} credit(s) for failed images FAILED`,
-            context: { rpc: 'refund_credits', publisherId: publisherId, amount: failedCount, error: refundError.message },
+            message: `AI Images refund of ${failedCredits} credit(s) for failed images FAILED`,
+            context: { rpc: 'refund_credits', publisherId: publisherId, amount: failedCredits, error: refundError.message },
           })
         }
       } catch (err) {
         console.error('[AI Images] Refund for failed images threw:', err)
         await reportRefundFailure(serviceClient, {
           dedupeKey: insertedRows[0].id,
-          message: `AI Images refund of ${failedCount} credit(s) for failed images THREW`,
-          context: { rpc: 'refund_credits', publisherId: publisherId, amount: failedCount, error: err instanceof Error ? err.message : String(err) },
+          message: `AI Images refund of ${failedCredits} credit(s) for failed images THREW`,
+          context: { rpc: 'refund_credits', publisherId: publisherId, amount: failedCredits, error: err instanceof Error ? err.message : String(err) },
         })
       }
     }

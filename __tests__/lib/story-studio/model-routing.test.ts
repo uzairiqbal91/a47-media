@@ -102,8 +102,8 @@ describe('isFaceBlockError (Layer 2 — one-click HappyHorse fallback)', () => {
 })
 
 describe('routeShot — credit cost', () => {
-  it('charges duration × 1 at 720p on both providers', () => {
-    expect(routeShot({ durationSec: 12, keyframeUrl: KEYFRAME, referenceUrls: [] }).creditCost).toBe(12)
+  it('charges Seedance 2.0 at 2 credits a second at 720p (ENG-1140) and DashScope at 1', () => {
+    expect(routeShot({ durationSec: 12, keyframeUrl: KEYFRAME, referenceUrls: [] }).creditCost).toBe(24)
     expect(routeShot({ durationSec: 4, keyframeUrl: KEYFRAME, referenceUrls: [REF_A] }).creditCost).toBe(4)
   })
 })

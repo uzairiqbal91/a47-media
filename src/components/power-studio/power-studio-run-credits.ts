@@ -2,7 +2,7 @@
  * Credit estimates for Power Studio Run — same sources as AI Images / AI Videos.
  */
 
-import { IMAGE_CREDITS_PER_IMAGE } from '@/lib/ai/ai-image-models'
+import { imageCreditsPerImage, isGptImageModelId } from '@/lib/ai/ai-image-models'
 import {
   AI_VIDEO_MODELS,
   calculateVideoCreditCost,
@@ -32,9 +32,10 @@ function creditLabel(n: number): string {
   return `${n} ${n === 1 ? 'credit' : 'credits'}`
 }
 
-/** Image Run = AI Images: always IMAGE_CREDITS_PER_IMAGE per output (batch 1 on canvas). */
-export function estimateImageRunCredits(): RunCreditEstimate {
-  const credits = IMAGE_CREDITS_PER_IMAGE
+/** Image Run = AI Images: one output on canvas, priced by its GPT quality (ENG-1140). */
+export function estimateImageRunCredits(data?: Pick<PowerNodeData, 'modelId' | 'options'>): RunCreditEstimate {
+  const quality = data?.modelId && isGptImageModelId(data.modelId) ? data.options.quality : null
+  const credits = imageCreditsPerImage(typeof quality === 'string' ? quality : null)
   return {
     credits,
     label: creditLabel(credits),
@@ -161,7 +162,7 @@ export function estimateRunCredits(
   data: PowerNodeData,
   opts?: { hasWiredVideo?: boolean; sourceSeconds?: number | null },
 ): RunCreditEstimate | null {
-  if (data.kind === 'imageGen') return estimateImageRunCredits()
+  if (data.kind === 'imageGen') return estimateImageRunCredits(data)
   if (data.kind === 'videoGen') return estimateVideoRunCredits(data, opts)
   return null
 }

@@ -17,7 +17,7 @@
  *             results show as Creation card › Generating (creation-card.tsx).
  * Reduced motion: the spinner stops turning (static ring); no press scale.
  *
- * Wire-up: `credits` is a finished string ("4 credits"). Today: count × IMAGE_CREDITS_PER_IMAGE (= 1).
+ * Wire-up: `credits` is a finished string ("4 credits"). Today: count × imageCreditsPerImage(quality) (1, or 3 at high).
  * Later: model × settings from 693 / 697 pricing (TBC, Ken). Unit $ vs credits is open question 2.
  * ImagePromptBar's "Configuring…" / "Configure" (Auto model) states map to label / loadingLabel.
  */

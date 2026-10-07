@@ -1737,10 +1737,20 @@ describe('AI Images stranded-generation sweep', () => {
 
     const res = await run()
 
-    // IMAGE_CREDITS_PER_IMAGE is 1 — the route deducts exactly that per inserted row.
+    // A row with no quality (Seedream, Gemini) cost the base 1 credit.
     expect(mockRefundImage).toHaveBeenCalledWith(expect.anything(), 'img-1', 'pub-1', 1, 'timeout')
     expect(imageWrites[0].update).toMatchObject({ status: 'failed' })
     expect((await res.json()).reaped.imagesRefunded).toBe(1)
+  })
+
+  it('refunds a stranded high-quality GPT image the 3 credits it was charged (ENG-1140)', async () => {
+    mockRefundImage.mockResolvedValue(true)
+    strandedImages = [imageRow({ quality: 'high' })]
+    strandedImageStates = { 'img-1': 'processing' }
+
+    await run()
+
+    expect(mockRefundImage).toHaveBeenCalledWith(expect.anything(), 'img-1', 'pub-1', 3, 'timeout')
   })
 
   it('refunds BEFORE marking failed, so a failed refund is retryable next tick', async () => {
