@@ -3325,6 +3325,30 @@ export async function composeHtmlFallbackSlide(params: {
   }
 
   const referenceLayout = resolveCarouselReferenceEntry(context.input.styleProfile, slide)?.layout
+  // ENG-1132 — a slide drawn with NO picture on a style whose layout keeps room for one (a refused or
+  // fake-photo paint) used that layout's small text boxes around an empty picture area: 7 Oct, a taxi
+  // slide came out as a few small lines on a bare page. The words take the page instead, in the
+  // brand's own type and colours, larger. A style with no picture area keeps its own layout.
+  if (!background && referenceLayout?.mediaBox) {
+    const page = textOnlyPageSlots(copySlots.headline, copySlots.body, context.input.height)
+    return composeSatoriCarouselSlide({
+      // No eyebrow: with no eyebrow slot the compositor sets it a fixed step above the headline BOX,
+      // which a bottom-aligned headline does not fill — it would float far above its headline
+      // (review of PR 1489). The eyebrow is a section label; the headline and body carry the story.
+      slide: { headline: slide.headline, body: slide.body, highlightPhrase: slide.highlightPhrase },
+      archetype: { ...copySlots.archetype, gradientOpacity: 0 },
+      headlineSlot: page.headline,
+      bodySlot: page.body,
+      theme: slideTheme,
+      width: context.input.width,
+      height: context.input.height,
+      logo,
+      // The style's measured logo slot, so the mark sits where it does on the painted slides. The
+      // picture area, its cards and its fades go: with no picture they would be bands across the
+      // body text (review of PR 1489, round 2).
+      referenceLayout: { ...referenceLayout, mediaBox: undefined, backgroundTreatment: undefined, overlayTreatments: [] },
+    })
+  }
   return composeSatoriCarouselSlide({
     slide: {
       headline: slide.headline,
@@ -3343,6 +3367,55 @@ export async function composeHtmlFallbackSlide(params: {
     referenceLayout,
     safeArea: copySlots.safeArea,
   })
+}
+
+/**
+ * ENG-1132 — the brand's headline and body slots, laid over the whole page for a slide with no
+ * picture: headline in the upper half, body below it, the brand's families, weights and colours kept,
+ * sizes raised to a page's worth, but never past what the box holds at the slot's full line count.
+ */
+export function textOnlyPageSlots(
+  headline: CarouselTextSlotContract,
+  body: CarouselTextSlotContract,
+  canvasHeight = 1350,
+): { headline: CarouselTextSlotContract; body: CarouselTextSlotContract } {
+  const HEADLINE_BOX = { x: 0.08, y: 0.16, width: 0.84, height: 0.3 }
+  const BODY_BOX = { x: 0.08, y: 0.5, width: 0.84, height: 0.36 }
+  const headlineLines = Math.max(headline.maxLines, 4)
+  const bodyLines = Math.max(body.maxLines, 9)
+  // Raised to a page's worth, never lowered — and never so big that the slot's full line count
+  // outgrows its box: the layout shrinks only on too many LINES, and a bottom-aligned headline taller
+  // than its box spills down into the body (review of PR 1489).
+  const raise = (slot: CarouselTextSlotContract, floorPx: number, factor: number, boxHeight: number, lines: number) => {
+    if (!slot.typography) return undefined
+    const fits = Math.floor((boxHeight * canvasHeight) / (lines * slot.typography.lineHeight))
+    const wanted = Math.max(floorPx, Math.round(slot.typography.sizePx * factor))
+    // The box wins over the brand size too: a brand size bigger than the page box allows would put
+    // the overflow straight back (review round 2).
+    return { ...slot.typography, sizePx: Math.max(10, Math.min(180, wanted, fits)) }
+  }
+  const headlineType = raise(headline, 76, 1.5, HEADLINE_BOX.height, headlineLines)
+  const bodyType = raise(body, 38, 1.35, BODY_BOX.height, bodyLines)
+  return {
+    headline: {
+      ...headline,
+      box: HEADLINE_BOX,
+      verticalAlign: 'bottom',
+      maxLines: headlineLines,
+      targetLines: Math.min(Math.max(headline.targetLines, 2), headlineLines),
+      overflow: 'fit',
+      ...(headlineType ? { typography: headlineType } : {}),
+    },
+    body: {
+      ...body,
+      box: BODY_BOX,
+      verticalAlign: 'top',
+      maxLines: bodyLines,
+      targetLines: Math.min(Math.max(body.targetLines, 4), bodyLines),
+      overflow: 'fit',
+      ...(bodyType ? { typography: bodyType } : {}),
+    },
+  }
 }
 
 /**

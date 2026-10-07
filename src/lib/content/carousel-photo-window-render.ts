@@ -46,6 +46,8 @@ import {
   PHOTO_WINDOW_OUTPUT_RULE,
   PHOTOREAL_REPAINT_CLOSING_NOTE,
   PHOTOREAL_REPAINT_RULE,
+  SIMPLIFIED_REPAINT_CLOSING_NOTE,
+  SIMPLIFIED_REPAINT_RULE,
   photoWindowGate,
   prekeyReference,
   providerWindowBox,
@@ -814,9 +816,12 @@ export function photoArtworkPromptRules(options: { figureBan?: boolean } = {}): 
  * ENG-985 — the picture rules of the ONE repaint of a slide whose paint read as a photograph of
  * people or real-world signs: the artwork rules, then the illustrated rule, which has the last word.
  */
-export function photorealRepaintPromptRules(options: { figureBan?: boolean } = {}): CarouselPhotoPromptRules {
+export function photorealRepaintPromptRules(options: { figureBan?: boolean; simplified?: boolean } = {}): CarouselPhotoPromptRules {
   const artwork = photoArtworkPromptRules(options)
-  return { picture: `${artwork.picture}\n${PHOTOREAL_REPAINT_RULE}`, closingNote: PHOTOREAL_REPAINT_CLOSING_NOTE }
+  // ENG-1132 — the second repaint keeps the illustrated rule and adds the one-object rule, last.
+  return options.simplified
+    ? { picture: `${artwork.picture}\n${PHOTOREAL_REPAINT_RULE}\n${SIMPLIFIED_REPAINT_RULE}`, closingNote: SIMPLIFIED_REPAINT_CLOSING_NOTE }
+    : { picture: `${artwork.picture}\n${PHOTOREAL_REPAINT_RULE}`, closingNote: PHOTOREAL_REPAINT_CLOSING_NOTE }
 }
 
 export interface PhotoWindowCheck {

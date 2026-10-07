@@ -770,9 +770,11 @@ describe('ENG-889 — the picture checks on a painted slide', () => {
     mocks.figure.mockResolvedValue({ status: 'figure', what: 'man in a suit holding a card', confidence: 0.9 })
     const { slides, completed } = await render()
     expect(slides[0].reason_codes).not.toContain('style_text_only_slide')
-    // ENG-985 — the repaint as an illustration still read as a photo of a person: text-only, held.
-    expect(mocks.generate).toHaveBeenCalledTimes(2)
+    // ENG-985 — the repaint as an illustration still read as a photo of a person; ENG-1132 — so did the
+    // second, one-object repaint: text-only, held.
+    expect(mocks.generate).toHaveBeenCalledTimes(3)
     expect(optionsOf(mocks.generate.mock.calls[1]).usageTag).toBe(CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG)
+    expect(optionsOf(mocks.generate.mock.calls[2]).usageTag).toBe(CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG)
     expect(slides[0]).toMatchObject({ model: 'html', picture_repaint: { first: ['painted_person_without_source'], outcome: 'text_only' } })
     expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'painted_photoreal_text_only']))
     expect(completed.qaSnapshot.reasonCodes).toEqual(expect.arrayContaining(['html_fallback', 'painted_photoreal_text_only']))
@@ -886,7 +888,8 @@ describe('ENG-985 — a painted picture that reads as a photo of people or signs
     mocks.probe.mockResolvedValue({ ...photo, people: true })
     const { slides, storageApi } = await render()
 
-    expect(repaints()).toHaveLength(1)
+    // ENG-1132 — the illustrated repaint, then the one-object repaint; both still photos.
+    expect(repaints()).toHaveLength(2)
     expect(mocks.composeFallback).toHaveBeenCalledTimes(1)
     const fallbackSlide = (mocks.composeFallback.mock.calls[0][0] as { slide: CarouselRenderSlide }).slide
     expect(fallbackSlide.resolvedImageUrl).toBeUndefined()
@@ -970,11 +973,28 @@ describe('ENG-985 — a painted picture that reads as a photo of people or signs
     })
   })
 
+  it('ENG-1132 — the first illustrated repaint still a photo: a second, one-object repaint is kept when it reads as made', async () => {
+    deck(1, { generatedPictures: true })
+    mocks.probe
+      .mockResolvedValueOnce({ ...photo, people: true })
+      .mockResolvedValueOnce({ ...photo, people: true })
+      .mockResolvedValueOnce(illustration)
+    const { slides } = await render()
+    expect(repaints()).toHaveLength(2)
+    expect(mocks.composeFallback).not.toHaveBeenCalled()
+    expect(slides[0]).toMatchObject({
+      model: 'gpt-image-2.5-flare',
+      picture_repaint: { outcome: 'repainted' },
+      word_check: { repaint: { kept: 'repaint_simplified', simplified: { status: 'painted', kept: 'repaint' } } },
+    })
+  })
+
   it('a cover going text-only is never the deck anchor', async () => {
     deck(3)
     mocks.probeAt.mockResolvedValue(photo)
-    // The cover and its repaint read as photos of people; slides 2..n as illustrations.
+    // The cover and both its repaints read as photos of people; slides 2..n as illustrations.
     mocks.probe
+      .mockResolvedValueOnce({ ...photo, people: true })
       .mockResolvedValueOnce({ ...photo, people: true })
       .mockResolvedValueOnce({ ...photo, people: true })
       .mockResolvedValue(illustration)
