@@ -1,7 +1,6 @@
 'use client'
 
 import {
-  createContext,
   useCallback,
   useContext,
   useEffect,
@@ -14,22 +13,19 @@ import { createClient } from '@/lib/supabase/client'
 import type { Credits } from '@/types/database'
 import {
   balanceForUsage,
+  rolledUsage,
   usageSnapshotFromResponse,
   type UsageSnapshot,
 } from '@/lib/usage/usage-snapshot'
+import { CreditBalanceContext, type CreditBalanceContextValue } from './credit-balance-context'
+
+export { useOptionalCreditBalance } from './credit-balance-context'
 
 /**
  * ENG-1142: `balance` is the usage LEFT, in US cents (this week's allowance left + extra usage),
  * so every studio's `balance >= cost` gate compares cents with cents. Staff get
  * `STAFF_UNLIMITED_BALANCE` (never blocked); chips read `usage.isStaff` and say so.
  */
-type CreditBalanceContextValue = {
-  balance: number | null
-  usage: UsageSnapshot | null
-  refresh: () => Promise<void>
-}
-
-const CreditBalanceContext = createContext<CreditBalanceContextValue | null>(null)
 
 const REFRESH_DEBOUNCE_MS = 500
 const INITIAL_VALUE_FRESHNESS_MS = 2000
@@ -48,7 +44,11 @@ export function CreditBalanceProvider({
   initialUsage: UsageSnapshot | null
   children: React.ReactNode
 }) {
-  const [usage, setUsage] = useState<UsageSnapshot | null>(() => initialSnapshot(initialUsage))
+  const [fetchedUsage, setUsage] = useState<UsageSnapshot | null>(() => initialSnapshot(initialUsage))
+  // ENG-1142 (b): the clock the weekly roll is judged by. Null until mount (server and browser
+  // render the same thing), then set on mount and again when the week resets.
+  const [clock, setClock] = useState<number | null>(null)
+  const usage = useMemo(() => rolledUsage(fetchedUsage, clock), [fetchedUsage, clock])
   const balance = balanceForUsage(usage)
   const initialBalance = initialSnapshot(initialUsage)
   const supabase = useMemo(() => createClient(), [])
@@ -122,6 +122,28 @@ export function CreditBalanceProvider({
       authSub.subscription.unsubscribe()
     }
   }, [userId, supabase, initialBalance, doRefresh, refresh])
+
+  // ENG-1142 (b): at the weekly reset, the bar and every `balance >= cost` gate would otherwise keep
+  // last week's numbers until something else triggered a refresh. Roll locally at resetsAt (the
+  // clock), then re-read the server's numbers.
+  const resetsAt = fetchedUsage?.resetsAt ?? null
+  useEffect(() => {
+    setClock(Date.now())
+    if (!resetsAt) return
+    const at = Date.parse(resetsAt)
+    if (!Number.isFinite(at)) return
+    const delay = at - Date.now()
+    if (delay <= 0) {
+      void refresh()
+      return
+    }
+    // setTimeout overflows above ~24.8 days; a week is well under, but clamp anyway.
+    const timer = setTimeout(() => {
+      setClock(Date.now())
+      void refresh()
+    }, Math.min(delay + 1_000, 2_147_000_000))
+    return () => clearTimeout(timer)
+  }, [resetsAt, refresh])
 
   useEffect(() => {
     const onVisibility = () => {

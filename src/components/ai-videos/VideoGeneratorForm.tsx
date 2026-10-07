@@ -35,6 +35,7 @@ import { CameraMoveControl, type CameraMode } from './video-form/CameraMoveContr
 import { NewDirectionCameraControl } from './video-form/NewDirectionCameraControl'
 import { NewDirectionPictureSlot } from './video-form/NewDirectionPictureSlot'
 import { GenerateButton } from '@/components/creation/generate-button'
+import { UsageCostHint } from '@/components/usage/UsageCostHint'
 import { SliderRow } from '@/components/creation/slider-row'
 import { RatioSelector, DurationSlider, ResolutionPills, QuantityPills } from './video-form/OptionControls'
 import {
@@ -2209,7 +2210,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                 {durationSec}s × {resolution}{hasSeedanceVideoInput || hasWan3VideoInput ? ' + video reference hold' : ''}{quantity > 1 ? ` × ${quantity}` : ''}
               </span>
               <span className="font-semibold text-foreground">
-                {selectedModelId === 'seedance-2-5' ? 'Estimated ' : ''}{formatUsageDollars(totalCreditCost)}
+                {selectedModelId === 'seedance-2-5' ? 'Up to ' : ''}{formatUsageDollars(totalCreditCost)}
               </span>
             </div>
             {isDashScopeModel && (
@@ -2262,7 +2263,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
             state={isSubmitting ? 'loading' : generateDisabled ? 'disabled' : 'default'}
             label={quantity === 1 ? 'Generate' : `Generate ${quantity} videos`}
             loadingLabel={isGoogleModel ? 'Generating (~30s)…' : 'Generating…'}
-            credits={`${selectedModelId === 'seedance-2-5' ? 'about ' : ''}${formatUsageDollars(totalCreditCost)}`}
+            credits={`${selectedModelId === 'seedance-2-5' ? 'up to ' : ''}${formatUsageDollars(totalCreditCost)}`}
           />
         ) : (
         <Button
@@ -2283,6 +2284,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           )}
         </Button>
         )}
+        {/* ENG-1142 (b): "about X% of your week" when this uses more than 2% of it. Seedance 2.5 holds
+            its token reservation and settles DOWN to the real count, so it reads "up to". */}
+        <UsageCostHint cents={totalCreditCost} upTo={selectedModelId === 'seedance-2-5'} className="mt-2 text-center" />
       </div>
     </form>
   )

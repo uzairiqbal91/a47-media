@@ -5,6 +5,7 @@ import { Download, Eye, EyeOff, Loader2, Layers3 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { SEEDREAM_LAYER_CENTS_PER_LAYER, SEEDREAM_LAYER_RESERVE_CENTS, formatUsageDollars } from '@/lib/usage/prices'
+import { UsageCostHint } from '@/components/usage/UsageCostHint'
 
 type LayerAsset = {
   id: string
@@ -301,6 +302,7 @@ export function LayerDecompositionPanel({ startEndpoint }: { startEndpoint: stri
             Seedream returns a base plus up to 16 transparent PNG layers. Up to {formatUsageDollars(SEEDREAM_LAYER_RESERVE_CENTS)} is
             held ({formatUsageDollars(SEEDREAM_LAYER_CENTS_PER_LAYER)} a layer); the unused part is released once the layer count is known.
           </p>
+          <UsageCostHint cents={SEEDREAM_LAYER_RESERVE_CENTS} upTo className="mt-1 text-white/55" />
         </div>
         <Textarea
           value={prompt}

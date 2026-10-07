@@ -5,6 +5,10 @@
       "schedule": "*/5 * * * *"
     },
     {
+      "path": "/api/cron/usage-limit-emails",
+      "schedule": "*/5 * * * *"
+    },
+    {
       "path": "/api/cron/automation",
       "schedule": "* * * * *"
     },

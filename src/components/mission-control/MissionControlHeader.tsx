@@ -10,10 +10,10 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
-import { Zap, Settings, LogOut } from 'lucide-react'
+import { Settings, LogOut } from 'lucide-react'
 import { NotificationBell } from '@/components/notifications/NotificationBell'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
-import { formatUsageChip, STAFF_UNLIMITED_BALANCE, usageChipLabel } from '@/lib/usage/usage-snapshot'
+import { UsageMeter } from '@/components/usage/UsageMeter'
 import { accountDisplayName } from '@/lib/clients/publisher-display-name'
 import { initials } from '@/lib/format/initials'
 import type { User as SupabaseUser } from '@supabase/supabase-js'
@@ -33,7 +33,7 @@ export function MissionControlHeader({
 }: MissionControlHeaderProps) {
   const router = useRouter()
   const pathname = usePathname()
-  const { balance: creditBalance } = useCreditBalance()
+  const { usage } = useCreditBalance()
 
   const displayTitle = title || (pathname === '/mission-control' ? 'Mission Control' : 'Mission Control')
 
@@ -49,7 +49,7 @@ export function MissionControlHeader({
   return (
     <header className="bg-card border-b border-black/10 px-4 lg:px-8 h-16 flex items-center justify-between gap-3 flex-shrink-0">
       {/* `min-w-0` so the title can actually truncate — a flex child defaults to min-content width,
-          which makes `truncate` a no-op and pushes the credits pill and bell off a phone screen. */}
+          which makes `truncate` a no-op and pushes the usage bar and bell off a phone screen. */}
       <div className="min-w-0">
         <h1 className="font-display text-xl font-bold text-foreground truncate">
           {displayTitle}
@@ -63,16 +63,8 @@ export function MissionControlHeader({
       </div>
 
       <div className="flex shrink-0 items-center gap-3 lg:gap-5">
-        <div
-          className="flex items-center gap-1.5 px-3 py-1.5 bg-background rounded-lg text-xs"
-          aria-label={usageChipLabel(creditBalance)}
-        >
-          <Zap className="h-3.5 w-3.5 text-primary" />
-          <span className="font-bold tabular-nums">
-            {formatUsageChip(creditBalance)}
-          </span>
-          <span className="text-muted-foreground text-[11px]">{creditBalance !== null && creditBalance >= STAFF_UNLIMITED_BALANCE ? 'Staff' : 'left'}</span>
-        </div>
+        {/* ENG-1142 (b): the weekly usage bar replaces the credit chip. */}
+        <UsageMeter usage={usage} variant="inline" />
 
         <NotificationBell userId={user.id} />
 

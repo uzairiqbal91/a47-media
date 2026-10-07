@@ -4115,6 +4115,8 @@ export type Database = {
         Row: {
           anchor_at: string
           created_at: string
+          limit_email_sent_for_period: string | null
+          limit_reached_at: string | null
           period_start: string
           plan: string
           publisher_id: string
@@ -4125,6 +4127,8 @@ export type Database = {
         Insert: {
           anchor_at?: string
           created_at?: string
+          limit_email_sent_for_period?: string | null
+          limit_reached_at?: string | null
           period_start?: string
           plan?: string
           publisher_id: string
@@ -4135,6 +4139,8 @@ export type Database = {
         Update: {
           anchor_at?: string
           created_at?: string
+          limit_email_sent_for_period?: string | null
+          limit_reached_at?: string | null
           period_start?: string
           plan?: string
           publisher_id?: string
@@ -7502,6 +7508,19 @@ export type Database = {
       usage_take: {
         Args: { p_amount: number; p_publisher_id: string; p_ref?: string | null }
         Returns: number
+      }
+      claim_usage_limit_emails: {
+        Args: { p_limit?: number; p_min_age?: string; p_publisher_id?: string | null }
+        Returns: {
+          extra_cents: number
+          period_start: string
+          publisher_id: string
+          resets_at: string
+        }[]
+      }
+      release_usage_limit_email: {
+        Args: { p_period_start: string; p_publisher_id: string }
+        Returns: boolean
       }
       deduct_credits: {
         Args: {

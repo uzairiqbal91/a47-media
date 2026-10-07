@@ -11,7 +11,7 @@ export function AudioDetailView({ item }: { item: MediaLibraryItem }) {
       : <p className="mt-5 text-sm text-muted-foreground">{item.status === 'indeterminate'
         ? item.submissionUnconfirmed
           ? 'We’re confirming whether the request was saved. Refresh before trying again.'
-          : 'This track needs manual review. Your request and credits are saved; the outcome will update here.'
+          : 'This track needs manual review. Your request and usage are saved; the outcome will update here.'
         : 'Audio unavailable'}</p>}
     <div className="mt-5 max-h-72 overflow-y-auto rounded-2xl bg-muted/55 p-4"><p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">Music brief</p>
       <p className="mt-2 whitespace-pre-wrap text-sm leading-6">{item.prompt ?? 'No music brief available.'}</p></div>

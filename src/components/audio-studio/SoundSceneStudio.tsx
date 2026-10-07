@@ -4,6 +4,7 @@ import { CircleHelp, ImagePlus, Plus, X } from 'lucide-react'
 import Image from 'next/image'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
+import { UsageCostHint } from '@/components/usage/UsageCostHint'
 import { formatUsageDollars, SOUND_SCENE_CENTS_PER_SECOND } from '@/lib/usage/prices'
 import { AUDIO_SCENE_DURATION, AUDIO_SCENE_MAX_PROMPT_CHARS, AUDIO_SCENE_MAX_REFERENCE_BYTES, AUDIO_SCENE_MODEL, calculateAudioSceneCredits, type PublicAudioScene, type AudioSceneSourceMode, type AudioSceneOutputConfig } from '@/lib/ai/audio-scene-model'
 import type { SoundSceneStudioSlotProps } from './AudioStudio'
@@ -384,6 +385,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
       {error && <p role="alert" className="type-body-sm text-destructive">{error}</p>}
       <div className="flex flex-col gap-2">
         <GenerateButton state={generateState} credits={creditsLabel} label="Generate sound scene" onClick={() => void generate()} />
+        <UsageCostHint cents={cost} className="type-caption" />
         {balance !== null && cost !== null && balance < cost && <p className="type-body-sm text-muted-foreground">This needs {formatUsageDollars(cost)} of usage. You have {formatUsageDollars(balance)} left.</p>}
         {balance === null && <p className="type-body-sm text-muted-foreground">Checking your usage…</p>}
       </div>
@@ -523,6 +525,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
       </div>
       <div className="border-t border-border p-5 sm:p-6">
         <button type="button" disabled={!canGenerate} onClick={() => void generate()} className="w-full rounded-xl bg-primary px-4 py-3 text-sm font-medium text-primary-foreground disabled:opacity-50">Generate sound scene · {cost === null ? '—' : formatUsageDollars(cost)}</button>
+        <UsageCostHint cents={cost} className="mt-2" />
         {balance !== null && cost !== null && balance < cost && <p className="mt-3 text-sm text-muted-foreground">This needs {formatUsageDollars(cost)} of usage. You have {formatUsageDollars(balance)} left.</p>}
         {balance === null && <p className="mt-3 text-sm text-muted-foreground">Checking your usage…</p>}
       </div>

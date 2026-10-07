@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
 import { SEEDREAM_EDIT_CENTS, SEEDREAM_LAYER_CENTS_PER_LAYER, SEEDREAM_LAYER_RESERVE_CENTS, formatUsageDollars } from '@/lib/usage/prices'
+import { UsageCostHint, useCostPreview } from '@/components/usage/UsageCostHint'
 
 type SlideStatus =
   | 'checking' | 'flagged' | 'fixing' | 'fix_review' | 'layering' | 'scanning' | 'ready' | 'blocked' | 'failed' | 'provider_unknown'
@@ -122,6 +123,7 @@ export function CarouselSeedreamCanvaPanel({
   const [downloading, setDownloading] = useState<string | null>(null)
   const [layout, setLayout] = useState<'grid' | 'single'>('grid')
   const single = layout === 'single'
+  const fixPreview = useCostPreview(SEEDREAM_EDIT_CENTS)
 
   const refresh = useCallback(async () => {
     const response = await fetch(endpoint)
@@ -267,6 +269,17 @@ export function CarouselSeedreamCanvaPanel({
           <p className="text-[10px] text-muted-foreground">
             PowerPoint file (.pptx) · import into Canva{gpt ? '' : ` · ${COST_NOTE}`}
           </p>
+          {/* ENG-1142 (b): preparing every startable slide holds up to this much of the week. Prepare
+              never starts a Seedream edit itself — Auto-fix and Start again are separate operator
+              actions — so their charge is previewed on its own line. */}
+          {!gpt && startablePositions.length > 0 && (
+            <UsageCostHint cents={SEEDREAM_LAYER_RESERVE_CENTS * startablePositions.length} upTo className="text-[10px]" />
+          )}
+          {!gpt && fixPreview && (
+            <p data-testid="usage-cost-hint" className="text-[10px] text-muted-foreground">
+              Each automatic fix or redraw: {fixPreview}
+            </p>
+          )}
           <div role="radiogroup" aria-label="Slide layout" className="flex overflow-hidden rounded-md border border-black/10 text-[11px]">
             {([
               ['grid', 'Grid', <LayoutGrid key="grid" aria-hidden className="h-3 w-3" />],

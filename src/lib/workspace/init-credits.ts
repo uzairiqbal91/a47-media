@@ -17,6 +17,9 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 export async function getCreditsWithAutoInit(
   userId: string,
   _supabase?: SupabaseClient,
+  /** ENG-1142 (b): from the caller's auth user (`email_confirmed_at`), so the bar can tell
+   *  "verify your email" from "no active plan". Omitted = unknown. */
+  options: { emailVerified?: boolean } = {},
 ): Promise<UsageSnapshot | null> {
   try {
     const serviceClient = await createServiceClient()
@@ -26,7 +29,10 @@ export async function getCreditsWithAutoInit(
       return null
     }
     const row = Array.isArray(data) ? data[0] : data
-    return usageSnapshotFromSummaryRow(row)
+    const snapshot = usageSnapshotFromSummaryRow(row)
+    return snapshot && typeof options.emailVerified === 'boolean'
+      ? { ...snapshot, emailVerified: options.emailVerified }
+      : snapshot
   } catch (error) {
     console.error('[usage] summary threw:', error instanceof Error ? error.message : String(error))
     return null

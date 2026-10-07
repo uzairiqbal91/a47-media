@@ -1,12 +1,10 @@
 'use client'
 
-import { useRouter } from 'next/navigation'
-import { Zap } from 'lucide-react'
 import { A47Logo } from '@/components/brand/A47Logo'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { DashboardAccountMenu } from '@/components/dashboard/DashboardAccountMenu'
 import type { User as SupabaseUser } from '@supabase/supabase-js'
-import { formatUsageChip, usageChipLabel } from '@/lib/usage/usage-snapshot'
+import { UsageMeter } from '@/components/usage/UsageMeter'
 
 interface DashboardHeaderProps {
   user: SupabaseUser
@@ -16,8 +14,7 @@ interface DashboardHeaderProps {
 }
 
 export function DashboardHeader({ user, avatarUrl, publisherName }: DashboardHeaderProps) {
-  const router = useRouter()
-  const { balance: creditBalance } = useCreditBalance()
+  const { usage } = useCreditBalance()
 
   return (
     <header className="sticky top-0 z-30 border-b border-border bg-card px-4 py-3 lg:hidden">
@@ -25,18 +22,8 @@ export function DashboardHeader({ user, avatarUrl, publisherName }: DashboardHea
         <A47Logo size="sm" className="min-w-0 flex-1" />
 
         <div className="flex flex-shrink-0 items-center gap-1">
-          <button
-            onClick={() => router.push('/dashboard/settings?tab=billing')}
-            className="flex min-h-[44px] items-center gap-1 rounded-sm px-2 text-muted-foreground transition-colors hover:text-foreground"
-          >
-            <Zap className="h-3.5 w-3.5" aria-hidden="true" />
-            <span
-              className="text-xs font-semibold tabular-nums"
-              aria-label={usageChipLabel(creditBalance)}
-            >
-              {formatUsageChip(creditBalance)}
-            </span>
-          </button>
+          {/* ENG-1142 (b): the weekly usage bar, compact on phones. */}
+          <UsageMeter usage={usage} variant="compact" />
           <DashboardAccountMenu user={user} avatarUrl={avatarUrl} publisherName={publisherName} />
         </div>
       </div>

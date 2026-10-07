@@ -7,7 +7,7 @@
  *
  * 88 wide, full height, 1 px right border, padding top 24 / bottom 16, gap 16, centred.
  * Order: A47 mark · › expand (36, round, sidebar/accent) · nav tiles (Home, Create + its tools,
- * (Explore), Library, Mission Control for staff) · credits (centred) · avatar.
+ * (Explore), Library, Mission Control for staff) · usage bar (centred) · avatar.
  * "Mission Control" wraps to two centred lines under its tile. One line is wider than this column.
  * Create's tools (Fish, 30 Sep): Video, Image, Audio, Power as 36 × 36 icons right under the Create tile,
  * name on hover (tooltip) and as the accessible name.
@@ -28,10 +28,12 @@ import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 import { cn } from '@/lib/utils'
 import { NavItem, ToolItem } from './nav-item'
 import { SHELL_TOOLS, isCreateNavItem, isNavActive, isToolActive, shellNavItems } from './shell-nav'
-import { CreditsBalance, LOGO_SRC, shellFocusRing } from './sidebar'
+import { LOGO_SRC, UsageBalance, shellFocusRing } from './sidebar'
+import type { UsageSnapshot } from '@/lib/usage/usage-snapshot'
 
 export interface RailProps {
-  credits: number | null
+  /** From useCreditBalance().usage (ENG-1142). null = loading. */
+  usage: UsageSnapshot | null
   explore?: boolean
   /** Staff and allowlisted externals get Mission Control after Library. */
   isStaff?: boolean
@@ -43,7 +45,7 @@ export interface RailProps {
   className?: string
 }
 
-export function Rail({ credits, explore = false, isStaff = false, isExternal = false, account, onExpand, onNavigate, className }: RailProps) {
+export function Rail({ usage, explore = false, isStaff = false, isExternal = false, account, onExpand, onNavigate, className }: RailProps) {
   const pathname = usePathname()
 
   return (
@@ -99,7 +101,7 @@ export function Rail({ credits, explore = false, isStaff = false, isExternal = f
         </ul>
       </div>
 
-      <CreditsBalance balance={credits} align="center" />
+      <UsageBalance usage={usage} align="center" onNavigate={onNavigate} />
       {account}
     </nav>
   )

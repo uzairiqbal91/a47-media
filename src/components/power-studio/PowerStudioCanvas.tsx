@@ -120,6 +120,7 @@ import { CameraMoveField } from './CameraMoveField'
 import { applyCameraPhrase, cameraPhrase, stripCameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
 import { formatUsageDollars } from '@/lib/usage/prices'
+import { useCostPreview } from '@/components/usage/UsageCostHint'
 import { SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS } from '@/lib/ai/ai-video-models'
 import { isGenjutsuModel } from '@/lib/ai/genjutsu-rules'
 import { GENJUTSU_RESTYLE_STYLES } from '@/lib/ai/genjutsu-restyle-styles'
@@ -971,6 +972,8 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
     ? wiredVideoDurationSec(id, flowNodes, edges)
     : null
   const creditEstimate = estimateRunCredits(data, { hasWiredVideo, sourceSeconds })
+  // ENG-1142 (b): "about X% of your week" for a Run above 2% of it.
+  const weekPreview = useCostPreview(creditEstimate?.credits)
   const canRunImage = data.kind === 'imageGen'
   const canRunVideo = data.kind === 'videoGen'
   const canRun = canRunImage || canRunVideo
@@ -1187,6 +1190,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
             </button>
           </div>
         ) : showRunModel ? (
+          <>
           <div className="mt-2 flex items-center justify-between gap-2">
             {requirements.canAddReferenceSlot ? (
               <button
@@ -1223,6 +1227,12 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
               {runLabel}
             </button>
           </div>
+          {weekPreview && !runBusy ? (
+            <p data-testid="usage-cost-hint" className="mt-1 text-right text-[10px] text-stage-muted">
+              {weekPreview.charAt(0).toUpperCase() + weekPreview.slice(1)}
+            </p>
+          ) : null}
+          </>
         ) : null}
       </div>
       <PortHandle kind={output} type="source" id={output} label={undefined} />

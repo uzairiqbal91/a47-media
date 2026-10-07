@@ -1,7 +1,6 @@
 import { redirect } from 'next/navigation'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { AiVideoStudio, type VideoGalleryPayload } from '@/components/ai-videos/AiVideoStudio'
-import { LowCreditBanner } from '@/components/shared/LowCreditBanner'
 import { CreationModeNav } from '@/components/creation/CreationModeNav'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { mergeAiVideoMetadata, type AiVideoMetadataRow } from '@/lib/ai/ai-video-metadata'
@@ -62,7 +61,6 @@ export default async function AiVideosPage() {
       ? 'theme-creator theme-a47 flex h-full min-h-0 flex-col'
       : 'lg:flex lg:h-full lg:min-h-0 lg:flex-col'}>
       {newDirection ? <div className="bg-card lg:hidden"><CreationModeNav /></div> : <CreationModeNav />}
-      <LowCreditBanner />
       <AiVideoStudio
         autoRouterEnabled={process.env.AI_VIDEO_AUTO_ROUTER_ENABLED === 'true'}
         galleryPromise={galleryPromise}

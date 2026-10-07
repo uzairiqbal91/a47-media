@@ -1,7 +1,6 @@
 import { redirect } from 'next/navigation'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { AiImageStudio } from '@/components/ai-images/AiImageStudio'
-import { LowCreditBanner } from '@/components/shared/LowCreditBanner'
 import { CreationModeNav } from '@/components/creation/CreationModeNav'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 import { mergeAiImageMetadata, type AiImageMetadataRow } from '@/lib/ai/ai-image-metadata'
@@ -58,7 +57,6 @@ export default async function AiImagesPage() {
       ? 'theme-creator theme-a47 flex h-full min-h-0 flex-col'
       : 'lg:flex lg:h-full lg:min-h-0 lg:flex-col'}>
       {newDirection ? <div className="bg-card lg:hidden"><CreationModeNav /></div> : <CreationModeNav />}
-      <LowCreditBanner />
       <AiImageStudio
         galleryPromise={galleryPromise}
         maxConcurrent={maxConcurrent}

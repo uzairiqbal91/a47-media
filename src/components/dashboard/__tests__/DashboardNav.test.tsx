@@ -16,7 +16,18 @@ vi.mock('@/lib/supabase/client', () => ({
 }))
 
 vi.mock('@/components/credits/CreditBalanceProvider', () => ({
-  useCreditBalance: () => ({ balance: 1234, refresh: vi.fn() }),
+  useCreditBalance: () => ({
+    balance: 1459,
+    usage: {
+      plan: 'creator',
+      weeklyLimitCents: 375,
+      usedCents: 150,
+      resetsAt: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString(),
+      extraCents: 1234,
+      isStaff: false,
+    },
+    refresh: vi.fn(),
+  }),
 }))
 
 const user = {
@@ -70,13 +81,14 @@ describe('DashboardNav — collapsible desktop creator rail', () => {
     )
   })
 
-  it('shows only credits and the named account row in the sidebar footer', async () => {
+  it('shows only the weekly usage bar and the named account row in the sidebar footer', async () => {
     render(<DashboardNav user={user} isStaff />)
 
     expect(screen.getByRole('separator', { name: 'Usage and account divider' })).toBeInTheDocument()
 
-    await userEvent.click(screen.getByRole('button', { name: '$12.34 of usage left' }))
-    expect(push).toHaveBeenCalledWith('/dashboard/settings?tab=billing')
+    const usage = screen.getByRole('link', { name: '40% of this week used · Resets in 3 days · $12.34 extra usage left' })
+    expect(usage).toHaveAttribute('href', '/dashboard/settings?tab=billing')
+    expect(usage).toHaveTextContent('40% of this week used')
     expect(screen.queryByRole('button', { name: 'Open Activity' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Open account menu for Publisher One' })).toHaveTextContent(
       'Publisher One'

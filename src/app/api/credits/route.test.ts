@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
-  user: { id: 'user-1' } as { id: string } | null,
+  user: { id: 'user-1' } as { id: string; email?: string; email_confirmed_at?: string | null } | null,
   rpc: vi.fn(),
 }))
 
@@ -42,6 +42,7 @@ describe('GET /api/credits — ENG-1142 usage in cents', () => {
       resetsAt: '2026-10-08T00:00:00.000Z',
       extraCents: 1240,
       isStaff: false,
+      emailVerified: false,
       balance: 1240,
     })
     // The service-role summary creates missing rows itself: no free-credit upsert any more.
@@ -66,5 +67,16 @@ describe('GET /api/credits — ENG-1142 usage in cents', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const res = await GET()
     expect(res.status).toBe(500)
+  })
+
+  it('ENG-1142 (b): says whether the email is confirmed, and never sends email itself (cron only)', async () => {
+    mocks.user = { id: 'user-1', email: 'me@example.com', email_confirmed_at: '2026-10-01T00:00:00.000Z' }
+    mocks.rpc.mockResolvedValue({ data: [{ ...SUMMARY, used_cents: 100 }], error: null })
+    expect(await (await GET()).json()).toMatchObject({ usedCents: 100, emailVerified: true })
+    // Only usage_summary is called: no email claim from a read (a temporary hold could look used up).
+    expect(mocks.rpc.mock.calls.map(([name]) => name)).toEqual(['usage_summary'])
+
+    mocks.user = { id: 'user-1', email_confirmed_at: null }
+    expect(await (await GET()).json()).toMatchObject({ emailVerified: false })
   })
 })

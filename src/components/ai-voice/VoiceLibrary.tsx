@@ -14,6 +14,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { VOICE_CLONE_COST, type StudioClonedVoice } from '@/lib/ai/voice-clones'
 import { formatUsageDollars } from '@/lib/usage/prices'
+import { UsageCostHint } from '@/components/usage/UsageCostHint'
 
 const POLL_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000] as const
 const PREVIEW_EVENT = 'a47:voice-preview'
@@ -513,6 +514,7 @@ export function VoiceLibrary({
           >
             Create your first voice — {formatUsageDollars(VOICE_CLONE_COST)}
           </Button>
+          <UsageCostHint cents={VOICE_CLONE_COST} className="mt-2" />
         </div>
       )}
 

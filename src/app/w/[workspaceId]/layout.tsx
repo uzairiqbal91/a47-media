@@ -13,6 +13,7 @@ import { ChatPanelWrapper } from '@/components/workspace/ChatPanelWrapper'
 import { MobileTabBar } from '@/components/dashboard/MobileTabBar'
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
+import { UsageBanner } from '@/components/usage/UsageBanner'
 import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
 import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name'
 import { listStaffClientWorkspaces } from '@/lib/clients/staff-client-list'
@@ -80,7 +81,7 @@ export default async function WorkspaceLayout({
       .is('archived_at', null)
       .maybeSingle(),
     listStaffClientWorkspaces(user.id),
-    getCreditsWithAutoInit(user.id, supabase),
+    getCreditsWithAutoInit(user.id, supabase, { emailVerified: Boolean(user.email_confirmed_at) }),
     // The viewer's own display name — labels their optimistic chat bubble (R11); matches the name the
     // conversations/messages API resolves from `publishers`. Self-read, RLS-safe; null → unlabelled.
     supabase.from('publishers').select('display_name, name').eq('id', user.id).maybeSingle(),
@@ -162,6 +163,8 @@ export default async function WorkspaceLayout({
               title={workspace.name}
               subtitle="Client Workspace"
             />
+            {/* ENG-1142 (b): the 75% / 100% weekly usage banner. */}
+            <UsageBanner />
 
             <WorkspaceProvider
               workspace={workspace}

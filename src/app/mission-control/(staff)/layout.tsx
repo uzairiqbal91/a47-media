@@ -6,6 +6,7 @@ import { WorkspaceSidebar } from '@/components/workspace/WorkspaceSidebar'
 import { MissionControlHeader } from '@/components/mission-control/MissionControlHeader'
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
+import { UsageBanner } from '@/components/usage/UsageBanner'
 import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
 import { listStaffClientWorkspaces } from '@/lib/clients/staff-client-list'
 import { FOR_BUSINESS_MISSION_CONTROL_HREF } from '@/lib/dashboard/nav-items'
@@ -37,7 +38,7 @@ export default async function MissionControlLayout({
 
   const service = await createServiceClient()
   const [creditBalance, publisherResult, studioReady] = await Promise.all([
-    getCreditsWithAutoInit(user.id, supabase),
+    getCreditsWithAutoInit(user.id, supabase, { emailVerified: Boolean(user.email_confirmed_at) }),
     supabase.from('publishers').select('display_name, name').eq('id', user.id).maybeSingle(),
     service
       .from('studio_generations')
@@ -68,6 +69,8 @@ export default async function MissionControlLayout({
         <CreditBalanceErrorBoundary>
           <CreditBalanceProvider userId={user.id} initialUsage={creditBalance}>
             <MissionControlHeader user={user} publisherName={publisherName} />
+            {/* ENG-1142 (b): the 75% / 100% weekly usage banner. */}
+            <UsageBanner />
 
             <main className="flex-1 overflow-y-auto mobile-nav-clearance">{children}</main>
           </CreditBalanceProvider>

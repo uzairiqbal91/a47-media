@@ -69,8 +69,8 @@ export default async function McpAuthorizePage({
           </h1>
           <p className="type-body-md text-muted-foreground">
             {canSpend
-              ? 'This lets it list your files and start an image, video, or sound scene. Starting a file spends credits on your account.'
-              : 'This lets it list your files. It cannot start a file or spend credits.'}
+              ? 'This lets it list your files and start an image, video, or sound scene. Starting a file uses your account’s usage.'
+              : 'This lets it list your files. It cannot start a file or use your usage.'}
           </p>
         </div>
         <form action={MCP_OAUTH_CONSENT_PATH} method="post" className="flex flex-col gap-3">

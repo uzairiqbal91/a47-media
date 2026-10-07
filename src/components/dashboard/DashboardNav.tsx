@@ -1,14 +1,12 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { useRouter } from 'next/navigation'
-import { PanelLeftClose, PanelLeftOpen, Zap } from 'lucide-react'
+import { PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 import type { User as SupabaseUser } from '@supabase/supabase-js'
 import { NavSheetContent } from '@/components/dashboard/NavSheetContent'
 import { DashboardAccountMenu } from '@/components/dashboard/DashboardAccountMenu'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
-import { formatUsageChip, STAFF_UNLIMITED_BALANCE, usageChipLabel } from '@/lib/usage/usage-snapshot'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { UsageMeter } from '@/components/usage/UsageMeter'
 import { cn } from '@/lib/utils'
 
 interface DashboardNavProps {
@@ -23,8 +21,7 @@ interface DashboardNavProps {
 const SIDEBAR_STORAGE_KEY = 'a47-dashboard-sidebar-collapsed'
 
 export function DashboardNav({ user, avatarUrl, publisherName, isStaff = false, isExternal = false }: DashboardNavProps) {
-  const router = useRouter()
-  const { balance } = useCreditBalance()
+  const { usage } = useCreditBalance()
   const [collapsed, setCollapsed] = useState(false)
 
   useEffect(() => {
@@ -39,31 +36,10 @@ export function DashboardNav({ user, avatarUrl, publisherName, isStaff = false, 
     })
   }
 
-  const creditLabel = usageChipLabel(balance)
-
   const footer = (
     <div className="space-y-1 px-3 pb-3">
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <button
-            type="button"
-            onClick={() => router.push('/dashboard/settings?tab=billing')}
-            aria-label={creditLabel}
-            className={cn(
-              'flex min-h-11 w-full items-center gap-1 rounded-xl px-2 py-2.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-primary',
-              collapsed ? 'justify-center' : 'justify-start'
-            )}
-          >
-            <Zap className="h-5 w-5 flex-shrink-0" aria-hidden="true" />
-            {!collapsed && (
-              <span className="min-w-0 truncate whitespace-nowrap tabular-nums">
-                {formatUsageChip(balance)}{balance !== null && balance < STAFF_UNLIMITED_BALANCE ? ' left' : ''}
-              </span>
-            )}
-          </button>
-        </TooltipTrigger>
-        {collapsed && <TooltipContent side="right">{creditLabel}</TooltipContent>}
-      </Tooltip>
+      {/* ENG-1142 (b): the weekly usage bar replaces the credit chip. */}
+      <UsageMeter usage={usage} variant={collapsed ? 'compact' : 'panel'} align={collapsed ? 'center' : 'left'} />
 
       <div
         role="separator"

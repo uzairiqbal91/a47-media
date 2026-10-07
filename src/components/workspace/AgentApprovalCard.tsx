@@ -3,6 +3,7 @@ import { Check, X } from 'lucide-react'
 
 import type { SafeApprovalSummary } from '@/lib/agent/client/a47-workflow-chat-transport'
 import { formatUsageDollars } from '@/lib/usage/prices'
+import { useCostPreview } from '@/components/usage/UsageCostHint'
 
 export function AgentApprovalCard({
   workspaceId,
@@ -15,6 +16,8 @@ export function AgentApprovalCard({
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // ENG-1142 (b): "up to about 12% of your week" for the person approving (the actor pays).
+  const weekPreview = useCostPreview(approval.quotedMaxCredits, { upTo: true })
 
   async function submit(decision: 'approved' | 'rejected') {
     setBusy(true)
@@ -45,7 +48,11 @@ export function AgentApprovalCard({
       <div className="mb-2 flex items-center justify-between gap-3">
         <span className="font-semibold text-foreground">{approval.actionType}</span>
         {approval.quotedMaxCredits != null && (
-          <span className="text-muted-foreground">up to {formatUsageDollars(approval.quotedMaxCredits)} of usage</span>
+          <span className="text-muted-foreground">
+            {weekPreview
+              ? `${weekPreview} (${formatUsageDollars(approval.quotedMaxCredits)})`
+              : `up to ${formatUsageDollars(approval.quotedMaxCredits)} of usage`}
+          </span>
         )}
       </div>
       <p className="mb-3 text-muted-foreground">{approval.safeSummary}</p>

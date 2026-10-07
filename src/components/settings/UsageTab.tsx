@@ -5,6 +5,8 @@ import { ArrowDownRight, ArrowUpRight, CircleAlert } from 'lucide-react'
 import type { CreditTransaction } from '@/types/database'
 import { imageModelDisplay } from '@/lib/ai/ai-image-models'
 import { Button } from '@/components/ui/button'
+import { useOptionalCreditBalance } from '@/components/credits/credit-balance-context'
+import { UsageMeter } from '@/components/usage/UsageMeter'
 import { formatUsageDollars } from '@/lib/usage/prices'
 import { formatLedgerAmount, isBeforeUsageSwitch } from '@/lib/usage/ledger-units'
 
@@ -75,6 +77,7 @@ function formatRequestSettings(settings: Record<string, unknown>) {
 }
 
 export function UsageTab() {
+  const usage = useOptionalCreditBalance()?.usage ?? null
   const [transactions, setTransactions] = useState<CreditTransaction[]>([])
   // ENG-1142: rows before the switch to usage cents are old credits.
   const [switchedAt, setSwitchedAt] = useState<string | null>(null)
@@ -155,6 +158,15 @@ export function UsageTab() {
 
   return (
     <div className="space-y-8">
+      {/* ENG-1142 (b): this week's usage first; the history below is every amount in and out. */}
+      <section aria-labelledby="weekly-usage-heading">
+        <h3 id="weekly-usage-heading" className="font-display text-2xl font-medium text-foreground">
+          This week
+        </h3>
+        <div className="mt-4 max-w-md rounded-xl border border-border bg-card p-4">
+          <UsageMeter usage={usage} variant="panel" />
+        </div>
+      </section>
       <section aria-labelledby="credit-activity-heading">
         <h3 id="credit-activity-heading" className="font-display text-2xl font-medium text-foreground">
           Recent activity

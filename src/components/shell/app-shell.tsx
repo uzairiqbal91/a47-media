@@ -26,6 +26,7 @@
 
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
+import type { UsageSnapshot } from '@/lib/usage/usage-snapshot'
 import { Rail } from './rail'
 import { Sidebar } from './sidebar'
 
@@ -33,8 +34,8 @@ export type ShellVariant = 'app' | 'studio'
 
 export interface AppShellProps {
   variant: ShellVariant
-  /** From useCreditBalance().balance. */
-  credits: number | null
+  /** From useCreditBalance().usage (ENG-1142): the weekly usage bar. */
+  usage: UsageSnapshot | null
   /** Figma "Explore" switch. Off for 30 Sep (README open question 1). */
   explore?: boolean
   /** Staff and allowlisted externals see Mission Control in the sidebar. */
@@ -47,6 +48,8 @@ export interface AppShellProps {
   renderAccount?: (layout: 'sidebar' | 'rail') => ReactNode
   /** DashboardHeader (it hides itself at ≥ 1024). */
   mobileHeader?: ReactNode
+  /** ENG-1142 (b): the usage banner slot, under the header and above main. */
+  banner?: ReactNode
   /** Home + studios: true. Everything else: false (see header). */
   bleed?: boolean
   children: ReactNode
@@ -81,12 +84,13 @@ function useStoredCollapsed(): [boolean, (next: boolean) => void] {
 
 export function AppShell({
   variant,
-  credits,
+  usage,
   explore = false,
   isStaff = false,
   isExternal = false,
   renderAccount,
   mobileHeader,
+  banner,
   bleed = false,
   children,
   className,
@@ -95,10 +99,10 @@ export function AppShell({
   const [studioExpanded, setStudioExpanded] = useState(false)
 
   const sidebar = (props: { className?: string; onCollapse?: () => void }) => (
-    <Sidebar credits={credits} explore={explore} isStaff={isStaff} isExternal={isExternal} account={renderAccount?.('sidebar')} {...props} />
+    <Sidebar usage={usage} explore={explore} isStaff={isStaff} isExternal={isExternal} account={renderAccount?.('sidebar')} {...props} />
   )
   const rail = (props: { className?: string; onExpand?: () => void }) => (
-    <Rail credits={credits} explore={explore} isStaff={isStaff} isExternal={isExternal} account={renderAccount?.('rail')} {...props} />
+    <Rail usage={usage} explore={explore} isStaff={isStaff} isExternal={isExternal} account={renderAccount?.('rail')} {...props} />
   )
 
   let nav: ReactNode
@@ -122,6 +126,7 @@ export function AppShell({
       <div className="theme-creator theme-a47 hidden h-full shrink-0 lg:flex">{nav}</div>
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {mobileHeader}
+        {banner}
         <main
           id="main-content"
           className={cn(

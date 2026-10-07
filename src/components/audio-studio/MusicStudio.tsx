@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { CreationResultsToolbar, type CreationResultSort } from '@/components/creation/CreationResultsToolbar'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
+import { UsageCostHint } from '@/components/usage/UsageCostHint'
 import { formatUsageDollars, MUSIC_CENTS } from '@/lib/usage/prices'
 import { musicCredits, musicModel, type MusicLength, type MusicLyricMode,
   type MusicTrackType, type PublicMusicGeneration } from '@/lib/ai/music-model'
@@ -240,6 +241,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
       {error && <p role="alert" className="type-body-sm text-destructive">{error}</p>}
       <div className="flex flex-col gap-2">
         <GenerateButton state={submitting ? 'loading' : canGenerate ? 'default' : 'disabled'} credits={creditsLabel} label="Generate music" onClick={() => void generate()} />
+        <UsageCostHint cents={cost} className="type-caption" />
         {balance !== null && balance < cost && <p className="type-body-sm text-muted-foreground">This needs {formatUsageDollars(cost)} of usage. You have {formatUsageDollars(balance)} left.</p>}
         {balance === null && <p className="type-body-sm text-muted-foreground">Checking your usage…</p>}
       </div>
@@ -352,6 +354,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
         <Button type="button" disabled={!canGenerate} onClick={() => void generate()} className="h-11 w-full rounded-xl">
           Generate music · {formatUsageDollars(cost)}
         </Button>
+        <UsageCostHint cents={cost} className="mt-2" />
         {balance !== null && balance < cost && <p className="mt-3 text-sm text-muted-foreground">This needs {formatUsageDollars(cost)} of usage. You have {formatUsageDollars(balance)} left.</p>}
         {balance === null && <p className="mt-3 text-sm text-muted-foreground">Checking your usage…</p>}
         {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}

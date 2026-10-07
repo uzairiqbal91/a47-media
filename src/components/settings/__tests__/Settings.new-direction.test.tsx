@@ -31,8 +31,8 @@ describe('Settings · Creator New Direction', () => {
 
     expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument()
     const nav = screen.getByRole('navigation', { name: 'Settings sections' })
-    expect(within(nav).getByRole('button', { name: 'Plan & credits' })).toHaveAttribute('aria-current', 'page')
-    expect(screen.getByRole('heading', { level: 2, name: 'Plan & credits' })).toBeInTheDocument()
+    expect(within(nav).getByRole('button', { name: 'Plan & usage' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('heading', { level: 2, name: 'Plan & usage' })).toBeInTheDocument()
 
     await userEvent.click(within(nav).getByRole('button', { name: 'Preferences' }))
     expect(replace).toHaveBeenCalledWith('/dashboard/settings?tab=preferences', { scroll: false })

@@ -10,6 +10,7 @@ import { DashboardHeader } from '@/components/dashboard/DashboardHeader'
 import { DashboardRouteGuard } from '@/components/dashboard/DashboardRouteGuard'
 import { MobileTabBar } from '@/components/dashboard/MobileTabBar'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
+import { UsageBanner } from '@/components/usage/UsageBanner'
 import { DEFAULT_DASHBOARD_ROUTE, isCreateRoute } from '@/lib/dashboard/routes'
 
 export function CreatorNewDirectionFrame({
@@ -32,7 +33,7 @@ export function CreatorNewDirectionFrame({
   modal: ReactNode
 }) {
   const pathname = usePathname()
-  const { balance } = useCreditBalance()
+  const { usage } = useCreditBalance()
   const studio = isCreateRoute(pathname)
   // Library (L12) fills the page with its own charcoal stage, like Home and the studios.
   const bleed = pathname === DEFAULT_DASHBOARD_ROUTE || studio || pathname === '/dashboard/library'
@@ -42,7 +43,8 @@ export function CreatorNewDirectionFrame({
     <>
       <AppShell
         variant={studio ? 'studio' : 'app'}
-        credits={balance}
+        usage={usage}
+        banner={<UsageBanner />}
         isStaff={isStaff}
         bleed={bleed}
         isExternal={isExternal}

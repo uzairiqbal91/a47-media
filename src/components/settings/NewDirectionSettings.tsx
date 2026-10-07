@@ -8,7 +8,7 @@
  * Same sections and URL contract as SettingsForm (`?tab=profile|security|credits|usage`, `billing` →
  * credits), plus Preferences (new) and API & MCP (`?tab=api`, ApiKeysTab, Fish 30 Sep). Left: Settings nav (aria-current); phone: a scrolling row. Right: the
  * section title + line, then the tab. Profile, Security and Usage keep their own components (they take
- * the A47 tokens from this wrapper); Plan & credits uses BillingTab's new look (S4–S6).
+ * the A47 tokens from this wrapper); Plan & usage uses BillingTab's new look (S4–S6).
  */
 
 import { useRouter, useSearchParams } from 'next/navigation'
@@ -29,8 +29,8 @@ const SECTIONS: ReadonlyArray<{ value: Section; label: string; description: stri
   { value: 'profile', label: 'Profile', description: 'How you appear in A47.', icon: UserRound },
   { value: 'security', label: 'Account & security', description: 'How you sign in, and your password.', icon: LockKeyhole },
   { value: 'preferences', label: 'Preferences', description: 'Choose how A47 works for you.', icon: SlidersHorizontal },
-  { value: 'credits', label: 'Plan & credits', description: 'Your balance, packs and where credits go.', icon: CreditCard },
-  { value: 'usage', label: 'Usage', description: 'Every credit in and out.', icon: ChartNoAxesColumnIncreasing },
+  { value: 'credits', label: 'Plan & usage', description: 'Your weekly usage, plan and extra usage.', icon: CreditCard },
+  { value: 'usage', label: 'Usage', description: 'This week’s usage and every amount in and out.', icon: ChartNoAxesColumnIncreasing },
   { value: 'api', label: 'API & MCP', description: 'Use A47 from Claude, Cursor or Codex.', icon: KeyRound },
 ]
 
