@@ -11,6 +11,7 @@
 import { Compass, Image as ImageIcon, Music, SquarePlay, Workflow, type LucideIcon } from 'lucide-react'
 import { navItemsForRole } from '@/lib/dashboard/nav-items'
 import { isCreateRoute, isDashboardRouteActive } from '@/lib/dashboard/routes'
+import { formatUsageChip } from '@/lib/usage/usage-snapshot'
 
 export type ShellNavEntry = {
   label: string
@@ -69,12 +70,9 @@ export function isToolActive(pathname: string | null, href: string): boolean {
   return Boolean(pathname && (pathname === href || pathname.startsWith(`${href}/`)))
 }
 
-/** Same format as DashboardNav today. TBC: dedupe into src/lib/credits once both navs don't coexist. */
-const creditFormatter = new Intl.NumberFormat(typeof navigator !== 'undefined' ? navigator.language : 'en-US')
-
+/** ENG-1142: usage left in dollars ("$1.23"), "Unlimited" for staff, "—" while loading. */
 export function formatCredits(balance: number | null): string {
-  if (balance === null) return '—'
-  return creditFormatter.format(Math.max(0, balance))
+  return formatUsageChip(balance)
 }
 
 export const BILLING_HREF = '/dashboard/settings?tab=billing'

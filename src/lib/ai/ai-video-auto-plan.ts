@@ -242,7 +242,7 @@ export function normalizeAutoVideoCandidate(
     ...operationReasons[candidate.operation],
     warnings: estimateKind === 'exact'
       ? []
-      : ['Credits shown are the upfront hold. Final usage is reconciled through the existing billing process.'],
+      : ['Usage shown is the upfront hold. Anything the video did not use comes back when it is reconciled.'],
     source,
   })
 }

@@ -37,7 +37,7 @@ import { dispatchMusicGeneration } from '@/lib/ai/music-dispatch'
 import { markMusicIndeterminate, settleFailedMusicGeneration } from '@/lib/ai/process-music'
 import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
 import { refundImageCredits } from '@/lib/credits/refund-image-credits'
-import { imageCreditsPerImage } from '@/lib/ai/ai-image-models'
+import { imageCreditsPerImage, imageModelIdFromStored } from '@/lib/ai/ai-image-models'
 import { getDashScopeVoiceCloneAdapter, isDashScopeVoiceNotFound } from '@/lib/ai/dashscope-tts'
 import { queryQwenAudioVoice } from '@/lib/ai/dashscope-qwen-audio-voice-clones'
 import { deleteVoiceCloneSample, PRIVATE_VOICE_CLONE_BUCKET } from '@/lib/ai/voice-clone-storage'
@@ -615,9 +615,10 @@ export async function GET(request: NextRequest) {
    * it would move the row out of this sweep's own selection, so a refund that then failed
    * could never be retried by a later tick.
    *
-   * The amount is `imageCreditsPerImage(row.quality)`, not a stored per-row charge, because
-   * the route deducts exactly that per inserted row (ENG-1140: priced by quality) and this
-   * table has no `credits_charged` column. **If image pricing ever depends on anything the
+   * The amount is `imageCreditsPerImage(model, row.quality)` (usage cents, ENG-1142), not a stored
+   * per-row charge, because the route deducts exactly that per inserted row (priced by model and
+   * quality; a GPT image's hold only settles down once it COMPLETES, so a stranded one still holds
+   * all of it) and this table has no `credits_charged` column. **If image pricing ever depends on anything the
    * row does not store, add `credits_charged` to the row and read it here** — refunding less
    * than the route charged silently short-changes the user.
    */
@@ -626,7 +627,7 @@ export async function GET(request: NextRequest) {
   const imageCutoff = new Date(Date.now() - STRANDED_IMAGE_AFTER_MS).toISOString()
   const { data: strandedImages, error: imageReadError } = await client
     .from('ai_image_generations')
-    .select('id, publisher_id, credits_refunded, quality')
+    .select('id, publisher_id, credits_refunded, quality, model')
     .in('status', ['pending', 'processing'])
     .lt('created_at', imageCutoff)
     .order('created_at', { ascending: true })
@@ -642,7 +643,13 @@ export async function GET(request: NextRequest) {
     const nothingToRefund = row.credits_refunded === true
     const refunded = nothingToRefund
       ? false
-      : await refundImageCredits(client, row.id, row.publisher_id, imageCreditsPerImage(row.quality), 'timeout')
+      : await refundImageCredits(
+        client,
+        row.id,
+        row.publisher_id,
+        imageCreditsPerImage(imageModelIdFromStored(row.model) ?? row.model ?? '', row.quality),
+        'timeout',
+      )
 
     const { error: markError } = await client
       .from('ai_image_generations')

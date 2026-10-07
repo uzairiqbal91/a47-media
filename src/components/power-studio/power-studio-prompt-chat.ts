@@ -12,6 +12,7 @@ import {
   type PromptChatMessage,
   type PromptChatTarget,
 } from '@/lib/power-studio/prompt-chat'
+import { formatUsageDollars } from '@/lib/usage/prices'
 
 export type PromptChatSendResult =
   | { ok: true; reply: string; creditsCharged: number; suggestedPrompt: string | null }
@@ -67,8 +68,8 @@ export async function sendPromptChatTurn(args: {
 
 export function promptChatSendLabel(modelId: PromptChatModelId | string, busy: boolean): string {
   if (busy) return 'Sending…'
-  const n = creditsForPromptChatModel(modelId)
-  return `Send · ${n} credit${n === 1 ? '' : 's'}`
+  // ENG-1142: the per-message HOLD in usage cents; the charge settles to the exact cost.
+  return `Send · up to ${formatUsageDollars(creditsForPromptChatModel(modelId))}`
 }
 
 export { DEFAULT_PROMPT_CHAT_MODEL_ID } from '@/lib/power-studio/prompt-models'

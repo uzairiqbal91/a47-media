@@ -1,3 +1,4 @@
+import { VOICE_CLONE_CENTS } from '@/lib/usage/prices'
 /**
  * What one voice clone costs, in credits.
  *
@@ -18,7 +19,8 @@
  * `voice-clone-cost-matches-the-charge.test.ts` reads the migration and fails if these drift
  * again — the number shown has to come from the thing that decides it.
  */
-export const VOICE_CLONE_COST = 5
+/** ENG-1142: usage cents, pinned in SQL (`reserve_voice_clone_credits`). */
+export const VOICE_CLONE_COST = VOICE_CLONE_CENTS
 export const VOICE_CLONE_MIN_SECONDS = 10
 export const VOICE_CLONE_MAX_SECONDS = 60
 export const VOICE_CLONE_MAX_BYTES = 10 * 1024 * 1024

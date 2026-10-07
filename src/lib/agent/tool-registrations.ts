@@ -15,8 +15,19 @@ import {
   READ_SOCIAL_ACCOUNT_CREDIT_COST,
   SCAN_TRENDING_CREDIT_COST,
   MAX_VIDEO_SOURCES_PER_RESEARCH,
+  RESEARCH_TOPIC_CREDIT_COST,
   WATCH_VIDEO_CREDIT_COST,
 } from '@/lib/agent/tool-costs'
+// ENG-1142: every `maxCredits` below is a quote in US cents of usage. `prices.ts` has no imports,
+// so the workflow-safe registry can reach it.
+import { SEEDREAM_EDIT_CENTS, SEEDREAM_LAYER_RESERVE_CENTS, imageUsageCents } from '@/lib/usage/prices'
+
+/**
+ * The most one agent video can hold: every scene at the dearest routed 720p model (Seedance 2.0)
+ * plus one keyframe each, held at the Flare medium ceiling (story-studio `generateStoryImage`).
+ */
+const AGENT_VIDEO_MAX_CREDITS = calculateVideoCreditCost('seedance-2-0', MAX_SCENES * MAX_SCENE_SECONDS, '720p')
+  + MAX_SCENES * imageUsageCents('gpt-image-2.5-flare', 'medium')
 import { MAX_BACKGROUND_TOPICS, RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
 import { CHAT_DOCUMENT_MAX_PAGES, CHAT_DOCUMENT_TEXT_LIMIT_LABEL } from '@/lib/agent/chat-document-limits'
 import { SCAN_PLATFORMS } from '@/lib/agent/scan-trending'
@@ -443,12 +454,12 @@ export function createAgentToolRegistry(
             + 'is fixed, and nothing found in it means nothing new today.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
-      // ENG-568 — the research itself is 1 credit, but a pasted video in `source_urls` is watched
-      // through this call at WATCH_VIDEO_CREDIT_COST each, capped at MAX_VIDEO_SOURCES_PER_RESEARCH.
-      // `maxCredits` is the QUOTE every spend figure is derived from — the effect-ledger record, the
-      // approval quote, the capability view's cost class — so leaving it at 1 under-reported this
-      // tool by nine credits wherever those are read.
-      maxCredits: 1 + MAX_VIDEO_SOURCES_PER_RESEARCH * WATCH_VIDEO_CREDIT_COST,
+      // ENG-568 — the research leg itself, plus a pasted video in `source_urls` watched through this
+      // call at WATCH_VIDEO_CREDIT_COST each (a pasted post costs less), capped at
+      // MAX_VIDEO_SOURCES_PER_RESEARCH. `maxCredits` is the QUOTE every spend figure is derived from —
+      // the effect-ledger record, the approval quote, the capability view's cost class — so it must
+      // cover the most this call can take. ENG-1142: cents of usage.
+      maxCredits: RESEARCH_TOPIC_CREDIT_COST + MAX_VIDEO_SOURCES_PER_RESEARCH * WATCH_VIDEO_CREDIT_COST,
       timeoutMs: 180_000, retry: 'proven_pre_submit_only',
       operationKeys: ['research', 'persist_article'],
     }),
@@ -746,7 +757,8 @@ export function createAgentToolRegistry(
         )).max(5).optional().describe('Optional regions that must not change.'),
       }),
       executionClass: 'async_effect', approval: 'never', availability: 'default',
-      maxCredits: 1, timeoutMs: 30_000, retry: 'proven_pre_submit_only',
+      // The Seedream edit's hold (pinned in SQL `queue_seedream_image_edit`).
+      maxCredits: SEEDREAM_EDIT_CENTS, timeoutMs: 30_000, retry: 'proven_pre_submit_only',
       operationKeys: ['edit_image'],
     }),
     register({
@@ -835,7 +847,8 @@ export function createAgentToolRegistry(
         ),
       }),
       executionClass: 'async_effect', approval: 'never', availability: 'default',
-      maxCredits: 5, timeoutMs: 30_000, retry: 'proven_pre_submit_only',
+      // The layer split's hold (pinned in SQL `reserve_image_layer_credits`).
+      maxCredits: SEEDREAM_LAYER_RESERVE_CENTS, timeoutMs: 30_000, retry: 'proven_pre_submit_only',
       operationKeys: ['queue_decomposition'],
     }),
     register({
@@ -984,7 +997,7 @@ export function createAgentToolRegistry(
         language: contentLanguageArg.optional(),
       }),
       executionClass: 'async_effect', approval: 'never', availability: 'default',
-      maxCredits: calculateVideoCreditCost('seedance-2-0', MAX_SCENES * MAX_SCENE_SECONDS, '720p'),
+      maxCredits: AGENT_VIDEO_MAX_CREDITS,
       timeoutMs: 300_000, retry: 'observe_existing',
       operationKeys: ['route', 'submit_generation', 'observe_generation'],
     }),
@@ -999,11 +1012,7 @@ export function createAgentToolRegistry(
         confirm: z.literal(true).describe('Must be true only after the human explicitly chose this action.'),
       }),
       executionClass: 'async_effect', approval: 'accept_partial', availability: 'default',
-      maxCredits: calculateVideoCreditCost(
-        'seedance-2-0',
-        MAX_SCENES * MAX_SCENE_SECONDS,
-        '720p',
-      ),
+      maxCredits: AGENT_VIDEO_MAX_CREDITS,
       timeoutMs: 300_000, retry: 'observe_existing',
       operationKeys: ['retry_failed_scenes', 'accept_partial_stitch'],
     }),

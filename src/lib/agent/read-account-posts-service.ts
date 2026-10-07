@@ -49,6 +49,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { READ_SOCIAL_ACCOUNT_CREDIT_COST } from '@/lib/agent/tool-costs'
+import { formatUsageDollars } from '@/lib/usage/prices'
+import { dedupeUsageRef } from '@/lib/usage/usage-ref'
 import {
   ACCOUNT_POSTS_MAX,
   ACCOUNT_POSTS_WINDOW_HOURS,
@@ -266,12 +268,13 @@ export async function readAccountPostsForWorkspace(
   )
 
   // Meter BEFORE the vendor call. `deduct_credits` is atomic: an error means NO charge landed.
+  const chargeDedupeId = dedupeUuidFromIdempotencyKey(input.idempotencyKey || randomUUID())
   const { error: deductError } = await serviceClient.rpc('deduct_credits', {
     p_publisher_id: input.publisherUserId,
     p_amount: READ_SOCIAL_ACCOUNT_CREDIT_COST,
     p_description: `Agent account read (read_social_account, @${ref.handle})`,
     p_related_id: null,
-    p_dedupe_id: dedupeUuidFromIdempotencyKey(input.idempotencyKey || randomUUID()),
+    p_dedupe_id: chargeDedupeId,
   })
   if (deductError) {
     console.error('[agent-credits] deduct_credits failed:', deductError.message)
@@ -280,9 +283,9 @@ export async function readAccountPostsForWorkspace(
       ok: false,
       reason: insufficient ? 'insufficient_credits' : 'charge_failed',
       message: insufficient
-        ? `Not enough credits to read an account (${READ_SOCIAL_ACCOUNT_CREDIT_COST} credit). `
-          + 'Top up and try again.'
-        : 'The credit charge failed — try again.',
+        ? `Not enough usage left to read an account (${formatUsageDollars(READ_SOCIAL_ACCOUNT_CREDIT_COST)}). `
+          + 'Add usage and try again.'
+        : 'The usage charge failed — try again.',
       charged: false,
       refunded: false,
     }
@@ -339,12 +342,14 @@ export async function readAccountPostsForWorkspace(
       p_description: 'read_social_account refund — read failed',
       p_related_id: null,
       p_video_gen_id: null,
+      // ENG-1142: back to the bucket the charge came from.
+      p_usage_ref: dedupeUsageRef(chargeDedupeId),
     })
     if (refundError) console.error('[read_social_account] refund failed:', refundError.message)
     return {
       ok: false,
       reason: 'read_failed',
-      message: `Reading @${ref.handle} failed (${(e as Error).message}). The credit was refunded.`,
+      message: `Reading @${ref.handle} failed (${(e as Error).message}). The usage was refunded.`,
       charged: true,
       refunded: !refundError,
     }

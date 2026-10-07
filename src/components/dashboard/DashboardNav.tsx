@@ -7,6 +7,7 @@ import type { User as SupabaseUser } from '@supabase/supabase-js'
 import { NavSheetContent } from '@/components/dashboard/NavSheetContent'
 import { DashboardAccountMenu } from '@/components/dashboard/DashboardAccountMenu'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
+import { formatUsageChip, STAFF_UNLIMITED_BALANCE, usageChipLabel } from '@/lib/usage/usage-snapshot'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 
@@ -20,14 +21,6 @@ interface DashboardNavProps {
 }
 
 const SIDEBAR_STORAGE_KEY = 'a47-dashboard-sidebar-collapsed'
-const creditFormatter = new Intl.NumberFormat(
-  typeof navigator !== 'undefined' ? navigator.language : 'en-US'
-)
-
-function formatCredits(balance: number | null): string {
-  if (balance === null) return '—'
-  return creditFormatter.format(Math.max(0, balance))
-}
 
 export function DashboardNav({ user, avatarUrl, publisherName, isStaff = false, isExternal = false }: DashboardNavProps) {
   const router = useRouter()
@@ -46,7 +39,7 @@ export function DashboardNav({ user, avatarUrl, publisherName, isStaff = false, 
     })
   }
 
-  const creditLabel = balance === null ? 'Credits loading' : `${formatCredits(balance)} credits`
+  const creditLabel = usageChipLabel(balance)
 
   const footer = (
     <div className="space-y-1 px-3 pb-3">
@@ -64,7 +57,7 @@ export function DashboardNav({ user, avatarUrl, publisherName, isStaff = false, 
             <Zap className="h-5 w-5 flex-shrink-0" aria-hidden="true" />
             {!collapsed && (
               <span className="min-w-0 truncate whitespace-nowrap tabular-nums">
-                {formatCredits(balance)} Credits
+                {formatUsageChip(balance)}{balance !== null && balance < STAFF_UNLIMITED_BALANCE ? ' left' : ''}
               </span>
             )}
           </button>
@@ -74,7 +67,7 @@ export function DashboardNav({ user, avatarUrl, publisherName, isStaff = false, 
 
       <div
         role="separator"
-        aria-label="Credits and account divider"
+        aria-label="Usage and account divider"
         className="my-2 border-t border-border"
       />
 

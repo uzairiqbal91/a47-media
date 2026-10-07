@@ -67,7 +67,7 @@ describe('LayerDecompositionPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Split into layers' }))
 
     expect(await screen.findByText('Provider outcome needs reconciliation')).toBeInTheDocument()
-    expect(screen.getByText(/credits remain held/i)).toBeInTheDocument()
+    expect(screen.getByText(/usage stays held/i)).toBeInTheDocument()
     expect(screen.queryByText('Layer split failed')).not.toBeInTheDocument()
   })
 
@@ -214,7 +214,7 @@ describe('LayerDecompositionPanel', () => {
 
     expect(await screen.findByText('BytePlus blocked this layer split')).toBeInTheDocument()
     expect(screen.getByText(/content or copyright policy/i)).toBeInTheDocument()
-    expect(screen.getByText(/temporary 5-credit hold was returned/i)).toBeInTheDocument()
+    expect(screen.getByText(/temporary \$0\.55 hold was returned/i)).toBeInTheDocument()
     expect(screen.queryByText(/OutputImageSensitiveContentDetected/i)).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Create another split' })).toBeInTheDocument()
   })
@@ -235,7 +235,7 @@ describe('LayerDecompositionPanel', () => {
 
     expect(await screen.findByText('BytePlus could not process this image')).toBeInTheDocument()
     expect(screen.getByText(/no layers were created/i)).toBeInTheDocument()
-    expect(screen.getByText(/temporary 5-credit hold was returned/i)).toBeInTheDocument()
+    expect(screen.getByText(/temporary \$0\.55 hold was returned/i)).toBeInTheDocument()
     expect(screen.queryByText(/InvalidParameter/i)).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Create another split' })).toBeInTheDocument()
   })

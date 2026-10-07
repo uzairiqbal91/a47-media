@@ -448,7 +448,7 @@ describe("VideoPreviewDialog interactions", () => {
     };
 
     const { unmount } = renderDialog({ item: preview });
-    expect(screen.getByRole("button", { name: `Make this 1080p · ${credits} credits` })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: `Make this 1080p · $${(credits / 100).toFixed(2)}` })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Download" })).toBeInTheDocument();
     unmount();
 

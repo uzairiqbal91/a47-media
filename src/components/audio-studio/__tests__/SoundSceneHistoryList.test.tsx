@@ -36,7 +36,7 @@ describe('SoundSceneHistoryList', () => {
     ]} onDelete={() => {}} />)
     expect(screen.getByText('Checking generation')).toBeVisible()
     expect(screen.getByText('Failed')).toBeVisible()
-    expect(screen.getByText(/1 credit refunded/)).toBeVisible()
+    expect(screen.getByText(/\$0\.01 returned/)).toBeVisible()
     expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Delete sound scene' })).toBeVisible()
   })

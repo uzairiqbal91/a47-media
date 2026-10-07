@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
+import { SEEDREAM_EDIT_CENTS, SEEDREAM_LAYER_CENTS_PER_LAYER, SEEDREAM_LAYER_RESERVE_CENTS, formatUsageDollars } from '@/lib/usage/prices'
 
 type SlideStatus =
   | 'checking' | 'flagged' | 'fixing' | 'fix_review' | 'layering' | 'scanning' | 'ready' | 'blocked' | 'failed' | 'provider_unknown'
@@ -35,7 +36,7 @@ type Action = 'prepare' | 'fix' | 'regenerate' | 'approve_fix' | 'reject_fix' | 
 const ACTIVE: SlideStatus[] = ['checking', 'fixing', 'layering', 'scanning']
 const NEEDS_CHOICE: SlideStatus[] = ['flagged', 'blocked', 'fix_review', 'failed', 'provider_unknown']
 /** Shown before the operator starts paid Seedream work. */
-const COST_NOTE = 'Seedream layers hold up to 5 credits per slide and charge 1–5 by size. An automatic fix or redraw costs 1 credit. Preparing a slide again reuses layers you already paid for.'
+const COST_NOTE = `Seedream layers hold up to ${formatUsageDollars(SEEDREAM_LAYER_RESERVE_CENTS)} per slide and charge ${formatUsageDollars(SEEDREAM_LAYER_CENTS_PER_LAYER)} a layer. An automatic fix or redraw costs ${formatUsageDollars(SEEDREAM_EDIT_CENTS)}. Preparing a slide again reuses layers you already paid for.`
 const BLOCKED_MESSAGE = "Seedream blocked this slide for copyright but didn't say which part."
 
 const KEPT_AS_IMAGE_LABEL = {

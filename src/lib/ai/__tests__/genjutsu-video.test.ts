@@ -19,12 +19,14 @@ describe('genjutsu billing', () => {
     expect(genjutsuBillableSeconds(40)).toBe(30)
   })
 
-  it('charges 3, 6, and 14 credits per billed second', () => {
-    expect(genjutsuCreditCost('720p', 4)).toBe(24)
-    expect(genjutsuCreditCost('480p', 10)).toBe(30)
-    expect(genjutsuCreditCost('720p', 11)).toBe(66)
-    expect(genjutsuCreditCost('1080p', 30)).toBe(420)
-    expect(genjutsuCreditCost('4k', 4)).toBe(24)
+  it('charges the Higgsfield list price × 2.25 per billed second, in cents (ENG-1142)', () => {
+    // 31.8¢ / 68.1¢ / $1.63 a source second.
+    expect(genjutsuCreditCost('720p', 4)).toBe(613)
+    expect(genjutsuCreditCost('480p', 10)).toBe(716)
+    expect(genjutsuCreditCost('720p', 11)).toBe(1686)
+    expect(genjutsuCreditCost('1080p', 30)).toBe(11003)
+    // Unknown resolution is priced at 720p.
+    expect(genjutsuCreditCost('4k', 4)).toBe(613)
   })
 })
 

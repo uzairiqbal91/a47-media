@@ -2,7 +2,7 @@ import { SupabaseClient } from '@supabase/supabase-js'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 
 /**
- * Refund credits for a failed/cancelled AI video generation.
+ * Refund usage (US cents) for a failed/cancelled AI video generation.
  * Uses the atomic idempotency guard in the Postgres refund_credits() function
  * (via p_video_gen_id) to prevent double-refunds.
  *
@@ -25,7 +25,7 @@ export async function refundVideoCredits(
     const { data: newBalance, error } = await serviceClient.rpc('refund_credits', {
       p_publisher_id: publisherId,
       p_amount: creditCost,
-      p_description: `AI Video refund — ${reason} — ${creditCost} credits`,
+      p_description: `AI Video refund — ${reason} — ${creditCost} cents`,
       // `refund_credits` writes p_related_id into credit_transactions.related_run_id, which FKs
       // to `runs`. An AI-video generation is NOT a run, so passing the gen id here violated the
       // FK and made EVERY video refund silently fail (the { error } below was swallowed). Videos
@@ -40,7 +40,7 @@ export async function refundVideoCredits(
       console.error(`[refundVideoCredits] refund_credits error for job ${jobId}:`, error)
       await reportRefundFailure(serviceClient, {
         dedupeKey: jobId,
-        message: `AI Video refund of ${creditCost} credits failed — ${reason}`,
+        message: `AI Video refund of ${creditCost} cents failed — ${reason}`,
         context: { table: 'ai_video_generations', rpc: 'refund_credits', publisherId, amount: creditCost, reason, error: error.message },
       })
       return false
@@ -51,10 +51,10 @@ export async function refundVideoCredits(
     }
     return true
   } catch (error) {
-    console.error(`[refundVideoCredits] Failed to refund ${creditCost} credits for job ${jobId} (threw):`, error)
+    console.error(`[refundVideoCredits] Failed to refund ${creditCost} cents for job ${jobId} (threw):`, error)
     await reportRefundFailure(serviceClient, {
       dedupeKey: jobId,
-      message: `AI Video refund of ${creditCost} credits threw — ${reason}`,
+      message: `AI Video refund of ${creditCost} cents threw — ${reason}`,
       context: { table: 'ai_video_generations', rpc: 'refund_credits', publisherId, amount: creditCost, reason, error: error instanceof Error ? error.message : String(error) },
     })
     return false

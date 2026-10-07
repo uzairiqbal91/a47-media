@@ -75,7 +75,7 @@ describe('Audio Studio user journeys (HTTP boundaries mocked)', () => {
     await waitFor(() => expect(screen.getByTestId('scene-character-count')).toHaveTextContent('18'))
     fireEvent.click(screen.getByRole('button', { name: '30s' }))
     vi.useFakeTimers()
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Generate sound scene · 1 credits' })) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Generate sound scene · $0.30' })) })
     expect(screen.getByText('Queued')).toBeVisible()
     const submissions = fetcher.mock.calls.filter(([url, init]) => url === '/api/audio-scenes' && init?.method === 'POST')
     expect(submissions).toHaveLength(1)
@@ -113,7 +113,7 @@ describe('Audio Studio user journeys (HTTP boundaries mocked)', () => {
     expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toEqual([[`/api/audio-scenes/${readyScene.id}`, { method: 'DELETE' }]])
   })
 
-  it('honors ?mode=voiceover with the existing voice payload and 1,500-character credit boundary', async () => {
+  it('honors ?mode=voiceover with the existing voice payload and 1,058/1,059-character usage-cent boundary', async () => {
     navigation.mode = 'voiceover'
     const fetcher = vi.fn(async (_url: string, _init?: RequestInit) => response({ outcome: 'pending' }, 202))
     vi.stubGlobal('fetch', fetcher)
@@ -121,16 +121,16 @@ describe('Audio Studio user journeys (HTTP boundaries mocked)', () => {
     const script = screen.getByPlaceholderText(/paste or write the script/i)
     expect(script).toBeVisible()
     expect(screen.queryByRole('button', { name: /generate sound scene/i })).not.toBeInTheDocument()
-    fireEvent.change(script, { target: { value: 'a'.repeat(1500) } })
-    expect(screen.getByTestId('credit-cost')).toHaveTextContent('1 credit')
-    fireEvent.change(script, { target: { value: 'a'.repeat(1501) } })
-    expect(screen.getByTestId('credit-cost')).toHaveTextContent('2 credits')
+    fireEvent.change(script, { target: { value: 'a'.repeat(1058) } })
+    expect(screen.getByTestId('credit-cost')).toHaveTextContent('$0.05')
+    fireEvent.change(script, { target: { value: 'a'.repeat(1059) } })
+    expect(screen.getByTestId('credit-cost')).toHaveTextContent('$0.06')
     fireEvent.click(screen.getByRole('button', { name: /generate voiceover/i }))
     await waitFor(() => expect(fetcher).toHaveBeenCalledOnce())
     const [url, init] = fetcher.mock.calls[0]
     expect(url).toBe('/api/v1/ai-voice')
     expect(init!.method).toBe('POST')
-    expect(JSON.parse(init!.body as string)).toEqual({ generationId: expect.stringMatching(/^[0-9a-f-]{36}$/), text: 'a'.repeat(1501),
+    expect(JSON.parse(init!.body as string)).toEqual({ generationId: expect.stringMatching(/^[0-9a-f-]{36}$/), text: 'a'.repeat(1059),
       voice: { type: 'stock', model: ILMU_TTS_MODEL, voiceId: 'voice_1' } })
   })
 })

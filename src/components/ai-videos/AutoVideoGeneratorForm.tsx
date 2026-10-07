@@ -12,6 +12,7 @@ import type { SubmitResult } from '@/lib/dashboard/submit-result'
 import type { SubmitFormData } from './AiVideoStudio'
 import { AutoVideoPlanPreview, autoVideoCreditCommitment } from './AutoVideoPlanPreview'
 import { VideoReferenceUploader, type ClientVideoReference } from './VideoReferenceUploader'
+import { formatUsageDollars, VIDEO_ENHANCE_HOLD_CENTS } from '@/lib/usage/prices'
 
 export type ManualVideoRequest = SubmitFormData
 export interface AutoVideoRequest {
@@ -212,7 +213,7 @@ export function AutoVideoGeneratorForm({ onGenerate, onPromptChange, isSubmittin
           <div className="flex justify-end">
             <Button type="button" variant="outline" size="sm" onClick={() => void enhancePrompt()}
               disabled={locked || isConfiguring || isUploading} className="gap-1 text-[10px] h-6 px-1.5 text-primary border-primary/30 hover:bg-primary/10 hover:text-primary">
-              {isEnhancing ? <><Spinner className="h-3 w-3" />Enhancing...</> : <><Sparkles className="h-3 w-3" />Enhance prompt · 1 credit</>}
+              {isEnhancing ? <><Spinner className="h-3 w-3" />Enhancing...</> : <><Sparkles className="h-3 w-3" />Enhance prompt · up to {formatUsageDollars(VIDEO_ENHANCE_HOLD_CENTS)}</>}
             </Button>
           </div>
         )}
@@ -230,7 +231,7 @@ export function AutoVideoGeneratorForm({ onGenerate, onPromptChange, isSubmittin
       />
       <div role="status" aria-live="polite" className="text-xs text-muted-foreground">
         {isConfiguring ? 'Configuring your video…' : isUploading ? 'Wait for references to finish uploading.'
-          : plan ? 'Video configured. Review the settings and credit commitment before generating.' : ''}
+          : plan ? 'Video configured. Review the settings and usage before generating.' : ''}
       </div>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       {plan ? (

@@ -1,22 +1,23 @@
+import { PIECE_CENTS } from '@/lib/usage/prices'
+
 /**
- * Credit costs for content outputs from the /create workflow.
- * AI Video and AI Image generation have separate pricing
- * (see ai-videos/route.ts and ai-images/route.ts).
+ * ENG-1142: usage of a finished piece, in US cents (price list). Not charged until pricing step 5;
+ * help content quotes it. AI Video and AI Image generation are priced in `@/lib/usage/prices`.
  */
 
 type ContentFormatType = 'text' | 'graphic' | 'audio' | 'video'
 
 export const CONTENT_CREDIT_COSTS: Record<ContentFormatType, number> = {
-  text: 1,
-  graphic: 5,
-  audio: 10,
-  video: 30,
+  text: PIECE_CENTS.text,
+  graphic: PIECE_CENTS.graphic,
+  audio: PIECE_CENTS.audio,
+  video: PIECE_CENTS.video,
 }
 
 /**
- * Get the credit cost for a content output based on its format type.
- * Normalizes to lowercase. Falls back to 1 credit for unknown types.
+ * Usage cents for a content output based on its format type.
+ * Normalizes to lowercase. Unknown types are priced as a text piece.
  */
 export function getContentCreditCost(formatType: string): number {
-  return CONTENT_CREDIT_COSTS[formatType.toLowerCase() as ContentFormatType] ?? 1
+  return CONTENT_CREDIT_COSTS[formatType.toLowerCase() as ContentFormatType] ?? PIECE_CENTS.text
 }

@@ -36,6 +36,7 @@ vi.mock('@/lib/ops/report-refund-failure', () => ({
 }))
 
 import { POST } from './route'
+import { recordAiUsage } from '@/lib/ai/usage-meter'
 
 function req(body: unknown) {
   return new NextRequest('http://localhost/api/power-studio/prompt-chat', {
@@ -70,7 +71,7 @@ describe('/api/power-studio/prompt-chat', () => {
     expect(mocks.rpc).not.toHaveBeenCalled()
   })
 
-  it('deducts 1 credit for Opus, calls OpenRouter, returns suggested prompt', async () => {
+  it('holds $1.02 for Opus, calls OpenRouter, returns suggested prompt', async () => {
     mocks.getUser.mockResolvedValue({ data: { user: { id: 'pub-1' } } })
     const res = await POST(
       req({
@@ -85,7 +86,7 @@ describe('/api/power-studio/prompt-chat', () => {
     expect(res.status).toBe(200)
     expect(mocks.rpc).toHaveBeenCalledWith(
       'deduct_credits',
-      expect.objectContaining({ p_publisher_id: 'pub-1', p_amount: 1 }),
+      expect.objectContaining({ p_publisher_id: 'pub-1', p_amount: 102 }),
     )
     expect(mocks.callOpenRouterWithMessages).toHaveBeenCalledWith(
       expect.arrayContaining([
@@ -98,8 +99,28 @@ describe('/api/power-studio/prompt-chat', () => {
         reasoning: { effort: 'low' },
       }),
     )
-    expect(body.creditsCharged).toBe(1)
+    // The mock reported no OpenRouter cost, so the whole hold is kept (never guess low).
+    expect(body.creditsCharged).toBe(102)
+    expect(mocks.rpc).not.toHaveBeenCalledWith('refund_usage_difference', expect.anything())
     expect(body.suggestedPrompt).toBe('A cinematic product still')
+  })
+
+  it('settles the message down to its exact OpenRouter cost × 2.25 (ENG-1142)', async () => {
+    mocks.getUser.mockResolvedValue({ data: { user: { id: 'pub-1' } } })
+    mocks.callOpenRouterWithMessages.mockImplementationOnce(async () => {
+      recordAiUsage({ label: 'chat', requestedModel: 'opus', status: 'ok', durationMs: 1, costUsd: 0.03 })
+      return 'Better.\n\nPROMPT:\nA cinematic product still'
+    })
+    const res = await POST(req({ modelId: 'anthropic/claude-opus-5.5', messages: [{ role: 'user', content: 'hi' }] }))
+    const body = await res.json()
+    // hold 102 − ceil(0.03 × 225 = 6.75) = 102 − 7 = 95 back; 7 charged
+    const holdCall = mocks.rpc.mock.calls.find(call => call[0] === 'deduct_credits')
+    expect(mocks.rpc).toHaveBeenCalledWith('refund_usage_difference', expect.objectContaining({
+      p_publisher_id: 'pub-1',
+      p_amount: 95,
+      p_dedupe_id: (holdCall?.[1] as { p_dedupe_id: string }).p_dedupe_id,
+    }))
+    expect(body.creditsCharged).toBe(7)
   })
 
   it('includes Seedance 2.5 guide and wired @Image/@Video refs in the system prompt', async () => {
@@ -196,7 +217,7 @@ describe('/api/power-studio/prompt-chat', () => {
     expect(mocks.callOpenRouterVideo).not.toHaveBeenCalled()
   })
 
-  it('charges 2 credits for Astra', async () => {
+  it('holds $1.02 for Astra (top tier)', async () => {
     mocks.getUser.mockResolvedValue({ data: { user: { id: 'pub-1' } } })
     await POST(
       req({
@@ -206,7 +227,7 @@ describe('/api/power-studio/prompt-chat', () => {
     )
     expect(mocks.rpc).toHaveBeenCalledWith(
       'deduct_credits',
-      expect.objectContaining({ p_amount: 2 }),
+      expect.objectContaining({ p_amount: 102 }),
     )
   })
 
@@ -241,6 +262,6 @@ describe('/api/power-studio/prompt-chat', () => {
     )
     expect(res.status).toBe(500)
     expect(mocks.rpc).toHaveBeenNthCalledWith(1, 'is_staff', { uid: 'pub-1' })
-    expect(mocks.rpc).toHaveBeenNthCalledWith(3, 'refund_credits', expect.objectContaining({ p_amount: 1 }))
+    expect(mocks.rpc).toHaveBeenNthCalledWith(3, 'refund_credits', expect.objectContaining({ p_amount: 102 }))
   })
 })

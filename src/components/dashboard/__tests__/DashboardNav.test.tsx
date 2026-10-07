@@ -73,9 +73,9 @@ describe('DashboardNav — collapsible desktop creator rail', () => {
   it('shows only credits and the named account row in the sidebar footer', async () => {
     render(<DashboardNav user={user} isStaff />)
 
-    expect(screen.getByRole('separator', { name: 'Credits and account divider' })).toBeInTheDocument()
+    expect(screen.getByRole('separator', { name: 'Usage and account divider' })).toBeInTheDocument()
 
-    await userEvent.click(screen.getByRole('button', { name: '1,234 credits' }))
+    await userEvent.click(screen.getByRole('button', { name: '$12.34 of usage left' }))
     expect(push).toHaveBeenCalledWith('/dashboard/settings?tab=billing')
     expect(screen.queryByRole('button', { name: 'Open Activity' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Open account menu for Publisher One' })).toHaveTextContent(

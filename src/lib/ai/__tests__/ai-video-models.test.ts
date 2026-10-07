@@ -307,49 +307,49 @@ describe('Kling registry entries (ENG-205)', () => {
     expect(resolveModelResolution('kling-3-0-turbo', '4k')).toBeNull()
   })
 
-  it('charges Seedance 2.0 at two credits per second at 720p and four at 1080p (ENG-1140)', () => {
-    expect(calculateVideoCreditCost('seedance-2-0', 5, '720p')).toBe(10)
-    expect(calculateVideoCreditCost('seedance-2-0', 4, '1080p')).toBe(16)
-    expect(calculateVideoCreditCost('seedance-2-0', 15, '1080p')).toBe(60)
+  it('charges Seedance 2.0 at its token cost + tax × 2.25, in cents (ENG-1142: 16.3¢ / 40.4¢ a second)', () => {
+    expect(calculateVideoCreditCost('seedance-2-0', 5, '720p')).toBe(184)
+    expect(calculateVideoCreditCost('seedance-2-0', 4, '1080p')).toBe(364)
+    expect(calculateVideoCreditCost('seedance-2-0', 15, '1080p')).toBe(1363)
   })
 
-  it('quotes a 4K Seedance 2.0 reference clip at $0.46656 per combined second (ENG-1140)', () => {
+  it('quotes a 4K Seedance 2.0 reference clip on combined seconds at the reference rate + tax (ENG-1142)', () => {
     // 5 s out + 15 s held reference = 20 s × $0.46656 ÷ ($0.1667 × 0.7) → 80, above 45 output-only.
-    expect(calculateVideoCreditCost('seedance-2-0', 5, '4k', 15)).toBe(80)
-    expect(calculateVideoCreditCost('seedance-2-0', 5, '4k')).toBe(45)
+    expect(calculateVideoCreditCost('seedance-2-0', 5, '4k', 15)).toBe(2266)
+    expect(calculateVideoCreditCost('seedance-2-0', 5, '4k')).toBe(944)
   })
 
   it('rounds a Seedance reference-video hold once per generation', () => {
-    expect(calculateVideoCreditCost('seedance-2-0', 11, '720p', 15)).toBe(22)
-    expect(calculateVideoCreditCost('seedance-2-0', 5, '1080p', 4)).toBe(20)
-    expect(calculateVideoCreditCost('seedance-2-0-fast', 5, '720p', 4)).toBe(6)
-    expect(calculateVideoCreditCost('seedance-2-0-mini', 5, '720p', 4)).toBe(5)
+    expect(calculateVideoCreditCost('seedance-2-0', 11, '720p', 15)).toBe(587)
+    expect(calculateVideoCreditCost('seedance-2-0', 5, '1080p', 4)).toBe(500)
+    expect(calculateVideoCreditCost('seedance-2-0-fast', 5, '720p', 4)).toBe(156)
+    expect(calculateVideoCreditCost('seedance-2-0-mini', 5, '720p', 4)).toBe(100)
   })
 
   it('holds WAN 3.0 reference video at the 15-second allowance and settles from provider usage', () => {
-    expect(calculateVideoCreditCost('wan3.0-r2v', 5, '720P', 15)).toBe(18)
-    expect(calculateVideoCreditCost('wan3.0-r2v', 5, '1080P', 15)).toBe(35)
-    expect(calculateVideoCreditCost('wan3.0-r2v', 5, '720P', 1)).toBe(6)
-    expect(calculateVideoCreditCost('wan3.0-r2v', 5, '1080P', 1)).toBe(11)
+    expect(calculateVideoCreditCost('wan3.0-r2v', 5, '720P', 15)).toBe(486)
+    expect(calculateVideoCreditCost('wan3.0-r2v', 5, '1080P', 15)).toBe(972)
+    expect(calculateVideoCreditCost('wan3.0-r2v', 5, '720P', 1)).toBe(146)
+    expect(calculateVideoCreditCost('wan3.0-r2v', 5, '1080P', 1)).toBe(292)
   })
 
-  it('settles the measured Standard 720p reference-video smoke job at 19 whole credits', () => {
-    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '720p', 454_500, true)).toBe(19)
+  it('settles the measured Standard 720p reference-video smoke job at 475 cents', () => {
+    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '720p', 454_500, true)).toBe(475)
   })
 
   // ENG-1140: BytePlus invoice rates + ~7.9% tax, against $0.1667 a credit less a 30% margin.
   it('settles a job without a reference video at the higher no-reference rate', () => {
     // 5 s at 720p = 108,000 tokens × $7.0/M × 1.079 = $0.816 → 7 credits.
-    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '720p', 108_000, false)).toBe(7)
-    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '720p', 108_000, true)).toBe(5)
-    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '1080p', 243_000, false)).toBe(18)
-    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '1080p', 243_000, true)).toBe(11)
-    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '4k', 972_000, false)).toBe(36)
-    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '4k', 972_000, true)).toBe(22)
+    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '720p', 108_000, false)).toBe(184)
+    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '720p', 108_000, true)).toBe(113)
+    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '1080p', 243_000, false)).toBe(455)
+    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '1080p', 243_000, true)).toBe(278)
+    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '4k', 972_000, false)).toBe(944)
+    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '4k', 972_000, true)).toBe(567)
   })
 
-  it('never settles below what BytePlus charges us, tax included, at the cheapest pack', () => {
-    const cheapestUsdPerCredit = 600 / 3600
+  it('never settles below what BytePlus charges us, tax included, × 2.25 (ENG-1142)', () => {
+    const cheapestUsdPerCredit = 1 / 225
     const cases = [
       ['seedance-2-0', '720p', 7.0], ['seedance-2-0', '1080p', 7.7], ['seedance-2-0', '4k', 4.0],
       ['seedance-2-0-fast', '720p', 5.6], ['seedance-2-0-mini', '720p', 3.5],
@@ -398,17 +398,26 @@ describe('Kling registry entries (ENG-205)', () => {
     ])
   })
 
-  it('bills Kling at 1 credit per second at 720p and 2 at 1080p (R6; Seedance 2.0 is 2 / 4 since ENG-1140)', () => {
-    for (const id of KLING_IDS) {
-      expect(calculateVideoCreditCost(id, 5, '720p')).toBe(5)
-      expect(calculateVideoCreditCost(id, 5, '1080p')).toBe(10)
+  it('bills Kling per second from the price list, with sound dearer (ENG-1142)', () => {
+    for (const id of ['kling-3-0', 'kling-3-0-omni'] as const) {
+      // Sound on (or unknown): 13.6¢ / 18.1¢ a second. Sound off: 9.1¢ / 12.1¢.
+      expect(calculateVideoCreditCost(id, 5, '720p')).toBe(153)
+      expect(calculateVideoCreditCost(id, 5, '720p', 0, true)).toBe(153)
+      expect(calculateVideoCreditCost(id, 5, '720p', 0, false)).toBe(103)
+      expect(calculateVideoCreditCost(id, 5, '1080p', 0, false)).toBe(137)
+      expect(calculateVideoCreditCost(id, 5, '1080p')).toBe(204)
     }
+    // Turbo always has sound and Motion keeps the clip's own: one row each, the flag is ignored.
+    expect(calculateVideoCreditCost('kling-3-0-turbo', 5, '720p', 0, false)).toBe(137)
+    expect(calculateVideoCreditCost('kling-3-0-turbo', 5, '1080p')).toBe(170)
+    expect(calculateVideoCreditCost('kling-3-0-motion', 5, '720p', 0, false)).toBe(153)
+    expect(calculateVideoCreditCost('kling-3-0-motion', 5, '1080p')).toBe(204)
   })
 
-  it('charges 4K at 9 credits/s on Seedance 2.0 and 3 credits/s on Kling 3.0/Omni (ENG-693)', () => {
-    expect(calculateVideoCreditCost('seedance-2-0', 5, '4k')).toBe(45)
-    expect(calculateVideoCreditCost('kling-3-0', 5, '4k')).toBe(15)
-    expect(calculateVideoCreditCost('kling-3-0-omni', 5, '4k')).toBe(15)
+  it('charges 4K at its own rows: Seedance 2.0 by tokens, Kling 3.0/Omni at 45.4¢ a second (ENG-1142)', () => {
+    expect(calculateVideoCreditCost('seedance-2-0', 5, '4k')).toBe(944)
+    expect(calculateVideoCreditCost('kling-3-0', 5, '4k')).toBe(511)
+    expect(calculateVideoCreditCost('kling-3-0-omni', 5, '4k', 0, false)).toBe(511)
   })
 
   it('defaults kling-3-0 to 5s, 720p, silent (AE1 registry half)', () => {

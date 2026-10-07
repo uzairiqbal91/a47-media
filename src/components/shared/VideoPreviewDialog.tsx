@@ -28,6 +28,7 @@ import {
 import { ProviderMark } from "@/components/shared/ProviderMark";
 import { videoModelDisplay } from "@/lib/ai/ai-video-models";
 import { calculateSeedance25ReservationCredits } from "@/lib/ai/seedance-2-5-pricing";
+import { formatUsageDollars } from "@/lib/usage/prices";
 import { referenceVideoSeconds, seedanceChargedSeconds, seedanceDraftPromoteOpen } from "@/lib/ai/seedance-draft";
 import { categorizeVideoError } from "@/lib/ai/video-error-categories";
 import type { MediaLibraryItem } from "@/lib/media-library/types";
@@ -600,7 +601,7 @@ export function VideoPreviewDialog({
         <div className={cn(item.mediaUrl && "mt-2")}>
           <PreviewActionButton
             action={{
-              label: promoting ? "Starting 1080p…" : `Make this 1080p · ${promoteCredits} credits`,
+              label: promoting ? "Starting 1080p…" : `Make this 1080p · ${formatUsageDollars(promoteCredits)}`,
               icon: WandSparkles,
               onSelect: () => void promote(),
               disabled: promoting,

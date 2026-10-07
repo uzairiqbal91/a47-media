@@ -17,6 +17,15 @@ import {
   MAX_CLARIFYING_QUESTION_CHARS,
 } from '@/lib/agent/clarifying-questions'
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
+import { READ_SOCIAL_POST_CENTS, SEEDREAM_EDIT_CENTS, SEEDREAM_LAYER_RESERVE_CENTS, imageUsageCents } from '@/lib/usage/prices'
+import {
+  MAX_VIDEO_SOURCES_PER_RESEARCH,
+  READ_ATTACHMENT_CREDIT_COST,
+  READ_IMAGE_URL_CREDIT_COST,
+  READ_SOCIAL_ACCOUNT_CREDIT_COST,
+  SCAN_TRENDING_CREDIT_COST,
+  WATCH_VIDEO_CREDIT_COST,
+} from '@/lib/agent/tool-costs'
 import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/build-storyboard'
 import {
   CAROUSEL_STYLE_CONTRACT_REASONS,
@@ -1574,16 +1583,39 @@ describe('production agent tool registry', () => {
   })
 
   it('derives media credit ceilings from enforced domain constants', () => {
+    // ENG-1142: cents of usage — every scene at the dearest routed 720p model plus one Flare keyframe each.
     const storyboardCap = calculateVideoCreditCost(
       'seedance-2-0',
       MAX_SCENES * MAX_SCENE_SECONDS,
       '720p',
-    )
+    ) + MAX_SCENES * imageUsageCents('gpt-image-2.5-flare', 'medium')
     expect(getAgentToolRegistration('generate_video')?.maxCredits).toBe(storyboardCap)
     expect(getAgentToolRegistration('resolve_partial_video')?.maxCredits).toBe(
       storyboardCap,
     )
     expect(getAgentToolRegistration('render_video')?.maxCredits).toBe(0)
+  })
+
+  it('quotes at least what each paid tool can actually take (ENG-1142, cents)', () => {
+    const quote = (name: string) => getAgentToolRegistration(name)?.maxCredits ?? -1
+    // Seedream edit and layer split holds are pinned in SQL.
+    expect(quote('edit_carousel_image')).toBeGreaterThanOrEqual(SEEDREAM_EDIT_CENTS)
+    expect(quote('decompose_carousel_image')).toBeGreaterThanOrEqual(SEEDREAM_LAYER_RESERVE_CENTS)
+    // research_topic watches (or reads posts from) up to MAX_VIDEO_SOURCES_PER_RESEARCH pasted links.
+    expect(quote('research_topic')).toBeGreaterThanOrEqual(
+      MAX_VIDEO_SOURCES_PER_RESEARCH * Math.max(WATCH_VIDEO_CREDIT_COST, READ_SOCIAL_POST_CENTS),
+    )
+    expect(quote('watch_video')).toBe(WATCH_VIDEO_CREDIT_COST)
+    expect(quote('read_image_url')).toBe(READ_IMAGE_URL_CREDIT_COST)
+    expect(quote('read_attachment')).toBe(READ_ATTACHMENT_CREDIT_COST)
+    expect(quote('scan_trending')).toBe(SCAN_TRENDING_CREDIT_COST)
+    expect(quote('read_social_account')).toBe(READ_SOCIAL_ACCOUNT_CREDIT_COST)
+    // A Seedance 2.0 scene is the dearest routed model at 720p.
+    for (const model of ['seedance-2-0', 'happyhorse-1.1-r2v', 'wan2.7-i2v', 'wan2.7-r2v']) {
+      expect(quote('generate_video')).toBeGreaterThanOrEqual(
+        calculateVideoCreditCost(model, MAX_SCENES * MAX_SCENE_SECONDS, '720p'),
+      )
+    }
   })
 
   it('requires canonical UUID scene identities in reorder and assembly contracts', () => {

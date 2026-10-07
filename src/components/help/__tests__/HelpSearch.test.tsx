@@ -13,8 +13,8 @@ describe('HelpSearch', () => {
     expect(screen.getByRole('button', { name: /How do I generate audio/i })).toBeInTheDocument()
 
     await user.clear(screen.getByRole('searchbox', { name: 'Search guides and answers' }))
-    await user.type(screen.getByRole('searchbox', { name: 'Search guides and answers' }), 'credits for $')
-    expect(screen.getByRole('button', { name: /How do I buy more credits/i })).toBeInTheDocument()
+    await user.type(screen.getByRole('searchbox', { name: 'Search guides and answers' }), 'extra usage for $')
+    expect(screen.getByRole('button', { name: /How do I buy more usage/i })).toBeInTheDocument()
   })
 
   it('shows a no-results state and lets a topic control limit the visible entries', async () => {
@@ -41,7 +41,7 @@ describe('HelpSearch', () => {
     expect(rows.slice(0, 4).map((row) => row.textContent)).toEqual([
       expect.stringContaining('Why is my generation taking longer?'),
       expect.stringContaining('What happens if my generation fails?'),
-      expect.stringContaining('How credits and refunds work'),
+      expect.stringContaining('How usage and refunds work'),
       expect.stringContaining('Download or reuse a creation'),
     ])
 
@@ -62,7 +62,7 @@ describe('HelpSearch', () => {
       'href',
       '/dashboard/ai-images'
     )
-    expect(screen.getByRole('link', { name: /Manage credits/i })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /Manage usage/i })).toHaveAttribute(
       'href',
       '/dashboard/settings?tab=credits'
     )
@@ -85,7 +85,7 @@ describe('HelpSearch', () => {
     expect(
       screen.getByText(/^When a generation fails, the app records the outcome/)
     ).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /View credit activity/i })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /View usage activity/i })).toHaveAttribute(
       'href',
       '/dashboard/settings?tab=usage'
     )

@@ -9,7 +9,7 @@ import {
   type ImageModelAvailability,
 } from '@/lib/ai/ai-image-auto-plan'
 import {
-  IMAGE_CREDITS_PER_IMAGE,
+  imageCreditsPerImage,
   isImageModelId,
   VALID_MODELS,
   type ImageModelId,
@@ -159,8 +159,8 @@ describe('AI image Auto plan policy', () => {
       quality,
       reasonCode: 'prompt_fidelity',
       reason: 'Best for precise prompt following and detailed single images.',
-      // ENG-1140: High costs 3 credits; Low and Medium stay at 1.
-      estimatedCredits: quality === 'high' ? 3 : 1,
+      // ENG-1142: usage cents held — High $1.02, Low and Medium $0.27 (settled to exact cost).
+      estimatedCredits: quality === 'high' ? 102 : 27,
       source: 'ai',
     })
   })
@@ -189,7 +189,7 @@ describe('AI image Auto plan policy', () => {
       reasonCode: 'automatic_fallback',
       reason: 'Recommended automatically.',
       imageCount: 4,
-      estimatedCredits: 4 * IMAGE_CREDITS_PER_IMAGE,
+      estimatedCredits: 4 * imageCreditsPerImage('seedream', null),
       source: 'deterministic',
     })
   })

@@ -1,0 +1,352 @@
+/**
+ * ENG-1142 (a): weekly usage allowance + extra usage, in US cents.
+ *
+ * usage_take / usage_give_back are the only functions that move usage; every credit RPC is
+ * rewritten onto them. These tests pin their semantics against the real schema.
+ */
+import { afterAll, describe, expect, it } from 'vitest'
+import { asAdmin, asRole, closePool, seedUser } from './db'
+
+afterAll(closePool)
+
+async function seedPublisher(opts: {
+  extra?: number
+  confirmed?: boolean
+  isStaff?: boolean
+  plan?: 'none' | 'free' | 'creator' | 'editor' | 'producer' | 'publisher'
+} = {}): Promise<string> {
+  return asAdmin(async (db) => {
+    const id = await seedUser(db, { isStaff: opts.isStaff })
+    if (opts.confirmed) await db.query('UPDATE auth.users SET email_confirmed_at = now() WHERE id = $1', [id])
+    await db.query('INSERT INTO credits (publisher_id, balance) VALUES ($1, $2)', [id, opts.extra ?? 0])
+    if (opts.plan) {
+      await db.query(
+        `INSERT INTO usage_allowances (publisher_id, plan, weekly_limit_cents)
+         VALUES ($1, $2, usage_plan_limit_cents($2))`,
+        [id, opts.plan],
+      )
+    }
+    return id
+  })
+}
+
+async function state(publisherId: string) {
+  return asAdmin(async (db) => {
+    const credits = await db.query<{ balance: number }>('SELECT balance FROM credits WHERE publisher_id = $1', [publisherId])
+    const allowance = await db.query<{ plan: string; weekly_limit_cents: number; used_cents: number }>(
+      'SELECT plan, weekly_limit_cents, used_cents FROM usage_allowances WHERE publisher_id = $1',
+      [publisherId],
+    )
+    return { extra: credits.rows[0]?.balance, ...allowance.rows[0] }
+  })
+}
+
+async function call<T = number>(sql: string, params: unknown[]): Promise<T> {
+  return asAdmin(async (db) => {
+    const { rows } = await db.query(sql, params)
+    return Object.values(rows[0] as Record<string, unknown>)[0] as T
+  })
+}
+
+describe('usage allowance rows', () => {
+  it('gives a confirmed email the free 100 cents a week and an unconfirmed one nothing', async () => {
+    const confirmed = await seedPublisher({ confirmed: true })
+    const unconfirmed = await seedPublisher()
+    await call('SELECT (ensure_usage_allowance($1)).plan', [confirmed])
+    await call('SELECT (ensure_usage_allowance($1)).plan', [unconfirmed])
+    expect(await state(confirmed)).toMatchObject({ plan: 'free', weekly_limit_cents: 100, used_cents: 0 })
+    expect(await state(unconfirmed)).toMatchObject({ plan: 'none', weekly_limit_cents: 0, used_cents: 0 })
+  })
+
+  it('lifts none to free once the email is confirmed and never touches a paid plan', async () => {
+    const later = await seedPublisher()
+    await call('SELECT (ensure_usage_allowance($1)).plan', [later])
+    await asAdmin((db) => db.query('UPDATE auth.users SET email_confirmed_at = now() WHERE id = $1', [later]))
+    expect(await call('SELECT (ensure_usage_allowance($1)).plan', [later])).toBe('free')
+
+    const paid = await seedPublisher({ confirmed: true, plan: 'editor' })
+    expect(await call('SELECT (ensure_usage_allowance($1)).plan', [paid])).toBe('editor')
+    expect(await state(paid)).toMatchObject({ plan: 'editor', weekly_limit_cents: 1025 })
+  })
+
+  it('creates the credits row with 0 extra usage when it is missing', async () => {
+    const id = await asAdmin((db) => seedUser(db))
+    await call('SELECT (ensure_usage_allowance($1)).plan', [id])
+    expect(await state(id)).toMatchObject({ extra: 0, plan: 'none' })
+  })
+})
+
+describe('usage_take / usage_give_back', () => {
+  it('takes this week first, then extra usage, and reports what is left', async () => {
+    const id = await seedPublisher({ confirmed: true, extra: 50 })
+    expect(await call('SELECT usage_take($1, 60)', [id])).toBe(90)
+    expect(await state(id)).toMatchObject({ used_cents: 60, extra: 50 })
+    expect(await call('SELECT usage_take($1, 60)', [id])).toBe(30)
+    expect(await state(id)).toMatchObject({ used_cents: 100, extra: 30 })
+  })
+
+  it('returns -2 and changes nothing when there is not enough', async () => {
+    const id = await seedPublisher({ confirmed: true, extra: 5 })
+    expect(await call('SELECT usage_take($1, 106)', [id])).toBe(-2)
+    expect(await state(id)).toMatchObject({ used_cents: 0, extra: 5 })
+    expect(await call('SELECT usage_take($1, 105)', [id])).toBe(0)
+  })
+
+  it('gives a refund back to the bucket it came from (extra part first, then the week)', async () => {
+    const id = await seedPublisher({ confirmed: true, extra: 50 })
+    await call("SELECT usage_take($1, 120, 'dd:split-1')", [id])
+    expect(await state(id)).toMatchObject({ used_cents: 100, extra: 30 })
+    // 20 came from extra, 100 from the week: a 30-cent refund is 20 to extra + 10 to the week.
+    expect(await call("SELECT usage_give_back($1, 30, 'dd:split-1')", [id])).toBe(60)
+    expect(await state(id)).toMatchObject({ used_cents: 90, extra: 50 })
+  })
+
+  it('never gives back more than the ref recorded', async () => {
+    const id = await seedPublisher({ confirmed: true })
+    await call("SELECT usage_take($1, 40, 'dd:cap-1')", [id])
+    expect(await call("SELECT usage_give_back($1, 100, 'dd:cap-1')", [id])).toBe(100)
+    expect(await state(id)).toMatchObject({ used_cents: 0, extra: 0 })
+    expect(await call("SELECT usage_give_back($1, 40, 'dd:cap-1')", [id])).toBe(100)
+    expect(await state(id)).toMatchObject({ used_cents: 0, extra: 0 })
+  })
+
+  it('a charge with no record (made before the switch) is refunded to extra usage', async () => {
+    const id = await seedPublisher({ confirmed: true })
+    expect(await call("SELECT usage_give_back($1, 15, 'dd:legacy-charge')", [id])).toBe(115)
+    expect(await state(id)).toMatchObject({ extra: 15 })
+  })
+
+  it('rolls the window by whole weeks from the anchor and zeroes used cents (no rollover)', async () => {
+    const id = await seedPublisher({ confirmed: true })
+    await call('SELECT usage_take($1, 80)', [id])
+    await asAdmin((db) => db.query(
+      `UPDATE usage_allowances
+          SET anchor_at = now() - interval '15 days', period_start = now() - interval '15 days'
+        WHERE publisher_id = $1`,
+      [id],
+    ))
+    expect(await call('SELECT usage_remaining($1)', [id])).toBe(100)
+    expect(await call('SELECT usage_take($1, 10)', [id])).toBe(90)
+    const window = await asAdmin((db) => db.query<{ days: number; used: number }>(
+      `SELECT round(extract(epoch FROM (now() - period_start)) / 86400)::int AS days, used_cents AS used
+         FROM usage_allowances WHERE publisher_id = $1`,
+      [id],
+    ))
+    expect(window.rows[0]).toEqual({ days: 1, used: 10 })
+  })
+
+  it('a weekly part refunded after its week ended expires — it never becomes extra usage', async () => {
+    const id = await seedPublisher({ confirmed: true, extra: 10 })
+    await call("SELECT usage_take($1, 105, 'mr:queued-before-reset')", [id])
+    await asAdmin((db) => db.query(
+      `UPDATE usage_allowances SET anchor_at = now() - interval '8 days', period_start = now() - interval '8 days'
+        WHERE publisher_id = $1`,
+      [id],
+    ))
+    // 5 came from extra (back to extra); the 100 weekly cents belonged to last week (expired).
+    expect(await call("SELECT usage_give_back($1, 105, 'mr:queued-before-reset')", [id])).toBe(110)
+    expect(await state(id)).toMatchObject({ used_cents: 0, extra: 10 })
+    const charge = await asAdmin((db) => db.query<{ expired_weekly: number; returned_extra: number }>(
+      `SELECT expired_weekly, returned_extra FROM usage_charges WHERE publisher_id = $1`, [id],
+    ))
+    expect(charge.rows).toEqual([{ expired_weekly: 100, returned_extra: 5 }])
+  })
+
+  it('a refund to extra never fails at the 10,000,000-cent ceiling', async () => {
+    const id = await seedPublisher({ extra: 9_999_990 })
+    expect(await call("SELECT usage_give_back($1, 50, 'dd:none')", [id])).toBe(10_000_000)
+    await asAdmin((db) => db.query('UPDATE credits SET balance = 0 WHERE publisher_id = $1', [id]))
+  })
+
+  it('never blocks or decrements staff', async () => {
+    const id = await seedPublisher({ isStaff: true, extra: 0 })
+    expect(await call('SELECT usage_take($1, 5000)', [id])).toBeGreaterThanOrEqual(0)
+    expect(await call('SELECT usage_give_back($1, 70)', [id])).toBeGreaterThanOrEqual(0)
+    expect(await state(id)).toMatchObject({ used_cents: 0, extra: 0 })
+  })
+
+  it('is service-role only', async () => {
+    const id = await seedPublisher({ confirmed: true })
+    for (const role of ['anon', 'authenticated'] as const) {
+      const error = await asRole(role, id, (db) =>
+        db.query('SELECT usage_take($1, 1)', [id]).then(() => null, (e: Error) => e),
+      )
+      expect(error?.message, role).toMatch(/permission denied/)
+    }
+  })
+
+  it('lets a user read only their own allowance row and never write it', async () => {
+    const owner = await seedPublisher({ confirmed: true })
+    const other = await seedPublisher({ confirmed: true })
+    await call('SELECT (ensure_usage_allowance($1)).plan', [owner])
+    await call('SELECT (ensure_usage_allowance($1)).plan', [other])
+    const seen = await asRole('authenticated', owner, (db) =>
+      db.query<{ publisher_id: string }>('SELECT publisher_id FROM usage_allowances'),
+    )
+    expect(seen.rows.map(row => row.publisher_id)).toEqual([owner])
+    const write = await asRole('authenticated', owner, (db) =>
+      db.query('UPDATE usage_allowances SET used_cents = 0 WHERE publisher_id = $1', [owner]).then(() => null, (e: Error) => e),
+    )
+    expect(write?.message).toMatch(/permission denied/)
+  })
+})
+
+describe('credit RPCs on top of usage', () => {
+  it('deduct_credits keeps its dedupe (-1) and raises Insufficient credits', async () => {
+    const id = await seedPublisher({ confirmed: true })
+    const dedupe = crypto.randomUUID()
+    expect(await call('SELECT deduct_credits($1, 30, $2, NULL, $3)', [id, 'test', dedupe])).toBe(70)
+    expect(await call('SELECT deduct_credits($1, 30, $2, NULL, $3)', [id, 'test', dedupe])).toBe(-1)
+    const error = await asAdmin((db) =>
+      db.query('SELECT deduct_credits($1, 71, $2)', [id, 'test']).then(() => null, (e: Error) => e),
+    )
+    expect(error?.message).toContain('Insufficient credits')
+    const rows = await asAdmin((db) => db.query<{ amount: number; balance_after: number }>(
+      `SELECT amount, balance_after FROM credit_transactions WHERE publisher_id = $1 ORDER BY created_at`,
+      [id],
+    ))
+    expect(rows.rows).toEqual([{ amount: -30, balance_after: 70 }])
+  })
+
+  it('writes staff charges to the ledger without moving their usage', async () => {
+    const id = await seedPublisher({ isStaff: true })
+    await call('SELECT deduct_credits($1, 900, $2)', [id, 'staff video'])
+    const rows = await asAdmin((db) => db.query<{ amount: number }>(
+      'SELECT amount FROM credit_transactions WHERE publisher_id = $1',
+      [id],
+    ))
+    expect(rows.rows).toEqual([{ amount: -900 }])
+    expect(await state(id)).toMatchObject({ used_cents: 0, extra: 0 })
+  })
+
+  it('refund_usage_difference settles a recorded hold once and never more than it', async () => {
+    const id = await seedPublisher({ confirmed: true })
+    const hold = crypto.randomUUID()
+    await call('SELECT deduct_credits($1, 40, $2, NULL, $3)', [id, 'flare hold', hold])
+    expect(await call('SELECT refund_usage_difference($1, $2, 26, $3)', [id, hold, 'settle'])).toBe(86)
+    expect(await call('SELECT refund_usage_difference($1, $2, 26, $3)', [id, hold, 'settle'])).toBe(-1)
+    expect(await state(id)).toMatchObject({ used_cents: 14, extra: 0 })
+    // Only 14 cents of that hold are left: a second settle key cannot take 20.
+    const over = await asAdmin((db) =>
+      db.query('SELECT refund_usage_difference($1, $2, 20, $3, NULL, $4)', [id, 'other-key', 'settle', `dd:${hold}`])
+        .then(() => null, (e: Error) => e),
+    )
+    expect(over?.message).toContain('exceeds the unreturned hold')
+  })
+
+  it('refund_usage_difference refuses a settle with no recorded hold (no free money)', async () => {
+    const id = await seedPublisher({ confirmed: true })
+    const error = await asAdmin((db) =>
+      db.query('SELECT refund_usage_difference($1, $2, 5, $3)', [id, 'no-such-hold', 'settle']).then(() => null, (e: Error) => e),
+    )
+    expect(error?.message).toContain('No recorded hold')
+    expect(await state(id)).toMatchObject({ extra: 0 })
+  })
+
+  it('refund_credits returns a charge to its bucket through the shared ref', async () => {
+    const id = await seedPublisher({ confirmed: true, extra: 100 })
+    const mediaRequest = crypto.randomUUID()
+    await asAdmin((db) => db.query(
+      `INSERT INTO media_generation_requests (id, publisher_id, kind, prompt, settings) VALUES ($1, $2, 'video', 'x', '{}')`,
+      [mediaRequest, id],
+    ))
+    await call('SELECT deduct_credits($1, 150, $2, NULL, NULL, $3)', [id, 'video', mediaRequest])
+    expect(await state(id)).toMatchObject({ used_cents: 100, extra: 50 })
+    await call('SELECT refund_credits($1, 150, $2, NULL, NULL, $3)', [id, 'video failed', mediaRequest])
+    expect(await state(id)).toMatchObject({ used_cents: 0, extra: 100 })
+  })
+
+  it('add_credits credits a payment once even under two concurrent webhooks', async () => {
+    const id = await seedPublisher({ confirmed: true })
+    const payment = `pi_race_${id}`
+    const results = await Promise.all([0, 1].map(() => asAdmin((db) =>
+      db.query<{ add_credits: number }>('SELECT add_credits($1, 300, $2, $3)', [id, 'pack', payment]),
+    )))
+    expect(results.map(r => r.rows[0].add_credits).sort((a, b) => a - b)).toEqual([-1, 400])
+    expect(await state(id)).toMatchObject({ extra: 300 })
+  })
+
+  it('add_credits adds extra usage, keeps this week used, and stays idempotent', async () => {
+    const id = await seedPublisher({ confirmed: true })
+    await call('SELECT usage_take($1, 100)', [id])
+    expect(await call('SELECT add_credits($1, 2000, $2, $3)', [id, 'pack', `pi_${id}`])).toBe(2000)
+    expect(await call('SELECT add_credits($1, 2000, $2, $3)', [id, 'pack', `pi_${id}`])).toBe(-1)
+    expect(await state(id)).toMatchObject({ used_cents: 100, extra: 2000 })
+  })
+
+  it('accepts the 10,000,000-cent ceiling and refuses above it', async () => {
+    const id = await seedPublisher({ extra: 10_000_000 })
+    const error = await asAdmin((db) =>
+      db.query('UPDATE credits SET balance = 10000001 WHERE publisher_id = $1', [id]).then(() => null, (e: Error) => e),
+    )
+    expect(error?.message).toContain('credits_balance_ceiling')
+    // Leave nothing at the ceiling: the conversion test below multiplies every balance.
+    await asAdmin((db) => db.query('UPDATE credits SET balance = 0 WHERE publisher_id = $1', [id]))
+  })
+
+  it('music charges 10 cents a clip and refunds it once on failure', async () => {
+    const id = await seedPublisher({ confirmed: true })
+    const generation = crypto.randomUUID()
+    const created = await asAdmin((db) => db.query<{ credits_charged: number }>(
+      `SELECT credits_charged FROM create_music_generation($1, $2, 'background', 'clip', 'calm piano', NULL, NULL)`,
+      [generation, id],
+    ))
+    expect(created.rows[0].credits_charged).toBe(10)
+    expect(await state(id)).toMatchObject({ used_cents: 10 })
+    await asAdmin((db) => db.query(`UPDATE music_generations SET status = 'failed' WHERE id = $1`, [generation]))
+    expect(await call('SELECT refund_music_credits($1, $2)', [generation, id])).toBe(true)
+    expect(await call('SELECT refund_music_credits($1, $2)', [generation, id])).toBe(false)
+    expect(await state(id)).toMatchObject({ used_cents: 0 })
+  })
+
+  it('sound scenes charge 1 cent a second and refuse the old 1-per-30-seconds price', async () => {
+    const id = await seedPublisher({ confirmed: true })
+    const params = (generation: string, credits: number) => [
+      generation, id, crypto.randomUUID(), 'text', 'rain', '[]', 30, '[]', '{}', 'seed-audio-1.0', generation, credits,
+    ]
+    const old = await asAdmin((db) => db.query(
+      'SELECT id FROM create_audio_scene_generation($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',
+      params(crypto.randomUUID(), 1),
+    ).then(() => null, (e: Error) => e))
+    expect(old?.message).toContain('Invalid Sound Scene duration or credit cost')
+    const fresh = crypto.randomUUID()
+    const created = await asAdmin((db) => db.query<{ credits_charged: number }>(
+      'SELECT credits_charged FROM create_audio_scene_generation($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',
+      params(fresh, 30),
+    ))
+    expect(created.rows[0].credits_charged).toBe(30)
+    expect(await state(id)).toMatchObject({ used_cents: 30 })
+  })
+})
+
+describe('old-credit conversion (usage_convert_old_credits, run by migration 20261007_03)', () => {
+  it('refuses without the promotion switch, then converts balances and in-flight holds once', async () => {
+    const user = await seedPublisher({ extra: 20 })
+    const staff = await seedPublisher({ extra: 50, isStaff: true })
+    const outcome = await asAdmin(async (db) => {
+      await db.query('BEGIN')
+      try {
+        await db.query(`DELETE FROM usage_conversions WHERE id = 'eng-1142-credits-x15'`)
+        const refused = await db.query('SELECT usage_convert_old_credits()').then(() => null, (e: Error) => e)
+        await db.query('ROLLBACK')
+        await db.query('BEGIN')
+        await db.query(`DELETE FROM usage_conversions WHERE id = 'eng-1142-credits-x15'`)
+        await db.query(`SET LOCAL a47.weekly_limits_switch = 'on'`)
+        const first = await db.query<{ usage_convert_old_credits: string }>('SELECT usage_convert_old_credits()')
+        const second = await db.query<{ usage_convert_old_credits: string }>('SELECT usage_convert_old_credits()')
+        const balances = await db.query<{ publisher_id: string; balance: number }>(
+          'SELECT publisher_id, balance FROM credits WHERE publisher_id = ANY($1)', [[user, staff]],
+        )
+        return { refused, first: first.rows[0].usage_convert_old_credits, second: second.rows[0].usage_convert_old_credits, balances: balances.rows }
+      } finally {
+        await db.query('ROLLBACK')
+      }
+    })
+    expect(outcome.refused?.message).toContain('do not apply before the ENG-1142 promotion')
+    expect(outcome.first).toMatch(/^converted/)
+    expect(outcome.second).toBe('already converted')
+    const byId = Object.fromEntries(outcome.balances.map(row => [row.publisher_id, row.balance]))
+    expect(byId[user]).toBe(300)
+    expect(byId[staff]).toBe(50)
+  })
+})

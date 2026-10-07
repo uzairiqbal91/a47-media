@@ -8,7 +8,7 @@ import { DashboardHeader } from '@/components/dashboard/DashboardHeader'
 import { DashboardRouteGuard } from '@/components/dashboard/DashboardRouteGuard'
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
-import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
+import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
 import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name'
 import { getMcCapabilities } from '@/lib/workspace/mc-capabilities'
 import { isCreatorNewDirectionEnabled } from '@/lib/dashboard/creator-new-direction'
@@ -30,8 +30,10 @@ export default async function DashboardLayout({
     redirect('/auth/login')
   }
 
-  const [creditsResult, initialPublisherResult] = await Promise.all([
-    supabase.from('credits').select('balance').eq('publisher_id', user.id).single(),
+  // ENG-1142: usage_summary creates the credits row (0 extra usage) and the weekly allowance on
+  // first sight — 'free' for a confirmed email, else 'none' — and never downgrades a paid plan.
+  const [creditUsage, initialPublisherResult] = await Promise.all([
+    getCreditsWithAutoInit(user.id, supabase),
     supabase
       .from('publishers')
       .select('full_platform_access, is_staff, creator_onboarding_completed_at, avatar_url, name, display_name, updated_at')
@@ -90,29 +92,10 @@ export default async function DashboardLayout({
     ? `${publisherResult.data.avatar_url}${publisherResult.data.avatar_url.includes('?') ? '&' : '?'}v=${new Date(publisherResult.data.updated_at).getTime()}`
     : publisherResult.data.avatar_url
 
-  // Auto-initialize credits for new users who don't have a row yet
-  let creditBalance = creditsResult.data?.balance ?? null
-  if (creditsResult.error?.code === 'PGRST116') {
-    try {
-      const serviceClient = await createServiceClient()
-      const { data: newCredits } = await serviceClient
-        .from('credits')
-        .upsert(
-          { publisher_id: user.id, balance: DEFAULT_CREDIT_BALANCE },
-          { onConflict: 'publisher_id', ignoreDuplicates: true }
-        )
-        .select('balance')
-        .single()
-      if (newCredits) creditBalance = newCredits.balance
-    } catch {
-      // Silently fail — header will show null balance
-    }
-  }
-
   const shell = (
     <div className="theme-creator flex h-screen w-full overflow-hidden bg-background">
       <CreditBalanceErrorBoundary>
-        <CreditBalanceProvider userId={user.id} initialBalance={creditBalance}>
+        <CreditBalanceProvider userId={user.id} initialUsage={creditUsage}>
           <DashboardNav user={user} avatarUrl={avatarUrl} publisherName={publisherName} isStaff={isStaff} isExternal={isExternal} />
 
           <div className="flex h-screen flex-1 flex-col overflow-hidden transition-[padding] duration-200 lg:pl-48 lg:[--dashboard-sidebar-width:12rem] lg:peer-data-[collapsed=true]:pl-20 lg:peer-data-[collapsed=true]:[--dashboard-sidebar-width:5rem]">
@@ -148,7 +131,7 @@ export default async function DashboardLayout({
   return (
     <div className="theme-creator flex h-screen w-full overflow-hidden bg-background">
       <CreditBalanceErrorBoundary>
-        <CreditBalanceProvider userId={user.id} initialBalance={creditBalance}>
+        <CreditBalanceProvider userId={user.id} initialUsage={creditUsage}>
           <CreatorNewDirectionFrame
             user={user}
             avatarUrl={avatarUrl}

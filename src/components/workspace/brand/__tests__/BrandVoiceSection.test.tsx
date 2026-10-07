@@ -24,7 +24,7 @@ const CLONE = {
   status: 'ready',
   sampleDurationSeconds: 20,
   sampleUrl: 'https://signed/clone-1.wav',
-  creditsCharged: 5,
+  creditsCharged: 75,
   creditsRefunded: false,
   errorCode: null,
   errorMessage: null,
@@ -254,7 +254,7 @@ describe('hearing a cloned voice say something', () => {
     mockFetch({ clones: [CLONE] })
     render(<BrandVoiceSection workspaceId={WS} />)
     await waitFor(() => expect(screen.getByTestId('voice-row-Amna')).toBeInTheDocument())
-    expect(screen.getByRole('button', { name: /Hear it — 1 credit/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Hear it — \$0\.01/ })).toBeInTheDocument()
   })
 
   it('will not spend a credit on an empty line', async () => {
@@ -286,7 +286,7 @@ describe('deleting a cloned voice', () => {
 
     const confirm = screen.getByRole('alertdialog')
     expect(confirm).toHaveTextContent(/deleted for good/)
-    expect(confirm).toHaveTextContent(/credits already spent are not returned/)
+    expect(confirm).toHaveTextContent(/already spent is not returned/)
     expect(deletes).toHaveLength(0)
   })
 
@@ -399,14 +399,14 @@ describe('two client voices', () => {
 
 describe('what the delete confirmation promises about money', () => {
   it('names the credits THIS voice was charged, not the current price', async () => {
-    mockFetch({ clones: [{ ...CLONE, creditsCharged: 2 }] })
+    mockFetch({ clones: [{ ...CLONE, creditsCharged: 15 }] })
     render(<BrandVoiceSection workspaceId={WS} />)
     await waitFor(() => expect(screen.getByTestId('voice-row-Amna')).toBeInTheDocument())
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove Amna' }))
 
     // A clone charged 2 must not be described with today's price.
-    expect(screen.getByRole('alertdialog')).toHaveTextContent('The 2 credits already spent are not returned.')
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('The $0.15 already spent is not returned.')
   })
 
   it('does not claim credits are lost when they were already refunded', async () => {
@@ -417,7 +417,7 @@ describe('what the delete confirmation promises about money', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove Amna' }))
 
     const confirm = screen.getByRole('alertdialog')
-    expect(confirm).toHaveTextContent(/already refunded/)
-    expect(confirm).not.toHaveTextContent(/are not returned/)
+    expect(confirm).toHaveTextContent(/already returned/)
+    expect(confirm).not.toHaveTextContent(/is not returned/)
   })
 })

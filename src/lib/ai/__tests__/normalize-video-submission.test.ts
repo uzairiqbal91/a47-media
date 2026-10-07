@@ -11,6 +11,33 @@ function normalize(draft: Parameters<typeof normalizeVideoSubmission>[0]) {
 }
 
 describe('normalizeVideoSubmission', () => {
+  it('prices Kling with sound dearer than without, from the same flag the provider gets (ENG-1142)', () => {
+    const run = (generateAudio: boolean) => normalize({
+      prompt: 'A dancer on a rooftop',
+      model: 'kling-3-0',
+      options: { duration: 5, resolution: '720p', generateAudio },
+    })
+    const silent = run(false)
+    const sound = run(true)
+    expect(silent).toMatchObject({ ok: true, value: { perVideoCost: 103, providerOptions: expect.objectContaining({ generateAudio: false }) } })
+    expect(sound).toMatchObject({ ok: true, value: { perVideoCost: 153, providerOptions: expect.objectContaining({ generateAudio: true }) } })
+  })
+
+  it('holds a Wan 3.0 R2V reference clip at its 15-second allowance on top of the new seconds (ENG-1142)', () => {
+    const withClip = normalize({
+      prompt: 'Follow the dancer',
+      model: 'wan3.0-r2v',
+      options: { duration: 5, resolution: '720P', media: [{ type: 'video', url: OWN('clip.mp4'), name: 'clip.mp4', durationSec: 4 }] },
+    })
+    const imageOnly = normalize({
+      prompt: 'Follow the dancer',
+      model: 'wan3.0-r2v',
+      options: { duration: 5, resolution: '720P', media: [{ type: 'reference_image', url: OWN('a.png'), name: 'a.png' }] },
+    })
+    expect(withClip).toMatchObject({ ok: true, value: { perVideoCost: calculateVideoCreditCost('wan3.0-r2v', 5, '720P', 15) } })
+    expect(imageOnly).toMatchObject({ ok: true, value: { perVideoCost: calculateVideoCreditCost('wan3.0-r2v', 5, '720P') } })
+  })
+
   it('normalizes Seedance prompt-only requests and resolution casing', () => {
     expect(normalize({
       prompt: 'A quiet tracking shot',
@@ -318,7 +345,8 @@ describe('normalizeVideoSubmission', () => {
         prompt: '.',
         provider: 'higgsfield',
         duration: 11,
-        perVideoCost: 66,
+        // ENG-1142: 11 billed seconds × 68.1¢ × 2.25, in cents.
+        perVideoCost: 1686,
         providerOptions: expect.objectContaining({
           videoUrl: OWN('clip.mp4'),
           billedSeconds: 11,

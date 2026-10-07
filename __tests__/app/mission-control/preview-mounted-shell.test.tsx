@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/server'
 import { createClient as createBrowserClient } from '@/lib/supabase/client'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import PreviewLayout from '@/app/mission-control/preview/layout'
+import { STAFF_UNLIMITED_BALANCE } from '@/lib/usage/usage-snapshot'
 
 let pathname = '/mission-control/preview'
 
@@ -27,7 +28,8 @@ function CreditConsumer() {
 }
 
 describe('mounted preview shell credit isolation', () => {
-  it.each([null, 37])('keeps balance %s without browser database, subscription, or credit API calls', async (balance) => {
+  // ENG-1142: the preview is staff-only and staff usage is unlimited, whatever the credits row says.
+  it.each([null, 37])('keeps the staff-unlimited balance (credits row %s) without browser database, subscription, or credit API calls', async (balance) => {
     vi.useFakeTimers()
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Network forbidden'))
     const credits = { select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), maybeSingle: vi.fn().mockResolvedValue({ data: balance === null ? null : { balance }, error: null }) }
@@ -38,13 +40,13 @@ describe('mounted preview shell credit isolation', () => {
     } as never)
 
     render(await PreviewLayout({ children: <CreditConsumer /> }))
-    expect(screen.getByRole('status', { name: 'Snapshot balance' })).toHaveTextContent(String(balance))
+    expect(screen.getByRole('status', { name: 'Snapshot balance' })).toHaveTextContent(String(STAFF_UNLIMITED_BALANCE))
     await act(async () => {
       screen.getByRole('button', { name: 'Refresh snapshot' }).click()
       document.dispatchEvent(new Event('visibilitychange'))
       await vi.advanceTimersByTimeAsync(5_000)
     })
-    expect(screen.getByRole('status', { name: 'Snapshot balance' })).toHaveTextContent(String(balance))
+    expect(screen.getByRole('status', { name: 'Snapshot balance' })).toHaveTextContent(String(STAFF_UNLIMITED_BALANCE))
     expect(createBrowserClient).not.toHaveBeenCalled()
     expect(fetchSpy).not.toHaveBeenCalled()
   })

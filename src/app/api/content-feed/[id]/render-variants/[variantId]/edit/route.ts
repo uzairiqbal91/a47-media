@@ -9,6 +9,7 @@ import { listCarouselSeedreamImageEdits, queueCarouselSeedreamImageEdit } from '
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
+import { SEEDREAM_EDIT_CENTS } from '@/lib/usage/prices'
 
 export const maxDuration = 300
 
@@ -99,7 +100,7 @@ export async function POST(
       protectedAreas: parsed.data.protectedAreas ?? [],
       requestKey: parsed.data.requestKey,
     })
-    return NextResponse.json({ edit, reservedCredits: 1 }, { status: 202 })
+    return NextResponse.json({ edit, reservedCredits: SEEDREAM_EDIT_CENTS }, { status: 202 })
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Carousel image edit failed'
     const normalized = message.toLowerCase()

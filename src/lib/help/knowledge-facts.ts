@@ -14,8 +14,21 @@
 import { PRICING_TIERS, DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
 import { CONTENT_CREDIT_COSTS } from '@/lib/credits/content-costs'
 import {
+  CAROUSEL_SLIDE_CENTS,
+  FLARE_TYPICAL_COST_USD,
+  formatUsageDollars,
+  imageUsageCents,
+  isExactCostImageModel,
+  PLAN_WEEKLY_LIMIT_CENTS,
+  usageCents,
+  VIDEO_ENHANCE_TYPICAL_CENTS,
+  videoUsageCents,
+  weeklyShare,
+  type UsagePlan,
+} from '@/lib/usage/prices'
+import { packUsageCents } from '@/lib/usage/pack-usage'
+import {
   AI_VIDEO_MODELS,
-  calculateVideoCreditCost,
   HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES,
   PROVIDER_LABELS,
   type ModelId,
@@ -25,9 +38,7 @@ import {
   AI_IMAGE_MODELS,
   GPT_IMAGE_2_QUALITIES,
   GPT_IMAGE_2_SIZES,
-  IMAGE_CREDITS_PER_IMAGE,
   isGptImageModelId,
-  HIGH_QUALITY_IMAGE_CREDITS,
   MAX_BATCH_SIZE,
   MAX_REFERENCE_IMAGES,
   maxBatchFor,
@@ -63,14 +74,23 @@ export type ImageSurface = 'studio' | 'pipeline'
 /** Models unavailable to automated pipelines, including explicit operator selection. */
 const PIPELINE_EXCLUDED_IMAGE_MODELS: readonly ImageModelId[] = ['nano-banana-flash']
 
-const perCreditFormat = new Intl.NumberFormat('en-US', {
-  style: 'currency',
-  currency: 'USD',
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 3,
-})
+/** ENG-1142: every price below is US cents of usage from `@/lib/usage/prices`, shown in dollars. */
+const usd = formatUsageDollars
 
-const creditsFormat = new Intl.NumberFormat('en-US')
+/** "$1" not "$1.00" for whole-dollar plan limits; cents stay ("$3.75"). */
+function usdShort(cents: number): string {
+  return cents % 100 === 0 ? `$${cents / 100}` : usd(cents)
+}
+
+/** Share of a Creator week, for scale. */
+function creatorShare(cents: number): string {
+  return `${weeklyShare(cents, 'creator')}% of a Creator week`
+}
+
+/** About-per-second for a model, measured over a 10-second clip so rounding does not inflate it. */
+function perSecond(model: string, resolution: string, generateAudio?: boolean): string {
+  return usd(Math.ceil(videoUsageCents({ model, durationSec: 10, resolution, generateAudio }) / 10))
+}
 
 /** `720P` and `720p` both appear across provider configs; users read one spelling. */
 function normalizeResolution(choice: string): string {
@@ -227,20 +247,18 @@ export function renderVideoCapabilities(): string {
     .join('\n')
 }
 
-/** Video credit rates, derived by asking the costing function rather than restating its rule. */
+/** Video usage rates, derived by asking the price module rather than restating its rule. */
 export function renderVideoCosts(): string {
-  const rate720 = calculateVideoCreditCost('', 1, '720p')
-  const rate1080 = calculateVideoCreditCost('', 1, '1080p')
-  const seedance720 = calculateVideoCreditCost('seedance-2-0', 1, '720p')
-  const seedance1080 = calculateVideoCreditCost('seedance-2-0', 1, '1080p')
-  const rate4kSeedance = calculateVideoCreditCost('seedance-2-0', 1, '4k')
-  const rate4kKling = calculateVideoCreditCost('kling-3-0', 1, '4k')
-  const example = calculateVideoCreditCost('', 5, '720p')
+  const example = videoUsageCents({ model: 'seedance-2-0', durationSec: 5, resolution: '720p' })
   return [
-    `- AI Video: ${rate720} credit per second at 720p, ${rate1080} credits per second at 1080p`,
-    `  Seedance 2.0: ${seedance720} credits per second at 720p, ${seedance1080} at 1080p (unused credits come back once the clip's real cost is known)`,
-    `  4K: ${rate4kSeedance} credits per second on Seedance 2.0, ${rate4kKling} on Kling 3.0/Omni`,
-    `  (a 5-second 720p clip costs ${example} credits)`,
+    '- AI Video is charged per second of finished video; a reference clip\'s seconds count too. The exact amount shows before you generate.',
+    `  Seedance 2.5: about ${perSecond('seedance-2-5', '480p')} a second at 480p, ${perSecond('seedance-2-5', '720p')} at 720p, ${perSecond('seedance-2-5', '1080p')} at 1080p (held at the top of the range; what the clip did not use comes back)`,
+    `  Seedance 2.0: about ${perSecond('seedance-2-0', '720p')} a second at 720p, ${perSecond('seedance-2-0', '1080p')} at 1080p, ${perSecond('seedance-2-0', '4k')} at 4K (unused usage comes back once the clip's real cost is known)`,
+    `  Kling 3.0 / Omni: about ${perSecond('kling-3-0', '720p', false)} a second at 720p without sound, ${perSecond('kling-3-0', '720p', true)} with sound; ${perSecond('kling-3-0', '1080p', false)} / ${perSecond('kling-3-0', '1080p', true)} at 1080p; ${perSecond('kling-3-0', '4k')} at 4K`,
+    `  HappyHorse 1.1: about ${perSecond('happyhorse-1.1-t2v', '720p')} a second at 720p, ${perSecond('happyhorse-1.1-t2v', '1080p')} at 1080p; Wan 3.0: ${perSecond('wan3.0-t2v', '720p')} / ${perSecond('wan3.0-t2v', '1080p')}; Gemini Omni Flash: ${perSecond('gemini-omni-flash', '720p')} at 720p`,
+    `  Genjutsu: about ${perSecond('genjutsu-motion-transfer', '480p')} per source second at 480p, ${perSecond('genjutsu-motion-transfer', '720p')} at 720p, ${perSecond('genjutsu-motion-transfer', '1080p')} at 1080p`,
+    `  (a 5-second 720p Seedance 2.0 clip uses ${usd(example)}, ${creatorShare(example)})`,
+    `- Video prompt Enhance: the rewrite's exact cost, about ${usd(VIDEO_ENHANCE_TYPICAL_CENTS)} a click`,
   ].join('\n')
 }
 
@@ -286,7 +304,6 @@ export function renderImageCapabilities(): string {
 }
 
 export function renderImageCosts(): string {
-  const unit = IMAGE_CREDITS_PER_IMAGE === 1 ? 'credit' : 'credits'
   // The batch ceiling is per-model, not global: MAX_BATCH_SIZE is only the Seedream cap, and the
   // route enforces `maxBatchFor(model)`. Name every model whose cap differs rather than quoting
   // the ceiling alone — the old wording promised 4 images from a model that returns 1.
@@ -294,13 +311,18 @@ export function renderImageCosts(): string {
     .filter((id) => maxBatchFor(id) !== MAX_BATCH_SIZE)
     .map((id) => `${AI_IMAGE_MODELS[id].label}: ${maxBatchFor(id)} per request`)
   const suffix = exceptions.length > 0 ? ` (${exceptions.join('; ')})` : ''
-  return `- AI Image: ${IMAGE_CREDITS_PER_IMAGE} ${unit} per image (${HIGH_QUALITY_IMAGE_CREDITS} at High quality on GPT models), up to ${MAX_BATCH_SIZE} images per batch${suffix}`
+  const prices = VALID_MODELS
+    .map((id) => isExactCostImageModel(id)
+      ? `${AI_IMAGE_MODELS[id].label} its exact cost, about ${usd(usageCents(FLARE_TYPICAL_COST_USD))} (held at up to ${usd(imageUsageCents(id, 'high'))} on High quality, the rest comes back)`
+      : `${AI_IMAGE_MODELS[id].label} ${usd(imageUsageCents(id))}`)
+    .join('; ')
+  return `- AI Image, per image: ${prices}. Up to ${MAX_BATCH_SIZE} images per batch${suffix}`
 }
 
-/** Plain-language Auto mode guide, with the reference limit and credit wording sourced from
+/** Plain-language Auto mode guide, with the reference limit and usage wording sourced from
  * the same image constants used by Studio and its request validation. */
 export function renderImageAutoMode(): string {
-  return `Auto is the recommended starting point if you're unsure which model to choose. Add a plain-language prompt, choose an image count, and optionally add up to ${MAX_REFERENCE_IMAGES} reference images. Configure is free. It shows the selected model, format, quality, reason, warnings, and expected credits before you generate. Generate uses the exact configuration shown and does not silently switch models. Manual remains available when you want direct control.`
+  return `Auto is the recommended starting point if you're unsure which model to choose. Add a plain-language prompt, choose an image count, and optionally add up to ${MAX_REFERENCE_IMAGES} reference images. Configure is free. It shows the selected model, format, quality, reason, warnings, and expected usage before you generate. Generate uses the exact configuration shown and does not silently switch models. Manual remains available when you want direct control.`
 }
 
 // ── Voice ─────────────────────────────────────────────────────────────────
@@ -320,10 +342,8 @@ export function renderVoiceCosts(): string {
   return Object.values(AI_VOICE_MODELS)
     .filter((model) => model.available)
     .map((model) => {
-      const rate = model.charsPerCredit
-      if (rate === null) throw new Error(`Selectable voice model has no credit rate: ${model.id}`)
-      const example = calculateVoiceCreditCost(model.id, rate)
-      return `- Voiceover (${model.name}): ${rate.toLocaleString()} characters per credit (${rate.toLocaleString()} characters cost ${example} ${example === 1 ? 'credit' : 'credits'})`
+      const perThousand = calculateVoiceCreditCost(model.id, 1000)
+      return `- Voiceover (${model.name}): ${usd(perThousand)} per 1,000 characters (about a minute), at least ${usd(calculateVoiceCreditCost(model.id, 1))} a line`
     })
     .join('\n')
 }
@@ -341,35 +361,55 @@ export function renderAudioSceneCapabilities(): string {
 }
 
 export function renderAudioSceneCosts(): string {
-  return `- Sound Scene (Seed Audio 1.0): 1 credit per started 30 seconds of requested duration (30 seconds cost ${calculateAudioSceneCredits(30)} credit; 31 seconds cost ${calculateAudioSceneCredits(31)} credits; 120 seconds cost ${calculateAudioSceneCredits(120)} credits)`
+  return `- Sound Scene (Seed Audio 1.0): ${usd(calculateAudioSceneCredits(AUDIO_SCENE_DURATION.min) / AUDIO_SCENE_DURATION.min)} per second of requested duration (30 seconds use ${usd(calculateAudioSceneCredits(30))}; 120 seconds use ${usd(calculateAudioSceneCredits(120))})`
 }
 
 export function renderMusicCosts(): string {
-  return `- Music: 30-second clip costs ${musicCredits('clip')} credit; longer track costs ${musicCredits('full')} credits. Longer-track duration is approximate.`
+  return `- Music: a 30-second clip uses ${usd(musicCredits('clip'))}; a longer track uses ${usd(musicCredits('full'))}. Longer-track duration is approximate.`
 }
 
-// ── Credits & pricing ───────────────────────────────────────────────────────
+// ── Usage & pricing ─────────────────────────────────────────────────────────
 
+const PAID_PLANS: ReadonlyArray<{ plan: UsagePlan; label: string }> = [
+  { plan: 'creator', label: 'Creator' },
+  { plan: 'editor', label: 'Editor' },
+  { plan: 'producer', label: 'Producer' },
+  { plan: 'publisher', label: 'Publisher' },
+]
+
+/** How usage works: dollars, a weekly limit per plan, extra usage on top, staff unlimited. */
+export function renderUsagePlans(): string {
+  const paid = PAID_PLANS.map(({ plan, label }) => `${label} ${usdShort(PLAN_WEEKLY_LIMIT_CENTS[plan])}`).join(', ')
+  return [
+    '- Usage is counted in dollars. Paid actions show their price before they run.',
+    `- Free: ${usdShort(PLAN_WEEKLY_LIMIT_CENTS.free)} of usage every week once your email is confirmed.`,
+    `- Weekly limits on paid plans (coming soon): ${paid}.`,
+    '- The week resets 7 days after it started; unused weekly usage does not roll over.',
+    '- Extra usage is used only after the week runs out, and it does not reset.',
+  ].join('\n')
+}
+
+/** Mission Control piece prices (price list). */
 export function renderContentCosts(): string {
   return (Object.keys(CONTENT_CREDIT_COSTS) as Array<keyof typeof CONTENT_CREDIT_COSTS>)
     .map((format) => {
       const cost = CONTENT_CREDIT_COSTS[format]
-      return `- ${titleCase(format)} output: ${cost} ${cost === 1 ? 'credit' : 'credits'}`
+      return `- ${titleCase(format)} output: ${usd(cost)}`
     })
+    .concat(`- Carousel slides: ${usd(CAROUSEL_SLIDE_CENTS)} a slide on top of the piece`)
     .join('\n')
 }
 
-/** Credit packages, including which one is flagged popular — the exact fact the old hand-copied
- *  prompt got wrong (it said Standard; the constant says Pro). */
+/** Extra-usage packs (today's checkout; plans replace them), with the popular flag from the constant. */
 export function renderPricingTiers(): string {
   return PRICING_TIERS.map((tier) => {
     const popular = 'isPopular' in tier && tier.isPopular ? ' — Most Popular' : ''
-    return `- ${tier.name}: ${creditsFormat.format(tier.credits)} credits for $${tier.price} (${perCreditFormat.format(tier.perCredit)}/credit)${popular}`
+    return `- ${tier.name}: ${usd(packUsageCents(tier.credits))} of extra usage for $${tier.price}${popular}`
   }).join('\n')
 }
 
 export function renderNewAccountBalance(): string {
-  return `New accounts start with ${DEFAULT_CREDIT_BALANCE} credits.`
+  return `New accounts start with ${usd(DEFAULT_CREDIT_BALANCE)} of extra usage and ${usdShort(PLAN_WEEKLY_LIMIT_CENTS.free)} of free usage every week once the email is confirmed.`
 }
 
 // ── Navigation ──────────────────────────────────────────────────────────────

@@ -4,6 +4,7 @@
  */
 
 import { DEFAULT_GPT_IMAGE_MODEL } from './graphic-ladder-limits'
+import { imageUsageCents } from '@/lib/usage/prices'
 
 export type ImageSize =
   | '2K'                                            // Seedream
@@ -197,20 +198,18 @@ export function imageModelIdFromStored(model: string | null | undefined): ImageM
   return null
 }
 
+export { isExactCostImageModel } from '@/lib/usage/prices'
+
 export const SEEDREAM_ENDPOINT = 'https://ark.ap-southeast.bytepluses.com/api/v3/images/generations'
 export const MAX_PROMPT_LENGTH = 1000
 export const MAX_NEGATIVE_PROMPT_LENGTH = 500
 export const MAX_BATCH_SIZE = 4
-/** Base credits per generated image. Single source of truth for the route's deduction and for
- *  help content, which must never hand-copy a price. */
-export const IMAGE_CREDITS_PER_IMAGE = 1
-/** ENG-1140: a high-quality GPT image costs us ~31¢ against ~17¢ a credit. */
-export const HIGH_QUALITY_IMAGE_CREDITS = 3
-
-/** Credits per image by quality. Only GPT models take a quality (rows store null for the rest),
- *  so this stays model-agnostic: anything but `high` pays the base price. */
-export function imageCreditsPerImage(quality: string | null | undefined): number {
-  return quality === 'high' ? HIGH_QUALITY_IMAGE_CREDITS : IMAGE_CREDITS_PER_IMAGE
+/** ENG-1142: usage cents per image — charged for fixed-price models, HELD for GPT images (Flare),
+ *  which settle to the exact OpenRouter cost × 2.25 after the call. Single source of truth for the
+ *  route's deduction and for help content (prices live in `@/lib/usage/prices`). A retired id is
+ *  priced as the model it runs as. */
+export function imageCreditsPerImage(model: string, quality: string | null | undefined): number {
+  return imageUsageCents(resolveImageModelChoice(model), quality)
 }
 export const MAX_REFERENCE_IMAGE_SIZE = 10 * 1024 * 1024 // 10MB
 export const MAX_REFERENCE_IMAGES = 14

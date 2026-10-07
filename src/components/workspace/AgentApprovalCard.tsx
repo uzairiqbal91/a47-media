@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Check, X } from 'lucide-react'
 
 import type { SafeApprovalSummary } from '@/lib/agent/client/a47-workflow-chat-transport'
+import { formatUsageDollars } from '@/lib/usage/prices'
 
 export function AgentApprovalCard({
   workspaceId,
@@ -44,7 +45,7 @@ export function AgentApprovalCard({
       <div className="mb-2 flex items-center justify-between gap-3">
         <span className="font-semibold text-foreground">{approval.actionType}</span>
         {approval.quotedMaxCredits != null && (
-          <span className="text-muted-foreground">{approval.quotedMaxCredits} credits max</span>
+          <span className="text-muted-foreground">up to {formatUsageDollars(approval.quotedMaxCredits)} of usage</span>
         )}
       </div>
       <p className="mb-3 text-muted-foreground">{approval.safeSummary}</p>

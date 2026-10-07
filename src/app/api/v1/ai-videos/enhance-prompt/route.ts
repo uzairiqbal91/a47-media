@@ -15,6 +15,10 @@ import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
 import { refToken } from '@/lib/ai/seedance-prompt-kit'
 import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
+import { measureAiCost, type MeasuredCost } from '@/lib/usage/cost-scope'
+import { formatUsageDollars } from '@/lib/usage/prices'
+import { settleExactCost } from '@/lib/usage/settle-exact-cost'
+import { dedupeUsageRef } from '@/lib/usage/usage-ref'
 
 export const maxDuration = 60
 
@@ -29,16 +33,17 @@ async function refundVideoEnhanceCredit(
     const { error: refundError } = await serviceClient.rpc('refund_credits', {
       p_publisher_id: userId,
       p_amount: VIDEO_ENHANCE_CREDIT_COST,
-      p_description: 'Video Enhance refund — rewrite failed — 1 credit',
+      p_description: `Video Enhance refund — rewrite failed — ${VIDEO_ENHANCE_CREDIT_COST} cents`,
       p_related_id: undefined,
       p_video_gen_id: undefined,
       p_media_request_id: undefined,
+      p_usage_ref: dedupeUsageRef(dedupeId),
     })
     if (refundError) {
       console.error('[enhance-video] refund failed:', refundError)
       await reportRefundFailure(serviceClient, {
         dedupeKey: dedupeId,
-        message: 'Video Enhance refund of 1 credit FAILED',
+        message: `Video Enhance refund of ${VIDEO_ENHANCE_CREDIT_COST} cents FAILED`,
         context: { rpc: 'refund_credits', publisherId: userId, amount: VIDEO_ENHANCE_CREDIT_COST, error: refundError.message },
       })
     }
@@ -46,7 +51,7 @@ async function refundVideoEnhanceCredit(
     console.error('[enhance-video] refund threw:', refundErr)
     await reportRefundFailure(serviceClient, {
       dedupeKey: dedupeId,
-      message: 'Video Enhance refund of 1 credit THREW',
+      message: `Video Enhance refund of ${VIDEO_ENHANCE_CREDIT_COST} cents THREW`,
       context: {
         rpc: 'refund_credits',
         publisherId: userId,
@@ -158,171 +163,188 @@ export async function POST(request: NextRequest) {
   const { error: deductError } = await serviceClient.rpc('deduct_credits', {
     p_publisher_id: user.id,
     p_amount: VIDEO_ENHANCE_CREDIT_COST,
-    p_description: 'Video Enhance — 1 credit',
+    p_description: `Video Enhance — ${VIDEO_ENHANCE_CREDIT_COST} cents held, settled to the exact cost`,
     p_related_id: undefined,
     p_dedupe_id: dedupeId,
     p_media_request_id: undefined,
   })
   if (deductError) {
     if (deductError.message?.includes(INSUFFICIENT_CREDITS_ERROR)) {
-      return NextResponse.json({ error: 'Insufficient credits. You need 1 credit.' }, { status: 402 })
+      return NextResponse.json({ error: `Insufficient credits. Enhance holds ${formatUsageDollars(VIDEO_ENHANCE_CREDIT_COST)} of usage and keeps only what the rewrite costs.` }, { status: 402 })
     }
     console.error('[enhance-video] deduct failed:', deductError)
     return NextResponse.json({ error: 'Credit deduction failed' }, { status: 500 })
   }
 
+  // ENG-1142: Enhance is charged at its EXACT OpenRouter cost × 2.25. The hold above is the
+  // ceiling; every model call below (condense, vision, search, rewrite) is measured, and the
+  // unused part of the hold comes back once. A failure refunds the whole hold.
+  let measured: MeasuredCost<string>
   try {
-    const inputPrompt = rawPrompt ? await condensePromptIfNeeded(rawPrompt, charLimit) : ''
-    const systemPrompt = isKlingModel
-      ? buildKlingEnhanceSystemPrompt(modelStr, charLimit)
-      : isWanModel
-        ? buildWanEnhanceSystemPrompt(modelStr, charLimit)
-        : isSeedanceModel
-          ? buildSeedanceEnhanceSystemPrompt(isSeedance25 ? '2.5' : isSeedance2 ? '2.0' : '1.5', { i2v })
-          : isHappyHorseModel
-            ? buildHappyHorseEnhanceSystemPrompt(modelStr, charLimit, i2v)
-            : buildGenericVideoEnhanceSystemPrompt(modelStr, charLimit, i2v)
+    measured = await measureAiCost(async (): Promise<string> => {
+      const inputPrompt = rawPrompt ? await condensePromptIfNeeded(rawPrompt, charLimit) : ''
+      const systemPrompt = isKlingModel
+        ? buildKlingEnhanceSystemPrompt(modelStr, charLimit)
+        : isWanModel
+          ? buildWanEnhanceSystemPrompt(modelStr, charLimit)
+          : isSeedanceModel
+            ? buildSeedanceEnhanceSystemPrompt(isSeedance25 ? '2.5' : isSeedance2 ? '2.0' : '1.5', { i2v })
+            : isHappyHorseModel
+              ? buildHappyHorseEnhanceSystemPrompt(modelStr, charLimit, i2v)
+              : buildGenericVideoEnhanceSystemPrompt(modelStr, charLimit, i2v)
 
-    // Wan models: off-the-shelf — just pass the raw prompt, no pre-passes
-    let userPrompt: string
-    if (isWanModel) {
-      userPrompt = `User's video idea:\n${inputPrompt}\n\nVideo duration: ${videoDuration}s. Keep the action inside that length.`
-    } else {
-      // Kling contexts diverge from Seedance's: we submit multi_shot:false, so "multi-shot
-      // structure OK" would coach the exact grammar the submission disables; Turbo's audio
-      // is always on regardless of the toggle; and Motion Control prompts carry no audio or
-      // duration content at all (the motion video owns both).
-      const klingAlwaysAudio = isKlingModel && !isKlingMotion && isValidModelId(modelStr)
-        && getModelAudioDefault(modelStr as ModelId) === undefined // Turbo: no toggle, native audio always on
-      const audioContext = isKlingMotion
-        ? 'Do not write dialogue, voiceover, or sound cues — Motion Control audio is the motion video\'s own soundtrack (kept or dropped by a setting, not the prompt).'
-        : (generateAudio || klingAlwaysAudio)
-          ? isKlingModel
-            ? 'The video will have native audio. Dialogue uses speaker-plus-tone tags — e.g. `Mom (softly, surprised): line` — and BGM/ambient sound can be described directly. Supported languages: Chinese, English, Japanese, Korean, Spanish (others get translated to English).'
-            : 'The video will have audio enabled, so include sound design elements (dialogue, SFX, BGM) where appropriate.'
-          : 'The video will be silent (no audio), so focus only on visual descriptions — no dialogue, voiceover, or sound cues.'
+      // Wan models: off-the-shelf — just pass the raw prompt, no pre-passes
+      let userPrompt: string
+      if (isWanModel) {
+        userPrompt = `User's video idea:\n${inputPrompt}\n\nVideo duration: ${videoDuration}s. Keep the action inside that length.`
+      } else {
+        // Kling contexts diverge from Seedance's: we submit multi_shot:false, so "multi-shot
+        // structure OK" would coach the exact grammar the submission disables; Turbo's audio
+        // is always on regardless of the toggle; and Motion Control prompts carry no audio or
+        // duration content at all (the motion video owns both).
+        const klingAlwaysAudio = isKlingModel && !isKlingMotion && isValidModelId(modelStr)
+          && getModelAudioDefault(modelStr as ModelId) === undefined // Turbo: no toggle, native audio always on
+        const audioContext = isKlingMotion
+          ? 'Do not write dialogue, voiceover, or sound cues — Motion Control audio is the motion video\'s own soundtrack (kept or dropped by a setting, not the prompt).'
+          : (generateAudio || klingAlwaysAudio)
+            ? isKlingModel
+              ? 'The video will have native audio. Dialogue uses speaker-plus-tone tags — e.g. `Mom (softly, surprised): line` — and BGM/ambient sound can be described directly. Supported languages: Chinese, English, Japanese, Korean, Spanish (others get translated to English).'
+              : 'The video will have audio enabled, so include sound design elements (dialogue, SFX, BGM) where appropriate.'
+            : 'The video will be silent (no audio), so focus only on visual descriptions — no dialogue, voiceover, or sound cues.'
 
-      // MC camera handling is orientation-dependent (per Kling's Motion Control guide):
-      // video-orientation ignores prompt camera language entirely; image-orientation
-      // supports exactly zoom in/out, camera up/down, and fixed position.
-      const mcOrientation = (body as Record<string, unknown>).characterOrientation === 'image' ? 'image' : 'video'
-      const durationContext = isKlingMotion
-        ? `Output duration follows the motion video — do not mention duration or pacing. ${
-            mcOrientation === 'image'
-              ? 'Camera moves ARE allowed here (image orientation), limited to: zoom in, zoom out, camera up, camera down, or fixed position.'
-              : 'REMOVE any camera instructions from the prompt — in video orientation the camera follows the motion video and prompt camera language is ignored.'
-          }`
-        : isKlingModel
-          ? `Video duration: ${videoDuration}s as ONE continuous single take — never shots, cuts, or transitions. ${videoDuration <= 5 ? 'Keep it to one clear action and at most one camera move.' : 'The action can develop through the take, but it stays one unbroken shot.'}`
-          : videoDuration <= 5
-            ? `Video duration: ${videoDuration}s — keep it SIMPLE. One clear action, one camera movement max, NO multi-shot structure.`
-            : videoDuration <= 8
-              ? `Video duration: ${videoDuration}s — moderate complexity. 1-2 actions, one camera movement, 2 shots max.`
-              : `Video duration: ${videoDuration}s — can handle more complexity. 2-3 actions, multi-shot structure OK.`
+        // MC camera handling is orientation-dependent (per Kling's Motion Control guide):
+        // video-orientation ignores prompt camera language entirely; image-orientation
+        // supports exactly zoom in/out, camera up/down, and fixed position.
+        const mcOrientation = (body as Record<string, unknown>).characterOrientation === 'image' ? 'image' : 'video'
+        const durationContext = isKlingMotion
+          ? `Output duration follows the motion video — do not mention duration or pacing. ${
+              mcOrientation === 'image'
+                ? 'Camera moves ARE allowed here (image orientation), limited to: zoom in, zoom out, camera up, camera down, or fixed position.'
+                : 'REMOVE any camera instructions from the prompt — in video orientation the camera follows the motion video and prompt camera language is ignored.'
+            }`
+          : isKlingModel
+            ? `Video duration: ${videoDuration}s as ONE continuous single take — never shots, cuts, or transitions. ${videoDuration <= 5 ? 'Keep it to one clear action and at most one camera move.' : 'The action can develop through the take, but it stays one unbroken shot.'}`
+            : videoDuration <= 5
+              ? `Video duration: ${videoDuration}s — keep it SIMPLE. One clear action, one camera movement max, NO multi-shot structure.`
+              : videoDuration <= 8
+                ? `Video duration: ${videoDuration}s — moderate complexity. 1-2 actions, one camera movement, 2 shots max.`
+                : `Video duration: ${videoDuration}s — can handle more complexity. 2-3 actions, multi-shot structure OK.`
 
-      // Vision pre-pass + web search pre-pass run in parallel (Seedance only)
-      const imageInputs: Array<{ url: string; label: string }> = []
-      if (ffu) imageInputs.push({ url: ffu, label: 'first frame (starting frame)' })
-      if (lfu) imageInputs.push({ url: lfu, label: 'last frame (ending frame)' })
-      if (riu) imageInputs.push({ url: riu, label: 'reference image (style/subject reference)' })
-      // Kling MC: the character whose outfit the prompt must restate
-      if (miu) imageInputs.push({ url: miu, label: 'appearance image (the character to describe)' })
-      // Kling Omni: scene/style references
-      klingRefUrls.forEach((url, i) => imageInputs.push({ url, label: `style reference ${i + 1}` }))
+        // Vision pre-pass + web search pre-pass run in parallel (Seedance only)
+        const imageInputs: Array<{ url: string; label: string }> = []
+        if (ffu) imageInputs.push({ url: ffu, label: 'first frame (starting frame)' })
+        if (lfu) imageInputs.push({ url: lfu, label: 'last frame (ending frame)' })
+        if (riu) imageInputs.push({ url: riu, label: 'reference image (style/subject reference)' })
+        // Kling MC: the character whose outfit the prompt must restate
+        if (miu) imageInputs.push({ url: miu, label: 'appearance image (the character to describe)' })
+        // Kling Omni: scene/style references
+        klingRefUrls.forEach((url, i) => imageInputs.push({ url, label: `style reference ${i + 1}` }))
 
-      // Seedance 2.0: add references from the multimodal array. Video/audio refs
-      // carry the canonical @Video N / @Audio N token (see seedance-prompt-kit) plus
-      // an optional filename note, kept separate so the token can be reused cleanly.
-      const videoRefs: Array<{ token: string; note: string }> = []
-      const audioRefs: Array<{ token: string; note: string }> = []
-      if (isSeedanceMultimodal && Array.isArray(references)) {
-        let imgIdx = 1, vidIdx = 1, audIdx = 1
-        for (const ref of references as Array<{ type?: string; url?: string; role?: string; fileName?: string }>) {
-          if (ref.type === 'image' && typeof ref.url === 'string' && isValidImageUrl(ref.url, user.id)) {
-            const roleLabel = ref.role === 'first_frame' ? 'first frame'
-              : ref.role === 'last_frame' ? 'last frame'
-              : `reference image ${imgIdx++}`
-            imageInputs.push({ url: ref.url, label: roleLabel })
-          } else if (ref.type === 'video') {
-            videoRefs.push({ token: refToken('Video', vidIdx++), note: ref.fileName ? ` (${ref.fileName})` : '' })
-          } else if (ref.type === 'audio') {
-            audioRefs.push({ token: refToken('Audio', audIdx++), note: ref.fileName ? ` (${ref.fileName})` : '' })
+        // Seedance 2.0: add references from the multimodal array. Video/audio refs
+        // carry the canonical @Video N / @Audio N token (see seedance-prompt-kit) plus
+        // an optional filename note, kept separate so the token can be reused cleanly.
+        const videoRefs: Array<{ token: string; note: string }> = []
+        const audioRefs: Array<{ token: string; note: string }> = []
+        if (isSeedanceMultimodal && Array.isArray(references)) {
+          let imgIdx = 1, vidIdx = 1, audIdx = 1
+          for (const ref of references as Array<{ type?: string; url?: string; role?: string; fileName?: string }>) {
+            if (ref.type === 'image' && typeof ref.url === 'string' && isValidImageUrl(ref.url, user.id)) {
+              const roleLabel = ref.role === 'first_frame' ? 'first frame'
+                : ref.role === 'last_frame' ? 'last frame'
+                : `reference image ${imgIdx++}`
+              imageInputs.push({ url: ref.url, label: roleLabel })
+            } else if (ref.type === 'video') {
+              videoRefs.push({ token: refToken('Video', vidIdx++), note: ref.fileName ? ` (${ref.fileName})` : '' })
+            } else if (ref.type === 'audio') {
+              audioRefs.push({ token: refToken('Audio', audIdx++), note: ref.fileName ? ` (${ref.fileName})` : '' })
+            }
           }
         }
-      }
 
-      const [imageContext, webSearchContext] = await Promise.all([
-        // Vision pre-pass: describe attached images so the text LLM has context
-        (async () => {
-          if (imageInputs.length === 0) return ''
-          try {
-            const visionImages = imageInputs.map(i => ({ url: i.url }))
-            const labelList = imageInputs.map((i, idx) => `Image ${idx + 1}: ${i.label}`).join('\n')
-            const visionDescription = await callOpenRouterVision(
-              'You describe images concisely for a video generation AI. Focus on: subject appearance (gender, age, clothing, hairstyle, expression), setting/environment, lighting, color palette, and composition. Be factual and brief — max 200 words total.',
-              visionImages,
-              `Describe these images briefly:\n${labelList}`,
-              { temperature: 0.2, maxTokens: 1024, timeout: 10_000, model: GEMINI_FLASH_MODEL }
-            )
-            // Motion Control inverts the usual instruction: its prompt SHOULD restate the
-            // character's wardrobe (the official pattern) and must NOT describe motion.
-            const tail = isKlingMotion
-              ? 'Use the appearance description to restate the character\'s wardrobe and look concretely (colours, garments). Do NOT describe motion or actions — the motion video owns those.'
-              : 'The prompt should describe MOTION and ACTION for what\'s visible — don\'t re-describe the subject in detail since the image already defines it.'
-            return `The user attached images. Here's what's in them:\n${visionDescription.trim()}\n${tail}`
-          } catch (err) {
-            console.error('[Enhance] Vision pre-pass failed, continuing without image context:', err)
-            return isKlingMotion
-              ? `The user has attached ${imageInputs.map(i => i.label).join(' and ')}. Describe the character's wardrobe and the scene; never motion.`
-              : `The user has attached ${imageInputs.map(i => i.label).join(' and ')}. Focus the prompt on MOTION and ACTION rather than re-describing the subject.`
-          }
-        })(),
-        // Web search pre-pass: get visual context for topic-specific prompts
-        (async () => {
-          if (!inputPrompt) return ''
-          const shouldSearch = await needsWebSearch(inputPrompt)
-          if (!shouldSearch) return ''
-          const context = await searchTopicContext(inputPrompt)
-          if (!context) return ''
-          return `\n<research_context>\n${context}\n</research_context>\nUse the specific visual details from the research context above to make the prompt authentic — don't use generic descriptions when specific ones are available.`
-        })(),
-      ])
+        const [imageContext, webSearchContext] = await Promise.all([
+          // Vision pre-pass: describe attached images so the text LLM has context
+          (async () => {
+            if (imageInputs.length === 0) return ''
+            try {
+              const visionImages = imageInputs.map(i => ({ url: i.url }))
+              const labelList = imageInputs.map((i, idx) => `Image ${idx + 1}: ${i.label}`).join('\n')
+              const visionDescription = await callOpenRouterVision(
+                'You describe images concisely for a video generation AI. Focus on: subject appearance (gender, age, clothing, hairstyle, expression), setting/environment, lighting, color palette, and composition. Be factual and brief — max 200 words total.',
+                visionImages,
+                `Describe these images briefly:\n${labelList}`,
+                { temperature: 0.2, maxTokens: 1024, timeout: 10_000, model: GEMINI_FLASH_MODEL }
+              )
+              // Motion Control inverts the usual instruction: its prompt SHOULD restate the
+              // character's wardrobe (the official pattern) and must NOT describe motion.
+              const tail = isKlingMotion
+                ? 'Use the appearance description to restate the character\'s wardrobe and look concretely (colours, garments). Do NOT describe motion or actions — the motion video owns those.'
+                : 'The prompt should describe MOTION and ACTION for what\'s visible — don\'t re-describe the subject in detail since the image already defines it.'
+              return `The user attached images. Here's what's in them:\n${visionDescription.trim()}\n${tail}`
+            } catch (err) {
+              console.error('[Enhance] Vision pre-pass failed, continuing without image context:', err)
+              return isKlingMotion
+                ? `The user has attached ${imageInputs.map(i => i.label).join(' and ')}. Describe the character's wardrobe and the scene; never motion.`
+                : `The user has attached ${imageInputs.map(i => i.label).join(' and ')}. Focus the prompt on MOTION and ACTION rather than re-describing the subject.`
+            }
+          })(),
+          // Web search pre-pass: get visual context for topic-specific prompts
+          (async () => {
+            if (!inputPrompt) return ''
+            const shouldSearch = await needsWebSearch(inputPrompt)
+            if (!shouldSearch) return ''
+            const context = await searchTopicContext(inputPrompt)
+            if (!context) return ''
+            return `\n<research_context>\n${context}\n</research_context>\nUse the specific visual details from the research context above to make the prompt authentic — don't use generic descriptions when specific ones are available.`
+          })(),
+        ])
 
-      // Build context about non-analyzable references (video/audio)
-      let mediaContext = ''
-      if (videoRefs.length > 0) {
-        mediaContext += `\nThe user has uploaded reference videos: ${videoRefs.map(v => v.token + v.note).join(', ')}. Use ${videoRefs.map(v => v.token).join(', ')} in the prompt to reference them (e.g. camera style, motion, framing).`
-      }
-      if (audioRefs.length > 0) {
-        mediaContext += `\nThe user has uploaded reference audio: ${audioRefs.map(a => a.token + a.note).join(', ')}. Use ${audioRefs.map(a => a.token).join(', ')} in the prompt as background music or sound reference.`
-      }
+        // Build context about non-analyzable references (video/audio)
+        let mediaContext = ''
+        if (videoRefs.length > 0) {
+          mediaContext += `\nThe user has uploaded reference videos: ${videoRefs.map(v => v.token + v.note).join(', ')}. Use ${videoRefs.map(v => v.token).join(', ')} in the prompt to reference them (e.g. camera style, motion, framing).`
+        }
+        if (audioRefs.length > 0) {
+          mediaContext += `\nThe user has uploaded reference audio: ${audioRefs.map(a => a.token + a.note).join(', ')}. Use ${audioRefs.map(a => a.token).join(', ')} in the prompt as background music or sound reference.`
+        }
 
-      const idea = inputPrompt
-        ? `User's video idea:\n${inputPrompt}`
-        : 'Write a motion-only starter the person can edit. What should move, one camera move, pacing. Do not re-describe the first frame.'
-      userPrompt = `${audioContext}\n${durationContext}${imageContext ? '\n' + imageContext : ''}${mediaContext}${webSearchContext}\n\n${idea}`
-    }
-    let enhanced = await callOpenRouter(systemPrompt, userPrompt, {
-      temperature: 0.7,
-      // 600 cut Opus off mid-sentence on 15 of 20 real ideas (2026-09-28). 2,000 leaves room
-      // for its short thinking pass and a finished shot list. Over-long text is condensed below.
-      maxTokens: 2_000,
-      timeout: 45_000,
-      tag: 'utility.enhance-video-prompt',
-      model: VIDEO_PROMPT_ENHANCER_MODEL,
+        const idea = inputPrompt
+          ? `User's video idea:\n${inputPrompt}`
+          : 'Write a motion-only starter the person can edit. What should move, one camera move, pacing. Do not re-describe the first frame.'
+        userPrompt = `${audioContext}\n${durationContext}${imageContext ? '\n' + imageContext : ''}${mediaContext}${webSearchContext}\n\n${idea}`
+      }
+      let enhanced = await callOpenRouter(systemPrompt, userPrompt, {
+        temperature: 0.7,
+        // 600 cut Opus off mid-sentence on 15 of 20 real ideas (2026-09-28). 2,000 leaves room
+        // for its short thinking pass and a finished shot list. Over-long text is condensed below.
+        maxTokens: 2_000,
+        timeout: 45_000,
+        tag: 'utility.enhance-video-prompt',
+        model: VIDEO_PROMPT_ENHANCER_MODEL,
+      })
+
+      // Condense if the AI overshot the model's char limit (charLimit hoisted above).
+      enhanced = await condensePromptIfNeeded(enhanced.trim(), charLimit)
+      if (!enhanced.trim()) throw new Error('Empty enhance result')
+
+      return enhanced
     })
-
-    // Condense if the AI overshot the model's char limit (charLimit hoisted above).
-    enhanced = await condensePromptIfNeeded(enhanced.trim(), charLimit)
-    if (!enhanced.trim()) throw new Error('Empty enhance result')
-
-    return NextResponse.json({ enhancedPrompt: enhanced, creditsCharged: VIDEO_ENHANCE_CREDIT_COST })
   } catch (error) {
     console.error('Enhance prompt error:', error)
     await refundVideoEnhanceCredit(serviceClient, user.id, dedupeId)
     return NextResponse.json(
-      { error: 'Failed to enhance prompt. The credit was refunded when possible.' },
+      { error: 'Failed to enhance prompt. The usage was returned when possible.' },
       { status: 500 }
     )
   }
+
+  const settled = await settleExactCost(serviceClient, {
+    publisherId: user.id,
+    dedupeKey: dedupeId,
+    holdCents: VIDEO_ENHANCE_CREDIT_COST,
+    costUsd: measured.costUsd,
+    // No metered call seen means the cost is unknown, not zero: keep the hold.
+    complete: measured.complete && measured.calls > 0,
+    description: 'Video Enhance — unused hold returned (exact cost)',
+  })
+  return NextResponse.json({ enhancedPrompt: measured.value, creditsCharged: settled.chargedCents })
 }

@@ -267,13 +267,12 @@ describe('one posting time per piece (ENG-645)', () => {
 })
 
 describe('what a day costs (ENG-645)', () => {
-  it('prices a day from the ledger’s own numbers: six images a piece and one credit per trend scan', () => {
-    // Measured on production 2026-09-14: 1 credit per rendered image, a carousel of six, one trend
-    // scan per platform — and nothing for the morning card itself.
-    expect(dailyCreditEstimate(3, ['x', 'reddit'])).toBe(20)
-    expect(dailyCreditEstimate(10, ['x', 'reddit'])).toBe(62)
-    expect(dailyCreditEstimate(1, [])).toBe(6)
-    expect(dailyCreditEstimate(0, ['x'])).toBe(1)
+  it('prices a day from the price list in usage cents: a six-slide carousel a piece and one trend scan per platform (ENG-1142)', () => {
+    // A carousel piece is 65¢ + 16¢ a slide (161¢ at six slides); a trend scan 10¢.
+    expect(dailyCreditEstimate(3, ['x', 'reddit'])).toBe(3 * 161 + 2 * 10)
+    expect(dailyCreditEstimate(10, ['x', 'reddit'])).toBe(10 * 161 + 2 * 10)
+    expect(dailyCreditEstimate(1, [])).toBe(161)
+    expect(dailyCreditEstimate(0, ['x'])).toBe(10)
   })
 })
 

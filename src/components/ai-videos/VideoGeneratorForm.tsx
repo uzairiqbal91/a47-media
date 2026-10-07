@@ -49,7 +49,14 @@ import { WanI2vInputSection, type WanInputUploads } from './video-form/WanI2vInp
 import { WanR2vInputSection } from './video-form/WanR2vInputSection'
 import { getWanR2vDurationBounds, parseWan27Media, type WanI2vMedia, type WanR2vMedia } from '@/lib/ai/wan-video-inputs'
 import { calculateSeedance25ReservationCredits, seedance25BillableResolution } from '@/lib/ai/seedance-2-5-pricing'
+import { formatUsageDollars, GENJUTSU_COST_USD_PER_SECOND, usageCents, VIDEO_ENHANCE_HOLD_CENTS } from '@/lib/usage/prices'
 import { classifySeedance25InputTier } from '@/lib/ai/ai-video-providers'
+
+/** ENG-1142: Enhance holds a ceiling and keeps only its exact cost. */
+const ENHANCE_COST_LABEL = `up to ${formatUsageDollars(VIDEO_ENHANCE_HOLD_CENTS)}`
+const GENJUTSU_RATE_COPY = (['480p', '720p', '1080p'] as const)
+  .map(res => formatUsageDollars(usageCents(GENJUTSU_COST_USD_PER_SECOND[res])))
+  .join(', ')
 
 interface VideoGeneratorFormProps {
   /**
@@ -1308,6 +1315,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           : hasWan3VideoInput
             ? WAN3_REFERENCE_VIDEO_HOLD_SECONDS
             : 0,
+        typeof options.generateAudio === 'boolean' ? options.generateAudio : undefined,
       )
   const totalCreditCost = perVideoCost * quantity
   const previewCreditCost = seedance25Tier
@@ -1555,8 +1563,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                   <>
                     <Sparkles className="h-3 w-3" />
                     {selectedModelId === 'seedance-2-5'
-                      ? 'Enhance (Seedance 2.5) · 1 credit'
-                      : isSeedance2Model ? 'Enhance (Seedance 2.0) · 1 credit' : isSeedance ? 'Enhance (1.5) · 1 credit' : 'Enhance · 1 credit'}
+                      ? `Enhance (Seedance 2.5) · ${ENHANCE_COST_LABEL}`
+                      : isSeedance2Model ? `Enhance (Seedance 2.0) · ${ENHANCE_COST_LABEL}` : isSeedance ? `Enhance (1.5) · ${ENHANCE_COST_LABEL}` : `Enhance · ${ENHANCE_COST_LABEL}`}
                   </>
                 )}
               </Button>
@@ -1626,7 +1634,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                     Remove video{r2vVideoDurationSec ? ` (${r2vVideoDurationSec.toFixed(1)}s)` : ''}
                   </button>
                 )}
-                <p className="mt-1 text-[10px] text-muted-foreground/60">Input video seconds are billed. Unused reserved credits are refunded after completion.</p>
+                <p className="mt-1 text-[10px] text-muted-foreground/60">Input video seconds are billed. Unused held usage comes back after completion.</p>
               </div>
             )}
           </div>
@@ -1818,7 +1826,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
               <p className="mt-1.5 text-[10px] text-muted-foreground/60 leading-snug">
                 {genjutsuTool === 'object-swap'
                   ? 'The first frame should be at least about 640×640. A smaller frame is refunded if it is rejected. Clips over 30 seconds use the first 30.'
-                  : 'Credits follow the clip: 3, 6, or 14 per second at 480p, 720p, and 1080p. Clips over 30 seconds use the first 30.'}
+                  : `Usage follows the clip: ${GENJUTSU_RATE_COPY} a second at 480p, 720p, and 1080p. Clips over 30 seconds use the first 30.`}
               </p>
             </div>
             <div>
@@ -1928,7 +1936,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                 ))}
               </div>
               <p className="mt-1.5 text-[10px] text-muted-foreground/60">
-                Credits are held for the cap ({klingMotionCapSeconds(options.characterOrientation ?? 'video')}s) and refunded to the actual output length.
+                Usage is held for the cap ({klingMotionCapSeconds(options.characterOrientation ?? 'video')}s) and the rest comes back at the actual output length.
               </p>
             </div>
           </>
@@ -2190,8 +2198,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         {newDirection && (isDashScopeModel || selectedModelId === 'seedance-2-5') && (
           <p className="type-caption mb-2 text-muted-foreground">
             {isDashScopeModel
-              ? 'DashScope models use more credits than Seedance'
-              : 'Final credits use provider token usage; a reference video selects the video-input rate.'}
+              ? 'DashScope models use more usage than Seedance'
+              : 'Final usage follows the provider token count; a reference video selects the video-input rate.'}
           </p>
         )}
         {!newDirection && promptLength > 0 && (
@@ -2201,17 +2209,17 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                 {durationSec}s × {resolution}{hasSeedanceVideoInput || hasWan3VideoInput ? ' + video reference hold' : ''}{quantity > 1 ? ` × ${quantity}` : ''}
               </span>
               <span className="font-semibold text-foreground">
-                {selectedModelId === 'seedance-2-5' ? 'Estimated ' : ''}{totalCreditCost} credit{totalCreditCost !== 1 ? 's' : ''}
+                {selectedModelId === 'seedance-2-5' ? 'Estimated ' : ''}{formatUsageDollars(totalCreditCost)}
               </span>
             </div>
             {isDashScopeModel && (
               <p className="text-[10px] text-muted-foreground/70 mt-0.5">
-                DashScope models use more credits than Seedance
+                DashScope models use more usage than Seedance
               </p>
             )}
             {selectedModelId === 'seedance-2-5' && (
               <p className="text-[10px] text-muted-foreground/70 mt-0.5">
-                Final credits use provider token usage; a reference video selects the video-input rate.
+                Final usage follows the provider token count; a reference video selects the video-input rate.
               </p>
             )}
           </div>
@@ -2240,7 +2248,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
                   Generating...
                 </>
               ) : (
-                <>Preview 480p · {previewCreditCost} {previewCreditCost === 1 ? 'credit' : 'credits'}</>
+                <>Preview 480p · {formatUsageDollars(previewCreditCost)}</>
               )}
             </Button>
             <p className="mt-1 text-center text-[10px] text-muted-foreground/70">
@@ -2254,7 +2262,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
             state={isSubmitting ? 'loading' : generateDisabled ? 'disabled' : 'default'}
             label={quantity === 1 ? 'Generate' : `Generate ${quantity} videos`}
             loadingLabel={isGoogleModel ? 'Generating (~30s)…' : 'Generating…'}
-            credits={`${selectedModelId === 'seedance-2-5' ? 'about ' : ''}${totalCreditCost} ${totalCreditCost === 1 ? 'credit' : 'credits'}`}
+            credits={`${selectedModelId === 'seedance-2-5' ? 'about ' : ''}${formatUsageDollars(totalCreditCost)}`}
           />
         ) : (
         <Button
@@ -2270,7 +2278,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           ) : (
             <>
               <Zap className="h-4 w-4" aria-hidden="true" />
-              Generate {quantity} {quantity === 1 ? 'video' : 'videos'} · {totalCreditCost} {totalCreditCost === 1 ? 'credit' : 'credits'}
+              Generate {quantity} {quantity === 1 ? 'video' : 'videos'} · {formatUsageDollars(totalCreditCost)}
             </>
           )}
         </Button>

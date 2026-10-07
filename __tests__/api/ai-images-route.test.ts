@@ -2,7 +2,7 @@
  * POST /api/ai-images — Seedream 5.0 Pro acceptance (U2).
  *
  * Pins the route contract for the third model: `seedream-pro` joins the
- * non-GPT branch (2K-only, batch up to 4, 1 credit/image), rows persist the
+ * non-GPT branch (2K-only, batch up to 4, 23 cents of usage an image — ENG-1142), rows persist the
  * BytePlus ID `dola-seedream-5-0-pro-260628`, over-cap references 400 BEFORE
  * any credit deduction (never a silent trim), and the existing failure-refund
  * path works unchanged under Pro. Lite's 14-ref acceptance is the regression
@@ -205,14 +205,14 @@ describe('POST /api/ai-images — seedream-pro', () => {
     expect((await res.json()).error).toBe('Invalid model')
   })
 
-  it('batch of 3 inserts 3 rows and deducts 3 credits (R10)', async () => {
+  it('batch of 3 inserts 3 rows and takes 3 × $0.23 of usage (R10, ENG-1142)', async () => {
     const res = await POST(makeRequest({ prompt: 'a mug', model: 'seedream-pro', count: 3 }))
 
     expect(res.status).toBe(200)
     expect(state.inserted).toHaveLength(3)
     const deducts = state.rpcCalls.filter(c => c.fn === 'deduct_credits')
     expect(deducts).toHaveLength(1)
-    expect(deducts[0].args.p_amount).toBe(3)
+    expect(deducts[0].args.p_amount).toBe(69)
     expect(deducts[0].args.p_media_request_id).toBe('media-request-1')
     expect(state.inserted.every(row => row.media_request_id === 'media-request-1')).toBe(true)
   })
@@ -227,7 +227,7 @@ describe('POST /api/ai-images — seedream-pro', () => {
     expect(res.status).toBe(200)
     const refunds = state.rpcCalls.filter(c => c.fn === 'refund_credits')
     expect(refunds).toHaveLength(1)
-    expect(refunds[0].args.p_amount).toBe(1)
+    expect(refunds[0].args.p_amount).toBe(23)
   })
 
   it('rejects a Pro reference not from the user\'s own storage, before any deduction (SSRF/cross-user guard)', async () => {
@@ -252,7 +252,7 @@ describe('POST /api/ai-images — seedream-pro', () => {
     expect((await res.json()).error).toBe('Failed to create image records')
     const refunds = state.rpcCalls.filter(c => c.fn === 'refund_credits')
     expect(refunds).toHaveLength(1)
-    expect(refunds[0].args.p_amount).toBe(2)
+    expect(refunds[0].args.p_amount).toBe(46)
     expect(generateSingleImage).not.toHaveBeenCalled()
   })
 })
@@ -338,7 +338,8 @@ describe('POST /api/ai-images — Nano Banana Pro direct Gemini', () => {
     expect(callGeminiImageGen).toHaveBeenCalledTimes(1)
     const deductions = state.rpcCalls.filter(c => c.fn === 'deduct_credits')
     expect(deductions).toHaveLength(1)
-    expect(deductions[0].args.p_amount).toBe(1)
+    // ENG-1142: Nano Banana Pro is 16.1¢ × 2.25 = 37 cents of usage.
+    expect(deductions[0].args.p_amount).toBe(37)
   })
 
   it('fetches each reference ONCE for the whole request, not once per row', async () => {

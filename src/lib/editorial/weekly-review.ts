@@ -13,6 +13,7 @@ import { notifyRoutine } from './notify'
 import { effectivePicksFromItems, listPlansForRoutine } from './plan-store'
 import { getRoutineForWorkspace, listActiveRoutines } from './routine-store'
 import { finishRoutineRun, listRoutineRuns, startRoutineRun } from './run-store'
+import { readUsageSwitchedAt } from '@/lib/usage/usage-switch'
 import {
   addDaysToPlanDate,
   localDateFor,
@@ -344,8 +345,12 @@ function tallyItems(tally: Tally, plan: DailyPlanRow, items: readonly DailyPlanI
   }
 }
 
-/** One run row's status and cost. */
-function tallyRun(tally: Tally, run: EditorialRoutineRunRow): void {
+/**
+ * One run row's status and cost. ENG-1142: `cost.credits` of a run that started before the switch
+ * to usage cents is old credits, so only runs at or after `switchedAtMs` are added to the usage
+ * total (never mix units in one sum). `null` = not switched: nothing is added.
+ */
+function tallyRun(tally: Tally, run: EditorialRoutineRunRow, switchedAtMs: number | null): void {
   tally.runsCounted += 1
   const row = tally.runs.get(run.kind) ?? { succeeded: 0, failed: 0, skipped: 0, running: 0 }
   if (run.status === 'succeeded') row.succeeded += 1
@@ -355,7 +360,9 @@ function tallyRun(tally: Tally, run: EditorialRoutineRunRow): void {
   tally.runs.set(run.kind, row)
 
   const cost = (run.cost ?? {}) as { credits?: unknown; vendor_cost_usd?: unknown; vendor_calls?: unknown }
-  if (typeof cost.credits === 'number' && Number.isFinite(cost.credits)) tally.credits += cost.credits
+  const startedAt = Date.parse(run.started_at)
+  const inCents = switchedAtMs !== null && Number.isFinite(startedAt) && startedAt >= switchedAtMs
+  if (inCents && typeof cost.credits === 'number' && Number.isFinite(cost.credits)) tally.credits += cost.credits
   if (typeof cost.vendor_cost_usd === 'number' && Number.isFinite(cost.vendor_cost_usd)) {
     tally.vendorUsd += cost.vendor_cost_usd
   }
@@ -650,8 +657,11 @@ export async function buildWeeklyReview(
   const weekFrom = boundaryFor(routine, weekStart)
   const weekTo = boundaryFor(routine, addDaysToPlanDate(weekEnd, 1) ?? weekEnd)
 
+  // ENG-1142: only runs since the switch to usage cents count toward the usage total.
+  const switchedAt = await readUsageSwitchedAt(client)
+  const switchedAtMs = switchedAt ? Date.parse(switchedAt) : null
   for (const run of runs) {
-    tallyRun(allTally, run)
+    tallyRun(allTally, run, switchedAtMs)
     const startedAt = Date.parse(run.started_at)
     if (
       weekFrom !== null &&
@@ -660,7 +670,7 @@ export async function buildWeeklyReview(
       startedAt >= weekFrom &&
       startedAt < weekTo
     ) {
-      tallyRun(weekTally, run)
+      tallyRun(weekTally, run, switchedAtMs)
     }
   }
 

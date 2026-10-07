@@ -82,14 +82,52 @@ describe('prompt enhancer model wiring', () => {
     expect(mocks.rpc).toHaveBeenCalledWith('deduct_credits', expect.objectContaining({
       p_publisher_id: 'user-1',
       p_amount: VIDEO_ENHANCE_CREDIT_COST,
-      p_description: 'Video Enhance — 1 credit',
+      p_description: expect.stringContaining('Video Enhance'),
     }))
     expect(mocks.callOpenRouter).toHaveBeenCalledWith(
       expect.stringContaining('Gemini Omni Flash'),
       expect.any(String),
       expect.objectContaining({ model: VIDEO_PROMPT_ENHANCER_MODEL, maxTokens: 2_000 }),
     )
-    expect(await response.json()).toMatchObject({ enhancedPrompt: 'Enhanced prompt', creditsCharged: 1 })
+    // The mocked model reports no cost, so the cost is unknown and the whole hold is kept.
+    expect(await response.json()).toMatchObject({ enhancedPrompt: 'Enhanced prompt', creditsCharged: VIDEO_ENHANCE_CREDIT_COST })
+    expect(mocks.rpc).not.toHaveBeenCalledWith('refund_usage_difference', expect.anything())
+  })
+
+  it('settles a video Enhance down to its exact OpenRouter cost × 2.25, once (ENG-1142)', async () => {
+    const { recordAiUsage } = await import('@/lib/ai/usage-meter')
+    mocks.callOpenRouter.mockImplementation(async () => {
+      recordAiUsage({ label: 'chat', requestedModel: VIDEO_PROMPT_ENHANCER_MODEL, status: 'ok', durationMs: 1, costUsd: 0.04 })
+      return 'Enhanced prompt'
+    })
+    const response = await enhanceVideoPrompt(new NextRequest('http://localhost/api/ai-videos/enhance-prompt', {
+      method: 'POST',
+      body: JSON.stringify({ prompt: 'A newsroom', model: 'seedance-2-5' }),
+    }))
+
+    expect(response.status).toBe(200)
+    // $0.04 × 225 = 9 cents kept; the rest of the hold comes back under the hold's dedupe id.
+    const deduct = mocks.rpc.mock.calls.find(call => call[0] === 'deduct_credits')!
+    expect(mocks.rpc).toHaveBeenCalledWith('refund_usage_difference', expect.objectContaining({
+      p_publisher_id: 'user-1',
+      p_amount: VIDEO_ENHANCE_CREDIT_COST - 9,
+      p_dedupe_id: deduct[1].p_dedupe_id,
+    }))
+    expect(await response.json()).toMatchObject({ creditsCharged: 9 })
+  })
+
+  it('keeps the whole hold when one call reported no cost', async () => {
+    const { recordAiUsage } = await import('@/lib/ai/usage-meter')
+    mocks.callOpenRouter.mockImplementation(async () => {
+      recordAiUsage({ label: 'chat', requestedModel: VIDEO_PROMPT_ENHANCER_MODEL, status: 'ok', durationMs: 1, costUsd: null })
+      return 'Enhanced prompt'
+    })
+    const response = await enhanceVideoPrompt(new NextRequest('http://localhost/api/ai-videos/enhance-prompt', {
+      method: 'POST',
+      body: JSON.stringify({ prompt: 'A newsroom', model: 'seedance-2-5' }),
+    }))
+    expect(await response.json()).toMatchObject({ creditsCharged: VIDEO_ENHANCE_CREDIT_COST })
+    expect(mocks.rpc).not.toHaveBeenCalledWith('refund_usage_difference', expect.anything())
   })
 
   it('refuses a video Enhance when the account has no credits', async () => {
@@ -173,7 +211,7 @@ describe('prompt enhancer model wiring', () => {
     }))
 
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ enhancedPrompt: 'Slow push in. Dust drifts across the arch.', creditsCharged: 1 })
+    expect(await response.json()).toEqual({ enhancedPrompt: 'Slow push in. Dust drifts across the arch.', creditsCharged: VIDEO_ENHANCE_CREDIT_COST })
     expect(mocks.callOpenRouter).toHaveBeenCalledWith(
       expect.stringContaining('IMAGE-TO-VIDEO'),
       expect.stringContaining('motion-only starter'),

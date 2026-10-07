@@ -17,7 +17,7 @@ export async function refundCloneCredits(
     const { data: newBalance, error } = await serviceClient.rpc('refund_clone_credits', {
       p_publisher_id: publisherId,
       p_amount: creditsCharged,
-      p_description: `Voice clone refund — ${reason} — ${creditsCharged} credits — clone ${cloneId}`,
+      p_description: `Voice clone refund — ${reason} — ${creditsCharged} cents — clone ${cloneId}`,
       p_clone_id: cloneId,
     })
 
@@ -25,7 +25,7 @@ export async function refundCloneCredits(
       console.error(`[refundCloneCredits] refund_clone_credits error for clone ${cloneId}:`, error)
       await reportRefundFailure(serviceClient, {
         dedupeKey: cloneId,
-        message: `Voice clone refund of ${creditsCharged} credits failed — ${reason}`,
+        message: `Voice clone refund of ${creditsCharged} cents failed — ${reason}`,
         context: {
           table: 'cloned_voices',
           rpc: 'refund_clone_credits',
@@ -52,7 +52,7 @@ export async function refundCloneCredits(
     console.error(`[refundCloneCredits] refund sentinel was not a completed refund for clone ${cloneId}:`, reloadError)
     await reportRefundFailure(serviceClient, {
       dedupeKey: cloneId,
-      message: `Voice clone refund of ${creditsCharged} credits remains incomplete — ${reason}`,
+      message: `Voice clone refund of ${creditsCharged} cents remains incomplete — ${reason}`,
       context: {
         table: 'cloned_voices',
         rpc: 'refund_clone_credits',
@@ -68,7 +68,7 @@ export async function refundCloneCredits(
     console.error(`[refundCloneCredits] refund of ${creditsCharged} for clone ${cloneId} threw:`, error)
     await reportRefundFailure(serviceClient, {
       dedupeKey: cloneId,
-      message: `Voice clone refund of ${creditsCharged} credits threw — ${reason}`,
+      message: `Voice clone refund of ${creditsCharged} cents threw — ${reason}`,
       context: {
         table: 'cloned_voices',
         rpc: 'refund_clone_credits',

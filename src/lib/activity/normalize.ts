@@ -1,8 +1,10 @@
 import type { ActivityItem, ActivityMediaType } from './types'
+import { formatLedgerAmount, isBeforeUsageSwitch } from '@/lib/usage/ledger-units'
 
 type Row = Record<string, unknown>
 const createdAt = (row: Row) => typeof row.created_at === 'string' ? row.created_at : new Date(0).toISOString()
-const pluralCredits = (amount: number) => `${amount.toLocaleString()} credit${amount === 1 ? '' : 's'}`
+// ENG-1142: `amount` is US cents of usage.
+const usageDollars = (cents: number) => `$${(cents / 100).toFixed(2)}`
 
 export function normalizeGenerationActivity(mediaType: ActivityMediaType, row: Row): ActivityItem {
   const status = row.status === 'failed' ? 'failed' : row.status === 'completed' ? 'completed' : 'processing'
@@ -12,14 +14,15 @@ export function normalizeGenerationActivity(mediaType: ActivityMediaType, row: R
   return {
     key: `${mediaType}:${row.id}`, kind: 'generation', mediaType, createdAt: createdAt(row),
     title: ready ? `Your ${mediaType} is ready` : status === 'failed' ? `${label} generation failed` : `${label} generation in progress`,
-    message: refunded ? 'Credits refunded' : ready ? 'Open it in Library' : 'We’ll let you know when it’s ready',
+    message: refunded ? 'Usage returned' : ready ? 'Open it in Library' : 'We’ll let you know when it’s ready',
     actionLabel: ready ? 'Open creation' : 'Open Library', href: '/dashboard/library',
     tone: status === 'failed' ? 'destructive' : 'default',
     mediaUrl: typeof row.image_url === 'string' ? row.image_url : typeof row.video_url === 'string' ? row.video_url : null,
   }
 }
 
-export function normalizeCreditActivity(row: Row): ActivityItem {
+/** `switchedAt`: when this database switched to cents (rows before it are old credits). */
+export function normalizeCreditActivity(row: Row, switchedAt: string | null = null): ActivityItem {
   const amount = Math.abs(typeof row.amount === 'number' ? row.amount : 0)
   const type = typeof row.type === 'string' ? row.type.toLowerCase() : ''
   const refunded = type.includes('refund') || (typeof row.description === 'string' && row.description.toLowerCase().includes('refund'))
@@ -28,8 +31,10 @@ export function normalizeCreditActivity(row: Row): ActivityItem {
     key: `credit:${row.id}`,
     kind: 'credit',
     createdAt: createdAt(row),
-    title: `${pluralCredits(amount)} ${refunded ? 'refunded' : added ? 'added' : 'used'}`,
-    message: typeof row.description === 'string' && row.description.trim() ? row.description : 'Credit balance updated',
+    title: isBeforeUsageSwitch(createdAt(row), switchedAt)
+      ? `${formatLedgerAmount(amount, createdAt(row), switchedAt)} ${refunded ? 'returned' : added ? 'added' : 'used'}`
+      : `${usageDollars(amount)} of usage ${refunded ? 'returned' : added ? 'added' : 'used'}`,
+    message: typeof row.description === 'string' && row.description.trim() ? row.description : 'Usage updated',
     actionLabel: 'View usage',
     href: '/dashboard/settings?tab=usage',
     tone: added ? 'primary' : 'default',

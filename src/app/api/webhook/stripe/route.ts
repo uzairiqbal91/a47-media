@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { getStripe } from '@/lib/stripe'
 import { createServiceClient } from '@/lib/supabase/server'
 import type Stripe from 'stripe'
+import { CENTS_PER_OLD_CREDIT, USAGE_CONVERSION_ID } from '@/lib/usage/prices'
 
 export const maxDuration = 30
 
@@ -72,11 +73,26 @@ export async function POST(req: Request) {
           break
         }
 
-        // Add credits atomically via Postgres function
+        // ENG-1142: a pack (still sold until pricing step 4) buys EXTRA usage in US cents, at the
+        // old-balance rate: pack credits × 15 — but only once the database has been switched to
+        // cents (the ×15 conversion's marker exists). Before that, balances are still credits and
+        // the conversion will multiply this purchase with everything else, so add raw credits.
         const serviceClient = await createServiceClient()
+        const { data: conversion, error: conversionError } = await serviceClient
+          .from('usage_conversions')
+          .select('id')
+          .eq('id', USAGE_CONVERSION_ID)
+          .maybeSingle()
+        if (conversionError) {
+          console.error('[Stripe Webhook] usage_conversions read failed:', conversionError.message)
+          return NextResponse.json({ error: 'Failed to add credits' }, { status: 500 })
+        }
+        const extraUsageCents = conversion ? credits * CENTS_PER_OLD_CREDIT : credits
+
+        // Add extra usage atomically via Postgres function (idempotent on the payment id)
         const { data, error } = await serviceClient.rpc('add_credits', {
           p_publisher_id: publisherId,
-          p_amount: credits,
+          p_amount: extraUsageCents,
           p_description: `Credit purchase: ${tierName}`,
           p_stripe_payment_id: stripePaymentId,
         })
@@ -90,9 +106,10 @@ export async function POST(req: Request) {
         if (data === -1) {
           console.log('[Stripe Webhook] Already processed payment:', stripePaymentId)
         } else {
-          console.log('[Stripe Webhook] Credits added:', {
+          console.log('[Stripe Webhook] Extra usage added:', {
             publisherId,
             credits,
+            extraUsageCents,
             newBalance: data,
             paymentId: stripePaymentId,
           })

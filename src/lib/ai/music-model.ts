@@ -1,3 +1,4 @@
+import { MUSIC_CENTS } from '@/lib/usage/prices'
 export type MusicTrackType = 'song' | 'background'
 export type MusicLength = 'clip' | 'full'
 export type MusicLyricMode = 'generated' | 'provided' | null
@@ -49,10 +50,11 @@ export function musicModel(length: MusicLength): 'lyria-3-clip-preview' | 'lyria
   }
 }
 
-export function musicCredits(length: MusicLength): 1 | 2 {
+/** ENG-1142: usage cents, pinned in SQL (`create_music_generation`): clip 10, full 20. */
+export function musicCredits(length: MusicLength): number {
   switch (length) {
-    case 'clip': return 1
-    case 'full': return 2
+    case 'clip': return MUSIC_CENTS.clip
+    case 'full': return MUSIC_CENTS.full
     default: throw new RangeError('Unsupported Music length')
   }
 }

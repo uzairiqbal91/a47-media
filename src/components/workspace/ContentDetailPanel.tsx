@@ -366,7 +366,7 @@ function seedreamEditStatusCopy(edit: SeedreamSavedEdit) {
     return {
       tone: 'warning' as const,
       title: 'Provider outcome needs review',
-      message: 'BytePlus may have accepted the request, so the one-credit reservation remains held and this edit will not retry automatically.',
+      message: 'BytePlus may have accepted the request, so the usage reserved for it stays held and this edit will not retry automatically.',
     }
   }
   if (edit.status === 'failed' || edit.status === 'expired') {
@@ -375,8 +375,8 @@ function seedreamEditStatusCopy(edit: SeedreamSavedEdit) {
       tone: 'danger' as const,
       title: policyBlock ? 'BytePlus blocked this edit' : 'Targeted edit failed',
       message: policyBlock
-        ? 'The source or generated result was flagged by BytePlus’s content or copyright policy. The source was not changed and the credit reservation was returned.'
-        : 'No edited result was saved. The source was not changed and the credit reservation was returned.',
+        ? 'The source or generated result was flagged by BytePlus’s content or copyright policy. The source was not changed and the reserved usage was returned.'
+        : 'No edited result was saved. The source was not changed and the reserved usage was returned.',
     }
   }
   return {

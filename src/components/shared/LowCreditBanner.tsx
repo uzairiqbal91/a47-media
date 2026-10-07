@@ -3,16 +3,20 @@
 import Link from 'next/link'
 import { Zap } from 'lucide-react'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
+import { formatUsageDollars } from '@/lib/usage/prices'
+import { STAFF_UNLIMITED_BALANCE } from '@/lib/usage/usage-snapshot'
 
-const LOW_CREDIT_THRESHOLD = 20
-
-const creditFormatter = new Intl.NumberFormat(
-  typeof navigator !== 'undefined' ? navigator.language : 'en-US'
-)
+/**
+ * ENG-1142: usage left (weekly allowance left + extra), in US cents, below which the banner shows.
+ * 30 cents is about one image or a few seconds of video. Staff are never limited, so never warned.
+ * The % bar and the 75%/100% banners replace this in part B.
+ */
+export const LOW_USAGE_THRESHOLD_CENTS = 30
 
 export function LowCreditBanner() {
-  const { balance } = useCreditBalance()
-  if (balance === null || balance >= LOW_CREDIT_THRESHOLD) return null
+  const { balance, usage } = useCreditBalance()
+  if (balance === null || usage?.isStaff || balance >= STAFF_UNLIMITED_BALANCE) return null
+  if (balance >= LOW_USAGE_THRESHOLD_CENTS) return null
 
   const clamped = Math.max(0, balance)
 
@@ -21,14 +25,14 @@ export function LowCreditBanner() {
       <div className="flex items-center gap-2 text-sm text-foreground">
         <Zap className="h-4 w-4 text-primary flex-shrink-0" />
         <span>
-          Running low on credits ({creditFormatter.format(clamped)} remaining). Get more to keep creating.
+          Running low on usage ({formatUsageDollars(clamped)} left). Add extra usage to keep creating.
         </span>
       </div>
       <Link
         href="/dashboard/settings?tab=billing"
         className="text-sm font-semibold text-primary hover:text-primary/80 whitespace-nowrap"
       >
-        Buy Credits
+        Add usage
       </Link>
     </div>
   )

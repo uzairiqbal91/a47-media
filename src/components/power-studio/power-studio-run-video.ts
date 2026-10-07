@@ -23,6 +23,7 @@ import {
   type PowerNodeKind,
 } from './power-studio-graph'
 import { resolvePromptForNode, type PowerStudioImageNode } from './power-studio-run-image'
+import { overflowConfirmCopy } from '@/lib/ai/seedance-face-route'
 
 export type PowerStudioVideoNode = PowerStudioImageNode
 
@@ -945,7 +946,7 @@ export async function runVideoGeneration(
         quote?.needsOverflowConfirm === true
         && typeof quote.credits === 'number'
         && (quote.vendor === 'higgsfield' || quote.vendor === 'fal')
-        && window.confirm(`BytePlus is full. This video is ${quote.credits} credits on ${quote.vendor === 'higgsfield' ? 'Higgsfield' : 'fal'}. Continue only if that price is OK.`)
+        && window.confirm(overflowConfirmCopy(quote.credits, quote.vendor))
       ) {
         requestBody = { ...requestBody, confirmOverflowCredits: quote.credits }
         res = await fetchImpl('/api/v1/ai-videos', {

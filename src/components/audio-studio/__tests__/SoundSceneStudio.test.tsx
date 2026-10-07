@@ -98,7 +98,7 @@ describe('SoundSceneStudio', () => {
 
     expect(screen.getByText('Timing cues were removed because timing is not available here.')).toBeVisible()
     expect(screen.queryByRole('textbox', { name: 'Start time in seconds' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Generate sound scene · 2 credits' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Generate sound scene · $0.45' })).toBeEnabled()
   })
   it('uses the voiceover-matched desktop creation and library panels', async () => {
     render(<SoundSceneStudio {...props} initialGenerations={[scene]} />)
@@ -140,7 +140,7 @@ describe('SoundSceneStudio', () => {
     saveCreationPrefill({ mode: 'sound-scene', prompt: 'Rain at dawn' })
     render(<StrictMode><SoundSceneStudio {...props} /></StrictMode>)
     expect(await screen.findByRole('textbox', { name: 'Describe your sound scene' })).toHaveTextContent('Rain at dawn')
-    expect(screen.getByRole('button', { name: 'Generate sound scene · 1 credits' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Generate sound scene · $0.30' })).toBeEnabled()
   })
   it('loads a saved scene brief as plain editor text and submits it', async () => {
     saveCreationPrefill({ mode: 'sound-scene', prompt: '<rain> & thunder' })
@@ -148,7 +148,7 @@ describe('SoundSceneStudio', () => {
     vi.stubGlobal('fetch', fetcher)
     render(<SoundSceneStudio {...props} />)
     expect(await screen.findByRole('textbox', { name: 'Describe your sound scene' })).toHaveTextContent('<rain> & thunder')
-    fireEvent.click(screen.getByRole('button', { name: 'Generate sound scene · 1 credits' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Generate sound scene · $0.30' }))
     await waitFor(() => expect(fetcher).toHaveBeenCalled())
     expect(JSON.parse(fetcher.mock.calls[0][1].body).promptParts).toEqual([{ type: 'text', text: '<rain> & thunder' }])
   })
@@ -178,7 +178,7 @@ describe('SoundSceneStudio', () => {
     expect(screen.getByRole('textbox', { name: 'Start time in seconds' })).toHaveValue('2')
     expect(screen.getByRole('textbox', { name: 'End time in seconds' })).toHaveValue('12')
     expect(screen.getByLabelText('Duration (seconds)')).toHaveValue(45)
-    fireEvent.click(screen.getByRole('button', { name: 'Generate sound scene · 2 credits' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Generate sound scene · $0.45' }))
     await waitFor(() => expect(fetcher).toHaveBeenCalled())
     expect(JSON.parse(fetcher.mock.calls[0][1].body)).toMatchObject({
       promptParts,
@@ -187,12 +187,12 @@ describe('SoundSceneStudio', () => {
     })
   })
   it('prices duration live, validates bounds and disables insufficient credits', async () => {
-    credits.balance = 2
+    credits.balance = 40
     render(<SoundSceneStudio {...props} />)
     await enterScene('Rain')
-    expect(screen.getByRole('button', { name: 'Generate sound scene · 1 credits' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Generate sound scene · $0.30' })).toBeEnabled()
     fireEvent.click(screen.getByRole('button', { name: '120s' }))
-    expect(screen.getByRole('button', { name: 'Generate sound scene · 4 credits' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Generate sound scene · $1.20' })).toBeDisabled()
     fireEvent.change(screen.getByLabelText('Duration (seconds)'), { target: { value: '4' } })
     expect(screen.getByText('Choose a whole number from 5 to 120 seconds.')).toBeVisible()
     expect(screen.getByText('Advanced settings').closest('details')).not.toHaveAttribute('open')
@@ -213,7 +213,7 @@ describe('SoundSceneStudio', () => {
     expect(screen.getByRole('textbox', { name: 'Describe your sound scene' })).toHaveTextContent('Text rain')
     fireEvent.click(screen.getByRole('button', { name: 'Image' }))
     expect(screen.getByLabelText('Describe the image sound')).toHaveValue('Image rain')
-    const generate = screen.getByRole('button', { name: 'Generate sound scene · 1 credits' })
+    const generate = screen.getByRole('button', { name: 'Generate sound scene · $0.30' })
     fireEvent.click(generate); fireEvent.click(generate)
     await screen.findByText('Queued')
     const submissions = fetcher.mock.calls.filter(([url]) => url === '/api/audio-scenes')
@@ -270,11 +270,11 @@ describe('SoundSceneStudio', () => {
     vi.stubGlobal('fetch', fetcher)
     render(<SoundSceneStudio {...props} />)
     await enterScene('a'.repeat(3001))
-    expect(screen.getByRole('button', { name: 'Generate sound scene · 1 credits' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Generate sound scene · $0.30' })).toBeDisabled()
     await enterScene('Rain')
-    fireEvent.click(screen.getByRole('button', { name: 'Generate sound scene · 1 credits' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Generate sound scene · $0.30' }))
     await screen.findByText('Checking generation')
-    expect(screen.getByRole('button', { name: 'Generate sound scene · 1 credits' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Generate sound scene · $0.30' })).toBeDisabled()
     expect(screen.queryByRole('button', { name: /retry/i })).not.toBeInTheDocument()
     expect(fetcher).toHaveBeenCalledTimes(1)
   })
@@ -312,7 +312,7 @@ describe('SoundSceneStudio', () => {
     render(<SoundSceneStudio {...props} initialGenerations={[{ ...scene, status: 'failed' }]} />)
     expect(screen.getByText(/refund is being checked/i)).toBeVisible()
     await act(() => vi.advanceTimersByTimeAsync(2000))
-    expect(screen.getByText(/1 credit refunded/)).toBeVisible()
+    expect(screen.getByText(/\$0\.01 returned/)).toBeVisible()
     expect(credits.refresh).toHaveBeenCalled()
   })
   it('keeps a newly failed scene in Creations with its refund line', async () => {
@@ -323,7 +323,7 @@ describe('SoundSceneStudio', () => {
     render(<SoundSceneStudio {...props} initialGenerations={[scene]} />)
     await act(() => vi.advanceTimersByTimeAsync(2000))
     expect(screen.getByText(/The audio service rejected this scene/)).toBeVisible()
-    expect(screen.getByText(/1 credit refunded/)).toBeVisible()
+    expect(screen.getByText(/\$0\.01 returned/)).toBeVisible()
     expect(screen.getByRole('region', { name: 'Sound scene media panel', hidden: true })).toHaveTextContent('1 sound scene')
     expect(screen.getByText('Rain')).toBeVisible()
   })
@@ -335,7 +335,7 @@ describe('SoundSceneStudio', () => {
     render(<SoundSceneStudio {...props} />)
     await enterScene('Rain')
     vi.useFakeTimers()
-    fireEvent.click(screen.getByRole('button', { name: 'Generate sound scene · 1 credits' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Generate sound scene · $0.30' }))
     await act(() => vi.advanceTimersByTimeAsync(30000))
     expect(screen.getByText('Checking generation')).toBeVisible()
     expect(fetcher).toHaveBeenCalledTimes(1)
@@ -369,7 +369,7 @@ describe('SoundSceneStudio', () => {
     await userEvent.type(await screen.findByRole('textbox', { name: 'End time in seconds' }), '9')
     textbox.focus()
     await userEvent.type(textbox, 'Detective speaks.', { skipClick: true })
-    fireEvent.click(screen.getByRole('button', { name: 'Generate sound scene · 1 credits' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Generate sound scene · $0.30' }))
     await waitFor(() => expect(fetcher).toHaveBeenCalled())
     expect(JSON.parse(fetcher.mock.calls[0][1].body).promptParts).toEqual([
       { type: 'timing', startMilliseconds: 2200, endMilliseconds: 9000 },
@@ -383,7 +383,7 @@ describe('SoundSceneStudio', () => {
     await userEvent.type(textbox, 'Rain /', { skipClick: true })
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Insert timing' }))
     await userEvent.type(await screen.findByRole('textbox', { name: 'Start time in seconds' }), '2')
-    expect(screen.getByRole('button', { name: 'Generate sound scene · 1 credits' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Generate sound scene · $0.30' })).toBeDisabled()
   })
   it('aborts a hanging status read at the polling deadline', async () => {
     vi.useFakeTimers()
@@ -408,7 +408,7 @@ describe('SoundSceneStudio', () => {
     fireEvent.change(screen.getByLabelText('Speech rate (%)'), { target: { value: '-25' } })
     fireEvent.change(screen.getByLabelText('Loudness (%)'), { target: { value: '75' } })
     fireEvent.change(screen.getByLabelText('Pitch (semitones)'), { target: { value: '7' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Generate sound scene · 1 credits' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Generate sound scene · $0.30' }))
     await screen.findByText('Queued')
     expect(JSON.parse(fetcher.mock.calls[0][1].body).config).toEqual({ speechRate: -25, loudness: 75, pitch: 7, format: 'mp3', sampleRate: 44100 })
   })
@@ -418,9 +418,9 @@ describe('SoundSceneStudio', () => {
     fireEvent.click(screen.getByText('Advanced settings'))
     for (const [label, invalid, valid] of [['Speech rate (%)', '-51', '-50'], ['Loudness (%)', '101', '100'], ['Pitch (semitones)', '12.5', '12']]) {
       fireEvent.change(screen.getByLabelText(label), { target: { value: invalid } })
-      expect(screen.getByRole('button', { name: 'Generate sound scene · 1 credits' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Generate sound scene · $0.30' })).toBeDisabled()
       fireEvent.change(screen.getByLabelText(label), { target: { value: valid } })
-      expect(screen.getByRole('button', { name: 'Generate sound scene · 1 credits' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Generate sound scene · $0.30' })).toBeEnabled()
     }
     expect(screen.getByLabelText('Speech rate (%)')).toHaveAttribute('max', '100')
     expect(screen.getByLabelText('Loudness (%)')).toHaveAttribute('min', '-50')

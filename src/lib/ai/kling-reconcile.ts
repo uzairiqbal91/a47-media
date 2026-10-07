@@ -22,7 +22,7 @@ import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 
 export async function reconcileKlingCompletion(
   client: SupabaseClient,
-  row: { id: string; publisher_id: string; credit_cost: number },
+  row: { id: string; publisher_id: string; credit_cost: number; options?: unknown },
   model: string,
   resolution: string,
   observedSeconds: number | undefined
@@ -41,13 +41,15 @@ export async function reconcileKlingCompletion(
   const { refund, reconciledCost } = computeKlingReconcileRefund(
     row.credit_cost,
     observedSeconds,
-    (sec) => calculateVideoCreditCost(model, sec, resolution)
+    // ENG-1142: same sound flag the hold used, so a no-sound job reconciles on the no-sound row.
+    // A row without a model id is priced as Kling 3.0 (with sound unless stored otherwise).
+    (sec) => calculateVideoCreditCost(typeof model === 'string' && model ? model : 'kling-3-0', sec, resolution, 0, generateAudioFromOptions(row.options))
   )
   if (refund <= 0) return
 
   const applied = await refundVideoCredits(
     client, row.id, row.publisher_id, refund,
-    `reconciled to ${reconciledCost}-credit output (${observedSeconds}s)`
+    `reconciled to ${reconciledCost}-cent output (${observedSeconds}s)`
   )
   if (applied) {
     const { error } = await client
@@ -65,4 +67,16 @@ export function resolutionFromOptions(options: unknown): string {
     if (typeof res === 'string') return res
   }
   return '720p'
+}
+
+/**
+ * The Kling sound flag stored on the row (`generateAudio`, or `generate_audio`). Unknown is left
+ * undefined, which the price module prices WITH sound — never below what was held.
+ */
+export function generateAudioFromOptions(options: unknown): boolean | undefined {
+  if (!options || typeof options !== 'object') return undefined
+  const record = options as Record<string, unknown>
+  if (typeof record.generateAudio === 'boolean') return record.generateAudio
+  if (typeof record.generate_audio === 'boolean') return record.generate_audio
+  return undefined
 }

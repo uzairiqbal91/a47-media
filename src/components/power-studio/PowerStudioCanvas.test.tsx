@@ -382,11 +382,11 @@ describe('Power Studio canvas', () => {
   })
 
   it('shows a credit shortfall instead of marking the run failed', async () => {
-    creditState.balance = 6
+    creditState.balance = 60
     const fetchMock = vi.fn().mockResolvedValue({
       ok: false,
       status: 402,
-      json: async () => ({ error: 'Insufficient credits', required: 10 }),
+      json: async () => ({ error: 'Insufficient credits', required: 400 }),
     })
     vi.stubGlobal('fetch', fetchMock)
 
@@ -432,10 +432,10 @@ describe('Power Studio canvas', () => {
 
     fireEvent.click(within(container.querySelector('[data-node-id="video-short"]') as HTMLElement).getByRole('button', { name: 'Run Model' }))
 
-    const panel = await screen.findByLabelText('Not enough credits')
-    expect(panel).toHaveTextContent('UGC clip needs 10 credits. You have 6.')
+    const panel = await screen.findByLabelText('Not enough usage left')
+    expect(panel).toHaveTextContent('UGC clip needs $4.00. You have $0.60 left.')
     expect(panel).toHaveTextContent('Buy a pack')
-    expect(panel).toHaveTextContent('switch to 480p')
+    expect(panel).toHaveTextContent('switch to 480p for $1.82')
     expect(within(container.querySelector('[data-node-id="video-short"]') as HTMLElement).queryByText("Didn't work. Try again.")).toBeNull()
 
     creditState.balance = 20
@@ -1040,7 +1040,7 @@ describe('Power Studio canvas', () => {
     const trigger = within(chat).getByRole('button', { name: 'Prompt chat model' })
     expect(trigger).toHaveTextContent(/Claude Opus 5\.5/i)
     expect(trigger.querySelector('img')).toHaveAttribute('src', '/provider-marks/anthropic.svg')
-    expect(within(chat).getByLabelText('Prompt chat credit cost')).toHaveTextContent(/1 credit/i)
+    expect(within(chat).getByLabelText('Prompt chat usage cost')).toHaveTextContent(/up to \$1\.02/i)
     fireEvent.click(trigger)
     const astra = within(chat).getByRole('option', { name: /GPT-6 Astra/i })
     expect(astra.querySelector('img')).toHaveAttribute('src', '/provider-marks/openai.svg')
@@ -1134,7 +1134,7 @@ describe('Power Studio canvas', () => {
     fireEvent.change(screen.getByLabelText('Node text'), { target: { value: 'a red bicycle' } })
     const onCube = container.querySelector('[data-node-id="imageGen-1"]')!
     expect(within(onCube as HTMLElement).getByRole('button', { name: 'Run Model' })).toHaveTextContent(
-      /1 credit/i,
+      /\$0\.27/,
     )
     expect(screen.getByLabelText('Run credit cost')).toHaveTextContent(/AI Images/i)
     fireEvent.click(within(onCube as HTMLElement).getByRole('button', { name: 'Run Model' }))
@@ -1184,7 +1184,7 @@ describe('Power Studio canvas', () => {
     expect(twoVideos).toHaveAttribute('aria-pressed', 'true')
     const run = within(inspector).getByRole('button', { name: 'Run Model' })
     expect(run).not.toBeDisabled()
-    expect(run).toHaveTextContent(/credit/i)
+    expect(run).toHaveTextContent(/\$\d+\.\d\d/)
     fireEvent.click(run)
 
     await vi.waitFor(() => {
@@ -1322,11 +1322,11 @@ describe('Power Studio canvas', () => {
     expect(within(styles).getByRole('option', { name: 'Cel-Shaded CG Anime' })).toHaveAttribute('aria-selected', 'true')
     fireEvent.click(within(styles).getByRole('option', { name: style.name }))
     expect(within(styles).getByRole('option', { name: style.name })).toHaveAttribute('aria-selected', 'true')
-    expect(within(inspector).getByLabelText('Run credit cost')).toHaveTextContent('66 credits for the first 11s at 720p')
+    expect(within(inspector).getByLabelText('Run credit cost')).toHaveTextContent('$16.86 for the first 11s at 720p')
     expect(within(inspector).queryByRole('button', { name: 'Move' })).not.toBeInTheDocument()
 
     fireEvent.change(within(inspector).getByLabelText('Quality'), { target: { value: '1080p' } })
-    expect(within(inspector).getByLabelText('Run credit cost')).toHaveTextContent('154 credits for the first 11s at 1080p')
+    expect(within(inspector).getByLabelText('Run credit cost')).toHaveTextContent('$40.35 for the first 11s at 1080p')
     fireEvent.change(within(inspector).getByLabelText('Quality'), { target: { value: '720p' } })
     fireEvent.click(within(inspector).getByRole('button', { name: 'Run Model' }))
 

@@ -8,6 +8,7 @@ import {
   planDateShort,
   rejectionGateLabel,
 } from './today-copy'
+import { formatUsageDollars } from '@/lib/usage/prices'
 
 /**
  * ENG-539 (ENG-529 U8) — every word the weekly review says, in one pure module.
@@ -298,7 +299,8 @@ export function costSentence(week: WeeklyReviewWindow, cumulative: WeeklyReviewW
 
   const bits: string[] = []
   if (week.cost.credits > 0) {
-    bits.push(`${round2(week.cost.credits)} ${plural(week.cost.credits, 'credit', 'credits')}`)
+    // ENG-1142: usage cents from runs since the switch only (older runs recorded old credits; never summed in).
+    bits.push(`${formatUsageDollars(Math.round(week.cost.credits))} of usage`)
   }
   if (weekTotal > 0) bits.push(`about $${round2(weekTotal).toFixed(2)} in outside services`)
   const spent = bits.length > 0 ? bits.join(' and ') : 'nothing we can put a number on'
@@ -306,7 +308,7 @@ export function costSentence(week: WeeklyReviewWindow, cumulative: WeeklyReviewW
   const total = cumulative.cost.vendor_usd + cumulative.cost.ledger_usd
   const totalBit =
     total > 0 || cumulative.cost.credits > 0
-      ? ` Since the routine started: ${round2(cumulative.cost.credits)} ${plural(cumulative.cost.credits, 'credit', 'credits')} and about $${round2(total).toFixed(2)}${cumulative.cost.partial ? ', counted from the runs we still hold — the true total is higher' : ''}.`
+      ? ` Since the routine started: ${formatUsageDollars(Math.round(cumulative.cost.credits))} of usage and about $${round2(total).toFixed(2)}${cumulative.cost.partial ? ', counted from the runs we still hold — the true total is higher' : ''}.`
       : ''
 
   return `Last week cost ${spent}.${totalBit}`

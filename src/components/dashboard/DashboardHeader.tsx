@@ -6,21 +6,13 @@ import { A47Logo } from '@/components/brand/A47Logo'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { DashboardAccountMenu } from '@/components/dashboard/DashboardAccountMenu'
 import type { User as SupabaseUser } from '@supabase/supabase-js'
+import { formatUsageChip, usageChipLabel } from '@/lib/usage/usage-snapshot'
 
 interface DashboardHeaderProps {
   user: SupabaseUser
   avatarUrl?: string | null
   publisherName?: string | null
   isStaff?: boolean
-}
-
-const creditFormatter = new Intl.NumberFormat(
-  typeof navigator !== 'undefined' ? navigator.language : 'en-US'
-)
-
-function formatCredits(balance: number | null): string {
-  if (balance === null) return '—'
-  return creditFormatter.format(Math.max(0, balance))
 }
 
 export function DashboardHeader({ user, avatarUrl, publisherName }: DashboardHeaderProps) {
@@ -40,9 +32,9 @@ export function DashboardHeader({ user, avatarUrl, publisherName }: DashboardHea
             <Zap className="h-3.5 w-3.5" aria-hidden="true" />
             <span
               className="text-xs font-semibold tabular-nums"
-              aria-label={creditBalance === null ? 'Credits loading' : `${creditBalance} credits`}
+              aria-label={usageChipLabel(creditBalance)}
             >
-              {formatCredits(creditBalance)}
+              {formatUsageChip(creditBalance)}
             </span>
           </button>
           <DashboardAccountMenu user={user} avatarUrl={avatarUrl} publisherName={publisherName} />

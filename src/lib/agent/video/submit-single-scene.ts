@@ -21,6 +21,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { withAdvisoryLock, hashLockKey } from '@/lib/api/advisory-lock'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { formatUsageDollars } from '@/lib/usage/prices'
 import { autoModel } from '@/lib/story-studio/model-routing'
 import { calculateVideoCreditCost, AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import type { StoryAspectRatio, VisualStyle } from '@/types/story-studio'
@@ -149,7 +150,7 @@ export async function submitSingleScene(input: SubmitSingleSceneInput): Promise<
     if (deductError) {
       const insufficient = deductError.message?.includes('Insufficient credits')
       return insufficient
-        ? { status: 402 as const, body: { error: `Insufficient credits — this clip needs ${route.creditCost}` } }
+        ? { status: 402 as const, body: { error: `Insufficient credits — this clip needs ${formatUsageDollars(route.creditCost)} of usage` } }
         : { status: 500 as const, body: { error: 'Charging failed — no clip submitted, no credits taken' } }
     }
 

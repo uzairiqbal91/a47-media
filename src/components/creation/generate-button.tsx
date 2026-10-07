@@ -17,8 +17,8 @@
  *             results show as Creation card › Generating (creation-card.tsx).
  * Reduced motion: the spinner stops turning (static ring); no press scale.
  *
- * Wire-up: `credits` is a finished string ("4 credits"). Today: count × imageCreditsPerImage(quality) (1, or 3 at high).
- * Later: model × settings from 693 / 697 pricing (TBC, Ken). Unit $ vs credits is open question 2.
+ * Wire-up: `credits` is a finished string ("$0.27"). ENG-1142: count × imageCreditsPerImage(model, quality),
+ * in usage dollars; a GPT image shows "up to" because it settles to its exact cost.
  * ImagePromptBar's "Configuring…" / "Configure" (Auto model) states map to label / loadingLabel.
  */
 
@@ -33,7 +33,7 @@ export type GenerateState = 'default' | 'disabled' | 'loading'
 export interface GenerateButtonProps
   extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children' | 'disabled' | 'type'> {
   state: GenerateState
-  /** "4 credits". Always shown, in every state (honest credits: cost before you generate). */
+  /** "$0.27". Always shown, in every state (honest usage: cost before you generate). */
   credits: string
   label?: string
   loadingLabel?: string

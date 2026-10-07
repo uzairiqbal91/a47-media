@@ -25,7 +25,7 @@ describe('routeAutoVideoPlan', () => {
       operation: 'create',
       source: 'deterministic',
       settings: { resolution: '480p', duration: 5, audio: 'generated' },
-      estimatedCredits: 6,
+      estimatedCredits: 182,
     })
   })
 })

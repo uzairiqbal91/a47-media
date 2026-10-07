@@ -121,7 +121,8 @@ describe('ImagePromptBar model limits', () => {
   it('makes the pinned generate action prominent enough to lead the form', () => {
     render(<ImagePromptBar {...props} model="gpt-image-2" />)
 
-    expect(screen.getByRole('button', { name: 'Generate 1 image · 1 credit' })).toHaveClass(
+    // ENG-1142: a GPT image holds $0.27 of usage and settles to its exact cost, so it reads "up to".
+    expect(screen.getByRole('button', { name: 'Generate 1 image · up to $0.27' })).toHaveClass(
       'min-h-12',
       'text-base',
       'font-semibold',
@@ -202,6 +203,6 @@ describe('ImagePromptBar model limits', () => {
     expect(screen.getByRole('button', { name: '2' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '3' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '4' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Generate 1 image · 1 credit' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Generate 1 image · $0.09' })).toBeEnabled()
   })
 })

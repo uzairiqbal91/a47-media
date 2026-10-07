@@ -115,6 +115,7 @@ describe('Genjutsu browser pages', () => {
     expect(workspace).toContain("from '@/lib/ai/genjutsu-rules'")
     expect(reader.startsWith("import 'server-only'")).toBe(true)
     expect(staticImports(fs.readFileSync(path.join(SRC, 'lib/ai/genjutsu-rules.ts'), 'utf8')))
-      .toEqual(['@/lib/ai/genjutsu-restyle-styles'])
+      // ENG-1142: the price module is plain data with no imports, so it is browser-safe.
+      .toEqual(['@/lib/ai/genjutsu-restyle-styles', '@/lib/usage/prices'])
   })
 })

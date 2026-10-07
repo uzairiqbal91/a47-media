@@ -111,7 +111,7 @@ export async function reconcileWan3Completion(
       p_publisher_id: row.publisher_id,
       p_video_gen_id: row.id,
       p_amount: decision.refundCredits,
-      p_description: `WAN 3.0 usage adjustment — ${inputSeconds}s input + ${outputSeconds}s output — ${decision.refundCredits} credits`,
+      p_description: `WAN 3.0 usage adjustment — ${inputSeconds}s input + ${outputSeconds}s output — ${decision.refundCredits} cents`,
     })
     if (error) {
       await client.from('ai_video_generations').update({ usage_reconciliation_status: 'retryable-error' }).eq('id', row.id)

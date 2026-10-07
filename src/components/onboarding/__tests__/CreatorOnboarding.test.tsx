@@ -1,7 +1,7 @@
 import userEvent from '@testing-library/user-event'
 import { render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
+import { PLAN_WEEKLY_LIMIT_CENTS } from '@/lib/usage/prices'
 
 const { push, replace } = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }))
 
@@ -42,7 +42,7 @@ describe('CreatorOnboarding', () => {
   it('uses the canonical credit icon rather than a text glyph', () => {
     const { container } = render(<CreatorOnboarding />)
 
-    const credits = screen.getByText(`${DEFAULT_CREDIT_BALANCE} credits`)
+    const credits = screen.getByText(`$${PLAN_WEEKLY_LIMIT_CENTS.free / 100} free every week`)
     expect(credits.querySelector('svg')).not.toBeNull()
     expect(container.textContent).not.toContain('ϟ')
   })
@@ -63,7 +63,7 @@ describe('CreatorOnboarding', () => {
     expect(screen.getByText('Step 2 of 2')).toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: 'Describe your image' })).toBeInTheDocument()
     expect(screen.queryByRole('textbox', { name: 'Reference image URL (optional)' })).not.toBeInTheDocument()
-    expect(screen.getByText(`${DEFAULT_CREDIT_BALANCE} credits`)).toBeInTheDocument()
+    expect(screen.getByText(`$${PLAN_WEEKLY_LIMIT_CENTS.free / 100} free every week`)).toBeInTheDocument()
   })
 
   it('skips without a preferred mode and returns to Home', async () => {

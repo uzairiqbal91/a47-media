@@ -39,7 +39,7 @@ export async function reconcileSeedanceCompletion(
     p_publisher_id: row.publisher_id,
     p_video_gen_id: row.id,
     p_amount: amount,
-    p_description: `AI Video usage adjustment — ${completionTokens} tokens — ${amount} credits`,
+    p_description: `AI Video usage adjustment — ${completionTokens} tokens — ${amount} cents`,
   })
   if (error) {
     console.error('[seedance-reconcile] adjustment failed for row', row.id, ':', error.message)

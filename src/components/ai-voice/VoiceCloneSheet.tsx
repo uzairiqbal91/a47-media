@@ -18,6 +18,7 @@ import {
   type StudioClonedVoice,
 } from '@/lib/ai/voice-clones'
 import { inspectBrowserVoiceSample, normalizeBrowserVoiceSample } from '@/lib/audio/browser-pcm-wav'
+import { formatUsageDollars } from '@/lib/usage/prices'
 
 type CloneStep = 'name' | 'capture' | 'review'
 
@@ -122,13 +123,13 @@ function safeFailure(
 ): { message: string; outcome: Exclude<VoiceCloneCreateOutcome, 'created'> } {
   if (status === 402 || voice?.errorCode === 'insufficient_credits') {
     return {
-      message: `You need ${VOICE_CLONE_COST} credits to create a voice. You were not charged.`,
+      message: `Not enough usage left. Creating a voice needs ${formatUsageDollars(VOICE_CLONE_COST)}. You were not charged.`,
       outcome: 'definitive-failure',
     }
   }
   if (voice?.errorCode === 'credit_indeterminate') {
     return {
-      message: 'Your credit charge is being checked. Keep this clone in your library while we confirm it.',
+      message: 'Your usage charge is being checked. Keep this clone in your library while we confirm it.',
       outcome: 'ambiguous',
     }
   }
@@ -146,7 +147,7 @@ function safeFailure(
   }
   if (voice?.status === 'failed' && voice.creditsCharged >= VOICE_CLONE_COST && voice.creditsRefunded) {
     return {
-      message: `Voice creation failed. Your ${VOICE_CLONE_COST} credits were refunded.`,
+      message: `Voice creation failed. Your ${formatUsageDollars(VOICE_CLONE_COST)} of usage was returned.`,
       outcome: 'definitive-failure',
     }
   }
@@ -768,15 +769,15 @@ export function VoiceCloneSheet({
               </div>
 
               <div className="rounded-sm border border-border bg-editorial-callout p-4 text-sm text-foreground">
-                <p className="font-semibold">Creation reservation: {VOICE_CLONE_COST} credits</p>
+                <p className="font-semibold">Creation reservation: {formatUsageDollars(VOICE_CLONE_COST)} of usage</p>
                 <p className="mt-1">
-                  Creating temporarily reserves {VOICE_CLONE_COST} credits. The reservation becomes a one-time creation charge only after the provider accepts the voice. Voice generation pricing remains separate.
+                  Creating temporarily reserves {formatUsageDollars(VOICE_CLONE_COST)} of usage. The reservation becomes a one-time creation charge only after the provider accepts the voice. Voice generation pricing remains separate.
                 </p>
                 {availableCredits !== null && availableCredits < VOICE_CLONE_COST && (
                   <p className="mt-3 text-destructive">
-                    You currently have {availableCredits} credits.{' '}
+                    You have {formatUsageDollars(availableCredits)} of usage left.{' '}
                     <Link href="/dashboard/settings?tab=billing" className="font-medium underline underline-offset-2">
-                      Get more credits
+                      Get more usage
                     </Link>
                     .
                   </p>
@@ -816,7 +817,7 @@ export function VoiceCloneSheet({
             >
               {submitting
                 ? 'Creating voice…'
-                : `${retainedAttempt ? 'Retry' : 'Create'} “${retainedAttempt?.name ?? name}” — ${VOICE_CLONE_COST} credits`}
+                : `${retainedAttempt ? 'Retry' : 'Create'} “${retainedAttempt?.name ?? name}” — ${formatUsageDollars(VOICE_CLONE_COST)}`}
             </Button>
           )}
         </div>

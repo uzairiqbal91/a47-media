@@ -1,6 +1,7 @@
 import type { MediaLibraryItem } from '@/lib/media-library/types'
 import { ProviderMark } from '@/components/shared/ProviderMark'
 import { VoiceDetailView } from './VoiceDetailView'
+import { formatUsageDollars } from '@/lib/usage/prices'
 
 export function AudioDetailView({ item }: { item: MediaLibraryItem }) {
   if (item.audioSourceKind === 'music') return <div className="w-full max-w-3xl rounded-[22px] bg-card p-5 shadow-[0_8px_32px_rgba(20,20,20,0.06)]">
@@ -41,11 +42,11 @@ export function AudioDetailMetadata({ item }: { item: MediaLibraryItem }) {
     {music ? <>
       <div><dt className="text-sm text-muted-foreground">Track</dt><dd>{item.musicTrackType === 'song' ? 'Song' : 'Background music'}</dd></div>
       <div><dt className="text-sm text-muted-foreground">Actual duration</dt><dd>{item.durationSeconds == null ? '—' : `${item.durationSeconds} seconds`}</dd></div>
-      <div><dt className="text-sm text-muted-foreground">Credits charged</dt><dd>{item.creditsCharged == null ? '—' : `${item.creditsCharged} credits`}</dd></div>
+      <div><dt className="text-sm text-muted-foreground">Usage charged</dt><dd>{item.creditsCharged == null ? '—' : formatUsageDollars(item.creditsCharged)}</dd></div>
     </> : scene ? <>
       <div><dt className="text-sm text-muted-foreground">Requested duration</dt><dd>{item.requestedDurationSeconds == null ? '—' : `${item.requestedDurationSeconds} seconds`}</dd></div>
       <div><dt className="text-sm text-muted-foreground">Actual duration</dt><dd>{item.durationSeconds == null ? '—' : `${item.durationSeconds} seconds`}</dd></div>
-      <div><dt className="text-sm text-muted-foreground">Credits charged</dt><dd>{item.creditsCharged == null ? '—' : `${item.creditsCharged} credits`}{item.refunded ? ' · Refunded' : ''}</dd></div>
+      <div><dt className="text-sm text-muted-foreground">Usage charged</dt><dd>{item.creditsCharged == null ? '—' : formatUsageDollars(item.creditsCharged)}{item.refunded ? ' · Refunded' : ''}</dd></div>
       <div><dt className="text-sm text-muted-foreground">Status</dt><dd>{item.status === 'indeterminate' ? 'Checking generation' : item.status.charAt(0).toUpperCase() + item.status.slice(1)}</dd></div>
     </> : <div><dt className="text-sm text-muted-foreground">Voice</dt><dd className="mt-2 text-sm font-medium">{item.voiceLabel ?? 'Legacy voice'}</dd></div>}
   </dl>

@@ -34,8 +34,9 @@ describe('audio scene prompt parts', () => {
 })
 
 describe('calculateAudioSceneCredits', () => {
-  it.each([[5, 1], [30, 1], [31, 2], [60, 2], [61, 3], [90, 3], [91, 4], [120, 4]])(
-    'charges %i seconds as %i credits',
+  // ENG-1142: 1 cent of usage a second (pinned in SQL `create_audio_scene_generation`).
+  it.each([[5, 5], [30, 30], [31, 31], [60, 60], [61, 61], [90, 90], [91, 91], [120, 120]])(
+    'charges %i seconds as %i cents',
     (seconds, credits) => expect(calculateAudioSceneCredits(seconds)).toBe(credits),
   )
 

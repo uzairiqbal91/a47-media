@@ -185,7 +185,7 @@ describe('cost', () => {
     const cumulative = window({ cost: { credits: 61, vendor_usd: 8, vendor_calls: 20, ledger_usd: 1, ledger_rows: 12, runs_counted: 200, partial: false } })
 
     const sentence = costSentence(week, cumulative)
-    expect(sentence).toContain('12 credits')
+    expect(sentence).toContain('$0.12 of usage')
     expect(sentence).toContain('$1.40')
     expect(sentence).toContain('$9.00')
   })

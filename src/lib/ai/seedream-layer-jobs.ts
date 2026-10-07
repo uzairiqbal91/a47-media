@@ -43,7 +43,7 @@ export type QueuedSeedreamLayerJob = {
 export function describeSeedreamLayerJobStatus(status: SeedreamLayerJobStatus): string {
   if (status === 'ready') return 'The private layer bundle is ready.'
   if (status === 'provider_unknown') {
-    return 'The provider outcome is unknown. Credits remain held for human reconciliation; do not retry automatically.'
+    return 'The provider outcome is unknown. Usage remains held for human reconciliation; do not retry automatically.'
   }
   if (status === 'failed' || status === 'expired') {
     return `Layer decomposition is ${status}. A person may deliberately start another split.`

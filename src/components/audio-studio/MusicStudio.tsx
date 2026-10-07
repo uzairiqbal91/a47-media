@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { CreationResultsToolbar, type CreationResultSort } from '@/components/creation/CreationResultsToolbar'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
+import { formatUsageDollars, MUSIC_CENTS } from '@/lib/usage/prices'
 import { musicCredits, musicModel, type MusicLength, type MusicLyricMode,
   type MusicTrackType, type PublicMusicGeneration } from '@/lib/ai/music-model'
 import { AudioModeSwitcher } from './AudioModeSwitcher'
@@ -123,7 +124,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
         }) })
       if (!response.ok && response.status < 500) {
         setGenerations(current => current.filter(item => item.id !== generationId))
-        setError(response.status === 402 ? 'Not enough credits. Your balance has been refreshed.'
+        setError(response.status === 402 ? 'Not enough usage left. Your usage has been refreshed.'
           : 'Could not submit this track. Check your choices and try again.')
         return
       }
@@ -205,7 +206,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
   )
 
   if (newDirection) {
-    const creditsLabel = `${cost} credit${cost === 1 ? '' : 's'}`
+    const creditsLabel = formatUsageDollars(cost)
     const fieldClass = 'type-body-md rounded-control border-0 bg-muted placeholder:text-placeholder'
     const panel = <>
       <AudioModeSegmented mode={mode} onChange={onModeChange} availableModes={availableModes} />
@@ -216,7 +217,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
       </div>
       <div className="flex flex-col gap-2">
         <span className="type-label-md text-foreground">Track length</span>
-        <Segmented label="Track length" options={[{ value: 'clip', label: '30-second clip · 1 credit' }, { value: 'full', label: 'Longer track · 2 credits' }] as const} value={length} onChange={setLength} />
+        <Segmented label="Track length" options={[{ value: 'clip', label: `30-second clip · ${formatUsageDollars(MUSIC_CENTS.clip)}` }, { value: 'full', label: `Longer track · ${formatUsageDollars(MUSIC_CENTS.full)}` }] as const} value={length} onChange={setLength} />
         {length === 'full' && <p className="type-caption text-muted-foreground">The duration is approximate and may vary.</p>}
       </div>
       <label className="flex flex-col gap-2">
@@ -239,8 +240,8 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
       {error && <p role="alert" className="type-body-sm text-destructive">{error}</p>}
       <div className="flex flex-col gap-2">
         <GenerateButton state={submitting ? 'loading' : canGenerate ? 'default' : 'disabled'} credits={creditsLabel} label="Generate music" onClick={() => void generate()} />
-        {balance !== null && balance < cost && <p className="type-body-sm text-muted-foreground">You need {cost} credits. Your balance is {balance}.</p>}
-        {balance === null && <p className="type-body-sm text-muted-foreground">Checking your credit balance…</p>}
+        {balance !== null && balance < cost && <p className="type-body-sm text-muted-foreground">This needs {formatUsageDollars(cost)} of usage. You have {formatUsageDollars(balance)} left.</p>}
+        {balance === null && <p className="type-body-sm text-muted-foreground">Checking your usage…</p>}
       </div>
     </>
     const stage = musicGallery(<Tabs value="creations" className="flex min-h-0 flex-1 flex-col">
@@ -258,7 +259,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
               mediaKey={key}
               title={title ?? generation.brief}
               description={title ? generation.brief : null}
-              meta={`${generation.trackType === 'song' ? 'Song' : 'Background music'} · ${generation.outputDurationSeconds ? `${Math.round(generation.outputDurationSeconds)} s` : generation.length === 'clip' ? '30-second clip' : 'Longer track'} · MP3 · ${generation.creditsCharged} credit${generation.creditsCharged === 1 ? '' : 's'} · ${new Date(generation.createdAt).toLocaleString()}`}
+              meta={`${generation.trackType === 'song' ? 'Song' : 'Background music'} · ${generation.outputDurationSeconds ? `${Math.round(generation.outputDurationSeconds)} s` : generation.length === 'clip' ? '30-second clip' : 'Longer track'} · MP3 · ${formatUsageDollars(generation.creditsCharged)} · ${new Date(generation.createdAt).toLocaleString()}`}
               openLabel={`Open music: ${generation.brief}`}
               onOpen={() => setOpenMusicId(generation.id)}
               state={generation.status === 'completed' ? 'ready' : generation.status === 'failed' ? 'failed' : 'working'}
@@ -266,7 +267,7 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
               note={generation.status === 'indeterminate'
                 ? 'We’re checking whether this track finished. The request is saved; check back later.'
                 : generation.status === 'failed'
-                  ? `${generation.errorMessage ?? 'Music generation failed.'} ${generation.creditsRefunded ? `${generation.creditsCharged} credit${generation.creditsCharged === 1 ? '' : 's'} refunded.` : 'Your refund is being checked.'}`
+                  ? `${generation.errorMessage ?? 'Music generation failed.'} ${generation.creditsRefunded ? `${formatUsageDollars(generation.creditsCharged)} returned.` : 'Your refund is being checked.'}`
                   : generation.status === 'completed' && !generation.outputUrl ? 'Playback link unavailable. Refresh for a new link.' : null}
               audioUrl={generation.status === 'completed' && active ? generation.outputUrl : null}
               active={active}
@@ -319,10 +320,10 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
         </div>
         <fieldset className="space-y-2"><legend className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Track length</legend>
           <label className="block cursor-pointer"><input className="peer sr-only" type="radio" name="music-length" checked={length === 'clip'} onChange={() => setLength('clip')} />
-            <span className="flex items-center justify-between gap-3 rounded-xl border border-border bg-background px-4 py-3 text-sm peer-checked:border-primary peer-checked:bg-primary/5 peer-focus-visible:ring-2 peer-focus-visible:ring-ring"><span className="font-medium">30-second clip</span><span className="text-muted-foreground">1 credit</span></span>
+            <span className="flex items-center justify-between gap-3 rounded-xl border border-border bg-background px-4 py-3 text-sm peer-checked:border-primary peer-checked:bg-primary/5 peer-focus-visible:ring-2 peer-focus-visible:ring-ring"><span className="font-medium">30-second clip</span><span className="text-muted-foreground">{formatUsageDollars(MUSIC_CENTS.clip)}</span></span>
           </label>
           <label className="block cursor-pointer"><input className="peer sr-only" type="radio" name="music-length" checked={length === 'full'} onChange={() => setLength('full')} />
-            <span className="flex items-center justify-between gap-3 rounded-xl border border-border bg-background px-4 py-3 text-sm peer-checked:border-primary peer-checked:bg-primary/5 peer-focus-visible:ring-2 peer-focus-visible:ring-ring"><span className="font-medium">Longer track</span><span className="text-muted-foreground">2 credits</span></span>
+            <span className="flex items-center justify-between gap-3 rounded-xl border border-border bg-background px-4 py-3 text-sm peer-checked:border-primary peer-checked:bg-primary/5 peer-focus-visible:ring-2 peer-focus-visible:ring-ring"><span className="font-medium">Longer track</span><span className="text-muted-foreground">{formatUsageDollars(MUSIC_CENTS.full)}</span></span>
           </label>
           {length === 'full' && <p className="text-xs text-muted-foreground">The duration is approximate and may vary.</p>}
         </fieldset>
@@ -349,10 +350,10 @@ export function MusicStudio({ active, mode, onModeChange, availableModes, initia
       </div>
       <div className="border-t border-border p-5 sm:p-6">
         <Button type="button" disabled={!canGenerate} onClick={() => void generate()} className="h-11 w-full rounded-xl">
-          Generate music · {cost} credit{cost === 1 ? '' : 's'}
+          Generate music · {formatUsageDollars(cost)}
         </Button>
-        {balance !== null && balance < cost && <p className="mt-3 text-sm text-muted-foreground">You need {cost} credits. Your balance is {balance}.</p>}
-        {balance === null && <p className="mt-3 text-sm text-muted-foreground">Checking your credit balance…</p>}
+        {balance !== null && balance < cost && <p className="mt-3 text-sm text-muted-foreground">This needs {formatUsageDollars(cost)} of usage. You have {formatUsageDollars(balance)} left.</p>}
+        {balance === null && <p className="mt-3 text-sm text-muted-foreground">Checking your usage…</p>}
         {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
       </div>
     </section>

@@ -3,6 +3,7 @@
 import { AI_VIDEO_MODELS, type ModelId } from '@/lib/ai/ai-video-models'
 import type { AutoVideoOperation, AutoVideoPlan, AutoVideoReferenceUse } from '@/lib/ai/ai-video-auto-contracts'
 import { Button } from '@/components/ui/button'
+import { formatUsageDollars } from '@/lib/usage/prices'
 
 const operationLabels: Record<AutoVideoOperation, string> = {
   create: 'Create a video', animate_image: 'Animate an image', reference_guided: 'Generate using references',
@@ -19,10 +20,11 @@ const audioLabels: Record<AutoVideoPlan['settings']['audio'], string> = {
 }
 
 export function autoVideoCreditCommitment(plan: AutoVideoPlan): string {
-  const credits = `${plan.estimatedCredits} ${plan.estimatedCredits === 1 ? 'credit' : 'credits'}`
-  if (plan.estimateKind === 'maximum_hold') return `Up to ${credits} held upfront. Final usage is reconciled.`
-  if (plan.estimateKind === 'provider_reconciled') return `${credits} held upfront. Final credits are reconciled against provider usage.`
-  return credits
+  // ENG-1142: estimatedCredits is US cents of usage.
+  const usage = formatUsageDollars(plan.estimatedCredits)
+  if (plan.estimateKind === 'maximum_hold') return `Up to ${usage} held upfront. Final usage is reconciled.`
+  if (plan.estimateKind === 'provider_reconciled') return `${usage} held upfront. Final usage is reconciled against the provider's count.`
+  return usage
 }
 
 export function AutoVideoPlanPreview({ plan, onChangeSettings, disabled = false }: {
@@ -39,7 +41,7 @@ export function AutoVideoPlanPreview({ plan, onChangeSettings, disabled = false 
     Resolution: plan.settings.resolution === 'provider_determined' ? 'Provider determined' : plan.settings.resolution.toLowerCase(),
     Audio: audioLabels[plan.settings.audio],
     Quantity: '1 video',
-    'Credit commitment': autoVideoCreditCommitment(plan),
+    'Usage': autoVideoCreditCommitment(plan),
   }
 
   return (

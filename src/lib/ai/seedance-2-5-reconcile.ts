@@ -82,7 +82,7 @@ export async function reconcileSeedance25Completion(
       p_publisher_id: row.publisher_id,
       p_video_gen_id: row.id,
       p_amount: decision.refundCredits,
-      p_description: `Seedance 2.5 usage adjustment — ${totalTokens} tokens — ${decision.refundCredits} credits`,
+      p_description: `Seedance 2.5 usage adjustment — ${totalTokens} tokens — ${decision.refundCredits} cents`,
     })
     if (error) {
       await client.from('ai_video_generations').update({ usage_reconciliation_status: 'retryable-error' }).eq('id', row.id)

@@ -63,7 +63,8 @@ describe('priceVideo', () => {
     expect(priced).toEqual({ costUsd: Number((100_000 * 7 / 1_000_000 * 1.079).toFixed(6)), basis: 'reported' })
     // The same helper the credit reconcile uses, so the two cannot disagree.
     expect(seedance2ProviderUsdFromTokens('seedance-2-0', '720p', 100_000, false)).toBeCloseTo(0.7, 9)
-    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '720p', 100_000, false)).toBe(7)
+    // ENG-1142: usage cents = cost incl. tax × 225.
+    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '720p', 100_000, false)).toBe(Math.ceil(0.7 * 1.079 * 225))
   })
 
   it('prices a Seedance 2.5 job from its total tokens and stored tier', () => {
@@ -73,7 +74,7 @@ describe('priceVideo', () => {
     expect(priced?.basis).toBe('reported')
     expect(priced?.costUsd).toBeCloseTo(200_000 * 11.7 / 1_000_000 * 1.079, 6)
     expect(seedance25ProviderUsd(200_000, 'without-reference-video', '1080p')).toBeCloseTo(2.34, 9)
-    expect(calculateSeedance25FinalCredits(200_000, 'without-reference-video', '1080p')).toBe(Math.ceil(2.34 / 0.12525))
+    expect(calculateSeedance25FinalCredits(200_000, 'without-reference-video', '1080p')).toBe(Math.ceil(2.34 * 1.079 * 225))
   })
 
   it('falls back to list price × seconds when BytePlus sent no tokens', () => {
@@ -101,8 +102,8 @@ describe('priceVideo', () => {
     expect(priceVideo({ provider: 'fal', model: 'seedance-2-0', resolution: '720p', outputSeconds: 5 })?.costUsd)
       .toBeCloseTo(5 * 0.3024 * 1.08, 6)
     expect(falSeedanceProviderUsd('seedance-2-0', 5, '720p')).toBeCloseTo(1.512, 9)
-    // The credit maths still reads the same rate.
-    expect(falSeedanceOverflowCredits('seedance-2-0', 5, '720p')).toBe(Math.ceil(1.512 / 0.1169))
+    // The usage price reads the same rate (cents = cost incl. tax × 225).
+    expect(falSeedanceOverflowCredits('seedance-2-0', 5, '720p')).toBe(Math.ceil(1.512 * 1.08 * 225))
   })
 
   it('prices Gemini Omni at its one rate, even on a moderation fallback that kept the old model id', () => {

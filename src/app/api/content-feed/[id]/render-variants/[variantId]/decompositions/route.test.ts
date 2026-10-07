@@ -150,6 +150,6 @@ describe('POST carousel layer decomposition', () => {
     const body = await response.json()
 
     expect(response.status).toBe(402)
-    expect(body.error).toBe('You need 5 available credits to start decomposition')
+    expect(body.error).toBe('You need $0.55 of usage left to start decomposition')
   })
 })

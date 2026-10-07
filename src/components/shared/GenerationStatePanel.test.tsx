@@ -5,7 +5,7 @@ import { GenerationStatePanel, stateFor } from './GenerationStatePanel'
 describe('stateFor', () => {
   it('reports an explicit refund from the persisted refund field', () => {
     expect(stateFor({ status: 'failed', creditsCharged: 10, creditsRefunded: true }).message)
-      .toContain('10 credits were refunded')
+      .toContain('$0.10 of usage was returned')
   })
 
   it('does not invent a refund when a charge could not be returned', () => {

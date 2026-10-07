@@ -246,7 +246,8 @@ export function normalizeAutoImageCandidate(
     reasonCode: parsedCandidate.reasonCode,
     reason: REASON_COPY[parsedCandidate.reasonCode],
     warnings,
-    estimatedCredits: inputs.imageCount * imageCreditsPerImage(quality),
+    // ENG-1142: usage cents held for the batch (a GPT image settles down to its exact cost).
+    estimatedCredits: inputs.imageCount * imageCreditsPerImage(parsedCandidate.model, quality),
     source: 'ai',
   }
 }

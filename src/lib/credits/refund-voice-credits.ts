@@ -28,7 +28,7 @@ export async function refundVoiceCredits(
     const { data: newBalance, error } = await serviceClient.rpc('refund_voice_credits', {
       p_publisher_id: publisherId,
       p_amount: creditsCharged,
-      p_description: `AI Voice refund — ${reason} — ${creditsCharged} credits — gen ${genId}`,
+      p_description: `AI Voice refund — ${reason} — ${creditsCharged} cents — gen ${genId}`,
       p_voice_gen_id: genId,
     })
 
@@ -38,7 +38,7 @@ export async function refundVoiceCredits(
       console.error(`[refundVoiceCredits] refund_voice_credits error for gen ${genId}:`, error)
       await reportRefundFailure(serviceClient, {
         dedupeKey: genId,
-        message: `AI Voice refund of ${creditsCharged} credits failed — ${reason}`,
+        message: `AI Voice refund of ${creditsCharged} cents failed — ${reason}`,
         context: { table: 'ai_voice_generations', rpc: 'refund_voice_credits', publisherId, amount: creditsCharged, reason, error: error.message },
       })
       return false
@@ -50,7 +50,7 @@ export async function refundVoiceCredits(
     console.error(`[refundVoiceCredits] Failed to refund ${creditsCharged} for gen ${genId} (threw):`, error)
     await reportRefundFailure(serviceClient, {
       dedupeKey: genId,
-      message: `AI Voice refund of ${creditsCharged} credits threw — ${reason}`,
+      message: `AI Voice refund of ${creditsCharged} cents threw — ${reason}`,
       context: { table: 'ai_voice_generations', rpc: 'refund_voice_credits', publisherId, amount: creditsCharged, reason, error: error instanceof Error ? error.message : String(error) },
     })
     return false

@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { formatUsageDollars, seedanceOverflowCents } from '@/lib/usage/prices'
 
 /**
  * Face overflow still uses one pool of 10.
@@ -10,10 +11,6 @@ export const BYTEPLUS_SEEDANCE_FACE_SLOTS = 10
 /** Higgsfield jobs at once, shared with staff Studio. Customer overflow uses only the room left. */
 export const HIGGSFIELD_SHARED_SLOTS = 20
 
-export const FAL_SEEDANCE_20_USD_PER_SECOND = 0.3024
-export const FAL_SEEDANCE_25_USD_PER_1K_TOKENS = 0.0214
-const SEEDANCE_20_CREDIT_BUDGET_USD = 0.1169
-const SEEDANCE_25_CREDIT_BUDGET_USD = 0.12525
 
 export function seedanceFaceVendor(input: {
   hasFace: boolean
@@ -30,18 +27,17 @@ export function seedanceFaceVendor(input: {
   return 'fal'
 }
 
-export function overflowConfirmCopy(credits: number, vendor: 'higgsfield' | 'fal'): string {
+/** `cents` is usage in US cents (ENG-1142). */
+export function overflowConfirmCopy(cents: number, vendor: 'higgsfield' | 'fal'): string {
   const place = vendor === 'higgsfield' ? 'Higgsfield' : 'fal'
-  return `BytePlus is full. This video is ${credits} credits on ${place}. Continue only if that price is OK.`
+  return `BytePlus is full. This video is ${formatUsageDollars(cents)} of usage on ${place}. Continue only if that price is OK.`
 }
 
-/** Credits for a Higgsfield or fal overflow. 5s 720p is 13 on Seedance 2.0 and 19 on 2.5. */
-export function falSeedanceOverflowCredits(model: string, duration: number, resolution: string): number {
-  const budget = model === 'seedance-2-5' ? SEEDANCE_25_CREDIT_BUDGET_USD : SEEDANCE_20_CREDIT_BUDGET_USD
-  return Math.max(1, Math.ceil(falSeedanceProviderUsd(model, duration, resolution) / budget))
-}
+/** fal list prices (before tax), for cost recording. The usage price is in `@/lib/usage/prices`. */
+export const FAL_SEEDANCE_20_USD_PER_SECOND = 0.3024
+export const FAL_SEEDANCE_25_USD_PER_1K_TOKENS = 0.0214
 
-/** ENG-1141 — fal's list price for one overflow Seedance video, before tax. */
+/** fal's list price for one overflow Seedance video, before tax (cost recording). */
 export function falSeedanceProviderUsd(model: string, duration: number, resolution: string): number {
   if (model === 'seedance-2-5') {
     const wide = resolution.toLowerCase() === '1080p'
@@ -51,6 +47,11 @@ export function falSeedanceProviderUsd(model: string, duration: number, resoluti
   return duration * FAL_SEEDANCE_20_USD_PER_SECOND
 }
 
+/** ENG-1142: usage cents for a Higgsfield or fal overflow (price list: 2.5 at 49.9¢ / $1.23 a second). */
+export function falSeedanceOverflowCredits(model: string, duration: number, resolution: string): number {
+  return seedanceOverflowCents(model, duration, resolution)
+}
+
 export function staffFaceJobsFirst<T>(rows: T[], isStaffFace: (row: T) => boolean): T[] {
   const staff: T[] = []
   const rest: T[] = []
@@ -58,7 +59,7 @@ export function staffFaceJobsFirst<T>(rows: T[], isStaffFace: (row: T) => boolea
   return [...staff, ...rest]
 }
 
-/** BytePlus price saved on an overflow row, so a freed slot can return exactly the extra credits. */
+/** BytePlus price (usage cents) saved on an overflow row, so a freed slot can return exactly the extra. */
 export function storedByteplusCreditCost(options: unknown): number | null {
   if (!options || typeof options !== 'object') return null
   const value = (options as Record<string, unknown>).byteplusCreditCost

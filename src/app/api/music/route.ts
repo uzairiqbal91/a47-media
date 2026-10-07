@@ -3,6 +3,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { dispatchMusicGeneration } from '@/lib/ai/music-dispatch'
 import { musicActor, musicError, musicResponse, MusicRequestError, publicMusic, type MusicRow } from '@/lib/ai/music-api'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
+import { readUsageLeftCents } from '@/lib/usage/usage-left'
 
 export const runtime = 'nodejs'
 
@@ -26,8 +27,8 @@ const requestSchema = z.object({
 })
 
 async function balance(service: Awaited<ReturnType<typeof createServiceClient>>, userId: string) {
-  const { data, error } = await service.from('credits').select('balance').eq('publisher_id', userId).maybeSingle()
-  return !error && typeof data?.balance === 'number' ? data.balance : null
+  // ENG-1142: usage left in cents (this week's allowance + extra usage), not the extra balance alone.
+  return readUsageLeftCents(service, userId)
 }
 
 function sameSubmission(row: MusicRow, input: z.infer<typeof requestSchema>) {
@@ -65,7 +66,7 @@ export async function POST(request: Request) {
       throw new MusicRequestError('Submission is being checked. Refresh before trying again.', 503)
     }
     if (accepted.error?.message === 'Insufficient credits') {
-      return musicResponse({ error: 'Insufficient credits', balance: await balance(service, user.id) }, 402)
+      return musicResponse({ error: 'Not enough usage left', balance: await balance(service, user.id) }, 402)
     }
     if (accepted.error?.message === 'Music idempotency conflict') {
       throw new MusicRequestError('That generation ID is already in use.', 409)

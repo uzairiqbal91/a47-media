@@ -123,7 +123,7 @@ describe('AiImageStudio desktop generation', () => {
     expect(screen.getByLabelText('Quality')).toHaveTextContent('High')
     expect(screen.getByLabelText('Reason')).toHaveTextContent(autoPlan.reason)
     expect(screen.getByLabelText('Warnings')).toHaveTextContent(autoPlan.warnings[0])
-    expect(screen.getByLabelText('Estimated credits')).toHaveTextContent('1 credit')
+    expect(screen.getByLabelText('Estimated usage')).toHaveTextContent('$0.01')
 
     await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
 

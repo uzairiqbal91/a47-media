@@ -33,22 +33,24 @@ function escapeForRegExp(literal: string): string {
   return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 import { PRICING_TIERS } from '@/lib/credits/constants'
+import { formatUsageDollars } from '@/lib/usage/prices'
+import { packUsageCents } from '@/lib/usage/pack-usage'
 import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import { AI_IMAGE_MODELS } from '@/lib/ai/ai-image-models'
 
 const allText = FAQ_ENTRIES.map(faqEntryText).join('\n')
 
 describe('FAQ entries — sourced from the constants, not hand-copied', () => {
-  it('cover every credit package: name, credit count, and price', () => {
+  it('cover every extra-usage pack: name, usage in dollars, and price', () => {
     for (const tier of PRICING_TIERS) {
       expect(allText).toContain(tier.name)
-      expect(allText).toContain(`${tier.credits.toLocaleString('en-US')} credits for $${tier.price}`)
+      expect(allText).toContain(`${formatUsageDollars(packUsageCents(tier.credits))} of extra usage for $${tier.price}`)
     }
   })
 
   it('carry the pricing block exactly as the assistant renders it', () => {
     const pricingBullets = renderPricingTiers().split('\n').map((l) => l.replace(/^- /, ''))
-    const entry = FAQ_ENTRIES.find((e) => /buy more credits/i.test(e.question))
+    const entry = FAQ_ENTRIES.find((e) => /buy more usage/i.test(e.question))
     expect(entry).toBeDefined()
     expect(entry!.bullets).toEqual(pricingBullets)
   })
@@ -172,8 +174,8 @@ describe('FAQ entries — sourced from the constants, not hand-copied', () => {
     expect(text).not.toMatch(/sidebar|delete/i)
   })
 
-  it('describes credits using only the three visible media types', () => {
-    const entry = FAQ_ENTRIES.find((item) => item.question === 'What are credits and how do they work?')
+  it('describes usage using only the three visible media types', () => {
+    const entry = FAQ_ENTRIES.find((item) => item.question === 'How does usage work?')
     expect(entry?.answer).toMatch(/images, videos, and audio/i)
     expect(entry?.answer).not.toMatch(/avatar|stor(?:y|ies)|reels|content workflow/i)
   })
@@ -185,22 +187,22 @@ describe('FAQ entries — sourced from the constants, not hand-copied', () => {
     expect(entry?.answer).toMatch(/generation providers/i)
   })
 
-  it('does not promise a refund without referring users to the recorded credit outcome', () => {
+  it('does not promise a refund without referring users to the recorded usage outcome', () => {
     const entry = FAQ_ENTRIES.find((item) => item.id === 'generation-failure')
 
-    expect(entry?.answer).not.toMatch(/credits are refunded automatically/i)
-    expect(entry?.answer).toMatch(/credit activity/i)
+    expect(entry?.answer).not.toMatch(/(credits|usage) (are|is) refunded automatically/i)
+    expect(entry?.answer).toMatch(/usage activity/i)
     expect(entry?.answer).toMatch(/Settings → Usage/i)
-    expect(entry?.action).toEqual({ label: 'View credit activity', href: '/dashboard/settings?tab=usage' })
+    expect(entry?.action).toEqual({ label: 'View usage activity', href: '/dashboard/settings?tab=usage' })
   })
 
-  it('takes refund questions to Usage while keeping credit purchase prompts on Credits', () => {
+  it('takes refund questions to Usage while keeping purchase prompts on Billing', () => {
     const entry = FAQ_ENTRIES.find((item) => item.id === 'credits-and-refunds')
     const purchaseEntry = FAQ_ENTRIES.find((item) => item.id === 'buy-credits')
 
     expect(entry?.answer).toMatch(/Settings → Usage/i)
-    expect(entry?.action).toEqual({ label: 'View credit activity', href: '/dashboard/settings?tab=usage' })
-    expect(purchaseEntry?.action).toEqual({ label: 'Buy credits', href: '/dashboard/settings?tab=credits' })
+    expect(entry?.action).toEqual({ label: 'View usage activity', href: '/dashboard/settings?tab=usage' })
+    expect(purchaseEntry?.action).toEqual({ label: 'Buy extra usage', href: '/dashboard/settings?tab=credits' })
   })
 })
 

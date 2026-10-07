@@ -63,13 +63,13 @@ describe('DashboardHeader — no lens count (ENG-123)', () => {
 describe('DashboardHeader — Credits pill is unaffected', () => {
   it('renders the formatted balance and labels it for assistive tech', () => {
     render(<DashboardHeader user={user} />)
-    expect(screen.getByText('1,234')).toBeInTheDocument()
-    expect(screen.getByLabelText('1234 credits')).toBeInTheDocument()
+    expect(screen.getByText('$12.34')).toBeInTheDocument()
+    expect(screen.getByLabelText('$12.34 of usage left')).toBeInTheDocument()
   })
 
   it('still navigates to the billing tab when clicked', async () => {
     render(<DashboardHeader user={user} />)
-    await userEvent.click(screen.getByLabelText('1234 credits'))
+    await userEvent.click(screen.getByLabelText('$12.34 of usage left'))
     expect(push).toHaveBeenCalledWith('/dashboard/settings?tab=billing')
   })
 
@@ -77,7 +77,7 @@ describe('DashboardHeader — Credits pill is unaffected', () => {
     mockBalance = null
     render(<DashboardHeader user={user} />)
     expect(screen.getByText('—')).toBeInTheDocument()
-    expect(screen.getByLabelText('Credits loading')).toBeInTheDocument()
+    expect(screen.getByLabelText('Usage loading')).toBeInTheDocument()
   })
 })
 
@@ -87,7 +87,7 @@ describe('DashboardHeader — mobile credit balance (ENG-303 U4 / R21)', () => {
 
     const mobileHeader = container.querySelector('header')
     expect(mobileHeader).not.toBeNull()
-    expect(mobileHeader!.textContent).toContain('1,234')
+    expect(mobileHeader!.textContent).toContain('$12.34')
   })
 
   it('reads the shared provider rather than fetching a second balance', async () => {

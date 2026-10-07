@@ -6,6 +6,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createServiceClient } from '@/lib/supabase/server'
 import { CANNOT_SPEND, getSoundSceneLink, startImage, startSoundScene, startVideo } from '@/lib/mcp/start-media'
 import { PUBLISHER_ID, makeChain } from '../v1/test-helpers'
+import { formatUsageDollars, imageUsageCents, soundSceneCents, videoUsageCents } from '@/lib/usage/prices'
+import { DEFAULT_GPT_IMAGE_MODEL } from '@/lib/ai/graphic-ladder-limits'
 
 vi.mock('@/app/api/v1/ai-images/route', () => ({
   runPublisherImagePost: vi.fn(),
@@ -50,7 +52,7 @@ beforeEach(() => {
 })
 
 describe('start media', () => {
-  it('spends one credit and returns the finished image link', async () => {
+  it('reports the usage held for the image and returns the finished link', async () => {
     vi.mocked(runPublisherImagePost).mockResolvedValue(NextResponse.json({
       images: [{ id: IMAGE_ID, status: 'completed', image_url: 'https://cdn.example/image.png' }],
     }))
@@ -70,7 +72,7 @@ describe('start media', () => {
 
     const text = await startImage(PUBLISHER_ID, 'a red paper boat')
     expect(text).toBe(
-      `Started. This spent 1 credit.\nImage ready\nhttps://cdn.example/image.png\nid: ${IMAGE_ID}`,
+      `Started. This used up to ${formatUsageDollars(imageUsageCents(DEFAULT_GPT_IMAGE_MODEL, 'medium'))} of usage; what it did not use comes back.\nImage ready\nhttps://cdn.example/image.png\nid: ${IMAGE_ID}`,
     )
     expect(runPublisherImagePost).toHaveBeenCalledWith(
       expect.anything(),
@@ -178,7 +180,7 @@ describe('start media', () => {
       { status: 202 },
     ))
     const text = await startVideo(PUBLISHER_ID, 'a red paper boat')
-    expect(text).toContain('Video started. This spent 3 credits.')
+    expect(text).toContain(`Video started. This used ${formatUsageDollars(videoUsageCents({ model: 'kling-3-0', durationSec: 3, resolution: '720p', generateAudio: false }))} of usage.`)
     expect(text).toContain(`id: ${VIDEO_ID}`)
     expect(text).not.toContain('http')
   })
@@ -189,7 +191,7 @@ describe('start media', () => {
       { status: 202 },
     ))
     const text = await startSoundScene(PUBLISHER_ID, 'rain on a tin roof')
-    expect(text).toContain('Sound scene started. This spent 1 credit.')
+    expect(text).toContain(`Sound scene started. This used ${formatUsageDollars(soundSceneCents(5))} of usage.`)
     expect(text).toContain('id: ')
     expect(text).not.toContain('http')
   })
@@ -209,6 +211,6 @@ describe('start media', () => {
 
 describe('spend scope', () => {
   it('keeps the cannot-spend sentence stable', () => {
-    expect(CANNOT_SPEND).toMatch(/cannot spend credits/)
+    expect(CANNOT_SPEND).toMatch(/cannot spend usage/)
   })
 })

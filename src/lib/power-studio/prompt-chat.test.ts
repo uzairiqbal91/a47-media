@@ -11,11 +11,12 @@ import {
 } from './prompt-models'
 
 describe('prompt-chat helpers', () => {
-  it('defaults to Opus 5.5 at 1 credit and Astra/Fable at 2', () => {
+  it('holds $1.02 for the Opus-class top tier and $0.57 for standard models (ENG-1142 usage cents)', () => {
     expect(DEFAULT_PROMPT_CHAT_MODEL_ID).toBe('anthropic/claude-opus-5.5')
-    expect(creditsForPromptChatModel(DEFAULT_PROMPT_CHAT_MODEL_ID)).toBe(1)
-    expect(creditsForPromptChatModel('openai/gpt-6-astra')).toBe(2)
-    expect(creditsForPromptChatModel('anthropic/claude-fable-5.1')).toBe(2)
+    expect(creditsForPromptChatModel(DEFAULT_PROMPT_CHAT_MODEL_ID)).toBe(102)
+    expect(creditsForPromptChatModel('openai/gpt-6-astra')).toBe(102)
+    expect(creditsForPromptChatModel('anthropic/claude-fable-5.1')).toBe(102)
+    expect(creditsForPromptChatModel('openai/gpt-6-sol')).toBe(57)
     expect(PROMPT_CHAT_MODELS.length).toBeGreaterThanOrEqual(6)
   })
 

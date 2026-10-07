@@ -631,7 +631,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
             p_amount: premium,
           })
           if (returnError) {
-            console.error(`[drain] Could not return overflow credits for ${row.id}:`, returnError.message)
+            console.error(`[drain] Could not return overflow usage for ${row.id}:`, returnError.message)
           }
           movedBack = !returnError && returned !== -1 && returned != null
         } else {

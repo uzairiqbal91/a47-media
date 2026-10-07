@@ -5,7 +5,7 @@ import type { PublicMusicGeneration } from '@/lib/ai/music-model'
 import { MusicStudio } from '../MusicStudio'
 import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 
-const credits = vi.hoisted(() => ({ balance: 5 as number | null, refresh: vi.fn() }))
+const credits = vi.hoisted(() => ({ balance: 50 as number | null, refresh: vi.fn() }))
 const download = vi.hoisted(() => vi.fn())
 vi.mock('@/components/credits/CreditBalanceProvider', () => ({ useCreditBalance: () => credits }))
 vi.mock('@/components/ai-videos/utils', () => ({ downloadFile: download }))
@@ -21,7 +21,7 @@ const ready: PublicMusicGeneration = {
 const props = { active: true, mode: 'music' as const, onModeChange: vi.fn(),
   availableModes: ['voiceover', 'sound-scene', 'music'] as const, initialGenerations: [] }
 
-beforeEach(() => { credits.balance = 5; credits.refresh.mockClear(); download.mockClear(); sessionStorage.clear() })
+beforeEach(() => { credits.balance = 50; credits.refresh.mockClear(); download.mockClear(); sessionStorage.clear() })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 it('offers Song and instrumental Background with lyrics only for supplied-lyrics songs', async () => {
@@ -65,7 +65,7 @@ it('organizes music choices and keeps Generate in the controls footer', () => {
   expect(screen.getByRole('group', { name: 'Track type' })).toBeVisible()
   expect(screen.getByRole('group', { name: 'Track length' })).toBeVisible()
   expect(controls.querySelector('textarea')).toHaveAttribute('maxlength', '2000')
-  const footer = screen.getByRole('button', { name: /Generate music · 1 credit/i }).parentElement
+  const footer = screen.getByRole('button', { name: /Generate music · \$0\.10/i }).parentElement
   expect(footer).toHaveClass('border-t')
 })
 
@@ -79,16 +79,16 @@ it('prefills Music from a library Make another draft', async () => {
   render(<MusicStudio {...props} />)
   expect(screen.getByRole('textbox', { name: 'Describe your music' })).toHaveValue('Gentle piano')
   expect(screen.getByRole('button', { name: 'Background music' })).toHaveAttribute('aria-pressed', 'true')
-  expect(screen.getByRole('button', { name: /Generate music · 2 credits/i })).toBeEnabled()
+  expect(screen.getByRole('button', { name: /Generate music · \$0\.20/i })).toBeEnabled()
 })
 
 it('shows fixed clip and longer prices and blocks insufficient balance', async () => {
-  credits.balance = 1
+  credits.balance = 15
   render(<MusicStudio {...props} />)
   fireEvent.change(screen.getByRole('textbox', { name: 'Describe your music' }), { target: { value: 'Piano and drums' } })
-  expect(screen.getByRole('button', { name: /Generate music · 1 credit/i })).toBeEnabled()
+  expect(screen.getByRole('button', { name: /Generate music · \$0\.10/i })).toBeEnabled()
   await userEvent.click(screen.getByRole('radio', { name: /Longer track/i }))
-  expect(screen.getByRole('button', { name: /Generate music · 2 credits/i })).toBeDisabled()
+  expect(screen.getByRole('button', { name: /Generate music · \$0\.20/i })).toBeDisabled()
   expect(screen.getByText(/duration is approximate/i)).toBeVisible()
 })
 
@@ -97,7 +97,7 @@ it('submits one UUID and retains the same queued record after an uncertain respo
   vi.stubGlobal('fetch', fetcher)
   render(<MusicStudio {...props} />)
   fireEvent.change(screen.getByRole('textbox', { name: 'Describe your music' }), { target: { value: 'Piano and drums' } })
-  const button = screen.getByRole('button', { name: /Generate music · 1 credit/i })
+  const button = screen.getByRole('button', { name: /Generate music · \$0\.10/i })
   fireEvent.click(button); fireEvent.click(button)
   await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1))
   expect(JSON.parse(fetcher.mock.calls[0][1].body).generationId).toMatch(/^[0-9a-f-]{36}$/)
@@ -144,7 +144,7 @@ it('keeps a failed track in Creations with its refund line', () => {
   expect(screen.queryByRole('button', { name: 'Copy lyrics' })).toBeNull()
   expect(screen.getByRole('region', { name: 'Music creations library' })).toHaveTextContent('2 tracks')
   expect(screen.getByText(/Could not generate/)).toBeVisible()
-  expect(screen.getByText(/2 credits refunded/)).toBeVisible()
+  expect(screen.getByText(/\$0\.02 returned/)).toBeVisible()
 })
 
 it('keeps a failed track in Creations after polling', async () => {
@@ -156,7 +156,7 @@ it('keeps a failed track in Creations after polling', async () => {
   render(<MusicStudio {...props} initialGenerations={[queued]} />)
   await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
   expect(screen.getByText(/Blocked by a content rule/)).toBeVisible()
-  expect(screen.getByText(/2 credits refunded/)).toBeVisible()
+  expect(screen.getByText(/\$0\.02 returned/)).toBeVisible()
   expect(screen.getByRole('region', { name: 'Music creations library', hidden: true })).toHaveTextContent('1 track')
   expect(screen.getByRole('button', { name: `Open music: ${ready.brief}` })).toBeVisible()
 })
@@ -179,7 +179,7 @@ it('makes another track with the old brief and a fresh generation ID', async () 
   render(<MusicStudio {...props} initialGenerations={[ready]} />)
   await userEvent.click(screen.getByRole('button', { name: `Open music: ${ready.brief}` }))
   await userEvent.click(screen.getByRole('button', { name: 'Make another' }))
-  await userEvent.click(screen.getByRole('button', { name: /Generate music · 2 credits/i }))
+  await userEvent.click(screen.getByRole('button', { name: /Generate music · \$0\.20/i }))
   await waitFor(() => expect(fetcher).toHaveBeenCalledWith('/api/music', expect.any(Object)))
   const body = JSON.parse(fetcher.mock.calls[0][1].body)
   expect(body.brief).toBe('Warm indie pop')

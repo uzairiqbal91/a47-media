@@ -187,7 +187,7 @@ describe('metering', () => {
     useClient(c.client)
     const res = await executeAgentTool('watch_video', { url: 'https://youtu.be/abc' }, WS, USER, c.client)
     expect(res.success).toBe(false)
-    expect(res.error).toMatch(/Not enough credits/)
+    expect(res.error).toMatch(/Not enough usage left/)
     expect(videoMock).not.toHaveBeenCalled()
     expect(callLog).toEqual(['rpc:deduct_credits']) // deduct attempted, nothing to refund
   })

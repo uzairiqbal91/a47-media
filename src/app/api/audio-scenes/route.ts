@@ -7,6 +7,7 @@ import { dispatchAudioSceneGeneration } from '@/lib/ai/audio-scene-dispatch'
 import { getAudioSceneFeature } from '@/lib/ai/audio-scene-feature'
 import { audioSceneActor, audioSceneResponse, audioSceneError, AudioSceneRequestError, publicAudioScene, type AudioSceneRow } from '@/lib/ai/audio-scene-api'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
+import { readUsageLeftCents } from '@/lib/usage/usage-left'
 
 export const runtime = 'nodejs'
 export const maxDuration = 120
@@ -54,8 +55,8 @@ function sameSubmission(row: AudioSceneRow, input: CreateAudioSceneRequest, refe
   return manifest.success && isDeepStrictEqual(manifest.data, references)
 }
 async function balance(service: Awaited<ReturnType<typeof createServiceClient>>, userId: string): Promise<number | null> {
-  const { data, error } = await service.from('credits').select('balance').eq('publisher_id', userId).maybeSingle()
-  return !error && typeof data?.balance === 'number' ? data.balance : null
+  // ENG-1142: usage left in cents (this week's allowance + extra usage), not the extra balance alone.
+  return readUsageLeftCents(service, userId)
 }
 /** Cookie route. The publisher id is the signed-in person, and that person is charged. */
 export async function POST(request: Request) {
@@ -110,7 +111,7 @@ export async function runPublisherAudioScenePost(
     } catch { throw new AudioSceneRequestError('Submission is being checked. Refresh before trying again.', 503) }
     if (accepted.error?.code === 'P0001' && accepted.error.message === 'Insufficient credits') {
       await cleanupAudioSceneInputSnapshots(publisherId, input.generationId, snapshots.snapshotPaths)
-      return audioSceneResponse({ error: 'Insufficient credits', balance: await balance(service, publisherId) }, 402)
+      return audioSceneResponse({ error: 'Not enough usage left', balance: await balance(service, publisherId) }, 402)
     }
     if (accepted.error?.message === 'Sound Scene idempotency conflict') throw new AudioSceneRequestError('That generation ID is already in use.', 409)
     // An uncertain acceptance must retain its snapshots; the row may already exist.

@@ -13,7 +13,10 @@ import {
   type OnboardingDraft,
 } from '@/lib/onboarding/creator-onboarding'
 import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
-import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
+import { PLAN_WEEKLY_LIMIT_CENTS } from '@/lib/usage/prices'
+
+/** ENG-1142: the free plan is a weekly allowance, not a balance grant. "$1 free every week". */
+const FREE_WEEKLY = `$${PLAN_WEEKLY_LIMIT_CENTS.free / 100}`
 import { useRadioGroup } from '@/hooks/use-radio-group'
 import { ChoiceCard } from '@/components/account/choice-card'
 import { a47Button } from '@/components/creation/button-types'
@@ -132,7 +135,7 @@ export function CreatorOnboarding({ soundSceneEnabled = false, newDirection = fa
               <div className="flex flex-col items-center gap-3">
                 <span className="type-label-md inline-flex h-8 items-center gap-2 rounded-pill bg-accent px-4 text-primary">
                   <Zap className="size-4" aria-hidden="true" strokeWidth={1.75} />
-                  {DEFAULT_CREDIT_BALANCE} free credits
+                  {FREE_WEEKLY} free every week
                 </span>
                 <h1 id="onboarding-title" className="type-display-lg text-foreground">Welcome to A47</h1>
                 <p id="onboarding-question" className="type-body-lg text-muted-foreground">What do you want to make first? You can switch anytime.</p>
@@ -199,7 +202,7 @@ export function CreatorOnboarding({ soundSceneEnabled = false, newDirection = fa
           <span className="font-sans text-4xl font-black tracking-[-0.08em] text-primary">A47</span>
           <span className="inline-flex min-h-11 items-center gap-2 rounded-full border border-border px-4 text-base font-medium text-foreground">
             <Zap className="h-5 w-5 text-primary" aria-hidden="true" />
-            {DEFAULT_CREDIT_BALANCE} credits
+            {FREE_WEEKLY} free every week
           </span>
         </div>
 

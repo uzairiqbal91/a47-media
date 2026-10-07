@@ -2,7 +2,7 @@ import { SupabaseClient } from '@supabase/supabase-js'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 
 /**
- * Refund credits for a stranded AI Image generation.
+ * Give back the usage (US cents, ENG-1142) held for a stranded AI Image generation.
  *
  * Uses the dedicated refund_image_credits() RPC (NOT refund_credits, whose idempotency guard
  * hardcodes ai_video_generations and therefore does NOTHING on the image path — a second call
@@ -31,7 +31,7 @@ export async function refundImageCredits(
     const { data: newBalance, error } = await serviceClient.rpc('refund_image_credits', {
       p_publisher_id: publisherId,
       p_amount: creditsCharged,
-      p_description: `AI Image refund — ${reason} — ${creditsCharged} credits — gen ${genId}`,
+      p_description: `AI Image refund — ${reason} — ${creditsCharged} cents — gen ${genId}`,
       p_image_gen_id: genId,
     })
 
@@ -41,7 +41,7 @@ export async function refundImageCredits(
       console.error(`[refundImageCredits] refund_image_credits error for gen ${genId}:`, error)
       await reportRefundFailure(serviceClient, {
         dedupeKey: genId,
-        message: `AI Image refund of ${creditsCharged} credits failed — ${reason}`,
+        message: `AI Image refund of ${creditsCharged} cents failed — ${reason}`,
         context: { table: 'ai_image_generations', rpc: 'refund_image_credits', publisherId, amount: creditsCharged, reason, error: error.message },
       })
       return false
@@ -53,7 +53,7 @@ export async function refundImageCredits(
     console.error(`[refundImageCredits] Failed to refund ${creditsCharged} for gen ${genId} (threw):`, error)
     await reportRefundFailure(serviceClient, {
       dedupeKey: genId,
-      message: `AI Image refund of ${creditsCharged} credits threw — ${reason}`,
+      message: `AI Image refund of ${creditsCharged} cents threw — ${reason}`,
       context: { table: 'ai_image_generations', rpc: 'refund_image_credits', publisherId, amount: creditsCharged, reason, error: error instanceof Error ? error.message : String(error) },
     })
     return false

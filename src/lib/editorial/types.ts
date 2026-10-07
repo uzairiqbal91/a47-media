@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import { AUDIENCE_LABEL_MAX_CHARS, AUDIENCE_REGIONS } from './brand-audience'
+import { TREND_SCAN_CENTS } from '@/lib/usage/prices'
 
 /**
  * ENG-531 (ENG-529 U1) — the daily editorial routine's vocabulary, in one pure module.
@@ -1442,11 +1443,11 @@ export type WeeklyReviewReport = z.infer<typeof weeklyReviewReportSchema>
 export const MAX_PIECES_PER_DAY = 10
 
 /**
- * ENG-645 — what one trend scan costs, per platform, in credits. Charged in
- * `morning-pack-loader.ts` and quoted by the setup screen's "≈ N credits/day"; one name so the
+ * ENG-645 — what one trend scan costs, per platform. ENG-1142: US cents of usage (the price list's
+ * $0.10). Charged in `morning-pack-loader.ts` and quoted by the setup screen; one name so the
  * quote cannot drift from the charge.
  */
-export const TREND_SCAN_CREDITS = 1
+export const TREND_SCAN_CREDITS = TREND_SCAN_CENTS
 
 /**
  * ENG-1007 — what the deadline does with picks nobody approved.

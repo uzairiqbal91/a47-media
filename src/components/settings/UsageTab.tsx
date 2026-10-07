@@ -5,8 +5,10 @@ import { ArrowDownRight, ArrowUpRight, CircleAlert } from 'lucide-react'
 import type { CreditTransaction } from '@/types/database'
 import { imageModelDisplay } from '@/lib/ai/ai-image-models'
 import { Button } from '@/components/ui/button'
+import { formatUsageDollars } from '@/lib/usage/prices'
+import { formatLedgerAmount, isBeforeUsageSwitch } from '@/lib/usage/ledger-units'
 
-const formatter = new Intl.NumberFormat('en-US')
+// ENG-1142: amounts are US cents of usage, shown as dollars.
 const formatDate = (value: string) => new Date(value).toLocaleDateString('en-US', {
   month: 'short',
   day: 'numeric',
@@ -14,16 +16,16 @@ const formatDate = (value: string) => new Date(value).toLocaleDateString('en-US'
 })
 
 const transactionTypeLabel: Record<CreditTransaction['type'], string> = {
-  purchase: 'Credit purchase',
-  deduction: 'Credits used',
-  bonus: 'Bonus credits',
-  refund: 'Credit refund',
-  reservation: 'Credits reserved',
-  reservation_release: 'Reserved credits released',
+  purchase: 'Extra usage bought',
+  deduction: 'Usage',
+  bonus: 'Bonus usage',
+  refund: 'Usage returned',
+  reservation: 'Usage held',
+  reservation_release: 'Held usage returned',
 }
 
 const internalParenthetical = /\s*\((?=[^)]*(?:\/|qwen|gpt|ilmu|voice[_-]|[0-9a-f]{8}-[0-9a-f-]{27,}))[^)]*\)/gi
-const creditAmountDetail = /^\d[\d,]* credits?$/i
+const creditAmountDetail = /^(?:\d[\d,]* (?:credits?|cents?)|\$\d[\d,]*(?:\.\d+)?(?: of usage)?)$/i
 const generationIdDetail = /^gen\s+[0-9a-f]{8}-[0-9a-f-]{27,}$/i
 
 type RequestDetails = {
@@ -74,6 +76,8 @@ function formatRequestSettings(settings: Record<string, unknown>) {
 
 export function UsageTab() {
   const [transactions, setTransactions] = useState<CreditTransaction[]>([])
+  // ENG-1142: rows before the switch to usage cents are old credits.
+  const [switchedAt, setSwitchedAt] = useState<string | null>(null)
   const [loadingTransactions, setLoadingTransactions] = useState(true)
   const [transactionError, setTransactionError] = useState<string | null>(null)
   const [requestDetails, setRequestDetails] = useState<Record<string, RequestDetails | null>>({})
@@ -85,14 +89,15 @@ export function UsageTab() {
     setTransactionError(null)
     try {
       const response = await fetch('/api/credits/transactions?limit=20')
-      const data = await response.json().catch(() => ({})) as { transactions?: CreditTransaction[]; error?: string }
+      const data = await response.json().catch(() => ({})) as { transactions?: CreditTransaction[]; switchedAt?: string | null; error?: string }
       if (!response.ok) {
-        setTransactionError(data.error ?? 'Credit activity could not be loaded.')
+        setTransactionError(data.error ?? 'Usage activity could not be loaded.')
         return
       }
+      setSwitchedAt(data.switchedAt ?? null)
       setTransactions(data.transactions ?? [])
     } catch {
-      setTransactionError('Credit activity could not be loaded.')
+      setTransactionError('Usage activity could not be loaded.')
     } finally {
       setLoadingTransactions(false)
     }
@@ -138,7 +143,7 @@ export function UsageTab() {
       <div role="alert" className="flex flex-col items-center justify-center gap-3 border border-border bg-card p-6 text-center">
         <CircleAlert className="h-7 w-7 text-destructive" aria-hidden="true" />
         <div>
-          <h3 className="text-sm font-medium text-foreground">Credit activity unavailable</h3>
+          <h3 className="text-sm font-medium text-foreground">Usage activity unavailable</h3>
           <p className="mt-1 max-w-md text-sm text-muted-foreground">{transactionError}</p>
         </div>
         <Button type="button" variant="outline" className="min-h-11" onClick={() => void fetchTransactions()}>
@@ -156,14 +161,14 @@ export function UsageTab() {
         </h3>
         <div
           {...(!loadingTransactions && transactions.length > 0
-            ? { role: 'list', 'aria-label': 'Credit activity' }
+            ? { role: 'list', 'aria-label': 'Usage activity' }
             : {})}
           className="mt-4 overflow-hidden rounded-xl border border-border bg-card"
         >
           {loadingTransactions ? (
             <p role="status" className="px-5 py-8 text-sm text-muted-foreground">Loading activity…</p>
           ) : transactions.length === 0 ? (
-            <p className="px-5 py-8 text-sm text-muted-foreground">No credit activity yet.</p>
+            <p className="px-5 py-8 text-sm text-muted-foreground">No usage activity yet.</p>
           ) : (
             transactions.map((transaction) => {
               const display = displayTransaction(transaction)
@@ -217,11 +222,13 @@ export function UsageTab() {
                           ? 'text-sm font-semibold text-primary'
                           : 'text-sm font-semibold text-destructive'}
                       >
-                        {transaction.amount > 0 ? '+' : ''}{transaction.amount}
+                        {transaction.amount > 0 ? '+' : '-'}{formatLedgerAmount(transaction.amount, transaction.created_at, switchedAt)}
                       </p>
-                      <p className="text-xs text-muted-foreground">
-                        {formatter.format(transaction.balance_after)} balance
-                      </p>
+                      {!isBeforeUsageSwitch(transaction.created_at, switchedAt) && (
+                        <p className="text-xs text-muted-foreground">
+                          {formatUsageDollars(transaction.balance_after)} left
+                        </p>
+                      )}
                     </div>
                   </div>
                   {isDetailsExpanded && (

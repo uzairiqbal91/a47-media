@@ -1,4 +1,5 @@
 import { VOICE_CLONE_COST } from '@/lib/ai/voice-clones'
+import { formatUsageDollars } from '@/lib/usage/prices'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -25,7 +26,7 @@ class MockAudio {
 function clone(overrides: Partial<StudioClonedVoice> = {}): StudioClonedVoice {
   return {
     id: 'clone-1', name: 'Maya', status: 'ready', sampleDurationSeconds: 24,
-    sampleUrl: 'https://signed.example/maya', creditsCharged: 5, creditsRefunded: false,
+    sampleUrl: 'https://signed.example/maya', creditsCharged: VOICE_CLONE_COST, creditsRefunded: false,
     errorCode: null, errorMessage: null, createdAt: '2026-08-18T00:00:00.000Z',
     ...overrides,
   }
@@ -61,7 +62,7 @@ describe('VoiceLibrary', () => {
 
   it('shows the priced first-voice empty state without hiding the rest of the studio', () => {
     renderLibrary([])
-    expect(screen.getByRole('button', { name: new RegExp(`create your first voice — ${VOICE_CLONE_COST} credits`, 'i') })).toBeVisible()
+    expect(screen.getByRole('button', { name: new RegExp(`create your first voice — \\${formatUsageDollars(VOICE_CLONE_COST)}`, 'i') })).toBeVisible()
     expect(screen.getByText(/10–60 second sample/i)).toBeVisible()
   })
 
@@ -69,7 +70,7 @@ describe('VoiceLibrary', () => {
     renderLibrary([], { availableCredits: 1 })
     expect(screen.getByRole('button', { name: /new clone/i })).toBeDisabled()
     expect(screen.getByRole('button', { name: /create your first voice/i })).toBeDisabled()
-    expect(screen.getByRole('link', { name: /get more credits/i })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /get more usage/i })).toHaveAttribute(
       'href',
       '/dashboard/settings?tab=billing',
     )
@@ -116,7 +117,7 @@ describe('VoiceLibrary', () => {
   })
 
   it.each([
-    [true, `${VOICE_CLONE_COST} credits returned`],
+    [true, `\\${formatUsageDollars(VOICE_CLONE_COST)} of usage returned`],
     [false, 'could not be returned automatically'],
   ])('renders only verified refund copy', (creditsRefunded, copy) => {
     // A clone that was charged was charged the clone price — the refund copy renders the ROW's
@@ -127,13 +128,13 @@ describe('VoiceLibrary', () => {
 
   it('uses uncertain-charge copy for credit_indeterminate', () => {
     renderLibrary([clone({ status: 'failed', sampleUrl: null, errorCode: 'credit_indeterminate' })])
-    expect(screen.getByText(/checking your credit charge/i)).toBeVisible()
-    expect(screen.queryByText(/credits returned/i)).not.toBeInTheDocument()
+    expect(screen.getByText(/checking your usage charge/i)).toBeVisible()
+    expect(screen.queryByText(/usage returned/i)).not.toBeInTheDocument()
   })
 
   it('uses no-charge copy only for a verified zero charge', () => {
     renderLibrary([clone({ status: 'failed', sampleUrl: null, creditsCharged: 0, errorCode: 'validation' })])
-    expect(screen.getByText(/no credits were charged/i)).toBeVisible()
+    expect(screen.getByText(/no usage was charged/i)).toBeVisible()
   })
 
   it('selects only a ready clone by its stable record ID', async () => {
@@ -178,7 +179,7 @@ describe('VoiceLibrary', () => {
     await userEvent.click(screen.getByRole('button', { name: /more actions for maya/i }))
     await userEvent.click(screen.getByRole('menuitem', { name: /delete/i }))
     expect(screen.getByText(/workspace.*unlink/i)).toBeVisible()
-    expect(screen.getByText(/does not refund.*5-credit creation charge/i)).toBeVisible()
+    expect(screen.getByText(/does not refund.*\$0\.75 creation charge/i)).toBeVisible()
     expect(screen.getByRole('button', { name: /delete maya permanently/i })).toHaveClass('min-h-[44px]')
   })
 

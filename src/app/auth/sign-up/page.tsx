@@ -12,7 +12,7 @@ import { createClient } from '@/lib/supabase/client'
 import { Loader2, Eye, EyeOff, CheckCircle2 } from 'lucide-react'
 import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 import { trackEvent } from '@/lib/analytics/gtag'
-import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
+import { formatUsageDollars, PLAN_WEEKLY_LIMIT_CENTS } from '@/lib/usage/prices'
 
 export default function SignUpPage() {
   const ui = useAuthLook()
@@ -139,7 +139,7 @@ export default function SignUpPage() {
           Enter your details to get started
         </p>
         <p className={ui.subtitle}>
-          Start creating with {DEFAULT_CREDIT_BALANCE} free credits.
+          Start creating with {formatUsageDollars(PLAN_WEEKLY_LIMIT_CENTS.free).replace(/\.00$/, '')} of free usage every week after you confirm your email.
         </p>
       </div>
 

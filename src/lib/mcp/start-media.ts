@@ -8,6 +8,7 @@ import {
   GPT_IMAGE_2_QUALITIES,
   GPT_IMAGE_2_SIZES,
   imageCreditsPerImage,
+  isExactCostImageModel,
   VALID_GPT_QUALITIES,
   VALID_GPT_SIZES,
   VALID_MODELS,
@@ -18,21 +19,29 @@ import {
 } from '@/lib/ai/ai-image-models'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
 import { DEFAULT_GPT_IMAGE_MODEL } from '@/lib/ai/graphic-ladder-limits'
-import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { publicAudioScene, type AudioSceneRow } from '@/lib/ai/audio-scene-api'
-import { calculateAudioSceneCredits } from '@/lib/ai/audio-scene-model'
+import { formatUsageDollars } from '@/lib/usage/prices'
+import { MCP_SOUND_CENTS, MCP_SOUND_SECONDS, MCP_VIDEO, MCP_VIDEO_CENTS } from '@/lib/mcp/public-tools'
 import { createServiceClient } from '@/lib/supabase/server'
 import { getGenerationLink, LINK_NOT_FOUND, LINK_NOT_READY, withCheckLink } from '@/lib/mcp/b2c-media-links'
 
-export const CANNOT_SPEND = 'This key can look up files but cannot spend credits.'
+export const CANNOT_SPEND = 'This key can look up files but cannot spend usage.'
 
 const IMAGE_MODEL: ImageModelId = DEFAULT_GPT_IMAGE_MODEL
-const VIDEO_MODEL = 'kling-3-0'
-const VIDEO_SECONDS = 3
-const SOUND_SECONDS = 5
+const VIDEO_MODEL = MCP_VIDEO.model
+const VIDEO_SECONDS = MCP_VIDEO.seconds
+const SOUND_SECONDS = MCP_SOUND_SECONDS
 
-function creditPhrase(amount: number): string {
-  return amount === 1 ? '1 credit' : `${amount} credits`
+/** ENG-1142: usage cents → "$0.62 of usage". */
+function usagePhrase(cents: number): string {
+  return `${formatUsageDollars(cents)} of usage`
+}
+
+/** Exact-cost images (Flare) hold a ceiling and give back what they did not use. */
+function imageUsagePhrase(model: string, cents: number): string {
+  return isExactCostImageModel(model)
+    ? `up to ${usagePhrase(cents)}; what it did not use comes back`
+    : usagePhrase(cents)
 }
 
 function requestFor(body: unknown): NextRequest {
@@ -190,26 +199,27 @@ export async function startImage(publisherId: string, promptOrInput: string | Im
   const id = (row as { id?: unknown }).id
   const imageStatus = (row as { status?: unknown }).status
   if (typeof id !== 'string') return 'The image did not start.'
-  const spent = imageCreditsPerImage(typeof request.body.quality === 'string' ? request.body.quality : null)
+  const model = typeof request.body.model === 'string' ? request.body.model : IMAGE_MODEL
+  const spent = imageUsagePhrase(model, imageCreditsPerImage(model, typeof request.body.quality === 'string' ? request.body.quality : null))
   if (imageStatus === 'failed') return `The image failed.\n${LINK_NOT_READY}\nid: ${id}`
   if (imageStatus === 'completed') {
     const link = await getGenerationLink(publisherId, { kind: 'image', id })
-    return `Started. This spent ${creditPhrase(spent)}.\n${link}`
+    return `Started. This used ${spent}.\n${link}`
   }
-  return `Image started. This spent ${creditPhrase(spent)}.\n${LINK_NOT_READY}\nid: ${id}`
+  return `Image started. This used ${spent}.\n${LINK_NOT_READY}\nid: ${id}`
 }
 
 export async function startVideo(publisherId: string, prompt: string): Promise<string> {
-  const credits = calculateVideoCreditCost(VIDEO_MODEL, VIDEO_SECONDS, '720p')
+  const credits = MCP_VIDEO_CENTS
   const started = await runPublisherVideoPost(requestFor({
     prompt,
     model: VIDEO_MODEL,
     options: {
       duration: VIDEO_SECONDS,
-      resolution: '720p',
+      resolution: MCP_VIDEO.resolution,
       ratio: '16:9',
       quantity: 1,
-      generateAudio: false,
+      generateAudio: MCP_VIDEO.generateAudio,
     },
   }), publisherId)
   const { status, body } = await readResponse(started)
@@ -217,11 +227,11 @@ export async function startVideo(publisherId: string, prompt: string): Promise<s
   const ids = Array.isArray(body?.ids) ? body.ids.filter((id): id is string => typeof id === 'string') : []
   const id = ids[0]
   if (!id) return 'The video did not start.'
-  return withCheckLink(`Video started. This spent ${creditPhrase(credits)}.\n${LINK_NOT_READY}\nid: ${id}`, id)
+  return withCheckLink(`Video started. This used ${usagePhrase(credits)}.\n${LINK_NOT_READY}\nid: ${id}`, id)
 }
 
 export async function startSoundScene(publisherId: string, prompt: string): Promise<string> {
-  const credits = calculateAudioSceneCredits(SOUND_SECONDS)
+  const credits = MCP_SOUND_CENTS
   const generationId = randomUUID()
   const started = await runPublisherAudioScenePost(requestFor({
     generationId,
@@ -238,7 +248,7 @@ export async function startSoundScene(publisherId: string, prompt: string): Prom
   const generation = body?.generation
   const id = generation && typeof generation === 'object' ? (generation as { id?: unknown }).id : null
   if (typeof id !== 'string') return 'The sound scene did not start.'
-  return withCheckLink(`Sound scene started. This spent ${creditPhrase(credits)}.\n${LINK_NOT_READY}\nid: ${id}`, id)
+  return withCheckLink(`Sound scene started. This used ${usagePhrase(credits)}.\n${LINK_NOT_READY}\nid: ${id}`, id)
 }
 
 export async function getSoundSceneLink(publisherId: string, id: string): Promise<string> {

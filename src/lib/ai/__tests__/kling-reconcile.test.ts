@@ -21,7 +21,7 @@ const { refundVideoCredits } = vi.hoisted(() => ({
 }))
 vi.mock('@/lib/credits/refund-video-credits', () => ({ refundVideoCredits }))
 
-import { reconcileKlingCompletion, resolutionFromOptions } from '@/lib/ai/kling-reconcile'
+import { generateAudioFromOptions, reconcileKlingCompletion, resolutionFromOptions } from '@/lib/ai/kling-reconcile'
 
 type Update = { payload: Record<string, unknown>; eqs: Record<string, unknown> }
 
@@ -42,7 +42,8 @@ function makeClient(updates: Update[]) {
   return { from: () => builder() } as any
 }
 
-const ROW = { id: 'row-1', publisher_id: 'pub-1', credit_cost: 30 }
+// ENG-1142: usage cents. Motion Control holds the 30 s video-orientation cap: 30 × 13.6¢ × 2.25 = 918.
+const ROW = { id: 'row-1', publisher_id: 'pub-1', credit_cost: 918 }
 
 describe('reconcileKlingCompletion', () => {
   beforeEach(() => {
@@ -50,19 +51,19 @@ describe('reconcileKlingCompletion', () => {
     refundVideoCredits.mockImplementation(async () => true)
   })
 
-  it('refunds the delta and lowers credit_cost when a 30-credit hold produced 8s of output', async () => {
+  it('refunds the delta and lowers credit_cost when a 30 s hold produced 8s of output', async () => {
     const updates: Update[] = []
-    // 30 credits held (video-orientation cap); 8s of 720p output bills 8.
+    // 918 cents held (video-orientation cap); 8s of 720p output bills 245.
     await reconcileKlingCompletion(makeClient(updates), ROW, 'kling-3-0-motion', '720p', 8)
 
     expect(refundVideoCredits).toHaveBeenCalledTimes(1)
     const [, jobId, publisherId, refund] = refundVideoCredits.mock.calls[0]
     expect(jobId).toBe('row-1')
     expect(publisherId).toBe('pub-1')
-    expect(refund).toBe(22)
+    expect(refund).toBe(673)
 
     const costWrite = updates.find(u => 'credit_cost' in u.payload)
-    expect(costWrite?.payload.credit_cost).toBe(8)
+    expect(costWrite?.payload.credit_cost).toBe(245)
     expect(costWrite?.eqs.id).toBe('row-1')
   })
 
@@ -82,7 +83,7 @@ describe('reconcileKlingCompletion', () => {
     const updates: Update[] = []
     // t2v/i2v/omni: 5s requested, 5s delivered → refund 0, so the row's single refund stays
     // unspent and available to the failure path.
-    await reconcileKlingCompletion(makeClient(updates), { ...ROW, credit_cost: 5 }, 'kling-3-0', '720p', 5)
+    await reconcileKlingCompletion(makeClient(updates), { ...ROW, credit_cost: 153 }, 'kling-3-0', '720p', 5)
 
     expect(refundVideoCredits).not.toHaveBeenCalled()
     expect(updates.find(u => 'credit_cost' in u.payload)).toBeUndefined()
@@ -90,11 +91,30 @@ describe('reconcileKlingCompletion', () => {
 
   it('persists the observed duration even when no refund follows', async () => {
     const updates: Update[] = []
-    await reconcileKlingCompletion(makeClient(updates), { ...ROW, credit_cost: 5 }, 'kling-3-0', '720p', 5.041)
+    await reconcileKlingCompletion(makeClient(updates), { ...ROW, credit_cost: 153 }, 'kling-3-0', '720p', 5.041)
 
     // Rounded the way Kling bills; the lightbox reads this to explain a short follow.
     const durWrite = updates.find(u => 'duration_sec' in u.payload)
     expect(durWrite?.payload.duration_sec).toBe(5)
+  })
+
+  it('settles a no-sound job on the no-sound row it was held at (ENG-1142)', async () => {
+    const updates: Update[] = []
+    // 10 s 720p without sound held 205 (9.1¢ a second); 5 s delivered bills 103.
+    await reconcileKlingCompletion(
+      makeClient(updates),
+      { ...ROW, credit_cost: 205, options: { resolution: '720p', generateAudio: false } },
+      'kling-3-0', '720p', 5,
+    )
+    expect(refundVideoCredits.mock.calls[0][3]).toBe(102)
+    expect(updates.find(u => 'credit_cost' in u.payload)?.payload.credit_cost).toBe(103)
+  })
+
+  it('prices an unknown sound flag WITH sound, so it never refunds more than was held', async () => {
+    const updates: Update[] = []
+    await reconcileKlingCompletion(makeClient(updates), { ...ROW, credit_cost: 205 }, 'kling-3-0', '720p', 5)
+    // With sound 5 s = 153, so only 52 comes back.
+    expect(refundVideoCredits.mock.calls[0][3]).toBe(52)
   })
 
   it('does nothing when the provider reported no usable duration', async () => {
@@ -117,5 +137,14 @@ describe('resolutionFromOptions', () => {
     expect(resolutionFromOptions({})).toBe('720p')
     expect(resolutionFromOptions({ resolution: 42 })).toBe('720p')
     expect(resolutionFromOptions('nonsense')).toBe('720p')
+  })
+})
+
+describe('generateAudioFromOptions', () => {
+  it('reads either spelling and leaves anything else unknown', () => {
+    expect(generateAudioFromOptions({ generateAudio: false })).toBe(false)
+    expect(generateAudioFromOptions({ generate_audio: true })).toBe(true)
+    expect(generateAudioFromOptions({ generateAudio: 'no' })).toBeUndefined()
+    expect(generateAudioFromOptions(null)).toBeUndefined()
   })
 })

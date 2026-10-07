@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CreatorOnboarding } from '../CreatorOnboarding'
 import { consumeCreationPrefill } from '@/lib/dashboard/creation-prefill'
-import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
+import { PLAN_WEEKLY_LIMIT_CENTS } from '@/lib/usage/prices'
 
 const replace = vi.fn()
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace, push: vi.fn() }) }))
@@ -21,7 +21,7 @@ describe('CreatorOnboarding · Creator New Direction', () => {
     render(<CreatorOnboarding newDirection />)
 
     expect(screen.getByRole('heading', { level: 1, name: 'Welcome to A47' })).toBeInTheDocument()
-    expect(screen.getByText(`${DEFAULT_CREDIT_BALANCE} free credits`)).toBeInTheDocument()
+    expect(screen.getByText(`$${PLAN_WEEKLY_LIMIT_CENTS.free / 100} free every week`)).toBeInTheDocument()
     expect(screen.getByText('1 of 2')).toBeInTheDocument()
     const continueButton = screen.getByRole('button', { name: 'Continue' })
     expect(continueButton).toBeDisabled()

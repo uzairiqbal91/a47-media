@@ -3,9 +3,10 @@ import { musicCredits, musicModel, serializePublicMusic } from '../music-model'
 
 describe('Music pricing and model selection', () => {
   it.each([
-    ['clip', 'lyria-3-clip-preview', 1],
-    ['full', 'lyria-3.5', 2],
-  ] as const)('maps %s to the server-owned model and credit cost', (length, model, credits) => {
+    // ENG-1142: usage cents, pinned in SQL `create_music_generation`.
+    ['clip', 'lyria-3-clip-preview', 10],
+    ['full', 'lyria-3.5', 20],
+  ] as const)('maps %s to the server-owned model and usage cost', (length, model, credits) => {
     expect(musicModel(length)).toBe(model)
     expect(musicCredits(length)).toBe(credits)
   })

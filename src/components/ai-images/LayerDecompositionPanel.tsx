@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Download, Eye, EyeOff, Loader2, Layers3 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
+import { SEEDREAM_LAYER_CENTS_PER_LAYER, SEEDREAM_LAYER_RESERVE_CENTS, formatUsageDollars } from '@/lib/usage/prices'
 
 type LayerAsset = {
   id: string
@@ -50,7 +51,7 @@ function failedJobCopy(job: Decomposition): {
   const reservationReleased = job.billing?.status === 'released'
     && job.billing.credits_charged === 0
   const creditMessage = reservationReleased
-    ? 'No credits were charged. The temporary 5-credit hold was returned.'
+    ? `Nothing was charged. The temporary ${formatUsageDollars(SEEDREAM_LAYER_RESERVE_CENTS)} hold was returned.`
     : null
 
   if (moderationRejected) {
@@ -297,8 +298,8 @@ export function LayerDecompositionPanel({ startEndpoint }: { startEndpoint: stri
         <div>
           <p className="text-sm font-medium text-white">{history.length > 0 ? 'Create another split' : 'Split this image into editable layers'}</p>
           <p className="mt-1 text-xs text-white/55">
-            Seedream returns a base plus up to 16 transparent PNG layers. Up to 5 credits are held;
-            unused credits are released after the actual layer count is known.
+            Seedream returns a base plus up to 16 transparent PNG layers. Up to {formatUsageDollars(SEEDREAM_LAYER_RESERVE_CENTS)} is
+            held ({formatUsageDollars(SEEDREAM_LAYER_CENTS_PER_LAYER)} a layer); the unused part is released once the layer count is known.
           </p>
         </div>
         <Textarea
@@ -357,7 +358,7 @@ export function LayerDecompositionPanel({ startEndpoint }: { startEndpoint: stri
           {history.map(item => (
             <option key={item.id} value={item.id}>
               {new Date(item.created_at).toLocaleString()} · {item.status} · {item.size}
-              {item.billing?.credits_charged != null ? ` · ${item.billing.credits_charged} credit${item.billing.credits_charged === 1 ? '' : 's'}` : ''}
+              {item.billing?.credits_charged != null ? ` · ${formatUsageDollars(item.billing.credits_charged)}` : ''}
             </option>
           ))}
         </select>
@@ -391,7 +392,7 @@ export function LayerDecompositionPanel({ startEndpoint }: { startEndpoint: stri
           </div>
           <p className="mt-1 text-xs text-white/55">
             {needsAttention
-              ? 'The provider may have accepted the request. Credits remain held and the job will not be retried automatically.'
+              ? 'The provider may have accepted the request. The usage stays held and the job will not be retried automatically.'
               : failedCopy?.message ?? (job.error_message || 'This continues in the background. You can leave this viewer open while it updates.')}
           </p>
           {failedCopy?.creditMessage && (

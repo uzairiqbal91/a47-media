@@ -1732,25 +1732,25 @@ describe('AI Images stranded-generation sweep', () => {
 
   it('refunds a stranded row and closes it', async () => {
     mockRefundImage.mockResolvedValue(true)
-    strandedImages = [imageRow()]
+    strandedImages = [imageRow({ model: 'seedream', quality: null })]
     strandedImageStates = { 'img-1': 'processing' }
 
     const res = await run()
 
-    // A row with no quality (Seedream, Gemini) cost the base 1 credit.
-    expect(mockRefundImage).toHaveBeenCalledWith(expect.anything(), 'img-1', 'pub-1', 1, 'timeout')
+    // ENG-1142: a Seedream row (no quality) is charged its fixed price, 9 cents of usage.
+    expect(mockRefundImage).toHaveBeenCalledWith(expect.anything(), 'img-1', 'pub-1', 9, 'timeout')
     expect(imageWrites[0].update).toMatchObject({ status: 'failed' })
     expect((await res.json()).reaped.imagesRefunded).toBe(1)
   })
 
-  it('refunds a stranded high-quality GPT image the 3 credits it was charged (ENG-1140)', async () => {
+  it('refunds a stranded high-quality GPT image the whole $1.02 hold it never settled (ENG-1142)', async () => {
     mockRefundImage.mockResolvedValue(true)
-    strandedImages = [imageRow({ quality: 'high' })]
+    strandedImages = [imageRow({ model: 'gpt-image-2.5-flare', quality: 'high' })]
     strandedImageStates = { 'img-1': 'processing' }
 
     await run()
 
-    expect(mockRefundImage).toHaveBeenCalledWith(expect.anything(), 'img-1', 'pub-1', 3, 'timeout')
+    expect(mockRefundImage).toHaveBeenCalledWith(expect.anything(), 'img-1', 'pub-1', 102, 'timeout')
   })
 
   it('refunds BEFORE marking failed, so a failed refund is retryable next tick', async () => {

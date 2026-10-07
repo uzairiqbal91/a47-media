@@ -1,8 +1,23 @@
-/** Pure metadata shared by the workflow-safe registry and Node-only tool executors. */
-export const READ_IMAGE_URL_CREDIT_COST = 1
+/**
+ * Pure metadata shared by the workflow-safe registry and Node-only tool executors.
+ *
+ * ENG-1142: every `*_CREDIT_COST` here is US cents of usage, from `@/lib/usage/prices` (which has
+ * no imports, so the workflow-safe registry can still reach it).
+ */
+import {
+  READ_IMAGE_CENTS,
+  READ_SOCIAL_ACCOUNT_CENTS,
+  RESEARCH_TOPIC_CENTS,
+  TREND_SCAN_CENTS,
+  WATCH_VIDEO_CENTS,
+} from '@/lib/usage/prices'
+
+export const READ_IMAGE_URL_CREDIT_COST = READ_IMAGE_CENTS
 /** Same vendor leg as `read_image_url` — the fetch/re-host half is skipped, the vision call is not. */
-export const READ_ATTACHMENT_CREDIT_COST = 1
-export const WATCH_VIDEO_CREDIT_COST = 3
+export const READ_ATTACHMENT_CREDIT_COST = READ_IMAGE_CENTS
+export const WATCH_VIDEO_CREDIT_COST = WATCH_VIDEO_CENTS
+/** `research_topic`'s own search leg, before any video it watches. */
+export const RESEARCH_TOPIC_CREDIT_COST = RESEARCH_TOPIC_CENTS
 
 /**
  * How many videos ONE `research_topic` call may watch. A pasted list is not a budget to spend.
@@ -19,7 +34,7 @@ export const MAX_VIDEO_SOURCES_PER_RESEARCH = 3
  * `research_topic`'s single search leg, and charged on an empty result too, because the empty
  * result is the one that cost the most.
  */
-export const SCAN_TRENDING_CREDIT_COST = 1
+export const SCAN_TRENDING_CREDIT_COST = TREND_SCAN_CENTS
 /**
  * ENG-577 — one Apify listing per account read.
  *
@@ -28,7 +43,7 @@ export const SCAN_TRENDING_CREDIT_COST = 1
  * returned nothing. The dollar ceiling on the run itself is `ACCOUNT_POSTS_MAX_CHARGE_USD` ($0.15),
  * enforced by the reader; this is the operator-facing credit.
  */
-export const READ_SOCIAL_ACCOUNT_CREDIT_COST = 1
+export const READ_SOCIAL_ACCOUNT_CREDIT_COST = READ_SOCIAL_ACCOUNT_CENTS
 
 /**
  * ENG-558's listing bounds, hoisted here by ENG-577 so both sides can read one copy.

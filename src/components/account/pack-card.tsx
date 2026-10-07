@@ -5,27 +5,29 @@
  * Goes to: src/components/account/pack-card.tsx
  * Used by: BillingTab (appearance="new-direction"). Packs and prices are today's PRICING_TIERS.
  *
- * One button per pack: name (+ "Best value" on the popular tier) · credits · price (heading/md) · the
- * per-credit rate (always shown, so packs compare honestly) · "Choose {name}". It opens Review purchase;
- * nothing is charged from the card. Disabled over the 100,000-credit account limit ("Exceeds limit").
+ * One button per pack: name (+ "Best value" on the popular tier) · extra usage in dollars · price
+ * (heading/md) · usage per $1 (always shown, so packs compare honestly) · "Choose {name}". It opens
+ * Review purchase; nothing is charged from the card. Disabled over the $100,000 extra-usage limit.
+ * ENG-1142: a pack adds `credits × CENTS_PER_OLD_CREDIT` cents of extra usage until plans arrive.
  */
 
 import { cn } from '@/lib/utils'
-
-const formatter = new Intl.NumberFormat('en-US')
+import { formatUsageDollars } from '@/lib/usage/prices'
+import { packUsageCents } from '@/lib/usage/pack-usage'
 
 export interface PackCardProps {
   name: string
   credits: number
   price: number
-  perCredit: number
+  /** Kept for the PRICING_TIERS shape; the card shows usage per $1 instead. */
+  perCredit?: number
   bestValue?: boolean
   selected?: boolean
   disabled?: boolean
   onChoose: () => void
 }
 
-export function PackCard({ name, credits, price, perCredit, bestValue = false, selected = false, disabled = false, onChoose }: PackCardProps) {
+export function PackCard({ name, credits, price, bestValue = false, selected = false, disabled = false, onChoose }: PackCardProps) {
   return (
     <button
       type="button"
@@ -43,9 +45,9 @@ export function PackCard({ name, credits, price, perCredit, bestValue = false, s
         <span className="type-title-md text-foreground">{name}</span>
         {bestValue && <span className="type-label-sm shrink-0 whitespace-nowrap rounded-pill bg-primary-dark px-2 py-0.5 text-primary-foreground">Best value</span>}
       </span>
-      <span data-testid={`credit-amount-${name}`} className="type-body-sm text-muted-foreground">{formatter.format(credits)} credits</span>
+      <span data-testid={`credit-amount-${name}`} className="type-body-sm text-muted-foreground">{formatUsageDollars(packUsageCents(credits))} of extra usage</span>
       <span className="type-heading-md mt-3 text-foreground">${price}</span>
-      <span className="type-caption text-muted-foreground">${perCredit.toFixed(perCredit < 0.2 ? 3 : 2)} a credit</span>
+      <span className="type-caption text-muted-foreground">{formatUsageDollars(Math.round(packUsageCents(credits) / price))} of usage per $1</span>
       <span className="type-label-md mt-auto pt-3 text-primary">{disabled ? 'Exceeds limit' : `Choose ${name}`}</span>
     </button>
   )

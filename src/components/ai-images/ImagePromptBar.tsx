@@ -23,6 +23,7 @@ import type { ImageSize, ImageModelId, GptImage2Quality, GptImage2Size } from '@
 import type { SubmitResult } from '@/lib/dashboard/submit-result'
 import { cn } from '@/lib/utils'
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion'
+import { formatUsageDollars, isExactCostImageModel } from '@/lib/usage/prices'
 
 interface Props {
   initialPrompt?: string
@@ -165,7 +166,9 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
     const canGenerate = prompt.trim().length > 0 && !isBusy && !isImportingReference && availableSlots > 0 && overCapBy <= 0
     const creditCost = isAuto && autoPlanCredits !== undefined
       ? autoPlanCredits
-      : effectiveCount * imageCreditsPerImage(isGptImageModelId(model) ? gptQuality : null)
+      : effectiveCount * imageCreditsPerImage(model, isGptImageModelId(model) ? gptQuality : null)
+    // ENG-1142: a GPT image holds this and settles to its exact cost, so it reads "up to".
+    const exactCost = isExactCostImageModel(String(model))
 
     const handleSubmit = () => {
       if (!canGenerate) return
@@ -575,7 +578,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             <GenerateButton
               onClick={handleSubmit}
               state={isConfiguring || isGenerating || isSubmitting ? 'loading' : canGenerate ? 'default' : 'disabled'}
-              credits={`${creditCost} ${creditCost === 1 ? 'credit' : 'credits'}`}
+              credits={exactCost ? `up to ${formatUsageDollars(creditCost)}` : formatUsageDollars(creditCost)}
               label={isAuto && !hasAutoPlan ? 'Configure' : 'Generate'}
               loadingLabel={isConfiguring ? 'Configuring…' : 'Generating…'}
             />
@@ -598,7 +601,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             ) : isAuto && !hasAutoPlan ? (
               <>Configure</>
             ) : (
-              <>Generate {effectiveCount} {effectiveCount === 1 ? 'image' : 'images'} · {creditCost} {creditCost === 1 ? 'credit' : 'credits'}</>
+              <>Generate {effectiveCount} {effectiveCount === 1 ? 'image' : 'images'} · {exactCost ? 'up to ' : ''}{formatUsageDollars(creditCost)}</>
             )}
           </Button>
           )}

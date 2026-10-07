@@ -10,7 +10,8 @@ function client(rpcResult: { data: number | null; error: { message: string } | n
 const row = {
   id: '850e2935-3b1d-4d36-9eef-6968618c868b',
   publisher_id: 'publisher-1',
-  credit_cost: 21,
+  // ENG-1142: usage cents — the hold for 10 s at 720p with the 15-second reference allowance.
+  credit_cost: 564,
   model: 'seedance-2-0',
   options: {
     resolution: '720p',
@@ -19,17 +20,17 @@ const row = {
 }
 
 describe('reconcileSeedanceCompletion', () => {
-  it('adjusts the measured reference-video job from its conservative hold to 19 credits', async () => {
+  it('adjusts the measured reference-video job from its conservative hold to 475 cents', async () => {
     const mock = client({ data: 100, error: null })
     await reconcileSeedanceCompletion(mock as never, row, 454_500)
-    expect(mock.rpc).toHaveBeenCalledWith('adjust_ai_video_credits', expect.objectContaining({ p_amount: 2 }))
+    expect(mock.rpc).toHaveBeenCalledWith('adjust_ai_video_credits', expect.objectContaining({ p_amount: 89 }))
   })
 
   it('prices a job with no reference video at the no-reference rate (ENG-1140)', async () => {
     const mock = client({ data: 100, error: null })
-    // 5 s 720p held at 10 credits; 108,000 tokens settle at 7.
-    await reconcileSeedanceCompletion(mock as never, { ...row, credit_cost: 10, options: { resolution: '720p' } }, 108_000)
-    expect(mock.rpc).toHaveBeenCalledWith('adjust_ai_video_credits', expect.objectContaining({ p_amount: 3 }))
+    // Smart duration held 15 s at 720p (551 cents); a 5 s job's 108,000 tokens settle at 184.
+    await reconcileSeedanceCompletion(mock as never, { ...row, credit_cost: 551, options: { resolution: '720p' } }, 108_000)
+    expect(mock.rpc).toHaveBeenCalledWith('adjust_ai_video_credits', expect.objectContaining({ p_amount: 367 }))
   })
 
   it('counts a reference video only the way the drain would submit it', () => {
@@ -45,7 +46,7 @@ describe('reconcileSeedanceCompletion', () => {
   it('does nothing when usage is absent or would increase the charge', async () => {
     const mock = client({ data: 100, error: null })
     await reconcileSeedanceCompletion(mock as never, row, undefined)
-    await reconcileSeedanceCompletion(mock as never, { ...row, credit_cost: 5 }, 454_500)
+    await reconcileSeedanceCompletion(mock as never, { ...row, credit_cost: 400 }, 454_500)
     expect(mock.rpc).not.toHaveBeenCalled()
   })
 

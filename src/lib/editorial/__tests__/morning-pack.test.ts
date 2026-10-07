@@ -4,6 +4,7 @@ import { sourcesForCandidate } from '../morning-validate'
 import type { EditorialRoutineRow } from '@/types/database'
 import type { OriginatedCandidate } from '../social-origin'
 import { planScanSummarySchema } from '../types'
+import { TREND_SCAN_CREDITS } from '@/lib/editorial/types'
 
 const listWorkspaceFeeds = vi.fn()
 const listFeedArticlesForWorkspace = vi.fn()
@@ -276,7 +277,7 @@ describe('assembleMorningPack', () => {
       'editorial-morning:plan-1:2:x',
     )
     expect(pack.leads).toHaveLength(4)
-    expect(pack.creditsCharged).toBe(2)
+    expect(pack.creditsCharged).toBe(2 * TREND_SCAN_CREDITS)
   })
 
   it('ENG-1072 — a refresh charges its scans under its own key and offers no feed article', async () => {
@@ -316,8 +317,8 @@ describe('assembleMorningPack', () => {
 
     expect(pack.scanSummaries[0]).toMatchObject({ platform: 'x', status: 'error:scan_failed' })
     expect(pack.leads).toHaveLength(1)
-    // The failed scan refunded, so it did not cost a credit.
-    expect(pack.creditsCharged).toBe(1)
+    // The failed scan refunded, so it did not cost anything.
+    expect(pack.creditsCharged).toBe(TREND_SCAN_CREDITS)
   })
 
   it('marks a public holiday and the weekend from the routine\'s own zone', async () => {

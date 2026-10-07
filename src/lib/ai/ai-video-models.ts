@@ -3,7 +3,17 @@
  * Shared between frontend (form options) and backend (validation + API calls).
  */
 
-import { PRICING_TIERS } from '@/lib/credits/constants'
+import {
+  BYTEPLUS_TAX_MULTIPLIER,
+  SEEDANCE_2_PROVIDER_USD_PER_MILLION_TOKENS,
+  SEEDANCE_TOKENS_PER_SECOND,
+  SEEDANCE_WITH_VIDEO_MINIMUM_COMBINED_SECONDS,
+  VIDEO_COST_USD_PER_SECOND,
+  seedanceTokenCents,
+  videoUsageCents,
+} from '@/lib/usage/prices'
+
+export { BYTEPLUS_TAX_MULTIPLIER, SEEDANCE_WITH_VIDEO_MINIMUM_COMBINED_SECONDS }
 
 export const HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES = 9
 export const HAPPYHORSE_R2V_MAX_REFERENCE_IMAGE_MB = 20
@@ -1595,91 +1605,26 @@ export function getModelProvider(modelId: string): Provider | undefined {
   return undefined
 }
 
-/** Calculate the whole-credit hold for one video; Seedance reference jobs include input usage. */
-const MIN_REVENUE_PER_CREDIT_USD = Math.min(...PRICING_TIERS.map(tier => tier.price / tier.credits))
-const TARGET_GROSS_MARGIN = 0.30
-const NET_PROVIDER_BUDGET_PER_CREDIT_USD = MIN_REVENUE_PER_CREDIT_USD * (1 - TARGET_GROSS_MARGIN)
-
-export const SEEDANCE_WITH_VIDEO_PROVIDER_USD_PER_COMBINED_SECOND: Partial<Record<ModelId, Partial<Record<string, number>>>> = {
-  // ENG-1140: 4K with a reference video = $2.4/M × 194,400 tokens/s (was 0.9498444, ~2× over).
-  'seedance-2-0': { '720p': 0.09288, '1080p': 0.22842, '4k': 0.46656 },
-  'seedance-2-0-fast': { '720p': 0.07128 },
-  'seedance-2-0-mini': { '720p': 0.04536 },
-}
-
-/**
- * ENG-693: Seedance 2.0 4K = 9 cr/s; Kling 3.0/Omni 4K = 3 cr/s. Everything else 1/2 at 720p/1080p.
- * ENG-1140: Seedance 2.0 is 2/4 at 720p/1080p — without a reference video BytePlus charges
- * ~$0.163/s and ~$0.404/s after tax, above 1/2 credits at $0.1667. The token reconcile hands
- * back whatever the real cost did not use.
- */
-function outputCreditsPerSecond(model: string, resolution: string): number {
-  const res = resolution.toLowerCase()
-  const seedance20 = model === 'seedance-2-0'
-  if (res === '4k') {
-    if (model === 'kling-3-0' || model === 'kling-3-0-omni') return 3
-    return 9
-  }
-  if (res === '1080p') return seedance20 ? 4 : 2
-  return seedance20 ? 2 : 1
-}
-
-export const WAN3_PROVIDER_USD_PER_COMBINED_SECOND: Partial<Record<string, number>> = {
-  '720p': 0.10,
-  '1080p': 0.20,
-}
-
 export const SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS = 15
 export const WAN3_REFERENCE_VIDEO_HOLD_SECONDS = 15
-export const SEEDANCE_WITH_VIDEO_MINIMUM_COMBINED_SECONDS = 9
 
+/**
+ * ENG-1142: the usage HOLD for one video, in US cents (vendor cost incl. tax × 2.25, rounded up).
+ * The name still says "credit" because the column it fills (`credit_cost`) kept its name; the
+ * price lives in `@/lib/usage/prices`. `inputVideoDuration` is the reference-clip seconds the
+ * vendor also bills. `generateAudio` matters for Kling only (unknown = priced with sound).
+ */
 export function calculateVideoCreditCost(
   model: string,
   duration: number,
   resolution: string,
   inputVideoDuration = 0,
+  generateAudio?: boolean,
 ): number {
-  // 1 cr/s @ 720p, 2 @ 1080p (Seedance 2.0: 2 / 4). 4K is per-SKU (ENG-693): Seedance 2.0 = 9, Kling 3.0/Omni = 3.
-  const rate = outputCreditsPerSecond(model, resolution)
-  const outputOnlyCost = duration * rate
-  if (inputVideoDuration <= 0) return outputOnlyCost
-
-  const normalizedResolution = resolution.toLowerCase()
-  const providerUsdPerSecond = model === 'wan3.0-r2v'
-    ? WAN3_PROVIDER_USD_PER_COMBINED_SECOND[normalizedResolution]
-    : isSeedance2(model)
-      ? SEEDANCE_WITH_VIDEO_PROVIDER_USD_PER_COMBINED_SECOND[model as ModelId]?.[normalizedResolution]
-      : undefined
-  if (!providerUsdPerSecond) return outputOnlyCost
-
-  const combinedSeconds = isSeedance2(model)
-    ? Math.max(duration + inputVideoDuration, SEEDANCE_WITH_VIDEO_MINIMUM_COMBINED_SECONDS)
-    : duration + inputVideoDuration
-  return Math.max(
-    outputOnlyCost,
-    Math.ceil(combinedSeconds * providerUsdPerSecond / NET_PROVIDER_BUDGET_PER_CREDIT_USD),
-  )
+  return videoUsageCents({ model, durationSec: duration, resolution, inputVideoSec: inputVideoDuration, generateAudio })
 }
 
-/** BytePlus adds ~7.9% tax on top of its token price (Jul–Sep 2026 invoices). */
-export const BYTEPLUS_TAX_MULTIPLIER = 1.079
-
-type SeedanceTokenRate = { withoutReferenceVideo: number; withReferenceVideo: number }
-
-// ENG-1140: BytePlus invoice rates, USD per million tokens. A job WITHOUT a reference video
-// bills at the higher rate; a reference video drops the rate. Resolutions not listed (≤720p)
-// use the 720p row. Seedance 2.5 settles in `seedance-2-5-pricing.ts`, so it has no row here.
-const SEEDANCE_2_PROVIDER_USD_PER_MILLION_TOKENS: Partial<Record<ModelId, Partial<Record<string, SeedanceTokenRate>>>> = {
-  'seedance-2-0': {
-    '720p': { withoutReferenceVideo: 7.0, withReferenceVideo: 4.3 },
-    '1080p': { withoutReferenceVideo: 7.7, withReferenceVideo: 4.7 },
-    '4k': { withoutReferenceVideo: 4.0, withReferenceVideo: 2.4 },
-  },
-  'seedance-2-0-fast': { '720p': { withoutReferenceVideo: 5.6, withReferenceVideo: 3.3 } },
-  'seedance-2-0-mini': { '720p': { withoutReferenceVideo: 3.5, withReferenceVideo: 2.1 } },
-}
-
-/** ENG-1141 — what BytePlus bills for a Seedance 2.0 job's tokens, BEFORE tax. Null without a rate. */
+/** What BytePlus bills for a Seedance 2.0 job's tokens, BEFORE tax (cost recording). Null without a rate. */
 export function seedance2ProviderUsdFromTokens(
   model: string,
   resolution: string,
@@ -1687,23 +1632,37 @@ export function seedance2ProviderUsdFromTokens(
   hasReferenceVideo: boolean,
 ): number | null {
   if (!Number.isFinite(completionTokens) || completionTokens <= 0) return null
-  const rates = SEEDANCE_2_PROVIDER_USD_PER_MILLION_TOKENS[model as ModelId]
+  const rates = SEEDANCE_2_PROVIDER_USD_PER_MILLION_TOKENS[model]
   const rate = rates?.[resolution.toLowerCase()] ?? rates?.['720p']
   if (!rate) return null
-  const providerUsdPerMillion = hasReferenceVideo ? rate.withReferenceVideo : rate.withoutReferenceVideo
-  return completionTokens * providerUsdPerMillion / 1_000_000
+  return completionTokens * (hasReferenceVideo ? rate.withReferenceVideo : rate.withoutReferenceVideo) / 1_000_000
 }
 
+/** Seedance 2.0 with a reference clip: BytePlus USD per combined second, before tax (cost recording). */
+export const SEEDANCE_WITH_VIDEO_PROVIDER_USD_PER_COMBINED_SECOND: Partial<Record<ModelId, Partial<Record<string, number>>>> = {
+  'seedance-2-0': {
+    '720p': SEEDANCE_TOKENS_PER_SECOND['720p'] * 4.3 / 1_000_000,
+    '1080p': SEEDANCE_TOKENS_PER_SECOND['1080p'] * 4.7 / 1_000_000,
+    '4k': SEEDANCE_TOKENS_PER_SECOND['4k'] * 2.4 / 1_000_000,
+  },
+  'seedance-2-0-fast': { '720p': SEEDANCE_TOKENS_PER_SECOND['720p'] * 3.3 / 1_000_000 },
+  'seedance-2-0-mini': { '720p': SEEDANCE_TOKENS_PER_SECOND['720p'] * 2.1 / 1_000_000 },
+}
+
+/** Wan 3.0 per combined second, before tax (the price list's rate ÷ the 8% vendor tax). */
+export const WAN3_PROVIDER_USD_PER_COMBINED_SECOND: Partial<Record<string, number>> = {
+  '720p': Math.round(VIDEO_COST_USD_PER_SECOND.wan['720p'] / 1.08 * 1e4) / 1e4,
+  '1080p': Math.round(VIDEO_COST_USD_PER_SECOND.wan['1080p'] / 1.08 * 1e4) / 1e4,
+}
+
+/** Seedance 2.0 family: the exact usage, in cents, of a finished job's completion tokens. */
 export function calculateSeedanceCreditsFromCompletionTokens(
   model: string,
   resolution: string,
   completionTokens: number,
   hasReferenceVideo: boolean,
 ): number | null {
-  const providerUsd = seedance2ProviderUsdFromTokens(model, resolution, completionTokens, hasReferenceVideo)
-  if (providerUsd === null) return null
-  const providerCostUsd = providerUsd * BYTEPLUS_TAX_MULTIPLIER
-  return Math.max(1, Math.ceil(providerCostUsd / NET_PROVIDER_BUDGET_PER_CREDIT_USD))
+  return seedanceTokenCents(model, resolution, completionTokens, hasReferenceVideo)
 }
 
 export function isValidModelId(id: string): id is ModelId {

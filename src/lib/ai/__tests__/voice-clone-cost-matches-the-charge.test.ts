@@ -15,22 +15,24 @@ import { resolve } from 'node:path'
 
 import { VOICE_CLONE_COST } from '@/lib/ai/voice-clones'
 
-const MIGRATION = 'supabase/migrations/20260818000600_voice_clone_billing_ledger.sql'
+// ENG-1142 re-priced the clone in usage cents; the current definition lives here.
+const MIGRATION = 'supabase/migrations/20261007_03_usage_rpcs_in_cents.sql'
 
 describe('the shown clone price matches the charged clone price', () => {
   const sql = readFileSync(resolve(process.cwd(), MIGRATION), 'utf8')
 
   it('the ledger CHECK pins the same number the product quotes', () => {
-    const match = /amount integer NOT NULL DEFAULT (\d+) CHECK \(amount = (\d+)\)/.exec(sql)
-    expect(match, `${MIGRATION} no longer declares the ledger amount in the expected shape`).not.toBeNull()
-    expect(Number(match![1])).toBe(VOICE_CLONE_COST)
-    expect(Number(match![2])).toBe(VOICE_CLONE_COST)
+    // The CHECK also admits the legacy 5-credit rows; the new price must be in it and be the default.
+    const check = /voice_clone_billing_amount_check CHECK \(amount IN \(([\d, ]+)\)\)/.exec(sql)
+    expect(check, `${MIGRATION} no longer declares the ledger amount in the expected shape`).not.toBeNull()
+    expect(check![1].split(',').map(Number)).toContain(VOICE_CLONE_COST)
+    expect(sql).toContain(`voice_clone_billing ALTER COLUMN amount SET DEFAULT ${VOICE_CLONE_COST};`)
   })
 
   it('the reservation refuses below, and deducts, that same number', () => {
     // Both spellings live inside `reserve_voice_clone_credits`; a change to either without the
     // other would charge a price no screen states.
-    expect(sql).toContain(`v_balance < ${VOICE_CLONE_COST}`)
-    expect(sql).toContain(`balance = c.balance - ${VOICE_CLONE_COST}`)
+    expect(sql).toContain(`v_amount constant integer := ${VOICE_CLONE_COST};`)
+    expect(sql).toContain("v_balance := public.usage_take(p_publisher_id, v_amount, 'vc:' || v_billing_id::text);")
   })
 })

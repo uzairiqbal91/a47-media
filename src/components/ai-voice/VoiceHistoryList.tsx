@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Download, Loader2, Trash2 } from 'lucide-react'
 import type { AiVoiceGeneration, VoiceWithSample } from '@/lib/ai/ai-voice-models'
+import { formatUsageDollars } from '@/lib/usage/prices'
 
 interface VoiceHistoryListProps {
   active?: boolean
@@ -47,7 +48,7 @@ export function VoiceHistoryList({ active = true, generations, voices, onDelete,
           const refundLine = g.status !== 'failed' || g.credits_charged === 0 || g.error_code === 'validation'
             ? null
             : g.credits_refunded
-              ? `${g.credits_charged} credit${g.credits_charged === 1 ? '' : 's'} refunded.`
+              ? `${formatUsageDollars(g.credits_charged)} returned.`
               : 'Your refund is being checked.'
           return (
           <li
@@ -72,7 +73,7 @@ export function VoiceHistoryList({ active = true, generations, voices, onDelete,
               )}
             </div>
             <button type="button" onClick={() => onOpen?.(g)} className="mt-1 block text-left text-xs text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-              {g.voice_label ?? legacyVoiceLabel(g.voice_id)} · {characterCount.toLocaleString()} characters · {g.credits_charged} credit{g.credits_charged === 1 ? '' : 's'}
+              {g.voice_label ?? legacyVoiceLabel(g.voice_id)} · {characterCount.toLocaleString()} characters · {formatUsageDollars(g.credits_charged)}
               {g.duration_sec ? ` · ~${Math.round(g.duration_sec)}s` : ''}
               {' · '}
               {new Date(g.created_at).toLocaleString()}

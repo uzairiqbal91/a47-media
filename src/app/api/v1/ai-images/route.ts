@@ -8,7 +8,7 @@
 // Both slow models are capped at ONE image per request (`maxBatchFor`) precisely so this ceiling
 // holds — GPT Image 2 aborts at 270s (openrouter.ts) and Gemini at 240s (below), each leaving
 // headroom for the rest. A batch of these would not fit, and overrunning strands rows in
-// `processing` with the credits kept: there is no reaper for `ai_image_generations`.
+// `processing` with the usage kept until the stranded-task reaper refunds it.
 export const maxDuration = 300
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -58,6 +58,9 @@ import { isOwnAiImageReferenceUrl } from '@/lib/ai/upload-url-guard'
 import { previewPngBuffer } from '@/lib/ops/preview-media-fixtures'
 import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
+import { formatUsageDollars, isExactCostImageModel } from '@/lib/usage/prices'
+import { measureAiCost } from '@/lib/usage/cost-scope'
+import { settleExactCost } from '@/lib/usage/settle-exact-cost'
 
 const AutoImagePlanSchema = z.object({
   version: z.literal(1),
@@ -218,7 +221,10 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
         && autoPlan.size === normalizedAutoPlan.size
         && autoPlan.imageCount === normalizedAutoPlan.imageCount
         && autoPlan.imageCount === count
-        && autoPlan.estimatedCredits === count * imageCreditsPerImage(normalizedAutoPlan.quality)
+        && autoPlan.estimatedCredits === count * imageCreditsPerImage(
+          normalizedAutoPlan.model,
+          isGptImageModelId(normalizedAutoPlan.model) ? normalizedAutoPlan.quality : null,
+        )
       if (!exactSettings) {
         logAutoGenerationRejection('validation_rejected')
         return NextResponse.json({ error: 'Invalid approved image configuration.' }, { status: 400 })
@@ -249,7 +255,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
       watermark = false
     }
 
-    // ── Validate model param FIRST (closed enum, before any credit deduction) ──
+    // ── Validate model param FIRST (closed enum, before any usage is taken) ──
     if (!(VALID_MODELS as readonly string[]).includes(model)) {
       return NextResponse.json({ error: 'Invalid model' }, { status: 400 })
     }
@@ -343,9 +349,12 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
       }, { status: 429 })
     }
 
-    // Deduct credits before generation (priced by quality, atomic)
-    const creditsPerImage = imageCreditsPerImage(isGpt ? quality : null)
+    // ENG-1142: take usage (US cents) before generation, atomically. Fixed-price models are charged
+    // their price. GPT images (Flare) HOLD a ceiling here and each settles down to its exact
+    // OpenRouter cost × 2.25 once it succeeds (`settleExactCost`, dedupe = the row id).
+    const creditsPerImage = imageCreditsPerImage(model, isGpt ? quality : null)
     const creditCost = batchCount * creditsPerImage
+    const settlesExactCost = isExactCostImageModel(model)
     const imageModel = isGpt
       ? persistImageModel(model)
       : isGemini
@@ -384,7 +393,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
     if (deductError) {
       console.error('[AI Images] Credit deduction failed:', deductError)
       return NextResponse.json(
-        { error: `Insufficient credits. You need ${creditCost} credits to generate ${batchCount} image(s).` },
+        { error: `Not enough usage left. ${batchCount} image(s) need ${formatUsageDollars(creditCost)}.` },
         { status: 402 }
       )
     }
@@ -410,7 +419,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
 
     if (insertError || !insertedRows) {
       console.error('[AI Images] Insert error:', insertError?.code, insertError?.message)
-      // Refund credits since we couldn't create the records
+      // Give the usage back since we couldn't create the records
       try { // rpc-trycatch-ok: best-effort refund — { error } logged below; try guards a network throw
         const { error: refundError } = await serviceClient.rpc('refund_credits', {
           p_publisher_id: publisherId,
@@ -424,7 +433,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
           console.error('[AI Images] Refund after insert failure failed:', refundError)
           await reportRefundFailure(serviceClient, {
             dedupeKey: crypto.randomUUID(), // no rows exist — each incident is its own alert
-            message: `AI Images refund of ${creditCost} credits after insert failure FAILED`,
+            message: `AI Images refund of ${creditCost} cents after insert failure FAILED`,
             context: { rpc: 'refund_credits', publisherId: publisherId, amount: creditCost, error: refundError.message },
           })
         }
@@ -432,7 +441,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
         console.error('[AI Images] Refund after insert failure threw:', err)
         await reportRefundFailure(serviceClient, {
           dedupeKey: crypto.randomUUID(),
-          message: `AI Images refund of ${creditCost} credits after insert failure THREW`,
+          message: `AI Images refund of ${creditCost} cents after insert failure THREW`,
           context: { rpc: 'refund_credits', publisherId: publisherId, amount: creditCost, error: err instanceof Error ? err.message : String(err) },
         })
       }
@@ -479,6 +488,8 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
 
           let permanentUrl: string
           let storagePath: string
+          // Exact OpenRouter cost of this one image (GPT only); null = nothing to settle.
+          let measured: { costUsd: number; complete: boolean } | null = null
 
           if (previewMock) {
             storagePath = `${publisherId}/${row.id}.png`
@@ -492,7 +503,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
             let buffer: Buffer
             let contentType: string
             if (isGpt) {
-              ({ buffer, contentType } = await generateGptImage(
+              const generated = await measureAiCost(() => generateGptImage(
                 prompt.trim(),
                 model,
                 quality as GptImage2Quality,
@@ -500,6 +511,9 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
                 sharedRefBase64s,
                 { publisherId },
               ))
+              ;({ buffer, contentType } = generated.value)
+              // No metered call at all means the cost is unknown, not zero: keep the hold.
+              measured = { costUsd: generated.costUsd, complete: generated.complete && generated.calls > 0 }
             } else {
               const { base64Data, mimeType } = await callGeminiImageGen(prompt.trim(), {
                 model: model === 'nano-banana-flash' ? 'nano-banana-flash' : 'nano-banana-pro',
@@ -539,6 +553,19 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
             .update({ status: 'completed', image_url: permanentUrl, storage_path: storagePath })
             .eq('id', row.id)
 
+          // Never throws; a failed settle keeps the hold and raises a staff alert.
+          if (settlesExactCost && measured) {
+            await settleExactCost(serviceClient, {
+              publisherId,
+              dedupeKey: row.id,
+              holdCents: creditsPerImage,
+              costUsd: measured.costUsd,
+              complete: measured.complete,
+              description: 'AI Image: unused hold returned (exact cost)',
+              mediaRequestId: mediaRequest.id,
+            })
+          }
+
           try {
             return {
               id: row.id,
@@ -573,7 +600,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
       r.status === 'fulfilled' ? r.value : { id: 'unknown', status: 'failed' as const, error_message: 'Unexpected error' }
     )
 
-    // Refund credits for failed images
+    // Give back the full per-image usage for failed images
     if (failedCount > 0) {
       const failedCredits = failedCount * creditsPerImage
       try { // rpc-trycatch-ok: best-effort refund — { error } logged below; try guards a network throw
@@ -589,7 +616,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
           console.error('[AI Images] Refund for failed images failed:', refundError)
           await reportRefundFailure(serviceClient, {
             dedupeKey: insertedRows[0].id, // the batch's first row id — stable per request
-            message: `AI Images refund of ${failedCredits} credit(s) for failed images FAILED`,
+            message: `AI Images refund of ${failedCredits} cents for failed images FAILED`,
             context: { rpc: 'refund_credits', publisherId: publisherId, amount: failedCredits, error: refundError.message },
           })
         }
@@ -597,7 +624,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
         console.error('[AI Images] Refund for failed images threw:', err)
         await reportRefundFailure(serviceClient, {
           dedupeKey: insertedRows[0].id,
-          message: `AI Images refund of ${failedCredits} credit(s) for failed images THREW`,
+          message: `AI Images refund of ${failedCredits} cents for failed images THREW`,
           context: { rpc: 'refund_credits', publisherId: publisherId, amount: failedCredits, error: err instanceof Error ? err.message : String(err) },
         })
       }

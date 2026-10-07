@@ -2,6 +2,10 @@ import { NextResponse } from 'next/server'
 import Stripe from 'stripe'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { PRICING_TIERS } from '@/lib/credits/constants'
+import { CENTS_PER_OLD_CREDIT } from '@/lib/usage/prices'
+
+/** `credits.credits_balance_ceiling` (ENG-1142): 10,000,000 cents = $100k of extra usage. */
+const EXTRA_USAGE_CEILING_CENTS = 10_000_000
 import { getStripe, getStripePriceId } from '@/lib/stripe'
 import { getRequestHost } from '@/lib/net/request-host'
 import { previewCheckoutAllowed, stripeSecretMode } from '@/lib/ops/preview-vendor-safety'
@@ -66,7 +70,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Payment not configured for this tier' }, { status: 500 })
     }
 
-    // Ceiling check: fetch current balance
+    // Ceiling check: fetch current extra usage (cents); the pack adds credits × 15 cents
     const serviceClient = await createServiceClient()
     const { data: credits } = await serviceClient
       .from('credits')
@@ -75,9 +79,9 @@ export async function POST(req: Request) {
       .single()
 
     const currentBalance = credits?.balance ?? 0
-    if (currentBalance + tier.credits > 100000) {
+    if (currentBalance + tier.credits * CENTS_PER_OLD_CREDIT > EXTRA_USAGE_CEILING_CENTS) {
       return NextResponse.json(
-        { error: 'Purchase would exceed credit limit (100,000)' },
+        { error: 'Purchase would exceed the extra usage limit ($100,000)' },
         { status: 400 }
       )
     }
