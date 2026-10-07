@@ -17,6 +17,7 @@ import { DashboardNav } from '@/components/dashboard/DashboardNav'
 import { DashboardHeader } from '@/components/dashboard/DashboardHeader'
 import { MobileTabBar } from '@/components/dashboard/MobileTabBar'
 import { MissionControlPreviewShell } from '@/components/mission-control/preview/MissionControlPreviewShell'
+import { STAFF_UNLIMITED_BALANCE } from '@/lib/usage/usage-snapshot'
 
 const user = {
   id: 'preview-user',
@@ -79,9 +80,13 @@ describe('Mission Control preview layout', () => {
   it('reads the signed-in account and supplies shared creator chrome', async () => {
     const layout = await renderLayout()
 
-    expect(credits.eq).toHaveBeenCalledWith('publisher_id', 'preview-user')
     expect(publishers.eq).toHaveBeenCalledWith('id', 'preview-user')
-    expect(findProps(layout, CreditBalanceSnapshotProvider)).toMatchObject({ balance: 37 })
+    // ENG-1142: staff-only page, staff usage is unlimited — the chip says so, no balance read.
+    expect(credits.eq).not.toHaveBeenCalled()
+    expect(findProps(layout, CreditBalanceSnapshotProvider)).toMatchObject({
+      balance: STAFF_UNLIMITED_BALANCE,
+      usage: expect.objectContaining({ isStaff: true }),
+    })
     for (const component of [DashboardNav, DashboardHeader]) {
       expect(findProps(layout, component)).toMatchObject({
         user, publisherName: 'Publisher Name', avatarUrl: '/publisher.png', isStaff: true,

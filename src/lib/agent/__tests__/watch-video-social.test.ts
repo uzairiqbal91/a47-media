@@ -249,7 +249,7 @@ describe('free refusals, before any charge', () => {
     vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client: poor, actorUserId: USER, workspaceId: WS, via: 'owner' } as never)
     const res = await executeAgentTool('watch_video', { url: TIKTOK }, WS, USER, poor)
     expect(res.success).toBe(false)
-    expect(res.error).toMatch(/Not enough credits/)
+    expect(res.error).toMatch(/Not enough usage left/)
     expect(acquireMock).not.toHaveBeenCalled()
   })
 })

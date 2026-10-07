@@ -13,6 +13,7 @@ import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Zap, Settings, LogOut } from 'lucide-react'
 import { NotificationBell } from '@/components/notifications/NotificationBell'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
+import { formatUsageChip, STAFF_UNLIMITED_BALANCE, usageChipLabel } from '@/lib/usage/usage-snapshot'
 import { accountDisplayName } from '@/lib/clients/publisher-display-name'
 import { initials } from '@/lib/format/initials'
 import type { User as SupabaseUser } from '@supabase/supabase-js'
@@ -23,10 +24,6 @@ interface MissionControlHeaderProps {
   title?: string
   subtitle?: string
 }
-
-const creditFormatter = new Intl.NumberFormat(
-  typeof navigator !== 'undefined' ? navigator.language : 'en-US'
-)
 
 export function MissionControlHeader({
   user,
@@ -68,13 +65,13 @@ export function MissionControlHeader({
       <div className="flex shrink-0 items-center gap-3 lg:gap-5">
         <div
           className="flex items-center gap-1.5 px-3 py-1.5 bg-background rounded-lg text-xs"
-          aria-label={creditBalance === null ? 'Credits loading' : `${creditBalance} credits`}
+          aria-label={usageChipLabel(creditBalance)}
         >
           <Zap className="h-3.5 w-3.5 text-primary" />
           <span className="font-bold tabular-nums">
-            {creditBalance === null ? '—' : creditFormatter.format(Math.max(0, creditBalance))}
+            {formatUsageChip(creditBalance)}
           </span>
-          <span className="text-muted-foreground text-[11px]">Credits</span>
+          <span className="text-muted-foreground text-[11px]">{creditBalance !== null && creditBalance >= STAFF_UNLIMITED_BALANCE ? 'Staff' : 'left'}</span>
         </div>
 
         <NotificationBell userId={user.id} />

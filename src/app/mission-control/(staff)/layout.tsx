@@ -66,7 +66,7 @@ export default async function MissionControlLayout({
 
       <div className="flex-1 flex flex-col h-screen overflow-hidden">
         <CreditBalanceErrorBoundary>
-          <CreditBalanceProvider userId={user.id} initialBalance={creditBalance}>
+          <CreditBalanceProvider userId={user.id} initialUsage={creditBalance}>
             <MissionControlHeader user={user} publisherName={publisherName} />
 
             <main className="flex-1 overflow-y-auto mobile-nav-clearance">{children}</main>

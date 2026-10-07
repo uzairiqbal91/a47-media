@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input'
 import { VoiceCloneSheet } from '@/components/ai-voice/VoiceCloneSheet'
 import { VOICE_CLONE_COST, type StudioClonedVoice } from '@/lib/ai/voice-clones'
 import type { VideoConfig, VoiceSource } from '@/lib/brand/video-config'
+import { formatUsageDollars, voiceoverCents } from '@/lib/usage/prices'
 
 /**
  * ENG-481 PR 2 — the client's brand voice: the ONE voice every video voiceover and every audio
@@ -71,8 +72,10 @@ interface BrandVoiceState {
 const POLL_INTERVAL_MS = 5000
 const MAX_POLLS = 48
 
-/** Long enough to judge a voice, short enough that one credit is a fair price for it. */
+/** Long enough to judge a voice, short enough that the smallest voiceover charge covers it. */
 const PREVIEW_MAX_CHARS = 200
+/** ENG-1142: a preview's usage at most (the server charges the real character count). */
+const PREVIEW_MAX_CENTS = voiceoverCents(PREVIEW_MAX_CHARS)
 const DEFAULT_PREVIEW_TEXT =
   'Here is how this voice sounds reading a line of our copy, at the pace of a finished piece.'
 
@@ -363,7 +366,7 @@ export function BrandVoiceSection({ workspaceId, canEdit = true }: { workspaceId
                     {previewing === clone.id
                       ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
                       : <Volume2 className="h-3 w-3" aria-hidden="true" />}
-                    Hear it — 1 credit
+                    Hear it — {formatUsageDollars(PREVIEW_MAX_CENTS)}
                   </Button>
                 </div>
                 )}
@@ -453,7 +456,7 @@ export function BrandVoiceSection({ workspaceId, canEdit = true }: { workspaceId
         <h4 className="font-display text-sm font-semibold text-foreground">Clone their voice</h4>
         <p className="font-sans text-sm text-muted-foreground">
           Record 15 to 30 seconds of the client reading, or upload a clip. The voice belongs to this
-          client, so anyone on the team can use it. It costs {VOICE_CLONE_COST} credits from your
+          client, so anyone on the team can use it. It costs {formatUsageDollars(VOICE_CLONE_COST)} of usage from your
           account.
         </p>
         <label className="flex items-start gap-2 font-sans text-xs text-foreground">
@@ -585,9 +588,9 @@ export function BrandVoiceSection({ workspaceId, canEdit = true }: { workspaceId
  * cost constant sit two credits below the real charge for months.
  */
 function refundSentence(clone: StudioClonedVoice): string {
-  if (clone.creditsRefunded) return 'Its credits were already refunded.'
-  if (!clone.creditsCharged) return 'No credits were charged for it.'
-  return `The ${clone.creditsCharged} credits already spent are not returned.`
+  if (clone.creditsRefunded) return 'Its usage was already returned.'
+  if (!clone.creditsCharged) return 'No usage was charged for it.'
+  return `The ${formatUsageDollars(clone.creditsCharged)} already spent is not returned.`
 }
 
 function currentName(brandVoice: BrandVoice, state: BrandVoiceState | null): string {

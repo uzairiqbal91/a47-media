@@ -15,6 +15,7 @@ import {
   resolveModelResolution,
   resolveStrictFrameRatio,
   SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS,
+  WAN3_REFERENCE_VIDEO_HOLD_SECONDS,
   validateVideoModelMediaShape,
   type ModelId,
   type Provider,
@@ -358,8 +359,14 @@ export function normalizeVideoSubmission(
   const billableDuration = duration === -1 ? max : duration
   const seedance25Tier = model === 'seedance-2-5' ? classifySeedance25InputTier(references) : undefined
   const referenceVideoDuration = references.reduce((sum, ref) => ref.role === 'reference_video' ? sum + (ref.durationSec ?? 0) : sum, 0)
+  // ENG-1142: a reference clip is billed on clip seconds + new seconds. Seedance 2.0 and Wan 3.0
+  // R2V hold the clip at its provider cap; the reconcile settles to the real seconds.
+  const wan3HasReferenceVideo = model === 'wan3.0-r2v' && Array.isArray(options.media)
+    && options.media.some(entry => !!entry && typeof entry === 'object'
+      && ((entry as Record<string, unknown>).type === 'video' || (entry as Record<string, unknown>).type === 'reference_video'))
   const holdSeconds = references.some(ref => ref.role === 'reference_video')
-    ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : referenceVideoDuration
+    ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS
+    : wan3HasReferenceVideo ? WAN3_REFERENCE_VIDEO_HOLD_SECONDS : referenceVideoDuration
   const perVideoCost = isGenjutsu
     ? genjutsuCreditCost(resolution, duration)
     : seedance25Tier
@@ -369,7 +376,8 @@ export function normalizeVideoSubmission(
       context.pricingMode === 'auto_conservative' && seedance25Tier === 'with-reference-video' ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : referenceVideoDuration,
       seedance25BillableResolution(resolution),
     )
-    : calculateVideoCreditCost(model, billableDuration, resolution, holdSeconds)
+    // Kling: sound costs ~50% more; the hold and the reconcile read the same flag.
+    : calculateVideoCreditCost(model, billableDuration, resolution, holdSeconds, generateAudio)
   const estimateKind: NormalizedVideoSubmission['estimateKind'] = model === 'seedance-2-5'
     ? 'provider_reconciled' : (duration === -1 || isKlingMotion ? 'maximum_hold' : 'exact')
   return { ok: true, value: {

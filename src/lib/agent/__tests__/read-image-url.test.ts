@@ -43,6 +43,7 @@ vi.mock('@/lib/agent/tool-policy', async (orig) => {
   return { ...actual, assertToolEnabled: vi.fn(async () => {}) }
 })
 
+import { READ_IMAGE_URL_CREDIT_COST } from '@/lib/agent/tool-costs'
 import { executeAgentTool, AGENT_TOOL_DEFINITIONS } from '@/lib/agent/agent-tools'
 import { resolveEnabledTools } from '@/lib/agent/tool-policy'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
@@ -103,7 +104,7 @@ function makeClient(callLog: string[], opts?: ClientOpts) {
       callLog.push(`rpc:${fn}`)
       if (fn === 'deduct_credits') {
         if (opts?.insufficientCredits) return { data: null, error: { message: 'Insufficient credits' } }
-        if (args.p_amount !== 1) throw new Error('unexpected amount')
+        if (args.p_amount !== READ_IMAGE_URL_CREDIT_COST) throw new Error('unexpected amount')
       }
       return { data: null, error: null }
     },
@@ -260,7 +261,7 @@ describe('metering (KTD4)', () => {
 
     const res = await executeAgentTool('read_image_url', { url: HOTLINK_URL }, WS, USER, c.client)
     expect(res.success).toBe(false)
-    expect(res.error).toMatch(/Not enough credits/)
+    expect(res.error).toMatch(/Not enough usage left/)
     expect(visionMock).not.toHaveBeenCalled()
     expect(callLog).not.toContain('rpc:refund_credits') // nothing charged → nothing refunded
   })

@@ -36,7 +36,7 @@ import {
   MAX_VIDEO_SOURCES_PER_RESEARCH,
 } from '@/lib/agent/operator-video-source'
 import { WatchVideoError, WATCH_VIDEO_CREDIT_COST } from '@/lib/agent/watch-video'
-import { READ_IMAGE_URL_CREDIT_COST } from '@/lib/agent/tool-costs'
+import { READ_SOCIAL_POST_CENTS } from '@/lib/usage/prices'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 const WS = '11111111-1111-1111-1111-111111111111'
@@ -279,7 +279,7 @@ describe('ENG-777 — a pasted Instagram photo/carousel becomes a source', () =>
     expect(resolveMock).toHaveBeenCalledWith(POST, expect.objectContaining({ workspaceId: WS, actorUserId: USER }))
     // ONE credit, the image-read price, never the video price; the reel fetcher never ran.
     expect(calls.map((c) => c.fn)).toEqual(['deduct_credits'])
-    expect(calls[0].args.p_amount).toBe(READ_IMAGE_URL_CREDIT_COST)
+    expect(calls[0].args.p_amount).toBe(READ_SOCIAL_POST_CENTS)
     expect(watchMock).not.toHaveBeenCalled()
   })
 
@@ -325,7 +325,7 @@ describe('ENG-777 — a pasted Instagram photo/carousel becomes a source', () =>
     if (out.ok) return
     expect(out.reason).toBe('fetch_failed')
     expect(calls.map((c) => c.fn)).toEqual(['deduct_credits', 'refund_credits'])
-    expect(calls[1].args.p_amount).toBe(READ_IMAGE_URL_CREDIT_COST)
+    expect(calls[1].args.p_amount).toBe(READ_SOCIAL_POST_CENTS)
   })
 
   it('no downloadable slide at all is refused and refunded, never read as an empty source', async () => {

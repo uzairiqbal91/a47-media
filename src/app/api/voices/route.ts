@@ -29,7 +29,10 @@ import {
   PRIVATE_VOICE_CLONE_BUCKET,
 } from '@/lib/ai/voice-clone-storage'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
+import { recordVendorCost } from '@/lib/costs/record-vendor-cost'
+import { VOICE_CLONE_USD, withTax } from '@/lib/costs/vendor-rates'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
+import { formatUsageDollars } from '@/lib/usage/prices'
 
 const PROVIDER_BUDGET_MS = 100_000
 const SAMPLE_UPLOAD_LEASE_MS = 5 * 60 * 1000
@@ -353,19 +356,19 @@ export async function POST(request: Request) {
         { status: 'failed', error_code: 'insufficient_credits', error_message: 'insufficient_credits' })
       if (!failed.row) {
         await opsLifecycle(service, row, 'insufficient-credit state', failed.error)
-        return NextResponse.json({ error: 'Could not safely record the credit result.' }, { status: 502 })
+        return NextResponse.json({ error: 'Could not safely record the usage result.' }, { status: 502 })
       }
-      return failResponse(service, failed.row, 402, `You need ${COST} credits to create a voice.`, { required: COST })
+      return failResponse(service, failed.row, 402, `Not enough usage left. Creating a voice needs ${formatUsageDollars(COST)}.`, { required: COST })
     }
     console.error('[voices] reservation failed')
     return NextResponse.json({
       error: limited
         ? 'Two voice creations are already in progress. Please wait for one to finish.'
-        : 'Voice creation could not reserve credits. Please try again.',
+        : 'Voice creation could not reserve usage. Please try again.',
     }, { status: limited ? 429 : 502 })
   }
   if (!firstRpcRow(reservation)) {
-    return NextResponse.json({ error: 'Voice creation could not reserve credits.' }, { status: 502 })
+    return NextResponse.json({ error: 'Voice creation could not reserve usage.' }, { status: 502 })
   }
   row = (await load(service, cloneId, user.id).catch(() => null)) ?? row
 
@@ -521,6 +524,16 @@ export async function POST(request: Request) {
         return failResponse(service, failed, 502,
           'Voice registration outcome is unconfirmed. We are still checking it; do not start another clone.')
       }
+      // ENG-1141 — DashScope bills the enrollment once it returns a voice; keyed on the voice.
+      recordVendorCost({
+        provider: 'dashscope',
+        operation: 'voice_clone',
+        costUsd: withTax('dashscope', VOICE_CLONE_USD),
+        basis: 'rate_table',
+        externalId: `voice_clone:${registration.voiceId}`,
+        units: { model: registration.targetModel, voices: 1 },
+        attribution: { workspaceId: clientWorkspaceId, publisherId: user.id },
+      })
       const persisted = await transition(service, cloneId, user.id,
         { status: 'registering', marker: VOICE_CLONE_PROVIDER_ATTEMPT_MARKER, provider: null, path },
         {

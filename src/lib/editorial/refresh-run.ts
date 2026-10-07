@@ -278,6 +278,8 @@ export async function approveRefreshedItem(
   const stillPending = pending.filter((outlet) => trust.get(outlet.host) !== true)
   if (stillPending.length > 0) material.pending_outlets = stillPending
   else delete material.pending_outlets
+  // ENG-1131 — also a backup standing in for an unreadable story: the same "a person approved this
+  // after the card" fact every reader of this field needs (answerable, idle probe, outlet trust).
   material.approved_after_refresh_at = now.toISOString()
 
   const slot = nextFreeSlot(routine, plan, items, now)
@@ -322,7 +324,7 @@ export async function approveRefreshedItem(
     eventType: 'decision_set',
     actorKind: 'human',
     actorUserId: input.actorUserId,
-    payload: { decision: 'keep', via: 'refresh', slot_at: finalSlot?.at ?? null, headline: item.headline },
+    payload: { decision: 'keep', via: material.replaces_unreadable ? 'replacement' : 'refresh', slot_at: finalSlot?.at ?? null, headline: item.headline },
   })
   return {
     item: updated as unknown as DailyPlanItemRow,

@@ -431,6 +431,7 @@ describe('ENG-843 — every Apify run a Studio link read starts is on the cost l
           operation: 'studio_link_amazon',
           cost_usd: 0.004,
           external_id: 'ghoqSe7r7qEc5MsbK',
+          basis: 'reported',
         },
       },
     ])

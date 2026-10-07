@@ -663,7 +663,7 @@ describe('POST /api/ai-voice', () => {
     const res = await POST(req(STOCK))
     expect(res.status).toBe(500)
     const body = await res.json()
-    expect(body.error).not.toMatch(/no credits were taken/i)
+    expect(body.error).not.toMatch(/no usage was taken/i)
     expect(body.error).toMatch(/notified/i)
     expect(mockStudioSynthesis).not.toHaveBeenCalled()
     expect(mockDelete).not.toHaveBeenCalled()
@@ -822,8 +822,8 @@ describe('POST /api/ai-voice', () => {
     const res = await POST(req(STOCK))
     const body = await res.json()
     expect(body.refunded).toBe(false)
-    expect(body.error).not.toMatch(/have been refunded/i)
-    expect(body.error).toMatch(/could not return your credits/i)
+    expect(body.error).not.toMatch(/has been returned/i)
+    expect(body.error).toMatch(/could not return your usage/i)
     // The persisted message carries the FAILURE REASON only — refund state is
     // rendered from `credits_refunded`, so it must not be frozen into this column
     // (it would survive an operator's manual refund and keep claiming the opposite).
@@ -840,7 +840,7 @@ describe('POST /api/ai-voice', () => {
     mockRefund.mockResolvedValue(true)
     const body = await (await POST(req(STOCK))).json()
     expect(body.refunded).toBe(true)
-    expect(body.error).toMatch(/have been refunded/i)
+    expect(body.error).toMatch(/has been returned/i)
   })
 
   // --- classifyError timeout branch ----------------------------------------

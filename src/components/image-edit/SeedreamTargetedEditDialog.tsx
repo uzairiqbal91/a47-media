@@ -12,6 +12,7 @@ import type {
 } from '@/lib/content/carousel-seedream-edit'
 
 import { SeedreamSelectionCanvas } from './SeedreamSelectionCanvas'
+import { SEEDREAM_EDIT_CENTS, formatUsageDollars } from '@/lib/usage/prices'
 
 export type SeedreamTargetedEditRequest = {
   instruction: string
@@ -53,7 +54,7 @@ function statusCopy(job: SeedreamTargetedEditJob) {
     return {
       tone: 'warning' as const,
       title: 'Provider outcome needs review',
-      message: 'BytePlus may have accepted the request. The one-credit reservation remains held and this edit will not retry automatically.',
+      message: 'BytePlus may have accepted the request. The usage reserved for it stays held and this edit will not retry automatically.',
     }
   }
   if (job.status === 'failed' || job.status === 'expired') {
@@ -62,8 +63,8 @@ function statusCopy(job: SeedreamTargetedEditJob) {
       tone: 'danger' as const,
       title: policyBlock ? 'BytePlus blocked this edit' : 'Targeted edit failed',
       message: policyBlock
-        ? 'The source or result was flagged by BytePlus’s content or copyright policy. The source was not changed and the credit reservation was returned.'
-        : 'No edited result was saved. The source was not changed and the credit reservation was returned.',
+        ? 'The source or result was flagged by BytePlus’s content or copyright policy. The source was not changed and the reserved usage was returned.'
+        : 'No edited result was saved. The source was not changed and the reserved usage was returned.',
     }
   }
   if (job.status === 'persisting' || job.status === 'persistence_incomplete') {
@@ -318,7 +319,7 @@ export function SeedreamTargetedEditDialog({
               <p className="mt-1 text-right text-xs text-muted-foreground">{instruction.length}/1,000</p>
             </div>
             <div className="rounded-[14px] border border-border bg-muted/45 p-4 text-sm leading-6">
-              <p className="font-semibold">New flattened result · at most 1 credit</p>
+              <p className="font-semibold">New flattened result · {formatUsageDollars(SEEDREAM_EDIT_CENTS)} of usage</p>
               <p className="mt-1 text-muted-foreground">The source image and any saved layers remain unchanged. You will review the new result before using it.</p>
             </div>
             <label className="flex cursor-pointer items-start gap-3 rounded-[14px] border border-border p-3 text-sm leading-5">
@@ -329,7 +330,7 @@ export function SeedreamTargetedEditDialog({
                 aria-label="Confirm targeted edit"
                 className="mt-1 h-4 w-4 accent-primary"
               />
-              <span>I understand this queues a Seedream 5.0 Pro edit costing at most one credit.</span>
+              <span>I understand this queues a Seedream 5.0 Pro edit costing {formatUsageDollars(SEEDREAM_EDIT_CENTS)} of usage.</span>
             </label>
             {error && <p role="alert" className="rounded-[14px] border border-destructive/20 bg-destructive/5 p-3 text-sm text-destructive">{error}</p>}
             <div className="grid gap-2 sm:grid-cols-2">

@@ -14,6 +14,7 @@ import {
   isVoiceCloneProviderBinding,
   type VoiceCloneProviderAdapter,
 } from './voice-clones'
+import type { CostAttribution } from './usage-meter'
 
 // ============================================
 // VOICE CONFIG (provider-neutral)
@@ -72,6 +73,8 @@ export function voiceCloneConfigFromStoredRow(row: {
 export interface TTSOptions {
   instructions?: string
   model?: string
+  /** ENG-1141 — the run / workspace / user this voiceover is for, on its cost row. */
+  attribution?: CostAttribution
 }
 
 export interface TTSProvider {

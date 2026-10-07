@@ -35,11 +35,11 @@ describe('refundCloneCredits', () => {
   it('uses the clone-specific RPC and the stored row amount', async () => {
     const client = clientWithRpc({ data: 25 })
 
-    await expect(refundCloneCredits(client, 'clone-1', 'pub-1', 5, 'provider')).resolves.toBe('refunded')
+    await expect(refundCloneCredits(client, 'clone-1', 'pub-1', 75, 'provider')).resolves.toBe('refunded')
     expect((client as { rpc: ReturnType<typeof vi.fn> }).rpc).toHaveBeenCalledWith('refund_clone_credits', {
       p_publisher_id: 'pub-1',
-      p_amount: 5,
-      p_description: 'Voice clone refund — provider — 5 credits — clone clone-1',
+      p_amount: 75,
+      p_description: 'Voice clone refund — provider — 75 cents — clone clone-1',
       p_clone_id: 'clone-1',
     })
   })

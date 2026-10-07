@@ -151,7 +151,8 @@ export async function prepareReel(
     if (context.storyGone) return finish('skipped', STORY_GONE_REASON)
     // A change to a story already made or posted would swap the video under a piece on its way out.
     if (edit && !context.storyOpen) return finish('failed', 'This video has already gone out, so it can no longer be changed.')
-    const sink = { service, workspaceId: reel.client_workspace_id, actorUserId: context.ownerUserId }
+    // ENG-1141 — the reel's paid reads are charged to its plan item.
+    const sink = { service, workspaceId: reel.client_workspace_id, actorUserId: context.ownerUserId, planItemId: reel.plan_item_id }
 
     // ── The source, the window and the words ──
     let source: { path: string; bytes: number; caption: string | null; seedTranscript: string | null; account: string; platform: 'instagram' | 'tiktok'; postUrl: string }
@@ -325,12 +326,14 @@ export async function prepareReel(
       branding,
       headline: headline ?? '',
       keepClear: analysis?.keepClear,
+      ownLogoCorners: analysis?.ownLogoCorners,
     })
     const composeRef = await recordComposeCost(service, {
       workspaceId: reel.client_workspace_id,
       ownerUserId: context.ownerUserId,
       externalId: `${reel.plan_item_id}:reel-compose:${reel.version}:${reel.attempts}`,
       seconds: (Date.now() - startedAt) / 1000,
+      planItemId: reel.plan_item_id,
     })
     costRefs.push(composeRef)
     await saveCosts()
@@ -556,7 +559,7 @@ function headlineNote(leftOut: 'no_clear_spot' | 'no_room' | 'too_long'): string
 
 async function recordComposeCost(
   service: SupabaseClient,
-  row: { workspaceId: string; ownerUserId: string; externalId: string; seconds: number },
+  row: { workspaceId: string; ownerUserId: string; externalId: string; seconds: number; planItemId: string },
 ): Promise<ReelCostRef> {
   const costUsd = Number((row.seconds * COMPOSE_USD_PER_SECOND).toFixed(6))
   const { error } = await service.from('workspace_cost_ledger').insert({
@@ -566,6 +569,8 @@ async function recordComposeCost(
     operation: 'reel_compose',
     cost_usd: costUsd,
     external_id: row.externalId,
+    plan_item_id: row.planItemId,
+    basis: 'rate_table',
   })
   const recorded = !error || error.code === '23505'
   if (!recorded) console.warn('[prepare-reel] compose cost ledger write failed:', error?.message)

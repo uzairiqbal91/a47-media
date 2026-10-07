@@ -1,8 +1,11 @@
 /**
- * Credit estimates for Power Studio Run — same sources as AI Images / AI Videos.
+ * Usage estimates for Power Studio Run — same sources as AI Images / AI Videos.
+ * ENG-1142: every figure is US cents of usage, shown as dollars ("$1.84").
  */
 
-import { IMAGE_CREDITS_PER_IMAGE } from '@/lib/ai/ai-image-models'
+import { imageCreditsPerImage, isExactCostImageModel, isGptImageModelId } from '@/lib/ai/ai-image-models'
+import { DEFAULT_GPT_IMAGE_MODEL } from '@/lib/ai/graphic-ladder-limits'
+import { formatUsageDollars, GENJUTSU_COST_USD_PER_SECOND, usageCents } from '@/lib/usage/prices'
 import {
   AI_VIDEO_MODELS,
   calculateVideoCreditCost,
@@ -20,25 +23,33 @@ import type { PowerNodeData } from './power-studio-graph'
 import { isSeedance25DraftResolution } from './power-studio-run-video'
 
 export type RunCreditEstimate = {
-  /** Whole credits held / charged for one Run (quantity 1). */
+  /** Usage cents held / charged for one Run. (Field name kept for callers.) */
   credits: number
-  /** Short button suffix, e.g. "1 credit" */
+  /** Short button suffix, e.g. "$0.27" */
   label: string
   /** Plain-English line for the inspector */
   detail: string
 }
 
-function creditLabel(n: number): string {
-  return `${n} ${n === 1 ? 'credit' : 'credits'}`
+function creditLabel(cents: number): string {
+  return formatUsageDollars(cents)
 }
 
-/** Image Run = AI Images: always IMAGE_CREDITS_PER_IMAGE per output (batch 1 on canvas). */
-export function estimateImageRunCredits(): RunCreditEstimate {
-  const credits = IMAGE_CREDITS_PER_IMAGE
+const GENJUTSU_RATE_COPY = (['480p', '720p', '1080p'] as const)
+  .map(res => formatUsageDollars(usageCents(GENJUTSU_COST_USD_PER_SECOND[res])))
+  .join(', ')
+
+/** Image Run = AI Images: one output on canvas, priced by its GPT quality (ENG-1140). */
+export function estimateImageRunCredits(data?: Pick<PowerNodeData, 'modelId' | 'options'>): RunCreditEstimate {
+  const model = data?.modelId ?? DEFAULT_GPT_IMAGE_MODEL
+  const quality = isGptImageModelId(model) ? data?.options.quality : null
+  const credits = imageCreditsPerImage(model, typeof quality === 'string' ? quality : null)
   return {
     credits,
     label: creditLabel(credits),
-    detail: `Same as AI Images — ${creditLabel(credits)} per image (charged when Run starts).`,
+    detail: isExactCostImageModel(model)
+      ? `Same as AI Images — up to ${creditLabel(credits)} held per image; you pay the exact cost and the rest comes back.`
+      : `Same as AI Images — ${creditLabel(credits)} per image (charged when Run starts).`,
   }
 }
 
@@ -107,7 +118,7 @@ export function estimateVideoRunCredits(
       label: creditLabel(credits),
       detail: draft
         ? `Same as AI Videos Preview 480p — about ${creditLabel(credits)} held for ${quantity === 1 ? 'a draft look' : `${quantity} draft videos`}. Convert this to 1080p keeps this take.`
-        : `Same as AI Videos — about ${creditLabel(credits)} held for ${quantity === 1 ? billableResolution : `${quantity}× ${billableResolution}`} (unused credits refund after the job finishes when the provider reconciles).`,
+        : `Same as AI Videos — about ${creditLabel(credits)} held for ${quantity === 1 ? billableResolution : `${quantity}× ${billableResolution}`} (unused usage comes back after the job finishes when the provider reconciles).`,
     }
   }
 
@@ -118,7 +129,7 @@ export function estimateVideoRunCredits(
       return {
         credits: 0,
         label: 'Add a clip',
-        detail: 'Credits follow the clip. 4 seconds minimum, first 30 seconds. 3, 6, or 14 credits per second at 480p, 720p, and 1080p.',
+        detail: `Usage follows the clip. 4 seconds minimum, first 30 seconds. ${GENJUTSU_RATE_COPY} a second at 480p, 720p, and 1080p.`,
       }
     }
     const credits = genjutsuCreditCost(resolution, billed) * quantity
@@ -136,12 +147,13 @@ export function estimateVideoRunCredits(
     else if (modelId === 'wan3.0-r2v') inputVideoHold = WAN3_REFERENCE_VIDEO_HOLD_SECONDS
   }
 
-  const perVideo = calculateVideoCreditCost(modelId, durationSec, resolution, inputVideoHold)
+  const generateAudio = typeof data.options.generateAudio === 'boolean' ? data.options.generateAudio : undefined
+  const perVideo = calculateVideoCreditCost(modelId, durationSec, resolution, inputVideoHold, generateAudio)
   const credits = perVideo * quantity
   return {
     credits,
     label: creditLabel(credits),
-    detail: `Same as AI Videos — about ${creditLabel(credits)} held for this settings combo${quantity > 1 ? ` (${quantity} videos)` : ''} (unused credits refund after the job finishes when the provider reconciles).`,
+    detail: `Same as AI Videos — about ${creditLabel(credits)} held for this settings combo${quantity > 1 ? ` (${quantity} videos)` : ''} (unused usage comes back after the job finishes when the provider reconciles).`,
   }
 }
 
@@ -161,7 +173,7 @@ export function estimateRunCredits(
   data: PowerNodeData,
   opts?: { hasWiredVideo?: boolean; sourceSeconds?: number | null },
 ): RunCreditEstimate | null {
-  if (data.kind === 'imageGen') return estimateImageRunCredits()
+  if (data.kind === 'imageGen') return estimateImageRunCredits(data)
   if (data.kind === 'videoGen') return estimateVideoRunCredits(data, opts)
   return null
 }

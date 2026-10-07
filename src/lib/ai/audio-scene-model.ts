@@ -1,3 +1,4 @@
+import { soundSceneCents } from '@/lib/usage/prices'
 export const AUDIO_SCENE_MODEL = 'seed-audio-1.0' as const
 export const AUDIO_SCENE_DURATION = { min: 5, max: 120, presets: [15, 30, 60, 90, 120] } as const
 export const AUDIO_SCENE_MAX_PROMPT_CHARS = 3_000
@@ -65,7 +66,8 @@ export function calculateAudioSceneCredits(requestedDurationSeconds: number): nu
   if (!Number.isInteger(requestedDurationSeconds) || requestedDurationSeconds < 5 || requestedDurationSeconds > 120) {
     throw new RangeError('Requested duration must be between 5 and 120 seconds.')
   }
-  return Math.max(1, Math.ceil(requestedDurationSeconds / 30))
+  // ENG-1142: 1 cent a second (min 1), pinned in SQL (`create_audio_scene_generation`).
+  return soundSceneCents(requestedDurationSeconds)
 }
 
 export function parseAudioStudioMode(value: string | null, soundSceneEnabled: boolean, musicEnabled = false): AudioStudioMode {

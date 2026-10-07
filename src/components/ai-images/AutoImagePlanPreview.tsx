@@ -12,6 +12,7 @@ import {
   type ImageSize,
 } from '@/lib/ai/ai-image-models'
 import { AUTO_IMAGE_INTENT_LABELS, type AutoImagePlan } from '@/lib/ai/ai-image-auto-plan'
+import { formatUsageDollars } from '@/lib/usage/prices'
 
 interface Props {
   plan: AutoImagePlan
@@ -34,7 +35,7 @@ function qualityLabel(plan: AutoImagePlan): string {
 }
 
 export function AutoImagePlanPreview({ plan, onChangeSettings }: Props) {
-  const creditLabel = `${plan.estimatedCredits} ${plan.estimatedCredits === 1 ? 'credit' : 'credits'}`
+  const creditLabel = formatUsageDollars(plan.estimatedCredits)
   const hasSelectableQuality = plan.quality in GPT_IMAGE_2_QUALITIES
   const hasAspectRatio = plan.aspectRatio in GPT_IMAGE_2_SIZES
 
@@ -71,8 +72,8 @@ export function AutoImagePlanPreview({ plan, onChangeSettings }: Props) {
             <dd className="font-medium text-foreground">{qualityLabel(plan)}</dd>
           </div>
         )}
-        <div aria-label="Estimated credits">
-          <dt className="text-muted-foreground">Estimated credits</dt>
+        <div aria-label="Estimated usage">
+          <dt className="text-muted-foreground">Estimated usage</dt>
           <dd className="font-medium text-foreground">{creditLabel}</dd>
         </div>
       </dl>

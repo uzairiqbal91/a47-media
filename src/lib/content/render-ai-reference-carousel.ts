@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
-import { MIN_LADDER_RUNG_MS } from '@/lib/ai/graphic-ladder-limits'
+import { AUTO_GRAPHIC_LADDER, MIN_LADDER_RUNG_MS } from '@/lib/ai/graphic-ladder-limits'
 import {
   generateGraphicImage,
   GraphicLadderExhaustedError,
@@ -148,7 +148,7 @@ import { PHOTO_DESK_NO_PHOTO_ARTWORK } from '@/lib/content/carousel-photo-desk'
 import { carouselPhotoAsk } from '@/lib/content/format-intent'
 import { dataImagePayload } from '@/lib/content/data-image-payload'
 import { carouselSetHasPhotoSpot, type CarouselPhotoSpot } from '@/lib/content/carousel-photo-spots'
-import { PHOTOREAL_REPAINT_CLOSING_NOTE, slideWindowBox, type PhotoWindowKey, type PixelBox } from '@/lib/content/carousel-photo-window'
+import { PHOTOREAL_REPAINT_CLOSING_NOTE, SIMPLIFIED_REPAINT_CLOSING_NOTE, slideWindowBox, type PhotoWindowKey, type PixelBox } from '@/lib/content/carousel-photo-window'
 import { isFullBleedSpot } from '@/lib/content/carousel-photo-full-bleed'
 import {
   approvedPhotoBytes,
@@ -190,6 +190,7 @@ import {
   DEFAULT_CAROUSEL_TYPOGRAPHY_MODE,
   type CarouselTypographyMode,
 } from '@/lib/content/carousel-typography-mode'
+import { runCostAttribution } from '@/lib/costs/attribution'
 
 export const WIDTH = 1080
 export const HEIGHT = 1350
@@ -761,7 +762,7 @@ export function settlePaintedWordCheck(
   return { check: { ...check, unexpectedText } }
 }
 
-function wordCheckAttemptRecord(attempt: 'first' | 'repaint' | 'photo_window' | 'hard_composite' | 'full_bleed_composite', settled: SettledPaintedWordCheck): Record<string, unknown> {
+function wordCheckAttemptRecord(attempt: 'first' | 'repaint' | 'repaint_simplified' | 'photo_window' | 'hard_composite' | 'full_bleed_composite', settled: SettledPaintedWordCheck): Record<string, unknown> {
   const { check } = settled
   return {
     attempt,
@@ -1138,6 +1139,8 @@ export async function renderAiReferenceCarouselForRun(params: {
   if (!workspaceId) {
     return { ok: false, rendered: 0, total: context.input.slides.length, imageUrls: [], error: 'Workspace is required' }
   }
+  // ENG-1141 — every paint of this deck is charged to its run and workspace.
+  const paintAttribution = runCostAttribution(params.runId, { client_workspace_id: workspaceId })
 
   const promptVersion = referenceMode === 'raw'
     ? CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION
@@ -1929,6 +1932,11 @@ export async function renderAiReferenceCarouselForRun(params: {
          * painted without the story picture we generated (the photograph it copied). Never a window slide.
          */
         illustrated?: true
+        /**
+         * ENG-1132 — the second illustrated repaint: one simple drawn object on the style's background,
+         * no scene, after the first illustrated repaint still read as a photograph.
+         */
+        simplifiedIllustration?: true
       }) => {
         const window = options.window ?? windowPlan?.window ?? null
         const paintManifest = window
@@ -1951,7 +1959,7 @@ export async function renderAiReferenceCarouselForRun(params: {
               ...(options.windowShort ? { short: options.windowShort } : {}),
             })
           : spotPlan ? photoSpotPromptRules({ spots: spotPlan.spots, slide: { width: WIDTH, height: HEIGHT }, cropPx: cropPxFor(model) })
-          : options.illustrated ? photorealRepaintPromptRules({ figureBan: isNamedPersonSlideAsset(slide.asset) }) : slidePhotoRules
+          : options.illustrated ? photorealRepaintPromptRules({ figureBan: isNamedPersonSlideAsset(slide.asset), simplified: options.simplifiedIllustration === true }) : slidePhotoRules
         // Review, round 3 — a slide whose own STYLE shows no picture is never told its picture is
         // artwork: its last word is that it has none.
         const noPicture = pictureSubject?.stylePicture === false && !window
@@ -1961,7 +1969,7 @@ export async function renderAiReferenceCarouselForRun(params: {
           : noPicture && referenceMode === 'raw'
           ? NO_PICTURE_CLOSING_NOTE
           : options.illustrated
-            ? PHOTOREAL_REPAINT_CLOSING_NOTE
+            ? (options.simplifiedIllustration ? SIMPLIFIED_REPAINT_CLOSING_NOTE : PHOTOREAL_REPAINT_CLOSING_NOTE)
             : referenceMode !== 'raw' ? undefined : paintRules(options.model ?? requestedModel)?.closingNote
         return generateGraphicImage({
         // ENG-616 — built PER RUNG, not once for the primary: the prompt states the canvas
@@ -2020,6 +2028,7 @@ export async function renderAiReferenceCarouselForRun(params: {
         ...(options.signal ? { signal: options.signal } : {}),
         ...(options.onProviderCall ? { onProviderCall: options.onProviderCall } : {}),
         ...(options.usageTag ? { usageTag: options.usageTag } : {}),
+        attribution: paintAttribution,
         })
       }
       // ENG-711 — the prompt was built for the provider's real canvas. ENG-712 — the model does
@@ -2265,66 +2274,94 @@ export async function renderAiReferenceCarouselForRun(params: {
             } else if (leftMs < reserveMs) {
               repaintRecord = { status: 'skipped', reason: 'no_time_left', left_ms: leftMs, reserve_ms: reserveMs, for: repaintFor }
             } else {
-              const repaintStartedAt = Date.now()
-              try {
-                const repainted = withPaintProvenance(await paintOnce({
-                  // What is left less the floors of the checks that read it.
-                  budgetMs: leftMs - (reserveMs - FALLBACK_RUNG_RESERVE_MS),
-                  model: result.model,
-                  fallbackModels: [],
-                  usageTag: illustrate ? CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG : CAROUSEL_COPY_REPAINT_USAGE_TAG,
-                  ...(correctWords && corrections ? { copyCorrections: corrections } : {}),
-                  ...(illustrate ? { illustrated: true as const } : {}),
-                }), result)
-                const repaintNormalized = await normalizeSlide(repainted.bytes)
-                const [repaintCheck, repaintPicture] = repaintNormalized.verdict?.status === 'outside_safe_area'
-                  ? [null, null]
-                  : await Promise.all([
-                      checkWords(repaintNormalized),
-                      // An illustrated repaint must read as made, and is read without the picture it dropped.
-                      pictureCheckOf(repaintNormalized, illustrate),
-                    ])
-                // ENG-985 — a paint that reads as a fake photo never ships over one that does not; a
-                // repaint of a flagged paint must be READ clean (unread is not clean). Between two clean
-                // paints, ENG-889/891's choice: correct words first, then a usable window.
-                const repaintClean = repaintCheck !== null && repaintPicture !== null
-                  && photorealRepaintCodes(repaintPicture.reasonCodes).length === 0
-                  && (!illustrate || !repaintPicture.unread)
-                // An illustrated repaint that broke words the first paint had right is not kept either:
-                // the text-only template carries the exact copy (review, round 1).
-                repaintKept = repaintClean && (illustrate
-                  ? !(first.status === 'match' && repaintCheck!.check.status === 'mismatch')
-                  : preferPaint(
-                      { words: repaintCheck!.check, windowUsable: await windowUsableOf(repaintNormalized, repainted.model) },
-                      { words: first, windowUsable: await windowUsableOf(normalized, result.model) },
-                    ))
-                attempts.push(repaintCheck
-                  ? wordCheckAttemptRecord('repaint', repaintCheck)
-                  : { attempt: 'repaint', verdict: 'text_outside_safe_area' })
-                repaintRecord = {
-                  status: 'painted',
-                  kept: repaintKept ? 'repaint' : 'first',
-                  model: result.model,
-                  ms: Date.now() - repaintStartedAt,
-                  for: repaintFor,
-                  ...(illustrate
-                    ? { picture: repaintPicture ? { reason_codes: repaintPicture.reasonCodes, ...(repaintPicture.unread ? { unread: true } : {}) } : { not_read: 'text_outside_safe_area' } }
-                    : {}),
+              // ENG-1132 — an illustrated repaint that STILL reads as a photograph buys one more, told to
+              // drop the scene for one simple drawn object (7 Oct: the taxi slide painted a street with
+              // signs twice and went text-only). Only for the picture, only with time for its checks.
+              const repaintOnce = async (round: 1 | 2): Promise<{ record: Record<string, unknown>; stillPhotoreal: boolean }> => {
+                const repaintStartedAt = Date.now()
+                const roundLeftMs = round === 1 ? leftMs : slideLeftMs()
+                try {
+                  const repainted = withPaintProvenance(await paintOnce({
+                    // What is left less the floors of the checks that read it.
+                    budgetMs: roundLeftMs - (reserveMs - FALLBACK_RUNG_RESERVE_MS),
+                    model: result.model,
+                    fallbackModels: [],
+                    usageTag: illustrate ? CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG : CAROUSEL_COPY_REPAINT_USAGE_TAG,
+                    ...(correctWords && corrections ? { copyCorrections: corrections } : {}),
+                    ...(illustrate ? { illustrated: true as const } : {}),
+                    ...(round === 2 ? { simplifiedIllustration: true as const } : {}),
+                  }), result)
+                  const repaintNormalized = await normalizeSlide(repainted.bytes)
+                  const [repaintCheck, repaintPicture] = repaintNormalized.verdict?.status === 'outside_safe_area'
+                    ? [null, null]
+                    : await Promise.all([
+                        checkWords(repaintNormalized),
+                        // An illustrated repaint must read as made, and is read without the picture it dropped.
+                        pictureCheckOf(repaintNormalized, illustrate),
+                      ])
+                  // ENG-985 — a paint that reads as a fake photo never ships over one that does not; a
+                  // repaint of a flagged paint must be READ clean (unread is not clean). Between two clean
+                  // paints, ENG-889/891's choice: correct words first, then a usable window.
+                  const repaintClean = repaintCheck !== null && repaintPicture !== null
+                    && photorealRepaintCodes(repaintPicture.reasonCodes).length === 0
+                    && (!illustrate || !repaintPicture.unread)
+                  // An illustrated repaint that broke words the first paint had right is not kept either:
+                  // the text-only template carries the exact copy (review, round 1).
+                  repaintKept = repaintClean && (illustrate
+                    ? !(first.status === 'match' && repaintCheck!.check.status === 'mismatch')
+                    : preferPaint(
+                        { words: repaintCheck!.check, windowUsable: await windowUsableOf(repaintNormalized, repainted.model) },
+                        { words: first, windowUsable: await windowUsableOf(normalized, result.model) },
+                      ))
+                  attempts.push(repaintCheck
+                    ? wordCheckAttemptRecord(round === 1 ? 'repaint' : 'repaint_simplified', repaintCheck)
+                    : { attempt: round === 1 ? 'repaint' : 'repaint_simplified', verdict: 'text_outside_safe_area' })
+                  const record: Record<string, unknown> = {
+                    status: 'painted',
+                    kept: repaintKept ? 'repaint' : 'first',
+                    model: result.model,
+                    ms: Date.now() - repaintStartedAt,
+                    for: repaintFor,
+                    ...(illustrate
+                      ? { picture: repaintPicture ? { reason_codes: repaintPicture.reasonCodes, ...(repaintPicture.unread ? { unread: true } : {}) } : { not_read: 'text_outside_safe_area' } }
+                      : {}),
+                  }
+                  if (repaintKept && repaintCheck && repaintPicture) {
+                    result = repainted
+                    normalized = repaintNormalized
+                    painted = repainted
+                    wordCheck = repaintCheck.check
+                    shippedPicture = repaintPicture
+                  }
+                  return {
+                    record,
+                    stillPhotoreal: !repaintKept && repaintPicture !== null && photorealRepaintCodes(repaintPicture.reasonCodes).length > 0,
+                  }
+                } catch (repaintError) {
+                  return {
+                    record: {
+                      status: 'failed',
+                      model: result.model,
+                      error: (repaintError instanceof Error ? repaintError.message : String(repaintError)).slice(0, 300),
+                      ms: Date.now() - repaintStartedAt,
+                      for: repaintFor,
+                    },
+                    stillPhotoreal: false,
+                  }
                 }
-                if (repaintKept && repaintCheck && repaintPicture) {
-                  result = repainted
-                  normalized = repaintNormalized
-                  painted = repainted
-                  wordCheck = repaintCheck.check
-                  shippedPicture = repaintPicture
-                }
-              } catch (repaintError) {
+              }
+              const firstRepaint = await repaintOnce(1)
+              repaintRecord = firstRepaint.record
+              if (illustrate && firstRepaint.stillPhotoreal) {
+                const secondLeftMs = slideLeftMs()
+                const simplified = secondLeftMs < reserveMs
+                  ? { status: 'skipped', reason: 'no_time_left', left_ms: secondLeftMs, reserve_ms: reserveMs }
+                  : (await repaintOnce(2)).record
                 repaintRecord = {
-                  status: 'failed',
-                  model: result.model,
-                  error: (repaintError instanceof Error ? repaintError.message : String(repaintError)).slice(0, 300),
-                  ms: Date.now() - repaintStartedAt,
-                  for: repaintFor,
+                  ...repaintRecord,
+                  // The top-level `kept` names the paint that ships (review of PR 1489).
+                  ...(simplified.kept === 'repaint' ? { kept: 'repaint_simplified' } : {}),
+                  simplified,
                 }
               }
             }
@@ -3227,7 +3264,7 @@ export async function renderAiReferenceCarouselForRun(params: {
       requested_model: requestedModel,
       provider_ladder: requestedModel !== 'auto'
         ? [requestedModel, ...plannedSlides.fallbackModels]
-        : ['gpt-image-2', 'nano-banana-pro', 'seedream'],
+        : AUTO_GRAPHIC_LADDER,
       concurrency: CAROUSEL_AI_PAINT_CONCURRENCY,
       per_slide_budget_ms: plannedSlides.budgetMs,
       // ENG-616 — `provider_ladder` above is the ladder each slide was given, in order: the

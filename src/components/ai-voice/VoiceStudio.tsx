@@ -42,6 +42,7 @@ import { useBlobDownload } from '@/components/creation/use-blob-download'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
 import type { OnboardingDraft } from '@/lib/onboarding/creator-onboarding'
 import { GallerySkeleton, StreamedGallery, mergeGalleryRows } from '@/components/creation/streamed-gallery'
+import { formatUsageDollars } from '@/lib/usage/prices'
 
 const PREVIEW_EVENT = 'a47:voice-preview'
 
@@ -823,7 +824,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
         disabled={availableCredits !== null && availableCredits < VOICE_CLONE_COST}
         className="min-h-[44px] w-full"
       >
-        <Plus className="mr-2 h-4 w-4" aria-hidden="true" /> New voice clone — {VOICE_CLONE_COST} credits
+        <Plus className="mr-2 h-4 w-4" aria-hidden="true" /> New voice clone — {formatUsageDollars(VOICE_CLONE_COST)}
       </Button>
 
       <Tabs
@@ -851,7 +852,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
 
   const voicePickerTitle = sheetOpen ? 'Clone your voice' : 'Choose a voice'
   const voicePickerDescription = sheetOpen
-    ? 'Name it, add a clear sample, then review the credit reservation.'
+    ? 'Name it, add a clear sample, then review the usage reservation.'
     : 'Preview a stock voice or use one cloned from your own sample.'
 
   const voicePicker = isPhone ? (
@@ -983,7 +984,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
           <span data-testid="credit-cost" className="font-medium text-foreground">
             {creditCost === null
               ? 'Pricing unavailable'
-              : creditCost > 0 ? `${creditCost} credit${creditCost === 1 ? '' : 's'}` : '—'}
+              : creditCost > 0 ? formatUsageDollars(creditCost) : '—'}
           </span>
         </div>
       </section>
@@ -994,7 +995,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
     <Button onClick={onGenerate} disabled={!canSubmit} aria-busy={currentPayloadBusy} className="h-auto min-h-[44px] w-full whitespace-normal rounded-xl py-2 lg:rounded-sm">
       {currentPayloadBusy
         ? <><Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" aria-hidden="true" /> Generating… long scripts can take a few minutes</>
-        : `Generate voiceover${creditCost && creditCost > 0 ? ` — ${creditCost} credit${creditCost === 1 ? '' : 's'}` : ''}${activeVoiceovers > 0 ? ` · ${activeVoiceovers}/${MAX_ACTIVE_VOICEOVERS} active` : ''}`}
+        : `Generate voiceover${creditCost && creditCost > 0 ? ` — ${formatUsageDollars(creditCost)}` : ''}${activeVoiceovers > 0 ? ` · ${activeVoiceovers}/${MAX_ACTIVE_VOICEOVERS} active` : ''}`}
     </Button>
   )
 
@@ -1029,7 +1030,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
     ].filter((voice, index, all): voice is VoiceWithSample => Boolean(voice) && all.indexOf(voice) === index).slice(0, 3)
     const creditsLabel = creditCost === null
       ? 'Pricing unavailable'
-      : creditCost > 0 ? `${creditCost} credit${creditCost === 1 ? '' : 's'}` : '— credits'
+      : creditCost > 0 ? formatUsageDollars(creditCost) : '—'
     const panel = <>
       {modeSwitcher}
       <section className="flex flex-col gap-2">
@@ -1130,7 +1131,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
                       meta={[
                         voiceLabel,
                         `${characters.toLocaleString()} characters`,
-                        `${generation.credits_charged} credit${generation.credits_charged === 1 ? '' : 's'}`,
+                        formatUsageDollars(generation.credits_charged),
                         generation.duration_sec ? `~${Math.round(generation.duration_sec)} s` : null,
                         generation.audio_format ? format : null,
                         new Date(generation.created_at).toLocaleString(),

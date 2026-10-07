@@ -96,7 +96,7 @@ const abandonedBy = (signal: AbortSignal) => new Promise<never>((_, reject) => {
   signal.addEventListener('abort', () => reject(signal.reason))
 })
 const after = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-const painted = (model = 'gpt-image-2') => ({ bytes: PNG, model, fellBackFrom: [], referenceTrace: [] })
+const painted = (model = 'gpt-image-2.5-flare') => ({ bytes: PNG, model, fellBackFrom: [], referenceTrace: [] })
 
 /** `storyPictureOnFirst`: slide 1 carries a real story photo, which the painter gets as a `content` reference. */
 function deck(slideCount: number, options: { storyPictureOnFirst?: boolean } = {}) {
@@ -171,7 +171,7 @@ describe('ENG-860 — the painted carousel hedges its slow slide', () => {
 
   it('a slow slide gets a second paint of the SAME slide on the SAME model alone; the first to pass ships, the other is aborted', async () => {
     deck(2)
-    // A deadline, so the plan names GPT Image 2's availability fallback — the second paint must not.
+    // A deadline, so the plan names GPT Image 2.5 Flare's availability fallback — the second paint must not.
     const deadlineAt = Date.now() + 600_000
     mocks.generate.mockImplementation(async (options: PaintOptions) => {
       options.onProviderCall?.(options.model)
@@ -191,14 +191,14 @@ describe('ENG-860 — the painted carousel hedges its slow slide', () => {
     expect(first.fallbackModels).toEqual(['nano-banana-pro'])
     // The same rung, never a switch of model: same model, quality, size, references and prompt.
     expect(hedge).toMatchObject({
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       fallbackModels: [],
       quality: first.quality,
       resolution: first.resolution,
       referenceImageUrls: first.referenceImageUrls,
       usageTag: CAROUSEL_PAINT_HEDGE_USAGE_TAG,
     })
-    expect(hedge.prompt('gpt-image-2')).toBe(first.prompt('gpt-image-2'))
+    expect(hedge.prompt('gpt-image-2.5-flare')).toBe(first.prompt('gpt-image-2.5-flare'))
     // Inside what the slide's plan had left — never a longer window than the first paint had.
     expect(hedge.budgetMs).toBeLessThanOrEqual(first.budgetMs)
     expect(hedge.budgetMs).toBeGreaterThan(first.budgetMs - 5_000)
@@ -207,7 +207,7 @@ describe('ENG-860 — the painted carousel hedges its slow slide', () => {
     expect((first.signal.reason as Error).message).toBe(CAROUSEL_PAINT_HEDGE_ABORT_MESSAGE)
 
     expect(slides[0]).toMatchObject({
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       fell_back_from: [],
       paint_hedge: { trigger: 'standard', after_ms: 40, started: true, winner: 'hedge', first_outcome: 'abandoned', hedge_outcome: 'painted' },
       timing_ms: expect.objectContaining({ paint: expect.any(Number) }),
@@ -220,14 +220,14 @@ describe('ENG-860 — the painted carousel hedges its slow slide', () => {
     deck(2)
     mocks.generate.mockImplementation(async (options: PaintOptions) => {
       options.onProviderCall?.(options.model)
-      if (isSlowSlide(options)) throw new GraphicModerationError('gpt-image-2', 'Your request was rejected by the safety system')
+      if (isSlowSlide(options)) throw new GraphicModerationError('gpt-image-2.5-flare', 'Your request was rejected by the safety system')
       return painted()
     })
 
     const { result, slides } = await render()
     expect(result.ok).toBe(true)
     expect(mocks.generate.mock.calls.map(optionsOf).filter(isSlowSlide)).toHaveLength(1)
-    expect(mocks.generate.mock.calls.every((call) => optionsOf(call).model === 'gpt-image-2')).toBe(true)
+    expect(mocks.generate.mock.calls.every((call) => optionsOf(call).model === 'gpt-image-2.5-flare')).toBe(true)
     expect(slides[0]).toMatchObject({
       model: 'html',
       reason_codes: expect.arrayContaining(['html_fallback', 'image_model_refused']),
@@ -241,12 +241,12 @@ describe('ENG-860 — the painted carousel hedges its slow slide', () => {
       options.onProviderCall?.(options.model)
       if (!isSlowSlide(options)) return painted()
       if (options.usageTag === undefined) return abandonedBy(options.signal)
-      throw new GraphicModerationError('gpt-image-2', 'content policy')
+      throw new GraphicModerationError('gpt-image-2.5-flare', 'content policy')
     })
 
     const { slides } = await render()
     const [first, hedge] = mocks.generate.mock.calls.map(optionsOf).filter(isSlowSlide)
-    expect(hedge.model).toBe('gpt-image-2')
+    expect(hedge.model).toBe('gpt-image-2.5-flare')
     expect(first.signal.aborted).toBe(true)
     expect(slides[0]).toMatchObject({
       model: 'html',
@@ -255,7 +255,7 @@ describe('ENG-860 — the painted carousel hedges its slow slide', () => {
     })
   })
 
-  it('another painter model is not hedged (the decision is GPT Image 2 only)', async () => {
+  it('another painter model is not hedged (the decision is GPT Image 2.5 Flare only)', async () => {
     deck(1)
     mocks.generate.mockImplementation(async (options: PaintOptions) => {
       options.onProviderCall?.(options.model)
@@ -283,7 +283,7 @@ describe('ENG-860 — the painted carousel hedges its slow slide', () => {
 describe('ENG-860 — a slide with a story picture gets its second paint at once; every other slide keeps 40 s', () => {
   it('the story-picture slide is copied as soon as its request goes out; the plain slide, painting under 40 ms, is not', async () => {
     deck(2, { storyPictureOnFirst: true })
-    // A deadline, so the plan names GPT Image 2's availability fallback — the copy must not.
+    // A deadline, so the plan names GPT Image 2.5 Flare's availability fallback — the copy must not.
     const deadlineAt = Date.now() + 600_000
     mocks.generate.mockImplementation(async (options: PaintOptions) => {
       options.onProviderCall?.(options.model)
@@ -313,20 +313,20 @@ describe('ENG-860 — a slide with a story picture gets its second paint at once
     expect(first.fallbackModels).toEqual(['nano-banana-pro'])
     // Same rung only: same model, quality, size, references and prompt; no fallback model.
     expect(copy).toMatchObject({
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       fallbackModels: [],
       quality: first.quality,
       resolution: first.resolution,
       referenceImageUrls: first.referenceImageUrls,
       usageTag: CAROUSEL_PAINT_HEDGE_USAGE_TAG,
     })
-    expect(copy.prompt('gpt-image-2')).toBe(first.prompt('gpt-image-2'))
+    expect(copy.prompt('gpt-image-2.5-flare')).toBe(first.prompt('gpt-image-2.5-flare'))
     expect(copy.budgetMs).toBeLessThanOrEqual(first.budgetMs)
     expect(first.signal.aborted).toBe(true)
     expect((first.signal.reason as Error).message).toBe(CAROUSEL_PAINT_HEDGE_ABORT_MESSAGE)
 
     expect(slides[0]).toMatchObject({
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       fell_back_from: [],
       paint_hedge: {
         trigger: 'story_picture',
@@ -359,25 +359,25 @@ describe('ENG-860 — a slide with a story picture gets its second paint at once
     expect(copy.signal.aborted).toBe(true)
     expect((copy.signal.reason as Error).message).toBe(CAROUSEL_PAINT_HEDGE_ABORT_MESSAGE)
     expect(slides[0]).toMatchObject({
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       paint_hedge: { trigger: 'story_picture', started: true, winner: 'first', first_outcome: 'painted', hedge_outcome: 'abandoned' },
     })
   })
 
-  it('a refusal of the copy is the slide\'s refusal: template rescue, both paints GPT Image 2, never another model', async () => {
+  it('a refusal of the copy is the slide\'s refusal: template rescue, both paints GPT Image 2.5 Flare, never another model', async () => {
     deck(1, { storyPictureOnFirst: true })
     const deadlineAt = Date.now() + 600_000
     mocks.generate.mockImplementation(async (options: PaintOptions) => {
       options.onProviderCall?.(options.model)
       if (!isHedge(options)) return abandonedBy(options.signal)
-      throw new GraphicModerationError('gpt-image-2', 'Your request was rejected by the safety system')
+      throw new GraphicModerationError('gpt-image-2.5-flare', 'Your request was rejected by the safety system')
     })
 
     const { result, slides } = await render(deadlineAt)
     expect(result.ok).toBe(true)
     const calls = mocks.generate.mock.calls.map(optionsOf)
     expect(calls).toHaveLength(2)
-    expect(calls.every((options) => options.model === 'gpt-image-2')).toBe(true)
+    expect(calls.every((options) => options.model === 'gpt-image-2.5-flare')).toBe(true)
     expect(calls[1].fallbackModels).toEqual([])
     // The original is not kept after the copy's "no" (PR #898): it is aborted.
     expect(calls[0].signal.aborted).toBe(true)

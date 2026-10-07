@@ -107,7 +107,7 @@ describe('/api/ai-images/[id]/edits', () => {
       requestKey: validBody.requestKey,
       protectedAreas: validBody.protectedAreas,
     }))
-    await expect(response.json()).resolves.toEqual({ edit, reservedCredits: 1 })
+    await expect(response.json()).resolves.toEqual({ edit, reservedCredits: 22 })
   })
 
   it('maps an insufficient-credit reservation failure to payment required', async () => {

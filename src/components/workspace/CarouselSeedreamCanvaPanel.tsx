@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
+import { SEEDREAM_EDIT_CENTS, SEEDREAM_LAYER_CENTS_PER_LAYER, SEEDREAM_LAYER_RESERVE_CENTS, formatUsageDollars } from '@/lib/usage/prices'
 
 type SlideStatus =
   | 'checking' | 'flagged' | 'fixing' | 'fix_review' | 'layering' | 'scanning' | 'ready' | 'blocked' | 'failed' | 'provider_unknown'
@@ -35,7 +36,7 @@ type Action = 'prepare' | 'fix' | 'regenerate' | 'approve_fix' | 'reject_fix' | 
 const ACTIVE: SlideStatus[] = ['checking', 'fixing', 'layering', 'scanning']
 const NEEDS_CHOICE: SlideStatus[] = ['flagged', 'blocked', 'fix_review', 'failed', 'provider_unknown']
 /** Shown before the operator starts paid Seedream work. */
-const COST_NOTE = 'Seedream layers hold up to 5 credits per slide and charge 1–5 by size. An automatic fix or redraw costs 1 credit. Preparing a slide again reuses layers you already paid for.'
+const COST_NOTE = `Seedream layers hold up to ${formatUsageDollars(SEEDREAM_LAYER_RESERVE_CENTS)} per slide and charge ${formatUsageDollars(SEEDREAM_LAYER_CENTS_PER_LAYER)} a layer. An automatic fix or redraw costs ${formatUsageDollars(SEEDREAM_EDIT_CENTS)}. Preparing a slide again reuses layers you already paid for.`
 const BLOCKED_MESSAGE = "Seedream blocked this slide for copyright but didn't say which part."
 
 const KEPT_AS_IMAGE_LABEL = {
@@ -75,7 +76,7 @@ const STATUS_META: Record<SlideStatus | 'idle', { label: string; badge: string; 
   ready: { label: 'Ready', badge: 'bg-emerald-100 text-emerald-800', card: 'border-emerald-300', bar: 'bg-emerald-500', icon: <CheckCircle2 aria-hidden className="h-3 w-3" /> },
 }
 
-const SCAN_EXPLAINED = 'Skips Seedream and rebuilds this slide with the GPT Image 2 5-step scan instead (a few minutes).'
+const SCAN_EXPLAINED = 'Skips Seedream and rebuilds this slide with the GPT Image 2.5 Flare 5-step scan instead (a few minutes).'
 
 /** A button with one plain sentence under it saying what pressing it will do. */
 function explained(control: ReactNode, description: string) {
@@ -95,7 +96,7 @@ function labels(flags: SeedreamCanvaSlideView['copyrightFlags']) {
  * ENG-698 — "Prepare for Canva" with Seedream layers, one slide at a time.
  *
  * Every slide shows where it is, and every step that changes pixels waits for the operator:
- * a copyright warning offers Auto-fix / Edit / GPT Image 2, and an auto-fix shows before/after
+ * a copyright warning offers Auto-fix / Edit / GPT Image 2.5 Flare, and an auto-fix shows before/after
  * with the list of changes before anything is split into layers.
  */
 export function CarouselSeedreamCanvaPanel({
@@ -109,7 +110,7 @@ export function CarouselSeedreamCanvaPanel({
   contentId: string
   variantId: string
   imageUrls: string[]
-  /** Which preparation "Prepare" starts: Seedream layers, or the GPT Image 2 five-step scan. */
+  /** Which preparation "Prepare" starts: Seedream layers, or the GPT Image 2.5 Flare five-step scan. */
   method?: 'seedream' | 'gpt_image_2'
   onMethodChange?: (method: 'seedream' | 'gpt_image_2') => void
   onEditSlide: (position: number, url: string) => void
@@ -230,7 +231,7 @@ export function CarouselSeedreamCanvaPanel({
                 </SelectTrigger>
                 <SelectContent align="end" className="min-w-[15rem]">
                   <SelectItem value="seedream" className="text-[12px]">Seedream layers (recommended)</SelectItem>
-                  <SelectItem value="gpt_image_2" className="text-[12px]">GPT Image 2 5-step scan</SelectItem>
+                  <SelectItem value="gpt_image_2" className="text-[12px]">GPT Image 2.5 Flare 5-step scan</SelectItem>
                 </SelectContent>
               </Select>
             )}
@@ -328,14 +329,14 @@ export function CarouselSeedreamCanvaPanel({
           )
           // "Try again" repeats the whole preparation, but skips the copyright check once the operator already decided.
           const retryExplained = gpt
-            ? 'Starts over: runs the GPT Image 2 5-step scan on this slide again (a few minutes).'
+            ? 'Starts over: runs the GPT Image 2.5 Flare 5-step scan on this slide again (a few minutes).'
             : slide?.approvedFix || slide?.copyrightOverride
             ? 'Starts over: Seedream splits the slide into layers again (about 2 minutes).'
             : 'Starts over: Gemini checks the slide for copyright again, then Seedream splits it into layers (about 2 minutes).'
           const copyrightChoices = [
             button('fix', 'Auto-fix with Seedream', <Wand2 className="mr-1.5 h-3 w-3" />, 'default'),
             editButton,
-            button('scan', 'Export with GPT Image 2', <ScanText className="mr-1.5 h-3 w-3" />),
+            button('scan', 'Export with GPT Image 2.5 Flare', <ScanText className="mr-1.5 h-3 w-3" />),
           ]
 
           return (
@@ -413,7 +414,7 @@ export function CarouselSeedreamCanvaPanel({
                   )}
                   {status === 'checking' && <p className="text-muted-foreground">Checking for copyright risks…</p>}
                   {status === 'layering' && <p className="text-muted-foreground">Splitting into layers with Seedream (about 2 minutes)…</p>}
-                  {status === 'scanning' && <p className="text-muted-foreground">Running the GPT Image 2 5-step scan…</p>}
+                  {status === 'scanning' && <p className="text-muted-foreground">Running the GPT Image 2.5 Flare 5-step scan…</p>}
                   {status === 'fixing' && slide?.fixReason === 'unprocessable' && (
                     <p className="text-muted-foreground">Seedream is redrawing the picture so it can be split into layers (about 1 minute)…</p>
                   )}
@@ -470,7 +471,7 @@ export function CarouselSeedreamCanvaPanel({
                           'Seedream redraws the picture with clearer, separate parts. You see before and after, and nothing is used until you approve. Then it splits it into layers.',
                         )}
                         {explained(
-                          button('scan', 'Export with GPT Image 2', <ScanText className="mr-1.5 h-3 w-3" />),
+                          button('scan', 'Export with GPT Image 2.5 Flare', <ScanText className="mr-1.5 h-3 w-3" />),
                           SCAN_EXPLAINED,
                         )}
                         {explained(editButton, 'Opens the slide editor so you can change the picture, then prepare it again.')}
@@ -482,7 +483,7 @@ export function CarouselSeedreamCanvaPanel({
                     <>
                       <p className="text-amber-800">{slide?.error}</p>
                       <div className="grid gap-1.5">
-                        {explained(button('scan', 'Export with GPT Image 2', <ScanText className="mr-1.5 h-3 w-3" />), SCAN_EXPLAINED)}
+                        {explained(button('scan', 'Export with GPT Image 2.5 Flare', <ScanText className="mr-1.5 h-3 w-3" />), SCAN_EXPLAINED)}
                       </div>
                     </>
                   )}
@@ -497,7 +498,7 @@ export function CarouselSeedreamCanvaPanel({
                               button('prepare', 'Use Seedream layers instead', <Sparkles className="mr-1.5 h-3 w-3" />),
                               'Gemini checks the slide for copyright, then Seedream splits it into layers (about 2 minutes).',
                             )
-                          : explained(button('scan', 'Export with GPT Image 2', <ScanText className="mr-1.5 h-3 w-3" />), SCAN_EXPLAINED)}
+                          : explained(button('scan', 'Export with GPT Image 2.5 Flare', <ScanText className="mr-1.5 h-3 w-3" />), SCAN_EXPLAINED)}
                       </div>
                     </>
                   )}
@@ -510,7 +511,7 @@ export function CarouselSeedreamCanvaPanel({
                     <>
                       <p className="text-muted-foreground">
                         {slide?.layerCount ?? 0} layers · {slide?.textLayerCount ?? 0} editable text
-                        {slide?.method === 'gpt_image_2' ? ' · GPT Image 2 scan' : ' · Seedream'}
+                        {slide?.method === 'gpt_image_2' ? ' · GPT Image 2.5 Flare scan' : ' · Seedream'}
                         {slide?.approvedFix ? (slide.approvedFix.reason === 'unprocessable' ? ' · redrawn by Seedream' : ' · copyright fix applied') : ''}
                       </p>
                       {keptAsImage && <p className="text-amber-700">{keptAsImage}</p>}

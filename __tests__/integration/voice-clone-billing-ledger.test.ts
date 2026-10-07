@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it } from 'vitest'
 import { asAdmin, asRole, closePool, getPool, seedUser } from './db'
 
-const COST = 5
+const COST = 75 // ENG-1142: US cents of usage
 
 async function seedRegistration(options: { balance?: number; cloneId?: string } = {}) {
   return asAdmin(async (db) => {
@@ -9,7 +9,7 @@ async function seedRegistration(options: { balance?: number; cloneId?: string } 
     const cloneId = options.cloneId ?? crypto.randomUUID()
     await db.query(
       `INSERT INTO credits (publisher_id, balance) VALUES ($1, $2)`,
-      [publisherId, options.balance ?? 20],
+      [publisherId, options.balance ?? 300],
     )
     await db.query(
       `INSERT INTO cloned_voices
@@ -99,7 +99,7 @@ describe('voice clone domain billing ledger', () => {
 
     const first = await reserve(fixture.publisherId, fixture.cloneId)
     const replay = await reserve(fixture.publisherId, fixture.cloneId)
-    expect(first.rows[0]).toMatchObject({ outcome: 'reserved', balance: 15 })
+    expect(first.rows[0]).toMatchObject({ outcome: 'reserved', balance: 225 })
     expect(replay.rows[0]).toEqual(first.rows[0])
     expect(first.rows[0].billing_id).not.toBe(fixture.cloneId)
 
@@ -133,7 +133,7 @@ describe('voice clone domain billing ledger', () => {
         description: 'Temporary voice clone credit reservation',
       }),
     ])
-    expect(state.credits).toEqual({ balance: 15 })
+    expect(state.credits).toEqual({ balance: 225 })
   })
 
   it('rolls back the balance hold, ledger identity, event, and clone link when reservation crashes', async () => {
@@ -174,7 +174,7 @@ describe('voice clone domain billing ledger', () => {
       )).rows[0].count),
     }))
     expect(state).toEqual({
-      balance: 20,
+      balance: 300,
       clone: { voice_clone_billing_id: null, credits_charged: 0 },
       billingCount: 0,
       transactionCount: 0,
@@ -237,7 +237,7 @@ describe('voice clone domain billing ledger', () => {
     )
     expect((insufficient as Error).message).toContain('Insufficient credits')
 
-    const fixture = await seedRegistration({ balance: 30 })
+    const fixture = await seedRegistration({ balance: 450 })
     const ids = [fixture.cloneId, crypto.randomUUID(), crypto.randomUUID()]
     await asAdmin(async (db) => {
       for (const [index, id] of ids.slice(1).entries()) {
@@ -257,7 +257,7 @@ describe('voice clone domain billing ledger', () => {
     )
     expect((limited as Error).message).toContain('Too many active voice clone reservations')
     const balance = await asAdmin((db) => db.query('SELECT balance FROM credits WHERE publisher_id = $1', [fixture.publisherId]))
-    expect(balance.rows[0]).toEqual({ balance: 20 })
+    expect(balance.rows[0]).toEqual({ balance: 300 })
   })
 
   it('commits provider acceptance, final charge, clone marker, and audit event atomically', async () => {
@@ -282,8 +282,8 @@ describe('voice clone domain billing ledger', () => {
         [fixture.cloneId, fixture.publisherId],
       ),
     )
-    expect(committed.rows[0]).toEqual({ outcome: 'charged', balance: 15 })
-    expect(replay.rows[0]).toEqual({ outcome: 'charged', balance: 15 })
+    expect(committed.rows[0]).toEqual({ outcome: 'charged', balance: 225 })
+    expect(replay.rows[0]).toEqual({ outcome: 'charged', balance: 225 })
 
     const state = await asAdmin(async (db) => {
       const clone = await db.query('SELECT status, credits_charged, error_message FROM cloned_voices WHERE id = $1', [fixture.cloneId])
@@ -405,7 +405,7 @@ describe('voice clone domain billing ledger', () => {
       `SELECT * FROM complete_qwen_audio_voice_rejection($1, $2, $3, false)`,
       [fixture.cloneId, fixture.publisherId, won[0].claim_token],
     ))
-    expect(deferred.rows[0]).toMatchObject({ outcome: 'cleanup_retry', balance: 15 })
+    expect(deferred.rows[0]).toMatchObject({ outcome: 'cleanup_retry', balance: 225 })
 
     const activeLease = await asAdmin((db) => db.query(
       `SELECT * FROM claim_qwen_audio_voice_rejection($1, $2, now() - interval '5 minutes')`,
@@ -462,7 +462,7 @@ describe('voice clone domain billing ledger', () => {
         recovery_claim_token: reclaimed.rows[0].claim_token,
         recovery_claimed_at: null,
       },
-      balance: { balance: 20 },
+      balance: { balance: 300 },
       releasedEvents: 1,
     })
   })
@@ -539,8 +539,8 @@ describe('voice clone domain billing ledger', () => {
         [rejected.cloneId, rejected.publisherId],
       ),
     )
-    expect(release.rows[0]).toEqual({ outcome: 'released', balance: 20 })
-    expect(replay.rows[0]).toEqual({ outcome: 'released', balance: 20 })
+    expect(release.rows[0]).toEqual({ outcome: 'released', balance: 300 })
+    expect(replay.rows[0]).toEqual({ outcome: 'released', balance: 300 })
 
     const unknown = await seedRegistration()
     const unknownBilling = await reserve(unknown.publisherId, unknown.cloneId)
@@ -559,7 +559,7 @@ describe('voice clone domain billing ledger', () => {
       rejected: { status: 'released' },
       unknown: { status: 'reconciliation_required', reconciliation_delivery_state: 'pending' },
       unknownClone: { status: 'failed', error_message: 'provider_registration_started' },
-      unknownBalance: { balance: 15 },
+      unknownBalance: { balance: 225 },
     })
   })
 
@@ -639,7 +639,7 @@ describe('voice clone domain billing ledger', () => {
       await first.query('COMMIT')
       const b = await two
       await second.query('COMMIT')
-      expect([a.rows[0].refund_clone_credits, b.rows[0].refund_clone_credits].sort((x, y) => x - y)).toEqual([-1, 20])
+      expect([a.rows[0].refund_clone_credits, b.rows[0].refund_clone_credits].sort((x, y) => x - y)).toEqual([-1, 300])
     } finally {
       await first.query('ROLLBACK').catch(() => {})
       await second.query('ROLLBACK').catch(() => {})
@@ -655,7 +655,7 @@ describe('voice clone domain billing ledger', () => {
       )).rows[0].count),
       billing: (await db.query('SELECT status FROM voice_clone_billing WHERE clone_id = $1', [fixture.cloneId])).rows[0].status,
     }))
-    expect(state).toEqual({ balance: 20, refunds: 1, billing: 'refunded' })
+    expect(state).toEqual({ balance: 300, refunds: 1, billing: 'refunded' })
   })
 
   it('derives stale recovery actions from the authoritative ledger, never credits_charged', async () => {
@@ -722,7 +722,7 @@ describe('voice clone domain billing ledger', () => {
       `SELECT * FROM complete_voice_clone_recovery($1, $2, 'commit', $3, false)`,
       [fixture.cloneId, fixture.publisherId, claim.rows[0].claim_token],
     ))
-    expect(completed.rows[0]).toMatchObject({ outcome: 'charged', balance: 15 })
+    expect(completed.rows[0]).toMatchObject({ outcome: 'charged', balance: 225 })
 
     await asAdmin((db) => db.query(
       `UPDATE voice_clone_billing SET recovery_claimed_at = now() - interval '30 minutes' WHERE clone_id = $1`,
@@ -763,7 +763,7 @@ describe('voice clone domain billing ledger', () => {
       `SELECT * FROM resolve_voice_clone_reconciliation($1, $2, 'success', $3, 'provider-confirmed', 'clone-model', false)`,
       [success.cloneId, success.publisherId, successClaim.rows[0].claim_token],
     ))
-    expect(confirmed.rows[0]).toMatchObject({ outcome: 'charged', balance: 15 })
+    expect(confirmed.rows[0]).toMatchObject({ outcome: 'charged', balance: 225 })
     expect(replay.rows[0]).toEqual(confirmed.rows[0])
 
     const absent = await seedRegistration()
@@ -781,7 +781,7 @@ describe('voice clone domain billing ledger', () => {
       `SELECT * FROM resolve_voice_clone_reconciliation($1, $2, 'absence', $3, NULL, NULL, true)`,
       [absent.cloneId, absent.publisherId, absenceClaim.rows[0].claim_token],
     ))
-    expect(released.rows[0]).toMatchObject({ outcome: 'released', balance: 20 })
+    expect(released.rows[0]).toMatchObject({ outcome: 'released', balance: 300 })
 
     const state = await asAdmin(async (db) => ({
       success: (await db.query(`SELECT status FROM voice_clone_billing WHERE clone_id = $1`, [success.cloneId])).rows[0],

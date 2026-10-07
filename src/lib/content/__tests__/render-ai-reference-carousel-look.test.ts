@@ -123,7 +123,7 @@ interface PaintOptions {
 }
 const optionsOf = (call: unknown[]) => call[0] as PaintOptions
 const promptOf = (call: unknown[]) => optionsOf(call).prompt(optionsOf(call).model)
-const painted = (model = 'gpt-image-2') => ({ bytes: SLIDE_PNG, model, fellBackFrom: [], referenceTrace: [] })
+const painted = (model = 'gpt-image-2.5-flare') => ({ bytes: SLIDE_PNG, model, fellBackFrom: [], referenceTrace: [] })
 const firstPaints = () => mocks.generate.mock.calls.filter((call) => !optionsOf(call).usageTag)
 
 /** One OCR recognition reading these words, laid out in rows well inside the safe area. */
@@ -188,7 +188,7 @@ async function render(options: {
   deckAnchor?: boolean
   referenceMode?: 'raw' | 'structured'
   deadlineAt?: number
-  imageModel?: 'auto' | 'gpt-image-2'
+  imageModel?: 'auto' | 'gpt-image-2.5-flare'
   upload?: (path: string) => Promise<{ error: null }>
 } = {}) {
   const storageApi = {
@@ -211,7 +211,7 @@ async function render(options: {
 }
 
 /** A paint that takes `ms` and, like the real provider, is cancelled by its abort signal. */
-function paintTaking(options: PaintOptions, ms: number, model = 'gpt-image-2', honourAbort = true) {
+function paintTaking(options: PaintOptions, ms: number, model = 'gpt-image-2.5-flare', honourAbort = true) {
   return new Promise<ReturnType<typeof painted>>((resolve, reject) => {
     const timer = setTimeout(() => resolve(painted(model)), ms)
     if (honourAbort) {
@@ -403,7 +403,7 @@ describe('ENG-889 — deck constants and the deck anchor', () => {
   it('round 3 — a refused cover lets slides 2..n start at once, not after its template rescue', async () => {
     deck(3)
     mocks.generate.mockImplementation(async (options: PaintOptions) => {
-      if (options.prompt(options.model).includes(HEADLINE)) throw new GraphicModerationError('gpt-image-2', 'refused')
+      if (options.prompt(options.model).includes(HEADLINE)) throw new GraphicModerationError('gpt-image-2.5-flare', 'refused')
       return painted()
     })
     let finishRescue!: () => void
@@ -451,7 +451,7 @@ describe('ENG-889 — deck constants and the deck anchor', () => {
       try {
         options.onProviderCall?.(options.model)
         const coverHedge = options.usageTag === CAROUSEL_PAINT_HEDGE_USAGE_TAG && options.prompt(options.model).includes(HEADLINE)
-        return await paintTaking(options, coverHedge ? 300 : 25, 'gpt-image-2', !coverHedge)
+        return await paintTaking(options, coverHedge ? 300 : 25, 'gpt-image-2.5-flare', !coverHedge)
       } finally {
         inFlight -= 1
       }
@@ -463,7 +463,7 @@ describe('ENG-889 — deck constants and the deck anchor', () => {
     expect(maxInFlight).toBeGreaterThanOrEqual(CAROUSEL_AI_PAINT_CONCURRENCY - 1)
     expect(firstPaints()).toHaveLength(slideCount)
     // Every slide's first paint keeps the plan's whole per-slide budget: 120 s, two waves of 240 s.
-    const plan = carouselAiSlidePlan(slideCount, 'gpt-image-2', { windowMs: carouselAiProviderWindowMs({ deadlineAt }) })
+    const plan = carouselAiSlidePlan(slideCount, 'gpt-image-2.5-flare', { windowMs: carouselAiProviderWindowMs({ deadlineAt }) })
     expect(plan.budgetMs).toBe(120_000)
     for (const call of firstPaints()) expect(optionsOf(call).budgetMs).toBe(plan.budgetMs)
     expect(completed.renderMetadata.deck_anchor).toMatchObject({ used: true, anchored_slides: slideCount - 1 })
@@ -491,7 +491,7 @@ describe('ENG-889 — deck constants and the deck anchor', () => {
   it('a cover the model refused (drawn by the template) is no anchor: the rest paint without one, and the record says why', async () => {
     deck(3)
     mocks.generate.mockImplementation(async (options: PaintOptions) => {
-      if (options.prompt(options.model).includes(HEADLINE)) throw new GraphicModerationError('gpt-image-2', 'refused')
+      if (options.prompt(options.model).includes(HEADLINE)) throw new GraphicModerationError('gpt-image-2.5-flare', 'refused')
       return painted()
     })
     const { completed } = await render()
@@ -521,7 +521,7 @@ describe('ENG-889 — the vision judge reads the painted words; a mismatch buys 
       word_check: {
         expected_lines: [HEADLINE, BODY],
         attempts: [{ attempt: 'first', verdict: 'mismatch' }, { attempt: 'repaint', verdict: 'match' }],
-        repaint: { status: 'painted', kept: 'repaint', model: 'gpt-image-2' },
+        repaint: { status: 'painted', kept: 'repaint', model: 'gpt-image-2.5-flare' },
       },
     })
     expect(slides[0].reason_codes).not.toContain('painted_text_mismatch')
@@ -531,7 +531,7 @@ describe('ENG-889 — the vision judge reads the painted words; a mismatch buys 
     deck(1)
     mocks.words.mockResolvedValueOnce(mismatch({ missing: [BODY] })).mockResolvedValue(CLEAN)
     // The availability fallback painted the slide: the repaint goes to it, not back to GPT.
-    mocks.generate.mockResolvedValueOnce({ ...painted('nano-banana-pro'), fellBackFrom: [{ model: 'gpt-image-2', error: 'unavailable' }] })
+    mocks.generate.mockResolvedValueOnce({ ...painted('nano-banana-pro'), fellBackFrom: [{ model: 'gpt-image-2.5-flare', error: 'unavailable' }] })
     await render()
     expect(optionsOf(mocks.generate.mock.calls[1])).toMatchObject({ model: 'nano-banana-pro', fallbackModels: [], usageTag: CAROUSEL_COPY_REPAINT_USAGE_TAG })
 
@@ -770,9 +770,11 @@ describe('ENG-889 — the picture checks on a painted slide', () => {
     mocks.figure.mockResolvedValue({ status: 'figure', what: 'man in a suit holding a card', confidence: 0.9 })
     const { slides, completed } = await render()
     expect(slides[0].reason_codes).not.toContain('style_text_only_slide')
-    // ENG-985 — the repaint as an illustration still read as a photo of a person: text-only, held.
-    expect(mocks.generate).toHaveBeenCalledTimes(2)
+    // ENG-985 — the repaint as an illustration still read as a photo of a person; ENG-1132 — so did the
+    // second, one-object repaint: text-only, held.
+    expect(mocks.generate).toHaveBeenCalledTimes(3)
     expect(optionsOf(mocks.generate.mock.calls[1]).usageTag).toBe(CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG)
+    expect(optionsOf(mocks.generate.mock.calls[2]).usageTag).toBe(CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG)
     expect(slides[0]).toMatchObject({ model: 'html', picture_repaint: { first: ['painted_person_without_source'], outcome: 'text_only' } })
     expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'painted_photoreal_text_only']))
     expect(completed.qaSnapshot.reasonCodes).toEqual(expect.arrayContaining(['html_fallback', 'painted_photoreal_text_only']))
@@ -830,14 +832,14 @@ describe('ENG-985 — a painted picture that reads as a photo of people or signs
     expect(repaints()).toHaveLength(1)
     const repaint = optionsOf(repaints()[0]) as PaintOptions & { closingNote?: string }
     // Pinned to the model that painted, no ladder; the generated story picture is not handed over.
-    expect(repaint.model).toBe('gpt-image-2')
+    expect(repaint.model).toBe('gpt-image-2.5-flare')
     expect(repaint.fallbackModels).toEqual([])
     expect(repaint.referenceLabels).not.toContain('content')
     expect(optionsOf(mocks.generate.mock.calls[0]).referenceLabels).toContain('content')
     expect(promptOf(repaints()[0])).toContain(PHOTOREAL_REPAINT_RULE)
     expect(repaint.closingNote).toBe(PHOTOREAL_REPAINT_CLOSING_NOTE)
 
-    expect(slides[0].model).toBe('gpt-image-2')
+    expect(slides[0].model).toBe('gpt-image-2.5-flare')
     expect(slides[0].reason_codes).not.toContain('html_fallback')
     expect(slides[0].reason_codes).not.toContain('painted_photoreal_people_or_signs')
     expect(slides[0]).toMatchObject({
@@ -886,7 +888,8 @@ describe('ENG-985 — a painted picture that reads as a photo of people or signs
     mocks.probe.mockResolvedValue({ ...photo, people: true })
     const { slides, storageApi } = await render()
 
-    expect(repaints()).toHaveLength(1)
+    // ENG-1132 — the illustrated repaint, then the one-object repaint; both still photos.
+    expect(repaints()).toHaveLength(2)
     expect(mocks.composeFallback).toHaveBeenCalledTimes(1)
     const fallbackSlide = (mocks.composeFallback.mock.calls[0][0] as { slide: CarouselRenderSlide }).slide
     expect(fallbackSlide.resolvedImageUrl).toBeUndefined()
@@ -908,7 +911,7 @@ describe('ENG-985 — a painted picture that reads as a photo of people or signs
     const { slides } = await render()
     expect(repaints()).toHaveLength(1)
     expect(mocks.figure).not.toHaveBeenCalled()
-    expect(slides[0]).toMatchObject({ model: 'gpt-image-2', picture_repaint: { first: ['painted_photoreal_people_or_signs'], outcome: 'repainted' } })
+    expect(slides[0]).toMatchObject({ model: 'gpt-image-2.5-flare', picture_repaint: { first: ['painted_photoreal_people_or_signs'], outcome: 'repainted' } })
   })
 
   it('review round 1 — an illustrated repaint that breaks words the first paint had right is not kept: text-only', async () => {
@@ -952,7 +955,7 @@ describe('ENG-985 — a painted picture that reads as a photo of people or signs
     const { slides } = await render()
     expect(mocks.generate).toHaveBeenCalledTimes(2)
     expect(optionsOf(mocks.generate.mock.calls[1]).usageTag).toBe(CAROUSEL_COPY_REPAINT_USAGE_TAG)
-    expect(slides[0]).toMatchObject({ model: 'gpt-image-2', word_check: { repaint: { kept: 'first', for: ['words'] } } })
+    expect(slides[0]).toMatchObject({ model: 'gpt-image-2.5-flare', word_check: { repaint: { kept: 'first', for: ['words'] } } })
     expect(slides[0].reason_codes).toContain('painted_text_mismatch')
     expect(slides[0].reason_codes).not.toContain('painted_photoreal_people_or_signs')
   })
@@ -970,11 +973,28 @@ describe('ENG-985 — a painted picture that reads as a photo of people or signs
     })
   })
 
+  it('ENG-1132 — the first illustrated repaint still a photo: a second, one-object repaint is kept when it reads as made', async () => {
+    deck(1, { generatedPictures: true })
+    mocks.probe
+      .mockResolvedValueOnce({ ...photo, people: true })
+      .mockResolvedValueOnce({ ...photo, people: true })
+      .mockResolvedValueOnce(illustration)
+    const { slides } = await render()
+    expect(repaints()).toHaveLength(2)
+    expect(mocks.composeFallback).not.toHaveBeenCalled()
+    expect(slides[0]).toMatchObject({
+      model: 'gpt-image-2.5-flare',
+      picture_repaint: { outcome: 'repainted' },
+      word_check: { repaint: { kept: 'repaint_simplified', simplified: { status: 'painted', kept: 'repaint' } } },
+    })
+  })
+
   it('a cover going text-only is never the deck anchor', async () => {
     deck(3)
     mocks.probeAt.mockResolvedValue(photo)
-    // The cover and its repaint read as photos of people; slides 2..n as illustrations.
+    // The cover and both its repaints read as photos of people; slides 2..n as illustrations.
     mocks.probe
+      .mockResolvedValueOnce({ ...photo, people: true })
       .mockResolvedValueOnce({ ...photo, people: true })
       .mockResolvedValueOnce({ ...photo, people: true })
       .mockResolvedValue(illustration)
@@ -989,7 +1009,7 @@ describe('ENG-985 — a painted picture that reads as a photo of people or signs
     mocks.probe.mockResolvedValue({ ...photo, people: true })
     mocks.composeFallback.mockRejectedValue(new Error('satori failed'))
     const { slides } = await render()
-    expect(slides[0].model).toBe('gpt-image-2')
+    expect(slides[0].model).toBe('gpt-image-2.5-flare')
     expect(slides[0].reason_codes).toContain('painted_photoreal_people_or_signs')
   })
 })

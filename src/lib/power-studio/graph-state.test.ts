@@ -24,6 +24,26 @@ describe('power-studio graph_state helpers', () => {
     })
   })
 
+  // ENG-1138 — a box saved on retired GPT Image 2 loads as GPT Image 2.5 Flare, title included.
+  it('loads a saved GPT Image 2 box as GPT Image 2.5 Flare, keeping a custom title', () => {
+    const starterImage = DEFAULT_GRAPH_STATE.nodes.find(node => node.type === 'imageGen')!
+    const savedOnGpt2 = (id: string, label: string) => ({
+      ...starterImage,
+      id,
+      data: { ...starterImage.data, label, modelId: 'gpt-image-2', catalogId: 'image-gpt-image-2' },
+    })
+    const { nodes } = deserializeGraphState({
+      ...DEFAULT_GRAPH_STATE,
+      nodes: [savedOnGpt2('a', 'GPT Image 2'), savedOnGpt2('b', 'Hero shot')],
+      edges: [],
+    })
+
+    expect(nodes.map(node => [node.data.modelId, node.data.catalogId, node.data.label])).toEqual([
+      ['gpt-image-2.5-flare', 'image-gpt-image-2.5-flare', 'GPT Image 2.5 Flare'],
+      ['gpt-image-2.5-flare', 'image-gpt-image-2.5-flare', 'Hero shot'],
+    ])
+  })
+
   it('falls back to default when payload is invalid', () => {
     const { nodes } = deserializeGraphState({ version: 99, nodes: 'nope' })
     expect(nodes).toHaveLength(3)
@@ -86,8 +106,8 @@ describe('power-studio graph_state helpers', () => {
     const serialized = serializeGraphState(withGen, edges)
     const image = serialized.nodes.find(n => n.id === 'imageGen-1')
     expect(image?.data).toMatchObject({
-      catalogId: 'image-gpt-image-2',
-      modelId: 'gpt-image-2',
+      catalogId: 'image-gpt-image-2.5-flare',
+      modelId: 'gpt-image-2.5-flare',
       generationId: 'gen-abc',
       previewUrl: 'https://cdn.example/out.png',
       options: { quality: 'medium', size: '1:1' },

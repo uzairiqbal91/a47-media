@@ -13,6 +13,7 @@ import { notifyRoutine } from './notify'
 import { effectivePicksFromItems, listPlansForRoutine } from './plan-store'
 import { getRoutineForWorkspace, listActiveRoutines } from './routine-store'
 import { finishRoutineRun, listRoutineRuns, startRoutineRun } from './run-store'
+import { readUsageSwitchedAt } from '@/lib/usage/usage-switch'
 import {
   addDaysToPlanDate,
   localDateFor,
@@ -344,8 +345,12 @@ function tallyItems(tally: Tally, plan: DailyPlanRow, items: readonly DailyPlanI
   }
 }
 
-/** One run row's status and cost. */
-function tallyRun(tally: Tally, run: EditorialRoutineRunRow): void {
+/**
+ * One run row's status and cost. ENG-1142: `cost.credits` of a run that started before the switch
+ * to usage cents is old credits, so only runs at or after `switchedAtMs` are added to the usage
+ * total (never mix units in one sum). `null` = not switched: nothing is added.
+ */
+function tallyRun(tally: Tally, run: EditorialRoutineRunRow, switchedAtMs: number | null): void {
   tally.runsCounted += 1
   const row = tally.runs.get(run.kind) ?? { succeeded: 0, failed: 0, skipped: 0, running: 0 }
   if (run.status === 'succeeded') row.succeeded += 1
@@ -355,7 +360,9 @@ function tallyRun(tally: Tally, run: EditorialRoutineRunRow): void {
   tally.runs.set(run.kind, row)
 
   const cost = (run.cost ?? {}) as { credits?: unknown; vendor_cost_usd?: unknown; vendor_calls?: unknown }
-  if (typeof cost.credits === 'number' && Number.isFinite(cost.credits)) tally.credits += cost.credits
+  const startedAt = Date.parse(run.started_at)
+  const inCents = switchedAtMs !== null && Number.isFinite(startedAt) && startedAt >= switchedAtMs
+  if (inCents && typeof cost.credits === 'number' && Number.isFinite(cost.credits)) tally.credits += cost.credits
   if (typeof cost.vendor_cost_usd === 'number' && Number.isFinite(cost.vendor_cost_usd)) {
     tally.vendorUsd += cost.vendor_cost_usd
   }
@@ -483,8 +490,28 @@ async function readItemsForPlans(
   return byPlan
 }
 
+const COST_PAGE = 1000
+
+/** Every row of a ranged read, one PostgREST page at a time. */
+async function readAllPages<Row>(
+  page: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>,
+): Promise<{ data: Row[]; error: { message: string } | null }> {
+  const rows: Row[] = []
+  for (let from = 0; ; from += COST_PAGE) {
+    const { data, error } = await page(from, from + COST_PAGE - 1)
+    if (error) return { data: rows, error }
+    const batch = (data ?? []) as Row[]
+    rows.push(...batch)
+    if (batch.length < COST_PAGE) return { data: rows, error: null }
+  }
+}
+
 /**
  * What the cost ledger recorded against these pieces.
+ *
+ * ENG-1141 — and what their model calls cost. OpenRouter spend lives in `ai_call_usage` (the ledger
+ * holds the other vendors), recorded under the same `task_id`. A call the ledger ALSO holds (ENG-1041
+ * writes a few OpenRouter calls there, keyed on OpenRouter's request id) is counted once.
  *
  * `workspace_cost_ledger` carries no plan-item column; what it carries is `task_id`, and a plan item
  * carries `agent_task_id`. That pairing is the ONLY honest attribution available, so a piece made
@@ -503,11 +530,16 @@ async function readLedgerForTasks(
   let rows = 0
   for (let index = 0; index < taskIds.length; index += CHUNK) {
     const chunk = taskIds.slice(index, index + CHUNK)
-    const { data, error } = await client
-      .from('workspace_cost_ledger')
-      .select('cost_usd')
-      .eq('client_workspace_id', workspaceId)
-      .in('task_id', chunk)
+    // Paged: PostgREST cuts a read at 1,000 rows without saying so, and fifty tasks' calls pass that.
+    const { data, error } = await readAllPages<{ cost_usd: number | string | null; provider?: string | null; external_id?: string | null }>(
+      (from, to) => client
+        .from('workspace_cost_ledger')
+        .select('cost_usd, provider, external_id')
+        .eq('client_workspace_id', workspaceId)
+        .in('task_id', chunk)
+        .order('id')
+        .range(from, to),
+    )
 
     if (error) {
       // Cost is context, never the report. A ledger read that fails must not cost a client their
@@ -519,9 +551,32 @@ async function readLedgerForTasks(
       return { usd: round(usd, 4), rows }
     }
 
-    for (const row of (data ?? []) as { cost_usd: number | string | null }[]) {
+    const inLedger = new Set<string>()
+    for (const row of (data ?? []) as { cost_usd: number | string | null; provider?: string | null; external_id?: string | null }[]) {
       const value = typeof row.cost_usd === 'string' ? Number.parseFloat(row.cost_usd) : row.cost_usd
       if (typeof value === 'number' && Number.isFinite(value)) usd += value
+      rows += 1
+      if (row.provider === 'openrouter' && row.external_id) inLedger.add(row.external_id)
+    }
+
+    const { data: calls, error: callsError } = await readAllPages<{ cost_usd: number | string | null; request_id: string | null }>(
+      (from, to) => client
+        .from('ai_call_usage')
+        .select('cost_usd, request_id')
+        .eq('workspace_id', workspaceId)
+        .in('task_id', chunk)
+        .order('id')
+        .range(from, to),
+    )
+    if (callsError) {
+      console.error('[weekly-review] model usage read failed', { workspaceId, error: callsError.message })
+      return { usd: round(usd, 4), rows }
+    }
+    for (const call of (calls ?? []) as { cost_usd: number | string | null; request_id: string | null }[]) {
+      if (call.request_id && inLedger.has(call.request_id)) continue
+      const value = typeof call.cost_usd === 'string' ? Number.parseFloat(call.cost_usd) : call.cost_usd
+      if (typeof value !== 'number' || !Number.isFinite(value)) continue
+      usd += value
       rows += 1
     }
   }
@@ -602,8 +657,11 @@ export async function buildWeeklyReview(
   const weekFrom = boundaryFor(routine, weekStart)
   const weekTo = boundaryFor(routine, addDaysToPlanDate(weekEnd, 1) ?? weekEnd)
 
+  // ENG-1142: only runs since the switch to usage cents count toward the usage total.
+  const switchedAt = await readUsageSwitchedAt(client)
+  const switchedAtMs = switchedAt ? Date.parse(switchedAt) : null
   for (const run of runs) {
-    tallyRun(allTally, run)
+    tallyRun(allTally, run, switchedAtMs)
     const startedAt = Date.parse(run.started_at)
     if (
       weekFrom !== null &&
@@ -612,7 +670,7 @@ export async function buildWeeklyReview(
       startedAt >= weekFrom &&
       startedAt < weekTo
     ) {
-      tallyRun(weekTally, run)
+      tallyRun(weekTally, run, switchedAtMs)
     }
   }
 
@@ -1025,6 +1083,18 @@ export interface WeeklyReviewView {
  * throwing: a report is a record of a past week and a renderer that 500s on one bad row takes every
  * other week down with it.
  */
+/**
+ * ENG-1141: the review a non-staff viewer gets. Outside-service dollars are what A47 pays its
+ * vendors — a client reading them reads our margin — so only staff see them. Credits stay.
+ */
+export function withoutVendorDollars(view: WeeklyReviewView): WeeklyReviewView {
+  if (!view.report) return view
+  // A window without a cost block (an older stored report) has nothing to hide.
+  const strip = <W extends { cost: { vendor_usd: number; ledger_usd: number } }>(window: W): W =>
+    window?.cost ? { ...window, cost: { ...window.cost, vendor_usd: 0, ledger_usd: 0 } } : window
+  return { ...view, report: { ...view.report, week: strip(view.report.week), cumulative: strip(view.report.cumulative) } }
+}
+
 export async function loadWeeklyReviewView(
   client: SupabaseClient,
   params: { workspaceId: string; weekStart?: string | null },

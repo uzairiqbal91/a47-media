@@ -47,7 +47,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
-import { loadWeeklyReviewView } from '@/lib/editorial/weekly-review'
+import { loadWeeklyReviewView, withoutVendorDollars } from '@/lib/editorial/weekly-review'
 import { readReviewWeek, REVIEW_WEEK_PARAM } from '@/components/workspace/today/today-date-param'
 
 export const dynamic = 'force-dynamic'
@@ -82,7 +82,7 @@ export async function GET(req: NextRequest, { params }: Params) {
 
   try {
     const view = await loadWeeklyReviewView(actor.client, { workspaceId, weekStart })
-    return NextResponse.json({ ...view, canGenerate })
+    return NextResponse.json({ ...(canGenerate ? view : withoutVendorDollars(view)), canGenerate })
   } catch (err) {
     console.error('[today/review] view load failed', { workspaceId, err })
     return NextResponse.json({ error: 'Could not load the weekly review.' }, { status: 500 })

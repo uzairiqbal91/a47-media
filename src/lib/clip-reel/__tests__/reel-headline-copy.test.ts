@@ -8,6 +8,8 @@ const recordMock = vi.fn(async () => ({ recorded: true as const, costUsd: 0.002 
 vi.mock('@/lib/ai/openrouter-cost-ledger', () => ({ recordOpenRouterCost: (...a: unknown[]) => recordMock(...(a as [])) }))
 
 import {
+  REEL_HEADLINE_NOTES,
+  onlyCutWords,
   REEL_COPY_EXAMPLE,
   checkReelCopy,
   creditLine,
@@ -162,7 +164,7 @@ describe('writeReelCopy', () => {
     const out = await writeReelCopy(params(call))
     expect(out.headline).toBeNull()
     expect(out.caption).toMatch(/🎥 @lovindubai on Instagram$/)
-    expect(out.error).toMatch(/named something the clip does not show/)
+    expect(out.error).toBe('No headline: every headline written named something the video does not show.')
   })
 
   it('a headline over 90 characters is sent back once with the count named', async () => {
@@ -171,7 +173,7 @@ describe('writeReelCopy', () => {
       .mockResolvedValueOnce(reply({ headline: long, summary: 'A rider helps.' }))
       .mockResolvedValueOnce(reply({ headline: 'Video shows a delivery rider helping a driver in Dubai.', summary: 'A rider helps.' }))
     const out = await writeReelCopy(params(call))
-    expect((call.mock.calls[1] as string[])[1]).toMatch(/characters; the most is 90/)
+    expect((call.mock.calls[1] as string[])[1]).toMatch(/has 92 characters and 18 words; cut it to under 70 characters by removing words/)
     expect(out.headline).toBe('Video shows a delivery rider helping a driver in Dubai.')
   })
 
@@ -185,5 +187,78 @@ describe('writeReelCopy', () => {
       .mockResolvedValueOnce(reply({ headline: 'Video shows a rider', summary: 'A' }, 'length'))
       .mockResolvedValueOnce(reply({ headline: 'Video shows a rider helping a driver in Dubai.', summary: 'A rider helps.' }))
     expect((await writeReelCopy(params(call))).headline).toBe('Video shows a rider helping a driver in Dubai.')
+  })
+})
+
+
+/* 7 Oct, production: one of three morning videos lost its headline AND its caption to two 90+ answers. */
+describe('writeReelCopy — headlines that are too long (7 Oct)', () => {
+  const reply = (content: unknown, finishReason = 'stop') => ({ content: JSON.stringify(content), finishReason, model: 'm', usage: null, costUsd: 0.001, requestId: 'gen-s' })
+  const params = (callModel: ReturnType<typeof vi.fn>) => ({ service: {} as never, workspaceId: 'ws-1', actorUserId: null, brand: BRAND, facts: FACTS, callModel: callModel as never })
+  const LONG = 'Video shows a delivery rider stopping on Sheikh Zayed Road to push a stranded driver for ten minutes.'
+  const SUMMARY = 'A rider pulls over on Sheikh Zayed Road to push a broken-down car.'
+
+  it('asks the writer to aim for about 70 characters', () => {
+    expect(reelCopySystem(BRAND)).toMatch(/Aim for about 70 characters; it must NEVER be over 14 words or 90 characters/)
+  })
+
+  it('two answers that were only too long: one shortening pass, by cutting words, keeps the headline and the caption', async () => {
+    recordMock.mockClear()
+    const call = vi.fn()
+      .mockResolvedValueOnce(reply({ headline: LONG, summary: SUMMARY }))
+      .mockResolvedValueOnce(reply({ headline: LONG, summary: SUMMARY }))
+      .mockResolvedValueOnce(reply({ headline: 'Video shows a delivery rider stopping to push a stranded driver.' }))
+    const out = await writeReelCopy(params(call))
+    expect(call).toHaveBeenCalledTimes(3)
+    expect(out.headline).toBe('Video shows a delivery rider stopping to push a stranded driver.')
+    expect(out.caption).toBe(`${SUMMARY}\n\n🎥 @lovindubai on Instagram`)
+    expect(recordMock).toHaveBeenLastCalledWith({}, expect.objectContaining({ operation: 'reel_copy_shorten' }))
+    expect(out.costRefs).toHaveLength(3)
+  })
+
+  it('a "shortened" headline that adds a word is refused: no headline, but the caption is kept', async () => {
+    const call = vi.fn()
+      .mockResolvedValueOnce(reply({ headline: LONG, summary: SUMMARY }))
+      .mockResolvedValueOnce(reply({ headline: LONG, summary: SUMMARY }))
+      .mockResolvedValueOnce(reply({ headline: 'Video shows a heroic rider rescuing a driver.' }))
+    const out = await writeReelCopy(params(call))
+    expect(out.headline).toBeNull()
+    expect(out.caption).toBe(`${SUMMARY}\n\n🎥 @lovindubai on Instagram`)
+    expect(out.error).toBe(REEL_HEADLINE_NOTES.tooLong)
+  })
+
+  it('no shortening pass when the slot has no room for it', async () => {
+    const call = vi.fn().mockResolvedValue(reply({ headline: LONG, summary: SUMMARY }))
+    let asked = 0
+    const out = await writeReelCopy({ ...params(call), mayRetry: () => ++asked < 2 })
+    expect(call).toHaveBeenCalledTimes(2)
+    expect(out.headline).toBeNull()
+  })
+
+  it('a writer call that throws shows a plain sentence on the card, never the raw error', async () => {
+    const call = vi.fn().mockRejectedValue(new Error('ECONNRESET socket hang up'))
+    const out = await writeReelCopy(params(call))
+    expect(out.error).toBe(REEL_HEADLINE_NOTES.unusable)
+  })
+
+  it('onlyCutWords: cutting is fine, the neutral framing is fine, a new word is not', () => {
+    expect(onlyCutWords('Video shows a rider pushing a car.', 'Video shows a rider on Sheikh Zayed Road pushing a car for ten minutes.')).toBe(true)
+    expect(onlyCutWords('Footage appears to show a rider pushing a car.', 'A rider pushing a car on Sheikh Zayed Road.')).toBe(true)
+    expect(onlyCutWords('Video shows a hero rider pushing a car.', 'Video shows a rider pushing a car.')).toBe(false)
+  })
+
+  it('onlyCutWords: a cut that changes the claim is refused', () => {
+    // Dropping a negation flips the claim.
+    expect(onlyCutWords('Video shows police arresting the driver.', 'Video does not show police arresting the driver.')).toBe(false)
+    // Dropping the hedge turns "appears to" into a flat claim.
+    expect(onlyCutWords('Video shows a man stealing a phone.', 'Footage appears to show a man stealing a phone in a mall.')).toBe(false)
+    expect(onlyCutWords('Footage appears to show a man stealing a phone.', 'Footage appears to show a man stealing a phone in a mall.')).toBe(true)
+    // A number may not be cut down to part of itself.
+    expect(onlyCutWords('Video shows a 5 km queue at the border.', 'Video shows a 1.5 km queue at the border crossing.')).toBe(false)
+    expect(onlyCutWords('Video shows a 1.5 km queue.', 'Video shows a 1.5 km queue at the border crossing.')).toBe(true)
+    // Reordering the long headline's words is not cutting.
+    expect(onlyCutWords('Video shows the car pushing a rider.', 'Video shows a rider pushing the car.')).toBe(false)
+    // Connective words are no longer free to add.
+    expect(onlyCutWords('Video shows a rider with a car.', 'Video shows a rider pushing a car.')).toBe(false)
   })
 })

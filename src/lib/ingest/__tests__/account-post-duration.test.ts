@@ -21,3 +21,24 @@ describe('durationSeconds on an account post', () => {
     expect(parsed?.durationSeconds).toBe(37)
   })
 })
+
+describe('ENG-1133 — the watched feed a post was found through', () => {
+  it('Instagram: a collab keeps its real owner and records the watched account queried', () => {
+    const collab = parseAccountPost(
+      { url: 'https://www.instagram.com/p/DeKdbewDMHy/', caption: 'New food limits', ownerUsername: 'lovinabudhabi' },
+      '@LovinDubai',
+    )
+    expect(collab?.account).toBe('@lovinabudhabi')
+    expect(collab?.foundThrough).toBe('@lovindubai')
+  })
+
+  it('TikTok: the same', () => {
+    const row = {
+      webVideoUrl: 'https://www.tiktok.com/@b/video/2', text: 'A collab', createTimeISO: new Date().toISOString(),
+      authorMeta: { name: 'b' },
+    }
+    const parsed = parseTikTokAccountPost(row, '@a', new Date(Date.now() - 86_400_000))
+    expect(parsed?.account).toBe('@b')
+    expect(parsed?.foundThrough).toBe('@a')
+  })
+})

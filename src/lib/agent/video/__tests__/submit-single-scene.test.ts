@@ -199,8 +199,8 @@ describe('submitSingleScene', () => {
       visualStyle: null,
       durationSec: 999,
     })
-    // credit_cost is duration-based at 720p (1cr/s) → clamped to 10.
-    expect(inserts[0].credit_cost).toBe(10)
+    // credit_cost is duration-based at 720p (ENG-1142: Seedance 2.0 usage cents) → 10 s → 368.
+    expect(inserts[0].credit_cost).toBe(368)
   })
 
   it('over the hourly cap → 429, nothing charged or submitted', async () => {

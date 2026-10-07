@@ -4,7 +4,7 @@ import LoginPage from '../login/page'
 import SignUpPage from '../sign-up/page'
 import AuthRouteLayout from '../layout'
 import { NewDirectionProvider } from '@/lib/dashboard/new-direction-context'
-import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
+import { PLAN_WEEKLY_LIMIT_CENTS } from '@/lib/usage/prices'
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn(), replace: vi.fn() }),
@@ -22,7 +22,7 @@ describe('auth pages · Creator New Direction (look only)', () => {
     render(<NewDirectionProvider value><SignUpPage /></NewDirectionProvider>)
 
     expect(screen.getByRole('heading', { name: 'Create an account' })).toHaveClass('type-heading-lg')
-    expect(screen.getByText(`Start creating with ${DEFAULT_CREDIT_BALANCE} free credits.`)).toBeInTheDocument()
+    expect(screen.getByText(`Start creating with $${PLAN_WEEKLY_LIMIT_CENTS.free / 100} of free usage every week after you confirm your email.`)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Continue with Google' })).toHaveClass('rounded-control')
     expect(screen.getByLabelText('Email address')).toHaveClass('rounded-control', 'border-input')
     expect(screen.getByRole('link', { name: 'Contact us' })).toHaveAttribute('href', 'mailto:shiwei@a47.ae')

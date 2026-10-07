@@ -110,8 +110,11 @@ describe('normalizeSources', () => {
       { url: 'https://www.ndtv.com/a', excerpt: 'E', excerpt_v: 2, reader: 'apify' },
       { url: 'https://www.ndtv.com/b', excerpt: 'E', excerpt_v: 2 },
       { url: 'https://www.ndtv.com/c', excerpt: 'E', excerpt_v: 2, reader: 'something-else' },
+      // ENG-1131 — the publisher's own feed, and Jina Reader.
+      { url: 'https://www.bharian.com.my/d', excerpt: 'E', excerpt_v: 2, reader: 'feed' },
+      { url: 'https://www.bharian.com.my/e', excerpt: 'E', excerpt_v: 2, reader: 'jina' },
     ])
-    expect(out.map((s) => s.reader)).toEqual(['apify', undefined, undefined])
+    expect(out.map((s) => s.reader)).toEqual(['apify', undefined, undefined, 'feed', 'jina'])
   })
   it('drops unknown keys (whitelist, not passthrough)', () => {
     const out = normalizeSources([

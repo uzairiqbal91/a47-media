@@ -22,12 +22,12 @@ function body(patch: TestRow = {}) { return { generationId: GENERATION, sourceMo
 function post(value = body()) { return POST(new NextRequest('https://a47.test/api/audio-scenes', { method: 'POST', body: JSON.stringify(value) })) }
 function row(patch: TestRow = {}) { return { id: GENERATION, publisher_id: USER, media_request_id: ID, source_mode: 'text', prompt: 'Rain outside.', prompt_parts: body().promptParts, reference_manifest: [], output_config: config, requested_duration_sec: 30, credits_charged: 1, credits_refunded: false, model: 'seed-audio-1.0', status: 'queued', output_duration_sec: null, created_at: '2026-09-15', completed_at: null, provider_request_id: 'private-provider', workflow_run_id: 'private-workflow', error_message: 'private-error', ...patch } }
 beforeEach(() => {
-  mocks.store = fakeStore(); mocks.store.tables.credits = [{ publisher_id: USER, balance: 10 }]
+  mocks.store = fakeStore(); mocks.store.tables.credits = [{ publisher_id: USER, balance: 100 }]
   mocks.snapshot.mockReset().mockResolvedValue({ safeManifest: [], snapshotPaths: [] }); mocks.cleanup.mockReset().mockResolvedValue(undefined)
   mocks.dispatch.mockReset().mockResolvedValue({ started: true, bound: true })
   mocks.rpc.mockReset().mockImplementation(async (_name, args) => {
     const accepted = row({ prompt: args.p_prompt, prompt_parts: args.p_prompt_parts, reference_manifest: args.p_reference_manifest, requested_duration_sec: args.p_requested_duration_sec, credits_charged: args.p_credits })
-    mocks.store.tables.audio_scene_generations = [accepted]; mocks.store.tables.credits[0].balance = 10 - args.p_credits
+    mocks.store.tables.audio_scene_generations = [accepted]; mocks.store.tables.credits[0].balance = 100 - args.p_credits
     return { data: accepted, error: null }
   })
   vi.stubEnv('AUDIO_STUDIO_SOUND_SCENE_ENABLED', 'true')
@@ -73,7 +73,7 @@ it.each([
 })
 it.each([5, 120])('accepts duration boundary %s and valid control boundaries', async seconds => {
   const response = await post(body({ requestedDurationSeconds: seconds, config: { ...config, speechRate: -50, loudness: 100, pitch: -12 } }))
-  expect(response.status).toBe(202); expect(mocks.rpc).toHaveBeenCalledWith('create_audio_scene_generation', expect.objectContaining({ p_requested_duration_sec: seconds, p_credits: seconds === 5 ? 1 : 4, p_publisher_id: USER, p_provider_request_id: GENERATION }))
+  expect(response.status).toBe(202); expect(mocks.rpc).toHaveBeenCalledWith('create_audio_scene_generation', expect.objectContaining({ p_requested_duration_sec: seconds, p_credits: seconds, p_publisher_id: USER, p_provider_request_id: GENERATION }))
 })
 it('reserves the provider duration suffix before snapshotting', async () => {
   expect((await post(body({ promptParts: [{ type: 'text', text: 'x'.repeat(2972) }] }))).status).toBe(400)
@@ -133,7 +133,7 @@ it.each([false, 'throw'])('returns queued 202 when immediate dispatch fails: %s'
   if (failure === 'throw') mocks.dispatch.mockRejectedValue(new Error('private failure'))
   else mocks.dispatch.mockResolvedValue({ started: false, bound: null })
   const response = await post(); expect(response.status).toBe(202)
-  const data = await response.json(); expect(data.balance).toBe(9); expect(data.generation.status).toBe('queued')
+  const data = await response.json(); expect(data.balance).toBe(70); expect(data.generation.status).toBe('queued')
   expect(JSON.stringify(data)).not.toMatch(/private-|reference_manifest|provider_request|workflow_run|output_path/)
   expect(mocks.cleanup).not.toHaveBeenCalled()
 })

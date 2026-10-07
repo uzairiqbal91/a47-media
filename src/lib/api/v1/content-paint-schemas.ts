@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { CarouselAiImageModel } from '@/lib/content/carousel-ai-models'
-import { CAROUSEL_AI_REFERENCE_MODES } from '@/lib/content/carousel-ai-models'
+import { CAROUSEL_AI_REFERENCE_MODES, resolveCarouselAiImageModel } from '@/lib/content/carousel-ai-models'
 import { CAROUSEL_TYPOGRAPHY_MODES } from '@/lib/content/carousel-typography-mode'
 import { contentRenderStatusSchema } from '@/lib/api/v1/generation-status-schemas'
 
@@ -11,7 +11,6 @@ import { contentRenderStatusSchema } from '@/lib/api/v1/generation-status-schema
  */
 const CAROUSEL_PAINT_IMAGE_MODELS = [
   'auto',
-  'gpt-image-2',
   'gpt-image-2.5-flare',
   'gpt-image-2.5-sunburst',
   'nano-banana-pro',
@@ -27,10 +26,15 @@ type _ImageModelsMatch =
 const _imageModelsMatch: _ImageModelsMatch = true
 void _imageModelsMatch
 
+/** ENG-1138 — retired ids an existing caller may still send; each paints on its replacement. */
+const RETIRED_CAROUSEL_PAINT_IMAGE_MODELS = ['gpt-image-2'] as const
+
 /** Body for `POST /api/v1/content/:id/render`. Empty object uses the cookie defaults. */
 export const startContentPaintInputSchema = z.object({
   method: z.enum(['html_css', 'ai_reference']).optional(),
-  imageModel: z.enum(CAROUSEL_PAINT_IMAGE_MODELS).optional(),
+  imageModel: z.enum([...CAROUSEL_PAINT_IMAGE_MODELS, ...RETIRED_CAROUSEL_PAINT_IMAGE_MODELS])
+    .transform((value) => resolveCarouselAiImageModel(value)!)
+    .optional(),
   typographyMode: z.enum(CAROUSEL_TYPOGRAPHY_MODES).optional(),
   referenceMode: z.enum(CAROUSEL_AI_REFERENCE_MODES).optional(),
 }).strict()

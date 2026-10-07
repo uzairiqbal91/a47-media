@@ -58,7 +58,7 @@ import { renderGraphicForRun } from '@/lib/content/render-graphic'
 const match = { status: 'match', cutAtEdge: [] }
 const mismatch = (word: string) => ({ status: 'mismatch', misspelled: [word], missing: [], unexpectedText: [], cutAtEdge: [] })
 
-function painted(tag: string, model = 'gpt-image-2') {
+function painted(tag: string, model = 'gpt-image-2.5-flare') {
   return { bytes: Buffer.from(tag), contentType: 'image/png', model, fellBackFrom: [], referenceTrace: [] }
 }
 
@@ -153,7 +153,7 @@ describe('renderGraphicForRun — two first-pass candidates (ENG-848 A8)', () =>
     expect(mocks.generate).toHaveBeenCalledTimes(3)
     const redraw = mocks.generate.mock.calls[2][0] as { fallbackModels: unknown[]; prompt: (model: string) => string }
     expect(redraw.fallbackModels).toEqual([])
-    expect(redraw.prompt('gpt-image-2')).toBe('prompt misspelled=Rtaes')
+    expect(redraw.prompt('gpt-image-2.5-flare')).toBe('prompt misspelled=Rtaes')
     const completed = mocks.completeVariant.mock.calls.at(-1)![0] as { renderMetadata: Record<string, unknown> }
     const slide = (completed.renderMetadata.slides as Array<{ word_check: { attempts: Array<Record<string, unknown>> } }>)[0]
     expect(slide.word_check.attempts.map((attempt) => [attempt.attempt, attempt.verdict, attempt.shipped ?? false])).toEqual([
@@ -164,7 +164,7 @@ describe('renderGraphicForRun — two first-pass candidates (ENG-848 A8)', () =>
   it('a refusal on either candidate fails the Graphic as refused — nothing painted after the "no" ships', async () => {
     mocks.generate.mockImplementation(async () => {
       if (mocks.generate.mock.calls.length === 1) {
-        throw new GraphicModerationError('gpt-image-2', 'Your request was rejected by the safety system')
+        throw new GraphicModerationError('gpt-image-2.5-flare', 'Your request was rejected by the safety system')
       }
       await new Promise((resolve) => setTimeout(resolve, 5))
       return painted('after-the-no', 'nano-banana-pro')
@@ -178,6 +178,6 @@ describe('renderGraphicForRun — two first-pass candidates (ENG-848 A8)', () =>
     expect(failed.status).toBe('failed')
     expect(failed.qaSnapshot.reasonCodes).toContain('image_model_refused')
     // Every paint asked for the operator's model; no call switched model after the refusal.
-    for (const call of mocks.generate.mock.calls) expect((call[0] as { model: string }).model).toBe('gpt-image-2')
+    for (const call of mocks.generate.mock.calls) expect((call[0] as { model: string }).model).toBe('gpt-image-2.5-flare')
   })
 })

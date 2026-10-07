@@ -32,27 +32,28 @@ describe('createCarouselCleanPlate', () => {
     await expect(sharp(result.bytes).metadata()).resolves.toMatchObject({ width: 1080, height: 1350 })
   })
 
-  it('uses GPT Image 2 for a complex photographic region without downgrading a successful clean plate', async () => {
+  it('uses GPT Image 2.5 Flare for a complex photographic region without downgrading a successful clean plate', async () => {
     const noise = Buffer.alloc(1080 * 1350 * 3)
     for (let index = 0; index < noise.length; index += 1) noise[index] = index % 251
     const source = await sharp(noise, { raw: { width: 1080, height: 1350, channels: 3 } }).png().toBuffer()
-    mocks.generateGraphicImage.mockResolvedValue({ bytes: source })
+    mocks.generateGraphicImage.mockResolvedValue({ bytes: source, model: 'gpt-image-2.5-flare' })
     const result = await createCarouselCleanPlate({
       source, sourceImageUrl: 'https://assets.example/slide.png', headline: 'Example headline', analysis: analysis(),
     })
-    expect(result.method).toBe('gpt-image-2')
+    expect(result.method).toBe('gpt-image-2.5-flare')
     expect(result.reasonCodes).toEqual([])
     expect(mocks.generateGraphicImage).toHaveBeenCalledWith(expect.objectContaining({
-      model: 'gpt-image-2', referenceImageUrls: ['https://assets.example/slide.png'],
+      model: 'gpt-image-2.5-flare', referenceImageUrls: ['https://assets.example/slide.png'],
     }))
   })
 
-  it('keeps original pixels outside the removed copy when GPT Image 2 regenerates the slide', async () => {
+  it('keeps original pixels outside the removed copy when GPT Image 2.5 Flare regenerates the slide', async () => {
     const noise = Buffer.alloc(1080 * 1350 * 3)
     for (let index = 0; index < noise.length; index += 1) noise[index] = (index * 7) % 253
     const source = await sharp(noise, { raw: { width: 1080, height: 1350, channels: 3 } }).png().toBuffer()
     mocks.generateGraphicImage.mockResolvedValue({
       bytes: await sharp({ create: { width: 1080, height: 1350, channels: 3, background: '#ff0000' } }).png().toBuffer(),
+      model: 'gpt-image-2.5-flare',
     })
     const result = await createCarouselCleanPlate({
       source, sourceImageUrl: 'https://assets.example/slide.png', headline: 'Example headline', analysis: analysis(),
@@ -73,7 +74,7 @@ describe('createCarouselCleanPlate', () => {
     const noise = Buffer.alloc(1080 * 1350 * 3)
     for (let index = 0; index < noise.length; index += 1) noise[index] = index % 251
     const source = await sharp(noise, { raw: { width: 1080, height: 1350, channels: 3 } }).png().toBuffer()
-    mocks.generateGraphicImage.mockResolvedValue({ bytes: source })
+    mocks.generateGraphicImage.mockResolvedValue({ bytes: source, model: 'gpt-image-2.5-flare' })
     const headline = analysis({ x: 0.2, y: 0.3, width: 0.4, height: 0.12 })
     const result = await createCarouselCleanPlate({
       source,
@@ -88,7 +89,7 @@ describe('createCarouselCleanPlate', () => {
         }],
       },
     })
-    expect(result.method).toBe('gpt-image-2')
+    expect(result.method).toBe('gpt-image-2.5-flare')
     expect(result.reasonCodes).toEqual(['clean_plate_repainted_artwork'])
   })
 

@@ -4,7 +4,6 @@
  * Consolidates the duplicated TTS logic from:
  * - /api/runs/[id]/audio/route.ts (wizard)
  * - /src/lib/automation/pipeline.ts (automation)
- * - /api/podcasts/generate/route.ts (podcast)
  *
  * Accepts voice configs as parameters — callers resolve their own voices.
  */
@@ -15,6 +14,7 @@ import { getTTSInstructions } from '@/lib/ai'
 import { isPodcastScriptOutput, isAudioScriptOutput } from '@/types/audio-content'
 import type { AudioScriptOutput, PodcastScriptOutput } from '@/types/audio-content'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
+import type { CostAttribution } from '@/lib/ai/usage-meter'
 import type { AudioFileMetadata } from '@/types/database'
 
 export interface SynthesizeAudioOptions {
@@ -22,6 +22,8 @@ export interface SynthesizeAudioOptions {
   guestVoice?: VoiceConfig
   /** Format name for TTS instruction lookup. Extracted from script.generation_meta if omitted. */
   formatName?: string
+  /** ENG-1141 — the run / workspace / user every voiceover chunk is charged to. */
+  attribution?: CostAttribution
 }
 
 export interface SynthesizeAudioResult {
@@ -111,6 +113,7 @@ export async function synthesizeAudio(
         for (const chunk of textChunks) {
           const buffer = await provider.synthesize(chunk, voiceId, {
             instructions: turnInstructions,
+            ...(options.attribution ? { attribution: options.attribution } : {}),
           })
           chunkBuffers.push(buffer)
         }
@@ -133,6 +136,7 @@ export async function synthesizeAudio(
       for (const chunk of textChunks) {
         const buffer = await hostProvider.synthesize(chunk, hostVoiceId, {
           instructions: segmentInstructions,
+          ...(options.attribution ? { attribution: options.attribution } : {}),
         })
         chunkBuffers.push(buffer)
       }

@@ -11,6 +11,7 @@ import {
   TEXT_PAD,
   planReelLayout,
   type KeepClearBand,
+  type OwnLogoCorner,
   type ReelLayout,
   type ReelTemplateId,
 } from './brand-reel-layout'
@@ -31,6 +32,7 @@ export interface RenderBrandReelParams {
   branding: ReelBranding
   headline: string
   keepClear?: KeepClearBand[]
+  ownLogoCorners?: OwnLogoCorner[]
 }
 
 export interface RenderBrandReelResult extends ComposeBrandReelResult {
@@ -58,6 +60,7 @@ export async function renderBrandReel(params: RenderBrandReelParams): Promise<Re
       headlineHeights: fits.map((fit) => fit.blockHeight),
       logo: params.branding.logo ? { width: params.branding.logo.width, height: params.branding.logo.height, clearSpace: params.branding.logo.clearSpace } : null,
       keepClear: params.keepClear,
+      ownLogoCorners: params.ownLogoCorners,
     })
     const fit = layout.headline ? fits[layout.headline.sizeIndex] : null
     const overlay = await renderReelOverlay({

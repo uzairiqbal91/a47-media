@@ -2,6 +2,7 @@ import sharp from 'sharp'
 import { z } from 'zod'
 
 import { generateGraphicImage } from '@/lib/ai/generate-graphic-image'
+import { DEFAULT_GPT_IMAGE_MODEL, type GraphicModel } from '@/lib/ai/graphic-ladder-limits'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import {
   callOpenRouterVision,
@@ -80,7 +81,8 @@ export type CarouselPrimaryMediaRecovery =
       candidate: CarouselPrimaryMediaCandidate
       mediaBytes: Buffer
       baseBackgroundBytes: Buffer
-      baseMethod: 'deterministic_patch' | 'gpt-image-2'
+      /** The model that repainted the base, as the ladder recorded it. Rows before ENG-1138 say `gpt-image-2`. */
+      baseMethod: 'deterministic_patch' | GraphicModel
       mediaMethod: 'alpha_matte' | 'rectangular_crop'
       alphaDiagnostics?: CarouselMediaAlphaDiagnostics
       alphaMaskBytes?: Buffer
@@ -505,7 +507,7 @@ async function extractWithEdgeRecovery(params: {
 
 function extractedRecovery(
   result: { extraction: MediaExtraction; reasonCodes: string[] },
-  baseMethod: 'deterministic_patch' | 'gpt-image-2',
+  baseMethod: 'deterministic_patch' | GraphicModel,
 ): CarouselPrimaryMediaRecovery {
   const { candidate, base, opaqueMedia, alpha } = result.extraction
   return {
@@ -526,10 +528,10 @@ async function generatedBaseWithoutMedia(params: {
   sourceImageUrl: string
   candidate: CarouselPrimaryMediaCandidate
   headline: string
-}): Promise<Buffer> {
+}): Promise<{ bytes: Buffer; model: GraphicModel }> {
   const { box } = params.candidate
   const generated = await generateGraphicImage({
-    model: 'gpt-image-2',
+    model: DEFAULT_GPT_IMAGE_MODEL,
     prompt: `Reconstruct a clean editable 4:5 carousel background from this finished slide.
 
 Remove every readable word, number, logo, watermark, badge label, and slide counter. Also remove the single primary visual asset inside normalized box x=${box.x.toFixed(4)}, y=${box.y.toFixed(4)}, width=${box.width.toFixed(4)}, height=${box.height.toFixed(4)}. Continue the surrounding background, grid, panel, texture, palette, lighting, and borders naturally through that rectangle. Do not add replacement copy, logos, charts, photos, people, icons, or new objects. Preserve everything outside the removed regions.
@@ -542,7 +544,10 @@ The original headline begins "${params.headline.slice(0, 120)}"; it is removal c
     referenceLabels: ['finished_slide_to_media_free_base'],
     budgetMs: 150_000,
   })
-  return sharp(generated.bytes).resize(WIDTH, HEIGHT, { fit: 'cover' }).png().toBuffer()
+  return {
+    bytes: await sharp(generated.bytes).resize(WIDTH, HEIGHT, { fit: 'cover' }).png().toBuffer(),
+    model: generated.model,
+  }
 }
 
 export async function recoverPrimaryCarouselMediaLayer(params: {
@@ -606,14 +611,14 @@ export async function recoverPrimaryCarouselMediaLayer(params: {
     })
     // Only the picture's own rectangle takes generated pixels; the rest of the base stays the clean plate.
     const generatedFor = (box: CarouselCleanPlateBox) =>
-      compositeGeneratedRegions({ original: cleanBackground, generated, boxes: [box] })
+      compositeGeneratedRegions({ original: cleanBackground, generated: generated.bytes, boxes: [box] })
     return extractedRecovery(await extractWithEdgeRecovery({
       cleanBackground,
       candidate,
       analysis: params.analysis,
       baseFor: generatedFor,
       firstBase: await generatedFor(candidate.box),
-    }), 'gpt-image-2')
+    }), generated.model)
   } catch {
     return { status: 'fallback', candidate, reasonCodes: ['media_reconstruction_rejected'] }
   }

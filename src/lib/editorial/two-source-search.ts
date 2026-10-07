@@ -1,4 +1,5 @@
 import { tavilySearchWithStatus, type TavilySearchOutcome, type WebSource } from '@/lib/ai/research-topic'
+import type { CostAttribution } from '@/lib/ai/usage-meter'
 import { unreadableArticlePublisher } from '@/lib/feed/known-publishers'
 
 import { judgeOutlets, outletHost, outletKey, sameOwner, type JudgeOutletsDeps, type OutletBasis } from './outlet-reputability'
@@ -23,7 +24,7 @@ import { buildWordWeights, sameStory } from './story-clusters'
 export type SourceSearch = (
   query: string,
   topic: 'general' | 'news',
-  options: { maxResults?: number; startDate?: string | null; endDate?: string | null; scoreFloor?: number },
+  options: { maxResults?: number; startDate?: string | null; endDate?: string | null; scoreFloor?: number; attribution?: CostAttribution },
 ) => Promise<TavilySearchOutcome>
 
 export interface StoryToSource {
@@ -137,6 +138,8 @@ export interface TwoSourceDeps {
   requireDatedBefore?: boolean
   windowDays?: number
   pool?: number
+  /** ENG-1141 — the morning run every search here is charged to. */
+  attribution?: CostAttribution
 }
 
 export const TWO_SOURCE_RESULTS_PER_SEARCH = 8
@@ -268,7 +271,13 @@ export async function findTwoReputableSources(
   const required = deps.requireDatedBefore ?? false
 
   const found = await mapPool(stories, deps.pool ?? 3, async (story) => {
-    const options = { maxResults: TWO_SOURCE_RESULTS_PER_SEARCH, startDate, endDate, scoreFloor: SCORE_FLOOR }
+    const options = {
+      maxResults: TWO_SOURCE_RESULTS_PER_SEARCH,
+      startDate,
+      endDate,
+      scoreFloor: SCORE_FLOOR,
+      ...(deps.attribution ? { attribution: deps.attribution } : {}),
+    }
     // ENG-1070 — the news search and the open-web search run AT ONCE, so a web story costs the
     // morning no extra round.
     // The second engine runs in the same round too: it finds pages the first never indexed.

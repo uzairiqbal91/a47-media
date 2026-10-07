@@ -166,7 +166,7 @@ describe('ENG-848 (A7) — the painter paints eight at once, never more', () => 
       maxInFlight = Math.max(maxInFlight, inFlight)
       await new Promise((resolve) => setTimeout(resolve, 5))
       inFlight -= 1
-      return { bytes: onePixelPng, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      return { bytes: onePixelPng, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
     })
     const storageApi = {
       upload: vi.fn().mockResolvedValue({ error: null }),
@@ -193,7 +193,7 @@ describe('ENG-848 (A7) — the painter paints eight at once, never more', () => 
   })
 })
 
-describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
+describe('7-slide raw ai_reference fan-out (GPT Image 2.5 Flare comparison)', () => {
   it('renders all 7 slides through the raw AI path with bounded concurrency and no browser', async () => {
     const slides: CarouselRenderSlide[] = Array.from({ length: 7 }, (_, index) => ({
       position: index + 1,
@@ -246,7 +246,7 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
       maxInFlight = Math.max(maxInFlight, inFlight)
       await new Promise((resolve) => setTimeout(resolve, 5))
       inFlight -= 1
-      return { bytes: onePixelPng, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      return { bytes: onePixelPng, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
     })
 
     const uploadedPaths: string[] = []
@@ -280,10 +280,10 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
 
     // Every slide went through the default model with the 7-slide budget — no browser involved.
     expect(generateImageMock).toHaveBeenCalledTimes(7)
-    const expectedBudget = carouselAiPerSlideBudgetMs(7, 'gpt-image-2')
+    const expectedBudget = carouselAiPerSlideBudgetMs(7, 'gpt-image-2.5-flare')
     for (const call of generateImageMock.mock.calls) {
       expect(call[0]).toMatchObject({
-        model: 'gpt-image-2',
+        model: 'gpt-image-2.5-flare',
         budgetMs: expectedBudget,
         // ENG-527 — the production on-switch. Dropping this line still passes every describer
         // test, because those call generateGraphicImage with the flag set by hand.
@@ -295,7 +295,7 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
       // ENG-616 — the prompt is a function of the rung that runs, so a fallback on another vendor
       // is told its own canvas. Resolved here for the primary, as the ladder resolves it.
       expect(typeof call[0].prompt).toBe('function')
-      const prompt = call[0].prompt('gpt-image-2')
+      const prompt = call[0].prompt('gpt-image-2.5-flare')
       expect(prompt).toContain('STYLE controls visual language only')
       expect(prompt).not.toContain('STRUCTURED GUIDANCE')
       // ENG-711 — GPT Image paints 3:4 and the renderer crops to 4:5; the prompt must say so and
@@ -330,7 +330,7 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
       renderMetadata: expect.objectContaining({
         generation_strategy: 'raw_reference_first',
         guidance_mode: 'raw',
-        requested_model: 'gpt-image-2',
+        requested_model: 'gpt-image-2.5-flare',
         // ENG-711 — what the normalization cut, on the record.
         slides: expect.arrayContaining([expect.objectContaining({ provider_aspect: '3:4', crop_px: 45 })]),
       }),
@@ -347,7 +347,7 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
       figure_check: { status: 'figure', what: 'silhouette at a podium' },
     })
     // …and the painter for that slide was told the ban.
-    const refusedPrompt = (generateImageMock.mock.calls.find((call) => (call[0].prompt as (m: string) => string)('gpt-image-2').includes('Headline 3'))?.[0].prompt as (m: string) => string)('gpt-image-2')
+    const refusedPrompt = (generateImageMock.mock.calls.find((call) => (call[0].prompt as (m: string) => string)('gpt-image-2.5-flare').includes('Headline 3'))?.[0].prompt as (m: string) => string)('gpt-image-2.5-flare')
     expect(refusedPrompt).toContain('NAMED-PERSON SLIDE, NO VERIFIED PHOTOGRAPH')
     expect(completeVariantMock.mock.calls[0][0]).toMatchObject({
     })
@@ -411,7 +411,7 @@ describe('ENG-454 — a failed slide keeps its position', () => {
       // let the assertions read the stored filenames, which are what actually encode the slide.
       call += 1
       await new Promise((resolve) => setTimeout(resolve, 1))
-      return { bytes: onePixelPng, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      return { bytes: onePixelPng, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
     })
 
     const storageApi = {
@@ -482,12 +482,12 @@ describe('ENG-454 — a failed slide keeps its position', () => {
 
     expect(generateImageMock).toHaveBeenCalledTimes(5)
     for (const call of generateImageMock.mock.calls) {
-      expect(call[0]).toMatchObject({ model: 'gpt-image-2', budgetMs: 225_000, fallbackModels: ['nano-banana-pro'] })
+      expect(call[0]).toMatchObject({ model: 'gpt-image-2.5-flare', budgetMs: 225_000, fallbackModels: ['nano-banana-pro'] })
     }
     expect(completeVariantMock.mock.calls.at(-1)![0]).toMatchObject({
       renderMetadata: expect.objectContaining({
         per_slide_budget_ms: 225_000,
-        provider_ladder: ['gpt-image-2', 'nano-banana-pro'],
+        provider_ladder: ['gpt-image-2.5-flare', 'nano-banana-pro'],
         provider_window_ms: 240_000,
         // ENG-722 — the stage before the painter is on the record beside the painter's window.
         context_load_ms: 0,
@@ -571,7 +571,7 @@ describe('ENG-454 — a failed slide keeps its position', () => {
     // The painter was told: no picture of any kind on those two slides, and only on those.
     const prompts = generateImageMock.mock.calls.map((call) => {
       const prompt = (call[0] as { prompt?: unknown }).prompt
-      return typeof prompt === 'function' ? String(prompt('gpt-image-2')) : String(prompt ?? '')
+      return typeof prompt === 'function' ? String(prompt('gpt-image-2.5-flare')) : String(prompt ?? '')
     })
     expect(prompts.filter((prompt) => prompt.includes('TEXT-ONLY SLIDE — HARD CONSTRAINT'))).toHaveLength(2)
   })
@@ -619,12 +619,12 @@ describe('ENG-454 — a failed slide keeps its position', () => {
 
     expect(generateImageMock).toHaveBeenCalledTimes(5)
     for (const call of generateImageMock.mock.calls) {
-      expect(call[0]).toMatchObject({ model: 'gpt-image-2', budgetMs: 180_000, fallbackModels: [] })
+      expect(call[0]).toMatchObject({ model: 'gpt-image-2.5-flare', budgetMs: 180_000, fallbackModels: [] })
     }
     expect(completeVariantMock.mock.calls.at(-1)![0]).toMatchObject({
       renderMetadata: expect.objectContaining({
         per_slide_budget_ms: 180_000,
-        provider_ladder: ['gpt-image-2'],
+        provider_ladder: ['gpt-image-2.5-flare'],
         provider_window_ms: null,
       }),
     })
@@ -654,7 +654,7 @@ describe('ENG-454 — a failed slide keeps its position', () => {
     expect(completeVariantMock.mock.calls.at(-1)![0]).toMatchObject({
       renderMetadata: expect.objectContaining({
         per_slide_budget_ms: 100_000,
-        provider_ladder: ['gpt-image-2'],
+        provider_ladder: ['gpt-image-2.5-flare'],
         provider_window_ms: 100_000,
       }),
     })
@@ -692,7 +692,7 @@ describe('ENG-454 — a failed slide keeps its position', () => {
     generateImageMock.mockImplementation(async () => ({
       bytes: onePixelPng,
       model: 'nano-banana-pro',
-      fellBackFrom: [{ model: 'gpt-image-2', error: 'OpenRouter timed out' }],
+      fellBackFrom: [{ model: 'gpt-image-2.5-flare', error: 'OpenRouter timed out' }],
       referenceTrace: [],
     }))
 
@@ -703,7 +703,7 @@ describe('ENG-454 — a failed slide keeps its position', () => {
     const slides = (completeVariantMock.mock.calls.at(-1)![0].renderMetadata as { slides: Array<Record<string, unknown>> }).slides
     const rescued = slides.find((slide) => Array.isArray(slide.fell_back_from) && (slide.fell_back_from as unknown[]).length === 2)
     expect(rescued?.fell_back_from).toEqual([
-      { model: 'gpt-image-2', error: 'OpenRouter timed out' },
+      { model: 'gpt-image-2.5-flare', error: 'OpenRouter timed out' },
       { model: 'nano-banana-pro', error: expect.stringContaining('refused slide 1') },
     ])
     // …and every slide Nano painted after GPT fell says so where the QA surface reads: its reason codes.
@@ -734,8 +734,8 @@ describe('ENG-454 — a failed slide keeps its position', () => {
     generateImageMock.mockImplementation(async () => {
       await new Promise((resolve) => setTimeout(resolve, 5))
       return {
-        bytes: onePixelPng, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [],
-        timings: { referencesMs: 12, rungs: [{ model: 'gpt-image-2', ms: 40, outcome: 'painted' }] },
+        bytes: onePixelPng, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [],
+        timings: { referencesMs: 12, rungs: [{ model: 'gpt-image-2.5-flare', ms: 40, outcome: 'painted' }] },
       }
     })
 
@@ -767,7 +767,7 @@ describe('ENG-454 — a failed slide keeps its position', () => {
     const shippedTiming = shipped.timing_ms as { paint: number; total: number }
     expect(shippedTiming.paint).toBeGreaterThanOrEqual(5)
     expect(shippedTiming.total).toBeGreaterThanOrEqual(shippedTiming.paint)
-    expect(shipped.ladder_timing).toEqual({ references_ms: 12, rungs: [{ model: 'gpt-image-2', ms: 40, outcome: 'painted' }] })
+    expect(shipped.ladder_timing).toEqual({ references_ms: 12, rungs: [{ model: 'gpt-image-2.5-flare', ms: 40, outcome: 'painted' }] })
 
     // A slide whose upload failed after painting went to the template: its rescue is timed too.
     expect(metadata.slides[2].timing_ms).toMatchObject({ paint: expect.any(Number), upload: expect.any(Number), rescue: expect.any(Number) })
@@ -843,10 +843,10 @@ describe('ENG-615 — a refused slide falls back to the HTML template', () => {
       if (call === 1) {
         throw Object.assign(new Error('rejected by the safety system'), {
           name: 'GraphicModerationError',
-          model: 'gpt-image-2',
+          model: 'gpt-image-2.5-flare',
         })
       }
-      return { bytes: onePixelPng, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      return { bytes: onePixelPng, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
     })
 
     const result = await renderAiReferenceCarouselForRun({
@@ -864,7 +864,7 @@ describe('ENG-615 — a refused slide falls back to the HTML template', () => {
     const html = slideMeta().filter((slide) => slide.model === 'html')
     expect(html).toHaveLength(1)
     expect(html[0].reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'image_model_refused']))
-    expect(html[0].fell_back_from).toEqual([{ model: 'gpt-image-2', error: 'rejected by the safety system' }])
+    expect(html[0].fell_back_from).toEqual([{ model: 'gpt-image-2.5-flare', error: 'rejected by the safety system' }])
     expect(composeFallbackMock).toHaveBeenCalledTimes(1)
 
     // The variant advertises the fallback at the SUMMARY level, where the QA panel and publish gate
@@ -898,10 +898,10 @@ describe('ENG-615 — a refused slide falls back to the HTML template', () => {
       call += 1
       if (call === 1) {
         throw Object.assign(new Error('rejected by the safety system'), {
-          name: 'GraphicModerationError', model: 'gpt-image-2',
+          name: 'GraphicModerationError', model: 'gpt-image-2.5-flare',
         })
       }
-      return { bytes: onePixelPng, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      return { bytes: onePixelPng, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
     })
 
     const result = await renderAiReferenceCarouselForRun({
@@ -920,7 +920,7 @@ describe('ENG-615 — a refused slide falls back to the HTML template', () => {
     generateImageMock.mockImplementation(async () => {
       call += 1
       if (call === 1) throw new Error('The operation was aborted due to timeout')
-      return { bytes: onePixelPng, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      return { bytes: onePixelPng, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
     })
 
     const result = await renderAiReferenceCarouselForRun({
@@ -934,7 +934,7 @@ describe('ENG-615 — a refused slide falls back to the HTML template', () => {
     expect(html[0].reason_codes).toContain('ai_reference_render_failed')
     expect(html[0].reason_codes).not.toContain('image_model_refused')
     // The requested model is what failed on a transport error, not a refusing provider.
-    expect(html[0].fell_back_from).toEqual([{ model: 'gpt-image-2', error: 'The operation was aborted due to timeout' }])
+    expect(html[0].fell_back_from).toEqual([{ model: 'gpt-image-2.5-flare', error: 'The operation was aborted due to timeout' }])
   })
 
   it('records EVERY rung the ladder reached when all of them failed on availability (ENG-616)', async () => {
@@ -945,11 +945,11 @@ describe('ENG-615 — a refused slide falls back to the HTML template', () => {
       call += 1
       if (call === 1) {
         throw new GraphicLadderExhaustedError([
-          { model: 'gpt-image-2', error: 'OpenRouter 502' },
+          { model: 'gpt-image-2.5-flare', error: 'OpenRouter 502' },
           { model: 'nano-banana-pro', error: 'Gemini 503' },
         ])
       }
-      return { bytes: onePixelPng, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      return { bytes: onePixelPng, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
     })
 
     const result = await renderAiReferenceCarouselForRun({
@@ -961,7 +961,7 @@ describe('ENG-615 — a refused slide falls back to the HTML template', () => {
     expect(html).toHaveLength(1)
     expect(html[0].reason_codes).not.toContain('image_model_refused')
     expect(html[0].fell_back_from).toEqual([
-      { model: 'gpt-image-2', error: 'OpenRouter 502' },
+      { model: 'gpt-image-2.5-flare', error: 'OpenRouter 502' },
       { model: 'nano-banana-pro', error: 'Gemini 503' },
     ])
   })
@@ -974,10 +974,10 @@ describe('ENG-615 — a refused slide falls back to the HTML template', () => {
       call += 1
       if (call === 1) {
         throw Object.assign(new Error('rejected by the safety system'), {
-          name: 'GraphicModerationError', model: 'gpt-image-2',
+          name: 'GraphicModerationError', model: 'gpt-image-2.5-flare',
         })
       }
-      return { bytes: onePixelPng, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      return { bytes: onePixelPng, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
     })
 
     const result = await renderAiReferenceCarouselForRun({
@@ -1087,7 +1087,7 @@ describe('ENG-712 — painted text is measured and the crop follows the words', 
 
   it('keeps the bottom rows when the words are at the bottom, and the slide passes', async () => {
     const { serviceClient, uploaded } = harness()
-    generateImageMock.mockResolvedValue({ bytes: await threeByFourPng(), model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] })
+    generateImageMock.mockResolvedValue({ bytes: await threeByFourPng(), model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] })
     // The ENG-711 shape: the last line ends low on the provider canvas. A centre crop would leave
     // it inside the margin; a window slid down leaves room — and the headline higher up leaves
     // room to spare, so the window is free to slide.
@@ -1100,7 +1100,7 @@ describe('ENG-712 — painted text is measured and the crop follows the words', 
 
     expect(result.ok).toBe(true)
     const [slide] = slideMeta()
-    expect(slide.model).toBe('gpt-image-2')
+    expect(slide.model).toBe('gpt-image-2.5-flare')
     expect(slide.reason_codes).toContain('text_inside_safe_area')
     expect(slide.reason_codes).not.toContain('exact_copy_ocr_pending')
     expect(slide.text_geometry).toMatchObject({
@@ -1132,7 +1132,7 @@ describe('ENG-712 — painted text is measured and the crop follows the words', 
 
   it('sends a slide whose word is past the safe area on every window to the template', async () => {
     const { serviceClient, uploaded } = harness()
-    generateImageMock.mockResolvedValue({ bytes: await threeByFourPng(), model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] })
+    generateImageMock.mockResolvedValue({ bytes: await threeByFourPng(), model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] })
     // Words at BOTH ends of the provider canvas: no window keeps both clear of the edge — one of
     // them is within 20 px of it on every offset.
     ocrRecognizeMock.mockResolvedValue(recognition([
@@ -1148,7 +1148,7 @@ describe('ENG-712 — painted text is measured and the crop follows the words', 
     expect(slide.model).toBe('html')
     expect(slide.reason_codes).toEqual(expect.arrayContaining(['html_fallback', 'text_outside_safe_area']))
     expect(slide.fell_back_from).toEqual([
-      { model: 'gpt-image-2', error: expect.stringContaining('painted text left the safe area') },
+      { model: 'gpt-image-2.5-flare', error: expect.stringContaining('painted text left the safe area') },
     ])
     expect(slide.text_geometry).toMatchObject({ status: 'outside_safe_area' })
     expect((slide.text_geometry as { offenders: unknown[] }).offenders.length).toBeGreaterThan(0)
@@ -1165,7 +1165,7 @@ describe('ENG-712 — painted text is measured and the crop follows the words', 
 
   it('ships the painted slide flagged when the template rescue ALSO fails, rather than a hole', async () => {
     const { serviceClient, uploaded } = harness()
-    generateImageMock.mockResolvedValue({ bytes: await threeByFourPng(), model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] })
+    generateImageMock.mockResolvedValue({ bytes: await threeByFourPng(), model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] })
     ocrRecognizeMock.mockResolvedValue(recognition([{ text: 'TOP', y0: 10, y1: 60 }, { text: 'BOTTOM', y0: 1380, y1: 1435 }]))
     composeFallbackMock.mockRejectedValue(new Error('satori exploded'))
 
@@ -1173,7 +1173,7 @@ describe('ENG-712 — painted text is measured and the crop follows the words', 
 
     expect(result.ok).toBe(true)
     const [slide] = slideMeta()
-    expect(slide.model).toBe('gpt-image-2')
+    expect(slide.model).toBe('gpt-image-2.5-flare')
     expect(slide.status).toBe('needs_review')
     expect(slide.reason_codes).toEqual(expect.arrayContaining(['text_outside_safe_area', 'html_fallback_failed']))
     expect(slide.fallback_error).toBe('satori exploded')
@@ -1185,7 +1185,7 @@ describe('ENG-712 — painted text is measured and the crop follows the words', 
 
   it('keeps a painted slide whose last line is whole but inside the margin, and says so', async () => {
     const { serviceClient } = harness()
-    generateImageMock.mockResolvedValue({ bytes: await threeByFourPng(), model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] })
+    generateImageMock.mockResolvedValue({ bytes: await threeByFourPng(), model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] })
     // The measured production shape: headline high, last body line 40 px above the provider's
     // bottom edge. The window slides down (offset 90) and the line lands 40 px from the slide's
     // edge — whole, clear of the 20 px cut line, inside the 67.5 px margin.
@@ -1198,7 +1198,7 @@ describe('ENG-712 — painted text is measured and the crop follows the words', 
 
     expect(result.ok).toBe(true)
     const [slide] = slideMeta()
-    expect(slide.model).toBe('gpt-image-2')
+    expect(slide.model).toBe('gpt-image-2.5-flare')
     expect(slide.reason_codes).toContain('text_inside_margin')
     expect(slide.reason_codes).not.toContain('html_fallback')
     expect(slide.text_geometry).toMatchObject({ status: 'inside_margin', crop_offset_px: 90 })
@@ -1210,14 +1210,14 @@ describe('ENG-712 — painted text is measured and the crop follows the words', 
 
   it('a slide OCR could not read gets the centre crop it always had, still marked pending', async () => {
     const { serviceClient } = harness()
-    generateImageMock.mockResolvedValue({ bytes: await threeByFourPng(), model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] })
+    generateImageMock.mockResolvedValue({ bytes: await threeByFourPng(), model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] })
     ocrRecognizeMock.mockRejectedValue(new Error('OCR disabled for the rest of this batch: tesseract recognize exceeded 45000ms'))
 
     const result = await render(serviceClient)
 
     expect(result.ok).toBe(true)
     const [slide] = slideMeta()
-    expect(slide.model).toBe('gpt-image-2')
+    expect(slide.model).toBe('gpt-image-2.5-flare')
     expect(slide.reason_codes).toEqual(expect.arrayContaining(['exact_copy_ocr_pending', 'text_geometry_unmeasured']))
     expect(slide.text_geometry).toMatchObject({
       status: 'unmeasured',
@@ -1230,7 +1230,7 @@ describe('ENG-712 — painted text is measured and the crop follows the words', 
 
   it('a brand word in the margin does not fail the slide', async () => {
     const { serviceClient } = harness()
-    generateImageMock.mockResolvedValue({ bytes: await threeByFourPng(), model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] })
+    generateImageMock.mockResolvedValue({ bytes: await threeByFourPng(), model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] })
     ocrRecognizeMock.mockResolvedValue(recognition([
       { text: 'Example', y0: 1400, y1: 1430, x0: 40, x1: 200 },   // the brand name, in the bottom-left corner
       { text: 'body', y0: 1100, y1: 1150 },
@@ -1240,7 +1240,7 @@ describe('ENG-712 — painted text is measured and the crop follows the words', 
 
     expect(result.ok).toBe(true)
     const [slide] = slideMeta()
-    expect(slide.model).toBe('gpt-image-2')
+    expect(slide.model).toBe('gpt-image-2.5-flare')
     expect(slide.text_geometry).toMatchObject({ status: 'inside_safe_area', words: 1, brand_words: 1 })
   })
 })
@@ -1357,7 +1357,7 @@ describe('ENG-808 — the painter takes the references warmed during the photo s
       id: 'variant-808', method: 'ai_reference', status: params.status, imageUrls: params.imageUrls,
     }))
     const onePixelPng = Buffer.from(ONE_PIXEL_PNG.split(',')[1], 'base64')
-    generateImageMock.mockImplementation(async () => ({ bytes: onePixelPng, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+    generateImageMock.mockImplementation(async () => ({ bytes: onePixelPng, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
     const storageApi = {
       upload: vi.fn().mockResolvedValue({ error: null }),
       getPublicUrl: vi.fn().mockImplementation((path: string) => ({ data: { publicUrl: `https://storage.example/${path}` } })),

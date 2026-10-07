@@ -1,19 +1,36 @@
 import { describe, expect, it } from 'vitest'
-import { IMAGE_CREDITS_PER_IMAGE } from '@/lib/ai/ai-image-models'
+import { imageCreditsPerImage } from '@/lib/ai/ai-image-models'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
 import { createDataFromCatalogEntry, findCatalogEntry } from './power-studio-catalog'
 import { estimateImageRunCredits, estimateRunCredits, estimateSeedance25DraftPreviewCredits, estimateVideoRunCredits } from './power-studio-run-credits'
 
 describe('estimateImageRunCredits', () => {
-  it('matches AI Images IMAGE_CREDITS_PER_IMAGE', () => {
+  it('matches AI Images: a Flare hold by default, in dollars (ENG-1142)', () => {
     const estimate = estimateImageRunCredits()
-    expect(estimate.credits).toBe(IMAGE_CREDITS_PER_IMAGE)
-    expect(estimate.label).toBe('1 credit')
+    expect(estimate.credits).toBe(imageCreditsPerImage('gpt-image-2.5-flare', null))
+    expect(estimate.label).toBe('$0.27')
     expect(estimate.detail).toMatch(/AI Images/)
+    expect(estimate.detail).toMatch(/exact cost/)
+  })
+
+  it('holds more for a High-quality GPT image and charges fixed models their price (ENG-1142)', () => {
+    expect(estimateImageRunCredits({ modelId: 'gpt-image-2.5-flare', options: { quality: 'high' } }).credits).toBe(102)
+    expect(estimateImageRunCredits({ modelId: 'gpt-image-2.5-flare', options: { quality: 'medium' } }).credits).toBe(27)
+    expect(estimateImageRunCredits({ modelId: 'seedream', options: { quality: 'high' } }).credits).toBe(9)
+    expect(estimateImageRunCredits({ modelId: 'seedream', options: {} }).detail).not.toMatch(/exact cost/)
   })
 })
 
 describe('estimateVideoRunCredits', () => {
+  it('prices a Kling node with or without sound from its own toggle (ENG-1142)', () => {
+    const data = createDataFromCatalogEntry(findCatalogEntry('video-kling-3-0')!)
+    const silent = estimateVideoRunCredits({ ...data, options: { ...data.options, duration: 5, resolution: '720p', generateAudio: false } })
+    const sound = estimateVideoRunCredits({ ...data, options: { ...data.options, duration: 5, resolution: '720p', generateAudio: true } })
+    expect(silent?.credits).toBe(103)
+    expect(sound?.credits).toBe(153)
+    expect(sound?.label).toBe('$1.53')
+  })
+
   it('uses Seedance 2.5 reservation for the default 480p draft', () => {
     const entry = findCatalogEntry('video-seedance-2-5')!
     const data = createDataFromCatalogEntry(entry)
@@ -71,7 +88,7 @@ describe('estimateSeedance25DraftPreviewCredits', () => {
     expect(estimate?.credits).toBeGreaterThan(0)
     expect(estimate?.detail).toMatch(/draft|Preview 480p/i)
 
-    const image = findCatalogEntry('image-gpt-image-2')!
+    const image = findCatalogEntry('image-gpt-image-2.5-flare')!
     expect(estimateSeedance25DraftPreviewCredits(createDataFromCatalogEntry(image))).toBeNull()
   })
 })

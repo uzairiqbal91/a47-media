@@ -79,6 +79,7 @@ vi.mock('@/lib/ai/image-storage', () => ({ uploadImageToStorage: mocks.uploadIma
 vi.mock('@/lib/ops/report-refund-failure', () => ({ reportRefundFailure: vi.fn() }))
 
 import { POST } from './route'
+import { recordAiUsage } from '@/lib/ai/usage-meter'
 
 const USER_ID = 'publisher-1'
 const ownReference = `https://project.supabase.co/storage/v1/object/public/ai-generated-images/${USER_ID}/reference.png`
@@ -99,7 +100,7 @@ function autoPlan(overrides: Record<string, unknown> = {}) {
   return {
     version: 1,
     inputFingerprint: inputFingerprint(prompt, referenceImages, imageCount),
-    model: 'gpt-image-2',
+    model: 'gpt-image-2.5-flare',
     aspectRatio: '16:9',
     quality: 'high',
     size: '16:9',
@@ -107,7 +108,8 @@ function autoPlan(overrides: Record<string, unknown> = {}) {
     reasonCode: 'prompt_fidelity',
     reason: 'Best for precise prompt following and detailed single images.',
     warnings: [],
-    estimatedCredits: 1,
+    // ENG-1142: usage cents held — a High Flare image holds $1.02 and settles to its exact cost.
+    estimatedCredits: 102,
     source: 'ai',
     ...overrides,
   }
@@ -172,10 +174,11 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
     expect(response.status).toBe(200)
     expect(mocks.generateGptImage).toHaveBeenCalledWith(
       'A detailed landscape poster',
-      'gpt-image-2',
+      'gpt-image-2.5-flare',
       'high',
       '16:9',
       undefined,
+      { publisherId: USER_ID },
     )
     expect(mocks.generateSingleImage).not.toHaveBeenCalled()
     expect(mocks.callGeminiImageGen).not.toHaveBeenCalled()
@@ -183,7 +186,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
     expect(mocks.mediaRequestQuery.insert).toHaveBeenCalledWith(expect.objectContaining({
       prompt: 'A detailed landscape poster',
       settings: {
-        model: 'gpt-image-2',
+        model: 'gpt-image-2.5-flare',
         size: '16:9',
         quality: 'high',
         imageCount: 1,
@@ -192,14 +195,14 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
     expect(mocks.generationQuery.insert).toHaveBeenCalledWith([
       expect.objectContaining({
         prompt: 'A detailed landscape poster',
-        model: 'gpt-image-2',
+        model: 'gpt-image-2.5-flare',
         size: '16:9',
         quality: 'high',
       }),
     ])
     expect(console.info).toHaveBeenCalledWith('[ai-image-auto-generation]', {
       outcome: 'completed',
-      selectedModel: 'gpt-image-2',
+      selectedModel: 'gpt-image-2.5-flare',
       successfulImages: 1,
     })
   })
@@ -209,7 +212,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
       prompt: 'A detailed landscape poster',
       count: 1,
       reference_image_urls: [],
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       negative_prompt: 'Hidden negative prompt',
       watermark: true,
       autoPlan: autoPlan({
@@ -219,6 +222,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
         size: '2K',
         reasonCode: 'general_quality',
         reason: 'Best for fast, high-quality image generation.',
+        estimatedCredits: 9,
       }),
     })
 
@@ -230,6 +234,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
       undefined,
       undefined,
       undefined,
+      { attribution: { publisherId: USER_ID } },
     )
     expect(mocks.generateGptImage).not.toHaveBeenCalled()
     expect(mocks.callGeminiImageGen).not.toHaveBeenCalled()
@@ -265,6 +270,13 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
       count: 2,
       reference_image_urls: [],
       autoPlan: autoPlan(),
+    }],
+    // ENG-1138 — a plan approved on GPT Image 2 before it was retired.
+    ['a retired model', {
+      prompt: 'A detailed landscape poster',
+      count: 1,
+      reference_image_urls: [],
+      autoPlan: autoPlan({ model: 'gpt-image-2' }),
     }],
   ])('returns 409 before paid side effects for a stale plan with %s', async (_name, body) => {
     const response = await postBody(body)
@@ -313,7 +325,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
     expect(response.status).toBe(200)
     expect(console.info).toHaveBeenCalledWith('[ai-image-auto-generation]', {
       outcome: 'completed',
-      selectedModel: 'gpt-image-2',
+      selectedModel: 'gpt-image-2.5-flare',
       successfulImages: 1,
     })
     const completionEvent = vi.mocked(console.info).mock.calls.find(
@@ -398,6 +410,27 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
   it('preserves a valid legacy Manual submission', async () => {
     const response = await postBody({
       prompt: 'A manual square image',
+      model: 'gpt-image-2.5-flare',
+      quality: 'medium',
+      gpt_size: '1:1',
+      count: 1,
+    })
+
+    expect(response.status).toBe(200)
+    expect(mocks.generateGptImage).toHaveBeenCalledWith(
+      'A manual square image',
+      'gpt-image-2.5-flare',
+      'medium',
+      '1:1',
+      undefined,
+      { publisherId: USER_ID },
+    )
+  })
+
+  // ENG-1138 — an old client or a remix that still names GPT Image 2 paints on Flare.
+  it('runs a retired gpt-image-2 Manual submission on GPT Image 2.5 Flare', async () => {
+    const response = await postBody({
+      prompt: 'A manual square image',
       model: 'gpt-image-2',
       quality: 'medium',
       gpt_size: '1:1',
@@ -407,11 +440,73 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
     expect(response.status).toBe(200)
     expect(mocks.generateGptImage).toHaveBeenCalledWith(
       'A manual square image',
-      'gpt-image-2',
+      'gpt-image-2.5-flare',
       'medium',
       '1:1',
       undefined,
+      { publisherId: USER_ID },
     )
+  })
+
+  it('holds a High-quality GPT image at $1.02 and refunds the whole hold when it fails (ENG-1142)', async () => {
+    mocks.generateGptImage.mockRejectedValueOnce(new Error('provider down'))
+    const response = await postBody({
+      prompt: 'A high quality poster',
+      model: 'gpt-image-2.5-flare',
+      quality: 'high',
+      gpt_size: '1:1',
+      count: 1,
+    })
+
+    expect(response.status).toBe(200)
+    const calls = mocks.serviceClient.rpc.mock.calls as unknown as [string, Record<string, unknown>][]
+    expect(calls).toContainEqual(['deduct_credits', expect.objectContaining({ p_amount: 102 })])
+    expect(calls).toContainEqual(['refund_credits', expect.objectContaining({ p_amount: 102 })])
+    expect(calls.map(call => call[0])).not.toContain('refund_usage_difference')
+  })
+
+  it('holds a Medium-quality GPT image at $0.27 (ENG-1142)', async () => {
+    await postBody({ prompt: 'A medium poster', model: 'gpt-image-2.5-flare', quality: 'medium', gpt_size: '1:1', count: 1 })
+
+    const calls = mocks.serviceClient.rpc.mock.calls as unknown as [string, Record<string, unknown>][]
+    expect(calls).toContainEqual(['deduct_credits', expect.objectContaining({ p_amount: 27 })])
+  })
+
+  it('settles a Flare image down to its exact OpenRouter cost × 2.25, once, keyed on the row (ENG-1142)', async () => {
+    mocks.generateGptImage.mockImplementationOnce(async () => {
+      recordAiUsage({ label: 'image', requestedModel: 'flare', status: 'ok', durationMs: 1, costUsd: 0.058 })
+      return { buffer: Buffer.from('generated image'), contentType: 'image/png' }
+    })
+    await postBody({ prompt: 'A medium poster', model: 'gpt-image-2.5-flare', quality: 'medium', gpt_size: '1:1', count: 1 })
+
+    const calls = mocks.serviceClient.rpc.mock.calls as unknown as [string, Record<string, unknown>][]
+    // hold 27 − ceil(0.058 × 225 = 13.05) = 27 − 14 = 13
+    const settles = calls.filter(call => call[0] === 'refund_usage_difference')
+    expect(settles).toEqual([['refund_usage_difference', expect.objectContaining({
+      p_publisher_id: USER_ID,
+      p_dedupe_id: 'generation-1',
+      p_amount: 13,
+      p_media_request_id: 'media-request-1',
+    })]])
+  })
+
+  it('keeps the whole Flare hold when the call reported no cost (ENG-1142)', async () => {
+    mocks.generateGptImage.mockImplementationOnce(async () => {
+      recordAiUsage({ label: 'image', requestedModel: 'flare', status: 'ok', durationMs: 1, costUsd: null })
+      return { buffer: Buffer.from('generated image'), contentType: 'image/png' }
+    })
+    await postBody({ prompt: 'A medium poster', model: 'gpt-image-2.5-flare', quality: 'medium', gpt_size: '1:1', count: 1 })
+
+    const calls = mocks.serviceClient.rpc.mock.calls as unknown as [string, Record<string, unknown>][]
+    expect(calls.map(call => call[0])).not.toContain('refund_usage_difference')
+  })
+
+  it('charges a fixed-price Seedream image exactly, with no settle (ENG-1142)', async () => {
+    await postBody({ prompt: 'A seedream poster', model: 'seedream', size: '2K', count: 1 })
+
+    const calls = mocks.serviceClient.rpc.mock.calls as unknown as [string, Record<string, unknown>][]
+    expect(calls).toContainEqual(['deduct_credits', expect.objectContaining({ p_amount: 9 })])
+    expect(calls.map(call => call[0])).not.toContain('refund_usage_difference')
   })
 
   it('preserves Manual validation precedence when model and prompt are invalid', async () => {
@@ -436,7 +531,7 @@ describe('POST /api/ai-images paid reference loading', () => {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         prompt: 'A product poster',
-        model: 'gpt-image-2',
+        model: 'gpt-image-2.5-flare',
         quality: 'medium',
         gpt_size: '1:1',
         count: 1,

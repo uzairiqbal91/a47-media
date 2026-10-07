@@ -8,7 +8,7 @@ import { GenerateButton } from '@/components/creation/generate-button'
 import { Spinner } from '@/components/ui/spinner'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import {
-  IMAGE_CREDITS_PER_IMAGE,
+  imageCreditsPerImage,
   MAX_REFERENCE_IMAGES,
   MAX_PROMPT_LENGTH,
   MAX_NEGATIVE_PROMPT_LENGTH,
@@ -23,6 +23,7 @@ import type { ImageSize, ImageModelId, GptImage2Quality, GptImage2Size } from '@
 import type { SubmitResult } from '@/lib/dashboard/submit-result'
 import { cn } from '@/lib/utils'
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion'
+import { formatUsageDollars, isExactCostImageModel } from '@/lib/usage/prices'
 
 interface Props {
   initialPrompt?: string
@@ -46,6 +47,8 @@ interface Props {
   isAuto?: boolean
   hasAutoPlan?: boolean
   autoPlanPreview?: ReactNode
+  /** The approved Auto plan's charge; the plan, not this bar, knows its quality. */
+  autoPlanCredits?: number
   onFingerprintInputChange?: () => void
   model: ImageModelId
   gptQuality: GptImage2Quality
@@ -72,7 +75,7 @@ const GPT_IMAGE_25_VARIANTS = [
 ] as const
 
 export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
-  function ImagePromptBar({ initialPrompt, onGenerate, isGenerating = false, availableSlots = 4, isConfiguring = false, isImportingReference = false, isAuto = false, hasAutoPlan = false, autoPlanPreview, onFingerprintInputChange, model, gptQuality, gptSize, onQualityChange, onSizeChange, onModelChange, referenceImages, onAddReference, onRemoveReference, onClearAllReferences, newDirection = false }, ref) {
+  function ImagePromptBar({ initialPrompt, onGenerate, isGenerating = false, availableSlots = 4, isConfiguring = false, isImportingReference = false, isAuto = false, hasAutoPlan = false, autoPlanPreview, autoPlanCredits, onFingerprintInputChange, model, gptQuality, gptSize, onQualityChange, onSizeChange, onModelChange, referenceImages, onAddReference, onRemoveReference, onClearAllReferences, newDirection = false }, ref) {
     const [prompt, setPrompt] = useState('')
     const maxRefs = isAuto ? MAX_REFERENCE_IMAGES : maxReferenceImagesFor(model)
     // Auto configuration is deliberately one image per request: users supply only
@@ -161,7 +164,11 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
 
     const isBusy = isGenerating || isConfiguring || isUploading || isSubmitting
     const canGenerate = prompt.trim().length > 0 && !isBusy && !isImportingReference && availableSlots > 0 && overCapBy <= 0
-    const creditCost = effectiveCount * IMAGE_CREDITS_PER_IMAGE
+    const creditCost = isAuto && autoPlanCredits !== undefined
+      ? autoPlanCredits
+      : effectiveCount * imageCreditsPerImage(model, isGptImageModelId(model) ? gptQuality : null)
+    // ENG-1142: a GPT image holds this and settles to its exact cost, so it reads "up to".
+    const exactCost = isExactCostImageModel(String(model))
 
     const handleSubmit = () => {
       if (!canGenerate) return
@@ -571,7 +578,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             <GenerateButton
               onClick={handleSubmit}
               state={isConfiguring || isGenerating || isSubmitting ? 'loading' : canGenerate ? 'default' : 'disabled'}
-              credits={`${creditCost} ${creditCost === 1 ? 'credit' : 'credits'}`}
+              credits={exactCost ? `up to ${formatUsageDollars(creditCost)}` : formatUsageDollars(creditCost)}
               label={isAuto && !hasAutoPlan ? 'Configure' : 'Generate'}
               loadingLabel={isConfiguring ? 'Configuring…' : 'Generating…'}
             />
@@ -594,7 +601,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             ) : isAuto && !hasAutoPlan ? (
               <>Configure</>
             ) : (
-              <>Generate {effectiveCount} {effectiveCount === 1 ? 'image' : 'images'} · {creditCost} {creditCost === 1 ? 'credit' : 'credits'}</>
+              <>Generate {effectiveCount} {effectiveCount === 1 ? 'image' : 'images'} · {exactCost ? 'up to ' : ''}{formatUsageDollars(creditCost)}</>
             )}
           </Button>
           )}

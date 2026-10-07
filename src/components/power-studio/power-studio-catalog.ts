@@ -3,7 +3,7 @@
  * Image/video tiles come from the same registries AI Images / AI Videos use.
  */
 
-import { AI_IMAGE_MODELS, type ImageModelId } from '@/lib/ai/ai-image-models'
+import { AI_IMAGE_MODELS, VALID_MODELS } from '@/lib/ai/ai-image-models'
 import {
   AI_VIDEO_MODELS,
   getVisibleProviderGroups,
@@ -105,7 +105,7 @@ const TOOL_ENTRIES: CatalogEntry[] = [
 ]
 
 function imageEntries(): CatalogEntry[] {
-  return (Object.keys(AI_IMAGE_MODELS) as ImageModelId[]).map(id => ({
+  return VALID_MODELS.map(id => ({
     id: `image-${id}`,
     category: 'image' as const,
     boxKind: 'imageGen' as const,

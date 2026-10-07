@@ -5,6 +5,7 @@ import {
   parseOpenRouterUsage,
   recordAiUsage,
   shortError,
+  type CostAttribution,
 } from './usage-meter'
 
 const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions'
@@ -242,9 +243,15 @@ async function callOpenRouterBase(
   label: string,
   maxRetries: number = MAX_RETRIES,
   tag?: string | null,
-  workspaceId?: string | null,
+  attribution?: CostAttribution,
 ): Promise<string> {
-  return (await callOpenRouterBaseDetailed(payload, timeout, label, maxRetries, tag, workspaceId)).content
+  return (await callOpenRouterBaseDetailed(payload, timeout, label, maxRetries, tag, attribution)).content
+}
+
+/** ENG-1141 — one attribution from the older `workspaceId` option and the newer `attribution`. */
+function withWorkspace(attribution: CostAttribution | undefined, workspaceId: string | null | undefined): CostAttribution | undefined {
+  if (!attribution && !workspaceId) return undefined
+  return { ...attribution, workspaceId: attribution?.workspaceId ?? workspaceId ?? null }
 }
 
 /** The tags already warned about a `maxRetries` below 1 — once per tag, so each caller is named. */
@@ -281,7 +288,7 @@ async function callOpenRouterBaseDetailed(
   label: string,
   requestedAttempts: number = MAX_RETRIES,
   tag?: string | null,
-  workspaceId?: string | null,
+  attribution?: CostAttribution,
 ): Promise<OpenRouterCompletion> {
   const maxRetries = attemptBudget(requestedAttempts, tag)
   let lastError: Error | null = null
@@ -289,10 +296,11 @@ async function callOpenRouterBaseDetailed(
     ? (payload as { model: string }).model
     : 'unknown'
   const meterBase = {
+    ...attribution,
     label: `chat:${label}`,
     tag: tag ?? null,
     requestedModel,
-    workspaceId: workspaceId ?? null,
+    workspaceId: attribution?.workspaceId ?? null,
   }
 
   for (let attempt = 0; attempt < maxRetries; attempt++) {
@@ -488,6 +496,8 @@ export async function callOpenRouterWithCitations(
     engine?: 'perplexity' | 'exa'
     /** ENG-571 — the job name recorded on the usage meter. */
     tag?: string | null
+    /** ENG-1141 — the run / task / plan item / user this call served. */
+    attribution?: CostAttribution
   } = {},
 ): Promise<OpenRouterResponseWithCitations> {
   const {
@@ -499,7 +509,7 @@ export async function callOpenRouterWithCitations(
     engine = 'perplexity',
   } = options
   const started = nowMs()
-  const meterBase = { label: 'citations', tag: options.tag ?? null, requestedModel: model }
+  const meterBase = { ...options.attribution, label: 'citations', tag: options.tag ?? null, requestedModel: model }
   let response: Response
   try {
     response = await fetch(OPENROUTER_API_URL, {
@@ -597,11 +607,13 @@ export async function callOpenRouterWithMessages(
     tag?: string | null
     /** Desk this call is for. Recorded on `ai_call_usage.workspace_id`. */
     workspaceId?: string | null
+    /** ENG-1141 — the run / task / plan item / user this call served, on its `ai_call_usage` row. */
+    attribution?: CostAttribution
     /** ENG-571 — see {@link OpenRouterReasoning}. Omitted entirely when not set. */
     reasoning?: OpenRouterReasoning
   } = {}
 ): Promise<string> {
-  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, provider, tag, workspaceId, reasoning } = options
+  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, provider, tag, workspaceId, reasoning, attribution } = options
 
   const payload = {
     model: model || MODEL,
@@ -614,7 +626,7 @@ export async function callOpenRouterWithMessages(
     ...(reasoning && { reasoning }),
   }
 
-  return callOpenRouterBase(payload, timeout, 'Messages API', undefined, tag, workspaceId)
+  return callOpenRouterBase(payload, timeout, 'Messages API', undefined, tag, withWorkspace(attribution, workspaceId))
 }
 
 /**
@@ -635,11 +647,13 @@ export async function callOpenRouter(
     tag?: string | null
     /** Desk this call is for. Recorded on `ai_call_usage.workspace_id`. */
     workspaceId?: string | null
+    /** ENG-1141 — the run / task / plan item / user this call served, on its `ai_call_usage` row. */
+    attribution?: CostAttribution
     /** ENG-571 — see {@link OpenRouterReasoning}. Omitted entirely when not set. */
     reasoning?: OpenRouterReasoning
   } = {}
 ): Promise<string> {
-  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, maxRetries, provider, tag, workspaceId, reasoning } = options
+  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, maxRetries, provider, tag, workspaceId, reasoning, attribution } = options
 
   const payload: OpenRouterRequest & { response_format?: OpenRouterResponseFormat; provider?: OpenRouterProviderRouting } = {
     model: model || MODEL,
@@ -655,7 +669,7 @@ export async function callOpenRouter(
     ...(reasoning && { reasoning }),
   }
 
-  return callOpenRouterBase(payload, timeout, 'API', maxRetries, tag, workspaceId)
+  return callOpenRouterBase(payload, timeout, 'API', maxRetries, tag, withWorkspace(attribution, workspaceId))
 }
 
 /**
@@ -682,9 +696,11 @@ export async function callOpenRouterWithFinishReason(
     reasoning?: OpenRouterReasoning
     /** ENG-1038 — the client the call is for, on its `ai_call_usage` row. */
     workspaceId?: string | null
+    /** ENG-1141 — the run / task / plan item / user this call served, on its `ai_call_usage` row. */
+    attribution?: CostAttribution
   } = {}
 ): Promise<OpenRouterCompletion> {
-  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, maxRetries, provider, tag, reasoning, workspaceId } = options
+  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, maxRetries, provider, tag, reasoning, workspaceId, attribution } = options
   const payload: OpenRouterRequest & { response_format?: OpenRouterResponseFormat; provider?: OpenRouterProviderRouting } = {
     model: model || MODEL,
     messages: [
@@ -698,7 +714,7 @@ export async function callOpenRouterWithFinishReason(
     ...(provider && { provider }),
     ...(reasoning && { reasoning }),
   }
-  return callOpenRouterBaseDetailed(payload, timeout, 'API', maxRetries, tag, workspaceId)
+  return callOpenRouterBaseDetailed(payload, timeout, 'API', maxRetries, tag, withWorkspace(attribution, workspaceId))
 }
 
 /**
@@ -728,6 +744,8 @@ export interface OpenRouterLiveSearchOptions {
   xSearchFilter?: { from_date?: string; to_date?: string }
   /** ENG-571 — the job name recorded on the usage meter. */
   tag?: string | null
+  /** ENG-1141 — the run / task / plan item / user this call served. */
+  attribution?: CostAttribution
 }
 
 export async function callOpenRouterLiveSearch(
@@ -744,6 +762,7 @@ export async function callOpenRouterLiveSearch(
     responseFormat,
     xSearchFilter,
     tag,
+    attribution,
   } = options
 
   const payload = {
@@ -760,7 +779,7 @@ export async function callOpenRouterLiveSearch(
     ...(xSearchFilter && { x_search_filter: xSearchFilter }),
   }
 
-  return callOpenRouterBaseDetailed(payload, timeout, 'live-search', maxRetries, tag)
+  return callOpenRouterBaseDetailed(payload, timeout, 'live-search', maxRetries, tag, attribution)
 }
 
 /**
@@ -775,6 +794,8 @@ export async function callOpenRouterStream(
     maxTokens?: number
     /** ENG-571 — the job name recorded on the usage meter. */
     tag?: string | null
+    /** ENG-1141 — the run / task / plan item / user this call served. */
+    attribution?: CostAttribution
   } = {}
 ): Promise<ReadableStream> {
   const { temperature = 0.7, maxTokens = 4096 } = options
@@ -793,7 +814,7 @@ export async function callOpenRouterStream(
 
   let fullText = ''
   let lastError: Error | null = null
-  const meterBase = { label: 'stream', tag: options.tag ?? null, requestedModel: payload.model, streamed: true }
+  const meterBase = { ...options.attribution, label: 'stream', tag: options.tag ?? null, requestedModel: payload.model, streamed: true }
 
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
     const started = nowMs()
@@ -989,6 +1010,8 @@ export interface ImageGenOptions {
   maxRetries?: number
   /** ENG-825 — the job this image is for, written as `ai_call_usage.tag`. Recording only. */
   tag?: string | null
+  /** ENG-1141 — the run / task / plan item / user this image served. Recording only. */
+  attribution?: CostAttribution
   /**
    * ENG-860 — the caller no longer wants this image (the carousel's other paint of the same slide
    * won). Aborts the request in flight; the attempt is still metered (`status: 'error'`, the abort
@@ -1083,7 +1106,7 @@ export async function callOpenRouterImageGen(
   const maxRetries = attemptBudget(retriesOverride ?? (isGptImage ? 2 : MAX_RETRIES), options.tag)
 
   let lastError: Error | null = null
-  const meterBase = { label: 'image', tag: options.tag ?? null, requestedModel: model }
+  const meterBase = { ...options.attribution, label: 'image', tag: options.tag ?? null, requestedModel: model }
 
   for (let attempt = 0; attempt < maxRetries; attempt++) {
     // ENG-860 — abandoned before this request went out: nothing is sent, so nothing is metered.
@@ -1335,6 +1358,8 @@ type OpenRouterVisionOptions = {
   reasoning?: OpenRouterReasoning
   /** Usage-meter tag (`ai_call_usage.tag`), so a caller's spend can be read apart. ENG-709. */
   tag?: string | null
+  /** ENG-1141 — the run / task / plan item / user this call served. */
+  attribution?: CostAttribution
 }
 
 /**
@@ -1432,7 +1457,7 @@ export async function callOpenRouterVisionWithFinishReason(
     ...(reasoning && { reasoning }),
   }
 
-  return callOpenRouterBaseDetailed(payload, timeout, 'Vision API', maxRetries, options.tag)
+  return callOpenRouterBaseDetailed(payload, timeout, 'Vision API', maxRetries, options.tag, options.attribution)
 }
 
 /**
@@ -1477,6 +1502,8 @@ export interface CallOpenRouterVideoOptions {
   tag?: string | null
   /** ENG-1041 — the client the call is for, on its `ai_call_usage` row. */
   workspaceId?: string | null
+  /** ENG-1141 — the run / task / plan item / user this call served. */
+  attribution?: CostAttribution
 }
 
 /**
@@ -1492,7 +1519,7 @@ export async function callOpenRouterVideoDetailed(
   userText: string,
   options: CallOpenRouterVideoOptions = {}
 ): Promise<OpenRouterCompletion> {
-  const { temperature = 0.3, maxTokens = 4096, model, timeout = 240_000, provider, maxRetries = 1, reasoning, tag, workspaceId } = options
+  const { temperature = 0.3, maxTokens = 4096, model, timeout = 240_000, provider, maxRetries = 1, reasoning, tag, workspaceId, attribution } = options
 
   const videoPart: VisionContentPart = 'url' in video
     ? { type: 'video_url' as const, video_url: { url: video.url } }
@@ -1513,5 +1540,5 @@ export async function callOpenRouterVideoDetailed(
     ...(reasoning && { reasoning }),
   }
 
-  return callOpenRouterBaseDetailed(payload, timeout, 'Video API', maxRetries, tag, workspaceId)
+  return callOpenRouterBaseDetailed(payload, timeout, 'Video API', maxRetries, tag, withWorkspace(attribution, workspaceId))
 }

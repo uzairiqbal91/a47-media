@@ -24,31 +24,32 @@ function makeClient(options: { rpcError?: string; persistErrors?: Array<string |
 
 describe('Seedance 2.5 reconciliation decisions', () => {
   it('refunds only the over-reserved delta', () => {
-    expect(decideSeedance25Reconciliation(10, 100_000, 'without-reference-video')).toEqual({
+    // ENG-1142: cents. 100,000 tokens at 720p = ceil(100,000 × $10.7/M × 1.079 × 225) = 260.
+    expect(decideSeedance25Reconciliation(270, 100_000, 'without-reference-video')).toEqual({
       status: 'applied',
-      finalCredits: 9,
-      refundCredits: 1,
+      finalCredits: 260,
+      refundCredits: 10,
     })
   })
 
   it('records exact reservations without a wallet mutation', () => {
-    expect(decideSeedance25Reconciliation(9, 100_000, 'without-reference-video')).toEqual({
+    expect(decideSeedance25Reconciliation(260, 100_000, 'without-reference-video')).toEqual({
       status: 'no-adjustment',
-      finalCredits: 9,
+      finalCredits: 260,
     })
   })
 
   it('settles a 1080p final at the higher token rate', () => {
-    expect(decideSeedance25Reconciliation(10, 100_000, 'without-reference-video', '1080p')).toEqual({
+    expect(decideSeedance25Reconciliation(285, 100_000, 'without-reference-video', '1080p')).toEqual({
       status: 'no-adjustment',
-      finalCredits: 10,
+      finalCredits: 285,
     })
   })
 
   it('absorbs an overage without increasing the user charge', () => {
-    expect(decideSeedance25Reconciliation(5, 100_000, 'without-reference-video')).toEqual({
+    expect(decideSeedance25Reconciliation(200, 100_000, 'without-reference-video')).toEqual({
       status: 'absorbed-overage',
-      finalCredits: 5,
+      finalCredits: 200,
     })
   })
 
@@ -64,7 +65,7 @@ describe('Seedance 2.5 reconciliation persistence', () => {
     id: 'video-1',
     publisher_id: 'publisher-1',
     model: 'seedance-2-5',
-    credit_cost: 10,
+    credit_cost: 270,
     billing_input_tier: 'without-reference-video',
   }
 
@@ -72,7 +73,7 @@ describe('Seedance 2.5 reconciliation persistence', () => {
     const { client, updates, rpc } = makeClient()
     await expect(reconcileSeedance25Completion(client, row, 100_000)).resolves.toBe('applied')
     expect(rpc).toHaveBeenCalledOnce()
-    expect(rpc.mock.calls[0][1]).toMatchObject({ p_amount: 1, p_video_gen_id: 'video-1' })
+    expect(rpc.mock.calls[0][1]).toMatchObject({ p_amount: 10, p_video_gen_id: 'video-1' })
     expect(updates.at(-1)).toMatchObject({
       provider_total_tokens: 100_000,
       usage_reconciliation_status: 'applied',
@@ -93,7 +94,7 @@ describe('Seedance 2.5 reconciliation persistence', () => {
     const retry = makeClient()
     await expect(reconcileSeedance25Completion(
       retry.client,
-      { ...row, credit_cost: 9 },
+      { ...row, credit_cost: 260 },
       100_000,
     )).resolves.toBe('no-adjustment')
     expect(retry.rpc).not.toHaveBeenCalled()

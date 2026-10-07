@@ -579,6 +579,8 @@ describe('cost', () => {
         cost: { credits: 5, vendor_cost_usd: 1 },
       },
     )
+    // ENG-1142: both runs are after the switch to usage cents.
+    db.rows('usage_conversions').push({ id: 'eng-1142-credits-x15', ran_at: '2026-08-01T00:00:00.000Z' })
 
     const report = await buildWeeklyReview(fakeClient(db), {
       routine: routine(),
@@ -595,6 +597,46 @@ describe('cost', () => {
     // caveat it has not earned.
     expect(report.cumulative.cost.partial).toBe(false)
     expect(report.week.runs).toEqual([{ kind: 'morning', succeeded: 1, failed: 0, skipped: 0, running: 0 }])
+  })
+
+  it('never adds old credits from runs before the switch to usage cents into the total', async () => {
+    const db = seedTypicalWeek()
+    const run = (id: string, startedAt: string, credits: number) => ({
+      id, routine_id: ROUTINE_ID, client_workspace_id: WORKSPACE, plan_id: null, kind: 'morning',
+      status: 'succeeded', started_at: startedAt, finished_at: null, summary: {}, error: null,
+      cost: { credits, vendor_cost_usd: 0.1 },
+    })
+    db.rows('editorial_routine_runs').push(
+      run('after', '2026-09-01T04:30:00.000Z', 160),
+      run('before', '2026-08-24T04:30:00.000Z', 5),
+    )
+    db.rows('usage_conversions').push({ id: 'eng-1142-credits-x15', ran_at: '2026-08-28T00:00:00.000Z' })
+
+    const report = await buildWeeklyReview(fakeClient(db), {
+      routine: routine(),
+      weekStart: WEEK_START,
+      now: new Date('2026-09-06T04:00:00.000Z'),
+    })
+
+    expect(report.cumulative.cost.credits).toBe(160)
+    expect(report.cumulative.cost.vendor_usd).toBe(0.2)
+  })
+
+  it('counts no usage at all before the database is switched', async () => {
+    const db = seedTypicalWeek()
+    db.rows('editorial_routine_runs').push({
+      id: 'old', routine_id: ROUTINE_ID, client_workspace_id: WORKSPACE, plan_id: null, kind: 'morning',
+      status: 'succeeded', started_at: '2026-09-01T04:30:00.000Z', finished_at: null, summary: {}, error: null,
+      cost: { credits: 3 },
+    })
+
+    const report = await buildWeeklyReview(fakeClient(db), {
+      routine: routine(),
+      weekStart: WEEK_START,
+      now: new Date('2026-09-06T04:00:00.000Z'),
+    })
+
+    expect(report.week.cost.credits).toBe(0)
   })
 
   it('attributes ledger spend through the plan item’s agent task, and only for this workspace', async () => {
@@ -618,6 +660,34 @@ describe('cost', () => {
 
     expect(report.week.cost.ledger_usd).toBe(0.25)
     expect(report.week.cost.ledger_rows).toBe(1)
+  })
+
+  it('ENG-1141 — adds the pieces’ model calls, counting a call the ledger also holds once', async () => {
+    const db = seedTypicalWeek()
+    db.rows('daily_plan_items')[0].agent_task_id = 'task-a'
+
+    db.rows('workspace_cost_ledger').push(
+      { id: 'l1', client_workspace_id: WORKSPACE, task_id: 'task-a', cost_usd: '0.100000', provider: 'byteplus', operation: 'image_generation', external_id: null },
+      { id: 'l2', client_workspace_id: WORKSPACE, task_id: 'task-a', cost_usd: '0.050000', provider: 'openrouter', operation: 'reel_copy', external_id: 'gen-dup' },
+    )
+    db.rows('ai_call_usage').push(
+      { id: 'u1', workspace_id: WORKSPACE, task_id: 'task-a', cost_usd: '0.200000', request_id: 'gen-writer' },
+      // The same OpenRouter request the ledger already holds.
+      { id: 'u2', workspace_id: WORKSPACE, task_id: 'task-a', cost_usd: '0.050000', request_id: 'gen-dup' },
+      // A failed attempt: no cost.
+      { id: 'u3', workspace_id: WORKSPACE, task_id: 'task-a', cost_usd: null, request_id: null },
+      // Another workspace's call on a colliding task id.
+      { id: 'u4', workspace_id: 'ws-other', task_id: 'task-a', cost_usd: '5.000000', request_id: 'gen-other' },
+    )
+
+    const report = await buildWeeklyReview(fakeClient(db), {
+      routine: routine(),
+      weekStart: WEEK_START,
+      now: new Date('2026-09-06T04:00:00.000Z'),
+    })
+
+    expect(report.week.cost.ledger_usd).toBe(0.35)
+    expect(report.week.cost.ledger_rows).toBe(3)
   })
 
   it('counts one agent task once when the same id lands in two read chunks', async () => {

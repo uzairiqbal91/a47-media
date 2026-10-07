@@ -14,6 +14,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { generateGeminiVideo } from '@/lib/ai/gemini-video-provider'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { attemptModerationFallback, type FallbackRow } from '@/lib/ai/moderation-fallback'
+import { recordVideoGenerationCost } from '@/lib/costs/video-cost'
 
 // Gemini renders synchronously in-request; one at a time so a cron can never stack multiple.
 const MAX_GOOGLE_FALLBACK_PER_RUN = 1
@@ -71,6 +72,7 @@ export async function submitGoogleFallbackJobs(
         })
         .eq('id', row.id)
         .eq('status', 'processing')
+      recordVideoGenerationCost(serviceClient, row.id, { outputSeconds: gen.outputSeconds })
       result.rendered++
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)

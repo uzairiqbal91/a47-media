@@ -13,6 +13,7 @@ import {
 } from './openrouter'
 import type { GptImage2Quality, GptImage2Size, GptImageModelId } from './ai-image-models'
 import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
+import type { CostAttribution } from './usage-meter'
 
 const OPENROUTER_MODEL_BY_IMAGE_ID: Record<GptImageModelId, OpenRouterGptImageModel> = {
   'gpt-image-2': GPT_IMAGE_2_OPENROUTER_MODEL,
@@ -26,6 +27,8 @@ export async function generateGptImage(
   quality: GptImage2Quality = 'medium',
   aspectRatio: GptImage2Size = '1:1',
   referenceImageBase64s?: Array<{ base64: string; mimeType: string }>,
+  /** ENG-1141 — who and what the image is for, on its `ai_call_usage` row. */
+  attribution?: CostAttribution,
 ): Promise<{ buffer: Buffer; contentType: string }> {
   assertLiveVendorCallsAllowed('openrouter')
   const { base64Data, mimeType } = await callOpenRouterImageGen(prompt, {
@@ -33,20 +36,12 @@ export async function generateGptImage(
     quality,
     aspectRatio,
     referenceImageBase64s,
+    ...(attribution ? { attribution } : {}),
   })
 
   validateBase64Image(base64Data, mimeType)
 
   return { buffer: Buffer.from(base64Data, 'base64'), contentType: mimeType }
-}
-
-export async function generateGptImage2(
-  prompt: string,
-  quality: GptImage2Quality = 'medium',
-  aspectRatio: GptImage2Size = '1:1',
-  referenceImageBase64s?: Array<{ base64: string; mimeType: string }>,
-): Promise<{ buffer: Buffer; contentType: string }> {
-  return generateGptImage(prompt, 'gpt-image-2', quality, aspectRatio, referenceImageBase64s)
 }
 
 /** Guard against oversized or unexpected payloads from the provider. */

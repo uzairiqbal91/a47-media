@@ -96,6 +96,9 @@ CREATE TABLE IF NOT EXISTS auth.users (
   email              text,
   raw_user_meta_data jsonb DEFAULT '{}'::jsonb,
   created_at         timestamptz NOT NULL DEFAULT now(),
+  -- ENG-1142: the weekly free allowance goes only to a confirmed email
+  -- (`ensure_usage_allowance` reads this GoTrue column).
+  email_confirmed_at timestamptz,
   -- GoTrue stores the password hash here. The harness only needs the column
   -- so `current_user_has_password` can compile; it never returns the hash.
   encrypted_password text

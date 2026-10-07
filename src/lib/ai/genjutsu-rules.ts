@@ -1,7 +1,8 @@
 import { isGenjutsuRestyleStyleId } from '@/lib/ai/genjutsu-restyle-styles'
+import { GENJUTSU_COST_USD_PER_SECOND, genjutsuCents, usageCents } from '@/lib/usage/prices'
 
 /**
- * Browser-safe Genjutsu rules: which tool, how many pictures, and the credit price.
+ * Browser-safe Genjutsu rules: which tool, how many pictures, and the usage price (US cents).
  *
  * The clip reader and the Higgsfield send live in `genjutsu-video.ts`. That file downloads
  * the upload and reuses the Kling duration helper, which loads the server image tool `sharp`.
@@ -11,8 +12,12 @@ import { isGenjutsuRestyleStyleId } from '@/lib/ai/genjutsu-restyle-styles'
 export const GENJUTSU_BILLING_POLICY = 'genjutsu-list-v1'
 export const GENJUTSU_MIN_SOURCE_SECONDS = 4
 export const GENJUTSU_MAX_SOURCE_SECONDS = 30
-/** Higgsfield list price, turned into whole credits. 480p 3, 720p 6, 1080p 14. */
-export const GENJUTSU_CREDITS_PER_SECOND = { '480p': 3, '720p': 6, '1080p': 14 } as const
+/** ENG-1142: usage cents per source second (Higgsfield list price incl. tax × 2.25), for display. */
+export const GENJUTSU_CREDITS_PER_SECOND = {
+  '480p': usageCents(GENJUTSU_COST_USD_PER_SECOND['480p']),
+  '720p': usageCents(GENJUTSU_COST_USD_PER_SECOND['720p']),
+  '1080p': usageCents(GENJUTSU_COST_USD_PER_SECOND['1080p']),
+} as const
 
 export type GenjutsuTool = 'motion-transfer' | 'object-swap' | 'restyle'
 export type GenjutsuModelId = 'genjutsu-motion-transfer' | 'genjutsu-object-swap' | 'genjutsu-restyle'
@@ -42,9 +47,9 @@ export function genjutsuBillableSeconds(sourceSeconds: number): number | null {
   return Math.min(GENJUTSU_MAX_SOURCE_SECONDS, Math.ceil(sourceSeconds))
 }
 
+/** ENG-1142: usage, in US cents, for the billed source seconds. */
 export function genjutsuCreditCost(resolution: string, billedSeconds: number): number {
-  const rate = GENJUTSU_CREDITS_PER_SECOND[resolution as keyof typeof GENJUTSU_CREDITS_PER_SECOND] ?? GENJUTSU_CREDITS_PER_SECOND['720p']
-  return billedSeconds * rate
+  return genjutsuCents(resolution, billedSeconds)
 }
 
 export interface GenjutsuNormalizedInput {

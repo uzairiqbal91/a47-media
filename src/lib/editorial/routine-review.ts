@@ -23,7 +23,7 @@
  * here would be a client bundle carrying a database driver.
  */
 
-import { IMAGE_CREDITS_PER_IMAGE } from '@/lib/ai/ai-image-models'
+import { CAROUSEL_SLIDE_CENTS, PIECE_CENTS } from '@/lib/usage/prices'
 
 import { IN_REGION, type AudienceRegion } from './brand-audience'
 import { DEFAULT_SLIDES } from './morning-prompt'
@@ -172,16 +172,15 @@ export function joinPlainList(items: readonly string[]): string {
 }
 
 /**
- * ENG-645 — what a day of `pieces` costs, in credits, as the setup screen quotes it.
- *
- * Built from what the ledger actually charges (`credit_transactions`, read 2026-09-14): one credit
- * per rendered image, a carousel being {@link DEFAULT_SLIDES} of them, and one trend scan per
- * platform the routine watches. The morning card itself charges NO credits today — the model call
- * is paid in dollars, not from the client's balance — so it is not in the sum; if that ever changes
- * this is the one function to change. An estimate: a single card is fewer images, a clip reel none.
+ * ENG-645 — what a day of `pieces` costs, as the setup screen quotes it. ENG-1142: US cents of
+ * usage, from the price list: a carousel piece of {@link DEFAULT_SLIDES} slides
+ * ({@link PIECE_CENTS} carousel + {@link CAROUSEL_SLIDE_CENTS} a slide) and one trend scan per
+ * platform the routine watches. Today only the trend scans are charged; pieces are charged from
+ * pricing step 5, so the quote already shows what a day will cost. An estimate: a single card is
+ * fewer slides, a clip reel none.
  */
 export function dailyCreditEstimate(pieces: number, scanPlatforms: readonly string[]): number {
-  return pieces * DEFAULT_SLIDES * IMAGE_CREDITS_PER_IMAGE + scanPlatforms.length * TREND_SCAN_CREDITS
+  return pieces * (PIECE_CENTS.carousel + DEFAULT_SLIDES * CAROUSEL_SLIDE_CENTS) + scanPlatforms.length * TREND_SCAN_CREDITS
 }
 
 /**

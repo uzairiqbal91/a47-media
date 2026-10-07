@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   falSeedanceOverflowCredits,
+  overflowConfirmCopy,
   overflowCreditReturn,
   seedanceFaceVendor,
   staffFaceJobsFirst,
@@ -51,9 +52,15 @@ describe('overflowCreditReturn', () => {
 })
 
 describe('falSeedanceOverflowCredits', () => {
-  it('charges 13 for a 5-second 720p Seedance 2.0 clip and 19 for Seedance 2.5', () => {
-    expect(falSeedanceOverflowCredits('seedance-2-0', 5, '720p')).toBe(13)
-    expect(falSeedanceOverflowCredits('seedance-2-5', 5, '720p')).toBe(19)
+  it('prices a 5-second overflow clip in cents from the price list (ENG-1142)', () => {
+    expect(falSeedanceOverflowCredits('seedance-2-0', 5, '720p')).toBe(368)
+    // Seedance 2.5 on a full face line: 49.9¢ / $1.23 a second.
+    expect(falSeedanceOverflowCredits('seedance-2-5', 5, '720p')).toBe(562)
+    expect(falSeedanceOverflowCredits('seedance-2-5', 5, '1080p')).toBe(1384)
+  })
+
+  it('names the overflow price in dollars of usage', () => {
+    expect(overflowConfirmCopy(562, 'higgsfield')).toBe('BytePlus is full. This video is $5.62 of usage on Higgsfield. Continue only if that price is OK.')
   })
 })
 

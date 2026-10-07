@@ -136,7 +136,7 @@ describe('/api/content-feed/[id]/render-variants/[variantId]/edit', () => {
       slideNumber: 2,
       requestKey: validBody.requestKey,
     }))
-    await expect(response.json()).resolves.toEqual({ edit, reservedCredits: 1 })
+    await expect(response.json()).resolves.toEqual({ edit, reservedCredits: 22 })
   })
 
   it('maps an insufficient-credit reservation failure to payment required', async () => {

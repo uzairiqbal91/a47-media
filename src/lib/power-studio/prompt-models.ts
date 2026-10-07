@@ -1,7 +1,12 @@
+import { PROMPT_CHAT_HOLD_COST_USD, usageCents } from '@/lib/usage/prices'
+
 /**
  * Allowlisted OpenRouter models for Power Studio prompt chat.
- * Credits from ENG-826 cost table (min 1; Astra/Fable = 2).
+ * ENG-1142: `credits` is the usage HELD per message, in US cents (standard / top tier ceilings);
+ * the route settles each message to its exact OpenRouter cost × 2.25 afterwards.
  */
+const STANDARD_HOLD = usageCents(PROMPT_CHAT_HOLD_COST_USD.standard)
+const TOP_HOLD = usageCents(PROMPT_CHAT_HOLD_COST_USD.top)
 
 export type PromptChatModelId =
   | 'anthropic/claude-opus-5.5'
@@ -25,44 +30,44 @@ export const PROMPT_CHAT_MODELS: readonly PromptChatModel[] = [
   {
     id: 'anthropic/claude-opus-5.5',
     label: 'Claude Opus 5.5',
-    credits: 1,
+    credits: TOP_HOLD,
     provider: 'anthropic',
     hint: 'Default — strongest everyday rewriter',
   },
   {
     id: 'openai/gpt-6-sol',
     label: 'GPT-6 Sol',
-    credits: 1,
+    credits: STANDARD_HOLD,
     provider: 'openai',
     hint: 'Fast, solid chat quality',
   },
   {
     id: 'anthropic/claude-sonnet-5',
     label: 'Claude Sonnet 5',
-    credits: 1,
+    credits: STANDARD_HOLD,
     provider: 'anthropic',
     hint: 'Balanced mid-tier',
   },
   {
     id: 'google/gemini-3.5-flash-lite',
     label: 'Gemini 3.5 Flash Lite',
-    credits: 1,
+    credits: STANDARD_HOLD,
     provider: 'google',
     hint: 'Cheapest option',
   },
   {
     id: 'openai/gpt-6-astra',
     label: 'GPT-6 Astra',
-    credits: 2,
+    credits: TOP_HOLD,
     provider: 'openai',
-    hint: 'Top tier — 2 credits',
+    hint: 'Top tier — dearer per message',
   },
   {
     id: 'anthropic/claude-fable-5.1',
     label: 'Claude Fable 5.1',
-    credits: 2,
+    credits: TOP_HOLD,
     provider: 'anthropic',
-    hint: 'Top tier — 2 credits',
+    hint: 'Top tier — dearer per message',
   },
 ] as const
 

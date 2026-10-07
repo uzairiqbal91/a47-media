@@ -9,9 +9,9 @@ import {
   type ImageModelAvailability,
 } from '@/lib/ai/ai-image-auto-plan'
 import {
-  AI_IMAGE_MODELS,
-  IMAGE_CREDITS_PER_IMAGE,
+  imageCreditsPerImage,
   isImageModelId,
+  VALID_MODELS,
   type ImageModelId,
   type ImageModelSelection,
 } from '@/lib/ai/ai-image-models'
@@ -19,7 +19,6 @@ import {
 const allAvailable: ImageModelAvailability = {
   seedream: true,
   'seedream-pro': true,
-  'gpt-image-2': true,
   'gpt-image-2.5-flare': true,
   'gpt-image-2.5-sunburst': true,
   'nano-banana-flash': true,
@@ -47,15 +46,14 @@ describe('AI image Auto plan policy', () => {
     expect(candidates.map(candidate => candidate.model)).toEqual([
       'gpt-image-2.5-sunburst',
       'gpt-image-2.5-flare',
-      'gpt-image-2',
       'nano-banana-pro',
       'nano-banana-flash',
       'seedream-pro',
       'seedream',
     ])
-    expect(candidates.map(candidate => candidate.model).sort()).toEqual(
-      Object.keys(AI_IMAGE_MODELS).sort(),
-    )
+    // ENG-1138 — every model a request may choose; GPT Image 2 is retired and never planned.
+    expect(candidates.map(candidate => candidate.model).sort()).toEqual([...VALID_MODELS].sort())
+    expect(candidates.map(candidate => candidate.model)).not.toContain('gpt-image-2')
   })
 
   it('enforces the 14-reference input ceiling before considering model capabilities', () => {
@@ -67,7 +65,7 @@ describe('AI image Auto plan policy', () => {
   it.each([
     ['seedream', 14, true],
     ['seedream-pro', 10, false],
-    ['gpt-image-2', 10, false],
+    ['gpt-image-2.5-flare', 10, false],
     ['nano-banana-flash', 10, false],
     ['nano-banana-pro', 14, true],
   ] satisfies [ImageModelId, number, boolean][])('respects the %s reference cap', (model, referenceCap, eligibleAtFourteen) => {
@@ -82,7 +80,7 @@ describe('AI image Auto plan policy', () => {
   it.each([
     ['seedream', 4],
     ['seedream-pro', 4],
-    ['gpt-image-2', 1],
+    ['gpt-image-2.5-flare', 1],
     ['nano-banana-flash', 1],
     ['nano-banana-pro', 1],
   ] satisfies [ImageModelId, number][])('respects the %s batch cap', (model, batchCap) => {
@@ -101,7 +99,6 @@ describe('AI image Auto plan policy', () => {
     expect(candidates.map(candidate => candidate.model)).toEqual([
       'gpt-image-2.5-sunburst',
       'gpt-image-2.5-flare',
-      'gpt-image-2',
       'nano-banana-pro',
       'nano-banana-flash',
     ])
@@ -134,21 +131,21 @@ describe('AI image Auto plan policy', () => {
     expect(rankAutoImageModels('text_layout', inputs({ referenceImages: refs(12) }), allAvailable)[0]?.model).toBe('nano-banana-pro')
   })
 
-  it('uses GPT Image 2 for a new picture when GPT Image 2.5 is off', () => {
+  it('never falls back to GPT Image 2 for a new picture when GPT Image 2.5 is off', () => {
     expect(rankAutoImageModels('new_image', inputs(), {
       ...allAvailable,
       'gpt-image-2.5-flare': false,
       'gpt-image-2.5-sunburst': false,
-    })[0]?.model).toBe('gpt-image-2')
+    })[0]?.model).toBe('nano-banana-pro')
   })
 
   it('forces multi-image requests onto a model with batch capacity regardless of intent', () => {
     expect(rankAutoImageModels('text_layout', inputs({ imageCount: 4 }), allAvailable)[0]?.model).toBe('seedream')
   })
 
-  it.each(['low', 'medium', 'high'] as const)('retains valid GPT Image 2 %s quality', quality => {
+  it.each(['low', 'medium', 'high'] as const)('retains valid GPT Image 2.5 Flare %s quality', quality => {
     const plan = normalizeAutoImageCandidate({
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       aspectRatio: 'unsupported',
       quality,
       size: 'not-a-size',
@@ -156,25 +153,32 @@ describe('AI image Auto plan policy', () => {
     }, inputs({ imageCount: 1 }))
 
     expect(plan).toMatchObject({
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       aspectRatio: '1:1',
       size: '1:1',
       quality,
       reasonCode: 'prompt_fidelity',
       reason: 'Best for precise prompt following and detailed single images.',
-      estimatedCredits: IMAGE_CREDITS_PER_IMAGE,
+      // ENG-1142: usage cents held — High $1.02, Low and Medium $0.27 (settled to exact cost).
+      estimatedCredits: quality === 'high' ? 102 : 27,
       source: 'ai',
     })
   })
 
-  it('defaults invalid GPT Image 2 quality to medium', () => {
-    const plan = normalizeAutoImageCandidate({
-      model: 'gpt-image-2',
+  it('defaults invalid GPT Image 2.5 Sunburst quality to medium and Flare to low', () => {
+    const sunburst = normalizeAutoImageCandidate({
+      model: 'gpt-image-2.5-sunburst',
       quality: 'unsupported',
       reasonCode: 'prompt_fidelity',
     }, inputs())
+    const flare = normalizeAutoImageCandidate({
+      model: 'gpt-image-2.5-flare',
+      quality: 'unsupported',
+      reasonCode: 'fast_single_image',
+    }, inputs())
 
-    expect(plan.quality).toBe('medium')
+    expect(sunburst.quality).toBe('medium')
+    expect(flare.quality).toBe('low')
   })
 
   it('falls back to the first available eligible model with a stable automatic reason', () => {
@@ -185,7 +189,7 @@ describe('AI image Auto plan policy', () => {
       reasonCode: 'automatic_fallback',
       reason: 'Recommended automatically.',
       imageCount: 4,
-      estimatedCredits: 4 * IMAGE_CREDITS_PER_IMAGE,
+      estimatedCredits: 4 * imageCreditsPerImage('seedream', null),
       source: 'deterministic',
     })
   })
@@ -204,7 +208,7 @@ describe('AI image Auto plan policy', () => {
 
   it('preserves exact supported GPT settings for paid submission', () => {
     const plan = normalizeAutoImageCandidate({
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       aspectRatio: '16:9',
       quality: 'high',
       size: '16:9',
@@ -212,7 +216,7 @@ describe('AI image Auto plan policy', () => {
     }, inputs())
 
     expect(normalizeAutoImageSubmission(plan)).toEqual({
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       aspectRatio: '16:9',
       quality: 'high',
       size: '16:9',

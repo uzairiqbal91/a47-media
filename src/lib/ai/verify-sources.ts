@@ -349,9 +349,13 @@ export interface VerifiedSource {
   /**
    * ENG-998 — set when the page refused our own reader and the excerpt came from the second reader
    * (Apify's residential proxy). Absent for a direct read. Persisted on the source row as `reader`.
+   * ENG-1131 — or from the publisher's own feed (`feed`), or Jina Reader (`jina`).
    */
-  readVia?: 'apify'
+  readVia?: SourceReader
 }
+
+/** ENG-998 / ENG-1131 — which backup reader produced an excerpt when our own fetch was refused. */
+export type SourceReader = 'apify' | 'feed' | 'jina'
 
 export interface RejectedSource {
   /** The original candidate URL. */

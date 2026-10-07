@@ -433,6 +433,16 @@ export const PHOTOREAL_REPAINT_RULE = '- REPAINT AS AN ILLUSTRATION — HARD CON
 /** ENG-985 — the same rule as the last word, after the STYLE descriptions (as the artwork closing note). */
 export const PHOTOREAL_REPAINT_CLOSING_NOTE = 'THE PICTURE ON THIS SLIDE IS AN ILLUSTRATION, NOT A PHOTOGRAPH: whatever treatment the STYLE description above names, paint it as illustration — flat colour, drawn line or visible brushwork — that no reader could take for a photograph. People, if any, are simple stylised figures with no realistic face; no signs, logos, building names or screens with words or numbers; buildings, skylines and streets are drawn, never photographed. Keep everything else from STYLE: palette, typography and composition.'
 
+/**
+ * ENG-1132 — the SECOND illustrated repaint, after the first still read as a photograph (7 Oct: a
+ * taxi slide painted a street with signs, twice). The scene is what keeps coming out photographic,
+ * so this one drops it: one simple drawn object, nothing around it.
+ */
+export const SIMPLIFIED_REPAINT_RULE = '- REPAINT AS ONE SIMPLE DRAWN OBJECT — HARD CONSTRAINT: two paints of this slide still looked like real photographs. Do not paint a scene, a street, a room, a crowd or a landscape. Paint ONE simple object that stands for the subject (for a taxi, one flat drawn car; for money, one coin) as a flat graphic icon: solid shapes, a few colours from the STYLE palette, bold outline, no shading that suggests a lens, no background beyond the slide\'s own colour. No people, no faces, no signs, no logos, no screens, and no writing INSIDE the picture — the slide\'s own words are still painted exactly as given.'
+
+/** ENG-1132 — the second illustrated repaint's last word. */
+export const SIMPLIFIED_REPAINT_CLOSING_NOTE = 'THE PICTURE ON THIS SLIDE IS ONE SIMPLE FLAT ICON, NOT A SCENE AND NOT A PHOTOGRAPH: a single drawn object in flat colour with a bold outline, on the slide\'s own background. No people, no street, no buildings, no signs or logos, and no writing inside the picture. The slide\'s headline and body are still painted exactly as given. Keep everything else from STYLE: palette, typography and composition.'
+
 // ───────────────────────────── detection ─────────────────────────────
 
 export interface PhotoWindowMetrics {

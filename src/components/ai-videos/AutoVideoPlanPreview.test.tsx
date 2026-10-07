@@ -21,7 +21,7 @@ describe('AutoVideoPlanPreview', () => {
     const labels = {
       Model: 'Wan 2.7', Operation: 'Attach audio', Duration: '5 seconds',
       'Aspect ratio': '16:9', Resolution: '720p', Audio: 'Supplied audio track',
-      Quantity: '1 video', 'Credit commitment': '40 credits', Reason: plan.reason,
+      Quantity: '1 video', Usage: '$0.40', Reason: plan.reason,
       Warnings: plan.warnings[0], 'Reference uses': 'Reference 1: Audio track',
     }
     for (const [label, value] of Object.entries(labels)) {
@@ -31,13 +31,13 @@ describe('AutoVideoPlanPreview', () => {
   })
 
   it.each([
-    ['exact', '40 credits'],
-    ['maximum_hold', 'Up to 40 credits held upfront'],
-    ['provider_reconciled', '40 credits held upfront'],
-  ] as const)('explains the %s credit commitment', (estimateKind, copy) => {
+    ['exact', '$0.40'],
+    ['maximum_hold', 'Up to $0.40 held upfront'],
+    ['provider_reconciled', '$0.40 held upfront'],
+  ] as const)('explains the %s usage commitment in dollars (ENG-1142)', (estimateKind, copy) => {
     render(<AutoVideoPlanPreview plan={{ ...plan, estimateKind }} />)
-    expect(screen.getByLabelText('Credit commitment')).toHaveTextContent(copy)
-    if (estimateKind !== 'exact') expect(screen.getByLabelText('Credit commitment')).toHaveTextContent(/final (usage|credits).*reconciled/i)
+    expect(screen.getByLabelText('Usage')).toHaveTextContent(copy)
+    if (estimateKind !== 'exact') expect(screen.getByLabelText('Usage')).toHaveTextContent(/final (usage|credits).*reconciled/i)
   })
 
   it('labels provider-dependent settings and deterministic fallback without invented values', () => {
@@ -50,7 +50,7 @@ describe('AutoVideoPlanPreview', () => {
     expect(screen.getByLabelText('Aspect ratio')).toHaveTextContent('From source')
     expect(screen.getByLabelText('Resolution')).toHaveTextContent('Provider determined')
     expect(screen.getByLabelText('Audio')).toHaveTextContent('Model default')
-    expect(screen.getByLabelText('Credit commitment')).toHaveTextContent(/^Credit commitment1 credit$/)
+    expect(screen.getByLabelText('Usage')).toHaveTextContent(/^Usage\$0\.01$/)
     expect(screen.queryByLabelText('Warnings')).not.toBeInTheDocument()
     expect(screen.getByLabelText('Reference uses')).toHaveTextContent('No references')
   })

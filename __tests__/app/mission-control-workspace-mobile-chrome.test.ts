@@ -87,7 +87,7 @@ describe('MissionControlHeader — fits a phone', () => {
     // They are the header's only two live signals; hiding them on a phone would make the header
     // decorative. Neither may acquire an `sm:`/`lg:`-gated wrapper.
     expect(source).toContain('<NotificationBell')
-    expect(source).toMatch(/Credits loading/)
+    expect(source).toMatch(/usageChipLabel\(creditBalance\)/)
   })
 })
 

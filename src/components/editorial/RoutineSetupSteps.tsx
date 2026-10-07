@@ -62,6 +62,7 @@ import {
   type AudienceSource,
 } from '@/lib/editorial/brand-audience'
 import { dailyCreditEstimate, joinPlainList } from '@/lib/editorial/routine-review'
+import { formatUsageDollars } from '@/lib/usage/prices'
 import { FEED_JURISDICTION_GLOBAL, feedPoolTagForRegion } from '@/lib/feed/sources'
 import type { RoutineSetupContext } from '@/lib/editorial/routine-setup'
 import {
@@ -205,13 +206,13 @@ function PiecesSelect({
           <option key={option} value={option}>
             {option === 0
               ? '0 — nothing that day'
-              : `${option} — about ${dailyCreditEstimate(option, scanPlatforms)} credits a day`}
+              : `${option} — about ${formatUsageDollars(dailyCreditEstimate(option, scanPlatforms))} of usage a day`}
           </option>
         ))}
       </select>
       <p id={`${id}-cost`} className="mt-1 text-xs text-muted-foreground">
-        An estimate — about {dailyCreditEstimate(1, [])} credits a piece plus the day’s trend scans — taken from
-        your balance, not the workspace’s.
+        An estimate — about {formatUsageDollars(dailyCreditEstimate(1, []))} a piece plus the day’s trend scans — of
+        your usage, not the workspace’s.
       </p>
     </div>
   )

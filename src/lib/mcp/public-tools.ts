@@ -1,8 +1,39 @@
+import { DEFAULT_GPT_IMAGE_MODEL } from '@/lib/ai/graphic-ladder-limits'
+import {
+  FLARE_TYPICAL_COST_USD,
+  formatUsageDollars,
+  imageUsageCents,
+  soundSceneCents,
+  usageCents,
+  videoUsageCents,
+} from '@/lib/usage/prices'
+
+/**
+ * ENG-1142: what each MCP start uses, in US cents, from the one price module. `start-media.ts`
+ * sends exactly these requests, so the copy and the charge cannot drift.
+ */
+export const MCP_VIDEO = { model: 'kling-3-0', seconds: 3, resolution: '720p', generateAudio: false } as const
+export const MCP_SOUND_SECONDS = 5
+export const MCP_VIDEO_CENTS = videoUsageCents({
+  model: MCP_VIDEO.model,
+  durationSec: MCP_VIDEO.seconds,
+  resolution: MCP_VIDEO.resolution,
+  generateAudio: MCP_VIDEO.generateAudio,
+})
+export const MCP_SOUND_CENTS = soundSceneCents(MCP_SOUND_SECONDS)
+/** The default image (Flare) is charged its exact cost; this is the typical figure and the High hold. */
+export const MCP_IMAGE_TYPICAL_CENTS = usageCents(FLARE_TYPICAL_COST_USD)
+export const MCP_IMAGE_HIGH_HOLD_CENTS = imageUsageCents(DEFAULT_GPT_IMAGE_MODEL, 'high')
+
+export const MCP_IMAGE_PRICE_LINE = `Uses about ${formatUsageDollars(MCP_IMAGE_TYPICAL_CENTS)} of usage (High quality holds up to ${formatUsageDollars(MCP_IMAGE_HIGH_HOLD_CENTS)}; what it did not use comes back)`
+export const MCP_VIDEO_PRICE_LINE = `Uses ${formatUsageDollars(MCP_VIDEO_CENTS)} of usage`
+export const MCP_SOUND_PRICE_LINE = `Uses ${formatUsageDollars(MCP_SOUND_CENTS)} of usage`
+
 /** Shown in Settings and in the downloadable skill. The MCP route must register these names. */
 export const MCP_PUBLIC_TOOLS = [
-  { name: 'start_image', line: 'Makes one image. Costs 1 credit. Ask shape, model, quality, and how many first. Auto is a choice.' },
-  { name: 'start_video', line: 'Starts a 3-second video. Costs 3 credits.' },
-  { name: 'start_sound_scene', line: 'Starts a 5-second sound scene. Costs 1 credit.' },
+  { name: 'start_image', line: `Makes one image. ${MCP_IMAGE_PRICE_LINE}. Ask shape, model, quality, and how many first. Auto is a choice.` },
+  { name: 'start_video', line: `Starts a ${MCP_VIDEO.seconds}-second video. ${MCP_VIDEO_PRICE_LINE}.` },
+  { name: 'start_sound_scene', line: `Starts a ${MCP_SOUND_SECONDS}-second sound scene. ${MCP_SOUND_PRICE_LINE}.` },
   { name: 'list_library_links', line: 'Links to your newest images, videos and voice files. Free.' },
   { name: 'get_generation_link', line: 'The link to one image, video or voice clip. Free.' },
   { name: 'get_video_job_link', line: 'The link to a video once it is ready. Free.' },
@@ -18,7 +49,7 @@ const SKILL_PATH: Record<McpHarness, string> = {
 }
 
 const SHAPE_OPTIONS = 'Square (1:1) · Portrait (9:16) · Landscape (16:9) · Auto'
-const MODEL_OPTIONS = 'Auto · Seedream 5.0 · Seedream 5.0 Pro · GPT Image 2 · GPT Image 2.5 Flare · GPT Image 2.5 Sunburst · Nano Banana Flash · Nano Banana Pro'
+const MODEL_OPTIONS = 'Auto · Seedream 5.0 · Seedream 5.0 Pro · GPT Image 2.5 Flare · GPT Image 2.5 Sunburst · Nano Banana Flash · Nano Banana Pro'
 const QUALITY_OPTIONS = 'Low · Medium · High · Auto'
 const COUNT_OPTIONS = '1 · 2 · 3 · 4 · Auto'
 
@@ -40,7 +71,7 @@ If they have not said what the picture shows, ask that in one short line first, 
 
 Pass the answers into \`start_image\` as \`shape\`, \`model\`, \`quality\`, and \`count\`.
 - Shape values: \`1:1\`, \`9:16\`, \`16:9\`, or \`auto\`
-- Model values: \`auto\`, \`seedream\`, \`seedream-pro\`, \`gpt-image-2\`, \`gpt-image-2.5-flare\`, \`gpt-image-2.5-sunburst\`, \`nano-banana-flash\`, \`nano-banana-pro\`
+- Model values: \`auto\`, \`seedream\`, \`seedream-pro\`, \`gpt-image-2.5-flare\`, \`gpt-image-2.5-sunburst\`, \`nano-banana-flash\`, \`nano-banana-pro\`
 - Quality values: \`low\`, \`medium\`, \`high\`, or \`auto\`
 - Count: a number 1–4, or \`auto\` mapped to count \`1\`
 
@@ -61,7 +92,7 @@ If they have not said what the picture shows, ask that in one short line first, 
 
 Pass the answers into \`start_image\` as \`shape\`, \`model\`, \`quality\`, and \`count\`.
 - Shape values: \`1:1\`, \`9:16\`, \`16:9\`, or \`auto\`
-- Model values: \`auto\`, \`seedream\`, \`seedream-pro\`, \`gpt-image-2\`, \`gpt-image-2.5-flare\`, \`gpt-image-2.5-sunburst\`, \`nano-banana-flash\`, \`nano-banana-pro\`
+- Model values: \`auto\`, \`seedream\`, \`seedream-pro\`, \`gpt-image-2.5-flare\`, \`gpt-image-2.5-sunburst\`, \`nano-banana-flash\`, \`nano-banana-pro\`
 - Quality values: \`low\`, \`medium\`, \`high\`, or \`auto\`
 - Count: a number 1–4, or \`auto\` mapped to count \`1\`
 
@@ -114,7 +145,7 @@ Put the id on the next line.
 If the text says "Not ready", say the file is still being made and do not invent a link.
 If the text says "Not found", say this account does not have that item.
 If the text says "No ready files", say that in one sentence.
-If the text says this key cannot spend credits, say that in one sentence.
+If the text says this key cannot spend usage, say that in one sentence.
 If the text has a Check link, show that link so the person can open the job in the app.
 Do not paste the tool text as a code block.
 

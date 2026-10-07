@@ -30,6 +30,7 @@
  */
 
 import type { OpenRouterReasoning } from './openrouter'
+import { VIDEO_ENHANCE_HOLD_CENTS } from '@/lib/usage/prices'
 
 /**
  * Thinking off, for models that bill it as output and spend the `max_tokens` budget on it.
@@ -357,8 +358,8 @@ export const PROMPT_ENHANCER_MODEL = SMALL_JOB_MODEL
  */
 export const VIDEO_PROMPT_ENHANCER_MODEL = 'anthropic/claude-opus-5.5'
 
-/** Credits taken for one video Enhance click. */
-export const VIDEO_ENHANCE_CREDIT_COST = 1
+/** ENG-1142: usage cents HELD for one video Enhance click; settled to the exact OpenRouter cost × 2.25. */
+export const VIDEO_ENHANCE_CREDIT_COST = VIDEO_ENHANCE_HOLD_CENTS
 
 /*
  * ── Jobs deliberately NOT moved ──

@@ -129,6 +129,12 @@ export interface AccountPost {
   account: string
   /** True when the row named the owner. False means `account` is only where we FOUND the post. */
   ownerConfirmed: boolean
+  /**
+   * ENG-1133 — the WATCHED handle we queried to find this post, `@`-prefixed and lowercased. Differs
+   * from {@link account} on a collab or repost: @lovinabudhabi's post found on @lovindubai's feed.
+   * Absent on pseudo-posts built for text matching, which no account was queried for.
+   */
+  foundThrough?: string
   caption: string
   /** The permalink. Shown to an operator so a lead can be checked; never cited as a source. */
   postUrl: string
@@ -225,6 +231,7 @@ export function parseAccountPost(row: unknown, queriedAccount: string): AccountP
   return {
     account: owner ? `@${owner.replace(/^@+/, '').toLowerCase()}` : queriedAccount,
     ownerConfirmed: owner !== undefined,
+    foundThrough: queriedAccount.toLowerCase(),
     caption: caption.slice(0, ACCOUNT_POST_CAPTION_CHARS),
     postUrl,
     postedAt: str(r, 'timestamp') ?? str(r, 'takenAt') ?? null,

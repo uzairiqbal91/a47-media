@@ -91,6 +91,7 @@ import { normalizeFootageHandle } from './footage-accounts'
 import { loadVideoCandidates } from './video-candidates'
 import { isWeekendInTz, maxPiecesForDay, resolveRoutineTimezone } from './time'
 import { TREND_SCAN_CREDITS, clipReelsEnabled, type ClearedFootageAccount, type PlanScanSummary } from './types'
+import type { CostAttribution } from '@/lib/ai/usage-meter'
 
 /**
  * ENG-532 (ENG-529 U2) — the reads behind the morning pack. The NODE half.
@@ -286,6 +287,11 @@ export interface AssembleMorningPackInput {
    * recorded anything), never the morning's: a shared key would skip the charge and mint a refund.
    */
   refresh?: { since: Date; key: string }
+  /**
+   * ENG-1141 — the morning run every paid read and search here is charged to; its `onCost` hears
+   * each recorded figure so the run can total its own vendor spend.
+   */
+  attribution?: CostAttribution
 }
 
 export interface MorningIo {
@@ -483,7 +489,7 @@ export async function assembleMorningPack(
 
   const scans = input.io?.scans === false
     ? { leads: [], summaries: [], creditsCharged: 0 }
-    : await runScans(client, { routine, planId, attempt, refreshKey: input.refresh?.key })
+    : await runScans(client, { routine, planId, attempt, refreshKey: input.refresh?.key, attribution: input.attribution })
   const unsearchedPlatforms = describeUnsearchedPlatforms(routine.scan_platforms ?? [])
 
   const clearedAccounts = clearedAccountsOf(routine)
@@ -494,6 +500,8 @@ export async function assembleMorningPack(
     service: client,
     workspaceId: routine.client_workspace_id,
     actorUserId: routine.owner_user_id,
+    ...(input.attribution?.runId ? { runId: input.attribution.runId } : {}),
+    ...(input.attribution?.onCost ? { onCost: input.attribution.onCost } : {}),
   }
 
   // ENG-558 — the watched accounts are read ALONGSIDE the footage fetch, not after it. The two
@@ -670,6 +678,7 @@ export async function assembleMorningPack(
           workspaceTrust: input.io?.workspaceTrust ?? await loadWorkspaceOutletTrust(client, routine.client_workspace_id),
         },
         sameStory: input.io?.sameStory ?? aiSameStoryJudge(),
+        ...(input.attribution ? { attribution: input.attribution } : {}),
       },
     })
     : null
@@ -804,7 +813,7 @@ interface ScanOutcome {
  */
 async function runScans(
   client: SupabaseClient,
-  params: { routine: EditorialRoutineRow; planId: string; attempt: number; refreshKey?: string },
+  params: { routine: EditorialRoutineRow; planId: string; attempt: number; refreshKey?: string; attribution?: CostAttribution },
 ): Promise<ScanOutcome> {
   const { routine, planId, attempt, refreshKey } = params
   const leads: MorningLead[] = []
@@ -818,6 +827,7 @@ async function runScans(
       // publisher account the routine acts as by definition of `owner_user_id`.
       publisherUserId: routine.owner_user_id,
       platform,
+      ...(params.attribution ? { attribution: params.attribution } : {}),
       // Never a subject: the workspace's own beat IS the subject of a morning scan.
       subject: null,
       // One charge per platform per ATTEMPT. A reclaimed day is a genuinely new vendor call and
@@ -908,6 +918,39 @@ interface WatchedAccountsRead {
   readPosts: AccountPost[]
   /** ENG-1033 — `platform:@handle` of every account the read reached, so a partial read is told apart. */
   readHandles: Set<string>
+}
+
+/**
+ * De-duplicated by permalink, which is what makes `postUrl` a hard parse requirement rather than a
+ * field nobody reads: now that a post is attributed to the account that OWNS it, one collab between
+ * two watched accounts comes back from both queries as the same post.
+ *
+ * ENG-1133 — and so which copy survives says nothing about which accounts are watched. A post whose
+ * OWNER is itself on the watch list (same platform) counts as found through its owner, whichever
+ * partner's read returned it first; only an owner we do not watch keeps the handle we queried, so
+ * the card can say "@owner with @watched".
+ */
+export function dedupeWatchedPosts(
+  results: readonly { account: Pick<ClearedFootageAccount, 'platform' | 'handle'>; outcome: { posts: readonly AccountPost[] } }[],
+  watchlist: readonly Pick<ClearedFootageAccount, 'platform' | 'handle'>[],
+): AccountPost[] {
+  const watchedHandle = (platform: string | null | undefined, handle: string) =>
+    `${platform ?? 'instagram'}:${normalizeFootageHandle(handle)}`
+  const watchedHandles = new Set(watchlist.map((account) => watchedHandle(account.platform, account.handle)))
+  const seen = new Set<string>()
+  const readPosts: AccountPost[] = []
+  for (const result of results) {
+    for (const post of result.outcome.posts) {
+      if (seen.has(post.postUrl)) continue
+      seen.add(post.postUrl)
+      readPosts.push(
+        watchedHandles.has(watchedHandle(result.account.platform, post.account))
+          ? { ...post, foundThrough: post.account.toLowerCase() }
+          : post,
+      )
+    }
+  }
+  return readPosts
 }
 
 /**
@@ -1074,16 +1117,9 @@ async function loadWatchedAccountLeads(
   }))
   const timedOut = polled.length - results.length
 
-  // De-duplicated by permalink, which is what makes `postUrl` a hard parse requirement rather than
-  // a field nobody reads: now that a post is attributed to the account that OWNS it, one collab
-  // between two watched accounts comes back from both queries as the same post.
-  const seen = new Set<string>()
-  const readPosts: AccountPost[] = []
-  for (const post of results.flatMap((r) => r.outcome.posts)) {
-    if (seen.has(post.postUrl)) continue
-    seen.add(post.postUrl)
-    readPosts.push(post)
-  }
+  // Every cleared account, not only the ones read this morning: a collab owned by account #20, or
+  // by a clips-only account, is still an account this client watches.
+  const readPosts = dedupeWatchedPosts(results, accounts)
 
   /**
    * ENG-599 — the traction bar, applied AFTER de-duplication so a post is judged once.
@@ -1188,7 +1224,10 @@ function describeAgreement(cluster: StoryCluster): string {
   const named = accounts.slice(0, 4).join(', ')
   const rest = accounts.length > 4 ? ` and ${accounts.length - 4} more` : ''
   const first = firstPostedAt ? `, first by ${earliestAccount(cluster)}` : ''
-  return `${accounts.length} watched accounts posted this — ${named}${rest}${first}`
+  // ENG-1133 — a collab owner reached through a watched feed is not itself watched.
+  const watched = new Set(cluster.foundThrough)
+  const allWatched = accounts.every((account) => watched.has(account))
+  return `${accounts.length} ${allWatched ? 'watched accounts' : 'accounts'} posted this — ${named}${rest}${first}`
 }
 
 /** Which account in the group posted earliest. Falls back to the lead when no time is reported. */
@@ -1359,6 +1398,7 @@ function reportedByMeaning(
 
     const agreement: SocialAgreement = {
       accounts: story.accounts,
+      ...(story.foundThrough ? { foundThrough: story.foundThrough } : {}),
       firstBy: story.firstBy,
       topEngagement: story.topEngagement,
       postUrl: story.postUrl,
@@ -1367,7 +1407,8 @@ function reportedByMeaning(
       ? headStartHours({ firstPostedAt: story.firstPostedAt, firstSeenAt: now.toISOString() }, candidate.publishedAt, now)
       : null
     const headStart: HeadStart | undefined = hours
-      ? { accounts: [...story.accounts], firstBy: story.firstBy, hours, publisher: candidate.publisher }
+      // ENG-1133 — "N of your accounts had this": the watched accounts, not every owner.
+      ? { accounts: [...(story.foundThrough ?? story.accounts)], firstBy: story.firstBy, hours, publisher: candidate.publisher }
       : undefined
     stories.add(story)
     byCandidate.set(candidateId, headStart ? { agreement, headStart } : { agreement })

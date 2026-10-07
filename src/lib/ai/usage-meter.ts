@@ -21,7 +21,35 @@
  * when the request carried `usage: { include: true }` (see `OPENROUTER_USAGE_ACCOUNTING`).
  */
 
-export interface AiUsageEvent {
+/**
+ * ENG-1141 — the action a vendor call served. Passed explicitly through each caller's options (there
+ * is no ambient context), and recorded on the call's cost row so a cost can be read per piece, per
+ * morning run, per research search and per user.
+ *
+ * `runId` is a `runs` row for a piece, an `editorial_routine_runs` row for a morning, or a research
+ * search's own id. `onCost` hears every recorded USD figure as it is known, so a run can total its
+ * own spend without reading the tables back (the morning plan's `vendor_cost_usd`).
+ */
+export interface CostAttribution {
+  workspaceId?: string | null
+  taskId?: string | null
+  publisherId?: string | null
+  runId?: string | null
+  planItemId?: string | null
+  onCost?: (usd: number) => void
+}
+
+/** Hand a recorded figure to the attribution's `onCost`. Never throws. */
+export function reportCost(attribution: Pick<CostAttribution, 'onCost'> | null | undefined, usd: number | null | undefined): void {
+  if (!attribution?.onCost || typeof usd !== 'number' || !Number.isFinite(usd) || usd <= 0) return
+  try {
+    attribution.onCost(usd)
+  } catch {
+    // a broken tally must not reach the call
+  }
+}
+
+export interface AiUsageEvent extends CostAttribution {
   label: string
   tag?: string | null
   requestedModel: string
@@ -40,8 +68,6 @@ export interface AiUsageEvent {
   costUsd?: number | null
   finishReason?: string | null
   requestId?: string | null
-  workspaceId?: string | null
-  taskId?: string | null
 }
 
 /** Spread into an OpenRouter chat-completions payload to get `usage.cost` and token details back. */
@@ -83,7 +109,7 @@ export function shortError(error: unknown): string {
   return message.split('\n')[0].slice(0, 500)
 }
 
-function meterEnabled(): boolean {
+export function meterEnabled(): boolean {
   const env = typeof process !== 'undefined' ? process.env : undefined
   if (!env) return false
   if (env.AI_USAGE_METER === 'off') return false
@@ -91,7 +117,7 @@ function meterEnabled(): boolean {
   return Boolean(env.NEXT_PUBLIC_SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY)
 }
 
-function runtimeEnv(): string {
+export function runtimeEnv(): string {
   const env = process.env
   if (env.AI_USAGE_METER_ENV) return env.AI_USAGE_METER_ENV
   if (env.VERCEL_ENV) return env.VERCEL_ENV
@@ -103,7 +129,7 @@ function runtimeEnv(): string {
  * not). `waitUntil` keeps the insert alive after the response is sent; absent (scripts, workflow
  * runtime, tests) the promise simply runs on its own.
  */
-function keepAlive(promise: Promise<unknown>): void {
+export function keepAlive(promise: Promise<unknown>): void {
   try {
     const ctx = (globalThis as unknown as Record<symbol, { get?: () => { waitUntil?: (p: Promise<unknown>) => void } | undefined }>)[
       Symbol.for('@vercel/request-context')
@@ -138,6 +164,7 @@ export function recordAiUsage(event: AiUsageEvent): void {
       // a broken listener must not reach the model call
     }
   }
+  if (event.status === 'ok') reportCost(event, event.costUsd)
   if (!meterEnabled()) return
   try {
     const row = {
@@ -162,6 +189,9 @@ export function recordAiUsage(event: AiUsageEvent): void {
       request_id: event.requestId ?? null,
       workspace_id: event.workspaceId ?? null,
       task_id: event.taskId ?? null,
+      publisher_id: event.publisherId ?? null,
+      run_id: event.runId ?? null,
+      plan_item_id: event.planItemId ?? null,
     }
     const url = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/ai_call_usage`
     const key = process.env.SUPABASE_SERVICE_ROLE_KEY as string
@@ -232,11 +262,9 @@ export function parseStreamedUsage(sseText: string): {
   return { usage, model, id, finishReason }
 }
 
-export interface MeteredFetchOptions {
+export interface MeteredFetchOptions extends CostAttribution {
   label: string
   tag?: string | null
-  workspaceId?: string | null
-  taskId?: string | null
 }
 
 /**

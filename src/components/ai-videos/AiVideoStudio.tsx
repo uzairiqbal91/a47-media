@@ -28,6 +28,7 @@ import type { VideoInspirationItem } from '@/lib/dashboard/inspiration-catalog'
 import { categorizeVideoError } from '@/lib/ai/video-error-categories'
 import { overflowConfirmCopy } from '@/lib/ai/seedance-face-route'
 import { GallerySkeleton, StreamedGallery, mergeGalleryRows } from '@/components/creation/streamed-gallery'
+import { formatUsageDollars, VIDEO_ENHANCE_HOLD_CENTS } from '@/lib/usage/prices'
 
 export interface SubmitFormData {
   prompt: string
@@ -178,7 +179,7 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
         if (cancelled) return
         if (motion) {
           setCreationPrefill({ ...nextPrefill, prompt: motion })
-          toast.message('Suggested the motion. That used 1 credit.')
+          toast.message(`Suggested the motion. That used up to ${formatUsageDollars(VIDEO_ENHANCE_HOLD_CENTS)} of usage.`)
         } else toast.error('Could not suggest motion. Describe what should move, then generate.')
       })
       .catch(() => {
@@ -223,7 +224,7 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
             if (video.status === 'failed') {
               const error = categorizeVideoError(video.error_message, video.model)
               const refund = video.credits_refunded && video.credit_cost > 0
-                ? ` Your ${video.credit_cost} credits were refunded.`
+                ? ` Your ${formatUsageDollars(video.credit_cost)} of usage was returned.`
                 : ''
               setVideos(prev => prev.filter(v => v.id !== id))
               setServerVideoCount(prev => Math.max(0, prev - 1))
@@ -368,8 +369,8 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
         const { error, required, code } = await res.json()
         removeOptimisticVideos()
         return submitRefused(
-          error ?? 'Insufficient credits',
-          required ? `This generation requires ${required} credits.` : undefined,
+          error === 'Insufficient credits' || !error ? 'Not enough usage left' : error,
+          typeof required === 'number' ? `This generation needs ${formatUsageDollars(required)} of usage.` : undefined,
           code,
         )
       }

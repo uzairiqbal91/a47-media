@@ -13,6 +13,9 @@
  * a provenance id that still means what it meant when they were written.
  */
 import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
+import type { CostAttribution } from '@/lib/ai/usage-meter'
+import { recordVendorCost } from '@/lib/costs/record-vendor-cost'
+import { priceImages } from '@/lib/costs/vendor-rates'
 
 export const GEMINI_NANO_BANANA_PRO_API_MODEL = 'gemini-3-pro-image'
 export const GEMINI_NANO_BANANA_FLASH_API_MODEL = 'gemini-3.1-flash-image'
@@ -53,6 +56,8 @@ export interface GeminiImageOptions {
   maxRetries?: number
   /** ENG-860 — the caller no longer wants this image: abort the request in flight, never retry. */
   signal?: AbortSignal
+  /** ENG-1141 — the run / task / workspace / user this image served, on its cost row. */
+  attribution?: CostAttribution
 }
 
 export interface GeminiImageResult {
@@ -98,6 +103,7 @@ function responseMessage(data: GeminiResponse): string | undefined {
 
 interface GeminiResponse {
   promptFeedback?: { blockReason?: string }
+  usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number }
   candidates?: Array<{
     finishReason?: string
     content?: {
@@ -205,6 +211,19 @@ export async function callGeminiImageGen(
           : 'Gemini refused: returned no image; the prompt or reference may have been blocked by safety filters')
       }
 
+      // ENG-1141 — priced per image from the list; Google's token counts are kept beside it.
+      recordVendorCost({
+        provider: 'google',
+        operation: 'image_generation',
+        ...priceImages('google', model === 'nano-banana-flash' ? 'nanoBananaFlash' : 'nanoBananaPro'),
+        units: {
+          model: apiModel,
+          images: 1,
+          ...(data.usageMetadata?.promptTokenCount != null ? { prompt_tokens: data.usageMetadata.promptTokenCount } : {}),
+          ...(data.usageMetadata?.candidatesTokenCount != null ? { output_tokens: data.usageMetadata.candidatesTokenCount } : {}),
+        },
+        attribution: options.attribution,
+      })
       return {
         base64Data,
         mimeType: inline?.mimeType ?? legacyInline?.mime_type ?? 'image/png',

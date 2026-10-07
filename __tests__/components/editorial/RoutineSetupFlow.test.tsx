@@ -753,15 +753,15 @@ describe('pieces a day, and the posting times that follow (ENG-645)', () => {
     await goTo('Formats')
   }
 
-  it('offers 1 to the ceiling with what each day costs, from the balance', async () => {
+  it('offers 1 to the ceiling with what each day costs, from the owner’s usage', async () => {
     await toFormats()
     const pieces = screen.getByLabelText('Pieces a day') as HTMLSelectElement
     expect(pieces).toHaveValue(String(ROUTINE_DEFAULTS.max_pieces))
     expect(pieces.options).toHaveLength(MAX_PIECES_PER_DAY)
-    // The default routine scans x and reddit: 3 × 6 + 2.
-    expect(within(pieces).getByRole('option', { name: '3 — about 20 credits a day' })).toBeInTheDocument()
-    expect(within(pieces).getByRole('option', { name: `${MAX_PIECES_PER_DAY} — about ${MAX_PIECES_PER_DAY * 6 + 2} credits a day` })).toBeInTheDocument()
-    expect(pieces).toHaveAccessibleDescription(/taken from your balance, not the workspace/)
+    // ENG-1142: the default routine scans x and reddit: 3 × 161¢ + 2 × 10¢ = $5.03.
+    expect(within(pieces).getByRole('option', { name: '3 — about $5.03 of usage a day' })).toBeInTheDocument()
+    expect(within(pieces).getByRole('option', { name: `${MAX_PIECES_PER_DAY} — about $${((MAX_PIECES_PER_DAY * 161 + 20) / 100).toFixed(2)} of usage a day` })).toBeInTheDocument()
+    expect(pieces).toHaveAccessibleDescription(/of your usage, not the workspace/)
 
     const weekend = screen.getByLabelText('Pieces on Saturday and Sunday') as HTMLSelectElement
     expect(weekend.options).toHaveLength(MAX_PIECES_PER_DAY + 1)

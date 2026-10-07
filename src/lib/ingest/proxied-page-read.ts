@@ -13,6 +13,9 @@
 
 import { recordApifyCost, type CostSink } from '@/lib/clip-reel/fetch-instagram-clip'
 import { apifyClient, hasApifyToken, runActorBounded } from '@/lib/ingest/apify'
+import type { OperatorBlockedPageReader } from '@/lib/ai/read-operator-url'
+import { FEED_ARTICLE_FETCH_TIMEOUT_MS, readArticleFromPublisherFeed } from './feed-article-read'
+import { JINA_READ_TIMEOUT_MS, readPageThroughJina } from './jina-page-read'
 
 export const PROXIED_PAGE_ACTOR = 'apify/rag-web-browser'
 /** Hard cap on what ONE proxied read may charge. About $0.002 measured; the cap leaves room for a retry inside the run. */
@@ -129,9 +132,15 @@ export async function readPageThroughProxy(pageUrl: string, opts: ProxiedPageRea
  * cost ledger. Shorter deadline than Studio's: it runs inside the research tool's own time budget,
  * and the two measured reads finished in 9–12 s.
  */
-export function createPastedLinkPageReader(sink?: CostSink): { read: (url: string) => Promise<ProxiedPageRead> } {
+export function createPastedLinkPageReader(sink?: CostSink): OperatorBlockedPageReader {
   return {
     // A US exit when the address names no country: no EU cookie-consent wall in place of the article.
     read: (url) => readPageThroughProxy(url, { sink, operation: 'chat_link_page_read', timeoutSecs: 45, waitMs: 40_000, defaultCountry: 'US' }),
+    // ENG-1131 — both free, tried in this order when Apify did not get the article: the publisher's
+    // own feed (Berita Harian's carries every article in full), then Jina Reader.
+    fallbacks: [
+      { via: 'feed', read: readArticleFromPublisherFeed, budgetMs: FEED_ARTICLE_FETCH_TIMEOUT_MS },
+      { via: 'jina', read: readPageThroughJina, budgetMs: JINA_READ_TIMEOUT_MS },
+    ],
   }
 }

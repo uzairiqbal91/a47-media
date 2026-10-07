@@ -8,6 +8,7 @@ import {
   type SeedreamLayerJobSize,
 } from '@/lib/ai/seedream-layer-jobs'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
+import { formatUsageDollars } from '@/lib/usage/prices'
 
 export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
@@ -97,7 +98,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       const insufficient = message.toLowerCase().includes('insufficient')
       return NextResponse.json({
         error: insufficient
-          ? `You need ${SEEDREAM_LAYER_MAX_RESERVED_CREDITS} available credits to start decomposition`
+          ? `You need ${formatUsageDollars(SEEDREAM_LAYER_MAX_RESERVED_CREDITS)} of usage left to start decomposition`
           : 'Failed to queue layer decomposition',
       }, { status: insufficient ? 402 : 500 })
     }

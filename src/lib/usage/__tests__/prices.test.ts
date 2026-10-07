@@ -1,0 +1,147 @@
+import { describe, expect, it } from 'vitest'
+import {
+  CENTS_PER_OLD_CREDIT,
+  MUSIC_CENTS,
+  PLAN_WEEKLY_LIMIT_CENTS,
+  SEEDREAM_EDIT_CENTS,
+  SEEDREAM_LAYER_RESERVE_CENTS,
+  VOICE_CLONE_CENTS,
+  formatUsageDollars,
+  genjutsuCents,
+  imageUsageCents,
+  isExactCostImageModel,
+  seedance25HoldCents,
+  seedance25TokenCents,
+  seedanceOverflowCents,
+  seedanceTokenCents,
+  seedreamLayerCents,
+  soundSceneCents,
+  usageCents,
+  videoUsageCents,
+  voiceoverCents,
+  weeklyShare,
+} from '@/lib/usage/prices'
+
+describe('usageCents — cost incl. tax × 2.25, rounded up', () => {
+  it('rounds up to a whole cent', () => {
+    expect(usageCents(0.112)).toBe(26) // 25.2
+    expect(usageCents(1)).toBe(225)
+    expect(usageCents(0.001)).toBe(1)
+  })
+
+  it('never adds a cent for float noise', () => {
+    expect(usageCents(0.04)).toBe(9) // 0.04 × 225 = 9.000000000000002 in floats
+    expect(usageCents(0.2)).toBe(45)
+  })
+
+  it('is 0 for nothing, negatives and non-numbers', () => {
+    expect(usageCents(0)).toBe(0)
+    expect(usageCents(-1)).toBe(0)
+    expect(usageCents(Number.NaN)).toBe(0)
+  })
+})
+
+describe('plans', () => {
+  it('matches the decided weekly limits (and the SQL usage_plan_limit_cents)', () => {
+    expect(PLAN_WEEKLY_LIMIT_CENTS).toEqual({
+      none: 0, free: 100, creator: 375, editor: 1025, producer: 2150, publisher: 6900,
+    })
+  })
+
+  it('reports the share of a week', () => {
+    expect(weeklyShare(375, 'creator')).toBe(100)
+    expect(weeklyShare(26, 'creator')).toBe(6.9)
+    expect(weeklyShare(10, 'none')).toBe(0)
+  })
+
+  it('converts old credits at 15 cents', () => {
+    expect(CENTS_PER_OLD_CREDIT).toBe(15)
+  })
+
+  it('formats cents as dollars', () => {
+    expect(formatUsageDollars(184)).toBe('$1.84')
+    expect(formatUsageDollars(5)).toBe('$0.05')
+    expect(formatUsageDollars(0)).toBe('$0.00')
+  })
+})
+
+describe('pinned prices match the SQL (20261007_03)', () => {
+  it('voice clone 75, Seedream edit 22, layers 6¢ small / 11¢ large held at 55, music 10/20, sound 1¢/s', () => {
+    expect(VOICE_CLONE_CENTS).toBe(75)
+    expect(SEEDREAM_EDIT_CENTS).toBe(22)
+    expect(SEEDREAM_LAYER_RESERVE_CENTS).toBe(55)
+    expect(seedreamLayerCents(2)).toBe(12)
+    expect(seedreamLayerCents(5, 'large')).toBe(55)
+    expect(seedreamLayerCents(17, 'large')).toBe(55)
+    expect(MUSIC_CENTS).toEqual({ clip: 10, full: 20 })
+    expect(soundSceneCents(5)).toBe(5)
+    expect(soundSceneCents(120)).toBe(120)
+  })
+})
+
+describe('video — price list Oct 2026', () => {
+  it('Seedance 2.0 per second from the token rate + BytePlus tax', () => {
+    expect(videoUsageCents({ model: 'seedance-2-0', durationSec: 5, resolution: '720p' })).toBe(184) // $0.37/s
+    expect(videoUsageCents({ model: 'seedance-2-0', durationSec: 5, resolution: '1080p' })).toBe(455) // $0.91/s
+    expect(videoUsageCents({ model: 'seedance-2-0', durationSec: 5, resolution: '4k' })).toBe(944) // $1.89/s
+  })
+
+  it('Seedance 2.0 with a reference clip bills in + out seconds at the lower rate, at least 9', () => {
+    expect(videoUsageCents({ model: 'seedance-2-0', durationSec: 5, resolution: '720p', inputVideoSec: 15 })).toBe(451)
+    const short = videoUsageCents({ model: 'seedance-2-0', durationSec: 2, resolution: '720p', inputVideoSec: 1 })
+    expect(short).toBe(seedanceTokenCents('seedance-2-0', '720p', 9 * 21_600, true))
+  })
+
+  it('Seedance 2.5 holds at the reservation edge and settles on real tokens', () => {
+    expect(videoUsageCents({ model: 'seedance-2-5', durationSec: 5, resolution: '720p' })).toBe(seedance25HoldCents(5, 'without-reference-video', 0, '720p'))
+    expect(seedance25HoldCents(5, 'without-reference-video', 0, '720p')).toBe(286)
+    // 108,000 tokens (5 s of 720p) at $10.7/M + tax = $1.247 → 281 cents
+    expect(seedance25TokenCents(108_000, 'without-reference-video', '720p')).toBe(281)
+    expect(seedance25TokenCents(0, 'without-reference-video', '720p')).toBeNull()
+  })
+
+  it('Kling with sound costs more; unknown sound is priced with sound so a hold is never short', () => {
+    const silent = videoUsageCents({ model: 'kling-3-0', durationSec: 5, resolution: '720p', generateAudio: false })
+    const sound = videoUsageCents({ model: 'kling-3-0', durationSec: 5, resolution: '720p', generateAudio: true })
+    expect(silent).toBe(103)
+    expect(sound).toBe(153)
+    expect(videoUsageCents({ model: 'kling-3-0', durationSec: 5, resolution: '720p' })).toBe(sound)
+    expect(videoUsageCents({ model: 'kling-3-0-omni', durationSec: 5, resolution: '4k', generateAudio: false })).toBe(511)
+  })
+
+  it('prices the other video models per second', () => {
+    expect(videoUsageCents({ model: 'gemini-omni-flash', durationSec: 10, resolution: '720p' })).toBe(246)
+    expect(videoUsageCents({ model: 'wan3.0-t2v', durationSec: 5, resolution: '1080P' })).toBe(243)
+    expect(videoUsageCents({ model: 'wan3.0-r2v', durationSec: 5, resolution: '720P', inputVideoSec: 15 })).toBe(486)
+    expect(videoUsageCents({ model: 'happyhorse-1.1-t2v', durationSec: 5, resolution: '720P' })).toBe(170)
+    expect(videoUsageCents({ model: 'kling-3-0-turbo', durationSec: 5, resolution: '1080p' })).toBe(170)
+  })
+
+  it('Genjutsu per source second and the face-slot overflow', () => {
+    expect(genjutsuCents('720p', 10)).toBe(1533)
+    expect(genjutsuCents('480p', 4)).toBe(usageCents(4 * 0.318))
+    expect(seedanceOverflowCents('seedance-2-5', 5, '720p')).toBe(562)
+  })
+})
+
+describe('images and audio', () => {
+  it('fixed image models charge cost × 2.25', () => {
+    expect(imageUsageCents('seedream')).toBe(9)
+    expect(imageUsageCents('seedream-pro')).toBe(23)
+    expect(imageUsageCents('nano-banana-pro')).toBe(37)
+    expect(imageUsageCents('nano-banana-flash')).toBe(17)
+  })
+
+  it('GPT images hold a ceiling and settle to exact cost', () => {
+    expect(isExactCostImageModel('gpt-image-2.5-flare')).toBe(true)
+    expect(isExactCostImageModel('seedream')).toBe(false)
+    expect(imageUsageCents('gpt-image-2.5-flare', 'medium')).toBe(27)
+    expect(imageUsageCents('gpt-image-2.5-flare', 'high')).toBeGreaterThan(imageUsageCents('gpt-image-2.5-flare', 'medium'))
+  })
+
+  it('voiceover is 5 cents per 1,000 characters with a 1-cent floor', () => {
+    expect(voiceoverCents(1000)).toBe(5)
+    expect(voiceoverCents(10)).toBe(1)
+    expect(voiceoverCents(0)).toBe(1)
+  })
+})

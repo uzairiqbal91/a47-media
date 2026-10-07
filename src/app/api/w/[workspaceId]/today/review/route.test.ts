@@ -26,7 +26,8 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
 
 const loadWeeklyReviewViewMock = vi.fn((..._a: unknown[]): unknown => undefined)
 const generateWeeklyReviewForRoutineMock = vi.fn((..._a: unknown[]): unknown => undefined)
-vi.mock('@/lib/editorial/weekly-review', () => ({
+vi.mock('@/lib/editorial/weekly-review', async (importOriginal) => ({
+  withoutVendorDollars: (await importOriginal<typeof import('@/lib/editorial/weekly-review')>()).withoutVendorDollars,
   loadWeeklyReviewView: (...a: unknown[]) => loadWeeklyReviewViewMock(...a),
   generateWeeklyReviewForRoutine: (...a: unknown[]) => generateWeeklyReviewForRoutineMock(...a),
 }))

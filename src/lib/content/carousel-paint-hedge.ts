@@ -34,6 +34,7 @@
  *    (or failure) stays the slide's, so the record still says what the plan's ladder did.
  */
 import { GraphicModerationError } from '@/lib/ai/generate-graphic-image'
+import { DEFAULT_GPT_IMAGE_MODEL } from '@/lib/ai/graphic-ladder-limits'
 import type { CarouselAiImageModel } from '@/lib/content/carousel-ai-models'
 import type { CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
 import { raceFirstPassingPaint, type PaintCheckStatus } from '@/lib/content/race-first-passing-paint'
@@ -78,8 +79,13 @@ export function slideCarriesStoryPicture(manifest: Pick<CarouselReferenceManifes
   return Boolean(manifest?.entries.some((entry) => entry.role === 'content'))
 }
 
-/** The painters the hedge applies to: GPT Image 2, the painted carousel's default (ENG-848 review). */
-export const CAROUSEL_PAINT_HEDGE_MODELS: ReadonlySet<CarouselAiImageModel> = new Set<CarouselAiImageModel>(['gpt-image-2'])
+/**
+ * The painters the hedge applies to: the painted carousel's default (ENG-848 review), GPT Image 2.5
+ * Flare since ENG-1138. The thresholds above were measured on GPT Image 2; Flare's median paint is
+ * about half its time (28 s vs 53 s, 7 Oct 2026) and never reached the 40 s trigger in the bake-off,
+ * so the hedge is the same insurance, firing less.
+ */
+export const CAROUSEL_PAINT_HEDGE_MODELS: ReadonlySet<CarouselAiImageModel> = new Set<CarouselAiImageModel>([DEFAULT_GPT_IMAGE_MODEL])
 
 /** `ai_call_usage.tag` on the second paint's rows, so the extra cost is its own line. */
 export const CAROUSEL_PAINT_HEDGE_USAGE_TAG = 'carousel.paint-hedge'

@@ -87,7 +87,7 @@ describe('AudioStudio · Creator New Direction', () => {
     expect(within(stage).getByRole('heading', { level: 1, name: 'Audio Studio' })).toBeInTheDocument()
     const first = inspirationCatalog.find((item) => item.type === 'audio')!
     expect(within(stage).getByRole('button', { name: `Explore ${first.title}` })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Generate sound scene/ })).toHaveTextContent('1 credit')
+    expect(screen.getByRole('button', { name: /Generate sound scene/ })).toHaveTextContent('$0.30')
   })
 
   it('lists a finished scene as a row that plays, downloads and opens the A47 preview', async () => {

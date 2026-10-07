@@ -2,13 +2,13 @@
  * THE entry point for every AUTO-generated graphic (2026-07-26, operator-directed).
  *
  * ── The ladder ──
- * GPT Image 2 → Nano Banana Pro → Seedream. GPT Image 2 is the primary because it renders LETTERING
- * far better than Seedream, which is what the style-reference work needs; the other two exist so an
+ * GPT Image 2.5 Flare → Nano Banana Pro → Seedream (`AUTO_GRAPHIC_LADDER`). The GPT model is the
+ * primary because it renders LETTERING far better than Seedream, which is what the style-reference work needs; the other two exist so an
  * OpenRouter or provider outage does not stop the newsroom.
  *
  * The pipeline is the whole scope. `/dashboard/ai-images` is UNCHANGED: it is a manual power tool
  * where a human deliberately picks a model, and Seedream 5.0 Pro's ten-reference support has no
- * equivalent here (GPT Image 2 takes four, at 4.5MB each).
+ * equivalent here (GPT Image takes four, at 4.5MB each).
  *
  * ── Why one entry point and not three call-site swaps ──
  * A fallback that lives at each call site is a fallback that drifts. More importantly, the model that
@@ -26,7 +26,7 @@
  * This repo's rule is "all AI via OpenRouter". Image generation now carries TWO written exceptions,
  * approved 2026-08-26 and recorded in CLAUDE.md — do not widen this list
  * without amending those too:
- *   - GPT Image 2  → OpenRouter (the rule).
+ *   - GPT Image (2.5 Flare, the shared default; 2.5 Sunburst) → OpenRouter (the rule).
  *   - Nano Banana Pro → Google's Gemini API DIRECTLY, on the existing GEMINI_API_KEY, so a provider
  *     error arrives as Google wrote it instead of reshaped by a gateway (`gemini-image.ts`).
  *   - Seedream → a direct BytePlus/Ark call with its own key, which predates the rule. It stays the
@@ -37,7 +37,6 @@ import sharp from 'sharp'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import {
   callOpenRouterImageGen,
-  GPT_IMAGE_2_OPENROUTER_MODEL,
   GPT_IMAGE_25_FLARE_OPENROUTER_MODEL,
   GPT_IMAGE_25_SUNBURST_OPENROUTER_MODEL,
   type OpenRouterGptImageModel,
@@ -47,12 +46,14 @@ import { generateSingleImage } from './seedream'
 import { SEEDREAM_PRO_MAX_REFERENCE_IMAGES, SEEDREAM_PRO_MODEL } from './ai-image-models'
 import { maskReferenceFaces } from './mask-reference-faces'
 import { withDeadline } from './with-deadline'
+import type { CostAttribution } from './usage-meter'
 // The refusal matcher lives with the failure classes (ENG-825) so the Seedream client's meter and
 // this ladder call a failure the same thing; the matcher itself is unchanged.
 import { isModerationRefusal } from './image-failure-class'
 import { describeStyleReference } from './describe-style-reference'
 import type { CarouselAiImageModel } from '@/lib/content/carousel-ai-models'
 import {
+  AUTO_GRAPHIC_LADDER,
   GRAPHIC_MODEL_SELECTED_CEILING_MS,
   MAX_REFERENCE_BYTES,
   MIN_LADDER_RUNG_MS,
@@ -64,7 +65,6 @@ import {
 export type { GraphicModel } from './graphic-ladder-limits'
 
 const GPT_GRAPHIC_MODELS: Array<{ model: Extract<GraphicModel, `gpt-image-${string}`>; providerModel: OpenRouterGptImageModel }> = [
-  { model: 'gpt-image-2', providerModel: GPT_IMAGE_2_OPENROUTER_MODEL },
   { model: 'gpt-image-2.5-flare', providerModel: GPT_IMAGE_25_FLARE_OPENROUTER_MODEL },
   { model: 'gpt-image-2.5-sunburst', providerModel: GPT_IMAGE_25_SUNBURST_OPENROUTER_MODEL },
 ]
@@ -175,6 +175,8 @@ export interface GenerateGraphicImageOptions {
    * record (the GPT and Seedream rungs meter themselves). Recording only.
    */
   usageTag?: string
+  /** ENG-1141 — the run / workspace / user this picture is for, on every rung's cost row. */
+  attribution?: CostAttribution
   /** GPT Image 2 quality knob. Defaults to 'medium' — see {@link DEFAULT_QUALITY}. */
   quality?: 'low' | 'medium' | 'high'
   /** GPT Image 2 resolution tier. Defaults to 2K; latency-sensitive callers may request 1K. */
@@ -574,7 +576,7 @@ export async function generateGraphicImage(
   const seedreamSize = opts.seedreamSize ?? '2K'
   const requestedModel = opts.model ?? 'auto'
   const configuredModels: GraphicModel[] = requestedModel === 'auto'
-    ? ['gpt-image-2', 'nano-banana-pro', 'seedream']
+    ? [...AUTO_GRAPHIC_LADDER]
     : Array.from(new Set<GraphicModel>([requestedModel, ...(opts.fallbackModels ?? [])]))
   const referenceLimit = configuredModels.includes('seedream-pro')
     ? SEEDREAM_PRO_MAX_REFERENCE_IMAGES
@@ -755,6 +757,7 @@ export async function generateGraphicImage(
           timeoutMs: rungBudget(fallbacksAfter(model), ceilingFor(model)),
           maxRetries: 1,
           tag: opts.usageTag,
+          attribution: opts.attribution,
           signal: opts.signal,
         })
         return { bytes: Buffer.from(base64Data, 'base64'), contentType: mimeType }
@@ -773,6 +776,7 @@ export async function generateGraphicImage(
           timeoutMs: rungBudget(fallbacksAfter('nano-banana-pro'), ceilingFor('nano-banana-pro')),
           maxRetries: 1,
           signal: opts.signal,
+          attribution: opts.attribution,
         })
         return { bytes: Buffer.from(base64Data, 'base64'), contentType: mimeType }
       },
@@ -805,7 +809,7 @@ export async function generateGraphicImage(
               undefined,
               dataUris,
               undefined,
-              { tag: opts.usageTag },
+              { tag: opts.usageTag, attribution: opts.attribution },
             )
             // The download is part of the same budget — a 30s constant could outlive what is left.
             const res = await safeFetch(tempUrl, {
@@ -836,7 +840,7 @@ export async function generateGraphicImage(
               undefined,
               dataUris,
               SEEDREAM_PRO_MODEL,
-              { tag: opts.usageTag },
+              { tag: opts.usageTag, attribution: opts.attribution },
             )
             const res = await safeFetch(tempUrl, {
               signal: AbortSignal.timeout(Math.max(5_000, Math.min(30_000, remainingMs()))),

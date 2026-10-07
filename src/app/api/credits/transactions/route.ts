@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { readUsageSwitchedAt } from '@/lib/usage/usage-switch'
 
 export async function GET(request: NextRequest) {
   try {
@@ -34,7 +35,11 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Failed to fetch transactions' }, { status: 500 })
     }
 
+    // ENG-1142: rows before this time are old credits, not cents.
+    const switchedAt = await readUsageSwitchedAt(await createServiceClient())
+
     return NextResponse.json({
+      switchedAt,
       transactions: transactions || [],
       total: count || 0,
       page,

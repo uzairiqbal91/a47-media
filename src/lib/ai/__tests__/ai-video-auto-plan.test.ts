@@ -208,9 +208,9 @@ describe('Auto plan materialization', () => {
   })
 
   it('uses registry defaults and public settings that describe provider-determined output honestly', () => {
-    expect(normalizeAutoVideoCandidate(candidate('seedance-2-0', 'create'), inputs(), allAvailable)).toMatchObject({ quantity: 1, settings: { duration: 5, ratio: 'adaptive', resolution: '720p', audio: 'generated' }, estimatedCredits: 5, estimateKind: 'exact' })
-    expect(normalizeAutoVideoCandidate(candidate('gemini-omni-flash', 'edit_video', 'edit_video'), inputs('video'), allAvailable)).toMatchObject({ settings: { duration: 'provider_determined', ratio: 'source_derived', audio: 'native' }, estimatedCredits: 10, estimateKind: 'maximum_hold' })
-    expect(normalizeAutoVideoCandidate(candidate('kling-3-0-motion', 'motion_transfer', 'appearance_image', 'motion_video'), inputs('image', 'video'), allAvailable)).toMatchObject({ settings: { duration: 'provider_determined', ratio: 'source_derived', audio: 'original' }, estimatedCredits: 30, estimateKind: 'maximum_hold' })
+    expect(normalizeAutoVideoCandidate(candidate('seedance-2-0', 'create'), inputs(), allAvailable)).toMatchObject({ quantity: 1, settings: { duration: 5, ratio: 'adaptive', resolution: '720p', audio: 'generated' }, estimatedCredits: 184, estimateKind: 'exact' })
+    expect(normalizeAutoVideoCandidate(candidate('gemini-omni-flash', 'edit_video', 'edit_video'), inputs('video'), allAvailable)).toMatchObject({ settings: { duration: 'provider_determined', ratio: 'source_derived', audio: 'native' }, estimatedCredits: 246, estimateKind: 'maximum_hold' })
+    expect(normalizeAutoVideoCandidate(candidate('kling-3-0-motion', 'motion_transfer', 'appearance_image', 'motion_video'), inputs('image', 'video'), allAvailable)).toMatchObject({ settings: { duration: 'provider_determined', ratio: 'source_derived', audio: 'original' }, estimatedCredits: 918, estimateKind: 'maximum_hold' })
   })
 
   it('does not accept short claimed durations as a substitute for verified Seedance video dimensions', () => {
@@ -277,12 +277,12 @@ describe('Auto plan materialization', () => {
 
 describe('locked file jobs', () => {
   it.each([
-    [[], 'seedance-2-5', 'create', [], { duration: 5, ratio: 'adaptive', resolution: '480p', audio: 'generated' }, 6, 'provider_reconciled'],
-    [['image'], 'seedance-2-5', 'reference_guided', ['visual_reference'], { resolution: '480p', audio: 'generated' }, 6, 'provider_reconciled'],
-    [['image', 'audio'], 'seedance-2-5', 'reference_guided', ['visual_reference', 'audio_reference'], { resolution: '480p', audio: 'reference' }, 6, 'provider_reconciled'],
-    [['audio'], 'wan3.0-t2v', 'attach_audio', ['audio_track'], { duration: 5, ratio: '16:9', resolution: '720P', audio: 'track' }, 5, 'exact'],
-    [['video'], 'gemini-omni-flash', 'edit_video', ['edit_video'], { duration: 'provider_determined', ratio: 'source_derived', resolution: '720p', audio: 'native' }, 10, 'maximum_hold'],
-    [['image', 'video'], 'kling-3-0-motion', 'motion_transfer', ['appearance_image', 'motion_video'], { duration: 'provider_determined', audio: 'original' }, 30, 'maximum_hold'],
+    [[], 'seedance-2-5', 'create', [], { duration: 5, ratio: 'adaptive', resolution: '480p', audio: 'generated' }, 182, 'provider_reconciled'],
+    [['image'], 'seedance-2-5', 'reference_guided', ['visual_reference'], { resolution: '480p', audio: 'generated' }, 182, 'provider_reconciled'],
+    [['image', 'audio'], 'seedance-2-5', 'reference_guided', ['visual_reference', 'audio_reference'], { resolution: '480p', audio: 'reference' }, 182, 'provider_reconciled'],
+    [['audio'], 'wan3.0-t2v', 'attach_audio', ['audio_track'], { duration: 5, ratio: '16:9', resolution: '720P', audio: 'track' }, 122, 'exact'],
+    [['video'], 'gemini-omni-flash', 'edit_video', ['edit_video'], { duration: 'provider_determined', ratio: 'source_derived', resolution: '720p', audio: 'native' }, 246, 'maximum_hold'],
+    [['image', 'video'], 'kling-3-0-motion', 'motion_transfer', ['appearance_image', 'motion_video'], { duration: 'provider_determined', audio: 'original' }, 918, 'maximum_hold'],
   ] as const)('maps %j to %s', (types, model, operation, uses, settings, credits, estimateKind) => {
     const input = inputs(...types)
     const plan = deterministicAutoVideoPlan(input, allAvailable)

@@ -37,6 +37,7 @@ import {
   type ResolvedInputs,
   type Submission,
 } from '@/lib/studio/models'
+import { recordVideoGenerationCost } from '@/lib/costs/video-cost'
 
 const HIGGSFIELD_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'] as const
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024
@@ -427,6 +428,7 @@ export async function advanceHiggsfieldPublisherJob(
       .select('id')
       .maybeSingle()
     if (!done) return 'skipped'
+    recordVideoGenerationCost(client, row.id)
     return 'completed'
   } catch (err) {
     console.error('[ai-videos] Higgsfield copy failed; will retry', row.id, err instanceof Error ? err.message : err)

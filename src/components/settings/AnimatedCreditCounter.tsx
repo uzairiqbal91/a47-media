@@ -5,13 +5,15 @@ import { motion } from 'motion/react'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
 
 interface AnimatedCreditCounterProps {
+  /** ENG-1142: usage in US cents, shown as dollars ("$12.40"). */
   value: number
   animate?: boolean
   onAnimationComplete?: () => void
 }
 
-function formatWithCommas(n: number): string {
-  return n.toLocaleString()
+function formatWithCommas(cents: number): string {
+  const dollars = Math.max(0, cents) / 100
+  return `$${dollars.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 }
 
 function padDigits(str: string, length: number): string {

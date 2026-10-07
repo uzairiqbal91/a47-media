@@ -230,8 +230,8 @@ describe('AE2 / AE6 — what the creation sheet does with a submit result', () =
     const dialog = await screen.findByRole('dialog')
     const alert = await screen.findByRole('alert')
     expect(dialog).toContainElement(alert)
-    expect(alert).toHaveTextContent('Insufficient credits')
-    expect(alert).toHaveTextContent('This generation requires 40 credits.')
+    expect(alert).toHaveTextContent('Not enough usage left')
+    expect(alert).toHaveTextContent('This generation needs $0.40 of usage.')
     // The reason is IN the sheet, not floating over it where the keyboard would be.
     expect(toastError).not.toHaveBeenCalled()
   })
@@ -252,8 +252,8 @@ describe('the submit handler returns a result, not a bare boolean (KTD12)', () =
     // Desktop has no sheet to render into, so the toast is unchanged — including its
     // second line, which is why the refusal carries `detail` and not one flattened string.
     await waitFor(() =>
-      expect(toastError).toHaveBeenCalledWith('Insufficient credits', {
-        description: 'This generation requires 40 credits.',
+      expect(toastError).toHaveBeenCalledWith('Not enough usage left', {
+        description: 'This generation needs $0.40 of usage.',
       })
     )
   })

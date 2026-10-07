@@ -26,7 +26,7 @@ const failedImage: AiImageGeneration = {
 const autoPlan: AutoImagePlan = {
   version: 1,
   inputFingerprint: 'a'.repeat(64),
-  model: 'gpt-image-2',
+  model: 'gpt-image-2.5-flare',
   aspectRatio: '16:9',
   quality: 'high',
   size: '16:9',
@@ -118,12 +118,12 @@ describe('AiImageStudio desktop generation', () => {
       referenceImages: referenceUrls,
       imageCount: 1,
     })
-    expect(screen.getByLabelText('Model')).toHaveTextContent('GPT Image 2')
+    expect(screen.getByLabelText('Model')).toHaveTextContent('GPT Image 2.5 Flare')
     expect(screen.getByLabelText('Aspect ratio')).toHaveTextContent('Landscape (16:9)')
     expect(screen.getByLabelText('Quality')).toHaveTextContent('High')
     expect(screen.getByLabelText('Reason')).toHaveTextContent(autoPlan.reason)
     expect(screen.getByLabelText('Warnings')).toHaveTextContent(autoPlan.warnings[0])
-    expect(screen.getByLabelText('Estimated credits')).toHaveTextContent('1 credit')
+    expect(screen.getByLabelText('Estimated usage')).toHaveTextContent('$0.01')
 
     await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
 
@@ -132,7 +132,7 @@ describe('AiImageStudio desktop generation', () => {
     expect(JSON.parse(String(generationCall?.[1]?.body))).toMatchObject({
       prompt: 'A wide investigative-news illustration',
       count: 1,
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       quality: 'high',
       gpt_size: '16:9',
       autoPlan,
@@ -184,7 +184,7 @@ describe('AiImageStudio desktop generation', () => {
     render(<AiImageStudio initialImages={[]} />)
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A wide illustration')
     await user.click(screen.getByRole('button', { name: 'Configure' }))
-    expect(await screen.findByLabelText('Model')).toHaveTextContent('GPT Image 2')
+    expect(await screen.findByLabelText('Model')).toHaveTextContent('GPT Image 2.5 Flare')
 
     await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
 
@@ -205,7 +205,7 @@ describe('AiImageStudio desktop generation', () => {
     await user.click(screen.getByRole('button', { name: 'Configure' }))
     await user.click(await screen.findByRole('button', { name: 'Change settings' }))
 
-    expect(screen.getByRole('button', { name: 'Choose image model' })).toHaveTextContent('GPT Image 2')
+    expect(screen.getByRole('button', { name: 'Choose image model' })).toHaveTextContent('GPT Image 2.5')
     expect(screen.getByRole('button', { name: 'Landscape' })).toHaveAttribute('aria-pressed', 'true')
     await user.click(screen.getByRole('button', { name: 'Advanced settings' }))
     expect(screen.getByRole('button', { name: 'High' })).toHaveAttribute('aria-pressed', 'true')
@@ -335,7 +335,7 @@ describe('AiImageStudio desktop generation', () => {
     const user = userEvent.setup()
     const image: AiImageGeneration = {
       ...completedImage('gpt-result', 'Glass architecture under a blue sky', '2026-08-30T10:00:00.000Z'),
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       quality: 'high',
       size: '16:9',
       reference_image_url: JSON.stringify(['https://media.example/reference.png']),
@@ -345,7 +345,7 @@ describe('AiImageStudio desktop generation', () => {
     await user.click(screen.getByRole('button', { name: `Open image: ${image.prompt}` }))
     await user.click(screen.getByRole('button', { name: 'Regenerate' }))
 
-    expect(screen.getByRole('button', { name: 'Choose image model' })).toHaveTextContent('GPT Image 2')
+    expect(screen.getByRole('button', { name: 'Choose image model' })).toHaveTextContent('GPT Image 2.5')
     expect(screen.getByRole('textbox', { name: 'Describe your image' })).toHaveValue(image.prompt)
     expect(screen.getByRole('img', { name: 'Reference 1' })).toHaveAttribute('src', 'https://media.example/reference.png')
     expect(screen.getByRole('button', { name: 'Landscape' })).toHaveAttribute('aria-pressed', 'true')
@@ -556,11 +556,11 @@ describe('AiImageStudio desktop generation', () => {
     await user.type(screen.getByRole('textbox', { name: 'Describe your image' }), 'A single portrait')
     await user.click(screen.getByRole('button', { name: '4' }))
     await user.click(screen.getByRole('button', { name: 'Choose image model' }))
-    await user.click(screen.getByRole('option', { name: 'GPT Image 2' }))
+    await user.click(screen.getByRole('option', { name: 'GPT Image 2.5' }))
     await user.click(screen.getByRole('button', { name: /^Generate 1 image/ }))
 
     expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       count: 1,
     })
     expect(document.querySelectorAll('[data-processing]')).toHaveLength(1)

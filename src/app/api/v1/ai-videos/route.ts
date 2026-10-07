@@ -50,6 +50,7 @@ import {
   readGenjutsuSourceSeconds,
   submitGenjutsuJobs,
 } from '@/lib/ai/genjutsu-video'
+import { recordVideoGenerationCost } from '@/lib/costs/video-cost'
 
 // 300s: Gemini Omni Flash is SYNCHRONOUS — the request blocks for the full generation
 // (~34s measured) + up to a 60s file-poll. generateGeminiVideo self-bounds to OVERALL_BUDGET_MS
@@ -812,7 +813,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   )
   let perVideoCost = seedance25Tier
     ? calculateSeedance25ReservationCredits(billableDuration, seedance25Tier, referenceVideoDurationSec)
-    : calculateVideoCreditCost(model, billableDuration, resolution, hasWan3VideoReference ? WAN3_REFERENCE_VIDEO_HOLD_SECONDS : hasSeedanceVideoReference ? 15 : 0)
+    : calculateVideoCreditCost(model, billableDuration, resolution, hasWan3VideoReference ? WAN3_REFERENCE_VIDEO_HOLD_SECONDS : hasSeedanceVideoReference ? 15 : 0, typeof safeOptions.generateAudio === 'boolean' ? safeOptions.generateAudio : undefined)
   let totalCost = perVideoCost * quantity
 
   // Route-level billing, persistence, and dispatch all consume the single normalized result.
@@ -908,8 +909,10 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
         }
         const faceVendor = claimed?.vendor ?? 'byteplus'
         if (faceVendor === 'higgsfield' || faceVendor === 'fal') {
-          const quoted = falSeedanceOverflowCredits(model, duration, resolution)
           const byteplusCreditCost = perVideoCost
+          // ENG-1140: the overflow quote is flat per second, so at 1080p it can sit below the
+          // BytePlus hold. Never quote the overflow cheaper than the line the user was moved off.
+          const quoted = Math.max(falSeedanceOverflowCredits(model, duration, resolution), byteplusCreditCost)
           if (raw.confirmOverflowCredits !== quoted) {
             return NextResponse.json({
               error: 'BytePlus is full. Confirm the higher price to continue.',
@@ -978,7 +981,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
 
   // Upfront credit deduction
   const modelLabel = AI_VIDEO_MODELS[model].label
-  const description = `${modelLabel} video — ${quantity > 1 ? `${quantity}× ` : ''}${duration}s @ ${resolution} — ${totalCost} credits`
+  const description = `${modelLabel} video — ${quantity > 1 ? `${quantity}× ` : ''}${duration}s @ ${resolution} — ${totalCost} cents of usage`
   const { data: mediaRequest, error: mediaRequestError } = await serviceClient
     .from('media_generation_requests')
     .insert({
@@ -1228,14 +1231,14 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
       const { error: refundErrResult } = await serviceClient.rpc('refund_credits', {
         p_publisher_id: publisherId,
         p_amount: totalCost,
-        p_description: `AI Video refund — batch insert failed — ${totalCost} credits`,
+        p_description: `AI Video refund — batch insert failed — ${totalCost} cents of usage`,
         p_media_request_id: mediaRequest.id,
       })
       if (refundErrResult) {
         console.error('[ai-videos] batch refund failed:', refundErrResult)
         await reportRefundFailure(serviceClient, {
           dedupeKey: crypto.randomUUID(), // batch insert failed — no row ids exist
-          message: `AI Video batch refund of ${totalCost} credits after insert failure FAILED`,
+          message: `AI Video batch refund of ${totalCost} cents after insert failure FAILED`,
           context: { rpc: 'refund_credits', publisherId: publisherId, amount: totalCost, error: refundErrResult.message },
         })
       }
@@ -1243,7 +1246,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
       console.error('[ai-videos] batch refund threw:', refundErr)
       await reportRefundFailure(serviceClient, {
         dedupeKey: crypto.randomUUID(),
-        message: `AI Video batch refund of ${totalCost} credits after insert failure THREW`,
+        message: `AI Video batch refund of ${totalCost} cents after insert failure THREW`,
         context: { rpc: 'refund_credits', publisherId: publisherId, amount: totalCost, error: refundErr instanceof Error ? refundErr.message : String(refundErr) },
       })
     }
@@ -1566,11 +1569,12 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
               .catch(err => console.error('[ai-videos] Gemini orphan cleanup failed for row', rowId, ':', err))
             return
           }
+          recordVideoGenerationCost(serviceClient, rowId, { outputSeconds: result.outputSeconds })
           // Row claimed + completed. NOW reconcile-refund down to the real output length, and lower
           // the recorded credit_cost only when the refund actually applied — a failed refund must
           // leave credit_cost at the cap the wallet still holds (never a silent over-charge).
           if (refund > 0) {
-            const applied = await refundVideoCredits(serviceClient, rowId, publisherId, refund, `reconciled to ${reconciledCost}-credit output`)
+            const applied = await refundVideoCredits(serviceClient, rowId, publisherId, refund, `reconciled to ${reconciledCost}-cent output`)
             if (applied) {
               const { error: costErr } = await serviceClient
                 .from('ai_video_generations')

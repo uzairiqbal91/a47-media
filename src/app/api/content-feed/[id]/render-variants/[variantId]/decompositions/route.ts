@@ -6,6 +6,7 @@ import {
   type WorkspaceActorSession,
 } from '@/lib/workspace/resolve-workspace-actor'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
+import { SEEDREAM_LAYER_RESERVE_CENTS, formatUsageDollars } from '@/lib/usage/prices'
 import {
   listSeedreamLayerJobs,
   queueCarouselSlideLayerJob,
@@ -118,13 +119,13 @@ export async function POST(
       size: size as SeedreamLayerJobSize,
       requestKey,
     })
-    return NextResponse.json({ decomposition: job, reservedCredits: 5 }, { status: 202 })
+    return NextResponse.json({ decomposition: job, reservedCredits: SEEDREAM_LAYER_RESERVE_CENTS }, { status: 202 })
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     const insufficient = message.toLowerCase().includes('insufficient')
     return NextResponse.json({
       error: insufficient
-        ? 'You need 5 available credits to start decomposition'
+        ? `You need ${formatUsageDollars(SEEDREAM_LAYER_RESERVE_CENTS)} of usage left to start decomposition`
         : 'Failed to queue layer decomposition',
     }, { status: insufficient ? 402 : 422 })
   }

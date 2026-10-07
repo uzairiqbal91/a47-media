@@ -1,11 +1,11 @@
-import { PRICING_TIERS } from '@/lib/credits/constants'
+import { SEEDREAM_LAYER_COST_USD, SEEDREAM_LAYER_RESERVE_CENTS, seedreamLayerCentsForCosts } from '@/lib/usage/prices'
 
 const LOW_TIER_MAX_PIXELS = 2_610_000
-const LOW_TIER_USD = 0.0225
-const HIGH_TIER_USD = 0.045
-const LOWEST_CREDIT_VALUE_USD = Math.min(...PRICING_TIERS.map(tier => tier.price / tier.credits))
+const LOW_TIER_USD = SEEDREAM_LAYER_COST_USD.small
+const HIGH_TIER_USD = SEEDREAM_LAYER_COST_USD.large
 
-export const SEEDREAM_LAYER_MAX_RESERVED_CREDITS = 5
+/** ENG-1142: usage cents held for a split (five large layers at 11 cents). Pinned in SQL. */
+export const SEEDREAM_LAYER_MAX_RESERVED_CREDITS = SEEDREAM_LAYER_RESERVE_CENTS
 
 export type SeedreamLayerPrice = {
   providerCostUsd: number
@@ -23,9 +23,7 @@ export function priceSeedreamLayerBundle(sizes: string[]): SeedreamLayerPrice {
     return { pixels, costUsd: pixels <= LOW_TIER_MAX_PIXELS ? LOW_TIER_USD : HIGH_TIER_USD }
   })
   const providerCostUsd = Number(itemCosts.reduce((sum, item) => sum + item.costUsd, 0).toFixed(4))
-  const creditsToCharge = Math.min(
-    SEEDREAM_LAYER_MAX_RESERVED_CREDITS,
-    Math.max(1, Math.ceil(providerCostUsd / LOWEST_CREDIT_VALUE_USD)),
-  )
+  // ENG-1142: each layer at its own size tier (6¢ small / 11¢ large), never above the hold.
+  const creditsToCharge = seedreamLayerCentsForCosts(itemCosts.map(item => item.costUsd))
   return { providerCostUsd, creditsToCharge, itemCosts }
 }

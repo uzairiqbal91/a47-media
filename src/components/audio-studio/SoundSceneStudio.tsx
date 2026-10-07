@@ -4,6 +4,7 @@ import { CircleHelp, ImagePlus, Plus, X } from 'lucide-react'
 import Image from 'next/image'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
+import { formatUsageDollars, SOUND_SCENE_CENTS_PER_SECOND } from '@/lib/usage/prices'
 import { AUDIO_SCENE_DURATION, AUDIO_SCENE_MAX_PROMPT_CHARS, AUDIO_SCENE_MAX_REFERENCE_BYTES, AUDIO_SCENE_MODEL, calculateAudioSceneCredits, type PublicAudioScene, type AudioSceneSourceMode, type AudioSceneOutputConfig } from '@/lib/ai/audio-scene-model'
 import type { SoundSceneStudioSlotProps } from './AudioStudio'
 import { AudioModeSwitcher } from './AudioModeSwitcher'
@@ -186,7 +187,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
       }) })
       if (!response.ok && response.status < 500) {
         setGenerations(current => current.filter(scene => scene.id !== generationId))
-        setError(response.status === 402 ? 'Not enough credits. Your balance has been refreshed.' : 'Could not submit this scene. Check your prompt and references.')
+        setError(response.status === 402 ? 'Not enough usage left. Your usage has been refreshed.' : 'Could not submit this scene. Check your prompt and references.')
         return
       }
       if (!response.ok) throw new Error()
@@ -315,7 +316,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
   )
 
   if (newDirection) {
-    const creditsLabel = cost === null ? '— credits' : `${cost} credit${cost === 1 ? '' : 's'}`
+    const creditsLabel = cost === null ? '—' : formatUsageDollars(cost)
     const generateState = submitting ? 'loading' : canGenerate ? 'default' : 'disabled'
     const stageTab: StageTab = libraryTab === 'inspirations' ? 'templates' : 'creations'
     const panel = <>
@@ -369,7 +370,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
           <label className="type-body-sm flex items-center justify-between gap-3 text-foreground">Exact length (seconds)
             <input type="number" min={5} max={120} step={1} value={Number.isNaN(duration) ? '' : duration} onChange={event => setDuration(event.target.value === '' ? NaN : Number(event.target.value))} className="type-body-sm h-10 w-24 rounded-control border border-input bg-card px-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
           </label>
-          <p className="type-caption text-muted-foreground">For dialogue, allow about 2.5 spoken words a second, plus pauses. Each started 30 seconds costs 1 credit.</p>
+          <p className="type-caption text-muted-foreground">For dialogue, allow about 2.5 spoken words a second, plus pauses. Each second costs {formatUsageDollars(SOUND_SCENE_CENTS_PER_SECOND)} of usage.</p>
           <p className="type-caption text-muted-foreground">Output: MP3 audio.</p>
           {tuningFields.map(field => <label key={field.key} className="type-body-sm flex items-center justify-between gap-3 text-foreground">
             <span>{field.label}<span className="type-caption block text-muted-foreground">{field.description}</span></span>
@@ -383,8 +384,8 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
       {error && <p role="alert" className="type-body-sm text-destructive">{error}</p>}
       <div className="flex flex-col gap-2">
         <GenerateButton state={generateState} credits={creditsLabel} label="Generate sound scene" onClick={() => void generate()} />
-        {balance !== null && cost !== null && balance < cost && <p className="type-body-sm text-muted-foreground">You need {cost} credits. Your balance is {balance}.</p>}
-        {balance === null && <p className="type-body-sm text-muted-foreground">Checking your credit balance…</p>}
+        {balance !== null && cost !== null && balance < cost && <p className="type-body-sm text-muted-foreground">This needs {formatUsageDollars(cost)} of usage. You have {formatUsageDollars(balance)} left.</p>}
+        {balance === null && <p className="type-body-sm text-muted-foreground">Checking your usage…</p>}
       </div>
     </>
     const starterSounds = audioInspirations.slice(0, 3)
@@ -407,7 +408,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
               mediaKey={key}
               title={title ?? scene.prompt}
               description={title ? scene.prompt : null}
-              meta={`${scene.outputDurationSeconds ? `${Math.round(scene.outputDurationSeconds)} s` : `${scene.requestedDurationSeconds} s requested`} · MP3 · ${scene.creditsCharged} credit${scene.creditsCharged === 1 ? '' : 's'} · ${new Date(scene.createdAt).toLocaleString()}`}
+              meta={`${scene.outputDurationSeconds ? `${Math.round(scene.outputDurationSeconds)} s` : `${scene.requestedDurationSeconds} s requested`} · MP3 · ${formatUsageDollars(scene.creditsCharged)} · ${new Date(scene.createdAt).toLocaleString()}`}
               openLabel={`Open sound scene: ${scene.prompt}`}
               onOpen={() => setOpenSceneId(scene.id)}
               state={scene.status === 'completed' ? 'ready' : scene.status === 'failed' ? 'failed' : 'working'}
@@ -415,7 +416,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
               note={scene.status === 'indeterminate'
                 ? 'We’re checking whether your audio finished. Your request is saved. Check back later; do not submit it again.'
                 : scene.status === 'failed'
-                  ? `${scene.errorMessage ?? 'Audio generation failed.'} ${scene.creditsRefunded ? `${scene.creditsCharged} credit${scene.creditsCharged === 1 ? '' : 's'} refunded.` : 'Your refund is being checked.'}`
+                  ? `${scene.errorMessage ?? 'Audio generation failed.'} ${scene.creditsRefunded ? `${formatUsageDollars(scene.creditsCharged)} returned.` : 'Your refund is being checked.'}`
                   : expired ? 'This playback link has expired. Refresh the page to get a fresh one.' : null}
               audioUrl={scene.status === 'completed' && active && !expiredScenes[scene.id] ? scene.outputUrl : null}
               active={active}
@@ -498,7 +499,7 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
           <label className="flex items-center gap-3 text-sm">Duration (seconds)<input type="number" min={5} max={120} step={1} value={Number.isNaN(duration) ? '' : duration} onChange={event => setDuration(event.target.value === '' ? NaN : Number(event.target.value))} className="w-24 rounded-lg border border-border bg-background p-2" /></label>
           {!validDuration && <p role="alert" className="text-sm text-destructive">Choose a whole number from 5 to 120 seconds.</p>}
         </fieldset>
-        <p className="-mt-3 text-xs leading-relaxed text-muted-foreground">For dialogue, estimate about 2.5 spoken words per second, then add pauses. For sound-only scenes, add up the moments and transitions. Choose any whole number from 5–120 seconds; the credit estimate updates below.</p>
+        <p className="-mt-3 text-xs leading-relaxed text-muted-foreground">For dialogue, estimate about 2.5 spoken words per second, then add pauses. For sound-only scenes, add up the moments and transitions. Choose any whole number from 5–120 seconds; the usage estimate updates below.</p>
         <details className="text-sm text-muted-foreground">
           <summary className="cursor-pointer">Advanced settings</summary>
           <p className="mt-2">Output: MP3 audio.</p>
@@ -521,9 +522,9 @@ export function SoundSceneStudio({ active, mode, onModeChange, feature, initialG
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </div>
       <div className="border-t border-border p-5 sm:p-6">
-        <button type="button" disabled={!canGenerate} onClick={() => void generate()} className="w-full rounded-xl bg-primary px-4 py-3 text-sm font-medium text-primary-foreground disabled:opacity-50">Generate sound scene · {cost ?? '—'} credits</button>
-        {balance !== null && cost !== null && balance < cost && <p className="mt-3 text-sm text-muted-foreground">You need {cost} credits. Your balance is {balance}.</p>}
-        {balance === null && <p className="mt-3 text-sm text-muted-foreground">Checking your credit balance…</p>}
+        <button type="button" disabled={!canGenerate} onClick={() => void generate()} className="w-full rounded-xl bg-primary px-4 py-3 text-sm font-medium text-primary-foreground disabled:opacity-50">Generate sound scene · {cost === null ? '—' : formatUsageDollars(cost)}</button>
+        {balance !== null && cost !== null && balance < cost && <p className="mt-3 text-sm text-muted-foreground">This needs {formatUsageDollars(cost)} of usage. You have {formatUsageDollars(balance)} left.</p>}
+        {balance === null && <p className="mt-3 text-sm text-muted-foreground">Checking your usage…</p>}
       </div>
     </section>
     <section ref={libraryRef} aria-label="Sound scene media panel" className="flex min-h-0 min-w-0 flex-1 flex-col rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)] lg:overflow-hidden">

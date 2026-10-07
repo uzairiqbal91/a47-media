@@ -155,7 +155,7 @@ export default async function WorkspaceLayout({
 
       <div className="flex-1 flex flex-col h-dvh overflow-hidden">
         <CreditBalanceErrorBoundary>
-          <CreditBalanceProvider userId={user.id} initialBalance={creditBalance}>
+          <CreditBalanceProvider userId={user.id} initialUsage={creditBalance}>
             <MissionControlHeader
               user={user}
               publisherName={viewerName}

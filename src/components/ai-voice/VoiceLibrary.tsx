@@ -13,6 +13,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { VOICE_CLONE_COST, type StudioClonedVoice } from '@/lib/ai/voice-clones'
+import { formatUsageDollars } from '@/lib/usage/prices'
 
 const POLL_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000] as const
 const PREVIEW_EVENT = 'a47:voice-preview'
@@ -55,20 +56,20 @@ function isSafeVoice(value: unknown, id: string): value is StudioClonedVoice {
 
 function failureCopy(voice: StudioClonedVoice) {
   if (voice.errorCode === 'credit_indeterminate') {
-    return "We're checking your credit charge; our team has been notified."
+    return "We're checking your usage charge; our team has been notified."
   }
   if (voice.errorCode === 'timeout') {
-    return 'The 5-credit reservation remains temporary while we confirm the provider outcome.'
+    return `The ${formatUsageDollars(VOICE_CLONE_COST)} reservation remains temporary while we confirm the provider outcome.`
   }
-  if (voice.creditsCharged === 0) return 'No credits were charged.'
-  if (voice.creditsRefunded) return `${voice.creditsCharged} credits returned.`
-  return `The ${voice.creditsCharged}-credit charge could not be returned automatically. Our team has been notified.`
+  if (voice.creditsCharged === 0) return 'No usage was charged.'
+  if (voice.creditsRefunded) return `${formatUsageDollars(voice.creditsCharged)} of usage returned.`
+  return `The ${formatUsageDollars(voice.creditsCharged)} charge could not be returned automatically. Our team has been notified.`
 }
 
 function failureReason(voice: StudioClonedVoice) {
   if (voice.errorCode === 'validation') return 'The sample was not accepted. Try a clearer recording.'
   if (voice.errorCode === 'timeout') return 'Creation took too long to confirm.'
-  if (voice.errorCode === 'insufficient_credits') return 'There were not enough credits to create this voice.'
+  if (voice.errorCode === 'insufficient_credits') return 'There was not enough usage left to create this voice.'
   if (voice.errorCode === 'credit_indeterminate') return 'Creation could not be confirmed.'
   return 'This voice could not be created.'
 }
@@ -494,12 +495,12 @@ export function VoiceLibrary({
       {!hasCards && (
         <div className="min-w-0 rounded-sm border border-border bg-card p-4">
           <p className="text-sm font-medium text-foreground">Create a reusable voice from a clear 10–60 second sample.</p>
-          <p className="mt-1 text-xs text-muted-foreground">Creation temporarily reserves {VOICE_CLONE_COST} credits and charges them only after provider acceptance. Voiceover generation keeps its normal word price.</p>
+          <p className="mt-1 text-xs text-muted-foreground">Creation temporarily reserves {formatUsageDollars(VOICE_CLONE_COST)} of usage and charges it only after provider acceptance. Voiceover generation keeps its normal word price.</p>
           {availableCredits !== null && availableCredits < VOICE_CLONE_COST && (
             <p className="mt-2 text-xs text-destructive">
-              Your current balance is {availableCredits}.{' '}
+              Your extra usage left is {formatUsageDollars(availableCredits)}.{' '}
               <Link href="/dashboard/settings?tab=billing" className="font-medium underline underline-offset-2">
-                Get more credits
+                Get more usage
               </Link>
               .
             </p>
@@ -510,7 +511,7 @@ export function VoiceLibrary({
             disabled={availableCredits !== null && availableCredits < VOICE_CLONE_COST}
             className="mt-3 min-h-[44px] w-full whitespace-normal sm:w-auto"
           >
-            Create your first voice — {VOICE_CLONE_COST} credits
+            Create your first voice — {formatUsageDollars(VOICE_CLONE_COST)}
           </Button>
         </div>
       )}
@@ -697,7 +698,7 @@ export function VoiceLibrary({
           <DialogHeader>
             <DialogTitle className="font-display font-medium">Delete {deleteVoice?.name}?</DialogTitle>
             <DialogDescription>
-              This is permanent. Any workspace using this voice will unlink and fall back to its stock voice. Deletion does not refund the 5-credit creation charge.
+              This is permanent. Any workspace using this voice will unlink and fall back to its stock voice. Deletion does not refund the {formatUsageDollars(VOICE_CLONE_COST)} creation charge.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="gap-2">

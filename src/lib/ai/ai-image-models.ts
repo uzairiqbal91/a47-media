@@ -3,6 +3,9 @@
  * Shared between frontend (form options) and backend (validation + API calls).
  */
 
+import { DEFAULT_GPT_IMAGE_MODEL } from './graphic-ladder-limits'
+import { imageUsageCents } from '@/lib/usage/prices'
+
 export type ImageSize =
   | '2K'                                            // Seedream
   | '1:1' | '9:16' | '16:9'                         // GPT Image 2 aspect ratios
@@ -105,11 +108,31 @@ export function imageModelDisplay(model: string | null | undefined): ImageModelD
   return { label: display.label, provider: display.provider }
 }
 
-export const VALID_MODELS = ['seedream', 'seedream-pro', ...GPT_IMAGE_MODEL_IDS, 'nano-banana-pro', 'nano-banana-flash'] as const
+/**
+ * ENG-1138 — ids no longer offered, each read as the model that replaced it. GPT Image 2 stays in
+ * {@link ImageModelId} so its stored rows keep their label, but nothing new is painted with it: a
+ * request, a saved Power Studio node or a remix that names it runs on the shared GPT default.
+ */
+export const RETIRED_IMAGE_MODELS = {
+  'gpt-image-2': DEFAULT_GPT_IMAGE_MODEL,
+} as const satisfies Partial<Record<ImageModelId, ImageModelId>>
+export type RetiredImageModelId = keyof typeof RETIRED_IMAGE_MODELS
+
+/** A model choice as it will run: a retired id becomes its replacement, anything else is unchanged. */
+export function resolveImageModelChoice<T extends string>(model: T): Exclude<T, RetiredImageModelId> | typeof DEFAULT_GPT_IMAGE_MODEL {
+  return (RETIRED_IMAGE_MODELS as Record<string, typeof DEFAULT_GPT_IMAGE_MODEL>)[model]
+    ?? model as Exclude<T, RetiredImageModelId>
+}
+
+/** The models a request may choose — every {@link ImageModelId} except the retired ones. */
+export const VALID_MODELS = ['seedream', 'seedream-pro', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst', 'nano-banana-pro', 'nano-banana-flash'] as const satisfies readonly Exclude<ImageModelId, RetiredImageModelId>[]
+export type ChoosableImageModelId = typeof VALID_MODELS[number]
+const _everyLiveModelChoosable: Exclude<ImageModelId, RetiredImageModelId> extends ChoosableImageModelId ? true : never = true
+void _everyLiveModelChoosable
 export const VALID_GPT_QUALITIES = ['low', 'medium', 'high'] as const
 export const VALID_GPT_SIZES = ['1:1', '9:16', '16:9'] as const
 
-export function isImageModelId(model: string): model is ImageModelId {
+export function isImageModelId(model: string): model is ChoosableImageModelId {
   return (VALID_MODELS as readonly string[]).includes(model)
 }
 
@@ -175,13 +198,19 @@ export function imageModelIdFromStored(model: string | null | undefined): ImageM
   return null
 }
 
+export { isExactCostImageModel } from '@/lib/usage/prices'
+
 export const SEEDREAM_ENDPOINT = 'https://ark.ap-southeast.bytepluses.com/api/v3/images/generations'
 export const MAX_PROMPT_LENGTH = 1000
 export const MAX_NEGATIVE_PROMPT_LENGTH = 500
 export const MAX_BATCH_SIZE = 4
-/** Credits charged per generated image, model-independent. Single source of truth for the
- *  route's deduction and for help content, which must never hand-copy a price. */
-export const IMAGE_CREDITS_PER_IMAGE = 1
+/** ENG-1142: usage cents per image — charged for fixed-price models, HELD for GPT images (Flare),
+ *  which settle to the exact OpenRouter cost × 2.25 after the call. Single source of truth for the
+ *  route's deduction and for help content (prices live in `@/lib/usage/prices`). A retired id is
+ *  priced as the model it runs as. */
+export function imageCreditsPerImage(model: string, quality: string | null | undefined): number {
+  return imageUsageCents(resolveImageModelChoice(model), quality)
+}
 export const MAX_REFERENCE_IMAGE_SIZE = 10 * 1024 * 1024 // 10MB
 export const MAX_REFERENCE_IMAGES = 14
 /** Pro hard-errors above 10 refs (BytePlus contract). */

@@ -14,6 +14,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { reportOpsAlert } from './report-ops-alert'
+import { dedupeUsageRef } from '@/lib/usage/usage-ref'
 
 export const REFUND_FAILURE_KIND = 'refund_failure'
 
@@ -45,7 +46,14 @@ export async function reportRefundFailure(
  */
 export async function refundCreditsOrReport(
   serviceClient: SupabaseClient,
-  refund: { publisherId: string; amount: number; description: string; dedupeKey: string },
+  refund: {
+    publisherId: string
+    amount: number
+    description: string
+    dedupeKey: string
+    /** ENG-1142: the charge ref the deduction used (default: `dd:<dedupeKey>`), so the refund goes back to its bucket. */
+    usageRef?: string | null
+  },
 ): Promise<void> {
   const { error } = await serviceClient.rpc('refund_credits', {
     p_publisher_id: refund.publisherId,
@@ -53,6 +61,7 @@ export async function refundCreditsOrReport(
     p_description: refund.description,
     p_related_id: null,
     p_video_gen_id: null,
+    p_usage_ref: refund.usageRef ?? dedupeUsageRef(refund.dedupeKey),
   })
   if (!error) return
   const failure = error.message

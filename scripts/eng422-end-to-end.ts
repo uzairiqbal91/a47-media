@@ -83,7 +83,7 @@ async function main(): Promise<void> {
       aspectRatio: '4:5',
       referenceImageUrls: [signed.signedUrl],
       referenceLabels: [arm.label],
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       quality: 'medium',
       resolution: '1K',
       budgetMs: 180_000,

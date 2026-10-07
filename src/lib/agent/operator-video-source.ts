@@ -40,7 +40,8 @@ import {
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { refundCreditsOrReport } from '@/lib/ops/report-refund-failure'
 import { MAX_WATCH_VIDEO_PER_TURN, WATCH_VIDEO_CREDIT_COST, WatchVideoError } from './watch-video'
-import { MAX_VIDEO_SOURCES_PER_RESEARCH, READ_IMAGE_URL_CREDIT_COST } from './tool-costs'
+import { MAX_VIDEO_SOURCES_PER_RESEARCH } from './tool-costs'
+import { READ_SOCIAL_POST_CENTS } from '@/lib/usage/prices'
 import { watchVideoTarget } from './watch-video-run'
 import { downloadSlideParts, readCarouselSlides } from './carousel-slide-read'
 import type { OperatorVideoReader } from '@/lib/ai/read-operator-url'
@@ -72,7 +73,7 @@ export interface OperatorVideoReaderDeps {
   maxPerTurn?: number
 }
 
-/** A pasted list is not a licence to spend: three watches is nine credits, and that is the ceiling. */
+/** A pasted list is not a licence to spend: three watches (or post reads) is the ceiling. */
 export { MAX_VIDEO_SOURCES_PER_RESEARCH } from './tool-costs'
 
 /**
@@ -206,7 +207,7 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
 
 /**
  * ENG-777 — read a photo or carousel post as a SOURCE: caption + every slide's verbatim on-screen
- * text, the poster's own words, charged like `read_image_url` (one credit, one read). Returned in
+ * text, the poster's own words, charged at the price list's "read one social post" (ENG-1142: `READ_SOCIAL_POST_CENTS`, one read). Returned in
  * the video reader's shape with an empty transcript so `readOperatorUrl`'s silent-video branch
  * pins it as `video_captions` — the class whose rule ("what the post says in writing, never what
  * anyone said") is exactly a carousel's. Refunded in ONE place on any failure after the charge.
@@ -224,7 +225,7 @@ async function readPostSource(
   )
   const { error: deductError } = await deps.serviceClient.rpc('deduct_credits', {
     p_publisher_id: deps.actorUserId,
-    p_amount: READ_IMAGE_URL_CREDIT_COST,
+    p_amount: READ_SOCIAL_POST_CENTS,
     p_description: 'Agent post source read (research_topic)',
     p_related_id: null,
     p_dedupe_id: dedupeId,
@@ -261,7 +262,7 @@ async function readPostSource(
   } catch (error) {
     await refundCreditsOrReport(deps.serviceClient, {
       publisherId: deps.actorUserId,
-      amount: READ_IMAGE_URL_CREDIT_COST,
+      amount: READ_SOCIAL_POST_CENTS,
       description: 'post source read refund',
       dedupeKey: dedupeId,
     })

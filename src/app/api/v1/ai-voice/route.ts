@@ -40,6 +40,7 @@ import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { StudioVoiceSelection } from '@/lib/ai/voice-clones'
 import { voiceCloneConfigFromStoredRow } from '@/lib/ai/tts-provider'
 import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
+import { formatUsageDollars } from '@/lib/usage/prices'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { reportProviderQuotaExhausted } from '@/lib/ops/report-provider-quota'
@@ -427,14 +428,14 @@ export async function runPublisherVoicePost(request: NextRequest, publisherId: s
         }
       }
       console.error('[ai-voice] insert failed:', insertError)
-      return NextResponse.json({ error: 'Failed to create generation record. No credits were taken.' }, { status: 500 })
+      return NextResponse.json({ error: 'Failed to create generation record. No usage was taken.' }, { status: 500 })
     }
 
     // ---- Deduct upfront (atomic; dedupe on the row id) --------------------
     const { data: deductResult, error: deductError } = await serviceClient.rpc('deduct_credits', {
       p_publisher_id: publisherId,
       p_amount: creditCost,
-      p_description: `AI Voice — ${charCount} characters (${model}/${voiceId}) — ${creditCost} credits`,
+      p_description: `AI Voice — ${charCount} characters (${model}/${voiceId}) — ${creditCost} cents`,
       p_dedupe_id: row.id,
       // related_run_id is FK'd to runs(id); voice generations are not runs.
       p_related_id: null,
@@ -452,7 +453,7 @@ export async function runPublisherVoicePost(request: NextRequest, publisherId: s
           console.error(`[ai-voice] failed to remove pending row ${row.id} after a 402:`, cleanupError)
         }
         return NextResponse.json(
-          { error: `Insufficient credits. You need ${creditCost} credit${creditCost === 1 ? '' : 's'} for this generation.`, required: creditCost },
+          { error: `Not enough usage left. This generation needs ${formatUsageDollars(creditCost)}.`, required: creditCost },
           { status: 402 }
         )
       }
@@ -495,7 +496,7 @@ export async function runPublisherVoicePost(request: NextRequest, publisherId: s
         context: { table: 'ai_voice_generations', publisherId: publisherId, amount: creditCost, error: deductError.message },
       })
       return NextResponse.json(
-        { error: 'Could not start the generation. If any credits were taken, our team has been notified to return them.' },
+        { error: 'Could not start the generation. If any usage was taken, our team has been notified to return it.' },
         { status: 500 }
       )
     }
@@ -641,8 +642,8 @@ export async function runPublisherVoicePost(request: NextRequest, publisherId: s
       const refunded = await refundVoiceCredits(serviceClient, row.id, publisherId, row.credits_charged ?? creditCost, errorCode)
 
       const refundNote = refunded
-        ? 'Your credits have been refunded.'
-        : 'We could not return your credits automatically — our team has been notified.'
+        ? 'Your usage has been returned.'
+        : 'We could not return your usage automatically — our team has been notified.'
 
       const { error: failedWriteError } = await serviceClient.from('ai_voice_generations')
         .update({

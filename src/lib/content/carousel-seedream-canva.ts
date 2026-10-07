@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { SEEDREAM_EDIT_CENTS, SEEDREAM_LAYER_RESERVE_CENTS, formatUsageDollars } from '@/lib/usage/prices'
 import {
   editableCarouselManifestSchema,
   type EditableCarouselManifest,
@@ -7,7 +8,7 @@ import {
 /**
  * ENG-698 — per-slide "Prepare for Canva" state for the Seedream layer method.
  *
- * Lives beside `editable_reconstruction` (the GPT Image 2 five-step scan) on the selected
+ * Lives beside `editable_reconstruction` (the GPT Image 2.5 Flare five-step scan) on the selected
  * variant's render metadata. Every slide moves on its own so an operator can prepare, fix, and
  * download one slide without waiting for the carousel.
  *
@@ -217,13 +218,13 @@ export function isSeedreamUnprocessableImage(error: unknown): boolean {
 }
 
 export const SEEDREAM_CANVA_UNPROCESSABLE_MESSAGE =
-  "Seedream couldn't split this picture into layers, and trying again usually fails the same way. Regenerate it with Seedream, or export it with GPT Image 2."
+  "Seedream couldn't split this picture into layers, and trying again usually fails the same way. Regenerate it with Seedream, or export it with GPT Image 2.5 Flare."
 export const SEEDREAM_CANVA_UNEXPECTED_MESSAGE =
-  'Something went wrong while preparing this slide. Try again (you are not charged twice), or export it with GPT Image 2.'
+  'Something went wrong while preparing this slide. Try again (you are not charged twice), or export it with GPT Image 2.5 Flare.'
 export const SEEDREAM_CANVA_UNKNOWN_MESSAGE =
-  "We couldn't confirm whether Seedream finished this slide. Its credits stay on hold until the team checks it, so don't start it again. You can still export it with GPT Image 2."
+  "We couldn't confirm whether Seedream finished this slide. Its usage stays on hold until the team checks it, so don't start it again. You can still export it with GPT Image 2.5 Flare."
 export const SEEDREAM_CANVA_INSUFFICIENT_CREDITS_MESSAGE =
-  'Not enough credits for this step. Seedream layers hold up to 5 credits per slide; an automatic fix costs 1.'
+  `Not enough usage left for this step. Seedream layers hold up to ${formatUsageDollars(SEEDREAM_LAYER_RESERVE_CENTS)} per slide; an automatic fix costs ${formatUsageDollars(SEEDREAM_EDIT_CENTS)}.`
 export const SEEDREAM_CANVA_EDIT_BUSY_MESSAGE =
   'Another Seedream edit is still running on this slide. Wait for it to finish, then try again.'
 

@@ -22,6 +22,7 @@ import {
   startVideo,
 } from '@/lib/mcp/start-media'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
+import { MCP_IMAGE_PRICE_LINE, MCP_SOUND_PRICE_LINE, MCP_SOUND_SECONDS, MCP_VIDEO, MCP_VIDEO_PRICE_LINE } from '@/lib/mcp/public-tools'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 300
@@ -87,7 +88,7 @@ const handler = createMcpHandler(
       'start_image',
       {
         title: 'Start an image',
-        description: `Spend 1 credit and make one image for this account. Ask first, unless they already answered or said to just make it. Questions: what it shows; shape Square, Portrait, Landscape, or Auto; model Auto or a listed model; quality Low, Medium, High, or Auto; how many from 1 to 4. Pass auto when they choose Auto. The call waits until the file is ready. ${MCP_REPLY_GUIDE}`,
+        description: `${MCP_IMAGE_PRICE_LINE}. Makes one image for this account. Ask first, unless they already answered or said to just make it. Questions: what it shows; shape Square, Portrait, Landscape, or Auto; model Auto or a listed model; quality Low, Medium, High, or Auto; how many from 1 to 4. Pass auto when they choose Auto. The call waits until the file is ready. ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({
           prompt: z.string().trim().min(1).max(4000),
           model: z.string().trim().min(1).max(40).optional(),
@@ -109,7 +110,7 @@ const handler = createMcpHandler(
       'start_video',
       {
         title: 'Start a video',
-        description: `Spend 3 credits and start a 3-second video for this account. The file is not ready in this reply. Poll get_video_job_link with the id. ${MCP_REPLY_GUIDE}`,
+        description: `${MCP_VIDEO_PRICE_LINE}. Starts a ${MCP_VIDEO.seconds}-second video for this account. The file is not ready in this reply. Poll get_video_job_link with the id. ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({ prompt: z.string().trim().min(1).max(2500) }),
         annotations: { readOnlyHint: false },
       },
@@ -125,7 +126,7 @@ const handler = createMcpHandler(
       'start_sound_scene',
       {
         title: 'Start a sound scene',
-        description: `Spend 1 credit and start a 5-second sound scene for this account. The file is not ready in this reply. Poll get_sound_scene_link with the id. ${MCP_REPLY_GUIDE}`,
+        description: `${MCP_SOUND_PRICE_LINE}. Starts a ${MCP_SOUND_SECONDS}-second sound scene for this account. The file is not ready in this reply. Poll get_sound_scene_link with the id. ${MCP_REPLY_GUIDE}`,
         inputSchema: z.object({ prompt: z.string().trim().min(1).max(3000) }),
         annotations: { readOnlyHint: false },
       },

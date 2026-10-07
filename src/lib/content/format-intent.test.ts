@@ -50,6 +50,17 @@ describe('ENG-609 — readFormatIntent keeps endCard only on a carousel, and onl
   })
 })
 
+describe('ENG-1138 — a stored painter choice', () => {
+  const intent = (raw: Record<string, unknown>) => readFormatIntent({ format_intent: raw })
+
+  it('reads a saved gpt-image-2 as GPT Image 2.5 Flare, and an unknown model as no choice', () => {
+    expect(intent({ modality: 'carousel', description: 'x', carouselImageModel: 'gpt-image-2' }))
+      .toMatchObject({ carouselImageModel: 'gpt-image-2.5-flare' })
+    expect(intent({ modality: 'carousel', description: 'x', carouselImageModel: 'dall-e-3' }))
+      .not.toHaveProperty('carouselImageModel')
+  })
+})
+
 describe('ENG-891 — one reading of "the operator asked for real photos"', () => {
   it('is a policy that places photos, "no illustrations", or the operator\'s own photos', () => {
     expect(carouselPhotoAsk({ photoPolicy: 'real_photos' })).toBe(true)

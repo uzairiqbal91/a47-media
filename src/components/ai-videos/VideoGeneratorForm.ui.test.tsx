@@ -19,7 +19,7 @@ describe('VideoGeneratorForm settings hierarchy', () => {
       prefillData={{ model, prompt: 'A camera moves through a forest', options: {} }}
     />)
 
-    expect(screen.getByRole('button', { name: /Enhance/ })).toHaveAccessibleName(/1 credit/)
+    expect(screen.getByRole('button', { name: /Enhance/ })).toHaveAccessibleName(/up to \$0\.27/)
   })
 
   it.each(['wan3.0-t2v', 'wan3.0-i2v', 'wan3.0-r2v'] as const)('uses native Prompt Extend instead of Enhance for %s', model => {
@@ -187,13 +187,13 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     expect(within(resolution).getByRole('button', { name: '480p' })).toHaveAttribute('aria-pressed', 'true')
     expect(within(resolution).getByRole('button', { name: '720p' })).toHaveAttribute('aria-pressed', 'false')
     expect(within(resolution).getByRole('button', { name: '1080p' })).toHaveAttribute('aria-pressed', 'false')
-    expect(screen.getByRole('button', { name: 'Generate 1 video · 6 credits' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Generate 1 video · $1.82' })).toBeDisabled()
 
     await user.click(within(resolution).getByRole('button', { name: '720p' }))
-    expect(screen.getByRole('button', { name: 'Generate 1 video · 10 credits' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Generate 1 video · $2.86' })).toBeDisabled()
 
     await user.click(within(resolution).getByRole('button', { name: '1080p' }))
-    expect(screen.getByRole('button', { name: 'Generate 1 video · 31 credits' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Generate 1 video · $9.24' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Choose video model' })).toHaveTextContent('Seedance 2.5')
   })
 
@@ -212,7 +212,7 @@ describe('VideoGeneratorForm settings hierarchy', () => {
     await user.click(screen.getByRole('button', { name: 'Advanced settings' }))
 
     expect(screen.queryByText('Quantity')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Generate 1 video · 5 credits' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Generate 1 video · $1.03' })).toBeDisabled()
   })
 
   it('gives the duration control an accessible name', () => {

@@ -15,7 +15,7 @@ describe('ImageModelSelector', () => {
     const options = screen.getAllByRole('option')
     expect(options[0]).toHaveTextContent('Auto')
     expect(options[0]).toHaveTextContent('Chooses the model and settings for you')
-    expect(options).toHaveLength(7)
+    expect(options).toHaveLength(6)
   })
 
   it('shows monochrome provider marks beside the selected model and menu options', () => {
@@ -25,7 +25,7 @@ describe('ImageModelSelector', () => {
     expect(trigger.querySelector('img')).toHaveAttribute('src', '/provider-marks/byteplus.svg')
 
     fireEvent.click(trigger)
-    const gptRow = screen.getByRole('option', { name: 'GPT Image 2' })
+    const gptRow = screen.getByRole('option', { name: 'GPT Image 2.5' })
     expect(gptRow.querySelector('img')).toHaveAttribute('src', '/provider-marks/openai.svg')
   })
 
@@ -92,12 +92,13 @@ describe('ImageModelSelector', () => {
       'Auto',
       'Seedream 5.0',
       'Seedream 5.0 Pro',
-      'GPT Image 2',
       'GPT Image 2.5',
       'Nano Banana Flash',
       'Nano Banana Pro',
     ])
-    expect(screen.getByRole('option', { name: 'GPT Image 2' })).not.toHaveTextContent('OpenAI')
+    // ENG-1138 — GPT Image 2 is retired; GPT Image 2.5 is the one OpenAI entry.
+    expect(screen.queryByRole('option', { name: 'GPT Image 2' })).not.toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'GPT Image 2.5' })).not.toHaveTextContent('OpenAI')
     expect(screen.getByRole('button', { name: 'Choose image model' })).not.toHaveTextContent('BytePlus')
   })
 })

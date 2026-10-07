@@ -172,4 +172,29 @@ describe('POST /api/checkout/session — sandboxed deploys (ENG-725)', () => {
 
     expect(res.status).toBe(200)
   })
+
+  it('refuses a pack whose extra usage (credits × 15 cents) would pass the $100k ceiling (ENG-1142)', async () => {
+    vi.stubEnv('STRIPE_SECRET_KEY', 'sk_test_123')
+    mockHappyPath()
+    // Starter = 60 credits = 900 cents; 9,999,200 + 900 > 10,000,000.
+    single.mockResolvedValue({ data: { balance: 9_999_200 }, error: null })
+
+    const res = await POST(checkoutRequest({ host: 'localhost:3000' }))
+
+    expect(res.status).toBe(400)
+    expect(createCheckoutSession).not.toHaveBeenCalled()
+  })
+
+  it('still sells a pack under the ceiling and keeps the pack credits in metadata (ENG-1142)', async () => {
+    vi.stubEnv('STRIPE_SECRET_KEY', 'sk_test_123')
+    mockHappyPath()
+    single.mockResolvedValue({ data: { balance: 9_999_100 }, error: null })
+
+    const res = await POST(checkoutRequest({ host: 'localhost:3000' }))
+
+    expect(res.status).toBe(200)
+    expect(createCheckoutSession).toHaveBeenCalledWith(expect.objectContaining({
+      metadata: expect.objectContaining({ credits: '60' }),
+    }))
+  })
 })

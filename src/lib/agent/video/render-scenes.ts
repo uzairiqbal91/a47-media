@@ -4,7 +4,7 @@
  * After the operator APPROVES a storyboard (U5), each scene is rendered into a real clip + a brand-voice
  * narration WAV, landed in the workspace-scoped feed. This module is libraries-only reuse of the proven
  * Story Studio / AI-Videos generation stack — NOT the `story_*` orchestration (which is episode-coupled):
- *   keyframe  → `generateStoryImage` (GPT Image 2, best-effort; text→video fallback on failure)
+ *   keyframe  → `generateStoryImage` (the shared GPT default, GPT Image 2.5 Flare, best-effort; text→video fallback on failure)
  *   clip      → `routeShot`/`autoModel` + the provider submit via `drainPendingJobs` (charge-once
  *               `ai_video_generations` pending row + refund-on-failure)
  *   narration → the workspace's BRAND VOICE through the provider-agnostic TTS seam

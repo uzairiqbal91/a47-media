@@ -6,6 +6,8 @@ import {
   MAX_REFERENCE_IMAGES,
   VALID_GPT_QUALITIES,
   VALID_GPT_SIZES,
+  RETIRED_IMAGE_MODELS,
+  resolveImageModelChoice,
   VALID_MODELS,
 } from '@/lib/ai/ai-image-models'
 import { publisherGenerationSchema } from '@/lib/api/v1/generation-status-schemas'
@@ -15,7 +17,10 @@ export const INSUFFICIENT_CREDITS_ERROR = 'Insufficient credits'
 
 export const startPublisherImageInputSchema = z.object({
   prompt: z.string().trim().min(1).max(MAX_PROMPT_LENGTH),
-  model: z.enum(VALID_MODELS).optional(),
+  // ENG-1138 — a retired id is still accepted and read as its replacement.
+  model: z.enum([...VALID_MODELS, ...Object.keys(RETIRED_IMAGE_MODELS) as Array<keyof typeof RETIRED_IMAGE_MODELS>])
+    .transform((model) => resolveImageModelChoice(model))
+    .optional(),
   count: z.number().int().min(1).max(MAX_BATCH_SIZE).optional(),
   size: z.string().trim().min(1).max(32).optional(),
   negative_prompt: z.string().max(MAX_NEGATIVE_PROMPT_LENGTH).optional(),

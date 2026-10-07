@@ -15,6 +15,7 @@ export function seedanceExtendPrompt(prompt: string): string {
   return /^\s*extend\b/i.test(trimmed) ? trimmed : `Extend @Video 1: ${trimmed}`
 }
 
+/** ENG-1142: the usage hold, in US cents, for an extend (clip seconds + new seconds). */
 export function seedanceExtendCredits(
   newSeconds: number,
   sourceSeconds: number,

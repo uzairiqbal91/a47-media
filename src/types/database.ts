@@ -4087,6 +4087,63 @@ export type Database = {
         }
         Relationships: []
       }
+      usage_conversions: {
+        Row: {
+          converted_cents: number
+          converted_publishers: number
+          id: string
+          note: string | null
+          ran_at: string
+        }
+        Insert: {
+          converted_cents?: number
+          converted_publishers?: number
+          id: string
+          note?: string | null
+          ran_at?: string
+        }
+        Update: {
+          converted_cents?: number
+          converted_publishers?: number
+          id?: string
+          note?: string | null
+          ran_at?: string
+        }
+        Relationships: []
+      }
+      usage_allowances: {
+        Row: {
+          anchor_at: string
+          created_at: string
+          period_start: string
+          plan: string
+          publisher_id: string
+          updated_at: string
+          used_cents: number
+          weekly_limit_cents: number
+        }
+        Insert: {
+          anchor_at?: string
+          created_at?: string
+          period_start?: string
+          plan?: string
+          publisher_id: string
+          updated_at?: string
+          used_cents?: number
+          weekly_limit_cents?: number
+        }
+        Update: {
+          anchor_at?: string
+          created_at?: string
+          period_start?: string
+          plan?: string
+          publisher_id?: string
+          updated_at?: string
+          used_cents?: number
+          weekly_limit_cents?: number
+        }
+        Relationships: []
+      }
       editorial_guideline_versions: {
         Row: {
           approved_at: string | null
@@ -6969,36 +7026,48 @@ export type Database = {
       workspace_cost_ledger: {
         Row: {
           actor_user_id: string | null
+          basis: string | null
           client_workspace_id: string | null
           cost_usd: number
           created_at: string
           external_id: string | null
           id: string
           operation: string
+          plan_item_id: string | null
           provider: string
+          run_id: string | null
           task_id: string | null
+          units: Json | null
         }
         Insert: {
           actor_user_id?: string | null
+          basis?: string | null
           client_workspace_id?: string | null
           cost_usd: number
           created_at?: string
           external_id?: string | null
           id?: string
           operation: string
+          plan_item_id?: string | null
           provider: string
+          run_id?: string | null
           task_id?: string | null
+          units?: Json | null
         }
         Update: {
           actor_user_id?: string | null
+          basis?: string | null
           client_workspace_id?: string | null
           cost_usd?: number
           created_at?: string
           external_id?: string | null
           id?: string
           operation?: string
+          plan_item_id?: string | null
           provider?: string
+          run_id?: string | null
           task_id?: string | null
+          units?: Json | null
         }
         Relationships: [
           {
@@ -7395,6 +7464,45 @@ export type Database = {
         }
         Returns: number
       }
+      ensure_usage_allowance: {
+        Args: { p_publisher_id: string }
+        Returns: Database['public']['Tables']['usage_allowances']['Row']
+      }
+      refund_usage_difference: {
+        Args: {
+          p_amount: number
+          p_dedupe_id: string
+          p_description?: string
+          p_media_request_id?: string | null
+          p_publisher_id: string
+          p_usage_ref?: string | null
+        }
+        Returns: number
+      }
+      usage_give_back: {
+        Args: { p_amount: number; p_publisher_id: string; p_ref?: string | null }
+        Returns: number
+      }
+      usage_remaining: {
+        Args: { p_publisher_id: string }
+        Returns: number
+      }
+      usage_summary: {
+        Args: { p_publisher_id: string }
+        Returns: {
+          extra_cents: number
+          is_staff: boolean
+          period_start: string
+          plan: string
+          resets_at: string
+          used_cents: number
+          weekly_limit_cents: number
+        }[]
+      }
+      usage_take: {
+        Args: { p_amount: number; p_publisher_id: string; p_ref?: string | null }
+        Returns: number
+      }
       deduct_credits: {
         Args: {
           p_amount: number
@@ -7693,6 +7801,7 @@ export type Database = {
           p_media_request_id?: string
           p_publisher_id: string
           p_related_id?: string
+          p_usage_ref?: string | null
           p_video_gen_id?: string
         }
         Returns: number

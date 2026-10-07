@@ -92,7 +92,7 @@ export function llmsTxt(origin: string): string {
   const pageUrl = `${origin.replace(/\/$/, '')}/llms.txt`
   return `# A47 media MCP
 
-Connect Claude, Cursor, or Codex to one person's A47 media. The server can list files and start an image, a video, or a sound scene. Starting a file spends credits.
+Connect Claude, Cursor, or Codex to one person's A47 media. The server can list files and start an image, a video, or a sound scene. Starting a file uses the account's usage (counted in dollars).
 
 Server URL: ${serverUrl}
 Transport: Streamable HTTP

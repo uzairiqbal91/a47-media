@@ -49,12 +49,12 @@ function desktopSlideImages(alt: string): HTMLImageElement[] {
   )
 }
 
-// ENG-698: Seedream layers is the default Canva method; GPT Image 2 is the alternative.
+// ENG-698: Seedream layers is the default Canva method; GPT Image 2.5 Flare is the alternative.
 async function chooseGptImage2Scan() {
   // jsdom lacks the pointer and scroll APIs the dropdown uses, so open and pick with the keyboard.
   Element.prototype.scrollIntoView ??= () => {}
   fireEvent.keyDown(await screen.findByRole('combobox', { name: 'Prepare for Canva method' }), { key: 'Enter' })
-  fireEvent.keyDown(await screen.findByRole('option', { name: 'GPT Image 2 5-step scan' }), { key: 'Enter' })
+  fireEvent.keyDown(await screen.findByRole('option', { name: 'GPT Image 2.5 Flare 5-step scan' }), { key: 'Enter' })
 }
 
 function carouselDetailResponse() {
@@ -465,7 +465,7 @@ describe('ContentDetailPanel carousel review', () => {
     expect(screen.queryByLabelText('Carousel render method')).not.toBeInTheDocument()
     expect(screen.queryByText(/Layered/)).not.toBeInTheDocument()
     expect(screen.getByLabelText('Carousel reference guidance')).toHaveValue('raw')
-    expect(screen.getByLabelText('Carousel image model')).toHaveValue('gpt-image-2')
+    expect(screen.getByLabelText('Carousel image model')).toHaveValue('gpt-image-2.5-flare')
   })
 
   it('leads the render strip with one Render action and tucks overrides into Advanced options', async () => {
@@ -477,7 +477,7 @@ describe('ContentDetailPanel carousel review', () => {
 
     render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
     await waitFor(() => expect(screen.getByText('Render slides')).toBeInTheDocument())
-    expect(screen.getByText('AI whole-slide · GPT Image 2')).toBeInTheDocument()
+    expect(screen.getByText('AI whole-slide · GPT Image 2.5 Flare')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Render' })).toBeEnabled()
 
     const advanced = screen.getByText('Advanced options').closest('details')
@@ -494,7 +494,7 @@ describe('ContentDetailPanel carousel review', () => {
       id: 'variant-source', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
       method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
       imageUrls: ['https://example.com/source-1.png'], qaSnapshot: null, renderMetadata: {},
-      model: 'gpt-image-2', promptVersion: 'v1',
+      model: 'gpt-image-2.5-flare', promptVersion: 'v1',
       createdAt: '2026-09-09T00:00:00Z', updatedAt: '2026-09-09T00:00:00Z',
     }
     const resultVariant: CarouselRenderVariant = {
@@ -546,7 +546,7 @@ describe('ContentDetailPanel carousel review', () => {
       id: 'variant-source', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
       method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
       imageUrls: ['https://example.com/source-1.png'], qaSnapshot: null, renderMetadata: {},
-      model: 'gpt-image-2', promptVersion: 'v1',
+      model: 'gpt-image-2.5-flare', promptVersion: 'v1',
       createdAt: '2026-09-09T00:00:00Z', updatedAt: '2026-09-09T00:00:00Z',
     }
     const resultVariant: CarouselRenderVariant = {
@@ -605,7 +605,7 @@ describe('ContentDetailPanel carousel review', () => {
       id: 'variant-source', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
       method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
       imageUrls: ['https://example.com/source-1.png'], qaSnapshot: null, renderMetadata: {},
-      model: 'gpt-image-2', promptVersion: 'v1',
+      model: 'gpt-image-2.5-flare', promptVersion: 'v1',
       createdAt: '2026-09-09T00:00:00Z', updatedAt: '2026-09-09T00:00:00Z',
     }
     const resultVariant: CarouselRenderVariant = {
@@ -701,7 +701,7 @@ describe('ContentDetailPanel carousel review', () => {
           { position: 3, status: 'needs_review' },
         ],
       },
-      model: 'gpt-image-2', promptVersion: 'v1',
+      model: 'gpt-image-2.5-flare', promptVersion: 'v1',
       createdAt: '2026-09-02T00:00:00Z', updatedAt: '2026-09-02T00:00:00Z',
     }]
     global.fetch = vi.fn(async (url: string) => {
@@ -729,7 +729,7 @@ describe('ContentDetailPanel carousel review', () => {
       method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: false,
       imageUrls: ['https://example.com/slide-1.png', 'https://example.com/slide-2.png'],
       qaSnapshot: null, renderMetadata: {},
-      model: 'gpt-image-2', promptVersion: 'v1',
+      model: 'gpt-image-2.5-flare', promptVersion: 'v1',
       createdAt: '2026-09-02T00:00:00Z', updatedAt: '2026-09-02T00:00:00Z',
     }]
     global.fetch = vi.fn(async (url: string) => {
@@ -751,7 +751,7 @@ describe('ContentDetailPanel carousel review', () => {
       id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
       method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
       imageUrls: detail.generatedImageUrls, qaSnapshot: detail.carouselQa, renderMetadata: {},
-      model: 'gpt-image-2', promptVersion: 'v1', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
+      model: 'gpt-image-2.5-flare', promptVersion: 'v1', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
     }]
     global.fetch = vi.fn(async (url: string) => {
       if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
@@ -791,7 +791,7 @@ describe('ContentDetailPanel carousel review', () => {
       id: 'variant-ai', method: 'ai_reference', status: 'needs_review', isSelected: true,
       imageUrls: ['https://example.com/ai-slide-1.png', 'https://example.com/ai-slide-2.png'],
       qaSnapshot: null, renderMetadata: {},
-      model: 'gpt-image-2', promptVersion: 'v1',
+      model: 'gpt-image-2.5-flare', promptVersion: 'v1',
     }
     detail.renderVariants = [htmlVariant, aiVariant]
     global.fetch = vi.fn(async (url: string) => {
@@ -817,7 +817,7 @@ describe('ContentDetailPanel carousel review', () => {
       id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
       method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
       imageUrls: detail.generatedImageUrls, qaSnapshot: detail.carouselQa, renderMetadata: {},
-      model: 'gpt-image-2', promptVersion: 'v1', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
+      model: 'gpt-image-2.5-flare', promptVersion: 'v1', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
     }]
     global.fetch = vi.fn(async (url: string) => {
       if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
@@ -851,7 +851,7 @@ describe('ContentDetailPanel carousel review', () => {
       method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
       imageUrls: ['https://example.com/source-1.png', 'https://example.com/source-2.png'],
       qaSnapshot: null, renderMetadata: {},
-      model: 'gpt-image-2', promptVersion: 'v1',
+      model: 'gpt-image-2.5-flare', promptVersion: 'v1',
       createdAt: '2026-09-09T00:00:00Z', updatedAt: '2026-09-09T00:00:00Z',
     }
     const resultVariant: CarouselRenderVariant = {
@@ -934,7 +934,7 @@ describe('ContentDetailPanel carousel review', () => {
       ...htmlVariant,
       id: 'variant-ai', method: 'ai_reference', status: 'needs_review', isSelected: true,
       imageUrls: detail.generatedImageUrls, qaSnapshot: detail.carouselQa, renderMetadata: {},
-      model: 'gpt-image-2', promptVersion: 'v1',
+      model: 'gpt-image-2.5-flare', promptVersion: 'v1',
     }
     detail.renderVariants = [htmlVariant, aiVariant]
     global.fetch = vi.fn(async (url: string) => {
@@ -964,7 +964,7 @@ describe('ContentDetailPanel carousel review', () => {
     const aiVariant: CarouselRenderVariant = {
       ...htmlVariant,
       id: 'variant-ai', method: 'ai_reference', isSelected: true,
-      imageUrls: detail.generatedImageUrls, model: 'gpt-image-2', promptVersion: 'v1',
+      imageUrls: detail.generatedImageUrls, model: 'gpt-image-2.5-flare', promptVersion: 'v1',
     }
     detail.renderVariants = [htmlVariant, aiVariant]
     global.fetch = vi.fn(async (url: string) => {
@@ -993,7 +993,7 @@ describe('ContentDetailPanel carousel review', () => {
       id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
       method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: false,
       imageUrls: detail.generatedImageUrls, qaSnapshot: detail.carouselQa, renderMetadata: {},
-      model: 'gpt-image-2', promptVersion: 'v1', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
+      model: 'gpt-image-2.5-flare', promptVersion: 'v1', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
     }]
     global.fetch = vi.fn(async (url: string) => {
       if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
@@ -1020,7 +1020,7 @@ describe('ContentDetailPanel carousel review', () => {
       id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
       method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
       imageUrls: ['https://example.com/ai-1.png', 'https://example.com/ai-2.png'], qaSnapshot: detail.carouselQa, renderMetadata: {},
-      model: 'gpt-image-2', promptVersion: 'v4', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
+      model: 'gpt-image-2.5-flare', promptVersion: 'v4', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
     }]
     global.fetch = vi.fn(async (url: string) => {
       if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
@@ -1044,7 +1044,7 @@ describe('ContentDetailPanel carousel review', () => {
 
     expect(await screen.findByRole('combobox', { name: 'Prepare for Canva method' })).toHaveTextContent('Seedream layers (recommended)')
     expect(await screen.findByRole('button', { name: /Auto-fix with Seedream/ })).toBeInTheDocument()
-    expect(screen.getAllByRole('button', { name: /Export with GPT Image 2/ }).length).toBeGreaterThan(0)
+    expect(screen.getAllByRole('button', { name: /Export with GPT Image 2.5 Flare/ }).length).toBeGreaterThan(0)
     expect(screen.getByRole('button', { name: /Try again/ })).toBeInTheDocument()
     expect(screen.getByText(/Starts over: Gemini checks the slide for copyright again/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Download Canva export' })).not.toBeInTheDocument()
@@ -1062,7 +1062,7 @@ describe('ContentDetailPanel carousel review', () => {
       id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
       method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
       imageUrls: ['https://example.com/ai-1.png', 'https://example.com/ai-2.png'], qaSnapshot: detail.carouselQa, renderMetadata: {},
-      model: 'gpt-image-2', promptVersion: 'v4', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
+      model: 'gpt-image-2.5-flare', promptVersion: 'v4', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
     }]
     const ready = (position: number) => ({ position, status: 'ready', updatedAt: new Date().toISOString(), method: 'gpt_image_2', layerCount: 4, textLayerCount: 2 })
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
@@ -1087,13 +1087,13 @@ describe('ContentDetailPanel carousel review', () => {
     ))
   })
 
-  it('runs the GPT Image 2 5-step scan slide by slide in the same grid', async () => {
+  it('runs the GPT Image 2.5 Flare 5-step scan slide by slide in the same grid', async () => {
     const detail = carouselDetailResponse()
     detail.renderVariants = [{
       id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
       method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
       imageUrls: ['https://example.com/ai-1.png', 'https://example.com/ai-2.png'], qaSnapshot: detail.carouselQa, renderMetadata: {},
-      model: 'gpt-image-2', promptVersion: 'v4', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
+      model: 'gpt-image-2.5-flare', promptVersion: 'v4', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
     }]
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
@@ -1114,7 +1114,7 @@ describe('ContentDetailPanel carousel review', () => {
     render(<ContentDetailPanel contentOutputId="co-1" workspaceId="ws-1" onClose={() => {}} />)
     await chooseGptImage2Scan()
 
-    expect(await screen.findByText(/runs the GPT Image 2 5-step scan on this slide again/)).toBeInTheDocument()
+    expect(await screen.findByText(/runs the GPT Image 2.5 Flare 5-step scan on this slide again/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Use Seedream layers instead/ })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Prepare Canva export' })).not.toBeInTheDocument()
 

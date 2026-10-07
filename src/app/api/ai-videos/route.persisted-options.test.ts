@@ -385,7 +385,7 @@ describe('POST /api/ai-videos persisted options', () => {
     expect(state.submitted).toEqual([])
   })
 
-  it.each([['seedance-2-0', 16]] as const)('reserves the full Manual %s reference-video hold despite a two-second claim', async (model, credits) => {
+  it.each([['seedance-2-0', 451]] as const)('reserves the full Manual %s reference-video hold despite a two-second claim', async (model, credits) => {
     const response = await POST(new NextRequest('http://localhost/api/ai-videos', { method: 'POST', body: JSON.stringify({
       prompt: 'Use the video as a reference', model, options: { duration: 5, resolution: '720p', quantity: 1,
         references: [{ type: 'video', role: 'reference_video', url: OWN('reference.mp4'), durationSec: 2 }],

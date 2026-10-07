@@ -233,7 +233,7 @@ describe('loadHtmlCarouselContext — references are prepared while the photo se
   })
 
   it('the template renderer (no painter) warms only the story pictures\' brand references', async () => {
-    const context = await loadHtmlCarouselContext('run-1', fakeClient(), undefined, { contentAssetModel: 'gpt-image-2' })
+    const context = await loadHtmlCarouselContext('run-1', fakeClient(), undefined, { contentAssetModel: 'gpt-image-2.5-flare' })
     await vi.waitFor(() => expect(context!.referencePrewarm!.snapshot().finishedAt).not.toBeNull())
     expect(fetched('https://brand.example/')).toBe(2)
     expect(fetched('https://kit.example/')).toBe(0)
@@ -255,7 +255,7 @@ describe('loadHtmlCarouselContext — references are prepared while the photo se
 
   it('warms nothing with no image provider configured — no story picture could be drawn', async () => {
     vi.stubEnv('OPENROUTER_API_KEY', '')
-    const context = await loadHtmlCarouselContext('run-1', fakeClient(), undefined, { contentAssetModel: 'gpt-image-2' })
+    const context = await loadHtmlCarouselContext('run-1', fakeClient(), undefined, { contentAssetModel: 'gpt-image-2.5-flare' })
     expect(context!.referencePrewarm!.snapshot().references).toBe(0)
     expect(mocks.safeFetch).not.toHaveBeenCalled()
   })
@@ -283,12 +283,12 @@ describe('loadHtmlCarouselContext — the story-picture model reaches every pict
 
   it('a caller that names no resolution keeps the ladder\'s 2K, and its fallback list reaches the ladder', async () => {
     await loadHtmlCarouselContext('run-1', fakeClient(), undefined, {
-      contentAssetModel: 'gpt-image-2',
+      contentAssetModel: 'gpt-image-2.5-flare',
       contentAssetFallbackModels: ['seedream'],
     })
     expect(mocks.generateGraphicImage).toHaveBeenCalled()
     for (const call of mocks.generateGraphicImage.mock.calls) {
-      expect(call[0]).toMatchObject({ model: 'gpt-image-2', fallbackModels: ['seedream'] })
+      expect(call[0]).toMatchObject({ model: 'gpt-image-2.5-flare', fallbackModels: ['seedream'] })
       expect(call[0]).not.toHaveProperty('resolution')
     }
   })

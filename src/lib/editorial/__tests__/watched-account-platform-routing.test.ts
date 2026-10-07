@@ -33,7 +33,7 @@ vi.mock('@/lib/clip-reel/fetch-instagram-clip', async (importOriginal) => {
   return { ...actual, listRecentReelsForAccount }
 })
 
-import { loadFootageCandidates, readPostsForWatchedAccount } from '../morning-pack-loader'
+import { dedupeWatchedPosts, loadFootageCandidates, readPostsForWatchedAccount } from '../morning-pack-loader'
 import type { ClearedFootageAccount } from '../types'
 
 const account = (over: Partial<ClearedFootageAccount> = {}): ClearedFootageAccount => ({
@@ -135,5 +135,43 @@ describe('licensed footage', () => {
       accounts: [account({ platform: 'instagram', clips_allowed: true })],
     })
     expect(listRecentReelsForAccount).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('ENG-1133 — which watched feed a collab came through', () => {
+  const collab = { ...post('https://instagram.com/p/collab'), account: '@lovinabudhabi', foundThrough: '@lovindubai' }
+
+  it('an owner we do not watch keeps the watched handle it came through', () => {
+    const [kept] = dedupeWatchedPosts(
+      [{ account: account({ handle: '@lovindubai' }), outcome: { posts: [collab] } }],
+      [account({ handle: '@lovindubai' })],
+    )
+    expect(kept.foundThrough).toBe('@lovindubai')
+  })
+
+  it('an owner we DO watch counts as found through itself, even if its partner returned it first', () => {
+    const polled = [account({ handle: '@LovinDubai' }), account({ handle: '@lovinabudhabi' })]
+    const [kept] = dedupeWatchedPosts(
+      // Only @lovindubai's read returned it (or it came first): still the owner is watched.
+      [{ account: polled[0], outcome: { posts: [collab] } }, { account: polled[1], outcome: { posts: [] } }],
+      polled,
+    )
+    expect(kept.foundThrough).toBe('@lovinabudhabi')
+  })
+
+  it('an owner on the watch list but not read this morning (clips only, or past the 16th) is still watched', () => {
+    const [kept] = dedupeWatchedPosts(
+      [{ account: account({ handle: '@lovindubai' }), outcome: { posts: [collab] } }],
+      [account({ handle: '@lovindubai' }), account({ handle: 'https://www.instagram.com/LovinAbuDhabi/', read_for_ideas: false })],
+    )
+    expect(kept.foundThrough).toBe('@lovinabudhabi')
+  })
+
+  it('the same handle on another platform is not the watched account', () => {
+    const [kept] = dedupeWatchedPosts(
+      [{ account: account({ handle: '@lovindubai' }), outcome: { posts: [collab] } }],
+      [account({ handle: '@lovindubai' }), account({ handle: '@lovinabudhabi', platform: 'tiktok' })],
+    )
+    expect(kept.foundThrough).toBe('@lovindubai')
   })
 })

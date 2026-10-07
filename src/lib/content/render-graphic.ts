@@ -85,6 +85,7 @@ import sharp from 'sharp'
 import { brandLogoOverlay } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import type { LogoPlacement } from '@/lib/brand/logo-placement'
+import { runCostAttribution } from '@/lib/costs/attribution'
 
 /** How many paints a Graphic may spend: the first, and one redraw when the words came out wrong. */
 export const GRAPHIC_MAX_PAINT_ATTEMPTS = 2
@@ -272,6 +273,8 @@ export async function renderGraphicForRun(params: {
         fallbackModels: paint.fallbackModels,
         quality: 'medium',
         resolution: '1K',
+        usageTag: 'graphic.paint',
+        attribution: runCostAttribution(params.runId, { ...run, client_workspace_id: workspaceId }),
       })
       // A sibling already passed: this picture will never ship, so spend no OCR or check on it.
       if (paint.abandoned?.()) return null

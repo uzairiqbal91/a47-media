@@ -32,6 +32,30 @@ export const REEL_HEADLINE_MAX_WORDS = 14
 /** Long words make long lines: a 14-word headline of names can still need five lines. */
 export { REEL_HEADLINE_MAX_CHARS }
 export const REEL_COPY_ATTEMPTS = 2
+/**
+ * What the writer is asked to aim for. The hard limit stays {@link REEL_HEADLINE_MAX_CHARS}; aiming
+ * well under it is what keeps "Footage appears to show…" headlines from landing just over (7 Oct,
+ * production: one of three morning videos lost its headline AND its caption to two 90+ answers).
+ */
+export const REEL_HEADLINE_TARGET_CHARS = 70
+/** Words a shortened headline may carry that were not in the long one: only the neutral framing. */
+const SHORTEN_ALLOWED_NEW_WORDS = new Set(['video', 'shows', 'show', 'footage', 'appears', 'to', 'a', 'an', 'the'])
+/**
+ * Words that flip or soften a claim. Cutting one changes what the headline asserts ("does not show"
+ * → "shows"; "appears to show" → "shows"), so a shortened headline must keep every one it had.
+ */
+const SHORTEN_KEEP_WORDS = new Set([
+  'not', 'no', 'never', 'without', 'nor', 'cannot', "can't", "don't", "doesn't", "didn't", "isn't", "wasn't", "aren't", "won't",
+  'appears', 'appear', 'apparently', 'allegedly', 'reportedly', 'may', 'might', 'seems', 'claims', 'claimed', 'unconfirmed', 'unverified',
+])
+export const REEL_SHORTEN_LEDGER_OPERATION = 'reel_copy_shorten'
+
+/** Plain-English reasons the card shows when a video carries no headline. */
+export const REEL_HEADLINE_NOTES = {
+  tooLong: 'No headline: every headline written was too long to fit on the video.',
+  invented: 'No headline: every headline written named something the video does not show.',
+  unusable: 'No headline: the headline could not be written.',
+} as const
 export const REEL_COPY_TAG = 'reel.copy'
 export const REEL_COPY_LEDGER_OPERATION = 'reel_copy'
 
@@ -160,7 +184,7 @@ export function reelCopySystem(brand: ReelBrandVoice): string {
     `You write the on-screen headline and the caption for a reposted video on ${brand.brandName}'s Instagram.`,
     '',
     'HEADLINE — all of these:',
-    `- ONE complete English sentence of at most ${REEL_HEADLINE_MAX_WORDS} words and ${REEL_HEADLINE_MAX_CHARS} characters that tells a viewer what they are watching and why it matters.`,
+    `- ONE complete English sentence that tells a viewer what they are watching and why it matters. Aim for about ${REEL_HEADLINE_TARGET_CHARS} characters; it must NEVER be over ${REEL_HEADLINE_MAX_WORDS} words or ${REEL_HEADLINE_MAX_CHARS} characters, or it cannot be shown at all.`,
     '- Add context the video does not already give. NEVER repeat the words already shown on screen.',
     '- NEUTRAL: nothing in the clip is confirmed by a news outlet, so never state its claim as fact.',
     '  Use "Video shows…", "Footage appears to show…", or a plain description of what is on screen.',
@@ -228,6 +252,10 @@ export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCo
   let lastGuard: ReelCopyGuardResult | null = null
   let error: string | undefined
   let attempts = 0
+  /** The best answer whose ONLY fault was length: its summary is kept, and its headline shortened. */
+  let overLong: { headline: string; summary: string; guard: ReelCopyGuardResult } | null = null
+  /** A summary that passed the guard, kept for the caption even when no headline survives. */
+  let keptSummary: string | null = null
 
   while (attempts < REEL_COPY_ATTEMPTS) {
     if (attempts > 0 && params.mayRetry && !params.mayRetry()) break
@@ -248,7 +276,9 @@ export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCo
         workspaceId: params.workspaceId,
       })
     } catch (e) {
-      error = e instanceof Error ? e.message : String(e)
+      console.warn('[reel-copy] the writer call failed', { error: e instanceof Error ? e.message : String(e) })
+      // The card shows this sentence, never a raw error message.
+      error = REEL_HEADLINE_NOTES.unusable
       // A call that timed out may still have been billed: UNKNOWN, never zero.
       costRefs.push({ provider: 'openrouter', externalId: null, costUsd: null, recorded: false })
       continue
@@ -265,7 +295,7 @@ export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCo
     const headline = typeof parsed?.headline === 'string' ? sanitizeReelHeadline(parsed.headline) : ''
     const summary = typeof parsed?.summary === 'string' ? parsed.summary.trim() : ''
     if (!headline || !summary || completion.finishReason === 'length') {
-      error = 'the writer returned an unusable answer'
+      error = REEL_HEADLINE_NOTES.unusable
       continue
     }
     const words = headline.split(/\s+/).length
@@ -279,20 +309,35 @@ export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCo
       unsupportedNumbers: [...new Set([...headlineGuard.unsupportedNumbers, ...summaryGuard.unsupportedNumbers])],
     }
     lastGuard = guard
+    if (summaryGuard.ok) keptSummary = summary
     const problems: string[] = []
-    if (words > REEL_HEADLINE_MAX_WORDS) problems.push(`the headline has ${words} words; the most is ${REEL_HEADLINE_MAX_WORDS}.`)
-    if (headline.length > REEL_HEADLINE_MAX_CHARS) problems.push(`the headline has ${headline.length} characters; the most is ${REEL_HEADLINE_MAX_CHARS}.`)
+    const tooLong = words > REEL_HEADLINE_MAX_WORDS || headline.length > REEL_HEADLINE_MAX_CHARS
+    if (tooLong) {
+      problems.push(`the headline has ${headline.length} characters and ${words} words; cut it to under ${REEL_HEADLINE_TARGET_CHARS} characters by removing words.`)
+    }
     if (!guard.ok) problems.push(`it named things the clip does not: ${[...guard.unsupportedNames, ...guard.unsupportedNumbers].join(', ')}.`)
     if (problems.length > 0) {
       feedback = problems.join(' ')
-      error = guard.ok ? 'every headline was too long' : 'every headline named something the clip does not show'
+      if (tooLong && guard.ok && (!overLong || headline.length < overLong.headline.length)) overLong = { headline, summary, guard }
+      error = guard.ok ? REEL_HEADLINE_NOTES.tooLong : REEL_HEADLINE_NOTES.invented
       continue
     }
     return { headline, summary, caption: reelCaption(summary, facts.account, facts.platform), guard, costRefs, attempts }
   }
 
-  // Nothing survived: no headline rather than an invented one; a neutral caption line.
-  const summary = 'A video from our watch list.'
+  // Last resort for an answer that was only too long: one cheap call that shortens it by CUTTING
+  // words. The result may carry no word the long one did not (bar the neutral framing), and it must
+  // still pass the guard — a shortener told not to invent can still invent.
+  if (overLong && (!params.mayRetry || params.mayRetry())) {
+    const shortened = await shortenHeadline(params, overLong.headline, evidence, costRefs)
+    if (shortened) {
+      return { headline: shortened, summary: overLong.summary, caption: reelCaption(overLong.summary, facts.account, facts.platform), guard: overLong.guard, costRefs, attempts: attempts + 1 }
+    }
+  }
+
+  // Nothing survived: no headline rather than an invented one. The caption keeps a summary that
+  // passed the guard; only when none did is it the neutral line.
+  const summary = keptSummary ?? 'A video from our watch list.'
   return {
     headline: null,
     summary,
@@ -300,6 +345,82 @@ export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCo
     guard: lastGuard,
     costRefs,
     attempts,
-    error: error ?? 'no headline was written',
+    error: error ?? REEL_HEADLINE_NOTES.unusable,
   }
+}
+
+/** One "cut words only" pass over a headline that was too long. Null when the result cannot be trusted. */
+async function shortenHeadline(
+  params: WriteReelCopyParams,
+  longHeadline: string,
+  evidence: string,
+  costRefs: ReelCostRef[],
+): Promise<string | null> {
+  const call = params.callModel ?? callOpenRouterWithFinishReason
+  let completion: OpenRouterCompletion
+  try {
+    completion = await call(
+      [
+        'Shorten the headline below by REMOVING words. Do not add any new word, name, place or number.',
+        `It must be one complete sentence of at most ${REEL_HEADLINE_TARGET_CHARS} characters and ${REEL_HEADLINE_MAX_WORDS} words.`,
+        'Keep its meaning and any "Video shows" / "Footage appears to show" framing.',
+        'Reply with JSON only: {"headline": "..."}',
+      ].join('\n'),
+      `Headline: ${longHeadline}`,
+      {
+        model: WRITER_TEXT_MODEL,
+        reasoning: NO_REASONING,
+        temperature: 0,
+        maxTokens: 300,
+        responseFormat: { type: 'json_object' },
+        timeout: 30_000,
+        maxRetries: 1,
+        tag: REEL_COPY_TAG,
+        workspaceId: params.workspaceId,
+      },
+    )
+  } catch {
+    costRefs.push({ provider: 'openrouter', externalId: null, costUsd: null, recorded: false })
+    return null
+  }
+  const recorded = await recordOpenRouterCost(params.service, {
+    workspaceId: params.workspaceId,
+    actorUserId: params.actorUserId,
+    operation: REEL_SHORTEN_LEDGER_OPERATION,
+    completion,
+  })
+  costRefs.push({ provider: 'openrouter', externalId: completion.requestId ?? null, costUsd: completion.costUsd ?? null, recorded: recorded.recorded })
+  if (completion.finishReason !== 'stop') return null
+  const parsed = parseAIResponse<{ headline?: unknown }>(completion.content)
+  const headline = typeof parsed?.headline === 'string' ? sanitizeReelHeadline(parsed.headline) : ''
+  if (!headline) return null
+  if (headline.length > REEL_HEADLINE_MAX_CHARS || headline.split(/\s+/).length > REEL_HEADLINE_MAX_WORDS) return null
+  if (!onlyCutWords(headline, longHeadline)) return null
+  if (!checkReelCopy(headline, evidence, params.brand.brandName).ok) return null
+  return headline
+}
+
+const wordsOf = (text: string): string[] => text.toLowerCase().replace(/’/g, "'").match(/[\p{L}\p{N}']+/gu) ?? []
+
+/**
+ * True when `short` is `long` with words removed: its words appear in `long` in the same order (the
+ * neutral framing words aside), every negation or hedge in `long` survives, and every number in
+ * `short` is a whole number from `long` ("1.5" never becomes "5").
+ */
+export function onlyCutWords(short: string, long: string): boolean {
+  const longWords = wordsOf(long)
+  const shortWords = wordsOf(short)
+  let next = 0
+  for (const word of shortWords) {
+    if (SHORTEN_ALLOWED_NEW_WORDS.has(word)) continue
+    const at = longWords.indexOf(word, next)
+    if (at === -1) return false
+    next = at + 1
+  }
+  const count = (words: string[], word: string) => words.filter((w) => w === word).length
+  for (const word of new Set(longWords)) {
+    if (SHORTEN_KEEP_WORDS.has(word) && count(shortWords, word) < count(longWords, word)) return false
+  }
+  const longNumbers = numberTokens(long)
+  return [...numberTokens(short)].every((value) => longNumbers.has(value))
 }

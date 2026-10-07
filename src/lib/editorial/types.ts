@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import { AUDIENCE_LABEL_MAX_CHARS, AUDIENCE_REGIONS } from './brand-audience'
+import { TREND_SCAN_CENTS } from '@/lib/usage/prices'
 
 /**
  * ENG-531 (ENG-529 U1) — the daily editorial routine's vocabulary, in one pure module.
@@ -392,6 +393,8 @@ export const PLAN_EVENT_TYPES = [
   'resumed',
   /** ENG-1072 — a refresh of today's card ran; `payload.counted` says whether it used up an owner refresh. */
   'refreshed',
+  /** ENG-1131 — a pick failed on an unreadable source and a backup now waits for Approve in its place. */
+  'replacement_proposed',
 ] as const
 export type KnownPlanEventType = (typeof PLAN_EVENT_TYPES)[number]
 export type PlanEventType = KnownPlanEventType | (string & {})
@@ -1087,6 +1090,12 @@ export const itemMaterialSchema = z
         first_by: z.string(),
         top_engagement: z.number().nullish(),
         post_url: z.string().max(2000).nullish(),
+        /**
+         * ENG-1133 — the watched accounts the posts came through. An entry of `accounts` missing here
+         * owns a collab or repost that reached us through one of these, so the card must not call it
+         * "an account you watch". Absent on picks made before it was recorded.
+         */
+        found_through: z.array(z.string()).max(50).optional(),
       })
       .optional(),
     /** ENG-1025 — the trending scans that also carried the story ("X", "Reddit"). A boost, never a source. */
@@ -1281,7 +1290,10 @@ export const weeklyReviewWindowSchema = z
         credits: z.number().min(0).default(0),
         vendor_usd: z.number().min(0).default(0),
         vendor_calls: z.number().int().min(0).default(0),
-        /** `workspace_cost_ledger` rows attributable to this window's pieces, in USD. */
+        /**
+         * Vendor spend attributable to this window's pieces, in USD: `workspace_cost_ledger` rows and
+         * (ENG-1141) the OpenRouter calls in `ai_call_usage`, both matched by the pieces' agent task.
+         */
         ledger_usd: z.number().min(0).default(0),
         ledger_rows: z.number().int().min(0).default(0),
         runs_counted: z.number().int().min(0).default(0),
@@ -1431,11 +1443,11 @@ export type WeeklyReviewReport = z.infer<typeof weeklyReviewReportSchema>
 export const MAX_PIECES_PER_DAY = 10
 
 /**
- * ENG-645 — what one trend scan costs, per platform, in credits. Charged in
- * `morning-pack-loader.ts` and quoted by the setup screen's "≈ N credits/day"; one name so the
+ * ENG-645 — what one trend scan costs, per platform. ENG-1142: US cents of usage (the price list's
+ * $0.10). Charged in `morning-pack-loader.ts` and quoted by the setup screen; one name so the
  * quote cannot drift from the charge.
  */
-export const TREND_SCAN_CREDITS = 1
+export const TREND_SCAN_CREDITS = TREND_SCAN_CENTS
 
 /**
  * ENG-1007 — what the deadline does with picks nobody approved.

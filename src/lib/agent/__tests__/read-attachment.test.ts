@@ -40,6 +40,7 @@ vi.mock('@/lib/agent/tool-policy', async (orig) => {
   return { ...actual, assertToolEnabled: vi.fn(async () => {}) }
 })
 
+import { READ_ATTACHMENT_CREDIT_COST } from '@/lib/agent/tool-costs'
 import { executeAgentTool, executeReadAttachment, AGENT_TOOL_DEFINITIONS } from '@/lib/agent/agent-tools'
 import { deriveProviderIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { resolveEnabledTools } from '@/lib/agent/tool-policy'
@@ -89,7 +90,7 @@ function makeClient(callLog: string[], opts?: ClientOpts) {
           return { data: null, error: { message: `invalid input syntax for type uuid: "${String(args.p_dedupe_id)}"` } }
         }
         if (opts?.insufficientCredits) return { data: null, error: { message: 'Insufficient credits' } }
-        if (args.p_amount !== 1) throw new Error('unexpected amount')
+        if (args.p_amount !== READ_ATTACHMENT_CREDIT_COST) throw new Error('unexpected amount')
       }
       return { data: null, error: null }
     },
@@ -224,7 +225,7 @@ describe('metering and refunds', () => {
     useClient(c.client)
     const res = await executeAgentTool('read_attachment', { path: ATTACHMENT }, WS, USER, c.client)
     expect(res.success).toBe(false)
-    expect(res.error).toMatch(/Not enough credits/)
+    expect(res.error).toMatch(/Not enough usage left/)
     expect(visionMock).not.toHaveBeenCalled()
     expect(callLog).toEqual(['rpc:deduct_credits'])
   })

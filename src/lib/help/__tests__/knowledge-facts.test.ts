@@ -23,6 +23,7 @@ import {
   renderAudioSceneCapabilities,
   renderAudioSceneCosts,
   renderNewAccountBalance,
+  renderUsagePlans,
   renderNav,
   knownRoutes,
   navLabelForPath,
@@ -30,14 +31,22 @@ import {
 } from '../knowledge-facts'
 import { PRICING_TIERS, DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
 import { CONTENT_CREDIT_COSTS } from '@/lib/credits/content-costs'
-import { AI_VIDEO_MODELS, calculateVideoCreditCost, PROVIDER_LABELS } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, PROVIDER_LABELS } from '@/lib/ai/ai-video-models'
+import {
+  formatUsageDollars,
+  imageUsageCents,
+  PLAN_WEEKLY_LIMIT_CENTS,
+  videoUsageCents,
+} from '@/lib/usage/prices'
+import { packUsageCents } from '@/lib/usage/pack-usage'
 import {
   AI_IMAGE_MODELS,
-  IMAGE_CREDITS_PER_IMAGE,
   MAX_BATCH_SIZE,
   MAX_REFERENCE_IMAGES,
+  VALID_MODELS,
 } from '@/lib/ai/ai-image-models'
 import { AI_VOICE_MODELS, calculateVoiceCreditCost } from '@/lib/ai/ai-voice-models'
+import { calculateAudioSceneCredits } from '@/lib/ai/audio-scene-model'
 import { accountMenuItems, navItems, staffOnlyNavItems } from '@/lib/dashboard/nav-items'
 
 const hiddenLabels = Object.values(AI_VIDEO_MODELS)
@@ -92,14 +101,18 @@ describe('renderVideoModels — hidden models never reach help content', () => {
   })
 })
 
-describe('renderVideoCosts — derived from the costing function, not from its rule restated', () => {
-  it('quotes the 720p and 1080p per-second rates the app actually charges', () => {
+describe('renderVideoCosts — derived from the price module, not from its rule restated', () => {
+  const perSecond = (model: string, resolution: string, generateAudio?: boolean) =>
+    formatUsageDollars(Math.ceil(videoUsageCents({ model, durationSec: 10, resolution, generateAudio }) / 10))
+
+  it('quotes the per-second usage the app actually charges, in dollars', () => {
     const out = renderVideoCosts()
-    expect(out).toContain(`${calculateVideoCreditCost('', 1, '720p')} credit per second at 720p`)
-    expect(out).toContain(`${calculateVideoCreditCost('', 1, '1080p')} credits per second at 1080p`)
-    expect(out).toContain(`${calculateVideoCreditCost('seedance-2-0', 1, '4k')} credits per second on Seedance 2.0`)
-    expect(out).toContain(`${calculateVideoCreditCost('kling-3-0', 1, '4k')} on Kling 3.0/Omni`)
-    expect(out).toContain(`${calculateVideoCreditCost('', 5, '720p')} credits`)
+    expect(out).toContain(`${perSecond('seedance-2-0', '720p')} a second at 720p`)
+    expect(out).toContain(`${perSecond('seedance-2-0', '4k')} at 4K`)
+    expect(out).toContain(`${perSecond('kling-3-0', '720p', false)} a second at 720p without sound`)
+    expect(out).toContain(`${perSecond('kling-3-0', '720p', true)} with sound`)
+    expect(out).toContain(formatUsageDollars(videoUsageCents({ model: 'seedance-2-0', durationSec: 5, resolution: '720p' })))
+    expect(out).not.toMatch(/credit/i)
   })
 })
 
@@ -151,7 +164,7 @@ describe('renderImageModels — surface-scoped', () => {
   it('the pipeline surface lists Seedream 5.0 Pro for explicit reference-guided selection', () => {
     const out = renderImageModels('pipeline')
     expect(out).toContain(AI_IMAGE_MODELS['seedream'].label)
-    expect(out).toContain(AI_IMAGE_MODELS['gpt-image-2'].label)
+    expect(out).toContain(AI_IMAGE_MODELS['gpt-image-2.5-flare'].label)
     expect(out).toContain(AI_IMAGE_MODELS['seedream-pro'].label)
   })
 
@@ -160,10 +173,13 @@ describe('renderImageModels — surface-scoped', () => {
     expect(renderImageModels('pipeline')).not.toContain('Nano Banana Flash')
   })
 
-  it('states the per-image cost and batch cap from their constants', () => {
+  it('states the per-image usage and batch cap from their constants', () => {
     const out = renderImageCosts()
-    expect(out).toContain(`${IMAGE_CREDITS_PER_IMAGE} credit per image`)
+    expect(out).toContain(`${AI_IMAGE_MODELS['seedream'].label} ${formatUsageDollars(imageUsageCents('seedream'))}`)
+    expect(out).toContain(`${AI_IMAGE_MODELS['nano-banana-pro'].label} ${formatUsageDollars(imageUsageCents('nano-banana-pro'))}`)
+    expect(out).toMatch(/GPT Image 2\.5 Flare its exact cost/)
     expect(out).toContain(`${MAX_BATCH_SIZE} images per batch`)
+    expect(out).not.toMatch(/credit/i)
   })
 })
 
@@ -171,13 +187,15 @@ describe('renderImageCapabilities — derived from the image registry', () => {
   it('documents each image model’s references, shape, quality, and batch behavior', () => {
     const out = renderImageCapabilities()
 
-    for (const model of Object.values(AI_IMAGE_MODELS)) {
-      expect(out).toContain(`- ${model.label} (${model.provider})`)
+    for (const id of VALID_MODELS) {
+      expect(out).toContain(`- ${AI_IMAGE_MODELS[id].label} (${AI_IMAGE_MODELS[id].provider})`)
     }
+    // ENG-1138 — GPT Image 2 is retired and no longer described as a choice.
+    expect(out).not.toContain('- GPT Image 2 (')
 
     expect(out).toContain('Seedream 5.0 (BytePlus) — Optional reference images (up to 14)')
     expect(out).toContain('Seedream 5.0 Pro (BytePlus) — Optional reference images (up to 10)')
-    expect(out).toContain('GPT Image 2 (OpenAI) — Optional reference images (up to 10)')
+    expect(out).toContain('GPT Image 2.5 Flare (OpenAI) — Optional reference images (up to 10)')
     expect(out).toContain('Nano Banana Pro (Google) — Optional reference images (up to 14)')
     expect(out).toContain('Nano Banana Flash (Google) — Optional reference images (up to 10)')
     expect(out).toContain('Quality: Low, Medium, High')
@@ -188,8 +206,8 @@ describe('renderImageCapabilities — derived from the image registry', () => {
   it('documents prompt enhancement for every image model', () => {
     const lines = renderImageCapabilities().split('\n')
 
-    for (const model of Object.values(AI_IMAGE_MODELS)) {
-      expect(lines.find(line => line.includes(`- ${model.label} (`))).toContain('Prompt enhancement available')
+    for (const id of VALID_MODELS) {
+      expect(lines.find(line => line.includes(`- ${AI_IMAGE_MODELS[id].label} (`))).toContain('Prompt enhancement available')
     }
   })
 })
@@ -202,7 +220,7 @@ describe('renderImageAutoMode — plain-language configuration guidance', () => 
     expect(out).toMatch(/plain-language prompt/i)
     expect(out).toContain(`${MAX_REFERENCE_IMAGES} reference images`)
     expect(out).toMatch(/Configure is free/i)
-    expect(out).toMatch(/selected model, format, quality, reason, warnings, and expected credits/i)
+    expect(out).toMatch(/selected model, format, quality, reason, warnings, and expected usage/i)
     expect(out).toMatch(/exact configuration shown/i)
     expect(out).toMatch(/not silently switch models/i)
     expect(out).toMatch(/Manual.*direct control/i)
@@ -227,9 +245,9 @@ describe('Audio Studio facts — derived from the model registry', () => {
   })
 
   it('explains duration billing independently of voiceover character billing', () => {
-    expect(renderAudioSceneCosts()).toContain('1 credit per started 30 seconds of requested duration')
-    expect(renderAudioSceneCosts()).toContain('31 seconds cost 2 credits')
-    expect(renderVoiceCosts()).toContain('characters per credit')
+    expect(renderAudioSceneCosts()).toContain(`${formatUsageDollars(calculateAudioSceneCredits(5) / 5)} per second of requested duration`)
+    expect(renderAudioSceneCosts()).toContain(`120 seconds use ${formatUsageDollars(calculateAudioSceneCredits(120))}`)
+    expect(renderVoiceCosts()).toContain('per 1,000 characters')
   })
   it('lists every selectable model and voice', () => {
     const out = renderVoiceModels()
@@ -242,13 +260,10 @@ describe('Audio Studio facts — derived from the model registry', () => {
     }
   })
 
-  it('states each model’s billing unit and a derived one-unit example', () => {
+  it('states each model’s per-1,000-character usage, derived from the price function', () => {
     const out = renderVoiceCosts()
     for (const model of Object.values(AI_VOICE_MODELS).filter((model) => model.available)) {
-      const rate = model.charsPerCredit
-      if (rate === null) throw new Error(`${model.name} is selectable without a credit rate`)
-      expect(out).toContain(`${rate.toLocaleString()} characters per credit`)
-      expect(out).toContain(`${calculateVoiceCreditCost(model.id, rate)} credit`)
+      expect(out).toContain(`${model.name}): ${formatUsageDollars(calculateVoiceCreditCost(model.id, 1000))} per 1,000 characters`)
     }
     for (const model of Object.values(AI_VOICE_MODELS).filter((model) => !model.available)) {
       expect(out).not.toContain(model.name)
@@ -257,11 +272,11 @@ describe('Audio Studio facts — derived from the model registry', () => {
 })
 
 describe('renderPricingTiers — the exact table that already renders Settings → Billing', () => {
-  it('reproduces every tier’s name, credit count, and dollar price', () => {
+  it('reproduces every pack’s name, extra usage, and dollar price', () => {
     const out = renderPricingTiers()
     for (const tier of PRICING_TIERS) {
       expect(out).toContain(tier.name)
-      expect(out).toContain(`${tier.credits.toLocaleString('en-US')} credits for $${tier.price}`)
+      expect(out).toContain(`${formatUsageDollars(packUsageCents(tier.credits))} of extra usage for $${tier.price}`)
     }
   })
 
@@ -283,20 +298,33 @@ describe('renderPricingTiers — the exact table that already renders Settings �
 })
 
 describe('renderContentCosts — key-for-key with CONTENT_CREDIT_COSTS', () => {
-  it('covers every format at its exact cost', () => {
+  it('covers every format at its exact usage, plus the per-slide carousel line', () => {
     const out = renderContentCosts()
     const entries = Object.entries(CONTENT_CREDIT_COSTS)
-    expect(out.split('\n')).toHaveLength(entries.length)
+    expect(out.split('\n')).toHaveLength(entries.length + 1)
     for (const [format, cost] of entries) {
       const label = format.charAt(0).toUpperCase() + format.slice(1)
-      expect(out).toContain(`${label} output: ${cost} ${cost === 1 ? 'credit' : 'credits'}`)
+      expect(out).toContain(`${label} output: ${formatUsageDollars(cost)}`)
     }
   })
 })
 
 describe('renderNewAccountBalance', () => {
-  it('reads DEFAULT_CREDIT_BALANCE rather than restating a number', () => {
-    expect(renderNewAccountBalance()).toContain(`${DEFAULT_CREDIT_BALANCE} credits`)
+  it('reads DEFAULT_CREDIT_BALANCE and the free weekly limit rather than restating numbers', () => {
+    expect(renderNewAccountBalance()).toContain(`${formatUsageDollars(DEFAULT_CREDIT_BALANCE)} of extra usage`)
+    expect(renderNewAccountBalance()).toContain(`$${PLAN_WEEKLY_LIMIT_CENTS.free / 100} of free usage every week`)
+  })
+})
+
+describe('renderUsagePlans — weekly limits from PLAN_WEEKLY_LIMIT_CENTS', () => {
+  it('states every paid plan’s weekly limit and the confirmed-email free tier', () => {
+    const out = renderUsagePlans()
+    expect(out).toContain(`Free: $${PLAN_WEEKLY_LIMIT_CENTS.free / 100} of usage every week once your email is confirmed`)
+    expect(out).toContain(`Creator ${formatUsageDollars(PLAN_WEEKLY_LIMIT_CENTS.creator)}`)
+    expect(out).toContain(`Editor ${formatUsageDollars(PLAN_WEEKLY_LIMIT_CENTS.editor)}`)
+    expect(out).toContain(`Producer ${formatUsageDollars(PLAN_WEEKLY_LIMIT_CENTS.producer)}`)
+    expect(out).toContain(`Publisher $${PLAN_WEEKLY_LIMIT_CENTS.publisher / 100}`)
+    expect(out).not.toMatch(/credit/i)
   })
 })
 

@@ -52,7 +52,7 @@ afterEach(() => vi.unstubAllGlobals())
 
 describe('AiVideoStudio results controls', () => {
   it.each([
-    [402, { error: 'Insufficient credits', required: 40 }, 'Insufficient credits', 'This generation requires 40 credits.'],
+    [402, { error: 'Insufficient credits', required: 40 }, 'Not enough usage left', 'This generation needs $0.40 of usage.'],
     [413, {}, 'Upload too large', 'One of your files exceeds the size limit. Compress or resize it and try again.'],
     [429, { error: 'Too many requests' }, 'Too many requests', 'Check your active videos in the gallery above.'],
   ])('preserves Manual request serialization and removes optimistic rows on %s', async (status, body, reason, description) => {
@@ -83,7 +83,7 @@ describe('AiVideoStudio results controls', () => {
 
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Open video: A cat crosses the room' })).not.toBeInTheDocument())
     expect(toast.error).toHaveBeenCalledWith('Generated audio was rejected', {
-      description: 'The provider flagged the generated audio for possible copyright restrictions. Try again with audio disabled. Your 5 credits were refunded.',
+      description: 'The provider flagged the generated audio for possible copyright restrictions. Try again with audio disabled. Your $0.05 of usage was returned.',
     })
   })
 

@@ -12,9 +12,20 @@ import {
 import type { RealtimePostgresUpdatePayload } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/client'
 import type { Credits } from '@/types/database'
+import {
+  balanceForUsage,
+  usageSnapshotFromResponse,
+  type UsageSnapshot,
+} from '@/lib/usage/usage-snapshot'
 
+/**
+ * ENG-1142: `balance` is the usage LEFT, in US cents (this week's allowance left + extra usage),
+ * so every studio's `balance >= cost` gate compares cents with cents. Staff get
+ * `STAFF_UNLIMITED_BALANCE` (never blocked); chips read `usage.isStaff` and say so.
+ */
 type CreditBalanceContextValue = {
   balance: number | null
+  usage: UsageSnapshot | null
   refresh: () => Promise<void>
 }
 
@@ -23,16 +34,23 @@ const CreditBalanceContext = createContext<CreditBalanceContextValue | null>(nul
 const REFRESH_DEBOUNCE_MS = 500
 const INITIAL_VALUE_FRESHNESS_MS = 2000
 
+function initialSnapshot(value: UsageSnapshot | number | null | undefined): UsageSnapshot | null {
+  return value && typeof value === 'object' ? value : null
+}
+
 export function CreditBalanceProvider({
   userId,
-  initialBalance,
+  initialUsage,
   children,
 }: {
   userId: string
-  initialBalance: number | null
+  /** From `getCreditsWithAutoInit` (the `usage_summary` RPC). */
+  initialUsage: UsageSnapshot | null
   children: React.ReactNode
 }) {
-  const [balance, setBalance] = useState<number | null>(initialBalance)
+  const [usage, setUsage] = useState<UsageSnapshot | null>(() => initialSnapshot(initialUsage))
+  const balance = balanceForUsage(usage)
+  const initialBalance = initialSnapshot(initialUsage)
   const supabase = useMemo(() => createClient(), [])
   const mountedAtRef = useRef(Date.now())
   const fetchingRef = useRef(false)
@@ -45,8 +63,8 @@ export function CreditBalanceProvider({
       const res = await fetch('/api/credits', { cache: 'no-store' })
       if (res.status === 401) return
       if (!res.ok) return
-      const data = (await res.json()) as { balance?: number }
-      if (typeof data.balance === 'number') setBalance(data.balance)
+      const next = usageSnapshotFromResponse(await res.json())
+      if (next) setUsage(next)
     } catch {
       // Silent — next Realtime event or visibility change will reconcile
     } finally {
@@ -75,9 +93,10 @@ export function CreditBalanceProvider({
           table: 'credits',
           filter: `publisher_id=eq.${userId}`,
         },
-        (payload: RealtimePostgresUpdatePayload<Credits>) => {
-          const next = payload.new.balance
-          if (typeof next === 'number') setBalance(next)
+        // Every usage RPC touches this row, but the row holds only EXTRA usage — the weekly
+        // allowance lives elsewhere — so an update is a cue to re-read the whole picture.
+        (_payload: RealtimePostgresUpdatePayload<Credits>) => {
+          void refresh()
         }
       )
       .subscribe((status) => {
@@ -94,7 +113,7 @@ export function CreditBalanceProvider({
         supabase.realtime.setAuth(session.access_token)
       } else if (event === 'SIGNED_OUT') {
         supabase.removeChannel(channel)
-        setBalance(null)
+        setUsage(null)
       }
     })
 
@@ -102,7 +121,7 @@ export function CreditBalanceProvider({
       supabase.removeChannel(channel)
       authSub.subscription.unsubscribe()
     }
-  }, [userId, supabase, initialBalance, doRefresh])
+  }, [userId, supabase, initialBalance, doRefresh, refresh])
 
   useEffect(() => {
     const onVisibility = () => {
@@ -115,7 +134,7 @@ export function CreditBalanceProvider({
     }
   }, [refresh])
 
-  const value = useMemo(() => ({ balance, refresh }), [balance, refresh])
+  const value = useMemo(() => ({ balance, usage, refresh }), [balance, usage, refresh])
 
   return (
     <CreditBalanceContext.Provider value={value}>
@@ -133,10 +152,18 @@ export function useCreditBalance(): CreditBalanceContextValue {
 }
 
 /** Read-only account snapshot; never subscribes or calls the provisioning credits endpoint. */
-export function CreditBalanceSnapshotProvider({ balance, children }: { balance: number | null; children: React.ReactNode }) {
+export function CreditBalanceSnapshotProvider({
+  balance,
+  usage = null,
+  children,
+}: {
+  balance: number | null
+  usage?: UsageSnapshot | null
+  children: React.ReactNode
+}) {
   const value = useMemo<CreditBalanceContextValue>(
-    () => ({ balance, refresh: async () => {} }),
-    [balance]
+    () => ({ balance: usage ? balanceForUsage(usage) : balance, usage, refresh: async () => {} }),
+    [balance, usage]
   )
   return (
     <CreditBalanceContext.Provider value={value}>

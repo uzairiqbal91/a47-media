@@ -10,6 +10,7 @@ import {
 import { promptChatSendLabel, type PromptChatTarget } from './power-studio-prompt-chat'
 import { usePromptChatSession } from './power-studio-prompt-chat-session'
 import { ProviderMark } from '@/components/shared/ProviderMark'
+import { formatUsageDollars } from '@/lib/usage/prices'
 import { cn } from '@/lib/utils'
 
 export function PowerStudioPromptChat({
@@ -64,7 +65,7 @@ export function PowerStudioPromptChat({
       <div>
         <p className="text-xs font-semibold text-foreground">Prompt chat</p>
         <p className="text-[11px] text-muted-foreground">
-          Talk through a better prompt. Each send costs credits.
+          Talk through a better prompt. Each send uses a little of your usage (its exact cost).
         </p>
       </div>
 
@@ -83,7 +84,7 @@ export function PowerStudioPromptChat({
           <ProviderMark provider={model.provider} className="h-6 w-6" />
           <span className="min-w-0 flex-1 truncate font-medium">{model.label}</span>
           <span className="shrink-0 text-[11px] text-muted-foreground">
-            {credits} credit{credits === 1 ? '' : 's'}
+            up to {formatUsageDollars(credits)}
           </span>
           <span aria-hidden className="shrink-0 text-xs text-muted-foreground">
             {menuOpen ? '▴' : '▾'}
@@ -119,7 +120,7 @@ export function PowerStudioPromptChat({
                     <span className="block truncate text-[10px] text-muted-foreground">{item.hint}</span>
                   </span>
                   <span className="shrink-0 text-[11px] text-muted-foreground">
-                    {item.credits} credit{item.credits === 1 ? '' : 's'}
+                    up to {formatUsageDollars(item.credits)}
                   </span>
                 </button>
               )
@@ -128,8 +129,8 @@ export function PowerStudioPromptChat({
         ) : null}
       </div>
 
-      <p className="text-[11px] text-muted-foreground" aria-label="Prompt chat credit cost">
-        {credits} credit{credits === 1 ? '' : 's'} per message · coaching for {target.modelId}
+      <p className="text-[11px] text-muted-foreground" aria-label="Prompt chat usage cost">
+        Up to {formatUsageDollars(credits)} per message (charged at exact cost) · coaching for {target.modelId}
         {target.references.length > 0
           ? ` · ${target.references.length} ref${target.references.length === 1 ? '' : 's'} (${target.references
               .map(ref => ref.token)

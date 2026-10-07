@@ -1,6 +1,13 @@
 import { z } from 'zod'
 import type { Edge } from '@xyflow/react'
-import { isGptImageModelId } from '@/lib/ai/ai-image-models'
+import {
+  AI_IMAGE_MODELS,
+  imageModelDisplay,
+  isGptImageModelId,
+  isImageModelId,
+  resolveImageModelChoice,
+} from '@/lib/ai/ai-image-models'
+import { DEFAULT_GPT_IMAGE_MODEL } from '@/lib/ai/graphic-ladder-limits'
 import {
   createDataFromCatalogEntry,
   findCatalogEntry,
@@ -125,7 +132,7 @@ export const DEFAULT_GRAPH_STATE: PowerGraphState = {
   version: GRAPH_STATE_VERSION,
   nodes: [
     starterNode('tool-prompt', 'prompt-1', { x: 40, y: 120 }),
-    starterNode('image-gpt-image-2', 'imageGen-1', { x: 360, y: 80 }),
+    starterNode(`image-${DEFAULT_GPT_IMAGE_MODEL}`, 'imageGen-1', { x: 360, y: 80 }),
     starterNode('video-seedance-2-5-frames', 'videoGen-1', { x: 700, y: 140 }),
   ],
   edges: [
@@ -177,7 +184,28 @@ export function persistablePreviewUrl(url: string | null | undefined): string | 
   }
 }
 
+/**
+ * ENG-1138 — an image box saved on a retired model (GPT Image 2) loads as its replacement: model,
+ * catalog id and an untouched default title together, so the box names the model it runs.
+ */
+function retiredImageBoxReplacement(
+  kind: PowerNodeKind,
+  raw: Partial<PowerNodeData> | undefined,
+): Pick<PowerNodeData, 'modelId' | 'catalogId' | 'label'> | null {
+  if (kind !== 'imageGen' || typeof raw?.modelId !== 'string') return null
+  const modelId = resolveImageModelChoice(raw.modelId)
+  if (modelId === raw.modelId || !isImageModelId(modelId)) return null
+  const retiredLabel = isImageModelId(raw.modelId) ? null : imageModelDisplay(raw.modelId)?.label
+  return {
+    modelId,
+    catalogId: `image-${modelId}`,
+    label: !raw.label || raw.label === retiredLabel ? AI_IMAGE_MODELS[modelId].label : raw.label,
+  }
+}
+
 function normalizeNodeData(kind: PowerNodeKind, raw: Partial<PowerNodeData> | undefined): PowerNodeData {
+  const retired = retiredImageBoxReplacement(kind, raw)
+  if (retired) raw = { ...raw, ...retired }
   const base = createPowerNodeData(kind, raw?.label)
   const status = raw?.status
   const slotRaw = raw?.referenceSlotCount

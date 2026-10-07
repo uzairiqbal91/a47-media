@@ -1,7 +1,15 @@
 import { NextResponse } from 'next/server'
-import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
+import { createClient } from '@/lib/supabase/server'
+import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
 
+/**
+ * ENG-1142: the signed-in user's usage, in US cents.
+ *
+ * { plan, weeklyLimitCents, usedCents, resetsAt, extraCents, isStaff, balance }
+ * `balance` is kept for older callers and equals `extraCents` (the extra-usage balance on the
+ * `credits` row). Missing rows are created by `usage_summary` (0 extra usage; the weekly
+ * allowance by email confirmation) — there is no free-credit grant.
+ */
 export async function GET() {
   try {
     const supabase = await createClient()
@@ -11,39 +19,20 @@ export async function GET() {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    // Try to get credits row
-    const { data: credits, error } = await supabase
-      .from('credits')
-      .select('*')
-      .eq('publisher_id', user.id)
-      .single()
-
-    if (error && error.code === 'PGRST116') {
-      // No row exists — initialize with default balance via service role
-      const serviceClient = await createServiceClient()
-      const { data: newCredits, error: insertError } = await serviceClient
-        .from('credits')
-        .upsert(
-          { publisher_id: user.id, balance: DEFAULT_CREDIT_BALANCE },
-          { onConflict: 'publisher_id', ignoreDuplicates: true }
-        )
-        .select()
-        .single()
-
-      if (insertError) {
-        console.error('[credits] Init error:', insertError)
-        return NextResponse.json({ error: 'Failed to initialize credits' }, { status: 500 })
-      }
-
-      return NextResponse.json({ balance: newCredits.balance })
+    const usage = await getCreditsWithAutoInit(user.id, supabase)
+    if (!usage) {
+      return NextResponse.json({ error: 'Failed to fetch usage' }, { status: 500 })
     }
 
-    if (error) {
-      console.error('[credits] Fetch error:', error)
-      return NextResponse.json({ error: 'Failed to fetch credits' }, { status: 500 })
-    }
-
-    return NextResponse.json({ balance: credits.balance })
+    return NextResponse.json({
+      plan: usage.plan,
+      weeklyLimitCents: usage.weeklyLimitCents,
+      usedCents: usage.usedCents,
+      resetsAt: usage.resetsAt,
+      extraCents: usage.extraCents,
+      isStaff: usage.isStaff,
+      balance: usage.extraCents,
+    })
   } catch (error) {
     console.error('[credits] Error:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

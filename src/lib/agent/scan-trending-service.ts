@@ -12,7 +12,10 @@ import {
   type ScanTrendingResult,
 } from './scan-trending'
 import { SCAN_TRENDING_CREDIT_COST } from './tool-costs'
+import { formatUsageDollars } from '@/lib/usage/prices'
 import { loadWorkspaceBeat } from './workspace-beat-loader'
+import type { CostAttribution } from '@/lib/ai/usage-meter'
+import { dedupeUsageRef } from '@/lib/usage/usage-ref'
 
 /**
  * ENG-532 (ENG-529 U2) — one trend scan, charged, for a workspace. The SERVICE behind the tool.
@@ -70,6 +73,8 @@ export type ScanTrendingServiceResult =
 
 export interface ScanTrendingForWorkspaceInput {
   workspaceId: string
+  /** ENG-1141 — the run the scan's live search is charged to (the morning passes its own). */
+  attribution?: CostAttribution
   /**
    * The human whose credit balance pays for this scan — the agent's acting operator, or the
    * routine's `owner_user_id`. Never a service identity: `deduct_credits` bills a publisher.
@@ -137,18 +142,19 @@ export async function scanTrendingForWorkspace(
   //    `scanTrending` billed a credit for a search that never ran AND reported it as
   //    `nothing_found`, a false claim that the platform was quiet.
   if (!subject && !beat) {
-    return { ok: true, result: await scanTrending({ platform, subject, beat }), charged: false }
+    return { ok: true, result: await scanTrending({ platform, subject, beat, attribution: { workspaceId: input.workspaceId, publisherId: input.publisherUserId, ...input.attribution } }), charged: false }
   }
 
   // 3. Meter BEFORE the vendor call, billed to the acting human. `deduct_credits` is atomic: an
   //    error means NO charge landed and no refund is needed. Everything answerable without a search
   //    has already returned, so a charge here always corresponds to a real vendor call.
+  const chargeDedupeId = dedupeUuidFromIdempotencyKey(input.idempotencyKey || randomUUID())
   const { error: deductError } = await serviceClient.rpc('deduct_credits', {
     p_publisher_id: input.publisherUserId,
     p_amount: SCAN_TRENDING_CREDIT_COST,
     p_description: `Agent trend scan (scan_trending, ${platform})`,
     p_related_id: null,
-    p_dedupe_id: dedupeUuidFromIdempotencyKey(input.idempotencyKey || randomUUID()),
+    p_dedupe_id: chargeDedupeId,
   })
   if (deductError) {
     console.error('[agent-credits] deduct_credits failed:', deductError.message)
@@ -157,15 +163,15 @@ export async function scanTrendingForWorkspace(
       ok: false,
       reason: insufficient ? 'insufficient_credits' : 'charge_failed',
       message: insufficient
-        ? `Not enough credits to scan (${SCAN_TRENDING_CREDIT_COST} credit). Top up and try again.`
-        : 'The credit charge failed — try again.',
+        ? `Not enough usage left to scan (${formatUsageDollars(SCAN_TRENDING_CREDIT_COST)}). Add usage and try again.`
+        : 'The usage charge failed — try again.',
       charged: false,
       refunded: false,
     }
   }
 
   try {
-    return { ok: true, result: await scanTrending({ platform, subject, beat }), charged: true }
+    return { ok: true, result: await scanTrending({ platform, subject, beat, attribution: { workspaceId: input.workspaceId, publisherId: input.publisherUserId, ...input.attribution } }), charged: true }
   } catch (e) {
     const { error: refundError } = await serviceClient.rpc('refund_credits', {
       p_publisher_id: input.publisherUserId,
@@ -173,12 +179,14 @@ export async function scanTrendingForWorkspace(
       p_description: 'scan_trending refund — scan failed',
       p_related_id: null,
       p_video_gen_id: null,
+      // ENG-1142: back to the bucket the charge came from.
+      p_usage_ref: dedupeUsageRef(chargeDedupeId),
     })
     if (refundError) console.error('[scan_trending] refund failed:', refundError.message)
     return {
       ok: false,
       reason: 'scan_failed',
-      message: `The ${platform} scan failed (${(e as Error).message}). The credit was refunded.`,
+      message: `The ${platform} scan failed (${(e as Error).message}). The usage was refunded.`,
       charged: true,
       refunded: !refundError,
     }

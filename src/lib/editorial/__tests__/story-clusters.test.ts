@@ -170,6 +170,16 @@ describe('clusterByStory', () => {
     expect(clusters[0].posts).toHaveLength(3)
   })
 
+  it('ENG-1133 — records the watched feed a collab came through, separately from its owner', () => {
+    const collab = { ...WIZZ_A, account: '@lovinabudhabi', foundThrough: '@lovindubai' }
+    const [cluster] = clusterByStory([collab, { ...WIZZ_B, foundThrough: '@socialkandura' }])
+    expect(cluster.accounts).toEqual(expect.arrayContaining(['@lovinabudhabi', '@socialkandura']))
+    expect(cluster.foundThrough).toEqual(expect.arrayContaining(['@lovindubai', '@socialkandura']))
+    expect(cluster.foundThrough).not.toContain('@lovinabudhabi')
+    // A post with no record of where it was found counts as found through its owner.
+    expect(clusterByStory([WIZZ_C])[0].foundThrough).toEqual([WIZZ_C.account.toLowerCase()])
+  })
+
   it('keeps unrelated stories apart', () => {
     const clusters = clusterByStory([WIZZ_A, WIZZ_B, METRO_A, METRO_B, DELAYS, ROADS])
     expect(clusters.filter((c) => c.accounts.length > 1)).toHaveLength(2)

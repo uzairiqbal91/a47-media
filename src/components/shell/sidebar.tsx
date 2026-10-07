@@ -28,6 +28,7 @@ import { a47IconButton } from '@/components/creation/button-types'
 import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 import { cn } from '@/lib/utils'
 import { NavItem, ToolItem } from './nav-item'
+import { STAFF_UNLIMITED_BALANCE, usageChipLabel } from '@/lib/usage/usage-snapshot'
 import {
   BILLING_HREF,
   SETTINGS_HREF,
@@ -46,7 +47,7 @@ export const shellFocusRing =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar'
 
 export interface SidebarProps {
-  /** From useCreditBalance(). null = loading ("—"). TBC: unit, $ vs credits (Ken, 693/697). */
+  /** From useCreditBalance(): usage left in US cents (ENG-1142). null = loading ("—"). */
   credits: number | null
   /** Figma "Explore" boolean. Off until the thin-Explore call (README open question 1). */
   explore?: boolean
@@ -146,19 +147,19 @@ export function WorkspaceSwitcher({ label = 'Personal workspace' }: { label?: st
 }
 
 /**
- * Credits (Figma 24:110, Align = Left / Center): the balance in title/lg, "credits" in caption.
- * Links to billing, as today's DashboardNav does. TBC: hover (none drawn); unit (open question 2).
+ * Usage left (Figma 24:110, Align = Left / Center): dollars in title/lg, "usage left" in caption.
+ * ENG-1142: weekly allowance left + extra usage; staff read "Unlimited". Links to billing.
  */
 export function CreditsBalance({ balance, align = 'left' }: { balance: number | null; align?: 'left' | 'center' }) {
   const value = formatCredits(balance)
   return (
     <Link
       href={BILLING_HREF}
-      aria-label={balance === null ? 'Credits loading' : `${value} credits`}
+      aria-label={usageChipLabel(balance)}
       className={cn('flex shrink-0 flex-col rounded-control', align === 'center' ? 'items-center' : 'items-start', shellFocusRing)}
     >
       <span className="type-title-lg tabular-nums text-foreground">{value}</span>
-      <span className="type-caption text-muted-foreground">credits</span>
+      <span className="type-caption text-muted-foreground">{balance !== null && balance >= STAFF_UNLIMITED_BALANCE ? 'staff' : 'usage left'}</span>
     </Link>
   )
 }

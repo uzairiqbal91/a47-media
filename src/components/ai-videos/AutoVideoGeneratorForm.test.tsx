@@ -70,7 +70,7 @@ describe('AutoVideoGeneratorForm', () => {
     const { user } = setup()
     fireEvent.change(screen.getByRole('textbox', { name: 'Prompt' }), { target: { value: 'A forest' } })
 
-    await user.click(screen.getByRole('button', { name: 'Enhance prompt · 1 credit' }))
+    await user.click(screen.getByRole('button', { name: 'Enhance prompt · up to $0.27' }))
 
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Prompt' })).toHaveValue('A cinematic tracking shot through a misty forest'))
     expect(fetchMock).toHaveBeenCalledWith('/api/v1/ai-videos/enhance-prompt', expect.objectContaining({
@@ -110,7 +110,7 @@ describe('AutoVideoGeneratorForm', () => {
     expect(request.method).toBe('POST')
     const configureBody = JSON.parse(request.body)
     expect(configureBody.references).toEqual(refs.map(({ fileName: _fileName, ...ref }) => ref))
-    expect(screen.getByRole('button', { name: 'Generate' })).toHaveAccessibleDescription(/Up to 40 credits held upfront/)
+    expect(screen.getByRole('button', { name: 'Generate' })).toHaveAccessibleDescription(/Up to \$0\.40 held upfront/)
     await user.click(screen.getByRole('button', { name: 'Generate' }))
     const [envelope, optimistic] = onGenerate.mock.calls[0]
     expect(envelope.mode).toBe('auto')

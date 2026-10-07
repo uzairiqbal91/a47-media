@@ -1,3 +1,4 @@
+import { voiceoverCents } from '@/lib/usage/prices'
 /**
  * AI Voice Studio model registry + credit math.
  *
@@ -334,9 +335,9 @@ export function billableCharacters(text: string): number {
 }
 
 /**
- * Credit cost for a generation. Floor of 1 — without it a short generation is
- * free and the endpoint becomes an open TTS API.
- * Throws on an unknown model rather than defaulting a rate.
+ * ENG-1142: usage, in US cents, for a generation — 2.1¢ per 1,000 characters × 2.25, any voice.
+ * Floor of 1 cent — without it a short generation is free and the endpoint becomes an open TTS API.
+ * Throws on an unknown or unavailable model rather than pricing it.
  */
 export function calculateVoiceCreditCost(modelId: string, characterCount: number): number {
   const model = AI_VOICE_MODELS[modelId]
@@ -345,7 +346,7 @@ export function calculateVoiceCreditCost(modelId: string, characterCount: number
   if (!model.available || rate === null || !Number.isFinite(rate) || rate <= 0) {
     throw new Error(`Voice model is unavailable for billing: ${modelId}`)
   }
-  return Math.max(1, Math.ceil(characterCount / rate))
+  return voiceoverCents(characterCount)
 }
 
 /**

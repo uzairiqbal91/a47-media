@@ -108,7 +108,7 @@ export async function POST(
   const { error: deductErr } = await serviceClient.rpc('deduct_credits', {
     p_publisher_id: user.id,
     p_amount: creditCost,
-    p_description: `Seedance 2.5 1080p — ${duration}s — ${creditCost} credits`,
+    p_description: `Seedance 2.5 1080p — ${duration}s — ${creditCost} cents of usage`,
     p_media_request_id: mediaRequest.id,
   })
   if (deductErr) {
@@ -153,7 +153,7 @@ export async function POST(
     const { error: refundErr } = await serviceClient.rpc('refund_credits', {
       p_publisher_id: user.id,
       p_amount: creditCost,
-      p_description: `Seedance 2.5 1080p refund — could not start — ${creditCost} credits`,
+      p_description: `Seedance 2.5 1080p refund — could not start — ${creditCost} cents`,
       p_media_request_id: mediaRequest.id,
     })
     if (refundErr) console.error('[ai-videos] promote refund failed:', refundErr)

@@ -12,7 +12,9 @@ import {
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { assertLiveVendorCallsAllowed, previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
-import { nowMs, recordAiUsage } from '@/lib/ai/usage-meter'
+import { nowMs, recordAiUsage, type CostAttribution } from '@/lib/ai/usage-meter'
+import { recordVendorCost } from '@/lib/costs/record-vendor-cost'
+import { priceImages } from '@/lib/costs/vendor-rates'
 import { classifyImageError, classifyImageErrorMessage, sanitizeErrorDetail } from '@/lib/ai/image-failure-class'
 
 const ARK_API_KEY = process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
@@ -45,7 +47,8 @@ export function isSeedreamConfigured(): boolean {
  *  ENG-825 — every attempt is metered in `ai_call_usage` (label `image`, `tag` from `meter`), as
  *  the OpenRouter image calls are: one row per HTTP attempt, the failure's class leading its
  *  `error_message` ("moderation: …", "http_5xx: …"). BytePlus reports no price, so `cost_usd` stays
- *  null. Recording never changes what this function returns, throws or retries. */
+ *  null there; ENG-1141 records the image's list price in `workspace_cost_ledger` instead, under
+ *  `meter.attribution`. Recording never changes what this function returns, throws or retries. */
 export async function generateSingleImage(
   prompt: string,
   size: string,
@@ -53,7 +56,7 @@ export async function generateSingleImage(
   negativePrompt?: string,
   referenceImageUrls?: string[],
   model?: string,
-  meter?: { tag?: string | null },
+  meter?: { tag?: string | null; attribution?: CostAttribution },
 ): Promise<{ tempUrl: string }> {
   assertLiveVendorCallsAllowed('byteplus')
   const effectiveModel = model || SEEDREAM_MODEL
@@ -153,6 +156,13 @@ export async function generateSingleImage(
       returnedModel: typeof data?.model === 'string' ? data.model : null,
       durationMs: nowMs() - started,
       attempt: attempt + 1,
+    })
+    recordVendorCost({
+      provider: 'byteplus',
+      operation: 'image_generation',
+      ...priceImages('byteplus', isPro ? 'seedreamPro' : 'seedream'),
+      units: { model: effectiveModel, images: 1, size },
+      attribution: meter?.attribution,
     })
     return { tempUrl }
   }

@@ -24,6 +24,10 @@ export async function recordOpenRouterCost(
     actorUserId?: string | null
     operation: string
     completion: Pick<OpenRouterCompletion, 'costUsd' | 'requestId'>
+    /** ENG-1141 — the run / plan item / task the call served. */
+    runId?: string | null
+    planItemId?: string | null
+    taskId?: string | null
   },
 ): Promise<{ recorded: true; costUsd: number } | { recorded: false; reason: 'no_cost' | 'no_request_id' | 'write_failed' }> {
   const costUsd = row.completion.costUsd
@@ -38,6 +42,10 @@ export async function recordOpenRouterCost(
     operation: row.operation,
     cost_usd: costUsd,
     external_id: requestId,
+    ...(row.runId ? { run_id: row.runId } : {}),
+    ...(row.planItemId ? { plan_item_id: row.planItemId } : {}),
+    ...(row.taskId ? { task_id: row.taskId } : {}),
+    basis: 'reported',
   })
   // 23505 = this request id is already recorded: the charge is in the ledger, which is what matters.
   if (error && error.code !== '23505') {

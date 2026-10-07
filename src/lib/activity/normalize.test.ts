@@ -9,15 +9,19 @@ describe('activity normalization', () => {
     }
   })
 
-  it('keeps failed and refunded generation truth clear without inventing a credit amount', () => {
+  it('keeps failed and refunded generation truth clear without inventing an amount', () => {
     const item = normalizeGenerationActivity('video', { id: 'video-1', created_at: '2026-08-30T08:00:00.000Z', status: 'failed', credits_refunded: true })
-    expect(item).toMatchObject({ title: 'Video generation failed', message: 'Credits refunded', tone: 'destructive' })
-    expect(item.message).not.toMatch(/\d+ credits/i)
+    expect(item).toMatchObject({ title: 'Video generation failed', message: 'Usage returned', tone: 'destructive' })
+    expect(item.message).not.toMatch(/\d+ credits|\$\d/i)
   })
 
-  it('normalizes credit purchases and refunds from recorded transaction facts', () => {
-    expect(normalizeCreditActivity({ id: 'credit-1', created_at: '2026-08-30T08:00:00.000Z', amount: 500, type: 'purchase', description: 'Credit purchase' })).toMatchObject({ title: '500 credits added', tone: 'primary', actionLabel: 'View usage', href: '/dashboard/settings?tab=usage' })
-    expect(normalizeCreditActivity({ id: 'credit-2', created_at: '2026-08-30T08:00:00.000Z', amount: 10, type: 'refund', description: 'Video refund' })).toMatchObject({ title: '10 credits refunded', tone: 'primary' })
+  it('normalizes purchases and refunds from recorded transaction facts, in dollars of usage', () => {
+    const switchedAt = '2026-08-01T00:00:00.000Z'
+    expect(normalizeCreditActivity({ id: 'credit-1', created_at: '2026-08-30T08:00:00.000Z', amount: 500, type: 'purchase', description: 'Credit purchase' }, switchedAt)).toMatchObject({ title: '$5.00 of usage added', tone: 'primary', actionLabel: 'View usage', href: '/dashboard/settings?tab=usage' })
+    expect(normalizeCreditActivity({ id: 'credit-2', created_at: '2026-08-30T08:00:00.000Z', amount: 10, type: 'refund', description: 'Video refund' }, switchedAt)).toMatchObject({ title: '$0.10 of usage returned', tone: 'primary' })
+    // ENG-1142: a row from before the switch is old credits, never dollars.
+    expect(normalizeCreditActivity({ id: 'credit-3', created_at: '2026-07-30T08:00:00.000Z', amount: -3, type: 'deduction', description: 'Video' }, switchedAt)).toMatchObject({ title: '3 credits (before weekly limits) used' })
+    expect(normalizeCreditActivity({ id: 'credit-4', created_at: '2026-08-30T08:00:00.000Z', amount: 1, type: 'refund', description: 'refund' })).toMatchObject({ title: '1 credit (before weekly limits) returned' })
   })
 
   it('preserves unread state only for notification rows and groups today separately', () => {

@@ -4,7 +4,7 @@
  *
  * R10: the two help surfaces cannot disagree about a price or a model, because they are not two
  * copies of the same facts — they are one object read twice. Before this, the page hardcoded the
- * five credit packages, the per-format costs, and a video spec that described a model users can
+ * five credit packages (now extra-usage packs), the per-format costs, and a video spec that described a model users can
  * no longer select.
  *
  * The page is reachable from the workspace sidebar as well as the dashboard nav, so it must read
@@ -26,6 +26,7 @@ import {
   renderAudioSceneCosts,
   renderMusicCosts,
   renderNewAccountBalance,
+  renderUsagePlans,
 } from '@/lib/help/knowledge-facts'
 
 export type HelpTopic = 'images' | 'videos' | 'voice' | 'library' | 'credits' | 'security'
@@ -41,7 +42,7 @@ export const HELP_TOPICS: readonly HelpTopicMeta[] = [
   { id: 'videos', label: 'Videos', description: 'Generate, refine, and export videos.' },
   { id: 'voice', label: 'Audio', description: 'Create music, sound scenes, and voiceovers.' },
   { id: 'library', label: 'Library', description: 'Manage and organize your creations.' },
-  { id: 'credits', label: 'Plan & credits', description: 'Billing, credits, and plan management.' },
+  { id: 'credits', label: 'Plan & usage', description: 'Weekly usage, extra usage, and billing.' },
   { id: 'security', label: 'Account & security', description: 'Profile, sign-in, and data privacy.' },
 ]
 
@@ -50,7 +51,7 @@ export interface FaqEntry {
   topic: HelpTopic
   question: string
   summary: string
-  /** Prose. Never holds a price, a model name, or a credit cost — those go in `bullets`. */
+  /** Prose. Never holds a price, a model name, or a usage amount — those go in `bullets`. */
   answer: string
   /** Rendered facts, one bullet per line, shown as a list under the answer. */
   bullets?: string[]
@@ -107,7 +108,7 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
     question: 'Why is my generation taking longer?',
     summary: 'What affects wait times and what to do while a creation is processing.',
     answer:
-      'Generation time depends on the media type, model, duration, resolution, and current provider capacity. Keep the page open while the creation is processing; its status updates in the results area. Avoid submitting the same request again, because each request may use credits. If a creation fails, the app records the result and applies any available refund automatically.',
+      'Generation time depends on the media type, model, duration, resolution, and current provider capacity. Keep the page open while the creation is processing; its status updates in the results area. Avoid submitting the same request again, because each request uses usage. If a creation fails, the app records the result and applies any available refund automatically.',
     action: { label: 'View video creations', href: '/dashboard/ai-videos' },
   },
   {
@@ -116,7 +117,7 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
     question: 'How do I generate an AI video?',
     summary: 'Create a video from a prompt or reference image, then review the result.',
     answer:
-      'Open Create, select Video, and describe the scene, subject, movement, lighting, and camera direction you want. Add a reference image when you need visual consistency, then choose the available duration and resolution options. Review the credit cost shown in the form before generating. Your result stays in the studio while it processes and appears in Library when complete.',
+      'Open Create, select Video, and describe the scene, subject, movement, lighting, and camera direction you want. Add a reference image when you need visual consistency, then choose the available duration and resolution options. Review the price shown in the form before generating. Your result stays in the studio while it processes and appears in Library when complete.',
     bullets: bulletsFrom(renderVideoModels()),
     action: { label: 'Create a video', href: '/dashboard/ai-videos' },
   },
@@ -144,12 +145,12 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
   {
     id: 'credits-basics',
     topic: 'credits',
-    question: 'What are credits and how do they work?',
-    summary: 'Understand when credits are charged, returned, and topped up.',
+    question: 'How does usage work?',
+    summary: 'Understand your weekly usage, extra usage, and when usage comes back.',
     answer:
-      'Credits are the currency for generating images, videos, and audio. Your balance appears in the navigation, and the creation form shows the exact cost before you submit. An eligible failed generation records its refund in credit activity. Review activity or top up from Settings → Credits.',
-    bullets: [renderNewAccountBalance()],
-    action: { label: 'Manage credits', href: '/dashboard/settings?tab=credits' },
+      'Generating images, videos, and audio uses usage, counted in dollars. Each week you get your plan\'s usage; after it runs out, extra usage is used. The usage you have left appears in the navigation, and the creation form shows the exact price before you submit. An eligible failed generation records its refund in usage activity. Review activity or add extra usage from Settings → Billing.',
+    bullets: [renderNewAccountBalance(), ...bulletsFrom(renderUsagePlans())],
+    action: { label: 'Manage usage', href: '/dashboard/settings?tab=credits' },
   },
   {
     id: 'generation-costs',
@@ -165,7 +166,7 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
       ...bulletsFrom(renderAudioSceneCosts()),
       ...bulletsFrom(renderMusicCosts()),
     ],
-    action: { label: 'View credit options', href: '/dashboard/settings?tab=credits' },
+    action: { label: 'View usage options', href: '/dashboard/settings?tab=credits' },
   },
   {
     id: 'generate-voice',
@@ -173,7 +174,7 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
     question: 'How do I generate audio?',
     summary: 'Use Audio Studio to create music, a mixed Sound Scene, or a narrated Voiceover.',
     answer:
-      'Open Create and select Audio. Audio Studio contains Sound Scene and Voiceover, with Sound Scene selected by default when the feature is enabled. Music is also available for enabled accounts. Sound Scene turns a direct brief into one mixed audio track with speech, ambience, and sound effects; you can add compatible audio references and choose the requested duration. When Image is available, you can use one image instead of audio references to guide the scene. Switch to Voiceover to paste or write a script and choose a voice; Voiceover keeps character billing. The form shows the credit estimate before you submit. When processing completes, play or download the MP3 from Audio Studio or Library. If a request is still being checked, keep the saved request and do not submit it again.',
+      'Open Create and select Audio. Audio Studio contains Sound Scene and Voiceover, with Sound Scene selected by default when the feature is enabled. Music is also available for enabled accounts. Sound Scene turns a direct brief into one mixed audio track with speech, ambience, and sound effects; you can add compatible audio references and choose the requested duration. When Image is available, you can use one image instead of audio references to guide the scene. Switch to Voiceover to paste or write a script and choose a voice; Voiceover keeps character billing. The form shows the price before you submit. When processing completes, play or download the MP3 from Audio Studio or Library. If a request is still being checked, keep the saved request and do not submit it again.',
     bullets: [
       ...bulletsFrom(renderAudioSceneCapabilities()),
       ...bulletsFrom(renderAudioSceneCosts()),
@@ -190,7 +191,7 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
     question: 'How do I create music?',
     summary: 'Make a song or instrumental track in Audio Studio when Music is available.',
     answer:
-      'Open Create → Audio and choose Music. Select Song or Background music, then choose a 30-second clip or a longer track. Describe the genre, mood, instruments, and musical direction. For a song, let Lyria write the lyrics or provide your own; a short clip may not fit every line. Background music is instrumental. Review the credit cost before generating, then play or download the finished MP3 from Audio Studio or Library. If a request is still being checked, keep the saved request and do not submit it again. Music is currently available only to enabled accounts.',
+      'Open Create → Audio and choose Music. Select Song or Background music, then choose a 30-second clip or a longer track. Describe the genre, mood, instruments, and musical direction. For a song, let Lyria write the lyrics or provide your own; a short clip may not fit every line. Background music is instrumental. Review the price before generating, then play or download the finished MP3 from Audio Studio or Library. If a request is still being checked, keep the saved request and do not submit it again. Music is currently available only to enabled accounts.',
     bullets: bulletsFrom(renderMusicCosts()),
     action: { label: 'Open Music', href: '/dashboard/ai-audio?mode=music' },
     guide: { label: 'Google’s Lyria prompt guide', href: 'https://ai.google.dev/gemini-api/docs/lyria-prompt-guide' },
@@ -198,22 +199,22 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
   {
     id: 'buy-credits',
     topic: 'credits',
-    question: 'How do I buy more credits?',
-    summary: 'Choose a credit package and complete checkout securely.',
+    question: 'How do I buy more usage?',
+    summary: 'Choose an extra-usage pack and complete checkout securely.',
     answer:
-      'Open Settings → Credits, choose a package, and review the projected balance before continuing to Stripe checkout. After payment succeeds, return to the app and your balance and credit activity will refresh.',
+      'Open Settings → Billing, choose a pack, and review the usage you will have before continuing to Stripe checkout. Extra usage is used after your weekly usage runs out. After payment succeeds, return to the app and your usage and activity will refresh. Plans are coming soon.',
     bullets: bulletsFrom(renderPricingTiers()),
-    action: { label: 'Buy credits', href: '/dashboard/settings?tab=credits' },
+    action: { label: 'Buy extra usage', href: '/dashboard/settings?tab=credits' },
   },
   {
     id: 'generation-failure',
     topic: 'credits',
     popular: true,
     question: 'What happens if my generation fails?',
-    summary: 'See how failed creations and eligible credit refunds are recorded.',
+    summary: 'See how failed creations and eligible usage refunds are recorded.',
     answer:
-      'When a generation fails, the app records the outcome and its refund status. If credits were returned, the refund appears under Settings → Usage. Check credit activity before retrying so you do not submit the same request twice. If the outcome is unclear, include the creation ID when contacting support.',
-    action: { label: 'View credit activity', href: '/dashboard/settings?tab=usage' },
+      'When a generation fails, the app records the outcome and its refund status. If usage was returned, the refund appears under Settings → Usage. Check usage activity before retrying so you do not submit the same request twice. If the outcome is unclear, include the creation ID when contacting support.',
+    action: { label: 'View usage activity', href: '/dashboard/settings?tab=usage' },
   },
   {
     id: 'video-options',
@@ -265,11 +266,11 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
     id: 'credits-and-refunds',
     topic: 'credits',
     popular: true,
-    question: 'How credits and refunds work',
-    summary: 'Track charges, refunds, and your current balance.',
+    question: 'How usage and refunds work',
+    summary: 'Track charges, refunds, and the usage you have left.',
     answer:
-      'Your balance updates when a generation starts. If a generation fails, the app records the outcome and handles any available refund through the existing refund process. Review transactions in Settings → Usage for the current record.',
-    action: { label: 'View credit activity', href: '/dashboard/settings?tab=usage' },
+      'Your usage updates when a generation starts. If a generation fails, the app records the outcome and handles any available refund through the existing refund process. Refunded usage goes back to this week first, then to extra usage. Review transactions in Settings → Usage for the current record.',
+    action: { label: 'View usage activity', href: '/dashboard/settings?tab=usage' },
   },
   {
     id: 'download-or-reuse',
@@ -310,8 +311,8 @@ export const GETTING_STARTED_STEPS: readonly GettingStartedStep[] = [
   },
   {
     step: 5,
-    title: 'Manage credits',
-    description: 'Review activity, refunds, and top-up options.',
+    title: 'Manage usage',
+    description: 'Review activity, refunds, and extra usage.',
     link: '/dashboard/settings?tab=credits',
   },
 ]

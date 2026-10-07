@@ -123,7 +123,7 @@ describe('the detail is sentences, not tiles', () => {
 
     expect(await screen.findByText(/7 days were planned/)).toBeInTheDocument()
     expect(screen.getByText(/1 piece was held because nobody answered and we had flagged them/)).toBeInTheDocument()
-    expect(screen.getByText(/12 credits/)).toBeInTheDocument()
+    expect(screen.getByText(/\$0\.12 of usage/)).toBeInTheDocument()
   })
 
   it('lists the week’s published pieces with a link to the post', async () => {

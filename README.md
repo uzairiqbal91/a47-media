@@ -133,7 +133,7 @@ README.md     # this file
 | `workspaces` / `w` | Workspace CRUD/migrate; per-workspace brand-doc, brand-kit, onboarding basics, video pipeline. `/w/[id]/brand` is the Brand Book (Voice · Rules · Look · Sound & Video); `/w/[id]/brand/print` is its printable edition |
 | `credits` / `checkout` | Credit balance + transactions; Stripe checkout |
 | `video-generation` / `video-voices` / `presenters` / `voices` | HeyGen integration + voice/presenter catalog |
-| `carousel` / `generate-image` | Carousel slide rendering; direct image generation |
+| `carousel` / `generate-image` | Carousel slide rendering; `generate-image` is closed (410, ENG-1140) — use `v1/ai-images` |
 | `social` / `linkedin` / `x` | Social connect/callback/disconnect/post + OAuth; per-client WordPress publish (`social/wordpress`) |
 | `search` / `articles` / `saved-articles` | News + topic search, article extraction |
 | `cron` | Scheduled jobs — feed ingest/embed/cluster, queue drains, polling, cleanup, audit anchoring |
@@ -156,7 +156,7 @@ README.md     # this file
 
 **Supported self-serve AI studio** (every user):
 - **AI Videos** — multi-provider T2V/I2V/R2V (Seedance 2.0, Wan 2.7, HappyHorse 1.0, Gemini Omni Flash) with credit billing and webhook + polling reconciliation.
-- **AI Images** — multi-model T2I (Seedream 5.0 + Pro, GPT Image 2 via OpenRouter) with reference uploads and aspect-ratio config.
+- **AI Images** — multi-model T2I (Seedream 5.0 + Pro, GPT Image 2.5 Flare and Sunburst via OpenRouter, Nano Banana) with reference uploads and aspect-ratio config.
 - **Audio Studio** — Voiceover retains character billing at `/dashboard/ai-audio?mode=voiceover`; `/dashboard/ai-voice` redirects there. Sound Scene is the default for enabled users and bills requested duration through its own generation records and durable workflow. Music is an allowlisted mode for standalone songs or instrumental background tracks. It bills one credit for a 30-second clip or two for a longer track and provides MP3 downloads. Image and timing capabilities are independently feature-gated; timing uses 100-millisecond start/end dialogue windows.
 
 **Retired legacy media:** AI Avatars, Story Studio, and Reels/Paper Explainer are unsupported and excluded from the product. Their code and data structures remain only until safe removal.

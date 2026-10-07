@@ -51,7 +51,7 @@ const owned = (name: string) => `${SUPA}/storage/v1/object/public/ai-generated-i
 const aiPlan = {
   version: 1,
   inputFingerprint: 'fingerprint',
-  model: 'gpt-image-2',
+  model: 'gpt-image-2.5-flare',
   aspectRatio: '1:1',
   quality: 'medium',
   size: '1:1',
@@ -101,7 +101,7 @@ describe('POST /api/ai-images/configure', () => {
       outcome: 'configured',
       durationMs: 75,
       source: 'ai',
-      selectedModel: 'gpt-image-2',
+      selectedModel: 'gpt-image-2.5-flare',
     })
     const event = logSpy.mock.calls.find(([label]) => label === '[ai-image-auto-configure]')
     expect(JSON.stringify(event)).not.toContain('PRIVATE_PROMPT_CANARY')
@@ -230,7 +230,6 @@ describe('POST /api/ai-images/configure', () => {
     }, {
       seedream: true,
       'seedream-pro': true,
-      'gpt-image-2': true,
       'gpt-image-2.5-flare': true,
       'gpt-image-2.5-sunburst': true,
       'nano-banana-flash': true,

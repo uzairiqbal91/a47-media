@@ -13,9 +13,13 @@ import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { PRICING_TIERS } from '@/lib/credits/constants'
 import { PackCard } from '@/components/account/pack-card'
+import { formatUsageDollars } from '@/lib/usage/prices'
+import { STAFF_UNLIMITED_BALANCE, weeklyLeftCents } from '@/lib/usage/usage-snapshot'
+import { packUsageCents } from '@/lib/usage/pack-usage'
 
 type PricingTier = (typeof PRICING_TIERS)[number]
-const formatter = new Intl.NumberFormat('en-US')
+/** `credits.balance` ceiling (cents) — a pack that would cross it cannot be bought. */
+const EXTRA_USAGE_CEILING_CENTS = 10_000_000
 const PRE_CHECKOUT_BALANCE_KEY = 'a47:billing:pre-checkout-balance'
 
 function consumePreCheckoutBalance(): number | null {
@@ -26,9 +30,26 @@ function consumePreCheckoutBalance(): number | null {
   return Number.isFinite(value) && value >= 0 ? value : null
 }
 
+function usageBreakdown(weeklyLeft: number | null, extraCents: number, isStaff: boolean): string {
+  if (isStaff) return 'Staff use is never limited. Every charge is still recorded.'
+  const extra = `${formatUsageDollars(extraCents)} extra usage`
+  return weeklyLeft === null ? extra : `${formatUsageDollars(weeklyLeft)} left this week + ${extra}`
+}
+
+/** "$1.33 of usage per $1" — what a pack is worth against its price. */
+function packBonusLabel(credits: number, price: number): string {
+  const perDollar = packUsageCents(credits) / 100 / price
+  return `${formatUsageDollars(Math.round(perDollar * 100))} of usage per $1`
+}
+
 export function BillingTab({ appearance = 'live' }: { appearance?: 'live' | 'new-direction' } = {}) {
-  const { balance: liveBalance, refresh } = useCreditBalance()
-  const balance = liveBalance ?? 0
+  // ENG-1142: `balance` is usage LEFT in US cents (weekly allowance left + extra usage).
+  const { balance: liveBalance, usage, refresh } = useCreditBalance()
+  const isStaff = usage?.isStaff === true || liveBalance === STAFF_UNLIMITED_BALANCE
+  const balance = isStaff ? 0 : (liveBalance ?? 0)
+  const extraCents = usage?.extraCents ?? balance
+  const weeklyLeft = usage ? weeklyLeftCents(usage) : null
+  const overCeiling = (tier: PricingTier) => extraCents + packUsageCents(tier.credits) > EXTRA_USAGE_CEILING_CENTS
   const searchParams = useSearchParams()
   const router = useRouter()
   const reducedMotion = useReducedMotion()
@@ -108,6 +129,7 @@ export function BillingTab({ appearance = 'live' }: { appearance?: 'live' | 'new
       }}
       tier={selectedTier}
       balance={balance}
+      extraCents={extraCents}
       onConfirm={() => void confirmPurchase()}
       isSubmitting={isCheckingOut}
       error={checkoutError}
@@ -121,17 +143,20 @@ export function BillingTab({ appearance = 'live' }: { appearance?: 'live' | 'new
       <div className="flex flex-col gap-10">
         <section aria-labelledby="credit-balance-heading" className="flex flex-wrap items-center gap-6 rounded-card border border-border bg-card p-6">
           <div className="flex items-end gap-3">
-            <AnimatedCreditCounter value={balance} animate={animateCounter} onAnimationComplete={() => setAnimateCounter(false)} />
-            <span className="type-body-md mb-1 text-muted-foreground">credits available</span>
+            {isStaff
+              ? <span className="type-title-lg text-foreground">Staff — unlimited</span>
+              : <AnimatedCreditCounter value={balance} animate={animateCounter} onAnimationComplete={() => setAnimateCounter(false)} />}
+            {!isStaff && <span className="type-body-md mb-1 text-muted-foreground">usage left</span>}
           </div>
           <div className="min-w-0 flex-1">
-            <p id="credit-balance-heading" className="type-title-md text-foreground">Pay as you go</p>
-            <p className="type-body-sm text-muted-foreground">No subscription. Buy a pack when you need one.</p>
+            <p id="credit-balance-heading" className="type-title-md text-foreground">Usage</p>
+            <p className="type-body-sm text-muted-foreground">{usageBreakdown(weeklyLeft, extraCents, isStaff)}</p>
+            <p className="type-body-sm text-muted-foreground">Plans are coming soon. Until then, a pack adds extra usage.</p>
           </div>
           {creditsAdded && (
             <p role="status" className="type-body-sm w-full rounded-control bg-accent px-4 py-3 text-foreground">
               <Zap className="mr-2 inline size-4 text-primary" aria-hidden="true" />
-              Credits added: +{formatter.format(creditsAdded)}. Your balance is up to date.
+              Usage added: +{formatUsageDollars(creditsAdded)}. Your balance is up to date.
             </p>
           )}
         </section>
@@ -151,7 +176,7 @@ export function BillingTab({ appearance = 'live' }: { appearance?: 'live' | 'new
                   perCredit={tier.perCredit}
                   bestValue={'isPopular' in tier && Boolean(tier.isPopular)}
                   selected={selectedTier?.name === tier.name}
-                  disabled={balance + tier.credits > 100000}
+                  disabled={overCeiling(tier)}
                   onChoose={() => {
                     setCheckoutError(null)
                     setSelectedTier(tier)
@@ -173,23 +198,29 @@ export function BillingTab({ appearance = 'live' }: { appearance?: 'live' | 'new
         className="rounded-xl border border-primary/15 bg-primary/5 p-5 sm:p-6"
       >
         <p id="credit-balance-heading" className="text-sm font-medium text-muted-foreground">
-          Pay as you go
+          Usage
         </p>
         <div className="mt-2 flex items-end gap-4">
-          <AnimatedCreditCounter
-            value={balance}
-            animate={animateCounter}
-            onAnimationComplete={() => setAnimateCounter(false)}
-          />
-          <span className="mb-1 text-lg text-muted-foreground">credits available</span>
+          {isStaff ? (
+            <span className="font-sans text-3xl font-bold text-foreground">Staff — unlimited</span>
+          ) : (
+            <AnimatedCreditCounter
+              value={balance}
+              animate={animateCounter}
+              onAnimationComplete={() => setAnimateCounter(false)}
+            />
+          )}
+          {!isStaff && <span className="mb-1 text-lg text-muted-foreground">usage left</span>}
         </div>
+        <p className="mt-2 text-sm text-muted-foreground">{usageBreakdown(weeklyLeft, extraCents, isStaff)}</p>
+        <p className="mt-1 text-sm text-muted-foreground">Plans are coming soon. Until then, a pack adds extra usage.</p>
         {creditsAdded && (
           <p
             role="status"
             className="mt-4 rounded-lg border border-primary/20 bg-background/70 px-4 py-3 text-sm font-medium text-foreground"
           >
             <Zap className="mr-2 inline h-4 w-4 text-primary" aria-hidden="true" />
-            Credits added: +{formatter.format(creditsAdded)}. Your balance is up to date.
+            Usage added: +{formatUsageDollars(creditsAdded)}. Your balance is up to date.
           </p>
         )}
       </section>
@@ -206,7 +237,7 @@ export function BillingTab({ appearance = 'live' }: { appearance?: 'live' | 'new
         <div role="list" aria-label="Credit packages" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {PRICING_TIERS.map((tier, index) => {
             const popular = 'isPopular' in tier && tier.isPopular
-            const overLimit = balance + tier.credits > 100000
+            const overLimit = overCeiling(tier)
 
             return (
               <motion.article
@@ -239,12 +270,12 @@ export function BillingTab({ appearance = 'live' }: { appearance?: 'live' | 'new
                   data-testid={`credit-amount-${tier.name}`}
                   className="mt-4 font-sans text-3xl font-bold tracking-tight text-foreground tabular-nums transition-transform duration-200 motion-reduce:transition-none group-hover:scale-[1.02] group-focus-within:scale-[1.02]"
                 >
-                  {formatter.format(tier.credits)}
+                  {formatUsageDollars(packUsageCents(tier.credits))}
                 </p>
-                <p className="text-sm text-muted-foreground">credits</p>
+                <p className="text-sm text-muted-foreground">of extra usage</p>
                 <p className="mt-4 font-sans text-lg font-semibold text-foreground tabular-nums transition-transform duration-200 motion-reduce:transition-none group-hover:scale-[1.02] group-focus-within:scale-[1.02]">${tier.price}</p>
                 <p className="text-sm text-muted-foreground">
-                  ${tier.perCredit.toFixed(tier.perCredit < 0.2 ? 3 : 2)} per credit
+                  {packBonusLabel(tier.credits, tier.price)}
                 </p>
                 <Button
                   type="button"
@@ -275,6 +306,7 @@ export function BillingTab({ appearance = 'live' }: { appearance?: 'live' | 'new
           }}
           tier={selectedTier}
           balance={balance}
+          extraCents={extraCents}
           onConfirm={() => void confirmPurchase()}
           isSubmitting={isCheckingOut}
           error={checkoutError}

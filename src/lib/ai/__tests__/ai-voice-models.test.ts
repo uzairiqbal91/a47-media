@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { voiceoverCents } from '@/lib/usage/prices'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import {
@@ -51,23 +52,25 @@ describe('billableCharacters', () => {
 })
 
 describe('calculateVoiceCreditCost', () => {
-  // AE1: floor of 1 — a short generation is never free
-  it('charges 1 credit for a short input, never 0', () => {
+  // AE1: floor of 1 cent — a short generation is never free
+  it('charges 1 cent for a short input, never 0', () => {
     expect(calculateVoiceCreditCost(ILMU_TTS_MODEL, 12)).toBe(1)
   })
 
-  // AE2: provider-aligned rate boundary at 1,500 input characters/credit.
-  // This fails if billing is changed back to the previous word approximation.
-  it('charges 1 at 1,500 billable characters and 2 at 1,501', () => {
-    expect(calculateVoiceCreditCost(ILMU_TTS_MODEL, 1_500)).toBe(1)
-    expect(calculateVoiceCreditCost(ILMU_TTS_MODEL, 1_501)).toBe(2)
-    expect(calculateVoiceCreditCost(ILMU_TTS_MODEL, 3_000)).toBe(2)
+  // ENG-1142: usage cents at 2.1¢ per 1,000 characters × 2.25, rounded up, any voice.
+  // This fails if billing is changed back to the previous word approximation or per-credit rate.
+  it('charges 2.1¢ per 1,000 billable characters × 2.25, rounded up', () => {
+    expect(calculateVoiceCreditCost(ILMU_TTS_MODEL, 1_000)).toBe(5)
+    expect(calculateVoiceCreditCost(ILMU_TTS_MODEL, 1_500)).toBe(8)
+    expect(calculateVoiceCreditCost(ILMU_TTS_MODEL, 3_000)).toBe(15)
+    expect(calculateVoiceCreditCost(ILMU_TTS_MODEL, 10_000)).toBe(48)
   })
 
-  it('reads the rate from per-model config, not a hardcoded constant', () => {
-    const rate = AI_VOICE_MODELS[ILMU_TTS_MODEL].charsPerCredit
-    if (rate === null) throw new Error('ILMU must retain a configured credit rate')
-    expect(calculateVoiceCreditCost(ILMU_TTS_MODEL, rate * 7)).toBe(7)
+  it('prices every available voice model from the one price module', () => {
+    for (const n of [1, 999, 1_501, 4_321]) {
+      expect(calculateVoiceCreditCost(ILMU_TTS_MODEL, n)).toBe(voiceoverCents(n))
+      expect(calculateVoiceCreditCost(DASHSCOPE_FLASH_TTS_MODEL, n)).toBe(voiceoverCents(n))
+    }
   })
 
   it('rejects an unknown model rather than defaulting a rate', () => {
@@ -196,8 +199,8 @@ describe('curated stock voice registry', () => {
     expect(isValidVoiceModelId(DASHSCOPE_FLASH_TTS_MODEL)).toBe(true)
     expect(isValidVoiceForModel(DASHSCOPE_FLASH_TTS_MODEL, 'Neil')).toBe(true)
     expect(isValidVoiceForModel(DASHSCOPE_FLASH_TTS_MODEL, 'not-in-catalogue')).toBe(false)
-    expect(calculateVoiceCreditCost(DASHSCOPE_FLASH_TTS_MODEL, 1_500)).toBe(1)
-    expect(calculateVoiceCreditCost(DASHSCOPE_FLASH_TTS_MODEL, 1_501)).toBe(2)
+    expect(calculateVoiceCreditCost(DASHSCOPE_FLASH_TTS_MODEL, 1_500)).toBe(8)
+    expect(calculateVoiceCreditCost(DASHSCOPE_FLASH_TTS_MODEL, 1_501)).toBe(8)
   })
 
   it('contains exactly the 13 approved DashScope Flash voices', () => {

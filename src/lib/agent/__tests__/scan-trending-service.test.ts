@@ -220,7 +220,7 @@ describe('scanTrendingForWorkspace — a failed scan gives the credit back', () 
     expect(refunds).toHaveLength(1)
     expect(refunds[0].args.p_amount).toBe(SCAN_TRENDING_CREDIT_COST)
     expect(outcome.ok === false && outcome.message).toMatch(
-      /The x scan failed \(grok timed out\)\. The credit was refunded\./,
+      /The x scan failed \(grok timed out\)\. The usage was refunded\./,
     )
   })
 
@@ -250,7 +250,7 @@ describe('scanTrendingForWorkspace — a failed scan gives the credit back', () 
     // `deduct_credits` is atomic: an error means NO charge landed.
     expect(calls.filter((call) => call.fn === 'refund_credits')).toHaveLength(0)
     expect(scanTrending).not.toHaveBeenCalled()
-    expect(outcome.ok === false && outcome.message).toMatch(/Not enough credits to scan/)
+    expect(outcome.ok === false && outcome.message).toMatch(/Not enough usage left to scan/)
   })
 
   it('distinguishes a broken charge from an empty wallet', async () => {
@@ -263,7 +263,7 @@ describe('scanTrendingForWorkspace — a failed scan gives the credit back', () 
     })
 
     expect(outcome).toMatchObject({ ok: false, reason: 'charge_failed' })
-    expect(outcome.ok === false && outcome.message).toBe('The credit charge failed — try again.')
+    expect(outcome.ok === false && outcome.message).toBe('The usage charge failed — try again.')
   })
 })
 
@@ -278,6 +278,8 @@ describe('scanTrendingForWorkspace — the beat is loaded server-side', () => {
       platform: 'x',
       subject: null,
       beat: 'UAE business and daily life',
+      // ENG-1141 — the live search's cost is charged to the workspace and the paying publisher.
+      attribution: { workspaceId: WS, publisherId: PUBLISHER },
     })
   })
 

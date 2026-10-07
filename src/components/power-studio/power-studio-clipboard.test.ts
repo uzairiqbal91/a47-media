@@ -30,7 +30,7 @@ describe('catalogEntriesForInputPort', () => {
 describe('buildClipboard / materializeClipboard', () => {
   it('duplicates selected nodes and internal edges with new ids', () => {
     const prompt = findCatalogEntry('tool-prompt')!
-    const image = findCatalogEntry('image-gpt-image-2')!
+    const image = findCatalogEntry('image-gpt-image-2.5-flare')!
     const nodes = [
       {
         id: 'prompt-1',

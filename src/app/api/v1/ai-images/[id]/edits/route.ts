@@ -8,6 +8,7 @@ import {
 import { listAiImageSeedreamEdits, queueAiImageSeedreamEdit } from '@/lib/ai/seedream-image-edit-jobs'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
+import { SEEDREAM_EDIT_CENTS } from '@/lib/usage/prices'
 
 const bodySchema = z.object({
   instruction: z.string().trim().min(3).max(1_000),
@@ -75,7 +76,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       protectedAreas: parsed.data.protectedAreas ?? [],
       requestKey: parsed.data.requestKey,
     })
-    return NextResponse.json({ edit, reservedCredits: 1 }, { status: 202 })
+    return NextResponse.json({ edit, reservedCredits: SEEDREAM_EDIT_CENTS }, { status: 202 })
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Image edit failed'
     const normalized = message.toLowerCase()

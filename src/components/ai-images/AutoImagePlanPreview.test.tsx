@@ -32,7 +32,7 @@ describe('AutoImagePlanPreview', () => {
     expect(within(preview).getByLabelText('Quality')).toHaveTextContent('High')
     expect(within(preview).getByLabelText('Reason')).toHaveTextContent(plan.reason)
     expect(within(preview).getByLabelText('Warnings')).toHaveTextContent(plan.warnings[0])
-    expect(within(preview).getByLabelText('Estimated credits')).toHaveTextContent('1 credit')
+    expect(within(preview).getByLabelText('Estimated usage')).toHaveTextContent('$0.01')
 
     await user.click(within(preview).getByRole('button', { name: 'Change settings' }))
     expect(onChangeSettings).toHaveBeenCalledOnce()

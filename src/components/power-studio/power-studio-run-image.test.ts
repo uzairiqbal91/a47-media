@@ -42,7 +42,7 @@ function node(id: string, partial: Partial<PowerNodeData> & Pick<PowerNodeData, 
 describe('resolvePromptForNode', () => {
   it('prefers the cube’s own text', () => {
     const nodes = [
-      node('img', { kind: 'imageGen', text: ' on cube ', modelId: 'gpt-image-2' }),
+      node('img', { kind: 'imageGen', text: ' on cube ', modelId: 'gpt-image-2.5-flare' }),
       node('p', { kind: 'prompt', text: 'from wire' }),
     ]
     const edges = [{ id: 'e1', source: 'p', target: 'img', targetHandle: 'text' }]
@@ -60,12 +60,12 @@ describe('resolvePromptForNode', () => {
 })
 
 describe('resolveImageRunRequest', () => {
-  it('builds a GPT Image 2 body with optional refs', () => {
+  it('builds a GPT Image 2.5 Flare body with optional refs', () => {
     const nodes = [
       node('img', {
         kind: 'imageGen',
         text: 'a cat',
-        modelId: 'gpt-image-2',
+        modelId: 'gpt-image-2.5-flare',
         options: { quality: 'high', size: '16:9' },
       }),
       node('up', {
@@ -79,7 +79,7 @@ describe('resolveImageRunRequest', () => {
       ok: true,
       request: {
         prompt: 'a cat',
-        model: 'gpt-image-2',
+        model: 'gpt-image-2.5-flare',
         quality: 'high',
         gpt_size: '16:9',
         size: '16:9',
@@ -92,7 +92,7 @@ describe('resolveImageRunRequest', () => {
 
   it('still resolves legacy image-handle wires', () => {
     const nodes = [
-      node('img', { kind: 'imageGen', text: 'a cat', modelId: 'gpt-image-2' }),
+      node('img', { kind: 'imageGen', text: 'a cat', modelId: 'gpt-image-2.5-flare' }),
       node('up', {
         kind: 'uploadImage',
         previewUrl: 'https://example.supabase.co/storage/v1/object/sign/ai-generated-images/u/ref.png',
@@ -151,7 +151,7 @@ describe('runImageGeneration', () => {
     const result = await runImageGeneration(
       {
         prompt: 'hello',
-        model: 'gpt-image-2',
+        model: 'gpt-image-2.5-flare',
         quality: 'medium',
         gpt_size: '1:1',
         size: '1:1',

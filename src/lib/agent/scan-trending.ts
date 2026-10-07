@@ -56,6 +56,7 @@ import {
   parseAIResponse,
 } from '@/lib/ai/openrouter'
 import { sanitizeForPrompt, wrapUserContent } from '@/lib/ai/prompt-safety'
+import type { CostAttribution } from '@/lib/ai/usage-meter'
 import { BEAT_MAX_CHARS } from '@/lib/agent/workspace-beat'
 
 /** The window every scan asks about. Hours, derived from the clock — never from the model. */
@@ -473,6 +474,8 @@ export interface ScanTrendingInput {
    * technology/business masthead was handed Nepal floods and Iranian strikes.
    */
   beat?: string | null
+  /** ENG-1141 — the run / workspace / user the live search is charged to. Recording only. */
+  attribution?: CostAttribution
 }
 
 /**
@@ -555,6 +558,7 @@ export async function scanTrending(input: ScanTrendingInput): Promise<ScanTrendi
         timeout: 45_000,
         maxRetries: 1,
         tag: 'agent.scan-trending',
+        ...(input.attribution ? { attribution: input.attribution } : {}),
         // Enforceable only on X. Sent only there so the other platforms' results are not labelled
         // with a bound that did not apply to them.
         ...(spec.windowEnforced

@@ -512,3 +512,33 @@ export function parseFeed(xml: string): ParsedFeedItem[] {
 
   return items
 }
+
+/** One feed item's full article body, as the publisher's own feed carries it. */
+export interface FeedArticleBody {
+  title: string
+  link: string
+  /** The `content:encoded` (RSS) or `<content>` (Atom) HTML, entities decoded. Paragraph markup kept. */
+  html: string
+}
+
+/**
+ * ENG-1131 — the full article bodies a feed carries, for items that carry one.
+ *
+ * Separate from {@link parseFeed} on purpose: ingest stores a short summary and never needs the
+ * body, while the article reader needs the body with its paragraphs intact (`cleanText` flattens
+ * them). An item with only a `description` has no body and is left out — a teaser is not the article.
+ */
+export function parseFeedArticleBodies(xml: string): FeedArticleBody[] {
+  if (!xml || typeof xml !== 'string') return []
+  const bodies: FeedArticleBody[] = []
+  const blockRe = /<(item|entry)\b[^>]*>([\s\S]*?)<\/\1>/gi
+  let m: RegExpExecArray | null
+  while ((m = blockRe.exec(xml)) !== null) {
+    const [, kind, block] = m
+    const link = kind.toLowerCase() === 'item' ? cleanText(extractTag(block, 'link')) : extractAtomLink(block)
+    const raw = kind.toLowerCase() === 'item' ? extractTag(block, 'content:encoded') : extractTag(block, 'content')
+    if (!link || !raw) continue
+    bodies.push({ title: cleanText(extractTag(block, 'title')), link, html: decodeEntities(raw).trim() })
+  }
+  return bodies
+}

@@ -132,7 +132,7 @@ describe('POST /api/ai-videos Seedance overflow confirm', () => {
 
   afterEach(() => __resetRateLimitForTests())
 
-  it('quotes 13 credits and charges nothing until the higher price is confirmed', async () => {
+  it('quotes 368 cents and charges nothing until the higher price is confirmed (ENG-1142)', async () => {
     const { client, rpcs, inserts } = clientFor('higgsfield')
     mockCreateServiceClient.mockResolvedValue(client)
 
@@ -140,24 +140,36 @@ describe('POST /api/ai-videos Seedance overflow confirm', () => {
     expect(response.status).toBe(409)
     expect(await response.json()).toMatchObject({
       needsOverflowConfirm: true,
-      credits: 13,
+      credits: 368,
       vendor: 'higgsfield',
     })
     expect(rpcs.map(call => call.fn).filter(fn => fn !== 'is_staff')).toEqual(['claim_seedance_face_slot'])
     expect(inserts).toEqual([])
   })
 
-  it('charges 13 and records Higgsfield only after that price is confirmed', async () => {
+  it('never quotes the overflow below the BytePlus price (1080p, ENG-1140)', async () => {
+    const { client, inserts } = clientFor('higgsfield')
+    mockCreateServiceClient.mockResolvedValue(client)
+
+    const response = await POST(request({
+      options: { duration: 5, resolution: '1080p', references: [{ type: 'image', role: 'reference_image', url: OWN_UPLOAD }] },
+    }))
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ needsOverflowConfirm: true, credits: 455 })
+    expect(inserts).toEqual([])
+  })
+
+  it('charges 368 and records Higgsfield only after that price is confirmed', async () => {
     const { client, rpcs, inserts } = clientFor('higgsfield')
     mockCreateServiceClient.mockResolvedValue(client)
 
-    const response = await POST(request({ confirmOverflowCredits: 13 }))
+    const response = await POST(request({ confirmOverflowCredits: 368 }))
     expect(response.status).toBe(202)
     const deduct = rpcs.find(call => call.fn === 'deduct_credits')
-    expect(deduct?.args.p_amount).toBe(13)
+    expect(deduct?.args.p_amount).toBe(368)
     expect(rpcs.map(call => call.fn)).not.toContain('release_seedance_face_claim')
     const videos = inserts.flat().find(row => row && typeof row === 'object' && 'provider' in row) as { provider?: string; credit_cost?: number; options?: { byteplusCreditCost?: number } } | undefined
-    expect(videos).toMatchObject({ provider: 'higgsfield', credit_cost: 13, options: { byteplusCreditCost: 5 } })
+    expect(videos).toMatchObject({ provider: 'higgsfield', credit_cost: 368, options: { byteplusCreditCost: 184 } })
   })
 
   it('keeps the BytePlus price when the locked claim says this press got the slot', async () => {
@@ -167,14 +179,14 @@ describe('POST /api/ai-videos Seedance overflow confirm', () => {
     const response = await POST(request({}))
     expect(response.status).toBe(202)
     const deduct = rpcs.find(call => call.fn === 'deduct_credits')
-    expect(deduct?.args.p_amount).toBe(5)
+    expect(deduct?.args.p_amount).toBe(184)
     expect(rpcs.map(call => call.fn).filter(fn => fn !== 'is_staff')).toEqual([
       'claim_seedance_face_slot',
       'deduct_credits',
       'release_seedance_face_claim',
     ])
     const videos = inserts.flat().find(row => row && typeof row === 'object' && 'provider' in row) as { provider?: string; credit_cost?: number } | undefined
-    expect(videos).toMatchObject({ provider: 'byteplus', credit_cost: 5 })
+    expect(videos).toMatchObject({ provider: 'byteplus', credit_cost: 184 })
   })
 
   it('does not charge when the slot check fails', async () => {

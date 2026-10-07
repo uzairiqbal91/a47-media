@@ -3,8 +3,8 @@ import { createDataFromCatalogEntry, findCatalogEntry, getPowerStudioCatalog } f
 import { runRequirementsFor } from './power-studio-run-requirements'
 
 describe('runRequirementsFor', () => {
-  it('marks GPT Image 2 text required and Reference 1 optional', () => {
-    const entry = findCatalogEntry('image-gpt-image-2')!
+  it('marks GPT Image 2.5 Flare text required and Reference 1 optional', () => {
+    const entry = findCatalogEntry('image-gpt-image-2.5-flare')!
     const req = runRequirementsFor(createDataFromCatalogEntry(entry))
     expect(req.inputs.map(p => [p.id, p.need, p.label])).toEqual([
       ['text', 'required', 'Text'],
@@ -14,7 +14,7 @@ describe('runRequirementsFor', () => {
   })
 
   it('adds more Reference slots when referenceSlotCount grows', () => {
-    const entry = findCatalogEntry('image-gpt-image-2')!
+    const entry = findCatalogEntry('image-gpt-image-2.5-flare')!
     const data = createDataFromCatalogEntry(entry)
     data.referenceSlotCount = 3
     const req = runRequirementsFor(data)

@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { PRICING_TIERS } from '@/lib/credits/constants'
+import { formatUsageDollars } from '@/lib/usage/prices'
+import { packUsageCents } from '@/lib/usage/pack-usage'
 
 const { search, refresh, replace, balance, toast } = vi.hoisted(() => ({
   search: { value: '' }, refresh: vi.fn(), replace: vi.fn(), balance: { value: 720 as number | null }, toast: { error: vi.fn(), message: vi.fn() },
@@ -26,7 +28,7 @@ describe('BillingTab', () => {
     render(<BillingTab />)
     for (const tier of PRICING_TIERS) expect(screen.getByText(tier.name)).toBeInTheDocument()
     expect(screen.getByText('Most popular')).toBeInTheDocument()
-    expect(screen.getByRole('region', { name: 'Pay as you go' })).toHaveClass('rounded-xl', 'bg-primary/5')
+    expect(screen.getByRole('region', { name: 'Usage' })).toHaveClass('rounded-xl', 'bg-primary/5')
     expect(screen.getByText('Starter').closest('article')).toHaveClass('rounded-xl')
     expect(screen.getByRole('list', { name: 'Credit packages' })).toHaveClass('lg:grid-cols-3')
     expect(screen.getByRole('list', { name: 'Credit packages' })).not.toHaveClass('xl:grid-cols-5')
@@ -73,8 +75,8 @@ describe('BillingTab', () => {
     expect(screen.getByRole('dialog', { name: 'Review purchase' })).toBeInTheDocument()
   })
 
-  it('does not open packages that would exceed the credit ceiling', () => {
-    balance.value = 99_000
+  it('does not open packs that would exceed the extra-usage ceiling', () => {
+    balance.value = 9_999_000
     render(<BillingTab />)
     expect(screen.getAllByRole('button', { name: 'Exceeds limit' })).not.toHaveLength(0)
     for (const button of screen.getAllByRole('button', { name: 'Exceeds limit' })) expect(button).toBeDisabled()
@@ -86,7 +88,7 @@ describe('BillingTab', () => {
     balance.value = 900
     render(<BillingTab />)
     await waitFor(() => expect(refresh).toHaveBeenCalled())
-    expect(await screen.findByRole('status')).toHaveTextContent('Credits added: +180')
+    expect(await screen.findByRole('status')).toHaveTextContent('Usage added: +$1.80')
     expect(sessionStorage.getItem('a47:billing:pre-checkout-balance')).toBeNull()
     expect(replace).toHaveBeenCalledWith('/dashboard/settings?tab=billing')
   })
@@ -122,5 +124,19 @@ describe('BillingTab', () => {
     render(<BillingTab />)
     await waitFor(() => expect(toast.message).toHaveBeenCalledWith('Purchase cancelled. No charges were made.'))
     expect(replace).toHaveBeenCalledWith('/dashboard/settings?tab=billing')
+  })
+
+  it('shows staff as unlimited instead of a balance', () => {
+    balance.value = Number.MAX_SAFE_INTEGER
+    render(<BillingTab />)
+    expect(screen.getByText('Staff — unlimited')).toBeInTheDocument()
+    expect(screen.queryByTestId('credit-balance')).not.toBeInTheDocument()
+  })
+
+  it('prices each pack as extra usage at the old-credit rate', () => {
+    render(<BillingTab />)
+    for (const tier of PRICING_TIERS) {
+      expect(screen.getByTestId(`credit-amount-${tier.name}`)).toHaveTextContent(formatUsageDollars(packUsageCents(tier.credits)))
+    }
   })
 })

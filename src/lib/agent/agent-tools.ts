@@ -152,6 +152,8 @@ import { DRAFTING_TOOLS, blockingUrls, researchFailureRefusesUrls, urlGateRefusa
 import { READ_ATTACHMENT_CREDIT_COST } from '@/lib/agent/tool-costs'
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { refundCreditsOrReport } from '@/lib/ops/report-refund-failure'
+import { dedupeUsageRef } from '@/lib/usage/usage-ref'
+import { formatUsageDollars } from '@/lib/usage/prices'
 import {
   resolveSocialPostMedia,
   isResolvableSocialPost,
@@ -1450,6 +1452,8 @@ async function executeResearchTopic(
     // ENG-442 — the server-resolved workspace this tool is already scoped by, never a model argument.
     workspaceId,
     serviceClient,
+    // ENG-1141 — the research's cost is charged to this agent task.
+    ...(context?.agentTaskId ? { attribution: { taskId: context.agentTaskId } } : {}),
     posture: researchPosture,
     // The ladder's ceiling is THIS tool's registered timeout, read from the registry rather than
     // retyped — the two must not be able to disagree about how long the tool may run.
@@ -4211,8 +4215,8 @@ export async function executeReadImageUrl(
     return {
       success: false,
       error: insufficient
-        ? `Not enough credits to read that image (${READ_IMAGE_URL_CREDIT_COST} credit). Top up and try again.`
-        : 'The credit charge failed — try again.',
+        ? `Not enough usage left to read that image (${formatUsageDollars(READ_IMAGE_URL_CREDIT_COST)}). Add usage and try again.`
+        : 'The usage charge failed — try again.',
     }
   }
 
@@ -4222,7 +4226,8 @@ export async function executeReadImageUrl(
       p_amount: READ_IMAGE_URL_CREDIT_COST,
       p_description: `read_image_url refund — ${reason}`,
       p_related_id: null,
-      p_video_gen_id: null,
+      p_video_gen_id: null,      // ENG-1142: back to the bucket the charge came from.
+      p_usage_ref: dedupeUsageRef(dedupeUuidFromIdempotencyKey(providerIdempotencyKey)),
     })
     if (error) console.error('[read_image_url] refund failed:', error.message)
   }
@@ -4239,7 +4244,7 @@ export async function executeReadImageUrl(
     const signedUrl = signed?.signedUrl
     if (!signedUrl) {
       await refund('signing failed')
-      return { success: false, error: 'Could not prepare the re-hosted image. The credit was refunded.' }
+      return { success: false, error: 'Could not prepare the re-hosted image. The usage was refunded.' }
     }
 
     let description: string
@@ -4308,7 +4313,7 @@ export async function executeReadImageUrl(
     await refund('read failed')
     return {
       success: false,
-      error: `The image read failed (${(e as Error).message}). The credit was refunded.`,
+      error: `The image read failed (${(e as Error).message}). The usage was refunded.`,
     }
   }
 }
@@ -4420,8 +4425,8 @@ export async function executeReadAttachment(
     return {
       success: false,
       error: insufficient
-        ? `Not enough credits to read that image (${READ_ATTACHMENT_CREDIT_COST} credit). Top up and try again.`
-        : 'The credit charge failed — try again.',
+        ? `Not enough usage left to read that image (${formatUsageDollars(READ_ATTACHMENT_CREDIT_COST)}). Add usage and try again.`
+        : 'The usage charge failed — try again.',
     }
   }
 
@@ -4450,12 +4455,13 @@ export async function executeReadAttachment(
       p_amount: READ_ATTACHMENT_CREDIT_COST,
       p_description: 'read_attachment refund — read failed',
       p_related_id: null,
-      p_video_gen_id: null,
+      p_video_gen_id: null,      // ENG-1142: back to the bucket the charge came from.
+      p_usage_ref: dedupeUsageRef(dedupeUuidFromIdempotencyKey(providerIdempotencyKey)),
     })
     if (error) console.error('[read_attachment] refund failed:', error.message)
     return {
       success: false,
-      error: `The image read failed (${(e as Error).message}). The credit was refunded.`,
+      error: `The image read failed (${(e as Error).message}). The usage was refunded.`,
     }
   }
 }
@@ -4603,8 +4609,8 @@ export async function executeWatchVideo(
     return {
       success: false,
       error: insufficient
-        ? `Not enough credits to watch that video (${WATCH_VIDEO_CREDIT_COST} credits). Top up and try again.`
-        : 'The credit charge failed — try again.',
+        ? `Not enough usage left to watch that video (${formatUsageDollars(WATCH_VIDEO_CREDIT_COST)}). Add usage and try again.`
+        : 'The usage charge failed — try again.',
     }
   }
 
@@ -4706,8 +4712,8 @@ export async function executeWatchVideo(
     await refund(e instanceof WatchVideoError ? e.code : 'watch failed')
     const message =
       e instanceof WatchVideoError
-        ? `${e.message} The credits were refunded.`
-        : `The video analysis failed (${(e as Error).message}). The credits were refunded.`
+        ? `${e.message} The usage was refunded.`
+        : `The video analysis failed (${(e as Error).message}). The usage was refunded.`
     return { success: false, error: message }
   }
   // The downloaded source is transient by design (plan D12: bytes are never kept). Its temp

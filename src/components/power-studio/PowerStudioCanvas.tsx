@@ -119,9 +119,11 @@ import { downloadFile } from '@/components/ai-videos/utils'
 import { CameraMoveField } from './CameraMoveField'
 import { applyCameraPhrase, cameraPhrase, stripCameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
+import { formatUsageDollars } from '@/lib/usage/prices'
 import { SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS } from '@/lib/ai/ai-video-models'
 import { isGenjutsuModel } from '@/lib/ai/genjutsu-rules'
 import { GENJUTSU_RESTYLE_STYLES } from '@/lib/ai/genjutsu-restyle-styles'
+import { DEFAULT_GPT_IMAGE_MODEL } from '@/lib/ai/graphic-ladder-limits'
 import { GenjutsuStyleGrid } from '@/components/ai-videos/GenjutsuStyleGrid'
 import { ProviderMark } from '@/components/shared/ProviderMark'
 import { Download, Loader2, Menu, Plus } from 'lucide-react'
@@ -1258,7 +1260,7 @@ function starter(catalogId: string, id: string, position: { x: number; y: number
 
 const INITIAL_NODES: PowerStudioNode[] = [
   starter('tool-prompt', 'prompt-1', { x: 40, y: 120 }),
-  starter('image-gpt-image-2', 'imageGen-1', { x: 360, y: 80 }),
+  starter(`image-${DEFAULT_GPT_IMAGE_MODEL}`, 'imageGen-1', { x: 360, y: 80 }),
   starter('video-seedance-2-5-frames', 'videoGen-1', { x: 700, y: 140 }),
 ]
 
@@ -2805,15 +2807,15 @@ export function PowerStudioCanvas({
         {shortfall ? (
           <div
             className="rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
-            aria-label="Not enough credits"
+            aria-label="Not enough usage left"
           >
-            <p className="font-medium">Not enough credits</p>
+            <p className="font-medium">Not enough usage left</p>
             <p className="text-muted-foreground">
-              {shortfall.name} needs {shortfall.required} credits. You have {balance ?? 0}.{' '}
+              {shortfall.name} needs {formatUsageDollars(shortfall.required)}. You have {formatUsageDollars(balance ?? 0)} left.{' '}
               <a href="/dashboard/settings?tab=billing" className="underline">
                 Buy a pack
               </a>
-              {shortfall.draft != null ? `, or switch to 480p for ${shortfall.draft} credits` : ''}.
+              {shortfall.draft != null ? `, or switch to 480p for ${formatUsageDollars(shortfall.draft)}` : ''}.
             </p>
           </div>
         ) : null}
@@ -3226,7 +3228,7 @@ export function PowerStudioCanvas({
                     '1080p',
                   )
                   return {
-                    label: `Convert this to 1080p · ${credits} credits`,
+                    label: `Convert this to 1080p · ${formatUsageDollars(credits)}`,
                     busy: promoting1080,
                     onClick: () => void promoteSelectedTo1080p(),
                   }

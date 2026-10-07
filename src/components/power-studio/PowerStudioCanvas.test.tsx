@@ -220,8 +220,10 @@ describe('power studio catalog', () => {
       'uploadImage',
       'uploadVideo',
     ])
-    expect(catalogByCategory('image')).toHaveLength(7)
-    expect(catalogByCategory('image').some(e => e.modelId === 'gpt-image-2')).toBe(true)
+    expect(catalogByCategory('image')).toHaveLength(6)
+    expect(catalogByCategory('image').some(e => e.modelId === 'gpt-image-2.5-flare')).toBe(true)
+    // ENG-1138 — GPT Image 2 is retired and is not offered as a new box.
+    expect(catalogByCategory('image').some(e => e.modelId === 'gpt-image-2')).toBe(false)
     const videos = catalogByCategory('video')
     expect(videos).toHaveLength(12)
     expect(videos.map(entry => entry.title)).toEqual(expect.arrayContaining([
@@ -277,7 +279,7 @@ describe('Power Studio canvas', () => {
             data: {
               ...createPowerNodeData('imageGen', 'Still'),
               status: 'running',
-              modelId: 'gpt-image-2',
+              modelId: 'gpt-image-2.5-flare',
             },
           },
           {
@@ -330,7 +332,7 @@ describe('Power Studio canvas', () => {
             data: {
               ...createPowerNodeData('imageGen', 'Still'),
               status: 'error',
-              modelId: 'gpt-image-2',
+              modelId: 'gpt-image-2.5-flare',
               text: 'a red bicycle',
               runProblem: 'failed',
             },
@@ -380,11 +382,11 @@ describe('Power Studio canvas', () => {
   })
 
   it('shows a credit shortfall instead of marking the run failed', async () => {
-    creditState.balance = 6
+    creditState.balance = 60
     const fetchMock = vi.fn().mockResolvedValue({
       ok: false,
       status: 402,
-      json: async () => ({ error: 'Insufficient credits', required: 10 }),
+      json: async () => ({ error: 'Insufficient credits', required: 400 }),
     })
     vi.stubGlobal('fetch', fetchMock)
 
@@ -430,10 +432,10 @@ describe('Power Studio canvas', () => {
 
     fireEvent.click(within(container.querySelector('[data-node-id="video-short"]') as HTMLElement).getByRole('button', { name: 'Run Model' }))
 
-    const panel = await screen.findByLabelText('Not enough credits')
-    expect(panel).toHaveTextContent('UGC clip needs 10 credits. You have 6.')
+    const panel = await screen.findByLabelText('Not enough usage left')
+    expect(panel).toHaveTextContent('UGC clip needs $4.00. You have $0.60 left.')
     expect(panel).toHaveTextContent('Buy a pack')
-    expect(panel).toHaveTextContent('switch to 480p')
+    expect(panel).toHaveTextContent('switch to 480p for $1.82')
     expect(within(container.querySelector('[data-node-id="video-short"]') as HTMLElement).queryByText("Didn't work. Try again.")).toBeNull()
 
     creditState.balance = 20
@@ -487,20 +489,20 @@ describe('Power Studio canvas', () => {
     expect(catalog).toBeInTheDocument()
     expect(catalog).toHaveClass('lg:min-h-0', 'overflow-y-auto')
     expect(screen.getByRole('tab', { name: 'Image' })).toBeInTheDocument()
-    expect(catalog).toHaveTextContent('GPT Image 2')
+    expect(catalog).toHaveTextContent('GPT Image 2.5 Flare')
     const inspector = screen.getByRole('complementary', { name: 'Node inspector' })
     expect(inspector).toHaveClass('lg:min-h-0', 'lg:overflow-y-auto')
     expect(inspector.parentElement).toHaveClass('lg:overflow-hidden')
 
     const imageNode = document.querySelector('[data-node-id="imageGen-1"]')
-    expect(imageNode).toHaveTextContent('GPT Image 2')
+    expect(imageNode).toHaveTextContent('GPT Image 2.5 Flare')
   })
 
   it('shows provider logos on image and video model tiles in the sidebar', () => {
     render(<PowerStudioCanvas />)
     const catalog = screen.getByRole('complementary', { name: 'Power Studio catalog' })
     const gptTile = [...catalog.querySelectorAll('button')].find(btn =>
-      btn.textContent?.includes('GPT Image 2') && !btn.textContent?.includes('2.5'),
+      btn.textContent?.includes('GPT Image 2.5 Flare'),
     )
     expect(gptTile?.querySelector('img')).toHaveAttribute('src', '/provider-marks/openai.svg')
 
@@ -512,7 +514,7 @@ describe('Power Studio canvas', () => {
     expect(objectSwap?.querySelector('img')).toHaveAttribute('src', '/provider-marks/higgsfield.svg')
   })
 
-  it('shows a provider logo on the GPT Image 2 canvas node', () => {
+  it('shows a provider logo on the GPT Image 2.5 Flare canvas node', () => {
     const { container } = render(<PowerStudioCanvas />)
     const imageNode = container.querySelector('[data-node-id="imageGen-1"]')
     expect(imageNode?.querySelector('img')).toHaveAttribute('src', '/provider-marks/openai.svg')
@@ -523,20 +525,20 @@ describe('Power Studio canvas', () => {
     const { container } = render(<PowerStudioCanvas />)
     const imageNode = container.querySelector('[data-node-id="imageGen-1"]') as HTMLElement
     const titles = within(imageNode).getAllByLabelText('Block title')
-    expect(titles[0]).toHaveValue('GPT Image 2')
+    expect(titles[0]).toHaveValue('GPT Image 2.5 Flare')
     fireEvent.change(titles[0], { target: { value: 'Hero product shot' } })
     expect(titles[0]).toHaveValue('Hero product shot')
-    expect(imageNode).toHaveTextContent(/GPT Image 2/i)
+    expect(imageNode).toHaveTextContent(/GPT Image 2.5 Flare/i)
     fireEvent.click(imageNode)
     expect(within(screen.getByLabelText('Node inspector')).getByLabelText('Block title')).toHaveValue(
       'Hero product shot',
     )
   })
 
-  it('adds GPT Image 2 from the sidebar with model id on the node', () => {
+  it('adds GPT Image 2.5 Flare from the sidebar with model id on the node', () => {
     const { container } = render(<PowerStudioCanvas />)
     const catalog = screen.getByRole('complementary', { name: 'Power Studio catalog' })
-    const tile = [...catalog.querySelectorAll('button')].find(btn => btn.textContent?.includes('GPT Image 2'))
+    const tile = [...catalog.querySelectorAll('button')].find(btn => btn.textContent?.includes('GPT Image 2.5 Flare'))
     expect(tile).toBeTruthy()
     fireEvent.click(tile!)
     const ids = [...container.querySelectorAll('[data-node-id]')].map(node => node.getAttribute('data-node-id'))
@@ -976,7 +978,7 @@ describe('Power Studio canvas', () => {
     expect(video.querySelector('[data-port-label]')).toBeNull()
   })
 
-  it('colours text and reference ports differently on GPT Image 2', () => {
+  it('colours text and reference ports differently on GPT Image 2.5 Flare', () => {
     const { container } = render(<PowerStudioCanvas />)
     const image = container.querySelector('[data-node-id="imageGen-1"]')
     const text = image?.querySelector('[data-handle="target Text required"]') as HTMLElement | null
@@ -1038,7 +1040,7 @@ describe('Power Studio canvas', () => {
     const trigger = within(chat).getByRole('button', { name: 'Prompt chat model' })
     expect(trigger).toHaveTextContent(/Claude Opus 5\.5/i)
     expect(trigger.querySelector('img')).toHaveAttribute('src', '/provider-marks/anthropic.svg')
-    expect(within(chat).getByLabelText('Prompt chat credit cost')).toHaveTextContent(/1 credit/i)
+    expect(within(chat).getByLabelText('Prompt chat usage cost')).toHaveTextContent(/up to \$1\.02/i)
     fireEvent.click(trigger)
     const astra = within(chat).getByRole('option', { name: /GPT-6 Astra/i })
     expect(astra.querySelector('img')).toHaveAttribute('src', '/provider-marks/openai.svg')
@@ -1132,7 +1134,7 @@ describe('Power Studio canvas', () => {
     fireEvent.change(screen.getByLabelText('Node text'), { target: { value: 'a red bicycle' } })
     const onCube = container.querySelector('[data-node-id="imageGen-1"]')!
     expect(within(onCube as HTMLElement).getByRole('button', { name: 'Run Model' })).toHaveTextContent(
-      /1 credit/i,
+      /\$0\.27/,
     )
     expect(screen.getByLabelText('Run credit cost')).toHaveTextContent(/AI Images/i)
     fireEvent.click(within(onCube as HTMLElement).getByRole('button', { name: 'Run Model' }))
@@ -1150,7 +1152,7 @@ describe('Power Studio canvas', () => {
     }
     expect(body.prompt).toBe('a red bicycle')
     expect(body.client_source).toBe('power-studio')
-    expect(body.model).toBe('gpt-image-2')
+    expect(body.model).toBe('gpt-image-2.5-flare')
 
     vi.unstubAllGlobals()
   })
@@ -1182,7 +1184,7 @@ describe('Power Studio canvas', () => {
     expect(twoVideos).toHaveAttribute('aria-pressed', 'true')
     const run = within(inspector).getByRole('button', { name: 'Run Model' })
     expect(run).not.toBeDisabled()
-    expect(run).toHaveTextContent(/credit/i)
+    expect(run).toHaveTextContent(/\$\d+\.\d\d/)
     fireEvent.click(run)
 
     await vi.waitFor(() => {
@@ -1231,7 +1233,7 @@ describe('Power Studio canvas', () => {
     expect(within(dialog).getByRole('tab', { name: /Video/i })).toBeDisabled()
     fireEvent.click(within(dialog).getByRole('tab', { name: /Image/i }))
     expect(within(dialog).getByRole('tab', { name: /Image/i })).toHaveAttribute('aria-selected', 'true')
-    expect(dialog).toHaveTextContent(/GPT Image 2/i)
+    expect(dialog).toHaveTextContent(/GPT Image 2.5 Flare/i)
     fireEvent.click(within(dialog).getByRole('tab', { name: /Tools/i }))
     expect(dialog).toHaveTextContent(/Upload image/i)
     expect(within(dialog).queryByLabelText('Search catalog')).not.toBeInTheDocument()
@@ -1320,11 +1322,11 @@ describe('Power Studio canvas', () => {
     expect(within(styles).getByRole('option', { name: 'Cel-Shaded CG Anime' })).toHaveAttribute('aria-selected', 'true')
     fireEvent.click(within(styles).getByRole('option', { name: style.name }))
     expect(within(styles).getByRole('option', { name: style.name })).toHaveAttribute('aria-selected', 'true')
-    expect(within(inspector).getByLabelText('Run credit cost')).toHaveTextContent('66 credits for the first 11s at 720p')
+    expect(within(inspector).getByLabelText('Run credit cost')).toHaveTextContent('$16.86 for the first 11s at 720p')
     expect(within(inspector).queryByRole('button', { name: 'Move' })).not.toBeInTheDocument()
 
     fireEvent.change(within(inspector).getByLabelText('Quality'), { target: { value: '1080p' } })
-    expect(within(inspector).getByLabelText('Run credit cost')).toHaveTextContent('154 credits for the first 11s at 1080p')
+    expect(within(inspector).getByLabelText('Run credit cost')).toHaveTextContent('$40.35 for the first 11s at 1080p')
     fireEvent.change(within(inspector).getByLabelText('Quality'), { target: { value: '720p' } })
     fireEvent.click(within(inspector).getByRole('button', { name: 'Run Model' }))
 

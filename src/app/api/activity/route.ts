@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { readUsageSwitchedAt } from '@/lib/usage/usage-switch'
 import { mergeActivityItems, normalizeCreditActivity, normalizeGenerationActivity, normalizeNotificationActivity } from '@/lib/activity/normalize'
 import { withStudioImagePlayback, withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
 
@@ -20,6 +21,7 @@ export async function GET(_request?: NextRequest) {
     const [notificationResult, unreadResult, imageResult, videoResult, voiceResult, creditResult] = await Promise.all([notifications, unread, images, videos, voices, credits])
     if ([notificationResult, unreadResult, imageResult, videoResult, voiceResult, creditResult].some((result: any) => result.error)) return NextResponse.json({ error: 'Failed to load activity' }, { status: 500 })
     const service = await createServiceClient()
+    const switchedAt = await readUsageSwitchedAt(service)
     const signedImages = await withStudioImagePlayback(
       service,
       user,
@@ -35,7 +37,7 @@ export async function GET(_request?: NextRequest) {
       ...signedImages.map((row: Record<string, unknown>) => normalizeGenerationActivity('image', row)),
       ...signedVideos.map((row: Record<string, unknown>) => normalizeGenerationActivity('video', row)),
       ...(voiceResult.data ?? []).map((row: Record<string, unknown>) => normalizeGenerationActivity('voice', row)),
-      ...(creditResult.data ?? []).map(normalizeCreditActivity),
+      ...(creditResult.data ?? []).map((row: Record<string, unknown>) => normalizeCreditActivity(row, switchedAt)),
     ])
     return NextResponse.json({ items, unreadCount: unreadResult.count ?? 0 })
   } catch (error) {

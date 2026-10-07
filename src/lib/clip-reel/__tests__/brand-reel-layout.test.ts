@@ -167,6 +167,27 @@ describe('the headline never covers a face or the video\'s own text (team review
     expect(layout.logoLeftOut).toBe('no_clear_spot')
   })
 
+  it('never draws our logo over the creator\'s own logo (7 Oct: A47 over Lovin, top right)', () => {
+    const strip = plan({ template: 'headline_strip' })
+    expect(strip.logo!.x).toBeGreaterThan(540) // template 2 prefers the top right…
+    const moved = plan({ template: 'headline_strip', ownLogoCorners: ['top_right'] })
+    expect(moved.logo).not.toBeNull()
+    expect(moved.logo!.x).toBeLessThan(540) // …and takes the top left when the creator's mark is there
+    expect(moved.logo!.y).toBe(strip.logo!.y)
+    expect(checkReelLayout(moved)).toEqual([])
+  })
+
+  it('goes to the bottom when both top corners carry the creator\'s logo; bottom corners do not block it', () => {
+    const layout = plan({ ownLogoCorners: ['top_left', 'top_right', 'bottom_left', 'bottom_right'] })
+    expect(layout.logo).not.toBeNull()
+    expect(layout.logo!.y).toBeGreaterThan(1000)
+    expect(checkReelLayout(layout)).toEqual([])
+  })
+
+  it('an analysis stored before the field existed changes nothing', () => {
+    expect(plan({ ownLogoCorners: undefined }).logo).toEqual(plan({}).logo)
+  })
+
   it('maps the bands through the crop of a 4:5 clip (no vertical crop, so fractions map 1:1)', () => {
     const layout = plan({ sourceWidth: 1080, sourceHeight: 1350, keepClear: [{ top: 0.5, bottom: 0.6, kind: 'text' }] })
     expect(layout.keepClearOnFrame[0].top).toBeCloseTo(960, 0)
