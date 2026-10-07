@@ -26,10 +26,12 @@ import {
   GPT_IMAGE_2_QUALITIES,
   GPT_IMAGE_2_SIZES,
   IMAGE_CREDITS_PER_IMAGE,
+  isGptImageModelId,
   MAX_BATCH_SIZE,
   MAX_REFERENCE_IMAGES,
   maxBatchFor,
   maxReferenceImagesFor,
+  VALID_MODELS,
   type ImageModelId,
 } from '@/lib/ai/ai-image-models'
 import { AI_VOICE_MODELS, calculateVoiceCreditCost } from '@/lib/ai/ai-voice-models'
@@ -241,7 +243,7 @@ export function renderVideoCosts(): string {
 // ── Images ──────────────────────────────────────────────────────────────────
 
 export function renderImageModels(surface: ImageSurface): string {
-  const ids = (Object.keys(AI_IMAGE_MODELS) as ImageModelId[]).filter(
+  const ids = VALID_MODELS.filter(
     (id) => surface === 'studio' || !PIPELINE_EXCLUDED_IMAGE_MODELS.includes(id)
   )
   const models = ids
@@ -257,7 +259,7 @@ export function renderImageModels(surface: ImageSurface): string {
 
 /** Detailed image model choice guide for Help & Docs. */
 export function renderImageCapabilities(): string {
-  return (Object.keys(AI_IMAGE_MODELS) as ImageModelId[])
+  return VALID_MODELS
     .map((id) => {
       const model = AI_IMAGE_MODELS[id]
       const details = [`Optional reference images (up to ${maxReferenceImagesFor(id)})`]
@@ -267,12 +269,12 @@ export function renderImageCapabilities(): string {
         const sizes = Object.keys(GPT_IMAGE_2_SIZES).join(' / ')
         details.push(`Aspect ratio: ${sizes}`)
       }
-      if (id === 'gpt-image-2') {
+      if (isGptImageModelId(id)) {
         details.push(`Quality: ${Object.keys(GPT_IMAGE_2_QUALITIES).map(titleCase).join(', ')}`)
       }
       const quantity = maxBatchFor(id)
       details.push(`Up to ${quantity} image${quantity === 1 ? '' : 's'} per request`)
-      if (id === 'seedream' || id === 'gpt-image-2') details.push('Negative prompt available')
+      if (id === 'seedream') details.push('Negative prompt available')
       details.push('Prompt enhancement available')
       return `- ${model.label} (${model.provider}) — ${details.join('; ')}`
     })
@@ -284,7 +286,7 @@ export function renderImageCosts(): string {
   // The batch ceiling is per-model, not global: MAX_BATCH_SIZE is only the Seedream cap, and the
   // route enforces `maxBatchFor(model)`. Name every model whose cap differs rather than quoting
   // the ceiling alone — the old wording promised 4 images from a model that returns 1.
-  const exceptions = (Object.keys(AI_IMAGE_MODELS) as ImageModelId[])
+  const exceptions = VALID_MODELS
     .filter((id) => maxBatchFor(id) !== MAX_BATCH_SIZE)
     .map((id) => `${AI_IMAGE_MODELS[id].label}: ${maxBatchFor(id)} per request`)
   const suffix = exceptions.length > 0 ? ` (${exceptions.join('; ')})` : ''

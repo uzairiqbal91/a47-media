@@ -33,6 +33,10 @@ import {
   NANO_BANANA_PRO_MODEL,
   isGptImageModelId,
   persistImageModel,
+  RETIRED_IMAGE_MODELS,
+  resolveImageModelChoice,
+  isImageModelId,
+  type RetiredImageModelId,
 } from '@/lib/ai/ai-image-models'
 import type { GptImage2Quality, GptImage2Size, ImageModelId } from '@/lib/ai/ai-image-models'
 import { isSeedreamConfigured, generateSingleImage, downloadAndReupload } from '@/lib/ai/seedream'
@@ -58,7 +62,8 @@ import { forbidIfLimited } from '@/lib/workspace/mc-capability-gates'
 const AutoImagePlanSchema = z.object({
   version: z.literal(1),
   inputFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
-  model: z.enum(VALID_MODELS),
+  // ENG-1138 — a plan approved before a model was retired still parses, so it can be called stale below.
+  model: z.enum([...VALID_MODELS, ...Object.keys(RETIRED_IMAGE_MODELS) as RetiredImageModelId[]]),
   aspectRatio: z.string(),
   quality: z.string(),
   size: z.string(),
@@ -100,7 +105,6 @@ function configuredAutoImageModels(): ImageModelAvailability {
   return {
     seedream,
     'seedream-pro': seedream,
-    'gpt-image-2': Boolean(process.env.OPENROUTER_API_KEY),
     'gpt-image-2.5-flare': Boolean(process.env.OPENROUTER_API_KEY),
     'gpt-image-2.5-sunburst': Boolean(process.env.OPENROUTER_API_KEY),
     'nano-banana-flash': gemini,
@@ -156,6 +160,8 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
       gpt_size = '1:1',
       client_source,
     } = body
+    // ENG-1138 — a retired id (an old client, a saved node, a remix of an old image) runs on its replacement.
+    if (typeof model === 'string') model = resolveImageModelChoice(model)
 
     // Provenance for library filters (e.g. Power Studio). Free string column — not autoPlan.source.
     const generationSource =
@@ -190,7 +196,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
         referenceImages: rawRefUrls,
         imageCount: count,
       }
-      if (autoImageInputFingerprint(autoInputs) !== autoPlan.inputFingerprint) {
+      if (autoImageInputFingerprint(autoInputs) !== autoPlan.inputFingerprint || !isImageModelId(autoPlan.model)) {
         logAutoGenerationRejection('stale_plan_rejected')
         return NextResponse.json(
           { error: 'Image configuration is stale. Configure again.' },

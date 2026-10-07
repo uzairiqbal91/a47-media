@@ -71,7 +71,7 @@ describe('estimateSeedance25DraftPreviewCredits', () => {
     expect(estimate?.credits).toBeGreaterThan(0)
     expect(estimate?.detail).toMatch(/draft|Preview 480p/i)
 
-    const image = findCatalogEntry('image-gpt-image-2')!
+    const image = findCatalogEntry('image-gpt-image-2.5-flare')!
     expect(estimateSeedance25DraftPreviewCredits(createDataFromCatalogEntry(image))).toBeNull()
   })
 })

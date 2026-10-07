@@ -96,6 +96,7 @@ describe('start media', () => {
       }),
     } as never)
 
+    // ENG-1138 — an assistant that still asks for retired GPT Image 2 gets GPT Image 2.5 Flare.
     await startImage(PUBLISHER_ID, {
       prompt: 'a red paper boat',
       model: 'gpt-image-2',
@@ -105,7 +106,7 @@ describe('start media', () => {
     })
     const request = vi.mocked(runPublisherImagePost).mock.calls[0][0] as NextRequest
     await expect(request.json()).resolves.toMatchObject({
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       gpt_size: '16:9',
       quality: 'high',
       count: 1,
@@ -124,13 +125,13 @@ describe('start media', () => {
 
     await startImage(PUBLISHER_ID, {
       prompt: 'a red paper boat',
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       shape: 'SQUARE (1:1)',
       quality: 'High',
     })
     const labeled = vi.mocked(runPublisherImagePost).mock.calls[0][0] as NextRequest
     await expect(labeled.json()).resolves.toMatchObject({
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       gpt_size: '1:1',
       quality: 'high',
     })
@@ -150,13 +151,13 @@ describe('start media', () => {
 
     await startImage(PUBLISHER_ID, {
       prompt: 'a red paper boat',
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       shape: 'Auto',
       quality: 'High',
     })
     const shapeAuto = vi.mocked(runPublisherImagePost).mock.calls[2][0] as NextRequest
     await expect(shapeAuto.json()).resolves.toMatchObject({
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       gpt_size: '16:9',
       quality: 'high',
     })

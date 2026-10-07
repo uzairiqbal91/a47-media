@@ -220,8 +220,10 @@ describe('power studio catalog', () => {
       'uploadImage',
       'uploadVideo',
     ])
-    expect(catalogByCategory('image')).toHaveLength(7)
-    expect(catalogByCategory('image').some(e => e.modelId === 'gpt-image-2')).toBe(true)
+    expect(catalogByCategory('image')).toHaveLength(6)
+    expect(catalogByCategory('image').some(e => e.modelId === 'gpt-image-2.5-flare')).toBe(true)
+    // ENG-1138 — GPT Image 2 is retired and is not offered as a new box.
+    expect(catalogByCategory('image').some(e => e.modelId === 'gpt-image-2')).toBe(false)
     const videos = catalogByCategory('video')
     expect(videos).toHaveLength(12)
     expect(videos.map(entry => entry.title)).toEqual(expect.arrayContaining([
@@ -277,7 +279,7 @@ describe('Power Studio canvas', () => {
             data: {
               ...createPowerNodeData('imageGen', 'Still'),
               status: 'running',
-              modelId: 'gpt-image-2',
+              modelId: 'gpt-image-2.5-flare',
             },
           },
           {
@@ -330,7 +332,7 @@ describe('Power Studio canvas', () => {
             data: {
               ...createPowerNodeData('imageGen', 'Still'),
               status: 'error',
-              modelId: 'gpt-image-2',
+              modelId: 'gpt-image-2.5-flare',
               text: 'a red bicycle',
               runProblem: 'failed',
             },
@@ -487,20 +489,20 @@ describe('Power Studio canvas', () => {
     expect(catalog).toBeInTheDocument()
     expect(catalog).toHaveClass('lg:min-h-0', 'overflow-y-auto')
     expect(screen.getByRole('tab', { name: 'Image' })).toBeInTheDocument()
-    expect(catalog).toHaveTextContent('GPT Image 2')
+    expect(catalog).toHaveTextContent('GPT Image 2.5 Flare')
     const inspector = screen.getByRole('complementary', { name: 'Node inspector' })
     expect(inspector).toHaveClass('lg:min-h-0', 'lg:overflow-y-auto')
     expect(inspector.parentElement).toHaveClass('lg:overflow-hidden')
 
     const imageNode = document.querySelector('[data-node-id="imageGen-1"]')
-    expect(imageNode).toHaveTextContent('GPT Image 2')
+    expect(imageNode).toHaveTextContent('GPT Image 2.5 Flare')
   })
 
   it('shows provider logos on image and video model tiles in the sidebar', () => {
     render(<PowerStudioCanvas />)
     const catalog = screen.getByRole('complementary', { name: 'Power Studio catalog' })
     const gptTile = [...catalog.querySelectorAll('button')].find(btn =>
-      btn.textContent?.includes('GPT Image 2') && !btn.textContent?.includes('2.5'),
+      btn.textContent?.includes('GPT Image 2.5 Flare'),
     )
     expect(gptTile?.querySelector('img')).toHaveAttribute('src', '/provider-marks/openai.svg')
 
@@ -512,7 +514,7 @@ describe('Power Studio canvas', () => {
     expect(objectSwap?.querySelector('img')).toHaveAttribute('src', '/provider-marks/higgsfield.svg')
   })
 
-  it('shows a provider logo on the GPT Image 2 canvas node', () => {
+  it('shows a provider logo on the GPT Image 2.5 Flare canvas node', () => {
     const { container } = render(<PowerStudioCanvas />)
     const imageNode = container.querySelector('[data-node-id="imageGen-1"]')
     expect(imageNode?.querySelector('img')).toHaveAttribute('src', '/provider-marks/openai.svg')
@@ -523,20 +525,20 @@ describe('Power Studio canvas', () => {
     const { container } = render(<PowerStudioCanvas />)
     const imageNode = container.querySelector('[data-node-id="imageGen-1"]') as HTMLElement
     const titles = within(imageNode).getAllByLabelText('Block title')
-    expect(titles[0]).toHaveValue('GPT Image 2')
+    expect(titles[0]).toHaveValue('GPT Image 2.5 Flare')
     fireEvent.change(titles[0], { target: { value: 'Hero product shot' } })
     expect(titles[0]).toHaveValue('Hero product shot')
-    expect(imageNode).toHaveTextContent(/GPT Image 2/i)
+    expect(imageNode).toHaveTextContent(/GPT Image 2.5 Flare/i)
     fireEvent.click(imageNode)
     expect(within(screen.getByLabelText('Node inspector')).getByLabelText('Block title')).toHaveValue(
       'Hero product shot',
     )
   })
 
-  it('adds GPT Image 2 from the sidebar with model id on the node', () => {
+  it('adds GPT Image 2.5 Flare from the sidebar with model id on the node', () => {
     const { container } = render(<PowerStudioCanvas />)
     const catalog = screen.getByRole('complementary', { name: 'Power Studio catalog' })
-    const tile = [...catalog.querySelectorAll('button')].find(btn => btn.textContent?.includes('GPT Image 2'))
+    const tile = [...catalog.querySelectorAll('button')].find(btn => btn.textContent?.includes('GPT Image 2.5 Flare'))
     expect(tile).toBeTruthy()
     fireEvent.click(tile!)
     const ids = [...container.querySelectorAll('[data-node-id]')].map(node => node.getAttribute('data-node-id'))
@@ -976,7 +978,7 @@ describe('Power Studio canvas', () => {
     expect(video.querySelector('[data-port-label]')).toBeNull()
   })
 
-  it('colours text and reference ports differently on GPT Image 2', () => {
+  it('colours text and reference ports differently on GPT Image 2.5 Flare', () => {
     const { container } = render(<PowerStudioCanvas />)
     const image = container.querySelector('[data-node-id="imageGen-1"]')
     const text = image?.querySelector('[data-handle="target Text required"]') as HTMLElement | null
@@ -1150,7 +1152,7 @@ describe('Power Studio canvas', () => {
     }
     expect(body.prompt).toBe('a red bicycle')
     expect(body.client_source).toBe('power-studio')
-    expect(body.model).toBe('gpt-image-2')
+    expect(body.model).toBe('gpt-image-2.5-flare')
 
     vi.unstubAllGlobals()
   })
@@ -1231,7 +1233,7 @@ describe('Power Studio canvas', () => {
     expect(within(dialog).getByRole('tab', { name: /Video/i })).toBeDisabled()
     fireEvent.click(within(dialog).getByRole('tab', { name: /Image/i }))
     expect(within(dialog).getByRole('tab', { name: /Image/i })).toHaveAttribute('aria-selected', 'true')
-    expect(dialog).toHaveTextContent(/GPT Image 2/i)
+    expect(dialog).toHaveTextContent(/GPT Image 2.5 Flare/i)
     fireEvent.click(within(dialog).getByRole('tab', { name: /Tools/i }))
     expect(dialog).toHaveTextContent(/Upload image/i)
     expect(within(dialog).queryByLabelText('Search catalog')).not.toBeInTheDocument()

@@ -18,7 +18,7 @@ const SKILL_PATH: Record<McpHarness, string> = {
 }
 
 const SHAPE_OPTIONS = 'Square (1:1) · Portrait (9:16) · Landscape (16:9) · Auto'
-const MODEL_OPTIONS = 'Auto · Seedream 5.0 · Seedream 5.0 Pro · GPT Image 2 · GPT Image 2.5 Flare · GPT Image 2.5 Sunburst · Nano Banana Flash · Nano Banana Pro'
+const MODEL_OPTIONS = 'Auto · Seedream 5.0 · Seedream 5.0 Pro · GPT Image 2.5 Flare · GPT Image 2.5 Sunburst · Nano Banana Flash · Nano Banana Pro'
 const QUALITY_OPTIONS = 'Low · Medium · High · Auto'
 const COUNT_OPTIONS = '1 · 2 · 3 · 4 · Auto'
 
@@ -40,7 +40,7 @@ If they have not said what the picture shows, ask that in one short line first, 
 
 Pass the answers into \`start_image\` as \`shape\`, \`model\`, \`quality\`, and \`count\`.
 - Shape values: \`1:1\`, \`9:16\`, \`16:9\`, or \`auto\`
-- Model values: \`auto\`, \`seedream\`, \`seedream-pro\`, \`gpt-image-2\`, \`gpt-image-2.5-flare\`, \`gpt-image-2.5-sunburst\`, \`nano-banana-flash\`, \`nano-banana-pro\`
+- Model values: \`auto\`, \`seedream\`, \`seedream-pro\`, \`gpt-image-2.5-flare\`, \`gpt-image-2.5-sunburst\`, \`nano-banana-flash\`, \`nano-banana-pro\`
 - Quality values: \`low\`, \`medium\`, \`high\`, or \`auto\`
 - Count: a number 1–4, or \`auto\` mapped to count \`1\`
 
@@ -61,7 +61,7 @@ If they have not said what the picture shows, ask that in one short line first, 
 
 Pass the answers into \`start_image\` as \`shape\`, \`model\`, \`quality\`, and \`count\`.
 - Shape values: \`1:1\`, \`9:16\`, \`16:9\`, or \`auto\`
-- Model values: \`auto\`, \`seedream\`, \`seedream-pro\`, \`gpt-image-2\`, \`gpt-image-2.5-flare\`, \`gpt-image-2.5-sunburst\`, \`nano-banana-flash\`, \`nano-banana-pro\`
+- Model values: \`auto\`, \`seedream\`, \`seedream-pro\`, \`gpt-image-2.5-flare\`, \`gpt-image-2.5-sunburst\`, \`nano-banana-flash\`, \`nano-banana-pro\`
 - Quality values: \`low\`, \`medium\`, \`high\`, or \`auto\`
 - Count: a number 1–4, or \`auto\` mapped to count \`1\`
 

@@ -4,16 +4,16 @@ import { useState, useRef, useEffect } from 'react'
 import { ChevronDown, Sparkles } from 'lucide-react'
 import { ProviderMark } from '@/components/shared/ProviderMark'
 import { cn } from '@/lib/utils'
-import { AI_IMAGE_MODELS, type ImageModelId, type ImageModelSelection } from '@/lib/ai/ai-image-models'
+import { AI_IMAGE_MODELS, type ChoosableImageModelId, type ImageModelId, type ImageModelSelection } from '@/lib/ai/ai-image-models'
 
 interface Props {
   selectedModel: ImageModelSelection
   onSelect: (model: ImageModelSelection) => void
 }
 
-const PROVIDER_GROUPS: { provider: string; ids: ImageModelId[] }[] = [
+const PROVIDER_GROUPS: { provider: string; ids: ChoosableImageModelId[] }[] = [
   { provider: 'BytePlus', ids: ['seedream', 'seedream-pro'] },
-  { provider: 'OpenAI', ids: ['gpt-image-2', 'gpt-image-2.5-flare'] },
+  { provider: 'OpenAI', ids: ['gpt-image-2.5-flare'] },
   { provider: 'Google', ids: ['nano-banana-flash', 'nano-banana-pro'] },
 ]
 

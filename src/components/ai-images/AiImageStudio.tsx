@@ -8,6 +8,7 @@ import {
   parseReferenceImageUrls,
   persistImageModel,
   imageModelIdFromStored,
+  resolveImageModelChoice,
   isGptImageModelId,
   VALID_GPT_QUALITIES,
   type AiImageGeneration,
@@ -54,7 +55,8 @@ interface ImageGenerationResult {
 }
 
 function manualModelFor(image: AiImageGeneration): ImageModelId {
-  return imageModelIdFromStored(image.model) ?? 'seedream'
+  const stored = imageModelIdFromStored(image.model)
+  return stored ? resolveImageModelChoice(stored) : 'seedream'
 }
 
 function failedGenerationResult(images: ImageGenerationResult[]): SubmitResult | null {

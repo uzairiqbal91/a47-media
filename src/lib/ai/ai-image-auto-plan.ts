@@ -7,34 +7,34 @@ import {
   VALID_GPT_SIZES,
   VALID_MODELS,
   isGptImageModelId,
+  isImageModelId,
   maxBatchFor,
   maxReferenceImagesFor,
+  type ChoosableImageModelId,
   type ImageModelId,
 } from '@/lib/ai/ai-image-models'
 
 const AUTO_MODEL_PRIORITY = [
   'gpt-image-2.5-sunburst',
   'gpt-image-2.5-flare',
-  'gpt-image-2',
   'nano-banana-pro',
   'nano-banana-flash',
   'seedream-pro',
   'seedream',
-] as const satisfies readonly ImageModelId[]
+] as const satisfies readonly ChoosableImageModelId[]
 
-const BATCH_MODEL_ORDER = ['seedream', 'seedream-pro'] as const satisfies readonly ImageModelId[]
+const BATCH_MODEL_ORDER = ['seedream', 'seedream-pro'] as const satisfies readonly ChoosableImageModelId[]
 
-const HEAVY_REFERENCE_ORDER = ['nano-banana-pro', 'seedream'] as const satisfies readonly ImageModelId[]
+const HEAVY_REFERENCE_ORDER = ['nano-banana-pro', 'seedream'] as const satisfies readonly ChoosableImageModelId[]
 
 const REFERENCE_SPECIALIST_ORDER = [
   'seedream-pro',
   'nano-banana-pro',
   'gpt-image-2.5-sunburst',
   'gpt-image-2.5-flare',
-  'gpt-image-2',
   'nano-banana-flash',
   'seedream',
-] as const satisfies readonly ImageModelId[]
+] as const satisfies readonly ChoosableImageModelId[]
 
 const AUTO_REASON_CODES = [
   'general_quality',
@@ -94,14 +94,14 @@ const REFERENCE_INTENTS = new Set<AutoImageIntent>([
   'reference_edit', 'precise_composition', 'product_brand', 'character_consistency',
 ])
 
-const AUTO_MODEL_RANKINGS: Record<AutoImageIntent, readonly ImageModelId[]> = {
+const AUTO_MODEL_RANKINGS: Record<AutoImageIntent, readonly ChoosableImageModelId[]> = {
   new_image: AUTO_MODEL_PRIORITY,
   reference_edit: REFERENCE_SPECIALIST_ORDER,
   precise_composition: AUTO_MODEL_PRIORITY,
-  text_layout: ['nano-banana-pro', 'gpt-image-2.5-sunburst', 'gpt-image-2', 'gpt-image-2.5-flare', 'nano-banana-flash', 'seedream-pro', 'seedream'],
+  text_layout: ['nano-banana-pro', 'gpt-image-2.5-sunburst', 'gpt-image-2.5-flare', 'nano-banana-flash', 'seedream-pro', 'seedream'],
   product_brand: AUTO_MODEL_PRIORITY,
   character_consistency: AUTO_MODEL_PRIORITY,
-  fast_draft: ['gpt-image-2.5-flare', 'gpt-image-2.5-sunburst', 'gpt-image-2', 'nano-banana-flash', 'nano-banana-pro', 'seedream-pro', 'seedream'],
+  fast_draft: ['gpt-image-2.5-flare', 'gpt-image-2.5-sunburst', 'nano-banana-flash', 'nano-banana-pro', 'seedream-pro', 'seedream'],
 }
 
 export interface AutoImagePlan {
@@ -165,13 +165,13 @@ function normalizedQuality(candidate: AutoImageCandidate): string {
 export function autoImageReasonCodeFor(model: ImageModelId, imageCount: number): AutoImageReasonCode {
   if (imageCount > 1) return 'batch_generation'
   if (model === 'seedream-pro') return 'reference_editing'
-  if (model === 'gpt-image-2' || model === 'gpt-image-2.5-sunburst') return 'prompt_fidelity'
+  if (model === 'gpt-image-2.5-sunburst') return 'prompt_fidelity'
   if (model === 'gpt-image-2.5-flare' || model === 'nano-banana-flash') return 'fast_single_image'
   if (model === 'nano-banana-pro') return 'text_rendering'
   return 'general_quality'
 }
 
-function candidateFor(model: ImageModelId, imageCount: number): AutoImageCandidate {
+function candidateFor(model: ChoosableImageModelId, imageCount: number): AutoImageCandidate {
   return {
     model,
     reasonCode: autoImageReasonCodeFor(model, imageCount),
@@ -273,6 +273,8 @@ export function normalizeAutoImageSubmission(plan: AutoImagePlan): {
   size: string
   imageCount: number
 } {
+  // The route answers a plan on a retired model as stale (409) before it gets here; this narrows the type.
+  if (!isImageModelId(plan.model)) throw new RangeError('Auto plan names a model that is no longer offered')
   const normalized = normalizeAutoImageCandidate({
     model: plan.model,
     aspectRatio: plan.aspectRatio,

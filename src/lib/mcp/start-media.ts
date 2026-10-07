@@ -13,6 +13,7 @@ import {
   VALID_MODELS,
   isGptImageModelId,
   maxBatchFor,
+  resolveImageModelChoice,
   type ImageModelId,
 } from '@/lib/ai/ai-image-models'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
@@ -72,7 +73,6 @@ function imageAvailability() {
   return {
     seedream,
     'seedream-pro': seedream,
-    'gpt-image-2': openrouter,
     'gpt-image-2.5-flare': openrouter,
     'gpt-image-2.5-sunburst': openrouter,
     'nano-banana-flash': gemini,
@@ -119,8 +119,9 @@ function resolveAdvertised<T extends string>(
 }
 
 function resolveModel(value: string | undefined): { error: string } | { model: ImageModelId | null } {
-  const text = value?.trim()
-  if (!text || aliasKey(text) === 'auto') return { model: null }
+  const raw = value?.trim()
+  if (!raw || aliasKey(raw) === 'auto') return { model: null }
+  const text = resolveImageModelChoice(raw)
   if (!(VALID_MODELS as readonly string[]).includes(text)) {
     return { error: 'That model is not a choice. Use Auto or one of the listed models.' }
   }

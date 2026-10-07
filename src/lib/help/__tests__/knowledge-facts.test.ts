@@ -36,6 +36,7 @@ import {
   IMAGE_CREDITS_PER_IMAGE,
   MAX_BATCH_SIZE,
   MAX_REFERENCE_IMAGES,
+  VALID_MODELS,
 } from '@/lib/ai/ai-image-models'
 import { AI_VOICE_MODELS, calculateVoiceCreditCost } from '@/lib/ai/ai-voice-models'
 import { accountMenuItems, navItems, staffOnlyNavItems } from '@/lib/dashboard/nav-items'
@@ -151,7 +152,7 @@ describe('renderImageModels — surface-scoped', () => {
   it('the pipeline surface lists Seedream 5.0 Pro for explicit reference-guided selection', () => {
     const out = renderImageModels('pipeline')
     expect(out).toContain(AI_IMAGE_MODELS['seedream'].label)
-    expect(out).toContain(AI_IMAGE_MODELS['gpt-image-2'].label)
+    expect(out).toContain(AI_IMAGE_MODELS['gpt-image-2.5-flare'].label)
     expect(out).toContain(AI_IMAGE_MODELS['seedream-pro'].label)
   })
 
@@ -171,13 +172,15 @@ describe('renderImageCapabilities — derived from the image registry', () => {
   it('documents each image model’s references, shape, quality, and batch behavior', () => {
     const out = renderImageCapabilities()
 
-    for (const model of Object.values(AI_IMAGE_MODELS)) {
-      expect(out).toContain(`- ${model.label} (${model.provider})`)
+    for (const id of VALID_MODELS) {
+      expect(out).toContain(`- ${AI_IMAGE_MODELS[id].label} (${AI_IMAGE_MODELS[id].provider})`)
     }
+    // ENG-1138 — GPT Image 2 is retired and no longer described as a choice.
+    expect(out).not.toContain('- GPT Image 2 (')
 
     expect(out).toContain('Seedream 5.0 (BytePlus) — Optional reference images (up to 14)')
     expect(out).toContain('Seedream 5.0 Pro (BytePlus) — Optional reference images (up to 10)')
-    expect(out).toContain('GPT Image 2 (OpenAI) — Optional reference images (up to 10)')
+    expect(out).toContain('GPT Image 2.5 Flare (OpenAI) — Optional reference images (up to 10)')
     expect(out).toContain('Nano Banana Pro (Google) — Optional reference images (up to 14)')
     expect(out).toContain('Nano Banana Flash (Google) — Optional reference images (up to 10)')
     expect(out).toContain('Quality: Low, Medium, High')
@@ -188,8 +191,8 @@ describe('renderImageCapabilities — derived from the image registry', () => {
   it('documents prompt enhancement for every image model', () => {
     const lines = renderImageCapabilities().split('\n')
 
-    for (const model of Object.values(AI_IMAGE_MODELS)) {
-      expect(lines.find(line => line.includes(`- ${model.label} (`))).toContain('Prompt enhancement available')
+    for (const id of VALID_MODELS) {
+      expect(lines.find(line => line.includes(`- ${AI_IMAGE_MODELS[id].label} (`))).toContain('Prompt enhancement available')
     }
   })
 })

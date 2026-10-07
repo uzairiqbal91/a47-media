@@ -122,6 +122,7 @@ import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pri
 import { SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS } from '@/lib/ai/ai-video-models'
 import { isGenjutsuModel } from '@/lib/ai/genjutsu-rules'
 import { GENJUTSU_RESTYLE_STYLES } from '@/lib/ai/genjutsu-restyle-styles'
+import { DEFAULT_GPT_IMAGE_MODEL } from '@/lib/ai/graphic-ladder-limits'
 import { GenjutsuStyleGrid } from '@/components/ai-videos/GenjutsuStyleGrid'
 import { ProviderMark } from '@/components/shared/ProviderMark'
 import { Download, Loader2, Menu, Plus } from 'lucide-react'
@@ -1258,7 +1259,7 @@ function starter(catalogId: string, id: string, position: { x: number; y: number
 
 const INITIAL_NODES: PowerStudioNode[] = [
   starter('tool-prompt', 'prompt-1', { x: 40, y: 120 }),
-  starter('image-gpt-image-2', 'imageGen-1', { x: 360, y: 80 }),
+  starter(`image-${DEFAULT_GPT_IMAGE_MODEL}`, 'imageGen-1', { x: 360, y: 80 }),
   starter('video-seedance-2-5-frames', 'videoGen-1', { x: 700, y: 140 }),
 ]
 

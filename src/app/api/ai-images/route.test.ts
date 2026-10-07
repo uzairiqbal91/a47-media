@@ -99,7 +99,7 @@ function autoPlan(overrides: Record<string, unknown> = {}) {
   return {
     version: 1,
     inputFingerprint: inputFingerprint(prompt, referenceImages, imageCount),
-    model: 'gpt-image-2',
+    model: 'gpt-image-2.5-flare',
     aspectRatio: '16:9',
     quality: 'high',
     size: '16:9',
@@ -172,7 +172,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
     expect(response.status).toBe(200)
     expect(mocks.generateGptImage).toHaveBeenCalledWith(
       'A detailed landscape poster',
-      'gpt-image-2',
+      'gpt-image-2.5-flare',
       'high',
       '16:9',
       undefined,
@@ -183,7 +183,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
     expect(mocks.mediaRequestQuery.insert).toHaveBeenCalledWith(expect.objectContaining({
       prompt: 'A detailed landscape poster',
       settings: {
-        model: 'gpt-image-2',
+        model: 'gpt-image-2.5-flare',
         size: '16:9',
         quality: 'high',
         imageCount: 1,
@@ -192,14 +192,14 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
     expect(mocks.generationQuery.insert).toHaveBeenCalledWith([
       expect.objectContaining({
         prompt: 'A detailed landscape poster',
-        model: 'gpt-image-2',
+        model: 'gpt-image-2.5-flare',
         size: '16:9',
         quality: 'high',
       }),
     ])
     expect(console.info).toHaveBeenCalledWith('[ai-image-auto-generation]', {
       outcome: 'completed',
-      selectedModel: 'gpt-image-2',
+      selectedModel: 'gpt-image-2.5-flare',
       successfulImages: 1,
     })
   })
@@ -209,7 +209,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
       prompt: 'A detailed landscape poster',
       count: 1,
       reference_image_urls: [],
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       negative_prompt: 'Hidden negative prompt',
       watermark: true,
       autoPlan: autoPlan({
@@ -266,6 +266,13 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
       reference_image_urls: [],
       autoPlan: autoPlan(),
     }],
+    // ENG-1138 — a plan approved on GPT Image 2 before it was retired.
+    ['a retired model', {
+      prompt: 'A detailed landscape poster',
+      count: 1,
+      reference_image_urls: [],
+      autoPlan: autoPlan({ model: 'gpt-image-2' }),
+    }],
   ])('returns 409 before paid side effects for a stale plan with %s', async (_name, body) => {
     const response = await postBody(body)
 
@@ -313,7 +320,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
     expect(response.status).toBe(200)
     expect(console.info).toHaveBeenCalledWith('[ai-image-auto-generation]', {
       outcome: 'completed',
-      selectedModel: 'gpt-image-2',
+      selectedModel: 'gpt-image-2.5-flare',
       successfulImages: 1,
     })
     const completionEvent = vi.mocked(console.info).mock.calls.find(
@@ -398,6 +405,26 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
   it('preserves a valid legacy Manual submission', async () => {
     const response = await postBody({
       prompt: 'A manual square image',
+      model: 'gpt-image-2.5-flare',
+      quality: 'medium',
+      gpt_size: '1:1',
+      count: 1,
+    })
+
+    expect(response.status).toBe(200)
+    expect(mocks.generateGptImage).toHaveBeenCalledWith(
+      'A manual square image',
+      'gpt-image-2.5-flare',
+      'medium',
+      '1:1',
+      undefined,
+    )
+  })
+
+  // ENG-1138 — an old client or a remix that still names GPT Image 2 paints on Flare.
+  it('runs a retired gpt-image-2 Manual submission on GPT Image 2.5 Flare', async () => {
+    const response = await postBody({
+      prompt: 'A manual square image',
       model: 'gpt-image-2',
       quality: 'medium',
       gpt_size: '1:1',
@@ -407,7 +434,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
     expect(response.status).toBe(200)
     expect(mocks.generateGptImage).toHaveBeenCalledWith(
       'A manual square image',
-      'gpt-image-2',
+      'gpt-image-2.5-flare',
       'medium',
       '1:1',
       undefined,
@@ -436,7 +463,7 @@ describe('POST /api/ai-images paid reference loading', () => {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         prompt: 'A product poster',
-        model: 'gpt-image-2',
+        model: 'gpt-image-2.5-flare',
         quality: 'medium',
         gpt_size: '1:1',
         count: 1,
