@@ -6,6 +6,10 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
+// ENG-1144 — charges go to the workspace's billing account, never the acting human.
+vi.mock('@/lib/usage/workspace-payer', async (importOriginal) =>
+  (await import('@/lib/usage/__tests__/payer-test-double')).clientPaysDouble(await importOriginal()))
+
 // `ALLOWED_IMAGE_HOSTS` is computed from this env AT MODULE LOAD (import time) — set it before
 // any import pulls ai-image-models in, or the host-guard assertion below reads an empty list.
 vi.hoisted(() => {
@@ -261,7 +265,7 @@ describe('metering (KTD4)', () => {
 
     const res = await executeAgentTool('read_image_url', { url: HOTLINK_URL }, WS, USER, c.client)
     expect(res.success).toBe(false)
-    expect(res.error).toMatch(/Not enough usage left/)
+    expect(res.error).toMatch(/weekly usage is used up/)
     expect(visionMock).not.toHaveBeenCalled()
     expect(callLog).not.toContain('rpc:refund_credits') // nothing charged → nothing refunded
   })

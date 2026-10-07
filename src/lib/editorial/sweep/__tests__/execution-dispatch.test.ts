@@ -238,6 +238,90 @@ describe('the execution run (ENG-534)', () => {
     expect(notLive.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'failed' })
   })
 
+  describe('ENG-1144 — the client account is out of usage', () => {
+    const outOfUsage = () => turnRunner({ ok: false, reason: 'out_of_usage', message: 'Paused' })
+    const paused = async () => ({ run: false as const, billing: {} as never, reason: 'client_out_of_usage' as const, message: 'Paused' })
+    const canPay = async () => ({ run: true as const, billing: null })
+
+    it('holds the piece with the reason on its card, rather than re-queuing it every minute', async () => {
+      const db = buildDb({ plans: [confirmed()], items: [queued({ slot_at: '2026-09-06T18:00:00.000Z' })] })
+      const summary = await runExecutionDispatch(await buildContext(db), { runAgentTurn: outOfUsage(), usageGate: paused })
+
+      expect(summary).toMatchObject({ held: 1, requeued: 0 })
+      expect(db.row('daily_plan_items', 'item-1')).toMatchObject({
+        execution_status: 'held',
+        held_reason: HELD_REASONS.clientOutOfUsage,
+      })
+      expect(eventsOfType(db, 'held')).toHaveLength(1)
+    })
+
+    it('looks again only after an hour, then sends it back to the queue once usage is back', async () => {
+      const heldAt = '2026-09-06T11:30:00.000Z'
+      const db = buildDb({
+        plans: [confirmed()],
+        items: [itemRow({ execution_status: 'held', held_reason: HELD_REASONS.clientOutOfUsage, updated_at: heldAt, slot_at: '2026-09-06T18:00:00.000Z' } as never)],
+      })
+      const gate = vi.fn(canPay)
+
+      // 30 minutes after the hold: not looked at yet.
+      await runExecutionDispatch(await buildContext(db), { runAgentTurn: turnRunner(okTurn), usageGate: gate })
+      expect(gate).not.toHaveBeenCalled()
+      expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'held' })
+
+      // An hour on, usage is back: queued again, and dispatched on the same tick.
+      const runAgentTurn = turnRunner(okTurn)
+      await runExecutionDispatch(await buildContext(db, new Date('2026-09-06T12:31:00.000Z')), { runAgentTurn, usageGate: gate })
+      expect(gate).toHaveBeenCalledTimes(1)
+      expect(runAgentTurn).toHaveBeenCalledTimes(1)
+      expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'making', held_reason: null })
+    })
+
+    it('still out of usage: it keeps waiting, re-checked an hour later', async () => {
+      const db = buildDb({
+        plans: [confirmed()],
+        items: [itemRow({ execution_status: 'held', held_reason: HELD_REASONS.clientOutOfUsage, updated_at: '2026-09-06T10:00:00.000Z', slot_at: '2026-09-06T18:00:00.000Z' } as never)],
+      })
+      await runExecutionDispatch(await buildContext(db), { runAgentTurn: turnRunner(okTurn), usageGate: paused })
+      const row = db.row('daily_plan_items', 'item-1')
+      expect(row).toMatchObject({ execution_status: 'held', held_reason: HELD_REASONS.clientOutOfUsage })
+      // Touched, so the next look is an hour from now.
+      expect(row?.updated_at).not.toBe('2026-09-06T10:00:00.000Z')
+    })
+
+    it('a paused routine\'s held piece is never released, even when usage is back', async () => {
+      const db = buildDb({
+        routines: [routineRow({ status: 'paused' })],
+        plans: [confirmed()],
+        items: [itemRow({ execution_status: 'held', held_reason: HELD_REASONS.clientOutOfUsage, updated_at: '2026-09-06T09:00:00.000Z', slot_at: '2026-09-06T18:00:00.000Z' } as never)],
+      })
+      await runExecutionDispatch(await buildContext(db), { runAgentTurn: turnRunner(okTurn), usageGate: canPay })
+      expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'held', held_reason: HELD_REASONS.clientOutOfUsage })
+    })
+
+    it('a held piece with no slot time is closed after 48 hours', async () => {
+      const db = buildDb({
+        plans: [{ ...confirmed(), created_at: '2026-09-04T06:00:00.000Z' } as never],
+        items: [itemRow({ execution_status: 'held', held_reason: HELD_REASONS.clientOutOfUsage, updated_at: '2026-09-06T09:00:00.000Z', slot_at: null } as never)],
+      })
+      await runExecutionDispatch(await buildContext(db), { runAgentTurn: turnRunner(okTurn), usageGate: canPay })
+      expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'failed' })
+    })
+
+    it('a piece whose slot passed while waiting is closed, never made late', async () => {
+      const db = buildDb({
+        plans: [confirmed()],
+        items: [itemRow({ execution_status: 'held', held_reason: HELD_REASONS.clientOutOfUsage, updated_at: '2026-09-06T09:00:00.000Z', slot_at: '2026-09-06T11:00:00.000Z' } as never)],
+      })
+      const runAgentTurn = turnRunner(okTurn)
+      await runExecutionDispatch(await buildContext(db), { runAgentTurn, usageGate: canPay })
+
+      expect(runAgentTurn).not.toHaveBeenCalled()
+      const row = db.row('daily_plan_items', 'item-1')
+      expect(row).toMatchObject({ execution_status: 'failed', held_reason: null })
+      expect(String(row?.failure_reason)).toContain(FAILURE_REASONS.clientOutOfUsage)
+    })
+  })
+
   it('touches nothing for a paused routine', async () => {
     const db = buildDb({
       routines: [routineRow({ status: 'paused' })],

@@ -49,8 +49,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { READ_SOCIAL_ACCOUNT_CREDIT_COST } from '@/lib/agent/tool-costs'
-import { formatUsageDollars } from '@/lib/usage/prices'
-import { dedupeUsageRef } from '@/lib/usage/usage-ref'
+import { chargeAgentTool } from '@/lib/usage/workspace-billing'
 import {
   ACCOUNT_POSTS_MAX,
   ACCOUNT_POSTS_WINDOW_HOURS,
@@ -63,8 +62,13 @@ export const MAX_ACCOUNT_POSTS_RETURNED = ACCOUNT_POSTS_MAX
 
 export interface ReadAccountPostsInput {
   workspaceId: string
-  /** The ACTING HUMAN pays, never the workspace creator and never a service identity. */
+  /**
+   * The acting human. ENG-1144: the charge goes to whoever pays for the WORKSPACE (its client
+   * account; A47 when none is picked), never to this person.
+   */
   publisherUserId: string
+  /** ENG-1144 — the agent turn, so a turn staff chose to run on A47 is not charged to the client. */
+  taskId?: string | null
   /** A profile URL (`https://www.instagram.com/lovindubai/`) or a bare `@handle`. */
   account: string
   limit: number
@@ -267,29 +271,29 @@ export async function readAccountPostsForWorkspace(
     ),
   )
 
-  // Meter BEFORE the vendor call. `deduct_credits` is atomic: an error means NO charge landed.
-  const chargeDedupeId = dedupeUuidFromIdempotencyKey(input.idempotencyKey || randomUUID())
-  const { error: deductError } = await serviceClient.rpc('deduct_credits', {
-    p_publisher_id: input.publisherUserId,
-    p_amount: READ_SOCIAL_ACCOUNT_CREDIT_COST,
-    p_description: `Agent account read (read_social_account, @${ref.handle})`,
-    p_related_id: null,
-    p_dedupe_id: chargeDedupeId,
+  // Meter BEFORE the vendor call, to whoever pays for the workspace (ENG-1144). A refusal means NO
+  // charge landed.
+  const metered = await chargeAgentTool(serviceClient, {
+    workspaceId: input.workspaceId,
+    actorUserId: input.publisherUserId,
+    taskId: input.taskId ?? null,
+    kind: 'read_social_account',
+    cents: READ_SOCIAL_ACCOUNT_CREDIT_COST,
+    dedupeId: dedupeUuidFromIdempotencyKey(input.idempotencyKey || randomUUID()),
+    description: `Agent account read (read_social_account, @${ref.handle})`,
   })
-  if (deductError) {
-    console.error('[agent-credits] deduct_credits failed:', deductError.message)
-    const insufficient = Boolean(deductError.message?.includes('Insufficient credits'))
+  if (!metered.ok) {
+    const insufficient = metered.reason === 'out_of_usage'
     return {
       ok: false,
       reason: insufficient ? 'insufficient_credits' : 'charge_failed',
-      message: insufficient
-        ? `Not enough usage left to read an account (${formatUsageDollars(READ_SOCIAL_ACCOUNT_CREDIT_COST)}). `
-          + 'Add usage and try again.'
-        : 'The usage charge failed — try again.',
+      message: metered.error,
       charged: false,
       refunded: false,
     }
   }
+  const chargedTo = metered.charge.chargedTo
+  const usageRef = metered.charge.usageRef
 
   try {
     const outcome = await readRecentPostsForAccount(
@@ -336,22 +340,26 @@ export async function readAccountPostsForWorkspace(
   } catch (e) {
     // `readRecentPostsForAccount` catches its own vendor failures, so reaching here means something
     // outside that try threw. Refund, for the same reason scan_trending does.
-    const { error: refundError } = await serviceClient.rpc('refund_credits', {
-      p_publisher_id: input.publisherUserId,
-      p_amount: READ_SOCIAL_ACCOUNT_CREDIT_COST,
-      p_description: 'read_social_account refund — read failed',
-      p_related_id: null,
-      p_video_gen_id: null,
-      // ENG-1142: back to the bucket the charge came from.
-      p_usage_ref: dedupeUsageRef(chargeDedupeId),
-    })
-    if (refundError) console.error('[read_social_account] refund failed:', refundError.message)
+    let refundError: { message: string } | null = null
+    if (chargedTo && metered.charge.cents > 0) {
+      const refunded = await serviceClient.rpc('refund_credits', {
+        p_publisher_id: chargedTo,
+        p_amount: metered.charge.cents,
+        p_description: 'read_social_account refund — read failed',
+        p_related_id: null,
+        p_video_gen_id: null,
+        // ENG-1142 — back to the bucket the charge came from.
+        p_usage_ref: usageRef,
+      })
+      refundError = refunded.error
+      if (refundError) console.error('[read_social_account] refund failed:', refundError.message)
+    }
     return {
       ok: false,
       reason: 'read_failed',
       message: `Reading @${ref.handle} failed (${(e as Error).message}). The usage was refunded.`,
-      charged: true,
-      refunded: !refundError,
+      charged: chargedTo !== null,
+      refunded: chargedTo !== null && !refundError,
     }
   }
 }

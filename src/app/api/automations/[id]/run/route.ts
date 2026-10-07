@@ -16,6 +16,12 @@ import { authorizeAutomationById } from '@/lib/automation/authorize-automation'
 import { runWorkspaceAgentTurn } from '@/lib/automation/agent-runner'
 import { notifyAutomationOutcome } from '@/lib/automation/notify'
 import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
+import { CLIENT_OUT_OF_USAGE_QUESTION, OUT_OF_USAGE_NOTICE } from '@/lib/agent/client/chat-send-errors'
+import {
+  noteWorkspaceOutOfUsageSafely,
+  resolveWorkspaceBilling,
+  workspaceCanPay,
+} from '@/lib/usage/workspace-billing'
 
 export const maxDuration = 300
 
@@ -72,6 +78,31 @@ export async function POST(
     }
     const automationName = (automation?.name as string | undefined) ?? 'Automation'
 
+    // ENG-1144 — the workspace's client account pays. Out of usage: say so now (402) instead of a
+    // 202 that then does nothing. Staff may re-send with runOnA47 to run it on A47 (checked here,
+    // server-side); the run is then recorded as A47-paid before it starts.
+    const body = (await request.json().catch(() => null)) as { runOnA47?: unknown } | null
+    let runOnA47ConfirmedBy: string | undefined
+    try {
+      const billing = await resolveWorkspaceBilling(serviceClient, { workspaceId, actorUserId: user.id })
+      if (billing.paidBy === 'client' && !(await workspaceCanPay(serviceClient, billing))) {
+        await noteWorkspaceOutOfUsageSafely(serviceClient, billing)
+        if (!(billing.actorIsStaff && body?.runOnA47 === true)) {
+          return NextResponse.json(
+            {
+              error: billing.actorIsStaff ? CLIENT_OUT_OF_USAGE_QUESTION : OUT_OF_USAGE_NOTICE,
+              reason: 'client_out_of_usage',
+              canRunOnA47: billing.actorIsStaff,
+            },
+            { status: 402 },
+          )
+        }
+        runOnA47ConfirmedBy = user.id
+      }
+    } catch (billingError) {
+      console.error('[RunNow] billing check failed — running', billingError)
+    }
+
     // Race guard: if last_run_at is very recent, a cron execution likely just ran (or is running).
     const twoMinutesAgo = new Date(Date.now() - 2 * 60 * 1000)
     const { data: fresh } = await serviceClient
@@ -119,6 +150,7 @@ export async function POST(
           ownerUserId,
           instruction,
           serviceClient,
+          ...(runOnA47ConfirmedBy ? { runOnA47ConfirmedBy } : {}),
         })
         // Owner-facing signal (best-effort) so a background run that fails isn't invisible.
         await notifyAutomationOutcome(serviceClient, {

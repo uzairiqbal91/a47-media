@@ -6,6 +6,7 @@
  * started it; workspace compute-slot enforcement happens inside the durable runtime.
  */
 
+import { backgroundWorkGate, recordStaffConfirmedTurn } from '@/lib/usage/workspace-billing'
 import { randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
@@ -45,6 +46,8 @@ export type AgentTurnOutcome =
         | 'workspace_not_found'
         | 'infra_error'
         | 'concurrency_limit'
+        /** ENG-1144 — the client account is out of usage; the next scheduled run asks again. */
+        | 'out_of_usage'
       message: string
     }
 
@@ -56,6 +59,11 @@ export interface RunWorkspaceAgentTurnParams {
   serviceClient?: SupabaseClient
   clientRequestId?: string
   dispatchTask?: typeof dispatchAgentTask
+  /**
+   * ENG-1144 — the staff member who chose "run anyway on A47" while the client was out of usage.
+   * Only a route that verified they are staff may set it.
+   */
+  runOnA47ConfirmedBy?: string
 }
 
 /**
@@ -179,6 +187,20 @@ export async function runWorkspaceAgentTurn(
     }
   }
 
+  // ENG-1144 — a scheduled run is paid by the workspace's client account. When it is out of usage the
+  // run is skipped with the reason; the next scheduled run asks again, so it resumes by itself.
+  // A staff member who chose "run anyway on A47" (checked by the route) skips the check; the turn is
+  // recorded as A47-paid before it is dispatched.
+  if (!params.runOnA47ConfirmedBy) {
+    const gate = await backgroundWorkGate(serviceClient, {
+      workspaceId: params.workspaceId,
+      actorUserId: params.ownerUserId,
+      cents: 1,
+      action: 'scheduled runs',
+    })
+    if (!gate.run) return { ok: false, reason: 'out_of_usage', message: gate.message }
+  }
+
   try {
     const fullInstruction = buildHeadlessMessage(instruction)
     const task = await createTaskStore(serviceClient as never).createAgentTurn({
@@ -190,6 +212,14 @@ export async function runWorkspaceAgentTurn(
       forbiddenTools: HEADLESS_FORBIDDEN_TOOLS,
     })
     await persistClientVisibleUserMessage(serviceClient, task.messageId, fullInstruction)
+    if (params.runOnA47ConfirmedBy) {
+      await recordStaffConfirmedTurn(serviceClient, {
+        workspaceId: params.workspaceId,
+        taskId: task.id,
+        actorUserId: params.runOnA47ConfirmedBy,
+        billingPublisherId: null,
+      })
+    }
     await (params.dispatchTask ?? dispatchAgentTask)(task.id)
     return {
       ok: true,

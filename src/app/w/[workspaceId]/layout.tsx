@@ -1,3 +1,5 @@
+import { ClientUsageBar } from '@/components/mission-control/ClientUsageBar'
+import { getClientUsageDisplay } from '@/lib/usage/workspace-billing-display'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { canReviewWorkspace, getMcCapabilities } from '@/lib/workspace/mc-capabilities'
@@ -101,6 +103,10 @@ export default async function WorkspaceLayout({
     notFound()
   }
 
+  // ENG-1144 — staff see the client account's weekly usage under the header. Read-only, cached
+  // for the request; never shown to the client or an external reviewer.
+  const clientUsage = isStaffViewer ? await getClientUsageDisplay(workspaceId) : null
+
   // O6 hard gate (UI): a workspace that has not gone live has no usable full surface yet — send
   // every tab to the onboarding flow, which is where its Master Lens is generated and promoted.
   // Promotion flips it to 'onboarded' and this redirect stops firing (U9a · R15). Grandfathered
@@ -165,6 +171,7 @@ export default async function WorkspaceLayout({
             />
             {/* ENG-1142 (b): the 75% / 100% weekly usage banner. */}
             <UsageBanner />
+            {clientUsage && <ClientUsageBar usage={clientUsage} />}
 
             <WorkspaceProvider
               workspace={workspace}

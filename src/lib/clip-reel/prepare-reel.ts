@@ -17,6 +17,13 @@
  * it is never silently swapped for something else. The item stays pending: confirmation holds it
  * until a person approves the finished video (`decideConfirmation`, ENG-1030).
  */
+import { REEL_CENTS } from '@/lib/usage/prices'
+import {
+  backgroundWorkGate,
+  chargeBackgroundWork,
+  refundWorkspaceCharge,
+  type WorkspaceChargeResult,
+} from '@/lib/usage/workspace-billing'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -124,8 +131,14 @@ export async function prepareReel(
   const costRefs: ReelCostRef[] = [...(edit ? readCostRefs(reel.cost_refs) : [])]
   let stored: StoredReel | null = null
   let ownerUserId: string | null = null
+  /** ENG-1144 — this attempt's 4-cent charge, given back (same ref) if no reel comes of it. */
+  let reelCharge: WorkspaceChargeResult | null = null
   const finish = async (status: 'skipped' | 'failed', reason: string): Promise<PrepareReelOutcome> => {
     if (stored) await removeStored(service, reel.id, stored)
+    if (reelCharge && reelCharge.status === 'ok' && !reelCharge.alreadyCharged) {
+      await refundWorkspaceCharge(service, reelCharge, `Morning video reel refund — ${status}`)
+      reelCharge = null
+    }
     if (edit) {
       await updateReel(service, reel.id, { status: 'ready', edit: null, edit_error: reason, cost_refs: costRefRows(costRefs) })
       return { status: 'failed', reelId: reel.id, reason }
@@ -143,6 +156,23 @@ export async function prepareReel(
     const spend = await videoSpendForDay(service, reel.client_workspace_id, reel.plan_date)
     if (overVideoBudget(spend)) {
       return finish('skipped', `Today's video budget ($${VIDEO_DAILY_CAP_USD}) for this client is used up.`)
+    }
+    // ENG-1144 — the client account pays for the reel (4 cents). Out of usage: this reel is skipped
+    // with the reason on its card; tomorrow's reels run again once the week resets or extra usage
+    // is added.
+    const usageGate = await backgroundWorkGate(service, { workspaceId: reel.client_workspace_id, cents: REEL_CENTS, action: 'the morning video' })
+    if (!usageGate.run) return finish('skipped', usageGate.message)
+    // Keyed per attempt: a retry after a refunded failure is charged again. A reviewer's edit of a
+    // finished reel is the same reel and is not charged.
+    if (!edit) {
+      reelCharge = await chargeBackgroundWork(service, {
+        workspaceId: reel.client_workspace_id,
+        billing: usageGate.billing,
+        kind: 'reel',
+        cents: REEL_CENTS,
+        dedupeKey: `reel:${reel.id}:${reel.attempts ?? 1}`,
+        description: 'Morning video reel',
+      })
     }
     workDir = await mkdtemp(join(tmpdir(), `reel-${reel.id.slice(0, 8)}-`))
 

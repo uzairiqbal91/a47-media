@@ -13,6 +13,18 @@ vi.mock('@/lib/clip-reel/reel-store', async (orig) => ({
   ...(await orig<typeof import('@/lib/clip-reel/reel-store')>()),
   insertReels: reelMocks.insert,
 }))
+// ENG-1144 — the morning's own charge, observed (the gate stays real: no billing account → A47 pays).
+const usageMocks = vi.hoisted(() => ({ charge: vi.fn() }))
+vi.mock('@/lib/usage/workspace-billing', async (orig) => {
+  const actual = await orig<typeof import('@/lib/usage/workspace-billing')>()
+  return {
+    ...actual,
+    chargeBackgroundWork: (...args: Parameters<typeof actual.chargeBackgroundWork>) => {
+      usageMocks.charge(args[1])
+      return actual.chargeBackgroundWork(...args)
+    },
+  }
+})
 
 /**
  * ENG-532 — the morning run, end to end, against a small real database.
@@ -211,6 +223,19 @@ describe('runMorningPlan — the happy path', () => {
     expect(run.finished_at).not.toBeNull()
     expect(run.cost).toMatchObject({ credits: 1 })
     expect(run.summary).toMatchObject({ outcome: 'proposed', picks: 1, backups: 1 })
+  })
+
+  it('ENG-1144 — charges the workspace 149 cents for the morning, once, keyed on the day\'s plan', async () => {
+    usageMocks.charge.mockClear()
+    await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: deps() })
+
+    expect(usageMocks.charge).toHaveBeenCalledTimes(1)
+    expect(usageMocks.charge).toHaveBeenCalledWith(expect.objectContaining({
+      workspaceId: WS,
+      kind: 'morning_run',
+      cents: 149,
+      dedupeKey: `morning:${db.rows('daily_plans')[0].id}`,
+    }))
   })
 
   it('records what it saw on the plan\'s context, including the model it used', async () => {

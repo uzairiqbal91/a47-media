@@ -8,6 +8,10 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
+// ENG-1144 — charges go to the workspace's billing account, never the acting human.
+vi.mock('@/lib/usage/workspace-payer', async (importOriginal) =>
+  (await import('@/lib/usage/__tests__/payer-test-double')).clientPaysDouble(await importOriginal()))
+
 vi.hoisted(() => {
   process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
 })

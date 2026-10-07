@@ -8,6 +8,11 @@
  * ride free on the credit guard.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { TEST_BILLING_ACCOUNT_ID } from '@/lib/usage/__tests__/payer-test-double'
+
+// ENG-1144 — charges go to the workspace's billing account, never the acting human.
+vi.mock('@/lib/usage/workspace-payer', async (importOriginal) =>
+  (await import('@/lib/usage/__tests__/payer-test-double')).clientPaysDouble(await importOriginal()))
 
 vi.hoisted(() => {
   process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
@@ -129,7 +134,9 @@ describe('read — charge, watch, and what comes back', () => {
 
     expect(calls.map((c) => c.fn)).toEqual(['deduct_credits'])
     expect(calls[0].args.p_amount).toBe(WATCH_VIDEO_CREDIT_COST)
-    expect(calls[0].args.p_publisher_id).toBe(USER)
+    // ENG-1144 — billed to the workspace's billing account, never the acting human.
+    expect(calls[0].args.p_publisher_id).toBe(TEST_BILLING_ACCOUNT_ID)
+    expect(calls[0].args.p_publisher_id).not.toBe(USER)
     expect(calls[0].args.p_dedupe_id).toMatch(/^[0-9a-f-]{36}$/)
   })
 

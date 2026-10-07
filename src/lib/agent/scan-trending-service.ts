@@ -12,10 +12,9 @@ import {
   type ScanTrendingResult,
 } from './scan-trending'
 import { SCAN_TRENDING_CREDIT_COST } from './tool-costs'
-import { formatUsageDollars } from '@/lib/usage/prices'
+import { chargeAgentTool } from '@/lib/usage/workspace-billing'
 import { loadWorkspaceBeat } from './workspace-beat-loader'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
-import { dedupeUsageRef } from '@/lib/usage/usage-ref'
 
 /**
  * ENG-532 (ENG-529 U2) — one trend scan, charged, for a workspace. The SERVICE behind the tool.
@@ -76,10 +75,18 @@ export interface ScanTrendingForWorkspaceInput {
   /** ENG-1141 — the run the scan's live search is charged to (the morning passes its own). */
   attribution?: CostAttribution
   /**
-   * The human whose credit balance pays for this scan — the agent's acting operator, or the
-   * routine's `owner_user_id`. Never a service identity: `deduct_credits` bills a publisher.
+   * The human who started the scan — the agent's acting operator, or the routine's `owner_user_id`.
+   * ENG-1144: the charge itself goes to whoever pays for the WORKSPACE (its client account; A47
+   * when none is picked), never to this person.
    */
   publisherUserId: string
+  /** ENG-1144 — the agent turn, so a turn staff chose to run on A47 is not charged to the client. */
+  taskId?: string | null
+  /**
+   * ENG-1144 — the morning run's two scans are part of its own price (149 cents), so they are not
+   * charged again. Only the morning plan passes this.
+   */
+  includedInMorningRun?: boolean
   platform: ScanPlatform | string
   /**
    * What the OPERATOR named. Omitted (the morning run always omits it) means "what is trending?",
@@ -145,50 +152,61 @@ export async function scanTrendingForWorkspace(
     return { ok: true, result: await scanTrending({ platform, subject, beat, attribution: { workspaceId: input.workspaceId, publisherId: input.publisherUserId, ...input.attribution } }), charged: false }
   }
 
-  // 3. Meter BEFORE the vendor call, billed to the acting human. `deduct_credits` is atomic: an
-  //    error means NO charge landed and no refund is needed. Everything answerable without a search
-  //    has already returned, so a charge here always corresponds to a real vendor call.
-  const chargeDedupeId = dedupeUuidFromIdempotencyKey(input.idempotencyKey || randomUUID())
-  const { error: deductError } = await serviceClient.rpc('deduct_credits', {
-    p_publisher_id: input.publisherUserId,
-    p_amount: SCAN_TRENDING_CREDIT_COST,
-    p_description: `Agent trend scan (scan_trending, ${platform})`,
-    p_related_id: null,
-    p_dedupe_id: chargeDedupeId,
-  })
-  if (deductError) {
-    console.error('[agent-credits] deduct_credits failed:', deductError.message)
-    const insufficient = Boolean(deductError.message?.includes('Insufficient credits'))
-    return {
-      ok: false,
-      reason: insufficient ? 'insufficient_credits' : 'charge_failed',
-      message: insufficient
-        ? `Not enough usage left to scan (${formatUsageDollars(SCAN_TRENDING_CREDIT_COST)}). Add usage and try again.`
-        : 'The usage charge failed — try again.',
-      charged: false,
-      refunded: false,
+  // 3. Meter BEFORE the vendor call. ENG-1144: billed to whoever pays for the workspace, never the
+  //    acting human. A refusal means NO charge landed and no refund is needed. Everything
+  //    answerable without a search has already returned, so a charge here is a real vendor call.
+  //    The morning run's own scans are inside its price and are not charged again.
+  let chargedTo: string | null = null
+  let chargedCents = 0
+  let usageRef: string | null = null
+  if (!input.includedInMorningRun) {
+    const metered = await chargeAgentTool(serviceClient, {
+      workspaceId: input.workspaceId,
+      actorUserId: input.publisherUserId,
+      taskId: input.taskId ?? null,
+      kind: 'trend_scan',
+      cents: SCAN_TRENDING_CREDIT_COST,
+      dedupeId: dedupeUuidFromIdempotencyKey(input.idempotencyKey || randomUUID()),
+      description: `Agent trend scan (scan_trending, ${platform})`,
+    })
+    if (!metered.ok) {
+      const insufficient = metered.reason === 'out_of_usage'
+      return {
+        ok: false,
+        reason: insufficient ? 'insufficient_credits' : 'charge_failed',
+        message: metered.error,
+        charged: false,
+        refunded: false,
+      }
     }
+    chargedTo = metered.charge.chargedTo
+    chargedCents = metered.charge.cents
+    usageRef = metered.charge.usageRef
   }
 
   try {
-    return { ok: true, result: await scanTrending({ platform, subject, beat, attribution: { workspaceId: input.workspaceId, publisherId: input.publisherUserId, ...input.attribution } }), charged: true }
+    return { ok: true, result: await scanTrending({ platform, subject, beat, attribution: { workspaceId: input.workspaceId, publisherId: input.publisherUserId, ...input.attribution } }), charged: chargedTo !== null }
   } catch (e) {
-    const { error: refundError } = await serviceClient.rpc('refund_credits', {
-      p_publisher_id: input.publisherUserId,
-      p_amount: SCAN_TRENDING_CREDIT_COST,
-      p_description: 'scan_trending refund — scan failed',
-      p_related_id: null,
-      p_video_gen_id: null,
-      // ENG-1142: back to the bucket the charge came from.
-      p_usage_ref: dedupeUsageRef(chargeDedupeId),
-    })
-    if (refundError) console.error('[scan_trending] refund failed:', refundError.message)
+    let refundError: { message: string } | null = null
+    if (chargedTo && chargedCents > 0) {
+      const refunded = await serviceClient.rpc('refund_credits', {
+        p_publisher_id: chargedTo,
+        p_amount: chargedCents,
+        p_description: 'scan_trending refund — scan failed',
+        p_related_id: null,
+        p_video_gen_id: null,
+        // ENG-1142 — back to the bucket the charge came from.
+        p_usage_ref: usageRef,
+      })
+      refundError = refunded.error
+      if (refundError) console.error('[scan_trending] refund failed:', refundError.message)
+    }
     return {
       ok: false,
       reason: 'scan_failed',
       message: `The ${platform} scan failed (${(e as Error).message}). The usage was refunded.`,
-      charged: true,
-      refunded: !refundError,
+      charged: chargedTo !== null,
+      refunded: chargedTo !== null && !refundError,
     }
   }
 }

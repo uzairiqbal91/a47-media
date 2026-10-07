@@ -14,6 +14,7 @@ import { LearningRulesSection } from '@/components/workspace/LearningRulesPanel'
 import { WriterInputsPanel } from '@/components/clients/WriterInputsPanel'
 import { LensVersionHistoryList } from '@/components/clients/LensVersionHistoryList'
 import { CUSTOM_INSTRUCTIONS_SCOPE_NOTE } from '@/lib/clients/brand-setup-copy'
+import { BillingAccountPanel } from '@/components/workspace/BillingAccountPanel'
 
 const FORMAT_OPTIONS = [
   { value: 'carousel', label: 'Carousel' },
@@ -108,6 +109,9 @@ export default function WorkspaceConfigPage() {
       <p className="font-sans text-sm text-muted-foreground mb-8">
         Configure how the AI agent behaves for this workspace.
       </p>
+
+      {/* ENG-1144 — staff pick the client account that pays. Its route is staff-only. */}
+      {isStaffViewer && <BillingAccountPanel workspaceId={workspace.id} />}
 
       <section className="bg-card border rounded-lg p-5 mb-6">
         <div className="mb-4">

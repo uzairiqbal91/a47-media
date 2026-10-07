@@ -111,8 +111,17 @@ export default function WorkspaceAutomationsPage() {
     setSuccessMessage(null)
 
     try {
-      const response = await fetch(`/api/automations/${id}/run`, { method: 'POST' })
-      const result = await response.json().catch(() => ({}))
+      const start = (runOnA47: boolean) => fetch(`/api/automations/${id}/run`, {
+        method: 'POST',
+        ...(runOnA47 ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runOnA47: true }) } : {}),
+      })
+      let response = await start(false)
+      let result = await response.json().catch(() => ({}))
+      // ENG-1144 — the client is out of usage. Staff may choose to run it on A47; everyone else is told.
+      if (response.status === 402 && result.canRunOnA47 && window.confirm(result.error || 'Run anyway on A47?')) {
+        response = await start(true)
+        result = await response.json().catch(() => ({}))
+      }
 
       if (response.ok && result.started) {
         setSuccessMessage('Run started — the agent is drafting in the background. Check the Content feed shortly.')

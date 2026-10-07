@@ -251,6 +251,10 @@ export type ClientWorkspaceAuditField =
   // 20260828_03_extend_audit_log_for_test_flag.sql. Records staff flagging or
   // unflagging a workspace as a test client; old_value/new_value are booleans.
   | 'is_test'
+  // ─── New (ENG-1144 billing account) ───
+  // Widened in lockstep with 20261008_01_workspace_billing_account.sql. Records staff picking
+  // (or clearing) the client account that pays for the workspace; values are publisher ids.
+  | 'billing_publisher_id'
 
 export interface ClientWorkspaceAuditEvent {
   id: string
@@ -3142,6 +3146,9 @@ export type Database = {
           agent_config: Json | null
           am_user_id: string | null
           archived_at: string | null
+          billing_publisher_id: string | null
+          billing_set_at: string | null
+          billing_set_by: string | null
           brand_kit_id: string | null
           content_language: string | null
           content_languages: string[] | null
@@ -3171,6 +3178,9 @@ export type Database = {
           agent_config?: Json | null
           am_user_id?: string | null
           archived_at?: string | null
+          billing_publisher_id?: string | null
+          billing_set_at?: string | null
+          billing_set_by?: string | null
           brand_kit_id?: string | null
           content_language?: string | null
           content_languages?: string[] | null
@@ -3200,6 +3210,9 @@ export type Database = {
           agent_config?: Json | null
           am_user_id?: string | null
           archived_at?: string | null
+          billing_publisher_id?: string | null
+          billing_set_at?: string | null
+          billing_set_by?: string | null
           brand_kit_id?: string | null
           content_language?: string | null
           content_languages?: string[] | null
@@ -4147,6 +4160,75 @@ export type Database = {
           updated_at?: string
           used_cents?: number
           weekly_limit_cents?: number
+        }
+        Relationships: []
+      }
+      workspace_usage_events: {
+        Row: {
+          a47_reason: string | null
+          actor_user_id: string | null
+          billing_publisher_id: string | null
+          cents: number
+          cost_usd: number | null
+          created_at: string
+          dedupe_key: string
+          id: string
+          kind: string
+          paid_by: string
+          workspace_id: string
+        }
+        Insert: {
+          a47_reason?: string | null
+          actor_user_id?: string | null
+          billing_publisher_id?: string | null
+          cents: number
+          cost_usd?: number | null
+          created_at?: string
+          dedupe_key: string
+          id?: string
+          kind: string
+          paid_by: string
+          workspace_id: string
+        }
+        Update: {
+          a47_reason?: string | null
+          actor_user_id?: string | null
+          billing_publisher_id?: string | null
+          cents?: number
+          cost_usd?: number | null
+          created_at?: string
+          dedupe_key?: string
+          id?: string
+          kind?: string
+          paid_by?: string
+          workspace_id?: string
+        }
+        Relationships: []
+      }
+      workspace_usage_notices: {
+        Row: {
+          billing_publisher_id: string
+          created_at: string
+          kind: string
+          period_start: string
+          recipients: string[]
+          workspace_id: string
+        }
+        Insert: {
+          billing_publisher_id: string
+          created_at?: string
+          kind: string
+          period_start: string
+          recipients?: string[]
+          workspace_id: string
+        }
+        Update: {
+          billing_publisher_id?: string
+          created_at?: string
+          kind?: string
+          period_start?: string
+          recipients?: string[]
+          workspace_id?: string
         }
         Relationships: []
       }
@@ -7521,6 +7603,15 @@ export type Database = {
       release_usage_limit_email: {
         Args: { p_period_start: string; p_publisher_id: string }
         Returns: boolean
+      }
+      staff_find_accounts_by_email: {
+        Args: { p_query: string; p_limit?: number }
+        Returns: {
+          publisher_id: string
+          email: string
+          display_name: string | null
+          is_staff: boolean
+        }[]
       }
       deduct_credits: {
         Args: {

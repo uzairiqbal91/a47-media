@@ -14,6 +14,12 @@ import {
 } from '@/lib/workspace/resolve-workspace-actor'
 import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
 
+/** The morning itself runs on A47; the pieces it plans still use the client's usage when made. */
+const MORNING_ON_A47_QUESTION =
+  "The client's weekly usage is used up — run this morning brief anyway on A47? Its pieces still need the client's usage, so they will wait until usage is back."
+const NOT_ENOUGH_USAGE_FOR_MORNING =
+  'There is not enough usage left this week to run the morning brief. It runs again after the weekly reset, or add extra usage.'
+
 /**
  * POST /api/w/[workspaceId]/today/run-now — ENG-532. Plan today's card NOW.
  *
@@ -40,6 +46,7 @@ import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
  * That is why it is rate limited and why it is not a GET.
  *
  * 200 → `{ outcome, planId?, planDate?, summary }`
+ * 402 → the client account has no usage left for a morning (ENG-1144); staff may re-send `runOnA47`
  * 400 → the body did not validate
  * 401 → not authenticated
  * 403 → not the workspace's creator and not staff, or the workspace is not live yet
@@ -66,6 +73,8 @@ const RUN_NOW_WINDOW_MS = 60 * 60 * 1000
 const bodySchema = z.object({
   /** Staff only. Lets a FAILED, never-proposed plan be reclaimed rather than reported as a clash. */
   force: z.boolean().optional(),
+  /** ENG-1144 — staff only: run it on A47 although the client is out of usage. */
+  runOnA47: z.boolean().optional(),
 })
 
 export async function POST(req: NextRequest, { params }: Params) {
@@ -156,7 +165,26 @@ export async function POST(req: NextRequest, { params }: Params) {
     )
   }
 
-  const result = await runMorningPlan(actor.client, { routine, now })
+  // ENG-1144 — staff may run a morning on A47 while the client is out of usage. Checked here.
+  const staffActor = actor.via === 'staff' || (await isStaffActor(actor.client, actor.actorUserId))
+  const runOnA47ConfirmedBy = parsed.data.runOnA47 === true && staffActor ? user.id : undefined
+  const result = await runMorningPlan(actor.client, {
+    routine,
+    now,
+    ...(runOnA47ConfirmedBy ? { runOnA47ConfirmedBy } : {}),
+  })
+
+  // ENG-1144 — the client account has no usage left for a morning: nothing ran. Say so, never 200.
+  if (result.outcome === 'skipped_no_usage') {
+    return NextResponse.json(
+      {
+        error: staffActor ? MORNING_ON_A47_QUESTION : NOT_ENOUGH_USAGE_FOR_MORNING,
+        reason: 'client_out_of_usage',
+        canRunOnA47: staffActor,
+      },
+      { status: 402 },
+    )
+  }
 
   // `already_planned` here means the claim was lost to a concurrent writer between the read above
   // and the insert — a real clash, reported as one.

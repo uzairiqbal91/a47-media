@@ -823,9 +823,11 @@ async function runScans(
   for (const platform of routine.scan_platforms ?? []) {
     const outcome = await scanTrendingForWorkspace(client, {
       workspaceId: routine.client_workspace_id,
-      // The ROUTINE'S OWNER pays. There is no acting human in a cron, and the owner is the
-      // publisher account the routine acts as by definition of `owner_user_id`.
+      // The routine's owner is who the run acts as. ENG-1144: the charge goes to whoever pays for the
+      // workspace (its client account), and the morning's own scans are inside the morning run's
+      // price — only a "Refresh today's card" scan is charged on its own.
       publisherUserId: routine.owner_user_id,
+      includedInMorningRun: !refreshKey,
       platform,
       ...(params.attribution ? { attribution: params.attribution } : {}),
       // Never a subject: the workspace's own beat IS the subject of a morning scan.

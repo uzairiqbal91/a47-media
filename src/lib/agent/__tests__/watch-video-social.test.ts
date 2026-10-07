@@ -7,6 +7,10 @@
  * shrink path, clean the temp dir, refund on failure — run for real.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+// ENG-1144 — charges go to the workspace's billing account, never the acting human.
+vi.mock('@/lib/usage/workspace-payer', async (importOriginal) =>
+  (await import('@/lib/usage/__tests__/payer-test-double')).clientPaysDouble(await importOriginal()))
 import { mkdtemp, readdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -249,7 +253,7 @@ describe('free refusals, before any charge', () => {
     vi.mocked(resolveWorkspaceActor).mockResolvedValue({ ok: true, client: poor, actorUserId: USER, workspaceId: WS, via: 'owner' } as never)
     const res = await executeAgentTool('watch_video', { url: TIKTOK }, WS, USER, poor)
     expect(res.success).toBe(false)
-    expect(res.error).toMatch(/Not enough usage left/)
+    expect(res.error).toMatch(/weekly usage is used up/)
     expect(acquireMock).not.toHaveBeenCalled()
   })
 })

@@ -14,6 +14,10 @@
 import { readFileSync } from 'node:fs'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
+// ENG-1144 — charges go to the workspace's billing account, never the acting human.
+vi.mock('@/lib/usage/workspace-payer', async (importOriginal) =>
+  (await import('@/lib/usage/__tests__/payer-test-double')).clientPaysDouble(await importOriginal()))
+
 vi.hoisted(() => {
   process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://projectref.supabase.co'
 })
@@ -225,7 +229,7 @@ describe('metering and refunds', () => {
     useClient(c.client)
     const res = await executeAgentTool('read_attachment', { path: ATTACHMENT }, WS, USER, c.client)
     expect(res.success).toBe(false)
-    expect(res.error).toMatch(/Not enough usage left/)
+    expect(res.error).toMatch(/weekly usage is used up/)
     expect(visionMock).not.toHaveBeenCalled()
     expect(callLog).toEqual(['rpc:deduct_credits'])
   })

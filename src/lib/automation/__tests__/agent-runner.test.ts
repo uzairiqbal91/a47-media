@@ -6,6 +6,11 @@ vi.mock('@/lib/supabase/server', () => ({
 vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
   resolveWorkspaceActor: vi.fn(),
 }))
+// ENG-1144 — the client account pays for scheduled runs; default: it can.
+const usage = vi.hoisted(() => ({ gate: { run: true, billing: null } as Record<string, unknown> }))
+vi.mock('@/lib/usage/workspace-billing', () => ({
+  backgroundWorkGate: vi.fn(async () => usage.gate),
+}))
 
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import {
@@ -87,6 +92,23 @@ describe('runWorkspaceAgentTurn', () => {
       serviceClient: c.value,
     })).resolves.toMatchObject({ ok: false, reason: 'not_onboarded' })
     expect(c.rpc).not.toHaveBeenCalled()
+  })
+
+  it('ENG-1144 — skips with a reason when the client account is out of usage, and starts nothing', async () => {
+    actorOk()
+    usage.gate = { run: false, reason: 'client_out_of_usage', message: "Paused: the client's weekly usage is used up." }
+    const c = client()
+    try {
+      await expect(runWorkspaceAgentTurn({
+        workspaceId: WS,
+        ownerUserId: OWNER,
+        instruction: 'write a roundup',
+        serviceClient: c.value,
+      })).resolves.toEqual({ ok: false, reason: 'out_of_usage', message: "Paused: the client's weekly usage is used up." })
+      expect(c.rpc).not.toHaveBeenCalled()
+    } finally {
+      usage.gate = { run: true, billing: null }
+    }
   })
 
   it('creates an owner-attributed durable automation turn and dispatches it', async () => {

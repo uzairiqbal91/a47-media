@@ -2,6 +2,7 @@ import { runWorkspaceAgentTurn } from '@/lib/automation/agent-runner'
 import { notifyRoutine } from '@/lib/editorial/notify'
 import { recordEvent, transitionItemExecution } from '@/lib/editorial/plan-store'
 import { FAILURE_REASONS, HELD_REASONS, failureReason } from '@/lib/editorial/types'
+import { backgroundWorkGate } from '@/lib/usage/workspace-billing'
 
 import {
   agentFormatFor,
@@ -51,6 +52,8 @@ const MAX_QUEUED_SCANNED = 100
 
 export interface ExecutionDispatchDeps {
   runAgentTurn?: typeof runWorkspaceAgentTurn
+  /** ENG-1144 — can the workspace's client account pay? Default: the live read-only check. */
+  usageGate?: typeof backgroundWorkGate
 }
 
 export interface ExecutionDispatchSummary {
@@ -92,6 +95,10 @@ export async function runExecutionDispatch(
 ): Promise<ExecutionDispatchSummary> {
   const summary = { ...EMPTY }
   const runAgentTurn = deps.runAgentTurn ?? runWorkspaceAgentTurn
+
+  // ENG-1144 — pieces held because the client was out of usage: send back the ones whose usage is
+  // back, close the ones whose slot has passed. Held items stay out of the queued scan below.
+  await recheckUsageHolds(ctx, deps.usageGate ?? backgroundWorkGate)
 
   const busy = await workspacesAlreadyMaking(ctx)
 
@@ -390,6 +397,9 @@ async function dispatchAgentTurn(
   })
 
   if (!outcome.ok) {
+    // ENG-1144 — the client account has no usage left: hold with the reason on the card, not back
+    // onto the queue (where it would be re-claimed every minute and crowd the scan window).
+    if (outcome.reason === 'out_of_usage') return holdForUsage(ctx, entry)
     if (TERMINAL_TURN_REFUSALS.has(outcome.reason)) {
       return failItem(ctx, entry, FAILURE_REASONS.agentFailed, outcome.message)
     }
@@ -475,6 +485,138 @@ async function recordFallback(
     href: `/w/${entry.plan.client_workspace_id}/today`,
     planId: entry.plan.id,
   })
+}
+
+// ── ENG-1144: pieces waiting for usage ───────────────────────────────────────────────────────
+
+/** How long a usage hold waits before the sweep looks at the client's usage again. */
+export const USAGE_HOLD_RECHECK_MS = 60 * 60 * 1000
+/** Usage holds looked at per tick. */
+const MAX_USAGE_HOLDS_SCANNED = 50
+/** A held piece with no slot time is closed once its plan is this old. */
+export const USAGE_HOLD_MAX_MS = 48 * 60 * 60 * 1000
+
+async function holdForUsage(ctx: SweepContext, entry: SweepItem): Promise<DispatchOutcome> {
+  const held = await transitionItemExecution(ctx.service, {
+    itemId: entry.item.id,
+    from: ['making'],
+    to: 'held',
+    patch: { held_reason: HELD_REASONS.clientOutOfUsage, updated_at: ctx.now.toISOString() },
+  })
+  if (!held) return 'lost_claim'
+  await recordEvent(ctx.service, {
+    planId: entry.plan.id,
+    itemId: held.id,
+    workspaceId: entry.plan.client_workspace_id,
+    eventType: 'held',
+    actorKind: 'system',
+    payload: { held_reason: HELD_REASONS.clientOutOfUsage, headline: held.headline },
+  })
+  return 'held'
+}
+
+interface UsageHoldRow {
+  id: string
+  plan_id: string
+  client_workspace_id: string
+  slot_at: string | null
+  headline: string | null
+}
+
+/**
+ * At most once an hour per held piece: its slot has passed → closed (never made late); the client
+ * can pay again → back to `queued`; otherwise it waits another hour. Nothing here spends.
+ */
+export async function recheckUsageHolds(
+  ctx: SweepContext,
+  gate: typeof backgroundWorkGate = backgroundWorkGate,
+): Promise<{ released: number; expired: number; waiting: number }> {
+  const counts = { released: 0, expired: 0, waiting: 0 }
+  const due = new Date(ctx.now.getTime() - USAGE_HOLD_RECHECK_MS).toISOString()
+  const { data, error } = await ctx.service
+    .from('daily_plan_items')
+    .select('id, plan_id, client_workspace_id, slot_at, headline')
+    .eq('execution_status', 'held')
+    .eq('held_reason', HELD_REASONS.clientOutOfUsage)
+    .lte('updated_at', due)
+    .order('updated_at', { ascending: true })
+    .limit(MAX_USAGE_HOLDS_SCANNED)
+  if (error) {
+    console.error('[editorial-sweep] usage-hold read failed', { error: error.message })
+    return counts
+  }
+
+  const rows = (data ?? []) as UsageHoldRow[]
+  if (rows.length === 0) return counts
+  // The plans behind them: whose routine (a stopped routine's pieces are never released) and how old.
+  const { data: planRows } = await ctx.service
+    .from('daily_plans')
+    .select('id, routine_id, created_at')
+    .in('id', [...new Set(rows.map((row) => row.plan_id))])
+  const plans = new Map(((planRows ?? []) as Array<{ id: string; routine_id: string; created_at: string }>).map((plan) => [plan.id, plan]))
+
+  const canPay = new Map<string, boolean>()
+  for (const row of rows) {
+    const plan = plans.get(row.plan_id)
+    const slotPassed = row.slot_at
+      ? Date.parse(row.slot_at) < ctx.now.getTime()
+      // No slot time: held at most USAGE_HOLD_MAX_MS from its plan's creation.
+      : Boolean(plan && Date.parse(plan.created_at) + USAGE_HOLD_MAX_MS < ctx.now.getTime())
+    if (slotPassed) {
+      const expired = await transitionItemExecution(ctx.service, {
+        itemId: row.id,
+        from: ['held'],
+        to: 'failed',
+        patch: {
+          held_reason: null,
+          failure_reason: failureReason(
+            FAILURE_REASONS.clientOutOfUsage,
+            'Its time passed while the weekly usage was used up, so it was not made.',
+          ),
+        },
+      })
+      if (expired) {
+        counts.expired += 1
+        await recordEvent(ctx.service, {
+          planId: row.plan_id,
+          itemId: row.id,
+          workspaceId: row.client_workspace_id,
+          eventType: 'execution_failed',
+          actorKind: 'system',
+          payload: { code: FAILURE_REASONS.clientOutOfUsage, headline: row.headline },
+        })
+      }
+      continue
+    }
+    // A paused or stopped routine's piece stays held; it is closed when its time passes.
+    if (!plan || !ctx.routines.has(plan.routine_id)) {
+      counts.waiting += 1
+      continue
+    }
+    if (!canPay.has(row.client_workspace_id)) {
+      const decision = await gate(ctx.service, { workspaceId: row.client_workspace_id, cents: 1 })
+      canPay.set(row.client_workspace_id, decision.run)
+    }
+    if (canPay.get(row.client_workspace_id)) {
+      const released = await transitionItemExecution(ctx.service, {
+        itemId: row.id,
+        from: ['held'],
+        to: 'queued',
+        patch: { held_reason: null },
+      })
+      if (released) counts.released += 1
+    } else {
+      // Look again in an hour.
+      await transitionItemExecution(ctx.service, {
+        itemId: row.id,
+        from: ['held'],
+        to: 'held',
+        patch: { held_reason: HELD_REASONS.clientOutOfUsage, updated_at: ctx.now.toISOString() },
+      })
+      counts.waiting += 1
+    }
+  }
+  return counts
 }
 
 /** The piece cannot be made. Say so on the row, in the audit trail, and in the bell. */

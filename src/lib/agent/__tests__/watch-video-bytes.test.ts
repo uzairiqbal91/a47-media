@@ -9,6 +9,10 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
+// ENG-1144 — charges go to the workspace's billing account, never the acting human.
+vi.mock('@/lib/usage/workspace-payer', async (importOriginal) =>
+  (await import('@/lib/usage/__tests__/payer-test-double')).clientPaysDouble(await importOriginal()))
+
 const videoMock = vi.fn(
   async (..._a: unknown[]) => '## TRANSCRIPT\nA47 PROBE, the clock reads four seconds.\n\n## BREAKDOWN\n**Hook:** burned-in title.\n**Overall:** a test card.',
 )

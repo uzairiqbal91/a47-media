@@ -68,6 +68,18 @@ vi.mock('../reel-brand', async (orig) => ({
 }))
 vi.mock('@/lib/brand/brand-identity', () => ({ loadBrandIdentity: async () => ({ lensVoiceBrief: 'Warm.', guidelines: null }) }))
 
+// ENG-1144 — who pays for the reel. Default: it may run; one test pauses it.
+const usage = vi.hoisted(() => ({
+  gate: { run: true, billing: null } as Record<string, unknown>,
+  charge: vi.fn(async () => ({ status: 'ok', chargedTo: 'client-1', cents: 4, alreadyCharged: false, usageRef: 'dd:x' })),
+  refund: vi.fn(async () => undefined),
+}))
+vi.mock('@/lib/usage/workspace-billing', () => ({
+  backgroundWorkGate: vi.fn(async () => usage.gate),
+  chargeBackgroundWork: usage.charge,
+  refundWorkspaceCharge: usage.refund,
+}))
+
 import { prepareReel } from '../prepare-reel'
 
 const REEL = {
@@ -126,6 +138,31 @@ describe('prepareReel', () => {
     mocks.watch.mockResolvedValue(okWatch)
     mocks.copy.mockResolvedValue({ headline: 'Video shows a rider helping a driver.', summary: 's', caption: 's\n\n🎥 @lovindubai on Instagram', guard: null, costRefs: [{ provider: 'openrouter', externalId: 'gen-c', costUsd: 0.002, recorded: true }], attempts: 1 })
     mocks.render.mockResolvedValue({ path: '/tmp/reel.mp4', durationSeconds: 24, fileSizeBytes: 1, hasAudio: true, layout: { mode: 'full', shape: 'portrait', headline: { position: 'upper' }, logo: null }, headlineFit: null, headlineLeftOut: null, overlayPng: Buffer.from('') })
+  })
+
+  it('ENG-1144 — out of usage: the reel is skipped with the reason on its card, before any spend', async () => {
+    usage.gate = { run: false, reason: 'client_out_of_usage', message: "Paused: the client's weekly usage is used up. This starts again by itself when their week resets or they add extra usage." }
+    try {
+      const out = await prepareReel(service().svc, 'reel-1')
+      expect(out).toMatchObject({ status: 'skipped', reason: expect.stringMatching(/weekly usage is used up/) })
+      expect(mocks.acquire).not.toHaveBeenCalled()
+      expect(usage.charge).not.toHaveBeenCalled()
+    } finally {
+      usage.gate = { run: true, billing: null }
+    }
+  })
+
+  it('ENG-1144 — a reel is charged 4 cents to the workspace, keyed on the reel', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    await prepareReel(service().svc, 'reel-1')
+    expect(usage.charge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ workspaceId: 'ws-1', kind: 'reel', cents: 4, dedupeKey: 'reel:reel-1:1' }))
+  })
+
+  it('ENG-1144 — a reel that is not made gives its 4 cents back (same charge)', async () => {
+    mocks.acquire.mockResolvedValue({ ok: false, code: 'vendor_error', reason: 'fetch failed', runId: 'run-0', costUsd: 0.001 })
+    const out = await prepareReel(service().svc, 'reel-1')
+    expect(out.status).not.toBe('ready')
+    expect(usage.refund).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ usageRef: 'dd:x', cents: 4 }), expect.any(String))
   })
 
   it('makes the video, attaches it to its story, and names every cost it caused', async () => {
