@@ -2,7 +2,7 @@ import type { AuthInfo } from '@modelcontextprotocol/server'
 import { createMcpHandler, withMcpAuth } from 'mcp-handler'
 import { z } from 'zod'
 import { authenticatePersonalApiKey, MEDIA_READ_SCOPE, MEDIA_WRITE_SCOPE } from '@/lib/api/v1/api-key-auth'
-import { jwtLooksLike } from '@/lib/mcp/oauth/scopes'
+import { advertiseConnectorScopes, jwtLooksLike } from '@/lib/mcp/oauth/scopes'
 import { MCP_OAUTH_PROTECTED_RESOURCE_PATH } from '@/lib/mcp/oauth/constants'
 import { verifyMcpOAuthAccessToken } from '@/lib/mcp/oauth/verify'
 import { requestOrigin } from '@/lib/net/request-origin'
@@ -213,4 +213,8 @@ const authHandler = withMcpAuth(handler, verifyToken, {
   resourceMetadataPath: `${MCP_OAUTH_PROTECTED_RESOURCE_PATH}/api/mcp`,
 })
 
-export { authHandler as GET, authHandler as POST }
+async function mcpRoute(req: Request): Promise<Response> {
+  return advertiseConnectorScopes(await authHandler(req))
+}
+
+export { mcpRoute as GET, mcpRoute as POST }

@@ -7,7 +7,7 @@
  * under test here is the BOUNDARY — who is refused, what is checked before the store is reached,
  * and which status each refusal becomes.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const getUserMock = vi.fn()
 vi.mock('@/lib/supabase/server', () => ({
@@ -112,9 +112,17 @@ function makeClient(rows: Record<string, unknown>) {
   builder.maybeSingle = async () => ({ data: rows[table] ?? null, error: null })
   builder.update = () => builder
   builder.insert = async () => ({ error: null })
+  const uploads: Array<{ bucket: string; path: string }> = []
   builder.storage = {
-    from: () => ({ upload: async () => ({ error: null }) }),
+    from: (bucket: string) => ({
+      upload: async (path: string) => {
+        uploads.push({ bucket, path })
+        return { error: null }
+      },
+      createSignedUrl: async (path: string) => ({ data: { signedUrl: `https://storage.test/${bucket}/${path}?token=t` }, error: null }),
+    }),
   }
+  builder.__uploads = uploads
   builder.__filters = filters
   return builder
 }
@@ -477,6 +485,64 @@ describe('POST /today/items/[itemId]/footage', () => {
 
     const res = await footage(jsonReq({ clipUrl: 'https://example.com/c.mp4' }), { params: itemParams })
     expect(res.status).toBe(404)
+  })
+
+  describe('ENG-569 — clips live in the video bucket', () => {
+    const MP4_HEAD = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypmp42'), Buffer.alloc(32)])
+    const UPLOADED = `agent-chat-video/${WS}/22222222-2222-4222-8222-222222222222.mov`
+
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+
+    it('a small multipart upload is stored in agent-chat-video, not the images-only bucket', async () => {
+      const client = authorized()
+      supplyItemFootageMock.mockResolvedValue({ ok: true, item: { id: ITEM } })
+      const form = new FormData()
+      form.append('file', new File([MP4_HEAD], 'clip.mp4', { type: 'video/mp4' }))
+      // jsdom cannot parse a multipart body, so the request hands the route its parsed form.
+      const multipart = {
+        headers: { get: (h: string) => (h === 'content-type' ? 'multipart/form-data; boundary=x' : null) },
+        formData: async () => form,
+      }
+      const res = await footage(multipart as never, { params: itemParams })
+      expect(res.status).toBe(200)
+      const uploads = (client as { __uploads: Array<{ bucket: string }> }).__uploads
+      expect(uploads.map((u) => u.bucket)).toEqual(['agent-chat-video'])
+      expect((supplyItemFootageMock.mock.calls[0][1] as { clipStoragePath: string }).clipStoragePath).toMatch(/^agent-chat-video\//)
+    })
+
+    it('records a clip the browser uploaded directly, after checking its bytes are a video', async () => {
+      authorized()
+      supplyItemFootageMock.mockResolvedValue({ ok: true, item: { id: ITEM } })
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(MP4_HEAD, { status: 206 })))
+      const res = await footage(jsonReq({ clipStoragePath: UPLOADED }), { params: itemParams })
+      expect(res.status).toBe(200)
+      expect(supplyItemFootageMock.mock.calls[0][1]).toMatchObject({ clipUrl: null, clipStoragePath: UPLOADED })
+    })
+
+    it('refuses another workspace\'s upload, and a path in any other bucket', async () => {
+      authorized()
+      const other = `agent-chat-video/33333333-3333-4333-8333-333333333333/22222222-2222-4222-8222-222222222222.mp4`
+      expect((await footage(jsonReq({ clipStoragePath: other }), { params: itemParams })).status).toBe(400)
+      const wrongBucket = `agent-chat-attachments/${WS}/22222222-2222-4222-8222-222222222222.mp4`
+      expect((await footage(jsonReq({ clipStoragePath: wrongBucket }), { params: itemParams })).status).toBe(400)
+      expect(supplyItemFootageMock).not.toHaveBeenCalled()
+    })
+
+    it('refuses an uploaded file whose bytes are not a video', async () => {
+      authorized()
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(Buffer.from('<html>not a video</html>'), { status: 206 })))
+      const res = await footage(jsonReq({ clipStoragePath: UPLOADED }), { params: itemParams })
+      expect(res.status).toBe(400)
+      expect(supplyItemFootageMock).not.toHaveBeenCalled()
+    })
+
+    it('refuses a body that sends both a link and an upload', async () => {
+      authorized()
+      const res = await footage(jsonReq({ clipUrl: 'https://example.com/c.mp4', clipStoragePath: UPLOADED }), { params: itemParams })
+      expect(res.status).toBe(400)
+    })
   })
 })
 

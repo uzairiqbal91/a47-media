@@ -189,6 +189,8 @@ export function clearedEntryFor(
     // defaults it TRUE, and a raw object read straight off the row (this function accepts those)
     // must behave the same way rather than revoking a licence on a parse it never went through.
     if (entry.clips_allowed === false) continue
+    // ENG-1034 — the team's takedown switch is honoured on every video path.
+    if (entry.repost_videos === false) continue
     return entry
   }
   return null
@@ -323,7 +325,18 @@ export async function recordApifyCost(
   run: { runId: string; costUsd: number | null },
   operation: string,
 ): Promise<void> {
-  if (!sink || run.costUsd == null) return
+  if (!sink) return
+  if (run.costUsd == null) {
+    // A started run is billed whether or not we could read its price. No row would read as "free",
+    // so staff are told instead (ENG-1041; the reconcile cron can backfill it from the run id).
+    await reportOpsAlert(sink.service, {
+      kind: 'apify_cost_unrecorded',
+      dedupeKey: run.runId,
+      message: `An Apify run (${operation}) finished but its cost could not be read, so it is not in the cost ledger.`,
+      context: { runId: run.runId, operation, workspaceId: sink.workspaceId },
+    })
+    return
+  }
   const { error } = await sink.service.from('workspace_cost_ledger').insert({
     client_workspace_id: sink.workspaceId,
     actor_user_id: sink.actorUserId ?? null,
@@ -367,13 +380,16 @@ async function runReelActor(usernames: string[], resultsLimit: number): Promise<
       status: run.status,
     }
   }
-  return {
-    items: await fetchDatasetItems(run.datasetId),
-    runId: run.runId,
-    costUsd: run.costUsd,
-    indeterminate: false,
-    status: run.status,
+  // ENG-1041 — a dataset read that throws must not take the run's cost with it: both callers record
+  // the cost from what this returns, so a throw here skipped the ledger row for a billed run.
+  let items: unknown[]
+  try {
+    items = await fetchDatasetItems(run.datasetId)
+  } catch (error) {
+    console.warn('[clip-reel] dataset read failed:', error instanceof Error ? error.message : error)
+    return { items: [], runId: run.runId, costUsd: run.costUsd, indeterminate: false, status: 'DATASET_READ_FAILED' }
   }
+  return { items, runId: run.runId, costUsd: run.costUsd, indeterminate: false, status: run.status }
 }
 
 /* ────────────────────────────── public API ────────────────────────────── */
@@ -432,6 +448,16 @@ export async function fetchInstagramPostClip(
   }
 
   const clip = rows.items.map(parseReelItem).find((item): item is InstagramReelCandidate => item !== null)
+  // ENG-1032 (staging, 6 Oct) — the actor answers a geo-blocked post with `error: 'restricted_page'`.
+  // Said as what it is, so the card does not blame the post for being private.
+  if (!clip && rows.items.some((item) => (item as { error?: unknown }).error === 'restricted_page')) {
+    return {
+      ok: false,
+      reason: 'That post is restricted in some countries, so it could not be downloaded.',
+      runId: rows.runId,
+      costUsd: rows.costUsd,
+    }
+  }
   if (!clip) {
     return {
       ok: false,

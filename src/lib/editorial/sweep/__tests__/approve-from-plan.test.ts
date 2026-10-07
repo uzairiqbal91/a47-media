@@ -218,3 +218,45 @@ describe('ENG-893 — the client\'s own copy with a claim no source supports is 
     expect(db.row('content_outputs', OUTPUT)).toMatchObject({ review_status: 'approved' })
   })
 })
+
+describe('ENG-1030 — a video is never plan-approved; only a person watching it approves it', () => {
+  it('a kept clip reel is not stamped, whatever the story decision, and the refusal is recorded', async () => {
+    const plan = planRow({ status: 'confirmed', confirmation_kind: 'human' })
+    const item = itemRow({ content_output_id: OUTPUT, execution_status: 'making', format: 'clip_reel', decision: 'keep' })
+    const db = buildDb({
+      plans: [plan],
+      items: [item],
+      contentOutputs: [{ id: OUTPUT, client_workspace_id: WS, review_status: 'pending_review', content_class: null }],
+    })
+    const outcome = await stampApprovalFromPlan(fakeClient(db), {
+      plan: plan as unknown as DailyPlanRow,
+      item: item as unknown as DailyPlanItemRow,
+      routine: routineRow() as unknown as EditorialRoutineRow,
+      contentOutputId: OUTPUT,
+    })
+    expect(outcome).toEqual({ stamped: false, reason: 'video_needs_person' })
+    expect(db.row('content_outputs', OUTPUT)).toMatchObject({ review_status: 'pending_review' })
+    expect(eventsOfType(db, 'approved_from_plan')[0].payload).toMatchObject({ stamped: false, skip_reason: 'video_needs_person' })
+  })
+})
+
+describe('ENG-1030 review — a clip reel whose clip failed is made as a carousel, and that carousel is approved', () => {
+  it('deliveredFormat carousel: stamped like any carousel', async () => {
+    const plan = planRow({ status: 'confirmed', confirmation_kind: 'silence' })
+    const item = itemRow({ content_output_id: OUTPUT, execution_status: 'making', format: 'clip_reel' })
+    const db = buildDb({
+      plans: [plan],
+      items: [item],
+      contentOutputs: [{ id: OUTPUT, client_workspace_id: WS, review_status: 'pending_review', content_class: null }],
+    })
+    const outcome = await stampApprovalFromPlan(fakeClient(db), {
+      plan: plan as unknown as DailyPlanRow,
+      item: item as unknown as DailyPlanItemRow,
+      routine: routineRow() as unknown as EditorialRoutineRow,
+      contentOutputId: OUTPUT,
+      deliveredFormat: 'carousel',
+    })
+    expect(outcome).toMatchObject({ stamped: true })
+    expect(db.row('content_outputs', OUTPUT)).toMatchObject({ review_status: 'approved' })
+  })
+})

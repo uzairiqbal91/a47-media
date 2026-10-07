@@ -102,6 +102,14 @@ describe('parseReelItem — against the recorded actor response', () => {
   })
 })
 
+describe('ENG-1034 — a switched-off account is not used for video on any path', () => {
+  it('clearedEntryFor refuses an account whose "repost videos" switch is off, even with clips allowed', () => {
+    const list = [{ platform: 'instagram' as const, handle: '@a', clips_allowed: true, permission_note: 'n', repost_videos: false }]
+    expect(clearedEntryFor(list, '@a')).toBeNull()
+    expect(clearedEntryFor([{ ...list[0], repost_videos: true }], '@a')).not.toBeNull()
+  })
+})
+
 describe('clearedEntryFor — one lookup, so the flag and the note cannot disagree', () => {
   const cleared = [
     { platform: 'instagram' as const, handle: '@DubaiMedia', permission_note: 'Written permission, 2026-08-01' },

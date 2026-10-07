@@ -62,6 +62,23 @@ describe('callOpenRouterVideo', () => {
     expect(firstPayload(fetch as unknown as ReturnType<typeof vi.fn>).max_tokens).toBe(32_768)
   })
 
+  it('ENG-1041: the detailed variant returns the call\'s cost and request id, so it can be charged to a client', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(JSON.stringify({
+        id: 'gen-reel-1',
+        choices: [{ message: { content: '{}' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 9000, completion_tokens: 40, cost: 0.0061 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })))
+    const out = await callOpenRouterVideoDetailed('sys', { base64: 'AAAA' }, 'go', { workspaceId: 'ws-1' })
+    expect(out.costUsd).toBe(0.0061)
+    expect(out.requestId).toBe('gen-reel-1')
+  })
+
+  it('ENG-1041: a reply with no usage block reports its cost as null, not 0', async () => {
+    const out = await callOpenRouterVideoDetailed('sys', { base64: 'AAAA' }, 'go')
+    expect(out.costUsd).toBeNull()
+  })
+
   it('builds a video_url part from a public URL and defaults to the probe-verified model', async () => {
     const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
     const out = await callOpenRouterVideo(

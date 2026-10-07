@@ -223,6 +223,13 @@ export interface OpenRouterCompletion {
    * missing array as "search corroborated nothing" fails in the safe direction.
    */
   annotationUrls?: readonly string[]
+  /**
+   * ENG-1041 — what OpenRouter says this completion cost, and its request id, so a caller that must
+   * charge the call to a client (`workspace_cost_ledger`) can. Null when the provider sent no cost:
+   * that is a MISSING cost, never a free call. Optional for the same reason as `annotationUrls`.
+   */
+  costUsd?: number | null
+  requestId?: string | null
 }
 
 /**
@@ -426,6 +433,8 @@ async function callOpenRouterBaseDetailed(
         model: typeof data.model === 'string' ? data.model : null,
         usage,
         annotationUrls,
+        costUsd: parsedUsage?.costUsd ?? null,
+        requestId: typeof data.id === 'string' ? data.id : null,
       }
     } catch (error) {
       const safeError = error instanceof SafeOpenRouterError
@@ -671,9 +680,11 @@ export async function callOpenRouterWithFinishReason(
     tag?: string | null
     /** ENG-571 — see {@link OpenRouterReasoning}. Omitted entirely when not set. */
     reasoning?: OpenRouterReasoning
+    /** ENG-1038 — the client the call is for, on its `ai_call_usage` row. */
+    workspaceId?: string | null
   } = {}
 ): Promise<OpenRouterCompletion> {
-  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, maxRetries, provider, tag, reasoning } = options
+  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, maxRetries, provider, tag, reasoning, workspaceId } = options
   const payload: OpenRouterRequest & { response_format?: OpenRouterResponseFormat; provider?: OpenRouterProviderRouting } = {
     model: model || MODEL,
     messages: [
@@ -687,7 +698,7 @@ export async function callOpenRouterWithFinishReason(
     ...(provider && { provider }),
     ...(reasoning && { reasoning }),
   }
-  return callOpenRouterBaseDetailed(payload, timeout, 'API', maxRetries, tag)
+  return callOpenRouterBaseDetailed(payload, timeout, 'API', maxRetries, tag, workspaceId)
 }
 
 /**
@@ -1464,6 +1475,8 @@ export interface CallOpenRouterVideoOptions {
   reasoning?: OpenRouterReasoning
   /** ENG-779 — the job name on the `ai_call_usage` row (e.g. `watch.safety_retry`). */
   tag?: string | null
+  /** ENG-1041 — the client the call is for, on its `ai_call_usage` row. */
+  workspaceId?: string | null
 }
 
 /**
@@ -1479,7 +1492,7 @@ export async function callOpenRouterVideoDetailed(
   userText: string,
   options: CallOpenRouterVideoOptions = {}
 ): Promise<OpenRouterCompletion> {
-  const { temperature = 0.3, maxTokens = 4096, model, timeout = 240_000, provider, maxRetries = 1, reasoning, tag } = options
+  const { temperature = 0.3, maxTokens = 4096, model, timeout = 240_000, provider, maxRetries = 1, reasoning, tag, workspaceId } = options
 
   const videoPart: VisionContentPart = 'url' in video
     ? { type: 'video_url' as const, video_url: { url: video.url } }
@@ -1500,5 +1513,5 @@ export async function callOpenRouterVideoDetailed(
     ...(reasoning && { reasoning }),
   }
 
-  return callOpenRouterBaseDetailed(payload, timeout, 'Video API', maxRetries, tag)
+  return callOpenRouterBaseDetailed(payload, timeout, 'Video API', maxRetries, tag, workspaceId)
 }

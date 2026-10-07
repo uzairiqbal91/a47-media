@@ -90,6 +90,8 @@ const MACHINE: Record<string, string> = {
   'api/webhook/stripe/route.ts': 'provider webhook',
   'api/social/webhook/route.ts': 'provider webhook',
   'api/internal/agent-effects/route.ts': 'internal signed request',
+  // ENG-1032 — the morning run hands each video to its own slot; CRON_SECRET bearer only.
+  'api/cron/editorial-reels/route.ts': 'internal cron hand-off (CRON_SECRET)',
   // ENG-947 — OAuth protocol calls from Claude/ChatGPT. No newsroom session to gate.
   // Consent (human click) and API-key revoke are gated; these two are not a user.
   'oauth/mcp/register/route.ts': 'public dynamic client registration; redirect URIs are allowlisted in code',

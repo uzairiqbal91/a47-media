@@ -43,6 +43,12 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     note: 'nobody approved it by the deadline, and this newsroom is set not to post without approval',
     phrase: 'nobody approved them by the deadline and this newsroom is set not to post without approval',
   },
+  // ENG-1030 / ENG-1039 — answered by "Approve video" on the same card.
+  [HELD_REASONS.videoNotWatched]: {
+    card: 'Held until a person watches the finished video and approves it. Videos never post without that.',
+    note: 'nobody has watched and approved the finished video yet',
+    phrase: 'nobody had watched and approved the finished videos',
+  },
   [HELD_REASONS.silenceCap]: {
     card: 'Held because it was over the number we may publish without anyone answering.',
     note: 'it is over the number of pieces that may go out without anyone confirming them',

@@ -1,0 +1,153 @@
+/**
+ * ENG-1039 — a person approves the FINISHED video (the only way it posts), takes it back, or asks
+ * for a change. Run against the editorial fake database, so the assertions are about rows.
+ */
+import { beforeEach, describe, expect, it } from 'vitest'
+
+import { HELD_REASONS } from '../types'
+import { VideoReviewRefusedError, approveFinishedVideo, requestVideoChange, videoChangeProblem, withdrawVideoApproval } from '../video-review'
+import { FakeSupabase, fakeClient } from './fake-supabase'
+
+const WS = 'ws-1'
+const USER = '22222222-2222-4222-8222-222222222222'
+const NOW = new Date('2026-10-06T08:00:00.000Z')
+
+let db: FakeSupabase
+
+function seed(over: { item?: Record<string, unknown>; reel?: Record<string, unknown>; plan?: Record<string, unknown>; routineStatus?: string } = {}) {
+  db = new FakeSupabase({
+    daily_plans: [{ id: 'plan-1', client_workspace_id: WS, status: 'proposed', plan_date: '2026-10-06', timezone: 'UTC', routine_id: 'routine-1', ...over.plan }],
+    editorial_routines: [{ id: 'routine-1', status: over.routineStatus ?? 'active' }],
+    daily_plan_items: [{
+      id: 'item-1', plan_id: 'plan-1', kind: 'pick', format: 'clip_reel', headline: 'Rider helps', execution_status: 'pending',
+      held_reason: null, content_output_id: 'out-1', video_approved_at: null, video_approved_by: null, ...over.item,
+    }],
+    editorial_reels: [{
+      id: 'reel-1', plan_item_id: 'item-1', status: 'ready', content_output_id: 'out-1', edit: null, version: 1,
+      headline: 'Old headline.', source_seconds: 60, window_start: 10, window_end: 34, video_url: 'https://cdn/v1.mp4', ...over.reel,
+    }],
+    content_outputs: [{ id: 'out-1', client_workspace_id: WS, review_status: 'pending_review', video_url: 'https://cdn/v1.mp4' }],
+    daily_plan_events: [],
+  })
+}
+
+beforeEach(() => seed())
+
+describe('approveFinishedVideo', () => {
+  it('stamps the item and approves the piece as that person', async () => {
+    await approveFinishedVideo(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, now: NOW })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ video_approved_at: NOW.toISOString(), video_approved_by: USER })
+    expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'approved', reviewed_by: USER })
+    expect(db.rows('daily_plan_events').map((e) => e.event_type)).toEqual(['video_approved'])
+  })
+
+  it('releases a video already held at its slot for want of approval', async () => {
+    seed({ item: { execution_status: 'held', held_reason: HELD_REASONS.videoNotWatched } })
+    const out = await approveFinishedVideo(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, now: NOW })
+    expect(out.released).toBe(true)
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'queued', held_reason: null })
+  })
+
+  it.each([
+    ['the video is still being made', { reel: { status: 'making' } }, 'not_ready'],
+    ['a change is waiting', { reel: { edit: { kind: 'trim' } } }, 'change_waiting'],
+    ['the reel names another piece', { reel: { content_output_id: 'out-9' } }, 'not_ready'],
+    ['the story already posted', { item: { execution_status: 'published' } }, 'too_late'],
+    ['the story is not a video', { item: { format: 'carousel' } }, 'not_a_video'],
+    ['the plan is another newsroom’s', { plan: { client_workspace_id: 'ws-other' } }, 'not_found'],
+    ['the day has passed (last Monday card)', { plan: { status: 'completed', plan_date: '2026-09-28' } }, 'too_late'],
+    ['the piece carries a different video than the card plays', { reel: { video_url: 'https://cdn/v2.mp4' } }, 'not_ready'],
+  ])('refuses when %s', async (_why, over, code) => {
+    seed(over as never)
+    await expect(approveFinishedVideo(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, now: NOW }))
+      .rejects.toMatchObject({ code })
+    expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'pending_review' })
+  })
+})
+
+describe('approveFinishedVideo — the review of ENG-1039', () => {
+  it('a paused routine: the approval is stamped but the held video is NOT released (it would post late on resume)', async () => {
+    seed({ item: { execution_status: 'held', held_reason: HELD_REASONS.videoNotWatched }, routineStatus: 'paused' })
+    const out = await approveFinishedVideo(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, now: NOW })
+    expect(out.released).toBe(false)
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'held', video_approved_at: NOW.toISOString() })
+  })
+
+  it('approved while paused, then resumed: approving again finishes the release instead of doing nothing', async () => {
+    seed({ item: { execution_status: 'held', held_reason: HELD_REASONS.videoNotWatched }, routineStatus: 'paused' })
+    await approveFinishedVideo(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, now: NOW })
+    db.row('editorial_routines', 'routine-1')!.status = 'active'
+    const out = await approveFinishedVideo(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, now: NOW })
+    expect(out.released).toBe(true)
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ execution_status: 'queued' })
+    expect(db.rows('daily_plan_events')).toHaveLength(1)
+  })
+
+  it('a double tap stamps once and records once', async () => {
+    const svc = fakeClient(db)
+    await approveFinishedVideo(svc, { workspaceId: WS, itemId: 'item-1', actorUserId: USER, now: NOW })
+    await approveFinishedVideo(svc, { workspaceId: WS, itemId: 'item-1', actorUserId: 'someone-else', now: new Date(NOW.getTime() + 1000) })
+    expect(db.row('content_outputs', 'out-1')).toMatchObject({ reviewed_by: USER })
+    expect(db.rows('daily_plan_events')).toHaveLength(1)
+  })
+})
+
+describe('withdrawVideoApproval', () => {
+  it('takes the approval back from the item and the piece', async () => {
+    seed({ item: { video_approved_at: NOW.toISOString(), video_approved_by: USER } })
+    db.row('content_outputs', 'out-1')!.review_status = 'approved'
+    await withdrawVideoApproval(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ video_approved_at: null, video_approved_by: null })
+    expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'pending_review' })
+  })
+
+  it('says so when there was nothing to take back', async () => {
+    await expect(withdrawVideoApproval(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER }))
+      .rejects.toBeInstanceOf(VideoReviewRefusedError)
+  })
+})
+
+describe('requestVideoChange', () => {
+  it('queues the change on the reel and takes back an earlier approval — the approved video is gone', async () => {
+    seed({ item: { video_approved_at: NOW.toISOString(), video_approved_by: USER } })
+    db.row('content_outputs', 'out-1')!.review_status = 'approved'
+    const out = await requestVideoChange(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, change: { kind: 'trim', start: 5, end: 25 }, now: NOW })
+    expect(out).toEqual({ reelId: 'reel-1', approvalWithdrawn: true })
+    expect(db.row('editorial_reels', 'reel-1')).toMatchObject({ status: 'queued', edit: { kind: 'trim', start: 5, end: 25, requested_by: USER } })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({ video_approved_at: null })
+    expect(db.row('content_outputs', 'out-1')).toMatchObject({ review_status: 'pending_review' })
+  })
+
+  it('ENG-569 — a swap from an uploaded file keeps the path and the handle the person named', async () => {
+    await requestVideoChange(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, change: { kind: 'swap', url: 'https://www.instagram.com/reel/zzz/', storagePath: 'agent-chat-video/ws-1/abc.mp4', account: 'gulfnews' }, now: NOW })
+    expect(db.row('editorial_reels', 'reel-1')!.edit).toMatchObject({ kind: 'swap', storage_path: 'agent-chat-video/ws-1/abc.mp4', account: '@gulfnews' })
+  })
+
+  it('refuses a second change while one is being made', async () => {
+    seed({ reel: { edit: { kind: 'headline' } } })
+    await expect(requestVideoChange(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, change: { kind: 'headline', headline: 'New.' }, now: NOW }))
+      .rejects.toMatchObject({ code: 'change_waiting' })
+  })
+})
+
+describe('videoChangeProblem', () => {
+  const reel = { source_seconds: 60, headline: 'Old.', window_start: 10, window_end: 34 }
+  it.each([
+    [{ kind: 'trim' as const, start: 0, end: 5 }, /at least 8 seconds/],
+    [{ kind: 'trim' as const, start: 0, end: 61 }, /inside the clip/],
+    [{ kind: 'trim' as const, start: 0, end: 59 }, null],
+    [{ kind: 'trim' as const, start: 10, end: 34 }, /already has/],
+    [{ kind: 'headline' as const, headline: 'x'.repeat(91) }, /90 characters/],
+    [{ kind: 'headline' as const, headline: '  ' }, /Write a headline/],
+    [{ kind: 'swap' as const, url: 'https://www.youtube.com/watch?v=1' }, /Instagram or TikTok/],
+    [{ kind: 'swap' as const, url: 'https://www.tiktok.com/@a/video/1' }, null],
+    // ENG-569 review — an uploaded file is refused BEFORE any change when nobody can be credited.
+    [{ kind: 'swap' as const, url: 'https://www.instagram.com/reel/zzz/', storagePath: 'agent-chat-video/ws/x.mp4' }, /whose video it is/],
+    [{ kind: 'swap' as const, url: 'https://www.instagram.com/reel/zzz/', storagePath: 'agent-chat-video/ws/x.mp4', account: '@gulfnews' }, null],
+    [{ kind: 'swap' as const, url: 'https://www.instagram.com/gulfnews/reel/zzz/', storagePath: 'agent-chat-video/ws/x.mp4' }, null],
+  ])('%j', (change, expected) => {
+    const problem = videoChangeProblem(change, reel)
+    if (expected === null) expect(problem).toBeNull()
+    else expect(problem).toMatch(expected)
+  })
+})

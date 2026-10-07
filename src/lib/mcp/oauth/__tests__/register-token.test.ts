@@ -126,9 +126,62 @@ describe('MCP OAuth register and token', () => {
       }),
     }))
     expect(res.status).toBe(200)
-    const body = await res.json() as { access_token: string; token_type: string; refresh_token: string }
+    const body = await res.json() as { access_token: string; token_type: string; refresh_token: string; scope: string }
     expect(body.token_type).toBe('Bearer')
     expect(body.access_token.split('.')).toHaveLength(3)
     expect(body.refresh_token).toBeTruthy()
+    expect(body.scope).toBe('media:read media:write')
+    const claims = JSON.parse(Buffer.from(body.access_token.split('.')[1], 'base64url').toString('utf8')) as { scope: string }
+    expect(claims.scope).toBe('media:read media:write')
+  })
+
+  it('keeps a read-only code read-only', async () => {
+    const clients = makeChain({
+      data: {
+        client_id: CLIENT_ID,
+        client_name: 'Claude',
+        redirect_uris: ['https://claude.ai/api/mcp/auth_callback'],
+        token_endpoint_auth_method: 'none',
+        client_secret_hash: null,
+        revoked_at: null,
+      },
+      error: null,
+    })
+    const codes = makeChain({
+      data: {
+        client_id: CLIENT_ID,
+        publisher_id: PUBLISHER_ID,
+        scopes: ['media:read'],
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_challenge: pkceS256(VERIFIER),
+        resource: `${ORIGIN}/api/mcp`,
+      },
+      error: null,
+    })
+    const refresh = makeChain({ data: null, error: null })
+    install({
+      mcp_oauth_clients: clients,
+      mcp_oauth_authorization_codes: codes,
+      mcp_oauth_refresh_tokens: refresh,
+    })
+
+    const res = await tokenPost(new Request(`${ORIGIN}/oauth/mcp/token`, {
+      method: 'POST',
+      headers: {
+        host: 'stg.a47media.com',
+        'x-forwarded-proto': 'https',
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: 'the-code',
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_verifier: VERIFIER,
+        client_id: CLIENT_ID,
+      }),
+    }))
+    expect(res.status).toBe(200)
+    const body = await res.json() as { scope: string }
+    expect(body.scope).toBe('media:read')
   })
 })

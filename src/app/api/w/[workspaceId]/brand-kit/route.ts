@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { isStaffActor, resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import { isReelTemplateId } from '@/lib/clip-reel/brand-reel-layout'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
 import type { BrandKitUpdateRequest, BrandColors } from '@/types/brand-kit'
 import { DEFAULT_BRAND_COLORS, MAX_TEMPLATES, MAX_GUIDELINES_LENGTH } from '@/types/brand-kit'
@@ -115,6 +116,13 @@ export async function POST(
       } catch (error) {
         return NextResponse.json({ error: (error as Error).message }, { status: 400 })
       }
+    }
+
+    // ENG-1036 — the reel style. `null` clears it (template 1); an unknown id is refused, never coerced.
+    const reelTemplateProvided = Object.prototype.hasOwnProperty.call(body, 'reel_template')
+    const reelTemplateStored = reelTemplateProvided ? (body as { reel_template?: unknown }).reel_template ?? null : null
+    if (reelTemplateProvided && reelTemplateStored !== null && !isReelTemplateId(reelTemplateStored)) {
+      return NextResponse.json({ error: 'That reel style is not one of the three.' }, { status: 400 })
     }
 
     // ENG-803 — the logo's position and size. `null` clears it (back to following the reference);
@@ -445,6 +453,7 @@ export async function POST(
           ...(body.colors && { colors: body.colors }),
           ...(colorOverridesProvided && { color_overrides: colorOverridesStored ?? {} }),
           ...(logoPlacementProvided && { logo_placement: logoPlacementStored }),
+          ...(reelTemplateProvided && { reel_template: reelTemplateStored }),
           ...(body.templates !== undefined && { templates: body.templates }),
           ...(body.guidelines !== undefined && { guidelines: body.guidelines }),
           ...(body.avatar_url !== undefined && { avatar_url: body.avatar_url }),
@@ -483,6 +492,7 @@ export async function POST(
           colors: body.colors || DEFAULT_BRAND_COLORS,
           ...(colorOverridesProvided && { color_overrides: colorOverridesStored ?? {} }),
           ...(logoPlacementProvided && { logo_placement: logoPlacementStored }),
+          ...(reelTemplateProvided && { reel_template: reelTemplateStored }),
           templates: body.templates || [],
           guidelines: body.guidelines || null,
           avatar_url: body.avatar_url || null,

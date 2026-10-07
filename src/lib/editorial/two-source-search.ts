@@ -1,7 +1,7 @@
 import { tavilySearchWithStatus, type TavilySearchOutcome, type WebSource } from '@/lib/ai/research-topic'
 import { unreadableArticlePublisher } from '@/lib/feed/known-publishers'
 
-import { judgeOutlets, outletHost, outletKey, type JudgeOutletsDeps, type OutletBasis } from './outlet-reputability'
+import { judgeOutlets, outletHost, outletKey, sameOwner, type JudgeOutletsDeps, type OutletBasis } from './outlet-reputability'
 import { SAME_STORY_RESULTS_PER_STORY, distinctiveWords, worthAsking, type SameStoryJudge } from './same-story-judge'
 import { buildWordWeights, sameStory } from './story-clusters'
 
@@ -379,7 +379,7 @@ export async function findTwoReputableSources(
         otherReport ??= { url: report.url, publisher: verdict?.publisher ?? host ?? 'the press', publishedAt: report.publishedAt }
         continue
       }
-      if (outletsTaken.has(outlet!) || chosen.length >= 2) continue
+      if ([...outletsTaken].some((taken) => sameOwner(taken, outlet!)) || chosen.length >= 2) continue
       // Round-3 spot check (5 Oct): beside a major paper, a second source is only worth showing if it
       // is major too — "I'd prefer the major UAE publications where available".
       if (chosen.length === 1 && isMajorOutlet(chosen[0].basis) && !isMajorOutlet(verdict!.basis)) continue
@@ -430,7 +430,8 @@ export async function findTwoReputableSources(
       if (!host || !outlet || !verdict) continue
       if (verdict.verdict !== 'reputable' && verdict.verdict !== 'unsure') continue
       if (unreadableArticlePublisher(report.url) || isPostersOwnSite(report.url, story.posters ?? [])) continue
-      if (sitesTaken.has(outlet)) continue
+      // ENG-1078 — never two sites of one owner (newsroom.porsche.com + iconsofporsche.com).
+      if ([...sitesTaken].some((taken) => sameOwner(taken, outlet))) continue
       // The two sites must report the SAME story as each other, exactly as the news rule demands —
       // a roundup caption matched on its two halves is two sites backing two stories (review, 6 Oct).
       if (sites.length === 1 && !reportSameAsEachOther(sites[0].report, report, aiUrls, true)) continue

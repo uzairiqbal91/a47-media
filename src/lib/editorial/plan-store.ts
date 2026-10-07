@@ -10,6 +10,7 @@ import {
   IN_FLIGHT_EXECUTION_STATUSES,
   TERMINAL_PLAN_STATUSES,
   UNCANCELLABLE_EXECUTION_STATUSES,
+  needsFinishedVideoApproval,
   type ConfirmationKind,
   type DeadlineSilenceAction,
   type EventActorKind,
@@ -69,7 +70,8 @@ export const ITEM_COLUMNS = `
   rejection_gate, rejection_reason, decision, swapped_with_item_id, swapped_from_item_id,
   decided_by, decided_at, auto_approved, execution_status, held_reason,
   content_output_id, agent_task_id, format_delivered, made_at, publish_scheduled_at,
-  published_at, post_id, published_url, failure_reason, created_at, updated_at
+  published_at, post_id, published_url, failure_reason, video_approved_at, video_approved_by,
+  created_at, updated_at
 `
 
 /** A morning run may claim the same day at most three times before the day is given up on. */
@@ -883,16 +885,32 @@ export function decideConfirmation(
   let queuedUnderSilence = 0
 
   for (const item of effective) {
+    // ENG-1030 — a video posts only once a PERSON approved the finished video, under either routine
+    // setting and at any confirmation (Andre, 5 Oct 2026). It never spends a silence slot: the cap is
+    // for pieces that go out with nobody answering, and an approved video had a person.
+    const isVideo = needsFinishedVideoApproval(item.format)
+    const videoApproved = isVideo && item.video_approved_at != null
+
     if (item.execution_status !== 'pending') {
       // Already settled by an earlier (possibly crashed) run. Nothing to write — but anything not
       // held or cancelled is on its way out, so it has spent a slot.
-      if (item.execution_status !== 'held' && item.execution_status !== 'cancelled') {
+      if (!isVideo && item.execution_status !== 'held' && item.execution_status !== 'cancelled') {
         queuedUnderSilence += 1
       }
       continue
     }
 
-    if (holdAll) {
+    if (isVideo && !videoApproved) {
+      decisions.push({
+        itemId: item.id,
+        patch: { execution_status: 'held', held_reason: HELD_REASONS.videoNotWatched },
+        target: 'held',
+        heldReason: HELD_REASONS.videoNotWatched,
+      })
+      continue
+    }
+
+    if (holdAll && !videoApproved) {
       decisions.push({
         itemId: item.id,
         patch: { execution_status: 'held', held_reason: HELD_REASONS.noApproval },
@@ -933,13 +951,16 @@ export function decideConfirmation(
 
     if (item.kind === 'pick' && item.decision === null) {
       patch.decision = 'keep'
-      patch.auto_approved = bySilence
+      // A person approved the finished video, so silence did not approve this piece.
+      patch.auto_approved = bySilence && !videoApproved
     }
 
     let target: ConfirmationDecision['target'] = 'queued'
     let heldReason: HeldReason | null = null
 
-    if (bySilence && item.risk_flag && !humanTouched(item, byId)) {
+    if (videoApproved) {
+      // Approved by a person: no risk hold for silence, and no silence slot spent.
+    } else if (bySilence && item.risk_flag && !humanTouched(item, byId)) {
       target = 'held'
       heldReason = HELD_REASONS.riskFlaggedOnSilence
     } else if (bySilence && queuedUnderSilence >= silenceCap) {

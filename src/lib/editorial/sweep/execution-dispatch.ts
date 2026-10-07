@@ -3,8 +3,6 @@ import { notifyRoutine } from '@/lib/editorial/notify'
 import { recordEvent, transitionItemExecution } from '@/lib/editorial/plan-store'
 import { FAILURE_REASONS, HELD_REASONS, failureReason } from '@/lib/editorial/types'
 
-import { stampApprovalFromPlan } from './approve-from-plan'
-import { resolveClipReelRunner, type ClipReelOutcome, type ClipReelRunner } from './clip-reel-port'
 import {
   agentFormatFor,
   buildExecutionInstruction,
@@ -41,11 +39,11 @@ import { formatFallbackMessage, madeFailedMessage, videoBriefMessage } from './s
  * `client_request_id` (uuidv5 of the item id) is the second belt: a re-dispatch is handed the task
  * that already exists.
  *
- * ── A clip that cannot be used becomes a carousel, and the swap is RECORDED ──
- * Andre's rule. The pick does not get dropped and the client is not left with a gap; `format` stays
- * `clip_reel` on the row, `format_delivered` records what was actually made, and a `format_fallback`
- * event carries the stage and the reason in plain words. That is the difference between a recorded
- * substitution and the silent one `format_delivered` exists to expose.
+ * ── A video is made in morning prep, never here ──
+ * ENG-1032: a `clip_reel` is made before the card goes out (`prepare-reel.ts`) and a person approves
+ * the finished video. At its slot it is only RELEASED — marked made when it was approved, held
+ * otherwise. It is never re-made and never swapped for a carousel. A format-less pick is still made
+ * as a carousel with a recorded `format_fallback` event.
  */
 
 /** How many queued pieces one tick looks at. Bounded; the per-workspace rule does the real limiting. */
@@ -53,7 +51,6 @@ const MAX_QUEUED_SCANNED = 100
 
 export interface ExecutionDispatchDeps {
   runAgentTurn?: typeof runWorkspaceAgentTurn
-  clipReel?: ClipReelRunner
 }
 
 export interface ExecutionDispatchSummary {
@@ -95,7 +92,6 @@ export async function runExecutionDispatch(
 ): Promise<ExecutionDispatchSummary> {
   const summary = { ...EMPTY }
   const runAgentTurn = deps.runAgentTurn ?? runWorkspaceAgentTurn
-  const clipReel = deps.clipReel ?? resolveClipReelRunner()
 
   const busy = await workspacesAlreadyMaking(ctx)
 
@@ -114,7 +110,7 @@ export async function runExecutionDispatch(
       continue
     }
 
-    const outcome = await dispatchOne(ctx, entry, { runAgentTurn, clipReel })
+    const outcome = await dispatchOne(ctx, entry, { runAgentTurn })
     await ctx.ledger.note(
       {
         routineId: entry.routine.id,
@@ -184,7 +180,7 @@ async function workspacesAlreadyMaking(ctx: SweepContext): Promise<Set<string>> 
 async function dispatchOne(
   ctx: SweepContext,
   entry: SweepItem,
-  deps: { runAgentTurn: typeof runWorkspaceAgentTurn; clipReel: ClipReelRunner },
+  deps: { runAgentTurn: typeof runWorkspaceAgentTurn },
 ): Promise<DispatchOutcome> {
   const { item } = entry
 
@@ -199,36 +195,7 @@ async function dispatchOne(
   })
   if (!claimed) return 'lost_claim'
 
-  if (item.format === 'clip_reel') {
-    const outcome = await deps.clipReel({
-      service: ctx.service,
-      workspaceId: entry.plan.client_workspace_id,
-      ownerUserId: entry.routine.owner_user_id,
-      headline: claimed.headline,
-      // The reel's own caption. The angle is the closest thing the plan holds to post copy; the
-      // sources are appended by the publisher at publish time, never here.
-      caption: (claimed.angle ?? '').trim() || claimed.headline,
-      sources: claimed.sources,
-      footage: (claimed.material as { footage?: unknown } | null)?.footage,
-      clearedAccounts: entry.routine.cleared_footage_accounts,
-      planItemId: claimed.id,
-    })
-
-    if (outcome.ok) return await settleClipReel(ctx, { ...entry, item: claimed }, outcome)
-
-    // Andre's rule: fall back to a carousel, record the swap, tell the client.
-    await recordFallback(ctx, { ...entry, item: claimed }, {
-      from: 'clip_reel',
-      stage: outcome.stage,
-      reason: outcome.reason,
-      retryable: outcome.retryable === true,
-    })
-    const dispatched = await dispatchAgentTurn(ctx, { ...entry, item: claimed }, 'carousel', deps, {
-      fallbackNote:
-        'the planned short clip could not be used, so this is being made as a carousel instead',
-    })
-    return dispatched === 'dispatched' ? 'fallback_dispatched' : dispatched
-  }
+  if (item.format === 'clip_reel') return releasePreparedVideo(ctx, { ...entry, item: claimed })
 
   const format = agentFormatFor(claimed.format)
   if (!format) {
@@ -311,18 +278,41 @@ async function holdForVideoBrief(ctx: SweepContext, entry: SweepItem): Promise<D
   return 'held'
 }
 
-/** The compositor made the reel. Mark it made and carry the plan's decision onto the output. */
-async function settleClipReel(
-  ctx: SweepContext,
-  entry: SweepItem,
-  outcome: Extract<ClipReelOutcome, { ok: true }>,
-): Promise<DispatchOutcome> {
+/**
+ * ENG-1032 / ENG-1030 — a morning video was made during prep, before the card went out, and a
+ * person approved the FINISHED video (which also approved its output). Nothing is made here: the
+ * prepared reel is marked made, and publishing posts it at its slot.
+ *
+ * A video with no prepared reel or no person's approval should never be queued (`decideConfirmation`
+ * holds it); if one is, it is held for a person rather than made blind at the slot — the old path
+ * that made the reel AFTER confirmation produced a video nobody had watched.
+ */
+async function releasePreparedVideo(ctx: SweepContext, entry: SweepItem): Promise<DispatchOutcome> {
+  const { item } = entry
+  if (!(await videoIsReleasable(ctx, item))) {
+    const held = await transitionItemExecution(ctx.service, {
+      itemId: item.id,
+      from: ['making'],
+      to: 'held',
+      patch: { held_reason: HELD_REASONS.videoNotWatched },
+    })
+    if (!held) return 'lost_claim'
+    await recordEvent(ctx.service, {
+      planId: entry.plan.id,
+      itemId: held.id,
+      workspaceId: entry.plan.client_workspace_id,
+      eventType: 'held',
+      actorKind: 'system',
+      payload: { held_reason: HELD_REASONS.videoNotWatched, headline: held.headline },
+    })
+    return 'held'
+  }
+
   const made = await transitionItemExecution(ctx.service, {
-    itemId: entry.item.id,
+    itemId: item.id,
     from: ['making'],
     to: 'made',
     patch: {
-      content_output_id: outcome.contentOutputId,
       format_delivered: 'clip_reel',
       made_at: ctx.now.toISOString(),
       failure_reason: null,
@@ -338,22 +328,33 @@ async function settleClipReel(
     actorKind: 'system',
     payload: {
       format_delivered: 'clip_reel',
-      content_output_id: outcome.contentOutputId,
-      duration_seconds: outcome.durationSeconds,
+      content_output_id: made.content_output_id,
+      prepared: true,
       headline: made.headline,
     },
   })
-
-  // The reel never went through an agent turn, so the settlement watch will never see it — the
-  // approval has to be stamped HERE or the piece would be refused by the approval gate at its slot.
-  await stampApprovalFromPlan(ctx.service, {
-    plan: entry.plan,
-    item: made,
-    routine: entry.routine,
-    contentOutputId: outcome.contentOutputId,
-  })
-
   return 'clip_reel'
+}
+
+/**
+ * ENG-1032 review — a video is released only when ALL of these hold: its reel finished (`ready`),
+ * the story points at that reel's piece, a person approved the finished video on the item, and the
+ * piece itself is approved. Anything less is held for a person — never marked made and then refused
+ * at its slot as "failed".
+ */
+async function videoIsReleasable(ctx: SweepContext, item: SweepItem['item']): Promise<boolean> {
+  if (!item.content_output_id || !item.video_approved_at) return false
+  const [{ data: reel }, { data: output }] = await Promise.all([
+    ctx.service.from('editorial_reels').select('status, content_output_id, video_url').eq('plan_item_id', item.id).maybeSingle(),
+    ctx.service.from('content_outputs').select('review_status, video_url').eq('id', item.content_output_id).maybeSingle(),
+  ])
+  const r = reel as { status?: string; content_output_id?: string | null; video_url?: string | null } | null
+  const piece = output as { review_status?: string; video_url?: string | null } | null
+  return r?.status === 'ready'
+    && r.content_output_id === item.content_output_id
+    && piece?.review_status === 'approved'
+    // The piece carries the very video the reviewer watched (ENG-1039).
+    && piece.video_url === r.video_url
 }
 
 /** Start the agent turn that makes a carousel or a single card. */

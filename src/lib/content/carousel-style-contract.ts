@@ -304,6 +304,29 @@ function resolveAgainstSelectedStyle(
           + `Generated ${resolvedReferenceSlideCount} slide(s) using the available brand design evidence, but exact position-by-position fidelity is not possible until the missing references are ingested.`,
       }
     }
+    // ENG-1081 (Andre, 6 Oct: "story wins, style stretches") — a style with FEWER slides than the
+    // carousel was given no longer cuts it. On production a 4-slide style cut the Dubai–Abu Dhabi
+    // guide from 7 slides to 4, and car and taxi were left out. The extra slides reuse the style's
+    // design language, exactly as an acknowledged operator override does; a style with MORE slides
+    // still sets the count, as before.
+    if (requestedSlideCountSource !== 'operator_request' && requestedSlideCount > resolvedReferenceSlideCount) {
+      return {
+        slideCount: requestedSlideCount,
+        requestedSlideCount,
+        requestedSlideCountSource,
+        source: 'selected_style',
+        selectedReferenceCount,
+        referenceSlideCount,
+        referenceComplete,
+        fidelityMode: 'brand_adapted',
+        countMismatch: true,
+        exactPositionMapping: false,
+        reasonCode: 'selected_style_stretched_to_story',
+        warning:
+          `The selected style has ${resolvedReferenceSlideCount} slide(s); this carousel needs ${requestedSlideCount}. `
+          + 'The extra slides reuse the style\'s design language, so they are not exact structural matches.',
+      }
+    }
     if (requestedSlideCountSource !== 'operator_request') {
       return {
         slideCount: resolvedReferenceSlideCount,

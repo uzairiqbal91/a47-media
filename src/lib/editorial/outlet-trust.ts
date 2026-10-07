@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { pendingOutletsNote } from './morning-validate'
-import { HELD_REASONS, type HeldReason } from './types'
+import { HELD_REASONS, WATCH_BEFORE_PUBLISH_FORMATS, needsFinishedVideoApproval, type HeldReason } from './types'
 
 /**
  * ENG-1070 — the workspace owner answers "can this website be trusted?" (Andre, 6 Oct 2026).
@@ -43,9 +43,11 @@ interface ItemRow {
   id: string
   plan_id: string
   kind: string
+  format: string | null
   decision: string | null
   decided_by: string | null
   auto_approved: boolean | null
+  video_approved_at: string | null
   execution_status: string
   held_reason: string | null
   risk_flag: boolean
@@ -54,7 +56,7 @@ interface ItemRow {
   updated_at: string
 }
 
-const ITEM_COLUMNS = 'id, plan_id, kind, decision, decided_by, auto_approved, execution_status, held_reason, risk_flag, risk_note, material, updated_at'
+const ITEM_COLUMNS = 'id, plan_id, kind, format, decision, decided_by, auto_approved, execution_status, held_reason, risk_flag, risk_note, material, video_approved_at, updated_at'
 const OPEN_PLAN_STATUSES = new Set(['proposed', 'confirmed', 'executing'])
 
 interface PlanRow {
@@ -82,7 +84,7 @@ function localToday(timezone: string | null, now: Date): string {
  * answerable when completed (a release reopens it to `executing`); an older card is not, so last
  * Monday's piece is never made and posted on Wednesday.
  */
-function isAnswerable(plan: PlanRow, now: Date): boolean {
+export function isAnswerable(plan: Pick<PlanRow, 'status' | 'plan_date' | 'timezone'>, now: Date): boolean {
   if (OPEN_PLAN_STATUSES.has(plan.status)) return true
   // ENG-1072 — a refresh can bring a story onto today's EMPTY card (or one whose morning failed
   // after proposing); its website question must be answerable there too.
@@ -90,7 +92,7 @@ function isAnswerable(plan: PlanRow, now: Date): boolean {
 }
 
 /** Today's card in one of these is reopened to `executing` when a story on it is released. */
-const REOPENABLE_TODAY = new Set(['completed', 'empty', 'failed'])
+export const REOPENABLE_TODAY = new Set(['completed', 'empty', 'failed'])
 const ON_THEIR_WAY = ['queued', 'making', 'made', 'scheduled', 'publishing', 'published']
 const WRITE_ATTEMPTS = 3
 
@@ -205,7 +207,11 @@ async function applyAnswer(
         patch.risk_note = item.risk_note.replace(pendingOutletsNote(pending), '').trim() || null
       }
       if (waitingForThis && routineActive) {
-        const hold = await silenceHold(client, item, plan, modelFlagged)
+        // ENG-1030 — a video still waits for a person to watch it; an approved one had a person.
+        const video = needsFinishedVideoApproval(item.format)
+        const hold = video
+          ? (item.video_approved_at == null ? HELD_REASONS.videoNotWatched : null)
+          : await silenceHold(client, item, plan, modelFlagged)
         patch.execution_status = hold ? 'held' : 'queued'
         patch.held_reason = hold
         if (!hold) outcome = 'released'
@@ -256,7 +262,9 @@ async function silenceHold(
       .from('daily_plan_items')
       .select('id', { count: 'exact', head: true })
       .eq('plan_id', plan.id)
-      .in('execution_status', ON_THEIR_WAY),
+      .in('execution_status', ON_THEIR_WAY)
+      // ENG-1030 — videos never spend a silence slot (as in `decideConfirmation`).
+      .or(`format.is.null,format.not.in.(${WATCH_BEFORE_PUBLISH_FORMATS.join(',')})`),
   ])
   const cap = (routine as { silence_cap?: number } | null)?.silence_cap
   return typeof cap === 'number' && (count ?? 0) >= cap ? HELD_REASONS.silenceCap : null

@@ -164,13 +164,27 @@ function redactForHistory(column: string, value: Json | null): Json | null {
     const account = entry as Record<string, Json>
     return {
       handle: typeof account.handle === 'string' ? account.handle : null,
+      // ENG-1034 — the same handle on Instagram and TikTok is two accounts; the trail must tell them apart.
+      platform: typeof account.platform === 'string' ? account.platform : 'instagram',
       read_for_ideas: account.read_for_ideas ?? null,
       clips_allowed: account.clips_allowed ?? null,
+      // ENG-1034 — the switch is the auditable fact a takedown leaves behind.
+      repost_videos: account.repost_videos ?? null,
       // Whether a note EXISTS is the auditable fact; its text is not.
       has_permission_note:
         typeof account.permission_note === 'string' && account.permission_note.trim().length > 0,
     } as Json
   }) as Json
+}
+
+/** The trail's view of the watch list, with a missing switch read as ON (its default). */
+function historyComparable(value: Json | null): SettingValue {
+  const redacted = redactForHistory('cleared_footage_accounts', value)
+  if (!Array.isArray(redacted)) return redacted as SettingValue
+  return redacted.map((entry) =>
+    entry && typeof entry === 'object' && !Array.isArray(entry)
+      ? { ...entry, repost_videos: entry.repost_videos !== false }
+      : entry) as SettingValue
 }
 
 export function diffRoutineSettings(
@@ -203,6 +217,10 @@ export function diffRoutineSettings(
     }
 
     if (sameValue(stored, incoming as SettingValue)) continue
+    // ENG-1034 — the first save after the switch existed adds `repost_videos: true` to every stored
+    // account. That is not a change anybody made; compare what the trail would show instead.
+    if (column === 'cleared_footage_accounts'
+      && sameValue(historyComparable(asJson(stored)), historyComparable(asJson(incoming as SettingValue)))) continue
     changes.push({
       field: column,
       before: redactForHistory(column, asJson(stored)),

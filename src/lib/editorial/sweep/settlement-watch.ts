@@ -324,6 +324,8 @@ async function settleOne(
     item,
     routine: entry.routine,
     contentOutputId: output.id,
+    // A clip reel's carousel fallback is a carousel (ENG-1030 holds only the video itself).
+    deliveredFormat: expected,
   })
 
   const made = await transitionItemExecution(ctx.service, {

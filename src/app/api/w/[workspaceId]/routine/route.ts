@@ -40,7 +40,7 @@ import {
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
 import { forbidIfExternal } from '@/lib/workspace/mc-capability-gates'
-import { loadRoutineSetupContext, saveRoutineSetup } from '@/lib/editorial/routine-setup'
+import { loadRoutineSetupContext, saveRoutineSetup, type RoutineSetupAnswers } from '@/lib/editorial/routine-setup'
 import { deleteRoutineForWorkspace } from '@/lib/editorial/routine-store'
 import { PRIMARY_BEATS_MAX } from '@/lib/editorial/primary-beats'
 import {
@@ -51,7 +51,6 @@ import {
   timeOfDaySchema,
   WATCHED_ACCOUNT_PLATFORMS,
   WATCHED_ACCOUNTS_MAX,
-  type RoutinePatch,
 } from '@/lib/editorial/types'
 import { AUDIENCE_LABEL_MAX_CHARS, AUDIENCE_REGIONS } from '@/lib/editorial/brand-audience'
 import { slotShortfall } from '@/lib/editorial/routine-review'
@@ -117,6 +116,14 @@ const footageAccountInputSchema = z
      * worthless for the accounts that do need one.
      */
     permission_note: z.string().trim().max(2000).optional(),
+    /**
+     * ENG-1034 — repost this account's videos. The team turns it off after a takedown.
+     *
+     * NO default: absent means "this save did not touch the switch", and the stored value stands.
+     * A default of true would let a tab opened before a takedown switch the account back on with an
+     * unrelated save. The form sends it only for a switch the person actually flipped.
+     */
+    repost_videos: z.boolean().optional(),
   })
   .strict()
   .refine((entry) => !entry.clips_allowed || Boolean(entry.permission_note?.trim()), {
@@ -268,7 +275,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     .maybeSingle()
   const profileRow = profile as { name?: string | null; display_name?: string | null } | null
 
-  const routine: RoutinePatch = {
+  const routine: RoutineSetupAnswers = {
     timezone: body.timezone,
     morning_time: body.morning_time,
     deadline_time: body.deadline_time,
@@ -296,6 +303,8 @@ export async function PUT(req: NextRequest, { params }: Params) {
       // are the only fields on this row a client is entitled to set.
       read_for_ideas: account.read_for_ideas,
       clips_allowed: account.clips_allowed,
+      // ENG-1034 — the client's own switch; who flipped it is stamped server-side.
+      repost_videos: account.repost_videos,
     })),
   }
 

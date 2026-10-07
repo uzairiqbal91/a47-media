@@ -90,6 +90,10 @@ describe('callOpenRouterBase data.error handling (via callOpenRouter)', () => {
       // envelope only exists when the web plugin ran; an empty array here is the proof that a
       // plain completion cannot smuggle one in.
       annotationUrls: [],
+      // ENG-1041 — the call's cost and request id, for the cost ledger. Null when the provider sent
+      // neither: an unknown cost, never a zero.
+      costUsd: null,
+      requestId: null,
     })
   })
 

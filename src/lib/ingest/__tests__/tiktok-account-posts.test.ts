@@ -128,3 +128,12 @@ describe('oldestPostDateFor', () => {
     expect(oldestPostDateFor(new Date('2026-09-09T06:00:00.000Z'))).toBe('2026-09-09')
   })
 })
+
+describe('isEmptyWindowMarker (ENG-1082)', () => {
+  it('reads "no videos found to match the filter" as a quiet account, not a broken one', async () => {
+    const { isEmptyWindowMarker } = await import('../tiktok-account-posts')
+    expect(isEmptyWindowMarker('No videos found to match the filter')).toBe(true)
+    expect(isEmptyWindowMarker('Profile is private')).toBe(false)
+    expect(isEmptyWindowMarker('User not found')).toBe(false)
+  })
+})

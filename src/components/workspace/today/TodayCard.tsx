@@ -719,6 +719,12 @@ export function TodayCard({
                 onDecide={(decision) => void decide(item, decision)}
                 onOpenSwap={() => setSwapFor(item.id)}
                 onSupplyFootage={(input) => supplyFootage(item.id, input)}
+                reel={view.today?.reels?.[item.id] ?? null}
+                onVideoAction={
+                  view.historical
+                    ? undefined
+                    : (body) => post(`/api/w/${workspaceId}/today/items/${item.id}/video`, body)
+                }
                 approvalLine={pickApprovalLine(item, plan, view.confirmedByName)}
                 onDropAfterConfirm={() =>
                   void post(`/api/w/${workspaceId}/today/items/${item.id}/drop`).then((result) => {

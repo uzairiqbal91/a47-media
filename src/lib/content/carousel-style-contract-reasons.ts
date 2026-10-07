@@ -16,6 +16,7 @@ export const CAROUSEL_STYLE_CONTRACT_REASONS = [
   'single_image_seed_adapted',
   'requested_count_exceeded_supported_max',
   'no_selected_style_count',
+  'selected_style_stretched_to_story',
 ] as const
 
 export type CarouselStyleContractReason = (typeof CAROUSEL_STYLE_CONTRACT_REASONS)[number]

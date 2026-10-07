@@ -1,0 +1,204 @@
+/**
+ * ENG-1035 / ENG-1036 / ENG-1037 — compose one branded reel: the chosen WINDOW of the clip (a start
+ * offset and a length, never just "the first N seconds"), placed by its {@link ReelLayout}, under the
+ * branded overlay. Replaces the 70/30 compositor for the morning reel; carousels never come here.
+ *
+ *  - FULL screen (portrait clip): scale to cover 1080×1920, centre-crop, overlay.
+ *  - BOX (landscape / square): a brand-coloured page, the clip scaled into its box, overlay.
+ *
+ * The safe-zone check runs BEFORE ffmpeg: a layout that breaks it is refused with the names of what
+ * fell outside, and nothing is composed or stored (ENG-1037: refuse rather than ship it hidden).
+ *
+ * The result is MEASURED from the written file — size, length, dimensions — never assumed.
+ * A window longer than {@link LONG_WINDOW_SECONDS} is encoded at a lower bitrate ceiling so a
+ * 60-second reel stays under the 45 MB storage ceiling.
+ */
+import { execFile } from 'node:child_process'
+import { stat, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+
+import { checkReelLayout, clipShapeOf, type ReelLayout } from './brand-reel-layout'
+import {
+  ComposeError,
+  FFMPEG_TIMEOUT_MS,
+  OUTPUT_FPS,
+  ffmpegBinaryPath,
+  hdrSource,
+  probeMedia,
+  toneMapSteps,
+  withToneMapFallback,
+  type HdrSource,
+} from './compose-seventy-thirty'
+import { REEL_MAX_OUTPUT_BYTES } from './reel-geometry'
+import { REEL_FRAME } from './reel-safe-zone'
+
+const execFileAsync = promisify(execFile)
+
+/** A reel is 15–60 s (ENG-1035); a whole short source of 8–15 s is allowed. */
+export const REEL_MAX_SECONDS = 60
+export const REEL_MIN_WINDOW_SECONDS = 8
+export const LONG_WINDOW_SECONDS = 40
+/** 8 Mbit/s keeps 30 s near 30 MB; 5 Mbit/s keeps 60 s under 45 MB. */
+export const BITRATE_CEILING = { normal: { max: '8M', buf: '16M' }, long: { max: '5M', buf: '10M' } } as const
+/** The sound fades out over the last quarter second, so a cut never ends on a click. */
+const AUDIO_FADE_SECONDS = 0.25
+
+export interface BrandReelArgsParams {
+  clipPath: string
+  overlayPath: string
+  outPath: string
+  startSeconds: number
+  durationSeconds: number
+  layout: ReelLayout
+  groundHex: string
+  hdr?: HdrSource | null
+}
+
+/** The full argv. PURE — no filesystem, no process, no clock. */
+export function buildBrandReelArgs(params: BrandReelArgsParams): string[] {
+  const { layout } = params
+  const start = Math.max(0, params.startSeconds)
+  const duration = params.durationSeconds
+  const toneMap = toneMapSteps(params.hdr ?? null)
+  const ground = `0x${params.groundHex.replace('#', '')}`
+  const W = REEL_FRAME.width
+  const H = REEL_FRAME.height
+
+  const inputs = [
+    // Input seeking: fast, and frame-accurate because the video is re-encoded.
+    '-ss', start.toFixed(3), '-t', duration.toFixed(3), '-i', params.clipPath,
+    '-i', params.overlayPath,
+  ]
+  let filter: string
+  if (layout.mode === 'full') {
+    filter = [
+      `[0:v]fps=${OUTPUT_FPS},scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}${toneMap.length ? `,${toneMap.join(',')}` : ''},setsar=1[base]`,
+      `[base][1:v]overlay=0:0:eof_action=repeat:format=auto[v]`,
+    ].join(';')
+  } else {
+    inputs.push('-f', 'lavfi', '-t', duration.toFixed(3), '-i', `color=c=${ground}:s=${W}x${H}:r=${OUTPUT_FPS}`)
+    const v = layout.video
+    filter = [
+      `[0:v]fps=${OUTPUT_FPS},scale=${v.width}:${v.height}${toneMap.length ? `,${toneMap.join(',')}` : ''},setsar=1[clip]`,
+      // yuv444 for this overlay: in yuv420 ffmpeg rounds an odd x/y down, leaving a 1 px seam inside
+      // template 3's frame and pushing a full-width clip a pixel past the safe edge.
+      `[2:v][clip]overlay=${v.x}:${v.y}:shortest=1:format=yuv444[base]`,
+      `[base][1:v]overlay=0:0:eof_action=repeat:format=auto[v]`,
+    ].join(';')
+  }
+
+  const ceiling = duration > LONG_WINDOW_SECONDS ? BITRATE_CEILING.long : BITRATE_CEILING.normal
+  const fadeAt = Math.max(0, duration - AUDIO_FADE_SECONDS)
+  return [
+    '-hide_banner', '-nostdin', '-y',
+    ...inputs,
+    '-filter_complex', filter,
+    '-map', '[v]',
+    '-map', '0:a?',
+    '-af', `afade=t=out:st=${fadeAt.toFixed(3)}:d=${AUDIO_FADE_SECONDS}`,
+    '-t', duration.toFixed(3),
+    '-r', String(OUTPUT_FPS),
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21',
+    '-maxrate', ceiling.max, '-bufsize', ceiling.buf,
+    '-pix_fmt', 'yuv420p',
+    '-c:a', 'aac', '-b:a', '128k', '-ar', '44100',
+    // Instagram fetches the file over HTTP; without a front-loaded moov atom the fetch stalls.
+    '-movflags', '+faststart',
+    params.outPath,
+  ]
+}
+
+export interface ComposeBrandReelParams {
+  clipPath: string
+  outPath: string
+  workDir: string
+  startSeconds: number
+  durationSeconds: number
+  layout: ReelLayout
+  overlayPng: Buffer
+  groundHex: string
+  maxOutputBytes?: number
+}
+
+export interface ComposeBrandReelResult {
+  path: string
+  durationSeconds: number
+  fileSizeBytes: number
+  hasAudio: boolean
+}
+
+export async function composeBrandReel(params: ComposeBrandReelParams): Promise<ComposeBrandReelResult> {
+  const violations = checkReelLayout(params.layout)
+  if (violations.length > 0) {
+    throw new ComposeError(`The reel layout breaks Instagram's safe zone: ${violations.join(', ')}.`)
+  }
+  if (!(params.durationSeconds >= REEL_MIN_WINDOW_SECONDS) || params.durationSeconds > REEL_MAX_SECONDS + 0.5) {
+    throw new ComposeError(`A reel must be ${REEL_MIN_WINDOW_SECONDS}–${REEL_MAX_SECONDS} s; this window is ${params.durationSeconds.toFixed(1)} s.`)
+  }
+  const binary = ffmpegBinaryPath()
+  if (!binary) throw new ComposeError('Video composition is unavailable on this server (no ffmpeg binary).')
+
+  const overlayPath = join(params.workDir, 'reel-overlay.png')
+  await writeFile(overlayPath, params.overlayPng)
+
+  const source = await probeMedia(params.clipPath)
+  if (source.durationSeconds == null || source.width == null || source.height == null) {
+    throw new ComposeError('Could not read the clip — it may not be a video file.')
+  }
+  // Andre, 5 Oct: a clip with no sound is skipped. The picker should never send one; this is the
+  // last gate before money is spent on an encode.
+  if (!source.hasAudio) throw new ComposeError('That clip has no sound, so it is not used.')
+  // The window must lie inside the clip — a window past the end makes a short or empty reel.
+  if (params.startSeconds < 0 || params.startSeconds + params.durationSeconds > source.durationSeconds + 0.1) {
+    throw new ComposeError(
+      `The chosen window (${params.startSeconds.toFixed(1)}–${(params.startSeconds + params.durationSeconds).toFixed(1)} s) runs past the end of the ${source.durationSeconds.toFixed(1)} s clip.`,
+    )
+  }
+  // The layout was planned from the clip's size; a rotated phone video read the wrong way round
+  // would be stretched. The shape must match what ffmpeg sees.
+  if (clipShapeOf(source.width, source.height) !== params.layout.shape) {
+    throw new ComposeError(`The clip is ${source.width}×${source.height}, which does not match the planned ${params.layout.shape} layout.`)
+  }
+
+  const argsFor = (hdr: HdrSource | null) => buildBrandReelArgs({
+    clipPath: params.clipPath,
+    overlayPath,
+    outPath: params.outPath,
+    startSeconds: params.startSeconds,
+    durationSeconds: params.durationSeconds,
+    layout: params.layout,
+    groundHex: params.groundHex,
+    hdr,
+  })
+  try {
+    await withToneMapFallback(
+      hdrSource(source),
+      (hdr) => execFileAsync(binary, argsFor(hdr), { timeout: FFMPEG_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 }),
+      'brand-reel',
+    )
+  } catch (error) {
+    if ((error as { killed?: boolean }).killed) throw new ComposeError('Video composition timed out.')
+    const stderr = (error as { stderr?: string }).stderr ?? ''
+    throw new ComposeError(`Video composition failed: ${stderr.trim().split('\n').slice(-3).join(' ') || 'unknown error'}`)
+  }
+
+  const written = await probeMedia(params.outPath)
+  if (written.width !== REEL_FRAME.width || written.height !== REEL_FRAME.height) {
+    throw new ComposeError(`Composition produced ${written.width}x${written.height}, not ${REEL_FRAME.width}x${REEL_FRAME.height}.`)
+  }
+  if (written.durationSeconds != null && written.durationSeconds < params.durationSeconds - 0.3) {
+    throw new ComposeError(`The finished reel is ${written.durationSeconds.toFixed(1)} s, shorter than the ${params.durationSeconds.toFixed(1)} s window.`)
+  }
+  const info = await stat(params.outPath)
+  const ceiling = params.maxOutputBytes ?? REEL_MAX_OUTPUT_BYTES
+  if (info.size > ceiling) {
+    throw new ComposeError(`The finished reel is ${Math.round(info.size / 1e6)} MB, over the ${Math.round(ceiling / 1e6)} MB limit.`)
+  }
+  return {
+    path: params.outPath,
+    durationSeconds: written.durationSeconds ?? params.durationSeconds,
+    fileSizeBytes: info.size,
+    hasAudio: written.hasAudio,
+  }
+}

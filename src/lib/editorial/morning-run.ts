@@ -32,6 +32,9 @@ import {
   type OutletVerdictStore,
 } from './outlet-reputability'
 import { notifyRoutine } from './notify'
+import { insertReels } from '@/lib/clip-reel/reel-store'
+import { dispatchReelPrep } from '@/lib/clip-reel/reel-dispatch'
+import { chooseMorningVideos, dropAlreadyReposted, videoPlanDrafts, type ChooseVideosDeps, type ChooseVideosResult, VIDEO_PICK_LATEST_START_MS } from './morning-videos'
 import {
   claimPlanForDate,
   markPlanEmpty,
@@ -100,6 +103,10 @@ export interface MorningRunDeps {
   callModel?: (systemPrompt: string, userPrompt: string) => Promise<string>
   /** ENG-1025 — the two-source gate's search and outlet judge; default live. */
   twoSource?: Pick<TwoSourceDeps, 'search'> & { outletStore?: OutletVerdictStore; outletJudge?: OutletJudge }
+  /** ENG-1032 — the video check's model call; default live. */
+  videoModel?: ChooseVideosDeps['callModel']
+  /** ENG-1032 — hands each video to its own making slot; default live. */
+  dispatchReels?: typeof dispatchReelPrep
 }
 
 export interface RunMorningPlanInput {
@@ -214,6 +221,7 @@ async function planTheDay(
   input: PlanTheDayInput,
 ): Promise<MorningRunResult> {
   const { routine, now, plan, runId, deps } = input
+  const startedAt = Date.now()
 
   const pack = await (deps?.assemblePack ?? assembleMorningPack)(client, {
     routine,
@@ -371,8 +379,25 @@ async function planTheDay(
     }
   }
 
+  // ENG-1032 — the day's reposted videos, chosen AFTER the carousels so the carousel morning is
+  // unchanged and a video never repeats one of today's stories. Only on a day that has a plan.
+  const late = Date.now() - startedAt > VIDEO_PICK_LATEST_START_MS
+  const offered = await dropAlreadyReposted(client, routine.client_workspace_id, pack.videoCandidates ?? [], now)
+  const videoPick = offered.length === 0
+    ? null
+    : late
+      ? { chosen: [], passed: [], checked: false }
+      : await chooseMorningVideos({ ...pack, videoCandidates: offered }, validated.picks.map((pick) => pick.headline), {
+        service: client,
+        workspaceId: routine.client_workspace_id,
+        actorUserId: routine.owner_user_id,
+        callModel: deps?.videoModel,
+      })
+  const videoDrafts = videoPick ? videoPlanDrafts(videoPick.chosen, routine.slot_times ?? []) : []
+  if (videoPick) context.video_pick = videoPickContext(videoPick)
+
   const written = await writeProposedPlan(client, plan.id, {
-    picks: validated.picks,
+    picks: [...validated.picks, ...videoDrafts],
     backups: validated.backups,
     rejected: validated.rejected,
     parked: validated.parked,
@@ -419,18 +444,31 @@ async function planTheDay(
       parked: validated.parked.length,
       validator_notes: validated.notes,
       scan_summaries: pack.scanSummaries,
+      ...(videoDrafts.length > 0 ? { videos: videoDrafts.length } : {}),
     },
-    cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls + asked.attempts },
+    // The video check is one more model call when it ran (its cost is in the ledger as `reel_pick`).
+    cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls + asked.attempts + (videoPick && !late ? 1 : 0) },
   })
 
-  await notifyRoutine(client, {
-    ownerUserId: routine.owner_user_id,
-    type: 'morning_card_ready',
-    title: `Today's plan is ready — ${validated.picks.length} to approve`,
-    message: plainSummary(validated),
-    href: hrefFor(routine),
-    planId: plan.id,
-  })
+  // ENG-1032 — videos are made during morning prep, before the card goes out (Andre, 5 Oct): each
+  // gets its own making slot, and the card's notice waits for the last one (`notifyWhenVideosSettle`).
+  const videosStarted = videoDrafts.length > 0 ? await startVideos(client, plan, routine, written.items, deps) : 0
+
+  if (videosStarted === 0) {
+    // A day that planned videos but could not record them is announced now — and marked, so the
+    // reels sweep's safety net cannot announce it a second time.
+    if (videoDrafts.length > 0) {
+      await client.from('daily_plans').update({ card_notified_at: new Date().toISOString() }).eq('id', plan.id).is('card_notified_at', null)
+    }
+    await notifyRoutine(client, {
+      ownerUserId: routine.owner_user_id,
+      type: 'morning_card_ready',
+      title: `Today's plan is ready — ${validated.picks.length + videoDrafts.length} to approve`,
+      message: plainSummary(validated),
+      href: hrefFor(routine),
+      planId: plan.id,
+    })
+  }
 
   return {
     outcome: 'proposed',
@@ -441,6 +479,58 @@ async function planTheDay(
       backups: validated.backups.length,
       credits: pack.creditsCharged,
     },
+  }
+}
+
+function videoPickContext(result: ChooseVideosResult): NonNullable<PlanContext['video_pick']> {
+  return {
+    checked: result.checked,
+    chosen: result.chosen.length,
+    passed: result.passed.slice(0, 20).map((p) => ({ account: p.video.account, post_url: p.video.postUrl, reason: p.reason.slice(0, 300) })),
+  }
+}
+
+/**
+ * ENG-1032 — one `editorial_reels` row per video item, each handed to its own making slot. Returns
+ * how many were recorded. If the rows cannot be written the card goes out now: a video item with no
+ * reel is held at its slot (`video_not_watched`), never posted.
+ */
+async function startVideos(
+  client: SupabaseClient,
+  plan: { id: string; date: string },
+  routine: EditorialRoutineRow,
+  items: ReadonlyArray<{ id: string; kind: string; format: string | null; material: unknown }>,
+  deps?: MorningRunDeps,
+): Promise<number> {
+  const videoItems = items.flatMap((item) => {
+    const video = (item.material as { video?: { post_url: string; account: string; platform: 'instagram' | 'tiktok'; caption: string; duration_seconds?: number | null } } | null)?.video
+    return item.kind === 'pick' && item.format === 'clip_reel' && video ? [{ item, video }] : []
+  })
+  if (videoItems.length === 0) return 0
+  try {
+    const reels = await insertReels(client, videoItems.map(({ item, video }) => ({
+      planItemId: item.id,
+      planId: plan.id,
+      workspaceId: routine.client_workspace_id,
+      planDate: plan.date,
+      sourcePostUrl: video.post_url,
+      platform: video.platform,
+      account: video.account,
+      sourceCaption: video.caption,
+      sourceSeconds: video.duration_seconds ?? null,
+    })))
+    // The per-minute sweep makes any whose hand-off is lost, so a failed dispatch is not an error —
+    // and the reels exist, so the notice still waits for them (never sent twice).
+    await (deps?.dispatchReels ?? dispatchReelPrep)(reels.map((reel) => reel.id)).catch((error: unknown) => {
+      console.error('[morning-run] video hand-off failed; the sweep will make them', { planId: plan.id, error: (error as Error).message })
+    })
+    return reels.length
+  } catch (error) {
+    console.error('[morning-run] could not record the morning videos; the card goes out now', {
+      planId: plan.id,
+      error: (error as Error).message,
+    })
+    return 0
   }
 }
 
@@ -609,6 +699,7 @@ function buildPackContext(pack: MorningPack): PlanContext {
     // ENG-1025 — whether the watch list led, and if not why; the card's fallback note reads these.
     ...(pack.sourceMode ? { source_mode: pack.sourceMode } : {}),
     ...(pack.fallbackReason ? { fallback_reason: pack.fallbackReason } : {}),
+    ...(pack.videoRead ? { video_read: pack.videoRead } : {}),
     weekday: pack.calendar.weekday,
     is_weekend: pack.calendar.isWeekend,
     holiday_note: pack.calendar.holidayNote ?? undefined,

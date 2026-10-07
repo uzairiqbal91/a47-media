@@ -864,6 +864,9 @@ export type AcquiredSocialVideo =
       ok: false
       code: 'unavailable' | 'unsupported_post' | 'too_large' | 'vendor_error' | 'indeterminate'
       reason: string
+      /** The paid run behind the failure, when one started — so its cost is counted, not lost. */
+      runId?: string
+      costUsd?: number | null
     }
 
 /**
@@ -910,7 +913,7 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
       return { ok: false, code: 'unavailable', reason: 'That TikTok short link did not lead to a video.' }
     }
     const fetched = await fetchTikTokPostVideo(postUrl, options.sink)
-    if (!fetched.ok) return { ok: false, code: fetched.code, reason: fetched.reason }
+    if (!fetched.ok) return { ok: false, code: fetched.code, reason: fetched.reason, ...runOf(fetched) }
 
     // The record sits in Apify's store; the token is the same one that ran the actor.
     const token = process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim()
@@ -921,7 +924,7 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
       connectTimeIpCheck: true,
       ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}),
     })
-    if (!download.ok) return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason }
+    if (!download.ok) return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason, ...runOf(fetched) }
 
     const seed = fetched.video.captionsUrl ? await fetchTikTokCaptions(fetched.video.captionsUrl) : null
     return {
@@ -953,14 +956,14 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
       }
     }
     const fetched = await fetchFacebookVideo(target.url, options.sink)
-    if (!fetched.ok) return { ok: false, code: fetched.code, reason: fetched.reason }
+    if (!fetched.ok) return { ok: false, code: fetched.code, reason: fetched.reason, ...runOf(fetched) }
     const download = await downloadBoundedVideo(fetched.video.videoUrl, {
       destPath,
       maxBytes: options.maxBytes,
       allowHostSuffixes: FACEBOOK_MEDIA_HOST_SUFFIXES,
       connectTimeIpCheck: true,
     })
-    if (!download.ok) return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason }
+    if (!download.ok) return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason, ...runOf(fetched) }
     if (!post) post = await fetchFacebookPost(target.url, options.sink)
     return {
       ok: true,
@@ -981,9 +984,11 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
   // PUBLISHING footage, and looking at a reel is not using it.
   const fetched = await fetchInstagramPostClip({ postUrl: target.url }, options.sink)
   if (!fetched.ok) {
-    if (fetched.indeterminate) return { ok: false, code: 'indeterminate', reason: fetched.reason }
-    if (/no downloadable video|photo|private/i.test(fetched.reason)) return { ok: false, code: 'unavailable', reason: fetched.reason }
-    return { ok: false, code: 'vendor_error', reason: fetched.reason }
+    if (fetched.indeterminate) return { ok: false, code: 'indeterminate', reason: fetched.reason, ...runOf(fetched) }
+    if (/no downloadable video|photo|private|restricted/i.test(fetched.reason)) return { ok: false, code: 'unavailable', reason: fetched.reason, ...runOf(fetched) }
+    // A clip over the length limit fails the same way every time: never worth a second paid run.
+    if (/too long to use/i.test(fetched.reason)) return { ok: false, code: 'unsupported_post', reason: fetched.reason, ...runOf(fetched) }
+    return { ok: false, code: 'vendor_error', reason: fetched.reason, ...runOf(fetched) }
   }
   const download = await downloadBoundedVideo(fetched.clip.videoUrl, {
     destPath,
@@ -991,7 +996,7 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
     allowHostSuffixes: INSTAGRAM_MEDIA_HOST_SUFFIXES,
     connectTimeIpCheck: true,
   })
-  if (!download.ok) return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason }
+  if (!download.ok) return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason, ...runOf(fetched) }
   return {
     ok: true,
     platform: 'instagram',
@@ -1005,6 +1010,14 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
     runId: fetched.runId,
     costUsd: fetched.costUsd,
   }
+}
+
+/** ENG-1032 — the paid run behind a result, when it carries one, so a failure's cost is still counted. */
+function runOf(result: object): { runId?: string; costUsd?: number | null } {
+  const r = result as { runId?: unknown; costUsd?: unknown }
+  return typeof r.runId === 'string'
+    ? { runId: r.runId, costUsd: typeof r.costUsd === 'number' ? r.costUsd : null }
+    : {}
 }
 
 /** Remove a downloaded source file; never throws. */

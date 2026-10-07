@@ -2,7 +2,7 @@ import { unreadableArticlePublisher } from '@/lib/feed/known-publishers'
 
 import type { MorningPack } from './morning-pack'
 import type { ValidatedPlan } from './morning-validate'
-import { judgeOutlets, outletHost, outletKey, type OutletJudgement } from './outlet-reputability'
+import { distinctOwners, judgeOutlets, outletHost, outletKey, type OutletJudgement } from './outlet-reputability'
 import { findTwoReputableSources, isMajorOutlet, isPopularWatchStory, type SourceEngine, type TwoSourceDeps } from './two-source-search'
 import type { ItemMaterial, PlanItemDraft, PlanSource } from './types'
 
@@ -55,7 +55,8 @@ function isPopularWatchItem(item: PlanItemDraft): boolean {
  */
 function isSourced(item: PlanItemDraft, judged: Map<string, OutletJudgement>): boolean {
   const sources = item.sources
-  const reputable = reputableOutlets(sources, judged).size
+  // ENG-1078 — two outlets of one owner count once.
+  const reputable = distinctOwners(reputableOutlets(sources, judged))
   if (reputable >= 2) return true
   if (reputable >= 1 && isPopularWatchItem(item)) return true
   if (isCarriedByTwoWebsites(item, judged)) return true
@@ -81,7 +82,8 @@ function isCarriedByTwoWebsites(item: PlanItemDraft, judged: Map<string, OutletJ
     const verdict = judged.get(host)?.verdict
     if (verdict === 'reputable' || verdict === 'unsure') outlets.add(key)
   }
-  return outlets.size >= 2
+  // ENG-1078 — two sites of one owner are one outlet.
+  return distinctOwners(outlets) >= 2
 }
 
 function reputableOutlets(sources: readonly PlanSource[], judged: Map<string, OutletJudgement>): Set<string> {

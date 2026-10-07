@@ -3,7 +3,7 @@ import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { MEDIA_WRITE_SCOPE } from '@/lib/api/v1/api-key-auth'
 import { MCP_OAUTH_AUTHORIZE_PATH, MCP_OAUTH_CONSENT_PATH } from '@/lib/mcp/oauth/constants'
-import { parseAuthorizeRequest } from '@/lib/mcp/oauth/authorize'
+import { pageSearchParams, parseAuthorizeRequest } from '@/lib/mcp/oauth/authorize'
 import { signConsent } from '@/lib/mcp/oauth/crypto'
 import { mcpIssuer } from '@/lib/mcp/oauth/metadata'
 import { originFromHeaderList } from '@/lib/net/request-origin'
@@ -26,11 +26,7 @@ export default async function McpAuthorizePage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>
 }) {
-  const raw = await searchParams
-  const params = new URLSearchParams()
-  for (const [key, value] of Object.entries(raw)) {
-    if (typeof value === 'string') params.set(key, value)
-  }
+  const params = pageSearchParams(await searchParams)
 
   const origin = originFromHeaderList(await headers())
   const parsed = await parseAuthorizeRequest(params, origin)

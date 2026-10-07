@@ -70,6 +70,16 @@ export interface ClearedFootageDraft {
   /** ENG-557 — we may cut their video into a reel. THIS is what `permissionNote` records. */
   clipsAllowed: boolean
   /**
+   * ENG-1034 — repost this account's videos (credited in the caption). On unless the team turned it
+   * off after a takedown. Optional so every older draft and fixture stays valid; missing = on.
+   */
+  repostVideos?: boolean
+  /**
+   * True once the person flipped the switch in this sitting. Only a flipped switch is SENT: a save
+   * that did not touch it must not overwrite a team member's takedown made after this page loaded.
+   */
+  repostVideosTouched?: boolean
+  /**
    * ENG-597 / ENG-1008 — what the account check last said about this handle, and when.
    *
    * Never sent to the server: the durable record is `watched_account_checks`, written by the check
@@ -357,6 +367,7 @@ export function draftFromContext(context: RoutineSetupContext): RoutineDraft {
       // this list meant when that entry was written.
       readForIdeas: account.read_for_ideas !== false,
       clipsAllowed: account.clips_allowed !== false,
+      repostVideos: account.repost_videos !== false,
     })), context.watchedAccountChecks),
     timezone: routine.timezone,
     morningTime: displayTime(routine.morning_time),
@@ -511,8 +522,9 @@ export function draftToReviewInput(
     bannedBeats: draft.bannedBeats,
     // ENG-596 — the LICENSED ones only. Naming a read-only account here made the review claim a §8
     // permission that was never recorded, on the last screen before the client commits.
+    // ENG-1034 — the accounts whose videos may be reposted: read, and not switched off.
     clearedFootageHandles: storableFootageAccounts(draft.clearedFootage)
-      .filter((account) => account.clipsAllowed)
+      .filter((account) => account.readForIdeas && account.repostVideos !== false)
       .map((account) => account.handle.trim()),
     // ENG-598 — the handle ALONE stopped identifying an account once TikTok became addable. The
     // same spelling is two different accounts on the two platforms, so a client watching `@variety`
@@ -563,6 +575,7 @@ export function draftToRequestBody(
         permission_note: account.permissionNote.trim() || undefined,
         read_for_ideas: account.readForIdeas,
         clips_allowed: account.clipsAllowed,
+        ...(account.repostVideosTouched ? { repost_videos: account.repostVideos !== false } : {}),
       })),
     primary_beats: draft.primaryBeats,
     suggestion_feed_urls: draft.suggestionFeedUrls,
@@ -650,6 +663,8 @@ const storedFieldsSchema = z
           permissionNote: z.string(),
           readForIdeas: z.boolean(),
           clipsAllowed: z.boolean(),
+          repostVideos: z.boolean().optional(),
+          repostVideosTouched: z.boolean().optional(),
         }),
       )
       .optional(),

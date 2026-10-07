@@ -151,6 +151,7 @@ import { resolveOperatorLogo, resolveOperatorSlidePhotos, withoutOperatorLogo } 
 import { DRAFTING_TOOLS, blockingUrls, researchFailureRefusesUrls, urlGateRefusal } from '@/lib/agent/url-drafting-gate'
 import { READ_ATTACHMENT_CREDIT_COST } from '@/lib/agent/tool-costs'
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
+import { refundCreditsOrReport } from '@/lib/ops/report-refund-failure'
 import {
   resolveSocialPostMedia,
   isResolvableSocialPost,
@@ -4607,16 +4608,13 @@ export async function executeWatchVideo(
     }
   }
 
-  const refund = async (reason: string) => {
-    const { error } = await serviceClient.rpc('refund_credits', {
-      p_publisher_id: scoped.actorUserId,
-      p_amount: WATCH_VIDEO_CREDIT_COST,
-      p_description: `watch_video refund — ${reason}`,
-      p_related_id: null,
-      p_video_gen_id: null,
+  const refund = (reason: string) =>
+    refundCreditsOrReport(serviceClient, {
+      publisherId: scoped.actorUserId,
+      amount: WATCH_VIDEO_CREDIT_COST,
+      description: `watch_video refund — ${reason}`,
+      dedupeKey: dedupeUuidFromIdempotencyKey(providerIdempotencyKey),
     })
-    if (error) console.error('[watch_video] refund failed:', error.message)
-  }
 
   // The charge landed; count it against the turn's ceiling whatever happens next. A refunded
   // attempt still counts — the cap bounds attempts, and an attempt cost a vendor round trip.

@@ -41,6 +41,10 @@
       "schedule": "* * * * *"
     },
     {
+      "path": "/api/cron/editorial-reels",
+      "schedule": "* * * * *"
+    },
+    {
       "path": "/api/cron/agent-reconcile",
       "schedule": "* * * * *"
     },

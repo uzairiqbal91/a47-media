@@ -6,7 +6,7 @@
  * `buildRoutineReview` has a case, because each of them describes a routine that behaves differently
  * and the client's only warning is the sentence.
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 
 import {
   buildRoutineReview,
@@ -210,11 +210,16 @@ describe('how much', () => {
     expect(sentence(HAPPY, 'volume')).toMatch(/up to 3 pieces a day/)
   })
 
-  it('says what happens when the clip-reel preference is off', () => {
-    expect(sentence(HAPPY, 'volume')).toMatch(/prefer a short clip reel/)
+  it('says what happens with the clip-reel preference on and off', () => {
+    // ENG-1032 — reels are promised only where they are switched on (opt-in until ENG-1039).
+    vi.stubEnv('NEXT_PUBLIC_CLIP_REELS_ON', '1')
+    // ENG-1032 — reels are made now, so ON promises them, and says the finished video is watched first.
+    expect(sentence({ ...HAPPY, preferClipReel: true }, 'volume')).toMatch(/branded reel — you watch each one before it posts/)
     expect(sentence({ ...HAPPY, preferClipReel: false }, 'volume')).toMatch(
       /make everything as a carousel/,
     )
+    vi.unstubAllEnvs()
+    expect(sentence({ ...HAPPY, preferClipReel: true }, 'volume')).not.toMatch(/reel/)
   })
 })
 
@@ -353,12 +358,12 @@ describe('footage', () => {
   it('names the cleared accounts and what happens to everything else', () => {
     const text = sentence(HAPPY, 'footage') ?? ''
     expect(text).toMatch(/@dubaifoodie/)
-    expect(text).toMatch(/Clips from anywhere else wait for a human/)
+    expect(text).toMatch(/repost videos from/)
+    expect(text).toMatch(/credited in the caption/)
   })
 
   it('says what happens when no account is cleared', () => {
     const text = sentence({ ...HAPPY, clearedFootageHandles: [] }, 'footage') ?? ''
-    expect(text).toMatch(/not cleared any accounts/)
-    expect(text).toMatch(/made as carousels instead/)
+    expect(text).toMatch(/No account on your watch list is set to have its videos reposted/)
   })
 })

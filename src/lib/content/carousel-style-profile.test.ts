@@ -166,6 +166,36 @@ describe('carouselStyleProfileSchema', () => {
     })?.position).toBe(3)
   })
 
+  describe('ENG-1081 — a complete deck stretched past its own length', () => {
+    // andre-trungphan (test)'s style on production: cover, two content slides, a closer.
+    const fourSlideDeck = () => carouselStyleProfileSchema.parse({
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceKind: 'complete_carousel',
+      referenceCount: 4,
+      referenceSequence: [
+        { position: 1, archetypeId: 'cover', slideClass: 'cover' },
+        { position: 2, archetypeId: 'text-editorial', slideClass: 'content' },
+        { position: 3, archetypeId: 'photo-explainer', slideClass: 'content' },
+        { position: 4, archetypeId: 'close-cta', slideClass: 'closing' },
+      ],
+    })
+    const kindOf = (position: number, total: number) => (position === 1 ? 'cover' : position === total ? 'close' : 'news')
+
+    it('7 slides from 4: the closer only on the LAST slide, the middle rotating through the content slides', () => {
+      const profile = fourSlideDeck()
+      const mapped = [1, 2, 3, 4, 5, 6, 7].map((position) => resolveCarouselReferenceEntry(profile, { position, kind: kindOf(position, 7) })?.position)
+      expect(mapped[0]).toBe(1)
+      expect(mapped[6]).toBe(4)
+      // Never the call-to-action in the middle (review, 6 Oct: position 4 matched the closer).
+      expect(mapped.slice(1, 6).every((position) => position === 2 || position === 3)).toBe(true)
+    })
+
+    it('a deck exactly as long as the style keeps exact position matching', () => {
+      const profile = fourSlideDeck()
+      expect([1, 2, 3, 4].map((position) => resolveCarouselReferenceEntry(profile, { position, kind: kindOf(position, 4) })?.position)).toEqual([1, 2, 3, 4])
+    })
+  })
+
   describe('ENG-609 — the brand end card borrows the reference deck\'s closer', () => {
     const sevenSlideDeck = () => carouselStyleProfileSchema.parse({
       ...DEFAULT_CAROUSEL_STYLE_PROFILE,

@@ -27,7 +27,7 @@ import { IMAGE_CREDITS_PER_IMAGE } from '@/lib/ai/ai-image-models'
 
 import { IN_REGION, type AudienceRegion } from './brand-audience'
 import { DEFAULT_SLIDES } from './morning-prompt'
-import { OFF_LIMITS_KEYS, TREND_SCAN_CREDITS, type DeadlineSilenceAction, type OffLimits, type RoutineStatus } from './types'
+import { OFF_LIMITS_KEYS, TREND_SCAN_CREDITS, clipReelsEnabled, type DeadlineSilenceAction, type OffLimits, type RoutineStatus } from './types'
 import { normalizeOffLimitsExtra, OFF_LIMITS_PROMPTS } from './off-limits'
 
 /** Which screen a sentence came from, so "change this" knows where to go. */
@@ -115,7 +115,10 @@ export interface RoutineReviewInput {
   bannedBeats?: readonly string[]
   /** The client's free "anything else" line, as typed. */
   offLimitsExtra: string | null
-  /** Accounts whose CLIPS we may cut — `clips_allowed` with a recorded note. A §8 licence claim. */
+  /**
+   * ENG-1034 — accounts whose videos may be reposted (read, and "repost videos" left on). Credited
+   * in the caption; the team switches an account off after a takedown.
+   */
   clearedFootageHandles: readonly string[]
   /**
    * Accounts we merely READ for ideas. No permission claimed, and none needed.
@@ -311,9 +314,13 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
       : input.weekendMaxPieces === 0
         ? ', and nothing at weekends'
         : `, and up to ${input.weekendMaxPieces} at weekends`
-  const clipClause = input.preferClipReel
-    ? ' I will prefer a short clip reel whenever we have footage we are cleared to use.'
-    : ' I will make everything as a carousel, even where footage is available.'
+  // Promised only while reels are actually made (ENG-1032 turns them on); a promise the morning cannot
+  // keep is the lie ENG-603 removed.
+  const clipClause = input.preferClipReel && clipReelsEnabled()
+    ? ' When a trending video on your watch list fits, I will make it a branded reel — you watch each one before it posts.'
+    : input.preferClipReel
+      ? ''
+    : ' I will make everything as a carousel, even when a video is trending.'
   sentences.push({
     id: 'volume',
     step: 5,
@@ -466,7 +473,7 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
       tone: 'note',
       text:
         `I will read ${joinPlainList(input.watchedAccountHandles)} for ideas. `
-        + 'That steers what we cover; we never republish their pictures or video.',
+        + 'That steers what we cover; we never republish their pictures.',
     })
   }
 
@@ -477,16 +484,16 @@ export function buildRoutineReview(input: RoutineReviewInput): RoutineReviewSent
           step: 3,
           tone: 'note',
           text:
-            `I can pull clips from ${joinPlainList(input.clearedFootageHandles)}, where you have `
-            + 'recorded permission. Clips from anywhere else wait for a human.',
+            `I may repost videos from ${joinPlainList(input.clearedFootageHandles)}, with the creator `
+            + 'credited in the caption. Every video waits for a person to watch it before it posts.',
         }
       : {
           id: 'footage',
           step: 3,
           tone: 'note',
           text:
-            'You have not cleared any accounts for footage, so every clip waits for a human and '
-            + 'those pieces are made as carousels instead.',
+            'No account on your watch list is set to have its videos reposted, so the morning will '
+            + 'not propose any video.',
         },
   )
 

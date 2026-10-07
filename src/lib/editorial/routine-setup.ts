@@ -373,12 +373,21 @@ async function readInstagramConnection(
 
 // ─── The save ────────────────────────────────────────────────────────────────────────────────────
 
+export type RoutineSetupAnswers = SaveRoutineSetupParams['routine']
+
 export interface SaveRoutineSetupParams {
   workspaceId: string
   actorUserId: string
   /** For the guideline's confirmation stamp. Best effort; the id is the record. */
   actorDisplayName?: string | null
-  routine: RoutinePatch
+  /**
+   * The routine's answers. The watch list arrives as the CLIENT's answers (`stampClearedFootageAccounts`'
+   * input), not as the stored shape: a switch the person did not touch is absent, and the stored
+   * value is carried over when the list is stamped (ENG-1034).
+   */
+  routine: Omit<RoutinePatch, 'cleared_footage_accounts'> & {
+    cleared_footage_accounts?: Parameters<typeof stampClearedFootageAccounts>[0]
+  }
   primaryBeats: readonly string[]
   offLimitsExtra: string | null
   /** ENG-644 — the brand book's own "never cover" lines as step 4 leaves them; absent = keep stored. */
@@ -443,12 +452,13 @@ export async function saveRoutineSetup(
   const now = params.now ?? new Date()
 
   const stored = await getRoutineForWorkspace(client, params.workspaceId)
+  const { cleared_footage_accounts: incomingAccounts, ...answers } = params.routine
   const patch: RoutinePatch = {
-    ...params.routine,
-    ...(params.routine.cleared_footage_accounts
+    ...answers,
+    ...(incomingAccounts
       ? {
           cleared_footage_accounts: stampClearedFootageAccounts(
-            params.routine.cleared_footage_accounts,
+            incomingAccounts,
             // Read leniently. This column is REPLACED wholesale, so one stored entry the strict
             // schema rejects would drop every prior stamp and re-attribute the whole licence
             // record to whoever opened the settings — see `footage-accounts.ts`.

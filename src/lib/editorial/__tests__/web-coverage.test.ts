@@ -306,3 +306,45 @@ describe('ENG-1071: the plan item keeps the record', () => {
     expect(planSourceSchema.parse({ title: 'T', url: 'https://x.com/a' }).found_by).toBeUndefined()
   })
 })
+
+describe('ENG-1078: a brand\u2019s own websites are not two independent sources (Andre, 6 Oct)', () => {
+  it('two sites of one owner count once: newsroom.porsche.com is a press room, iconsofporsche.com + porsche.com are one owner', async () => {
+    const { sameOwner, distinctOwners, hardNoReason } = await import('../outlet-reputability')
+    expect(hardNoReason('https://newsroom.porsche.com/en/2026/icons.html')).toBe('a company press room')
+    expect(hardNoReason('https://press.emirates.com/release')).toBe('a company press room')
+    expect(hardNoReason('https://gulfnews.com/uae/x')).toBeNull()
+    expect(sameOwner('porsche.com', 'iconsofporsche.com')).toBe(true)
+    expect(sameOwner('lovin.co', 'lovindubai.com')).toBe(true)
+    // Short words never join two newsrooms.
+    expect(sameOwner('gulfnews.com', 'arabnews.com')).toBe(false)
+    expect(sameOwner('khaleejtimes.com', 'gulftimes.com')).toBe(false)
+    // A newspaper word is not a brand (production's reputable list, 6 Oct).
+    expect(sameOwner('today.com', 'gulftoday.ae')).toBe(false)
+    expect(sameOwner('today.com', 'indiatoday.in')).toBe(false)
+    expect(distinctOwners(['porsche.com', 'iconsofporsche.com', 'gulfnews.com'])).toBe(2)
+    // Review, 6 Oct: different papers that share a word, a newspaper named Newsroom, and order.
+    expect(sameOwner('thestar.com.my', 'thestar.com')).toBe(false)
+    expect(sameOwner('people.com', 'people.cn')).toBe(false)
+    expect(sameOwner('aljazeera.com', 'aljazeera.net')).toBe(true)
+    expect(sameOwner('thenationalnews.com', 'nation.com.pk')).toBe(false)
+    expect(sameOwner('economist.com', 'gulfeconomist.ae')).toBe(false)
+    expect(sameOwner('metro.co.uk', 'hmetro.com.my')).toBe(false)
+    expect(sameOwner('thenews.com.pk', 'thenewsminute.com')).toBe(false)
+    expect(sameOwner('dubai.ae', 'timeoutdubai.com')).toBe(false)
+    expect(hardNoReason('https://www.newsroom.co.nz/story')).toBeNull()
+    expect(distinctOwners(['lovindubai.com', 'lovin.co', 'lovindubaiextra.com'])).toBe(distinctOwners(['lovin.co', 'lovindubaiextra.com', 'lovindubai.com']))
+  })
+
+  it('the Porsche festival does not qualify on two websites', async () => {
+    const story = { key: 'p', query: 'Icons of Porsche festival tickets Dubai', matchText: 'Icons of Porsche festival tickets now on sale in Dubai', web: true, posters: ['@lovindubai'] }
+    const search = vi.fn(async (_q: string, topic: string) => ({
+      status: 'ok' as const,
+      sources: topic === 'news' ? [] : [
+        report('https://www.iconsofporsche.com/dubai-2026', 'Icons of Porsche festival tickets now on sale in Dubai'),
+        report('https://www.porsche.com/middle-east/icons-dubai', 'Icons of Porsche festival tickets now on sale in Dubai'),
+      ],
+    }))
+    const { results } = await findTwoReputableSources([story], { now: NOW, search, outlets: outlets() })
+    expect(results.get('p')).toMatchObject({ qualifies: false, viaWeb: false })
+  })
+})

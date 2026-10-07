@@ -327,3 +327,17 @@ describe('a failed history write never fails the save it describes', () => {
     expect(consoleError).toHaveBeenCalled()
   })
 })
+
+describe('ENG-1034 — the repost switch in the trail', () => {
+  const legacy = { platform: 'instagram', handle: '@a', read_for_ideas: true, clips_allowed: false }
+  it('the first save after the switch existed (it only appeared, ON) writes no row', () => {
+    const existing = routineRow({ cleared_footage_accounts: [legacy] as never })
+    const update = { cleared_footage_accounts: [{ ...legacy, repost_videos: true, repost_videos_changed_by: null }] }
+    expect(diffRoutineSettings(existing, update)).toEqual([])
+  })
+  it('a real flip is a row', () => {
+    const existing = routineRow({ cleared_footage_accounts: [legacy] as never })
+    const update = { cleared_footage_accounts: [{ ...legacy, repost_videos: false, repost_videos_changed_by: ACTOR_ID }] }
+    expect(diffRoutineSettings(existing, update)).toHaveLength(1)
+  })
+})

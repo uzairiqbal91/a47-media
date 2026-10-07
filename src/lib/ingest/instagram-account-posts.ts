@@ -162,6 +162,12 @@ export interface AccountPost {
    * `playCount` and is present on every row.
    */
   views: number | null
+  /**
+   * ENG-1033 — a video's length in seconds, when the platform reports it (`videoDuration` on
+   * Instagram, `videoMeta.duration` on TikTok). Null for a still image, or when not reported — the
+   * download step then measures the file. Optional so older fixtures stay valid.
+   */
+  durationSeconds?: number | null
 }
 
 function str(row: Record<string, unknown>, key: string): string | undefined {
@@ -228,6 +234,7 @@ export function parseAccountPost(row: unknown, queriedAccount: string): AccountP
     comments,
     // ENG-598 — absent on a still image, which is why this is `null` and not `0`.
     views: num(r, 'videoViewCount'),
+    durationSeconds: num(r, 'videoDuration'),
   }
 }
 

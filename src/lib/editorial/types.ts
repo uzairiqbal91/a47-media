@@ -254,8 +254,32 @@ export const ITEM_FORMATS = ['carousel', 'single_card', 'clip_reel', 'video_brie
  */
 export const CAROUSEL_ONLY_SPRINT = true
 
+/**
+ * ENG-1033 / ENG-1032 — whether the morning offers reposted video reels at all. The morning model's
+ * own prompt and validator still treat every video format as gated (`CAROUSEL_ONLY_SPRINT`): the
+ * reposted videos are chosen by their own step (`morning-videos.ts`), so the carousel prompt is
+ * unchanged.
+ */
+export function clipReelsEnabled(): boolean {
+  // ENG-1032 — OPT-IN until the card can approve a finished video (ENG-1039): a video nobody can
+  // approve is money spent with no way forward. `NEXT_PUBLIC_` so the setup screen (a client
+  // component) reads the same switch as the morning run; it is fixed at build time.
+  return process.env.NEXT_PUBLIC_CLIP_REELS_ON === '1'
+}
+
 /** The formats that gate closes off. Named so a reader can find every site that cares. */
 export const GATED_VIDEO_FORMATS = ['clip_reel', 'video_brief'] as const
+
+/**
+ * ENG-1030 — the formats whose FINISHED piece a person must approve before it may publish. Keeping
+ * the story is not enough, under either routine setting. Every video format: a reposted clip reel
+ * and a produced video alike.
+ */
+export const WATCH_BEFORE_PUBLISH_FORMATS = ['clip_reel', 'video_brief'] as const
+
+export function needsFinishedVideoApproval(format: string | null | undefined): boolean {
+  return (WATCH_BEFORE_PUBLISH_FORMATS as readonly string[]).includes(format ?? '')
+}
 export type ItemFormat = (typeof ITEM_FORMATS)[number]
 export const itemFormatSchema = z.enum(ITEM_FORMATS)
 
@@ -331,6 +355,12 @@ export const PLAN_EVENT_TYPES = [
    * whether the piece was auto-approved — this is the audit trail for the D5 reversal.
    */
   'approved_from_plan',
+  /** ENG-1039 — a person watched the FINISHED video and approved it (the only way a video posts). */
+  'video_approved',
+  /** ENG-1039 — that approval was taken back before the video posted. */
+  'video_approval_withdrawn',
+  /** ENG-1039 — a person asked for a new headline, a new trim or a different clip. */
+  'video_change_requested',
   /**
    * ENG-635: Today stop withdrew a plan stamp on `content_outputs.review_status`
    * (`approved` → `draft`). Same CAS + audit posture as `approved_from_plan`. Not written when a
@@ -479,6 +509,12 @@ export const HELD_REASONS = {
    * story; nothing old went out dressed as today's news.
    */
   nothingNew: 'nothing_new',
+  /**
+   * ENG-1030 / ENG-1039. A video is held unless a PERSON approved the finished video — under both
+   * routine settings, at any confirmation, even when the story pick was kept (Andre, 5 Oct 2026).
+   * Answered by "Approve video" on the card, which releases it to its slot.
+   */
+  videoNotWatched: 'video_not_watched',
 } as const
 export type HeldReason = (typeof HELD_REASONS)[keyof typeof HELD_REASONS]
 
@@ -801,6 +837,21 @@ export const clearedFootageAccountSchema = z.object({
    * clearance, and treating the list as undifferentiated is the whole hazard of merging the two.
    */
   clips_allowed: z.boolean().default(true),
+  /**
+   * ENG-1034 — the team's manual "don't repost videos" switch (Andre, 5 Oct 2026). Any account on
+   * the watch list may be reposted, credited in the caption; after a takedown or a creator's
+   * request the team turns this OFF by hand. The agent never flips it. The account is still read
+   * for story ideas while it is off.
+   *
+   * ON by default for every account, including those with `clips_allowed = false`: that old flag
+   * meant "we hold written permission", set under a rule that no longer decides anything, and its
+   * marks do not carry over ("start fresh", Andre, 5 Oct). `clips_allowed` and `permission_note`
+   * stay stored, untouched, and no longer decide anything about video.
+   */
+  repost_videos: z.boolean().default(true),
+  /** Who last flipped `repost_videos`, and when. Server-stamped from the verified actor. */
+  repost_videos_changed_by: z.string().uuid().nullish(),
+  repost_videos_changed_at: z.string().optional(),
   added_by: z.string().uuid().nullish(),
   added_at: z.string().optional(),
 })
@@ -877,6 +928,31 @@ export const planContextSchema = z
     /** ENG-1025 — did the watch list lead this morning; if not, why (the card's fallback note). */
     source_mode: z.enum(['social_first', 'feeds_fallback']).optional(),
     fallback_reason: z.enum(['no_watch_list', 'none_read_for_ideas', 'watch_list_unread', 'nothing_newsworthy']).optional(),
+    /**
+     * ENG-1033 — what the morning's video read found: the card's one plain line when no video was
+     * offered ("No video on your watch list was strong enough today"), never silence (ENG-593).
+     */
+    video_read: z
+      .object({
+        status: z.enum(['found', 'none_strong_enough', 'watch_list_unread', 'no_repostable_accounts']),
+        videos_seen: z.number().int().min(0),
+        shortlisted: z.number().int().min(0),
+        dropped_off_brand: z.number().int().min(0),
+        screened: z.boolean(),
+        offered: z.number().int().min(0),
+      })
+      .optional(),
+    /**
+     * ENG-1032 — which of the offered videos the video check chose, and why it passed over the rest.
+     * `checked: false` = the check could not run, so no video was chosen today.
+     */
+    video_pick: z
+      .object({
+        checked: z.boolean(),
+        chosen: z.number().int().min(0),
+        passed: z.array(z.object({ account: z.string(), post_url: z.string(), reason: z.string() })).max(20),
+      })
+      .optional(),
   })
   .loose()
 export type PlanContext = z.infer<typeof planContextSchema>
@@ -1029,6 +1105,23 @@ export const itemMaterialSchema = z
     outlet_flag_only: z.boolean().optional(),
     /** ENG-1070 — sites the owner said cannot be trusted; the story is cancelled at confirm. */
     outlet_refused: z.array(z.string().max(253)).max(4).optional(),
+    /**
+     * ENG-1032 — the trending watch-list video a `clip_reel` reposts. It IS the story (no news source,
+     * no 2-source rule — Andre, 5 Oct); the creator is credited in the caption, never on screen.
+     */
+    video: z
+      .object({
+        post_url: z.string().max(2000),
+        account: z.string().max(200),
+        platform: z.enum(['instagram', 'tiktok']),
+        caption: z.string().max(2000),
+        views: z.number().nullish(),
+        likes: z.number().nullish(),
+        duration_seconds: z.number().nullish(),
+        posted_at: z.string().nullish(),
+        also_posted_by: z.array(z.string().max(200)).max(20).optional(),
+      })
+      .optional(),
   })
   .loose()
 export type ItemMaterial = z.infer<typeof itemMaterialSchema>

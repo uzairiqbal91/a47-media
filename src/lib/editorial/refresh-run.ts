@@ -9,7 +9,7 @@ import { loadWorkspaceOutletTrust } from './outlet-reputability'
 import { ITEM_COLUMNS, PLAN_COLUMNS, getPlanWithItems, hasRefusedOutlet, recordEvent, writeRefreshedItems } from './plan-store'
 import { finishRoutineRun, startRoutineRun } from './run-store'
 import { localDateFor, slotAtFor } from './time'
-import { HELD_REASONS } from './types'
+import { HELD_REASONS, needsFinishedVideoApproval } from './types'
 import { OWNER_REFRESHES_PER_DAY, REFRESH_LOCK_STALE_MS, refreshRecordOf, refreshSince, type RefreshRecord } from './refresh-state'
 
 /**
@@ -250,7 +250,7 @@ export class ApproveRefusedError extends Error {
 export async function approveRefreshedItem(
   client: SupabaseClient,
   input: { routine: EditorialRoutineRow; itemId: string; actorUserId: string; now: Date },
-): Promise<{ item: DailyPlanItemRow; slotAt: string | null; waitingFor: 'nothing' | 'outlet_answer' }> {
+): Promise<{ item: DailyPlanItemRow; slotAt: string | null; waitingFor: 'nothing' | 'outlet_answer' | 'video_watch' }> {
   const { routine, now } = input
   const { data: itemRow, error } = await client
     .from('daily_plan_items')
@@ -281,6 +281,8 @@ export async function approveRefreshedItem(
   material.approved_after_refresh_at = now.toISOString()
 
   const slot = nextFreeSlot(routine, plan, items, now)
+  // ENG-1030 — approving the STORY is not approving the video: a video waits for a person to watch it.
+  const videoUnwatched = needsFinishedVideoApproval(item.format) && item.video_approved_at == null
   const patch: Record<string, unknown> = {
     material,
     decision: 'keep',
@@ -289,8 +291,10 @@ export async function approveRefreshedItem(
     auto_approved: false,
     slot_time: slot?.time ?? null,
     slot_at: slot?.at ?? null,
-    execution_status: stillPending.length > 0 ? 'held' : 'queued',
-    held_reason: stillPending.length > 0 ? HELD_REASONS.outletTrustPending : null,
+    execution_status: stillPending.length > 0 || videoUnwatched ? 'held' : 'queued',
+    held_reason: stillPending.length > 0
+      ? HELD_REASONS.outletTrustPending
+      : videoUnwatched ? HELD_REASONS.videoNotWatched : null,
   }
   const { data: updated, error: writeError } = await client
     .from('daily_plan_items')
@@ -323,7 +327,7 @@ export async function approveRefreshedItem(
   return {
     item: updated as unknown as DailyPlanItemRow,
     slotAt: finalSlot?.at ?? null,
-    waitingFor: stillPending.length > 0 ? 'outlet_answer' : 'nothing',
+    waitingFor: stillPending.length > 0 ? 'outlet_answer' : videoUnwatched ? 'video_watch' : 'nothing',
   }
 }
 

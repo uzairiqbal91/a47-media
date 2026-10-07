@@ -1,0 +1,397 @@
+'use client'
+
+/**
+ * ENG-1039 — the finished morning video, on the card (Andre, 5 Oct): watch it, change its headline,
+ * move its trim, swap in a different clip, and approve it. Approving the FINISHED video is the only
+ * way it can post, under every routine setting; keeping the story is not enough.
+ *
+ * The trim control is two nudge rows (start and end, one second a tap) rather than a dragged
+ * filmstrip — Strava's crop screen on Mobbin — because a reviewer does this on a phone, and a
+ * thumb-sized ‹ › lands where a drag handle does not.
+ */
+import { useState } from 'react'
+import { Loader2 } from 'lucide-react'
+
+import {
+  REEL_HEADLINE_MAX_CHARS,
+  REVIEW_TRIM_MAX_SECONDS,
+  REVIEW_TRIM_MIN_SECONDS,
+  handleFromPostUrl,
+  isInstagramOrTikTokUrl,
+} from '@/lib/clip-reel/reel-limits'
+import type { TodayReel } from '@/lib/editorial/today-view'
+import { uploadChatVideo } from '@/lib/workspace/upload-chat-video'
+
+export type VideoReviewAction =
+  | { action: 'approve' }
+  | { action: 'withdraw' }
+  | { action: 'headline'; headline: string }
+  | { action: 'trim'; start: number; end: number }
+  | { action: 'swap'; url: string; storagePath?: string; account?: string }
+
+/** `1:02` from seconds. */
+export function clock(seconds: number | null | undefined): string {
+  const s = Math.max(0, Math.round(seconds ?? 0))
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+
+const CHANGE_LABEL: Record<NonNullable<TodayReel['changing']>, string> = {
+  headline: 'Making the video with your new headline',
+  trim: 'Making the video with your new trim',
+  swap: 'Making a new video from the clip you chose',
+}
+
+/** A story with no video row this long after it was planned had its video never started. */
+const NEVER_STARTED_AFTER_MS = 5 * 60_000
+
+export function TodayVideoReview({
+  workspaceId,
+  reel,
+  plannedAt,
+  approvedAt,
+  slot,
+  editable,
+  onAction,
+}: {
+  workspaceId: string
+  reel: TodayReel | null
+  /** `daily_plan_items.created_at` — when the story was planned. */
+  plannedAt: string
+  /** `daily_plan_items.video_approved_at` — set only by a person approving the finished video. */
+  approvedAt: string | null
+  /** `13:45`, for "posts at"; null when the story has no slot. */
+  slot: string | null
+  /** False once the story is made, posted or stopped, or on a past day's card. */
+  editable: boolean
+  onAction: (body: VideoReviewAction) => Promise<{ ok: boolean; error?: string }>
+}) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [editing, setEditing] = useState<'headline' | 'trim' | 'swap' | null>(null)
+  const [headline, setHeadline] = useState(reel?.headline ?? '')
+  const [start, setStart] = useState(reel?.windowStart ?? 0)
+  const [end, setEnd] = useState(reel?.windowEnd ?? 0)
+  const [swapUrl, setSwapUrl] = useState('')
+  /** ENG-569 — a file to use instead of downloading the post (Instagram refuses some downloads). */
+  const [swapFile, setSwapFile] = useState<File | null>(null)
+  const [swapHandle, setSwapHandle] = useState('')
+  const [uploading, setUploading] = useState(false)
+  /** A finished upload of `swapFile`, reused when a refused Save is tried again (never uploaded twice). */
+  const [uploadedPath, setUploadedPath] = useState<{ file: File; path: string } | null>(null)
+
+  const resetSwap = () => {
+    setSwapUrl('')
+    setSwapFile(null)
+    setSwapHandle('')
+    setUploadedPath(null)
+  }
+
+  const swap = async () => {
+    const url = swapUrl.trim()
+    const account = swapHandle.trim()
+    // Checked BEFORE any upload, so a bad link or a missing credit never costs a 200 MB upload.
+    if (!isInstagramOrTikTokUrl(url)) {
+      setError('Paste a link to an Instagram or TikTok video.')
+      return
+    }
+    if (swapFile && !handleFromPostUrl(url) && !account) {
+      setError('Say whose video it is (their @handle) — this link does not show it.')
+      return
+    }
+    if (!swapFile) {
+      await run({ action: 'swap', url, ...(account ? { account } : {}) })
+      return
+    }
+    let path = uploadedPath?.file === swapFile ? uploadedPath.path : null
+    if (!path) {
+      setUploading(true)
+      setError(null)
+      try {
+        const uploaded = await uploadChatVideo(workspaceId, swapFile)
+        if (!uploaded.ok) {
+          setError(uploaded.error)
+          return
+        }
+        path = uploaded.path
+        setUploadedPath({ file: swapFile, path })
+      } catch {
+        setError('The upload failed. Check your connection and try again.')
+        return
+      } finally {
+        setUploading(false)
+      }
+    }
+    await run({ action: 'swap', url, storagePath: path, ...(account ? { account } : {}) })
+  }
+
+  const run = async (body: VideoReviewAction) => {
+    setBusy(true)
+    setError(null)
+    const result = await onAction(body)
+    setBusy(false)
+    if (!result.ok) {
+      setError(result.error || 'That did not go through.')
+      return
+    }
+    setEditing(null)
+    resetSwap()
+  }
+
+  // No video row long after the story was planned: it was never started, so it will not post.
+  if (!reel && Date.now() - new Date(plannedAt).getTime() > NEVER_STARTED_AFTER_MS) {
+    return (
+      <p className="mt-2.5 rounded-md border border-black/15 bg-muted/40 p-2 text-[11.5px] leading-relaxed text-foreground" data-testid="video-not-made">
+        This video could not be started, so it will not post.
+      </p>
+    )
+  }
+  // Not made yet (or a first make in progress): nothing to watch.
+  if (!reel || ((reel.status === 'queued' || reel.status === 'making') && !reel.changing)) {
+    return (
+      <p className="mt-2.5 flex items-center gap-2 rounded-md border border-black/10 bg-background p-2 text-[11.5px] text-muted-foreground" data-testid="video-making">
+        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+        Making the video. It takes about a minute; this card updates by itself.
+      </p>
+    )
+  }
+  if (reel.status === 'failed' || reel.status === 'skipped') {
+    return (
+      <p className="mt-2.5 rounded-md border border-black/15 bg-muted/40 p-2 text-[11.5px] leading-relaxed text-foreground" data-testid="video-not-made">
+        This video could not be made: {reel.error ?? 'no reason was recorded.'} It will not post.
+      </p>
+    )
+  }
+
+  const sourceLength = reel.sourceSeconds ?? 0
+  const shortest = Math.min(REVIEW_TRIM_MIN_SECONDS, sourceLength)
+  const span = end - start
+  const trimProblem =
+    span < shortest - 0.01
+      ? `A reel needs at least ${shortest} seconds.`
+      : span > REVIEW_TRIM_MAX_SECONDS + 0.01
+        ? `A reel can be at most ${REVIEW_TRIM_MAX_SECONDS} seconds.`
+        : null
+  const nudge = (which: 'start' | 'end', by: number) => {
+    if (which === 'start') setStart((value) => Math.min(Math.max(0, value + by), end - 1))
+    else setEnd((value) => Math.max(Math.min(sourceLength, value + by), start + 1))
+  }
+  const handle = reel.account.startsWith('@') ? reel.account : `@${reel.account}`
+  const changing = reel.changing !== null || reel.status === 'queued' || reel.status === 'making'
+  const canChange = editable && !changing && !busy
+
+  return (
+    <section className="mt-2.5 space-y-2.5 rounded-md border border-black/10 bg-background p-2.5" data-testid="video-review" aria-label="The finished video">
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start">
+        {reel.videoUrl && (
+          <video
+            key={`${reel.id}-${reel.version}`}
+            controls
+            playsInline
+            preload="metadata"
+            poster={reel.coverUrl ?? undefined}
+            src={reel.videoUrl}
+            className="aspect-[9/16] w-full max-w-[320px] self-center rounded-md bg-black sm:max-w-[220px] sm:self-start"
+          />
+        )}
+        <div className="min-w-0 flex-1 space-y-1.5 text-[12px] leading-relaxed">
+          <p className="text-foreground">
+            <span className="font-semibold">{reel.headlineOnVideo ? 'Headline on the video:' : 'Headline (not on the video):'}</span>{' '}
+            {reel.headline ?? <span className="text-muted-foreground">none</span>}
+          </p>
+          {reel.headlineNote && <p className="text-muted-foreground">{reel.headlineNote}</p>}
+          <p className="text-muted-foreground">
+            Uses {clock(reel.windowStart)}–{clock(reel.windowEnd)} ({Math.round((reel.windowEnd ?? 0) - (reel.windowStart ?? 0))} s) of a {clock(sourceLength)} clip.
+          </p>
+          <p className="text-muted-foreground">
+            Credited in the caption to {handle} on {reel.platform === 'tiktok' ? 'TikTok' : 'Instagram'}.{' '}
+            <a href={reel.sourcePostUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[44px] items-center font-semibold text-foreground underline underline-offset-2">
+              See the original post
+            </a>
+          </p>
+        </div>
+      </div>
+
+      {changing && (
+        <p className="flex items-center gap-2 text-[11.5px] text-muted-foreground" data-testid="video-changing">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          {reel.changing ? CHANGE_LABEL[reel.changing] : 'Making the video'}. The video above is the previous one until it is ready.
+        </p>
+      )}
+      {reel.changeError && !changing && (
+        <p className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[11.5px] text-amber-700">{reel.changeError}</p>
+      )}
+      {error && <p role="alert" className="rounded-md border border-red-500/30 bg-red-500/5 p-2 text-[11.5px] text-red-700">{error}</p>}
+
+      {editing === 'headline' && (
+        <div className="space-y-1.5">
+          <label className="block text-[11.5px] font-semibold text-foreground" htmlFor={`headline-${reel.id}`}>New headline</label>
+          <textarea
+            id={`headline-${reel.id}`}
+            value={headline}
+            maxLength={REEL_HEADLINE_MAX_CHARS}
+            onChange={(event) => setHeadline(event.target.value)}
+            rows={2}
+            className="w-full rounded-md border border-black/15 bg-card p-2 text-[13px]"
+          />
+          <p className="text-[11px] text-muted-foreground">{headline.length} of {REEL_HEADLINE_MAX_CHARS} characters. One sentence that says what the viewer is watching.</p>
+          <EditButtons busy={busy} disabled={!headline.trim()} onSave={() => void run({ action: 'headline', headline })} onCancel={() => setEditing(null)} />
+        </div>
+      )}
+
+      {editing === 'trim' && (
+        <div className="space-y-1.5" data-testid="trim-editor">
+          <NudgeRow label="Start" value={start} onLess={() => nudge('start', -1)} onMore={() => nudge('start', 1)} />
+          <NudgeRow label="End" value={end} onLess={() => nudge('end', -1)} onMore={() => nudge('end', 1)} />
+          <p className={`text-[11px] ${trimProblem ? 'text-red-700' : 'text-muted-foreground'}`}>
+            {trimProblem ?? `${Math.round(span)} seconds of a ${clock(sourceLength)} clip.`}
+          </p>
+          <EditButtons busy={busy} disabled={Boolean(trimProblem)} onSave={() => void run({ action: 'trim', start, end })} onCancel={() => setEditing(null)} />
+        </div>
+      )}
+
+      {editing === 'swap' && (
+        <div className="space-y-1.5">
+          <label className="block text-[11.5px] font-semibold text-foreground" htmlFor={`swap-${reel.id}`}>Link to a different Instagram or TikTok video</label>
+          <input
+            id={`swap-${reel.id}`}
+            type="url"
+            inputMode="url"
+            value={swapUrl}
+            onChange={(event) => setSwapUrl(event.target.value)}
+            placeholder="https://www.instagram.com/reel/…"
+            className="min-h-[44px] w-full rounded-md border border-black/15 bg-card px-2 text-[13px]"
+          />
+          <label className="block text-[11.5px] font-semibold text-foreground" htmlFor={`swap-file-${reel.id}`}>
+            Instagram won’t let us download it? Upload the video file instead (optional)
+          </label>
+          <input
+            id={`swap-file-${reel.id}`}
+            type="file"
+            accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm"
+            onChange={(event) => setSwapFile(event.target.files?.[0] ?? null)}
+            className="block min-h-[44px] w-full text-[12px] file:mr-2 file:min-h-[44px] file:rounded-md file:border file:border-black/15 file:bg-card file:px-3 file:text-[12px] file:font-semibold"
+          />
+          <label className="block text-[11.5px] font-semibold text-foreground" htmlFor={`swap-handle-${reel.id}`}>
+            Whose video is it?{' '}
+            <span className="font-normal text-muted-foreground">Only needed when the link doesn’t show the @handle.</span>
+          </label>
+          <input
+            id={`swap-handle-${reel.id}`}
+            type="text"
+            value={swapHandle}
+            onChange={(event) => setSwapHandle(event.target.value)}
+            placeholder="@lovindubai"
+            className="min-h-[44px] w-full rounded-md border border-black/15 bg-card px-2 text-[13px]"
+          />
+          <p className="text-[11px] text-muted-foreground">
+            It is credited in the caption to whoever posted it. The new video is made in about a minute.
+          </p>
+          {uploading && (
+            <p className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              Uploading the video…
+            </p>
+          )}
+          <EditButtons
+            busy={busy || uploading}
+            disabled={!swapUrl.trim()}
+            onSave={() => void swap()}
+            onCancel={() => {
+              setEditing(null)
+              resetSwap()
+              setError(null)
+            }}
+          />
+        </div>
+      )}
+
+      {editable && !editing && (
+        <div className="flex flex-wrap gap-1.5">
+          {(['headline', 'trim', 'swap'] as const).map((kind) => (
+            <button
+              key={kind}
+              type="button"
+              disabled={!canChange}
+              onClick={() => {
+                setHeadline(reel.headline ?? '')
+                setStart(reel.windowStart ?? 0)
+                setEnd(reel.windowEnd ?? 0)
+                resetSwap()
+                setError(null)
+                setEditing(kind)
+              }}
+              className="min-h-[44px] rounded-md border border-black/15 bg-card px-3 text-[12px] font-semibold text-foreground disabled:opacity-50"
+            >
+              {kind === 'headline' ? 'Edit headline' : kind === 'trim' ? 'Change trim' : 'Use a different video'}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {approvedAt ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-600/30 bg-emerald-600/5 p-2" data-testid="video-approved">
+          <p className="text-[12px] font-medium text-foreground">
+            You approved this video.{slot ? ` It posts at ${slot}.` : ''}
+          </p>
+          {editable && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void run({ action: 'withdraw' })}
+              className="min-h-[44px] rounded-md px-2 text-[12px] font-semibold text-muted-foreground underline underline-offset-2 disabled:opacity-50"
+            >
+              Take back approval
+            </button>
+          )}
+        </div>
+      ) : (
+        editable && (
+          <div className="space-y-1">
+            <button
+              type="button"
+              disabled={busy || changing || Boolean(editing)}
+              onClick={() => void run({ action: 'approve' })}
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md bg-foreground text-[13px] font-semibold text-background disabled:opacity-50"
+            >
+              {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+              Approve video
+            </button>
+            <p className="text-[11px] text-muted-foreground">It posts only after you approve it. Keeping the story is not enough.</p>
+          </div>
+        )
+      )}
+    </section>
+  )
+}
+
+function NudgeRow({ label, value, onLess, onMore }: { label: string; value: number; onLess: () => void; onMore: () => void }) {
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <span className="text-[12px] font-semibold text-foreground">{label}</span>
+      <span className="flex items-center gap-1.5">
+        <button type="button" aria-label={`${label} one second earlier`} onClick={onLess} className="h-11 w-11 rounded-md border border-black/15 bg-card text-[16px]">‹</button>
+        <span className="w-12 text-center font-mono text-[13px]" aria-live="polite">{clock(value)}</span>
+        <button type="button" aria-label={`${label} one second later`} onClick={onMore} className="h-11 w-11 rounded-md border border-black/15 bg-card text-[16px]">›</button>
+      </span>
+    </div>
+  )
+}
+
+function EditButtons({ busy, disabled, onSave, onCancel }: { busy: boolean; disabled: boolean; onSave: () => void; onCancel: () => void }) {
+  return (
+    <div className="flex gap-1.5">
+      <button
+        type="button"
+        disabled={busy || disabled}
+        onClick={onSave}
+        className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-md bg-foreground text-[13px] font-semibold text-background disabled:opacity-50"
+      >
+        {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+        Make the video again
+      </button>
+      <button type="button" disabled={busy} onClick={onCancel} className="min-h-[44px] rounded-md border border-black/15 bg-card px-3 text-[13px] font-semibold text-muted-foreground">
+        Cancel
+      </button>
+    </div>
+  )
+}

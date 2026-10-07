@@ -1,4 +1,5 @@
 import { pkceS256, signAccessToken, timingSafeEqualString } from '@/lib/mcp/oauth/crypto'
+import { approvedMediaScopes } from '@/lib/mcp/oauth/scopes'
 import { mcpIssuer, mcpResourceUrl } from '@/lib/mcp/oauth/metadata'
 import { clientSecretMatches } from '@/lib/mcp/oauth/register'
 import {
@@ -108,17 +109,19 @@ async function mint(
   row: { clientId: string; publisherId: string; scopes: string[]; resource: string },
   origin: string,
 ): Promise<TokenSuccess | TokenFailure> {
+  const scopes = approvedMediaScopes(row.scopes)
+  if (!scopes) return { error: 'invalid_grant', errorDescription: 'code is missing media:read', status: 400 }
   const { token, expiresIn } = await signAccessToken({
     publisherId: row.publisherId,
     clientId: row.clientId,
-    scopes: row.scopes,
+    scopes,
     issuer: mcpIssuer(origin),
     audience: row.resource,
   })
   const refreshToken = await insertRefreshToken({
     clientId: row.clientId,
     publisherId: row.publisherId,
-    scopes: row.scopes,
+    scopes,
     resource: row.resource,
   })
   return {
@@ -126,6 +129,6 @@ async function mint(
     token_type: 'Bearer',
     expires_in: expiresIn,
     refresh_token: refreshToken,
-    scope: row.scopes.join(' '),
+    scope: scopes.join(' '),
   }
 }

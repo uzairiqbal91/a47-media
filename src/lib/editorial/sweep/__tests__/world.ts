@@ -131,6 +131,8 @@ export function itemRow(overrides: FakeRow = {}): FakeRow {
 }
 
 export interface WorldSeed {
+  /** ENG-1032 — `editorial_reels` rows (the morning's prepared videos). */
+  reels?: FakeRow[]
   workspaces?: FakeRow[]
   routines?: FakeRow[]
   plans?: FakeRow[]
@@ -160,6 +162,7 @@ export function buildDb(seed: WorldSeed = {}): FakeSupabase {
     content_render_variants: seed.renderVariants ?? [],
     content_output_posts: seed.posts ?? [],
     workspace_learning_rules: seed.lessons ?? [],
+    editorial_reels: seed.reels ?? [],
     compliance_workspace_config: seed.regulated
       ? [{ id: 'cfg-1', client_workspace_id: WS, jurisdiction: 'UAE' }]
       : [],

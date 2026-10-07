@@ -32,7 +32,8 @@ function fakeDb(seed: { items: Row[]; plans?: Row[]; silenceCap?: number; clashO
       const run = () => {
         if (table === 'daily_plans') return plans.filter((p) => filters.every(([op, c, v]) => (op === 'in' ? (v as unknown[]).includes(p[c]) : p[c] === v)))
         if (table === 'editorial_routines') return [{ id: 'r1', status: seed.routineStatus ?? 'active', silence_cap: seed.silenceCap ?? 3 }]
-        return [...items.values()].filter((row) => filters.every(([op, c, v]) => op === 'contains' || (op === 'in' ? (v as unknown[]).includes(row[c]) : row[c] === v)))
+        return [...items.values()].filter((row) => filters.every(([op, c, v]) => op === 'contains'
+          || (op === 'notFormat' ? !(v as string[]).includes(row.format as string) : op === 'in' ? (v as unknown[]).includes(row[c]) : row[c] === v)))
       }
       const chain: Record<string, unknown> = {
         select: (_cols?: string, opts?: { count?: string; head?: boolean }) => {
@@ -47,6 +48,12 @@ function fakeDb(seed: { items: Row[]; plans?: Row[]; silenceCap?: number; clashO
         },
         eq: (c: string, v: unknown) => { filters.push(['eq', c, v]); return chain },
         in: (c: string, v: unknown[]) => { filters.push(['in', c, v]); return chain },
+        // ENG-1030 — the cap count leaves videos out: `format.is.null,format.not.in.(…)`.
+        or: (expr: string) => {
+          const excluded = /format\.not\.in\.\(([^)]*)\)/.exec(expr)?.[1].split(',') ?? []
+          filters.push(['notFormat', 'format', excluded])
+          return chain
+        },
         contains: () => { filters.push(['contains', '', null]); return Promise.resolve({ data: run(), error: null }) },
         maybeSingle: () => Promise.resolve({ data: run()[0] ?? null, error: null }),
         upsert: (row: Row) => { trust.push(row); return Promise.resolve({ error: null }) },
@@ -113,6 +120,29 @@ describe('recordOutletTrust', () => {
     const db = fakeDb({ items: [held([DUBAIWEEK], { decided_by: 'u1' }), already], silenceCap: 1, plans: [{ id: 'p1', status: 'executing', confirmation_kind: 'silence' }] })
     await recordOutletTrust(db.client, answer(true))
     expect(db.items.get('i1')).toMatchObject({ execution_status: 'held', held_reason: HELD_REASONS.silenceCap })
+  })
+
+  it('ENG-1030: a VIDEO released by a YES still waits for a person to watch it', async () => {
+    const db = fakeDb({ items: [held([DUBAIWEEK], { format: 'clip_reel', video_approved_at: null })] })
+    expect((await recordOutletTrust(db.client, answer(true))).released).toBe(0)
+    expect(db.items.get('i1')).toMatchObject({ execution_status: 'held', held_reason: HELD_REASONS.videoNotWatched })
+  })
+
+  it('ENG-1030: an APPROVED video is released, with no silence rule — a person watched it', async () => {
+    const db = fakeDb({
+      items: [held([DUBAIWEEK], { format: 'clip_reel', video_approved_at: '2026-10-07T02:00:00Z' })],
+      silenceCap: 0,
+      plans: [{ id: 'p1', status: 'executing', confirmation_kind: 'silence' }],
+    })
+    expect((await recordOutletTrust(db.client, answer(true))).released).toBe(1)
+    expect(db.items.get('i1')).toMatchObject({ execution_status: 'queued' })
+  })
+
+  it('ENG-1030: a video already on its way out spends no silence slot for a carousel released later', async () => {
+    const video = { id: 'v', plan_id: 'p1', client_workspace_id: WS, kind: 'pick', format: 'clip_reel', execution_status: 'queued', material: {}, updated_at: 't0' }
+    const db = fakeDb({ items: [held([DUBAIWEEK], { decided_by: 'u1', format: 'carousel' }), video], silenceCap: 1, plans: [{ id: 'p1', status: 'executing', confirmation_kind: 'silence' }] })
+    await recordOutletTrust(db.client, answer(true))
+    expect(db.items.get('i1')).toMatchObject({ execution_status: 'queued' })
   })
 
   it('⚠ review round 3: a PAUSED routine\'s held story is not released — it would post late on resume', async () => {

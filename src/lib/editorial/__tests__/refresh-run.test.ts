@@ -228,8 +228,8 @@ function installSupersede(db: FakeSupabase) {
       if (row.held_reason && !REPLACEABLE_HOLDS.includes(row.held_reason as string)) continue
       row.execution_status = 'cancelled'
       if (row.kind === 'pick') row.decision = 'drop'
+      row.material = { ...((row.material as object) ?? {}), replaced_by_refresh_at: args.p_at, ...(row.held_reason ? { replaced_held_reason: row.held_reason } : {}) }
       row.held_reason = null
-      row.material = { ...((row.material as object) ?? {}), replaced_by_refresh_at: args.p_at }
       replaced.push(row.id as string)
     }
     return { data: replaced, error: null }
@@ -395,6 +395,14 @@ describe('approveRefreshedItem — a person says yes', () => {
     expect(result).toMatchObject({ slotAt: '2026-09-07T17:00:00.000Z', waitingFor: 'nothing' })
     expect(db.row('daily_plan_items', 'item-2')).toMatchObject({
       execution_status: 'queued', held_reason: null, decision: 'keep', decided_by: OWNER, auto_approved: false, slot_time: '21:00',
+    })
+  })
+
+  it('ENG-1030: approving a refreshed VIDEO story keeps the video held until a person watches it', async () => {
+    db = seed([waiting({ format: 'clip_reel', video_approved_at: null })])
+    await approveRefreshedItem(fakeClient(db), { routine: routine(), itemId: 'item-1', actorUserId: OWNER, now: LATER })
+    expect(db.row('daily_plan_items', 'item-1')).toMatchObject({
+      execution_status: 'held', held_reason: HELD_REASONS.videoNotWatched, decision: 'keep', decided_by: OWNER,
     })
   })
 
