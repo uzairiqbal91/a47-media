@@ -10,7 +10,7 @@ describe('ModelTabSelector', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Choose video model' }))
 
     const models = screen.getByRole('listbox', { name: 'Video models' })
-    expect(within(models).getAllByRole('option')).toHaveLength(10)
+    expect(within(models).getAllByRole('option')).toHaveLength(13) // 10 + the three Genjutsu (Higgsfield) tools added 5 Oct
     const byteplus = within(models).getByRole('group', { name: 'BytePlus' })
     expect(within(byteplus).getAllByRole('option')[0]).toHaveAccessibleName(/Seedance 2\.5/i)
     fireEvent.click(within(models).getByRole('option', { name: /HappyHorse 1\.1/i }))
