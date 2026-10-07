@@ -2586,6 +2586,8 @@ export async function researchTopicToArticle(params: {
       ...(params.blockedPageReader ? { blockedPageReader: params.blockedPageReader } : {}),
       // ENG-998 fix-up — a paywall or cookie page is never read as the article.
       refuseBarrierPages: true,
+      // ENG-1131 — a free backup reader is not started if it could run past the search half.
+      deadlineAt: params.deadlineAt,
       // ENG-1023 — read at the whole budget; `selectCitedSurvivors` cuts it to this source's share.
       maxExcerptChars: PINNED_EXCERPT_MAX_CHARS,
     }))

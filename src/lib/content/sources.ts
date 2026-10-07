@@ -122,9 +122,10 @@ export interface Source {
   /**
    * ENG-998 — which reader produced `excerpt` when it was not our own direct fetch: `'apify'` for a
    * page that refused our server and was read through Apify's residential proxy. Absent = direct.
-   * Provenance only; nothing gates on it.
+   * Provenance only; nothing gates on it. ENG-1131 — `'feed'`: the publisher's own RSS feed carried
+   * the article's full text; `'jina'`: Jina Reader read the page.
    */
-  reader?: 'apify'
+  reader?: 'apify' | 'feed' | 'jina'
   /**
    * ENG-276 R7/KTD7 — what KIND of source this is, when the server could tell.
    *
@@ -260,7 +261,7 @@ export function normalizeSources(raw: unknown): Source[] {
       excerpt_v: typeof e.excerpt_v === 'number' ? e.excerpt_v : undefined,
       final_url: typeof e.final_url === 'string' ? e.final_url : undefined,
       // ENG-998 — the reader provenance rides the same copy hop as the excerpt it describes.
-      reader: e.reader === 'apify' ? 'apify' : undefined,
+      reader: e.reader === 'apify' || e.reader === 'feed' || e.reader === 'jina' ? e.reader : undefined,
       // ENG-276 KTD7 — the label rides the SAME `news.sources → content_outputs.sources` hop as the
       // verification carriage. A whitelist that dropped it would make the writer's note and the
       // judge's outlet line disagree with the persisted row the moment anything re-reads it.

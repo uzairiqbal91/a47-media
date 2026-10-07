@@ -57,6 +57,7 @@ import {
   VERIFY_CONCURRENCY,
   rejectionByteFields,
   type RejectionReasonCode,
+  type SourceReader,
   type VerifiedSource,
   type FetchedSourcePage,
 } from '@/lib/ai/verify-sources'
@@ -141,6 +142,17 @@ export const BOT_WALL_STATUSES: ReadonlySet<number> = new Set([401, 403, 429])
  */
 export interface OperatorBlockedPageReader {
   read: (url: string) => Promise<ProxiedPageRead>
+  /**
+   * ENG-1131 — further readers, tried in order when the second reader did not get the article (a
+   * refusal, a barrier page, an off-site landing, a run that did not finish). Free ones only: a
+   * paid read is never repeated. `via` is recorded on the source row as its `reader`.
+   */
+  fallbacks?: readonly {
+    via: Exclude<SourceReader, 'apify'>
+    read: (url: string) => Promise<ProxiedPageRead>
+    /** The longest this reader can take. It is skipped when that would run past `deadlineAt`. */
+    budgetMs: number
+  }[]
 }
 
 /**
@@ -288,6 +300,12 @@ export interface ReadOperatorUrlOptions {
    * articles. (The second reader always applies the check: only research supplies one.)
    */
   refuseBarrierPages?: boolean
+  /**
+   * ENG-1131 — epoch ms the caller's search half must end by. A backup-reader fallback that could not
+   * finish before it is not started: a late read would push the research tool past its own abort and
+   * leave the piece's outcome unknown, which is worse than the named refusal.
+   */
+  deadlineAt?: number
 }
 
 /** What the watch path gives back for a pasted video, in the shape a source needs. */
@@ -760,41 +778,74 @@ async function readThroughSecondReader(
     return { ok: false, url, finalUrl, reason, httpStatus: status }
   }
   if (unreadableArticlePublisher(url) || unreadableArticlePublisher(refusedAt)) return fail('blocked_both_readers')
-  let read: ProxiedPageRead
+
+  const first = await readOnceThrough(url, refusedAt, 'apify', reader.read, opts, fail)
+  if (first.ok || first.final) return first.read
+  // ENG-1131 — the publisher's own feed, then a free reader. Each gets the same landing, extraction
+  // and barrier checks as the second reader. A page that is GONE stops here (a 404 is a fact about
+  // the link, not a refusal), and if none of them reads it the second reader's own failure is the
+  // one reported, so the operator's sentence is unchanged.
+  for (const fallback of reader.fallbacks ?? []) {
+    if (opts.deadlineAt !== undefined && Date.now() + fallback.budgetMs > opts.deadlineAt) {
+      console.warn('[read-operator-url] no time left for a backup reader', { url, via: fallback.via })
+      break
+    }
+    const next = await readOnceThrough(url, refusedAt, fallback.via, fallback.read, opts, fail)
+    if (next.ok) return next.read
+    if (next.final) return next.read
+  }
+  return first.read
+}
+
+type ReaderAttempt =
+  | { ok: true; final: true; read: OperatorUrlRead }
+  /** `final`: no other reader should be asked (the page is gone). */
+  | { ok: false; final: boolean; read: OperatorReadFailure }
+
+/** One reader's attempt at a page that refused us, through the shared checks. Never throws. */
+async function readOnceThrough(
+  url: string,
+  refusedAt: string,
+  via: SourceReader,
+  read: (url: string) => Promise<ProxiedPageRead>,
+  opts: ReadOperatorUrlOptions,
+  fail: (reason: OperatorReadFailureReason, finalUrl?: string, status?: number | null) => OperatorReadFailure,
+): Promise<ReaderAttempt> {
+  let result: ProxiedPageRead
   try {
-    read = await reader.read(refusedAt)
+    result = await read(refusedAt)
   } catch {
     // An injected reader is meant never to throw; if it does, the run may have started and billed.
-    return fail('backup_read_unfinished')
+    return { ok: false, final: false, read: fail('backup_read_unfinished') }
   }
-  if (read.kind === 'unfinished') return fail('backup_read_unfinished')
-  if (read.kind === 'not_found') return fail('fetch_failed', refusedAt, 404)
-  if (read.kind === 'unavailable') return fail('fetch_failed')
-  if (read.kind === 'refused') return fail('blocked_both_readers')
+  if (result.kind === 'unfinished') return { ok: false, final: false, read: fail('backup_read_unfinished') }
+  if (result.kind === 'not_found') return { ok: false, final: true, read: fail('fetch_failed', refusedAt, 404) }
+  if (result.kind === 'unavailable') return { ok: false, final: false, read: fail('fetch_failed') }
+  if (result.kind === 'refused') return { ok: false, final: false, read: fail('blocked_both_readers') }
 
-  // Where the proxy LANDED is an address we never checked, and it becomes the citation. A redirect
+  // Where the reader LANDED is an address we never checked, and it becomes the citation. A redirect
   // OFF the pasted site (a consent wall, a geo page, a tracker, a social login) means what came back
   // is not the page the operator named, so it is refused rather than cited. (A social host never
   // gets here as the PASTED site: the direct read refuses it as `social_host` before any status.)
-  const landed = sameSiteHttpUrl(read.finalUrl, refusedAt)
-  if (!landed) return fail('blocked_both_readers', refusedAt, null)
+  const landed = sameSiteHttpUrl(result.finalUrl, refusedAt)
+  if (!landed) return { ok: false, final: false, read: fail('blocked_both_readers', refusedAt, null) }
 
-  const page = await pageFromProxiedHtml(read.html, landed, { url, budget: opts.budget })
+  const page = await pageFromProxiedHtml(result.html, landed, { url, budget: opts.budget })
   if (!page.ok) {
-    return { ...fail(page.rejected.reason, page.rejected.finalUrl, 200), ...rejectionByteFields(page.rejected) }
+    return { ok: false, final: false, read: { ...fail(page.rejected.reason, page.rejected.finalUrl, 200), ...rejectionByteFields(page.rejected) } }
   }
   const barrier = barrierPageKind(page.page)
   if (barrier) {
-    console.warn('[read-operator-url] second reader returned a barrier page, not the article', { url, finalUrl: landed, barrier })
-    return fail('blocked_both_readers', landed, 200)
+    console.warn('[read-operator-url] a backup reader returned a barrier page, not the article', { url, finalUrl: landed, barrier, via })
+    return { ok: false, final: false, read: fail('blocked_both_readers', landed, 200) }
   }
   const { source, thin, excerptChars } = pinnedSurvivorFromPage(url, page.page, {
     maxExcerptChars: opts.maxExcerptChars,
     trust: 'operator',
   })
-  source.readVia = 'apify'
-  console.info('[read-operator-url] pinned read via second reader', { url, finalUrl: landed, excerptChars })
-  return { ok: true, url, source, thin, excerptChars, outboundLinks: [] }
+  source.readVia = via
+  console.info('[read-operator-url] pinned read via a backup reader', { url, finalUrl: landed, excerptChars, via })
+  return { ok: true, final: true, read: { ok: true, url, source, thin, excerptChars, outboundLinks: [] } }
 }
 
 /** `candidate` when it is an http(s) address on `origin`'s host or a subdomain of it (`www.` ignored), else null. */

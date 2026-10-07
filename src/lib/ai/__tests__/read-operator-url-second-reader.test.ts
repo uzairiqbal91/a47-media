@@ -277,3 +277,98 @@ access to quality journalism on any device. Cancel anytime during your trial. Ex
     expect(src).toMatch(/readOperatorUrls\(sourceUrls, \{[\s\S]{0,800}refuseBarrierPages: true/)
   })
 })
+
+describe('ENG-1131 — when Apify fails too, the free fallbacks are tried in order', () => {
+  function withFallbacks(
+    first: ProxiedPageRead,
+    feed: ProxiedPageRead,
+    jina: ProxiedPageRead,
+  ) {
+    const feedRead = vi.fn(async () => feed)
+    const jinaRead = vi.fn(async () => jina)
+    const blocked: OperatorBlockedPageReader = {
+      read: vi.fn(async () => first),
+      fallbacks: [{ via: 'feed', read: feedRead, budgetMs: 8_000 }, { via: 'jina', read: jinaRead, budgetMs: 12_000 }],
+    }
+    return { blocked, feedRead, jinaRead }
+  }
+
+  it('Apify refused → the publisher feed reads it, and the source says it came from the feed', async () => {
+    directAnswers(403)
+    const { blocked, feedRead, jinaRead } = withFallbacks(
+      { kind: 'refused', httpStatus: 403 },
+      { kind: 'page', html: ARTICLE_HTML, finalUrl: URL_ },
+      { kind: 'refused', httpStatus: null },
+    )
+    const read = await readOperatorUrl(URL_, { blockedPageReader: blocked })
+    expect(read.ok).toBe(true)
+    if (!read.ok) return
+    expect(read.source.readVia).toBe('feed')
+    expect(read.source.excerpt).toContain('flydubai first officer')
+    expect(feedRead).toHaveBeenCalledWith(URL_)
+    expect(jinaRead).not.toHaveBeenCalled()
+  })
+
+  it('Apify returned a barrier page and the feed has nothing → Jina reads it', async () => {
+    directAnswers(403)
+    const challenge = '<html><head><title>Just a moment...</title></head><body>Checking your browser</body></html>'
+    const { blocked, jinaRead } = withFallbacks(
+      { kind: 'page', html: challenge, finalUrl: URL_ },
+      { kind: 'refused', httpStatus: null },
+      { kind: 'page', html: ARTICLE_HTML, finalUrl: URL_ },
+    )
+    const read = await readOperatorUrl(URL_, { blockedPageReader: blocked })
+    expect(read.ok && read.source.readVia).toBe('jina')
+    expect(jinaRead).toHaveBeenCalledTimes(1)
+  })
+
+  it('a Cloudflare challenge from Jina is refused like any barrier page, and Apify\'s failure is reported', async () => {
+    directAnswers(403)
+    const challenge = '<html><head><title>Just a moment...</title></head><body>Checking your browser</body></html>'
+    const { blocked } = withFallbacks(
+      { kind: 'unfinished' },
+      { kind: 'unavailable' },
+      { kind: 'page', html: challenge, finalUrl: URL_ },
+    )
+    const read = await readOperatorUrl(URL_, { blockedPageReader: blocked })
+    // The operator's sentence is unchanged from before the fallbacks existed.
+    expect(read).toMatchObject({ ok: false, reason: 'backup_read_unfinished' })
+  })
+
+  it('a page that is GONE stops the chain: nobody else is asked', async () => {
+    directAnswers(403)
+    const { blocked, feedRead, jinaRead } = withFallbacks(
+      { kind: 'not_found' },
+      { kind: 'page', html: ARTICLE_HTML, finalUrl: URL_ },
+      { kind: 'page', html: ARTICLE_HTML, finalUrl: URL_ },
+    )
+    const read = await readOperatorUrl(URL_, { blockedPageReader: blocked })
+    expect(read).toMatchObject({ ok: false, reason: 'fetch_failed', httpStatus: 404 })
+    expect(feedRead).not.toHaveBeenCalled()
+    expect(jinaRead).not.toHaveBeenCalled()
+  })
+
+  it('a fallback that could run past the research deadline is not started', async () => {
+    directAnswers(403)
+    const { blocked, feedRead, jinaRead } = withFallbacks(
+      { kind: 'refused', httpStatus: 403 },
+      { kind: 'page', html: ARTICLE_HTML, finalUrl: URL_ },
+      { kind: 'page', html: ARTICLE_HTML, finalUrl: URL_ },
+    )
+    const read = await readOperatorUrl(URL_, { blockedPageReader: blocked, deadlineAt: Date.now() + 5_000 })
+    expect(read).toMatchObject({ ok: false, reason: 'blocked_both_readers' })
+    expect(feedRead).not.toHaveBeenCalled()
+    expect(jinaRead).not.toHaveBeenCalled()
+  })
+
+  it('a fallback that lands on another site is not cited', async () => {
+    directAnswers(403)
+    const { blocked } = withFallbacks(
+      { kind: 'refused', httpStatus: 403 },
+      { kind: 'refused', httpStatus: null },
+      { kind: 'page', html: ARTICLE_HTML, finalUrl: 'https://consent.example.com/wall' },
+    )
+    const read = await readOperatorUrl(URL_, { blockedPageReader: blocked })
+    expect(read).toMatchObject({ ok: false, reason: 'blocked_both_readers' })
+  })
+})
