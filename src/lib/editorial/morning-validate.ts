@@ -105,6 +105,7 @@ function storyFromMaterial(candidate: MorningCandidate): Partial<ItemMaterial> {
       ? {
         watch_list: {
           accounts: [...agreement.accounts].slice(0, 50),
+          ...(agreement.foundThrough ? { found_through: [...agreement.foundThrough].slice(0, 50) } : {}),
           first_by: agreement.firstBy,
           top_engagement: agreement.topEngagement,
           post_url: agreement.postUrl || null,

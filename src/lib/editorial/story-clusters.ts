@@ -186,6 +186,11 @@ export interface StoryCluster {
   posts: readonly AccountPost[]
   /** DISTINCT accounts, lowercased. This is the number that ranks the cluster. */
   accounts: readonly string[]
+  /**
+   * ENG-1133 — the DISTINCT watched handles these posts were found through. Equal to `accounts`
+   * unless a collab or repost owned by someone else came in through a watched account's feed.
+   */
+  foundThrough: readonly string[]
   /** The strongest single post in the group — what the card would lead with. */
   lead: AccountPost
   /** Best engagement in the group. Null only when no post in it reported any. */
@@ -239,6 +244,7 @@ export function clusterByStory(posts: readonly AccountPost[]): StoryCluster[] {
 
   const clusters: StoryCluster[] = [...grouped.values()].map((group) => {
     const accounts = [...new Set(group.map((p) => p.account.toLowerCase()))]
+    const foundThrough = [...new Set(group.map((p) => (p.foundThrough ?? p.account).toLowerCase()))]
     const engagements = group.map((p) => p.engagement).filter((e): e is number => e !== null)
     const times = group.map((p) => p.postedAt).filter((t): t is string => Boolean(t)).sort()
     // The lead is the group's strongest post. A null engagement never wins — it has not
@@ -247,6 +253,7 @@ export function clusterByStory(posts: readonly AccountPost[]): StoryCluster[] {
     return {
       posts: group,
       accounts,
+      foundThrough,
       lead,
       topEngagement: engagements.length > 0 ? Math.max(...engagements) : null,
       firstPostedAt: times[0] ?? null,

@@ -157,6 +157,7 @@ export function parseTikTokAccountPost(
   return {
     account: owner ? `@${owner.replace(/^@+/, '').toLowerCase()}` : queriedAccount,
     ownerConfirmed: owner !== undefined,
+    foundThrough: queriedAccount.toLowerCase(),
     caption: caption.slice(0, ACCOUNT_POST_CAPTION_CHARS),
     postUrl,
     postedAt,

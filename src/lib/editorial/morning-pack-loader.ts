@@ -911,6 +911,39 @@ interface WatchedAccountsRead {
 }
 
 /**
+ * De-duplicated by permalink, which is what makes `postUrl` a hard parse requirement rather than a
+ * field nobody reads: now that a post is attributed to the account that OWNS it, one collab between
+ * two watched accounts comes back from both queries as the same post.
+ *
+ * ENG-1133 — and so which copy survives says nothing about which accounts are watched. A post whose
+ * OWNER is itself on the watch list (same platform) counts as found through its owner, whichever
+ * partner's read returned it first; only an owner we do not watch keeps the handle we queried, so
+ * the card can say "@owner with @watched".
+ */
+export function dedupeWatchedPosts(
+  results: readonly { account: Pick<ClearedFootageAccount, 'platform' | 'handle'>; outcome: { posts: readonly AccountPost[] } }[],
+  watchlist: readonly Pick<ClearedFootageAccount, 'platform' | 'handle'>[],
+): AccountPost[] {
+  const watchedHandle = (platform: string | null | undefined, handle: string) =>
+    `${platform ?? 'instagram'}:${normalizeFootageHandle(handle)}`
+  const watchedHandles = new Set(watchlist.map((account) => watchedHandle(account.platform, account.handle)))
+  const seen = new Set<string>()
+  const readPosts: AccountPost[] = []
+  for (const result of results) {
+    for (const post of result.outcome.posts) {
+      if (seen.has(post.postUrl)) continue
+      seen.add(post.postUrl)
+      readPosts.push(
+        watchedHandles.has(watchedHandle(result.account.platform, post.account))
+          ? { ...post, foundThrough: post.account.toLowerCase() }
+          : post,
+      )
+    }
+  }
+  return readPosts
+}
+
+/**
  * ENG-1025 — whether the watch list led this morning, and if not, why. The card says which, because
  * "nothing on your watch list was news" and "we could not read your watch list" ask different things
  * of the client.
@@ -1074,16 +1107,9 @@ async function loadWatchedAccountLeads(
   }))
   const timedOut = polled.length - results.length
 
-  // De-duplicated by permalink, which is what makes `postUrl` a hard parse requirement rather than
-  // a field nobody reads: now that a post is attributed to the account that OWNS it, one collab
-  // between two watched accounts comes back from both queries as the same post.
-  const seen = new Set<string>()
-  const readPosts: AccountPost[] = []
-  for (const post of results.flatMap((r) => r.outcome.posts)) {
-    if (seen.has(post.postUrl)) continue
-    seen.add(post.postUrl)
-    readPosts.push(post)
-  }
+  // Every cleared account, not only the ones read this morning: a collab owned by account #20, or
+  // by a clips-only account, is still an account this client watches.
+  const readPosts = dedupeWatchedPosts(results, accounts)
 
   /**
    * ENG-599 — the traction bar, applied AFTER de-duplication so a post is judged once.
@@ -1188,7 +1214,10 @@ function describeAgreement(cluster: StoryCluster): string {
   const named = accounts.slice(0, 4).join(', ')
   const rest = accounts.length > 4 ? ` and ${accounts.length - 4} more` : ''
   const first = firstPostedAt ? `, first by ${earliestAccount(cluster)}` : ''
-  return `${accounts.length} watched accounts posted this — ${named}${rest}${first}`
+  // ENG-1133 — a collab owner reached through a watched feed is not itself watched.
+  const watched = new Set(cluster.foundThrough)
+  const allWatched = accounts.every((account) => watched.has(account))
+  return `${accounts.length} ${allWatched ? 'watched accounts' : 'accounts'} posted this — ${named}${rest}${first}`
 }
 
 /** Which account in the group posted earliest. Falls back to the lead when no time is reported. */
@@ -1359,6 +1388,7 @@ function reportedByMeaning(
 
     const agreement: SocialAgreement = {
       accounts: story.accounts,
+      ...(story.foundThrough ? { foundThrough: story.foundThrough } : {}),
       firstBy: story.firstBy,
       topEngagement: story.topEngagement,
       postUrl: story.postUrl,
@@ -1367,7 +1397,8 @@ function reportedByMeaning(
       ? headStartHours({ firstPostedAt: story.firstPostedAt, firstSeenAt: now.toISOString() }, candidate.publishedAt, now)
       : null
     const headStart: HeadStart | undefined = hours
-      ? { accounts: [...story.accounts], firstBy: story.firstBy, hours, publisher: candidate.publisher }
+      // ENG-1133 — "N of your accounts had this": the watched accounts, not every owner.
+      ? { accounts: [...(story.foundThrough ?? story.accounts)], firstBy: story.firstBy, hours, publisher: candidate.publisher }
       : undefined
     stories.add(story)
     byCandidate.set(candidateId, headStart ? { agreement, headStart } : { agreement })

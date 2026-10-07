@@ -139,6 +139,7 @@ export async function sourceTheWatchList(input: SocialFirstInput): Promise<Socia
       story: {
         title: `${candidate.title} ${candidate.summary}`.trim(),
         accounts: candidate.agreement!.accounts,
+        ...(candidate.agreement!.foundThrough ? { foundThrough: candidate.agreement!.foundThrough } : {}),
         firstBy: candidate.agreement!.firstBy,
         topEngagement: candidate.agreement!.topEngagement,
         postUrl: candidate.agreement!.postUrl,
@@ -253,7 +254,7 @@ function buildWatchCandidate(id: string, item: WatchStory, result: TwoSourceResu
     ? headStartHours({ firstPostedAt: story.firstPostedAt, firstSeenAt: now.toISOString() }, first.publishedAt, now)
     : null
   const headStart: HeadStart | undefined = hours
-    ? { accounts: [...story.accounts], firstBy: story.firstBy, hours, publisher: first.publisher }
+    ? { accounts: [...(story.foundThrough ?? story.accounts)], firstBy: story.firstBy, hours, publisher: first.publisher }
     : undefined
   return {
     id,
@@ -271,7 +272,13 @@ function buildWatchCandidate(id: string, item: WatchStory, result: TwoSourceResu
     publishedAt: first.publishedAt,
     feedArticleId: null,
     origin: 'watch_list',
-    agreement: { accounts: story.accounts, firstBy: story.firstBy, topEngagement: story.topEngagement, postUrl: story.postUrl },
+    agreement: {
+      accounts: story.accounts,
+      ...(story.foundThrough ? { foundThrough: story.foundThrough } : {}),
+      firstBy: story.firstBy,
+      topEngagement: story.topEngagement,
+      postUrl: story.postUrl,
+    },
     sources: result.reports.map(reportToSource),
     ...(item.alsoTrending.length > 0 ? { alsoTrending: item.alsoTrending } : {}),
     ...(headStart ? { headStart } : {}),

@@ -230,6 +230,7 @@ function asPost(caption: string) {
 function agreementOf(story: UnreportedStory): SocialAgreement {
   return {
     accounts: story.accounts,
+    ...(story.foundThrough ? { foundThrough: story.foundThrough } : {}),
     firstBy: story.firstBy,
     topEngagement: story.topEngagement,
     postUrl: story.postUrl,
@@ -324,7 +325,7 @@ export async function corroborateWatchList(input: CorroborateInput): Promise<Cor
       ? headStartHours({ firstPostedAt: story.firstPostedAt, firstSeenAt: input.now.toISOString() }, publishedAt, input.now)
       : null
     const headStart: HeadStart | undefined = hours
-      ? { accounts: [...story.accounts], firstBy: story.firstBy, hours, publisher }
+      ? { accounts: [...(story.foundThrough ?? story.accounts)], firstBy: story.firstBy, hours, publisher }
       : undefined
 
     result.candidates.push({

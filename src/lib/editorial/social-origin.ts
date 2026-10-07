@@ -40,6 +40,11 @@ import { buildWordWeights, sameStory, type StoryCluster } from './story-clusters
 export interface SocialAgreement {
   /** Distinct accounts that posted the story. The number that ranked it. */
   accounts: readonly string[]
+  /**
+   * ENG-1133 — the watched accounts those posts came through. Differs from `accounts` on a collab
+   * owned by an account the client does not watch. Absent on agreements built before it existed.
+   */
+  foundThrough?: readonly string[]
   /** Who posted it earliest. Who ran it first is worth showing. */
   firstBy: string
   /** Best engagement any one of them saw. Null when none reported a number. */
@@ -101,6 +106,7 @@ function agreementOf(cluster: StoryCluster): SocialAgreement {
     : cluster.lead
   return {
     accounts: cluster.accounts,
+    foundThrough: cluster.foundThrough,
     firstBy: first.account,
     topEngagement: cluster.topEngagement,
     postUrl: cluster.lead.postUrl,
@@ -141,6 +147,8 @@ export interface UnreportedStory {
    * (it cannot be made from an outlet nobody ticked) and the card says who reported it.
    */
   reportedBy?: { publisher: string; url: string; publishedAt: string | null }
+  /** ENG-1133 — see {@link SocialAgreement.foundThrough}. */
+  foundThrough?: readonly string[]
   /** Who ran it first — a different fact from who did best, and the one worth showing. */
   firstBy: string
   /** Best engagement any one post saw. Null when none reported a number. */
@@ -232,6 +240,7 @@ export function applySocialOrigin(
     return {
       title: cluster.lead.caption.split('\n')[0].slice(0, 200),
       accounts: agreement.accounts,
+      ...(agreement.foundThrough ? { foundThrough: agreement.foundThrough } : {}),
       firstBy: agreement.firstBy,
       topEngagement: agreement.topEngagement,
       // `safePermalink` still matters even though nothing can cite this: the url reaches an `href`,
@@ -257,5 +266,8 @@ export function agreementLine(agreement: SocialAgreement | undefined): string | 
   if (accounts.length < 2) return `${accounts[0] ?? firstBy} posted this${traction}`
   const named = accounts.slice(0, 4).join(', ')
   const rest = accounts.length > 4 ? ` and ${accounts.length - 4} more` : ''
-  return `${accounts.length} watched accounts posted this — ${named}${rest}, first by ${firstBy}${traction}`
+  // ENG-1133 — a collab owner reached through a watched feed is not itself watched.
+  const watched = new Set((agreement.foundThrough ?? accounts).map((a) => a.toLowerCase()))
+  const allWatched = accounts.every((a) => watched.has(a.toLowerCase()))
+  return `${accounts.length} ${allWatched ? 'watched accounts' : 'accounts'} posted this — ${named}${rest}, first by ${firstBy}${traction}`
 }

@@ -1087,6 +1087,12 @@ export const itemMaterialSchema = z
         first_by: z.string(),
         top_engagement: z.number().nullish(),
         post_url: z.string().max(2000).nullish(),
+        /**
+         * ENG-1133 — the watched accounts the posts came through. An entry of `accounts` missing here
+         * owns a collab or repost that reached us through one of these, so the card must not call it
+         * "an account you watch". Absent on picks made before it was recorded.
+         */
+        found_through: z.array(z.string()).max(50).optional(),
       })
       .optional(),
     /** ENG-1025 — the trending scans that also carried the story ("X", "Reddit"). A boost, never a source. */

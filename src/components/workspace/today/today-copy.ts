@@ -1134,12 +1134,27 @@ export function storyFromTag(storyFrom: 'watch_list' | 'feeds' | undefined): str
  * ENG-1025 — "Posted by 4 accounts you watch: …", with the best engagement seen. Engagement is
  * "about" because it is what the run saw that morning and keeps growing afterwards.
  */
-export function postedByLine(watch: { accounts: readonly string[]; first_by: string; top_engagement?: number | null }): string {
-  const named = watch.accounts.slice(0, 3).join(', ')
-  const rest = watch.accounts.length > 3 ? ` and ${watch.accounts.length - 3} more` : ''
-  const who = watch.accounts.length > 1
-    ? `Posted by ${watch.accounts.length} accounts you watch: ${named}${rest}`
-    : `Posted by ${watch.accounts[0] ?? watch.first_by}, an account you watch`
+export function postedByLine(watch: {
+  accounts: readonly string[]
+  first_by: string
+  top_engagement?: number | null
+  found_through?: readonly string[] | null
+}): string {
+  // ENG-1133 — only the accounts the posts came THROUGH are watched. A collab or repost owned by
+  // somebody else is named as "with", never called "an account you watch". Old picks carry no
+  // `found_through`, and for them the posting accounts are the best record there is.
+  const watched = watch.found_through?.length ? watch.found_through : watch.accounts
+  const watchedKeys = new Set(watched.map((a) => a.toLowerCase()))
+  const others = watch.accounts.filter((a) => !watchedKeys.has(a.toLowerCase()))
+  const withOthers = others.slice(0, 2).join(' and ')
+
+  const named = watched.slice(0, 3).join(', ')
+  const rest = watched.length > 3 ? ` and ${watched.length - 3} more` : ''
+  const who = watched.length > 1
+    ? `Posted by ${watched.length} accounts you watch: ${named}${rest}${withOthers ? `, with ${withOthers}` : ''}`
+    : withOthers
+      ? `Posted by ${withOthers} with ${watched[0]}, an account you watch`
+      : `Posted by ${watch.accounts[0] ?? watched[0] ?? watch.first_by}, an account you watch`
   const engagement = typeof watch.top_engagement === 'number' && watch.top_engagement > 0
     ? ` · about ${watch.top_engagement.toLocaleString('en-US')} likes and comments`
     : ''

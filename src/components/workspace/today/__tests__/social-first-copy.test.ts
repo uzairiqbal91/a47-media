@@ -9,6 +9,20 @@ describe('ENG-1025 — what the card says about a social-first pick', () => {
     expect(postedByLine({ accounts: ['@a'], first_by: '@a', top_engagement: null })).toBe('Posted by @a, an account you watch.')
   })
 
+  it('ENG-1133 — names a collab owner the client does not watch as "with", never as watched', () => {
+    // The 7 Oct case: @lovinabudhabi's collab reached us through @lovindubai's feed.
+    expect(postedByLine({ accounts: ['@lovinabudhabi'], found_through: ['@lovindubai'], first_by: '@lovinabudhabi', top_engagement: 2129 }))
+      .toBe('Posted by @lovinabudhabi with @lovindubai, an account you watch · about 2,129 likes and comments.')
+    // Two watched accounts, one of them via a collab owner.
+    expect(postedByLine({ accounts: ['@lovinabudhabi', '@gulfnews'], found_through: ['@lovindubai', '@gulfnews'], first_by: '@gulfnews' }))
+      .toBe('Posted by 2 accounts you watch: @lovindubai, @gulfnews, with @lovinabudhabi.')
+    // Owner and watched account are the same: unchanged sentence, whatever the case.
+    expect(postedByLine({ accounts: ['@gulfnews'], found_through: ['@GulfNews'], first_by: '@gulfnews' }))
+      .toBe('Posted by @gulfnews, an account you watch.')
+    // A pick saved before ENG-1133 has no found_through: the old sentence stands.
+    expect(postedByLine({ accounts: ['@a', '@b'], first_by: '@a' })).toBe('Posted by 2 accounts you watch: @a, @b.')
+  })
+
   it('tags social versus news, and says the boost only when it applied', () => {
     expect(storyFromTag('watch_list')).toBe('From your watch list')
     expect(storyFromTag('feeds')).toBe('From the news')
