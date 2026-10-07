@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/content/hero-image', () => ({
   SOURCE_HERO_MODEL: 'source-photo',
   renderSourceHeroBytes: vi.fn(async () => null),
-  renderHeroImageBytes: vi.fn(async () => ({ bytes: new Uint8Array([7, 7]), mimeType: 'image/png' as const, model: 'gpt-image-2' })),
+  renderHeroImageBytes: vi.fn(async () => ({ bytes: new Uint8Array([7, 7]), mimeType: 'image/png' as const, model: 'gpt-image-2.5-flare' })),
   applyHeroWatermark: vi.fn(async () => new Uint8Array([9, 9])),
 }))
 vi.mock('@/lib/content/source-image', () => ({ resolveSourceImageUrl: vi.fn(async () => null) }))
@@ -170,7 +170,7 @@ describe('paintArticleCover', () => {
       status: 'completed',
       image_url: `https://cdn.example/hero-images/${RUN_ID}/hero-v1.png`,
       storage_path: `${RUN_ID}/hero-v1.png`,
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       body_images: 'pending',
       paint_claim: TOKEN,
     })
@@ -257,7 +257,7 @@ describe('paintArticleCover', () => {
     vi.mocked(renderHeroImageBytes).mockImplementationOnce(async () => {
       // The sweep lands mid-paint.
       db.row().hero_image = { ...(db.row().hero_image as Row), status: 'failed', error: COVER_TIMED_OUT_ERROR }
-      return { bytes: new Uint8Array([1]), mimeType: 'image/png', model: 'gpt-image-2' }
+      return { bytes: new Uint8Array([1]), mimeType: 'image/png', model: 'gpt-image-2.5-flare' }
     })
 
     expect(await paintArticleCover(db.client, job())).toEqual({ status: 'skipped', reason: 'superseded' })

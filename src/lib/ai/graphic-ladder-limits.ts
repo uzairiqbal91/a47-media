@@ -7,12 +7,24 @@
 
 /** Which model produced the bytes. Recorded on the ladder's output, never assumed. */
 export type GraphicModel =
-  | 'gpt-image-2'
   | 'gpt-image-2.5-flare'
   | 'gpt-image-2.5-sunburst'
   | 'nano-banana-pro'
   | 'seedream'
   | 'seedream-pro'
+
+/**
+ * ENG-1138 — the GPT image model every graphic feature paints and edits with: carousels, graphics,
+ * story pictures, clean plates and media layers, the MCP connector, agent-video keyframes. A new
+ * graphic content type reads THIS, never a model id of its own. GPT Image 2.5 Flare replaced GPT
+ * Image 2 on 7 Oct 2026: Andre's blind review of 42 matched carousel slides, Flare 20 · GPT Image 2
+ * 7 · same 15; median paint 28 s vs 53 s; 4.8¢ vs 8.5¢ a slide; word checks equal.
+ */
+export const DEFAULT_GPT_IMAGE_MODEL = 'gpt-image-2.5-flare' satisfies GraphicModel
+export const DEFAULT_GPT_IMAGE_MODEL_LABEL = 'GPT Image 2.5 Flare'
+
+/** The shared `auto` ladder, in order — one list for the ladder and the render record that names it. */
+export const AUTO_GRAPHIC_LADDER: readonly GraphicModel[] = [DEFAULT_GPT_IMAGE_MODEL, 'nano-banana-pro', 'seedream']
 
 /** Floor below which a ladder rung is not worth starting — better to fall through than to start and be cut. */
 export const MIN_LADDER_RUNG_MS = 20_000
@@ -32,7 +44,7 @@ export const MIN_LADDER_RUNG_MS = 20_000
  */
 export const FALLBACK_RUNG_RESERVE_MS = 45_000
 
-/** Per-reference byte ceiling. GPT Image 2 rejects references above ~4.5MB; downscale rather than drop. */
+/** Per-reference byte ceiling. GPT Image rejects references above ~4.5MB; downscale rather than drop. */
 export const MAX_REFERENCE_BYTES = 4_000_000
 
 /**
@@ -57,7 +69,6 @@ export function namedFallbackReserveMs(params: { budgetMs: number; primary: Grap
  * 240 s window against a 300 s route.
  */
 export const GRAPHIC_MODEL_SELECTED_CEILING_MS: Record<GraphicModel, number> = {
-  'gpt-image-2': 180_000,
   'gpt-image-2.5-flare': 180_000,
   'gpt-image-2.5-sunburst': 180_000,
   'nano-banana-pro': 180_000,

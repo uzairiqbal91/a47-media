@@ -13,8 +13,18 @@ import {
   CAROUSEL_DECK_ANCHOR_ENABLED,
   carouselDeckAnchorPlan,
   carouselAiSlideBudgetMs,
+  CAROUSEL_STORY_PICTURE_SETTINGS,
+  resolveCarouselAiImageModel,
 } from '@/lib/content/carousel-ai-models'
-import { FALLBACK_RUNG_RESERVE_MS, GRAPHIC_MODEL_SELECTED_CEILING_MS, namedFallbackReserveMs } from '@/lib/ai/graphic-ladder-limits'
+import {
+  AUTO_GRAPHIC_LADDER,
+  DEFAULT_GPT_IMAGE_MODEL,
+  FALLBACK_RUNG_RESERVE_MS,
+  GRAPHIC_MODEL_SELECTED_CEILING_MS,
+  namedFallbackReserveMs,
+} from '@/lib/ai/graphic-ladder-limits'
+import { CAROUSEL_PAINT_HEDGE_MODELS } from '@/lib/content/carousel-paint-hedge'
+import { startContentPaintInputSchema } from '@/lib/api/v1/content-paint-schemas'
 import { RENDER_CAROUSEL_LEASE_SECONDS } from '@/lib/agent/effects/render-carousel-lease'
 
 describe('carousel AI model defaults', () => {
@@ -22,13 +32,45 @@ describe('carousel AI model defaults', () => {
     expect(DEFAULT_CAROUSEL_AI_IMAGE_MODEL).toBe('seedream-pro')
   })
 
-  it('keeps raw and automatic defaults unchanged while exposing both GPT Image 2.5 choices', () => {
-    expect(DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL).toBe('gpt-image-2')
+  it('keeps automatic first while exposing both GPT Image 2.5 choices and no GPT Image 2', () => {
     expect(CAROUSEL_AI_IMAGE_MODEL_OPTIONS[0].value).toBe('auto')
-    expect(CAROUSEL_AI_IMAGE_MODEL_OPTIONS.map(option => option.value)).toEqual(expect.arrayContaining([
-      'gpt-image-2.5-flare',
-      'gpt-image-2.5-sunburst',
-    ]))
+    const values = CAROUSEL_AI_IMAGE_MODEL_OPTIONS.map(option => option.value)
+    expect(values).toEqual(expect.arrayContaining(['gpt-image-2.5-flare', 'gpt-image-2.5-sunburst']))
+    expect(values).not.toContain('gpt-image-2')
+  })
+})
+
+// ENG-1138 — one GPT default, read by every graphic feature; GPT Image 2 is not painted anywhere.
+describe('the shared GPT image default', () => {
+  it('is GPT Image 2.5 Flare', () => {
+    expect(DEFAULT_GPT_IMAGE_MODEL).toBe('gpt-image-2.5-flare')
+  })
+
+  it('is what the painter, the story pictures, the hedge and the auto ladder use', () => {
+    expect(DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL).toBe(DEFAULT_GPT_IMAGE_MODEL)
+    expect(CAROUSEL_STORY_PICTURE_SETTINGS.model).toBe(DEFAULT_GPT_IMAGE_MODEL)
+    expect([...CAROUSEL_PAINT_HEDGE_MODELS]).toEqual([DEFAULT_GPT_IMAGE_MODEL])
+    expect(AUTO_GRAPHIC_LADDER).toEqual([DEFAULT_GPT_IMAGE_MODEL, 'nano-banana-pro', 'seedream'])
+  })
+
+  it('keeps the Nano Banana Pro availability fallback, keyed from Flare', () => {
+    expect(CAROUSEL_AI_AVAILABILITY_FALLBACK[DEFAULT_GPT_IMAGE_MODEL]).toBe('nano-banana-pro')
+    expect(Object.keys(CAROUSEL_AI_AVAILABILITY_FALLBACK)).not.toContain('gpt-image-2')
+    expect(Object.keys(GRAPHIC_MODEL_SELECTED_CEILING_MS)).not.toContain('gpt-image-2')
+  })
+
+  it('reads a retired gpt-image-2 choice as Flare, offered ones as themselves, and refuses the rest', () => {
+    expect(resolveCarouselAiImageModel('gpt-image-2')).toBe('gpt-image-2.5-flare')
+    expect(resolveCarouselAiImageModel('gpt-image-2.5-sunburst')).toBe('gpt-image-2.5-sunburst')
+    expect(resolveCarouselAiImageModel('auto')).toBe('auto')
+    expect(resolveCarouselAiImageModel('dall-e-3')).toBeUndefined()
+    expect(resolveCarouselAiImageModel(undefined)).toBeUndefined()
+  })
+
+  it('accepts gpt-image-2 on /api/v1 and paints it on Flare', () => {
+    expect(startContentPaintInputSchema.parse({ imageModel: 'gpt-image-2' })).toEqual({ imageModel: 'gpt-image-2.5-flare' })
+    expect(startContentPaintInputSchema.parse({ imageModel: 'seedream' })).toEqual({ imageModel: 'seedream' })
+    expect(startContentPaintInputSchema.safeParse({ imageModel: 'dall-e-3' }).success).toBe(false)
   })
 })
 
@@ -38,9 +80,9 @@ describe('carousel AI per-slide budgets', () => {
     expect(carouselAiPerSlideBudgetMs(20, 'auto')).toBe(65_000)
   })
 
-  it('gives selected GPT Image 2 more time for small carousels', () => {
-    expect(carouselAiPerSlideBudgetMs(1, 'gpt-image-2')).toBe(180_000)
-    expect(carouselAiPerSlideBudgetMs(5, 'gpt-image-2')).toBe(180_000)
+  it('gives selected GPT Image 2.5 Flare more time for small carousels', () => {
+    expect(carouselAiPerSlideBudgetMs(1, 'gpt-image-2.5-flare')).toBe(180_000)
+    expect(carouselAiPerSlideBudgetMs(5, 'gpt-image-2.5-flare')).toBe(180_000)
   })
 
   it('gives both selected GPT Image 2.5 models the same bounded foreground window', () => {
@@ -52,11 +94,11 @@ describe('carousel AI per-slide budgets', () => {
   it('divides the foreground provider window across eight-slide waves', () => {
     expect(CAROUSEL_AI_PAINT_CONCURRENCY).toBe(8)
     // An 8-slide deck is ONE wave now: the model's own cap, not half the window.
-    expect(carouselAiPerSlideBudgetMs(6, 'gpt-image-2')).toBe(180_000)
-    expect(carouselAiPerSlideBudgetMs(8, 'gpt-image-2')).toBe(180_000)
-    expect(carouselAiPerSlideBudgetMs(9, 'gpt-image-2')).toBe(120_000)
-    expect(carouselAiPerSlideBudgetMs(17, 'gpt-image-2')).toBe(80_000)
-    expect(carouselAiPerSlideBudgetMs(25, 'gpt-image-2')).toBe(60_000)
+    expect(carouselAiPerSlideBudgetMs(6, 'gpt-image-2.5-flare')).toBe(180_000)
+    expect(carouselAiPerSlideBudgetMs(8, 'gpt-image-2.5-flare')).toBe(180_000)
+    expect(carouselAiPerSlideBudgetMs(9, 'gpt-image-2.5-flare')).toBe(120_000)
+    expect(carouselAiPerSlideBudgetMs(17, 'gpt-image-2.5-flare')).toBe(80_000)
+    expect(carouselAiPerSlideBudgetMs(25, 'gpt-image-2.5-flare')).toBe(60_000)
   })
 
   it('never lets the painter\'s waves spend more than the one provider window, whatever the deck size', () => {
@@ -64,7 +106,7 @@ describe('carousel AI per-slide budgets', () => {
     // must stay inside the 240 s window at any fan-out — a wider fan-out only reaches it sooner.
     for (let slides = 1; slides <= 30; slides++) {
       const waves = Math.ceil(slides / CAROUSEL_AI_PAINT_CONCURRENCY)
-      const plan = carouselAiSlidePlan(slides, 'gpt-image-2', { windowMs: 240_000 })
+      const plan = carouselAiSlidePlan(slides, 'gpt-image-2.5-flare', { windowMs: 240_000 })
       expect(waves * plan.budgetMs, `${slides} slides`).toBeLessThanOrEqual(240_000)
     }
   })
@@ -84,13 +126,13 @@ describe('carousel AI per-slide budgets', () => {
   describe('carouselAiSlidePlan', () => {
     it('adds the fallback and its reserve when a wave of the caller\'s window has room — the primary keeps its full cap', () => {
       const w = { windowMs: 240_000 }
-      expect(carouselAiSlidePlan(5, 'gpt-image-2', w)).toEqual({ budgetMs: 225_000, fallbackModels: ['nano-banana-pro'] })
+      expect(carouselAiSlidePlan(5, 'gpt-image-2.5-flare', w)).toEqual({ budgetMs: 225_000, fallbackModels: ['nano-banana-pro'] })
       expect(carouselAiSlidePlan(3, 'seedream', w)).toEqual({ budgetMs: 195_000, fallbackModels: ['nano-banana-pro'] })
       expect(carouselAiSlidePlan(1, 'nano-banana-pro', w)).toEqual({ budgetMs: 225_000, fallbackModels: ['seedream'] })
     })
 
     it('a caller with NO window gets the plan it always had and no fallback — a fallback is 45 s more work it cannot size', () => {
-      expect(carouselAiSlidePlan(5, 'gpt-image-2')).toEqual({ budgetMs: 180_000, fallbackModels: [] })
+      expect(carouselAiSlidePlan(5, 'gpt-image-2.5-flare')).toEqual({ budgetMs: 180_000, fallbackModels: [] })
       expect(carouselAiSlidePlan(3, 'seedream')).toEqual({ budgetMs: 150_000, fallbackModels: [] })
       expect(carouselAiSlidePlan(20, 'auto')).toEqual({ budgetMs: 65_000, fallbackModels: [] })
     })
@@ -102,7 +144,7 @@ describe('carousel AI per-slide budgets', () => {
       expect(CAROUSEL_AI_AVAILABILITY_FALLBACK['seedream-pro']).toBeUndefined()
       for (const [primary, fallback] of Object.entries(CAROUSEL_AI_AVAILABILITY_FALLBACK)) {
         expect(vendor(fallback), `${primary} → ${fallback}`).not.toBe(vendor(primary))
-        // …and it has to FINISH in the 45 s reserve: GPT Image 2 rarely does, so nothing falls to it.
+        // …and it has to FINISH in the 45 s reserve: GPT Image 2 rarely did (2026-08-14 probe), so nothing falls to a GPT model.
         expect(fallback, `${primary} → ${fallback}`).not.toMatch(/^gpt-image/)
       }
     })
@@ -111,27 +153,27 @@ describe('carousel AI per-slide budgets', () => {
       const w = { windowMs: 240_000 }
       // Two waves (nine slides at eight at once): 120 s per slide — below gpt-image-2's 180 s cap,
       // let alone cap + floor.
-      expect(carouselAiSlidePlan(9, 'gpt-image-2', w)).toEqual({ budgetMs: 120_000, fallbackModels: [] })
+      expect(carouselAiSlidePlan(9, 'gpt-image-2.5-flare', w)).toEqual({ budgetMs: 120_000, fallbackModels: [] })
       // ENG-848 (A7) — an 8-slide deck is one wave now, so it has room for the fallback too.
-      expect(carouselAiSlidePlan(8, 'gpt-image-2', w)).toEqual({ budgetMs: 225_000, fallbackModels: ['nano-banana-pro'] })
+      expect(carouselAiSlidePlan(8, 'gpt-image-2.5-flare', w)).toEqual({ budgetMs: 225_000, fallbackModels: ['nano-banana-pro'] })
       // Seedream Pro has no fallback entry.
       expect(carouselAiSlidePlan(1, 'seedream-pro', w)).toEqual({ budgetMs: 210_000, fallbackModels: [] })
     })
 
     it('plans on the window it is given — the fallback whenever the wave share leaves the ladder its floor above the cap', () => {
       // 228 s left holds the cap and one real attempt.
-      expect(carouselAiSlidePlan(5, 'gpt-image-2', { windowMs: 228_000 })).toEqual({ budgetMs: 225_000, fallbackModels: ['nano-banana-pro'] })
+      expect(carouselAiSlidePlan(5, 'gpt-image-2.5-flare', { windowMs: 228_000 })).toEqual({ budgetMs: 225_000, fallbackModels: ['nano-banana-pro'] })
       // 220 s left (a 5-slide deck whose content-asset stage took 20 s): the fallback is still
       // named — the ladder reserves the 40 s of room, enough to catch a FAST primary failure —
       // and the primary keeps its whole cap.
-      expect(carouselAiSlidePlan(5, 'gpt-image-2', { windowMs: 220_000 })).toEqual({ budgetMs: 220_000, fallbackModels: ['nano-banana-pro'] })
-      expect(namedFallbackReserveMs({ budgetMs: 220_000, primary: 'gpt-image-2', fallbacks: 1 })).toBe(40_000)
+      expect(carouselAiSlidePlan(5, 'gpt-image-2.5-flare', { windowMs: 220_000 })).toEqual({ budgetMs: 220_000, fallbackModels: ['nano-banana-pro'] })
+      expect(namedFallbackReserveMs({ budgetMs: 220_000, primary: 'gpt-image-2.5-flare', fallbacks: 1 })).toBe(40_000)
       // 199 s left: below cap + floor, the primary alone on what is left, under its cap.
-      expect(carouselAiSlidePlan(5, 'gpt-image-2', { windowMs: 199_000 })).toEqual({ budgetMs: 180_000, fallbackModels: [] })
+      expect(carouselAiSlidePlan(5, 'gpt-image-2.5-flare', { windowMs: 199_000 })).toEqual({ budgetMs: 180_000, fallbackModels: [] })
       // 140 s left: the primary alone on what is left.
-      expect(carouselAiSlidePlan(5, 'gpt-image-2', { windowMs: 140_000 })).toEqual({ budgetMs: 140_000, fallbackModels: [] })
+      expect(carouselAiSlidePlan(5, 'gpt-image-2.5-flare', { windowMs: 140_000 })).toEqual({ budgetMs: 140_000, fallbackModels: [] })
       // Nothing left still starts the ladder at its 1 s floor rather than a zero budget.
-      expect(carouselAiSlidePlan(5, 'gpt-image-2', { windowMs: 0 })).toEqual({ budgetMs: 1_000, fallbackModels: [] })
+      expect(carouselAiSlidePlan(5, 'gpt-image-2.5-flare', { windowMs: 0 })).toEqual({ budgetMs: 1_000, fallbackModels: [] })
       // `auto` keeps its fixed 65 s under any window at least the nominal one; a window SHRUNK
       // below it (a near deadline) binds it too, so one deadline does not mean opposite things.
       expect(carouselAiSlidePlan(20, 'auto', { windowMs: 240_000 })).toEqual({ budgetMs: 65_000, fallbackModels: [] })
@@ -220,10 +262,10 @@ describe('carousel AI per-slide budgets', () => {
     })
 
     it('carouselAiPerSlideBudgetMs divides the same window the plan does', () => {
-      expect(carouselAiPerSlideBudgetMs(9, 'gpt-image-2', { windowMs: 160_000 })).toBe(80_000)
+      expect(carouselAiPerSlideBudgetMs(9, 'gpt-image-2.5-flare', { windowMs: 160_000 })).toBe(80_000)
       expect(carouselAiPerSlideBudgetMs(1, 'seedream-pro', { windowMs: 160_000 })).toBe(160_000)
       // The 1 s floor lives in the function, for every caller of it.
-      expect(carouselAiPerSlideBudgetMs(5, 'gpt-image-2', { windowMs: 0 })).toBe(1_000)
+      expect(carouselAiPerSlideBudgetMs(5, 'gpt-image-2.5-flare', { windowMs: 0 })).toBe(1_000)
     })
 
     it('leaves the shared automatic ladder alone', () => {
@@ -232,7 +274,7 @@ describe('carousel AI per-slide budgets', () => {
     })
 
     it('the plan\'s budget yields exactly one real attempt for the fallback under the ladder\'s own reserve arithmetic', () => {
-      for (const model of ['gpt-image-2', 'nano-banana-pro', 'seedream'] as const) {
+      for (const model of ['gpt-image-2.5-flare', 'nano-banana-pro', 'seedream'] as const) {
         const plan = carouselAiSlidePlan(5, model, { windowMs: 240_000 })
         expect(plan.fallbackModels).toHaveLength(1)
         expect(plan.budgetMs).toBe(GRAPHIC_MODEL_SELECTED_CEILING_MS[model] + FALLBACK_RUNG_RESERVE_MS)
@@ -259,13 +301,13 @@ describe('ENG-889 — the deck anchor plan', () => {
   it('is on by default for a raw deck; with no deadline the provider window bounds the wait', () => {
     expect(CAROUSEL_DECK_ANCHOR_ENABLED).toBe(true)
     // Five slides, no deadline: 180 s a slide, the four after the cover one wave on seven workers.
-    const five = carouselAiSlidePlan(5, 'gpt-image-2')
+    const five = carouselAiSlidePlan(5, 'gpt-image-2.5-flare')
     expect(five.budgetMs).toBe(180_000)
     expect(carouselDeckAnchorPlan({ referenceMode: 'raw', slideCount: 5, slideBudgetMs: five.budgetMs }))
       .toEqual({ use: true, waitMs: 60_000, spareMs: 60_000 })
     // Nine slides, no deadline: 120 s a slide and two waves after the cover fill the 240 s window —
     // no wait fits, so the deck paints at once rather than run past the window it was sized to.
-    const nine = carouselAiSlidePlan(9, 'gpt-image-2')
+    const nine = carouselAiSlidePlan(9, 'gpt-image-2.5-flare')
     expect(nine.budgetMs).toBe(120_000)
     expect(carouselDeckAnchorPlan({ referenceMode: 'raw', slideCount: 9, slideBudgetMs: nine.budgetMs }))
       .toEqual({ use: false, reason: 'no_time_to_wait' })
@@ -273,7 +315,7 @@ describe('ENG-889 — the deck anchor plan', () => {
 
   it.each([9, 10])('a %i-slide deck: slides 2..n are two waves on the SEVEN workers the cover leaves, each at its whole budget', (slideCount) => {
     // Two waves of a 240 s window, 120 s a slide.
-    const plan = carouselAiSlidePlan(slideCount, 'gpt-image-2', { windowMs: 240_000 })
+    const plan = carouselAiSlidePlan(slideCount, 'gpt-image-2.5-flare', { windowMs: 240_000 })
     expect(plan).toEqual({ budgetMs: 120_000, fallbackModels: [] })
     const anchor = (deadlineMs: number) => carouselDeckAnchorPlan({
       referenceMode: 'raw', slideCount, slideBudgetMs: plan.budgetMs, deadlineAt: NOW + deadlineMs, now: NOW,
@@ -290,7 +332,7 @@ describe('ENG-889 — the deck anchor plan', () => {
 
   it('a plan with a fallback keeps its reserve on top of the primary: the wait is sized on the whole budget', () => {
     // Eight GPT slides with a named fallback: 180 s primary + 45 s reserve; the seven after the cover, one wave.
-    const plan = carouselAiSlidePlan(8, 'gpt-image-2', { windowMs: 240_000 })
+    const plan = carouselAiSlidePlan(8, 'gpt-image-2.5-flare', { windowMs: 240_000 })
     expect(plan.budgetMs).toBe(225_000)
     expect(carouselDeckAnchorPlan({ referenceMode: 'raw', slideCount: 8, slideBudgetMs: plan.budgetMs, deadlineAt: NOW + 300_000, now: NOW }))
       .toEqual({ use: false, reason: 'no_time_to_wait' })
@@ -299,7 +341,7 @@ describe('ENG-889 — the deck anchor plan', () => {
   })
 
   it('waits as long as the cover itself may take (its word repaint included), never past what the deadline spares', () => {
-    const plan = carouselAiSlidePlan(8, 'gpt-image-2', { windowMs: 240_000 })
+    const plan = carouselAiSlidePlan(8, 'gpt-image-2.5-flare', { windowMs: 240_000 })
     expect(plan.budgetMs).toBe(225_000)
     const anchor = (deadlineMs: number, startedMs = 0) => carouselDeckAnchorPlan({
       referenceMode: 'raw', slideCount: 8, slideBudgetMs: plan.budgetMs, deadlineAt: NOW + deadlineMs, now: NOW + startedMs,

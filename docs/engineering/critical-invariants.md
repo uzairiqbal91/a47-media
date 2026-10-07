@@ -68,4 +68,5 @@ Code, database schemas, and tests remain authoritative. Do not add a rule here w
 
 - LLM, vision, and search calls route through registries and clients under `src/lib/ai/` using OpenRouter.
 - The approved direct image exceptions are Seedream through BytePlus/Ark and Nano Banana Pro through Google using `GEMINI_API_KEY`. Add no third exception without an explicit decision.
+- Every graphic feature (carousel painter and story pictures, graphics, clean plates and media layers, MCP images, agent-video keyframes, and any new graphic type) paints with `DEFAULT_GPT_IMAGE_MODEL` (`src/lib/ai/graphic-ladder-limits.ts`, GPT Image 2.5 Flare since ENG-1138), never a model id of its own. GPT Image 2 is retired: a stored or requested `gpt-image-2` is read as the default, never painted.
 - Follow existing components, typography, colour tokens, and layout conventions in code. Benchmark `a47media.com`.

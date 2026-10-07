@@ -9,7 +9,7 @@ import {
   DEFAULT_CAROUSEL_AI_REFERENCE_MODE,
   DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL,
   isCarouselAiReferenceMode,
-  isCarouselAiImageModel,
+  resolveCarouselAiImageModel,
 } from '@/lib/content/carousel-ai-models'
 import {
   DEFAULT_CAROUSEL_TYPOGRAPHY_MODE,
@@ -88,7 +88,8 @@ export async function POST(
   const method = !isGraphic && isCarouselRenderMethod(body.method)
     ? body.method
     : (readFormatIntent(runMetadata)?.carouselRenderMethod ?? DEFAULT_CAROUSEL_RENDER_METHOD)
-  if (body.imageModel !== undefined && !isCarouselAiImageModel(body.imageModel)) {
+  const askedImageModel = resolveCarouselAiImageModel(body.imageModel)
+  if (body.imageModel !== undefined && !askedImageModel) {
     return NextResponse.json({ error: 'Invalid carousel image model' }, { status: 400 })
   }
   if (body.referenceMode !== undefined && !isCarouselAiReferenceMode(body.referenceMode)) {
@@ -97,11 +98,10 @@ export async function POST(
   const referenceMode = isCarouselAiReferenceMode(body.referenceMode)
     ? body.referenceMode
     : DEFAULT_CAROUSEL_AI_REFERENCE_MODE
-  const imageModel = isCarouselAiImageModel(body.imageModel)
-    ? body.imageModel
-    : referenceMode === 'raw'
+  const imageModel = askedImageModel
+    ?? (referenceMode === 'raw'
       ? DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL
-      : DEFAULT_CAROUSEL_AI_IMAGE_MODEL
+      : DEFAULT_CAROUSEL_AI_IMAGE_MODEL)
   if (body.typographyMode !== undefined && !isCarouselTypographyMode(body.typographyMode)) {
     return NextResponse.json({ error: 'Invalid carousel typography mode' }, { status: 400 })
   }

@@ -161,7 +161,7 @@ async function main() {
             const startedAt = Date.now()
             const generated = await generateGraphicImage({
               prompt,
-              model: 'gpt-image-2',
+              model: 'gpt-image-2.5-flare',
               aspectRatio: '4:5',
               referenceImageUrls: manifest.entries.map((entry) => entry.url),
               referenceLabels: manifest.entries.map((entry) => entry.role),
@@ -211,7 +211,7 @@ async function main() {
     frozenFingerprint: isolation.frozenFingerprint,
     generate: options.generate,
     databaseWrites: 0,
-    model: 'gpt-image-2',
+    model: 'gpt-image-2.5-flare',
     requestedAspectRatio: '4:5',
     providerAspectRatio: '3:4',
     finalNormalization: '1080x1350 cover crop',

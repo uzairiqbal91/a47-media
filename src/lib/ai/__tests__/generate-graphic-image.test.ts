@@ -1,7 +1,7 @@
 /**
  * The generated-graphics model ladder (2026-07-26, operator-directed).
  *
- * GPT Image 2 → Nano Banana Pro → Seedream. Three properties carry this, and each of them fails
+ * GPT Image 2.5 Flare → Nano Banana Pro → Seedream. Three properties carry this, and each of them fails
  * SILENTLY if it regresses, which is why they are asserted rather than assumed:
  *
  *  1. The recorded model is the one that ACTUALLY answered. Recording the primary would make a
@@ -9,7 +9,7 @@
  *  2. A moderation refusal STOPS the ladder. Falling through would shop the prompt to another vendor
  *     until one agreed, turning a policy verdict into a latency problem.
  *  3. The style reference reaches whichever rung runs. Before this work `callOpenRouterImageGen`
- *     attached references for GPT Image 2 only, so a fallback to Nano Banana Pro produced an
+ *     attached references for GPT Image 2.5 Flare only, so a fallback to Nano Banana Pro produced an
  *     unconditioned image that looked like a perfectly successful render.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -58,7 +58,6 @@ import {
   GraphicModerationError,
 } from '@/lib/ai/generate-graphic-image'
 import {
-  GPT_IMAGE_2_OPENROUTER_MODEL,
   GPT_IMAGE_25_FLARE_OPENROUTER_MODEL,
   GPT_IMAGE_25_SUNBURST_OPENROUTER_MODEL,
 } from '@/lib/ai/openrouter'
@@ -93,14 +92,14 @@ beforeEach(() => {
 
 const modelOf = (call: unknown[]) => (call[1] as { model?: string }).model
 
-describe('the ladder picks GPT Image 2 first', () => {
-  it('uses GPT Image 2 and records it', async () => {
+describe('the ladder picks GPT Image 2.5 Flare first', () => {
+  it('uses GPT Image 2.5 Flare and records it', async () => {
     const result = await generateGraphicImage({ prompt: 'a doodle' })
-    expect(result.model).toBe('gpt-image-2')
+    expect(result.model).toBe('gpt-image-2.5-flare')
     expect(result.fellBackFrom).toEqual([])
     // ENG-806 — one painted rung, with its time; no references were given, so that step is ~0.
-    expect(result.timings).toEqual({ referencesMs: expect.any(Number), rungs: [{ model: 'gpt-image-2', ms: expect.any(Number), outcome: 'painted' }] })
-    expect(modelOf(imageGenMock.mock.calls[0])).toBe(GPT_IMAGE_2_OPENROUTER_MODEL)
+    expect(result.timings).toEqual({ referencesMs: expect.any(Number), rungs: [{ model: 'gpt-image-2.5-flare', ms: expect.any(Number), outcome: 'painted' }] })
+    expect(modelOf(imageGenMock.mock.calls[0])).toBe(GPT_IMAGE_25_FLARE_OPENROUTER_MODEL)
     expect(seedreamMock).not.toHaveBeenCalled()
   })
 
@@ -136,21 +135,21 @@ describe('an explicit model choice is exclusive', () => {
 
   it('does not silently fall back when the selected model fails', async () => {
     imageGenMock.mockRejectedValue(new Error('selected provider timeout'))
-    await expect(generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2' }))
-      .rejects.toThrow('Selected image model gpt-image-2 failed: selected provider timeout')
+    await expect(generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2.5-flare' }))
+      .rejects.toThrow('Selected image model gpt-image-2.5-flare failed: selected provider timeout')
     expect(imageGenMock).toHaveBeenCalledTimes(1)
     expect(seedreamMock).not.toHaveBeenCalled()
   })
 
   it('gives an explicitly selected GPT model the full safe rung allocation', async () => {
-    await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2', budgetMs: 65_000 })
+    await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2.5-flare', budgetMs: 65_000 })
     const opts = imageGenMock.mock.calls[0][1] as { timeoutMs?: number }
     expect(opts.timeoutMs).toBeGreaterThanOrEqual(64_000)
     expect(opts.timeoutMs).toBeLessThanOrEqual(65_000)
   })
 
-  it('allows selected GPT Image 2 the adaptive 180s foreground window', async () => {
-    await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2', budgetMs: 180_000 })
+  it('allows selected GPT Image 2.5 Flare the adaptive 180s foreground window', async () => {
+    await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2.5-flare', budgetMs: 180_000 })
     const opts = imageGenMock.mock.calls[0][1] as { timeoutMs?: number }
     expect(opts.timeoutMs).toBeGreaterThanOrEqual(179_000)
     expect(opts.timeoutMs).toBeLessThanOrEqual(180_000)
@@ -187,7 +186,7 @@ describe('an explicit model choice is exclusive', () => {
 describe('a fallback rung gets a real share of the budget (ENG-616)', () => {
   it('the primary keeps its full cap when the budget carries the fallback’s reserve', async () => {
     // 180 s cap + 45 s reserve: the primary is not shortened to make room.
-    await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: ['nano-banana-pro'], budgetMs: 225_000 })
+    await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: ['nano-banana-pro'], budgetMs: 225_000 })
     const opts = imageGenMock.mock.calls[0][1] as { timeoutMs?: number }
     expect(opts.timeoutMs).toBeGreaterThanOrEqual(179_000)
     expect(opts.timeoutMs).toBeLessThanOrEqual(180_000)
@@ -204,18 +203,18 @@ describe('a fallback rung gets a real share of the budget (ENG-616)', () => {
       })
       // The budget is the carousel PLAN's, so the plan's `cap + reserve` and the ladder's derived
       // reserve are pinned against each other here, not by construction.
-      const plan = carouselAiSlidePlan(5, 'gpt-image-2', { windowMs: 240_000 })
+      const plan = carouselAiSlidePlan(5, 'gpt-image-2.5-flare', { windowMs: 240_000 })
       expect(plan.fallbackModels).toEqual(['nano-banana-pro'])
       const result = await generateGraphicImage({
-        prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: plan.fallbackModels, budgetMs: plan.budgetMs,
+        prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: plan.fallbackModels, budgetMs: plan.budgetMs,
       })
       expect(result.model).toBe('nano-banana-pro')
-      expect(result.fellBackFrom).toEqual([{ model: 'gpt-image-2', error: 'OpenRouter timed out' }])
+      expect(result.fellBackFrom).toEqual([{ model: 'gpt-image-2.5-flare', error: 'OpenRouter timed out' }])
       const nanoOpts = geminiImageGenMock.mock.calls[0][1] as { timeoutMs?: number }
       expect(nanoOpts.timeoutMs).toBeGreaterThanOrEqual(44_000)
       // ENG-806 — each rung it reached, in order, with its time: the primary spent its window.
       expect(result.timings?.rungs.map((rung) => [rung.model, rung.outcome])).toEqual([
-        ['gpt-image-2', 'failed'],
+        ['gpt-image-2.5-flare', 'failed'],
         ['nano-banana-pro', 'painted'],
       ])
       expect(result.timings!.rungs[0].ms).toBeGreaterThanOrEqual(plan.budgetMs - 60_000)
@@ -257,7 +256,7 @@ describe('a fallback rung gets a real share of the budget (ENG-616)', () => {
   it('the LAST rung takes its model’s own ceiling, not the bounded middle-rung share', async () => {
     // A primary that fails in an instant leaves almost the whole budget; the fallback may use it.
     imageGenMock.mockRejectedValueOnce(new Error('OpenRouter 502'))
-    await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: ['gpt-image-2.5-flare'], budgetMs: 225_000 })
+    await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: ['gpt-image-2.5-sunburst'], budgetMs: 225_000 })
     const fallbackOpts = imageGenMock.mock.calls[1][1] as { timeoutMs?: number; model?: string }
     expect(fallbackOpts.timeoutMs).toBeGreaterThanOrEqual(179_000)
     expect(fallbackOpts.timeoutMs).toBeLessThanOrEqual(180_000)
@@ -294,7 +293,7 @@ describe('a fallback rung gets a real share of the budget (ENG-616)', () => {
       // The vision describer hangs (an OpenRouter outage); the reference stage would never finish.
       describeMock.mockImplementation(() => new Promise(() => {}))
       const pending = generateGraphicImage({
-        prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: ['nano-banana-pro'], budgetMs: 225_000,
+        prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: ['nano-banana-pro'], budgetMs: 225_000,
         referenceImageUrls: ['https://refs.example/a.png'], referenceLabels: ['style'], describeStyleReferences: true,
       }).catch((e: unknown) => e)
       // GPT's window is 180 s; past it the rung fails on its references, and Nano waits within ITS window.
@@ -303,7 +302,7 @@ describe('a fallback rung gets a real share of the budget (ENG-616)', () => {
       const failure = await pending
       expect(failure).toBeInstanceOf(GraphicLadderExhaustedError)
       expect((failure as GraphicLadderExhaustedError).fellBackFrom).toEqual([
-        { model: 'gpt-image-2', error: 'gpt-image-2 references exceeded the image budget' },
+        { model: 'gpt-image-2.5-flare', error: 'gpt-image-2.5-flare references exceeded the image budget' },
         { model: 'nano-banana-pro', error: 'nano-banana-pro references exceeded the image budget' },
       ])
       // The inlining was started ONCE for both rungs.
@@ -327,7 +326,7 @@ describe('a fallback rung gets a real share of the budget (ENG-616)', () => {
       })
       await vi.advanceTimersByTimeAsync(51_000)
       const result = await pending
-      expect(result.model).toBe('gpt-image-2')
+      expect(result.model).toBe('gpt-image-2.5-flare')
       expect(result.fellBackFrom).toEqual([])
       const gpt = imageGenMock.mock.calls[0][1] as { timeoutMs?: number }
       expect(gpt.timeoutMs).toBeGreaterThanOrEqual(44_000)
@@ -352,13 +351,13 @@ describe('a fallback rung gets a real share of the budget (ENG-616)', () => {
   it('the reserve is whatever the budget leaves above the primary’s ceiling, clamped between the floor and one real attempt', async () => {
     // 200 s with GPT (180 s ceiling) and a named fallback: 20 s of room → the floor; the primary
     // keeps its whole ceiling rather than being cut to make a reserve the budget never held.
-    await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: ['nano-banana-pro'], budgetMs: 200_000 })
+    await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: ['nano-banana-pro'], budgetMs: 200_000 })
     const tight = imageGenMock.mock.calls[0][1] as { timeoutMs?: number }
     expect(tight.timeoutMs).toBeGreaterThanOrEqual(179_000)
     expect(tight.timeoutMs).toBeLessThanOrEqual(180_000)
     // 300 s: 120 s of room → clamped to the 45 s attempt; the primary is still its ceiling.
     imageGenMock.mockClear()
-    await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: ['nano-banana-pro'], budgetMs: 300_000 })
+    await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: ['nano-banana-pro'], budgetMs: 300_000 })
     const roomy = imageGenMock.mock.calls[0][1] as { timeoutMs?: number }
     expect(roomy.timeoutMs).toBeGreaterThanOrEqual(179_000)
     expect(roomy.timeoutMs).toBeLessThanOrEqual(180_000)
@@ -367,9 +366,9 @@ describe('a fallback rung gets a real share of the budget (ENG-616)', () => {
   it('a prompt given as a function is built for the rung that runs — the fallback is told ITS canvas', async () => {
     imageGenMock.mockRejectedValueOnce(new Error('OpenRouter 502'))
     const prompt = vi.fn((model: string) => `canvas for ${model}`)
-    const result = await generateGraphicImage({ prompt, model: 'gpt-image-2', fallbackModels: ['nano-banana-pro'], budgetMs: 225_000 })
+    const result = await generateGraphicImage({ prompt, model: 'gpt-image-2.5-flare', fallbackModels: ['nano-banana-pro'], budgetMs: 225_000 })
     expect(result.model).toBe('nano-banana-pro')
-    expect(imageGenMock.mock.calls[0][0]).toContain('canvas for gpt-image-2')
+    expect(imageGenMock.mock.calls[0][0]).toContain('canvas for gpt-image-2.5-flare')
     expect(geminiImageGenMock.mock.calls[0][0]).toContain('canvas for nano-banana-pro')
   })
 
@@ -377,21 +376,21 @@ describe('a fallback rung gets a real share of the budget (ENG-616)', () => {
     // The layered carousel: 150 s with Seedream named. The budget leaves no room above GPT's
     // 180 s ceiling, so the reserve is the 20 s floor and GPT keeps the 130 s it had before
     // ENG-616 — no caller has to know the arithmetic.
-    await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: ['seedream'], budgetMs: 150_000 })
+    await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: ['seedream'], budgetMs: 150_000 })
     const opts = imageGenMock.mock.calls[0][1] as { timeoutMs?: number }
     expect(opts.timeoutMs).toBeGreaterThanOrEqual(129_000)
     expect(opts.timeoutMs).toBeLessThanOrEqual(130_000)
     // …and a primary that fails at once still reaches Seedream with the remainder.
     imageGenMock.mockClear()
     imageGenMock.mockRejectedValueOnce(new Error('OpenRouter 502'))
-    const result = await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: ['seedream'], budgetMs: 150_000 })
+    const result = await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: ['seedream'], budgetMs: 150_000 })
     expect(result.model).toBe('seedream')
   })
 
   it('a prompt builder that throws is the caller’s error — no rung is blamed, no reference work is spent', async () => {
     const failure = await generateGraphicImage({
       prompt: () => { throw new Error('manifest entry has an unexpected role') },
-      model: 'gpt-image-2', fallbackModels: ['nano-banana-pro'], budgetMs: 225_000,
+      model: 'gpt-image-2.5-flare', fallbackModels: ['nano-banana-pro'], budgetMs: 225_000,
       referenceImageUrls: ['https://refs.example/a.png'], referenceLabels: ['style'],
     }).catch((e: unknown) => e)
     expect((failure as Error).message).toBe('manifest entry has an unexpected role')
@@ -412,48 +411,48 @@ describe('a fallback rung gets a real share of the budget (ENG-616)', () => {
     imageGenMock.mockRejectedValueOnce(new Error('OpenRouter timed out'))
     geminiImageGenMock.mockRejectedValueOnce(new Error('Request blocked by content policy'))
     const failure = await generateGraphicImage({
-      prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: ['nano-banana-pro'], budgetMs: 225_000,
+      prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: ['nano-banana-pro'], budgetMs: 225_000,
     }).catch((e: unknown) => e)
     expect(failure).toBeInstanceOf(GraphicModerationError)
     expect((failure as GraphicModerationError).model).toBe('nano-banana-pro')
-    expect((failure as GraphicModerationError).fellBackFrom).toEqual([{ model: 'gpt-image-2', error: 'OpenRouter timed out' }])
+    expect((failure as GraphicModerationError).fellBackFrom).toEqual([{ model: 'gpt-image-2.5-flare', error: 'OpenRouter timed out' }])
   })
 
   it('when every rung fails, the error lists each rung it reached — structurally, not only in the sentence', async () => {
     imageGenMock.mockRejectedValueOnce(new Error('OpenRouter 502'))
     geminiImageGenMock.mockRejectedValueOnce(new Error('Gemini 503'))
     const failure = await generateGraphicImage({
-      prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: ['nano-banana-pro'], budgetMs: 225_000,
+      prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: ['nano-banana-pro'], budgetMs: 225_000,
     }).catch((e: unknown) => e)
     expect(failure).toBeInstanceOf(GraphicLadderExhaustedError)
     expect((failure as GraphicLadderExhaustedError).fellBackFrom).toEqual([
-      { model: 'gpt-image-2', error: 'OpenRouter 502' },
+      { model: 'gpt-image-2.5-flare', error: 'OpenRouter 502' },
       { model: 'nano-banana-pro', error: 'Gemini 503' },
     ])
-    expect((failure as Error).message).toContain('gpt-image-2 (OpenRouter 502); nano-banana-pro (Gemini 503)')
+    expect((failure as Error).message).toContain('gpt-image-2.5-flare (OpenRouter 502); nano-banana-pro (Gemini 503)')
   })
 })
 
 describe('an explicit primary may declare a bounded fallback', () => {
-  it('uses GPT Image 2 first and does not call Seedream when GPT succeeds', async () => {
+  it('uses GPT Image 2.5 Flare first and does not call Seedream when GPT succeeds', async () => {
     const result = await generateGraphicImage({
       prompt: 'a text-free carousel background',
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       fallbackModels: ['seedream'],
     })
 
-    expect(result.model).toBe('gpt-image-2')
+    expect(result.model).toBe('gpt-image-2.5-flare')
     expect(imageGenMock).toHaveBeenCalledTimes(1)
-    expect(modelOf(imageGenMock.mock.calls[0])).toBe(GPT_IMAGE_2_OPENROUTER_MODEL)
+    expect(modelOf(imageGenMock.mock.calls[0])).toBe(GPT_IMAGE_25_FLARE_OPENROUTER_MODEL)
     expect(seedreamMock).not.toHaveBeenCalled()
   })
 
-  it('falls directly from GPT Image 2 to Seedream and records the provider failure', async () => {
+  it('falls directly from GPT Image 2.5 Flare to Seedream and records the provider failure', async () => {
     imageGenMock.mockRejectedValue(new Error('OpenRouter unavailable'))
 
     const result = await generateGraphicImage({
       prompt: 'a text-free carousel background',
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       fallbackModels: ['seedream'],
     })
 
@@ -461,7 +460,7 @@ describe('an explicit primary may declare a bounded fallback', () => {
     expect(seedreamMock).toHaveBeenCalledTimes(1)
     expect(result.model).toBe('seedream')
     expect(result.fellBackFrom).toEqual([
-      { model: 'gpt-image-2', error: 'OpenRouter unavailable' },
+      { model: 'gpt-image-2.5-flare', error: 'OpenRouter unavailable' },
     ])
   })
 
@@ -470,7 +469,7 @@ describe('an explicit primary may declare a bounded fallback', () => {
 
     await expect(generateGraphicImage({
       prompt: 'a text-free carousel background',
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       fallbackModels: ['seedream'],
     })).rejects.toBeInstanceOf(GraphicModerationError)
 
@@ -485,7 +484,7 @@ describe('falling back', () => {
     expect(result.model).toBe('nano-banana-pro')
     expect(geminiImageGenMock).toHaveBeenCalledTimes(1)
     // The failure is explainable after the fact rather than invisible.
-    expect(result.fellBackFrom).toEqual([{ model: 'gpt-image-2', error: '502 upstream' }])
+    expect(result.fellBackFrom).toEqual([{ model: 'gpt-image-2.5-flare', error: '502 upstream' }])
   })
 
   it('GPT and Gemini failing falls to Seedream', async () => {
@@ -495,7 +494,7 @@ describe('falling back', () => {
     expect(result.model).toBe('seedream')
     expect(seedreamMock).toHaveBeenCalledTimes(1)
     expect(seedreamMock.mock.calls[0][1]).toBe('1024x1024') // its exact-pixel contract is preserved
-    expect(result.fellBackFrom.map((f) => f.model)).toEqual(['gpt-image-2', 'nano-banana-pro'])
+    expect(result.fellBackFrom.map((f) => f.model)).toEqual(['gpt-image-2.5-flare', 'nano-banana-pro'])
   })
 
   it('all three failing raises ONE error naming all three, not a stack of unrelated messages', async () => {
@@ -503,7 +502,7 @@ describe('falling back', () => {
     geminiImageGenMock.mockRejectedValue(new Error('Gemini unavailable'))
     seedreamMock.mockRejectedValue(new Error('ark timeout'))
     await expect(generateGraphicImage({ prompt: 'a doodle' })).rejects.toThrow(
-      /gpt-image-2[\s\S]*nano-banana-pro[\s\S]*seedream/,
+      /gpt-image-2.5-flare[\s\S]*nano-banana-pro[\s\S]*seedream/,
     )
   })
 })
@@ -545,7 +544,7 @@ describe('ENG-860 — a caller that abandons the picture', () => {
     })
     await generateGraphicImage({
       prompt: 'a slide',
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       referenceImageUrls: ['https://storage.example/style.png'],
       referenceLabels: ['style'],
       describeStyleReferences: true,
@@ -553,7 +552,7 @@ describe('ENG-860 — a caller that abandons the picture', () => {
       signal: controller.signal,
       onProviderCall: (model) => events.push(`call:${model}`),
     })
-    expect(events).toEqual(['references', 'call:gpt-image-2', 'request'])
+    expect(events).toEqual(['references', 'call:gpt-image-2.5-flare', 'request'])
     expect(imageGenMock.mock.calls[0][1]).toMatchObject({ signal: controller.signal, tag: 'carousel.paint-hedge' })
   })
 
@@ -562,7 +561,7 @@ describe('ENG-860 — a caller that abandons the picture', () => {
     imageGenMock.mockImplementation((_prompt: string, options: { signal: AbortSignal }) => abandonedBy(options.signal))
     const painting = generateGraphicImage({
       prompt: 'a slide',
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       fallbackModels: ['nano-banana-pro'],
       budgetMs: 225_000,
       signal: controller.signal,
@@ -577,7 +576,7 @@ describe('ENG-860 — a caller that abandons the picture', () => {
   it('an already-abandoned picture sends no request at all', async () => {
     const controller = new AbortController()
     controller.abort(new Error('paint abandoned'))
-    await expect(generateGraphicImage({ prompt: 'a slide', model: 'gpt-image-2', signal: controller.signal }))
+    await expect(generateGraphicImage({ prompt: 'a slide', model: 'gpt-image-2.5-flare', signal: controller.signal }))
       .rejects.toThrow('paint abandoned')
     expect(imageGenMock).not.toHaveBeenCalled()
   })
@@ -588,7 +587,7 @@ describe('ENG-860 — a caller that abandons the picture', () => {
     geminiImageGenMock.mockImplementation((_prompt: string, options: { signal: AbortSignal }) => abandonedBy(options.signal))
     const painting = generateGraphicImage({
       prompt: 'a slide',
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       fallbackModels: ['nano-banana-pro'],
       budgetMs: 225_000,
       signal: controller.signal,
@@ -603,7 +602,7 @@ describe('ENG-860 — a caller that abandons the picture', () => {
 describe('the style reference reaches whichever rung runs', () => {
   const refs = ['https://storage.example/ref-a.png']
 
-  it('is attached to GPT Image 2', async () => {
+  it('is attached to GPT Image 2.5 Flare', async () => {
     const result = await generateGraphicImage({
       prompt: 'a doodle',
       referenceImageUrls: refs,
@@ -637,7 +636,7 @@ describe('the style reference reaches whichever rung runs', () => {
   it('an unreachable reference is dropped, not fatal — a render without style beats no render', async () => {
     safeFetchMock.mockRejectedValue(new Error('404'))
     const result = await generateGraphicImage({ prompt: 'a doodle', referenceImageUrls: refs })
-    expect(result.model).toBe('gpt-image-2')
+    expect(result.model).toBe('gpt-image-2.5-flare')
     const opts = imageGenMock.mock.calls[0][1] as { referenceImageBase64s?: unknown[] }
     expect(opts.referenceImageBase64s).toBeUndefined()
   })
@@ -731,7 +730,7 @@ describe('the ladder cannot outlive its caller', () => {
     expect(opts.timeoutMs).toBeLessThan(270_000)
   })
 
-  it('defaults to medium quality — high is GPT Image 2\'s slow mode and it is what timed out', async () => {
+  it('defaults to medium quality — high is GPT Image\'s slow mode and it is what timed out', async () => {
     await generateGraphicImage({ prompt: 'a doodle' })
     expect((imageGenMock.mock.calls[0][1] as { quality?: string }).quality).toBe('medium')
     // An explicit caller choice still wins.
@@ -907,7 +906,7 @@ describe('ENG-527 — the style description reaches the model, and only when ask
     imageGenMock.mockRejectedValueOnce(new Error('gpt down'))
     await generateGraphicImage({
       ...withStyleRef,
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.5-flare',
       fallbackModels: ['nano-banana-pro'],
       describeStyleReferences: true,
     })
@@ -928,12 +927,12 @@ describe('ENG-825 — what the ladder throws keeps the raw error, and every rung
     const last = new Error('Seedream API error 503: overloaded')
     imageGenMock.mockRejectedValue(new Error('gateway down'))
     seedreamMock.mockRejectedValue(last)
-    const error = await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: ['seedream'] })
+    const error = await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: ['seedream'] })
       .catch((e: unknown) => e)
     expect(error).toBeInstanceOf(GraphicLadderExhaustedError)
     expect((error as GraphicLadderExhaustedError).cause).toBe(last)
     expect((error as GraphicLadderExhaustedError).fellBackFrom).toEqual([
-      { model: 'gpt-image-2', error: 'gateway down' },
+      { model: 'gpt-image-2.5-flare', error: 'gateway down' },
       { model: 'seedream', error: 'Seedream API error 503: overloaded' },
     ])
   })
@@ -941,7 +940,7 @@ describe('ENG-825 — what the ladder throws keeps the raw error, and every rung
   it('passes `usageTag` to the GPT rung (as `tag`) and to the Seedream rung (as its meter tag)', async () => {
     imageGenMock.mockRejectedValue(new Error('gateway down'))
     await generateGraphicImage({
-      prompt: 'a doodle', model: 'gpt-image-2', fallbackModels: ['seedream'], usageTag: 'carousel.content-picture',
+      prompt: 'a doodle', model: 'gpt-image-2.5-flare', fallbackModels: ['seedream'], usageTag: 'carousel.content-picture',
     })
     expect(imageGenMock.mock.calls[0][1]).toMatchObject({ tag: 'carousel.content-picture' })
     expect(seedreamMock.mock.calls[0][6]).toEqual({ tag: 'carousel.content-picture' })
@@ -1030,7 +1029,7 @@ describe('ENG-808 — references are prepared at the same time, and keep their o
       return gate.promise
     })
     const pending = generateGraphicImage({
-      prompt: 'draw a slide', model: 'gpt-image-2',
+      prompt: 'draw a slide', model: 'gpt-image-2.5-flare',
       referenceImageUrls: refs, referenceLabels: ['style', 'content', 'style'], describeStyleReferences: true,
     })
     // One after another, the second fetch would wait for the first reference to finish.
@@ -1063,7 +1062,7 @@ describe('ENG-808 — references are prepared at the same time, and keep their o
     maskMock.mockImplementation(async (_bytes: Buffer, mimeType: string) =>
       ({ bytes: Buffer.from('masked'), mimeType, facesDetected: 1, facesMasked: 1 }))
     const pending = generateGraphicImage({
-      prompt: 'draw a slide', model: 'gpt-image-2',
+      prompt: 'draw a slide', model: 'gpt-image-2.5-flare',
       referenceImageUrls: ['https://refs.example/a.png'], referenceLabels: ['style'], describeStyleReferences: true,
     })
     // One after another, the scan would wait for the description.
@@ -1089,7 +1088,7 @@ describe('ENG-808 — references are prepared at the same time, and keep their o
       return bytesResponse(`ref-${nameOf(String(url))}`)
     })
     const result = await generateGraphicImage({
-      prompt: 'draw a slide', model: 'gpt-image-2',
+      prompt: 'draw a slide', model: 'gpt-image-2.5-flare',
       referenceImageUrls: refs, referenceLabels: ['style', 'style', 'content'],
     })
     const sent = imageGenMock.mock.calls[0][1] as { referenceImageBase64s: Array<{ base64: string }> }
@@ -1145,7 +1144,7 @@ describe('ENG-808 — references prepared ahead are taken, once, with identical 
   })
 
   const paint = (prewarm?: ReturnType<typeof createReferencePrewarm>, styleLabel = 'style') => generateGraphicImage({
-    prompt: 'draw a slide', model: 'gpt-image-2',
+    prompt: 'draw a slide', model: 'gpt-image-2.5-flare',
     referenceImageUrls: [STYLE, CONTENT], referenceLabels: [styleLabel, 'content'], describeStyleReferences: true,
     ...(prewarm ? { referencePrewarm: prewarm } : {}),
   })

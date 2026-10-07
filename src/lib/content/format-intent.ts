@@ -1,7 +1,7 @@
 import { MAX_FUNDABLE_WORDS } from '@/lib/ai/text-prompts'
 import { isArticleLength, type ArticleLength } from '@/lib/content/article-length'
 import {
-  isCarouselAiImageModel,
+  resolveCarouselAiImageModel,
   type CarouselAiImageModel,
 } from '@/lib/content/carousel-ai-models'
 
@@ -574,9 +574,7 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
     : undefined
   const carouselStyleMismatchAcknowledged = raw.carouselStyleMismatchAcknowledged === true
   const endCard = raw.endCard === true
-  const carouselImageModel = isCarouselAiImageModel(raw.carouselImageModel)
-    ? raw.carouselImageModel
-    : undefined
+  const carouselImageModel = resolveCarouselAiImageModel(raw.carouselImageModel)
   const carouselRenderMethod = resolveCarouselRenderMethod(
     raw.carouselRenderMethod,
     carouselImageModel,

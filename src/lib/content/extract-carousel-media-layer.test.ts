@@ -123,7 +123,7 @@ describe('recoverPrimaryCarouselMediaLayer', () => {
     const source = await sharp(Buffer.from(
       `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1350"><rect width="1080" height="1350" fill="${background}"/><rect x="40" y="40" width="40" height="40" fill="#d0021b"/><ellipse cx="540" cy="650" rx="200" ry="250" fill="#123c7a"/></svg>`,
     )).png().toBuffer()
-    mocks.generateGraphicImage.mockResolvedValue({ bytes: await uniform(background) })
+    mocks.generateGraphicImage.mockResolvedValue({ bytes: await uniform(background), model: 'gpt-image-2.5-flare' })
     const result = await recoverPrimaryCarouselMediaLayer({
       source,
       cleanBackground: source,
@@ -138,7 +138,7 @@ describe('recoverPrimaryCarouselMediaLayer', () => {
     })
     expect(result.status).toBe('extracted')
     if (result.status !== 'extracted') return
-    expect(result.baseMethod).toBe('gpt-image-2')
+    expect(result.baseMethod).toBe('gpt-image-2.5-flare')
     expect(result.mediaMethod).toBe('alpha_matte')
     expect(result.reasonCodes).toEqual([])
     expect(result.candidate.box.y + result.candidate.box.height).toBeGreaterThan(900 / 1350)
@@ -153,7 +153,7 @@ describe('recoverPrimaryCarouselMediaLayer', () => {
     const source = await sharp(Buffer.from(
       `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1350"><rect width="1080" height="1350" fill="${background}"/><ellipse cx="540" cy="700" rx="200" ry="560" fill="#123c7a"/></svg>`,
     )).png().toBuffer()
-    mocks.generateGraphicImage.mockResolvedValue({ bytes: await uniform(background) })
+    mocks.generateGraphicImage.mockResolvedValue({ bytes: await uniform(background), model: 'gpt-image-2.5-flare' })
     const result = await recoverPrimaryCarouselMediaLayer({
       source,
       cleanBackground: source,

@@ -1,3 +1,4 @@
+import type { GraphicModel } from '@/lib/ai/graphic-ladder-limits'
 import type { ReferenceSlideAnalysis } from './eval/carousel-reference-analysis'
 import type { EditableCarouselManifest } from './editable-carousel-manifest'
 import type { CarouselMediaAlphaDiagnostics } from './extract-carousel-media-alpha'
@@ -36,7 +37,7 @@ export interface CarouselEditableReconstructionSlide {
   cleanBackgroundUrl?: string
   primaryMediaUrl?: string
   primaryMediaMethod?: 'alpha_matte' | 'rectangular_crop'
-  primaryMediaBaseMethod?: 'deterministic_patch' | 'gpt-image-2'
+  primaryMediaBaseMethod?: 'deterministic_patch' | GraphicModel
   primaryMediaDiagnostics?: CarouselMediaAlphaDiagnostics
   previewUrl?: string
   analysis?: ReferenceSlideAnalysis
@@ -44,7 +45,7 @@ export interface CarouselEditableReconstructionSlide {
   sourceBindings: CarouselEditableSourceBinding[]
   manifest?: EditableCarouselManifest
   reasonCodes: string[]
-  cleanPlateMethod?: 'deterministic_patch' | 'gpt-image-2'
+  cleanPlateMethod?: 'deterministic_patch' | GraphicModel
 }
 
 export interface CarouselEditableReconstruction {

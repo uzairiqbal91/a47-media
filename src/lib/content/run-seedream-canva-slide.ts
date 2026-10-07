@@ -644,8 +644,8 @@ async function continueFix(client: SupabaseClient, variant: CarouselRenderVarian
             status: 'blocked',
             errorDetail: detail,
             error: reason === 'unprocessable'
-              ? 'Seedream blocked the redraw for copyright. Edit the slide or export it with GPT Image 2.'
-              : 'Seedream also blocked the automatic fix for copyright. Edit the slide or export it with GPT Image 2.',
+              ? 'Seedream blocked the redraw for copyright. Edit the slide or export it with GPT Image 2.5 Flare.'
+              : 'Seedream also blocked the automatic fix for copyright. Edit the slide or export it with GPT Image 2.5 Flare.',
           }
         : { ...current, status: 'failed', error: SEEDREAM_CANVA_UNEXPECTED_MESSAGE, errorKind: 'unexpected', errorDetail: detail }
     ))
@@ -699,7 +699,7 @@ async function runScan(client: SupabaseClient, variant: CarouselRenderVariant, s
       sourceImageUrl: slide.sourceImageUrl,
     })
     if (!result.manifest) {
-      throw new Error(result.reasonCodes.at(-1) ?? 'The GPT Image 2 scan could not rebuild this slide')
+      throw new Error(result.reasonCodes.at(-1) ?? 'The GPT Image 2.5 Flare scan could not rebuild this slide')
     }
     await writeSlide(client, variant.id, slide.runToken, slide.position, (current) => ({
       ...current,

@@ -2539,7 +2539,7 @@ function CarouselVariantComparison({
   exportEnabled?: boolean
 }) {
   // ENG-698: Seedream layers is the default way to prepare an AI-reference carousel for Canva;
-  // the GPT Image 2 five-step scan stays available as the alternative.
+  // the GPT Image 2.5 Flare five-step scan stays available as the alternative.
   const [canvaMethod, setCanvaMethod] = useState<'seedream' | 'gpt_image_2'>('seedream')
   return (
     <div className={`grid gap-4 ${variants.length > 1 ? 'md:grid-cols-2' : ''}`}>
@@ -2663,8 +2663,8 @@ function CarouselVariantComparison({
                     {variant.method === 'ai_reference'
                       ? 'Whole-slide AI output; verify copy and brand fidelity.'
                       : variant.isSelected
-                        ? 'Clean GPT Image 2 background with drawn brand typography — exports to Canva as editable layers.'
-                        : 'Clean GPT Image 2 background with drawn brand typography — select it to export editable layers to Canva.'}
+                        ? 'Clean GPT Image 2.5 Flare background with drawn brand typography — exports to Canva as editable layers.'
+                        : 'Clean GPT Image 2.5 Flare background with drawn brand typography — select it to export editable layers to Canva.'}
                   </p>
                 </div>
               </div>

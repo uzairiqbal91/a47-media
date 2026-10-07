@@ -106,7 +106,7 @@ describe('ENG-853 — the painted carousel asks Seedream for a size it accepts',
       getPublicUrl: vi.fn().mockImplementation((path: string) => ({ data: { publicUrl: `https://storage.example/${path}` } })),
       createSignedUrl: vi.fn(),
     }
-    for (const imageModel of ['gpt-image-2', 'nano-banana-pro', 'seedream', 'auto'] as const) {
+    for (const imageModel of ['gpt-image-2.5-flare', 'nano-banana-pro', 'seedream', 'auto'] as const) {
       mocks.generate.mockClear()
       await renderAiReferenceCarouselForRun({
         runId: 'run-s',

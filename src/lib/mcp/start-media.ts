@@ -16,6 +16,7 @@ import {
   type ImageModelId,
 } from '@/lib/ai/ai-image-models'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
+import { DEFAULT_GPT_IMAGE_MODEL } from '@/lib/ai/graphic-ladder-limits'
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { publicAudioScene, type AudioSceneRow } from '@/lib/ai/audio-scene-api'
 import { calculateAudioSceneCredits } from '@/lib/ai/audio-scene-model'
@@ -24,7 +25,7 @@ import { getGenerationLink, LINK_NOT_FOUND, LINK_NOT_READY, withCheckLink } from
 
 export const CANNOT_SPEND = 'This key can look up files but cannot spend credits.'
 
-const IMAGE_MODEL = 'gpt-image-2'
+const IMAGE_MODEL: ImageModelId = DEFAULT_GPT_IMAGE_MODEL
 const VIDEO_MODEL = 'kling-3-0'
 const VIDEO_SECONDS = 3
 const SOUND_SECONDS = 5

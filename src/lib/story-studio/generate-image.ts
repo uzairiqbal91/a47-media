@@ -1,13 +1,14 @@
 import sharp from 'sharp'
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { generateGptImage2 } from '@/lib/ai/gpt-image'
+import { generateGptImage } from '@/lib/ai/gpt-image'
+import { DEFAULT_GPT_IMAGE_MODEL } from '@/lib/ai/graphic-ladder-limits'
 import { uploadImageToStorage } from '@/lib/ai/image-storage'
 import { STORAGE_BUCKET, type GptImage2Size } from '@/lib/ai/ai-image-models'
 import { STORY_STUDIO_SOURCE } from '@/types/story-studio'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 
-// Story Studio image generation: GPT Image 2 only (locked by Spike B —
-// native 9:16 + identity-preserving reference conditioning).
+// Agent-video keyframes (and retired Story Studio): the shared GPT default only (ENG-1138, was
+// GPT Image 2 — locked by Spike B for native 9:16 + identity-preserving reference conditioning).
 // Bills 1 credit upfront, refunds on failure, writes an
 // ai_image_generations row with source='story-studio' so the AI Images
 // history stays clean.
@@ -102,7 +103,7 @@ export async function generateStoryImage(input: GenerateStoryImageInput): Promis
       publisher_id: userId,
       prompt,
       size: aspectRatio,
-      model: 'gpt-image-2',
+      model: DEFAULT_GPT_IMAGE_MODEL,
       quality: 'medium',
       status: 'processing',
       source: STORY_STUDIO_SOURCE,
@@ -119,7 +120,7 @@ export async function generateStoryImage(input: GenerateStoryImageInput): Promis
 
   try {
     const refBase64s = refs.length > 0 ? await Promise.all(refs.map(downloadAndDownscaleRef)) : undefined
-    const { buffer, contentType } = await generateGptImage2(prompt, 'medium', aspectRatio, refBase64s)
+    const { buffer, contentType } = await generateGptImage(prompt, DEFAULT_GPT_IMAGE_MODEL, 'medium', aspectRatio, refBase64s)
     const ext = contentType.includes('png') ? 'png' : 'jpg'
     const storagePath = `${userId}/${row.id}.${ext}`
     const imageUrl = await uploadImageToStorage(buffer, contentType, storagePath, serviceClient, STORAGE_BUCKET)

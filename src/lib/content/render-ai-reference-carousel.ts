@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import sharp from 'sharp'
-import { MIN_LADDER_RUNG_MS } from '@/lib/ai/graphic-ladder-limits'
+import { AUTO_GRAPHIC_LADDER, MIN_LADDER_RUNG_MS } from '@/lib/ai/graphic-ladder-limits'
 import {
   generateGraphicImage,
   GraphicLadderExhaustedError,
@@ -3227,7 +3227,7 @@ export async function renderAiReferenceCarouselForRun(params: {
       requested_model: requestedModel,
       provider_ladder: requestedModel !== 'auto'
         ? [requestedModel, ...plannedSlides.fallbackModels]
-        : ['gpt-image-2', 'nano-banana-pro', 'seedream'],
+        : AUTO_GRAPHIC_LADDER,
       concurrency: CAROUSEL_AI_PAINT_CONCURRENCY,
       per_slide_budget_ms: plannedSlides.budgetMs,
       // ENG-616 — `provider_ladder` above is the ladder each slide was given, in order: the

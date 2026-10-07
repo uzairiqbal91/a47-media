@@ -280,7 +280,7 @@ beforeEach(() => {
   mocks.generate.mockImplementation(async (options: PaintOptions) => {
     const prompt = options.prompt(options.model)
     const bytes = prompt.includes('PHOTO WINDOW — HARD CONSTRAINT') ? await windowPaint(keyOf(prompt)) : plainPaint
-    return { bytes, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+    return { bytes, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
   })
 })
 
@@ -389,7 +389,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     setup({ noAsk: true })
     // Every paint forgets the window, and OCR puts the copy in the window's box, so neither the
     // window nor the hard composite can place the photo. It used to be redrawn; now the template keeps it.
-    mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+    mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
     mocks.recognize.mockResolvedValue(wordsInWindow())
     const { completed, slides, anchorUploads } = await render({ deckAnchor: true })
     expect(slides[0].photo_window).toMatchObject({ outcome: 'template', fallback_reason: 'gate_failed' })
@@ -408,7 +408,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     mocks.generate.mockImplementation(async (options: PaintOptions) => {
       const prompt = options.prompt(options.model)
       const bytes = options.usageTag === PHOTO_WINDOW_REPAINT_USAGE_TAG ? await windowPaint(keyOf(prompt)) : plainPaint
-      return { bytes, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      return { bytes, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
     })
     let coverChecks = 0
     mocks.words.mockImplementation(async (_png: Buffer, params: { expected: string[] }) => {
@@ -435,7 +435,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
       const bytes = options.usageTag === CAROUSEL_COPY_REPAINT_USAGE_TAG
         ? plainPaint
         : prompt.includes('PHOTO WINDOW — HARD CONSTRAINT') ? await windowPaint(keyOf(prompt)) : plainPaint
-      return { bytes, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      return { bytes, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
     })
     let coverChecks = 0
     mocks.words.mockImplementation(async (_png: Buffer, params: { expected: string[] }) => {
@@ -453,7 +453,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
 
   it('a hard composite that covers or garbles the copy is refused after the fact: the template places the photo (review, 1 Oct)', async () => {
     setup({})
-    mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+    mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
     let coverChecks = 0
     mocks.words.mockImplementation(async (_png: Buffer, params: { expected: string[] }) => {
       if (!params.expected.includes('Blue Line opens')) return { status: 'match', cutAtEdge: [] }
@@ -469,7 +469,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
 
   it('no OCR on the paint: the hard composite is refused, never pasted blind (review, 1 Oct)', async () => {
     setup({})
-    mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+    mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
     mocks.recognize.mockRejectedValue(new Error('ocr down'))
     const { slides } = await render()
     expect((slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts).toContainEqual({ attempt: 'hard_composite', refused: 'ocr_unavailable' })
@@ -478,7 +478,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
 
   it('no time for the window repaint AND its word check: it is skipped (review, 1 Oct)', async () => {
     setup({ noAsk: true })
-    mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+    mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
     mocks.recognize.mockResolvedValue(wordsInWindow())
     // 110 s to the deadline: about 50 s for the slide — past the 45 s rung reserve, short of it plus the 10 s check floor.
     const { slides } = await render({ deadlineAt: Date.now() + 110_000 })
@@ -495,7 +495,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
       const prompt = options.prompt(options.model)
       if (prompt.includes('PHOTO WINDOW')) windowPaints += 1
       const bytes = options.usageTag === PHOTO_WINDOW_REPAINT_USAGE_TAG ? await windowPaint(keyOf(prompt)) : plainPaint
-      return { bytes, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      return { bytes, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
     })
     const { slides } = await render()
     expect(windowPaints).toBeGreaterThanOrEqual(2)
@@ -546,7 +546,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
 
   it('a CC BY-SA photo is never redrawn: with no window for it, the template places it untouched (review, 1 Oct)', async () => {
     setup({ noAsk: true, coverCredit: 'Photo: Rob Dammers / Wikimedia Commons, CC BY-SA 4.0' })
-    mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+    mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
     mocks.recognize.mockResolvedValue(wordsInWindow())
     const { slides } = await render()
     expect(slides[0].photo_window).toMatchObject({ outcome: 'template' })
@@ -567,11 +567,11 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     let windowPaints = 0
     mocks.generate.mockImplementation(async (options: PaintOptions) => {
       const prompt = options.prompt(options.model)
-      if (!prompt.includes('PHOTO WINDOW')) return { bytes: plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      if (!prompt.includes('PHOTO WINDOW')) return { bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
       windowPaints += 1
       // The first key's paint forgets the window; the repaint gets it right.
       const bytes = options.usageTag === PHOTO_WINDOW_REPAINT_USAGE_TAG ? await windowPaint(keyOf(prompt)) : plainPaint
-      return { bytes, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      return { bytes, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
     })
     const { slides } = await render()
     const repaint = coverCalls().find((call) => optionsOf(call).usageTag === PHOTO_WINDOW_REPAINT_USAGE_TAG)!
@@ -585,7 +585,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
 
   it('both windows failing: the photo is hard-composited into the requested box', async () => {
     setup({})
-    mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+    mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
     const { slides, uploaded } = await render()
     expect(slides[0].photo_window).toMatchObject({ outcome: 'hard_composite' })
     expect(slides[0].reason_codes).toEqual(expect.arrayContaining(['photo_window', 'photo_window_hard_composite', 'photo_window_gate_failed']))
@@ -595,7 +595,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
 
   it('a real-photos ask: when neither the window nor the hard composite can place the photo, the template places it untouched — never a repaint', async () => {
     setup({})
-    mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+    mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
     mocks.recognize.mockResolvedValue(wordsInWindow())
     const { slides } = await render()
     expect(slides[0].photo_window).toMatchObject({ outcome: 'template' })
@@ -618,7 +618,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     it('a failed window ships the photo under the paint\'s copy, with no repaint — never the template', async () => {
       setup({ profile: profileWithSpots([FULL_BLEED]) })
       const paint = await copyOnPanel()
-      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
       mocks.recognize.mockResolvedValue(wordsInWindow())
       const { slides, uploaded } = await render()
       expect(slides[0].photo_window).toMatchObject({ outcome: 'full_bleed_composite', full_bleed_trigger: 'gate_failed', full_bleed: { copy_regions: 1 } })
@@ -637,7 +637,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
       const paint = await png(1080, 1440, (x, y) => (words.some((w) => x >= w.bbox.x0 + 4 && x < w.bbox.x1 - 4 && y >= w.bbox.y0 + 6 && y < w.bbox.y1 - 6)
         ? [250, 250, 250]
         : y < 700 ? keyOf('') : [18, 18, 22]))
-      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
       mocks.recognize.mockResolvedValue({ data: { blocks: [{ confidence: 90, paragraphs: [{ confidence: 90, text: '', bbox: { x0: 0, y0: 0, x1: 1080, y1: 1440 }, lines: [{ text: '', words }] }] }] } })
       const { slides, uploaded } = await render()
       expect(slides[0].photo_window).toMatchObject({ outcome: 'full_bleed_composite', full_bleed_trigger: 'short', attempts: [{ attempt: 'first', usable: true }] })
@@ -651,7 +651,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     it('a composite whose words fail the re-read is not shipped: the old chain (repaint, then the template) takes the slide', async () => {
       setup({ profile: profileWithSpots([FULL_BLEED]) })
       const paint = await copyOnPanel()
-      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
       mocks.recognize.mockResolvedValue(wordsInWindow())
       let coverChecks = 0
       mocks.words.mockImplementation(async (_png: Buffer, params: { expected: string[] }) => {
@@ -669,7 +669,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
     it('a composite whose words could not be re-read is not shipped (review, round 1)', async () => {
       setup({ profile: profileWithSpots([FULL_BLEED]) })
       const paint = await copyOnPanel()
-      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+      mocks.generate.mockImplementation(async () => ({ bytes: paint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
       mocks.recognize.mockResolvedValue(wordsInWindow())
       let coverChecks = 0
       mocks.words.mockImplementation(async (_png: Buffer, params: { expected: string[] }) => {
@@ -684,7 +684,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
 
     it('no OCR on the paint: the copy cannot be kept, so no full-bleed composite is made', async () => {
       setup({ profile: profileWithSpots([FULL_BLEED]) })
-      mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+      mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
       mocks.recognize.mockRejectedValue(new Error('ocr down'))
       const { slides } = await render()
       expect((slides[0].photo_window as { attempts: Array<Record<string, unknown>> }).attempts).toContainEqual({ attempt: 'full_bleed_composite', refused: 'ocr_unavailable' })
@@ -693,7 +693,7 @@ describe('ENG-891 — a photo ask is painted with a photo window', () => {
 
   it('ENG-986 — no photo ask: a DESK photo no window can take is placed untouched by the template, never redrawn', async () => {
     setup({ noAsk: true })
-    mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+    mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
     mocks.recognize.mockResolvedValue(wordsInWindow())
     const { slides } = await render()
     expect(coverCalls().every((call) => !optionsOf(call).referenceLabels.includes('content'))).toBe(true)
@@ -1038,7 +1038,7 @@ describe('staging 29 Sep — an artwork slide must read as made, photo ask or no
       mocks.figure.mockResolvedValue({ status: 'clear', confidence: 0.9 })
       mocks.generate.mockImplementation(async (options: PaintOptions) => {
         const prompt = options.prompt(options.model)
-        return { bytes: prompt.includes('PHOTO WINDOW — HARD CONSTRAINT') ? await windowPaint(keyOf(prompt)) : plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+        return { bytes: prompt.includes('PHOTO WINDOW — HARD CONSTRAINT') ? await windowPaint(keyOf(prompt)) : plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
       })
       mocks.probeAt.mockResolvedValue(reference)
       mocks.probe.mockResolvedValue({ status: 'found', mediaType: 'generated_illustration', confidence: 0.95, area: 0.5, photoreal: true })
@@ -1106,7 +1106,7 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
   it('review round 3 — a slide whose STYLE shows no picture is told to paint none, has the last word that it has none, and is never compared with the cover', async () => {
     for (const second of [undefined, 'artwork' as const]) {
       vi.clearAllMocks()
-      mocks.generate.mockImplementation(async (options: PaintOptions) => ({ bytes: options.prompt(options.model).includes('PHOTO WINDOW — HARD CONSTRAINT') ? await windowPaint(keyOf(options.prompt(options.model))) : plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+      mocks.generate.mockImplementation(async (options: PaintOptions) => ({ bytes: options.prompt(options.model).includes('PHOTO WINDOW — HARD CONSTRAINT') ? await windowPaint(keyOf(options.prompt(options.model))) : plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
       mocks.words.mockResolvedValue({ status: 'match', cutAtEdge: [] })
       mocks.createVariant.mockResolvedValue({ id: 'variant-w', status: 'rendering' })
       mocks.completeVariant.mockImplementation(async (params: { status: string; imageUrls: string[] }) => ({ id: 'variant-w', method: 'ai_reference', status: params.status, imageUrls: params.imageUrls }))
@@ -1137,7 +1137,7 @@ describe('staging 29 Sep (item 16) — no two slides show the cover\'s picture s
     expect(promptOf(secondCall())).not.toContain('- This slide\'s picture shows what THIS slide\'s copy is about')
     // A text-only reference whose probe answers after the prompt's short wait: still no picture asserted.
     vi.clearAllMocks()
-    mocks.generate.mockImplementation(async (options: PaintOptions) => ({ bytes: options.prompt(options.model).includes('PHOTO WINDOW — HARD CONSTRAINT') ? await windowPaint(keyOf(options.prompt(options.model))) : plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+    mocks.generate.mockImplementation(async (options: PaintOptions) => ({ bytes: options.prompt(options.model).includes('PHOTO WINDOW — HARD CONSTRAINT') ? await windowPaint(keyOf(options.prompt(options.model))) : plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
     mocks.words.mockResolvedValue({ status: 'match', cutAtEdge: [] })
     mocks.createVariant.mockResolvedValue({ id: 'variant-w', status: 'rendering' })
     mocks.completeVariant.mockImplementation(async (params: { status: string; imageUrls: string[] }) => ({ id: 'variant-w', method: 'ai_reference', status: params.status, imageUrls: params.imageUrls }))
@@ -1208,9 +1208,9 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
   const paintWith = (first: (key: [number, number, number]) => Promise<Buffer>, repaint: (key: [number, number, number]) => Promise<Buffer>) => {
     mocks.generate.mockImplementation(async (options: PaintOptions) => {
       const prompt = options.prompt(options.model)
-      if (!prompt.includes('PHOTO WINDOW — HARD CONSTRAINT')) return { bytes: plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      if (!prompt.includes('PHOTO WINDOW — HARD CONSTRAINT')) return { bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
       const bytes = options.usageTag === PHOTO_WINDOW_HEIGHT_REPAINT_USAGE_TAG ? await repaint(keyOf(prompt)) : await first(keyOf(prompt))
-      return { bytes, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      return { bytes, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
     })
   }
 
@@ -1236,7 +1236,7 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
     const { slides, completed } = await render()
     expect(heightRepaints()).toHaveLength(1)
     const [repaint] = heightRepaints()
-    expect(optionsOf(repaint)).toMatchObject({ model: 'gpt-image-2', fallbackModels: [] })
+    expect(optionsOf(repaint)).toMatchObject({ model: 'gpt-image-2.5-flare', fallbackModels: [] })
     // The run-on stopped at 608 (12 rows above the headline at 620): 563 of the 810 slide rows asked for.
     // STYLE's headline is not over its photo here (0.63 under a spot to 0.6): the line does not say so.
     expect(promptOf(repaint)).toContain('- WINDOW HEIGHT — YOUR LAST PAINT LEFT THE WINDOW SHORT: it stopped at y 608 px; this slide\'s window runs from y 0 to y 855 px. Paint it that full height. Fit the copy in the space STYLE gives it outside the window, at the sizes in the TYPE SIZE line: set the type smaller, never the window shorter.')
@@ -1320,12 +1320,12 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
     mocks.generate.mockImplementation(async (options: PaintOptions) => {
       const prompt = options.prompt(options.model)
       if (prompt.includes('Built for riders')) { order.push('slide 2 paints'); secondStarted() }
-      if (!prompt.includes('PHOTO WINDOW — HARD CONSTRAINT')) return { bytes: plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
-      if (options.usageTag !== PHOTO_WINDOW_HEIGHT_REPAINT_USAGE_TAG) return { bytes: await shortPaint(keyOf(prompt)), model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      if (!prompt.includes('PHOTO WINDOW — HARD CONSTRAINT')) return { bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
+      if (options.usageTag !== PHOTO_WINDOW_HEIGHT_REPAINT_USAGE_TAG) return { bytes: await shortPaint(keyOf(prompt)), model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
       // The height repaint returns only once slide 2 is painting (or after 5 s, so a wrong order fails, never hangs).
       await Promise.race([slideTwoPainting, new Promise((resolve) => setTimeout(resolve, 5_000))])
       order.push('cover height repaint returns')
-      return { bytes: await windowPaint(keyOf(prompt)), model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      return { bytes: await windowPaint(keyOf(prompt)), model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
     })
     const { completed, slides, uploaded, anchorUploads } = await render({ deckAnchor: true })
     expect(order).toEqual(['slide 2 paints', 'cover height repaint returns'])
@@ -1389,10 +1389,10 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
     setup({ profile: profileWithType(), noAsk: true })
     mocks.generate.mockImplementation(async (options: PaintOptions) => {
       const prompt = options.prompt(options.model)
-      if (!prompt.includes('PHOTO WINDOW — HARD CONSTRAINT')) return { bytes: plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      if (!prompt.includes('PHOTO WINDOW — HARD CONSTRAINT')) return { bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
       // The first key's paint forgets the window; the other key's is usable but short (523 of 810 rows).
       const bytes = options.usageTag === PHOTO_WINDOW_REPAINT_USAGE_TAG ? await shortPaint(keyOf(prompt), 560) : plainPaint
-      return { bytes, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      return { bytes, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
     })
     const { slides, completed } = await render()
     expect(heightRepaints()).toHaveLength(0)
@@ -1418,10 +1418,10 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
 
   it('review, round 1 (ENG-616) — a kept repaint of a fallback model\'s paint keeps the rungs it fell back from', async () => {
     setup({ profile: profileWithType(), noAsk: true })
-    const fellBack = [{ model: 'gpt-image-2', error: 'provider unavailable' }]
+    const fellBack = [{ model: 'gpt-image-2.5-flare', error: 'provider unavailable' }]
     mocks.generate.mockImplementation(async (options: PaintOptions) => {
       const prompt = options.prompt(options.model)
-      if (!prompt.includes('PHOTO WINDOW — HARD CONSTRAINT')) return { bytes: plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
+      if (!prompt.includes('PHOTO WINDOW — HARD CONSTRAINT')) return { bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }
       // The ladder fell back to Nano for the first paint; the repaint is pinned to Nano: no ladder, no fall-back.
       return options.usageTag === PHOTO_WINDOW_HEIGHT_REPAINT_USAGE_TAG
         ? { bytes: await windowPaint(keyOf(prompt)), model: 'nano-banana-pro', fellBackFrom: [], referenceTrace: [] }
@@ -1431,7 +1431,7 @@ describe('ENG-891 (staging run 51373c39) — a window the painter left short is 
     const [repaint] = heightRepaints()
     expect(optionsOf(repaint)).toMatchObject({ model: 'nano-banana-pro', fallbackModels: [] })
     expect(slides[0].photo_window).toMatchObject({ outcome: 'window_height_repainted' })
-    expect(slides[0]).toMatchObject({ model: 'nano-banana-pro', requested_model: 'gpt-image-2', fell_back_from: fellBack })
+    expect(slides[0]).toMatchObject({ model: 'nano-banana-pro', requested_model: 'gpt-image-2.5-flare', fell_back_from: fellBack })
     expect(slides[0].reason_codes).toContain('provider_fallback')
   })
 })
@@ -1515,7 +1515,7 @@ describe('ENG-916 — a window slide whose style reference is not ready is retri
 
   it('a window whose gate and hard composite both fail records gate_failed as why it went to the template', async () => {
     setup({})
-    mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }))
+    mocks.generate.mockImplementation(async () => ({ bytes: plainPaint, model: 'gpt-image-2.5-flare', fellBackFrom: [], referenceTrace: [] }))
     mocks.recognize.mockResolvedValue(wordsInWindow())
     const { slides } = await render()
     expect(slides[0].photo_window).toMatchObject({ outcome: 'template', fallback_reason: 'gate_failed' })
@@ -1527,8 +1527,8 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
   const SOURCE_URLS = ['https://storage.example/source/slide-1.png', 'https://storage.example/source/slide-2.png']
   const SOURCE_ANCHOR = `https://storage.example/CarouselVariants/run-w/${SOURCE_VARIANT}/references/deck-anchor.png`
   const sourceRecords = [
-    { position: 1, status: 'needs_review', model: 'gpt-image-2', reason_codes: ['ai_generated_whole_slide', 'photo_window'] },
-    { position: 2, status: 'needs_review', model: 'gpt-image-2', reason_codes: ['ai_generated_whole_slide', 'no_real_photo_text_only'] },
+    { position: 1, status: 'needs_review', model: 'gpt-image-2.5-flare', reason_codes: ['ai_generated_whole_slide', 'photo_window'] },
+    { position: 2, status: 'needs_review', model: 'gpt-image-2.5-flare', reason_codes: ['ai_generated_whole_slide', 'no_real_photo_text_only'] },
   ]
 
   /** A service client whose only table is the source render (read by the repaint), plus storage. */
@@ -1666,7 +1666,7 @@ describe('ENG-917 — "no illustrations" slides with no photo: unattended artwor
     })
     expect(result.imageUrls[0]).toBe(SOURCE_URLS[1])
     const completed = mocks.completeVariant.mock.calls.at(-1)![0] as { renderMetadata: Record<string, unknown> & { slides: Array<Record<string, unknown>>; layout_metrics?: unknown } }
-    expect(completed.renderMetadata.slides[0]).toMatchObject({ position: 1, kept_from_variant: SOURCE_VARIANT, kept_from_position: 2, model: 'gpt-image-2' })
+    expect(completed.renderMetadata.slides[0]).toMatchObject({ position: 1, kept_from_variant: SOURCE_VARIANT, kept_from_position: 2, model: 'gpt-image-2.5-flare' })
     expect(completed.renderMetadata.layout_metrics).toEqual(expect.arrayContaining([{ position: 1, backgroundUrl: 'https://storage.example/bg-2.png' }]))
   })
 

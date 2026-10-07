@@ -83,10 +83,10 @@ afterEach(() => {
 })
 
 describe('ENG-860 — the slow-slide hedge', () => {
-  it('holds GPT Image 2 to 40 s, and a story-picture slide to 0 (at once)', () => {
+  it('holds GPT Image 2.5 Flare to 40 s, and a story-picture slide to 0 (at once)', () => {
     expect(CAROUSEL_PAINT_HEDGE_AFTER_MS).toBe(40_000)
     expect(CAROUSEL_PAINT_HEDGE_STORY_PICTURE_AFTER_MS).toBe(0)
-    expect([...CAROUSEL_PAINT_HEDGE_MODELS]).toEqual(['gpt-image-2'])
+    expect([...CAROUSEL_PAINT_HEDGE_MODELS]).toEqual(['gpt-image-2.5-flare'])
   })
 
   it('a slide carries a story picture when the painter is handed a `content` reference, and only then', () => {
@@ -194,7 +194,7 @@ describe('ENG-860 — the slow-slide hedge', () => {
     await vi.advanceTimersByTimeAsync(0)
     first.control().onProviderCall()
     await vi.advanceTimersByTimeAsync(12_000)
-    const refusal = new GraphicModerationError('gpt-image-2', 'Your request was rejected by the safety system')
+    const refusal = new GraphicModerationError('gpt-image-2.5-flare', 'Your request was rejected by the safety system')
     first.reject(refusal)
     const result = await outcome
     await vi.advanceTimersByTimeAsync(60_000)
@@ -207,7 +207,7 @@ describe('ENG-860 — the slow-slide hedge', () => {
     await vi.advanceTimersByTimeAsync(0)
     first.control().onProviderCall()
     await vi.advanceTimersByTimeAsync(50_000)
-    const refusal = new GraphicModerationError('gpt-image-2', 'content policy')
+    const refusal = new GraphicModerationError('gpt-image-2.5-flare', 'content policy')
     second.reject(refusal)
     const result = await outcome
     expect(result).toMatchObject({ ok: false, error: refusal })
@@ -220,7 +220,7 @@ describe('ENG-860 — the slow-slide hedge', () => {
     await vi.advanceTimersByTimeAsync(0)
     first.control().onProviderCall()
     await vi.advanceTimersByTimeAsync(50_000)
-    const refusal = new GraphicModerationError('gpt-image-2', 'content policy')
+    const refusal = new GraphicModerationError('gpt-image-2.5-flare', 'content policy')
     first.reject(refusal)
     const result = await outcome
     expect(result).toMatchObject({ ok: false, error: refusal })
@@ -395,7 +395,7 @@ describe('ENG-860 — a slide that carries a story picture hedges at once', () =
     await vi.advanceTimersByTimeAsync(0)
     first.control().onProviderCall()
     await vi.advanceTimersByTimeAsync(20_000)
-    const refusal = new GraphicModerationError('gpt-image-2', 'content policy')
+    const refusal = new GraphicModerationError('gpt-image-2.5-flare', 'content policy')
     first.reject(refusal)
     const result = await outcome
     expect(result).toMatchObject({ ok: false, error: refusal })

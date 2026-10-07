@@ -109,7 +109,7 @@ describe('raceFirstPassingPaint', () => {
 
   it('a moderation refusal fails the Graphic as a refusal — the sibling is never kept (no provider-shopping, PR #898)', async () => {
     const sibling = deferred<Attempt | null>()
-    const refusal = new GraphicModerationError('gpt-image-2', 'Your request was rejected by the safety system')
+    const refusal = new GraphicModerationError('gpt-image-2.5-flare', 'Your request was rejected by the safety system')
     const race = raceFirstPassingPaint<Attempt>({
       candidates: 2,
       paint: async (candidate) => {
@@ -130,7 +130,7 @@ describe('raceFirstPassingPaint', () => {
       paint: async (candidate) => (candidate === 1 ? mismatch('wrong') : second.promise),
     })
     await tick()
-    const refusal = new GraphicModerationError('gpt-image-2', 'content policy')
+    const refusal = new GraphicModerationError('gpt-image-2.5-flare', 'content policy')
     second.reject(refusal)
     await expect(race).rejects.toBe(refusal)
   })

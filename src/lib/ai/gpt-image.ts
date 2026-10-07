@@ -40,15 +40,6 @@ export async function generateGptImage(
   return { buffer: Buffer.from(base64Data, 'base64'), contentType: mimeType }
 }
 
-export async function generateGptImage2(
-  prompt: string,
-  quality: GptImage2Quality = 'medium',
-  aspectRatio: GptImage2Size = '1:1',
-  referenceImageBase64s?: Array<{ base64: string; mimeType: string }>,
-): Promise<{ buffer: Buffer; contentType: string }> {
-  return generateGptImage(prompt, 'gpt-image-2', quality, aspectRatio, referenceImageBase64s)
-}
-
 /** Guard against oversized or unexpected payloads from the provider. */
 function validateBase64Image(base64Data: string, mimeType: string): void {
   const ALLOWED_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp'])

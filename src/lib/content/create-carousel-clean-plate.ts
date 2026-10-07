@@ -1,5 +1,6 @@
 import sharp from 'sharp'
 import { generateGraphicImage } from '@/lib/ai/generate-graphic-image'
+import { DEFAULT_GPT_IMAGE_MODEL, type GraphicModel } from '@/lib/ai/graphic-ladder-limits'
 import type { ReferenceSlideAnalysis } from './eval/carousel-reference-analysis'
 
 const WIDTH = 1080
@@ -24,7 +25,8 @@ export function isNativeCarouselDecoration(component: AnalysisComponent): boolea
 
 export interface CarouselCleanPlateResult {
   bytes: Buffer
-  method: 'deterministic_patch' | 'gpt-image-2'
+  /** The model that repainted the plate, as the ladder recorded it. Rows before ENG-1138 say `gpt-image-2`. */
+  method: 'deterministic_patch' | GraphicModel
   reasonCodes: string[]
 }
 
@@ -240,9 +242,9 @@ function repaintedArtworkRatio(boxes: CarouselCleanPlateBox[], artworkBoxes: Car
 async function generatedCleanPlate(params: {
   sourceImageUrl: string
   headline: string
-}): Promise<Buffer> {
+}): Promise<{ bytes: Buffer; model: GraphicModel }> {
   const generated = await generateGraphicImage({
-    model: 'gpt-image-2',
+    model: DEFAULT_GPT_IMAGE_MODEL,
     prompt: `Create a clean editable background from this finished carousel slide.
 
 Remove every readable word, letter, number, slide counter, logo, watermark, badge label, and text-shaped mark. Also remove divider rules and date-pill outlines or fills that sit with the copy; those will be restored as separate editable shapes. Preserve the same composition, photographic subjects, crops, lighting, palette, texture, graphic panels, and empty-space structure. Reconstruct the pixels hidden underneath the removed content naturally. Do not add replacement copy, symbols, logos, new objects, or replacement divider/pill decorations. The result must be the same 4:5 slide as a text-free and logo-free clean plate.
@@ -255,7 +257,10 @@ The original headline begins "${params.headline.slice(0, 120)}"; it is removal c
     referenceLabels: ['finished_slide_to_clean'],
     budgetMs: 150_000,
   })
-  return sharp(generated.bytes).resize(WIDTH, HEIGHT, { fit: 'cover' }).png().toBuffer()
+  return {
+    bytes: await sharp(generated.bytes).resize(WIDTH, HEIGHT, { fit: 'cover' }).png().toBuffer(),
+    model: generated.model,
+  }
 }
 
 export async function createCarouselCleanPlate(params: {
@@ -278,8 +283,8 @@ export async function createCarouselCleanPlate(params: {
     headline: params.headline,
   })
   return {
-    bytes: await compositeGeneratedRegions({ original: params.source, generated, boxes }),
-    method: 'gpt-image-2',
+    bytes: await compositeGeneratedRegions({ original: params.source, generated: generated.bytes, boxes }),
+    method: generated.model,
     reasonCodes: repaintedArtworkRatio(boxes, protectedBoxes) >= REPAINTED_ARTWORK_MIN_RATIO
       ? ['clean_plate_repainted_artwork']
       : [],

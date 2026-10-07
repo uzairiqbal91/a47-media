@@ -1,20 +1,21 @@
-import { FALLBACK_RUNG_RESERVE_MS, GRAPHIC_MODEL_SELECTED_CEILING_MS, MIN_LADDER_RUNG_MS, type GraphicModel } from '@/lib/ai/graphic-ladder-limits'
+import {
+  DEFAULT_GPT_IMAGE_MODEL,
+  FALLBACK_RUNG_RESERVE_MS,
+  GRAPHIC_MODEL_SELECTED_CEILING_MS,
+  MIN_LADDER_RUNG_MS,
+  type GraphicModel,
+} from '@/lib/ai/graphic-ladder-limits'
 
 export const CAROUSEL_AI_IMAGE_MODEL_OPTIONS = [
   {
     value: 'auto',
     label: 'Automatic fallback',
-    description: 'GPT Image 2, then Nano Banana Pro, then Seedream 5.0.',
-  },
-  {
-    value: 'gpt-image-2',
-    label: 'GPT Image 2',
-    description: 'Strong lettering and prompt following.',
+    description: 'GPT Image 2.5 Flare, then Nano Banana Pro, then Seedream 5.0.',
   },
   {
     value: 'gpt-image-2.5-flare',
     label: 'GPT Image 2.5 Flare',
-    description: 'Fast GPT Image 2.5 generation through OpenRouter.',
+    description: 'Fast GPT Image 2.5 generation through OpenRouter. The default painter.',
   },
   {
     value: 'gpt-image-2.5-sunburst',
@@ -49,12 +50,20 @@ export const DEFAULT_CAROUSEL_AI_IMAGE_MODEL: CarouselAiImageModel = 'seedream-p
 
 /**
  * Raw whole-slide generation is intentionally carousel-scoped. Do not reuse the shared `auto`
- * ladder here: the comparison needs to prove GPT Image 2's behaviour and record any operator-
- * chosen retry explicitly instead of silently changing visual engines between slides. The one
- * availability fallback ENG-616 adds is Nano Banana Pro, prompted for its own canvas, and a slide that used it says
- * so in `fell_back_from` — never a silent change.
+ * ladder here: one painter for the deck, and any operator-chosen retry recorded explicitly instead
+ * of silently changing visual engines between slides. The one availability fallback ENG-616 adds
+ * is Nano Banana Pro, prompted for its own canvas, and a slide that used it says so in
+ * `fell_back_from` — never a silent change. The painter is the shared GPT default (ENG-1138).
  */
-export const DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL: CarouselAiImageModel = 'gpt-image-2'
+export const DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL: CarouselAiImageModel = DEFAULT_GPT_IMAGE_MODEL
+
+/**
+ * ENG-1138 — ids no longer offered that stored intents and API callers may still send, each read as
+ * the model that replaced it. GPT Image 2 is not painted anywhere any more.
+ */
+const RETIRED_CAROUSEL_AI_IMAGE_MODELS: Readonly<Record<string, CarouselAiImageModel>> = {
+  'gpt-image-2': DEFAULT_GPT_IMAGE_MODEL,
+}
 
 /**
  * ENG-848 — the model for the carousel's STORY PICTURES (`ai_call_usage.tag`
@@ -90,7 +99,7 @@ export const DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL: CarouselAiImageModel = 'gpt-im
 export const CAROUSEL_STORY_PICTURE_SETTINGS: {
   model: GraphicModel
   resolution?: '512' | '1K' | '2K' | '4K'
-} = { model: 'gpt-image-2.5-flare', resolution: '1K' }
+} = { model: DEFAULT_GPT_IMAGE_MODEL, resolution: '1K' }
 
 export const CAROUSEL_AI_REFERENCE_MODES = ['structured', 'raw'] as const
 export type CarouselAiReferenceMode = typeof CAROUSEL_AI_REFERENCE_MODES[number]
@@ -129,7 +138,7 @@ export const CAROUSEL_AI_MAX_CONCURRENCY = 5
  * (ENG-889's deck anchor puts the cover's wait in front of that wave, and the wait is only ever what
  * the deadline spares after slides 2..n's budgets, so the painter still ends inside the deadline.)
  *
- * Why 8 and not more: GPT Image 2 goes through OpenRouter (and its availability fallback, Nano
+ * Why 8 and not more: GPT Image goes through OpenRouter (and its availability fallback, Nano
  * Banana Pro, straight to Google). Both retry a 429 (`callOpenRouterImageGen`, `callGeminiImageGen`),
  * and a render's paints are its only image calls while it paints — 8 in flight is far inside
  * either provider's image rate limits, and one render per workspace runs at a time (the morning
@@ -270,7 +279,6 @@ export function carouselAiPerSlideBudgetMs(
  * stays the terminal fallback (ENG-615).
  */
 export const CAROUSEL_AI_AVAILABILITY_FALLBACK: Partial<Record<ExplicitCarouselAiImageModel, ExplicitCarouselAiImageModel>> = {
-  'gpt-image-2': 'nano-banana-pro',
   'gpt-image-2.5-flare': 'nano-banana-pro',
   'gpt-image-2.5-sunburst': 'nano-banana-pro',
   'nano-banana-pro': 'seedream',
@@ -291,7 +299,7 @@ export type CarouselAiSlidePlan = Readonly<{
  *
  * `carouselAiPerSlideBudgetMs` alone could not carry a fallback: the ladder reserves its 20 s
  * start floor per later rung out of the same budget, so naming a fallback without adding room for
- * it shortened the primary (on `gpt-image-2` 180 s → 160 s) and left the fallback a floor it
+ * it shortened the primary (on a 180 s GPT cap, 180 s → 160 s) and left the fallback a floor it
  * could not draw in. This sizes the budget as `primary cap + 45 s` when the wave window has room
  * for both — the primary keeps its full cap and the fallback has a real window — and names the
  * fallback only then. When the window is tight (two or more waves of eight for GPT; Seedream Pro
@@ -400,12 +408,22 @@ export function isCarouselAiImageModel(value: unknown): value is CarouselAiImage
 }
 
 /**
+ * A painter choice read from a request or a stored intent: an offered model as itself, a retired one
+ * as its replacement (ENG-1138), anything else undefined. Readers of a choice use this, not
+ * `isCarouselAiImageModel`, so an old saved `gpt-image-2` paints on Flare instead of being refused.
+ */
+export function resolveCarouselAiImageModel(value: unknown): CarouselAiImageModel | undefined {
+  if (isCarouselAiImageModel(value)) return value
+  return typeof value === 'string' ? RETIRED_CAROUSEL_AI_IMAGE_MODELS[value] : undefined
+}
+
+/**
  * ENG-616 — what the operator is told about a fallback for an explicit model: it is taken only
  * when the render has time for a second attempt (a render of eight slides or fewer), it is
  * never silent (`fell_back_from` names it), and a refusal never reaches it.
  */
 export function carouselAiAvailabilityFallbackNote(value: CarouselAiImageModel): string {
-  if (value === 'auto') return 'Automatic uses GPT Image 2 → Nano Banana Pro → Seedream 5.0.'
+  if (value === 'auto') return 'Automatic uses GPT Image 2.5 Flare → Nano Banana Pro → Seedream 5.0.'
   const fallback = CAROUSEL_AI_AVAILABILITY_FALLBACK[value]
   if (!fallback) return `${carouselAiImageModelLabel(value)} only — no provider fallback; its window leaves no room for one.`
   // The largest deck whose single wave of the nominal window still holds the primary's cap and
