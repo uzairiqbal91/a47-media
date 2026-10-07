@@ -4,7 +4,6 @@
  * Consolidates the duplicated TTS logic from:
  * - /api/runs/[id]/audio/route.ts (wizard)
  * - /src/lib/automation/pipeline.ts (automation)
- * - /api/podcasts/generate/route.ts (podcast)
  *
  * Accepts voice configs as parameters — callers resolve their own voices.
  */

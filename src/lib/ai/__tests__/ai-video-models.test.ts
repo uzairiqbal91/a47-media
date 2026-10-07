@@ -326,8 +326,36 @@ describe('Kling registry entries (ENG-205)', () => {
     expect(calculateVideoCreditCost('wan3.0-r2v', 5, '1080P', 1)).toBe(11)
   })
 
-  it('settles the measured Standard 720p smoke job at 17 whole credits', () => {
-    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '720p', 454_500)).toBe(17)
+  it('settles the measured Standard 720p reference-video smoke job at 19 whole credits', () => {
+    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '720p', 454_500, true)).toBe(19)
+  })
+
+  // ENG-1140: BytePlus invoice rates + ~7.9% tax, against $0.1667 a credit less a 30% margin.
+  it('settles a job without a reference video at the higher no-reference rate', () => {
+    // 5 s at 720p = 108,000 tokens × $7.0/M × 1.079 = $0.816 → 7 credits.
+    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '720p', 108_000, false)).toBe(7)
+    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '720p', 108_000, true)).toBe(5)
+    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '1080p', 243_000, false)).toBe(18)
+    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '1080p', 243_000, true)).toBe(11)
+    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '4k', 972_000, false)).toBe(36)
+    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '4k', 972_000, true)).toBe(22)
+  })
+
+  it('never settles below what BytePlus charges us, tax included, at the cheapest pack', () => {
+    const cheapestUsdPerCredit = 600 / 3600
+    const cases = [
+      ['seedance-2-0', '720p', 7.0], ['seedance-2-0', '1080p', 7.7], ['seedance-2-0', '4k', 4.0],
+      ['seedance-2-0-fast', '720p', 5.6], ['seedance-2-0-mini', '720p', 3.5],
+    ] as const
+    for (const [model, resolution, usdPerMillion] of cases) {
+      const tokens = 250_000
+      const credits = calculateSeedanceCreditsFromCompletionTokens(model, resolution, tokens, false)!
+      expect(credits * cheapestUsdPerCredit).toBeGreaterThanOrEqual(tokens * usdPerMillion * 1.079 / 1_000_000)
+    }
+  })
+
+  it('does not settle Seedance 2.5 here — it has its own token pricing', () => {
+    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-5', '720p', 108_000, false)).toBeNull()
   })
 
   it('exposes every Kling entry, appended after the pre-Kling picker (R5)', () => {

@@ -8,8 +8,6 @@
  * delimiter, labelled, present exactly once, and cannot close its own wrapper.
  */
 import { describe, it, expect, vi } from 'vitest'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { readApprovedLensVersionColumns } from './version-columns-helper'
 import {
   containFidelitySample,
@@ -211,58 +209,17 @@ describe('a document without the section is a no-op, not a failure', () => {
   })
 })
 
-describe('the podcast path is contained too (R27)', () => {
-  const ROUTE = join(process.cwd(), 'src/app/api/podcasts/generate/route.ts')
-
-  it('goes through the shared assembly, so it inherits the containment', () => {
-    // This replaces its own inverse. Until now it asserted the route STILL bypassed the assembly —
-    // a deliberate tripwire so "containment shipped" could not be read as "contained everywhere".
-    // Converging the route turned it red; this is the opposite assertion.
-    //
-    // History worth keeping, because it explains why this landed twice: the first fix (#520) was
-    // closed in favour of deleting the podcast surface outright, deletion being the stronger fix.
-    // That deletion was then reverted by team direction, which put the gap back and made the
-    // original fix the right answer again.
-    const route = readFileSync(ROUTE, 'utf8')
-    expect(route).toMatch(/from '@\/lib\/lens\/lens-assembly'/)
-    expect(route).toMatch(/assembleLensText\(/)
-  })
-
-  it('no longer serialises the whole payload to the model', () => {
-    // The half of R27 that is not about the fidelity sample: the old shape sent EVERY key of
-    // `json_payload`, JSON-stringified under a `## key` heading, where the writer path sends none.
-    // Comments are stripped first, so a mention in prose cannot satisfy this.
-    const code = readFileSync(ROUTE, 'utf8')
-      .split('\n')
-      .filter((l) => {
-        const t = l.trim()
-        return !t.startsWith('//') && !t.startsWith('*') && !t.startsWith('/*')
-      })
-      .join('\n')
-    expect(code).not.toMatch(/Object\.entries\(payload\)/)
-    expect(code).not.toMatch(/JSON\.stringify\(content\)/)
-  })
-
-  it('takes the version from the approved-lens spine, whose column list carries lens_type', () => {
-    // U12 (ENG-256): the route no longer reads `lens_versions` itself — the request cannot choose
-    // the voice, so the row arrives from `resolveApprovedLensVersion`. The assembly's `lens_type`
-    // precondition therefore lives in the resolver's shared VERSION_COLUMNS, read through the ONE
-    // shared parser (`version-columns-helper.ts`, also used by writer-constraints.test.ts) and
-    // pinned as WHOLE tokens — a substring match would be satisfied from inside another column
-    // name.
-    const route = readFileSync(ROUTE, 'utf8')
-    expect(route).toMatch(/from '@\/lib\/lens\/approved-lens'/)
-    expect(route).toMatch(/resolveApprovedLensVersion\(/)
-    expect(route).not.toMatch(/from\('lens_versions'\)/)
-
+describe('the approved-lens spine carries what the assembly needs', () => {
+  // ENG-1140 closed the podcast generate route (410), which these checks used to read. The
+  // route-independent halves stay: the shared VERSION_COLUMNS still carry `lens_type`, and the
+  // assembly still refuses a row without it.
+  it('selects lens_type and json_payload in the shared version columns', () => {
     const columns = readApprovedLensVersionColumns()
     expect(columns).toContain('lens_type')
     expect(columns).toContain('json_payload')
   })
 
   it('the assembly really does refuse a row without lens_type', () => {
-    // Non-vacuity for the test above, which asserts a SELECT string — only worth asserting if
-    // omitting the column actually breaks something. It does, loudly, by design.
     expect(() =>
       assembleLens({ json_payload: { master_lens_md: '# doc' } } as never),
     ).toThrow(/without `lens_type`/)

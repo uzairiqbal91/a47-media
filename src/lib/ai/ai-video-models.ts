@@ -1654,18 +1654,36 @@ export function calculateVideoCreditCost(
   )
 }
 
+/** BytePlus adds ~7.9% tax on top of its token price (Jul–Sep 2026 invoices). */
+export const BYTEPLUS_TAX_MULTIPLIER = 1.079
+
+type SeedanceTokenRate = { withoutReferenceVideo: number; withReferenceVideo: number }
+
+// ENG-1140: BytePlus invoice rates, USD per million tokens. A job WITHOUT a reference video
+// bills at the higher rate; a reference video drops the rate. Resolutions not listed (≤720p)
+// use the 720p row. Seedance 2.5 settles in `seedance-2-5-pricing.ts`, so it has no row here.
+const SEEDANCE_2_PROVIDER_USD_PER_MILLION_TOKENS: Partial<Record<ModelId, Partial<Record<string, SeedanceTokenRate>>>> = {
+  'seedance-2-0': {
+    '720p': { withoutReferenceVideo: 7.0, withReferenceVideo: 4.3 },
+    '1080p': { withoutReferenceVideo: 7.7, withReferenceVideo: 4.7 },
+    '4k': { withoutReferenceVideo: 4.0, withReferenceVideo: 2.4 },
+  },
+  'seedance-2-0-fast': { '720p': { withoutReferenceVideo: 5.6, withReferenceVideo: 3.3 } },
+  'seedance-2-0-mini': { '720p': { withoutReferenceVideo: 3.5, withReferenceVideo: 2.1 } },
+}
+
 export function calculateSeedanceCreditsFromCompletionTokens(
   model: string,
   resolution: string,
   completionTokens: number,
+  hasReferenceVideo: boolean,
 ): number | null {
-  if (!isSeedance2(model) || !Number.isFinite(completionTokens) || completionTokens <= 0) return null
-  const providerUsdPerMillion = model === 'seedance-2-0'
-    ? (resolution.toLowerCase() === '4k' ? 9.5 : resolution.toLowerCase() === '1080p' ? 4.7 : 4.3)
-    : model === 'seedance-2-0-fast'
-      ? 3.3
-      : 2.1
-  const providerCostUsd = completionTokens * providerUsdPerMillion / 1_000_000
+  if (!Number.isFinite(completionTokens) || completionTokens <= 0) return null
+  const rates = SEEDANCE_2_PROVIDER_USD_PER_MILLION_TOKENS[model as ModelId]
+  const rate = rates?.[resolution.toLowerCase()] ?? rates?.['720p']
+  if (!rate) return null
+  const providerUsdPerMillion = hasReferenceVideo ? rate.withReferenceVideo : rate.withoutReferenceVideo
+  const providerCostUsd = completionTokens * providerUsdPerMillion * BYTEPLUS_TAX_MULTIPLIER / 1_000_000
   return Math.max(1, Math.ceil(providerCostUsd / NET_PROVIDER_BUDGET_PER_CREDIT_USD))
 }
 

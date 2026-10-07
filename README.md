@@ -133,7 +133,7 @@ README.md     # this file
 | `workspaces` / `w` | Workspace CRUD/migrate; per-workspace brand-doc, brand-kit, onboarding basics, video pipeline. `/w/[id]/brand` is the Brand Book (Voice · Rules · Look · Sound & Video); `/w/[id]/brand/print` is its printable edition |
 | `credits` / `checkout` | Credit balance + transactions; Stripe checkout |
 | `video-generation` / `video-voices` / `presenters` / `voices` | HeyGen integration + voice/presenter catalog |
-| `carousel` / `generate-image` | Carousel slide rendering; direct image generation |
+| `carousel` / `generate-image` | Carousel slide rendering; `generate-image` is closed (410, ENG-1140) — use `v1/ai-images` |
 | `social` / `linkedin` / `x` | Social connect/callback/disconnect/post + OAuth; per-client WordPress publish (`social/wordpress`) |
 | `search` / `articles` / `saved-articles` | News + topic search, article extraction |
 | `cron` | Scheduled jobs — feed ingest/embed/cluster, queue drains, polling, cleanup, audit anchoring |

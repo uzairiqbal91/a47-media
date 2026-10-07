@@ -440,7 +440,6 @@ describe('module graph — the filter is imported only by enumerated seam module
 
   it('only the enumerated seam modules import the seam helper', () => {
     const allowed = [
-      'app/api/podcasts/generate/route.ts',
       'lib/agent/video/build-storyboard.ts',
       'lib/automation/pipeline.ts',
     ]

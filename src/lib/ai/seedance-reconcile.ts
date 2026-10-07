@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { calculateSeedanceCreditsFromCompletionTokens } from '@/lib/ai/ai-video-models'
+import { classifySeedance25InputTier, seedance2OptionsFromStored } from '@/lib/ai/ai-video-providers'
 
 export function seedanceResolutionFromOptions(options: unknown): string {
   if (options && typeof options === 'object') {
@@ -7,6 +8,13 @@ export function seedanceResolutionFromOptions(options: unknown): string {
     if (typeof resolution === 'string') return resolution
   }
   return '720p'
+}
+
+/** Same parse the drain submits from: a stored reference video means BytePlus billed the with-reference rate. */
+export function seedanceHasReferenceVideo(options: unknown): boolean {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) return false
+  const references = seedance2OptionsFromStored(options as Record<string, unknown>).references ?? []
+  return classifySeedance25InputTier(references) === 'with-reference-video'
 }
 
 export async function reconcileSeedanceCompletion(
@@ -19,6 +27,7 @@ export async function reconcileSeedanceCompletion(
     row.model,
     seedanceResolutionFromOptions(row.options),
     completionTokens,
+    seedanceHasReferenceVideo(row.options),
   )
   if (finalCost === null || finalCost >= row.credit_cost) return
 
