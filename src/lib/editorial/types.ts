@@ -392,6 +392,8 @@ export const PLAN_EVENT_TYPES = [
   'resumed',
   /** ENG-1072 — a refresh of today's card ran; `payload.counted` says whether it used up an owner refresh. */
   'refreshed',
+  /** ENG-1131 — a pick failed on an unreadable source and a backup now waits for Approve in its place. */
+  'replacement_proposed',
 ] as const
 export type KnownPlanEventType = (typeof PLAN_EVENT_TYPES)[number]
 export type PlanEventType = KnownPlanEventType | (string & {})

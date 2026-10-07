@@ -61,6 +61,10 @@ describe('pickApprovalLine — a refreshed story', () => {
     const approved = item({ id: 'a', decision: 'keep', decided_by: 'u1', auto_approved: false, execution_status: 'queued', material: { approved_after_refresh_at: '2026-09-05T12:00:00.000Z' } })
     expect(pickApprovalLine(approved, silence, null)).toBe('Approved after the refresh.')
   })
+  it('ENG-1131 — a backup approved in place of an unreadable story says so', () => {
+    const approved = item({ id: 'a', decision: 'keep', decided_by: 'u1', auto_approved: false, execution_status: 'queued', material: { approved_after_refresh_at: '2026-09-05T12:00:00.000Z', replaces_unreadable: { item_id: 'x', headline: 'X', url: 'https://a.example', at: '2026-09-05T11:00:00.000Z' } } as never })
+    expect(pickApprovalLine(approved, silence, null)).toBe('Approved as a replacement.')
+  })
   it('is not called approved while it waits', () => {
     const waiting = item({ id: 'a', execution_status: 'held', held_reason: 'refresh_awaiting_approval' })
     expect(pickApprovalLine(waiting, silence, null)).toBeNull()
@@ -101,6 +105,14 @@ describe('ENG-1075 — production check (6 Oct): a refresh on a held "don\'t pos
     ]
     const line = statusLine({ plan: locked, routine, preview: null, confirmedByName: null, historical: false, heldForNoApproval: countHeldForNoApproval(items), awaitingRefreshApproval: 1 })
     expect(line).toBe('Held — nobody approved by 11:00, and this routine is set not to post without approval. 1 new story from your refresh waits for you to approve it.')
+  })
+
+  it('ENG-1131 — names a waiting backup that replaces an unreadable story, apart from refreshed ones', () => {
+    const items = [item({ id: 'a', execution_status: 'held', held_reason: 'no_approval', auto_approved: false })]
+    expect(statusLine({ plan: locked, routine, preview: null, confirmedByName: null, historical: false, heldForNoApproval: countHeldForNoApproval(items), awaitingReplacementApproval: 1 }))
+      .toBe('Held — nobody approved by 11:00, and this routine is set not to post without approval. 1 backup replacing a story we couldn’t open waits for you to approve it.')
+    expect(statusLine({ plan: locked, routine, preview: null, confirmedByName: null, historical: false, heldForNoApproval: countHeldForNoApproval(items), awaitingRefreshApproval: 2, awaitingReplacementApproval: 2 }))
+      .toBe('Held — nobody approved by 11:00, and this routine is set not to post without approval. 2 new stories from your refresh wait for you to approve them; 2 backups replacing stories we couldn’t open wait for you to approve them.')
   })
 
   it('a card approved by a person names the waiting refreshed stories too', () => {

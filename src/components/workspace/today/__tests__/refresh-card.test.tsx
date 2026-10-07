@@ -120,3 +120,24 @@ describe('staging click-through (6 Oct)', () => {
     expect(screen.queryByText(/New since your last card/)).toBeNull()
   })
 })
+
+describe('ENG-1131 — a backup standing in for a story whose article could not be opened', () => {
+  const standIn = item({
+    id: 'standin-1',
+    position: 6,
+    headline: 'SPR tetap tarikh penting PRN Melaka',
+    execution_status: 'held',
+    held_reason: 'refresh_awaiting_approval',
+    created_at: '2026-09-05T11:10:00.000Z',
+    material: { replaces_unreadable: { item_id: 'old-9', headline: 'Belanjawan 2027 tumpu daya tahan', url: 'https://www.bharian.com.my/x', at: '2026-09-05T11:10:00.000Z' } } as never,
+  })
+
+  it('says which story it replaces and why, with the same Approve / Skip', async () => {
+    serve(view({ today: { plan: plan({ status: 'executing', confirmation_kind: 'silence', confirmed_at: '2026-09-05T07:00:00.000Z' }), items: [standIn] } as never }))
+    render(<TodayCard workspaceId={WORKSPACE_ID} date={null} />)
+    const box = await screen.findByTestId('refresh-approval')
+    expect(box.textContent).toContain('Replaces “Belanjawan 2027 tumpu daya tahan” — its article couldn’t be opened.')
+    expect(within(box).getByRole('button', { name: 'Approve' })).toBeTruthy()
+    expect(within(box).getByRole('button', { name: 'Skip' })).toBeTruthy()
+  })
+})

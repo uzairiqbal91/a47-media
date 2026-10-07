@@ -295,6 +295,8 @@ export interface StatusLineInput {
    * them, so the deadline preview does not count them, and "0 pieces go out" read as an empty card.
    */
   awaitingRefreshApproval?: number
+  /** ENG-1131 — backups standing in for stories whose article could not be opened, waiting for Approve. */
+  awaitingReplacementApproval?: number
 }
 
 /**
@@ -374,8 +376,8 @@ export function statusLine(input: StatusLineInput): string {
       if (resolveDeadlineSilenceAction(routine.deadline_silence_action) === 'hold') {
         return `Approve ${when} — nothing posts without your approval.`
       }
-      const waiting = input.awaitingRefreshApproval ?? 0
-      const fresh = refreshWaitingSentence(waiting)
+      const waiting = (input.awaitingRefreshApproval ?? 0) + (input.awaitingReplacementApproval ?? 0)
+      const fresh = waitingSentence(input.awaitingRefreshApproval ?? 0, input.awaitingReplacementApproval ?? 0)
       // Nothing would go out on silence and the only stories left are the refresh's: say what is
       // actually waiting, not "0 pieces go out".
       if (waiting > 0 && preview.willPublish === 0 && preview.willHold === 0) {
@@ -401,7 +403,7 @@ export function statusLine(input: StatusLineInput): string {
       // locked all the same, so it says HELD, and why, at the plan's own deadline.
       // ENG-1075 — refreshed stories still waiting are said on a locked card too: the day's lock
       // never approved them, and the header is the first thing read.
-      const waitingNote = refreshWaitingSentence(input.awaitingRefreshApproval ?? 0)
+      const waitingNote = waitingSentence(input.awaitingRefreshApproval ?? 0, input.awaitingReplacementApproval ?? 0)
       const plus = waitingNote ? ` ${waitingNote}.` : ''
       if (plan.confirmation_kind === 'silence' && input.heldForNoApproval > 0) {
         const at = clockAt(plan.deadline_at, plan.timezone)
@@ -481,6 +483,8 @@ export function pickApprovalLine(
   if ((item.material as { approved_after_refresh_at?: unknown } | null | undefined)?.approved_after_refresh_at) {
     if (item.execution_status === 'cancelled' || item.decision === 'drop') return null
     if (item.execution_status === 'held' && HOLDS_AWAITING_APPROVAL.has(item.held_reason ?? '')) return null
+    // ENG-1131 — a backup approved in place of a story whose article could not be opened.
+    if ((item.material as { replaces_unreadable?: unknown } | null | undefined)?.replaces_unreadable) return 'Approved as a replacement.'
     return 'Approved after the refresh.'
   }
   if (!plan?.confirmation_kind) return null
@@ -521,15 +525,22 @@ export function executionSentence(
   item: Pick<
     DailyPlanItemRow,
     'execution_status' | 'held_reason' | 'failure_reason' | 'slot_time' | 'published_at' | 'format_delivered' | 'format'
-  >,
+  > & Partial<Pick<DailyPlanItemRow, 'material'>>,
   timezone: string,
 ): string | null {
   const slot = shortTime(item.slot_time)
   switch (item.execution_status) {
     case 'pending':
       return null
-    case 'held':
+    case 'held': {
+      // ENG-1131 — a backup standing in for a story whose article could not be opened is not "new
+      // since your last card", whatever held reason it shares with refreshed stories.
+      const replaces = (item.material as { replaces_unreadable?: { headline?: unknown } } | null | undefined)?.replaces_unreadable
+      if (item.held_reason === 'refresh_awaiting_approval' && typeof replaces?.headline === 'string') {
+        return `Replaces “${replaces.headline}”, whose article couldn’t be opened — it waits for you to approve it. Nothing is made until you do.`
+      }
       return heldSentence(item.held_reason)
+    }
     case 'queued':
       return slot ? `Queued to be made, for ${slot}.` : 'Queued to be made. No posting time is left today, so it will wait in the Content Library for you to post.'
     case 'making':
@@ -1229,6 +1240,17 @@ export function refreshNote(
 function refreshWaitingSentence(waiting: number): string {
   if (waiting <= 0) return ''
   return `${waiting} new ${waiting === 1 ? 'story' : 'stories'} from your refresh ${waiting === 1 ? 'waits' : 'wait'} for you to approve ${waiting === 1 ? 'it' : 'them'}`
+}
+
+/**
+ * ENG-1131 — "1 backup replacing a story we couldn't open waits for you to approve it" (no full
+ * stop), joined to the refresh's sentence when both apply, or ''.
+ */
+function waitingSentence(refreshed: number, replacements: number): string {
+  const backup = replacements > 0
+    ? `${replacements} ${replacements === 1 ? 'backup' : 'backups'} replacing ${replacements === 1 ? 'a story' : 'stories'} we couldn’t open ${replacements === 1 ? 'waits' : 'wait'} for you to approve ${replacements === 1 ? 'it' : 'them'}`
+    : ''
+  return [refreshWaitingSentence(refreshed), backup].filter(Boolean).join('; ')
 }
 
 /** Whether the Refresh button is offered, and the line beside it ("1 refresh left today"). */

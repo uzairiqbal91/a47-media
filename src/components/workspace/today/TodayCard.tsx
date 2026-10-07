@@ -99,6 +99,12 @@ function awaitsRefreshApproval(item: DailyPlanItemRow): boolean {
   return item.execution_status === 'held' && item.held_reason === HELD_REASONS.refreshAwaitingApproval
 }
 
+/** ENG-1131 — the headline a waiting backup replaces (its article could not be opened), or null. */
+function replacesHeadline(item: DailyPlanItemRow): string | null {
+  const replaces = (item.material as { replaces_unreadable?: { headline?: unknown } } | null)?.replaces_unreadable
+  return typeof replaces?.headline === 'string' ? replaces.headline : null
+}
+
 export function TodayCard({
   workspaceId,
   date,
@@ -434,7 +440,8 @@ export function TodayCard({
     confirmedByName: view.confirmedByName,
     historical: view.historical,
     heldForNoApproval: countHeldForNoApproval(items),
-    awaitingRefreshApproval: items.filter(awaitsRefreshApproval).length,
+    awaitingRefreshApproval: items.filter((item) => awaitsRefreshApproval(item) && !replacesHeadline(item)).length,
+    awaitingReplacementApproval: items.filter((item) => awaitsRefreshApproval(item) && replacesHeadline(item)).length,
   })
 
   // ─── State 2 of 3: the feeds could not be read. NOT "nothing worth posting". ───
@@ -697,6 +704,7 @@ export function TodayCard({
                   awaitsRefreshApproval(item) && !view.historical
                     ? {
                       newSince: clockAt(item.created_at, plan?.timezone ?? routine.timezone),
+                      replaces: replacesHeadline(item),
                       onApprove: () => void approveRefreshed(item),
                       onSkip: () =>
                         void post(`/api/w/${workspaceId}/today/items/${item.id}/drop`).then((result) => {

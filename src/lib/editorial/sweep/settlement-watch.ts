@@ -23,6 +23,7 @@ import {
   type SweepItem,
 } from './sweep-context'
 import { heldLine, heldMessage, madeFailedMessage } from './sweep-copy'
+import { replaceUnreadablePick } from './unreadable-swap'
 
 /**
  * ENG-534 (ENG-529 U4) — settle the agent turns the execution run started.
@@ -198,12 +199,14 @@ async function settleOne(
   }
 
   if (task.status === 'failed') {
-    return failItem(
+    const outcome = await failItem(
       ctx,
       entry,
       FAILURE_REASONS.agentFailed,
       task.last_error_message || task.error || task.status_reason || 'the run reported a failure',
     )
+    if (outcome === 'failed') await replaceUnreadablePick(ctx, entry, task.id)
+    return outcome
   }
 
   if (task.status === 'cancelled') {
@@ -235,12 +238,15 @@ async function settleOne(
     // The turn finished and made nothing. That is what the execution directive ASKS for when the
     // named format cannot be produced ("stop and say why"), so it is a real outcome and not an
     // internal error — recorded as a failure with the run's own last word.
-    return failItem(
+    const outcome = await failItem(
       ctx,
       entry,
       FAILURE_REASONS.outputMissing,
       task.status_reason || 'the run finished without producing a piece',
     )
+    // ENG-1131 — a pick that died on an unreadable source gets a backup waiting for Approve.
+    if (outcome === 'failed') await replaceUnreadablePick(ctx, entry, task.id)
+    return outcome
   }
 
   const expected = agentFormatFor(item.format)

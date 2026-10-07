@@ -178,7 +178,8 @@ export function TodayPickCard({
    * ENG-1072 — a story a refresh brought in, waiting for this person's Approve. Nothing is made
    * until they press it; Skip moves it to the passed-over stories (Andre, 6 Oct 2026).
    */
-  refreshApproval?: { newSince: string | null; onApprove: () => void; onSkip: () => void } | null
+  /** `replaces` (ENG-1131): the headline of the story this backup stands in for, whose article could not be opened. */
+  refreshApproval?: { newSince: string | null; replaces?: string | null; onApprove: () => void; onSkip: () => void } | null
   /** ENG-1039 — the finished morning video for a reposted-video story, when one exists. */
   reel?: TodayReel | null
   /** ENG-1039 — approve / take back / change the finished video. Absent on a past day's card. */
@@ -318,7 +319,9 @@ export function TodayPickCard({
         >
           <p className="text-[11.5px] leading-relaxed text-foreground">
             <span className="font-semibold">
-              {refreshApproval.newSince ? `New since ${refreshApproval.newSince}.` : 'New from your refresh.'}
+              {refreshApproval.replaces
+                ? `Replaces “${refreshApproval.replaces}” — its article couldn’t be opened.`
+                : refreshApproval.newSince ? `New since ${refreshApproval.newSince}.` : 'New from your refresh.'}
             </span>{' '}
             Nothing is made until you approve it.
           </p>
