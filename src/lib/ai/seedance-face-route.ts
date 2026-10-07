@@ -10,8 +10,8 @@ export const BYTEPLUS_SEEDANCE_FACE_SLOTS = 10
 /** Higgsfield jobs at once, shared with staff Studio. Customer overflow uses only the room left. */
 export const HIGGSFIELD_SHARED_SLOTS = 20
 
-const FAL_SEEDANCE_20_USD_PER_SECOND = 0.3024
-const FAL_SEEDANCE_25_USD_PER_1K_TOKENS = 0.0214
+export const FAL_SEEDANCE_20_USD_PER_SECOND = 0.3024
+export const FAL_SEEDANCE_25_USD_PER_1K_TOKENS = 0.0214
 const SEEDANCE_20_CREDIT_BUDGET_USD = 0.1169
 const SEEDANCE_25_CREDIT_BUDGET_USD = 0.12525
 
@@ -37,12 +37,18 @@ export function overflowConfirmCopy(credits: number, vendor: 'higgsfield' | 'fal
 
 /** Credits for a Higgsfield or fal overflow. 5s 720p is 13 on Seedance 2.0 and 19 on 2.5. */
 export function falSeedanceOverflowCredits(model: string, duration: number, resolution: string): number {
+  const budget = model === 'seedance-2-5' ? SEEDANCE_25_CREDIT_BUDGET_USD : SEEDANCE_20_CREDIT_BUDGET_USD
+  return Math.max(1, Math.ceil(falSeedanceProviderUsd(model, duration, resolution) / budget))
+}
+
+/** ENG-1141 — fal's list price for one overflow Seedance video, before tax. */
+export function falSeedanceProviderUsd(model: string, duration: number, resolution: string): number {
   if (model === 'seedance-2-5') {
     const wide = resolution.toLowerCase() === '1080p'
     const tokens = (wide ? 1920 : 1280) * (wide ? 1080 : 720) * duration * 24 / 1024
-    return Math.max(1, Math.ceil((tokens / 1000) * FAL_SEEDANCE_25_USD_PER_1K_TOKENS / SEEDANCE_25_CREDIT_BUDGET_USD))
+    return (tokens / 1000) * FAL_SEEDANCE_25_USD_PER_1K_TOKENS
   }
-  return Math.max(1, Math.ceil(duration * FAL_SEEDANCE_20_USD_PER_SECOND / SEEDANCE_20_CREDIT_BUDGET_USD))
+  return duration * FAL_SEEDANCE_20_USD_PER_SECOND
 }
 
 export function staffFaceJobsFirst<T>(rows: T[], isStaffFace: (row: T) => boolean): T[] {

@@ -1450,6 +1450,8 @@ async function executeResearchTopic(
     // ENG-442 — the server-resolved workspace this tool is already scoped by, never a model argument.
     workspaceId,
     serviceClient,
+    // ENG-1141 — the research's cost is charged to this agent task.
+    ...(context?.agentTaskId ? { attribution: { taskId: context.agentTaskId } } : {}),
     posture: researchPosture,
     // The ladder's ceiling is THIS tool's registered timeout, read from the registry rather than
     // retyped — the two must not be able to disagree about how long the tool may run.

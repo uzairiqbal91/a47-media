@@ -1600,7 +1600,7 @@ const MIN_REVENUE_PER_CREDIT_USD = Math.min(...PRICING_TIERS.map(tier => tier.pr
 const TARGET_GROSS_MARGIN = 0.30
 const NET_PROVIDER_BUDGET_PER_CREDIT_USD = MIN_REVENUE_PER_CREDIT_USD * (1 - TARGET_GROSS_MARGIN)
 
-const SEEDANCE_WITH_VIDEO_PROVIDER_USD_PER_COMBINED_SECOND: Partial<Record<ModelId, Partial<Record<string, number>>>> = {
+export const SEEDANCE_WITH_VIDEO_PROVIDER_USD_PER_COMBINED_SECOND: Partial<Record<ModelId, Partial<Record<string, number>>>> = {
   // ENG-1140: 4K with a reference video = $2.4/M × 194,400 tokens/s (was 0.9498444, ~2× over).
   'seedance-2-0': { '720p': 0.09288, '1080p': 0.22842, '4k': 0.46656 },
   'seedance-2-0-fast': { '720p': 0.07128 },
@@ -1624,7 +1624,7 @@ function outputCreditsPerSecond(model: string, resolution: string): number {
   return seedance20 ? 2 : 1
 }
 
-const WAN3_PROVIDER_USD_PER_COMBINED_SECOND: Partial<Record<string, number>> = {
+export const WAN3_PROVIDER_USD_PER_COMBINED_SECOND: Partial<Record<string, number>> = {
   '720p': 0.10,
   '1080p': 0.20,
 }
@@ -1679,7 +1679,8 @@ const SEEDANCE_2_PROVIDER_USD_PER_MILLION_TOKENS: Partial<Record<ModelId, Partia
   'seedance-2-0-mini': { '720p': { withoutReferenceVideo: 3.5, withReferenceVideo: 2.1 } },
 }
 
-export function calculateSeedanceCreditsFromCompletionTokens(
+/** ENG-1141 — what BytePlus bills for a Seedance 2.0 job's tokens, BEFORE tax. Null without a rate. */
+export function seedance2ProviderUsdFromTokens(
   model: string,
   resolution: string,
   completionTokens: number,
@@ -1690,7 +1691,18 @@ export function calculateSeedanceCreditsFromCompletionTokens(
   const rate = rates?.[resolution.toLowerCase()] ?? rates?.['720p']
   if (!rate) return null
   const providerUsdPerMillion = hasReferenceVideo ? rate.withReferenceVideo : rate.withoutReferenceVideo
-  const providerCostUsd = completionTokens * providerUsdPerMillion * BYTEPLUS_TAX_MULTIPLIER / 1_000_000
+  return completionTokens * providerUsdPerMillion / 1_000_000
+}
+
+export function calculateSeedanceCreditsFromCompletionTokens(
+  model: string,
+  resolution: string,
+  completionTokens: number,
+  hasReferenceVideo: boolean,
+): number | null {
+  const providerUsd = seedance2ProviderUsdFromTokens(model, resolution, completionTokens, hasReferenceVideo)
+  if (providerUsd === null) return null
+  const providerCostUsd = providerUsd * BYTEPLUS_TAX_MULTIPLIER
   return Math.max(1, Math.ceil(providerCostUsd / NET_PROVIDER_BUDGET_PER_CREDIT_USD))
 }
 

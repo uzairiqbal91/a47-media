@@ -1,0 +1,163 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { recordAiUsage } from '@/lib/ai/usage-meter'
+
+import { recordVendorCost, vendorCostRow } from '../record-vendor-cost'
+import { runCostAttribution } from '../attribution'
+
+/**
+ * ENG-1141 — one ledger row per vendor call, never in the way of the call: fire-and-forget, never
+ * throws, idempotent on the provider's own id, and a reported figure replaces a list-price estimate.
+ */
+const SUPABASE_URL = 'https://example.supabase.co'
+
+let fetchMock: ReturnType<typeof vi.fn>
+
+beforeEach(() => {
+  fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 201 })
+  vi.stubGlobal('fetch', fetchMock)
+  process.env.AI_USAGE_METER = 'on'
+  process.env.NEXT_PUBLIC_SUPABASE_URL = SUPABASE_URL
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-key'
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  delete process.env.AI_USAGE_METER
+  delete process.env.NEXT_PUBLIC_SUPABASE_URL
+  delete process.env.SUPABASE_SERVICE_ROLE_KEY
+})
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+describe('vendorCostRow', () => {
+  it('writes the attribution, the usage and where the figure came from', () => {
+    expect(vendorCostRow({
+      provider: 'byteplus',
+      operation: 'video_generation',
+      costUsd: 0.12345678,
+      basis: 'reported',
+      externalId: 'gen-1',
+      units: { tokens: 1000 },
+      attribution: { workspaceId: 'ws', publisherId: 'user', runId: 'run', planItemId: 'item', taskId: 'task' },
+    })).toEqual({
+      client_workspace_id: 'ws',
+      actor_user_id: 'user',
+      provider: 'byteplus',
+      operation: 'video_generation',
+      cost_usd: 0.123457,
+      external_id: 'gen-1',
+      task_id: 'task',
+      run_id: 'run',
+      plan_item_id: 'item',
+      units: { tokens: 1000 },
+      basis: 'reported',
+    })
+  })
+
+  it('refuses a figure that is not a cost', () => {
+    expect(vendorCostRow({ provider: 'x', operation: 'y', costUsd: Number.NaN, basis: 'rate_table' })).toBeNull()
+    expect(vendorCostRow({ provider: 'x', operation: 'y', costUsd: -1, basis: 'rate_table' })).toBeNull()
+  })
+})
+
+describe('recordVendorCost', () => {
+  it('is off under Vitest unless switched on, but still tells the run its cost', async () => {
+    delete process.env.AI_USAGE_METER
+    const onCost = vi.fn()
+    recordVendorCost({ provider: 'tavily', operation: 'research_search', costUsd: 0.016, basis: 'rate_table', attribution: { onCost } })
+    await flush()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(onCost).toHaveBeenCalledWith(0.016)
+  })
+
+  it('posts one row to the ledger with the service role', async () => {
+    recordVendorCost({ provider: 'tavily', operation: 'research_search', costUsd: 0.016, basis: 'rate_table', attribution: { runId: 'r' } })
+    await flush()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe(`${SUPABASE_URL}/rest/v1/workspace_cost_ledger`)
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(init.body as string)).toMatchObject({ provider: 'tavily', cost_usd: 0.016, run_id: 'r', basis: 'rate_table' })
+  })
+
+  it('treats a duplicate provider id as already recorded — no error, no second row', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 409, text: async () => '{"code":"23505"}' })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    recordVendorCost({ provider: 'fal', operation: 'video_generation', costUsd: 1, basis: 'rate_table', externalId: 'gen-1' })
+    await flush()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(warn).not.toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it('reports a 409 that is not a duplicate (a missing workspace or user) as a rejected row', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 409, text: async () => '{"code":"23503"}' })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    recordVendorCost({ provider: 'byteplus', operation: 'video_generation', costUsd: 0.5, basis: 'reported', externalId: 'gen-2' })
+    await flush()
+    await flush()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('insert rejected: 409'), expect.anything())
+    warn.mockRestore()
+  })
+
+  it('lets a reported figure replace a list-price estimate of the same call', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 409, text: async () => '{"code":"23505"}' }).mockResolvedValueOnce({ ok: true, status: 204 })
+    recordVendorCost({ provider: 'byteplus', operation: 'video_generation', costUsd: 0.5, basis: 'reported', externalId: 'gen-1', units: { tokens: 9 } })
+    await flush()
+    await flush()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    const [url, init] = fetchMock.mock.calls[1] as [string, RequestInit]
+    expect(init.method).toBe('PATCH')
+    expect(url).toBe(`${SUPABASE_URL}/rest/v1/workspace_cost_ledger?provider=eq.byteplus&external_id=eq.gen-1&basis=eq.rate_table`)
+    expect(JSON.parse(init.body as string)).toEqual({ cost_usd: 0.5, units: { tokens: 9 }, basis: 'reported' })
+  })
+
+  it('never throws and never surfaces a failed insert', async () => {
+    fetchMock.mockRejectedValueOnce(new Error('network down'))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(() => recordVendorCost({ provider: 'x', operation: 'y', costUsd: 1, basis: 'rate_table' })).not.toThrow()
+    await flush()
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('insert failed'))
+    warn.mockRestore()
+  })
+})
+
+describe('attribution reaches the model meter', () => {
+  it('writes publisher, run and plan item on the ai_call_usage row and reports the cost once', async () => {
+    const onCost = vi.fn()
+    recordAiUsage({
+      label: 'chat:API',
+      requestedModel: 'm',
+      status: 'ok',
+      durationMs: 1,
+      costUsd: 0.02,
+      ...runCostAttribution('run-1', { client_workspace_id: 'ws', publisher_id: 'user', metadata: { agent_task_id: 'task-1' } }),
+      planItemId: 'item-1',
+      onCost,
+    })
+    await flush()
+    const row = JSON.parse((fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string)
+    expect(row).toMatchObject({ workspace_id: 'ws', task_id: 'task-1', publisher_id: 'user', run_id: 'run-1', plan_item_id: 'item-1' })
+    expect(row).not.toHaveProperty('onCost')
+    expect(onCost).toHaveBeenCalledTimes(1)
+    expect(onCost).toHaveBeenCalledWith(0.02)
+  })
+
+  it('does not report a failed attempt or a call with no cost', () => {
+    const onCost = vi.fn()
+    recordAiUsage({ label: 'chat:API', requestedModel: 'm', status: 'error', durationMs: 1, costUsd: 0.02, onCost })
+    recordAiUsage({ label: 'image', requestedModel: 'seedream', status: 'ok', durationMs: 1, onCost })
+    expect(onCost).not.toHaveBeenCalled()
+  })
+})
+
+describe('runCostAttribution', () => {
+  it('reads the agent task the run was stamped with', () => {
+    expect(runCostAttribution('run-1', { client_workspace_id: 'ws', metadata: { agent_task_id: 'task-1' } })).toEqual({
+      runId: 'run-1', workspaceId: 'ws', publisherId: null, taskId: 'task-1',
+    })
+    expect(runCostAttribution('run-2', null)).toEqual({ runId: 'run-2', workspaceId: null, publisherId: null, taskId: null })
+  })
+})

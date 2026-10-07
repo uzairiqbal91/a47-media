@@ -6969,36 +6969,48 @@ export type Database = {
       workspace_cost_ledger: {
         Row: {
           actor_user_id: string | null
+          basis: string | null
           client_workspace_id: string | null
           cost_usd: number
           created_at: string
           external_id: string | null
           id: string
           operation: string
+          plan_item_id: string | null
           provider: string
+          run_id: string | null
           task_id: string | null
+          units: Json | null
         }
         Insert: {
           actor_user_id?: string | null
+          basis?: string | null
           client_workspace_id?: string | null
           cost_usd: number
           created_at?: string
           external_id?: string | null
           id?: string
           operation: string
+          plan_item_id?: string | null
           provider: string
+          run_id?: string | null
           task_id?: string | null
+          units?: Json | null
         }
         Update: {
           actor_user_id?: string | null
+          basis?: string | null
           client_workspace_id?: string | null
           cost_usd?: number
           created_at?: string
           external_id?: string | null
           id?: string
           operation?: string
+          plan_item_id?: string | null
           provider?: string
+          run_id?: string | null
           task_id?: string | null
+          units?: Json | null
         }
         Relationships: [
           {

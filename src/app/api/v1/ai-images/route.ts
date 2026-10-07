@@ -498,6 +498,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
                 quality as GptImage2Quality,
                 gpt_size as GptImage2Size,
                 sharedRefBase64s,
+                { publisherId },
               ))
             } else {
               const { base64Data, mimeType } = await callGeminiImageGen(prompt.trim(), {
@@ -507,6 +508,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
                 // Leaves ~60s of the 300s ceiling for the upload, DB write and refund path.
                 timeoutMs: 240_000,
                 maxRetries: 1,
+                attribution: { publisherId },
               })
               buffer = Buffer.from(base64Data, 'base64')
               contentType = mimeType
@@ -526,6 +528,7 @@ export async function runPublisherImagePost(request: NextRequest, publisherId: s
               negative_prompt?.trim(),
               refUrls.length > 0 ? refUrls : undefined,
               isPro ? SEEDREAM_PRO_MODEL : undefined,
+              { attribution: { publisherId } },
             )
             storagePath = `${publisherId}/${row.id}.png`
             permanentUrl = await downloadAndReupload(tempUrl, storagePath, serviceClient, STORAGE_BUCKET)

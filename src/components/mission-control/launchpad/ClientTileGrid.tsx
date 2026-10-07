@@ -82,7 +82,7 @@ export function ClientTileGrid({
       </div>
 
       {!isExternal && (
-        <div className="mt-1">
+        <div className="mt-1 flex gap-4">
           <Link
             href="/mission-control/archived"
             // `inline-flex` + `min-h-[44px]` rather than a bare inline link: this is a real
@@ -90,6 +90,13 @@ export function ClientTileGrid({
             className="inline-flex min-h-[44px] items-center text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
           >
             View archived
+          </Link>
+          {/* ENG-1141 — staff only, like the archived list: the page gates on `is_staff` itself. */}
+          <Link
+            href="/mission-control/costs"
+            className="inline-flex min-h-[44px] items-center text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
+          >
+            Vendor costs
           </Link>
         </div>
       )}

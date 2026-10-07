@@ -4,6 +4,8 @@ import { persistSeedreamCarouselEditResult } from '@/lib/content/edit-seedream-c
 import { persistSeedreamAiImageEditResult } from './persist-seedream-ai-image-edit'
 import { submitSeedreamTargetedEdit, SeedreamTargetedEditError } from './seedream-targeted-edit'
 import { assertSeedreamLayerRuntimeSafe, seedreamLayerProviderConcurrency } from './seedream-layer-runtime'
+import { recordVendorCost } from '@/lib/costs/record-vendor-cost'
+import { priceImages } from '@/lib/costs/vendor-rates'
 
 export async function processSeedreamImageEditStep(input: { editId: string; workflowRunId: string }) {
   'use step'
@@ -40,6 +42,15 @@ export async function processSeedreamImageEditStep(input: { editId: string; work
         size: job.size,
       })
       providerResponse = { url: result.url }
+      // ENG-1141 — the edit is billed once BytePlus returns it; keyed on the edit so a resume is one row.
+      recordVendorCost({
+        provider: 'byteplus',
+        operation: 'image_edit',
+        ...priceImages('byteplus', 'seedreamEdit'),
+        externalId: `seedream_edit:${job.id}`,
+        units: { model: result.model ?? null, images: 1, size: job.size },
+        attribution: { workspaceId: job.workspace_id ?? null, publisherId: job.publisher_id ?? null },
+      })
       const { data: checkpoint, error: checkpointError } = await client.from('seedream_image_edits').update({
         status: 'persisting', provider_response: providerResponse,
         provider_urls_expire_at: new Date(Date.now() + 86_400_000).toISOString(), updated_at: new Date().toISOString(),

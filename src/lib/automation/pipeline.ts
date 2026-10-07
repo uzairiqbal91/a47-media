@@ -213,6 +213,7 @@ import {
   type WriterAttemptResult,
   type WriterRetryReason,
 } from '@/lib/automation/writer-retry'
+import { runCostAttribution } from '@/lib/costs/attribution'
 
 // How many slides each carousel spec produces (native path — no templates to count).
 const CAROUSEL_SLIDE_COUNTS: Record<string, number> = {
@@ -1399,6 +1400,8 @@ export async function generateContentForRun(
   // with no client workspace, or a workspace with no language set — means "record, do not edit",
   // which is the fail-closed answer for a piece whose language nobody can state.
   const recordedLanguage = resolveRunLanguage(run as RunLanguageRow)
+  // ENG-1141 — the writer's model calls are charged to this run, its workspace and its agent task.
+  const costAttribution = runCostAttribution(runId, run)
 
   const { data: storyboardArtifact, error: storyboardError } = await client
     .from('artifacts')
@@ -2087,6 +2090,7 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
           // ENG-848 — this branch IS the carousel branch (`isCarouselFormat`, from `isCarouselRun`).
           ...carouselWriterOptions(true),
           tag: retry ? writerRetryTag('writer.carousel', retry) : 'writer.carousel',
+          attribution: costAttribution,
         })
         const copyResponse = await acceptFinalWriterCompletion(copyCompletion, attemptPrompt)
         const value = parseAIResponse(copyResponse)
@@ -2900,6 +2904,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
       // ENG-571 — both of these are set by the branch that ran, not re-derived here. Five branches
       // share this one object, so anything computed at this line is a guess about which one it is.
       tag: writerTag,
+      attribution: costAttribution,
       ...(writerSettings ?? {}),
     }
     // ONE injection for all five writer branches above (free-form text, both audio shapes, fixed
@@ -3403,6 +3408,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
                 // and latency read is cut on, and a bucket called `other` cannot be cut on at all —
                 // especially beside `writer.repair`, which is a DIFFERENT repair pass.
                 tag: 'writer.requirements-repair',
+                attribution: costAttribution,
               },
             )
             if (repair.finishReason !== 'stop') {
@@ -4508,6 +4514,7 @@ export async function synthesizeAudioForRun(
   const result = await synthesizeAudio(contentOutput.content, {
     hostVoice: hostConfig,
     guestVoice: guestConfig,
+    attribution: { ...runCostAttribution(runId, { client_workspace_id: workspaceId }), publisherId },
   })
 
   // Upload WAV to Supabase storage

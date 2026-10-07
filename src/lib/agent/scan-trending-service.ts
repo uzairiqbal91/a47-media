@@ -13,6 +13,7 @@ import {
 } from './scan-trending'
 import { SCAN_TRENDING_CREDIT_COST } from './tool-costs'
 import { loadWorkspaceBeat } from './workspace-beat-loader'
+import type { CostAttribution } from '@/lib/ai/usage-meter'
 
 /**
  * ENG-532 (ENG-529 U2) — one trend scan, charged, for a workspace. The SERVICE behind the tool.
@@ -70,6 +71,8 @@ export type ScanTrendingServiceResult =
 
 export interface ScanTrendingForWorkspaceInput {
   workspaceId: string
+  /** ENG-1141 — the run the scan's live search is charged to (the morning passes its own). */
+  attribution?: CostAttribution
   /**
    * The human whose credit balance pays for this scan — the agent's acting operator, or the
    * routine's `owner_user_id`. Never a service identity: `deduct_credits` bills a publisher.
@@ -137,7 +140,7 @@ export async function scanTrendingForWorkspace(
   //    `scanTrending` billed a credit for a search that never ran AND reported it as
   //    `nothing_found`, a false claim that the platform was quiet.
   if (!subject && !beat) {
-    return { ok: true, result: await scanTrending({ platform, subject, beat }), charged: false }
+    return { ok: true, result: await scanTrending({ platform, subject, beat, attribution: { workspaceId: input.workspaceId, publisherId: input.publisherUserId, ...input.attribution } }), charged: false }
   }
 
   // 3. Meter BEFORE the vendor call, billed to the acting human. `deduct_credits` is atomic: an
@@ -165,7 +168,7 @@ export async function scanTrendingForWorkspace(
   }
 
   try {
-    return { ok: true, result: await scanTrending({ platform, subject, beat }), charged: true }
+    return { ok: true, result: await scanTrending({ platform, subject, beat, attribution: { workspaceId: input.workspaceId, publisherId: input.publisherUserId, ...input.attribution } }), charged: true }
   } catch (e) {
     const { error: refundError } = await serviceClient.rpc('refund_credits', {
       p_publisher_id: input.publisherUserId,

@@ -173,6 +173,8 @@ import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 import { normalizeSources } from '@/lib/content/sources'
 import { coverScopeAfterRender } from '@/lib/content/cover-scope'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
+import { runCostAttribution } from '@/lib/costs/attribution'
+import type { CostAttribution } from '@/lib/ai/usage-meter'
 
 interface StoredSlide {
   position?: number
@@ -1357,6 +1359,8 @@ export async function resolveAiAsset(params: {
   onReferencesMs?: (ms: number | null) => void
   /** ENG-808 — the render's references, already being prepared; handed to the ladder unchanged. */
   referencePrewarm?: ReferencePrewarm
+  /** ENG-1141 — the run and workspace this picture's cost is charged to. */
+  attribution?: CostAttribution
 }): Promise<Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'>> {
   // ENG-720 — the condition, decided once: the requirement kind says so, or a name was given.
   const names = (params.protectedPersonNames ?? []).filter(Boolean)
@@ -1441,6 +1445,7 @@ export async function resolveAiAsset(params: {
         ...(params.resolution ? { resolution: params.resolution } : {}),
         usageTag: CONTENT_PICTURE_USAGE_TAG,
         ...(params.referencePrewarm ? { referencePrewarm: params.referencePrewarm } : {}),
+        ...(params.attribution ? { attribution: params.attribution } : {}),
       })
       producedBy = generated.model
       const png = await sharp(generated.bytes)
@@ -2871,6 +2876,7 @@ export async function loadHtmlCarouselContext(
       stageDeadlineAt: stagePlan.stageDeadlineAt,
       onReferencesMs: (ms) => { pictureReferencesMs[pictureIndex] = ms },
       ...(referencePrewarm ? { referencePrewarm } : {}),
+      attribution: runCostAttribution(runId, run as { client_workspace_id?: string | null; metadata?: unknown } | null),
     }).finally(() => {
       pictureMs[pictureIndex] = Date.now() - pictureStartedAt
     })

@@ -54,14 +54,23 @@ export function parseSeedance25TotalTokens(payload: unknown): number | undefined
     : undefined
 }
 
-export function calculateSeedance25FinalCredits(
+/** ENG-1141 — what BytePlus bills for a Seedance 2.5 job's tokens, BEFORE tax. */
+export function seedance25ProviderUsd(
   totalTokens: number,
   tier: Seedance25InputTier,
   resolution: Seedance25BillableResolution = '720p',
 ): number | null {
   if (!Number.isSafeInteger(totalTokens) || totalTokens <= 0) return null
-  const providerUsd = totalTokens * PROVIDER_USD_PER_MILLION_TOKENS[resolution][tier] / 1_000_000
-  return Math.ceil(providerUsd / MAX_PROVIDER_USD_PER_CREDIT)
+  return totalTokens * PROVIDER_USD_PER_MILLION_TOKENS[resolution][tier] / 1_000_000
+}
+
+export function calculateSeedance25FinalCredits(
+  totalTokens: number,
+  tier: Seedance25InputTier,
+  resolution: Seedance25BillableResolution = '720p',
+): number | null {
+  const providerUsd = seedance25ProviderUsd(totalTokens, tier, resolution)
+  return providerUsd === null ? null : Math.ceil(providerUsd / MAX_PROVIDER_USD_PER_CREDIT)
 }
 
 export function calculateSeedance25ReservationCredits(

@@ -46,6 +46,7 @@ import { generateSingleImage } from './seedream'
 import { SEEDREAM_PRO_MAX_REFERENCE_IMAGES, SEEDREAM_PRO_MODEL } from './ai-image-models'
 import { maskReferenceFaces } from './mask-reference-faces'
 import { withDeadline } from './with-deadline'
+import type { CostAttribution } from './usage-meter'
 // The refusal matcher lives with the failure classes (ENG-825) so the Seedream client's meter and
 // this ladder call a failure the same thing; the matcher itself is unchanged.
 import { isModerationRefusal } from './image-failure-class'
@@ -174,6 +175,8 @@ export interface GenerateGraphicImageOptions {
    * record (the GPT and Seedream rungs meter themselves). Recording only.
    */
   usageTag?: string
+  /** ENG-1141 — the run / workspace / user this picture is for, on every rung's cost row. */
+  attribution?: CostAttribution
   /** GPT Image 2 quality knob. Defaults to 'medium' — see {@link DEFAULT_QUALITY}. */
   quality?: 'low' | 'medium' | 'high'
   /** GPT Image 2 resolution tier. Defaults to 2K; latency-sensitive callers may request 1K. */
@@ -754,6 +757,7 @@ export async function generateGraphicImage(
           timeoutMs: rungBudget(fallbacksAfter(model), ceilingFor(model)),
           maxRetries: 1,
           tag: opts.usageTag,
+          attribution: opts.attribution,
           signal: opts.signal,
         })
         return { bytes: Buffer.from(base64Data, 'base64'), contentType: mimeType }
@@ -772,6 +776,7 @@ export async function generateGraphicImage(
           timeoutMs: rungBudget(fallbacksAfter('nano-banana-pro'), ceilingFor('nano-banana-pro')),
           maxRetries: 1,
           signal: opts.signal,
+          attribution: opts.attribution,
         })
         return { bytes: Buffer.from(base64Data, 'base64'), contentType: mimeType }
       },
@@ -804,7 +809,7 @@ export async function generateGraphicImage(
               undefined,
               dataUris,
               undefined,
-              { tag: opts.usageTag },
+              { tag: opts.usageTag, attribution: opts.attribution },
             )
             // The download is part of the same budget — a 30s constant could outlive what is left.
             const res = await safeFetch(tempUrl, {
@@ -835,7 +840,7 @@ export async function generateGraphicImage(
               undefined,
               dataUris,
               SEEDREAM_PRO_MODEL,
-              { tag: opts.usageTag },
+              { tag: opts.usageTag, attribution: opts.attribution },
             )
             const res = await safeFetch(tempUrl, {
               signal: AbortSignal.timeout(Math.max(5_000, Math.min(30_000, remainingMs()))),

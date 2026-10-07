@@ -21,6 +21,7 @@ import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
 import { assertUrlSafeToFetch } from '@/lib/net/safe-fetch'
 import { downloadAndUploadVideo } from '@/lib/storage/upload-video'
+import { recordVideoGenerationCost } from '@/lib/costs/video-cost'
 
 const ROW_COLUMNS = 'id, publisher_id, credit_cost, external_task_id, client_workspace_id, status, provider'
 
@@ -156,6 +157,7 @@ export async function saveClaimedHiggsfieldCustomerFile(
       .select('id')
       .maybeSingle()
     if (!wrote) return 'ignored'
+    recordVideoGenerationCost(client, row.id)
     await syncFeed(client, row)
     return 'completed'
   } catch (error) {

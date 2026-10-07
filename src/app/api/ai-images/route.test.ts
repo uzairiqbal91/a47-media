@@ -176,6 +176,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
       'high',
       '16:9',
       undefined,
+      { publisherId: USER_ID },
     )
     expect(mocks.generateSingleImage).not.toHaveBeenCalled()
     expect(mocks.callGeminiImageGen).not.toHaveBeenCalled()
@@ -231,6 +232,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
       undefined,
       undefined,
       undefined,
+      { attribution: { publisherId: USER_ID } },
     )
     expect(mocks.generateGptImage).not.toHaveBeenCalled()
     expect(mocks.callGeminiImageGen).not.toHaveBeenCalled()
@@ -419,6 +421,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
       'medium',
       '1:1',
       undefined,
+      { publisherId: USER_ID },
     )
   })
 
@@ -439,6 +442,7 @@ describe('POST /api/ai-images Auto plan enforcement', () => {
       'medium',
       '1:1',
       undefined,
+      { publisherId: USER_ID },
     )
   })
 

@@ -28,7 +28,20 @@ describe('recordOpenRouterCost — ENG-1041 the watch cost reaches the client le
       operation: 'reel_window_watch',
       cost_usd: 0.0061,
       external_id: 'gen-abc',
+      basis: 'reported',
     })
+  })
+
+  it('ENG-1141 — names the run and plan item the call served', async () => {
+    const { service, insert } = fakeService()
+    await recordOpenRouterCost(service, {
+      workspaceId: WS,
+      operation: 'reel_pick',
+      completion: { costUsd: 0.01, requestId: 'gen-run' },
+      runId: 'run-1',
+      planItemId: 'item-1',
+    })
+    expect(insert).toHaveBeenCalledWith(expect.objectContaining({ run_id: 'run-1', plan_item_id: 'item-1', basis: 'reported' }))
   })
 
   it('a call with no cost is reported as unrecorded — never written as $0', async () => {

@@ -28,6 +28,8 @@ import { buildSubmission, findFeaturedModel, catalogueModel, outputMustBeSilent,
 import { readStoredBytes, saveJoinedExtension, saveRemoteOutput, type SavedFile } from './storage'
 import { ExtendJoinSkipped, joinFailureNote } from './extend-join'
 import { isSourceRole, parseInputRole, type StudioInput, type StudioKind, type StudioStatus } from './types'
+import { keepAlive } from '@/lib/ai/usage-meter'
+import { recordVendorCost } from '@/lib/costs/record-vendor-cost'
 
 type Service = SupabaseClient<Database>
 type GenerationRow = Database['public']['Tables']['studio_generations']['Row']
@@ -587,13 +589,14 @@ export async function finishJob(
       })
       if (recorded.error) throw new Error(`Could not record ${saved.storagePath}: ${recorded.error.message}`)
     }
-    await transition(client, row.id, 'saving', {
+    const ready = await transition(client, row.id, 'saving', {
       status: 'ready',
       // A note on a ready job is only ever the join's; an earlier escalation message is cleared.
       error_message: joinNote,
       completed_at: new Date().toISOString(),
       completed_via: via,
     })
+    if (ready) recordStudioCost(client, row.id, row.created_by)
     return 'saved'
   } catch (err) {
     // The file exists on Higgsfield for days; let the poll leg retry the copy rather than fail.
@@ -601,6 +604,37 @@ export async function finishJob(
     await transition(client, row.id, 'saving', { status: 'rendering' })
     return 'skipped'
   }
+}
+
+/**
+ * ENG-1141 — a finished job costs what Higgsfield quoted for it: its estimate is Higgsfield's own
+ * price for that request (`estimateGeneration`), so it becomes the job's `cost_actual_usd` and one
+ * ledger row keyed on the Higgsfield request id. In the background; a failure is only logged.
+ */
+function recordStudioCost(client: Service, id: string, createdBy: string): void {
+  const write = async () => {
+    const { data, error } = await client
+      .from('studio_generations')
+      .select('model_id, cost_estimate_usd, higgsfield_request_id')
+      .eq('id', id)
+      .maybeSingle()
+    if (error || !data) throw new Error(error?.message ?? 'job not found')
+    const quote = Number(data.cost_estimate_usd)
+    if (!Number.isFinite(quote) || quote <= 0) return
+    await client.from('studio_generations').update({ cost_actual_usd: quote }).eq('id', id)
+    recordVendorCost({
+      provider: 'higgsfield',
+      operation: 'studio_generation',
+      costUsd: quote,
+      basis: 'rate_table',
+      externalId: data.higgsfield_request_id ?? id,
+      units: { model: data.model_id },
+      attribution: { publisherId: createdBy },
+    })
+  }
+  keepAlive(write().catch((err: unknown) => {
+    console.warn('[studio] cost record failed', { id, error: err instanceof Error ? err.message : err })
+  }))
 }
 
 type JobSettings = Pick<GenerationRow, 'model_id' | 'options' | 'inputs'>

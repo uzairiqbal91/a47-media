@@ -6,6 +6,8 @@ import {
   SeedreamLayerRequestError,
 } from './seedream-layer-decomposition'
 import { priceSeedreamLayerBundle } from './seedream-layer-pricing'
+import { recordVendorCost } from '@/lib/costs/record-vendor-cost'
+import { priceSeedreamLayers } from '@/lib/costs/vendor-rates'
 import type { SeedreamLayerOriginEnv } from './seedream-layer-runtime'
 
 const BUCKET = 'image-layer-assets'
@@ -155,6 +157,18 @@ async function processClaimedSeedreamLayerJob(
         imageUrls: [job.source_image_url], prompt: job.prompt ?? undefined,
         size: job.size, timeoutMs: 210_000,
       })
+      // ENG-1141 — the split is billed per returned asset; keyed on the job so a resume is one row.
+      const layerCost = priceSeedreamLayers([parsed.base, ...parsed.layers].map(asset => asset.size))
+      if (layerCost) {
+        recordVendorCost({
+          provider: 'byteplus',
+          operation: 'image_layers',
+          ...layerCost,
+          externalId: `seedream_layers:${job.id}`,
+          units: { model: parsed.model ?? null, assets: 1 + parsed.layers.length, ...(parsed.usage ? { output_tokens: parsed.usage.outputTokens } : {}) },
+          attribution: { publisherId: job.publisher_id },
+        })
+      }
       providerResponse = {
         data: [parsed.base, ...parsed.layers].map(asset => ({
           url: asset.url, size: asset.size, output_format: asset.outputFormat,

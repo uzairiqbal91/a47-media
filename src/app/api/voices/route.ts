@@ -29,6 +29,8 @@ import {
   PRIVATE_VOICE_CLONE_BUCKET,
 } from '@/lib/ai/voice-clone-storage'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
+import { recordVendorCost } from '@/lib/costs/record-vendor-cost'
+import { VOICE_CLONE_USD, withTax } from '@/lib/costs/vendor-rates'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
 const PROVIDER_BUDGET_MS = 100_000
@@ -521,6 +523,16 @@ export async function POST(request: Request) {
         return failResponse(service, failed, 502,
           'Voice registration outcome is unconfirmed. We are still checking it; do not start another clone.')
       }
+      // ENG-1141 — DashScope bills the enrollment once it returns a voice; keyed on the voice.
+      recordVendorCost({
+        provider: 'dashscope',
+        operation: 'voice_clone',
+        costUsd: withTax('dashscope', VOICE_CLONE_USD),
+        basis: 'rate_table',
+        externalId: `voice_clone:${registration.voiceId}`,
+        units: { model: registration.targetModel, voices: 1 },
+        attribution: { workspaceId: clientWorkspaceId, publisherId: user.id },
+      })
       const persisted = await transition(service, cloneId, user.id,
         { status: 'registering', marker: VOICE_CLONE_PROVIDER_ATTEMPT_MARKER, provider: null, path },
         {

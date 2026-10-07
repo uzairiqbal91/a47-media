@@ -2062,6 +2062,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         // served it.
         workspaceId: input.context.workspaceId,
         serviceClient: input.client,
+        // ENG-1141 — the research's cost is charged to this agent task.
+        attribution: { taskId: input.context.task.id },
         sourceUrls: input.sourceUrls,
         fromLibraryArticleId: input.fromLibraryArticleId,
         // ENG-890 follow-up — the durable twin of the inline producer's background parts.

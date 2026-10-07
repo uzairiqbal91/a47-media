@@ -91,6 +91,7 @@ import { normalizeFootageHandle } from './footage-accounts'
 import { loadVideoCandidates } from './video-candidates'
 import { isWeekendInTz, maxPiecesForDay, resolveRoutineTimezone } from './time'
 import { TREND_SCAN_CREDITS, clipReelsEnabled, type ClearedFootageAccount, type PlanScanSummary } from './types'
+import type { CostAttribution } from '@/lib/ai/usage-meter'
 
 /**
  * ENG-532 (ENG-529 U2) — the reads behind the morning pack. The NODE half.
@@ -286,6 +287,11 @@ export interface AssembleMorningPackInput {
    * recorded anything), never the morning's: a shared key would skip the charge and mint a refund.
    */
   refresh?: { since: Date; key: string }
+  /**
+   * ENG-1141 — the morning run every paid read and search here is charged to; its `onCost` hears
+   * each recorded figure so the run can total its own vendor spend.
+   */
+  attribution?: CostAttribution
 }
 
 export interface MorningIo {
@@ -483,7 +489,7 @@ export async function assembleMorningPack(
 
   const scans = input.io?.scans === false
     ? { leads: [], summaries: [], creditsCharged: 0 }
-    : await runScans(client, { routine, planId, attempt, refreshKey: input.refresh?.key })
+    : await runScans(client, { routine, planId, attempt, refreshKey: input.refresh?.key, attribution: input.attribution })
   const unsearchedPlatforms = describeUnsearchedPlatforms(routine.scan_platforms ?? [])
 
   const clearedAccounts = clearedAccountsOf(routine)
@@ -494,6 +500,8 @@ export async function assembleMorningPack(
     service: client,
     workspaceId: routine.client_workspace_id,
     actorUserId: routine.owner_user_id,
+    ...(input.attribution?.runId ? { runId: input.attribution.runId } : {}),
+    ...(input.attribution?.onCost ? { onCost: input.attribution.onCost } : {}),
   }
 
   // ENG-558 — the watched accounts are read ALONGSIDE the footage fetch, not after it. The two
@@ -670,6 +678,7 @@ export async function assembleMorningPack(
           workspaceTrust: input.io?.workspaceTrust ?? await loadWorkspaceOutletTrust(client, routine.client_workspace_id),
         },
         sameStory: input.io?.sameStory ?? aiSameStoryJudge(),
+        ...(input.attribution ? { attribution: input.attribution } : {}),
       },
     })
     : null
@@ -804,7 +813,7 @@ interface ScanOutcome {
  */
 async function runScans(
   client: SupabaseClient,
-  params: { routine: EditorialRoutineRow; planId: string; attempt: number; refreshKey?: string },
+  params: { routine: EditorialRoutineRow; planId: string; attempt: number; refreshKey?: string; attribution?: CostAttribution },
 ): Promise<ScanOutcome> {
   const { routine, planId, attempt, refreshKey } = params
   const leads: MorningLead[] = []
@@ -818,6 +827,7 @@ async function runScans(
       // publisher account the routine acts as by definition of `owner_user_id`.
       publisherUserId: routine.owner_user_id,
       platform,
+      ...(params.attribution ? { attribution: params.attribution } : {}),
       // Never a subject: the workspace's own beat IS the subject of a morning scan.
       subject: null,
       // One charge per platform per ATTEMPT. A reclaimed day is a genuinely new vendor call and

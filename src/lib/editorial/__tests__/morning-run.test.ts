@@ -299,6 +299,30 @@ describe('runMorningPlan — the happy path', () => {
   })
 })
 
+describe('runMorningPlan — ENG-1141 vendor cost', () => {
+  it('charges the morning’s calls to its run and writes their total on the run and the plan', async () => {
+    const result = await runMorningPlan(fakeClient(db), {
+      routine: routine(),
+      now: NOW,
+      deps: {
+        ...deps(),
+        assemblePack: async (_client, input) => {
+          // What the pack's reads, scans and searches report as each is recorded.
+          expect(input.attribution?.workspaceId).toBe(WS)
+          expect(input.attribution?.runId).toBe(db.rows('editorial_routine_runs')[0].id)
+          input.attribution?.onCost?.(0.25)
+          input.attribution?.onCost?.(0.1)
+          return pack()
+        },
+      },
+    })
+
+    expect(result.outcome).toBe('proposed')
+    expect(db.rows('editorial_routine_runs')[0].cost).toMatchObject({ vendor_cost_usd: 0.35 })
+    expect(db.rows('daily_plans')[0].context).toMatchObject({ vendor_cost_usd: 0.35 })
+  })
+})
+
 describe('runMorningPlan — the day is claimed once', () => {
   it('a second run on the same day reports already_planned and spends nothing', async () => {
     await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: deps() })

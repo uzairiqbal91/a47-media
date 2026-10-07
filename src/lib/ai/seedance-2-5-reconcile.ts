@@ -5,6 +5,7 @@ import {
   type Seedance25InputTier,
 } from '@/lib/ai/seedance-2-5-pricing'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { recordVideoGenerationCost } from '@/lib/costs/video-cost'
 
 export type Seedance25ReconciliationStatus =
   | 'applied'
@@ -57,6 +58,9 @@ export async function reconcileSeedance25Completion(
   totalTokens: number | undefined,
 ): Promise<Seedance25ReconciliationStatus | 'retryable-error' | 'not-applicable'> {
   if (row.model !== 'seedance-2-5') return 'not-applicable'
+  // ENG-1141 — the vendor cost from BytePlus's own token count. The settlement retry calls this
+  // again for the same video; the ledger's (provider, generation id) key keeps it one row.
+  recordVideoGenerationCost(client, row.id, { tokens: totalTokens })
   if (!isSeedance25Tier(row.billing_input_tier)) {
     await client.from('ai_video_generations').update({ usage_reconciliation_status: 'retryable-error' }).eq('id', row.id)
     return 'retryable-error'

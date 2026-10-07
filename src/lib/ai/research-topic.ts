@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   callOpenRouter,
@@ -9,6 +9,9 @@ import {
 import { RESEARCH_SYNTHESIS_SETTINGS, SMALL_JOB_MODEL } from '@/lib/ai/text-models'
 import type { XThreadCache } from '@/lib/ai/x-post'
 import type { CostSink } from '@/lib/clip-reel/fetch-instagram-clip'
+import type { CostAttribution } from '@/lib/ai/usage-meter'
+import { recordVendorCost } from '@/lib/costs/record-vendor-cost'
+import { TAVILY_ADVANCED_SEARCH_USD } from '@/lib/costs/vendor-rates'
 import { topicResearchSystemPrompt, topicSynthesisPrompt } from '@/lib/ai/search-prompts'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
 import {
@@ -456,6 +459,8 @@ interface TavilySearchOptions {
    * the second answers in ~1 s; without it a slow first answer is indistinguishable from an outage.
    */
   retryOnTimeout?: boolean
+  /** ENG-1141 — the run / workspace / user this search is charged to. */
+  attribution?: CostAttribution
 }
 
 /**
@@ -539,6 +544,15 @@ export async function tavilySearchWithStatus(
       resp = await request()
     }
     if (!resp.ok) return { sources: null, status: 'unavailable' }
+    // ENG-1141 — an answered search is billed, empty or not: one advanced search, list price.
+    recordVendorCost({
+      provider: 'tavily',
+      operation: 'research_search',
+      costUsd: TAVILY_ADVANCED_SEARCH_USD,
+      basis: 'rate_table',
+      units: { searches: 1, depth: 'advanced' },
+      attribution: options.attribution,
+    })
     const data = (await resp.json()) as {
       results?: Array<{
         title?: string
@@ -608,6 +622,8 @@ async function grokSearch(
     posture?: ResearchPosture
     /** ENG-335 R6 — the effective window as concrete dates. Null/absent when no window binds. */
     window?: { startDate: string; endDate: string } | null
+    /** ENG-1141 — the run / workspace / user this search is charged to. */
+    attribution?: CostAttribution
   } = {},
 ): Promise<WebSource[] | null> {
   const { posture = 'current_news', window, ...completionOptions } = options
@@ -895,6 +911,8 @@ export async function findVerifiedResearchSources(
     verify: verifySources,
     judgeRelevance: judgeSourceRelevance,
   },
+  /** ENG-1141 — the run / workspace / user every search here is charged to. */
+  attribution?: CostAttribution,
 ): Promise<VerifiedResearchFallbackResult> {
   let hadDefinitiveVerdict = false
   let judgeOutage = false
@@ -1063,7 +1081,7 @@ export async function findVerifiedResearchSources(
   // with the onboarding picker. Raw content is this caller's own addition: it reads the pages.
   const searchAt = async (days: WindowDays, extra: { maxResults?: number } = {}) => {
     const rung = writerSearchRung(posture, days, window.timezone, window.now)
-    return await deps.tavily(query, rung.topic, { includeRawContent: true, ...rung.options, ...extra })
+    return await deps.tavily(query, rung.topic, { includeRawContent: true, ...rung.options, ...extra, ...(attribution ? { attribution } : {}) })
   }
 
   /**
@@ -1349,6 +1367,7 @@ export async function findVerifiedResearchSources(
       // recent" line it used to carry. A prompt-level preference is not a date bound; that is the
       // whole finding this ticket rests on.
       window: grokWindowInstruction(effectiveDays, window),
+      ...(attribution ? { attribution } : {}),
     })
   } catch (error) {
     console.warn('[researchTopic] Grok fallback failed', {
@@ -2393,7 +2412,18 @@ export async function researchTopicToArticle(params: {
    * only (both producers), like the video reader: it is a paid run and needs a workspace to bill.
    */
   blockedPageReader?: OperatorBlockedPageReader
+  /**
+   * ENG-1141 — the task / plan item this research serves. Its searches and model calls are recorded
+   * under one research id (`runId`) so a search's cost can be read whole; given none, one is minted.
+   */
+  attribution?: CostAttribution
 }): Promise<ResearchTopicResult> {
+  const researchAttribution: CostAttribution = {
+    workspaceId: params.workspaceId ?? null,
+    publisherId: params.userId,
+    ...params.attribution,
+    runId: params.attribution?.runId ?? randomUUID(),
+  }
   // R12 — check the RAW argument, before `sanitizeForPrompt` slices it to 200 chars and could cut a
   // long URL's scheme out of view.
   // ENG-890 follow-up — a background part is a topic too, so a URL in one is refused the same way.
@@ -2801,6 +2831,8 @@ export async function researchTopicToArticle(params: {
         // full, and calling that run thin would refill against a target it can never reach. With
         // background parts, the main search's share of them.
         mainFillTarget,
+        undefined,
+        researchAttribution,
       )
       windowOutcome = searchResult.window
       // ENG-848 — the ladder only reports ITS OWN climb; a start the caller already lifted past the
@@ -2898,6 +2930,8 @@ export async function researchTopicToArticle(params: {
         { requestedDays: null, effectiveDays: null, timezone: recencyTimezone, now, ladderCeilingDays: null },
         params.deadlineAt,
         Math.max(1, shares.get(index) ?? 0),
+        undefined,
+        researchAttribution,
       )))
       // Ranked as the evergreen searches they are, then woven with the main search's list so the ONE
       // cut below keeps a share of every part. Coverage is decided after that cut.
@@ -3012,6 +3046,7 @@ export async function researchTopicToArticle(params: {
     // under it. Deeper deadline-threading into verifySources is a separate follow-up.
     timeout: SYNTHESIS_TIMEOUT_MS,
     tag: 'research.synthesis',
+    attribution: researchAttribution,
     // ENG-848 — GPT-6 Sol, thinking off: half the time and far fewer unsupported claims.
     ...RESEARCH_SYNTHESIS_SETTINGS,
     ...overrides,

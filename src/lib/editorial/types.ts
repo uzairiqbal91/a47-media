@@ -1289,7 +1289,10 @@ export const weeklyReviewWindowSchema = z
         credits: z.number().min(0).default(0),
         vendor_usd: z.number().min(0).default(0),
         vendor_calls: z.number().int().min(0).default(0),
-        /** `workspace_cost_ledger` rows attributable to this window's pieces, in USD. */
+        /**
+         * Vendor spend attributable to this window's pieces, in USD: `workspace_cost_ledger` rows and
+         * (ENG-1141) the OpenRouter calls in `ai_call_usage`, both matched by the pieces' agent task.
+         */
         ledger_usd: z.number().min(0).default(0),
         ledger_rows: z.number().int().min(0).default(0),
         runs_counted: z.number().int().min(0).default(0),

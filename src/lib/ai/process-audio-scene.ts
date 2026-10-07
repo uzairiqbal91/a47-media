@@ -2,6 +2,8 @@ import 'server-only'
 import { createServiceClient } from '@/lib/supabase/service'
 import type { AudioSceneOutputConfig, AudioScenePromptPart } from './audio-scene-model'
 import { createSeedAudio, SeedAudioError, type SeedAudioReference } from './seed-audio-provider'
+import { recordVendorCost } from '@/lib/costs/record-vendor-cost'
+import { SOUND_SCENE_PER_SECOND, withTax } from '@/lib/costs/vendor-rates'
 
 type Client = Awaited<ReturnType<typeof createServiceClient>>
 type Input = { generationId: string; workflowRunId: string }
@@ -106,6 +108,16 @@ export async function processAudioSceneGeneration(input: Input): Promise<Process
     phase = 'provider'
     const result = await createSeedAudio({ requestId: row.id, promptParts: row.prompt_parts, targetDurationSeconds: row.requested_duration_sec,
       references, config: row.output_config, timingEnabled: row.prompt_parts.some(part => part.type === 'timing') })
+    // ENG-1141 — BytePlus bills the seconds it generated; keyed on the generation.
+    recordVendorCost({
+      provider: 'byteplus',
+      operation: 'sound_scene',
+      costUsd: withTax('byteplus', SOUND_SCENE_PER_SECOND * (Number.isFinite(result.originalDurationSeconds) ? result.originalDurationSeconds : row.requested_duration_sec)),
+      basis: 'rate_table',
+      externalId: `sound_scene:${row.id}`,
+      units: { seconds: result.originalDurationSeconds },
+      attribution: { publisherId: row.publisher_id },
+    })
     const bytes = result.audio
     const mp3 = Buffer.isBuffer(bytes) && bytes.length > 3 && bytes.length <= 25 * 1024 * 1024
       && (bytes.subarray(0, 3).toString('ascii') === 'ID3' || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0))

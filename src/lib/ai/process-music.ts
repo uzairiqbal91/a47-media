@@ -4,6 +4,8 @@ import { createServiceClient } from '@/lib/supabase/service'
 import { createLyriaMusic, LyriaError } from './lyria-provider'
 import { inspectMusicMp3 } from './music-media'
 import type { MusicGenerationRecord } from './music-model'
+import { recordVendorCost } from '@/lib/costs/record-vendor-cost'
+import { MUSIC_RATES, withTax } from '@/lib/costs/vendor-rates'
 
 type Client = Awaited<ReturnType<typeof createServiceClient>>
 type Input = { generationId: string; workflowRunId: string }
@@ -142,6 +144,17 @@ export async function processMusicGeneration(input: Input): Promise<ProcessMusic
     return markMusicIndeterminate(input, error instanceof LyriaError ? error.interactionId ?? null : null,
       diagnostic)
   }
+
+  // ENG-1141 — Google bills the piece once Lyria returns it; keyed on the generation.
+  recordVendorCost({
+    provider: 'google',
+    operation: 'music',
+    costUsd: withTax('google', MUSIC_RATES[row.model]),
+    basis: 'rate_table',
+    externalId: `music:${row.id}`,
+    units: { model: row.model, pieces: 1 },
+    attribution: { publisherId: row.publisher_id },
+  })
 
   if (result.interactionId) {
     try {

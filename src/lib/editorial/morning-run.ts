@@ -44,6 +44,7 @@ import {
 import { finishRoutineRun, startRoutineRun } from './run-store'
 import { deadlineAtFor, localDateFor } from './time'
 import type { PlanContext } from './types'
+import type { CostAttribution } from '@/lib/ai/usage-meter'
 
 /**
  * ENG-532 (ENG-529 U2) — the morning run. Claim a day, read the pack, ask once, validate, write.
@@ -223,12 +224,26 @@ async function planTheDay(
   const { routine, now, plan, runId, deps } = input
   const startedAt = Date.now()
 
+  // ENG-1141 — the morning's vendor calls are charged to its run and totalled here as each is
+  // recorded: the plan's and the run's `vendor_cost_usd`. Covered: the watched-account reads, the
+  // scans, the two-source searches, the card's model call and the video check. The small judges
+  // (outlet, same-story, watch-list screen) are not yet attributed, so this is a floor.
+  let vendorUsd = 0
+  const attribution: CostAttribution = {
+    workspaceId: routine.client_workspace_id,
+    publisherId: routine.owner_user_id,
+    runId: runId ?? null,
+    onCost: (usd) => { vendorUsd += usd },
+  }
+  const vendorCostUsd = () => Number(vendorUsd.toFixed(6))
+
   const pack = await (deps?.assemblePack ?? assembleMorningPack)(client, {
     routine,
     planDate: plan.date,
     now,
     planId: plan.id,
     attempt: plan.attempt,
+    attribution,
   })
 
   const thinness = assessPackThinness(pack)
@@ -259,6 +274,7 @@ async function planTheDay(
         // 0 by definition on this branch: `assessPackThinness` is thin only with no candidates.
         candidate_count: 0,
         thin_reason: thinness.reason,
+        vendor_cost_usd: vendorCostUsd(),
       },
       [],
     )
@@ -270,7 +286,7 @@ async function planTheDay(
         feed_health: pack.feedHealth,
         scan_summaries: pack.scanSummaries,
       },
-      cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls },
+      cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls, vendor_cost_usd: vendorCostUsd() },
     })
     await notifyRoutine(client, {
       ownerUserId: routine.owner_user_id,
@@ -288,7 +304,7 @@ async function planTheDay(
     }
   }
 
-  const asked = await askTheModel(pack, deps)
+  const asked = await askTheModel(pack, deps, attribution)
   if (!asked.ok) {
     await markPlanFailed(client, plan.id, asked.reason)
     await finishRoutineRun(client, runId, {
@@ -300,7 +316,7 @@ async function planTheDay(
         model_refusals: asked.refusals,
         scan_summaries: pack.scanSummaries,
       },
-      cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls + asked.attempts },
+      cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls + asked.attempts, vendor_cost_usd: vendorCostUsd() },
     })
     await notifyRoutine(client, {
       ownerUserId: routine.owner_user_id,
@@ -322,7 +338,7 @@ async function planTheDay(
     }
   }
 
-  const { validated, gateSearched } = await validateAndSource(client, { pack, routine, response: asked.response, now, deps })
+  const { validated, gateSearched } = await validateAndSource(client, { pack, routine, response: asked.response, now, deps, attribution })
   const context = { ...buildPlanContext(pack, validated, asked), two_source_gate_searches: gateSearched }
 
   if (validated.thinDay || validated.picks.length === 0) {
@@ -344,7 +360,7 @@ async function planTheDay(
     await recordThinDayContext(
       client,
       plan.id,
-      { ...context, thin_reason: 'model_declined' },
+      { ...context, thin_reason: 'model_declined', vendor_cost_usd: vendorCostUsd() },
       validated.rejected.map((item) => ({
         headline: item.headline,
         gate: item.rejection_gate,
@@ -361,7 +377,7 @@ async function planTheDay(
         validator_notes: validated.notes,
         scan_summaries: pack.scanSummaries,
       },
-      cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls + asked.attempts },
+      cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls + asked.attempts, vendor_cost_usd: vendorCostUsd() },
     })
     await notifyRoutine(client, {
       ownerUserId: routine.owner_user_id,
@@ -392,9 +408,11 @@ async function planTheDay(
         workspaceId: routine.client_workspace_id,
         actorUserId: routine.owner_user_id,
         callModel: deps?.videoModel,
+        attribution,
       })
   const videoDrafts = videoPick ? videoPlanDrafts(videoPick.chosen, routine.slot_times ?? []) : []
   if (videoPick) context.video_pick = videoPickContext(videoPick)
+  context.vendor_cost_usd = vendorCostUsd()
 
   const written = await writeProposedPlan(client, plan.id, {
     picks: [...validated.picks, ...videoDrafts],
@@ -447,7 +465,11 @@ async function planTheDay(
       ...(videoDrafts.length > 0 ? { videos: videoDrafts.length } : {}),
     },
     // The video check is one more model call when it ran (its cost is in the ledger as `reel_pick`).
-    cost: { credits: pack.creditsCharged, vendor_calls: pack.vendorCalls + asked.attempts + (videoPick && !late ? 1 : 0) },
+    cost: {
+      credits: pack.creditsCharged,
+      vendor_calls: pack.vendorCalls + asked.attempts + (videoPick && !late ? 1 : 0),
+      vendor_cost_usd: vendorCostUsd(),
+    },
   })
 
   // ENG-1032 — videos are made during morning prep, before the card goes out (Andre, 5 Oct): each
@@ -541,7 +563,7 @@ async function startVideos(
  */
 export async function validateAndSource(
   client: SupabaseClient,
-  input: { pack: MorningPack; routine: EditorialRoutineRow; response: MorningResponse; now: Date; deps?: MorningRunDeps },
+  input: { pack: MorningPack; routine: EditorialRoutineRow; response: MorningResponse; now: Date; deps?: MorningRunDeps; attribution?: CostAttribution },
 ): Promise<{ validated: ValidatedPlan; gateSearched: number }> {
   const { pack, routine, response, now, deps } = input
   const { plan: validated, searched } = await enforceTwoSources(
@@ -558,6 +580,7 @@ export async function validateAndSource(
         // ENG-1070 — the owner's own site decisions count here exactly as they did before the model.
         workspaceTrust: await loadWorkspaceOutletTrust(client, routine.client_workspace_id),
       },
+      ...(input.attribution ? { attribution: input.attribution } : {}),
     },
   )
   return { validated, gateSearched: searched }
@@ -585,7 +608,7 @@ const REFUSAL_ISSUES_KEPT = 6
  * fix what it is told imprecisely. One retry and no more — a second identical rejection is not a
  * transient fault, and a third completion costs the morning without changing the answer.
  */
-export async function askTheModel(pack: MorningPack, deps?: MorningRunDeps): Promise<AskResult> {
+export async function askTheModel(pack: MorningPack, deps?: MorningRunDeps, attribution?: CostAttribution): Promise<AskResult> {
   /**
    * `callOpenRouterWithFinishReason`, not `callOpenRouter` — ENG-555 review.
    *
@@ -620,6 +643,7 @@ export async function askTheModel(pack: MorningPack, deps?: MorningRunDeps): Pro
         maxRetries: MORNING_VENDOR_RETRIES,
         // ENG-571 — the usage meter's job tag, so this call's cost and duration are attributable.
         tag: 'editorial.morning-card',
+        ...(attribution ? { attribution } : {}),
       })
 
       if (completion.finishReason === 'length') {

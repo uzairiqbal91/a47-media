@@ -278,6 +278,8 @@ describe('scanTrendingForWorkspace — the beat is loaded server-side', () => {
       platform: 'x',
       subject: null,
       beat: 'UAE business and daily life',
+      // ENG-1141 — the live search's cost is charged to the workspace and the paying publisher.
+      attribution: { workspaceId: WS, publisherId: PUBLISHER },
     })
   })
 

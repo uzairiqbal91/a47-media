@@ -15,6 +15,9 @@
  */
 
 import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
+import type { CostAttribution } from '@/lib/ai/usage-meter'
+import { recordVendorCost } from '@/lib/costs/record-vendor-cost'
+import { priceVoiceover } from '@/lib/costs/vendor-rates'
 
 const DASHSCOPE_ENDPOINT = 'https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation'
 const DASHSCOPE_CUSTOMIZATION_ENDPOINT = 'https://dashscope-intl.aliyuncs.com/api/v1/services/audio/tts/customization'
@@ -207,6 +210,8 @@ interface SynthesizeOptions {
   optimizeInstructions?: boolean
   /** Optional absolute deadline. Omitted by legacy callers to preserve their behavior. */
   deadlineMs?: number
+  /** ENG-1141 — the run / workspace / user this voiceover is for, on its cost row. */
+  attribution?: CostAttribution
 }
 
 export interface SynthesizeResult {
@@ -230,6 +235,7 @@ export async function synthesizeSpeech(options: SynthesizeOptions): Promise<Synt
     instructions,
     optimizeInstructions = true,
     deadlineMs,
+    attribution,
   } = options
 
   const apiKey = process.env.DASHSCOPE_API_KEY
@@ -250,7 +256,7 @@ export async function synthesizeSpeech(options: SynthesizeOptions): Promise<Synt
     },
   }
 
-  return synthesizeTTS(requestBody, apiKey, deadlineMs)
+  return synthesizeTTS(requestBody, apiKey, deadlineMs, undefined, undefined, attribution)
 }
 
 /**
@@ -307,7 +313,7 @@ export async function synthesizeCloneSpeech(options: {
 export async function synthesizeSpeechWithConfig(
   text: string,
   config: VoiceConfig,
-  options?: { language?: string; instructions?: string }
+  options?: { language?: string; instructions?: string; attribution?: CostAttribution }
 ): Promise<SynthesizeResult> {
   if (config.type === 'ilmu') {
     throw new Error(`${config.type} voices should be routed via getProvider() from tts-provider.ts`)
@@ -322,6 +328,7 @@ export async function synthesizeSpeechWithConfig(
       model: config.model || VOICE_DESIGN_TTS_MODEL,
       language: options?.language,
       // instructions intentionally omitted — not supported by Voice Design model
+      attribution: options?.attribution,
     })
   } else {
     return getDashScopeVoiceCloneAdapter(config.providerAdapter).synthesize({
@@ -341,6 +348,7 @@ async function synthesizeTTS(
   deadlineMs?: number,
   prepareAudioUrl?: (url: string) => string | null,
   endpoint = DASHSCOPE_ENDPOINT,
+  attribution?: CostAttribution,
 ): Promise<SynthesizeResult> {
   let lastError: Error | null = null
 
@@ -394,6 +402,18 @@ async function synthesizeTTS(
         )
         throw new DashScopeTtsRequestError('DashScope response missing audio URL', rejectionMetadata('synthesis-response', response.status, JSON.stringify(data)))
       }
+
+      // ENG-1141 — DashScope bills the characters once it returns audio, whatever happens next.
+      const input = (requestBody.input ?? {}) as { text?: unknown }
+      const characters = typeof input.text === 'string' ? input.text.length : 0
+      recordVendorCost({
+        provider: 'dashscope',
+        operation: 'voiceover',
+        ...priceVoiceover('dashscope', characters),
+        externalId: safeProviderIdentifier(data?.request_id) ? `tts:${data.request_id}` : null,
+        units: { model: requestBody.model ?? null, characters },
+        attribution,
+      })
 
       const preparedAudioUrl = prepareAudioUrl ? prepareAudioUrl(audioUrl) : audioUrl
       if (!preparedAudioUrl) {
@@ -493,6 +513,7 @@ export class DashScopeProvider implements TTSProvider {
     const config = this.parseVoiceId(voiceId)
     const result = await synthesizeSpeechWithConfig(text, config, {
       instructions: options?.instructions,
+      ...(options?.attribution ? { attribution: options.attribution } : {}),
     })
     return result.audioBuffer
   }

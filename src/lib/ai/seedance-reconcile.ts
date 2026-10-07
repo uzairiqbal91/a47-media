@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { calculateSeedanceCreditsFromCompletionTokens } from '@/lib/ai/ai-video-models'
 import { classifySeedance25InputTier, seedance2OptionsFromStored } from '@/lib/ai/ai-video-providers'
+import { recordVideoGenerationCost } from '@/lib/costs/video-cost'
 
 export function seedanceResolutionFromOptions(options: unknown): string {
   if (options && typeof options === 'object') {
@@ -22,6 +23,8 @@ export async function reconcileSeedanceCompletion(
   row: { id: string; publisher_id: string; credit_cost: number; model: string; options?: unknown },
   completionTokens: number | undefined,
 ): Promise<void> {
+  // ENG-1141 — the vendor cost from BytePlus's own token count (list price × seconds without one).
+  recordVideoGenerationCost(client, row.id, { tokens: completionTokens })
   if (completionTokens === undefined) return
   const finalCost = calculateSeedanceCreditsFromCompletionTokens(
     row.model,

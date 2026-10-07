@@ -17,6 +17,8 @@
 import type { TTSProvider, TTSOptions } from './tts-provider'
 import { ILMU_TTS_MODEL, SYNTHESIS_BUDGET_MS } from './ai-voice-models'
 import { assertLiveVendorCallsAllowed } from '@/lib/ops/preview-vendor-safety'
+import { recordVendorCost } from '@/lib/costs/record-vendor-cost'
+import { priceVoiceover } from '@/lib/costs/vendor-rates'
 
 const API_BASE = 'https://api.ilmu.ai/v1'
 const MAX_RETRIES = 3
@@ -198,6 +200,13 @@ export async function ilmuSynthesize(
         // instead of billing the user for an unplayable object.
         throw new Error(`[non-retryable] ILMU returned a 200 that is not ${format.toUpperCase()} audio.`)
       }
+      // ENG-1141 — ILMU's list price per character (no usage is returned).
+      recordVendorCost({
+        provider: 'ilmu',
+        operation: 'voiceover',
+        ...priceVoiceover('ilmu', text.length),
+        units: { model: ILMU_TTS_MODEL, characters: text.length },
+      })
       return buffer
     } catch (error) {
       lastError = error instanceof Error ? error : new Error(String(error))

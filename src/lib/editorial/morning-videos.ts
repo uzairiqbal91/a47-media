@@ -31,6 +31,7 @@ import type { MorningPack } from './morning-pack'
 import { morningRegionProfile } from './morning-region'
 import { ITEM_BUCKETS, type ItemBucket, type PlanItemDraft } from './types'
 import type { MorningVideoCandidate } from './video-candidates'
+import type { CostAttribution } from '@/lib/ai/usage-meter'
 
 /** At most this many reposted videos a morning, on top of the day's pieces (Andre: 2–3 a day). */
 export const VIDEO_DAILY_MAX = 3
@@ -78,6 +79,8 @@ export interface ChooseVideosDeps {
   workspaceId: string
   actorUserId: string | null
   callModel?: typeof callOpenRouterWithFinishReason
+  /** ENG-1141 — the morning run the video check is charged to. */
+  attribution?: CostAttribution
 }
 
 export function videoPickSystemPrompt(pack: Pick<MorningPack, 'audience' | 'guardrails'>, max: number): string {
@@ -157,6 +160,7 @@ export async function chooseMorningVideos(
       maxRetries: 1,
       tag: VIDEO_PICK_TAG,
       workspaceId: deps.workspaceId,
+      ...(deps.attribution ? { attribution: deps.attribution } : {}),
     })
   } catch (error) {
     console.error('[morning-videos] the video check failed; no video today', { error: (error as Error).message })
@@ -167,6 +171,7 @@ export async function chooseMorningVideos(
     actorUserId: deps.actorUserId,
     operation: VIDEO_PICK_LEDGER_OPERATION,
     completion,
+    runId: deps.attribution?.runId ?? null,
   })
   if (completion.finishReason !== 'stop') return { chosen: [], passed: [], checked: false }
   const parsed = answerSchema.safeParse(parseAIResponse(completion.content))

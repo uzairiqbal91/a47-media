@@ -190,6 +190,7 @@ import {
   DEFAULT_CAROUSEL_TYPOGRAPHY_MODE,
   type CarouselTypographyMode,
 } from '@/lib/content/carousel-typography-mode'
+import { runCostAttribution } from '@/lib/costs/attribution'
 
 export const WIDTH = 1080
 export const HEIGHT = 1350
@@ -1138,6 +1139,8 @@ export async function renderAiReferenceCarouselForRun(params: {
   if (!workspaceId) {
     return { ok: false, rendered: 0, total: context.input.slides.length, imageUrls: [], error: 'Workspace is required' }
   }
+  // ENG-1141 — every paint of this deck is charged to its run and workspace.
+  const paintAttribution = runCostAttribution(params.runId, { client_workspace_id: workspaceId })
 
   const promptVersion = referenceMode === 'raw'
     ? CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION
@@ -2025,6 +2028,7 @@ export async function renderAiReferenceCarouselForRun(params: {
         ...(options.signal ? { signal: options.signal } : {}),
         ...(options.onProviderCall ? { onProviderCall: options.onProviderCall } : {}),
         ...(options.usageTag ? { usageTag: options.usageTag } : {}),
+        attribution: paintAttribution,
         })
       }
       // ENG-711 — the prompt was built for the provider's real canvas. ENG-712 — the model does

@@ -75,6 +75,7 @@ export const exaWebSearch: SourceSearch = async (query, _topic, options) => {
         temperature: 0,
         timeout: SECOND_SEARCH_TIMEOUT_MS,
         tag: 'editorial.second-search',
+        ...(options.attribution ? { attribution: options.attribution } : {}),
       },
     )
     citations = response.citations

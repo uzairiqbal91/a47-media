@@ -289,6 +289,8 @@ describe('POST /api/ai-images — Nano Banana Pro direct Gemini', () => {
       referenceImageBase64s: undefined,
       timeoutMs: 240_000,
       maxRetries: 1,
+      // ENG-1141 — the image's cost row names the user it was made for.
+      attribution: { publisherId: USER_ID },
     })
     expect(generateGptImage).not.toHaveBeenCalled()
     expect(generateSingleImage).not.toHaveBeenCalled()

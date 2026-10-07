@@ -45,6 +45,7 @@ import {
 import { hostMatchesSuffixes } from '@/lib/net/social-hosts'
 import { downloadBoundedVideo } from '@/lib/net/download-bounded-video'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
+import { reportCost, type CostAttribution } from '@/lib/ai/usage-meter'
 import type { ClearedFootageAccount } from '@/lib/editorial/types'
 
 /** The verified actor. */
@@ -139,8 +140,13 @@ export interface ResolvedFootage {
   indeterminate?: boolean
 }
 
-/** Ledger sink. Optional so the pure resolve path stays callable without a database. */
-export interface CostSink {
+/**
+ * Ledger sink. Optional so the pure resolve path stays callable without a database.
+ *
+ * ENG-1141 — it also carries the action the spend served (`runId`, `planItemId`, `taskId`), written
+ * on every row it records, and `onCost`, which hears each recorded figure (a morning totals its own).
+ */
+export interface CostSink extends Pick<CostAttribution, 'runId' | 'planItemId' | 'taskId' | 'onCost'> {
   service: SupabaseClient
   /**
    * The client workspace the spend is attributed to. `null` only for spend with no workspace at all
@@ -148,6 +154,15 @@ export interface CostSink {
    */
   workspaceId: string | null
   actorUserId?: string | null
+}
+
+/** ENG-1141 — the attribution columns a sink adds to its ledger rows (only those it names). */
+export function costSinkAttribution(sink: CostSink): Record<string, string> {
+  return {
+    ...(sink.runId ? { run_id: sink.runId } : {}),
+    ...(sink.planItemId ? { plan_item_id: sink.planItemId } : {}),
+    ...(sink.taskId ? { task_id: sink.taskId } : {}),
+  }
 }
 
 /* ────────────────────────────── pure helpers ────────────────────────────── */
@@ -344,10 +359,13 @@ export async function recordApifyCost(
     operation,
     cost_usd: run.costUsd,
     external_id: run.runId,
+    ...costSinkAttribution(sink),
+    basis: 'reported',
   })
   if (error && error.code !== '23505') {
     console.warn('[clip-reel] apify cost ledger write failed:', error.message)
   }
+  if (!error) reportCost(sink, run.costUsd)
 }
 
 /* ────────────────────────────── Apify plumbing ────────────────────────────── */

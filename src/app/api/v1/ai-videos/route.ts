@@ -50,6 +50,7 @@ import {
   readGenjutsuSourceSeconds,
   submitGenjutsuJobs,
 } from '@/lib/ai/genjutsu-video'
+import { recordVideoGenerationCost } from '@/lib/costs/video-cost'
 
 // 300s: Gemini Omni Flash is SYNCHRONOUS — the request blocks for the full generation
 // (~34s measured) + up to a 60s file-poll. generateGeminiVideo self-bounds to OVERALL_BUDGET_MS
@@ -1568,6 +1569,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
               .catch(err => console.error('[ai-videos] Gemini orphan cleanup failed for row', rowId, ':', err))
             return
           }
+          recordVideoGenerationCost(serviceClient, rowId, { outputSeconds: result.outputSeconds })
           // Row claimed + completed. NOW reconcile-refund down to the real output length, and lower
           // the recorded credit_cost only when the refund actually applied — a failed refund must
           // leave credit_cost at the cap the wallet still holds (never a silent over-charge).
