@@ -16,7 +16,7 @@ import type { OpsAlert, OpsAlertList } from '@/lib/mission-control/ops-alerts'
 
 const STATUS_META: Record<OpsAlert['status'], { label: string; className: string }> = {
   open: { label: 'Open', className: 'bg-destructive/10 text-destructive' },
-  acked: { label: 'Acked', className: 'bg-amber-500/10 text-amber-600' },
+  acked: { label: 'Noted', className: 'bg-amber-500/10 text-amber-600' },
   resolved: { label: 'Resolved', className: 'bg-muted text-muted-foreground' },
 }
 
@@ -63,7 +63,7 @@ export function OpsAlertsPanel({
         return
       }
       onAlertsChange(alerts.map((a) => (a.id === alert.id ? { ...a, status: data.status } : a)))
-      toast.success(action === 'ack' ? 'Acknowledged' : 'Resolved')
+      toast.success(action === 'ack' ? 'Noted' : 'Resolved')
     } catch {
       // A rejected fetch (offline, aborted) must surface, not vanish with the button stuck busy.
       toast.error('Network error — the alert was not updated. Try again.')
@@ -113,7 +113,7 @@ export function OpsAlertsPanel({
                     onClick={() => void act(alert, 'ack')}
                     disabled={busyId !== null}
                   >
-                    {busyId === alert.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />} Ack
+                    {busyId === alert.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />} Noted
                   </button>
                 )}
                 <button

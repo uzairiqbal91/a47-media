@@ -7,19 +7,6 @@ vi.mock('@/lib/ops/report-ops-alert', () => ({
   reportOpsAlert: (...args: unknown[]) => reportOpsAlertMock(...args),
 }))
 
-const fileLinearIssueMock = vi.fn()
-const readLinearIssueStateMock = vi.fn()
-const reopenLinearIssueMock = vi.fn()
-const commentOnLinearIssueMock = vi.fn()
-const linearWriteRefusalMock = vi.fn<() => string | null>(() => null)
-vi.mock('@/lib/ops/linear-issues', () => ({
-  fileLinearIssue: (...args: unknown[]) => fileLinearIssueMock(...args),
-  readLinearIssueState: (...args: unknown[]) => readLinearIssueStateMock(...args),
-  reopenLinearIssue: (...args: unknown[]) => reopenLinearIssueMock(...args),
-  commentOnLinearIssue: (...args: unknown[]) => commentOnLinearIssueMock(...args),
-  linearWriteRefusal: () => linearWriteRefusalMock(),
-}))
-
 const readFalWalletMock = vi.fn()
 const readOpenRouterWalletMock = vi.fn()
 const readApifyWalletMock = vi.fn()
@@ -50,7 +37,6 @@ vi.mock('@/lib/supabase/server', () => ({
 }))
 
 import { GET } from './route'
-import { PING_ASSIGNEE_ID, PING_SUBSCRIBER_IDS } from '@/lib/ops/vendor-wallets'
 
 const SECRET = 'cron-secret-731'
 
@@ -67,17 +53,6 @@ beforeEach(() => {
   readApifyWalletMock.mockReset()
   readApifyWalletMock.mockResolvedValue({ ok: true, provider: 'apify', remaining: 150, lastTopup: 199, dailyBurn: 1, source: 'test' })
   reportOpsAlertMock.mockResolvedValue({ outcome: 'inserted', alertId: 'alert-1', context: {} })
-  linearWriteRefusalMock.mockReset()
-  linearWriteRefusalMock.mockReturnValue(null)
-  fileLinearIssueMock.mockReset()
-  fileLinearIssueMock.mockResolvedValue({
-    ok: true,
-    data: { id: 'lin-1', identifier: 'ENG-7310', url: 'https://linear.app/x/issue/ENG-7310' },
-  })
-  readLinearIssueStateMock.mockReset()
-  reopenLinearIssueMock.mockReset()
-  commentOnLinearIssueMock.mockReset()
-  commentOnLinearIssueMock.mockResolvedValue({ ok: true, data: { id: 'c1' } })
   readFalWalletMock.mockReset()
   readOpenRouterWalletMock.mockReset()
   probeVendorAuthMock.mockReset()
@@ -116,7 +91,7 @@ describe('alarms', () => {
     expect(body.alarms.join(',')).not.toMatch(/fal:(warn|critical)/)
   })
 
-  it('files Linear assigned to Ken and subscribed to Ken/Andre/Haris on warn', async () => {
+  it('records a Mission Control alert on warn and does not open Linear', async () => {
     readFalWalletMock.mockResolvedValue({
       ok: true,
       provider: 'fal',
@@ -136,21 +111,14 @@ describe('alarms', () => {
 
     const body = await (await GET(request())).json()
     expect(body.alarms).toContain('fal:warn')
-    expect(fileLinearIssueMock).toHaveBeenCalled()
-    const filed = fileLinearIssueMock.mock.calls[0]![0] as {
-      assigneeId: string
-      subscriberIds: string[]
-      description: string
-    }
-    expect(filed.assigneeId).toBe(PING_ASSIGNEE_ID)
-    expect(filed.subscriberIds).toEqual([...PING_SUBSCRIBER_IDS])
-    expect(filed.description).toContain(PING_ASSIGNEE_ID)
-    expect(filed.description).toContain('andreteow01')
-    expect(filed.description).toContain('haris')
+    expect(reportOpsAlertMock).toHaveBeenCalled()
+    expect(body).not.toHaveProperty('linear')
+    const alert = reportOpsAlertMock.mock.calls[0]![1] as { message: string }
+    expect(alert.message).toContain('fal')
+    expect(alert.message).not.toContain('andreteow01')
   })
 
-  it('skips Linear writes off production and still records the ops alert', async () => {
-    linearWriteRefusalMock.mockReturnValue('non-production environment (VERCEL_ENV=preview)')
+  it('records the ops alert when the balance is critical', async () => {
     readFalWalletMock.mockResolvedValue({
       ok: true,
       provider: 'fal',
@@ -163,33 +131,7 @@ describe('alarms', () => {
     const body = await (await GET(request())).json()
     expect(body.alarms).toContain('fal:critical')
     expect(reportOpsAlertMock).toHaveBeenCalled()
-    expect(fileLinearIssueMock).not.toHaveBeenCalled()
-    expect(body.linear['fal:critical']).toBe('skipped_non_production')
-  })
-
-  it('comments with the three mentions when reopening a closed ticket', async () => {
-    reportOpsAlertMock.mockResolvedValue({
-      outcome: 'bumped',
-      alertId: 'alert-1',
-      context: { linearIssueId: 'lin-1' },
-    })
-    readLinearIssueStateMock.mockResolvedValue({ ok: true, data: { closed: true, stateName: 'Done' } })
-    reopenLinearIssueMock.mockResolvedValue({ ok: true, data: { stateName: 'Todo' } })
-    readFalWalletMock.mockResolvedValue({
-      ok: true,
-      provider: 'fal',
-      remaining: 20,
-      dailyBurn: 1,
-      lastTopup: 200,
-      source: 'billing',
-    })
-
-    await GET(request())
-    expect(reopenLinearIssueMock).toHaveBeenCalledWith('lin-1')
-    expect(commentOnLinearIssueMock).toHaveBeenCalled()
-    const comment = commentOnLinearIssueMock.mock.calls[0]![1] as string
-    expect(comment).toContain('ken')
-    expect(comment).toContain('haris')
+    expect(body).not.toHaveProperty('linear')
   })
 
   it('still warns OpenRouter when the Fal wallet read throws', async () => {
@@ -209,9 +151,9 @@ describe('alarms', () => {
     expect(body.fal).toMatchObject({ ok: false, reason: 'http', detail: 'wallet read timed out' })
     expect(JSON.stringify(body)).not.toContain('api.fal.ai')
     expect(body.alarms).toEqual(expect.arrayContaining(['fal:could_not_measure', 'openrouter:warn']))
-    expect(fileLinearIssueMock).toHaveBeenCalled()
-    const titles = fileLinearIssueMock.mock.calls.map((call) => (call[0] as { title: string }).title)
-    expect(titles.some((title) => title.includes('openrouter'))).toBe(true)
+    expect(body).toHaveProperty('concurrency')
+    const messages = reportOpsAlertMock.mock.calls.map((call) => (call[1] as { message: string }).message)
+    expect(messages.some((message) => message.includes('openrouter'))).toBe(true)
   })
 
   it('does not page when an auth probe only timed out', async () => {
@@ -237,7 +179,7 @@ describe('alarms', () => {
 
     const body = await (await GET(request())).json()
     expect(body.alarms).not.toContain('fal:auth')
-    expect(fileLinearIssueMock).not.toHaveBeenCalled()
+    expect(reportOpsAlertMock).not.toHaveBeenCalled()
   })
 
   it('pings auth failure without inventing a remaining %', async () => {
