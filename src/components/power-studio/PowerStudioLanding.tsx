@@ -10,6 +10,7 @@ import type { ProjectPreviewEdge, ProjectPreviewNode } from '@/lib/power-studio/
 import { EXTEND_TEMPLATE_ID, EXTEND_TEMPLATE_NAME } from '@/lib/power-studio/extend-graph'
 import { UGC_AD_TEMPLATE_ID } from '@/lib/power-studio/templates/ugc-ad'
 import { cn } from '@/lib/utils'
+import { StageMesh } from '@/components/shell/stage-mesh'
 
 const MODES = [
   { label: 'Video', href: '/dashboard/ai-videos' },
@@ -410,8 +411,11 @@ export function PowerStudioLanding({ initialProjects }: { initialProjects?: Proj
 
       <section
         aria-label="Power Studio"
-        className="theme-creator theme-a47 stage-surface min-h-0 flex-1 overflow-y-auto px-6 py-8 text-stage-foreground"
+        className="theme-creator theme-a47 stage-surface flex min-h-0 flex-1 flex-col overflow-hidden text-stage-foreground"
       >
+        <StageMesh />
+        {/* The scroll lives inside the stage so the mesh layer stays put behind it. */}
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-8">
         {selected ? (
           <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
             <button
@@ -604,6 +608,7 @@ export function PowerStudioLanding({ initialProjects }: { initialProjects?: Proj
             </div>
           </div>
         )}
+        </div>
       </section>
       <ProductHeroIntake open={heroIntakeOpen} onOpenChange={setHeroIntakeOpen} />
     </div>

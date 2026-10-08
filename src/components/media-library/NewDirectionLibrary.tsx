@@ -7,7 +7,7 @@
  *   MediaLibrary keeps every behaviour: fetch URLs, debounce, cursor paging, favourites, delete, create-with.
  *
  * The page is the charcoal stage (Sidebar Active = Library, CreatorNewDirectionFrame gives it bleed):
- *   "Library" (display/lg) + "Your creations, together." · the shared fixed-size dot background
+ *   "Library" (display/lg) + "Your creations, together." · the shared mesh layer (<StageMesh>)
  *   · toolbar: light search field, Newest / Oldest, grid / list
  *   · filter chips (the one that's on is solid rust, "Filter · on") · Today / Earlier labels · items.
  * List (L12): Library rows, hairline between. The row opens the preview; the heart is its own button.
@@ -26,6 +26,7 @@ import { formatAudioTime } from '@/components/creation/audio-player'
 import { imageModelDisplay } from '@/lib/ai/ai-image-models'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
 import { cn } from '@/lib/utils'
+import { StageMesh } from '@/components/shell/stage-mesh'
 import type { LibraryFilters } from './LibraryToolbar'
 import { useLibraryVideoTile } from './use-library-video-tile'
 
@@ -223,6 +224,7 @@ export function NewDirectionLibraryView(props: NewDirectionLibraryViewProps) {
 
   return (
     <div className="theme-creator theme-a47 stage-surface relative flex min-h-full flex-col gap-8 overflow-hidden px-6 pb-12 pt-12 lg:px-8">
+      <StageMesh />
       <header className="relative flex flex-col gap-3">
         <h1 className="type-display-lg text-stage-foreground">Library</h1>
         <p className="type-body-lg text-stage-muted">Your creations, together.</p>

@@ -36,6 +36,7 @@ import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { a47Button } from '@/components/creation/button-types'
 import { useRadioGroup } from '@/hooks/use-radio-group'
 import { cn } from '@/lib/utils'
+import { StageMesh } from '@/components/shell/stage-mesh'
 
 export type HeroType = 'video' | 'image' | 'audio'
 
@@ -175,10 +176,10 @@ export function HeroPrompt({
 }
 
 /**
- * The Home hero card: surface/stage-deep + the shared dot background, 488 high at 1440, content
+ * The Home hero card: surface/stage-deep + the shared mesh layer (<StageMesh>), 488 high at 1440, content
  * centred with gap 32: headline (display/lg, text/on-stage) → HeroPrompt → quick actions.
  * Pass `titleId` to HeroPrompt's `labelledBy`.
- * The dot size matches Library and studio panels, regardless of the hero's dimensions.
+ * The mesh is composed for each stage's own size.
  */
 export function HomeHero({
   title = 'What are we making today?',
@@ -201,6 +202,7 @@ export function HomeHero({
         : { 'aria-busy': true, 'aria-label': 'Loading covers' })}
       className={cn('stage-deep-surface flex min-h-[488px] flex-col items-center justify-center gap-8 px-6 py-12', className)}
     >
+      <StageMesh />
       {showCopy && (
         <>
           <h1 id={titleId} className="type-display-lg text-center text-stage-foreground">

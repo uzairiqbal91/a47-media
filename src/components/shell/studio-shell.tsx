@@ -11,7 +11,7 @@
  *   TBC: today's ImagePromptBar pins Generate below a scrolling area; the Figma panel just flows
  *   (Generate at y 596). Keep today's pinning until Fish says otherwise.
  * Stage: fills the rest (920 at 1440), padding top 32, sides 16 (Fish's v2 values). Surface =
- *   `.stage-surface` (theme-creator.css): surface/stage + dots + Fish's texture at 20%, all tokens.
+ *   `.stage-surface` (globals.css): surface/stage + the <StageMesh> layer (A47), all tokens.
  *   Put <StageHeader> and <StagePanel>s from stage-header.tsx inside it.
  *
  * Below 1024 this renders nothing (`hidden lg:flex`), same guard as AiImageStudio's desktop branch;
@@ -25,6 +25,7 @@
 
 import { createContext, useContext, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
+import { StageMesh } from './stage-mesh'
 
 const StageOverlayContext = createContext<HTMLElement | null>(null)
 
@@ -68,6 +69,7 @@ export function StudioShell({ panel, stage, panelLabel, stageLabel, className, r
           {panel}
         </section>
         <section aria-label={stageLabel} className="stage-surface relative flex min-h-[28rem] min-w-0 flex-1 flex-col overflow-hidden px-4 pt-8 lg:min-h-0">
+          <StageMesh />
           {stage}
           {/* Below the stage header (pt-8 + 64): the overlay never covers the tabs. */}
           <div ref={setOverlay} className="pointer-events-none absolute inset-x-0 bottom-0 top-24 flex items-center px-6 empty:hidden" />

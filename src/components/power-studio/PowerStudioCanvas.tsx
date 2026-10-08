@@ -14,8 +14,6 @@ import {
   type MutableRefObject,
 } from 'react'
 import {
-  Background,
-  BackgroundVariant,
   Controls,
   Handle,
   Position,
@@ -2850,7 +2848,7 @@ export function PowerStudioCanvas({
         </div>
         <div
           ref={paneRef}
-          className="theme-creator theme-a47 stage-surface relative min-h-[22rem] min-w-0 flex-1 overflow-hidden rounded-md border border-border lg:min-h-0"
+          className="theme-creator theme-a47 isolate bg-stage text-stage-foreground relative min-h-[22rem] min-w-0 flex-1 overflow-hidden rounded-md border border-border lg:min-h-0"
         >
           <patchNodeContext.Provider value={patchNode}>
               <runImageNodeContext.Provider value={onRequestRun ? () => onRequestRun() : id => void runImageNode(id)}>
@@ -2904,7 +2902,6 @@ export function PowerStudioCanvas({
                     nodesDraggable
                     elementsSelectable
                   >
-                    <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="rgba(255,255,255,0.28)" />
                     <Controls showInteractive={false} />
                     <FlowPositionCapture flowApiRef={flowApiRef} />
                   </ReactFlow>

@@ -276,7 +276,6 @@
     --accent-alpha: 1;                /* accent/wash opacity. A47: 8% */
     --font-heading: var(--font-inter), system-ui, sans-serif;  /* font/heading: Inter in Live */
     --font-heading-features: "ss01", "cv11", "calt";          /* same features the block applies below */
-    --stage-dots: none;               /* tiled dot texture on the stage. A47 only */
     --stage-texture: none;            /* Fish's texture image. A47 only ("hide it in Live", README open question 0) */
     --hero-halftone: none;            /* corner halftone on the Home hero. A47 only */
 
@@ -665,17 +664,13 @@
   .theme-creator .type-eyebrow    { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 600; font-size: 0.8125rem; line-height: 1rem;     letter-spacing: 0.08em; text-transform: uppercase; }
   .theme-creator .type-tab        { font-family: var(--font-inter), system-ui, sans-serif; font-weight: 600; font-size: 0.8125rem; line-height: 1rem;     letter-spacing: 0.06em; text-transform: uppercase; }
 
-  /* Fixed-size tiles keep dots identical on tall libraries and short studio panels. */
+  /* Stage: surface/stage (the Home hero: surface/stage-deep). In A47 a <StageMesh> layer
+     (src/components/shell/stage-mesh.tsx) draws "Mesh drift" behind the content; in Live the layer is
+     hidden, so the stage is flat. Replaces the #1312 dot ripple. */
   .theme-creator :is(.stage-surface, .stage-deep-surface),
   .theme-creator:is(.stage-surface, .stage-deep-surface) {
-    --stage-ripple-mask: radial-gradient(circle at center, rgb(255 255 255 / 0.5) 1px, transparent 1.5px);
-    --stage-ripple-mask-size: 12px 12px;
-    --stage-ripple-mask-position: 0 0;
-    --stage-ripple-mask-repeat: repeat;
     position: relative;
     isolation: isolate;
-    background-image: var(--stage-dots);
-    background-size: 12px 12px;
     color: hsl(var(--stage-foreground));
   }
   .theme-creator .stage-surface {
@@ -685,57 +680,34 @@
     background-color: hsl(var(--stage-deep));
   }
 
-  @supports (mask-mode: luminance) {
-    .theme-a47 :is(.stage-surface, .stage-deep-surface)::after,
-    .theme-a47:is(.stage-surface, .stage-deep-surface)::after {
-      --stage-ripple-width: 960px;
-      --stage-ripple-height: 720px;
-      content: "";
-      position: absolute;
-      inset: 0;
-      z-index: -1;
-      pointer-events: none;
-      mask-image: var(--stage-ripple-mask);
-      mask-mode: luminance;
-      mask-size: var(--stage-ripple-mask-size);
-      mask-position: var(--stage-ripple-mask-position);
-      mask-repeat: var(--stage-ripple-mask-repeat);
-      background-image: repeating-radial-gradient(
-        ellipse at center,
-        hsl(var(--stage-deep) / 0.8) 0%,
-        hsl(var(--stage-deep) / 0.8) 8%,
-        hsl(var(--stage-foreground)) 14%,
-        hsl(var(--stage-foreground)) 18%,
-        hsl(var(--stage-deep) / 0.8) 24%,
-        hsl(var(--stage-deep) / 0.8) 32%
-      );
-      background-size: var(--stage-ripple-width) var(--stage-ripple-height);
-      background-repeat: repeat;
-      opacity: 0.95;
-      animation: stage-dot-ripple 10s linear infinite;
-    }
-
-    @keyframes stage-dot-ripple {
-      from { background-position: 0 0; }
-      to { background-position: var(--stage-ripple-width) 0; }
-    }
-
-    @media (max-width: 1023.98px) {
-      .theme-a47 :is(.stage-surface, .stage-deep-surface)::after,
-      .theme-a47:is(.stage-surface, .stage-deep-surface)::after {
-        --stage-ripple-width: 720px;
-        --stage-ripple-height: 540px;
-        opacity: 0.7;
-        animation-duration: 12s;
-      }
-    }
-
-    @media (prefers-reduced-motion: reduce) {
-      .theme-a47 :is(.stage-surface, .stage-deep-surface)::after,
-      .theme-a47:is(.stage-surface, .stage-deep-surface)::after {
-        content: none;
-        animation: none;
-      }
+  /* `color` carries the slate to the shader. The canvas's height and offset are set by the component. */
+  .stage-mesh {
+    display: none;
+  }
+  .theme-a47 .stage-mesh {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    display: block;
+    overflow: hidden;
+    pointer-events: none;
+    color: hsl(var(--stage-mesh));
+  }
+  .stage-mesh > canvas {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: block;
+    width: 100%;
+    opacity: 0;
+    transition: opacity 600ms ease-out;
+  }
+  .stage-mesh > canvas[data-ready] {
+    opacity: 1;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .stage-mesh > canvas {
+      transition: none;
     }
   }
 }
@@ -789,6 +761,7 @@
     --muted: 210 13% 94%;            /* surface/field        #EEF0F2 */
     --stage: 0 0% 14%;               /* surface/stage        #242424 (brand Charcoal, changed 25 Sep) */
     --stage-deep: 0 0% 4.3%;         /* surface/stage-deep   #0B0B0B */
+    --stage-mesh: 208 10% 40%;       /* surface/stage-mesh   #5C6670 (slate: the brightest point of <StageMesh>) */
     --stage-card: 0 0% 8%;           /* surface/stage-raised #141414 */
     --stage-control: 210 14.3% 97.3%;/* surface/stage-control #F7F8F9 @ 14% */
     --stage-control-alpha: 0.14;
@@ -840,7 +813,6 @@
     --font-heading-features: normal; /* Inter's ss01/cv11 don't apply to Fraunces */
 
     /* Images (public/studio/*, CODE.md › Assets). Stand-ins until Fish sends the final art (README open question 6). */
-    --stage-dots: radial-gradient(circle at center, hsl(var(--stage-foreground) / 0.05) 1px, transparent 1.5px);
     --stage-texture: url("/studio/stage-texture.png");
     --hero-halftone: url("/studio/hero-halftone.png");
   }
