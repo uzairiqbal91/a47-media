@@ -6,6 +6,7 @@ import {
   labelForToolName,
   toolStepDetail,
 } from '@/components/workspace/chat-tool-group'
+import { OPERATOR_STEP_FAILURE_TEXT } from '@/components/workspace/chat-ui-messages'
 import type { ChatMessageData } from '@/components/workspace/ChatMessage'
 import type { ToolGroupStep } from '@/components/workspace/chat-tool-group'
 
@@ -128,6 +129,34 @@ describe('toolStepFromMessage', () => {
     )
 
     expect([running.status, done.status, failed.status]).toEqual(['running', 'done', 'failed'])
+    expect(failed.errorText).toBe(OPERATOR_STEP_FAILURE_TEXT)
+    expect(done.errorText).toBeUndefined()
+  })
+
+  it('treats metadata.success false as failed even when the content says Done', () => {
+    const step = toolStepFromMessage(
+      msg({
+        id: 'm1',
+        messageType: 'tool_call',
+        content: 'watch_video: Done',
+        metadata: { toolName: 'watch_video', done: true, success: false },
+      }),
+    )
+    expect(step.status).toBe('failed')
+    expect(step.errorText).toBe(OPERATOR_STEP_FAILURE_TEXT)
+  })
+
+  it('does not invent a failure sentence for a refused approval', () => {
+    const step = toolStepFromMessage(
+      msg({
+        id: 'm1',
+        messageType: 'tool_call',
+        content: 'publish_content: Failed',
+        metadata: { toolName: 'publish_content', done: true, success: false, denied: true },
+      }),
+    )
+    expect(step.status).toBe('failed')
+    expect(step.errorText).toBeUndefined()
   })
 
   it('treats metadata.done as done even when the content says otherwise', () => {

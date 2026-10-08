@@ -46,9 +46,15 @@ vi.mock('@/lib/agent/tool-policy', async (orig) => {
   const actual = await orig<typeof import('@/lib/agent/tool-policy')>()
   return { ...actual, assertToolEnabled: vi.fn(async () => {}) }
 })
+const resolveSocialMock = vi.fn(async (..._args: unknown[]): Promise<unknown> => null)
+vi.mock('@/lib/ingest/social-post-media', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ingest/social-post-media')>()
+  return { ...actual, resolveSocialPostMedia: (...a: unknown[]) => resolveSocialMock(...a) }
+})
 
 import { READ_IMAGE_URL_CREDIT_COST } from '@/lib/agent/tool-costs'
 import { executeAgentTool, AGENT_TOOL_DEFINITIONS } from '@/lib/agent/agent-tools'
+import { fetchExternalImageBytes } from '@/lib/agent/read-image-url'
 import { resolveEnabledTools } from '@/lib/agent/tool-policy'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { resolveWorkspaceReference, TRANSIENT_ATTACHMENT_BUCKET } from '@/lib/workspace/workspace-references'
@@ -204,20 +210,62 @@ describe('refusals — no spend, no store', () => {
     expect(visionMock).not.toHaveBeenCalled()
   })
 
-  it('a social POST that could not be resolved says so specifically, and asks for the image', async () => {
+  it('a social POST that could not be resolved says so specifically, and never fetches the page as an image', async () => {
     safeFetchMock.mockReset()
-    safeFetchMock.mockResolvedValue(bodyResponse(Buffer.from('<html>login wall</html>')))
-    const res = await executeAgentTool(
-      'read_image_url',
-      { url: 'https://www.instagram.com/p/Da2NuNXD4iD/' },
-      WS,
-      USER,
-      currentClient,
-    )
-    expect(res.success).toBe(false)
-    expect(res.error).toMatch(/social post could not be read/)
-    expect(res.error).toMatch(/screenshot/)
-    expect(callLog).toHaveLength(0)
+    resolveSocialMock.mockResolvedValueOnce(null)
+    const prevApify = process.env.APIFY_TOKEN
+    process.env.APIFY_TOKEN = 'test-token'
+    try {
+      const res = await executeAgentTool(
+        'read_image_url',
+        { url: 'https://www.instagram.com/p/Da2NuNXD4iD/' },
+        WS,
+        USER,
+        currentClient,
+      )
+      expect(res.success).toBe(false)
+      expect(res.error).toMatch(/social post could not be read/)
+      expect(res.error).toMatch(/screenshot/)
+      expect(callLog).toHaveLength(0)
+      expect(safeFetchMock).not.toHaveBeenCalled()
+    } finally {
+      if (prevApify === undefined) delete process.env.APIFY_TOKEN
+      else process.env.APIFY_TOKEN = prevApify
+    }
+  })
+
+  it('a social POST with neither vendor configured names the missing keys and does not charge', async () => {
+    safeFetchMock.mockReset()
+    resolveSocialMock.mockResolvedValueOnce(null)
+    const prev = {
+      APIFY_TOKEN: process.env.APIFY_TOKEN,
+      APIFY_API_KEY: process.env.APIFY_API_KEY,
+      MONID_API_KEY: process.env.MONID_API_KEY,
+    }
+    delete process.env.APIFY_TOKEN
+    delete process.env.APIFY_API_KEY
+    delete process.env.MONID_API_KEY
+    try {
+      const res = await executeAgentTool(
+        'read_image_url',
+        { url: 'https://www.instagram.com/p/Da2NuNXD4iD/' },
+        WS,
+        USER,
+        currentClient,
+      )
+      expect(res.success).toBe(false)
+      expect(res.error).toMatch(/not configured/)
+      expect(res.error).toMatch(/APIFY_TOKEN/)
+      expect(res.error).toMatch(/MONID_API_KEY/)
+      expect(res.error).toMatch(/Nothing was charged/)
+      expect(callLog).toHaveLength(0)
+      expect(safeFetchMock).not.toHaveBeenCalled()
+    } finally {
+      for (const [key, value] of Object.entries(prev)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
   })
 
   it('a persistent 403 on BOTH header sets is a clean fetch_failed', async () => {
@@ -300,6 +348,24 @@ describe('metering (KTD4)', () => {
     expect(res.error).toMatch(/refunded/)
     expect(callLog).toEqual(['rpc:deduct_credits', 'rpc:refund_credits'])
     expect(visionMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('ENG-1118 — Facebook CDN hotlink', () => {
+  it('retries HTTP 400 with a facebook.com Referer instead of the CDN origin', async () => {
+    const fbcdn = 'https://scontent-mia3-1.xx.fbcdn.net/v/t39.30808-6/photo.jpg'
+    safeFetchMock.mockReset()
+    safeFetchMock
+      .mockResolvedValueOnce({ ok: false, status: 400 })
+      .mockResolvedValueOnce(imageResponse())
+    const result = await fetchExternalImageBytes(fbcdn, {
+      referer: 'https://www.facebook.com/NASA/posts/its-not-just-a-phase/1496810351814336/',
+    })
+    expect(result.buffer.length).toBeGreaterThan(8)
+    const first = (safeFetchMock.mock.calls[0][1] as { headers: Record<string, string> }).headers
+    expect(first.referer).toBe('https://www.facebook.com/NASA/posts/its-not-just-a-phase/1496810351814336/')
+    const second = (safeFetchMock.mock.calls[1][1] as { headers: Record<string, string> }).headers
+    expect(second.referer).toBe('https://www.facebook.com/')
   })
 })
 

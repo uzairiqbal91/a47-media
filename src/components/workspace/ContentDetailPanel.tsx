@@ -23,6 +23,7 @@ import { openPieceHref } from './open-piece-param'
 import { RichText } from '@/components/content-display/RichText'
 import { CopyArticleButton } from '@/components/content-display/CopyArticleButton'
 import { DownloadDocxButton } from '@/components/content-display/DownloadDocxButton'
+import { downloadFile } from '@/components/ai-videos/utils'
 import { replaceArticleBody, resolveArticleBody } from '@/lib/content/article-body'
 import {
   ARTICLE_PICTURES_APPROVE_WAIT,
@@ -1500,10 +1501,7 @@ function CarouselDetail({
       const filename = typeof data.filename === 'string' && data.filename.length > 0
         ? data.filename
         : 'carousel-canva-editable.pptx'
-      const anchor = document.createElement('a')
-      anchor.href = data.downloadUrl
-      anchor.download = filename
-      anchor.click()
+      await downloadFile(data.downloadUrl, filename)
       toast.success('Canva export download started')
     } catch (exportError) {
       toast.error(exportError instanceof Error ? exportError.message : 'Canva export failed')

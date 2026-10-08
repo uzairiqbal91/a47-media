@@ -22,7 +22,7 @@ import { fetchXPost } from '@/lib/ai/x-post'
 import { looksLikeLogoUrl, parseOgImage } from '@/lib/content/source-image'
 import { apifyClient, hasApifyToken, runActorBounded } from '@/lib/ingest/apify'
 import { readPageThroughProxy } from '@/lib/ingest/proxied-page-read'
-import { isResolvableSocialPost, resolveSocialPostMedia } from '@/lib/ingest/social-post-media'
+import { isResolvableSocialPost, resolveSocialPostMedia, SOCIAL_READ_UNCONFIGURED, socialVendorsConfigured } from '@/lib/ingest/social-post-media'
 import { fetchYouTubeVideoInfo, youTubeVideoId } from '@/lib/ingest/youtube-metadata'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { linkSite } from './links'
@@ -449,7 +449,16 @@ async function readTikTok(url: string, site: string): Promise<LinkRead> {
  */
 async function readXPost(url: string, site: string, followLinks: boolean, sink: CostSink | undefined): Promise<LinkRead> {
   const result = await fetchXPost(url, { allowMediaOnly: true })
-  if (!result.ok) return failure('unreadable', site, 'X')
+  if (!result.ok) {
+    if (result.reason === 'not_configured') {
+      return {
+        ok: false,
+        reason: 'unreadable',
+        message: `Studio can’t read that X link because ${SOCIAL_READ_UNCONFIGURED} Take the link out of your idea, or try again after those are set.`,
+      }
+    }
+    return failure('unreadable', site, 'X')
+  }
   const { post } = result
   // X's own short links name nothing; the brackets and space they leave behind go with them.
   const title = clip(
@@ -526,7 +535,16 @@ async function routeLink(url: string, followLinks: boolean, sink: CostSink | und
   if (isResolvableSocialPost(url)) {
     const media = await resolveSocialPostMedia(url, sink).catch(() => null)
     const platform = /threads/.test(host) ? 'Threads' : /facebook|fb\./.test(host) ? 'Facebook' : 'Instagram'
-    if (!media) return failure('unreadable', site, platform)
+    if (!media) {
+      if (platform !== 'Threads' && !socialVendorsConfigured()) {
+        return {
+          ok: false,
+          reason: 'unreadable',
+          message: `Studio can’t read that ${platform} link because ${SOCIAL_READ_UNCONFIGURED} Take the link out of your idea, or try again after those are set.`,
+        }
+      }
+      return failure('unreadable', site, platform)
+    }
     return {
       ok: true,
       imageUrls: [media.imageUrl],

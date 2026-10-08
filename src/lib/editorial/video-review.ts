@@ -250,7 +250,10 @@ export async function requestVideoChange(
 ): Promise<{ reelId: string; approvalWithdrawn: boolean }> {
   const loaded = await load(service, params)
   const { reel } = loaded
-  if (reel.status !== 'ready' || !reel.content_output_id) {
+  // ENG-1148 — a video that FAILED (its download refused, our reader out of budget) can be rescued
+  // with a different clip — an uploaded file or another link. Nothing else can change a failed video.
+  const rescue = reel.status === 'failed' && !reel.content_output_id && params.change.kind === 'swap'
+  if (!rescue && (reel.status !== 'ready' || !reel.content_output_id)) {
     throw new VideoReviewRefusedError('not_ready', 'Wait for the video to finish before changing it.')
   }
   if (reel.edit) throw new VideoReviewRefusedError('change_waiting', 'A change is already being made.')
@@ -274,9 +277,9 @@ export async function requestVideoChange(
   const approvalWithdrawn = await clearApproval(service, loaded, params.workspaceId)
   const { data: claimed, error } = await service
     .from('editorial_reels')
-    .update({ edit, edit_error: null, status: 'queued', updated_at: params.now.toISOString() })
+    .update({ edit, edit_error: null, status: 'queued', updated_at: params.now.toISOString(), ...(rescue ? { error: null } : {}) })
     .eq('id', reel.id)
-    .eq('status', 'ready')
+    .eq('status', rescue ? 'failed' : 'ready')
     .is('edit', null)
     .select('id')
     .maybeSingle()

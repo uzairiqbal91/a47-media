@@ -10,17 +10,34 @@
  * produce a survivor with an empty body (an excerpt of nothing, cited as though we had read the
  * post), and a recognised X URL that is not a status must never be fetched AS a status.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const safeFetchMock = vi.fn()
 vi.mock('@/lib/net/safe-fetch', async (orig) => {
   const actual = await orig<typeof import('@/lib/net/safe-fetch')>()
   return { ...actual, safeFetch: (...a: unknown[]) => safeFetchMock(...a) }
 })
+const hasApifyTokenMock = vi.fn(() => false)
+const runActorBoundedMock = vi.fn()
+const fetchDatasetItemsMock = vi.fn()
+vi.mock('@/lib/ingest/apify', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ingest/apify')>()
+  return {
+    ...actual,
+    hasApifyToken: () => hasApifyTokenMock(),
+    runActorBounded: (...a: unknown[]) => runActorBoundedMock(...a),
+    fetchDatasetItems: (...a: unknown[]) => fetchDatasetItemsMock(...a),
+  }
+})
+const runMonidJsonMock = vi.fn(async (..._args: unknown[]): Promise<unknown> => null)
+vi.mock('@/lib/ingest/monid-run', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ingest/monid-run')>()
+  return { ...actual, runMonidJson: (...a: unknown[]) => runMonidJsonMock(...a) }
+})
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fetchXPost, isXHost, xStatusId } from '@/lib/ai/x-post'
+import { fetchXPost, isXHost, parseXPostFromUnknown, xStatusId } from '@/lib/ai/x-post'
 
 const FIXTURE = JSON.parse(
   readFileSync(join(process.cwd(), 'src/lib/ai/__tests__/fixtures/x-syndication-2080710971228918066.json'), 'utf8'),
@@ -35,11 +52,34 @@ function jsonResponse(body: unknown, status = 200): Response {
   })
 }
 
+const savedVendorEnv = {
+  APIFY_TOKEN: process.env.APIFY_TOKEN,
+  APIFY_API_KEY: process.env.APIFY_API_KEY,
+  MONID_API_KEY: process.env.MONID_API_KEY,
+}
+
+function restoreVendorEnv(): void {
+  for (const [key, value] of Object.entries(savedVendorEnv)) {
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
+  hasApifyTokenMock.mockReturnValue(false)
+  runMonidJsonMock.mockResolvedValue(null)
+  // A vendor is "configured" so a syndication miss stays fetch_failed. The Apify client itself
+  // stays off via hasApifyTokenMock unless a test turns it on.
+  process.env.APIFY_TOKEN = 'test-token'
+  delete process.env.MONID_API_KEY
   // A fresh Response per call: a `Response` body is a one-shot stream, so reusing one object across
   // two fetches locks it — an artifact of the double, not of the adapter.
   safeFetchMock.mockImplementation(async () => jsonResponse(FIXTURE))
+})
+
+afterEach(() => {
+  restoreVendorEnv()
 })
 
 // ── Host and status recognition ─────────────────────────────────────────────────────────────────
@@ -161,6 +201,15 @@ describe('U2 — a shape change or a miss refuses, and never falls back', () => 
     expect(result.reason).toBe('fetch_failed')
   })
 
+  it('a syndication miss with neither vendor configured is not_configured, not a throw', async () => {
+    delete process.env.APIFY_TOKEN
+    delete process.env.APIFY_API_KEY
+    delete process.env.MONID_API_KEY
+    safeFetchMock.mockRejectedValue(new Error('ECONNRESET'))
+    const result = await fetchXPost(STATUS_URL)
+    expect(result).toEqual({ ok: false, reason: 'not_configured' })
+  })
+
   it('a missing user object still yields a post — the TEXT is the source, the author is a label', async () => {
     const { user: _dropped, ...withoutUser } = FIXTURE as { user?: unknown }
     safeFetchMock.mockResolvedValue(jsonResponse(withoutUser))
@@ -251,5 +300,44 @@ describe('ENG-829 — a post without a photo still shows a picture, for Studio o
     safeFetchMock.mockResolvedValue(jsonResponse({ ...CARD_POST, card: small }))
     const smallCard = await fetchXPost(CARD_URL, { allowMediaOnly: true })
     expect(smallCard.ok && smallCard.post.otherPictures).toEqual([])
+  })
+})
+
+describe('ENG-1118 — syndication miss, then Apify, then Monid', () => {
+  it('reads an Apify tweet row the same way as syndication', () => {
+    const post = parseXPostFromUnknown({
+      id: '2080710971228918066',
+      fullText: 'Hello from NASA',
+      createdAt: '2026-07-24T17:45:27.000Z',
+      author: { userName: 'NASA', name: 'NASA' },
+      entities: { urls: [{ expanded_url: 'https://www.nasa.gov/' }] },
+    }, '2080710971228918066')
+    expect(post).toMatchObject({
+      text: 'Hello from NASA',
+      authorHandle: 'NASA',
+      statusUrl: 'https://x.com/NASA/status/2080710971228918066',
+      outboundLinks: ['https://www.nasa.gov/'],
+    })
+  })
+
+  it('uses Apify when syndication 404s', async () => {
+    safeFetchMock.mockResolvedValue(jsonResponse({ error: 'not found' }, 404))
+    hasApifyTokenMock.mockReturnValue(true)
+    runActorBoundedMock.mockResolvedValue({ status: 'SUCCEEDED', datasetId: 'ds-x', costUsd: 0.01, runId: 'run-x' })
+    fetchDatasetItemsMock.mockResolvedValue([{ id: '2080710971228918066', fullText: 'From Apify', author: { userName: 'trq212', name: 'Thariq' } }])
+    const result = await fetchXPost(STATUS_URL)
+    expect(result.ok).toBe(true)
+    if (result.ok) expect(result.post.text).toBe('From Apify')
+    expect(runMonidJsonMock).not.toHaveBeenCalled()
+  })
+
+  it('uses Monid when syndication and Apify both miss', async () => {
+    safeFetchMock.mockResolvedValue(jsonResponse({ error: 'not found' }, 404))
+    hasApifyTokenMock.mockReturnValue(true)
+    runActorBoundedMock.mockResolvedValue({ status: 'FAILED', datasetId: null, costUsd: 0.01, runId: 'run-x' })
+    runMonidJsonMock.mockResolvedValue({ full_text: 'From Monid', user: { screen_name: 'trq212', name: 'Thariq' } })
+    const result = await fetchXPost(STATUS_URL)
+    expect(result.ok).toBe(true)
+    if (result.ok) expect(result.post.text).toBe('From Monid')
   })
 })

@@ -1,0 +1,50 @@
+import { cache } from 'react'
+import { notFound, redirect } from 'next/navigation'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { getMcCapabilities, type McCapabilities } from './mc-capabilities'
+import { isClientView } from './client-view'
+
+/**
+ * ENG-1073 — server-side gates for the Mission Control client view.
+ *
+ * Layouts and pages render in parallel and a layout cannot see the pathname, so every client page
+ * checks for itself. `getViewerCapabilities` is cached per request, so the layout and the page share
+ * one capability lookup.
+ */
+export const getViewerCapabilities = cache(async (userId: string): Promise<McCapabilities> => {
+  return getMcCapabilities(await createServiceClient(), userId)
+})
+
+async function currentUserId(): Promise<string | null> {
+  const supabase = await createClient()
+  const {
+    data: { user },
+  } = await supabase.auth.getUser()
+  return user?.id ?? null
+}
+
+/**
+ * For the client-only pages (approvals, calendar, channels). Staff and owners are sent back to the
+ * workspace they know. A lookup failure fails closed, and a client on another company's workspace
+ * gets the same 404 as the layout gives them.
+ */
+export async function requireClientViewer(workspaceId: string): Promise<{ userId: string; capabilities: McCapabilities }> {
+  const userId = await currentUserId()
+  if (!userId) redirect('/auth/login')
+  const capabilities = await getViewerCapabilities(userId)
+  if (capabilities.kind === 'unknown') throw new Error('Unable to verify workspace access')
+  if (!isClientView(capabilities)) redirect(`/w/${workspaceId}`)
+  if (!capabilities.workspaceIds.includes(workspaceId)) notFound()
+  return { userId, capabilities }
+}
+
+/**
+ * For the staff entry pages (chat + feed, library, connectors). A client is redirected to the client
+ * page before anything staff-only renders; everyone else falls through to the existing page.
+ */
+export async function redirectClientViewer(workspaceId: string, target: 'approvals' | 'channels', search = ''): Promise<void> {
+  const userId = await currentUserId()
+  if (!userId) return
+  const capabilities = await getViewerCapabilities(userId)
+  if (isClientView(capabilities)) redirect(`/w/${workspaceId}/${target}${search}`)
+}

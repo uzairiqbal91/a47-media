@@ -8,6 +8,7 @@ import {
 } from '@/lib/ai'
 import { RESEARCH_SYNTHESIS_SETTINGS, SMALL_JOB_MODEL } from '@/lib/ai/text-models'
 import type { XThreadCache } from '@/lib/ai/x-post'
+import { SOCIAL_READ_UNCONFIGURED } from '@/lib/ingest/monid-run'
 import type { CostSink } from '@/lib/clip-reel/fetch-instagram-clip'
 import type { CostAttribution } from '@/lib/ai/usage-meter'
 import { recordVendorCost } from '@/lib/costs/record-vendor-cost'
@@ -3634,6 +3635,7 @@ const PINNED_FAILURE_MESSAGES: Record<OperatorReadFailureReason, string> = {
   judge_failed: 'the page could not be assessed.',
   fan_out_exceeded: 'too many links in one request for it to be read.',
   unsupported_target: 'that page is not publicly readable — paste the text or send a screenshot.',
+  not_configured: `${SOCIAL_READ_UNCONFIGURED} Nothing was charged for a backup read.`,
   // ENG-577 — we watched it; there was simply nothing written or spoken in it. Deliberately does NOT
   // mention JavaScript, a login, or the page failing to load: no page was fetched, the watch
   // succeeded, and a refusal that describes the wrong event sends the agent off retrying a fetch

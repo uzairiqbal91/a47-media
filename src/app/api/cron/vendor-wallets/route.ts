@@ -23,12 +23,14 @@ import {
   PING_ASSIGNEE_ID,
   PING_SUBSCRIBER_IDS,
   probeVendorAuth,
+  readApifyWallet,
   readFalWallet,
   readOpenRouterWallet,
   walletMentionLine,
   walletRunbook,
   type AuthProbe,
   type ThresholdLevel,
+  type WalletProvider,
   type WalletRead,
 } from '@/lib/ops/vendor-wallets'
 
@@ -103,18 +105,22 @@ export async function GET(request: Request) {
     )
   }
 
-  const [fal, openrouter, auth] = await Promise.all([
+  const [fal, openrouter, apify, auth] = await Promise.all([
     readWalletOrTimeout('fal', () => readFalWallet()),
     readWalletOrTimeout('openrouter', () => readOpenRouterWallet()),
+    // ENG-1148 — the Instagram reader's monthly cap, warned on before it runs out.
+    readWalletOrTimeout('apify', () => readApifyWallet()),
     probeVendorAuth(),
   ])
   await raiseWallet(fal)
   await raiseWallet(openrouter)
+  await raiseWallet(apify)
   await raiseAuth(auth, raise, mentions, runbook)
 
   return NextResponse.json({
     fal,
     openrouter,
+    apify,
     auth,
     alarms: fired,
     linear,
@@ -216,7 +222,7 @@ async function reconcileLinearTicket(
 }
 
 async function readWalletOrTimeout(
-  provider: 'fal' | 'openrouter',
+  provider: WalletProvider,
   read: () => Promise<WalletRead>,
 ): Promise<WalletRead> {
   try {

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { calculateSeedance25ReservationCredits } from "@/lib/ai/seedance-2-5-pricing";
+import { CreditBalanceSnapshotProvider } from "@/components/credits/CreditBalanceProvider";
 import {
   VideoPreviewDialog,
   type VideoPreviewItem,
@@ -436,7 +437,7 @@ describe("VideoPreviewDialog interactions", () => {
     ).toHaveTextContent(message);
   });
 
-  it("offers 1080p on a fresh Seedance 2.5 preview and hides it otherwise", () => {
+  it.each(["live", "new-direction"] as const)("offers 1080p in dollars on a fresh %s preview and hides it otherwise", (appearance) => {
     const credits = calculateSeedance25ReservationCredits(5, "without-reference-video", 0, "1080p");
     const preview: VideoPreviewItem = {
       ...completedVideo,
@@ -447,17 +448,56 @@ describe("VideoPreviewDialog interactions", () => {
       videoOptions: { resolution: "480p", duration: 5, ratio: "9:16" },
     };
 
-    const { unmount } = renderDialog({ item: preview });
+    const { unmount, rerender, props } = renderDialog({ item: preview, appearance });
+    rerender(
+      <CreditBalanceSnapshotProvider balance={375} usage={{
+        plan: "creator", weeklyLimitCents: credits * 4, usedCents: 0,
+        extraCents: 0, resetsAt: "2026-10-11T12:00:00.000Z", isStaff: false,
+      }}>
+        <VideoPreviewDialog {...props} />
+      </CreditBalanceSnapshotProvider>,
+    );
     expect(screen.getByRole("button", { name: `Make this 1080p · $${(credits / 100).toFixed(2)}` })).toBeInTheDocument();
+    expect(screen.getByTestId("usage-cost-hint")).toHaveTextContent("About 25% of your week");
+    expect(screen.queryByText(/credits/i)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Download" })).toBeInTheDocument();
     unmount();
 
     renderDialog({
+      appearance,
       item: {
         ...preview,
         createdAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString(),
       },
     });
     expect(screen.queryByRole("button", { name: /Make this 1080p/ })).not.toBeInTheDocument();
+  });
+});
+
+describe("VideoPreviewDialog · New Direction (ENG-1046)", () => {
+  it("opens in the dark recipe frame: Download first, the recipe prompt box, negative prompt and references", async () => {
+    const user = userEvent.setup();
+    const { props } = renderDialog({ appearance: "new-direction" });
+    const dialog = screen.getByRole("dialog", { name: "Ocean passage" });
+
+    expect(dialog).toHaveClass("theme-a47");
+    expect(within(dialog).getByRole("button", { name: "Close" })).toHaveFocus();
+    expect(within(dialog).getByRole("button", { name: "Copy prompt" })).toBeInTheDocument();
+    expect(within(dialog).getByText("Negative prompt")).toBeInTheDocument();
+    expect(within(dialog).getByText("References")).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: "Download" }));
+    expect(videoUtils.downloadFile).toHaveBeenCalledWith(completedVideo.mediaUrl, "ai-video-22222222.mp4");
+
+    await user.click(within(dialog).getByRole("button", { name: "Refine video" }));
+    expect(props.onPrefill).toHaveBeenCalledWith(completedVideo);
+  });
+
+  it("hides Delete while the video is still generating and offers Cancel", async () => {
+    const user = userEvent.setup();
+    const { props } = renderDialog({ appearance: "new-direction", item: { ...completedVideo, status: "processing", mediaUrl: null } });
+    expect(screen.queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancel generation" }));
+    expect(props.onCancel).toHaveBeenCalled();
   });
 });

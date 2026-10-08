@@ -5,6 +5,7 @@ import { FormatContentDisplay, AudioPlayer, RichText } from '@/components/conten
 import { isStructuredTextContent } from '@/types/text-content'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
 import type { AudioFileMetadata, HeroImageMetadata } from '@/types/database'
+import { downloadFile } from '@/components/ai-videos/utils'
 
 interface FinalContentDisplayProps {
   contentData: any
@@ -74,11 +75,7 @@ export function FinalContentDisplay({
   }
 
   const handleDownloadSingle = (url: string, filename: string) => {
-    const a = document.createElement('a')
-    a.href = url
-    a.download = filename
-    a.target = '_blank'
-    a.click()
+    void downloadFile(url, filename)
   }
 
   const handleDownloadZip = async () => {
@@ -324,11 +321,7 @@ export function FinalContentDisplay({
         <button
           onClick={() => {
             if (!heroImage.image_url) return
-            const link = document.createElement('a')
-            link.href = heroImage.image_url
-            link.download = 'hero-image.png'
-            link.target = '_blank'
-            link.click()
+            void downloadFile(heroImage.image_url, 'hero-image.png')
           }}
           className="px-4 py-2 bg-white text-foreground rounded-lg text-sm font-semibold hover:bg-muted transition-colors flex items-center gap-2"
         >

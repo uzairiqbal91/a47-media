@@ -112,6 +112,7 @@ import {
   toolInputRejectedEventKey,
   type ToolInputRejection,
 } from '@/lib/agent/durable/tool-input-rejections'
+import { failedToolCallsFromMessages, toolSuccessFromOutput } from '@/lib/agent/tool-outcome'
 
 const MAX_CONVERSATION_MESSAGES = 20
 const ACTIVE_LEASE_SECONDS = 120
@@ -343,7 +344,9 @@ function usageMetadata(step: WorkflowAgentStep) {
  * the provenance of record - stored sources for publishing live in `content_outputs`.
  */
 function citedSourcesFromOutput(output: unknown): Record<string, string>[] | undefined {
-  const envelope = output as { sources?: unknown; data?: { sources?: unknown } } | undefined
+  const wrapped = output as { type?: unknown; value?: unknown } | undefined
+  const peeled = wrapped?.type === 'json' && 'value' in (wrapped ?? {}) ? wrapped.value : output
+  const envelope = peeled as { sources?: unknown; data?: { sources?: unknown } } | undefined
   const found = envelope?.data?.sources ?? envelope?.sources
   if (!Array.isArray(found)) return undefined
   const kept: Record<string, string>[] = []
@@ -378,15 +381,12 @@ function toolResultIdentity(result: unknown): {
 } {
   if (!result || typeof result !== 'object') return {}
   const record = result as Record<string, unknown>
+  const fromOutput = toolSuccessFromOutput(record.output)
   return {
     sources: citedSourcesFromOutput(record.output),
     toolCallId: typeof record.toolCallId === 'string' ? record.toolCallId : undefined,
     toolName: typeof record.toolName === 'string' ? record.toolName : undefined,
-    success: typeof record.output === 'object' && record.output !== null
-      && 'success' in record.output
-      && typeof (record.output as Record<string, unknown>).success === 'boolean'
-      ? (record.output as Record<string, unknown>).success as boolean
-      : undefined,
+    success: record.type === 'tool-error' ? false : fromOutput,
   }
 }
 
@@ -1420,6 +1420,57 @@ async function persistToolCallChips(input: {
   }
 }
 
+/**
+ * The step that first mentions a tool often has its name and no result. That write lands `Done`.
+ * The result — including `{ type: 'json', value: { success: false } }` and `error-text` — is on the
+ * finished turn's messages. Rewrite those chips to `Failed` before the task is marked complete, so
+ * a reload does not paint a green tick over a watch or a social read that failed.
+ */
+async function correctFailedToolChips(input: {
+  runtime: ProductionAgentRuntime
+  task: ProductionTaskRow
+  messages: readonly unknown[]
+}): Promise<void> {
+  if (!input.task.conversationId) return
+  let failed: ReadonlyArray<{ toolCallId: string; toolName: string }> = []
+  try {
+    failed = failedToolCallsFromMessages(input.messages)
+  } catch (error) {
+    console.error('[agent-turn] tool outcome scan failed', {
+      taskId: input.task.id,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return
+  }
+  for (const call of failed) {
+    try {
+      await input.runtime.upsertMessage({
+        taskId: input.task.id,
+        workspaceId: input.task.workspaceId,
+        conversationId: input.task.conversationId,
+        eventKey: workflowToolCallMessageEventKey(input.task.id, call.toolCallId),
+        role: 'agent',
+        messageType: 'tool_call',
+        toolCallId: call.toolCallId,
+        content: `${call.toolName}: Failed`,
+        metadata: {
+          taskId: input.task.id,
+          toolName: call.toolName,
+          toolCallId: call.toolCallId,
+          done: true,
+          success: false,
+        },
+      })
+    } catch (error) {
+      console.error('[agent-turn] failed tool_call row not corrected', {
+        taskId: input.task.id,
+        toolCallId: call.toolCallId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+}
+
 async function persistWorkflowStep(input: {
   runtime: ProductionAgentRuntime
   task: ProductionTaskRow
@@ -2318,6 +2369,13 @@ export async function runProductionAgent(input: {
       })
       persistedAssistantCount += 1
     }
+    // Before the terminal write: a chip saved as Done while the result was still unknown is rewritten
+    // to Failed here, and the refetch that follows `completed` must already see that row.
+    await correctFailedToolChips({
+      runtime,
+      task: loaded.task,
+      messages: result.messages,
+    })
     // ENG-848 — the turn is marked done as soon as its reply is saved. The title, the rejection
     // record and the preference nap used to run first, and kept the chat on "Finishing up" for
     // ~7 s after the reply (staging task 7067c731: reply saved 15:41:10, task completed 15:41:17).

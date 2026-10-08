@@ -1,0 +1,229 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+
+import { routerMockState, routerPush } from '../__tests__/fixtures/router-mock'
+
+vi.mock('next/navigation', async () => (await import('../__tests__/fixtures/router-mock')).makeRouterMock())
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+
+const view = { canReview: true }
+const refreshCounts = vi.fn()
+vi.mock('./ClientViewProvider', () => ({
+  useClientView: () => ({ workspaceId: 'ws-1', workspaceName: 'Pandan Lane', canReview: view.canReview, refreshCounts }),
+}))
+
+import { toast } from 'sonner'
+import { ClientPostScreen } from './ClientPostScreen'
+
+const SLOT = new Date(2026, 9, 13, 9, 0).toISOString() // Tue 13 Oct, 9:00 local
+
+function detail(over: Record<string, unknown> = {}) {
+  return {
+    id: 'piece-1',
+    title: 'Cans are here',
+    reviewStatus: 'pending_review',
+    rejectionReason: null,
+    content: { title: 'x' },
+    regulated: false,
+    defaultText: 'Cold brew, now in cans.',
+    generatedImageUrls: [],
+    heroImage: null,
+    videoUrl: null,
+    renderVariants: [
+      { isSelected: true, imageUrls: ['a.png', 'b.png'], renderMetadata: { width: 1080, height: 1350 } },
+    ],
+    socialConnections: [{ platform: 'instagram', connected: true, platform_username: 'pandanlane' }],
+    sources: [{ name: 'straitstimes.com', url: 'https://straitstimes.com/a', title: 'Cold brew boom' }],
+    ...over,
+  }
+}
+
+interface Route {
+  detail?: { status: number; body: unknown }
+  calendar?: { status: number; body: unknown }
+  review?: { status: number; body: unknown }
+}
+
+const fetchMock = vi.fn()
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+
+function routes(r: Route) {
+  fetchMock.mockImplementation(async (input: string) => {
+    if (input.includes('/detail')) return json(r.detail?.body ?? detail(), r.detail?.status ?? 200)
+    if (input.includes('/calendar')) {
+      return json(r.calendar?.body ?? { entries: [{ contentOutputId: 'piece-1', at: SLOT, status: 'awaiting' }] }, r.calendar?.status ?? 200)
+    }
+    if (input.includes('/review')) return json(r.review?.body ?? { contentOutput: {} }, r.review?.status ?? 200)
+    return json({}, 404)
+  })
+}
+
+function reviewCalls() {
+  return fetchMock.mock.calls.filter(([url]) => String(url).includes('/review'))
+}
+
+beforeEach(() => {
+  view.canReview = true
+  routerMockState.reset('/w/ws-1/approvals/piece-1')
+  fetchMock.mockReset()
+  vi.mocked(toast.success).mockReset()
+  vi.mocked(toast.error).mockReset()
+  refreshCounts.mockReset()
+  vi.stubGlobal('fetch', fetchMock)
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+describe('ClientPostScreen', () => {
+  it('shows the post, its slot, where it goes and what it is based on', async () => {
+    routes({})
+    render(<ClientPostScreen pieceId="piece-1" />)
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Cans are here' })).toBeInTheDocument()
+    expect(await screen.findByText('Tue 13 Oct, 9:00')).toBeInTheDocument()
+    expect(screen.getByText('Instagram feed · @pandanlane')).toBeInTheDocument()
+    const source = screen.getByRole('link', { name: /Cold brew boom/ })
+    expect(source).toHaveAttribute('href', 'https://straitstimes.com/a')
+    expect(source).toHaveAttribute('rel', 'noopener noreferrer')
+    expect(screen.getByText('1/2')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Awaiting your approval/ })).toHaveAttribute('href', '/w/ws-1/approvals')
+    // Read-only caption in this PR (Fish): no Edit button.
+    expect(screen.queryByRole('button', { name: /edit/i })).not.toBeInTheDocument()
+  })
+
+  it('degrades to "Not scheduled yet" when the calendar fails', async () => {
+    routes({ calendar: { status: 500, body: { error: 'boom' } } })
+    render(<ClientPostScreen pieceId="piece-1" />)
+    expect(await screen.findByText('Not scheduled yet')).toBeInTheDocument()
+  })
+
+  it('goes back to the calendar when opened from it', async () => {
+    routerMockState.reset('/w/ws-1/approvals/piece-1')
+    routerPush('/w/ws-1/approvals/piece-1?from=calendar')
+    routes({})
+    render(<ClientPostScreen pieceId="piece-1" />)
+    expect(await screen.findByRole('link', { name: /Calendar/ })).toHaveAttribute('href', '/w/ws-1/calendar')
+  })
+
+  it('approves: posts the action, refreshes the counts and goes back', async () => {
+    routes({})
+    render(<ClientPostScreen pieceId="piece-1" />)
+    await screen.findByText('Tue 13 Oct, 9:00')
+    routerPush.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+
+    await waitFor(() => expect(routerPush).toHaveBeenCalledWith('/w/ws-1/approvals'))
+    const [url, init] = reviewCalls()[0]
+    expect(url).toBe('/api/content-feed/piece-1/review')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(init.body)).toEqual({ action: 'approve' })
+    expect(toast.success).toHaveBeenCalledWith('Approved. It posts Tue 13 Oct, 9:00.')
+    expect(refreshCounts).toHaveBeenCalled()
+  })
+
+  it.each([
+    [409, { error: 'x', code: 'pictures_pending' }, /pictures for this post are still being made/],
+    [422, { error: 'x', code: 'carousel_qa_required' }, /slides are still being checked/],
+    [403, { error: 'This is a regulated workspace — content must be approved through the compliance gate.' }, /compliance review/],
+    [503, { error: 'access_check_unavailable' }, /Try again in a moment/],
+    [404, { error: 'Content output not found' }, /couldn't find this post/],
+  ])('a %i on approve shows plain copy and stays on the post', async (status, body, copy) => {
+    routes({ review: { status, body } })
+    render(<ClientPostScreen pieceId="piece-1" />)
+    await screen.findByRole('heading', { level: 1 })
+    routerPush.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+    expect(vi.mocked(toast.error).mock.calls[0][0]).toMatch(copy)
+    expect(routerPush).not.toHaveBeenCalled()
+    expect(refreshCounts).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled()
+  })
+
+  it('request changes is blocked until there is a comment, then sends a reject with the reason', async () => {
+    routes({})
+    render(<ClientPostScreen pieceId="piece-1" />)
+    await screen.findByRole('heading', { level: 1 })
+    routerPush.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Request changes' }))
+    expect(screen.getByRole('dialog', { name: 'What should change?' })).toBeInTheDocument()
+
+    const send = screen.getByRole('button', { name: 'Send to your editor-in-chief' })
+    fireEvent.click(send)
+    expect(screen.getByRole('alert')).toHaveTextContent('Tell your editor-in-chief what to change. A few words is enough.')
+    expect(reviewCalls()).toHaveLength(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Too long' }))
+    const field = screen.getByLabelText(/Your comment/)
+    expect(field).toHaveValue('This is too long: ')
+    fireEvent.click(send)
+    expect(reviewCalls()).toHaveLength(0)
+
+    fireEvent.change(field, { target: { value: 'This is too long: cut the last line' } })
+    fireEvent.click(send)
+
+    await waitFor(() => expect(routerPush).toHaveBeenCalledWith('/w/ws-1/approvals'))
+    expect(JSON.parse(reviewCalls()[0][1].body)).toEqual({
+      action: 'reject',
+      rejection_reason: 'This is too long: cut the last line',
+    })
+    expect(toast.success).toHaveBeenCalledWith(expect.stringMatching(/reworking it/))
+    expect(refreshCounts).toHaveBeenCalled()
+  })
+
+  it('a paid-render storyboard offers Request changes but not Approve', async () => {
+    routes({ detail: { status: 200, body: detail({ content: { kind: 'agent_video_storyboard' } }) } })
+    render(<ClientPostScreen pieceId="piece-1" />)
+    expect(await screen.findByRole('button', { name: 'Request changes' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['a regulated workspace', () => detail({ regulated: true })],
+    ['an approved post', () => detail({ reviewStatus: 'approved' })],
+  ])('offers no decision on %s', async (_label, make) => {
+    routes({ detail: { status: 200, body: make() } })
+    render(<ClientPostScreen pieceId="piece-1" />)
+    await screen.findByRole('heading', { level: 1 })
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Request changes' })).not.toBeInTheDocument()
+  })
+
+  it('offers no decision to someone who cannot review', async () => {
+    view.canReview = false
+    routes({})
+    render(<ClientPostScreen pieceId="piece-1" />)
+    await screen.findByRole('heading', { level: 1 })
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Request changes' })).not.toBeInTheDocument()
+  })
+
+  it('shows a post with changes requested as being reworked, quoting the request', async () => {
+    routes({ detail: { status: 200, body: detail({ reviewStatus: 'rejected', rejectionReason: 'Show the can, not a glass' }) } })
+    render(<ClientPostScreen pieceId="piece-1" />)
+    expect(await screen.findByRole('heading', { name: 'Your editor-in-chief is reworking this' })).toBeInTheDocument()
+    expect(screen.getByText(/You asked: .Show the can, not a glass./)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
+  })
+
+  it('says a missing post is not found, and offers a retry on other failures', async () => {
+    routes({ detail: { status: 404, body: { error: 'Content not found' } } })
+    const { unmount } = render(<ClientPostScreen pieceId="piece-1" />)
+    expect(await screen.findByText("We couldn't find this post")).toBeInTheDocument()
+    unmount()
+
+    routes({ detail: { status: 500, body: { error: 'boom' } } })
+    render(<ClientPostScreen pieceId="piece-1" />)
+    expect(await screen.findByText("We couldn't load this post")).toBeInTheDocument()
+    routes({})
+    fireEvent.click(screen.getByRole('button', { name: /Try again/ }))
+    expect(await screen.findByRole('heading', { level: 1, name: 'Cans are here' })).toBeInTheDocument()
+  })
+})

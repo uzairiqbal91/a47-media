@@ -4,15 +4,41 @@
  */
 
 export async function downloadFile(url: string, filename: string) {
-  const response = await fetch(url)
-  if (!response.ok) throw new Error(`Download failed: ${response.statusText}`)
-  const blob = await response.blob()
-  const objectUrl = URL.createObjectURL(blob)
+  if (url.startsWith('blob:') || url.startsWith('data:')) {
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    return
+  }
+
+  try {
+    const response = await fetch(url)
+    if (response.ok) {
+      const blob = await response.blob()
+      const objectUrl = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = objectUrl
+      link.download = filename
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000)
+      return
+    }
+  } catch {
+    // Direct fetch failed (e.g. CORS restrictions)
+  }
+
+  const proxyUrl = `/api/media/download?url=${encodeURIComponent(url)}&filename=${encodeURIComponent(filename)}`
   const link = document.createElement('a')
-  link.href = objectUrl
+  link.href = proxyUrl
   link.download = filename
+  document.body.appendChild(link)
   link.click()
-  setTimeout(() => URL.revokeObjectURL(objectUrl), 100)
+  link.remove()
 }
 
 export function downloadText(content: string, filename: string) {

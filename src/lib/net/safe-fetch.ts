@@ -156,6 +156,12 @@ export interface SafeFetchOptions {
    */
   onFinalUrl?: (finalUrl: string) => void
   /**
+   * Extra gate run on every hop, including the first, BEFORE DNS and BEFORE the request.
+   * Throw to refuse that hop. `onFinalUrl` is too late for an allowlist: the off-list request
+   * would already have been sent. A throw here means the disallowed hop is never fetched.
+   */
+  assertHopUrl?: (url: string) => void
+  /**
    * Cap on redirect hops for THIS call, at most {@link MAX_SAFE_REDIRECTS}. Omitted keeps the
    * module default, so every pre-existing caller is unchanged.
    *
@@ -234,6 +240,7 @@ export async function safeFetch(
   const hopLimit = Math.min(options?.maxRedirects ?? MAX_SAFE_REDIRECTS, MAX_SAFE_REDIRECTS)
   let current = url
   for (let hop = 0; hop <= hopLimit; hop++) {
+    options?.assertHopUrl?.(current)
     await assertUrlSafeToFetch(current)
     // Per-hop port allowlist for the hostile-URL posture. `assertUrlSafeToFetch` validates the host
     // and its resolved IPs but NOT the port, so a candidate can 302 to `http://public-host:6379/`

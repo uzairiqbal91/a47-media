@@ -48,8 +48,8 @@ export function estimateImageRunCredits(data?: Pick<PowerNodeData, 'modelId' | '
     credits,
     label: creditLabel(credits),
     detail: isExactCostImageModel(model)
-      ? `Same as AI Images — up to ${creditLabel(credits)} held per image; you pay the exact cost and the rest comes back.`
-      : `Same as AI Images — ${creditLabel(credits)} per image (charged when Run starts).`,
+      ? `Up to ${creditLabel(credits)} held per image. You pay the exact cost and the rest comes back.`
+      : `${creditLabel(credits)} per image. Charged when you press Run.`,
   }
 }
 
@@ -97,7 +97,7 @@ export function estimateVideoRunCredits(
     return {
       credits,
       label: creditLabel(credits),
-      detail: `Extend — ${creditLabel(credits)} for ${durationSec} new seconds at ${resolution}, counting the ${clip}s clip as input. Same Seedance 2.5 reservation as AI Videos.`,
+      detail: `About ${creditLabel(credits)} for ${durationSec} new seconds at ${resolution}, counting your ${clip} s clip. Held while it runs. Unused usage comes back when the job settles.`,
     }
   }
 
@@ -117,8 +117,8 @@ export function estimateVideoRunCredits(
       credits,
       label: creditLabel(credits),
       detail: draft
-        ? `Same as AI Videos Preview 480p — about ${creditLabel(credits)} held for ${quantity === 1 ? 'a draft look' : `${quantity} draft videos`}. Convert this to 1080p keeps this take.`
-        : `Same as AI Videos — about ${creditLabel(credits)} held for ${quantity === 1 ? billableResolution : `${quantity}× ${billableResolution}`} (unused usage comes back after the job finishes when the provider reconciles).`,
+        ? `About ${creditLabel(credits)} held for ${quantity === 1 ? 'a 480p draft' : `${quantity} 480p drafts`}. You can turn a draft into 1080p later and keep the same take.`
+        : `About ${creditLabel(credits)} for ${quantity === 1 ? billableResolution : `${quantity}× ${billableResolution}`}. Held while it runs. Unused usage comes back when the job settles.`,
     }
   }
 
@@ -153,7 +153,7 @@ export function estimateVideoRunCredits(
   return {
     credits,
     label: creditLabel(credits),
-    detail: `Same as AI Videos — about ${creditLabel(credits)} held for this settings combo${quantity > 1 ? ` (${quantity} videos)` : ''} (unused usage comes back after the job finishes when the provider reconciles).`,
+    detail: `About ${creditLabel(credits)}${quantity > 1 ? ` for ${quantity} videos` : ''}. Held while it runs. Unused usage comes back when the job settles.`,
   }
 }
 

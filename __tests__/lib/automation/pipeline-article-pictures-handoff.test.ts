@@ -55,13 +55,18 @@ const TOPIC = 'Why AirAsia is adding routes'
 const mockWriter = vi.mocked(callOpenRouterWithFinishReason)
 const mockStart = vi.mocked(startArticlePictures)
 
-function makeClient(textKind: 'article' | 'non_article') {
+function makeClient(textKind: 'article' | 'non_article', extras?: { skipPictures?: true }) {
   const contentInserts: Array<Record<string, unknown>> = []
   const events: string[] = []
   const run = {
     id: RUN_ID,
     metadata: {
-      format_intent: { modality: 'text' as const, description: 'a 600-word article', textKind },
+      format_intent: {
+        modality: 'text' as const,
+        description: extras?.skipPictures ? 'a 600-word article, no photos' : 'a 600-word article',
+        textKind,
+        ...(extras?.skipPictures ? { skipPictures: true as const } : {}),
+      },
       generation_context: { protectedTopic: TOPIC, researchPosture: 'evergreen', editorialGuideline: null },
     },
     client_workspace_id: null,
@@ -161,6 +166,15 @@ describe('generateContentForRun hands the pictures off (ENG-859)', () => {
     expect(mockStart).toHaveBeenCalledTimes(1)
     expect(mockStart).toHaveBeenCalledWith(client, { contentOutputId: 'co-1', bodyImages: true })
     expect(events).toEqual(['content-saved', 'run-completed', 'pictures-handed-off'])
+  })
+
+  it('ENG-1116 — skips the cover job when the operator said no photos', async () => {
+    const { client, contentInserts } = makeClient('article', { skipPictures: true })
+
+    await generateContentForRun(RUN_ID, client as never)
+
+    expect(contentInserts[0]?.hero_image).toBeUndefined()
+    expect(mockStart).not.toHaveBeenCalled()
   })
 
   it('asks for no in-body pictures on a non-article text piece (a script or a poem)', async () => {

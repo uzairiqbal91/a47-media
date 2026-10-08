@@ -50,7 +50,7 @@ export function CameraMoveField({
           type="button"
           aria-pressed={mode === 'static'}
           className={cn(
-            'rounded-md border px-2.5 py-1 text-xs font-medium',
+            'rounded-control border px-2.5 py-1 text-xs font-medium',
             mode === 'static'
               ? 'border-primary bg-primary/10 text-primary'
               : 'border-border bg-background text-muted-foreground',
@@ -67,7 +67,7 @@ export function CameraMoveField({
           type="button"
           aria-pressed={mode === 'move'}
           className={cn(
-            'rounded-md border px-2.5 py-1 text-xs font-medium',
+            'rounded-control border px-2.5 py-1 text-xs font-medium',
             mode === 'move'
               ? 'border-primary bg-primary/10 text-primary'
               : 'border-border bg-background text-muted-foreground',
@@ -93,13 +93,13 @@ export function CameraMoveField({
           <div
             role="dialog"
             aria-label="Camera movement"
-            className="w-full max-w-xl rounded-xl border border-stage-border bg-stage-card p-4 text-stage-foreground shadow-lg"
+            className="w-full max-w-xl rounded-card border border-stage-border bg-stage-card p-6 text-stage-foreground shadow-lg"
             onClick={event => event.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h2 className="text-base font-medium">Camera movement</h2>
-                <p className="mt-1 text-xs text-stage-muted">
+                <h2 className="type-heading-sm">Camera movement</h2>
+                <p className="mt-1 text-sm text-stage-muted">
                   Select how the camera moves through your clip.
                 </p>
               </div>
@@ -124,7 +124,7 @@ export function CameraMoveField({
                   >
                     <span
                       className={cn(
-                        'relative block aspect-[7/6] w-full overflow-hidden rounded-md bg-stage-deep',
+                        'relative block aspect-[7/6] w-full overflow-hidden rounded-control bg-stage-deep',
                         picked ? 'ring-2 ring-stage-accent' : 'ring-1 ring-stage-border',
                       )}
                     >

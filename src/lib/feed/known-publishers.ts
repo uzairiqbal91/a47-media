@@ -518,6 +518,16 @@ export const KNOWN_PUBLISHERS: readonly KnownPublisher[] = [
     ],
   },
   {
+    // ENG-1131 — blocks every reader like Berita Harian (same publisher); its feed carries each
+    // article in full, which is how its stories are read.
+    hosts: ['hmetro.com.my'],
+    name: 'Harian Metro',
+    homepage: 'https://www.hmetro.com.my',
+    feeds: [
+      { url: 'https://www.hmetro.com.my/feed', section: null, topics: ['malaysia', 'asia'], regions: ['MY'], verified: { on: ON_MY, items: 51, newestAgeDays: 0 } },
+    ],
+  },
+  {
     hosts: ['utusan.com.my'],
     name: 'Utusan Malaysia',
     homepage: 'https://www.utusan.com.my',

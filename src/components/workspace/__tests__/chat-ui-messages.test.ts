@@ -127,6 +127,23 @@ describe('uiMessagesToChatMessages', () => {
     })
   })
 
+  it('reads a json-wrapped failure and an error-text result the same way', () => {
+    const wrapped = uiMessagesToChatMessages([
+      assistant([toolPart('output-available', {
+        output: { type: 'json', value: { success: false, error: 'The usage was refunded.' } },
+      })]),
+    ])
+    const thrown = uiMessagesToChatMessages([
+      assistant([toolPart('output-available', {
+        output: { type: 'error-text', value: 'Instagram lookup failed.' },
+      }, 'call-2')]),
+    ])
+    expect(wrapped[0].content).toBe('research_topic: Failed')
+    expect(wrapped[0].metadata).toMatchObject({ success: false, errorText: OPERATOR_STEP_FAILURE_TEXT })
+    expect(thrown[0].content).toBe('research_topic: Failed')
+    expect(thrown[0].metadata).toMatchObject({ success: false, errorText: OPERATOR_STEP_FAILURE_TEXT })
+  })
+
   it('falls back to a generic message when the failure envelope names no error', () => {
     const [row] = uiMessagesToChatMessages([
       assistant([toolPart('output-available', { output: { success: false } })]),
@@ -287,10 +304,10 @@ describe('superseded running tools', () => {
 
     const rows = uiMessagesToChatMessages(messages)
     expect(rows.map((row) => row.content)).toEqual([
-      'generate_full_pipeline: Done',
+      'generate_full_pipeline: Failed',
       'Calling generate_full_pipeline',
     ])
-    expect(rows[0].metadata).toMatchObject({ done: true, success: true })
+    expect(rows[0].metadata).toMatchObject({ done: true, success: false })
   })
 
   it('does not close a different tool that is still running in parallel', () => {
@@ -314,7 +331,7 @@ describe('superseded running tools', () => {
       ]),
     ])
     expect(rows.map((row) => row.content)).toEqual([
-      'generate_full_pipeline: Done',
+      'generate_full_pipeline: Failed',
       'generate_full_pipeline: Done',
     ])
   })

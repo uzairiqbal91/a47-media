@@ -240,6 +240,23 @@ describe('#369 resolution — long-form text is honored, not flattened', () => {
     expect(arg.formatIntent).not.toHaveProperty('words')
   })
 
+  it('ENG-1116: "no photos" on an article reaches skipPictures on the intent', async () => {
+    await executeAgentTool(
+      'generate_full_pipeline',
+      {
+        article_id: 'news-1',
+        modality: 'text',
+        format_description: 'Write an article, start now, no photos.',
+        text_kind: 'article',
+      },
+      WS,
+      USER,
+      makeClient(),
+    )
+    const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
+    expect(arg.formatIntent).toMatchObject({ textKind: 'article', skipPictures: true })
+  })
+
   it('carries explicit non-article intent without deriving it from script keywords', async () => {
     await executeAgentTool(
       'generate_full_pipeline',

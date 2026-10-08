@@ -54,6 +54,7 @@ export function VideoTemplatePreview({ template, onClose, onUse }: {
       title={template.title}
       meta={`Video · ${ratioLabel(template.width, template.height)}`}
       prompt={template.prompt}
+      backdropSrc={template.posterSrc}
       media={(
         <video
           key={template.id}

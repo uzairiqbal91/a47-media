@@ -38,6 +38,11 @@ vi.mock('@/lib/clip-reel/fetch-instagram-clip', async (orig) => {
   const actual = await orig<typeof import('@/lib/clip-reel/fetch-instagram-clip')>()
   return { ...actual, recordApifyCost: (...a: unknown[]) => costMock(...a) }
 })
+const monidMock = vi.fn(async (..._args: unknown[]): Promise<unknown> => null)
+vi.mock('@/lib/ingest/monid-run', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ingest/monid-run')>()
+  return { ...actual, runMonidJson: (...a: unknown[]) => monidMock(...a) }
+})
 
 import {
   acquireSocialVideo,
@@ -54,6 +59,7 @@ import {
   isFacebookVideoUrl,
   isResolvableSocialPost,
   parseFacebookPostItem,
+  facebookCaptionFromSrt,
   genericFbcdnVideoUrl,
   parseFacebookVideoItem,
   resolveSocialPostMedia,
@@ -80,6 +86,7 @@ beforeEach(() => {
 describe('which Facebook links are which', () => {
   it.each([
     [POST, 'post'],
+    ['https://www.facebook.com/NASA/posts/its-not-just-a-phase-artemis-ii-astronauts-captured-these-views-as-the-orion-spa/1496810351814336/', 'post'],
     ['https://www.facebook.com/share/p/1AbCdEf/', 'post'],
     [REEL, 'video'],
     ['https://www.facebook.com/NASA/videos/1762614364778936/', 'video'],
@@ -154,10 +161,107 @@ describe('resolveSocialPostMedia — a Facebook post in the Instagram shape', ()
     expect(runMock).not.toHaveBeenCalled()
     expect(costMock).not.toHaveBeenCalled()
   })
-  it('a post row that turns out to be a video (has a video id, no photo) resolves to nothing after the spend is recorded', async () => {
+  it('a text-only photo-less post still returns the caption (ENG-1118)', async () => {
+    itemsMock.mockResolvedValueOnce([{
+      text: 'Hello from NASA with no photo.',
+      pageName: 'NASA',
+      media: [],
+      time: '2026-09-18T14:22:15.000Z',
+    }])
+    const media = await resolveSocialPostMedia(POST, SINK)
+    expect(media).toMatchObject({
+      caption: 'Hello from NASA with no photo.',
+      imageUrl: '',
+      authorHandle: 'NASA',
+      slides: [],
+      kind: 'image',
+    })
+  })
+
+  it('a post row that turns out to be a video still returns the caption (ENG-1118)', async () => {
     itemsMock.mockResolvedValueOnce([REEL_ROW])
-    expect(await resolveSocialPostMedia(POST, SINK)).toBeNull()
+    const media = await resolveSocialPostMedia(POST, SINK)
+    expect(media).toMatchObject({
+      caption: expect.stringMatching(/September/),
+      imageUrl: '',
+      kind: 'video',
+      authorHandle: 'NASA',
+    })
     expect(costMock).toHaveBeenCalledTimes(1)
+    expect(monidMock).not.toHaveBeenCalled()
+  })
+
+  it('a junk one-word caption like Saya is skipped in favour of English SRT or the title', () => {
+    const post = parseFacebookPostItem({
+      __typename: 'Video',
+      videoId: '1496810351814336',
+      text: 'Saya',
+      postTitle: 'Artemis II lunar flyby images',
+      pageName: 'NASA',
+      preferred_thumbnail: { image: { uri: 'https://scontent.xx.fbcdn.net/thumb.jpg' } },
+      video_available_captions_locales: [
+        { locale: 'id_ID', captions_text: '1\n00:00:00,000 --> 00:00:01,000\nSaya\n' },
+        { locale: 'en_US', captions_text: '1\n00:00:00,000 --> 00:00:02,000\nThe Moon as seen from Orion\n' },
+      ],
+    }, POST)
+    expect(post?.text).toBe('The Moon as seen from Orion')
+  })
+
+  it('keeps Facebook CDN photos and drops page URLs and lookalike hosts', () => {
+    const post = parseFacebookPostItem({
+      text: 'A caption long enough to count',
+      media: [
+        { photo_image: { uri: 'https://www.facebook.com/nasa/posts/1' } },
+        { photo_image: { uri: 'https://notfbcdn.net/evil.jpg' } },
+        { photo_image: { uri: 'https://scontent.xx.fbcdn.net/ok.jpg' } },
+        { thumbnail: 'http://scontent.xx.fbcdn.net/insecure.jpg' },
+      ],
+      preferred_thumbnail: { image: { uri: 'https://fbcdn.net/exact.jpg' } },
+    }, POST)
+    expect(post?.images).toEqual([
+      'https://scontent.xx.fbcdn.net/ok.jpg',
+      'https://fbcdn.net/exact.jpg',
+    ])
+  })
+
+  it('a comments-scraper row is not treated as the post', () => {
+    expect(parseFacebookPostItem({
+      commentUrl: 'https://www.facebook.com/nasa/posts/1?comment_id=2',
+      commentId: '2',
+      text: 'Saya',
+      pageName: 'Someone',
+    }, POST)).toBeNull()
+  })
+
+  it('a Video /posts/ row with a thumbnail and SRT caption is readable', () => {
+    const spoken = facebookCaptionFromSrt('1\n00:00:00,000 --> 00:00:02,000\nHello Moon\n')
+    expect(spoken).toBe('Hello Moon')
+    const post = parseFacebookPostItem({
+      __typename: 'Video',
+      videoId: '1496810351814336',
+      postTitle: 'Artemis views',
+      pageName: 'NASA',
+      publish_time: 1758200000,
+      preferred_thumbnail: { image: { uri: 'https://scontent.xx.fbcdn.net/thumb.jpg' } },
+      video_available_captions_locales: [{ captions_text: '1\n00:00:00,000 --> 00:00:01,000\nHello Moon\n' }],
+    }, POST)
+    expect(post).toMatchObject({
+      text: 'Hello Moon',
+      pageName: 'NASA',
+      hasVideo: true,
+      images: ['https://scontent.xx.fbcdn.net/thumb.jpg'],
+    })
+  })
+
+  it('a failed Apify run falls through to Monid', async () => {
+    runMock.mockResolvedValueOnce({ ...RUN, status: 'FAILED', datasetId: null })
+    monidMock.mockResolvedValueOnce({
+      text: 'From Monid',
+      pageName: 'NASA',
+      media: [{ photo_image: { uri: 'https://scontent.xx.fbcdn.net/p.jpg' } }],
+    })
+    const media = await resolveSocialPostMedia(POST, SINK)
+    expect(media).toMatchObject({ caption: 'From Monid', imageUrl: 'https://scontent.xx.fbcdn.net/p.jpg', authorHandle: 'NASA' })
   })
   it('a failed run is null, never a throw', async () => {
     runMock.mockResolvedValueOnce({ ...RUN, status: 'FAILED', datasetId: null })

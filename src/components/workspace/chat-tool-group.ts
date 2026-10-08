@@ -16,6 +16,7 @@ import { TOOL_LABELS } from '@/lib/agent/tool-labels'
 import type { AgentToolName } from '@/lib/agent/tool-registry'
 
 import type { ChatMessageData } from './ChatMessage'
+import { OPERATOR_STEP_FAILURE_TEXT } from './chat-ui-messages'
 
 export type ToolGroupStep = {
   toolCallId: string
@@ -47,8 +48,13 @@ export type ToolGroupStep = {
  */
 export function toolStepFromMessage(m: ChatMessageData): ToolGroupStep {
   const toolName = (m.metadata?.toolName as string) || ''
-  const failed = /:\s*Failed\s*$/.test(m.content)
-  const done = /:\s*Done\s*$/.test(m.content) || m.metadata?.done === true
+  const failed = /:\s*Failed\s*$/.test(m.content) || m.metadata?.success === false
+  const done = !failed && (/:\s*Done\s*$/.test(m.content) || m.metadata?.done === true)
+  const storedError = typeof m.metadata?.errorText === 'string' ? m.metadata.errorText : undefined
+  // History chips persist success/content and not the operator sentence. A failed step still says
+  // the same thing the live stream says. A refused approval stays a cross with no sentence.
+  const errorText = storedError
+    ?? (failed && m.metadata?.denied !== true ? OPERATOR_STEP_FAILURE_TEXT : undefined)
   return {
     toolCallId: (m.metadata?.toolCallId as string) || m.id,
     toolName,
@@ -57,7 +63,7 @@ export function toolStepFromMessage(m: ChatMessageData): ToolGroupStep {
     status: failed ? 'failed' : done ? 'done' : 'running',
     args: m.metadata?.args,
     result: m.metadata?.result,
-    errorText: m.metadata?.errorText as string | undefined,
+    errorText,
     success: m.metadata?.success as boolean | undefined,
   }
 }

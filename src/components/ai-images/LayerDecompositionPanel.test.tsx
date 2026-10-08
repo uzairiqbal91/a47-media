@@ -2,6 +2,11 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LayerDecompositionPanel } from './LayerDecompositionPanel'
 
+const downloadFileMock = vi.hoisted(() => vi.fn())
+vi.mock('@/components/ai-videos/utils', () => ({
+  downloadFile: downloadFileMock,
+}))
+
 const requestKey = '11111111-1111-4111-8111-111111111111'
 
 function jsonResponse(body: unknown, ok = true) {
@@ -289,5 +294,43 @@ describe('LayerDecompositionPanel', () => {
       },
     }))
     expect(await screen.findByText('Splitting and saving layers…')).toBeInTheDocument()
+  })
+
+  it('downloads an individual layer using downloadFile with a real filename', async () => {
+    const ready = {
+      id: 'job-ready', status: 'ready', prompt: null, size: 'auto',
+      expected_asset_count: 2, error_message: null,
+      created_at: '2026-09-08T01:00:00Z', completed_at: '2026-09-08T01:01:00Z',
+    }
+    const assets = [
+      {
+        id: 'base-1', kind: 'base', z_index: 0, name: null, description: null,
+        width: 1024, height: 1024, output_format: 'png',
+        bounding_box_absolute: null, bounding_box_normalized: null,
+        byte_size: 100, url: 'https://storage.example/base.png',
+      },
+      {
+        id: 'layer-1', kind: 'layer', z_index: 1, name: 'Presenter', description: null,
+        width: 500, height: 800, output_format: 'png',
+        bounding_box_absolute: [100, 100, 600, 900],
+        bounding_box_normalized: [98, 98, 586, 879],
+        byte_size: 50, url: 'https://storage.example/layer-1.png',
+      },
+    ]
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ decomposition: ready, decompositions: [ready] }))
+      .mockResolvedValueOnce(jsonResponse({ decomposition: ready, assets }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<LayerDecompositionPanel startEndpoint="/api/start" />)
+    await screen.findByText('Presenter')
+
+    downloadFileMock.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Download Presenter' }))
+    expect(downloadFileMock).toHaveBeenCalledWith('https://storage.example/layer-1.png', 'layer-1.png')
+
+    downloadFileMock.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Download base' }))
+    expect(downloadFileMock).toHaveBeenCalledWith('https://storage.example/base.png', 'base-image.png')
   })
 })

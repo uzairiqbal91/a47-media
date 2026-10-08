@@ -833,3 +833,19 @@ describe('GET /api/content-feed — compliance piece join (ENG-147)', () => {
     expect(body.canRetract).toBe(true)
   })
 })
+
+describe('GET /api/content-feed — image count (ENG-1073)', () => {
+  it('counts the generated images so the client view can label a carousel', async () => {
+    const { client } = makeActorClient({
+      contentOutputs: [
+        coItem({ id: 'co-1', generated_image_urls: ['a.png', 'b.png', 'c.png'] }),
+        coItem({ id: 'co-2', generated_image_urls: null }),
+        coItem({ id: 'co-3', generated_image_urls: { not: 'an array' } }),
+      ],
+    })
+    authorize(client)
+
+    const body = await (await GET(req())).json()
+    expect(body.items.map((i: { imageCount: number }) => i.imageCount)).toEqual([3, 0, 0])
+  })
+})

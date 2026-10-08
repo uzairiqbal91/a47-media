@@ -106,7 +106,7 @@ export function extendBoardGraph(input?: {
       {
         id: 'upload-1',
         type: 'uploadVideo',
-        position: positions?.upload ?? { x: 40, y: 280 },
+        position: positions?.upload ?? { x: 40, y: 360 },
         data: uploadData,
       },
       {

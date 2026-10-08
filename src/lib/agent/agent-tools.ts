@@ -47,6 +47,7 @@ import {
   DEFAULT_CAROUSEL_RENDER_METHOD,
   carouselRenderMethodForPhotoPolicy,
   resolveCarouselPhotoAsk,
+  resolveArticlePictureAsk,
   resolveLogoEverySlide,
   type CarouselPhotoPolicy,
   type FormatIntent,
@@ -156,6 +157,9 @@ import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-bi
 import {
   resolveSocialPostMedia,
   isResolvableSocialPost,
+  isFacebookHost,
+  socialVendorsConfigured,
+  SOCIAL_READ_UNCONFIGURED,
   classifyWatchUrl,
   type SocialPostMedia,
   type SocialPostSlide,
@@ -167,6 +171,7 @@ import { watchVideoTarget } from './watch-video-run'
 import { executeReadSocialPost } from './read-social-post'
 import { loadStoredDocumentText } from './chat-documents'
 import { CHAT_DOCUMENT_MAX_PAGES, CHAT_DOCUMENT_TEXT_LIMIT_LABEL } from './chat-attachments'
+import { isThreadsHost } from '@/lib/ai/threads-post'
 import { threadCacheFor, type XThreadCache } from '@/lib/ai/x-post'
 import { createOperatorVideoReader } from './operator-video-source'
 import { createPastedLinkPageReader } from '@/lib/ingest/proxied-page-read'
@@ -2031,6 +2036,13 @@ async function executeGenerateFullPipeline(
   const logoEverySlide = modality === 'carousel'
     ? resolveLogoEverySlide({ flag: args.logo_every_slide, description: formatDescription, instructions: craftInstructions })
     : undefined
+  const skipPictures = modality === 'text'
+    ? resolveArticlePictureAsk({
+        noPictures: args.no_pictures,
+        description: formatDescription,
+        instructions: craftInstructions,
+      }).skipPictures
+    : undefined
   if (modality === 'carousel') {
     try {
       const photoAsk = resolveCarouselPhotoAsk({
@@ -2132,6 +2144,7 @@ async function executeGenerateFullPipeline(
       ...(textKind ? { textKind } : {}),
       ...(targetWords ? { words: targetWords } : {}),
       ...(articleLength ? { articleLength } : {}),
+      ...(skipPictures ? { skipPictures: true as const } : {}),
     }
   } else {
     const presetName = presetSpecNameForMediaModality(modality, {
@@ -4136,20 +4149,37 @@ export async function executeReadImageUrl(
   if (!url) return { success: false, error: 'url is required — the public http(s) address of the image.' }
   const question = String(args.question ?? '').trim().slice(0, 500)
 
-  // ENG-176 B: a social POST url is a web page, not image bytes — Instagram's public endpoint is a
-  // login wall — so re-hosting it directly fails `not_an_image` and the operator is told to take a
-  // screenshot. For a VISUAL reference we do not need the post, we need its IMAGE. Resolve it first
-  // through the Apify account this platform already pays for; a null resolve falls through to the
-  // existing behaviour unchanged, so the honest refusal is still the floor.
+  // ENG-176 B: a social POST url is a web page, not image bytes. Resolve the post's image first.
+  // ENG-1118 — never fetch facebook.com / instagram.com itself as an image (that is the HTTP 400).
   let fetchUrl = url
   let resolvedFrom: string | null = null
   let media: SocialPostMedia | null = null
   if (isResolvableSocialPost(url)) {
-    // ENG-773 — attributed to the workspace: a Facebook resolve is a paid actor run.
     media = await resolveSocialPostMedia(url, { service: serviceClient, workspaceId: scoped.workspaceId, actorUserId: scoped.actorUserId })
-    if (media) {
+    if (media?.imageUrl) {
       fetchUrl = media.imageUrl
       resolvedFrom = url
+    } else if (media?.caption) {
+      return {
+        success: true,
+        data: {
+          description: media.caption,
+          caption: media.caption,
+          ...(media.authorHandle ? { author: media.authorHandle } : {}),
+          resolved_from_post: url,
+          note: 'The post caption was read. It has no photo to store as a reference.',
+        },
+      }
+    } else if (!isThreadsHost(url) && !socialVendorsConfigured()) {
+      return {
+        success: false,
+        error: `${SOCIAL_READ_UNCONFIGURED} Nothing was charged.`,
+      }
+    } else {
+      return {
+        success: false,
+        error: 'That social post could not be read — the platform blocks it. Attach the image or a screenshot instead.',
+      }
     }
   }
   // ENG-567 — a carousel is read whole: the cover is re-hosted as the reference (as before), the
@@ -4161,9 +4191,23 @@ export async function executeReadImageUrl(
   //    targets refuse here, BEFORE any spend).
   let rehosted: Awaited<ReturnType<typeof rehostExternalImage>>
   try {
-    rehosted = await rehostExternalImage(serviceClient, fetchUrl, scoped.workspaceId)
+    rehosted = await rehostExternalImage(serviceClient, fetchUrl, scoped.workspaceId, {
+      ...(resolvedFrom && isFacebookHost(url) ? { referer: url } : {}),
+    })
   } catch (e) {
     if (e instanceof RehostError) {
+      if (e.code === 'fetch_failed' && media?.caption) {
+        return {
+          success: true,
+          data: {
+            description: media.caption,
+            caption: media.caption,
+            ...(media.authorHandle ? { author: media.authorHandle } : {}),
+            resolved_from_post: url,
+            note: 'The post caption was read. Its photos could not be fetched, so no image was stored.',
+          },
+        }
+      }
       // Explicit per-code messages: 'store_failed' must NOT fall through to the fetch-failure text
       // (the fetch succeeded; the re-host write is what failed), and 'fetch_failed' keeps the host's
       // status detail.
@@ -4507,16 +4551,22 @@ export async function executeWatchVideo(
     providerIdempotencyKeyOrContext,
     maybeContext,
   )
-  const rawUrl = String(args.url ?? '').trim().slice(0, 2048)
-  const rawPath = String(args.path ?? '').trim().slice(0, 4096)
+  let rawUrl = String(args.url ?? '').trim().slice(0, 2048)
+  let rawPath = String(args.path ?? '').trim().slice(0, 4096)
   if (!rawUrl && !rawPath) {
     return {
       success: false,
       error: 'Pass either url — a public YouTube, TikTok, Instagram or Facebook video link — or path, the exact path of a video the operator attached in this chat.',
     }
   }
+  // ENG-1119 — models often fill both optional fields. A REAL attached path wins over a dummy url.
+  // The inverse is also common: a pasted TikTok/YouTube url plus a dummy path. A path that is not
+  // an attached video in this chat must not hide the public url (that is how "Watch this TikTok"
+  // was refused as an attachment).
   if (rawUrl && rawPath) {
-    return { success: false, error: 'Pass url OR path, not both — one video per call.' }
+    const attached = resolveWorkspaceVideoReference(rawPath, scoped.workspaceId)
+    if (attached.ok) rawUrl = ''
+    else rawPath = ''
   }
   const focus = String(args.focus ?? args.question ?? '').trim().slice(0, 500)
 

@@ -149,6 +149,63 @@ export function TodayVideoReview({
     resetSwap()
   }
 
+  /** The "use a different video" form: a link, an optional uploaded file, and whose video it is. */
+  const swapForm = (reelId: string) => (
+    <div className="space-y-1.5">
+      <label className="block text-[11.5px] font-semibold text-foreground" htmlFor={`swap-${reelId}`}>Link to a different Instagram or TikTok video</label>
+      <input
+        id={`swap-${reelId}`}
+        type="url"
+        inputMode="url"
+        value={swapUrl}
+        onChange={(event) => setSwapUrl(event.target.value)}
+        placeholder="https://www.instagram.com/reel/…"
+        className="min-h-[44px] w-full rounded-md border border-black/15 bg-card px-2 text-[13px]"
+      />
+      <label className="block text-[11.5px] font-semibold text-foreground" htmlFor={`swap-file-${reelId}`}>
+        Instagram won’t let us download it? Upload the video file instead (optional)
+      </label>
+      <input
+        id={`swap-file-${reelId}`}
+        type="file"
+        accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm"
+        onChange={(event) => setSwapFile(event.target.files?.[0] ?? null)}
+        className="block min-h-[44px] w-full text-[12px] file:mr-2 file:min-h-[44px] file:rounded-md file:border file:border-black/15 file:bg-card file:px-3 file:text-[12px] file:font-semibold"
+      />
+      <label className="block text-[11.5px] font-semibold text-foreground" htmlFor={`swap-handle-${reelId}`}>
+        Whose video is it?{' '}
+        <span className="font-normal text-muted-foreground">Only needed when the link doesn’t show the @handle.</span>
+      </label>
+      <input
+        id={`swap-handle-${reelId}`}
+        type="text"
+        value={swapHandle}
+        onChange={(event) => setSwapHandle(event.target.value)}
+        placeholder="@lovindubai"
+        className="min-h-[44px] w-full rounded-md border border-black/15 bg-card px-2 text-[13px]"
+      />
+      <p className="text-[11px] text-muted-foreground">
+        It is credited in the caption to whoever posted it. The new video is made in about a minute.
+      </p>
+      {uploading && (
+        <p className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          Uploading the video…
+        </p>
+      )}
+      <EditButtons
+        busy={busy || uploading}
+        disabled={!swapUrl.trim()}
+        onSave={() => void swap()}
+        onCancel={() => {
+          setEditing(null)
+          resetSwap()
+          setError(null)
+        }}
+      />
+    </div>
+  )
+
   // No video row long after the story was planned: it was never started, so it will not post.
   if (!reel && Date.now() - new Date(plannedAt).getTime() > NEVER_STARTED_AFTER_MS) {
     return (
@@ -158,7 +215,8 @@ export function TodayVideoReview({
     )
   }
   // Not made yet (or a first make in progress): nothing to watch.
-  if (!reel || ((reel.status === 'queued' || reel.status === 'making') && !reel.changing)) {
+  // A rescue of a failed video (ENG-1148) is a change with no previous video to show: "making" too.
+  if (!reel || ((reel.status === 'queued' || reel.status === 'making') && (!reel.changing || !reel.videoUrl))) {
     return (
       <p className="mt-2.5 flex items-center gap-2 rounded-md border border-black/10 bg-background p-2 text-[11.5px] text-muted-foreground" data-testid="video-making">
         <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -167,10 +225,30 @@ export function TodayVideoReview({
     )
   }
   if (reel.status === 'failed' || reel.status === 'skipped') {
+    // ENG-1148 — a FAILED video (a refused download, our reader out of budget) can be made from a
+    // different clip: the file uploaded, or another link. A skipped one was skipped on purpose.
+    const rescuable = reel.status === 'failed' && editable && !reel.videoUrl
     return (
-      <p className="mt-2.5 rounded-md border border-black/15 bg-muted/40 p-2 text-[11.5px] leading-relaxed text-foreground" data-testid="video-not-made">
-        This video could not be made: {reel.error ?? 'no reason was recorded.'} It will not post.
-      </p>
+      <div className="mt-2.5 space-y-1.5" data-testid="video-not-made">
+        <p className="rounded-md border border-black/15 bg-muted/40 p-2 text-[11.5px] leading-relaxed text-foreground">
+          This video could not be made: {reel.error ?? 'no reason was recorded.'} It will not post.
+        </p>
+        {error && <p role="alert" className="rounded-md border border-red-500/30 bg-red-500/5 p-2 text-[11.5px] text-red-700">{error}</p>}
+        {rescuable && (editing === 'swap' ? swapForm(reel.id) : (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              resetSwap()
+              setError(null)
+              setEditing('swap')
+            }}
+            className="min-h-[44px] rounded-md border border-black/15 bg-card px-3 text-[13px] font-semibold text-foreground"
+          >
+            Use a different video
+          </button>
+        ))}
+      </div>
     )
   }
 
@@ -264,61 +342,7 @@ export function TodayVideoReview({
         </div>
       )}
 
-      {editing === 'swap' && (
-        <div className="space-y-1.5">
-          <label className="block text-[11.5px] font-semibold text-foreground" htmlFor={`swap-${reel.id}`}>Link to a different Instagram or TikTok video</label>
-          <input
-            id={`swap-${reel.id}`}
-            type="url"
-            inputMode="url"
-            value={swapUrl}
-            onChange={(event) => setSwapUrl(event.target.value)}
-            placeholder="https://www.instagram.com/reel/…"
-            className="min-h-[44px] w-full rounded-md border border-black/15 bg-card px-2 text-[13px]"
-          />
-          <label className="block text-[11.5px] font-semibold text-foreground" htmlFor={`swap-file-${reel.id}`}>
-            Instagram won’t let us download it? Upload the video file instead (optional)
-          </label>
-          <input
-            id={`swap-file-${reel.id}`}
-            type="file"
-            accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm"
-            onChange={(event) => setSwapFile(event.target.files?.[0] ?? null)}
-            className="block min-h-[44px] w-full text-[12px] file:mr-2 file:min-h-[44px] file:rounded-md file:border file:border-black/15 file:bg-card file:px-3 file:text-[12px] file:font-semibold"
-          />
-          <label className="block text-[11.5px] font-semibold text-foreground" htmlFor={`swap-handle-${reel.id}`}>
-            Whose video is it?{' '}
-            <span className="font-normal text-muted-foreground">Only needed when the link doesn’t show the @handle.</span>
-          </label>
-          <input
-            id={`swap-handle-${reel.id}`}
-            type="text"
-            value={swapHandle}
-            onChange={(event) => setSwapHandle(event.target.value)}
-            placeholder="@lovindubai"
-            className="min-h-[44px] w-full rounded-md border border-black/15 bg-card px-2 text-[13px]"
-          />
-          <p className="text-[11px] text-muted-foreground">
-            It is credited in the caption to whoever posted it. The new video is made in about a minute.
-          </p>
-          {uploading && (
-            <p className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              Uploading the video…
-            </p>
-          )}
-          <EditButtons
-            busy={busy || uploading}
-            disabled={!swapUrl.trim()}
-            onSave={() => void swap()}
-            onCancel={() => {
-              setEditing(null)
-              resetSwap()
-              setError(null)
-            }}
-          />
-        </div>
-      )}
+      {editing === 'swap' && swapForm(reel.id)}
 
       {editable && !editing && (
         <div className="flex flex-wrap gap-1.5">

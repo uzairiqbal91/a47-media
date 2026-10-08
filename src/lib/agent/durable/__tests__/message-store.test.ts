@@ -17,6 +17,72 @@ function successfulInsert(from: ReturnType<typeof vi.fn>) {
 }
 
 describe('durable message and event stores', () => {
+  it('replaces a Done tool chip when the same event key later records a failure', async () => {
+    const existing = {
+      id: 'message-1',
+      event_key: `${taskId}:tool-call:${toolCallId}`,
+      content: 'watch_video: Done',
+      metadata: { taskId, toolName: 'watch_video', toolCallId, done: true },
+    }
+    const stored = {
+      ...existing,
+      content: 'watch_video: Failed',
+      metadata: { ...existing.metadata, success: false },
+    }
+    const insertSingle = vi.fn().mockResolvedValue({ data: null, error: { code: '23505', message: 'duplicate' } })
+    const selectSingle = vi.fn().mockResolvedValue({ data: existing, error: null })
+    const updateSingle = vi.fn().mockResolvedValue({ data: stored, error: null })
+    const update = vi.fn().mockReturnValue({
+      eq: vi.fn().mockReturnValue({
+        eq: vi.fn().mockReturnValue({ select: vi.fn().mockReturnValue({ single: updateSingle }) }),
+      }),
+    })
+    const from = vi.fn().mockReturnValue({
+      insert: vi.fn().mockReturnValue({ select: vi.fn().mockReturnValue({ single: insertSingle }) }),
+      select: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({
+        eq: vi.fn().mockReturnValue({ single: selectSingle }),
+      }) }),
+      update,
+    })
+    const store = createMessageStore({ from } as unknown as AgentMessageStoreClient)
+
+    await expect(store.upsertTaskMessage({
+      taskId, workspaceId, conversationId, eventKey: `${taskId}:tool-call:${toolCallId}`,
+      role: 'agent', messageType: 'tool_call', toolCallId, content: 'watch_video: Failed',
+      metadata: { taskId, toolName: 'watch_video', toolCallId, done: true, success: false },
+    })).resolves.toEqual(stored)
+    expect(update).toHaveBeenCalledWith({
+      content: 'watch_video: Failed',
+      metadata: { taskId, toolName: 'watch_video', toolCallId, done: true, success: false },
+    })
+  })
+
+  it('does not rewrite a tool chip that is already Failed', async () => {
+    const existing = {
+      id: 'message-1',
+      content: 'watch_video: Failed',
+      metadata: { taskId, toolName: 'watch_video', toolCallId, done: true, success: false },
+    }
+    const insertSingle = vi.fn().mockResolvedValue({ data: null, error: { code: '23505', message: 'duplicate' } })
+    const selectSingle = vi.fn().mockResolvedValue({ data: existing, error: null })
+    const update = vi.fn()
+    const from = vi.fn().mockReturnValue({
+      insert: vi.fn().mockReturnValue({ select: vi.fn().mockReturnValue({ single: insertSingle }) }),
+      select: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({
+        eq: vi.fn().mockReturnValue({ single: selectSingle }),
+      }) }),
+      update,
+    })
+    const store = createMessageStore({ from } as unknown as AgentMessageStoreClient)
+
+    await expect(store.upsertTaskMessage({
+      taskId, workspaceId, conversationId, eventKey: `${taskId}:tool-call:${toolCallId}`,
+      role: 'agent', messageType: 'tool_call', toolCallId, content: 'watch_video: Failed',
+      metadata: { taskId, toolName: 'watch_video', toolCallId, done: true, success: false },
+    })).resolves.toEqual(existing)
+    expect(update).not.toHaveBeenCalled()
+  })
+
   it('returns the existing message when a stable event key replays', async () => {
     const existing = { id: 'message-1', event_key: 'assistant:1', content: 'already saved' }
     const single = vi.fn()

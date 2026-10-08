@@ -5,6 +5,7 @@ import {
   evaluatePrepaid,
   openRouterDailyBurn,
   probeVendorAuth,
+  readApifyWallet,
   readFalWallet,
   readOpenRouterWallet,
   walletMentionLine,
@@ -189,5 +190,37 @@ describe('walletMentionLine', () => {
 describe('alarmKey', () => {
   it('uses static keys so a daily cron cannot mint a new ticket every morning', () => {
     expect(alarmKey('fal', 'warn').dedupeKey).toBe('vendor_wallet:fal:warn')
+  })
+})
+
+describe('readApifyWallet (ENG-1148)', () => {
+  const original = process.env.APIFY_TOKEN
+  afterEach(() => {
+    if (original === undefined) delete process.env.APIFY_TOKEN
+    else process.env.APIFY_TOKEN = original
+  })
+
+  it('reads the cap and this month\'s use; remaining is measured against the cap', async () => {
+    process.env.APIFY_TOKEN = 'apify-token'
+    const read = await readApifyWallet(async (url, headers) => {
+      expect(url).toBe('https://api.apify.com/v2/users/me/limits')
+      expect(headers.Authorization).toBe('Bearer apify-token')
+      return { status: 200, json: { data: { limits: { maxMonthlyUsageUsd: 29 }, current: { monthlyUsageUsd: 27.5 }, monthlyUsageCycle: { startAt: '2026-09-27T00:00:00.000Z' } } } }
+    }, new Date('2026-10-07T00:00:00.000Z'))
+    expect(read).toMatchObject({ ok: true, provider: 'apify', remaining: 1.5, lastTopup: 29 })
+    expect((read as { dailyBurn: number }).dailyBurn).toBeCloseTo(2.75, 2)
+    const ok = read as { remaining: number; lastTopup: number; dailyBurn: number }
+    expect(evaluatePrepaid(ok).level).toBe('critical')
+  })
+
+  it('a missing token or a rejected one is reported, never read as plenty', async () => {
+    delete process.env.APIFY_TOKEN
+    const savedLegacy = process.env.APIFY_API_KEY
+    delete process.env.APIFY_API_KEY
+    expect(await readApifyWallet(async () => ({ status: 200, json: {} }))).toMatchObject({ ok: false, reason: 'missing_key' })
+    if (savedLegacy !== undefined) process.env.APIFY_API_KEY = savedLegacy
+    process.env.APIFY_TOKEN = 'bad'
+    expect(await readApifyWallet(async () => ({ status: 401, json: {} }))).toMatchObject({ ok: false, reason: 'forbidden' })
+    expect(await readApifyWallet(async () => ({ status: 200, json: { data: {} } }))).toMatchObject({ ok: false, reason: 'parse' })
   })
 })

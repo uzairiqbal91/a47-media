@@ -35,7 +35,7 @@ import { MAX_SOURCE_VIDEO_BYTES } from '@/lib/agent/watch-video'
 import { acquireSocialVideo, classifyWatchUrl } from '@/lib/ingest/social-post-media'
 
 import type { ReelTemplateId } from './brand-reel-layout'
-import { probeMedia } from './compose-seventy-thirty'
+import { ComposeError, FFMPEG_TIMEOUT_MS, probeMedia } from './compose-seventy-thirty'
 import { createClipReelContentOutput, updateClipReelContentOutput } from './create-reel-output'
 import { loadReelBranding, loadReelTemplate } from './reel-brand'
 import { writeReelCopy } from './reel-copy'
@@ -43,8 +43,10 @@ import { pickCoverFrame } from './reel-cover'
 import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ReelCostRef, type ReelWatchResult } from './reel-watch'
 import { STORY_GONE_REASON, claimReel, costRefRows, updateReel, type EditorialReelRow } from './reel-store'
 import { renderBrandReel } from './render-brand-reel'
+import { withRenderSlot } from './render-gate'
 import { deleteStoredReel, storeClipReel, type StoredReel } from './store-reel'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
+import { isApifyQuotaError, reportApifyQuotaExhausted } from '@/lib/ops/apify-quota'
 import { uploadVideoToStorage } from '@/lib/storage/upload-video'
 import { TRANSIENT_VIDEO_BUCKET } from '@/lib/workspace/workspace-references'
 import { parseUploadObjectPath } from '@/lib/agent/chat-video-upload'
@@ -75,6 +77,15 @@ const AFTER_WATCH_MS = 150_000
 const WATCH_RETRY_MIN_MS = 60_000
 /** A copy retry starts only with room for itself (60 s) and the compose, cover and store after it. */
 const COPY_RETRY_NEEDS_MS = 150_000
+/**
+ * ENG-1154 — the slot a render needs, sized to a REAL render (~35 s alone, measured on production
+ * 7–8 Oct), not to ffmpeg's worst case: a render, or its one retry, starts only with this much left,
+ * and a queued render stops waiting in time to keep it. Each render's own ffmpeg limit is what is
+ * left minus the cover and the store, capped at `FFMPEG_TIMEOUT_MS`, so the slot never kills it.
+ */
+const AFTER_RENDER_MS = 40_000
+const RENDER_NEEDS_MS = 35_000 + AFTER_RENDER_MS
+const isRenderTimeout = (error: unknown) => error instanceof ComposeError && /timed out/i.test(error.message)
 
 export type PrepareReelOutcome =
   | { status: 'ready'; reelId: string; contentOutputId: string }
@@ -128,7 +139,15 @@ export async function prepareReel(
 
   // ENG-1039 — a reviewer's change to a FINISHED video. Its failure keeps the previous video.
   const edit = reel.content_output_id ? reel.edit : null
-  const costRefs: ReelCostRef[] = [...(edit ? readCostRefs(reel.cost_refs) : [])]
+  /**
+   * ENG-1148 — a swap asked for on a video that FAILED (nothing was ever finished, so it is not an
+   * edit): made like a first video — charged, refunded if it fails, failing as `failed` — but from the
+   * clip the reviewer gave (an uploaded file, or another link), never the post that failed.
+   */
+  const rescue = !reel.content_output_id && reel.edit?.kind === 'swap' ? reel.edit : null
+  const swap = edit?.kind === 'swap' ? edit : rescue
+  // A rescue keeps the failed attempt's recorded costs: they count toward the day's cap and the audit.
+  const costRefs: ReelCostRef[] = [...(edit || rescue ? readCostRefs(reel.cost_refs) : [])]
   let stored: StoredReel | null = null
   let ownerUserId: string | null = null
   /** ENG-1144 — this attempt's 4-cent charge, given back (same ref) if no reel comes of it. */
@@ -143,7 +162,7 @@ export async function prepareReel(
       await updateReel(service, reel.id, { status: 'ready', edit: null, edit_error: reason, cost_refs: costRefRows(costRefs) })
       return { status: 'failed', reelId: reel.id, reason }
     }
-    await updateReel(service, reel.id, { status, error: reason, cost_refs: costRefRows(costRefs) })
+    await updateReel(service, reel.id, { status, error: reason, cost_refs: costRefRows(costRefs), ...(rescue ? { edit: null, edit_error: null } : {}) })
     return { status, reelId: reel.id, reason }
   }
   // Written after every paid step, so a slot that dies part-way leaves the costs it caused on the row
@@ -180,7 +199,7 @@ export async function prepareReel(
     ownerUserId = context.ownerUserId
     if (context.storyGone) return finish('skipped', STORY_GONE_REASON)
     // A change to a story already made or posted would swap the video under a piece on its way out.
-    if (edit && !context.storyOpen) return finish('failed', 'This video has already gone out, so it can no longer be changed.')
+    if ((edit || rescue) && !context.storyOpen) return finish('failed', 'This video has already gone out, so it can no longer be changed.')
     // ENG-1141 — the reel's paid reads are charged to its plan item.
     const sink = { service, workspaceId: reel.client_workspace_id, actorUserId: context.ownerUserId, planItemId: reel.plan_item_id }
 
@@ -204,20 +223,20 @@ export async function prepareReel(
       window = { startSeconds: start, endSeconds: end, reason: edit.kind === 'trim' ? 'Set by the reviewer.' : reel.window_reason ?? '', trimChecked: true, adjustments: edit.kind === 'trim' ? ['set by the reviewer'] : reel.trim_adjustments ?? [] }
       headline = edit.kind === 'headline' ? edit.headline : reel.headline
       caption = reel.caption ?? ''
-    } else if (edit?.kind === 'swap' && edit.storage_path) {
+    } else if (swap?.storage_path) {
       // ENG-569 — a file the reviewer uploaded (a post Instagram would not let us download). No paid
       // download; read from the video bucket with the service client. The link is still the
       // provenance, and the credit is the handle they named or the one the link carries.
-      const target = classifyWatchUrl(edit.url)
+      const target = classifyWatchUrl(swap.url)
       if (!target.ok || (target.platform !== 'instagram' && target.platform !== 'tiktok')) {
         return finish('failed', 'That post link could not be read as an Instagram or TikTok video.')
       }
       // The link's own handle wins; a typed one only fills in for a link that names nobody.
-      const account = handleFromUrl(edit.url) ?? edit.account
+      const account = handleFromUrl(swap.url) ?? swap.account
       if (!account) return finish('failed', 'Say whose video it is (their @handle), so it can be credited.')
-      const uploaded = await readUploadedSource(service, edit.storage_path, reel.client_workspace_id, join(workDir, 'source.mp4'))
+      const uploaded = await readUploadedSource(service, swap.storage_path, reel.client_workspace_id, join(workDir, 'source.mp4'))
       if (!uploaded) return finish('failed', 'The uploaded video could not be read. Try uploading it again.')
-      source = { path: uploaded.path, bytes: uploaded.bytes, caption: null, seedTranscript: null, account, platform: target.platform as 'instagram' | 'tiktok', postUrl: edit.url }
+      source = { path: uploaded.path, bytes: uploaded.bytes, caption: null, seedTranscript: null, account, platform: target.platform as 'instagram' | 'tiktok', postUrl: swap.url }
       window = { startSeconds: 0, endSeconds: 0, reason: '', trimChecked: false, adjustments: [] }
       analysis = null
       headline = null
@@ -227,7 +246,7 @@ export async function prepareReel(
       //     (Phase 0: an Instagram read that failed and then worked). An `indeterminate` run may
       //     still be running and charging, and an `unavailable` post is private or gone: neither
       //     is retried.
-      const postUrl = edit?.kind === 'swap' ? edit.url : reel.source_post_url
+      const postUrl = swap ? swap.url : reel.source_post_url
       const target = classifyWatchUrl(postUrl)
       if (!target.ok || (target.platform !== 'instagram' && target.platform !== 'tiktok')) {
         return finish('failed', 'That post link could not be read as an Instagram or TikTok video.')
@@ -244,16 +263,17 @@ export async function prepareReel(
       if (!acquired.ok && acquired.code === 'vendor_error' && timeLeft() > DOWNLOAD_RETRY_NEEDS_MS) acquired = await download()
       if (!acquired.ok) {
         console.warn('[prepare-reel] download failed', { reelId: reel.id, code: acquired.code, reason: acquired.reason })
+        if (isApifyQuotaError(acquired.reason)) await reportApifyQuotaExhausted(service, acquired.reason)
         return finish('failed', downloadFailureSentence(acquired.code, acquired.reason))
       }
       const platform = target.platform as 'instagram' | 'tiktok'
       // A swapped clip is credited to ITS creator, not the first one's.
       // The creator the platform reports wins; a typed handle only fills in when nothing else names them.
-      const swapAccount = edit?.kind === 'swap' ? (acquired.authorHandle ?? handleFromUrl(postUrl) ?? edit.account ?? null) : null
+      const swapAccount = swap ? (acquired.authorHandle ?? handleFromUrl(postUrl) ?? swap.account ?? null) : null
       // A swapped clip whose creator cannot be named is not used: crediting the previous one would be false.
-      if (edit?.kind === 'swap' && !swapAccount) return finish('failed', 'We could not tell who posted that video, so it cannot be credited. Try another link.')
+      if (swap && !swapAccount) return finish('failed', 'We could not tell who posted that video, so it cannot be credited. Try another link.')
       const account = swapAccount ?? reel.account
-      source = { path: acquired.path, bytes: acquired.bytes, caption: acquired.caption ?? (edit ? null : reel.source_caption), seedTranscript: acquired.seedTranscript ?? null, account, platform, postUrl }
+      source = { path: acquired.path, bytes: acquired.bytes, caption: acquired.caption ?? (swap ? null : reel.source_caption), seedTranscript: acquired.seedTranscript ?? null, account, platform, postUrl }
       window = { startSeconds: 0, endSeconds: 0, reason: '', trimChecked: false, adjustments: [] }
       analysis = null
       headline = null
@@ -343,8 +363,7 @@ export async function prepareReel(
     // 5 — the branded reel.
     const branding = await loadReelBranding(service, reel.client_workspace_id)
     const outPath = join(workDir, 'reel.mp4')
-    const startedAt = Date.now()
-    const rendered = await renderBrandReel({
+    const renderParams = {
       clipPath: source.path,
       workDir,
       outPath,
@@ -357,16 +376,35 @@ export async function prepareReel(
       headline: headline ?? '',
       keepClear: analysis?.keepClear,
       ownLogoCorners: analysis?.ownLogoCorners,
+    }
+    if (timeLeft() < RENDER_NEEDS_MS) return finish('failed', 'Making this video took too long, so it was stopped.')
+    // ENG-1154 — one render at a time on this instance; every attempt's compute is recorded, a timed-
+    // out one included (the cost of a killed render used to be lost with its throw).
+    const composeKey = `${reel.plan_item_id}:reel-compose:${reel.version}:${reel.attempts}`
+    const renderOnce = async (keySuffix: string) => {
+      const startedAt = Date.now()
+      try {
+        return await renderBrandReel({ ...renderParams, timeoutMs: Math.min(FFMPEG_TIMEOUT_MS, timeLeft() - AFTER_RENDER_MS) })
+      } finally {
+        costRefs.push(await recordComposeCost(service, {
+          workspaceId: reel.client_workspace_id,
+          ownerUserId: context.ownerUserId,
+          externalId: `${composeKey}${keySuffix}`,
+          seconds: (Date.now() - startedAt) / 1000,
+          planItemId: reel.plan_item_id,
+        }))
+        await saveCosts()
+      }
+    }
+    const rendered = await withRenderSlot(timeLeft() - RENDER_NEEDS_MS, async () => {
+      try {
+        return await renderOnce('')
+      } catch (error) {
+        if (!isRenderTimeout(error) || timeLeft() < RENDER_NEEDS_MS) throw error
+        console.warn('[prepare-reel] render timed out; trying once more', { reelId: reel.id })
+        return await renderOnce(':retry')
+      }
     })
-    const composeRef = await recordComposeCost(service, {
-      workspaceId: reel.client_workspace_id,
-      ownerUserId: context.ownerUserId,
-      externalId: `${reel.plan_item_id}:reel-compose:${reel.version}:${reel.attempts}`,
-      seconds: (Date.now() - startedAt) / 1000,
-      planItemId: reel.plan_item_id,
-    })
-    costRefs.push(composeRef)
-    await saveCosts()
     // A reviewer's headline that cannot be placed is refused, not silently left out.
     if (edit?.kind === 'headline' && rendered.headlineLeftOut) {
       return finish('failed', `${headlineNote(rendered.headlineLeftOut)} The previous video is kept.`)
@@ -432,7 +470,7 @@ export async function prepareReel(
       edit: null,
       edit_error: null,
       version: reel.version + (edit ? 1 : 0),
-      ...(edit?.kind === 'swap' ? { source_post_url: source.postUrl, account: source.account, platform: source.platform, source_caption: source.caption, source_seconds: probed.durationSeconds, source_width: probed.width, source_height: probed.height, ...(kept ?? { source_video_url: null, source_storage_path: null, source_storage_provider: null }) } : {}),
+      ...(swap ? { source_post_url: source.postUrl, account: source.account, platform: source.platform, source_caption: source.caption, source_seconds: probed.durationSeconds, source_width: probed.width, source_height: probed.height, ...(kept ?? { source_video_url: null, source_storage_path: null, source_storage_provider: null }) } : {}),
       window_start: window.startSeconds,
       window_end: Math.min(window.endSeconds, probed.durationSeconds),
       window_reason: window.reason,
@@ -445,7 +483,7 @@ export async function prepareReel(
         ? (rendered.headlineLeftOut ? headlineNote(rendered.headlineLeftOut) : null)
         : (headlineError ?? null),
       template: context.template,
-      layout: { mode: rendered.layout.mode, shape: rendered.layout.shape, position: rendered.layout.headline?.position ?? null, logo: Boolean(rendered.layout.logo) },
+      layout: { mode: rendered.layout.mode, shape: rendered.layout.shape, position: rendered.layout.headline?.position ?? null, logo: Boolean(rendered.layout.logo), coversClipText: Boolean(rendered.layout.headline?.coversClipText) },
       content_output_id: contentOutputId,
       video_url: finished.videoUrl,
       cover_url: finished.thumbnailUrl,
@@ -554,6 +592,10 @@ async function readUploadedSource(service: SupabaseClient, storagePath: string, 
 
 /** What the card says when the clip could not be downloaded — the platform's reason, in plain words. */
 export function downloadFailureSentence(code: string, reason: string): string {
+  // ENG-1148 — our reader out of budget is not the post's fault, and the card must not say it is.
+  if (isApifyQuotaError(reason)) {
+    return 'The video could not be downloaded because our Instagram reader has used up its monthly budget. Nothing is wrong with this post; upload the video file instead, or try again once the budget is raised.'
+  }
   if (/restricted|not available in your country|legal/i.test(reason)) {
     return 'Instagram would not let us download this post: it is restricted in some countries.'
   }

@@ -5,6 +5,7 @@ import { AlertTriangle, CheckCircle2, Download, LayoutGrid, Loader2, Pencil, Ref
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { downloadFile } from '@/components/ai-videos/utils'
 import { cn } from '@/lib/utils'
 import { SEEDREAM_EDIT_CENTS, SEEDREAM_LAYER_CENTS_PER_LAYER, SEEDREAM_LAYER_RESERVE_CENTS, formatUsageDollars } from '@/lib/usage/prices'
 import { UsageCostHint, useCostPreview } from '@/components/usage/UsageCostHint'
@@ -176,10 +177,8 @@ export function CarouselSeedreamCanvaPanel({
       if (!response.ok || typeof data.downloadUrl !== 'string') {
         throw new Error(data.error || 'Canva file could not be created')
       }
-      const anchor = document.createElement('a')
-      anchor.href = data.downloadUrl
-      anchor.download = typeof data.filename === 'string' ? data.filename : 'carousel-canva-editable.pptx'
-      anchor.click()
+      const filename = typeof data.filename === 'string' ? data.filename : 'carousel-canva-editable.pptx'
+      await downloadFile(data.downloadUrl, filename)
       toast.success('Canva file download started')
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Canva file could not be created')

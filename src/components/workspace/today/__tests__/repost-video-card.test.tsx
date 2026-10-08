@@ -127,5 +127,20 @@ describe('the finished video on the card (ENG-1039)', () => {
     serveWith({ ...READY_REEL, status: 'skipped', videoUrl: null, error: 'This clip has no sound, so it is not used.' })
     render(<TodayCard workspaceId={WORKSPACE_ID} date={null} />)
     expect((await screen.findByTestId('video-not-made')).textContent).toMatch(/no sound/)
+    // Skipped on purpose: nothing to rescue.
+    expect(screen.queryByRole('button', { name: 'Use a different video' })).toBeNull()
+  })
+
+  it('ENG-1148 — a FAILED video offers "Use a different video", with the upload, and sends a swap', async () => {
+    const writes: { url: string; body: unknown }[] = []
+    serveWith({ ...READY_REEL, status: 'failed', videoUrl: null, error: 'The video could not be downloaded because our Instagram reader has used up its monthly budget.' }, {}, writes)
+    render(<TodayCard workspaceId={WORKSPACE_ID} date={null} />)
+    expect((await screen.findByTestId('video-not-made')).textContent).toMatch(/monthly budget/)
+    fireEvent.click(screen.getByRole('button', { name: 'Use a different video' }))
+    expect(screen.getByLabelText(/Upload the video file instead/)).toBeTruthy()
+    fireEvent.change(screen.getByLabelText(/Link to a different Instagram or TikTok video/), { target: { value: 'https://www.instagram.com/reel/bbb/' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Make the video again' }))
+    await waitFor(() => expect(writes.some((w) => /\/video$/.test(w.url))).toBe(true))
+    expect(writes.find((w) => /\/video$/.test(w.url))!.body).toMatchObject({ action: 'swap', url: 'https://www.instagram.com/reel/bbb/' })
   })
 })

@@ -155,6 +155,8 @@ vi.mock('@xyflow/react', () => ({
     { id: 'e-prompt-image', source: 'prompt-1', target: 'imageGen-1', sourceHandle: 'text', targetHandle: 'text' },
   ],
   useNodes: () => mockFlowNodes,
+  // Measuring never finishes in jsdom, so the overlap tidy-up stays out of the way.
+  useNodesInitialized: () => false,
   useReactFlow: () => ({
     screenToFlowPosition: (point: { x: number; y: number }) => point,
   }),
@@ -245,7 +247,8 @@ describe('Power Studio canvas', () => {
     render(<PowerStudioCanvas templateId="ugc_ad" initialNodes={[]} initialEdges={[]} />)
 
     expect(screen.getByRole('complementary', { name: 'Fill in' })).toBeInTheDocument()
-    expect(screen.getAllByText(/Upload image/)).toHaveLength(2)
+    expect(screen.getByText('Your person')).toBeInTheDocument()
+    expect(screen.getByText('Your product')).toBeInTheDocument()
     expect(screen.queryByText(/Upload video/)).not.toBeInTheDocument()
     expect(screen.getByLabelText('Upload image of the person')).toBeInTheDocument()
     expect(screen.getByLabelText('Upload image of the product')).toBeInTheDocument()
@@ -370,12 +373,12 @@ describe('Power Studio canvas', () => {
 
     const failed = container.querySelector('[data-node-id="image-failed"]') as HTMLElement
     expect(failed).toHaveTextContent("Didn't work. Try again.")
-    expect(within(failed).getByRole('button', { name: 'Try again' })).toBeEnabled()
+    expect(within(failed).getByRole('button', { name: /^Try again/ })).toBeEnabled()
 
     const empty = container.querySelector('[data-node-id="video-empty"]') as HTMLElement
     expect(within(empty).getByText('Needs a prompt')).toBeInTheDocument()
     expect(empty).toHaveTextContent('Connect a Prompt, or type one in the Inspector.')
-    expect(within(empty).getByRole('button', { name: 'Run Model' })).toBeDisabled()
+    expect(within(empty).getByRole('button', { name: /^Run Model/ })).toBeDisabled()
 
     const upload = container.querySelector('[data-node-id="upload-failed"]') as HTMLElement
     expect(upload).toHaveTextContent("Couldn't upload maya.heic")
@@ -430,7 +433,7 @@ describe('Power Studio canvas', () => {
       />,
     )
 
-    fireEvent.click(within(container.querySelector('[data-node-id="video-short"]') as HTMLElement).getByRole('button', { name: 'Run Model' }))
+    fireEvent.click(within(container.querySelector('[data-node-id="video-short"]') as HTMLElement).getByRole('button', { name: /^Run Model/ }))
 
     const panel = await screen.findByLabelText('Not enough usage left')
     expect(panel).toHaveTextContent('UGC clip needs $4.00. You have $0.60 left.')
@@ -792,9 +795,9 @@ describe('Power Studio canvas', () => {
     const resolution = within(inspector).getByLabelText('Resolution') as HTMLSelectElement
     expect(resolution).toHaveValue('480p')
     expect([...resolution.options].map(o => o.value)).toEqual(['480p', '720p', '1080p'])
-    expect(within(inspector).getByText(/480p runs as a draft/i)).toBeInTheDocument()
+    expect(within(inspector).getByText(/480p is a quick draft/i)).toBeInTheDocument()
     expect(within(inspector).queryByRole('button', { name: 'Preview 480p' })).not.toBeInTheDocument()
-    expect(within(inspector).getByRole('button', { name: 'Run Model' })).toBeInTheDocument()
+    expect(within(inspector).getByRole('button', { name: /^Run Model/ })).toBeInTheDocument()
     expect(within(inspector).queryByRole('button', { name: /Convert this to 1080p/ })).not.toBeInTheDocument()
     expect(within(inspector).getByRole('button', { name: 'Static' })).toHaveAttribute('aria-pressed', 'true')
     fireEvent.click(within(inspector).getByRole('button', { name: 'Move' }))
@@ -872,7 +875,7 @@ describe('Power Studio canvas', () => {
     fireEvent.change(screen.getByLabelText('Node text'), { target: { value: 'a walking cat' } })
     const inspector = screen.getByLabelText('Node inspector')
     expect(within(inspector).getByLabelText('Resolution')).toHaveValue('480p')
-    fireEvent.click(within(inspector).getByRole('button', { name: 'Run Model' }))
+    fireEvent.click(within(inspector).getByRole('button', { name: /^Run Model/ }))
 
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -908,7 +911,7 @@ describe('Power Studio canvas', () => {
     fireEvent.change(screen.getByLabelText('Node text'), { target: { value: 'a walking cat' } })
     const inspector = screen.getByLabelText('Node inspector')
     fireEvent.change(within(inspector).getByLabelText('Resolution'), { target: { value: '720p' } })
-    fireEvent.click(within(inspector).getByRole('button', { name: 'Run Model' }))
+    fireEvent.click(within(inspector).getByRole('button', { name: /^Run Model/ }))
 
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -957,7 +960,7 @@ describe('Power Studio canvas', () => {
     const textName = video.querySelector('[data-port-label="Text*"]') as HTMLElement
     expect(textName).toBeTruthy()
     expect(textName.textContent).toBe('Text*')
-    expect(textName.style.color).toBe('rgb(14, 165, 233)')
+    expect(textName.style.color).toContain('--port-text')
     expect(textName.style.left).toBe('0px')
     expect(textName.style.transform).toContain('translate')
     expect(video.querySelector('[data-port-label="First Frame"]')).toBeNull()
@@ -973,7 +976,7 @@ describe('Power Studio canvas', () => {
     const refName = video.querySelector('[data-port-label="First Frame"]') as HTMLElement
     expect(refName).toBeTruthy()
     expect(refName.textContent).toBe('First Frame')
-    expect(refName.style.color).toBe('rgb(16, 185, 129)')
+    expect(refName.style.color).toContain('--port-image')
     fireEvent.blur(ref)
     expect(video.querySelector('[data-port-label]')).toBeNull()
   })
@@ -985,8 +988,8 @@ describe('Power Studio canvas', () => {
     const ref = image?.querySelector(
       '[data-handle="target Reference 1 empty — click to add"]',
     ) as HTMLElement | null
-    expect(text?.style.backgroundColor).toBe('rgb(14, 165, 233)')
-    expect(ref?.style.backgroundColor).toBe('rgb(16, 185, 129)')
+    expect(text?.style.backgroundColor).toContain('--port-text')
+    expect(ref?.style.backgroundColor).toContain('--port-image')
   })
 
   it('shows run needs in the inspector for the selected cube', () => {
@@ -1018,7 +1021,7 @@ describe('Power Studio canvas', () => {
     expect(within(inspector).getByLabelText('Node text')).toHaveValue('')
     expect(within(inspector).getByLabelText('Node text')).toHaveAttribute(
       'placeholder',
-      'Optional override — leave empty to use the connected Prompt',
+      'Optional. Leave empty to use the connected Prompt.',
     )
   })
 
@@ -1133,11 +1136,11 @@ describe('Power Studio canvas', () => {
     fireEvent.click(container.querySelector('[data-node-id="imageGen-1"]')!)
     fireEvent.change(screen.getByLabelText('Node text'), { target: { value: 'a red bicycle' } })
     const onCube = container.querySelector('[data-node-id="imageGen-1"]')!
-    expect(within(onCube as HTMLElement).getByRole('button', { name: 'Run Model' })).toHaveTextContent(
+    expect(within(onCube as HTMLElement).getByRole('button', { name: /^Run Model/ })).toHaveTextContent(
       /\$0\.27/,
     )
-    expect(screen.getByLabelText('Run credit cost')).toHaveTextContent(/AI Images/i)
-    fireEvent.click(within(onCube as HTMLElement).getByRole('button', { name: 'Run Model' }))
+    expect(screen.getByLabelText('Run credit cost')).toHaveTextContent(/per image/i)
+    fireEvent.click(within(onCube as HTMLElement).getByRole('button', { name: /^Run Model/ }))
 
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -1175,14 +1178,14 @@ describe('Power Studio canvas', () => {
     fireEvent.click(container.querySelector('[data-node-id="videoGen-1"]')!)
     fireEvent.change(screen.getByLabelText('Node text'), { target: { value: 'a walking cat' } })
     const inspector = screen.getByLabelText('Node inspector')
-    expect(within(inspector).getByLabelText('Run credit cost')).toHaveTextContent(/AI Videos/i)
+    expect(within(inspector).getByLabelText('Run credit cost')).toHaveTextContent(/About \$\d+\.\d\d/i)
     const videosGroup = within(inspector).getByRole('group', { name: 'Videos' })
     expect(within(videosGroup).queryByRole('slider')).toBeNull()
     const twoVideos = within(videosGroup).getByRole('button', { name: '2' })
     expect(twoVideos).toHaveAttribute('aria-pressed', 'false')
     fireEvent.click(twoVideos)
     expect(twoVideos).toHaveAttribute('aria-pressed', 'true')
-    const run = within(inspector).getByRole('button', { name: 'Run Model' })
+    const run = within(inspector).getByRole('button', { name: /^Run Model/ })
     expect(run).not.toBeDisabled()
     expect(run).toHaveTextContent(/\$\d+\.\d\d/)
     fireEvent.click(run)
@@ -1328,7 +1331,7 @@ describe('Power Studio canvas', () => {
     fireEvent.change(within(inspector).getByLabelText('Quality'), { target: { value: '1080p' } })
     expect(within(inspector).getByLabelText('Run credit cost')).toHaveTextContent('$40.35 for the first 11s at 1080p')
     fireEvent.change(within(inspector).getByLabelText('Quality'), { target: { value: '720p' } })
-    fireEvent.click(within(inspector).getByRole('button', { name: 'Run Model' }))
+    fireEvent.click(within(inspector).getByRole('button', { name: /^Run Model/ }))
 
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith('/api/v1/ai-videos', expect.objectContaining({ method: 'POST' }))

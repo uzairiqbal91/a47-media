@@ -1,5 +1,7 @@
 import { getToolName, isTextUIPart, isToolUIPart, type UIMessage } from 'ai'
 
+import { toolSuccessFromOutput } from '@/lib/agent/tool-outcome'
+
 import type { ChatMessageData } from './ChatMessage'
 
 /**
@@ -147,7 +149,7 @@ const SETTLED_STEP_TEXT = 'This step stopped before it finished.'
  * tool, or a payload whose own data happens to carry the word).
  */
 function toolReportedFailure(output: unknown): boolean {
-  return (output as { success?: unknown } | undefined)?.success === false
+  return toolSuccessFromOutput(output) === false
 }
 
 function toolRow(
@@ -292,9 +294,9 @@ export function uiMessagesToChatMessages(
         rows.push(
           superseded.has(toolCallId)
             ? toolRow(getToolName(part), toolCallId, {
-                state: 'output-available',
+                state: 'output-error',
                 input: part.input,
-                output: { success: true, superseded: true },
+                errorText: SETTLED_STEP_TEXT,
               })
             : toolRow(getToolName(part), toolCallId, part),
         )

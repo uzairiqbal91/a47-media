@@ -7,7 +7,7 @@
  *
  * surface/stage-raised card, 1 px border/on-stage, radius/card, clipped.
  *   Starter (05, three under the Studio intro): cover 274 × 180 · title (title/lg) · one line (body/md,
- *     text/on-stage-muted, 2 lines max) · "View template →" (title/md, accent/on-stage). Body 16 / 16 / 24.
+ *     text/on-stage-muted, 2 lines max) · "View template →" (title/md, accent/on-stage; "Create this style" since 6 Oct, Fish). Body 16 / 16 / 24.
  *   Library (06, Template Library tab): cover 220 × 246 · title · "View template →". Body 16.
  * Covers keep the drawn ratios and scale with the grid cell (StageGrid, min 240).
  * The WHOLE card is the link/button (Figma); "View template →" is the visible cue, not a second target.
@@ -41,7 +41,7 @@ export interface TemplateCardProps {
   className?: string
 }
 
-export function TemplateCard({ kind, title, detail, coverSrc, href, onOpen, linkLabel = 'View template', templateId, className }: TemplateCardProps) {
+export function TemplateCard({ kind, title, detail, coverSrc, href, onOpen, linkLabel = 'Create this style', templateId, className }: TemplateCardProps) {
   const starter = kind === 'starter'
   const classes = cn(
     'a47-press group flex w-full flex-col overflow-hidden rounded-card border border-stage-border bg-stage-card text-left',

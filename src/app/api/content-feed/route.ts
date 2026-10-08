@@ -565,6 +565,8 @@ export async function GET(req: NextRequest) {
       hasAudio: !!item.audio_file,
       hasVideo: !!item.video_url,
       hasImages: !!(item.generated_image_urls && Array.isArray(item.generated_image_urls) && item.generated_image_urls.length > 0),
+      // ENG-1073 — the client view labels a carousel "Carousel, N slides" and badges its thumbnail.
+      imageCount: Array.isArray(item.generated_image_urls) ? item.generated_image_urls.length : 0,
       heroImage: item.hero_image,
       versionNumber: item.version_number,
       // Agent multi-scene video (U5): the review surface links off `kind` + `videoStatus`.

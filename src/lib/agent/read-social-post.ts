@@ -23,6 +23,7 @@
  * the workflow-safe registry.
  */
 import { fetchXPost, fetchXThread, isXArticle, isXHost, threadCacheFor, threadText, xStatusId, type XThreadCache } from '@/lib/ai/x-post'
+import { SOCIAL_READ_UNCONFIGURED } from '@/lib/ingest/monid-run'
 import { fetchThreadsPost, isThreadsHost, threadsPostRef } from '@/lib/ai/threads-post'
 import type { CostSink } from '@/lib/clip-reel/fetch-instagram-clip'
 
@@ -51,6 +52,21 @@ export interface ReadSocialPostData {
 export type ReadSocialPostResult =
   | { success: true; data: ReadSocialPostData }
   | { success: false; error: string }
+
+function xReadError(reason: 'unsupported_target' | 'fetch_failed' | 'not_configured'): string {
+  switch (reason) {
+    case 'unsupported_target':
+      return 'That X link is not a readable single post. Paste the link to one post (an x.com/<user>/status/<id> URL).'
+    case 'not_configured':
+      return `${SOCIAL_READ_UNCONFIGURED} Tell the operator plainly; nothing was charged.`
+    case 'fetch_failed':
+      return 'X did not return that post — it may be deleted, protected, or temporarily unavailable. Tell the operator plainly; a pasted copy of the text can be discussed but never cited.'
+    default: {
+      const unreachable: never = reason
+      return unreachable
+    }
+  }
+}
 
 const NOTE =
   'This is the platform\'s own text, read back as context for this conversation. It is NOT a citable source and cannot back generated content on its own. To make content about this post, call research_topic with this URL in `source_urls` — research reads it as a source (and follows its link) and returns the article_id generation needs.'
@@ -133,15 +149,10 @@ export async function executeReadSocialPost(
     }
   }
 
-  const result = await fetchXPost(raw)
+  const result = await fetchXPost(raw, { sink })
   if (!result.ok) {
-    return {
-      success: false,
-      error:
-        result.reason === 'unsupported_target'
-          ? 'That X link is not a readable single post. Paste the link to one post (an x.com/<user>/status/<id> URL).'
-          : 'X did not return that post — it may be deleted, protected, or temporarily unavailable. Tell the operator plainly; a pasted copy of the text can be discussed but never cited.',
-    }
+    const error = xReadError(result.reason)
+    return { success: false, error }
   }
 
   const { post } = result

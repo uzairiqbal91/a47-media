@@ -21,6 +21,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { isFacebookCdnHost } from '@/lib/net/social-hosts'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { MAX_CHAT_ATTACHMENT_BYTES, sniffRasterImage } from './chat-attachments'
 import {
@@ -63,25 +64,43 @@ export interface RehostedImage {
   bytes: number
 }
 
-async function fetchWithHeaderSets(url: string, connectTimeIpCheck: boolean): Promise<Response> {
+const IMAGE_ACCEPT = 'image/webp,image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5'
+
+async function fetchWithHeaderSets(
+  url: string,
+  connectTimeIpCheck: boolean,
+  pageReferer?: string,
+): Promise<Response> {
   const origin = new URL(url).origin
+  const facebookCdn = isFacebookCdnHost(url)
+  const firstReferer = facebookCdn
+    ? (pageReferer || 'https://www.facebook.com/')
+    : `${origin}/`
   const attempts: HeadersInit[] = [
     {
       'user-agent': BROWSER_UA,
-      referer: `${origin}/`,
+      referer: firstReferer,
       // No `image/avif`: the byte check below cannot read AVIF, and a CDN that picks the format from
       // this header (Cloudinary f_auto, imgix auto=format) would otherwise send nothing usable.
-      accept: 'image/webp,image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5',
+      accept: IMAGE_ACCEPT,
     },
-    { 'user-agent': GOOGLEBOT_UA, accept: 'image/webp,image/png,image/jpeg,image/*;q=0.8' },
   ]
+  if (facebookCdn && pageReferer && pageReferer !== 'https://www.facebook.com/') {
+    attempts.push({
+      'user-agent': BROWSER_UA,
+      referer: 'https://www.facebook.com/',
+      accept: IMAGE_ACCEPT,
+    })
+  }
+  attempts.push({ 'user-agent': GOOGLEBOT_UA, accept: 'image/webp,image/png,image/jpeg,image/*;q=0.8' })
   let lastResponse: Response | null = null
   for (const headers of attempts) {
     const res = await safeFetch(url, { headers, signal: AbortSignal.timeout(15_000) }, { connectTimeIpCheck })
     if (res.ok) return res
     lastResponse = res
-    // Only a 403/401 earns the second header set; a 404 is a 404 however you ask.
-    if (res.status !== 403 && res.status !== 401) break
+    // Only a 403/401 earns the next header set; a 404 is a 404 however you ask.
+    // ENG-1118 — Facebook CDN often answers a CDN-origin Referer with HTTP 400, not 403.
+    if (res.status !== 403 && res.status !== 401 && !(facebookCdn && res.status === 400)) break
   }
   throw new RehostError(
     'fetch_failed',
@@ -97,7 +116,7 @@ async function fetchWithHeaderSets(url: string, connectTimeIpCheck: boolean): Pr
 export async function fetchExternalImageBytes(
   url: string,
   /** `connectTimeIpCheck`: for an address a web page supplied (see `SafeFetchOptions`). */
-  opts: { connectTimeIpCheck?: boolean } = {},
+  opts: { connectTimeIpCheck?: boolean; referer?: string } = {},
 ): Promise<{ buffer: Buffer; mime: string; ext: string }> {
   let parsed: URL
   try {
@@ -109,7 +128,7 @@ export async function fetchExternalImageBytes(
 
   let res: Response
   try {
-    res = await fetchWithHeaderSets(url, opts.connectTimeIpCheck ?? false)
+    res = await fetchWithHeaderSets(url, opts.connectTimeIpCheck ?? false, opts.referer)
   } catch (e) {
     if (e instanceof RehostError) throw e
     // safeFetch throws on an SSRF rejection — that is a REFUSAL, not a crash.
@@ -157,8 +176,9 @@ export async function rehostExternalImage(
   client: SupabaseClient,
   url: string,
   workspaceId: string,
+  opts: { referer?: string } = {},
 ): Promise<RehostedImage> {
-  const { buffer, mime, ext } = await fetchExternalImageBytes(url)
+  const { buffer, mime, ext } = await fetchExternalImageBytes(url, opts)
   const objectPath = transientAttachmentPath(workspaceId, ext)
   const { error: uploadError } = await client.storage
     .from(TRANSIENT_ATTACHMENT_BUCKET)

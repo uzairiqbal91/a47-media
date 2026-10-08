@@ -25,6 +25,7 @@
 
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { fetchDatasetItems, hasApifyToken, runActorBounded, type BoundedRunResult } from '@/lib/ingest/apify'
+import { monidRows, runMonidJson, socialVendorsConfigured } from '@/lib/ingest/monid-run'
 import { recordApifyCost, type CostSink } from '@/lib/clip-reel/fetch-instagram-clip'
 
 /** Hosts whose `/status/<id>` URLs this adapter recognises. Suffix-matched, mirroring `isSocialHost`,
@@ -74,9 +75,10 @@ export type XPostResult =
    * a profile, a search). Its content is not publicly reachable, so refusing is the honest answer;
    * fetching it as a status would be wrong and reading its HTML shell would be worse.
    * `fetch_failed` — the endpoint refused, 404'd, or returned a shape without `text` (with
-   * `allowMediaOnly`: without text and without any picture).
+   * `allowMediaOnly`: without text and without any picture), and a backup vendor was configured.
+   * `not_configured` — syndication missed and neither Apify nor Monid is configured. Not a crash.
    */
-  | { ok: false; reason: 'unsupported_target' | 'fetch_failed' }
+  | { ok: false; reason: 'unsupported_target' | 'fetch_failed' | 'not_configured' }
 
 /**
  * True for an X ARTICLE — X's own long-form format, `x.com/i/article/<id>`.
@@ -176,11 +178,29 @@ export async function fetchXPost(
    * `allowMediaOnly`: accept a post with a picture and no text, and fill `otherPictures` (Studio wants
    * the picture, not a source).
    */
-  opts: { signal?: AbortSignal; allowMediaOnly?: boolean } = {},
+  opts: { signal?: AbortSignal; allowMediaOnly?: boolean; sink?: CostSink } = {},
 ): Promise<XPostResult> {
   const id = xStatusId(url)
   if (!id) return { ok: false, reason: 'unsupported_target' }
 
+  const viaSyndication = await fetchXPostFromSyndication(url, id, opts)
+  if (viaSyndication.ok) return viaSyndication
+
+  const viaApify = await fetchXPostViaApify(url, id, opts)
+  if (viaApify?.ok) return viaApify
+
+  const viaMonid = await fetchXPostViaMonid(id, opts)
+  if (viaMonid?.ok) return viaMonid
+
+  if (!socialVendorsConfigured()) return { ok: false, reason: 'not_configured' }
+  return viaSyndication
+}
+
+async function fetchXPostFromSyndication(
+  url: string,
+  id: string,
+  opts: { signal?: AbortSignal; allowMediaOnly?: boolean },
+): Promise<XPostResult> {
   const endpoint = `${SYNDICATION_ENDPOINT}?id=${encodeURIComponent(id)}&token=${encodeURIComponent(syndicationToken(id))}&lang=en`
 
   let res: Response
@@ -255,6 +275,111 @@ export async function fetchXPost(
       otherPictures,
     },
   }
+}
+
+/** Apify tweet-scraper or TikHub tweet row → the same XPost shape syndication yields. */
+export function parseXPostFromUnknown(row: unknown, statusId: string, opts: { allowMediaOnly?: boolean } = {}): XPost | null {
+  if (!row || typeof row !== 'object') return null
+  let r = row as Record<string, unknown>
+  for (const key of ['data', 'tweet', 'legacy', 'result'] as const) {
+    const nested = r[key]
+    if (nested && typeof nested === 'object' && !Array.isArray(nested)) r = nested as Record<string, unknown>
+  }
+  const text = (
+    typeof r.fullText === 'string' ? r.fullText
+      : typeof r.full_text === 'string' ? r.full_text
+        : typeof r.text === 'string' ? r.text
+          : ''
+  ).trim()
+  const author = (r.author && typeof r.author === 'object' ? r.author
+    : r.user && typeof r.user === 'object' ? r.user
+      : {}) as Record<string, unknown>
+  const rawHandle = typeof author.userName === 'string' ? author.userName
+    : typeof author.screen_name === 'string' ? author.screen_name
+      : typeof author.username === 'string' ? author.username
+        : ''
+  const handle = /^[A-Za-z0-9_]{1,15}$/.test(rawHandle) ? rawHandle : null
+  const authorName =
+    (typeof author.name === 'string' && author.name.trim().slice(0, MAX_AUTHOR_CHARS)) ||
+    (handle ? `@${handle}` : 'X')
+  const entities = (r.entities && typeof r.entities === 'object' ? r.entities : {}) as Record<string, unknown>
+  const rawUrls = Array.isArray(entities.urls) ? entities.urls : []
+  const outboundLinks: string[] = []
+  for (const entry of rawUrls) {
+    if (!entry || typeof entry !== 'object') continue
+    const expanded = (entry as Record<string, unknown>).expanded_url
+    if (typeof expanded !== 'string') continue
+    try {
+      const { protocol } = new URL(expanded)
+      if (protocol === 'http:' || protocol === 'https:') outboundLinks.push(expanded)
+    } catch { /* drop */ }
+  }
+  const photos: string[] = []
+  const pushPhoto = (value: unknown) => {
+    if (typeof value === 'string' && value.startsWith('https://') && /pbs\.twimg\.com/i.test(value) && !photos.includes(value)) {
+      photos.push(value)
+    }
+  }
+  for (const media of Array.isArray(r.media) ? r.media : []) {
+    if (!media || typeof media !== 'object') continue
+    const m = media as Record<string, unknown>
+    pushPhoto(m.media_url_https ?? m.url)
+  }
+  const createdAt = typeof r.createdAt === 'string' ? r.createdAt : typeof r.created_at === 'string' ? r.created_at : null
+  if (!text && !(opts.allowMediaOnly && photos.length > 0)) return null
+  return {
+    text,
+    authorName,
+    authorHandle: handle,
+    createdAt,
+    outboundLinks: Array.from(new Set(outboundLinks)),
+    statusUrl: handle ? `https://x.com/${handle}/status/${statusId}` : `https://x.com/i/status/${statusId}`,
+    photos,
+    otherPictures: [],
+  }
+}
+
+async function fetchXPostViaApify(
+  url: string,
+  id: string,
+  opts: { allowMediaOnly?: boolean; sink?: CostSink },
+): Promise<XPostResult | null> {
+  if (!hasApifyToken()) return null
+  try {
+    const run = await runActorBounded(
+      X_THREAD_ACTOR,
+      { startUrls: [url], maxItems: 1 },
+      { timeoutSecs: X_THREAD_ACTOR_TIMEOUT_SECS, waitMs: X_THREAD_WAIT_MS, maxChargeUsd: X_THREAD_MAX_CHARGE_USD },
+    )
+    await recordApifyCost(opts.sink, run, 'x_post_fetch')
+    if (run.indeterminate || run.status !== 'SUCCEEDED' || !run.datasetId) return null
+    const items = await fetchDatasetItems(run.datasetId)
+    const post = parseXPostFromUnknown(items[0], id, opts)
+    return post ? { ok: true, post } : null
+  } catch (err) {
+    console.warn('[x-post] apify fallback failed', err instanceof Error ? err.message : String(err))
+    return null
+  }
+}
+
+async function fetchXPostViaMonid(
+  id: string,
+  opts: { allowMediaOnly?: boolean },
+): Promise<XPostResult | null> {
+  const output = await runMonidJson({
+    provider: 'tikhub',
+    endpoint: '/api/v1/twitter/web/fetch_tweet_detail',
+    input: { query: { tweet_id: id } },
+    waitMs: 45_000,
+    label: 'x',
+  })
+  if (!output) return null
+  for (const row of monidRows(output)) {
+    const post = parseXPostFromUnknown(row, id, opts)
+    if (post) return { ok: true, post }
+  }
+  const post = parseXPostFromUnknown(output, id, opts)
+  return post ? { ok: true, post } : null
 }
 
 /** `mediaDetails[]` picture addresses of the given types (a video's `media_url_https` is its poster). */

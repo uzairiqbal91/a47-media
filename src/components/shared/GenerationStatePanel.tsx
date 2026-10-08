@@ -39,19 +39,25 @@ interface Props extends GenerationStateInput {
   retryLabel?: string
   onCancel?: () => void
   onAdjust?: () => void
+  /** "stage": on the dark New Direction preview (ENG-1046), soft fills, no outlines. */
+  tone?: 'light' | 'stage'
 }
 
-export function GenerationStatePanel({ errorMessage, required, balance, onRetry, retryLabel = 'Retry', onCancel, onAdjust, ...input }: Props) {
+export function GenerationStatePanel({ errorMessage, required, balance, onRetry, retryLabel = 'Retry', onCancel, onAdjust, tone = 'light', ...input }: Props) {
+  const stage = tone === 'stage'
+  const c = stage
+    ? { box: 'bg-stage-card', title: 'text-stage-foreground', muted: 'text-stage-muted', failed: 'text-[#F97066]', button: 'rounded-control bg-stage-foreground/[0.08] text-stage-foreground focus-visible:ring-stage-accent' }
+    : { box: 'border border-border bg-card', title: 'text-foreground', muted: 'text-muted-foreground', failed: 'text-destructive', button: 'rounded-sm border border-border text-foreground focus-visible:ring-ring' }
   const state = stateFor(input)
   const isLoading = state.title === 'Loading' || state.action === 'cancel'
   const Icon = input.status === 'low-credit' ? WalletCards : input.status === 'failed' ? AlertCircle : input.status === 'cancelled' ? CircleOff : Loader2
   const message = input.status === 'failed' && errorMessage ? `${errorMessage}. ${state.message.replace('This generation could not be completed. ', '')}` : state.message
-  return <div role={input.status === 'failed' || input.status === 'low-credit' ? 'alert' : 'status'} className="flex flex-col items-center justify-center gap-3 border border-border bg-card p-6 text-center">
-    <Icon className={`h-7 w-7 ${isLoading ? 'animate-spin text-muted-foreground' : input.status === 'failed' ? 'text-destructive' : 'text-muted-foreground'}`} aria-hidden="true" />
-    <div><p className="text-sm font-medium text-foreground">{state.title}</p><p className="mt-1 max-w-md text-sm text-muted-foreground">{message}</p>
-      {input.status === 'low-credit' && required != null && balance != null && <p className="mt-1 text-xs text-muted-foreground">Needs {formatUsageDollars(required)} · {formatUsageDollars(balance)} left</p>}</div>
-    {state.action === 'retry' && onRetry && <button type="button" onClick={onRetry} className="min-h-11 rounded-sm border border-border px-4 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{retryLabel}</button>}
-    {state.action === 'cancel' && onCancel && <button type="button" onClick={onCancel} className="min-h-11 rounded-sm border border-border px-4 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Cancel</button>}
-    {state.action === 'credits' && <div className="flex flex-wrap justify-center gap-2"><a href="/dashboard/settings?tab=credits" className="min-h-11 rounded-sm border border-border px-4 py-3 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Add usage</a>{onAdjust && <button type="button" onClick={onAdjust} className="min-h-11 rounded-sm border border-border px-4 text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Adjust generation</button>}</div>}
+  return <div role={input.status === 'failed' || input.status === 'low-credit' ? 'alert' : 'status'} className={`flex flex-col items-center justify-center gap-3 p-6 text-center ${c.box}`}>
+    <Icon className={`h-7 w-7 ${isLoading ? `animate-spin ${c.muted}` : input.status === 'failed' ? c.failed : c.muted}`} aria-hidden="true" />
+    <div><p className={`text-sm font-medium ${c.title}`}>{state.title}</p><p className={`mt-1 max-w-md text-sm ${c.muted}`}>{message}</p>
+      {input.status === 'low-credit' && required != null && balance != null && <p className={`mt-1 text-xs ${c.muted}`}>Needs {formatUsageDollars(required)} · {formatUsageDollars(balance)} left</p>}</div>
+    {state.action === 'retry' && onRetry && <button type="button" onClick={onRetry} className={`min-h-11 px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 ${c.button}`}>{retryLabel}</button>}
+    {state.action === 'cancel' && onCancel && <button type="button" onClick={onCancel} className={`min-h-11 px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 ${c.button}`}>Cancel</button>}
+    {state.action === 'credits' && <div className="flex flex-wrap justify-center gap-2"><a href="/dashboard/settings?tab=credits" className={`min-h-11 px-4 py-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 ${c.button}`}>Add usage</a>{onAdjust && <button type="button" onClick={onAdjust} className={`min-h-11 px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 ${c.button}`}>Adjust generation</button>}</div>}
   </div>
 }

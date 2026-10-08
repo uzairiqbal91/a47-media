@@ -14,6 +14,7 @@ import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 import { normalizeImage } from '@/lib/media-library/normalize'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
 import { PreviewDialog } from '@/components/creation/preview-dialog'
+import { downloadFile } from '@/components/ai-videos/utils'
 
 interface Props {
   images: AiImageGeneration[]
@@ -221,7 +222,7 @@ export function ImageLightbox({
           primaryAction={{ label: 'Create variation', icon: Pencil, onSelect: () => onCreateVariation(image) }}
           secondaryActions={[
             { label: 'Regenerate', icon: RefreshCw, onSelect: () => onRegenerate(image) },
-            { label: 'Download', icon: Download, onSelect: () => { if (image.image_url) window.open(image.image_url, '_blank', 'noopener') } },
+            { label: 'Download', icon: Download, onSelect: () => { if (image.image_url) void downloadFile(image.image_url, `ai-image-${image.id.slice(0, 8)}.png`) } },
             { label: 'Animate in Video', icon: SquarePlay, onSelect: () => onAnimate(image) },
           ]}
           toolActions={[

@@ -8,6 +8,7 @@ const recordMock = vi.fn(async () => ({ recorded: true as const, costUsd: 0.002 
 vi.mock('@/lib/ai/openrouter-cost-ledger', () => ({ recordOpenRouterCost: (...a: unknown[]) => recordMock(...(a as [])) }))
 
 import {
+  withoutCreditLines,
   REEL_HEADLINE_NOTES,
   onlyCutWords,
   REEL_COPY_EXAMPLE,
@@ -141,6 +142,46 @@ describe('writeReelCopy', () => {
     const invented = vi.fn().mockResolvedValue(reply({ headline: 'Video shows Talabat rider helping in Dubai.', summary: 'A rider helps.' }))
     const withStoryName = { ...params(invented), facts: { ...FACTS, storyPoint: 'A Talabat rider helps a driver.' } }
     expect((await writeReelCopy(withStoryName)).headline).toBeNull()
+  })
+
+  it('ENG-1153 — a credit line the writer adds to its summary is dropped, not judged as a name', async () => {
+    const call = vi.fn(async () => reply({ headline: 'Video shows a delivery rider helping a driver in Dubai.', summary: 'A rider pushes a broken-down car.\n\nCredit: @lovindubai' }))
+    const out = await writeReelCopy(params(call))
+    expect(call).toHaveBeenCalledTimes(1)
+    expect(out.headline).toBe('Video shows a delivery rider helping a driver in Dubai.')
+    expect(out.caption).toBe('A rider pushes a broken-down car.\n\n🎥 @lovindubai on Instagram')
+  })
+
+  it('ENG-1153 — a good headline survives a summary that invented a name; the caption takes a summary that passed', async () => {
+    const call = vi.fn()
+      .mockResolvedValueOnce(reply({ headline: 'Video shows a delivery rider helping a driver in Dubai.', summary: 'Talabat rider helps.' }))
+      .mockResolvedValueOnce(reply({ headline: 'Video shows a Talabat rider helping.', summary: 'A rider pushes a broken-down car.' }))
+    const out = await writeReelCopy(params(call))
+    expect(call).toHaveBeenCalledTimes(2)
+    expect(out.headline).toBe('Video shows a delivery rider helping a driver in Dubai.')
+    expect(out.caption).toBe('A rider pushes a broken-down car.\n\n🎥 @lovindubai on Instagram')
+    expect(out.error).toBeUndefined()
+  })
+
+  it('ENG-1153 — when no summary passes, the good headline still goes on with the neutral caption line', async () => {
+    const call = vi.fn().mockResolvedValue(reply({ headline: 'Video shows a delivery rider helping a driver in Dubai.', summary: 'Talabat rider helps.' }))
+    const out = await writeReelCopy(params(call))
+    expect(out.headline).toBe('Video shows a delivery rider helping a driver in Dubai.')
+    expect(out.caption).toBe('A video from our watch list.\n\n🎥 @lovindubai on Instagram')
+  })
+
+  it('withoutCreditLines keeps the story and drops only credit lines', () => {
+    expect(withoutCreditLines('A rider helps.\n\nCredit: @lovindubai')).toBe('A rider helps.')
+    expect(withoutCreditLines('A rider helps.\nVia @lovindubai')).toBe('A rider helps.')
+    expect(withoutCreditLines('A rider helps.\n@lovindubai')).toBe('A rider helps.')
+    expect(withoutCreditLines('Video shows a rider helping a driver.')).toBe('Video shows a rider helping a driver.')
+    expect(withoutCreditLines('Source of the delay was a crash.')).toBe('Source of the delay was a crash.')
+    expect(withoutCreditLines('A rider helps.\nCredit: Lovin Dubai')).toBe('A rider helps.')
+    expect(withoutCreditLines('A rider helps.\n📹 Credit: @lovindubai')).toBe('A rider helps.')
+    // The story stays, even when it opens with a word a credit could use.
+    for (const story of ['Source: police', 'Video: CCTV', 'Footage: rescue at sea', 'Credits roll.', 'Video shows a rescue.']) {
+      expect(withoutCreditLines(story)).toBe(story)
+    }
   })
 
   it('calls the writer with reasoning off', async () => {

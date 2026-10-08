@@ -241,6 +241,26 @@ function assertResult<T>(result: { data: T | null; error: { code?: string; messa
   return result.data
 }
 
+const FAILED_TOOL_CONTENT = /:\s*Failed\s*$/
+
+/**
+ * A chip can be written `Done` on the step that only saw the tool's name, before the result exists.
+ * The event key is then taken, and a later `Failed` write used to be thrown away — the green tick
+ * stayed after the reply had already said the call failed. Only that direction is rewritten.
+ * A replay of the same failure, and every other message type, still returns the row already stored.
+ */
+function failedToolCallReplacesDone(
+  existing: Record<string, unknown>,
+  next: { messageType?: string; content: string },
+): boolean {
+  if (next.messageType !== 'tool_call' || !FAILED_TOOL_CONTENT.test(next.content)) return false
+  const content = typeof existing.content === 'string' ? existing.content : ''
+  if (FAILED_TOOL_CONTENT.test(content)) return false
+  const metadata = existing.metadata
+  if (metadata && typeof metadata === 'object' && (metadata as { success?: unknown }).success === false) return false
+  return true
+}
+
 export function createMessageStore(client?: AgentMessageStoreClient) {
   async function service(): Promise<AgentMessageStoreClient> {
     return client ?? createServiceClient()
@@ -260,7 +280,18 @@ export function createMessageStore(client?: AgentMessageStoreClient) {
       if (inserted.error.code !== '23505') throw new Error(inserted.error.message)
       const existing = await db.from('agent_messages').select('*')
         .eq('task_id', parsed.taskId).eq('event_key', parsed.eventKey).single()
-      return assertResult(existing) as Record<string, unknown>
+      const row = assertResult(existing) as Record<string, unknown>
+      if (!failedToolCallReplacesDone(row, parsed)) return row
+      const previous = row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
+        ? row.metadata as Record<string, unknown>
+        : {}
+      const metadata = agentMessageMetadataSchema.safeParse({ ...previous, ...parsed.metadata, success: false })
+      if (!metadata.success) return row
+      const updated = await db.from('agent_messages').update({
+        content: parsed.content,
+        metadata: metadata.data,
+      }).eq('task_id', parsed.taskId).eq('event_key', parsed.eventKey).select().single()
+      return assertResult(updated) as Record<string, unknown>
     },
   }
 }

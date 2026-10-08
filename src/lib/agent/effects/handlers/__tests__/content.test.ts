@@ -306,6 +306,32 @@ describe('content effect handlers', () => {
     })
   })
 
+  it('ENG-1116: no photos on an article skips pictures on the durable intent', async () => {
+    const caps = capabilities()
+    const api = effects({})
+
+    await createContentEffectHandlers(caps).generate_full_pipeline!(context(
+      'generate_full_pipeline',
+      'prepare',
+      {
+        article_id: 'article-1',
+        lens_id: 'lens-1',
+        format_spec_id: 'custom-text-id',
+        modality: 'text',
+        format_description: 'Write an article, start now, no photos.',
+        text_kind: 'article',
+      },
+      api,
+    ))
+
+    expect(vi.mocked(caps.prepare).mock.calls[0][0].formatIntent).toEqual({
+      modality: 'text',
+      description: 'Write an article, start now, no photos.',
+      textKind: 'article',
+      skipPictures: true,
+    })
+  })
+
   it('ENG-992: carries the short / in-depth choice on an article, and never on a non-article', async () => {
     const caps = capabilities()
     const handlers = createContentEffectHandlers(caps)

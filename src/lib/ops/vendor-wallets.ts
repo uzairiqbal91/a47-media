@@ -82,10 +82,13 @@ export function dailyBurnFromTopup(remaining: number, lastTopup: number, topupAt
   return spent / days
 }
 
+/** ENG-1148 — Apify joins as a capped monthly account: "remaining" is the cap minus this month's use. */
+export type WalletProvider = 'fal' | 'openrouter' | 'apify'
+
 export type WalletRead =
   | {
       ok: true
-      provider: 'fal' | 'openrouter'
+      provider: WalletProvider
       remaining: number
       dailyBurn: number | null
       lastTopup: number | null
@@ -93,7 +96,7 @@ export type WalletRead =
     }
   | {
       ok: false
-      provider: 'fal' | 'openrouter'
+      provider: WalletProvider
       reason: 'missing_key' | 'forbidden' | 'http' | 'parse'
       detail: string
     }
@@ -157,6 +160,42 @@ export async function readFalWallet(fetchJson: JsonFetch = defaultJsonFetch): Pr
     lastTopup,
     dailyBurn: dailyBurnFromTopup(remaining, lastTopup, topupAt),
     source: 'GET /v1/account/billing?expand=credits',
+  }
+}
+
+/**
+ * ENG-1148 — the Apify account (our Instagram / TikTok reader). It has no prepaid balance but a
+ * monthly spending CAP; on 8 Oct it ran out at 00:34 UTC ($29.28 of $29) and every watch-list read
+ * and morning video failed until Andre raised it. Read from the free account-limits endpoint (no
+ * actor run, no charge): remaining = cap − this month's usage, compared against the cap, with the
+ * burn averaged over the days of the current usage cycle.
+ */
+export async function readApifyWallet(fetchJson: JsonFetch = defaultJsonFetch, now = new Date()): Promise<WalletRead> {
+  const token = process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim()
+  if (!token) return { ok: false, provider: 'apify', reason: 'missing_key', detail: 'APIFY_TOKEN and APIFY_API_KEY are unset' }
+  const { status, json } = await fetchJson('https://api.apify.com/v2/users/me/limits', {
+    Authorization: `Bearer ${token}`,
+    Accept: 'application/json',
+  })
+  if (status === 401 || status === 403) {
+    return { ok: false, provider: 'apify', reason: 'forbidden', detail: 'The Apify token was rejected by /v2/users/me/limits' }
+  }
+  if (status !== 200) return { ok: false, provider: 'apify', reason: 'http', detail: `Apify limits HTTP ${status}` }
+  const data = (json as { data?: { limits?: { maxMonthlyUsageUsd?: unknown }; current?: { monthlyUsageUsd?: unknown }; monthlyUsageCycle?: { startAt?: unknown } } } | null)?.data
+  const cap = num(data?.limits?.maxMonthlyUsageUsd)
+  const used = num(data?.current?.monthlyUsageUsd)
+  if (cap == null || used == null) {
+    return { ok: false, provider: 'apify', reason: 'parse', detail: 'Apify limits JSON had no limits.maxMonthlyUsageUsd or current.monthlyUsageUsd' }
+  }
+  const startAt = typeof data?.monthlyUsageCycle?.startAt === 'string' ? data.monthlyUsageCycle.startAt : null
+  const days = startAt ? (now.getTime() - Date.parse(startAt)) / (24 * 60 * 60 * 1000) : NaN
+  return {
+    ok: true,
+    provider: 'apify',
+    remaining: cap - used,
+    lastTopup: cap,
+    dailyBurn: Number.isFinite(days) && days >= 1 ? used / days : null,
+    source: 'GET /v2/users/me/limits',
   }
 }
 
@@ -339,5 +378,6 @@ export function walletRunbook(): string {
     '- ILMU — Ken ken@a47.ae — console.ilmu.ai Usage (no balance API; 402 is the empty-pool signal).',
     '- BytePlus Ark + Seed Audio — Andre (console login andre_2734) — PAYG ModelArk billing.',
     '- DashScope / Gemini / Higgsfield — Andre — PAYG consoles.',
+    '- Apify (Instagram / TikTok reader) — Andre — console.apify.com → Billing → raise the monthly usage limit (a cap, not a balance; it resets each cycle).',
   ].join('\n')
 }

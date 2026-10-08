@@ -120,6 +120,11 @@ export interface ReelLayout {
     /** Index into `headlineHeights` — which size was used. */
     sizeIndex: number
     position: HeadlinePosition
+    /**
+     * ENG-1153 — no spot was clear, so the headline sits on a SOLID band drawn over the clip's own
+     * on-screen text (never over a face). The overlay paints it opaque in the brand's colour.
+     */
+    coversClipText?: boolean
   } | null
   /** Why there is no headline when one was offered. */
   headlineLeftOut: 'no_clear_spot' | 'no_room' | null
@@ -213,6 +218,7 @@ function planFullScreen(input: ReelLayoutInput, shape: ClipShape, scale: number,
         break search
       }
     }
+    if (!headline) headline = bandOverClipText(input, keepClearOnFrame, logoBox, lowerReserve)
     if (!headline) headlineLeftOut = keepClearOnFrame.length > 0 ? 'no_clear_spot' : 'no_room'
   }
 
@@ -229,6 +235,59 @@ function planFullScreen(input: ReelLayoutInput, shape: ClipShape, scale: number,
     keepClearOnFrame,
     pictureKept: Number(kept.toFixed(3)),
   }
+}
+
+/** ENG-1153 — the tallest band drawn over a clip's caption; past this it hides too much video. */
+const MAX_COVER_BAND_HEIGHT = 360
+
+/**
+ * ENG-1153 — Andre (8 Oct): when faces and the clip's own captions leave no clear spot, the headline
+ * goes on a solid band in the brand's colour OVER the clip's own text — never over a face, never over
+ * our logo, always inside the safe zone and the cover crop. On production 7–8 Oct the writer's
+ * headline reached the video 0 times in 5; two of those were "no clear spot".
+ *
+ * The band covers the WHOLE caption it sits on (a caption taller than {@link MAX_COVER_BAND_HEIGHT},
+ * or reaching outside the drawable area, is skipped), so the creator's words never peek out cut. Captions nearer the template's own spot are
+ * tried first: lower first for the strip templates, upper first for template 1.
+ */
+function bandOverClipText(
+  input: ReelLayoutInput,
+  bands: ReelLayout['keepClearOnFrame'],
+  logoBox: ReelBox | null,
+  lowerReserve: number,
+): ReelLayout['headline'] {
+  const faces = bands.filter((band) => band.kind === 'face')
+  const texts = bands.filter((band) => band.kind === 'text')
+  if (texts.length === 0) return null
+  const areaTop = REEL_COVER_HEADLINE_RECT.y
+  const areaBottom = Math.min(boxBottom(REEL_COVER_HEADLINE_RECT), SAFE_BOTTOM - EDGE_GAP - lowerReserve)
+  const ordered = [...texts].sort((a, b) => input.template === 'headline_top' ? a.top - b.top : b.bottom - a.bottom)
+  for (let sizeIndex = 0; sizeIndex < input.headlineHeights.length; sizeIndex++) {
+    const minHeight = input.headlineHeights[sizeIndex] + 2 * TEXT_PAD
+    for (const text of ordered) {
+      // The WHOLE caption, or not at all: a band that stops part-way leaves the creator's words cut
+      // in half above or below ours (review of ENG-1153). A caption reaching past the area we may
+      // draw in, or taller than the cap, is not a place for the band.
+      let top = Math.floor(text.top)
+      let bottom = Math.ceil(text.bottom)
+      if (top < areaTop || bottom > areaBottom) continue
+      if (bottom - top > MAX_COVER_BAND_HEIGHT) continue
+      if (bottom - top < minHeight) {
+        const middle = (top + bottom) / 2
+        top = Math.round(middle - minHeight / 2)
+        bottom = top + minHeight
+        if (top < areaTop) { bottom += areaTop - top; top = areaTop }
+        if (bottom > areaBottom) { top -= bottom - areaBottom; bottom = areaBottom }
+      }
+      if (top < areaTop || bottom > areaBottom) continue
+      const box = { x: REEL_SAFE_RECT.x, y: top, width: REEL_SAFE_RECT.width, height: bottom - top }
+      if (faces.some((face) => verticalOverlap(box, face) > 0)) continue
+      if (logoBox && boxesOverlap(box, logoBox)) continue
+      const position: HeadlinePosition = top + box.height / 2 < REEL_FRAME.height / 2 ? 'upper' : 'lower'
+      return { box, textBox: insetText(box), sizeIndex, position, coversClipText: true }
+    }
+  }
+  return null
 }
 
 /* ───────────────────────────── centred (landscape / square) ───────────────────────────── */
@@ -364,7 +423,9 @@ export function checkReelLayout(layout: ReelLayout): ReelLayoutViolation[] {
   if (layout.frame && !boxInside(layout.frame, REEL_SAFE_RECT)) out.push('frame_outside_safe_zone')
   if (headline && layout.logo && boxesOverlap(headline, layout.logo)) out.push('headline_covers_logo')
   if (headline && layout.mode === 'box' && boxesOverlap(headline, layout.video)) out.push('headline_covers_video')
-  if (headline && layout.keepClearOnFrame.some((band) => verticalOverlap(headline, band) > 0)) {
+  // ENG-1153 — a band placed over the clip's own text may cover that text, never a face.
+  const coversText = Boolean(layout.headline?.coversClipText)
+  if (headline && layout.keepClearOnFrame.some((band) => (!coversText || band.kind === 'face') && verticalOverlap(headline, band) > 0)) {
     out.push('headline_covers_face_or_text')
   }
   const logoBox = layout.logo

@@ -9,7 +9,7 @@ describe('estimateImageRunCredits', () => {
     const estimate = estimateImageRunCredits()
     expect(estimate.credits).toBe(imageCreditsPerImage('gpt-image-2.5-flare', null))
     expect(estimate.label).toBe('$0.27')
-    expect(estimate.detail).toMatch(/AI Images/)
+    expect(estimate.detail).toMatch(/per image/)
     expect(estimate.detail).toMatch(/exact cost/)
   })
 
@@ -75,7 +75,7 @@ describe('estimateVideoRunCredits', () => {
     data.options = { ...data.options, extendTask: true, duration: 5, resolution: '480p' }
     const estimate = estimateVideoRunCredits(data, { sourceSeconds: 12 })
     expect(estimate?.credits).toBe(calculateSeedance25ReservationCredits(5, 'with-reference-video', 12, '480p'))
-    expect(estimate?.detail).toMatch(/12s clip/)
+    expect(estimate?.detail).toMatch(/12 s clip/)
   })
 })
 

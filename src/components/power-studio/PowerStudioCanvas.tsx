@@ -14,12 +14,11 @@ import {
   type MutableRefObject,
 } from 'react'
 import {
-  Background,
-  BackgroundVariant,
   Controls,
   Handle,
   Position,
   ReactFlow,
+  useNodesInitialized,
   useReactFlow,
   useUpdateNodeInternals,
   useEdges,
@@ -54,7 +53,6 @@ import {
   createDataFromCatalogEntry,
   defaultOptionsForModel,
   findCatalogEntry,
-  getPowerStudioCatalog,
   type CatalogCategory,
   type CatalogEntry,
 } from './power-studio-catalog'
@@ -81,7 +79,6 @@ import {
 } from './power-studio-clipboard'
 import {
   PORT_HEX,
-  PORT_LEGEND,
   runRequirementsFor,
   type PortSpec,
 } from './power-studio-run-requirements'
@@ -117,6 +114,7 @@ import { PowerStudioPromptChat } from './PowerStudioPromptChat'
 import { PromptChatSessionProvider } from './power-studio-prompt-chat-session'
 import { downloadFile } from '@/components/ai-videos/utils'
 import { CameraMoveField } from './CameraMoveField'
+import { resolveBlockOverlaps } from './power-studio-layout'
 import { applyCameraPhrase, cameraPhrase, stripCameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
 import { formatUsageDollars } from '@/lib/usage/prices'
@@ -127,10 +125,14 @@ import { GENJUTSU_RESTYLE_STYLES } from '@/lib/ai/genjutsu-restyle-styles'
 import { DEFAULT_GPT_IMAGE_MODEL } from '@/lib/ai/graphic-ladder-limits'
 import { GenjutsuStyleGrid } from '@/components/ai-videos/GenjutsuStyleGrid'
 import { ProviderMark } from '@/components/shared/ProviderMark'
-import { Download, Loader2, Menu, Plus } from 'lucide-react'
+import { Download, Keyboard, Loader2, Menu, Plus, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import type { UgcAdBrief } from '@/lib/ai/ugc-ad-brief'
-import { UGC_AD_TEMPLATE_ID, UGC_SAMPLE_PERSON_URL } from '@/lib/power-studio/templates/ugc-ad'
+import {
+  UGC_AD_TEMPLATE_ID,
+  UGC_SAMPLE_PERSON_URL,
+  UGC_SUGGESTED_PROMPT,
+} from '@/lib/power-studio/templates/ugc-ad'
 
 export type { PowerStudioNode }
 
@@ -142,15 +144,15 @@ const openPortMenuContext = createContext<
 >(() => {})
 
 const NODE_WIDTH: Record<PowerNodeKind, string> = {
-  prompt: 'w-96',
-  uploadImage: 'w-96',
-  uploadVideo: 'w-96',
-  imageGen: 'w-96',
-  videoGen: 'w-96',
+  prompt: 'w-64',
+  uploadImage: 'w-64',
+  uploadVideo: 'w-64',
+  imageGen: 'w-72',
+  videoGen: 'w-72',
 }
 
 const fieldClass =
-  'nodrag nopan w-full rounded-md border border-input bg-background px-2 py-1.5 text-sm text-foreground'
+  'nodrag nopan w-full rounded-control border border-input bg-background px-2.5 py-2 text-sm text-foreground accent-primary'
 
 function PortHandle({
   kind,
@@ -194,8 +196,8 @@ function PortHandle({
   const color = PORT_HEX[kind]
   const style: CSSProperties =
     type === 'source'
-      ? { right: -6, top, backgroundColor: color, borderColor: '#fff' }
-      : { left: -6, top, backgroundColor: color, borderColor: need === 'required' ? color : '#fff' }
+      ? { right: -6, top, backgroundColor: color, borderColor: 'hsl(var(--stage-card))' }
+      : { left: -6, top, backgroundColor: color, borderColor: need === 'required' ? color : 'hsl(var(--stage-card))' }
   const visibleName = label ? `${label}${need === 'required' ? '*' : ''}` : ''
   return (
     <>
@@ -227,7 +229,7 @@ function PortHandle({
         <span
           aria-hidden
           data-port-label={visibleName}
-          className="pointer-events-none absolute whitespace-nowrap text-[9px] font-medium leading-none"
+          className="pointer-events-none absolute whitespace-nowrap text-xs font-medium leading-none"
           style={{
             left: 0,
             top,
@@ -285,7 +287,7 @@ function MediaDownloadButton({
       aria-label={kind === 'video' ? 'Download video' : 'Download image'}
       title="Download"
       disabled={busy}
-      className="nodrag nopan absolute right-1 top-1 z-10 flex h-6 w-6 items-center justify-center rounded bg-black/60 text-white hover:bg-black/80 disabled:opacity-60"
+      className="nodrag nopan absolute right-1 top-1 z-10 flex h-6 w-6 items-center justify-center rounded-control bg-black/60 text-white hover:bg-black/80 disabled:opacity-60"
       onClick={event => {
         event.stopPropagation()
         event.preventDefault()
@@ -365,7 +367,7 @@ function GenerationWait({
     <div
       data-media-well={kind}
       aria-label={kind === 'video' ? 'Video generating' : 'Image generating'}
-      className="mt-2 flex min-h-48 flex-col items-center justify-center gap-3 rounded-md bg-stage-deep px-4 py-8 text-center"
+      className="mt-2 flex min-h-48 flex-col items-center justify-center gap-3 rounded-card bg-stage-deep px-4 py-8 text-center"
     >
       <Loader2 className="h-6 w-6 animate-spin text-stage-accent" aria-hidden />
       <p className="text-xs text-stage-muted">
@@ -430,7 +432,7 @@ function MediaWell({
       data-media-well={kind}
       data-media-layout={multi ? layout : 'single'}
       aria-label={kind === 'video' ? 'Video output' : 'Image'}
-      className="mt-2 overflow-hidden rounded-md bg-stage-deep"
+      className="mt-2 overflow-hidden rounded-card bg-stage-deep"
     >
       {showToolbar ? (
         <div className="nodrag nopan flex flex-wrap items-center justify-end gap-1 border-b border-stage-border bg-stage-card px-2 py-1">
@@ -445,7 +447,7 @@ function MediaWell({
                 aria-label="Newer run"
                 title="Newer run"
                 disabled={activeIndex <= 0}
-                className="rounded px-1.5 py-0.5 text-[11px] font-medium text-stage-muted hover:bg-white/10 disabled:opacity-30"
+                className="rounded-control px-1.5 py-0.5 text-xs font-medium text-stage-muted hover:bg-white/10 disabled:opacity-30"
                 onClick={event => {
                   event.stopPropagation()
                   const newer = runs[activeIndex - 1]
@@ -454,7 +456,7 @@ function MediaWell({
               >
                 ‹
               </button>
-              <span className="min-w-[4.5rem] text-center text-[10px] tabular-nums text-stage-muted">
+              <span className="min-w-[4.5rem] text-center text-xs tabular-nums text-stage-muted">
                 Run {activeIndex + 1} of {runs.length}
                 {activeIndex === 0 ? ' · latest' : ''}
               </span>
@@ -463,7 +465,7 @@ function MediaWell({
                 aria-label="Older run"
                 title="Older run"
                 disabled={activeIndex >= runs.length - 1}
-                className="rounded px-1.5 py-0.5 text-[11px] font-medium text-stage-muted hover:bg-white/10 disabled:opacity-30"
+                className="rounded-control px-1.5 py-0.5 text-xs font-medium text-stage-muted hover:bg-white/10 disabled:opacity-30"
                 onClick={event => {
                   event.stopPropagation()
                   const older = runs[activeIndex + 1]
@@ -478,7 +480,7 @@ function MediaWell({
               <select
                 id={runPickId}
                 aria-label="Jump to run"
-                className="max-w-[7.5rem] truncate rounded border border-stage-border bg-stage-deep px-1 py-0.5 text-[10px] text-stage-foreground"
+                className="max-w-[7.5rem] truncate rounded-control border border-stage-border bg-stage-deep px-1 py-0.5 text-xs text-stage-foreground"
                 value={activeRunId ?? runs[0]?.id ?? ''}
                 onClick={event => event.stopPropagation()}
                 onChange={event => {
@@ -507,14 +509,14 @@ function MediaWell({
               </select>
             </div>
           ) : (
-            <span className="mr-auto text-[10px] text-stage-muted">
+            <span className="mr-auto text-xs text-stage-muted">
               {items.length} version{items.length === 1 ? '' : 's'}
             </span>
           )}
           {multi && onLayoutChange ? (
             <>
               {!hasRunHistory ? null : (
-                <span className="text-[10px] text-stage-muted">
+                <span className="text-xs text-stage-muted">
                   {items.length} ver.
                 </span>
               )}
@@ -522,9 +524,9 @@ function MediaWell({
                 type="button"
                 aria-label="Show versions stacked"
                 aria-pressed={layout === 'row'}
-                title="Stack — each clip full width like a single Run"
+                title="Stack: each clip full width, like a single Run"
                 className={cn(
-                  'rounded px-1.5 py-0.5 text-[10px] font-medium',
+                  'rounded-control px-1.5 py-0.5 text-xs font-medium',
                   layout === 'row' ? 'bg-white/15 text-stage-foreground' : 'text-stage-muted hover:bg-white/10',
                 )}
                 onClick={event => {
@@ -540,7 +542,7 @@ function MediaWell({
                 aria-pressed={layout === 'square'}
                 title="Side by side"
                 className={cn(
-                  'rounded px-1.5 py-0.5 text-[10px] font-medium',
+                  'rounded-control px-1.5 py-0.5 text-xs font-medium',
                   layout === 'square' ? 'bg-white/15 text-stage-foreground' : 'text-stage-muted hover:bg-white/10',
                 )}
                 onClick={event => {
@@ -559,10 +561,10 @@ function MediaWell({
           {items.map((item, index) => (
             <div
               key={`${item.generationId}-${index}`}
-              className="relative min-w-0 overflow-hidden rounded-sm bg-black/80"
+              className="relative min-w-0 overflow-hidden rounded-control bg-black/80"
             >
               {multi ? (
-                <span className="absolute left-1 top-1 z-10 rounded bg-black/60 px-1 text-[9px] font-medium text-white">
+                <span className="absolute left-1 top-1 z-10 rounded-control bg-black/60 px-1.5 text-xs font-medium text-white">
                   {index + 1}
                 </span>
               ) : null}
@@ -624,7 +626,7 @@ function UploadImageWell({
       data-media-well="image"
       aria-label="Upload image drop zone"
       className={cn(
-        'nodrag nopan nowheel mt-2 overflow-hidden rounded-md border-2 border-dashed transition-colors',
+        'nodrag nopan nowheel mt-2 overflow-hidden rounded-card border-2 border-dashed transition-colors',
         dragging ? 'border-stage-accent bg-stage-accent/10' : 'border-transparent bg-stage-deep',
         uploading && 'pointer-events-none opacity-60',
       )}
@@ -674,21 +676,21 @@ function UploadImageWell({
           className="flex aspect-square min-h-48 w-full flex-col items-center justify-center gap-1 px-3 text-center"
           onClick={() => inputRef.current?.click()}
         >
-          <span className="text-[11px] font-medium text-stage-foreground">
+          <span className="text-sm font-medium text-stage-foreground">
             {uploadError ? `Couldn't upload ${uploadError}` : dragging ? 'Drop image' : 'Drop image here'}
           </span>
-          <span className="text-[10px] text-stage-muted">or click to browse</span>
+          <span className="text-xs text-stage-muted">or click to browse</span>
         </button>
       )}
       <div className="flex items-center justify-between gap-2 border-t border-stage-border bg-stage-card px-2 py-1.5">
         <button
           type="button"
-          className="text-[10px] text-stage-muted hover:text-stage-foreground"
+          className="text-xs text-stage-muted hover:text-stage-foreground"
           onClick={() => inputRef.current?.click()}
         >
           {url ? 'Replace image' : 'Add image'}
         </button>
-        {uploading ? <span className="text-[10px] text-stage-muted">Uploading…</span> : null}
+        {uploading ? <span className="text-xs text-stage-muted">Uploading…</span> : null}
       </div>
       <input
         ref={inputRef}
@@ -736,7 +738,7 @@ function UploadVideoWell({
       data-media-well="video"
       aria-label="Upload video drop zone"
       className={cn(
-        'nodrag nopan nowheel mt-2 overflow-hidden rounded-md border-2 border-dashed transition-colors',
+        'nodrag nopan nowheel mt-2 overflow-hidden rounded-card border-2 border-dashed transition-colors',
         dragging ? 'border-stage-accent bg-stage-accent/10' : 'border-transparent bg-stage-deep',
         uploading && 'pointer-events-none opacity-60',
       )}
@@ -778,21 +780,21 @@ function UploadVideoWell({
           className="flex aspect-square min-h-48 w-full flex-col items-center justify-center gap-1 px-3 text-center"
           onClick={() => inputRef.current?.click()}
         >
-          <span className="text-[11px] font-medium text-stage-foreground">
+          <span className="text-sm font-medium text-stage-foreground">
             {uploadError ? `Couldn't upload ${uploadError}` : dragging ? 'Drop video' : 'Drop video here'}
           </span>
-          <span className="text-[10px] text-stage-muted">or click to browse</span>
+          <span className="text-xs text-stage-muted">or click to browse</span>
         </button>
       )}
       <div className="flex items-center justify-between gap-2 border-t border-stage-border bg-stage-card px-2 py-1.5">
         <button
           type="button"
-          className="text-[10px] text-stage-muted hover:text-stage-foreground"
+          className="text-xs text-stage-muted hover:text-stage-foreground"
           onClick={() => inputRef.current?.click()}
         >
           {url ? 'Replace video' : 'Add video'}
         </button>
-        {uploading ? <span className="text-[10px] text-stage-muted">Uploading…</span> : null}
+        {uploading ? <span className="text-xs text-stage-muted">Uploading…</span> : null}
       </div>
       <input
         ref={inputRef}
@@ -833,6 +835,15 @@ function faceTitleFor(data: PowerNodeData): string {
     return AI_VIDEO_MODELS[data.modelId as ModelId].label
   }
   return POWER_NODE_KIND_LABEL[data.kind]
+}
+
+/** What kind of block this is, for the Inspector subtitle ("Video block · Done"). */
+const BLOCK_KIND_LABEL: Record<PowerNodeKind, string> = {
+  prompt: 'Prompt block',
+  uploadImage: 'Photo block',
+  uploadVideo: 'Clip block',
+  imageGen: 'Image block',
+  videoGen: 'Video block',
 }
 
 const STATUS_LABEL: Record<PowerNodeData['status'], string> = {
@@ -1064,36 +1075,36 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
       </div>
       <div
         className={cn(
-          'overflow-hidden rounded-md border bg-stage-card px-3 py-2 text-stage-foreground shadow-none',
+          'overflow-hidden rounded-card border bg-stage-card px-3 py-2.5 text-stage-foreground shadow-none',
           selected ? 'border-stage-accent ring-1 ring-stage-accent/40' : 'border-stage-border',
         )}
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5">
             {provider ? <ProviderMark provider={provider} className="h-5 w-5" /> : null}
-            <p className="truncate text-[10px] font-semibold uppercase tracking-[0.08em] text-stage-muted">
+            <p className="truncate text-sm font-semibold text-stage-foreground">
               {faceTitle}
             </p>
           </div>
-          <p className="inline-flex shrink-0 items-center gap-1 text-[10px] text-stage-muted" title={data.status}>
+          <p className="inline-flex shrink-0 items-center gap-1 text-xs text-stage-muted" title={data.status}>
             {runBusy ? <span className="h-1.5 w-1.5 rounded-full bg-stage-accent" aria-hidden /> : null}
             {statusText}
           </p>
         </div>
-        {chips ? <p className="mt-1 text-[10px] text-stage-muted">{chips}</p> : null}
+        {chips ? <p className="mt-1 text-xs text-stage-muted">{chips}</p> : null}
         {data.kind === 'prompt' ? (
           <textarea
             aria-label="Prompt text"
             value={data.text}
             placeholder="Write the prompt in this block"
             onChange={event => patchNode(id, { text: event.target.value })}
-            className="nodrag nopan nowheel mt-2 max-h-56 min-h-36 w-full resize-none overflow-auto break-words rounded-md border border-stage-border bg-stage-deep px-2 py-1.5 text-xs leading-snug text-stage-foreground placeholder:text-stage-muted"
+            className="nodrag nopan nowheel mt-2 max-h-56 min-h-32 w-full resize-none overflow-auto break-words rounded-control border border-stage-border bg-stage-deep px-2.5 py-2 text-sm leading-snug text-stage-foreground placeholder:text-stage-muted"
           />
         ) : null}
         {data.kind !== 'prompt' && !runBusy && (data.text || promptFromWire) ? (
           <div className="mt-2 max-h-24 overflow-auto break-words text-xs leading-snug text-stage-foreground">
             {promptFromWire ? (
-              <p className="mb-0.5 text-[10px] font-medium uppercase tracking-wide text-stage-muted">
+              <p className="mb-0.5 text-xs text-stage-muted">
                 From connected Prompt
               </p>
             ) : null}
@@ -1155,7 +1166,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
         {data.runProblem === 'lost' ? (
           <a
             href="/dashboard/library"
-            className="nodrag nopan mt-2 flex w-full items-center justify-center rounded-md bg-stage-accent px-3 py-2 text-xs font-medium text-white"
+            className="nodrag nopan mt-2 flex w-full items-center justify-center rounded-control bg-primary px-3 py-2 text-sm font-medium text-primary-foreground"
           >
             Check Library
           </a>
@@ -1165,7 +1176,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
               <button
                 type="button"
                 aria-label="Add another input"
-                className="nodrag nopan inline-flex w-fit items-center gap-1 rounded px-1 py-1 text-[11px] font-medium text-stage-muted hover:bg-white/10 hover:text-stage-foreground"
+                className="nodrag nopan inline-flex w-fit items-center gap-1 rounded-control px-1 py-1 text-xs font-medium text-stage-muted hover:bg-white/10 hover:text-stage-foreground"
                 onClick={event => {
                   event.stopPropagation()
                   const next = Math.max(1, data.referenceSlotCount || 1) + 1
@@ -1180,7 +1191,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
               type="button"
               disabled
               aria-label="Running"
-              className="nodrag nopan flex w-full items-center justify-between rounded-md bg-stage-accent px-3 py-2 text-xs font-medium text-white"
+              className="nodrag nopan flex w-full items-center justify-between rounded-control bg-primary px-3 py-2 text-sm font-medium text-primary-foreground"
             >
               <span className="inline-flex items-center gap-1.5">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
@@ -1191,47 +1202,43 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
           </div>
         ) : showRunModel ? (
           <>
-          <div className="mt-2 flex items-center justify-between gap-2">
-            {requirements.canAddReferenceSlot ? (
+            <div className="mt-2 flex flex-col gap-2">
+              {requirements.canAddReferenceSlot ? (
+                <button
+                  type="button"
+                  aria-label="Add another input"
+                  className="nodrag nopan inline-flex items-center gap-1 rounded-control px-1 py-1 text-xs font-medium text-stage-muted hover:bg-white/10 hover:text-stage-foreground"
+                  onClick={event => {
+                    event.stopPropagation()
+                    const next = Math.max(1, data.referenceSlotCount || 1) + 1
+                    patchNode(id, { referenceSlotCount: next })
+                  }}
+                >
+                  <span aria-hidden>+</span>
+                  Add another input
+                </button>
+              ) : null}
               <button
                 type="button"
-                aria-label="Add another input"
-                className="nodrag nopan inline-flex items-center gap-1 rounded px-1 py-1 text-[11px] font-medium text-stage-muted hover:bg-white/10 hover:text-stage-foreground"
+                aria-label={runLabel}
+                title={creditEstimate?.detail}
+                className="nodrag nopan flex w-full items-center justify-between gap-2 rounded-control bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-40"
+                disabled={runBusy || !canRun || missingPrompt || (data.options.extendTask === true && !creditEstimate)}
                 onClick={event => {
                   event.stopPropagation()
-                  const next = Math.max(1, data.referenceSlotCount || 1) + 1
-                  patchNode(id, { referenceSlotCount: next })
+                  if (canRunImage) runImageNode(id)
+                  else if (canRunVideo) runVideoNode(id)
                 }}
               >
-                <span aria-hidden>+</span>
-                Add another input
+                <span>{runBusy ? 'Running…' : runVerb}</span>
+                {!runBusy && creditEstimate ? <span className="opacity-90">{creditEstimate.label}</span> : null}
               </button>
-            ) : (
-              <span />
-            )}
-            <button
-              type="button"
-              aria-label={runVerb}
-              title={creditEstimate?.detail}
-              className="nodrag nopan inline-flex items-center gap-1.5 rounded-md bg-stage-accent px-2.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
-              disabled={runBusy || !canRun || missingPrompt}
-              onClick={event => {
-                event.stopPropagation()
-                if (canRunImage) runImageNode(id)
-                else if (canRunVideo) runVideoNode(id)
-              }}
-            >
-              <span aria-hidden className="text-sm leading-none">
-                →
-              </span>
-              {runLabel}
-            </button>
-          </div>
-          {weekPreview && !runBusy ? (
-            <p data-testid="usage-cost-hint" className="mt-1 text-right text-[10px] text-stage-muted">
-              {weekPreview.charAt(0).toUpperCase() + weekPreview.slice(1)}
-            </p>
-          ) : null}
+            </div>
+            {weekPreview && !runBusy ? (
+              <p data-testid="usage-cost-hint" className="mt-1 text-right text-xs text-stage-muted">
+                {weekPreview.charAt(0).toUpperCase() + weekPreview.slice(1)}
+              </p>
+            ) : null}
           </>
         ) : null}
       </div>
@@ -1270,8 +1277,8 @@ function starter(catalogId: string, id: string, position: { x: number; y: number
 
 const INITIAL_NODES: PowerStudioNode[] = [
   starter('tool-prompt', 'prompt-1', { x: 40, y: 120 }),
-  starter(`image-${DEFAULT_GPT_IMAGE_MODEL}`, 'imageGen-1', { x: 360, y: 80 }),
-  starter('video-seedance-2-5-frames', 'videoGen-1', { x: 700, y: 140 }),
+  starter(`image-${DEFAULT_GPT_IMAGE_MODEL}`, 'imageGen-1', { x: 340, y: 80 }),
+  starter('video-seedance-2-5-frames', 'videoGen-1', { x: 680, y: 140 }),
 ]
 
 const INITIAL_EDGES: Edge[] = [
@@ -1328,6 +1335,7 @@ function VideoOptionFields({
               <input
                 type="checkbox"
                 aria-label={spec.label}
+                className="h-4 w-4 accent-primary"
                 checked={Boolean(value)}
                 onChange={event => onChange(key, event.target.checked)}
               />
@@ -1354,9 +1362,9 @@ function VideoOptionFields({
                       type="button"
                       aria-pressed={current === n}
                       className={cn(
-                        'flex-1 rounded-md border px-2 py-1.5 text-sm font-medium transition-colors',
+                        'flex-1 rounded-control border px-2 py-1.5 text-sm font-medium transition-colors',
                         current === n
-                          ? 'border-primary bg-primary/15 text-foreground'
+                          ? 'border-primary bg-primary/10 text-primary'
                           : 'border-border bg-background text-muted-foreground hover:bg-muted',
                       )}
                       onClick={() => onChange(key, n)}
@@ -1378,6 +1386,7 @@ function VideoOptionFields({
               <input
                 type="range"
                 aria-label={spec.label}
+                className="w-full accent-primary"
                 min={spec.min}
                 max={spec.max}
                 step={step}
@@ -1438,14 +1447,13 @@ function VideoOptionFields({
               ) : null}
               {isSeedance25Resolution ? (
                 <span className="text-xs text-muted-foreground">
-                  480p runs as a draft (same as AI Videos Preview). 720p and 1080p are full paid
-                  Runs. Convert a finished draft to 1080p keeps that exact take.
+                  480p is a quick draft. You can turn a finished draft into 1080p later and keep the same take.
                 </span>
               ) : null}
               {isSeedance25Resolution && promote1080 ? (
                 <button
                   type="button"
-                  className="mt-1 inline-flex items-center justify-center rounded-md border border-border bg-background px-3 py-2 text-sm font-medium text-foreground hover:bg-muted disabled:opacity-50"
+                  className="mt-1 inline-flex items-center justify-center rounded-control border border-input bg-background px-3 py-2 text-sm font-medium text-foreground hover:bg-muted disabled:opacity-50"
                   disabled={promote1080.busy}
                   onClick={promote1080.onClick}
                 >
@@ -1620,24 +1628,25 @@ function UgcFillPanel({
   }
 
   return (
-    <div className="flex flex-col gap-4 p-3">
+    <div className="flex flex-col gap-5 px-6 py-4">
       <p className="text-sm text-muted-foreground">
         Add these and the canvas fills in. Nothing runs yet.
       </p>
       {legacyVideo ? (
-        <button type="button" className="type-label-sm w-fit text-primary" onClick={useSamples}>
+        <button type="button" className="type-label-sm w-fit text-primary hover:underline" onClick={useSamples}>
           Try it with sample photos →
         </button>
       ) : null}
 
       <PhotoSlot
         index="1"
-        title="Upload image"
+        title={slot1Role === 'person' ? 'Your person' : 'Your product'}
+        required
         inputLabel={slot1Role === 'person' ? 'Upload image of the person' : 'Upload image of the product'}
-        hint={slot1Role === 'person' ? 'A photo of the person.' : 'A photo of the product.'}
+        hint={slot1Role === 'person' ? 'A clear, front-facing photo works best.' : 'A plain background works best.'}
         goesTo="Goes into the UGC clip."
         accept="image/jpeg,image/png,image/webp,image/*"
-        emptyLabel="Drop image here"
+        emptyLabel={slot1Role === 'person' ? 'Add a photo of the person' : 'Add a product photo'}
         previewUrl={slot1?.data.previewUrl ?? null}
         uploadError={slot1?.data.uploadError ?? null}
         busy={uploading === slot1Role}
@@ -1659,12 +1668,13 @@ function UgcFillPanel({
       ) : (
         <PhotoSlot
           index="2"
-          title="Upload image"
+          title="Your product"
+          required
           inputLabel="Upload image of the product"
-          hint="A photo of the product."
+          hint="A plain background works best."
           goesTo="Goes into the UGC clip."
           accept="image/jpeg,image/png,image/webp,image/*"
-          emptyLabel="Drop image here"
+          emptyLabel="Add a product photo"
           previewUrl={productNode?.data.previewUrl ?? null}
           uploadError={productNode?.data.uploadError ?? null}
           busy={uploading === 'product'}
@@ -1680,11 +1690,11 @@ function UgcFillPanel({
             value={pageUrl}
             onChange={event => setPageUrl(event.target.value)}
             placeholder="Product page link"
-            className="min-w-0 flex-1 rounded-lg border border-border bg-background px-2 py-1.5 text-sm"
+            className="min-w-0 flex-1 rounded-control border border-input bg-background px-2.5 py-2 text-sm placeholder:text-placeholder"
           />
           <button
             type="button"
-            className="type-label-sm shrink-0 rounded-lg border border-border px-2"
+            className="type-label-sm shrink-0 rounded-control border border-input px-3 hover:bg-muted"
             disabled={reading || !pageUrl.trim()}
             onClick={() => void readPage()}
           >
@@ -1694,26 +1704,56 @@ function UgcFillPanel({
         {pageError ? <p className="text-xs text-destructive">{pageError}</p> : null}
       </div>
 
-      <label className="flex flex-col gap-1.5">
-        <span className="type-label-sm text-foreground">3 · What happens</span>
-        <span className="text-xs text-muted-foreground">Suggested. This is the prompt on the canvas.</span>
-        <textarea
-          aria-label="What happens"
-          value={prompt?.data.text ?? ''}
-          rows={5}
-          onChange={event => {
-            if (prompt) onPatch(prompt.id, { text: event.target.value })
-          }}
-          className="w-full resize-none rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground"
-        />
-      </label>
+      <div className="flex flex-col gap-1.5">
+        <label className="flex flex-col gap-1.5">
+          <span className="flex items-center justify-between gap-2">
+            <span className="type-label-sm text-foreground">
+              <StepNumber n="3" /> What happens
+            </span>
+            <span className="text-xs text-muted-foreground">Suggested</span>
+          </span>
+          <textarea
+            aria-label="What happens"
+            value={prompt?.data.text ?? ''}
+            rows={5}
+            placeholder={UGC_SUGGESTED_PROMPT}
+            onChange={event => {
+              if (prompt) onPatch(prompt.id, { text: event.target.value })
+            }}
+            className="w-full resize-none rounded-control border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-placeholder"
+          />
+        </label>
+        {prompt && !prompt.data.text.trim() ? (
+          <button
+            type="button"
+            className="type-label-sm w-fit text-primary hover:underline"
+            onClick={() => onPatch(prompt.id, { text: UGC_SUGGESTED_PROMPT })}
+          >
+            Use this suggestion
+          </button>
+        ) : (
+          <span className="text-xs text-muted-foreground">This is the prompt on the canvas.</span>
+        )}
+      </div>
     </div>
+  )
+}
+
+function StepNumber({ n }: { n: string }) {
+  return (
+    <span
+      aria-hidden
+      className="mr-1.5 inline-flex h-6 w-6 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary"
+    >
+      {n}
+    </span>
   )
 }
 
 function PhotoSlot({
   index,
   title,
+  required = false,
   hint,
   goesTo,
   accept,
@@ -1735,22 +1775,32 @@ function PhotoSlot({
   busy: boolean
   onFile: (file: File) => void
   inputLabel?: string
+  required?: boolean
 }) {
   return (
     <div className="flex flex-col gap-1.5">
-      <p className="type-label-sm text-foreground">{index} · {title}</p>
-      <label className="flex min-h-24 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-border px-3 py-3 text-center hover:bg-muted">
+      <p className="flex items-center justify-between gap-2">
+        <span className="type-label-sm text-foreground">
+          <StepNumber n={index} />
+          {title}
+        </span>
+        {required ? <span className="text-xs text-muted-foreground">Required</span> : null}
+      </p>
+      <label className="flex min-h-28 cursor-pointer flex-col items-center justify-center gap-1 rounded-card border border-dashed border-input px-3 py-3 text-center hover:bg-muted">
         {previewUrl ? (
           previewUrl.includes('.mp4') ? (
-            <video src={previewUrl} muted playsInline className="h-16 w-full rounded-md object-cover" />
+            <video src={previewUrl} muted playsInline className="h-24 w-full rounded-control object-cover" />
           ) : (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={previewUrl} alt="" className="h-16 w-full rounded-md object-cover" />
+            <img src={previewUrl} alt="" className="h-24 w-full rounded-control object-cover" />
           )
         ) : (
-          <span className="text-sm text-foreground">
-            {busy ? 'Adding…' : uploadError ? `Couldn't upload ${uploadError}` : emptyLabel}
-          </span>
+          <>
+            <Upload className="h-4 w-4 text-muted-foreground" aria-hidden />
+            <span className="text-sm text-foreground">
+              {busy ? 'Adding…' : uploadError ? `Couldn't upload ${uploadError}` : emptyLabel}
+            </span>
+          </>
         )}
         <input
           type="file"
@@ -1764,8 +1814,9 @@ function PhotoSlot({
           }}
         />
       </label>
-      <p className="text-xs text-muted-foreground">{hint}</p>
-      <p className="text-xs text-muted-foreground">{goesTo}</p>
+      <p className="text-xs text-muted-foreground">
+        {hint} {goesTo}
+      </p>
     </div>
   )
 }
@@ -1793,12 +1844,12 @@ function ContextMenu({
       ref={ref}
       role="menu"
       aria-label="Add to canvas"
-      className="absolute z-50 max-h-80 w-56 overflow-y-auto rounded-md border border-border bg-background p-1 shadow-md"
+      className="absolute z-50 max-h-80 w-56 overflow-y-auto rounded-card border border-border bg-background p-1 shadow-md"
       style={{ left: point.x, top: point.y }}
     >
       {(['tools', 'image', 'video'] as CatalogCategory[]).map(cat => (
         <div key={cat} className="mb-1">
-          <p className="px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+          <p className="px-2 py-1 text-xs font-semibold text-muted-foreground">
             {CATALOG_CATEGORY_LABEL[cat]}
           </p>
           {catalogByCategory(cat).map(entry => (
@@ -1927,7 +1978,7 @@ function PortAddMenu({
       ref={ref}
       role="dialog"
       aria-label={heading}
-      className="absolute z-50 flex max-h-96 overflow-hidden rounded-md border border-border bg-background shadow-md"
+      className="absolute z-50 flex max-h-96 overflow-hidden rounded-card border border-border bg-background shadow-md"
       style={{ left: point.x, top: point.y }}
     >
       <div
@@ -1946,7 +1997,7 @@ function PortAddMenu({
               aria-selected={selected}
               disabled={count === 0}
               className={cn(
-                'rounded px-1.5 py-1.5 text-left text-[10px] font-medium leading-tight',
+                'rounded-control px-1.5 py-1.5 text-left text-xs font-medium leading-tight',
                 selected ? 'bg-muted text-foreground' : 'text-muted-foreground hover:bg-muted/60',
                 count === 0 && 'cursor-not-allowed opacity-40 hover:bg-transparent',
               )}
@@ -1955,7 +2006,7 @@ function PortAddMenu({
               }}
             >
               <span className="block">{CATALOG_CATEGORY_LABEL[item]}</span>
-              <span className="mt-0.5 block text-[9px] font-normal text-muted-foreground">
+              <span className="mt-0.5 block text-xs font-normal text-muted-foreground">
                 {count === 0 ? 'None for this port' : `${count} option${count === 1 ? '' : 's'}`}
               </span>
             </button>
@@ -1964,10 +2015,10 @@ function PortAddMenu({
       </div>
       <div className="flex w-48 flex-col">
         <div className="border-b border-border px-2 py-1.5">
-          <p className="text-[10px] font-semibold text-foreground">
+          <p className="text-xs font-semibold text-foreground">
             {expanded === 'tools' ? 'Tools' : expanded === 'image' ? 'Image models' : 'Video models'}
           </p>
-          <p className="text-[9px] text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             {mode === 'add-source'
               ? `Valid ${portLabel} sources`
               : `Blocks that accept ${portLabel}`}
@@ -1975,7 +2026,7 @@ function PortAddMenu({
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-1" role="listbox" aria-label={`${expanded} options`}>
           {options.length === 0 ? (
-            <p className="px-1.5 py-2 text-[10px] text-muted-foreground">No options in this category</p>
+            <p className="px-1.5 py-2 text-xs text-muted-foreground">No options in this category</p>
           ) : (
             options.map(entry => (
               <button
@@ -1988,11 +2039,11 @@ function PortAddMenu({
                   onClose()
                 }}
               >
-                <span className="text-[11px] leading-snug text-foreground">{entry.title}</span>
+                <span className="text-xs leading-snug text-foreground">{entry.title}</span>
                 {entry.provider ? (
-                  <span className="text-[9px] text-muted-foreground">{entry.provider}</span>
+                  <span className="text-xs text-muted-foreground">{entry.provider}</span>
                 ) : entry.subtitle ? (
-                  <span className="line-clamp-1 text-[9px] text-muted-foreground">{entry.subtitle}</span>
+                  <span className="line-clamp-1 text-xs text-muted-foreground">{entry.subtitle}</span>
                 ) : null}
               </button>
             ))
@@ -2001,6 +2052,36 @@ function PortAddMenu({
       </div>
     </div>
   )
+}
+
+/** React Flow paints its zoom buttons from these variables, so set them to the stage tokens. */
+const STAGE_CONTROLS_STYLE = {
+  '--xy-controls-button-background-color': 'hsl(var(--stage-card))',
+  '--xy-controls-button-background-color-hover': 'hsl(var(--stage-deep))',
+  '--xy-controls-button-color': 'hsl(var(--stage-foreground))',
+  '--xy-controls-button-color-hover': 'hsl(var(--stage-foreground))',
+  '--xy-controls-button-border-color': 'hsl(var(--stage-foreground) / 0.12)',
+  '--xy-controls-box-shadow': 'none',
+} as CSSProperties
+
+/** Once React Flow has measured the blocks, push any that overlap apart and refit the view. */
+function TidyOverlapsOnce({
+  onMove,
+}: {
+  onMove: (positions: Map<string, { x: number; y: number }>) => void
+}) {
+  const api = useReactFlow()
+  const initialized = useNodesInitialized()
+  const done = useRef(false)
+  useEffect(() => {
+    if (!initialized || done.current) return
+    done.current = true
+    const next = resolveBlockOverlaps(api.getNodes())
+    if (!next) return
+    onMove(next)
+    window.requestAnimationFrame(() => void api.fitView({ padding: 0.2 }))
+  }, [api, initialized, onMove])
+  return null
 }
 
 function FlowPositionCapture({
@@ -2052,12 +2133,17 @@ export function PowerStudioCanvas({
   const [nodes, setNodes] = useState<PowerStudioNode[]>(initialNodes ?? INITIAL_NODES)
   const [edges, setEdges] = useState<Edge[]>(initialEdges ?? INITIAL_EDGES)
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [videoReadyHidden, setVideoReadyHidden] = useState(false)
   const [category, setCategory] = useState<CatalogCategory>('image')
   const [fillTab, setFillTab] = useState<'fill' | 'blocks'>('fill')
   /** Wide panel stays open after a rail click, even while a block stays selected. */
   const [railPinnedOpen, setRailPinnedOpen] = useState(false)
-  const { balance } = useCreditBalance()
+  const { balance, refresh: refreshBalance } = useCreditBalance()
+  const moveBlocks = useCallback((positions: Map<string, { x: number; y: number }>) => {
+    setNodes(prev => prev.map(node => {
+      const position = positions.get(node.id)
+      return position ? { ...node, position } : node
+    }))
+  }, [])
   const [shortfall, setShortfall] = useState<{ name: string; required: number; draft: number | null } | null>(null)
   const [promoting1080, setPromoting1080] = useState(false)
   const [menu, setMenu] = useState<{ screen: { x: number; y: number }; flow: { x: number; y: number } } | null>(
@@ -2086,6 +2172,16 @@ export function PowerStudioCanvas({
   }, [selectedId])
   const selectedCatalog = selected?.data.catalogId ? findCatalogEntry(selected.data.catalogId) : undefined
   const selectedRequirements = selected ? runRequirementsFor(selected.data) : null
+  /** Only show "To run" when something is still missing. */
+  const selectedUnmet = selected
+    ? needsPrompt(selected, nodes, edges) ||
+      (selected.data.kind === 'prompt' && !selected.data.text.trim()) ||
+      (selectedRequirements?.inputs ?? []).some(
+        port =>
+          port.need === 'required' &&
+          !edges.some(edge => edge.target === selected.id && edge.targetHandle === port.id),
+      )
+    : false
 
   const kindById = useMemo(() => {
     const map = new Map<string, PowerNodeKind>()
@@ -2474,9 +2570,13 @@ export function PowerStudioCanvas({
         activeOutputRunId: activeRunId,
         runStartedAt: null,
       })
-      toast.success('Image ready')
+      toast.success('Image ready', {
+        description: 'This take is in Library too.',
+        action: { label: 'View in Library', onClick: () => window.location.assign('/dashboard/library') },
+      })
+      void refreshBalance()
     },
-    [edges, nodes, noteCreditShortfall, patchNode],
+    [edges, nodes, noteCreditShortfall, patchNode, refreshBalance],
   )
 
   const runVideoNode = useCallback(
@@ -2589,7 +2689,12 @@ export function PowerStudioCanvas({
           : versions.length > 1
             ? `${versions.length} videos ready`
             : 'Video ready',
+        {
+          description: 'This take is in Library too.',
+          action: { label: 'View in Library', onClick: () => window.location.assign('/dashboard/library') },
+        },
       )
+      void refreshBalance()
       } finally {
         videoRunLockRef.current.delete(nodeId)
       }
@@ -2643,9 +2748,11 @@ export function PowerStudioCanvas({
             pendingGenerationIds: [],
             runStartedAt: null,
           })
-          toast.success(
-            versions.length > 1 ? `${versions.length} videos ready` : 'Video ready',
-          )
+          toast.success(versions.length > 1 ? `${versions.length} videos ready` : 'Video ready', {
+            description: 'This take is in Library too.',
+            action: { label: 'View in Library', onClick: () => window.location.assign('/dashboard/library') },
+          })
+          void refreshBalance()
         } finally {
           videoRunLockRef.current.delete(nodeId)
         }
@@ -2741,7 +2848,7 @@ export function PowerStudioCanvas({
 
   return (
     <PromptChatSessionProvider>
-    <div className="flex min-h-0 flex-1 flex-col gap-3 lg:flex-row lg:overflow-hidden">
+    <div className="flex min-h-0 flex-1 flex-col lg:flex-row lg:overflow-hidden">
       {hideRail ? null : railCollapsed ? (
         <aside
           className="order-3 flex w-full shrink-0 flex-row items-center gap-4 border-border bg-background px-3 py-2 lg:order-none lg:w-16 lg:flex-col lg:gap-3 lg:border-r lg:px-1 lg:py-3"
@@ -2773,8 +2880,8 @@ export function PowerStudioCanvas({
           </button>
         </aside>
       ) : templateId === UGC_AD_TEMPLATE_ID ? (
-        <aside className="order-3 flex max-h-52 w-full shrink-0 flex-col overflow-y-auto border-border bg-background lg:order-none lg:max-h-none lg:min-h-0 lg:w-72 lg:border-r" aria-label="Fill in">
-          <div className="flex gap-4 border-b border-border px-3 pt-3">
+        <aside className="order-3 flex max-h-52 w-full shrink-0 flex-col overflow-y-auto border-border bg-card lg:order-none lg:max-h-none lg:min-h-0 lg:w-[312px] lg:border-r" aria-label="Fill in">
+          <div className="flex gap-6 border-b border-border px-6 pt-4">
             <button
               type="button"
               aria-pressed={fillTab === 'fill'}
@@ -2813,10 +2920,10 @@ export function PowerStudioCanvas({
         <CatalogSidebar category={category} onCategoryChange={setCategory} onAdd={entry => addCatalogEntry(entry)} />
       )}
 
-      <div className="relative order-1 flex min-h-0 min-w-0 flex-1 flex-col gap-2 lg:order-none">
+      <div className="relative order-1 flex min-h-0 min-w-0 flex-1 flex-col lg:order-none">
         {shortfall ? (
           <div
-            className="rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+            className="m-3 rounded-card border border-border bg-card px-3 py-2 text-sm text-foreground"
             aria-label="Not enough usage left"
           >
             <p className="font-medium">Not enough usage left</p>
@@ -2830,27 +2937,8 @@ export function PowerStudioCanvas({
           </div>
         ) : null}
         <div
-          className="hidden flex-wrap items-center gap-3 px-1 text-[11px] text-muted-foreground lg:flex"
-          aria-label="Port colour key"
-        >
-          {PORT_LEGEND.map(item => (
-            <span key={item.kind} className="inline-flex items-center gap-1.5">
-              <span
-                className="inline-block h-2.5 w-2.5 rounded-full border border-white shadow-sm"
-                style={{ backgroundColor: PORT_HEX[item.kind] }}
-              />
-              <span>
-                <span className="font-medium text-foreground">{item.label}</span>
-                {' — '}
-                {item.hint}
-              </span>
-            </span>
-          ))}
-          <span className="text-muted-foreground">* required to run</span>
-        </div>
-        <div
           ref={paneRef}
-          className="theme-creator theme-a47 stage-surface relative min-h-[22rem] min-w-0 flex-1 overflow-hidden rounded-md border border-border lg:min-h-0"
+          className="theme-creator theme-a47 isolate bg-stage text-stage-foreground relative min-h-[22rem] min-w-0 flex-1 overflow-hidden lg:min-h-0"
         >
           <patchNodeContext.Provider value={patchNode}>
               <runImageNodeContext.Provider value={onRequestRun ? () => onRequestRun() : id => void runImageNode(id)}>
@@ -2904,9 +2992,13 @@ export function PowerStudioCanvas({
                     nodesDraggable
                     elementsSelectable
                   >
-                    <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="rgba(255,255,255,0.28)" />
-                    <Controls showInteractive={false} />
+                    <Controls
+                      showInteractive={false}
+                      className="!m-4 overflow-hidden rounded-control border border-stage-border"
+                      style={STAGE_CONTROLS_STYLE}
+                    />
                     <FlowPositionCapture flowApiRef={flowApiRef} />
+                    <TidyOverlapsOnce onMove={moveBlocks} />
                   </ReactFlow>
                 </openPortMenuContext.Provider>
               </runVideoNodeContext.Provider>
@@ -2944,52 +3036,39 @@ export function PowerStudioCanvas({
               }}
             />
           ) : null}
-          {nodes.some(node => node.data.kind === 'videoGen' && node.data.status === 'done') && !videoReadyHidden ? (
-            <div
-              role="status"
-              className="absolute bottom-3 left-3 right-3 z-10 flex items-start gap-3 rounded-xl border border-stage-border bg-stage-card px-3 py-2 text-sm text-stage-foreground sm:right-auto sm:max-w-sm"
-            >
-              <p>
-                <span className="font-medium">Video ready.</span> This take is in Library too.{' '}
-                <a href="/dashboard/library" className="underline">View in Library</a>
-              </p>
-              <button
-                type="button"
-                aria-label="Dismiss video ready"
-                className="text-stage-muted"
-                onClick={() => setVideoReadyHidden(true)}
-              >
-                ×
-              </button>
-            </div>
-          ) : null}
+          <button
+            type="button"
+            aria-label="Canvas shortcuts"
+            title="⌘/Ctrl+C copies a block, ⌘/Ctrl+V pastes it. Drag from a port into space to add a block that fits."
+            className="absolute bottom-4 right-4 z-10 hidden h-9 w-9 items-center justify-center rounded-control border border-stage-border bg-stage-card text-stage-muted hover:text-stage-foreground lg:flex"
+          >
+            <Keyboard className="h-4 w-4" aria-hidden />
+          </button>
         </div>
-        <p className="hidden px-1 text-[11px] text-muted-foreground lg:block">
-          ⌘/Ctrl+C copy · ⌘/Ctrl+V paste · click or drag an empty port into space to add a matching
-          block
-        </p>
       </div>
 
-      <aside className="order-2 flex w-full shrink-0 flex-col gap-3 lg:order-none lg:min-h-0 lg:w-80 lg:overflow-y-auto lg:overscroll-y-contain" aria-label="Node inspector">
-        <div>
-          <h2 className="text-sm font-semibold text-foreground">Inspector</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Select a node for settings. Wires must match port types.
-          </p>
-        </div>
+      <aside
+        className={cn(
+          'order-2 flex w-full shrink-0 flex-col gap-4 border-border bg-card px-6 py-5 lg:order-none lg:min-h-0 lg:w-80 lg:overflow-y-auto lg:overscroll-y-contain lg:border-l',
+          !selected && 'lg:hidden',
+        )}
+        aria-label="Node inspector"
+      >
         {selected ? (
-          <div className="grid gap-3">
-            <p className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-              {faceTitleFor(selected.data)}
-              {selected.data.status === 'done' ? ' · Done' : ''}
-            </p>
+          <div className="grid gap-4">
+            <div>
+              <h2 className="type-heading-sm text-foreground">{faceTitleFor(selected.data)}</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {BLOCK_KIND_LABEL[selected.data.kind]} · {selected.data.status === 'running' ? 'Running' : selected.data.status === 'done' ? 'Done' : selected.data.status === 'error' ? "Didn't work" : 'Ready'}
+              </p>
+            </div>
             {(() => {
               const takes = takesForNode(selected.data)
               if (takes.length === 0) return null
               const mediaKind = selected.data.kind === 'videoGen' || selected.data.kind === 'uploadVideo' ? 'video' : 'image'
               return (
                 <div className="grid gap-2" aria-label="Takes">
-                  <p className="text-xs text-muted-foreground">Takes</p>
+                  <p className="text-sm text-muted-foreground">Takes</p>
                   <div className="flex gap-2 overflow-x-auto">
                     {takes.map(take => (
                       <button
@@ -2997,7 +3076,7 @@ export function PowerStudioCanvas({
                         type="button"
                         aria-pressed={take.inUse}
                         className={cn(
-                          'w-24 shrink-0 overflow-hidden rounded-lg border text-left',
+                          'w-24 shrink-0 overflow-hidden rounded-control border text-left',
                           take.inUse ? 'border-primary' : 'border-border',
                         )}
                         onClick={() => {
@@ -3025,7 +3104,7 @@ export function PowerStudioCanvas({
                           // eslint-disable-next-line @next/next/no-img-element
                           <img src={take.url} alt="" className="aspect-video w-full object-cover" />
                         )}
-                        <span className="block px-1.5 py-1 text-[10px] text-foreground">
+                        <span className="block px-1.5 py-1 text-xs text-foreground">
                           {take.label}
                           {take.inUse ? ' · in use' : ''}
                         </span>
@@ -3038,8 +3117,8 @@ export function PowerStudioCanvas({
                 </div>
               )
             })()}
-            {selectedRequirements ? (
-              <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm" aria-label="Run needs">
+            {selectedRequirements && selectedUnmet ? (
+              <div className="rounded-card border border-border bg-muted/40 px-3 py-2 text-sm" aria-label="Run needs">
                 <p className="text-xs font-semibold text-foreground">To run</p>
                 <ul className="mt-1 list-disc space-y-1 pl-4 text-muted-foreground">
                   {selectedRequirements.summary.map(line => (
@@ -3062,18 +3141,6 @@ export function PowerStudioCanvas({
                 ) : null}
               </div>
             ) : null}
-            <label className="grid gap-1 text-sm">
-              <span className="text-muted-foreground">Title</span>
-              <input
-                aria-label="Block title"
-                className={fieldClass}
-                value={selected.data.label}
-                maxLength={200}
-                placeholder="Add a note…"
-                onChange={event => patchNode(selected.id, { label: event.target.value.slice(0, 200) })}
-              />
-              <span className="text-xs text-muted-foreground">Shown above the box on the canvas.</span>
-            </label>
             {(selected.data.kind === 'prompt' ||
               selected.data.kind === 'imageGen' ||
               selected.data.kind === 'videoGen') && (
@@ -3095,7 +3162,7 @@ export function PowerStudioCanvas({
                       {fromWire ? (
                         <p
                           aria-label="Connected prompt text"
-                          className="max-h-40 min-h-28 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-muted/40 px-2 py-1.5 text-xs leading-snug text-foreground"
+                          className="max-h-40 min-h-20 overflow-auto whitespace-pre-wrap rounded-control bg-muted px-3 py-2 text-sm leading-snug text-foreground"
                         >
                           {wired}
                         </p>
@@ -3108,7 +3175,7 @@ export function PowerStudioCanvas({
                           value={selected.data.text}
                           placeholder={
                             fromWire
-                              ? 'Optional override — leave empty to use the connected Prompt'
+                              ? 'Optional. Leave empty to use the connected Prompt.'
                               : undefined
                           }
                           onChange={event => patchNode(selected.id, { text: event.target.value })}
@@ -3278,52 +3345,67 @@ export function PowerStudioCanvas({
                     ? 'Run again'
                     : 'Run Model'
               return (
-                <div className="grid gap-2 rounded-md border border-border bg-muted/30 p-3">
+                <div className="grid gap-2 border-t border-border pt-4">
+                  <p className="flex items-baseline justify-between text-sm text-muted-foreground">
+                    <span>{busy ? 'Holding' : 'Costs'}</span>
+                    <span className="font-medium text-foreground">{credits.label}</span>
+                  </p>
                   <p className="text-xs text-muted-foreground" aria-label="Run credit cost">
                     {credits.detail}
                   </p>
                   {lost ? (
                     <a
                       href="/dashboard/library"
-                      className="inline-flex items-center justify-center rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground"
+                      className="inline-flex min-h-12 items-center justify-center rounded-control bg-primary px-4 text-base font-medium text-primary-foreground"
                     >
                       Check Library
                     </a>
                   ) : (
                   <button
                     type="button"
-                    aria-label={runVerb}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                    aria-label={busy ? 'Running' : `${runVerb} · ${credits.label}`}
+                    className="inline-flex min-h-12 items-center justify-between gap-2 rounded-control bg-primary px-4 text-base font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-40"
                     disabled={busy || missingPrompt || (!isImage && !isVideo)}
                     onClick={() => {
                       if (isImage) void runImageNode(selected.id)
                       else if (isVideo) void runVideoNode(selected.id)
                     }}
                   >
-                    <span aria-hidden>→</span>
-                    {busy ? 'Running…' : `${runVerb} · ${credits.label}`}
+                    <span className="inline-flex items-center gap-2">
+                      {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : null}
+                      {busy ? 'Running…' : runVerb}
+                    </span>
+                    <span className="text-sm opacity-90">{credits.label}</span>
                   </button>
                   )}
-                  {isVideo ? (
-                    <p className="text-xs text-muted-foreground">
-                      Charges through AI Videos — estimate above already uses that pricing.
-                    </p>
-                  ) : null}
                 </div>
               )
             })()}
+            <details className="group text-sm">
+              <summary className="cursor-pointer text-muted-foreground hover:text-foreground">More settings</summary>
+              <label className="mt-3 grid gap-1 text-sm">
+                <span className="text-muted-foreground">Title</span>
+                <input
+                  aria-label="Block title"
+                  className={fieldClass}
+                  value={selected.data.label}
+                  maxLength={200}
+                  placeholder="Add a note…"
+                  onChange={event => patchNode(selected.id, { label: event.target.value.slice(0, 200) })}
+                />
+                <span className="text-xs text-muted-foreground">Shown above the block on the canvas.</span>
+              </label>
+            </details>
             <button
               type="button"
-              className="rounded-md border border-border px-3 py-2 text-sm text-foreground hover:bg-muted"
+              className="w-fit text-sm font-medium text-destructive hover:underline"
               onClick={deleteSelected}
             >
-              Delete node
+              Delete block
             </button>
           </div>
         ) : (
-          <p className="text-sm text-muted-foreground">
-            Click a node, or pick a model from the catalog ({getPowerStudioCatalog().length} entries).
-          </p>
+          <p className="text-sm text-muted-foreground">Select a block to see its settings.</p>
         )}
       </aside>
     </div>

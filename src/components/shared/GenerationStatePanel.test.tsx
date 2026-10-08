@@ -24,6 +24,14 @@ describe('stateFor', () => {
 })
 
 describe('GenerationStatePanel', () => {
+  it.each(['light', 'stage'] as const)('formats insufficient usage in dollars on the %s surface', (tone) => {
+    render(<GenerationStatePanel status="low-credit" required={125} balance={75} tone={tone} />)
+    expect(screen.getByRole('alert')).toHaveTextContent('Not enough usage left')
+    expect(screen.getByText('Needs $1.25 · $0.75 left')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Add usage' })).toHaveAttribute('href', '/dashboard/settings?tab=credits')
+    expect(screen.queryByText(/credits/i)).not.toBeInTheDocument()
+  })
+
   it('renders a safe retry action for failures', () => {
     const onRetry = vi.fn()
     render(<GenerationStatePanel status="failed" errorMessage="Provider unavailable" onRetry={onRetry} />)
