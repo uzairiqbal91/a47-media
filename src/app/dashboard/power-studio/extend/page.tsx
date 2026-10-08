@@ -1,4 +1,5 @@
 import { PowerStudioExtendEntry } from '@/components/power-studio/PowerStudioExtend'
+import { PowerStudioPhoneGate } from '@/components/power-studio/PowerStudioPhoneGate'
 
 export const metadata = {
   title: 'Extend | Power Studio',
@@ -6,8 +7,10 @@ export const metadata = {
 
 export default function PowerStudioExtendPage() {
   return (
-    <div className="flex h-full min-h-[36rem] flex-col">
-      <PowerStudioExtendEntry />
-    </div>
+    <PowerStudioPhoneGate>
+      <div className="flex h-full min-h-[36rem] flex-col">
+        <PowerStudioExtendEntry />
+      </div>
+    </PowerStudioPhoneGate>
   )
 }

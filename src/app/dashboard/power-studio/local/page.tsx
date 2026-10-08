@@ -1,4 +1,5 @@
 import { CreationModeNav } from '@/components/creation/CreationModeNav'
+import { PowerStudioPhoneGate } from '@/components/power-studio/PowerStudioPhoneGate'
 import { PowerStudioWorkspace } from '@/components/power-studio/PowerStudioWorkspace'
 
 export const metadata = {
@@ -12,9 +13,11 @@ export default async function PowerStudioLocalPage({
 }) {
   const { template } = await searchParams
   return (
-    <div className="flex h-full min-h-[36rem] flex-col lg:min-h-0 lg:overflow-hidden">
-      <CreationModeNav />
-      <PowerStudioWorkspace seedTemplate={template === 'ugc_ad' ? 'ugc_ad' : null} />
-    </div>
+    <PowerStudioPhoneGate>
+      <div className="flex h-full min-h-[36rem] flex-col lg:min-h-0 lg:overflow-hidden">
+        <CreationModeNav />
+        <PowerStudioWorkspace seedTemplate={template === 'ugc_ad' ? 'ugc_ad' : null} />
+      </div>
+    </PowerStudioPhoneGate>
   )
 }
