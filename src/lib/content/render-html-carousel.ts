@@ -8,7 +8,7 @@ import {
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import { applyPhotoTreatment, measurePhotoTreatment, takesReferenceTint, type CarouselPhotoTreatment } from '@/lib/content/carousel-photo-treatment'
 import { loadWorkspaceLessons, realPhotosOnlyLessons, visualLessonsFor, type LessonsLoad } from '@/lib/learning/lessons'
-import { carouselPhotoAsk, photoPolicyPlacesPhotos, readFormatIntent, type CarouselPhotoPolicy } from '@/lib/content/format-intent'
+import { carouselPhotoAsk, photoPolicyAfterLatestAsk, photoPolicyPlacesPhotos, readFormatIntent, type CarouselPhotoPolicy } from '@/lib/content/format-intent'
 import { outsidePhotosRuledOut, readOwnCopyArticle } from '@/lib/content/own-copy'
 import { readOperatorBrief } from '@/lib/content/operator-brief'
 import { withPhotoAskPictureBoxes } from '@/lib/content/carousel-photo-ask-layout'
@@ -1900,13 +1900,10 @@ export async function loadHtmlCarouselContext(
     : options.assetResolution === 'stored_only'
       ? recordedNoIllustrationsLessons(replayedRender)
       : await lessonsPromise.then((loaded) => (loaded?.ok ? realPhotosOnlyLessons(loaded.lessons).map((lesson) => lesson.id) : []))
-  const photoPolicy: CarouselPhotoPolicy | undefined = lessonPhotoOnlyIds.length > 0 && !photoPolicyPlacesPhotos(formatIntent?.photoPolicy)
+  let photoPolicy: CarouselPhotoPolicy | undefined = lessonPhotoOnlyIds.length > 0 && !photoPolicyPlacesPhotos(formatIntent?.photoPolicy)
     ? 'real_photos'
     : formatIntent?.photoPolicy
   const allowRealPeople = photoPolicy === 'real_photos_with_people'
-  // ENG-761 — "illustrations only": no photo is tried (cited, web-found or the operator's), the
-  // matcher and the web photo search are skipped, every story slide takes a generated picture.
-  const illustrationsOnly = photoPolicy === 'illustrations_only'
   // ENG-856 — "no illustrations" (`readFormatIntent` keeps it only beside a photo-placing policy):
   // photos are tried exactly as before, and a picture slide none covered is text-only, not drawn.
   const noIllustrations = formatIntent?.noIllustrations === true || lessonPhotoOnlyIds.length > 0
@@ -1957,6 +1954,11 @@ export async function loadHtmlCarouselContext(
     fromOverride: Boolean(options.carouselCopyOverride),
     repaintOnly: options.repaintOnly ? new Set(options.repaintOnly) : undefined,
   })
+  // ENG-1162 — a later search-again / own-photo ask outranks a stored illustrations-only intent.
+  photoPolicy = photoPolicyAfterLatestAsk(photoPolicy, photoRequests.size)
+  // ENG-761 — "illustrations only": no photo is tried (cited, web-found or the operator's), the
+  // matcher and the web photo search are skipped, every story slide takes a generated picture.
+  const illustrationsOnly = photoPolicy === 'illustrations_only'
   const pinnedPhotoRows = workspaceId
     ? (await Promise.all([...photoRequests].map(async ([position, request]) => {
         if (request.kind !== 'operator_photo') return []

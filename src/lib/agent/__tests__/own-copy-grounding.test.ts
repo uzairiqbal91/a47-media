@@ -519,6 +519,17 @@ describe('ENG-975 — "exact copy, do not change anything" makes their copy the 
     await ground(client, await decideOwnCopy(client, input()))
     expect(detailOf(inserted[0]).exact).toBeUndefined()
   })
+
+  it('ENG-1163 — "Use only this copy" is exact, so the writer does not rewrite the sentences', async () => {
+    words.value = operatorWords({
+      message: `Use only this copy. No web search. Make a 5-slide LinkedIn carousel.\n\n${AURUM_DRAFT}`,
+    })
+    const { client, inserted } = fakeClient()
+    const decision = await decideOwnCopy(client, input())
+    expect(decision.kind).toBe('own_copy')
+    await ground(client, decision)
+    expect(detailOf(inserted[0]).exact).toBe(true)
+  })
 })
 
 describe('ENG-978 — a passage of a report the operator attached is their own copy', () => {

@@ -32,6 +32,9 @@ describe('ENG-975 — the ask for the copy exactly as written', () => {
     'Keep every word.',
     'Keep my copy exactly as written.',
     'Leave the wording untouched',
+    'Use only this copy. No web search. Make a 5-slide LinkedIn carousel.',
+    'Use only this copy.',
+    'Use only this text on the slides',
   ])('reads "%s" as an exact ask, and as an own-copy ask', (message) => {
     expect(ownCopyExactAskedFor([message], AURUM_DRAFT)).toBe(true)
     expect(ownCopyAsk(message, AURUM_DRAFT)).toBe('story')
@@ -195,6 +198,19 @@ describe('ENG-975 — exactCopyDeck: other ways copy lays out its slides', () =>
 
   it('reads numbered paragraphs, "---" breaks, then plain paragraphs', () => {
     // Their numbers are their words.
+    expect(exactCopyDeck(
+      '1. A fluent draft is not a finished piece.\n'
+      + '2. Speed is not the same as judgment.\n'
+      + '3. Editors still catch the claim that sounds right and is wrong.\n'
+      + '4. Readers pay for care, not for a first pass.\n'
+      + '5. If we skip the human pass, we publish confidence instead of reporting.',
+    )!.slides.map((slide) => slide.headline || slide.body)).toEqual([
+      '1. A fluent draft is not a finished piece.',
+      '2. Speed is not the same as judgment.',
+      '3. Editors still catch the claim that sounds right and is wrong.',
+      '4. Readers pay for care, not for a first pass.',
+      '5. If we skip the human pass, we publish confidence instead of reporting.',
+    ])
     expect(exactCopyDeck('1. The hook line.\n\n**2.** The second point.\nWith a second line.\n\n3/ The close.')!.slides).toEqual([
       { headline: '1. The hook line.', body: '' },
       { headline: '2. The second point.', body: 'With a second line.' },
