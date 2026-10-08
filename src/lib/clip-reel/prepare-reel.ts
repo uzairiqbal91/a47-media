@@ -473,7 +473,7 @@ export async function prepareReel(
         ? (rendered.headlineLeftOut ? headlineNote(rendered.headlineLeftOut) : null)
         : (headlineError ?? null),
       template: context.template,
-      layout: { mode: rendered.layout.mode, shape: rendered.layout.shape, position: rendered.layout.headline?.position ?? null, logo: Boolean(rendered.layout.logo) },
+      layout: { mode: rendered.layout.mode, shape: rendered.layout.shape, position: rendered.layout.headline?.position ?? null, logo: Boolean(rendered.layout.logo), coversClipText: Boolean(rendered.layout.headline?.coversClipText) },
       content_output_id: contentOutputId,
       video_url: finished.videoUrl,
       cover_url: finished.thumbnailUrl,

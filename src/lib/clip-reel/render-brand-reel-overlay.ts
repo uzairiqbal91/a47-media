@@ -104,6 +104,13 @@ interface StripStyle {
 
 /** How each template paints the headline's strip or band. */
 export function stripStyleFor(template: ReelTemplateId, layout: ReelLayout, colors: ReelBrandColors): StripStyle {
+  // ENG-1153 — a band over the clip's own caption is SOLID and in the brand's colour (Andre, 8 Oct),
+  // so none of the creator's words show through ours.
+  if (layout.headline?.coversClipText) {
+    if (template === 'headline_strip') return { fill: colors.groundHex, opacity: 1, bar: colors.accentHex }
+    if (template === 'brand_frame') return { fill: colors.accentHex, opacity: 1, bar: null }
+    return { fill: colors.groundHex, opacity: 1, bar: null }
+  }
   if (template === 'headline_strip') return { fill: '#000000', opacity: 0.68, bar: colors.accentHex }
   if (template === 'brand_frame') return { fill: colors.accentHex, opacity: layout.mode === 'full' ? 0.94 : 1, bar: null }
   // Template 1: the brand's ground colour — a band over a full-screen clip, the page itself when centred.

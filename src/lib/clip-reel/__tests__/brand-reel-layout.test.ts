@@ -147,11 +147,47 @@ describe('the headline never covers a face or the video\'s own text (team review
     expect(checkReelLayout(layout)).toEqual([])
   })
 
-  it('leaves the headline OUT when no spot is clear at any size, and says why', () => {
-    const layout = plan({ keepClear: [{ top: 0.2, bottom: 0.35, kind: 'face' }, { top: 0.4, bottom: 0.7, kind: 'text' }] })
+  it('ENG-1153 — no clear spot: the headline goes on a solid band over the clip\'s own text, never a face', () => {
+    const layout = plan({ keepClear: [{ top: 0.2, bottom: 0.35, kind: 'face' }, { top: 0.36, bottom: 0.41, kind: 'face' }, { top: 0.42, bottom: 0.58, kind: 'text' }, { top: 0.59, bottom: 0.7, kind: 'face' }] })
+    expect(layout.headline).not.toBeNull()
+    expect(layout.headline!.coversClipText).toBe(true)
+    expect(layout.headlineLeftOut).toBeNull()
+    // Over the WHOLE caption (806–1114 on the frame), inside the cover crop, clear of every face.
+    expect(layout.headline!.box.y).toBeLessThanOrEqual(806)
+    expect(boxBottom(layout.headline!.box)).toBeGreaterThanOrEqual(1114)
+    expect(boxBottom(layout.headline!.box)).toBeLessThanOrEqual(boxBottom(REEL_COVER_HEADLINE_RECT))
+    expect(layout.headline!.box.height).toBeLessThanOrEqual(360)
+    expect(checkReelLayout(layout)).toEqual([])
+  })
+
+  it('ENG-1153 — the 8 Oct Athens clip (text 22–38 %, text 72–95 %, face 45–75 %) now carries its headline', () => {
+    const layout = plan({
+      template: 'brand_frame',
+      headlineHeights: [260, 200, 150],
+      keepClear: [{ top: 0.22, bottom: 0.38, kind: 'text' }, { top: 0.72, bottom: 0.95, kind: 'text' }, { top: 0.45, bottom: 0.75, kind: 'face' }],
+    })
+    expect(layout.headline?.coversClipText).toBe(true)
+    expect(checkReelLayout(layout)).toEqual([])
+  })
+
+  it('ENG-1153 review — a caption the band cannot cover whole is skipped, never cut in half', () => {
+    // Caption 0.57–0.73 (1094–1402) reaches below the drawable area; with faces elsewhere, no band.
+    const layout = plan({ keepClear: [{ top: 0.2, bottom: 0.35, kind: 'face' }, { top: 0.36, bottom: 0.56, kind: 'face' }, { top: 0.57, bottom: 0.73, kind: 'text' }] })
+    expect(layout.headline).toBeNull()
+    expect(layout.headlineLeftOut).toBe('no_clear_spot')
+  })
+
+  it('leaves the headline OUT when faces fill every spot, and says why', () => {
+    const layout = plan({ keepClear: [{ top: 0.2, bottom: 0.35, kind: 'face' }, { top: 0.36, bottom: 0.7, kind: 'face' }] })
     expect(layout.headline).toBeNull()
     expect(layout.headlineLeftOut).toBe('no_clear_spot')
     expect(checkReelLayout(layout)).toEqual([])
+  })
+
+  it('a band over clip text that touches a face is refused by the check', () => {
+    const layout = plan({ keepClear: [{ top: 0.2, bottom: 0.35, kind: 'face' }, { top: 0.36, bottom: 0.41, kind: 'face' }, { top: 0.42, bottom: 0.58, kind: 'text' }, { top: 0.59, bottom: 0.7, kind: 'face' }] })
+    const onFace = { ...layout, headline: { ...layout.headline!, box: { ...layout.headline!.box, y: 400 } } }
+    expect(checkReelLayout(onFace)).toContain('headline_covers_face_or_text')
   })
 
   it('the logo moves off a face: template 1\'s top-left spot is busy, so it goes top-right or bottom', () => {

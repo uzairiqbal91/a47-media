@@ -241,6 +241,24 @@ export interface WriteReelCopyParams {
   callModel?: typeof callOpenRouterWithFinishReason
 }
 
+/**
+ * ENG-1153 — a credit line the writer adds to its summary ("Credit: @lovindubai", "Via @x"). The
+ * caption adds the real credit itself (`reelCaption`), and the guard read "Credit" as an invented
+ * name: on 8 Oct that refusal threw away a good Benzema headline. Such lines are dropped, never judged.
+ */
+export function withoutCreditLines(summary: string): string {
+  // Only lines that ARE a credit: "Credit: …", "Credits - …", "Via @x", "h/t …", or a bare @handle.
+  // "Source: police" or "Video: CCTV" are the story and stay (review of ENG-1153).
+  const creditLine = /^\s*(?:[🎥📹📸]\s*)?(?:credits?|via|h\/t)\s*[:\-–]\s*\S.{0,80}$/iu
+  const viaHandle = /^\s*(?:[🎥📹📸]\s*)?(?:credits?|via|h\/t)\s+@[\w.]+(?:\s+on\s+\w+)?\s*$/iu
+  const bareHandle = /^\s*@[\w.]+\s*$/
+  return summary
+    .split('\n')
+    .filter((line) => !creditLine.test(line) && !viaHandle.test(line) && !bareHandle.test(line))
+    .join('\n')
+    .trim()
+}
+
 export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCopyResult> {
   const { facts } = params
   // The clip's OWN words only. `storyPoint` is the watcher's summary — a name it invented there must
@@ -256,6 +274,12 @@ export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCo
   let overLong: { headline: string; summary: string; guard: ReelCopyGuardResult } | null = null
   /** A summary that passed the guard, kept for the caption even when no headline survives. */
   let keptSummary: string | null = null
+  /**
+   * ENG-1153 — a headline that passed on its own (guard and length) while its summary did not. A
+   * caption problem must not cost the video its headline: if no later answer passes whole, this one
+   * goes on the video and the caption takes a summary that passed (or the neutral line).
+   */
+  let goodHeadline: { headline: string; guard: ReelCopyGuardResult } | null = null
 
   while (attempts < REEL_COPY_ATTEMPTS) {
     if (attempts > 0 && params.mayRetry && !params.mayRetry()) break
@@ -293,7 +317,7 @@ export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCo
 
     const parsed = parseAIResponse<{ headline?: unknown; summary?: unknown }>(completion.content)
     const headline = typeof parsed?.headline === 'string' ? sanitizeReelHeadline(parsed.headline) : ''
-    const summary = typeof parsed?.summary === 'string' ? parsed.summary.trim() : ''
+    const summary = typeof parsed?.summary === 'string' ? withoutCreditLines(parsed.summary) : ''
     if (!headline || !summary || completion.finishReason === 'length') {
       error = REEL_HEADLINE_NOTES.unusable
       continue
@@ -316,6 +340,7 @@ export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCo
       problems.push(`the headline has ${headline.length} characters and ${words} words; cut it to under ${REEL_HEADLINE_TARGET_CHARS} characters by removing words.`)
     }
     if (!guard.ok) problems.push(`it named things the clip does not: ${[...guard.unsupportedNames, ...guard.unsupportedNumbers].join(', ')}.`)
+    if (!goodHeadline && !tooLong && headlineGuard.ok) goodHeadline = { headline, guard: headlineGuard }
     if (problems.length > 0) {
       feedback = problems.join(' ')
       if (tooLong && guard.ok && (!overLong || headline.length < overLong.headline.length)) overLong = { headline, summary, guard }
@@ -323,6 +348,12 @@ export async function writeReelCopy(params: WriteReelCopyParams): Promise<ReelCo
       continue
     }
     return { headline, summary, caption: reelCaption(summary, facts.account, facts.platform), guard, costRefs, attempts }
+  }
+
+  // ENG-1153 — a headline that already passed is used before paying for a shortening call.
+  if (goodHeadline) {
+    const summary = keptSummary ?? 'A video from our watch list.'
+    return { headline: goodHeadline.headline, summary, caption: reelCaption(summary, facts.account, facts.platform), guard: goodHeadline.guard, costRefs, attempts }
   }
 
   // Last resort for an answer that was only too long: one cheap call that shortens it by CUTTING
