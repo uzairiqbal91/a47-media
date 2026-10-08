@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { canOpenShowcaseReview } from '@/lib/dashboard/showcase-reviewers'
 import { loadStaffShowcaseQueue } from '@/lib/dashboard/showcase-intake-store'
 import { decideShowcasePost } from './actions'
 
@@ -20,14 +21,14 @@ export default async function ShowcaseReviewPage() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/auth/login')
-  const { data: isStaff, error } = await supabase.rpc('is_staff', { uid: user.id })
-  if (error || isStaff !== true) redirect('/dashboard')
+  const { data: isStaff } = await supabase.rpc('is_staff', { uid: user.id })
+  if (!canOpenShowcaseReview({ email: user.email, isStaff: isStaff === true })) redirect('/dashboard')
 
   const queue = await loadStaffShowcaseQueue()
   return (
     <main className="mx-auto max-w-5xl px-4 py-8">
       <h1 className="text-xl font-semibold">Showcase review</h1>
-      <p className="mt-1 text-sm text-muted-foreground">Pending posts stay off customer Home. Approve adds a card that uses our poster, not the source video.</p>
+      <p className="mt-1 text-sm text-muted-foreground">Pending clips stay on this page. Approve saves our copy. Customers see it under Seedance 2.5 on Home.</p>
       {queue.length === 0 ? <p className="mt-8 text-sm">No posts waiting.</p> : (
         <ul className="mt-6 space-y-4">
           {queue.map((row) => (

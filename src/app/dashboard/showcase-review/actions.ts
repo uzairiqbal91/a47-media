@@ -2,14 +2,17 @@
 
 import { revalidatePath } from 'next/cache'
 import { createClient } from '@/lib/supabase/server'
+import { canOpenShowcaseReview } from '@/lib/dashboard/showcase-reviewers'
 import { reviewShowcasePost } from '@/lib/dashboard/showcase-intake-store'
 
 async function staffActorId(): Promise<string> {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new Error('Sign in required')
-  const { data: isStaff, error } = await supabase.rpc('is_staff', { uid: user.id })
-  if (error || isStaff !== true) throw new Error('Staff only')
+  const { data: isStaff } = await supabase.rpc('is_staff', { uid: user.id })
+  if (!canOpenShowcaseReview({ email: user.email, isStaff: isStaff === true })) {
+    throw new Error('Staff only')
+  }
   return user.id
 }
 

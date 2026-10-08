@@ -14,7 +14,7 @@
  * Edge case: hide a rail that has no items; never render an empty rail title (README).
  */
 
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { ArrowRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -23,6 +23,8 @@ export interface UseCaseCardProps {
   title: string
   line: string
   coverSrc: string
+  /** Muted looping preview. The still cover stays underneath until the file plays. */
+  videoSrc?: string
   /** Above-the-fold covers should be eager so the title does not paint ahead of the photo. */
   coverLoading?: 'eager' | 'lazy'
   href?: string
@@ -30,7 +32,34 @@ export interface UseCaseCardProps {
   className?: string
 }
 
-export function UseCaseCard({ title, line, coverSrc, coverLoading = 'lazy', href, onOpen, className }: UseCaseCardProps) {
+function CardVideo({ src, poster }: { src: string; poster: string }) {
+  const [ready, setReady] = useState(false)
+  const reveal = (video: HTMLVideoElement) => {
+    if (video.error || video.videoWidth === 0) {
+      setReady(false)
+      return
+    }
+    setReady(true)
+  }
+  return (
+    <video
+      aria-hidden="true"
+      src={src}
+      poster={poster || undefined}
+      autoPlay
+      muted
+      loop
+      playsInline
+      preload="metadata"
+      onLoadedData={(event) => reveal(event.currentTarget)}
+      onPlaying={(event) => reveal(event.currentTarget)}
+      onError={() => setReady(false)}
+      className={cn('absolute inset-0 size-full object-cover', ready ? '' : 'invisible')}
+    />
+  )
+}
+
+export function UseCaseCard({ title, line, coverSrc, videoSrc, coverLoading = 'lazy', href, onOpen, className }: UseCaseCardProps) {
   const classes = cn(
     'a47-press flex w-full min-w-0 flex-col gap-2 rounded-card text-left',
     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent focus-visible:ring-offset-2 focus-visible:ring-offset-stage',
@@ -39,8 +68,11 @@ export function UseCaseCard({ title, line, coverSrc, coverLoading = 'lazy', href
   const content: ReactNode = (
     <>
       <span className="relative block h-[142px] w-full overflow-hidden rounded-card bg-stage-card">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={coverSrc} alt="" loading={coverLoading} decoding="async" className="absolute inset-0 size-full object-cover" />
+        {coverSrc ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={coverSrc} alt="" loading={coverLoading} decoding="async" className="absolute inset-0 size-full object-cover" />
+        ) : null}
+        {videoSrc ? <CardVideo src={videoSrc} poster={coverSrc} /> : null}
       </span>
       <span className="flex items-center gap-1 pt-1 text-stage-foreground">
         <span className="type-title-md truncate">{title}</span>

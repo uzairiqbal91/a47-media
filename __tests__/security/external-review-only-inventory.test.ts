@@ -104,7 +104,7 @@ const MACHINE: Record<string, string> = {
 const SERVER_ACTIONS_EXEMPT: Record<string, string> = {
   '(marketing)/investors/actions.ts': 'public marketing enquiry form',
   'mission-control/demo/actions.ts': 'Mission Control demo popup: a signed-in user writes their own publishers row (RLS)',
-  'dashboard/showcase-review/actions.ts': 'staff only (is_staff RPC)',
+  'dashboard/showcase-review/actions.ts': 'staff, plus the named reviewer allow-list',
 }
 
 const MUTATING_EXPORT =
