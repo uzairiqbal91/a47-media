@@ -163,6 +163,12 @@ describe('subscriptions', () => {
     expect(rpcCalls('billing_apply_subscription').map((a) => (a as { p_status: string }).p_status)).toEqual(['past_due', 'active'])
   })
 
+  it('treats a portal cancel scheduled with cancel_at as ending at period end', async () => {
+    retrieveSubscription.mockResolvedValue(subscription({ cancel_at_period_end: false, cancel_at: 1794114682 }))
+    await POST(signed({ id: 'evt_sub_cancel_at', type: 'customer.subscription.updated', data: { object: subscription() } }))
+    expect(rpcCalls('billing_apply_subscription')[0]).toMatchObject({ p_cancel_at_period_end: true })
+  })
+
   it('finds the person by customer when the subscription has no metadata', async () => {
     db.customerOwner = 'user-9'
     retrieveSubscription.mockResolvedValue(subscription({ metadata: {} }))

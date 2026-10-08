@@ -150,7 +150,8 @@ export async function syncSubscription(
     p_price_id: item?.price?.id ?? null,
     p_period_start: iso(item?.current_period_start),
     p_period_end: iso(item?.current_period_end),
-    p_cancel_at_period_end: Boolean(sub.cancel_at_period_end),
+    // The customer portal schedules a cancel with `cancel_at` (newer API versions) rather than the flag.
+    p_cancel_at_period_end: Boolean(sub.cancel_at_period_end || sub.cancel_at),
     p_started_at: iso(sub.start_date),
   })
   if (error) throw new Error(`billing_apply_subscription failed: ${error.message}`)
