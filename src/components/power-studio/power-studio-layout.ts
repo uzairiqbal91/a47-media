@@ -53,3 +53,69 @@ export function resolveBlockOverlaps(
   for (const box of boxes) if (moved.has(box.id)) next.set(box.id, { x: box.x, y: box.y })
   return next
 }
+
+/** Dragged blocks snap to this step, and new blocks land on it too. */
+export const GRID_STEP = 20
+
+/** Size used for a block React Flow has not measured yet. */
+export const UNMEASURED_BLOCK = { width: 288, height: 330 }
+
+const ceilToGrid = (value: number) => Math.ceil(value / GRID_STEP) * GRID_STEP
+const roundToGrid = (value: number) => Math.round(value / GRID_STEP) * GRID_STEP
+
+/**
+ * Where a new block of `size` can go: the wanted spot on the grid, moved down past any block it
+ * would cover or sit too close under. X never changes, so wires keep reading left to right.
+ */
+export function findOpenSpot(
+  others: LayoutBox[],
+  wanted: { x: number; y: number },
+  size: { width: number; height: number } = UNMEASURED_BLOCK,
+  gap = BLOCK_GAP,
+): { x: number; y: number } {
+  const boxes = others.map(node => ({
+    x: node.position.x,
+    y: node.position.y,
+    w: node.measured?.width ?? UNMEASURED_BLOCK.width,
+    h: node.measured?.height ?? UNMEASURED_BLOCK.height,
+  }))
+  const x = roundToGrid(wanted.x)
+  let y = roundToGrid(wanted.y)
+  // Each move puts y below a block for good, so this ends after at most one pass per block.
+  let moved = true
+  while (moved) {
+    moved = false
+    for (const box of boxes) {
+      const overlapX = box.x < x + size.width && x < box.x + box.w
+      const overlapY = box.y < y + size.height + gap && y < box.y + box.h + gap
+      if (overlapX && overlapY) {
+        y = ceilToGrid(box.y + box.h + gap)
+        moved = true
+      }
+    }
+  }
+  return { x, y }
+}
+
+/**
+ * Once React Flow has measured newly added blocks, move any that turned out taller than guessed
+ * and now cover another block. Returns the moves and the ids that are now settled.
+ */
+export function settleNewBlocks(
+  nodes: LayoutBox[],
+  pending: ReadonlySet<string>,
+): { moves: Map<string, { x: number; y: number }>; settled: string[] } {
+  const moves = new Map<string, { x: number; y: number }>()
+  const settled: string[] = []
+  for (const node of nodes) {
+    if (!pending.has(node.id)) continue
+    const width = node.measured?.width
+    const height = node.measured?.height
+    if (!width || !height) continue
+    settled.push(node.id)
+    const others = nodes.filter(other => other.id !== node.id && !pending.has(other.id))
+    const spot = findOpenSpot(others, node.position, { width, height })
+    if (spot.x !== node.position.x || spot.y !== node.position.y) moves.set(node.id, spot)
+  }
+  return { moves, settled }
+}

@@ -120,7 +120,13 @@ import { ImprovePromptButton } from './ImprovePromptButton'
 import { RevertPromptButton } from './RevertPromptButton'
 import { downloadFile } from '@/components/ai-videos/utils'
 import { CameraMoveField } from './CameraMoveField'
-import { resolveBlockOverlaps } from './power-studio-layout'
+import {
+  GRID_STEP,
+  UNMEASURED_BLOCK,
+  findOpenSpot,
+  resolveBlockOverlaps,
+  settleNewBlocks,
+} from './power-studio-layout'
 import { applyCameraPhrase, cameraPhrase, stripCameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
 import { formatUsageDollars } from '@/lib/usage/prices'
@@ -149,6 +155,15 @@ const runVideoNodeContext = createContext<(id: string) => void>(() => {})
 const openPortMenuContext = createContext<
   (args: { nodeId: string; handleId: string; clientX: number; clientY: number }) => void
 >(() => {})
+
+/** Pixel widths matching NODE_WIDTH, for placing a block before it is measured. */
+const NODE_WIDTH_PX: Record<PowerNodeKind, number> = {
+  prompt: 256,
+  uploadImage: 256,
+  uploadVideo: 256,
+  imageGen: 288,
+  videoGen: 288,
+}
 
 const NODE_WIDTH: Record<PowerNodeKind, string> = {
   prompt: 'w-64',
@@ -2103,6 +2118,12 @@ function PortAddMenu({
   )
 }
 
+/** How far a paste starts from the copied blocks before it looks for open space. */
+const PASTE_NUDGE = 40
+
+/** Blocks snap to this invisible grid when dragged, so they line up without guides. */
+const SNAP_GRID: [number, number] = [GRID_STEP, GRID_STEP]
+
 /** React Flow paints its zoom buttons from these variables, so set them to the stage tokens. */
 const STAGE_CONTROLS_STYLE = {
   '--xy-controls-button-background-color': 'hsl(var(--stage-card))',
@@ -2193,6 +2214,14 @@ export function PowerStudioCanvas({
       return position ? { ...node, position } : node
     }))
   }, [])
+  /** Blocks added by hand whose real size is not known yet; once measured, they move clear of others. */
+  const unsettledRef = useRef(new Set<string>())
+  useEffect(() => {
+    if (unsettledRef.current.size === 0) return
+    const { moves, settled } = settleNewBlocks(nodes, unsettledRef.current)
+    for (const id of settled) unsettledRef.current.delete(id)
+    if (moves.size > 0) moveBlocks(moves)
+  }, [nodes, moveBlocks])
   const [shortfall, setShortfall] = useState<{ name: string; required: number; draft: number | null } | null>(null)
   const [promoting1080, setPromoting1080] = useState(false)
   const [menu, setMenu] = useState<{ screen: { x: number; y: number }; flow: { x: number; y: number } } | null>(
@@ -2358,7 +2387,13 @@ export function PowerStudioCanvas({
     if (entry.boxKind === 'imageGen' && entry.modelId && isGptImageModelId(entry.modelId)) {
       data.options = { quality: 'medium', size: '1:1' }
     }
-    return { id, type: entry.boxKind, position, data, selected: true }
+    const spot = findOpenSpot(nodes, position, { ...UNMEASURED_BLOCK, width: NODE_WIDTH_PX[entry.boxKind] })
+    return { id, type: entry.boxKind, position: spot, data, selected: true }
+  }
+
+  function placeNewNode(node: PowerStudioNode) {
+    unsettledRef.current.add(node.id)
+    setNodes(prev => [...prev.map(n => ({ ...n, selected: false })), node])
   }
 
   function addCatalogEntry(entry: CatalogEntry, position?: { x: number; y: number }) {
@@ -2373,7 +2408,7 @@ export function PowerStudioCanvas({
       pos,
       nodes.map(n => n.id),
     )
-    setNodes(prev => [...prev.map(n => ({ ...n, selected: false })), node])
+    placeNewNode(node)
     setSelectedId(node.id)
   }
 
@@ -2419,7 +2454,7 @@ export function PowerStudioCanvas({
       toast.error('That option cannot wire into this input')
       return
     }
-    setNodes(prev => [...prev.map(n => ({ ...n, selected: false })), node])
+    placeNewNode(node)
     setEdges(prev => [
       ...prev.filter(edge => !(edge.target === targetId && edge.targetHandle === handleId)),
       {
@@ -2464,7 +2499,7 @@ export function PowerStudioCanvas({
       toast.error('That option cannot accept this wire')
       return
     }
-    setNodes(prev => [...prev.map(n => ({ ...n, selected: false })), node])
+    placeNewNode(node)
     setEdges(prev => [
       ...prev,
       {
@@ -2488,6 +2523,25 @@ export function PowerStudioCanvas({
     toast.success(clip.nodes.length === 1 ? 'Cube copied' : `${clip.nodes.length} cubes copied`)
   }
 
+  /** Move the pasted group as one block to the nearest open spot below-right of the copy. */
+  function pasteOffset(clip: PowerStudioClipboard) {
+    const boxes = clip.nodes.map(item => {
+      const source = nodes.find(node => node.id === item.key)
+      return {
+        x: item.position.x,
+        y: item.position.y,
+        w: source?.measured?.width ?? NODE_WIDTH_PX[item.type],
+        h: source?.measured?.height ?? UNMEASURED_BLOCK.height,
+      }
+    })
+    const left = Math.min(...boxes.map(box => box.x))
+    const top = Math.min(...boxes.map(box => box.y))
+    const width = Math.max(...boxes.map(box => box.x + box.w)) - left
+    const height = Math.max(...boxes.map(box => box.y + box.h)) - top
+    const spot = findOpenSpot(nodes, { x: left + PASTE_NUDGE, y: top + PASTE_NUDGE }, { width, height })
+    return { x: spot.x - left, y: spot.y - top }
+  }
+
   function pasteClipboard() {
     const clip = clipboardRef.current
     if (!clip) {
@@ -2498,6 +2552,7 @@ export function PowerStudioCanvas({
       clip,
       nodes.map(node => node.id),
       (kind, taken) => nextNodeId(kind, taken),
+      pasteOffset(clip),
     )
     setNodes(prev => [...prev.map(node => ({ ...node, selected: false })), ...pastedNodes])
     setEdges(prev => [...prev, ...pastedEdges])
@@ -3041,6 +3096,8 @@ export function PowerStudioCanvas({
                     multiSelectionKeyCode="Shift"
                     nodesDraggable
                     elementsSelectable
+                    snapToGrid
+                    snapGrid={SNAP_GRID}
                   >
                     <Controls
                       showInteractive={false}
