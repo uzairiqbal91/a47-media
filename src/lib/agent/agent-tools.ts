@@ -4507,7 +4507,7 @@ export async function executeWatchVideo(
     providerIdempotencyKeyOrContext,
     maybeContext,
   )
-  const rawUrl = String(args.url ?? '').trim().slice(0, 2048)
+  let rawUrl = String(args.url ?? '').trim().slice(0, 2048)
   const rawPath = String(args.path ?? '').trim().slice(0, 4096)
   if (!rawUrl && !rawPath) {
     return {
@@ -4515,9 +4515,9 @@ export async function executeWatchVideo(
       error: 'Pass either url — a public YouTube, TikTok, Instagram or Facebook video link — or path, the exact path of a video the operator attached in this chat.',
     }
   }
-  if (rawUrl && rawPath) {
-    return { success: false, error: 'Pass url OR path, not both — one video per call.' }
-  }
+  // ENG-1119 — models often fill both optional fields (a dummy url plus the attached path).
+  // An attached file is the operator's video: drop the extra url rather than refuse the call.
+  if (rawUrl && rawPath) rawUrl = ''
   const focus = String(args.focus ?? args.question ?? '').trim().slice(0, 500)
 
   // 1. Decide WHAT is being watched, for free, before any spend.

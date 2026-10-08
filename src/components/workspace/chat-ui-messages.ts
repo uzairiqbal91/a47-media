@@ -292,9 +292,9 @@ export function uiMessagesToChatMessages(
         rows.push(
           superseded.has(toolCallId)
             ? toolRow(getToolName(part), toolCallId, {
-                state: 'output-available',
+                state: 'output-error',
                 input: part.input,
-                output: { success: true, superseded: true },
+                errorText: SETTLED_STEP_TEXT,
               })
             : toolRow(getToolName(part), toolCallId, part),
         )

@@ -130,6 +130,18 @@ describe('toolStepFromMessage', () => {
     expect([running.status, done.status, failed.status]).toEqual(['running', 'done', 'failed'])
   })
 
+  it('treats metadata.success false as failed even when the content says Done', () => {
+    const step = toolStepFromMessage(
+      msg({
+        id: 'm1',
+        messageType: 'tool_call',
+        content: 'watch_video: Done',
+        metadata: { toolName: 'watch_video', done: true, success: false },
+      }),
+    )
+    expect(step.status).toBe('failed')
+  })
+
   it('treats metadata.done as done even when the content says otherwise', () => {
     const step = toolStepFromMessage(
       msg({

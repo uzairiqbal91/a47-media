@@ -235,19 +235,23 @@ describe('free refusals — an attachment problem never costs a credit', () => {
     expect(callLog).toHaveLength(0)
   })
 
-  it('neither url nor path, and both at once, are refused with actionable sentences', async () => {
+  it('neither url nor path is refused with an actionable sentence', async () => {
     const neither = await executeAgentTool('watch_video', {}, WS, USER, client)
     expect(neither.success).toBe(false)
     expect(neither.error).toMatch(/url .*or path|path.*attached/i)
+    expect(callLog).toHaveLength(0)
+  })
 
+  it('ENG-1119 — url plus path uses the attached path (does not refuse both)', async () => {
     const both = await executeAgentTool(
       'watch_video',
-      { url: 'https://youtu.be/jNQXAC9IVRw', path: VIDEO_PATH },
+      { url: 'https://invalid.example/video', path: VIDEO_PATH },
       WS, USER, client,
     )
-    expect(both.success).toBe(false)
-    expect(both.error).toMatch(/not both/)
-    expect(callLog).toHaveLength(0)
+    expect(both.success).toBe(true)
+    expect((both.data as Record<string, unknown>).source_url).toBe(VIDEO_PATH)
+    expect(acquireMock).not.toHaveBeenCalled()
+    expect(callLog).toEqual(['rpc:deduct_credits'])
   })
 
   it('a storage outage is a clean error, not a charge', async () => {

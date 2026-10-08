@@ -287,10 +287,10 @@ describe('superseded running tools', () => {
 
     const rows = uiMessagesToChatMessages(messages)
     expect(rows.map((row) => row.content)).toEqual([
-      'generate_full_pipeline: Done',
+      'generate_full_pipeline: Failed',
       'Calling generate_full_pipeline',
     ])
-    expect(rows[0].metadata).toMatchObject({ done: true, success: true })
+    expect(rows[0].metadata).toMatchObject({ done: true, success: false })
   })
 
   it('does not close a different tool that is still running in parallel', () => {
@@ -314,7 +314,7 @@ describe('superseded running tools', () => {
       ]),
     ])
     expect(rows.map((row) => row.content)).toEqual([
-      'generate_full_pipeline: Done',
+      'generate_full_pipeline: Failed',
       'generate_full_pipeline: Done',
     ])
   })

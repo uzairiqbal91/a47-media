@@ -47,8 +47,8 @@ export type ToolGroupStep = {
  */
 export function toolStepFromMessage(m: ChatMessageData): ToolGroupStep {
   const toolName = (m.metadata?.toolName as string) || ''
-  const failed = /:\s*Failed\s*$/.test(m.content)
-  const done = /:\s*Done\s*$/.test(m.content) || m.metadata?.done === true
+  const failed = /:\s*Failed\s*$/.test(m.content) || m.metadata?.success === false
+  const done = !failed && (/:\s*Done\s*$/.test(m.content) || m.metadata?.done === true)
   return {
     toolCallId: (m.metadata?.toolCallId as string) || m.id,
     toolName,
