@@ -54,6 +54,7 @@ import {
   type WorkspaceFeedSourceForIngest,
 } from '@/lib/feed/sources'
 import { feedFetchStamp, newestItemDate, stampWorkspaceFeedFetch } from '@/lib/feed/workspace-feeds'
+import { keepFeedArticleBodies, pruneFeedArticleBodies } from '@/lib/ingest/feed-article-read'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -172,6 +173,7 @@ export async function GET(request: NextRequest) {
   let baselineHealthy = 0
   let workspaceHealthy = 0
   let stamped = 0
+  let bodiesKept = 0
   const errors: string[] = []
   if (workspaceFeeds.error) errors.push(workspaceFeeds.error)
 
@@ -249,9 +251,14 @@ export async function GET(request: NextRequest) {
       continue
     }
     inserted += data?.length ?? 0
+    // ENG-1131 — keep the full text a catalogued publisher's feed carries, for a site that blocks
+    // our readers: its feed holds only the last few hours. Never fails the run.
+    bodiesKept += await keepFeedArticleBodies(serviceClient, source.url, outcome.xml)
     // ENG-640 — the newest item's date rides along, so the status can say how fresh the feed is.
     stamped += await stamp(entry, { ok: true, items: rows.length, newestAt: newestItemDate(items) })
   }
+
+  await pruneFeedArticleBodies(serviceClient)
 
   const healthy = baselineHealthy + workspaceHealthy
   const baselinePlanned = planned.filter((p) => p.fromBaseline).length
@@ -264,6 +271,7 @@ export async function GET(request: NextRequest) {
     fetched,
     parsed,
     inserted,
+    bodiesKept,
     healthy,
     baselineHealthy,
     workspaceHealthy,

@@ -28,6 +28,11 @@ let workspaceReadError: { message: string } | null = null
 const stampWrites: Array<{ ids: unknown; patch: Record<string, unknown> }> = []
 /** Every feed_articles row the run tried to store, so the tags written can be asserted. */
 const upsertedRows: Array<Record<string, unknown>> = []
+/** ENG-1131 — bodies kept before the run, every body the run kept, and every prune cutoff it asked for. */
+const alreadyKept = new Set<string>()
+const keptBodies: Array<Record<string, unknown>> = []
+const pruneCutoffs: string[] = []
+let keepError: { message: string } | null = null
 
 vi.mock('@/lib/supabase/server', () => ({
   createServiceClient: async () => ({
@@ -52,6 +57,24 @@ vi.mock('@/lib/supabase/server', () => ({
         builder.then = (resolve: (v: unknown) => unknown) =>
           resolve({ data: workspaceReadError ? null : WORKSPACE_ROWS, error: workspaceReadError })
         return builder
+      }
+      if (table === 'feed_article_bodies') {
+        return {
+          select: () => ({
+            in: async (_column: string, urls: string[]) => ({ data: urls.filter((url) => alreadyKept.has(url)).map((url) => ({ source_url: url })), error: null }),
+          }),
+          upsert: async (rows: Array<Record<string, unknown>>) => {
+            if (keepError) return { error: keepError }
+            keptBodies.push(...rows)
+            return { error: null }
+          },
+          delete: () => ({
+            lt: async (_column: string, cutoff: string) => {
+              pruneCutoffs.push(cutoff)
+              return { error: null }
+            },
+          }),
+        }
       }
       return {
         upsert: (rows: Array<Record<string, unknown>>) => {
@@ -134,6 +157,10 @@ beforeEach(() => {
   workspaceReadError = null
   stampWrites.length = 0
   upsertedRows.length = 0
+  keptBodies.length = 0
+  pruneCutoffs.length = 0
+  alreadyKept.clear()
+  keepError = null
 })
 afterEach(() => {
   delete process.env.CRON_SECRET
@@ -431,5 +458,63 @@ describe('GET /api/cron/feed-ingest — ENG-551 union with client feeds', () => 
     expect(body.sources).toBe(20)
     expect(vi.mocked(safeFetch)).toHaveBeenCalledTimes(20)
     expect(body.workspaceFeedRows).toBe(30)
+  })
+})
+
+describe('GET /api/cron/feed-ingest — ENG-1131 keeps the full article text', () => {
+  const FULL = `<p>KUALA LUMPUR: ${'Kerajaan memperuntukkan 30 peratus kuota kepakaran untuk Sabah dan Sarawak. '.repeat(10)}</p>`
+
+  function rssWithBodies(links: string[]) {
+    const entries = links.map((link, i) => `<item><title>Story ${i}</title><link>${link}</link>`
+      + `<description>Teaser</description><content:encoded><![CDATA[${FULL}]]></content:encoded>`
+      + `<pubDate>${new Date().toUTCString()}</pubDate></item>`).join('')
+    return `<?xml version="1.0"?><rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel>${entries}</channel></rss>`
+  }
+
+  it('keeps each full body from a catalogued publisher\'s feed not kept yet, and prunes old copies', async () => {
+    const fresh = 'https://www.bharian.com.my/berita/nasional/2026/10/1660425/30-peratus-kuota'
+    const kept = 'https://www.bharian.com.my/berita/nasional/2026/10/1660001/sudah-disimpan'
+    const offSite = 'https://www.example.com/elsewhere/1'
+    alreadyKept.add(kept)
+    SOURCES = [source('bharian', 'https://www.bharian.com.my/feed')]
+    mockFetch({
+      'https://www.bharian.com.my/feed': { status: 200, body: rssWithBodies([fresh, kept, offSite]), contentType: 'application/rss+xml' },
+    })
+    // Review: the article's feed row may already exist (stored first by another feed): kept anyway.
+    upsertMock.mockResolvedValue({ data: [], error: null })
+
+    const res = await GET(req())
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.bodiesKept).toBe(1)
+    expect(keptBodies).toEqual([expect.objectContaining({
+      source_url: fresh,
+      article_key: 'bharian.com.my/berita/nasional/2026/10/1660425/30-peratus-kuota',
+      feed_url: 'https://www.bharian.com.my/feed',
+    })])
+    expect(String(keptBodies[0].html)).toContain('KUALA LUMPUR')
+    expect(pruneCutoffs).toHaveLength(1)
+  })
+
+  it('never keeps a body from a feed the catalogue does not list (a client-added feed)', async () => {
+    SOURCES = [source('blog', 'https://example.test/feed')]
+    mockFetch({
+      'https://example.test/feed': { status: 200, body: rssWithBodies(['https://www.bharian.com.my/a/1', 'https://example.test/a/2']), contentType: 'application/rss+xml' },
+    })
+    const res = await GET(req())
+    expect((await res.json()).bodiesKept).toBe(0)
+    expect(keptBodies).toHaveLength(0)
+  })
+
+  it('a failed keep never fails the run', async () => {
+    keepError = { message: 'pooler down' }
+    SOURCES = [source('bharian', 'https://www.bharian.com.my/feed')]
+    mockFetch({
+      'https://www.bharian.com.my/feed': { status: 200, body: rssWithBodies(['https://www.bharian.com.my/a/1']), contentType: 'application/rss+xml' },
+    })
+    const res = await GET(req())
+    expect(res.status).toBe(200)
+    expect((await res.json()).bodiesKept).toBe(0)
   })
 })
