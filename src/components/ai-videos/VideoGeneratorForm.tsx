@@ -388,6 +388,12 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
   const isSeedance = selectedModelId === 'seedance-1-5'
   const hiddenSelectedModel = isHiddenVideoModel(selectedModelId)
   const isSeedance2Model = isSeedance2(selectedModelId)
+  const isMinimaxH3 = modelConfig.provider === 'minimax'
+  const minimaxH3Kind = isMinimaxH3 && 'minimaxH3' in modelConfig ? modelConfig.minimaxH3 : undefined
+  const minimaxH3Modes: readonly Seedance2Mode[] | undefined = minimaxH3Kind === 'reference'
+    ? ['reference']
+    : minimaxH3Kind === 'frames' ? ['none', 'first_last_frame'] : undefined
+  const usesReferenceZone = isSeedance2Model || isMinimaxH3
   const lockedRatio = lockedRatioForRequest(selectedModelId, s2References)
   const isI2V = 'requiresImage' in modelConfig && modelConfig.requiresImage === true
   const hasStartFrame = isI2V || s2References.some(reference => reference.role === 'first_frame') || Boolean(firstFrameUrl)
@@ -965,7 +971,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
           firstFrameUrl: firstFrameUrl || undefined,
           lastFrameUrl: lastFrameUrl || undefined,
           referenceImageUrl: undefined,
-          ...(isSeedance2Model && s2References.length > 0 && {
+          ...((isSeedance2Model || isMinimaxH3) && s2References.length > 0 && {
             references: s2References.map(r => ({
               type: r.type,
               url: r.url,
@@ -1161,7 +1167,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
     }
 
     // Seedance 2.0 multimodal references
-    if (isSeedance2Model && s2References.length > 0) {
+    if (usesReferenceZone && s2References.length > 0) {
       submitOptions.references = s2References.map(r => ({
         type: r.type,
         url: r.url,
@@ -1428,7 +1434,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         </div>
       )}
 
-      {newDirection && isSeedance2Model && (
+      {newDirection && usesReferenceZone && (
         <div className="pt-4">
           <ReferenceUploadZone
             key={selectedModelId}
@@ -1436,6 +1442,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
             onChange={setS2References}
             mode={s2Mode}
             onModeChange={setS2Mode}
+            allowedModes={minimaxH3Modes}
+            videoLimits={isMinimaxH3 ? 'duration' : 'seedance'}
             disabled={isSubmitting}
             tabs
           />
@@ -1706,13 +1714,15 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
         )}
 
         {/* Current form keeps the Text / Frames / References dropdown. */}
-        {!newDirection && isSeedance2Model && (
+        {!newDirection && usesReferenceZone && (
           <ReferenceUploadZone
             key={selectedModelId}
             references={s2References}
             onChange={setS2References}
             mode={s2Mode}
             onModeChange={setS2Mode}
+            allowedModes={minimaxH3Modes}
+            videoLimits={isMinimaxH3 ? 'duration' : 'seedance'}
             disabled={isSubmitting}
           />
         )}

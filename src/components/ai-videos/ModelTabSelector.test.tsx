@@ -31,7 +31,10 @@ describe('ModelTabSelector', () => {
     expect(screen.getByRole('option', { name: /Wan 3\.0.*text, image, or reference/i })).toBeInTheDocument()
     expect(screen.queryByRole('option', { name: /Wan 3\.0 I2V/i })).not.toBeInTheDocument()
     expect(screen.queryByRole('option', { name: /Wan 2\.7/i })).not.toBeInTheDocument()
-    expect(screen.getAllByRole('option')).toHaveLength(13)
+    expect(screen.getAllByRole('option')).toHaveLength(15)
+    expect(within(menu).getByRole('group', { name: 'MiniMax' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /MiniMax H3 Max/i })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /MiniMax H3 Reference/i })).toBeInTheDocument()
   })
 
   it('selects the product default and closes the menu', () => {

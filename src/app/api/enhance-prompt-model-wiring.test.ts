@@ -229,6 +229,27 @@ describe('prompt enhancer model wiring', () => {
     expect(mocks.callOpenRouter).not.toHaveBeenCalled()
   })
 
+  it('uses the H3 guide for the current block and does not ask fal to rewrite again', async () => {
+    const response = await enhanceVideoPrompt(new NextRequest('http://localhost/api/ai-videos/enhance-prompt', {
+      method: 'POST',
+      body: JSON.stringify({
+        prompt: 'A baker opens the shop',
+        model: 'minimax-h3-max',
+        duration: 5,
+        references: [{ type: 'image', role: 'first_frame', url: 'https://example.test/frame.png' }],
+      }),
+    }))
+
+    expect(response.status).toBe(200)
+    const system = mocks.callOpenRouter.mock.calls.at(-1)?.[0] as string
+    expect(system).toContain('integrated_multimodal_description')
+    expect(system).toContain('first frame')
+    expect(system).toContain('prompt_expansion_mode')
+    const user = mocks.callOpenRouter.mock.calls.at(-1)?.[1] as string
+    expect(user).toContain('Native audio is always on')
+    expect(user).toContain('fal will not rewrite')
+  })
+
   it('condenses an over-long prompt on the cheap model, then rewrites with Opus', async () => {
     const response = await enhanceVideoPrompt(new NextRequest('http://localhost/api/ai-videos/enhance-prompt', {
       method: 'POST',

@@ -120,6 +120,18 @@ const HAPPYHORSE_11_PER_SECOND: PerSecond = {
   '1080p': listFromOurCost(0.194, ALIBABA_TAX_MULTIPLIER),
 }
 
+/**
+ * MiniMax H3 Max on fal. The 8 Oct 2026 account bill lists $0.05 a second at every resolution
+ * for text, image, and reference, with no tax line. Written as list / tax so {@link withTax}
+ * records $0.05, not $0.054. The 40% sale on text and image ($0.03 through 15 Oct 2026) is
+ * not in this rate. That bill had no reference-token line.
+ */
+const MINIMAX_H3_MAX_PER_SECOND: PerSecond = {
+  '480p': listFromOurCost(0.05, FAL_TAX_MULTIPLIER),
+  '768p': listFromOurCost(0.05, FAL_TAX_MULTIPLIER),
+  '1080p': listFromOurCost(0.05, FAL_TAX_MULTIPLIER),
+}
+
 const GEMINI_OMNI_FLASH_PER_SECOND: PerSecond = { '720p': listFromOurCost(0.109, GOOGLE_TAX_MULTIPLIER) }
 
 /** Genjutsu (Higgsfield), per SOURCE second. Higgsfield adds no tax. */
@@ -191,6 +203,10 @@ export function priceVideo(input: VideoCostInput): PricedCost | null {
   }
 
   if (vendor === 'fal' && input.model.startsWith('seedance')) return priced(falSeedanceProviderUsd(input.model, out, res))
+  if (vendor === 'fal' && input.model.startsWith('minimax-h3')) {
+    const perSecond = MINIMAX_H3_MAX_PER_SECOND[res]
+    return perSecond === undefined ? null : priced(perSecond * out)
+  }
   if (vendor === 'higgsfield') {
     if (input.model.startsWith('genjutsu')) {
       const perSecond = GENJUTSU_PER_SOURCE_SECOND[res]

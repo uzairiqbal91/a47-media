@@ -41,6 +41,25 @@ export function getFalKlingMaxConcurrent(): number {
 }
 
 /**
+ * MiniMax H3 jobs are stored as provider `fal`, same as Kling-on-fal. They do not
+ * share Kling's counter: a full H3 lane must not stop a Kling submit.
+ * Default 10 leaves the Kling ceiling at 20. Raise FAL_H3_MAX_CONCURRENT_JOBS
+ * when the fal account's in-progress pool can hold both.
+ */
+export function getFalH3MaxConcurrent(): number {
+  return parseIntEnv('FAL_H3_MAX_CONCURRENT_JOBS', 10)
+}
+
+export function isFalH3Model(model: string | null | undefined): boolean {
+  return typeof model === 'string' && model.startsWith('minimax-h3')
+}
+
+/** Admission key for one fal row. Kling and Seedance-on-fal share `fal-kling`. */
+export function falAdmissionLane(model: string | null | undefined): 'fal-h3' | 'fal-kling' {
+  return isFalH3Model(model) ? 'fal-h3' : 'fal-kling'
+}
+
+/**
  * The queue-admission cap for a provider, or null when the provider does not queue.
  *
  * - byteplus: the existing MAX_GLOBAL_CONCURRENT_JOBS ceiling (per-account splitting stays
@@ -84,4 +103,32 @@ export async function countActiveByProvider(
     if (typeof p === 'string') counts.set(p, (counts.get(p) ?? 0) + 1)
   }
   return counts
+}
+
+/**
+ * Active fal rows split by lane. Null on query failure so the drain can fail closed.
+ * Kling's lane is every fal row that is not MiniMax H3 (Kling and Seedance face fallback).
+ */
+export async function countActiveFalLanes(
+  client: SupabaseClient,
+): Promise<{ kling: number; h3: number } | null> {
+  const { data, error } = await client
+    .from('ai_video_generations')
+    .select('model')
+    .eq('provider', 'fal')
+    .in('status', ['processing', 'downloading'])
+
+  if (error || !data) {
+    console.error('[provider-concurrency] failed to count fal lanes:', error?.message)
+    return null
+  }
+
+  let kling = 0
+  let h3 = 0
+  for (const row of data) {
+    const model = (row as { model?: string | null }).model
+    if (isFalH3Model(model)) h3++
+    else kling++
+  }
+  return { kling, h3 }
 }

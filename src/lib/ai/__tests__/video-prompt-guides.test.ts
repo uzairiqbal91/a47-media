@@ -33,6 +33,15 @@ describe('video prompt guides', () => {
     )
   })
 
+  it('points MiniMax H3 Max and Reference at the matching official guide', () => {
+    expect(getVideoPromptGuideUrl('minimax-h3-max')).toBe(
+      'https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_base_en.md',
+    )
+    expect(getVideoPromptGuideUrl('minimax-h3-max-reference')).toBe(
+      'https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_ref_en.md',
+    )
+  })
+
   it('has no confirmed prompt page for HappyHorse 1.1 or Gemini Omni Flash', () => {
     expect(getVideoPromptGuideUrl('happyhorse-1.1-t2v')).toBeNull()
     expect(getVideoPromptGuideUrl('gemini-omni-flash')).toBeNull()

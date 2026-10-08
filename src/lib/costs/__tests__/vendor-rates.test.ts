@@ -87,6 +87,13 @@ describe('priceVideo', () => {
     expect(priced?.costUsd).toBeCloseTo(0.09288 * 10 * 1.079, 6)
   })
 
+  it('prices MiniMax H3 at the billed list of $0.05 a second, every resolution', () => {
+    expect(priceVideo({ provider: 'fal', model: 'minimax-h3-max', resolution: '480p', outputSeconds: 5 })?.costUsd).toBe(0.25)
+    expect(priceVideo({ provider: 'fal', model: 'minimax-h3-max', resolution: '768p', outputSeconds: 1 })?.costUsd).toBe(0.05)
+    expect(priceVideo({ provider: 'fal', model: 'minimax-h3-max', resolution: '1080p', outputSeconds: 5 })?.costUsd).toBe(0.25)
+    expect(priceVideo({ provider: 'fal', model: 'minimax-h3-max-reference', resolution: '768p', outputSeconds: 5 })?.costUsd).toBe(0.25)
+  })
+
   it('prices Kling by sound and resolution', () => {
     expect(priceVideo({ provider: 'fal', model: 'kling-3-0', resolution: '720p', outputSeconds: 10 })?.costUsd).toBeCloseTo(0.91, 6)
     expect(priceVideo({ provider: 'fal', model: 'kling-3-0', resolution: '720p', outputSeconds: 10, sound: true })?.costUsd).toBeCloseTo(1.36, 6)

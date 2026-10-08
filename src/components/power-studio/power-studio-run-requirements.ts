@@ -14,7 +14,7 @@ import {
   HAPPYHORSE_R2V_MAX_REFERENCE_IMAGES,
   type ModelId,
 } from '@/lib/ai/ai-video-models'
-import { seedanceCanvasPorts } from './power-studio-catalog'
+import { videoCanvasPorts } from './power-studio-catalog'
 import {
   DEFAULT_REFERENCE_SLOT_COUNT,
   FIRST_FRAME_HANDLE,
@@ -244,7 +244,7 @@ function videoGenRequirements(data: PowerNodeData): RunRequirements {
     }
   }
 
-  if (seedanceCanvasPorts(data.catalogId) === 'frames') {
+  if (videoCanvasPorts(data.catalogId) === 'frames') {
     return {
       inputs: [
         TEXT,
@@ -265,7 +265,7 @@ function videoGenRequirements(data: PowerNodeData): RunRequirements {
       ],
       output: 'video',
       summary: [
-        'Seedance 2.5: prompt text is required to run.',
+        `${label}: prompt text is required to run.`,
         'First Frame and Last Frame are optional. With both empty, the clip runs from the prompt.',
         'A last frame needs a first frame.',
       ],
@@ -357,12 +357,12 @@ function videoGenRequirements(data: PowerNodeData): RunRequirements {
     }
   }
 
-  if (seedanceCanvasPorts(data.catalogId) === 'reference') {
+  if (videoCanvasPorts(data.catalogId) === 'reference') {
     return {
       inputs: [TEXT, ...referencePorts(slots, { accept: ['image', 'video'], need: 'optional' })],
       output: 'video',
       summary: [
-        'Seedance 2.5 Reference: prompt text is required to run.',
+        `${model.provider === 'minimax' ? label : 'Seedance 2.5 Reference'}: prompt text is required to run.`,
         'Wire at least one picture or clip into a Reference port.',
         'Use “+ Add another input” when you need more references.',
       ],

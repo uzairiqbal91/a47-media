@@ -375,7 +375,7 @@ describe('POST /api/ai-videos Auto envelope', () => {
     vi.unstubAllEnvs()
     vi.restoreAllMocks()
   })
-  const availability = { byteplus: true, dashscope: true, google: true, kling: true, higgsfield: false }
+  const availability = { byteplus: true, dashscope: true, google: true, kling: true, minimax: false, higgsfield: false }
   const inputs: AutoVideoInputs = { prompt: 'A newsroom establishing shot', references: [] }
   const envelope = (autoInputs = inputs) => ({
     autoInputs,

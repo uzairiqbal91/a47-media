@@ -11,14 +11,15 @@ import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
 import { deleteVideoFromStorage } from '@/lib/storage/upload-video'
 import { studioDurableValue, withStudioVideoPlayback } from '@/lib/storage/studio-signed-playback'
 import type { WanModel, WanOptions } from '@/lib/ai/dashscope-video-provider'
-import { AI_VIDEO_MODELS, isValidModelId, isHiddenVideoModel, HIDDEN_VIDEO_MODEL_UNAVAILABLE, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, getModelDurationBounds, getModelAudioDefault, getModelResolutionChoices, isModelReadyForSubmission, klingCharacterOrientation, klingMotionCapSeconds, resolveModelResolution, resolveModelImageUrl, validateVideoModelMediaShape, resolveStrictFrameRatio, WAN3_REFERENCE_VIDEO_HOLD_SECONDS } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, contentBlockedMessage, isValidModelId, isHiddenVideoModel, HIDDEN_VIDEO_MODEL_UNAVAILABLE, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, getModelDurationBounds, getModelAudioDefault, getModelResolutionChoices, isModelReadyForSubmission, klingCharacterOrientation, klingMotionCapSeconds, resolveModelResolution, resolveModelImageUrl, validateVideoModelMediaShape, resolveStrictFrameRatio, WAN3_REFERENCE_VIDEO_HOLD_SECONDS } from '@/lib/ai/ai-video-models'
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { accountForSeedanceJob, getAccountCount, getAccountCounts, getKeyForAccount, pickLeastLoadedAccount, portraitAccountCandidates } from '@/lib/ai/byteplus-accounts'
-import { getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
+import { getFalH3MaxConcurrent, getProviderConcurrencyCap, isFalH3Model } from '@/lib/ai/provider-concurrency'
 import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, type KlingModelId } from '@/lib/ai/kling-video-provider'
 import { FalKlingApiError, attachKlingExecutionMetadata, inspectFalMotionVideoDuration, submitFalKlingJob, useFalForNewKlingJobs, validateFalKlingImageAspectRatios } from '@/lib/ai/fal-kling-video-provider'
+import { attachMinimaxH3ExecutionMetadata, minimaxH3OptionsFromStored, resolveMinimaxH3Endpoint, submitFalMinimaxH3Job } from '@/lib/ai/fal-minimax-h3-video'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { reportProviderQuotaExhausted } from '@/lib/ops/report-provider-quota'
 import { calculateSeedance25ReservationCredits, seedance25PolicyVersionForResolution } from '@/lib/ai/seedance-2-5-pricing'
@@ -51,6 +52,7 @@ import {
   submitGenjutsuJobs,
 } from '@/lib/ai/genjutsu-video'
 import { recordVideoGenerationCost } from '@/lib/costs/video-cost'
+import { MINIMAX_H3_BILLING_POLICY } from '@/lib/usage/prices'
 
 // 300s: Gemini Omni Flash is SYNCHRONOUS — the request blocks for the full generation
 // (~34s measured) + up to a 60s file-poll. generateGeminiVideo self-bounds to OVERALL_BUDGET_MS
@@ -289,7 +291,8 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   const modelConfig = AI_VIDEO_MODELS[model]
   const provider = modelConfig.provider
   const klingUsesFal = provider === 'kling' && useFalForNewKlingJobs()
-  let executionProvider = klingUsesFal ? 'fal' : provider
+  // MiniMax H3 only runs through fal, so its rows always take the fal queue lane.
+  let executionProvider = klingUsesFal || provider === 'minimax' ? 'fal' : provider
 
   if (isHiddenVideoModel(model)) {
     return NextResponse.json({ error: HIDDEN_VIDEO_MODEL_UNAVAILABLE }, { status: 400 })
@@ -709,6 +712,20 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   const maxHourly = parseIntEnv('MAX_USER_HOURLY_VIDEOS', 50)
   const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString()
 
+  // Provider-scoped active count (ENG-205 KTD1). fal is split again: MiniMax H3
+  // does not consume Kling's ceiling (ENG-1135).
+  const falH3Lane = executionProvider === 'fal' && isFalH3Model(model)
+  let providerActiveQuery = serviceClient
+    .from('ai_video_generations')
+    .select('*', { count: 'exact', head: true })
+    .eq('provider', executionProvider)
+    .in('status', ['processing', 'downloading'])
+  if (executionProvider === 'fal') {
+    providerActiveQuery = falH3Lane
+      ? providerActiveQuery.like('model', 'minimax-h3%')
+      : providerActiveQuery.not('model', 'like', 'minimax-h3%')
+  }
+
   const [{ count: activeCount }, { count: recentCount }, { count: providerActiveCount }] = await Promise.all([
     serviceClient
       .from('ai_video_generations')
@@ -720,15 +737,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
       .select('*', { count: 'exact', head: true })
       .eq('publisher_id', publisherId)
       .gte('created_at', oneHourAgo),
-    // Provider-scoped active count (ENG-205 KTD1): the queue-admission ceiling is per
-    // provider, so the count is too. The old cross-provider count let DashScope/Google
-    // activity eat into BytePlus headroom, and would have let BytePlus volume mask
-    // Kling's tiny 5-slot ceiling entirely.
-    serviceClient
-      .from('ai_video_generations')
-      .select('*', { count: 'exact', head: true })
-      .eq('provider', executionProvider)
-      .in('status', ['processing', 'downloading']),
+    providerActiveQuery,
   ])
 
   if (activeCount === null || recentCount === null) {
@@ -767,7 +776,9 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   // is a free slot is the exact over-admission R9 warns about — and for Kling it is invisible,
   // because past the ceiling Kling accepts the submit and kills the task asynchronously.
   // Queueing on an unknown count is free: the drain re-counts and releases the row next cycle.
-  const providerCap = getProviderConcurrencyCap(executionProvider)
+  const providerCap = falH3Lane
+    ? getFalH3MaxConcurrent()
+    : getProviderConcurrencyCap(executionProvider)
   const shouldQueue = (executionProvider === 'byteplus' || executionProvider === 'kling' || executionProvider === 'fal')
     && providerCap !== null
     && (providerActiveCount === null || providerActiveCount >= providerCap)
@@ -1132,6 +1143,8 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
             ...(klingRefs.length > 0 && { referenceImageUrls: klingRefs }),
           }),
     }
+  } else if (provider === 'minimax') {
+    providerOpts = submission.providerOptions
   } else if (provider === 'google') {
     const referenceUrls = Array.isArray(safeOptions.referenceUrls)
       ? (safeOptions.referenceUrls as unknown[]).filter((u): u is string => typeof u === 'string')
@@ -1188,7 +1201,9 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
   // with no transport, then submitted them to the empty direct-Kling pack.
   providerOpts = provider === 'kling'
     ? attachKlingExecutionMetadata(submission.providerOptions, model, klingUsesFal)
-    : submission.providerOptions
+    : provider === 'minimax'
+      ? attachMinimaxH3ExecutionMetadata(submission.providerOptions, model)
+      : submission.providerOptions
   if (higgsfieldJob) {
     providerOpts = {
       ...providerOpts,
@@ -1215,6 +1230,7 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
       usage_reconciliation_status: 'pending',
     }),
     ...(isGenjutsuModel(model) && { billing_policy_version: GENJUTSU_BILLING_POLICY }),
+    ...(provider === 'minimax' && { billing_policy_version: MINIMAX_H3_BILLING_POLICY }),
     ...(submission.seedanceDraftRole === 'preview' && { seedance_draft_role: 'preview' }),
     ...(hasWan3VideoReference && {
       usage_reconciliation_status: 'pending' as const,
@@ -1491,7 +1507,68 @@ export async function runPublisherVideoPost(req: NextRequest, publisherId: strin
           }
 
           const errMsg = failureClass === 'moderation'
-            ? `Content blocked by Kling's content policy: ${message.slice(0, 150)}`
+            ? contentBlockedMessage(model, message)
+            : `Failed to submit: ${message}`.slice(0, 200)
+          await serviceClient
+            .from('ai_video_generations')
+            .update({ status: 'failed', error_message: errMsg })
+            .eq('id', rowId)
+          await refundVideoCredits(serviceClient, rowId, publisherId, perVideoCost, errMsg)
+        }
+      })
+    )
+  } else if (provider === 'minimax') {
+    if (shouldQueue) {
+      console.log(`[ai-videos] Provider queue active (fal ${providerActiveCount}/${providerCap}), queuing ${rowIds.length} job(s)`)
+      return NextResponse.json({ ids: rowIds, status: 'pending' }, { status: 202 })
+    }
+
+    const siteUrl = process.env.NEXT_PUBLIC_SITE_URL
+      || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '')
+    const falCallbackUrl = siteUrl ? `${siteUrl}/api/webhook/fal-kling-video` : undefined
+    const h3Options = minimaxH3OptionsFromStored(providerOpts)
+
+    await Promise.allSettled(
+      rowIds.map(async (rowId) => {
+        try {
+          const taskId = await submitFalMinimaxH3Job({
+            endpointId: resolveMinimaxH3Endpoint(model, h3Options.references),
+            prompt: prompt.trim(),
+            options: h3Options,
+            negativePrompt: negativePromptStr,
+            webhookUrl: falCallbackUrl,
+          })
+          await serviceClient
+            .from('ai_video_generations')
+            .update({ status: 'processing', external_task_id: taskId, processing_started_at: new Date().toISOString() })
+            .eq('id', rowId)
+        } catch (err) {
+          console.error('[ai-videos] MiniMax submission error for row', rowId, ':', err)
+          const message = err instanceof Error ? err.message : 'Unknown error'
+          const failureClass = err instanceof FalKlingApiError ? err.failureClass : 'config'
+          if (failureClass === 'indeterminate') {
+            // The POST may have reached fal. Keep the charge held and flag the row for
+            // reconciliation: never retry (duplicate render) and never refund (free render).
+            await serviceClient
+              .from('ai_video_generations')
+              .update({
+                status: 'processing',
+                processing_started_at: new Date().toISOString(),
+                error_message: 'FAL submission outcome is uncertain; automatic resubmission disabled',
+                options: studioDurableValue({ ...providerOpts, falSubmissionIndeterminate: true }),
+              })
+              .eq('id', rowId)
+            return
+          }
+          if (err instanceof FalKlingApiError && err.httpStatus === 402) {
+            await reportProviderQuotaExhausted(serviceClient, 'fal', message)
+          }
+          if (failureClass === 'retryable') {
+            console.warn('[ai-videos] MiniMax transient submit failure, leaving row queued:', rowId)
+            return
+          }
+          const errMsg = failureClass === 'moderation'
+            ? contentBlockedMessage(model, message)
             : `Failed to submit: ${message}`.slice(0, 200)
           await serviceClient
             .from('ai_video_generations')

@@ -8,6 +8,7 @@ const PROVIDER_MARKS = {
   dashscope: { label: 'DashScope', src: '/provider-marks/dashscope.svg' },
   qwen: { label: 'Qwen', src: '/provider-marks/qwen.svg' },
   kling: { label: 'Kling', src: '/provider-marks/kling.svg' },
+  minimax: { label: 'MiniMax', src: '/provider-marks/minimax.svg' },
   ilmu: { label: 'ILMU', src: '/provider-marks/ilmu.svg' },
   higgsfield: { label: 'Higgsfield', src: '/provider-marks/higgsfield.svg' },
 } as const
@@ -24,6 +25,7 @@ const PROVIDER_ALIASES: Record<string, ProviderMarkId> = {
   dashscope: 'dashscope',
   qwen: 'qwen',
   kling: 'kling',
+  minimax: 'minimax',
   ilmu: 'ilmu',
   higgsfield: 'higgsfield',
   genjutsu: 'higgsfield',

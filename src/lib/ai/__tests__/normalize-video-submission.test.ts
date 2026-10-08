@@ -357,4 +357,76 @@ describe('normalizeVideoSubmission', () => {
     if (!result.ok) return
     expect(result.value.providerOptions.prompt).toBeUndefined()
   })
+
+  describe('MiniMax H3 Max (ENG-1135)', () => {
+    const frameRef = (role: 'first_frame' | 'last_frame', name: string) => ({ type: 'image', role, url: OWN(name) })
+
+    it('accepts a prompt-only H3 Max request and prices 768p at cost × 2.25', () => {
+      expect(normalize({ prompt: 'A kitten', model: 'minimax-h3-max', options: { duration: 6 } })).toMatchObject({
+        ok: true,
+        value: {
+          provider: 'minimax',
+          resolution: '768p',
+          perVideoCost: 68,
+          providerOptions: { duration: 6, resolution: '768p', ratio: '16:9', promptExpansionMode: 'disabled', references: [] },
+          referencedUploads: [],
+        },
+      })
+    })
+
+    it('prices every resolution at the fal list of $0.05 a second × 2.25, in cents', () => {
+      expect(calculateVideoCreditCost('minimax-h3-max', 5, '480p')).toBe(57)
+      expect(calculateVideoCreditCost('minimax-h3-max', 5, '768p')).toBe(57)
+      expect(calculateVideoCreditCost('minimax-h3-max', 5, '1080p')).toBe(57)
+      expect(calculateVideoCreditCost('minimax-h3-max-reference', 5, '1080P')).toBe(57)
+    })
+
+    it('carries first and last frames and reports them for the ownership check', () => {
+      const result = normalize({
+        prompt: 'Morph',
+        model: 'minimax-h3-max',
+        options: { references: [frameRef('first_frame', 'a.png'), frameRef('last_frame', 'b.png')] },
+      })
+      expect(result.ok && result.value.referencedUploads).toEqual([
+        { url: OWN('a.png'), type: 'image' },
+        { url: OWN('b.png'), type: 'image' },
+      ])
+    })
+
+    it.each([
+      ['a last frame with no first frame', { references: [frameRef('last_frame', 'b.png')] }],
+      ['reference media on the frames block', { references: [{ type: 'image', role: 'reference_image', url: OWN('r.png') }] }],
+    ])('rejects %s on H3 Max', (_name, options) => {
+      expect(normalize({ prompt: 'x', model: 'minimax-h3-max', options })).toMatchObject({ ok: false, code: 'invalid_media' })
+    })
+
+    it('rejects an unsupported resolution', () => {
+      expect(normalize({ prompt: 'x', model: 'minimax-h3-max', options: { resolution: '4k' } })).toMatchObject({ ok: false, code: 'invalid_resolution' })
+    })
+
+    it('requires at least one reference on the Reference block and allows frames beside references', () => {
+      expect(normalize({ prompt: 'x', model: 'minimax-h3-max-reference', options: {} })).toMatchObject({ ok: false, code: 'invalid_media' })
+      const result = normalize({
+        prompt: 'Image 1 walks',
+        model: 'minimax-h3-max-reference',
+        options: {
+          references: [
+            { type: 'image', role: 'reference_image', url: OWN('r.png') },
+            { type: 'video', role: 'reference_video', url: OWN('c.mp4'), durationSec: 4 },
+            { type: 'audio', role: 'reference_audio', url: OWN('s.mp3') },
+            frameRef('first_frame', 'a.png'),
+          ],
+        },
+      })
+      expect(result.ok).toBe(true)
+    })
+
+    it('applies the 9 image, 3 clip, 3 audio, 15 s and 12 file limits on the Reference block', () => {
+      const images = (n: number) => Array.from({ length: n }, (_, i) => ({ type: 'image', role: 'reference_image', url: OWN(`i${i}.png`) }))
+      const clip = (i: number, durationSec: number) => ({ type: 'video', role: 'reference_video', url: OWN(`c${i}.mp4`), durationSec })
+      expect(normalize({ prompt: 'x', model: 'minimax-h3-max-reference', options: { references: images(10) } })).toMatchObject({ ok: false })
+      expect(normalize({ prompt: 'x', model: 'minimax-h3-max-reference', options: { references: [clip(1, 10), clip(2, 6)] } })).toMatchObject({ ok: false })
+      expect(normalize({ prompt: 'x', model: 'minimax-h3-max-reference', options: { references: [clip(1, 1)] } })).toMatchObject({ ok: false })
+    })
+  })
 })

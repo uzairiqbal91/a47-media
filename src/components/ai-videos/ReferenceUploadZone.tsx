@@ -32,6 +32,10 @@ interface ReferenceUploadZoneProps {
   disabled?: boolean
   /** New Direction: Frames | References. The dropdown stays for the current form. */
   tabs?: boolean
+  /** Restrict the modes a model supports. Defaults to all three. */
+  allowedModes?: readonly Seedance2Mode[]
+  /** Seedance enforces pixel and aspect limits on reference clips; other models only need a 2-15 s length. */
+  videoLimits?: 'seedance' | 'duration'
 }
 
 const IMAGES_ONLY = REFERENCE_IMAGE_TYPES.join(',')
@@ -47,6 +51,11 @@ function validateSeedanceVideo({ width: w, height: h, duration: dur }: VideoRefe
   if (dur > 15) return `Video too long (${dur.toFixed(1)}s). Maximum 15 seconds per reference video.`
 }
 
+function validateDurationOnlyVideo({ duration: dur }: VideoReferenceMetadata): string | undefined {
+  if (dur < 2) return `Video too short (${dur.toFixed(1)}s). Minimum 2 seconds.`
+  if (dur > 15) return `Video too long (${dur.toFixed(1)}s). Maximum 15 seconds per reference video.`
+}
+
 const MODE_OPTIONS: { value: Seedance2Mode; label: string; description: string }[] = [
   { value: 'none', label: 'Text only', description: 'No references' },
   { value: 'first_last_frame', label: 'First & last frame', description: 'Start/end images' },
@@ -58,7 +67,13 @@ const FRAME_TABS = [
   { value: 'reference' as const, label: 'References' },
 ]
 
-export function ReferenceUploadZone({ references, onChange, mode, onModeChange, disabled, tabs = false }: ReferenceUploadZoneProps) {
+const ALL_MODES: readonly Seedance2Mode[] = ['none', 'first_last_frame', 'reference']
+
+export function ReferenceUploadZone({ references, onChange, mode: requestedMode, onModeChange, disabled, tabs = false, allowedModes = ALL_MODES, videoLimits = 'seedance' }: ReferenceUploadZoneProps) {
+  const mode = allowedModes.includes(requestedMode) ? requestedMode : allowedModes[0] ?? 'none'
+  const modeOptions = MODE_OPTIONS.filter(option => allowedModes.includes(option.value))
+  const validateVideo = videoLimits === 'duration' ? validateDurationOnlyVideo : validateSeedanceVideo
+  const showTabSwitch = allowedModes.includes('reference') && allowedModes.includes('first_last_frame')
   const firstFrameRef = useRef<HTMLInputElement>(null)
   const lastFrameRef = useRef<HTMLInputElement>(null)
   const frameUploadBusy = useRef(false)
@@ -125,7 +140,7 @@ export function ReferenceUploadZone({ references, onChange, mode, onModeChange, 
     setModeOpen(false)
   }
 
-  const currentModeOption = MODE_OPTIONS.find(option => option.value === mode) ?? MODE_OPTIONS[0]
+  const currentModeOption = modeOptions.find(option => option.value === mode) ?? modeOptions[0] ?? MODE_OPTIONS[0]
 
   function pickTab(next: 'first_last_frame' | 'reference') {
     if (disabled || isUploading) return
@@ -147,7 +162,9 @@ export function ReferenceUploadZone({ references, onChange, mode, onModeChange, 
     const frames = mode !== 'reference'
     return (
       <div className="space-y-3">
-        <Segmented label="Video input" options={FRAME_TABS} value={frames ? 'first_last_frame' : 'reference'} onChange={pickTab} />
+        {showTabSwitch && (
+          <Segmented label="Video input" options={FRAME_TABS} value={frames ? 'first_last_frame' : 'reference'} onChange={pickTab} />
+        )}
         {frames ? (
           <>
             <div className="grid grid-cols-2 gap-2">
@@ -189,7 +206,7 @@ export function ReferenceUploadZone({ references, onChange, mode, onModeChange, 
                 role: ref.type === 'image' ? 'reference_image' : ref.type === 'video' ? 'reference_video' : 'reference_audio',
               })))}
               requireVisualCompanionForAudio
-              validateVideoMetadata={validateSeedanceVideo}
+              validateVideoMetadata={validateVideo}
               formatHint="Pictures, video, or audio. Up to 9 pictures, 3 videos, and 3 audio."
               presentation="grid"
               disabled={disabled}
@@ -229,7 +246,7 @@ export function ReferenceUploadZone({ references, onChange, mode, onModeChange, 
 
           {modeOpen && (
             <div className="absolute z-50 mt-1 w-52 rounded-lg border border-border bg-background shadow-lg overflow-hidden">
-              {MODE_OPTIONS.map(opt => (
+              {modeOptions.map(opt => (
                 <button
                   key={opt.value}
                   type="button"
@@ -333,7 +350,7 @@ export function ReferenceUploadZone({ references, onChange, mode, onModeChange, 
               role: ref.type === 'image' ? 'reference_image' : ref.type === 'video' ? 'reference_video' : 'reference_audio',
             })))}
             requireVisualCompanionForAudio
-            validateVideoMetadata={validateSeedanceVideo}
+            validateVideoMetadata={validateVideo}
             formatHint="IMG: jpg/png/webp (≤10MB) · VID: mp4/mov (resized to 720p, ≤50MB, 2–15s) · AUD: wav/mp3 (≤15MB)"
             disabled={disabled}
           />

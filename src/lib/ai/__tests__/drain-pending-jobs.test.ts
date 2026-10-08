@@ -8,7 +8,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-const { submitKlingJob, submitSeedanceJob, submitSeedance2Job, submitSeedance25DraftFinal, submitWanJob, submitHiggsfieldSeedanceFace, submitFalSeedanceFace, refundVideoCredits, attemptModerationFallback, withSeedanceRuntimeOptions, settlePendingLibraryOptions } = vi.hoisted(() => ({
+const { submitKlingJob, submitSeedanceJob, submitSeedance2Job, submitSeedance25DraftFinal, submitWanJob, submitHiggsfieldSeedanceFace, submitFalSeedanceFace, submitFalKlingJob, submitFalMinimaxH3Job, refundVideoCredits, attemptModerationFallback, withSeedanceRuntimeOptions, settlePendingLibraryOptions } = vi.hoisted(() => ({
   submitKlingJob: vi.fn<(...args: unknown[]) => Promise<string>>(),
   submitSeedanceJob: vi.fn(),
   submitSeedance2Job: vi.fn(),
@@ -16,6 +16,8 @@ const { submitKlingJob, submitSeedanceJob, submitSeedance2Job, submitSeedance25D
   submitWanJob: vi.fn(),
   submitHiggsfieldSeedanceFace: vi.fn<(...args: unknown[]) => Promise<string>>(async () => 'hf-task-1'),
   submitFalSeedanceFace: vi.fn<(...args: unknown[]) => Promise<string>>(async () => 'fal-task-1'),
+  submitFalKlingJob: vi.fn<(...args: unknown[]) => Promise<string>>(async () => 'fal-kling-task-1'),
+  submitFalMinimaxH3Job: vi.fn<(...args: unknown[]) => Promise<string>>(async () => 'fal-h3-task-1'),
   refundVideoCredits: vi.fn<(...args: unknown[]) => Promise<boolean>>(async () => true),
   attemptModerationFallback: vi.fn<typeof import('@/lib/ai/moderation-fallback').attemptModerationFallback>(),
   withSeedanceRuntimeOptions: (options: Record<string, unknown>, publisherId: string, callbackUrl?: string) => ({
@@ -51,6 +53,14 @@ vi.mock('@/lib/ai/higgsfield-seedance-video', () => ({
     `https://app.test/api/webhook/higgsfield?job=${jobId}&token=abc&kind=video`,
 }))
 vi.mock('@/lib/ai/fal-seedance-video', () => ({ submitFalSeedanceFace }))
+vi.mock('@/lib/ai/fal-kling-video-provider', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/lib/ai/fal-kling-video-provider')>()
+  return { ...real, submitFalKlingJob }
+})
+vi.mock('@/lib/ai/fal-minimax-h3-video', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/lib/ai/fal-minimax-h3-video')>()
+  return { ...real, submitFalMinimaxH3Job }
+})
 vi.mock('@/lib/credits/refund-video-credits', () => ({ refundVideoCredits }))
 vi.mock('@/lib/ai/moderation-fallback', () => ({ attemptModerationFallback }))
 vi.mock('@/lib/ai/byteplus-library', () => ({
@@ -90,6 +100,8 @@ import { HiggsfieldError } from '@/lib/studio/higgsfield-client'
 interface Scenario {
   /** Rows returned for the active-by-provider count (one entry per active row). */
   active?: Array<{ provider: string }>
+  /** Active fal rows, split into H3 and Kling lanes by model. */
+  falActive?: Array<{ model: string }>
   /** Pending queue rows, oldest first. */
   pending?: Array<Record<string, unknown>>
   /** Running BytePlus Seedance rows for the face-slot count. */
@@ -127,6 +139,9 @@ function makeClient(scenario: Scenario) {
         }
         if (table === 'publishers') return { data: scenario.publishers ?? [], error: null }
         if (state.selectArg === 'provider') return { data: scenario.active ?? [], error: null }
+        if (state.selectArg === 'model' && state.eqs.provider === 'fal') {
+          return { data: scenario.falActive ?? [], error: null }
+        }
         if (state.selectArg.includes('publisher_id') && Array.isArray(state.ins.status)) {
           return { data: scenario.runningSeedance ?? [], error: null }
         }
@@ -157,6 +172,7 @@ function makeClient(scenario: Scenario) {
     b.is = (c: string, v: unknown) => { state.eqs[c] = v; return b }
     b.in = (c: string, v: unknown) => { state.ins[c] = v; return b }
     b.not = () => b
+    b.like = () => b
     b.order = () => b
     b.limit = (n?: number) => { if (typeof n === 'number') state.limitN = n; return b }
     b.maybeSingle = async () => resolve()
@@ -219,6 +235,8 @@ beforeEach(async () => {
   submitWanJob.mockReset()
   submitHiggsfieldSeedanceFace.mockReset().mockResolvedValue('hf-task-1')
   submitFalSeedanceFace.mockReset().mockResolvedValue('fal-task-1')
+  submitFalKlingJob.mockReset().mockResolvedValue('fal-kling-task-1')
+  submitFalMinimaxH3Job.mockReset().mockResolvedValue('fal-h3-task-1')
   refundVideoCredits.mockClear()
   settlePendingLibraryOptions.mockReset().mockImplementation(async (...args: unknown[]) => ({
     state: 'ready' as const,
@@ -725,6 +743,43 @@ describe('drainPendingJobs — Kling failure handling', () => {
     const result = await drainPendingJobs(client)
     expect(submitHiggsfieldSeedanceFace).toHaveBeenCalledOnce()
     expect(submitHiggsfieldSeedanceFace.mock.calls[0][0]).toMatchObject({ prompt: 'a quiet street' })
+    expect(result.submitted).toBe(1)
+  })
+
+  it('does not let a full MiniMax H3 lane stop a Kling fal job', async () => {
+    vi.stubEnv('FAL_H3_MAX_CONCURRENT_JOBS', '1')
+    const h3 = {
+      ...klingRow('h3-waiting'),
+      model: 'minimax-h3-max',
+      provider: 'fal',
+      options: {
+        transport: 'fal',
+        duration: 5,
+        resolution: '768p',
+        ratio: '16:9',
+        promptExpansionMode: 'disabled',
+        references: [],
+      },
+    }
+    const kling = {
+      ...klingRow('kling-waiting'),
+      provider: 'fal',
+      options: {
+        transport: 'fal',
+        falEndpointId: 'fal-ai/kling-video/v3/standard/text-to-video',
+        duration: 5,
+        resolution: '720p',
+        ratio: '16:9',
+        generateAudio: false,
+      },
+    }
+    const { client } = makeClient({
+      pending: [h3, kling],
+      falActive: [{ model: 'minimax-h3-max' }],
+    })
+    const result = await drainPendingJobs(client)
+    expect(submitFalMinimaxH3Job).not.toHaveBeenCalled()
+    expect(submitFalKlingJob).toHaveBeenCalledOnce()
     expect(result.submitted).toBe(1)
   })
 })

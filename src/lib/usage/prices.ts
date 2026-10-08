@@ -172,7 +172,16 @@ export const VIDEO_COST_USD_PER_SECOND: Record<string, Record<string, number>> =
   'kling-sound': { '720p': 0.136, '1080p': 0.181, '4k': 0.454 },
   'kling-3-0-turbo': { '720p': 0.121, '1080p': 0.151 },
   'kling-3-0-motion': { '720p': 0.136, '1080p': 0.181 },
+  // MiniMax H3 Max on fal. LOCKED 8 Oct 2026 (ENG-1135, rule ENG-1139), moved to the
+  // account bill the same day: list_unit_price is $0.05 a second at 480p, 768p, and 1080p
+  // for text, image, and reference. That bill has no tax line. Charge is this × 2.25, rounded up.
+  // The 40% sale ($0.03 on text and image through 15 Oct 2026) is not in this rate.
+  // Reference-input tokens are not in this rate; that bill had no token line.
+  'minimax-h3': { '480p': 0.05, '768p': 0.05, '1080p': 0.05 },
 }
+
+/** Stamped on each H3 row. Bump this if the locked rate above changes. */
+export const MINIMAX_H3_BILLING_POLICY = 'minimax-h3-fal-v2'
 
 /** Genjutsu (Higgsfield) per SOURCE second, tax included. */
 export const GENJUTSU_COST_USD_PER_SECOND: Record<'480p' | '720p' | '1080p', number> = {
@@ -205,6 +214,7 @@ function videoRateKey(model: string, generateAudio: boolean | undefined): string
   if (model.startsWith('wan')) return 'wan'
   if (model === 'kling-3-0-turbo' || model === 'kling-3-0-motion') return model
   if (model.startsWith('kling')) return generateAudio === false ? 'kling' : 'kling-sound'
+  if (model.startsWith('minimax-h3')) return 'minimax-h3'
   return null
 }
 

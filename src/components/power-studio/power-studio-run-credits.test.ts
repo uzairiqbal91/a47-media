@@ -22,6 +22,16 @@ describe('estimateImageRunCredits', () => {
 })
 
 describe('estimateVideoRunCredits', () => {
+  it('prices MiniMax H3 at the fal list of $0.05 a second × 2.25', () => {
+    const entry = findCatalogEntry('video-minimax-h3-max')!
+    const data = createDataFromCatalogEntry(entry)
+    data.options = { ...data.options, resolution: '768p', duration: 5 }
+    expect(estimateVideoRunCredits(data)?.credits).toBe(57)
+    expect(estimateVideoRunCredits(data)?.label).toBe('$0.57')
+    data.options = { ...data.options, resolution: '1080p', duration: 5 }
+    expect(estimateVideoRunCredits(data)?.credits).toBe(57)
+  })
+
   it('prices a Kling node with or without sound from its own toggle (ENG-1142)', () => {
     const data = createDataFromCatalogEntry(findCatalogEntry('video-kling-3-0')!)
     const silent = estimateVideoRunCredits({ ...data, options: { ...data.options, duration: 5, resolution: '720p', generateAudio: false } })
