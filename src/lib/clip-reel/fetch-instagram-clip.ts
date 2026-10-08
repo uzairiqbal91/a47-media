@@ -42,6 +42,7 @@ import {
   isApifyConfigured,
   runActorBounded,
 } from '@/lib/ingest/apify'
+import { SOCIAL_READ_UNCONFIGURED, socialVendorsConfigured } from '@/lib/ingest/monid-run'
 import { hostMatchesSuffixes } from '@/lib/net/social-hosts'
 import { downloadBoundedVideo } from '@/lib/net/download-bounded-video'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
@@ -432,7 +433,12 @@ export async function fetchInstagramPostClip(
     }
   }
   if (!isApifyConfigured()) {
-    return { ok: false, reason: 'Clip fetching is not configured (APIFY_TOKEN is unset).' }
+    return {
+      ok: false,
+      reason: socialVendorsConfigured()
+        ? 'Clip fetching is not configured (APIFY_TOKEN is unset).'
+        : SOCIAL_READ_UNCONFIGURED,
+    }
   }
 
   let rows: ActorRows

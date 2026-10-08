@@ -31,7 +31,12 @@ vi.mock('@/lib/ai/threads-post', async (orig) => {
   const actual = await orig<typeof import('@/lib/ai/threads-post')>()
   return { ...actual, fetchThreadsPost: (...a: unknown[]) => threadsMock(...a) }
 })
-import { resolveSocialPostMedia, isResolvableSocialPost } from '@/lib/ingest/social-post-media'
+const monidMock = vi.fn(async (..._args: unknown[]): Promise<unknown> => null)
+vi.mock('@/lib/ingest/monid-run', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ingest/monid-run')>()
+  return { ...actual, runMonidJson: (...a: unknown[]) => monidMock(...a) }
+})
+import { resolveSocialPostMedia, isResolvableSocialPost, parseInstagramMonidMedia, youtubeTranscriptFromMonid } from '@/lib/ingest/social-post-media'
 
 /** The recorded live shape, trimmed to the fields this module reads. */
 const SIDECAR_ROW = {
@@ -153,6 +158,47 @@ describe('every failure degrades to the honest refusal', () => {
   it('a non-post url is never sent to the actor at all — no spend on a guess', async () => {
     expect(await resolveSocialPostMedia('https://reuters.com/world/story')).toBeNull()
     expect(runMock).not.toHaveBeenCalled()
+  })
+
+  it('a failed Apify run falls through to Monid (ENG-1118)', async () => {
+    runMock.mockResolvedValue({ status: 'FAILED', datasetId: null, costUsd: 0.004, runId: 'run-1' })
+    monidMock.mockResolvedValueOnce({
+      caption: { text: 'From TikHub' },
+      user: { username: 'nasa' },
+      image_versions2: { candidates: [{ url: 'https://scontent.cdninstagram.com/v/cover.jpg' }] },
+    })
+    const media = await resolveSocialPostMedia('https://www.instagram.com/p/ABC/')
+    expect(media).toMatchObject({
+      caption: 'From TikHub',
+      imageUrl: 'https://scontent.cdninstagram.com/v/cover.jpg',
+      authorHandle: '@nasa',
+    })
+  })
+})
+
+describe('youtubeTranscriptFromMonid', () => {
+  it('joins caption segments into one transcript', () => {
+    expect(youtubeTranscriptFromMonid({
+      transcript: [{ text: 'Hello' }, { text: 'Moon' }],
+    })).toBe('Hello Moon')
+  })
+})
+
+describe('parseInstagramMonidMedia', () => {
+  it('reads caption, author and CDN photos off a TikHub-shaped payload', () => {
+    const media = parseInstagramMonidMedia({
+      data: {
+        caption: { text: 'Moon night' },
+        user: { username: 'nasa' },
+        image_versions2: { candidates: [{ url: 'https://scontent.cdninstagram.com/v/a.jpg' }] },
+      },
+    }, 'https://www.instagram.com/p/ABC/')
+    expect(media).toMatchObject({
+      caption: 'Moon night',
+      authorHandle: '@nasa',
+      imageUrl: 'https://scontent.cdninstagram.com/v/a.jpg',
+      kind: 'image',
+    })
   })
 })
 

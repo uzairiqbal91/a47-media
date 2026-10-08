@@ -98,6 +98,11 @@ export type OperatorReadFailureReason =
   /** A recognised host whose content is not publicly reachable at all (ENG-176 U2 — X Articles). */
   | 'unsupported_target'
   /**
+   * Syndication missed and neither Apify nor Monid is configured. Named so the operator hears
+   * that the server cannot try the backup, rather than that the post was deleted.
+   */
+  | 'not_configured'
+  /**
    * ENG-577 — we WATCHED the video and it carries no words at all: no speech, no caption, no text
    * on screen.
    *

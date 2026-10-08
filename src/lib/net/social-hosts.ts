@@ -87,6 +87,18 @@ export function hostMatchesSuffixes(
   return suffixes.some((s) => host === s || host.endsWith('.' + s))
 }
 
+/**
+ * Facebook's media CDN. Exact `fbcdn.net` or a `.fbcdn.net` suffix — `notfbcdn.net` is a different
+ * host and must not match. Video downloads and image reads share this list so one of them cannot
+ * grow a weaker check than the other.
+ */
+export const FACEBOOK_CDN_HOST_SUFFIXES = ['fbcdn.net'] as const
+
+/** True when the URL's host is the Facebook CDN. Unparseable URLs are not. */
+export function isFacebookCdnHost(url: string): boolean {
+  return hostMatchesSuffixes(url, FACEBOOK_CDN_HOST_SUFFIXES)
+}
+
 /** Suffix-matched social-host check on a URL. Non-throwing; an unparseable URL is "not social". */
 export function isSocialHost(url: string): boolean {
   return hostMatchesSuffixes(url, SOCIAL_HOST_SUFFIXES)

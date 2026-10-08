@@ -32,6 +32,11 @@ vi.mock('@/lib/net/safe-fetch', async (orig) => {
 })
 const opsAlertMock = vi.fn(async (..._a: unknown[]) => ({ ok: true }))
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: (...a: unknown[]) => opsAlertMock(...a) }))
+const monidMock = vi.fn(async (..._args: unknown[]): Promise<unknown> => null)
+vi.mock('@/lib/ingest/monid-run', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ingest/monid-run')>()
+  return { ...actual, runMonidJson: (...a: unknown[]) => monidMock(...a) }
+})
 
 import {
   acquireSocialVideo,
@@ -40,6 +45,7 @@ import {
   isTikTokPostUrl,
   isTikTokShortLink,
   parseTikTokItem,
+  parseTikTokMonidVideo,
   resolveTikTokShortLink,
   TIKTOK_ACTOR,
   TIKTOK_RUN_MAX_CHARGE_USD,
@@ -169,6 +175,29 @@ describe('fetchTikTokPostVideo', () => {
     itemsMock.mockResolvedValueOnce([])
     const res = await fetchTikTokPostVideo(POST)
     expect(res).toMatchObject({ ok: false, code: 'unavailable' })
+  })
+
+  it('an empty Apify dataset falls through to Monid when a CDN mp4 is present', async () => {
+    itemsMock.mockResolvedValueOnce([])
+    monidMock.mockResolvedValueOnce({
+      desc: 'From Monid',
+      author: { unique_id: 'tiktok' },
+      video_url: 'https://v16-webapp.tiktokcdn.com/obj/video.mp4',
+    })
+    const res = await fetchTikTokPostVideo(POST)
+    expect(res.ok).toBe(true)
+    if (res.ok) {
+      expect(res.video.videoUrl).toBe('https://v16-webapp.tiktokcdn.com/obj/video.mp4')
+      expect(res.video.caption).toBe('From Monid')
+    }
+  })
+
+  it('parseTikTokMonidVideo only accepts tiktok CDN hosts', () => {
+    expect(parseTikTokMonidVideo({ video_url: 'https://evil.example/x.mp4' }, POST)).toBeNull()
+    expect(parseTikTokMonidVideo({
+      desc: 'hi',
+      video_url: 'https://v16-webapp.tiktokcdn-us.com/obj/clip.mp4',
+    }, POST)?.videoUrl).toBe('https://v16-webapp.tiktokcdn-us.com/obj/clip.mp4')
   })
 
   it('a slideshow is refused as unsupported_post', async () => {

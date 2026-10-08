@@ -93,7 +93,7 @@ describe('read_social_post — the free read', () => {
     expect(String(data.note)).toMatch(/NOT a citable source/)
     expect(String(data.note)).toMatch(/research_topic/)
     expect(rpcLog).toEqual([]) // no deduct, no refund — nothing was metered
-    expect(fetchMock).toHaveBeenCalledWith(TWEET)
+    expect(fetchMock).toHaveBeenCalledWith(TWEET, expect.objectContaining({ sink: expect.anything() }))
   })
 
   it('a non-X host is refused BY NAME with the right tool in the sentence, before any fetch', async () => {

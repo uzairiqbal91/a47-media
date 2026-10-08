@@ -24,7 +24,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { acquireSocialVideo, type WatchTarget } from '@/lib/ingest/social-post-media'
+import {
+  acquireSocialVideo,
+  fetchFacebookPost,
+  fetchFacebookPostViaMonid,
+  fetchYouTubeTranscriptViaMonid,
+  type WatchTarget,
+} from '@/lib/ingest/social-post-media'
 import { fetchYouTubeVideoInfo } from '@/lib/ingest/youtube-metadata'
 import {
   analyzeVideoBytes,
@@ -58,6 +64,32 @@ export interface WatchVideoRunOptions {
   focus?: string
 }
 
+function captionOnlyAnalysis(caption: string, model: string): WatchVideoAnalysis {
+  return {
+    transcript: '',
+    breakdown: 'Caption only — the video itself could not be watched. This is the platform caption, not a visual analysis.',
+    onScreenText: '',
+    raw: caption,
+    model,
+    partial: true,
+    partialReason: 'no_breakdown',
+    finishReason: null,
+    transcriptMode: 'verbatim',
+  }
+}
+
+async function facebookCaptionFallback(
+  url: string,
+  sink: { service: SupabaseClient; workspaceId: string; actorUserId: string },
+): Promise<{ text: string; pageName?: string; postedAt?: string } | null> {
+  const post = (await fetchFacebookPost(url, sink)) ?? (await fetchFacebookPostViaMonid(url))
+  const text = post?.text?.trim()
+  // Neither Apify nor Monid returned a caption (unset keys, a private post, or an empty row).
+  // Callers keep the original watch error and refund; there is nothing to show instead.
+  if (!post || !text) return null
+  return { text, ...(post.pageName ? { pageName: post.pageName } : {}), ...(post.postedAt ? { postedAt: post.postedAt } : {}) }
+}
+
 /**
  * Watch a classified video URL and return its analysis plus what the platform says about it.
  *
@@ -76,7 +108,26 @@ export async function watchVideoTarget(
     const info = await fetchYouTubeVideoInfo(target.url)
     const durationSeconds = info?.durationSeconds ?? null
     // Nothing is downloaded: the AI Studio pin is the one provider that fetches a YouTube URL itself.
-    const analysis = await analyzeYouTubeVideo(target.url, opts.focus, { durationSeconds })
+    // ENG-1118 — if Gemini cannot fetch the URL, Monid captions are a transcript-only fallback.
+    let analysis: WatchVideoAnalysis
+    try {
+      analysis = await analyzeYouTubeVideo(target.url, opts.focus, { durationSeconds })
+    } catch (e) {
+      if (!(e instanceof WatchVideoError) || (e.code !== 'vendor_error' && e.code !== 'unavailable')) throw e
+      const transcript = await fetchYouTubeTranscriptViaMonid(target.url)
+      if (!transcript) throw e
+      analysis = {
+        transcript,
+        breakdown: 'Transcript only — the video itself could not be watched. These are captions, not a visual analysis.',
+        onScreenText: '',
+        raw: transcript,
+        model: 'monid/starvibe/youtube-video-transcript',
+        partial: true,
+        partialReason: 'no_breakdown',
+        finishReason: null,
+        transcriptMode: 'verbatim',
+      }
+    }
     return {
       analysis,
       sourceUrl: target.url,
@@ -87,11 +138,12 @@ export async function watchVideoTarget(
   }
 
   const tmpDir = await mkdtemp(join(tmpdir(), 'a47-watch-'))
+  const sink = { service: opts.serviceClient, workspaceId: opts.workspaceId, actorUserId: opts.actorUserId }
   try {
     const acquired = await acquireSocialVideo(target, {
       destDir: tmpDir,
       maxBytes: MAX_SOURCE_VIDEO_BYTES,
-      sink: { service: opts.serviceClient, workspaceId: opts.workspaceId, actorUserId: opts.actorUserId },
+      sink,
     })
     if (!acquired.ok) {
       // `indeterminate` is the APIFY RUN's state, not ours. The acquisition module has already
@@ -99,6 +151,23 @@ export async function watchVideoTarget(
       // because to the operator this is simply "the read did not happen", and charging 3 credits
       // for nothing while a human investigates a vendor bill would be the wrong half to hold. The
       // unknown that needs a person is the Apify charge, and only that.
+      if (
+        target.platform === 'facebook'
+        && acquired.code !== 'unsupported_post'
+        && acquired.code !== 'indeterminate'
+      ) {
+        const captioned = await facebookCaptionFallback(target.url, sink)
+        if (captioned) {
+          return {
+            analysis: captionOnlyAnalysis(captioned.text, 'facebook/caption-fallback'),
+            sourceUrl: target.url,
+            platform: 'facebook',
+            ...(captioned.pageName ? { author: captioned.pageName } : {}),
+            caption: captioned.text,
+            ...(captioned.postedAt ? { postedAt: captioned.postedAt } : {}),
+          }
+        }
+      }
       throw new WatchVideoError(acquired.code === 'indeterminate' ? 'vendor_error' : acquired.code, acquired.reason)
     }
     let transport = decideVideoTransport(acquired.bytes, acquired.durationSeconds ?? null)
@@ -117,7 +186,29 @@ export async function watchVideoTarget(
     } else {
       bytes = await readFile(acquired.path)
     }
-    const analysis = await analyzeVideoBytes({ bytes, seedTranscript: acquired.seedTranscript }, opts.focus)
+    let analysis: WatchVideoAnalysis
+    try {
+      analysis = await analyzeVideoBytes({ bytes, seedTranscript: acquired.seedTranscript }, opts.focus)
+    } catch (e) {
+      if (target.platform === 'facebook') {
+        const existing = acquired.caption?.trim()
+        const captioned = existing
+          ? { text: existing, pageName: acquired.authorHandle, postedAt: acquired.postedAt }
+          : await facebookCaptionFallback(target.url, sink)
+        if (captioned?.text) {
+          return {
+            analysis: captionOnlyAnalysis(captioned.text, 'facebook/caption-fallback'),
+            sourceUrl: acquired.sourceUrl,
+            platform: 'facebook',
+            ...(captioned.pageName ? { author: captioned.pageName } : {}),
+            caption: captioned.text,
+            ...(acquired.durationSeconds ? { durationSeconds: acquired.durationSeconds } : {}),
+            ...(captioned.postedAt ? { postedAt: captioned.postedAt } : {}),
+          }
+        }
+      }
+      throw e
+    }
     return {
       analysis,
       sourceUrl: acquired.sourceUrl,

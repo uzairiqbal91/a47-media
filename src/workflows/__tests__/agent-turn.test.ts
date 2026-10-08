@@ -1678,6 +1678,110 @@ describe('ENG-491 tool_call persistence at persistWorkflowStep', () => {
     expect(chip?.metadata).not.toHaveProperty('success')
   })
 
+  it('rewrites a Done watch chip to Failed when the turn messages carry the failure', async () => {
+    const deps = runtime({
+      runAgentStream: vi.fn(async (input) => {
+        await input.onStepEnd?.(step({
+          stepNumber: 0,
+          text: '',
+          finishReason: 'tool-calls',
+          toolCalls: [{
+            type: 'tool-call',
+            toolCallId: 'watch-1',
+            toolName: 'watch_video',
+          }] as never,
+          toolResults: [],
+        }))
+        await input.onStepEnd?.(step({
+          stepNumber: 1,
+          text: 'The watch failed and the usage was refunded.',
+          finishReason: 'stop',
+        }))
+        return {
+          messages: [
+            {
+              role: 'assistant' as const,
+              content: [
+                { type: 'tool-call' as const, toolCallId: 'watch-1', toolName: 'watch_video', input: {} },
+                { type: 'tool-call' as const, toolCallId: 'ig-1', toolName: 'watch_video', input: {} },
+                { type: 'tool-call' as const, toolCallId: 'x-1', toolName: 'read_social_post', input: {} },
+              ],
+            },
+            {
+              role: 'tool' as const,
+              content: [
+                {
+                  type: 'tool-result' as const,
+                  toolCallId: 'watch-1',
+                  toolName: 'watch_video',
+                  output: { type: 'json' as const, value: { success: false, error: 'not configured. The usage was refunded.' } },
+                },
+                {
+                  type: 'tool-result' as const,
+                  toolCallId: 'ig-1',
+                  toolName: 'watch_video',
+                  output: { type: 'error-text' as const, value: 'Instagram lookup failed. The usage was refunded.' },
+                },
+                {
+                  type: 'tool-result' as const,
+                  toolCallId: 'x-1',
+                  toolName: 'read_social_post',
+                  output: { success: false, error: 'Social post reading is not configured.' },
+                },
+              ],
+            },
+          ] as never,
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const rows = vi.mocked(deps.upsertMessage).mock.calls.map(([row]) => row)
+    const lastFor = (id: string) => rows.filter((row) => row.toolCallId === id).at(-1)
+    expect(lastFor('watch-1')).toMatchObject({
+      content: 'watch_video: Failed',
+      metadata: expect.objectContaining({ success: false, done: true }),
+    })
+    expect(lastFor('ig-1')).toMatchObject({ content: 'watch_video: Failed' })
+    expect(lastFor('x-1')).toMatchObject({ content: 'read_social_post: Failed' })
+    const failedAt = vi.mocked(deps.upsertMessage).mock.invocationCallOrder.at(-1) ?? 0
+    const terminalAt = vi.mocked(deps.markTaskTerminal).mock.invocationCallOrder[0]
+    expect(failedAt).toBeLessThan(terminalAt)
+  })
+
+  it('writes Failed on the step itself when the result is json-wrapped', async () => {
+    const deps = runtime({
+      runAgentStream: vi.fn(async (input) => {
+        await input.onStepEnd?.(step({
+          stepNumber: 0,
+          text: '',
+          finishReason: 'tool-calls',
+          content: [{
+            type: 'tool-result',
+            toolCallId: 'watch-wrapped',
+            toolName: 'watch_video',
+            output: { type: 'json', value: { success: false, error: 'not configured' } },
+          }] as never,
+        }))
+        await input.onStepEnd?.(step({ stepNumber: 1, text: 'It failed.', finishReason: 'stop' }))
+        return {
+          messages: [
+            { role: 'assistant' as const, content: 'It failed.' },
+          ],
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+    expect(assistantCall(deps, `${taskId}:tool-call:watch-wrapped`)).toMatchObject({
+      content: 'watch_video: Failed',
+      metadata: expect.objectContaining({ success: false }),
+    })
+  })
+
   it('does not hang the turn when a tool_call row is refused', async () => {
     const deps = runtime({
       runAgentStream: turnWith({ success: true, reply: 'Here is the piece' }),

@@ -31,7 +31,8 @@ import { unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { isApifyConfigured, fetchDatasetItems, runActorBounded, SINGLE_POST_MAX_CHARGE_USD } from './apify'
-import { hostMatchesSuffixes, isSocialHost } from '@/lib/net/social-hosts'
+import { monidRows, runMonidJson, SOCIAL_READ_UNCONFIGURED, socialVendorsConfigured } from './monid-run'
+import { FACEBOOK_CDN_HOST_SUFFIXES, hostMatchesSuffixes, isFacebookCdnHost, isSocialHost } from '@/lib/net/social-hosts'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { downloadBoundedVideo } from '@/lib/net/download-bounded-video'
 import {
@@ -90,7 +91,7 @@ const FACEBOOK_VIDEO_WAIT_MS = 75_000
  * `INSTAGRAM_MEDIA_HOST_SUFFIXES` (which also lists `facebook.com`/`instagram.com`, page hosts): the
  * url is actor output, and an HTML page is not a video. Keep the two lists in sight of each other.
  */
-export const FACEBOOK_MEDIA_HOST_SUFFIXES = ['fbcdn.net'] as const
+export const FACEBOOK_MEDIA_HOST_SUFFIXES = FACEBOOK_CDN_HOST_SUFFIXES
 
 /** `facebook.com` and its mobile/basic subdomains. `fb.watch` short links are deferred (a redirect hop). */
 export function isFacebookHost(url: string): boolean {
@@ -140,30 +141,129 @@ export interface FacebookPost {
   postUrl: string
 }
 
-/** Read one posts-scraper row into our shape. The keys are the ones the 2026-09-21 recordings carry. */
-export function parseFacebookPostItem(row: unknown, requestedUrl: string): FacebookPost | null {
-  if (!row || typeof row !== 'object') return null
-  const r = row as Record<string, unknown>
-  const message = r.message && typeof r.message === 'object' ? (r.message as Record<string, unknown>) : null
-  const text = (typeof r.text === 'string' ? r.text : typeof message?.text === 'string' ? message.text : '').trim()
-  const user = r.user && typeof r.user === 'object' ? (r.user as Record<string, unknown>) : null
-  const pageName = (typeof r.pageName === 'string' ? r.pageName : typeof user?.name === 'string' ? user.name : '').trim()
+/** Actor rows sometimes label a reel as the page (`pageName: "reel"`). Those are not authors. */
+const FACEBOOK_PLACEHOLDER_PAGE_NAMES = new Set(['reel', 'reels', 'watch', 'video', 'facebook'])
+
+function facebookHttpsUrl(value: unknown): string | null {
+  return typeof value === 'string' && value.startsWith('https://') ? value : null
+}
+
+/** Spoken captions on a video row are SRT. Skip cue numbers and timestamps. */
+export function facebookCaptionFromSrt(raw: string): string {
+  const parts: string[] = []
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed || /^\d+$/.test(trimmed) || /-->/.test(trimmed)) continue
+    parts.push(trimmed)
+  }
+  return parts.join(' ').trim()
+}
+
+function facebookImagesFromRow(r: Record<string, unknown>): string[] {
   const images: string[] = []
+  const push = (value: unknown) => {
+    const url = facebookHttpsUrl(value)
+    // A page URL (facebook.com) or a lookalike host (notfbcdn.net) is not an image. Video
+    // downloads already refuse anything that is not fbcdn.net; photos must use the same gate
+    // or read_image_url fetches the page itself.
+    if (url && isFacebookCdnHost(url) && !images.includes(url) && images.length < MAX_CAROUSEL_SLIDES) images.push(url)
+  }
   for (const m of Array.isArray(r.media) ? r.media : []) {
     if (!m || typeof m !== 'object') continue
     const mm = m as Record<string, unknown>
     const photo = mm.photo_image && typeof mm.photo_image === 'object' ? (mm.photo_image as Record<string, unknown>).uri : null
-    const url = typeof photo === 'string' ? photo : typeof mm.thumbnail === 'string' ? mm.thumbnail : null
-    if (url && url.startsWith('https://') && !images.includes(url)) images.push(url)
-    if (images.length >= MAX_CAROUSEL_SLIDES) break
+    push(photo ?? mm.thumbnail)
   }
+  // ENG-1118 — a `/posts/…` URL can be a VIDEO row (`__typename: Video`). Photos live on
+  // `preferred_thumbnail.image.uri`, not `media[]`.
+  const thumb = r.preferred_thumbnail && typeof r.preferred_thumbnail === 'object'
+    ? (r.preferred_thumbnail as Record<string, unknown>)
+    : null
+  const thumbImage = thumb?.image && typeof thumb.image === 'object' ? (thumb.image as Record<string, unknown>) : null
+  push(thumbImage?.uri ?? thumb?.uri ?? r.thumbnail)
+  return images
+}
+
+/** One-word / tiny strings are not a post caption (live miss: Indonesian "Saya" on a NASA video row). */
+function isThinFacebookCaption(text: string): boolean {
+  const t = text.trim()
+  if (t.length < 8) return true
+  return /^(saya|ok|okay|yes|no|hi|hey|lol|wow|nice|cool|love this|this|video)$/i.test(t)
+}
+
+function facebookWrittenCaption(r: Record<string, unknown>): string {
+  const message = r.message && typeof r.message === 'object' ? (r.message as Record<string, unknown>) : null
+  for (const candidate of [r.text, message?.text, r.savable_description]) {
+    if (typeof candidate !== 'string') continue
+    const t = candidate.trim()
+    if (t && !isThinFacebookCaption(t)) return t
+  }
+  return ''
+}
+
+function facebookLocaleIsEnglish(locale: Record<string, unknown>): boolean {
+  const blob = [locale.locale, locale.localized_language, locale.language, locale.lang]
+    .filter((value): value is string => typeof value === 'string')
+    .join(' ')
+  return /\ben(?:[-_]|$|\s)|english/i.test(blob)
+}
+
+function facebookSpokenCaption(r: Record<string, unknown>, englishOnly: boolean): string {
+  const locales = Array.isArray(r.video_available_captions_locales) ? r.video_available_captions_locales : []
+  for (const locale of locales) {
+    if (!locale || typeof locale !== 'object') continue
+    const loc = locale as Record<string, unknown>
+    if (englishOnly && !facebookLocaleIsEnglish(loc)) continue
+    const captions = loc.captions_text
+    if (typeof captions !== 'string' || !captions.trim()) continue
+    const spoken = facebookCaptionFromSrt(captions)
+    if (spoken && !isThinFacebookCaption(spoken)) return spoken
+  }
+  return ''
+}
+
+function facebookTextFromRow(r: Record<string, unknown>): string {
+  const written = facebookWrittenCaption(r)
+  if (written) return written
+  const english = facebookSpokenCaption(r, true)
+  if (english) return english
+  const anySpoken = facebookSpokenCaption(r, false)
+  if (anySpoken) return anySpoken
+  const title = typeof r.postTitle === 'string' ? r.postTitle.trim() : ''
+  return title && !isThinFacebookCaption(title) ? title : ''
+}
+
+function facebookPageNameFromRow(r: Record<string, unknown>): string {
+  const user = r.user && typeof r.user === 'object' ? (r.user as Record<string, unknown>) : null
+  const owner = r.owner && typeof r.owner === 'object' ? (r.owner as Record<string, unknown>) : null
+  const candidates = [r.pageName, user?.name, owner?.name, r.author]
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string') continue
+    const name = candidate.trim()
+    if (name && !FACEBOOK_PLACEHOLDER_PAGE_NAMES.has(name.toLowerCase())) return name
+  }
+  return ''
+}
+
+/** Read one posts-scraper row into our shape. Photo rows (2026-09-21) and video `/posts/` rows (ENG-1118). */
+export function parseFacebookPostItem(row: unknown, requestedUrl: string): FacebookPost | null {
+  if (!row || typeof row !== 'object') return null
+  const r = row as Record<string, unknown>
+  // Comments-scraper rows are not the post. A comment whose text is "Saya" must not become the caption.
+  if (typeof r.commentUrl === 'string' || typeof r.commentId === 'string') return null
+  const text = facebookTextFromRow(r)
+  const pageName = facebookPageNameFromRow(r)
+  const images = facebookImagesFromRow(r)
   const video = r.video && typeof r.video === 'object' ? (r.video as Record<string, unknown>) : null
-  const hasVideo = typeof video?.id === 'string' && video.id.length > 0
+  const hasVideo = (typeof video?.id === 'string' && video.id.length > 0)
+    || (typeof r.videoId === 'string' && r.videoId.length > 0)
+    || r.__typename === 'Video'
   let postedAt: string | undefined
   if (typeof r.time === 'string' && r.time) postedAt = r.time
   else if (typeof r.creation_time === 'number' && Number.isFinite(r.creation_time)) postedAt = new Date(r.creation_time * 1000).toISOString()
+  else if (typeof r.publish_time === 'number' && Number.isFinite(r.publish_time)) postedAt = new Date(r.publish_time * 1000).toISOString()
   if (!text && images.length === 0 && !hasVideo) return null
-  const postUrl = typeof r.facebookUrl === 'string' && r.facebookUrl.startsWith('https://') ? r.facebookUrl : requestedUrl
+  const postUrl = facebookHttpsUrl(r.facebookUrl) ?? requestedUrl
   return {
     ...(text ? { text: text.slice(0, 2_000) } : {}),
     ...(pageName ? { pageName } : {}),
@@ -199,6 +299,255 @@ export async function fetchFacebookPost(url: string, sink?: CostSink): Promise<F
     console.warn('[social-post-media] facebook post fetch failed', { url, error: err instanceof Error ? err.message : String(err) })
     return null
   }
+}
+
+const MONID_WAIT_MS = 45_000
+
+/**
+ * ENG-1118 — second source after Apify. Comments-scraper is the Facebook-by-URL endpoint Monid
+ * lists; we only keep a row that parses as the post itself.
+ */
+export async function fetchFacebookPostViaMonid(url: string): Promise<FacebookPost | null> {
+  const output = await runMonidJson({
+    provider: 'apify',
+    endpoint: '/apify/facebook-comments-scraper',
+    input: { body: { startUrls: [{ url }], resultsLimit: 1, includeNestedComments: false } },
+    waitMs: MONID_WAIT_MS,
+    label: 'facebook',
+  })
+  if (!output) return null
+  for (const row of monidRows(output)) {
+    const post = parseFacebookPostItem(row, url)
+    if (post && (post.text || post.images.length > 0)) return post
+  }
+  return null
+}
+
+function unwrapMonidPayload(output: unknown): unknown {
+  let cur = output
+  for (let i = 0; i < 5; i += 1) {
+    if (!cur || typeof cur !== 'object' || Array.isArray(cur)) break
+    const o = cur as Record<string, unknown>
+    const next = o.data ?? o.media ?? o.aweme_detail ?? o.result ?? o.post
+    if (next && typeof next === 'object') {
+      cur = next
+      continue
+    }
+    break
+  }
+  return cur
+}
+
+function captionFromUnknown(value: unknown): string {
+  if (typeof value === 'string') return value.trim()
+  if (!value || typeof value !== 'object') return ''
+  const r = value as Record<string, unknown>
+  if (typeof r.caption === 'string' && r.caption.trim()) return r.caption.trim()
+  if (r.caption && typeof r.caption === 'object') {
+    const nested = (r.caption as Record<string, unknown>).text
+    if (typeof nested === 'string' && nested.trim()) return nested.trim()
+  }
+  for (const key of ['text', 'desc', 'title', 'description'] as const) {
+    if (typeof r[key] === 'string' && (r[key] as string).trim()) return (r[key] as string).trim()
+  }
+  return ''
+}
+
+function authorFromUnknown(value: unknown): string {
+  if (!value || typeof value !== 'object') return ''
+  const r = value as Record<string, unknown>
+  const user = r.user && typeof r.user === 'object' ? (r.user as Record<string, unknown>) : null
+  const author = r.author && typeof r.author === 'object' ? (r.author as Record<string, unknown>) : null
+  const authorMeta = r.authorMeta && typeof r.authorMeta === 'object' ? (r.authorMeta as Record<string, unknown>) : null
+  for (const candidate of [
+    r.ownerUsername, r.username, r.unique_id, r.uniqueId,
+    user?.username, user?.unique_id, author?.unique_id, author?.username, author?.name,
+    authorMeta?.name,
+  ]) {
+    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim().replace(/^@+/, '')
+  }
+  return ''
+}
+
+function collectHttpsUrls(value: unknown, into: string[], depth = 0): void {
+  if (into.length >= MAX_CAROUSEL_SLIDES || depth > 8 || value == null) return
+  if (typeof value === 'string') {
+    if (value.startsWith('https://') && !into.includes(value)) into.push(value)
+    return
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectHttpsUrls(item, into, depth + 1)
+    return
+  }
+  if (typeof value === 'object') {
+    for (const nested of Object.values(value as Record<string, unknown>)) collectHttpsUrls(nested, into, depth + 1)
+  }
+}
+
+function instagramHttpsOnCdn(url: string): boolean {
+  return hostMatchesSuffixes(url, INSTAGRAM_MEDIA_HOST_SUFFIXES, { httpsOnly: true })
+}
+
+/** TikHub `fetch_post_by_url` → the same SocialPostMedia shape Apify yields. */
+export function parseInstagramMonidMedia(output: unknown, requestedUrl: string): SocialPostMedia | null {
+  const payload = unwrapMonidPayload(output)
+  const caption = captionFromUnknown(payload) || captionFromUnknown(output)
+  const author = authorFromUnknown(payload) || authorFromUnknown(output)
+  const urls: string[] = []
+  collectHttpsUrls(payload, urls)
+  const images = urls.filter((u) => instagramHttpsOnCdn(u) && !/\.mp4(\?|$)/i.test(u)).slice(0, MAX_CAROUSEL_SLIDES)
+  const videoUrl = urls.find((u) => instagramHttpsOnCdn(u) && /\.mp4(\?|$)/i.test(u))
+    ?? urls.find((u) => instagramHttpsOnCdn(u) && /video/i.test(u))
+  if (images.length === 0 && !caption && !videoUrl) return null
+  const imageUrl = images[0] ?? ''
+  const slides: SocialPostSlide[] = images.map((url, i) => ({ index: i + 1, kind: 'image' as const, url }))
+  const kind: SocialPostMedia['kind'] = videoUrl ? 'video' : slides.length > 1 ? 'carousel' : 'image'
+  const postedAt = payload && typeof payload === 'object' && typeof (payload as Record<string, unknown>).timestamp === 'string'
+    ? (payload as Record<string, unknown>).timestamp as string
+    : undefined
+  void requestedUrl
+  return {
+    imageUrl,
+    ...(caption ? { caption: caption.slice(0, 2_000) } : {}),
+    ...(author ? { authorHandle: `@${author}` } : {}),
+    slides,
+    kind,
+    ...(postedAt ? { postedAt } : {}),
+  }
+}
+
+export async function fetchInstagramPostViaMonid(url: string): Promise<SocialPostMedia | null> {
+  const output = await runMonidJson({
+    provider: 'tikhub',
+    endpoint: '/api/v1/instagram/v1/fetch_post_by_url',
+    input: { query: { post_url: url } },
+    waitMs: MONID_WAIT_MS,
+    label: 'instagram',
+  })
+  if (!output) return null
+  return parseInstagramMonidMedia(output, url)
+}
+
+export interface InstagramMonidVideo {
+  videoUrl: string
+  postUrl: string
+  ownerHandle?: string
+  caption?: string
+}
+
+export function parseInstagramMonidVideo(output: unknown, requestedUrl: string): InstagramMonidVideo | null {
+  const payload = unwrapMonidPayload(output)
+  const urls: string[] = []
+  collectHttpsUrls(payload, urls)
+  const videoUrl = urls.find((u) => instagramHttpsOnCdn(u) && (/\.mp4(\?|$)/i.test(u) || /video/i.test(u)))
+    ?? urls.find((u) => instagramHttpsOnCdn(u) && !/\.(jpg|jpeg|png|webp)(\?|$)/i.test(u) && /fbcdn|cdninstagram/i.test(u) && /\/v\//i.test(u))
+  if (!videoUrl) return null
+  const caption = captionFromUnknown(payload) || captionFromUnknown(output)
+  const ownerHandle = authorFromUnknown(payload) || authorFromUnknown(output)
+  return {
+    videoUrl,
+    postUrl: requestedUrl,
+    ...(ownerHandle ? { ownerHandle } : {}),
+    ...(caption ? { caption: caption.slice(0, 2_000) } : {}),
+  }
+}
+
+async function fetchInstagramVideoViaMonid(url: string): Promise<InstagramMonidVideo | null> {
+  const output = await runMonidJson({
+    provider: 'tikhub',
+    endpoint: '/api/v1/instagram/v1/fetch_post_by_url',
+    input: { query: { post_url: url } },
+    waitMs: MONID_WAIT_MS,
+    label: 'instagram-video',
+  })
+  if (!output) return null
+  return parseInstagramMonidVideo(output, url)
+}
+
+/** CDN hosts a Monid TikTok row may name. Apify downloads stay on `api.apify.com`. */
+export const TIKTOK_CDN_HOST_SUFFIXES = ['tiktokcdn.com', 'tiktokcdn-us.com', 'tiktokv.com'] as const
+
+function tiktokHttpsOnCdn(url: string): boolean {
+  return hostMatchesSuffixes(url, TIKTOK_CDN_HOST_SUFFIXES, { httpsOnly: true })
+}
+
+export function parseTikTokMonidVideo(output: unknown, requestedUrl: string): TikTokVideo | null {
+  const payload = unwrapMonidPayload(output)
+  if (payload && typeof payload === 'object' && (payload as Record<string, unknown>).isSlideshow === true) return null
+  const urls: string[] = []
+  collectHttpsUrls(payload, urls)
+  const videoUrl = urls.find((u) => tiktokHttpsOnCdn(u) && (/\.mp4(\?|$)/i.test(u) || /\/video\//i.test(u) || /tos\//i.test(u)))
+    ?? urls.find((u) => tiktokHttpsOnCdn(u) && !/\.(jpg|jpeg|png|webp|vtt)(\?|$)/i.test(u))
+  if (!videoUrl) return null
+  const caption = captionFromUnknown(payload) || captionFromUnknown(output)
+  const author = authorFromUnknown(payload) || authorFromUnknown(output)
+  const r = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {}
+  const postUrl = typeof r.webVideoUrl === 'string' && r.webVideoUrl.startsWith('https://') ? r.webVideoUrl : requestedUrl
+  return {
+    videoUrl,
+    postUrl,
+    ...(caption ? { caption: caption.slice(0, 2_000) } : {}),
+    ...(author ? { authorHandle: `@${author}` } : {}),
+  }
+}
+
+export async function fetchTikTokPostViaMonid(url: string): Promise<TikTokVideo | null> {
+  const output = await runMonidJson({
+    provider: 'mrscraper',
+    endpoint: '/tiktok/video',
+    input: { body: { url } },
+    waitMs: MONID_WAIT_MS,
+    label: 'tiktok',
+  })
+  if (!output) return null
+  return parseTikTokMonidVideo(output, url)
+}
+
+/** Captions from Monid when Gemini cannot fetch the YouTube URL itself. */
+export function youtubeTranscriptFromMonid(output: unknown): string | null {
+  const texts: string[] = []
+  const take = (value: unknown) => {
+    if (typeof value === 'string' && value.trim()) texts.push(value.trim())
+  }
+  const walkRow = (row: unknown) => {
+    if (typeof row === 'string') {
+      take(row)
+      return
+    }
+    if (!row || typeof row !== 'object') return
+    const r = row as Record<string, unknown>
+    take(r.transcript)
+    take(r.text)
+    take(r.captions_text)
+    for (const key of ['transcript', 'captions', 'segments', 'items'] as const) {
+      const arr = r[key]
+      if (!Array.isArray(arr)) continue
+      for (const part of arr) {
+        if (typeof part === 'string') take(part)
+        else if (part && typeof part === 'object') {
+          const p = part as Record<string, unknown>
+          take(p.text)
+          take(p.transcript)
+        }
+      }
+    }
+  }
+  for (const row of monidRows(output)) walkRow(unwrapMonidPayload(row))
+  if (texts.length === 0) walkRow(unwrapMonidPayload(output))
+  const joined = texts.join(' ').replace(/\s+/g, ' ').trim()
+  return joined ? joined.slice(0, 20_000) : null
+}
+
+export async function fetchYouTubeTranscriptViaMonid(url: string): Promise<string | null> {
+  const output = await runMonidJson({
+    provider: 'apify',
+    endpoint: '/starvibe/youtube-video-transcript',
+    input: { body: { youtube_url: url, language: 'en' } },
+    waitMs: MONID_WAIT_MS,
+    label: 'youtube',
+  })
+  if (!output) return null
+  return youtubeTranscriptFromMonid(output)
 }
 
 /**
@@ -305,6 +654,8 @@ export function canonicalInstagramPostUrl(url: string): string | null {
   }
 }
 
+export { SOCIAL_READ_UNCONFIGURED, socialVendorsConfigured } from './monid-run'
+
 /** True for a social POST url we can attempt to resolve: Instagram (KTD22), Threads (ENG-774), Facebook (ENG-773). */
 export function isResolvableSocialPost(url: string): boolean {
   if (!isSocialHost(url)) return false
@@ -334,6 +685,29 @@ function firstImageUrl(row: unknown): string | null {
     if (first) return first
   }
   return null
+}
+
+function socialPostMediaFromInstagramRow(row: unknown): SocialPostMedia | null {
+  const r = (row ?? {}) as Record<string, unknown>
+  const imageUrl = firstImageUrl(row) ?? ''
+  const caption = typeof r.caption === 'string' ? r.caption.trim() : captionFromUnknown(r)
+  if (!imageUrl && !caption) return null
+  const slides = imageUrl ? carouselSlidesFrom(row, imageUrl) : []
+  const kind: SocialPostMedia['kind'] =
+    r.type === 'Video' || (typeof r.videoUrl === 'string' && r.videoUrl.length > 0)
+      ? 'video'
+      : r.type === 'Sidecar' || slides.length > 1
+        ? 'carousel'
+        : 'image'
+  const author = typeof r.ownerUsername === 'string' ? r.ownerUsername : authorFromUnknown(r)
+  return {
+    imageUrl,
+    ...(caption ? { caption: caption.slice(0, 2_000) } : {}),
+    ...(author ? { authorHandle: `@${author.replace(/^@+/, '')}` } : {}),
+    slides,
+    kind,
+    ...(typeof r.timestamp === 'string' && r.timestamp ? { postedAt: r.timestamp } : {}),
+  }
 }
 
 /**
@@ -368,10 +742,28 @@ export async function resolveSocialPostMedia(
   // same way. A post with no photo resolves to nothing (there is no image to look at); a row that
   // is really a video is named so the caller can route it to the watch path.
   if (isFacebookHost(url)) {
-    const post = await fetchFacebookPost(url, sink)
+    // ENG-1118 — Apify first (posts scraper, including video `/posts/` rows). Monid only if Apify
+    // returned nothing usable. Never fetch facebook.com itself as an image.
+    let post = await fetchFacebookPost(url, sink)
+    if (!post || (!post.text && post.images.length === 0)) {
+      const viaMonid = await fetchFacebookPostViaMonid(url)
+      if (viaMonid) post = viaMonid
+    }
     if (!post) return null
     if (post.images.length === 0) {
-      if (post.hasVideo) console.warn(`[social-post-media] ${url} is a Facebook video, not a photo post`)
+      if (post.text) {
+        return {
+          imageUrl: '',
+          caption: post.text,
+          ...(post.pageName ? { authorHandle: post.pageName } : {}),
+          slides: [],
+          kind: post.hasVideo ? 'video' : 'image',
+          ...(post.postedAt ? { postedAt: post.postedAt } : {}),
+        }
+      }
+      if (post.hasVideo) {
+        console.warn(`[social-post-media] ${url} is a Facebook video with no caption or preview`)
+      }
       return null
     }
     return {
@@ -384,49 +776,37 @@ export async function resolveSocialPostMedia(
     }
   }
 
-  if (!isApifyConfigured()) return null
+  let media: SocialPostMedia | null = null
+  if (isApifyConfigured()) {
+    try {
+      // BOUNDED — see the module note. `runActorBounded` carries the actor's own timeout, OUR poll
+      // deadline, the cost cap, AND an `abort()` when the deadline passes, which the `.call()` this
+      // used to make could not do: a slow run was abandoned but kept billing.
+      const run = await runActorBounded(
+        POST_ACTOR,
+        { directUrls: [url], resultsType: 'posts', resultsLimit: 1, addParentData: false },
+        { timeoutSecs: RESOLVE_WAIT_SECS, waitMs: RESOLVE_WAIT_SECS * 1000, maxChargeUsd: SINGLE_POST_MAX_CHARGE_USD },
+      )
 
-  try {
-    // BOUNDED — see the module note. `runActorBounded` carries the actor's own timeout, OUR poll
-    // deadline, the cost cap, AND an `abort()` when the deadline passes, which the `.call()` this
-    // used to make could not do: a slow run was abandoned but kept billing.
-    const run = await runActorBounded(
-      POST_ACTOR,
-      { directUrls: [url], resultsType: 'posts', resultsLimit: 1, addParentData: false },
-      { timeoutSecs: RESOLVE_WAIT_SECS, waitMs: RESOLVE_WAIT_SECS * 1000, maxChargeUsd: SINGLE_POST_MAX_CHARGE_USD },
-    )
-
-    // Record the spend BEFORE judging the rows: a run that produced nothing usable still billed.
-    await recordApifyCost(sink, run, 'social_post_resolve')
-    if (!run.datasetId || run.status !== 'SUCCEEDED') return null
-    const items = await fetchDatasetItems(run.datasetId)
-    const row = items[0]
-    const imageUrl = firstImageUrl(row)
-    if (!imageUrl) return null
-
-    const r = (row ?? {}) as Record<string, unknown>
-    const slides = carouselSlidesFrom(row, imageUrl)
-    const kind: SocialPostMedia['kind'] =
-      r.type === 'Video' || (typeof r.videoUrl === 'string' && r.videoUrl.length > 0)
-        ? 'video'
-        : r.type === 'Sidecar' || slides.length > 1
-          ? 'carousel'
-          : 'image'
-    return {
-      imageUrl,
-      ...(typeof r.caption === 'string' ? { caption: r.caption.slice(0, 2_000) } : {}),
-      ...(typeof r.ownerUsername === 'string' ? { authorHandle: `@${r.ownerUsername}` } : {}),
-      slides,
-      kind,
-      ...(typeof r.timestamp === 'string' && r.timestamp ? { postedAt: r.timestamp } : {}),
+      // Record the spend BEFORE judging the rows: a run that produced nothing usable still billed.
+      await recordApifyCost(sink, run, 'social_post_resolve')
+      if (run.datasetId && run.status === 'SUCCEEDED') {
+        const items = await fetchDatasetItems(run.datasetId)
+        media = socialPostMediaFromInstagramRow(items[0])
+      }
+    } catch (err) {
+      console.warn('[social-post-media] resolve failed', {
+        url,
+        error: err instanceof Error ? err.message : String(err),
+      })
     }
-  } catch (err) {
-    console.warn('[social-post-media] resolve failed', {
-      url,
-      error: err instanceof Error ? err.message : String(err),
-    })
-    return null
   }
+
+  if (!media || (!media.imageUrl && !media.caption)) {
+    const viaMonid = await fetchInstagramPostViaMonid(url)
+    if (viaMonid) media = viaMonid
+  }
+  return media
 }
 
 /* ────────────────────────── ENG-83: which video links we can watch ────────────────────────── */
@@ -638,12 +1018,25 @@ export function parseTikTokItem(row: unknown): { video: TikTokVideo } | { slides
  * Fetch ONE TikTok post's video location, caption and captions through Apify. Does not download
  * the bytes — {@link acquireSocialVideo} does, behind the host allowlist.
  */
+async function tiktokViaMonidOr(postUrl: string, prior: TikTokFetchResult): Promise<TikTokFetchResult> {
+  if (prior.ok) return prior
+  if (prior.code === 'indeterminate' || prior.code === 'unsupported_post') return prior
+  const video = await fetchTikTokPostViaMonid(postUrl)
+  return video ? { ok: true, video, runId: 'monid', costUsd: null } : prior
+}
+
 export async function fetchTikTokPostVideo(postUrl: string, sink?: CostSink): Promise<TikTokFetchResult> {
-  if (!isApifyConfigured()) {
-    return { ok: false, code: 'vendor_error', reason: 'Video fetching is not configured (APIFY_TOKEN is unset).' }
-  }
   if (!isTikTokPostUrl(postUrl)) {
     return { ok: false, code: 'unavailable', reason: 'That is not a link to one TikTok video.' }
+  }
+  if (!isApifyConfigured()) {
+    return tiktokViaMonidOr(postUrl, {
+      ok: false,
+      code: 'vendor_error',
+      reason: socialVendorsConfigured()
+        ? 'Video fetching is not configured (APIFY_TOKEN is unset).'
+        : SOCIAL_READ_UNCONFIGURED,
+    })
   }
 
   let run
@@ -660,7 +1053,7 @@ export async function fetchTikTokPostVideo(postUrl: string, sink?: CostSink): Pr
       { timeoutSecs: TIKTOK_RUN_TIMEOUT_SECS, waitMs: TIKTOK_WAIT_MS, maxChargeUsd: TIKTOK_RUN_MAX_CHARGE_USD },
     )
   } catch (error) {
-    return { ok: false, code: 'vendor_error', reason: error instanceof Error ? error.message : 'TikTok lookup failed' }
+    return tiktokViaMonidOr(postUrl, { ok: false, code: 'vendor_error', reason: error instanceof Error ? error.message : 'TikTok lookup failed' })
   }
   // Record the spend BEFORE judging the rows: a run that produced nothing usable still billed.
   await recordApifyCost(sink, run, 'tiktok_post_fetch')
@@ -687,20 +1080,20 @@ export async function fetchTikTokPostVideo(postUrl: string, sink?: CostSink): Pr
     }
   }
   if (run.status !== 'SUCCEEDED' || !run.datasetId) {
-    return { ok: false, code: 'vendor_error', reason: `TikTok lookup ${run.status.toLowerCase()}.`, runId: run.runId, costUsd: run.costUsd }
+    return tiktokViaMonidOr(postUrl, { ok: false, code: 'vendor_error', reason: `TikTok lookup ${run.status.toLowerCase()}.`, runId: run.runId, costUsd: run.costUsd })
   }
 
   const items = await fetchDatasetItems(run.datasetId)
   if (items.length === 0) {
     // The actor answers a private, removed or geo-blocked post with an EMPTY dataset, not an error.
-    return { ok: false, code: 'unavailable', reason: 'That TikTok could not be read — it may be private, removed, or region-locked.', runId: run.runId, costUsd: run.costUsd }
+    return tiktokViaMonidOr(postUrl, { ok: false, code: 'unavailable', reason: 'That TikTok could not be read — it may be private, removed, or region-locked.', runId: run.runId, costUsd: run.costUsd })
   }
   const parsed = parseTikTokItem(items[0])
   if (parsed && 'slideshow' in parsed) {
     return { ok: false, code: 'unsupported_post', reason: 'That TikTok is a photo slideshow, which the agent cannot watch yet.', runId: run.runId, costUsd: run.costUsd }
   }
   if (!parsed) {
-    return { ok: false, code: 'unavailable', reason: 'That TikTok has no downloadable video.', runId: run.runId, costUsd: run.costUsd }
+    return tiktokViaMonidOr(postUrl, { ok: false, code: 'unavailable', reason: 'That TikTok has no downloadable video.', runId: run.runId, costUsd: run.costUsd })
   }
   return { ok: true, video: parsed.video, runId: run.runId, costUsd: run.costUsd }
 }
@@ -792,7 +1185,13 @@ export function parseFacebookVideoItem(row: unknown): FacebookVideo | null {
  */
 export async function fetchFacebookVideo(videoUrl: string, sink?: CostSink): Promise<FacebookVideoFetchResult> {
   if (!isApifyConfigured()) {
-    return { ok: false, code: 'vendor_error', reason: 'Video fetching is not configured (APIFY_TOKEN is unset).' }
+    return {
+      ok: false,
+      code: 'vendor_error',
+      reason: socialVendorsConfigured()
+        ? 'Video fetching is not configured (APIFY_TOKEN is unset).'
+        : SOCIAL_READ_UNCONFIGURED,
+    }
   }
   let run
   try {
@@ -915,12 +1314,12 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
     const fetched = await fetchTikTokPostVideo(postUrl, options.sink)
     if (!fetched.ok) return { ok: false, code: fetched.code, reason: fetched.reason, ...runOf(fetched) }
 
-    // The record sits in Apify's store; the token is the same one that ran the actor.
-    const token = process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim()
+    const fromApifyStore = hostMatchesSuffixes(fetched.video.videoUrl, APIFY_MEDIA_HOST_SUFFIXES, { httpsOnly: true })
+    const token = fromApifyStore ? (process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim()) : undefined
     const download = await downloadBoundedVideo(fetched.video.videoUrl, {
       destPath,
       maxBytes: options.maxBytes,
-      allowHostSuffixes: APIFY_MEDIA_HOST_SUFFIXES,
+      allowHostSuffixes: fromApifyStore ? APIFY_MEDIA_HOST_SUFFIXES : TIKTOK_CDN_HOST_SUFFIXES,
       connectTimeIpCheck: true,
       ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}),
     })
@@ -950,7 +1349,15 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
     let post: FacebookPost | null = null
     if (isFacebookPostUrl(target.url)) {
       post = await fetchFacebookPost(target.url, options.sink)
-      if (!post) return { ok: false, code: 'unavailable', reason: 'That Facebook post could not be read — it may be private, removed, or not a public page post.' }
+      if (!post || (!post.text && post.images.length === 0 && !post.hasVideo)) {
+        post = await fetchFacebookPostViaMonid(target.url) ?? post
+      }
+      if (!post) {
+        if (!socialVendorsConfigured()) {
+          return { ok: false, code: 'vendor_error', reason: SOCIAL_READ_UNCONFIGURED }
+        }
+        return { ok: false, code: 'unavailable', reason: 'That Facebook post could not be read — it may be private, removed, or not a public page post.' }
+      }
       if (!post.hasVideo) {
         return { ok: false, code: 'unsupported_post', reason: 'That is a Facebook photo or text post, not a video — read it with read_image_url, or pass it to research as a source.' }
       }
@@ -983,33 +1390,56 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
   // Instagram. `fetchInstagramPostClip` is deliberately ungated: the clearance list is for
   // PUBLISHING footage, and looking at a reel is not using it.
   const fetched = await fetchInstagramPostClip({ postUrl: target.url }, options.sink)
-  if (!fetched.ok) {
-    if (fetched.indeterminate) return { ok: false, code: 'indeterminate', reason: fetched.reason, ...runOf(fetched) }
-    if (/no downloadable video|photo|private|restricted/i.test(fetched.reason)) return { ok: false, code: 'unavailable', reason: fetched.reason, ...runOf(fetched) }
-    // A clip over the length limit fails the same way every time: never worth a second paid run.
-    if (/too long to use/i.test(fetched.reason)) return { ok: false, code: 'unsupported_post', reason: fetched.reason, ...runOf(fetched) }
-    return { ok: false, code: 'vendor_error', reason: fetched.reason, ...runOf(fetched) }
+  if (fetched.ok) {
+    const download = await downloadBoundedVideo(fetched.clip.videoUrl, {
+      destPath,
+      maxBytes: options.maxBytes,
+      allowHostSuffixes: INSTAGRAM_MEDIA_HOST_SUFFIXES,
+      connectTimeIpCheck: true,
+    })
+    if (!download.ok) return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason, ...runOf(fetched) }
+    return {
+      ok: true,
+      platform: 'instagram',
+      path: download.path,
+      bytes: download.bytes,
+      sourceUrl: canonicalPostUrl(fetched.clip.postUrl, target.url, 'instagram'),
+      authorHandle: `@${fetched.clip.ownerHandle}`,
+      caption: fetched.clip.caption,
+      durationSeconds: fetched.clip.durationSeconds,
+      postedAt: fetched.clip.postedAt,
+      runId: fetched.runId,
+      costUsd: fetched.costUsd,
+    }
   }
-  const download = await downloadBoundedVideo(fetched.clip.videoUrl, {
-    destPath,
-    maxBytes: options.maxBytes,
-    allowHostSuffixes: INSTAGRAM_MEDIA_HOST_SUFFIXES,
-    connectTimeIpCheck: true,
-  })
-  if (!download.ok) return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason, ...runOf(fetched) }
-  return {
-    ok: true,
-    platform: 'instagram',
-    path: download.path,
-    bytes: download.bytes,
-    sourceUrl: canonicalPostUrl(fetched.clip.postUrl, target.url, 'instagram'),
-    authorHandle: `@${fetched.clip.ownerHandle}`,
-    caption: fetched.clip.caption,
-    durationSeconds: fetched.clip.durationSeconds,
-    postedAt: fetched.clip.postedAt,
-    runId: fetched.runId,
-    costUsd: fetched.costUsd,
+  if (fetched.indeterminate) return { ok: false, code: 'indeterminate', reason: fetched.reason, ...runOf(fetched) }
+  // A clip over the length limit fails the same way every time: never worth a second paid run.
+  if (/too long to use/i.test(fetched.reason)) return { ok: false, code: 'unsupported_post', reason: fetched.reason, ...runOf(fetched) }
+
+  const viaMonid = await fetchInstagramVideoViaMonid(target.url)
+  if (viaMonid) {
+    const download = await downloadBoundedVideo(viaMonid.videoUrl, {
+      destPath,
+      maxBytes: options.maxBytes,
+      allowHostSuffixes: INSTAGRAM_MEDIA_HOST_SUFFIXES,
+      connectTimeIpCheck: true,
+    })
+    if (!download.ok) return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason, ...runOf(fetched) }
+    return {
+      ok: true,
+      platform: 'instagram',
+      path: download.path,
+      bytes: download.bytes,
+      sourceUrl: canonicalPostUrl(viaMonid.postUrl, target.url, 'instagram'),
+      ...(viaMonid.ownerHandle ? { authorHandle: `@${viaMonid.ownerHandle}` } : {}),
+      ...(viaMonid.caption ? { caption: viaMonid.caption } : {}),
+      runId: 'monid',
+      costUsd: null,
+    }
   }
+
+  if (/no downloadable video|photo|private|restricted/i.test(fetched.reason)) return { ok: false, code: 'unavailable', reason: fetched.reason, ...runOf(fetched) }
+  return { ok: false, code: 'vendor_error', reason: fetched.reason, ...runOf(fetched) }
 }
 
 /** ENG-1032 — the paid run behind a result, when it carries one, so a failure's cost is still counted. */

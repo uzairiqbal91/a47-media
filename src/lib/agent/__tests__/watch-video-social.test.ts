@@ -20,9 +20,18 @@ vi.hoisted(() => {
 })
 
 const acquireMock = vi.fn()
+const youtubeTranscriptMock = vi.fn(async (..._args: unknown[]): Promise<unknown> => null)
+const facebookPostMock = vi.fn(async (..._args: unknown[]): Promise<unknown> => null)
+const facebookPostMonidMock = vi.fn(async (..._args: unknown[]): Promise<unknown> => null)
 vi.mock('@/lib/ingest/social-post-media', async (orig) => {
   const actual = await orig<typeof import('@/lib/ingest/social-post-media')>()
-  return { ...actual, acquireSocialVideo: (...a: unknown[]) => acquireMock(...a) }
+  return {
+    ...actual,
+    acquireSocialVideo: (...a: unknown[]) => acquireMock(...a),
+    fetchYouTubeTranscriptViaMonid: (...a: unknown[]) => youtubeTranscriptMock(...a),
+    fetchFacebookPost: (...a: unknown[]) => facebookPostMock(...a),
+    fetchFacebookPostViaMonid: (...a: unknown[]) => facebookPostMonidMock(...a),
+  }
 })
 const bytesMock = vi.fn()
 const youtubeMock = vi.fn()
@@ -60,6 +69,7 @@ const WS = '11111111-1111-1111-1111-111111111111'
 const USER = 'user-1'
 const TIKTOK = 'https://www.tiktok.com/@tiktok/video/7680721699171601694'
 const REEL = 'https://www.instagram.com/reel/DVBOpRPgc9Q/'
+const FB_REEL = 'https://www.facebook.com/reel/1493702255483930'
 const ANALYSIS = {
   transcript: 'Hi, it is Katy Perry, and something amazing has been happening.',
   breakdown: '## BREAKDOWN\n**Hook:** a celebrity to camera.\n**Overall:** a platform promo.',
@@ -201,6 +211,49 @@ describe('TikTok: acquire, then watch as bytes', () => {
   })
 })
 
+describe('Facebook reel caption fallback', () => {
+  it('returns the platform caption when the video file cannot be fetched', async () => {
+    acquireMock.mockResolvedValueOnce({
+      ok: false,
+      code: 'unavailable',
+      reason: 'That Facebook video could not be read — it may be private, removed, or not a video.',
+    })
+    facebookPostMock.mockResolvedValueOnce({
+      text: "It's not just a phase. Artemis II astronauts captured these views.",
+      pageName: 'NASA',
+      images: [],
+      hasVideo: true,
+      postUrl: FB_REEL,
+    })
+    const res = await executeAgentTool('watch_video', { url: FB_REEL }, WS, USER, client)
+    expect(res.success).toBe(true)
+    const data = res.data as Record<string, unknown>
+    expect(data.platform).toBe('facebook')
+    expect(data.author).toBe('NASA')
+    expect(data.caption).toMatch(/not just a phase/)
+    expect(data.partial).toBe(true)
+    expect(callLog).toEqual(['rpc:deduct_credits'])
+    expect(bytesMock).not.toHaveBeenCalled()
+  })
+
+  it('returns the caption when Gemini cannot watch the downloaded file', async () => {
+    acquireMock.mockResolvedValueOnce(await acquiredFile(2048, {
+      platform: 'facebook',
+      sourceUrl: FB_REEL,
+      authorHandle: 'NASA',
+      caption: "It's not just a phase",
+      seedTranscript: undefined,
+    }))
+    bytesMock.mockRejectedValueOnce(new WatchVideoError('vendor_error', 'The video analysis failed.'))
+    const res = await executeAgentTool('watch_video', { url: FB_REEL }, WS, USER, client)
+    expect(res.success).toBe(true)
+    const data = res.data as Record<string, unknown>
+    expect(data.caption).toBe("It's not just a phase")
+    expect(data.partial).toBe(true)
+    expect(callLog).toEqual(['rpc:deduct_credits'])
+  })
+})
+
 describe('Instagram reel', () => {
   it('is routed the same way, with the owner handle from the actor', async () => {
     acquireMock.mockResolvedValueOnce(await acquiredFile(4096, { platform: 'instagram', sourceUrl: REEL, authorHandle: '@a47news.ai', seedTranscript: undefined }))
@@ -220,6 +273,18 @@ describe('YouTube is unchanged: watched by URL, nothing acquired', () => {
     expect((res.data as Record<string, unknown>).platform).toBe('youtube')
     expect(acquireMock).not.toHaveBeenCalled()
     expect(youtubeMock).toHaveBeenCalledTimes(1)
+    expect(youtubeTranscriptMock).not.toHaveBeenCalled()
+  })
+
+  it('falls back to a Monid transcript when Gemini cannot fetch the video', async () => {
+    youtubeMock.mockRejectedValueOnce(new WatchVideoError('vendor_error', 'The video analysis failed.'))
+    youtubeTranscriptMock.mockResolvedValueOnce('Spoken words from captions.')
+    const res = await executeAgentTool('watch_video', { url: 'https://youtu.be/jNQXAC9IVRw' }, WS, USER, client)
+    expect(res.success).toBe(true)
+    const data = res.data as Record<string, unknown>
+    expect(data.platform).toBe('youtube')
+    expect(data.transcript).toBe('Spoken words from captions.')
+    expect(data.partial).toBe(true)
   })
 })
 

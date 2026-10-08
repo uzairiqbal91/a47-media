@@ -1099,7 +1099,7 @@ export function createAgentToolRegistry(
       version: 4,
       label: 'Watching the video',
       description:
-        'Watch a video and return an ephemeral transcript plus a structural and visual breakdown, with the platform caption and author when known. Pass `url` for a public video — a YouTube link, a TikTok video link, an Instagram reel/video post link, or a Facebook reel/video link (facebook.com/reel/…, /<page>/videos/…, /watch?v=…) — or `path` for a video the operator ATTACHED in this chat (copy it exactly from the attachment manifest). If both are passed, path is used. 3 credits. Not for profiles, hashtags or photo posts; an attached IMAGE goes to read_attachment instead. '
+        'Watch a video and return an ephemeral transcript plus a structural and visual breakdown, with the platform caption and author when known. Pass `url` for a public video — a YouTube link, a TikTok video link, an Instagram reel/video post link, or a Facebook reel/video link (facebook.com/reel/…, /<page>/videos/…, /watch?v=…) — or `path` for a video the operator ATTACHED in this chat (copy it exactly from the attachment manifest). If both are passed, a real attached path wins; a dummy path is ignored and the public url is used. 3 credits. Not for profiles, hashtags or photo posts; an attached IMAGE goes to read_attachment instead. '
         // ENG-778 — the ceilings and the cut-off flag, stated where the model reads them. A video the
         // tool cannot take is refused by name before any charge; a result it could only half write
         // says so in `partial`, and the model must repeat that rather than invent the ending.
@@ -1118,7 +1118,8 @@ export function createAgentToolRegistry(
         + 'same 3 credits, so when the operator wants BOTH an analysis and a piece of content, one '
         + 'research_topic call can serve both — you do not have to watch it here first.',
       // Two optional inputs rather than a union: the SDK's AJV rejects top-level composition.
-      // Neither is refused; both uses path (ENG-1119 — attached file wins).
+      // Neither is refused. A real attached path wins over a dummy url (ENG-1119).
+      // A path that is not an attached video is dropped so the public url is watched.
       inputSchema: z.object({
         url: workflowHttpUrl('The public YouTube, TikTok, Instagram or Facebook video URL').max(2_048).optional(),
         path: z.string().trim().min(1).max(4_000).optional()
