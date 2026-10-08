@@ -1,12 +1,33 @@
 import { execFile } from 'node:child_process'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { existsSync, statSync } from 'node:fs'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { describe, expect, it } from 'vitest'
+import ffmpegStatic from 'ffmpeg-static'
+import { afterEach, describe, expect, it } from 'vitest'
+import { probeMedia } from '@/lib/clip-reel/compose-seventy-thirty'
 import { burnShowcaseLogo, showcaseFfmpegPath, showcaseLogoChoice, showcaseLogoOverlay, showcaseLogoPixelWidth, showcaseLogoReady } from '../showcase-logo'
+import { showcaseVideoUrlAllowed } from '../showcase-logo-publish'
 
 const execFileAsync = promisify(execFile)
+
+describe('showcase video url', () => {
+  const previous = process.env.NEXT_PUBLIC_SUPABASE_URL
+  afterEach(() => {
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL
+    else process.env.NEXT_PUBLIC_SUPABASE_URL = previous
+  })
+
+  it('accepts our storage and a known video host, and refuses anything else', () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://staging-project.supabase.co'
+    expect(showcaseVideoUrlAllowed('https://staging-project.supabase.co/storage/v1/object/public/ai_videos/showcase/a.mp4')).toBe(true)
+    expect(showcaseVideoUrlAllowed('https://v3b.fal.media/files/video.mp4')).toBe(true)
+    expect(showcaseVideoUrlAllowed('http://169.254.169.254/latest/meta-data')).toBe(false)
+    expect(showcaseVideoUrlAllowed('https://evil.example/ai_videos/a.mp4')).toBe(false)
+    expect(showcaseVideoUrlAllowed('https://other-project.supabase.co/storage/v1/object/public/ai_videos/a.mp4')).toBe(false)
+  })
+})
 
 describe('showcase logo', () => {
   it('stays off until corner, width, and margin are all stored', () => {
@@ -56,11 +77,18 @@ describe('showcase logo', () => {
     expect(resolveShowcaseLogoPath(null)).toContain('a47-logo.png')
   })
 
-  const binary = showcaseFfmpegPath()
-  it.skipIf(!binary)('burns the wordmark onto a clip', async () => {
+  it('burns the wordmark with the staged ffmpeg-static binary', async () => {
+    expect(typeof ffmpegStatic).toBe('string')
+    expect(existsSync(ffmpegStatic as string)).toBe(true)
+    const binary = join(process.cwd(), 'node_modules/showcase-ffmpeg/ffmpeg')
+    expect(existsSync(binary)).toBe(true)
+    expect(binary).not.toBe('/usr/bin/ffmpeg')
+    expect(showcaseFfmpegPath()).toBe(ffmpegStatic)
+    expect(statSync(binary as string).size).toBe(statSync(ffmpegStatic as string).size)
     const dir = await mkdtemp(join(tmpdir(), 'showcase-logo-src-'))
     try {
       const src = join(dir, 'src.mp4')
+      const out = join(dir, 'burned.mp4')
       await execFileAsync(binary as string, [
         '-y',
         '-f', 'lavfi', '-i', 'color=c=black:s=320x180:d=1',
@@ -73,11 +101,18 @@ describe('showcase logo', () => {
       ])
       const burned = await burnShowcaseLogo({
         video: await readFile(src),
-        corner: 'bottom-right',
+        corner: 'top-right',
         widthRatio: 0.18,
         marginPx: 8,
+        modelKey: 'seedance-2-5',
+        ffmpegPath: binary,
       })
       expect(burned.subarray(4, 8).toString()).toBe('ftyp')
+      expect(burned.byteLength).toBeGreaterThan(500)
+      await writeFile(out, burned)
+      const probed = await probeMedia(out)
+      expect(probed.width).toBe(320)
+      expect(probed.height).toBe(180)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

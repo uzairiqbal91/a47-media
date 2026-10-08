@@ -5,13 +5,17 @@ import { revalidatePath } from 'next/cache'
 import { createServiceClient } from '@/lib/supabase/server'
 import { canOpenShowcaseReview } from '@/lib/dashboard/showcase-reviewers'
 import { probeMedia } from '@/lib/clip-reel/compose-seventy-thirty'
+import { postShowcaseLogoJob } from '@/lib/dashboard/showcase-logo-dispatch'
+import { publishHeldShowcaseInline } from '@/lib/dashboard/showcase-logo-publish'
 import {
   burnShowcaseLogo,
   extractShowcaseFrame,
+  showcaseFfmpegPath,
   showcaseLogoChoice,
 } from '@/lib/dashboard/showcase-logo'
 import {
   suggestShowcaseTitle,
+  showcasePixelSize,
   showcaseStorageObjectPath,
   OWNED_SHOWCASE_POSTER,
 } from '@/lib/dashboard/showcase-intake'
@@ -258,9 +262,49 @@ export type PromoteShowcaseInput = {
 
 export async function promoteToPublishedShowcase(
   input: PromoteShowcaseInput,
+  options?: { inline?: boolean; ffmpegPath?: string | null },
 ): Promise<{ success: true; id: string; title: string; modelKey: string }> {
   if (!canOpenShowcaseReview({ email: input.actorEmail, isStaff: input.actorIsStaff === true })) {
     throw new Error('Showcase reviewer authorization required')
+  }
+  if (!options?.inline && !showcaseFfmpegPath()) {
+    const service = await createServiceClient()
+    const stamp = crypto.randomUUID()
+    let videoUrl = input.videoUrl
+    let referenceImageUrl = input.referenceImageUrl ?? null
+    if (input.videoBuffer) {
+      const storagePath = `showcase/incoming/${stamp}.mp4`
+      const uploaded = await service.storage.from('ai_videos').upload(storagePath, input.videoBuffer, { contentType: 'video/mp4', upsert: true })
+      if (uploaded.error) throw new Error(`Failed to store the showcase video: ${uploaded.error.message}`)
+      videoUrl = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/ai_videos/${storagePath}`
+    }
+    if (input.referenceImageBuffer) {
+      const storagePath = `showcase/incoming/${stamp}-ref.png`
+      const uploaded = await service.storage.from('ai_videos').upload(storagePath, input.referenceImageBuffer, { contentType: 'image/png', upsert: true })
+      if (uploaded.error) throw new Error(`Failed to store the showcase reference: ${uploaded.error.message}`)
+      referenceImageUrl = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/ai_videos/${storagePath}`
+    }
+    const payload = await postShowcaseLogoJob({
+      op: 'promote',
+      input: {
+        actorId: input.actorId,
+        actorEmail: input.actorEmail,
+        actorIsStaff: input.actorIsStaff === true,
+        generationId: input.generationId ?? null,
+        videoUrl,
+        modelKey: input.modelKey,
+        title: input.title,
+        prompt: input.prompt,
+        durationSec: input.durationSec ?? null,
+        aspectRatio: input.aspectRatio ?? null,
+        resolution: input.resolution ?? null,
+        generateAudio: input.generateAudio ?? null,
+        referenceImageUrl,
+        referenceImageUrls: input.referenceImageUrls,
+        sourceVideoUrl: input.sourceVideoUrl ?? null,
+      },
+    })
+    return payload as { success: true; id: string; title: string; modelKey: string }
   }
 
   const service = await createServiceClient()
@@ -331,7 +375,7 @@ export async function promoteToPublishedShowcase(
   try {
     const probePath = join(dir, 'in.mp4')
     await writeFile(probePath, sourceVideoBuffer)
-    const probed = await probeMedia(probePath)
+    const probed = await probeMedia(probePath, options?.ffmpegPath)
     if (probed.width && probed.height) {
       probedWidth = probed.width
       probedHeight = probed.height
@@ -356,10 +400,11 @@ export async function promoteToPublishedShowcase(
     widthRatio: logoPlan.logo_width_ratio,
     marginPx: logoPlan.logo_margin_px,
     modelKey,
+    ffmpegPath: options?.ffmpegPath,
   })
 
   // Extract poster frame at 0.5s
-  const posterFrame = await extractShowcaseFrame(burnedVideo, 0.5)
+  const posterFrame = await extractShowcaseFrame(burnedVideo, 0.5, options?.ffmpegPath)
 
   const showcaseId = crypto.randomUUID()
   const videoStoragePath = `showcase/${showcaseId}.mp4`
@@ -517,6 +562,8 @@ export async function queueGenerationForShowcaseReview(
   const aspectRatio = typeof opts.ratio === 'string' ? opts.ratio : typeof opts.aspect_ratio === 'string' ? opts.aspect_ratio : '16:9'
   const rawResolution = typeof opts.resolution === 'string' ? opts.resolution : '720p'
   const isAlready1080p = rawResolution.toLowerCase() === '1080p'
+  const resolution = isAlready1080p ? '1080p' : '720p'
+  const pixels = showcasePixelSize(aspectRatio, resolution)
   const generateAudio = Boolean(opts.generate_audio ?? opts.generateAudio ?? true)
   const refs = extractGenerationReferences(opts)
 
@@ -540,8 +587,9 @@ export async function queueGenerationForShowcaseReview(
       settings: {
         duration: durationSec,
         prefillDuration: durationSec,
+        ...(pixels ? { width: pixels.width, height: pixels.height } : {}),
         aspectRatio,
-        resolution: isAlready1080p ? '1080p' : '720p',
+        resolution,
         generateAudio,
         sourceVideoUrl: refs.sourceVideoUrl,
         attachedVideoUrl: refs.sourceVideoUrl,
@@ -579,98 +627,19 @@ export async function publishHeldShowcasePost(
   actorId: string,
   title?: string,
   servicePromise?: ReturnType<typeof createServiceClient>,
+  options?: { inline?: boolean; ffmpegPath?: string | null },
 ): Promise<{ success: true; id: string; ownedVideoUrl: string }> {
-  const service = await (servicePromise ?? createServiceClient())
-  const { data, error } = await service
-    .from('showcase_intake')
-    .select('id, status, model_key, final_video_url, settings, title, prompt')
-    .eq('id', id)
-    .maybeSingle()
-
-  if (error || !data) throw new Error('Showcase post not found')
-  if (data.status !== 'held' || !data.final_video_url) {
-    throw new Error('Showcase post is not waiting in held status with a 1080p video')
-  }
-
-  const videoBuffer = await fetchOrDownloadMedia(data.final_video_url, Promise.resolve(service))
-
-  const settings = (data.settings || {}) as Record<string, unknown>
-  const dir = await mkdtemp(join(tmpdir(), 'showcase-held-probe-'))
-  let probedWidth = typeof settings.width === 'number' ? settings.width : 1920
-  let probedHeight = typeof settings.height === 'number' ? settings.height : 1080
-  try {
-    const probePath = join(dir, 'in.mp4')
-    await writeFile(probePath, videoBuffer)
-    const probed = await probeMedia(probePath)
-    if (probed.width && probed.height) {
-      probedWidth = probed.width
-      probedHeight = probed.height
-    }
-  } catch {
-    // fallback to settings or default
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
-
-  const logoPlan = showcaseLogoChoice({
-    width: probedWidth,
-    height: probedHeight,
-    aspectRatio: typeof settings.aspectRatio === 'string' ? settings.aspectRatio : null,
-  })
-
-  const burnedVideo = await burnShowcaseLogo({
-    video: videoBuffer,
-    corner: logoPlan.logo_corner,
-    widthRatio: logoPlan.logo_width_ratio,
-    marginPx: logoPlan.logo_margin_px,
-    modelKey: data.model_key || undefined,
-  })
-
-  const posterFrame = await extractShowcaseFrame(burnedVideo, 0.5)
-
-  const videoStoragePath = `showcase/${data.id}-owned.mp4`
-  const posterStoragePath = `showcase/${data.id}-poster.jpg`
-
-  const uploadVideo = await service.storage.from('ai_videos').upload(videoStoragePath, burnedVideo, {
-    contentType: 'video/mp4',
-    upsert: true,
-  })
-  if (uploadVideo.error) throw new Error(`Failed to upload burned video: ${uploadVideo.error.message}`)
-
-  const uploadPoster = await service.storage.from('ai_videos').upload(posterStoragePath, posterFrame, {
-    contentType: 'image/jpeg',
-    upsert: true,
-  })
-  if (uploadPoster.error) throw new Error(`Failed to upload poster frame: ${uploadPoster.error.message}`)
-
-  const ownedVideoUrl = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/ai_videos/${videoStoragePath}`
-  const ownedPosterPath = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/ai_videos/${posterStoragePath}`
-  const nowIso = new Date().toISOString()
-  const finalTitle = title?.trim() || data.title
-
-  const { error: updateError } = await service
-    .from('showcase_intake')
-    .update({
-      status: 'published',
-      title: finalTitle,
-      owned_video_url: ownedVideoUrl,
-      owned_poster_path: ownedPosterPath,
-      logo_corner: logoPlan.logo_corner,
-      logo_width_ratio: logoPlan.logo_width_ratio,
-      logo_margin_px: logoPlan.logo_margin_px,
-      reviewed_by: actorId,
-      reviewed_at: nowIso,
-      source_published_at: nowIso,
-      generation_error: null,
-      generation_claimed_at: null,
+  if (!options?.inline && !showcaseFfmpegPath()) {
+    const payload = await postShowcaseLogoJob({
+      op: 'publish-held',
+      id,
+      actorId,
+      ...(title ? { title } : {}),
     })
-    .eq('id', data.id)
-
-  if (updateError) throw new Error(`Failed to publish showcase post: ${updateError.message}`)
-
-  revalidatePath('/dashboard')
-  revalidatePath('/dashboard/showcase-review')
-  revalidatePath('/dashboard/showcase-review/approved')
-
-  return { success: true, id: data.id, ownedVideoUrl }
+    return payload as { success: true; id: string; ownedVideoUrl: string }
+  }
+  const binary = options?.ffmpegPath ?? showcaseFfmpegPath()
+  if (!binary) throw new Error('ffmpeg is not available for the showcase logo')
+  const service = await (servicePromise ?? createServiceClient())
+  return publishHeldShowcaseInline(service, id, actorId, binary, title)
 }

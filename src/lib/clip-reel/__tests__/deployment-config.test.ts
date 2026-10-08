@@ -17,6 +17,10 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 const require = createRequire(import.meta.url)
+const picomatch = require('next/dist/compiled/picomatch') as (
+  glob: string,
+  options: { dot: boolean; contains: boolean },
+) => (value: string) => boolean
 
 type BuiltConfig = {
   serverExternalPackages?: string[]
@@ -63,9 +67,25 @@ describe('next.config.js — the clip compositor\'s deployment contract', () => 
     expect(includes['/.well-known/workflow/**']).toContain(BINARY)
   })
 
-  it('excludes the binary from everything else, as a wildcard include requires', async () => {
+  it('keeps a separate ffmpeg copy on the showcase logo route only', async () => {
+    // Next applies excludes AFTER includes. `*` deletes node_modules/ffmpeg-static/ffmpeg from
+    // every route, including `/api/**`. The review page and the video cron are already near 250MB,
+    // so they cannot carry that file. The logo burn runs in one small route that includes a copy
+    // the exclude does not name.
     const config = await buildConfig()
-    expect(config.outputFileTracingExcludes?.['*']).toContain(BINARY)
+    const excludes = config.outputFileTracingExcludes ?? {}
+    expect(excludes['*']).toContain(BINARY)
+    expect(excludes['*']).not.toContain('./node_modules/showcase-ffmpeg/ffmpeg')
+    expect(config.serverExternalPackages).toContain('showcase-ffmpeg')
+    const stripsPackageBinary = picomatch('*', { dot: true, contains: true })
+    expect(stripsPackageBinary('/api/internal/showcase-logo')).toBe(true)
+    expect(stripsPackageBinary('/api/cron/ai-video-queue')).toBe(true)
+    expect(stripsPackageBinary('/.well-known/workflow/v1/step')).toBe(true)
+    const includes = config.outputFileTracingIncludes ?? {}
+    expect(includes['/api/internal/showcase-logo']).toEqual(['./node_modules/showcase-ffmpeg/ffmpeg'])
+    expect(includes['/dashboard/showcase-review']).toBeUndefined()
+    expect(excludes['/api/internal/showcase-logo']).toEqual(expect.arrayContaining(['./public/**', './src/**']))
+    expect(excludes['/api/internal/showcase-logo']).not.toContain('./node_modules/showcase-ffmpeg/ffmpeg')
   })
 
   it('pins ffmpeg-static to an exact version', () => {

@@ -1,6 +1,7 @@
 import type { VideoInspirationItem } from '@/lib/dashboard/inspiration-catalog'
 import { isGenjutsuModel, genjutsuCreditCost, genjutsuBillableSeconds } from '@/lib/ai/genjutsu-rules'
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
+import { repairSupabaseObjectUrl } from '@/lib/storage/parseSupabaseVideoUrl'
 
 /**
  * ENG-811 — up to seven new public videos a day, for staff review.
@@ -274,7 +275,62 @@ export function showcaseReferenceUrls(
     : referenceImageUrl?.startsWith('https://')
       ? [referenceImageUrl]
       : []
-  return urls.slice(0, SHOWCASE_IMAGE_CAP)
+  return urls.slice(0, SHOWCASE_IMAGE_CAP).map(repairSupabaseObjectUrl)
+}
+
+/** Short side of a named resolution, fitted to the aspect. 1080p 16:9 is 1920×1080. 1080p 9:16 is 1080×1920. */
+export function showcasePixelSize(
+  aspectRatio: string | null | undefined,
+  resolution: string | null | undefined,
+): { width: number; height: number } | null {
+  const match = /^(\d+)p$/i.exec((resolution ?? '').trim())
+  if (!match) return null
+  const shortSide = Number(match[1])
+  if (!Number.isFinite(shortSide) || shortSide <= 0) return null
+  const [widthPart, heightPart] = (aspectRatio && aspectRatio.includes(':') ? aspectRatio : '16:9').split(':')
+  const w = Number(widthPart)
+  const h = Number(heightPart)
+  if (!w || !h || !Number.isFinite(w) || !Number.isFinite(h)) return null
+  if (w >= h) return { width: Math.round((shortSide * w) / h / 2) * 2, height: shortSide }
+  return { width: shortSide, height: Math.round((shortSide * h) / w / 2) * 2 }
+}
+
+/** The review card pill. A finished 1080p file stays 1080p even when settings still say 480p. */
+export function showcaseCardResolution(row: {
+  status: string
+  final_video_url?: string | null
+  settings?: { resolution?: unknown; height?: unknown } | null
+}): string {
+  if (row.final_video_url?.startsWith('https://') || row.status === 'held' || row.status === 'published') return '1080p'
+  if (typeof row.settings?.resolution === 'string' && row.settings.resolution.trim()) return row.settings.resolution
+  if (typeof row.settings?.height === 'number' && row.settings.height > 0) return `${row.settings.height}p`
+  return '480p'
+}
+
+/** Settings written when a 1080p file is held. Fills pixel size only when the row has none. */
+export function heldShowcaseSettings(settings: ShowcaseDraft['settings']): ShowcaseDraft['settings'] {
+  const next: ShowcaseDraft['settings'] = { ...settings, resolution: '1080p' }
+  if (typeof next.width !== 'number' || typeof next.height !== 'number') {
+    const pixels = showcasePixelSize(next.aspectRatio, '1080p')
+    if (pixels) {
+      next.width = pixels.width
+      next.height = pixels.height
+    }
+  }
+  return next
+}
+
+/** Power Studio sheet node uses the generated still. Source references are extra pictures. */
+export function showcaseCanvasPictures(row: {
+  owned_poster_path: string
+  reference_image_url: string | null
+  settings?: { referenceImageUrls?: unknown } | null
+}): { sheetUrl: string; extraUrls: string[] } {
+  const allRefs = showcaseReferenceUrls(row.reference_image_url, row.settings ?? {})
+  const sheetUrl = row.owned_poster_path.startsWith('https://')
+    ? row.owned_poster_path
+    : (row.reference_image_url?.startsWith('https://') ? row.reference_image_url : null) || allRefs[0] || row.owned_poster_path
+  return { sheetUrl, extraUrls: allRefs.filter((url) => url !== sheetUrl) }
 }
 
 export type ShowcaseReviewDecision = 'approve' | 'approve-final' | 'rejected' | 'publish'

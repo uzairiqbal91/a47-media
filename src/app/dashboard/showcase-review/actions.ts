@@ -5,7 +5,7 @@ import { redirect } from 'next/navigation'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { reviewShowcasePost } from '@/lib/dashboard/showcase-intake-store'
 import { canOpenShowcaseReview } from '@/lib/dashboard/showcase-reviewers'
-import { showcaseReferenceUrls, showcaseVideoPrompt, type ShowcaseDraft } from '@/lib/dashboard/showcase-intake'
+import { showcaseCanvasPictures, showcaseVideoPrompt, type ShowcaseDraft } from '@/lib/dashboard/showcase-intake'
 import { buildShowcaseCanvasGraph } from '@/lib/dashboard/showcase-canvas'
 import { parseGraphStateInput } from '@/lib/power-studio/graph-state'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
@@ -359,11 +359,7 @@ export async function openShowcaseCanvas(formData: FormData) {
     throw new Error('This showcase video is not on Home yet')
   }
 
-  const allRefs = showcaseReferenceUrls(row.reference_image_url, row.settings ?? {})
-  const refImage = (row.reference_image_url?.startsWith('https://') ? row.reference_image_url : null)
-    || allRefs[0]
-    || row.owned_poster_path
-  const extras = allRefs.slice(1).filter((url) => url !== refImage)
+  const { sheetUrl, extraUrls } = showcaseCanvasPictures(row)
 
   const formPrompt = formData.get('prompt')
   const promptToUse = typeof formPrompt === 'string' && formPrompt.trim()
@@ -372,8 +368,8 @@ export async function openShowcaseCanvas(formData: FormData) {
 
   const graph = buildShowcaseCanvasGraph({
     prompt: promptToUse,
-    sheetUrl: refImage,
-    extraUrls: extras,
+    sheetUrl,
+    extraUrls,
     ratio: row.settings?.aspectRatio ?? null,
     duration: row.settings?.prefillDuration ?? null,
     generateAudio: row.settings?.generateAudio !== false,

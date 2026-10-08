@@ -7,6 +7,9 @@ import {
   pickDailyIntake,
   publishedShowcaseCard,
   SHOWCASE_IMAGE_CAP,
+  showcaseCanvasPictures,
+  showcaseCardResolution,
+  showcasePixelSize,
   showcaseReferenceUrls,
   showcaseReviewPatch,
   showcaseStillAspect,
@@ -176,5 +179,31 @@ describe('showcase intake', () => {
     // Seedance 2.5: usage in cents
     expect(calculateShowcaseCreditCost('seedance-2-5', 10, '1080p')).toBe(1847)
     expect(calculateShowcaseCreditCost('seedance-2-5', 10, '720p')).toBe(572)
+  })
+
+  it('repairs a supabase reference url that is missing /storage/v1', () => {
+    const broken = 'https://proj.supabase.co/object/public/ai-generated-images/showcase/ref.png'
+    expect(showcaseReferenceUrls(broken, {})).toEqual([
+      'https://proj.supabase.co/storage/v1/object/public/ai-generated-images/showcase/ref.png',
+    ])
+    expect(showcaseReferenceUrls('https://cdn.example/a.png', {})).toEqual(['https://cdn.example/a.png'])
+  })
+
+  it('names the card 1080p once the master file exists and fills missing pixels', () => {
+    expect(showcaseCardResolution({ status: 'preview', settings: { resolution: '480p' } })).toBe('480p')
+    expect(showcaseCardResolution({ status: 'held', final_video_url: 'https://cdn.example/final.mp4', settings: { resolution: '480p' } })).toBe('1080p')
+    expect(showcasePixelSize('16:9', '1080p')).toEqual({ width: 1920, height: 1080 })
+    expect(showcasePixelSize('9:16', '1080p')).toEqual({ width: 1080, height: 1920 })
+    expect(showcasePixelSize('1:1', '720p')).toEqual({ width: 720, height: 720 })
+  })
+
+  it('opens Power Studio on the generated sheet, not the source still', () => {
+    const pictures = showcaseCanvasPictures({
+      owned_poster_path: 'https://cdn.example/our-sheet.png',
+      reference_image_url: 'https://cdn.example/source.png',
+      settings: { referenceImageUrls: ['https://cdn.example/source.png', 'https://cdn.example/extra.png'] },
+    })
+    expect(pictures.sheetUrl).toBe('https://cdn.example/our-sheet.png')
+    expect(pictures.extraUrls).toEqual(['https://cdn.example/source.png', 'https://cdn.example/extra.png'])
   })
 })

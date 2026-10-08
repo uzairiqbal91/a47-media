@@ -4,7 +4,7 @@ import { Loader2 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/server'
 import { canOpenShowcaseReview } from '@/lib/dashboard/showcase-reviewers'
 import { loadStaffShowcaseQueue } from '@/lib/dashboard/showcase-intake-store'
-import { showcaseReferenceUrls } from '@/lib/dashboard/showcase-intake'
+import { showcaseCardResolution, showcaseReferenceUrls } from '@/lib/dashboard/showcase-intake'
 import { loadStaffCompletedGenerations } from '@/lib/dashboard/showcase-manual-promote'
 import { ShowcaseReviewTabsContainer } from '@/components/dashboard/ShowcaseReviewTabsContainer'
 import { ShowcaseDecisionButtons } from '@/components/dashboard/ShowcaseDecisionButtons'
@@ -33,6 +33,9 @@ function statusLine(status: string): string {
 }
 
 export const metadata = { title: 'Showcase review | A47' }
+
+/** The logo burn runs in the showcase-logo route. This action waits for that 1080p pass. */
+export const maxDuration = 300
 
 export default async function ShowcaseReviewPage() {
   const supabase = await createClient()
@@ -160,7 +163,7 @@ export default async function ShowcaseReviewPage() {
                                 : row.model_key || (row.runnable ? 'Seedance 2.5' : row.job_type)}
                           </span>
                           <span className="rounded bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
-                            {(row.settings?.resolution as string) || (row.settings?.height ? `${row.settings.height}p` : '480p')}
+                            {showcaseCardResolution(row)}
                           </span>
                           <p className="text-sm text-muted-foreground">
                             {row.likes ?? 0} likes{statusLine(row.status)}
@@ -204,7 +207,7 @@ export default async function ShowcaseReviewPage() {
                           />
                         </div>
 
-                        {row.status === 'failed' && row.generation_error ? (
+                        {(row.status === 'failed' || row.status === 'held') && row.generation_error ? (
                           <p className="mt-3 text-sm text-destructive">{row.generation_error}</p>
                         ) : null}
 

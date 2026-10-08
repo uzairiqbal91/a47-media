@@ -7,17 +7,22 @@ import { uploadImageToStorage } from '@/lib/ai/image-storage'
 import { registerOwnedVirtualPortrait, settlePendingLibraryOptions } from '@/lib/ai/byteplus-library'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { isFaceBlockError } from '@/lib/story-studio/model-routing'
-import { downloadAndUploadVideo, uploadVideoToStorage } from '@/lib/storage/upload-video'
+import { downloadAndUploadVideo } from '@/lib/storage/upload-video'
 import {
   SEEDANCE_RATIOS,
   SHOWCASE_VARIATION_PROMPT,
+  heldShowcaseSettings,
   showcaseReferenceUrls,
   showcaseStillAspect,
   showcaseVideoDuration,
   showcaseVideoPrompt,
   type ShowcaseDraft,
 } from '@/lib/dashboard/showcase-intake'
-import { burnShowcaseLogo, extractShowcaseFrame, showcaseLogoChoice, showcaseLogoReady } from '@/lib/dashboard/showcase-logo'
+import { showcaseStorageTarget } from '@/lib/dashboard/showcase-playback'
+import { repairSupabaseObjectUrl } from '@/lib/storage/parseSupabaseVideoUrl'
+import { postShowcaseLogoJob } from '@/lib/dashboard/showcase-logo-dispatch'
+import { publishStoredShowcaseLogo } from '@/lib/dashboard/showcase-logo-publish'
+import { showcaseFfmpegPath, showcaseLogoChoice, showcaseLogoReady } from '@/lib/dashboard/showcase-logo'
 import { isGenjutsuModel, genjutsuToolOf, type GenjutsuTool } from '@/lib/ai/genjutsu-rules'
 import { submitGeneration, getGenerationStatus, type HiggsfieldStatusResult } from '@/lib/studio/higgsfield-client'
 import { studioUrlForVendorFetch } from '@/lib/storage/studio-signed-playback'
@@ -131,18 +136,37 @@ export function referencePhotoType(buffer: Buffer, header: string | null): 'imag
   return null
 }
 
-async function loadReference(url: string): Promise<{ base64: string; mimeType: string }> {
-  const response = await safeFetch(url, {
-    headers: {
-      'user-agent': 'Mozilla/5.0',
-      accept: 'image/webp,image/png,image/jpeg,image/*;q=0.8',
-    },
-    signal: AbortSignal.timeout(20_000),
-  })
-  if (!response.ok) throw new Error(`Reference image could not be read (${response.status})`)
-  const buffer = Buffer.from(await response.arrayBuffer())
+async function readStoredReference(service: SupabaseClient, url: string): Promise<{ buffer: Buffer; contentType: string | null } | null> {
+  const target = showcaseStorageTarget(url)
+  const storage = (service as { storage?: { from?: (bucket: string) => { download: (path: string) => Promise<{ data: Blob | null; error: { message: string } | null }> } } }).storage
+  if (!target || !storage?.from) return null
+  const downloaded = await storage.from(target.bucket).download(target.path)
+  if (downloaded.error || !downloaded.data) return null
+  return {
+    buffer: Buffer.from(await downloaded.data.arrayBuffer()),
+    contentType: downloaded.data.type || null,
+  }
+}
+
+async function loadReference(service: SupabaseClient, url: string): Promise<{ base64: string; mimeType: string }> {
+  const repaired = repairSupabaseObjectUrl(url)
+  const stored = await readStoredReference(service, repaired)
+  let buffer = stored?.buffer ?? null
+  let header = stored?.contentType ?? null
+  if (!buffer) {
+    const response = await safeFetch(repaired, {
+      headers: {
+        'user-agent': 'Mozilla/5.0',
+        accept: 'image/webp,image/png,image/jpeg,image/*;q=0.8',
+      },
+      signal: AbortSignal.timeout(20_000),
+    })
+    if (!response.ok) throw new Error(`Reference image could not be read (${response.status})`)
+    buffer = Buffer.from(await response.arrayBuffer())
+    header = response.headers.get('content-type')
+  }
   if (buffer.byteLength > MAX_REFERENCE_IMAGE_SIZE) throw new Error('Reference image is too large')
-  const mimeType = referencePhotoType(buffer, response.headers.get('content-type'))
+  const mimeType = referencePhotoType(buffer, header)
   if (!mimeType) throw new Error('Reference image is not a photo')
   return { base64: buffer.toString('base64'), mimeType }
 }
@@ -152,7 +176,7 @@ async function makeStill(service: SupabaseClient, row: WorkRow): Promise<string>
   const urls = showcaseReferenceUrls(row.reference_image_url, row.settings ?? {})
   if (urls.length === 0) throw new Error('This post has no reference image')
   const references = []
-  for (const url of urls) references.push(await loadReference(url))
+  for (const url of urls) references.push(await loadReference(service, url))
   const still = await generateGptImage(
     SHOWCASE_VARIATION_PROMPT,
     'gpt-image-2.5-sunburst',
@@ -376,6 +400,7 @@ async function finishJob(service: SupabaseClient, row: WorkRow): Promise<Outcome
           final_video_url: stored.videoUrl,
           generation_error: null,
           generation_claimed_at: null,
+          settings: heldShowcaseSettings(row.settings),
         }
       : { status: 'preview', preview_video_url: stored.videoUrl, generation_error: null, generation_claimed_at: null }
     const { data, error } = await service
@@ -431,13 +456,15 @@ async function finishJob(service: SupabaseClient, row: WorkRow): Promise<Outcome
   if (phase === 'finalizing') {
     await mirrorShowcaseToLibrary(service, row, stored)
   }
+  const heldSettings = phase === 'finalizing' ? heldShowcaseSettings(row.settings) : null
   const patch = phase === 'finalizing'
     ? {
         status: 'held',
         final_video_url: stored.videoUrl,
         generation_error: null,
         generation_claimed_at: null,
-        ...showcaseLogoChoice(row.settings),
+        settings: heldSettings,
+        ...showcaseLogoChoice(heldSettings ?? row.settings),
       }
     : { status: 'preview', preview_video_url: stored.videoUrl, generation_error: null, generation_claimed_at: null }
   const { data, error } = await service
@@ -511,77 +538,16 @@ async function claimRow(service: SupabaseClient, id: string, status: 'generating
   return Boolean(data)
 }
 
-async function readStoredVideo(service: SupabaseClient, url: string): Promise<Buffer> {
-  const marker = '/ai_videos/'
-  const index = url.indexOf(marker)
-  if (index >= 0) {
-    const objectPath = decodeURIComponent(url.slice(index + marker.length).split('?')[0])
-    const downloaded = await service.storage.from('ai_videos').download(objectPath)
-    if (!downloaded.error && downloaded.data) return Buffer.from(await downloaded.data.arrayBuffer())
-  }
-  const response = await fetch(url, { signal: AbortSignal.timeout(120_000) })
-  if (!response.ok) throw new Error(`Could not read the 1080p file (${response.status})`)
-  return Buffer.from(await response.arrayBuffer())
-}
-
 async function publishWithLogo(service: SupabaseClient, row: WorkRow): Promise<Outcome> {
   const plan = showcaseLogoReady(row)
   if (!plan || !row.final_video_url?.startsWith('https://') || !row.reviewed_by) return 'waiting'
-  const staleBefore = new Date(Date.now() - CLAIM_MS).toISOString()
-  const claimed = await service
-    .from('showcase_intake')
-    .update({ generation_claimed_at: new Date().toISOString() })
-    .eq('id', row.id)
-    .eq('status', 'held')
-    .or(`generation_claimed_at.is.null,generation_claimed_at.lt."${staleBefore}"`)
-    .select('id')
-    .maybeSingle()
-  if (claimed.error) throw new Error('Unable to claim the showcase logo')
-  if (!claimed.data) return 'waiting'
-  try {
-    const video = await readStoredVideo(service, row.final_video_url)
-    const burned = await burnShowcaseLogo({
-      video,
-      corner: plan.corner,
-      widthRatio: plan.widthRatio,
-      marginPx: plan.marginPx,
-      modelKey: row.model_key,
-    })
-    const stored = await uploadVideoToStorage(burned, row.reviewed_by, `${row.id}-logo`, service, true)
-    let posterUrl: string | undefined
-    try {
-      const frame = await extractShowcaseFrame(burned, 0.5)
-      const framePath = `showcase/${row.id}-frame.jpg`
-      const uploaded = await service.storage.from('ai-generated-images').upload(framePath, frame, { contentType: 'image/jpeg', upsert: true })
-      if (!uploaded.error) {
-        posterUrl = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/ai-generated-images/${framePath}`
-      }
-    } catch {
-      // frame fallback preserves existing poster path
-    }
-    const { data, error } = await service
-      .from('showcase_intake')
-      .update({
-        status: 'published',
-        owned_video_url: stored.videoUrl,
-        ...(posterUrl ? { owned_poster_path: posterUrl } : {}),
-        generation_error: null,
-        generation_claimed_at: null,
-      })
-      .eq('id', row.id)
-      .eq('status', 'held')
-      .select('id')
-      .maybeSingle()
-    if (error || !data) return 'waiting'
-    return 'published'
-  } catch (error) {
-    await service
-      .from('showcase_intake')
-      .update({ generation_error: clip(error), generation_claimed_at: null })
-      .eq('id', row.id)
-      .eq('status', 'held')
-    return 'waiting'
+  // The review page and this cron are too large to also carry the 78MB binary.
+  // The logo route has it. Locally the staged file is on disk, so the burn stays in-process.
+  if (!showcaseFfmpegPath()) {
+    const payload = await postShowcaseLogoJob({ op: 'publish-auto', id: row.id })
+    return payload.outcome === 'published' ? 'published' : 'waiting'
   }
+  return publishStoredShowcaseLogo(service, row, showcaseFfmpegPath())
 }
 
 /**

@@ -58,6 +58,10 @@ vi.mock('@/lib/dashboard/showcase-logo', async () => {
   const actual = await vi.importActual<typeof import('@/lib/dashboard/showcase-logo')>('@/lib/dashboard/showcase-logo')
   return { ...actual, burnShowcaseLogo, extractShowcaseFrame }
 })
+vi.mock('@/lib/dashboard/showcase-logo-exec', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/dashboard/showcase-logo-exec')>('@/lib/dashboard/showcase-logo-exec')
+  return { ...actual, burnShowcaseLogo, extractShowcaseFrame }
+})
 
 import { advanceShowcaseRecreations, hasShowcaseRecreationWork, referencePhotoType } from '../showcase-recreation'
 
@@ -320,6 +324,26 @@ describe('showcase recreation', () => {
     expect(stored.logo_width_ratio).toBe(0.3)
     expect(stored.logo_margin_px).toBe(48)
     expect(burnShowcaseLogo).not.toHaveBeenCalled()
+    expect((stored.settings as { resolution?: string; width?: number; height?: number }).resolution).toBe('1080p')
+    expect((stored.settings as { width?: number; height?: number }).width).toBe(1080)
+    expect((stored.settings as { height?: number }).height).toBe(1920)
+  })
+
+  it('reads a supabase reference whose url is missing /storage/v1', async () => {
+    const broken = 'https://proj.supabase.co/object/public/ai-generated-images/showcase/ref.png'
+    const repaired = 'https://proj.supabase.co/storage/v1/object/public/ai-generated-images/showcase/ref.png'
+    const stored = row({
+      reference_image_url: broken,
+      settings: {
+        aspectRatio: '16:9',
+        prefillDuration: 5,
+        generateAudio: true,
+        referenceImageUrls: [broken],
+      },
+    })
+    await advanceShowcaseRecreations(client([stored]) as never)
+    expect(safeFetch).toHaveBeenCalledWith(repaired, expect.anything())
+    expect(submitSeedance2Job).toHaveBeenCalled()
   })
 
   it('marks a missing still or a thrown submit as failed', async () => {
@@ -350,7 +374,7 @@ describe('showcase recreation', () => {
     })))
     const stored = row({
       status: 'held',
-      final_video_url: 'https://cdn.example/final.mp4',
+      final_video_url: 'https://v3b.fal.media/files/final.mp4',
       logo_corner: 'bottom-right',
       logo_width_ratio: 0.12,
       logo_margin_px: 16,

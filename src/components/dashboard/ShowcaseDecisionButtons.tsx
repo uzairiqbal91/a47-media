@@ -28,6 +28,7 @@ export function ShowcaseDecisionButtons({ id, status, runnable }: Props) {
         router.refresh()
       } catch (err) {
         console.error('Action error', err)
+        router.refresh()
       } finally {
         setActionType(null)
       }

@@ -11,7 +11,7 @@
     "dev": "concurrently -k -n app,workflow -c blue,magenta \"npm run dev:app\" \"npm run dev:workflow\"",
     "dev:staging": "tsx scripts/run-dev-staging.ts",
     "dev:staging:check": "tsx scripts/run-dev-staging.ts --check",
-    "build": "next build",
+    "build": "node scripts/stage-showcase-ffmpeg.mjs && next build",
     "start": "next start",
     "export": "next export",
     "test": "vitest",
