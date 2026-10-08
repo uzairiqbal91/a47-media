@@ -3840,7 +3840,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
       version_number: 1,
       is_current: true,
       status: 'final',
-      ...(isTextFormat ? { hero_image: { status: 'generating' as const } } : {}),
+      ...(isTextFormat && intent?.skipPictures !== true ? { hero_image: { status: 'generating' as const } } : {}),
       ...(readerNotesHeld ? { review_status: 'pending_review' } : {}),
     }
   }
@@ -4361,7 +4361,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
   //
   // `startArticlePictures` never throws and never waits for a picture. If the job cannot be queued
   // it marks the cover `failed` on the row, so the piece never sits "coming" with nothing behind it.
-  if (isTextFormat && insertedRow.id) {
+  if (isTextFormat && insertedRow.id && intent?.skipPictures !== true) {
     await startArticlePictures(client, {
       contentOutputId: insertedRow.id as string,
       // ARTICLES ONLY: a video script or a poem is also `modality:"text"`, and splicing photos into

@@ -12,8 +12,10 @@ import {
   isCarouselPhotoPolicy,
   photoPolicyPlacesPhotos,
   readFormatIntent,
+  resolveArticlePictureAsk,
   resolveCarouselPhotoAsk,
   textAsksForNoIllustrations,
+  textAsksForNoPhotos,
 } from '@/lib/content/format-intent'
 import { resolveOperatorSlidePhotos } from '@/lib/agent/operator-slide-photos'
 import {
@@ -140,6 +142,44 @@ describe('ENG-856 — "no illustrations" on the intent', () => {
     // ENG-891 — a no-illustrations deck places photos, in painted photo windows.
     expect(carouselRenderMethodForPhotoPolicy(resolveCarouselPhotoAsk({ photoPolicy: undefined, noIllustrations: true }).photoPolicy))
       .toBe('ai_reference')
+  })
+})
+
+describe('ENG-1116 — "no photos" on an article', () => {
+  it.each([
+    'Write an article, start now, no photos.',
+    'no pictures please',
+    'without visual content',
+    'no images',
+  ])('the words count: %s', (text) => {
+    expect(textAsksForNoPhotos(text)).toBe(true)
+  })
+
+  it.each([
+    'no illustrations',
+    'no AI images please',
+    'real photos only',
+    'Illustrations only, no real photos',
+    'A 600-word article',
+  ])('carousel photo asks, or no ask, do not: %s', (text) => {
+    expect(textAsksForNoPhotos(text)).toBe(false)
+  })
+
+  it('the flag or the words skip pictures; explicit false overrules the words', () => {
+    expect(resolveArticlePictureAsk({ noPictures: true })).toEqual({ skipPictures: true })
+    expect(resolveArticlePictureAsk({ noPictures: undefined, description: 'Without Visual Content, no photos' }))
+      .toEqual({ skipPictures: true })
+    expect(resolveArticlePictureAsk({ noPictures: false, description: 'no photos' })).toEqual({})
+    expect(resolveArticlePictureAsk({ noPictures: undefined, description: 'a 600-word article' })).toEqual({})
+  })
+
+  it('survives readFormatIntent for text, not carousel', () => {
+    expect(readFormatIntent({
+      format_intent: { modality: 'text', description: 'an article', textKind: 'article', skipPictures: true },
+    })?.skipPictures).toBe(true)
+    expect(readFormatIntent({
+      format_intent: { modality: 'carousel', description: 'a deck', skipPictures: true },
+    })?.skipPictures).toBeUndefined()
   })
 })
 

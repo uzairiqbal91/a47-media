@@ -47,6 +47,7 @@ import {
   DEFAULT_CAROUSEL_RENDER_METHOD,
   carouselRenderMethodForPhotoPolicy,
   resolveCarouselPhotoAsk,
+  resolveArticlePictureAsk,
   resolveLogoEverySlide,
   type CarouselPhotoPolicy,
   type FormatIntent,
@@ -2035,6 +2036,13 @@ async function executeGenerateFullPipeline(
   const logoEverySlide = modality === 'carousel'
     ? resolveLogoEverySlide({ flag: args.logo_every_slide, description: formatDescription, instructions: craftInstructions })
     : undefined
+  const skipPictures = modality === 'text'
+    ? resolveArticlePictureAsk({
+        noPictures: args.no_pictures,
+        description: formatDescription,
+        instructions: craftInstructions,
+      }).skipPictures
+    : undefined
   if (modality === 'carousel') {
     try {
       const photoAsk = resolveCarouselPhotoAsk({
@@ -2136,6 +2144,7 @@ async function executeGenerateFullPipeline(
       ...(textKind ? { textKind } : {}),
       ...(targetWords ? { words: targetWords } : {}),
       ...(articleLength ? { articleLength } : {}),
+      ...(skipPictures ? { skipPictures: true as const } : {}),
     }
   } else {
     const presetName = presetSpecNameForMediaModality(modality, {

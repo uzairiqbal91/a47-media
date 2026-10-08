@@ -196,6 +196,40 @@ export function textAsksForLogoOnEverySlide(text: unknown): boolean {
 }
 
 /**
+ * ENG-1116 — did the operator ask for NO pictures on an article? "no photos", "no images",
+ * "without visual content". Distinct from carousel "no illustrations" (real photos only) and
+ * "no real photos" (illustrations only). Those phrases must not match.
+ */
+export function textAsksForNoPhotos(text: unknown): boolean {
+  if (typeof text !== 'string') return false
+  if (textAsksForNoIllustrations(text)) return false
+  if (/\bno\s+real\s+photos?\b/i.test(text)) return false
+  return /\bno\s+photos?\b/i.test(text)
+    || /\bno\s+pictures?\b/i.test(text)
+    || /\bno\s+images?\b/i.test(text)
+    || /\bno\s+visual(?:s|\s+content)\b/i.test(text)
+    || /\bwithout\s+(?:any\s+)?(?:photos?|images?|pictures?|visuals?|visual\s+content)\b/i.test(text)
+}
+
+/**
+ * ENG-1116 — skip the article cover and in-body pictures. The model's `no_pictures` flag, or the
+ * operator's words in description / instructions. Text only (the caller's check). Explicit false
+ * overrules the words, same as `resolveLogoEverySlide`.
+ */
+export function resolveArticlePictureAsk(input: {
+  noPictures: unknown
+  description?: unknown
+  instructions?: unknown
+}): { skipPictures?: true } {
+  if (input.noPictures === false) return {}
+  return input.noPictures === true
+    || textAsksForNoPhotos(input.description)
+    || textAsksForNoPhotos(input.instructions)
+    ? { skipPictures: true }
+    : {}
+}
+
+/**
  * ENG-979 follow-up — the ONE decision both executors make: the model's explicit `logo_every_slide`,
  * or the operator's words in the description / instructions. Carousel only (the caller's check).
  */
@@ -272,6 +306,11 @@ export interface FormatIntent {
   description: string
   /** Structured text purpose; absent on legacy runs and irrelevant to non-text modalities. */
   textKind?: TextKind
+  /**
+   * ENG-1116 — no cover and no in-body pictures (`no_pictures`, or the operator said "no photos").
+   * Text only. Absent = today's article pictures. Never a carousel photo_policy.
+   */
+  skipPictures?: true
   /**
    * ENG-343 — the operator's craft direction (angle, tone, structure, hook, reading level),
    * distinct from `description`, which says WHAT to produce rather than HOW to write it.
@@ -590,6 +629,7 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
     description,
     ...(instructions ? { instructions } : {}),
     ...(textKind ? { textKind } : {}),
+    ...(raw.modality === 'text' && raw.skipPictures === true ? { skipPictures: true as const } : {}),
     ...(words ? { words } : {}),
     ...(articleLength ? { articleLength } : {}),
     ...(slides ? { slides } : {}),

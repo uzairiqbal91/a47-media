@@ -128,6 +128,7 @@ import {
   DEFAULT_CAROUSEL_RENDER_METHOD,
   carouselRenderMethodForPhotoPolicy,
   resolveCarouselPhotoAsk,
+  resolveArticlePictureAsk,
   resolveLogoEverySlide,
   isContentModality,
   isTextKind,
@@ -985,6 +986,13 @@ async function prepareInputFromArgs(
   const logoEverySlide = modality === 'carousel'
     ? resolveLogoEverySlide({ flag: args.logo_every_slide, description, instructions })
     : undefined
+  const skipPictures = modality === 'text'
+    ? resolveArticlePictureAsk({
+        noPictures: args.no_pictures,
+        description,
+        instructions,
+      }).skipPictures
+    : undefined
   const operatorPhotos = withoutOperatorLogo(
     modality === 'carousel'
       ? resolveOperatorSlidePhotos(args.slide_photos, context.workspaceId, photoPolicy)
@@ -1067,6 +1075,7 @@ async function prepareInputFromArgs(
       ...(textKind ? { textKind } : {}),
       ...(targetWords ? { words: targetWords } : {}),
       ...(articleLength ? { articleLength } : {}),
+      ...(skipPictures ? { skipPictures: true as const } : {}),
       ...(targetSlides ? { slides: targetSlides } : {}),
       ...(modality === 'carousel' && carouselFidelityMode ? { carouselFidelityMode } : {}),
       ...(modality === 'carousel' && carouselStyleMismatchAcknowledged
