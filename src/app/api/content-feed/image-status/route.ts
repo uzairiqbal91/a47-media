@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { signAiVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
 
 import { createClient } from '@/lib/supabase/server'
 import {
@@ -321,5 +322,10 @@ export async function GET(req: NextRequest) {
   // `render` is keyed by the same visible ids as `ready`. An id absent from BOTH still means "this
   // row does not exist", which is the signal the client retires on — adding a second map must not
   // give an absent id a new meaning.
+  // ENG-1149 — the same signing as the feed route, so a poll never swaps a signed poster for a
+  // dead `/object/public/` one (`ai_videos` is private since ENG-691).
+  const entries = Object.values(ready).filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
+  const signedThumbs = await signAiVideoUrls(actor.client, entries.map((entry) => entry.thumbnailUrl))
+  for (const entry of entries) entry.thumbnailUrl = signedOr(signedThumbs, entry.thumbnailUrl)
   return NextResponse.json({ ready, render })
 }

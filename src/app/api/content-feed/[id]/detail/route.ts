@@ -7,6 +7,7 @@ import {
 } from '@/lib/workspace/resolve-workspace-actor'
 import { loadPieceChatLinks, type PieceChatLinks } from '@/lib/content/piece-chat-link'
 import { getPostablePlatforms } from '@/lib/social/posting-registry'
+import { signAiVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
 import { extractBestText } from '@/lib/social/post-capabilities'
 import { readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapshot'
 import type { ContentOutputDetails } from '@/types/content-output'
@@ -208,6 +209,17 @@ export async function GET(
       .createSignedUrl(audioFile.storage_path, 3600)
     if (signed?.signedUrl) audioFile = { ...audioFile, file_url: signed.signedUrl }
   }
+
+  // ENG-1149 — `ai_videos` is private (ENG-691): the stored video link and a clip reel's poster are
+  // only pointers, so the viewer gets 1-hour signed ones (a morning video here was a black box on
+  // 8 Oct). Nothing signed is stored.
+  const storedContent = row.content as { thumbnail_url?: unknown } | null
+  const storedPoster = typeof storedContent?.thumbnail_url === 'string' ? storedContent.thumbnail_url : null
+  const signedMedia = await signAiVideoUrls(service, [row.video_url as string | null, storedPoster])
+  const playbackVideoUrl = signedOr(signedMedia, (row.video_url as string | null) ?? null)
+  const playbackContent = storedPoster && signedMedia.has(storedPoster)
+    ? { ...(storedContent as Record<string, unknown>), thumbnail_url: signedMedia.get(storedPoster) }
+    : row.content
 
   const fmt = (Array.isArray(run?.format_specs) ? run?.format_specs[0] : run?.format_specs) as
     | { spec_name?: string; format?: string }
@@ -448,7 +460,7 @@ export async function GET(
     formatCategory: fmt?.format ?? '',
     reviewStatus: row.review_status ?? 'draft',
     rejectionReason: row.rejection_reason ?? null,
-    content: row.content ?? null,
+    content: playbackContent ?? null,
     carouselCopy: row.carousel_copy ?? null,
     carouselQa,
     // ENG-845 — the "Photo: outlet" lines the publish gate appends to the caption for the web-found
@@ -480,7 +492,7 @@ export async function GET(
     renderRun,
     heroImage: row.hero_image ?? null,
     audioFile,
-    videoUrl: row.video_url ?? null,
+    videoUrl: playbackVideoUrl,
     videoStatus: row.video_status ?? null,
     publishOptions,
     socialConnections: connections ?? [],

@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { signAiVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
 import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
@@ -573,6 +574,11 @@ export async function GET(req: NextRequest) {
       compliancePieceStatus: pieceByOutputId.get(item.id)?.status ?? null,
     }
   })
+
+  // ENG-1149 — a clip reel's poster lives in `ai_videos`, private since ENG-691: sign the page's
+  // thumbnails in one call (after the workspace check above) so the cards are not broken images.
+  const signedThumbs = await signAiVideoUrls(actor.client, formatted.map((item) => item.thumbnailUrl))
+  for (const item of formatted) item.thumbnailUrl = signedOr(signedThumbs, item.thumbnailUrl)
 
   return NextResponse.json({
     items: formatted,

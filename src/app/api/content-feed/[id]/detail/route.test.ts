@@ -91,7 +91,16 @@ vi.mock('@/lib/supabase/server', () => ({
   createServiceClient: async () => ({
     rpc: serviceRpc,
     from: (name: string) => table(name),
-    storage: { from: () => ({ createSignedUrl: async () => ({ data: null }) }) },
+    storage: {
+      from: () => ({
+        createSignedUrl: async () => ({ data: null }),
+        // ENG-691: `ai_videos` objects come back signed; a path named `missing` cannot be signed.
+        createSignedUrls: async (paths: string[]) => ({
+          data: paths.map((path) => (path.includes('missing') ? { path, signedUrl: null, error: 'not found' } : { path, signedUrl: `https://signed/${path}?token=t`, error: null })),
+          error: null,
+        }),
+      }),
+    },
   }),
 }))
 vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
@@ -378,5 +387,21 @@ describe('ENG-892 — the client lessons checked on this piece', () => {
   it('a piece nobody approved is never called auto-approved', async () => {
     row = baseRow({ review_status: 'pending_review' })
     expect((await payload()).approvedAutomatically).toBe(false)
+  })
+})
+
+describe('the video link (ENG-691: ai_videos is private)', () => {
+  const PUBLIC = 'https://proj.supabase.co/storage/v1/object/public/ai_videos/owner-1/reel.mp4'
+
+  it('hands the viewer a signed link for an ai_videos video', async () => {
+    row = baseRow({ video_url: PUBLIC })
+    expect((await payload()).videoUrl).toBe('https://signed/owner-1/reel.mp4?token=t')
+  })
+
+  it('passes a link outside ai_videos, or one that could not be signed, through unchanged', async () => {
+    row = baseRow({ video_url: 'https://cdn.example/v.mp4' })
+    expect((await payload()).videoUrl).toBe('https://cdn.example/v.mp4')
+    row = baseRow({ video_url: 'https://proj.supabase.co/storage/v1/object/public/ai_videos/owner-1/missing.mp4' })
+    expect((await payload()).videoUrl).toBe('https://proj.supabase.co/storage/v1/object/public/ai_videos/owner-1/missing.mp4')
   })
 })

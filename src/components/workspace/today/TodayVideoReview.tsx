@@ -78,6 +78,18 @@ export function TodayVideoReview({
   const [uploading, setUploading] = useState(false)
   /** A finished upload of `swapFile`, reused when a refused Save is tried again (never uploaded twice). */
   const [uploadedPath, setUploadedPath] = useState<{ file: File; path: string } | null>(null)
+  /**
+   * ENG-691 — every 15 s poll brings a freshly signed link, and a new `src` restarts a video that is
+   * playing. Keep the first link for this version; take the newest one only when the version changes
+   * or the kept link stops loading (a signed link lasts an hour).
+   */
+  const mediaKey = reel ? `${reel.id}-${reel.version}` : ''
+  const [media, setMedia] = useState({ key: mediaKey, video: reel?.videoUrl ?? null, cover: reel?.coverUrl ?? null })
+  if (media.key !== mediaKey || (!media.video && reel?.videoUrl)) {
+    setMedia({ key: mediaKey, video: reel?.videoUrl ?? null, cover: reel?.coverUrl ?? null })
+  } else if (!media.cover && reel?.coverUrl) {
+    setMedia({ ...media, cover: reel.coverUrl })
+  }
 
   const resetSwap = () => {
     setSwapUrl('')
@@ -182,14 +194,17 @@ export function TodayVideoReview({
   return (
     <section className="mt-2.5 space-y-2.5 rounded-md border border-black/10 bg-background p-2.5" data-testid="video-review" aria-label="The finished video">
       <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start">
-        {reel.videoUrl && (
+        {media.video && (
           <video
             key={`${reel.id}-${reel.version}`}
             controls
             playsInline
             preload="metadata"
-            poster={reel.coverUrl ?? undefined}
-            src={reel.videoUrl}
+            poster={media.cover ?? undefined}
+            src={media.video}
+            onError={() => {
+              if (reel.videoUrl && reel.videoUrl !== media.video) setMedia({ key: mediaKey, video: reel.videoUrl, cover: reel.coverUrl })
+            }}
             className="aspect-[9/16] w-full max-w-[320px] self-center rounded-md bg-black sm:max-w-[220px] sm:self-start"
           />
         )}
