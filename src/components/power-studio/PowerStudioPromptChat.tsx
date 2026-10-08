@@ -183,8 +183,11 @@ export function PowerStudioPromptChat({
             type="button"
             className="mt-2 w-full rounded-md bg-primary px-2 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90"
             onClick={() => {
-              onApplyPrompt(lastSuggested)
+              const toApply = lastSuggested
               patch({ lastSuggested: null })
+              if (toApply) {
+                onApplyPrompt(toApply)
+              }
             }}
           >
             Use in prompt block

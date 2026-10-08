@@ -35,7 +35,7 @@ vi.mock('@/lib/ops/report-refund-failure', () => ({
   reportRefundFailure: mocks.reportRefundFailure,
 }))
 
-import { POST } from './route'
+import { buildPromptChatSystemPrompt, POST } from './route'
 import { recordAiUsage } from '@/lib/ai/usage-meter'
 
 function req(body: unknown) {
@@ -158,6 +158,29 @@ describe('/api/power-studio/prompt-chat', () => {
     )
   })
 
+  it('puts downstream cube options into the system prompt', async () => {
+    mocks.getUser.mockResolvedValue({ data: { user: { id: 'pub-1' } } })
+    const res = await POST(
+      req({
+        modelId: 'anthropic/claude-opus-5.5',
+        messages: [{ role: 'user', content: 'Improve this prompt for the wired model.' }],
+        currentPrompt: 'drone flying through canyon',
+        targetKind: 'video',
+        targetModelId: 'kling-3-0',
+        options: { aspect_ratio: '16:9', duration: 8, generate_audio: true, camera: 'orbit right' },
+      }),
+    )
+    expect(res.status).toBe(200)
+    const system = mocks.callOpenRouterWithMessages.mock.calls[0]?.[0]?.[0]?.content as string
+    expect(system).toContain('## Downstream generation settings (wired cube)')
+    expect(system).toContain('Aspect ratio: 16:9')
+    expect(system).toContain('Duration: 8s')
+    expect(system).toContain('Audio: enabled')
+    expect(system).toContain('Camera movement: orbit right')
+    expect(system).toContain('Kling prompt guide')
+    expect(system).toContain('ONE continuous single take')
+  })
+
   it('sends an owned photo and a watched clip with the user message', async () => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://proj.supabase.co'
     mocks.getUser.mockResolvedValue({ data: { user: { id: 'pub-1' } } })
@@ -263,5 +286,35 @@ describe('/api/power-studio/prompt-chat', () => {
     expect(res.status).toBe(500)
     expect(mocks.rpc).toHaveBeenNthCalledWith(1, 'is_staff', { uid: 'pub-1' })
     expect(mocks.rpc).toHaveBeenNthCalledWith(3, 'refund_credits', expect.objectContaining({ p_amount: 102 }))
+  })
+})
+
+describe('buildPromptChatSystemPrompt', () => {
+  it('pins Seedance 2.5 guide and wired reference tokens', () => {
+    const prompt = buildPromptChatSystemPrompt({
+      targetKind: 'video',
+      targetModelId: 'seedance-2-5',
+      currentPrompt: 'a girl in the rain',
+      references: [{ token: '@Image 1', kind: 'image', label: 'portrait' }],
+    })
+
+    expect(prompt).toContain('Seedance 2.5')
+    expect(prompt).toContain('SEEDANCE 2.5 OVERRIDE')
+    expect(prompt).toContain('PROMPT:')
+    expect(prompt).toContain('Wired references')
+    expect(prompt).toContain('@Image 1 (image): portrait')
+  })
+
+  it('pins Seedream image rules for an image target', () => {
+    const prompt = buildPromptChatSystemPrompt({
+      targetKind: 'image',
+      targetModelId: 'seedream-5-0',
+      currentPrompt: 'futuristic city',
+      references: [],
+    })
+
+    expect(prompt).toContain('## Seedream')
+    expect(prompt).toContain('Write coherent natural language')
+    expect(prompt).toContain('Keep under 800 characters')
   })
 })

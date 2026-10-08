@@ -165,7 +165,7 @@ vi.mock('@xyflow/react', () => ({
 vi.mock('@xyflow/react/dist/style.css', () => ({}))
 
 vi.mock('sonner', () => ({
-  toast: { error: vi.fn(), success: vi.fn(), message: vi.fn() },
+  toast: { error: vi.fn(), success: vi.fn(), info: vi.fn(), message: vi.fn() },
 }))
 
 import { deserializeGraphState } from '@/lib/power-studio/graph-state'
@@ -1075,6 +1075,7 @@ describe('Power Studio canvas', () => {
     expect(await within(chat).findByText(/Ready prompt/i)).toBeInTheDocument()
     fireEvent.click(within(chat).getByRole('button', { name: 'Use in prompt block' }))
     expect(screen.getByLabelText('Node text')).toHaveValue('A detailed cinematic cat portrait')
+    expect(within(chat).queryByText(/Ready prompt/i)).not.toBeInTheDocument()
 
     vi.unstubAllGlobals()
   })
@@ -1120,6 +1121,70 @@ describe('Power Studio canvas', () => {
     expect(await within(chat).findByText(/Ready prompt/i)).toBeInTheDocument()
     expect(within(chat).getByText('A detailed cinematic cat portrait')).toBeInTheDocument()
 
+    vi.unstubAllGlobals()
+  })
+
+  it('improve prompt button triggers prompt chat on canvas and inspector without silent overwrite', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        reply: 'Coached version:\n\nPROMPT:\nAn elevated studio portrait of a cat',
+        creditsCharged: 1,
+        suggestedPrompt: 'An elevated studio portrait of a cat',
+      }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    creditState.balance = 500
+    const { container } = render(<PowerStudioCanvas />)
+    const promptArea = screen.getByLabelText('Prompt text')
+    fireEvent.change(promptArea, { target: { value: 'A golden retriever running on the beach' } })
+
+    const canvasButtons = screen.getAllByRole('button', { name: 'Improve prompt' })
+    expect(canvasButtons.length).toBeGreaterThan(0)
+
+    // Click improve button on canvas node
+    fireEvent.click(canvasButtons[0])
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/power-studio/prompt-chat',
+        expect.objectContaining({ method: 'POST' }),
+      )
+    })
+
+    const body = JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body) as {
+      messages: { role: string; content: string }[]
+      currentPrompt: string
+      targetKind: string
+      targetModelId: string
+    }
+    expect(body.messages[0].content).toBe('Improve this prompt for GPT Image 2.5 Flare (image).')
+    expect(body.targetKind).toBe('image')
+    expect(body.targetModelId).toBe('gpt-image-2.5-flare')
+
+    // Node is selected, inspector is open
+    const inspector = screen.getByLabelText('Node inspector')
+    const chat = within(inspector).getByLabelText('Prompt chat')
+    // Prompt is in Ready prompt card, not silently overwritten yet
+    expect(await within(chat).findByText(/Ready prompt/i)).toBeInTheDocument()
+    expect(screen.getByLabelText('Node text')).toHaveValue('A golden retriever running on the beach')
+
+    // User clicks Use in prompt block: prompt is applied and Ready prompt is hidden
+    fireEvent.click(within(chat).getByRole('button', { name: 'Use in prompt block' }))
+    expect(screen.getByLabelText('Node text')).toHaveValue('An elevated studio portrait of a cat')
+    expect(within(chat).queryByText(/Ready prompt/i)).not.toBeInTheDocument()
+
+    // Revert button is now visible
+    const revertButtons = screen.getAllByRole('button', { name: 'Revert prompt' })
+    expect(revertButtons.length).toBeGreaterThan(0)
+
+    // Clicking revert restores original prompt text
+    fireEvent.click(revertButtons[0])
+    expect(screen.getByLabelText('Node text')).toHaveValue('A golden retriever running on the beach')
+    expect(screen.queryByRole('button', { name: 'Revert prompt' })).not.toBeInTheDocument()
+
+    creditState.balance = 20
     vi.unstubAllGlobals()
   })
 

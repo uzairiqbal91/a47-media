@@ -109,9 +109,15 @@ import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { requestSignedPreviewUrls } from '@/lib/power-studio/hydrate-previews'
 import { CatalogSidebar } from './CatalogSidebar'
 import { uploadVideoReferenceFile } from '@/components/ai-videos/VideoReferenceUploader'
-import { resolvePromptChatTarget } from '@/lib/power-studio/prompt-chat'
+import {
+  resolvePromptChatTarget,
+  formatTargetModelLabel,
+  formatTargetDirectionSummary,
+} from '@/lib/power-studio/prompt-chat'
 import { PowerStudioPromptChat } from './PowerStudioPromptChat'
 import { PromptChatSessionProvider } from './power-studio-prompt-chat-session'
+import { ImprovePromptButton } from './ImprovePromptButton'
+import { RevertPromptButton } from './RevertPromptButton'
 import { downloadFile } from '@/components/ai-videos/utils'
 import { CameraMoveField } from './CameraMoveField'
 import { resolveBlockOverlaps } from './power-studio-layout'
@@ -137,6 +143,7 @@ import {
 export type { PowerStudioNode }
 
 const patchNodeContext = createContext<(id: string, partial: Partial<PowerNodeData>) => void>(() => {})
+const selectNodeContext = createContext<(id: string) => void>(() => {})
 const runImageNodeContext = createContext<(id: string) => void>(() => {})
 const runVideoNodeContext = createContext<(id: string) => void>(() => {})
 const openPortMenuContext = createContext<
@@ -893,6 +900,7 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
   const runImageNode = useContext(runImageNodeContext)
   const runVideoNode = useContext(runVideoNodeContext)
   const openPortMenu = useContext(openPortMenuContext)
+  const selectNode = useContext(selectNodeContext)
   const edges = useEdges()
   const flowNodes = useNodes<PowerStudioNode>()
   const updateNodeInternals = useUpdateNodeInternals()
@@ -963,6 +971,12 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
   }
 
   const chips = optionChips(data)
+  const promptTarget = data.kind === 'prompt' ? resolvePromptChatTarget(id, flowNodes, edges) : null
+  const promptDirectionChip = promptTarget
+    ? promptTarget.modelId !== 'auto'
+      ? `Wired to ${formatTargetModelLabel(promptTarget)}${promptTarget.references.length > 0 ? ` · ${promptTarget.references.length} ref${promptTarget.references.length > 1 ? 's' : ''}` : ''}`
+      : 'Not wired · Image'
+    : null
   const provider = providerForNode(data)
   const mediaKind =
     data.kind === 'videoGen' || data.kind === 'uploadVideo'
@@ -1086,12 +1100,45 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
               {faceTitle}
             </p>
           </div>
-          <p className="inline-flex shrink-0 items-center gap-1 text-xs text-stage-muted" title={data.status}>
-            {runBusy ? <span className="h-1.5 w-1.5 rounded-full bg-stage-accent" aria-hidden /> : null}
-            {statusText}
-          </p>
+          <div className="flex items-center gap-2">
+            {data.kind === 'prompt' ? (
+              <div className="flex items-center gap-1">
+                <RevertPromptButton
+                  promptHistory={data.promptHistory}
+                  size="sm"
+                  onRevert={() => {
+                    const history = data.promptHistory ?? []
+                    if (history.length === 0) return
+                    const prev = history[history.length - 1]
+                    const nextHistory = history.slice(0, -1)
+                    patchNode(id, { text: prev, promptHistory: nextHistory })
+                    toast.success('Reverted to previous prompt')
+                  }}
+                />
+                <ImprovePromptButton
+                  nodeId={id}
+                  currentPrompt={data.text}
+                  target={resolvePromptChatTarget(id, flowNodes, edges)}
+                  onSelect={() => selectNode(id)}
+                />
+              </div>
+            ) : null}
+            <p className="inline-flex shrink-0 items-center gap-1 text-xs text-stage-muted" title={data.status}>
+              {runBusy ? <span className="h-1.5 w-1.5 rounded-full bg-stage-accent" aria-hidden /> : null}
+              {statusText}
+            </p>
+          </div>
         </div>
-        {chips ? <p className="mt-1 text-xs text-stage-muted">{chips}</p> : null}
+        {data.kind === 'prompt' && promptDirectionChip ? (
+          <p
+            className="mt-1 truncate text-xs text-stage-muted"
+            title={formatTargetDirectionSummary(promptTarget!)}
+          >
+            {promptDirectionChip}
+          </p>
+        ) : chips ? (
+          <p className="mt-1 text-xs text-stage-muted">{chips}</p>
+        ) : null}
         {data.kind === 'prompt' ? (
           <textarea
             aria-label="Prompt text"
@@ -2940,7 +2987,8 @@ export function PowerStudioCanvas({
           ref={paneRef}
           className="theme-creator theme-a47 isolate bg-stage text-stage-foreground relative min-h-[22rem] min-w-0 flex-1 overflow-hidden lg:min-h-0"
         >
-          <patchNodeContext.Provider value={patchNode}>
+          <selectNodeContext.Provider value={setSelectedId}>
+            <patchNodeContext.Provider value={patchNode}>
               <runImageNodeContext.Provider value={onRequestRun ? () => onRequestRun() : id => void runImageNode(id)}>
               <runVideoNodeContext.Provider value={onRequestRun ? () => onRequestRun() : id => void runVideoNode(id)}>
                 <openPortMenuContext.Provider value={openPortMenuFromHandle}>
@@ -3004,6 +3052,7 @@ export function PowerStudioCanvas({
               </runVideoNodeContext.Provider>
             </runImageNodeContext.Provider>
           </patchNodeContext.Provider>
+        </selectNodeContext.Provider>
           {menu ? (
             <ContextMenu
               point={menu.screen}
@@ -3156,9 +3205,40 @@ export function PowerStudioCanvas({
                     wired.trim().length > 0
                   return (
                     <>
-                      <span className="text-muted-foreground">
-                        {fromWire ? 'Text (from connected Prompt)' : 'Text'}
-                      </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-muted-foreground truncate">
+                          {fromWire ? 'Text (from connected Prompt)' : 'Text'}
+                          {selected.data.kind === 'prompt' ? (() => {
+                            const t = resolvePromptChatTarget(selected.id, nodes, edges)
+                            return (
+                              <span className="ml-1.5 text-xs font-normal text-muted-foreground/80">
+                                ({t.modelId !== 'auto' ? formatTargetModelLabel(t) : 'Image'})
+                              </span>
+                            )
+                          })() : null}
+                        </span>
+                        {selected.data.kind === 'prompt' ? (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <RevertPromptButton
+                              promptHistory={selected.data.promptHistory}
+                              size="sm"
+                              onRevert={() => {
+                                const history = selected.data.promptHistory ?? []
+                                if (history.length === 0) return
+                                const prev = history[history.length - 1]
+                                const nextHistory = history.slice(0, -1)
+                                patchNode(selected.id, { text: prev, promptHistory: nextHistory })
+                                toast.success('Reverted to previous prompt')
+                              }}
+                            />
+                            <ImprovePromptButton
+                              nodeId={selected.id}
+                              currentPrompt={selected.data.text}
+                              target={resolvePromptChatTarget(selected.id, nodes, edges)}
+                            />
+                          </div>
+                        ) : null}
+                      </div>
                       {fromWire ? (
                         <p
                           aria-label="Connected prompt text"
@@ -3197,7 +3277,13 @@ export function PowerStudioCanvas({
                 currentPrompt={selected.data.text}
                 target={resolvePromptChatTarget(selected.id, nodes, edges)}
                 onApplyPrompt={text => {
-                  patchNode(selected.id, { text })
+                  const current = selected.data.text.trim()
+                  const history = selected.data.promptHistory ?? []
+                  const nextHistory =
+                    current && current !== text
+                      ? [...history, selected.data.text].slice(-10)
+                      : history
+                  patchNode(selected.id, { text, promptHistory: nextHistory })
                   toast.success('Prompt updated')
                 }}
               />

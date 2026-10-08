@@ -82,6 +82,7 @@ const nodeDataSchema = z.object({
   catalogId: z.string().max(80).nullable().optional().default(null),
   referenceSlotCount: z.number().int().min(0).max(20).optional(),
   durationSec: z.number().finite().min(0).max(600).nullable().optional().default(null),
+  promptHistory: z.array(z.string().max(8000)).max(20).optional(),
 })
 
 const persistedNodeSchema = z.object({

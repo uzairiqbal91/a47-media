@@ -1,6 +1,6 @@
 'use client'
 
-import { createContext, useContext, useRef, useSyncExternalStore, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useRef, useSyncExternalStore, type ReactNode } from 'react'
 import {
   DEFAULT_PROMPT_CHAT_MODEL_ID,
   type PromptChatModelId,
@@ -36,6 +36,10 @@ type Store = {
   subscribe: (nodeId: string, listener: () => void) => () => void
   patch: (nodeId: string, partial: Partial<PromptChatSession>) => void
   send: (nodeId: string, args: { currentPrompt: string; target: PromptChatTarget }) => Promise<void>
+  improve: (
+    nodeId: string,
+    args: { currentPrompt: string; target: PromptChatTarget; instruction?: string },
+  ) => Promise<void>
 }
 
 function createStore(): Store {
@@ -102,7 +106,50 @@ function createStore(): Store {
     })
   }
 
-  return { get, subscribe, patch, send }
+  async function improve(
+    nodeId: string,
+    args: {
+      currentPrompt: string
+      target: PromptChatTarget
+      instruction?: string
+      onSuccess?: (suggestedPrompt?: string | null) => void
+    },
+  ) {
+    const current = get(nodeId)
+    const promptText = args.currentPrompt.trim()
+    if (!promptText || current.busy) return
+    const userText = args.instruction?.trim() || 'Improve this prompt for the wired model.'
+    const nextMessages: PromptChatMessage[] = [
+      ...current.messages,
+      { role: 'user', content: userText },
+    ]
+    patch(nodeId, {
+      messages: nextMessages,
+      draft: '',
+      busy: true,
+      error: null,
+      lastSuggested: null,
+    })
+    const result = await sendPromptChatTurn({
+      modelId: current.modelId,
+      messages: nextMessages,
+      currentPrompt: promptText,
+      target: args.target,
+    })
+    if (!result.ok) {
+      patch(nodeId, { busy: false, error: result.message })
+      return
+    }
+    patch(nodeId, {
+      busy: false,
+      error: null,
+      messages: [...get(nodeId).messages, { role: 'assistant', content: result.reply }],
+      lastSuggested: result.suggestedPrompt,
+    })
+    args.onSuccess?.(result.suggestedPrompt)
+  }
+
+  return { get, subscribe, patch, send, improve }
 }
 
 const PromptChatSessionContext = createContext<Store | null>(null)
@@ -116,14 +163,30 @@ export function PromptChatSessionProvider({ children }: { children: ReactNode })
 export function usePromptChatSession(nodeId: string) {
   const store = useContext(PromptChatSessionContext)
   if (!store) throw new Error('Prompt chat session is missing')
-  const session = useSyncExternalStore(
-    listener => store.subscribe(nodeId, listener),
-    () => store.get(nodeId),
-    () => store.get(nodeId),
+  const subscribe = useCallback(
+    (listener: () => void) => store.subscribe(nodeId, listener),
+    [store, nodeId],
   )
+  const getSnapshot = useCallback(() => store.get(nodeId), [store, nodeId])
+  const session = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
   return {
     session,
-    patch: (partial: Partial<PromptChatSession>) => store.patch(nodeId, partial),
-    send: (args: { currentPrompt: string; target: PromptChatTarget }) => store.send(nodeId, args),
+    patch: useCallback(
+      (partial: Partial<PromptChatSession>) => store.patch(nodeId, partial),
+      [store, nodeId],
+    ),
+    send: useCallback(
+      (args: { currentPrompt: string; target: PromptChatTarget }) => store.send(nodeId, args),
+      [store, nodeId],
+    ),
+    improve: useCallback(
+      (args: {
+        currentPrompt: string
+        target: PromptChatTarget
+        instruction?: string
+        onSuccess?: (suggestedPrompt?: string | null) => void
+      }) => store.improve(nodeId, args),
+      [store, nodeId],
+    ),
   }
 }

@@ -82,6 +82,8 @@ export type PowerNodeData = {
    * /api/v1/ai-videos for Seedance reference_video (2–15s).
    */
   durationSec: number | null
+  /** Previous versions of the prompt text for 1-click revert / undo (newest at end). */
+  promptHistory?: string[]
 }
 
 export function newOutputRunId(): string {
@@ -224,6 +226,7 @@ export function createPowerNodeData(kind: PowerNodeKind, label?: string): PowerN
     catalogId: null,
     referenceSlotCount: kind === 'imageGen' || kind === 'videoGen' ? DEFAULT_REFERENCE_SLOT_COUNT : 0,
     durationSec: null,
+    promptHistory: [],
   }
 }
 

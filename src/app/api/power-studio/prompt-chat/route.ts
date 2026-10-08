@@ -3,10 +3,8 @@ import { z } from 'zod'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouterVideo, callOpenRouterWithMessages, OPENROUTER_PROVIDER_GOOGLE_VERTEX } from '@/lib/ai/openrouter'
 import { AI_VIDEO_MODELS, isSeedance2, type ModelId } from '@/lib/ai/ai-video-models'
-import {
-  buildSeedancePromptChatAddon,
-  type SeedanceEnhanceVersion,
-} from '@/lib/ai/seedance-enhance-prompt'
+import { type SeedanceEnhanceVersion } from '@/lib/ai/seedance-enhance-prompt'
+import { buildPowerStudioPromptCoachAddon } from '@/lib/power-studio/prompt-coach-guide'
 import { previewVendorsMustMock } from '@/lib/ops/preview-vendor-safety'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import {
@@ -43,6 +41,7 @@ const bodySchema = z.object({
   currentPrompt: z.string().max(8000).optional().default(''),
   targetKind: z.enum(['image', 'video']).optional().default('image'),
   targetModelId: z.string().max(120).optional().default('auto'),
+  options: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional().default({}),
   references: z.array(referenceSchema).max(20).optional().default([]),
 })
 
@@ -92,6 +91,7 @@ export function buildPromptChatSystemPrompt(args: {
   targetModelId: string
   currentPrompt: string
   references: Array<{ token: string; kind: 'image' | 'video'; label: string; previewUrl?: string | null }>
+  options?: Record<string, string | number | boolean>
 }): string {
   const medium = args.targetKind === 'video' ? 'video' : 'image'
   const maxChars = promptChatMaxChars(args.targetKind, args.targetModelId)
@@ -104,7 +104,12 @@ export function buildPromptChatSystemPrompt(args: {
           .join('\n')}`
 
   const seedanceVersion = seedanceChatVersion(args.targetModelId)
-  const seedanceAddon = seedanceVersion ? buildSeedancePromptChatAddon(seedanceVersion) : ''
+  const coachAddon = buildPowerStudioPromptCoachAddon({
+    targetModelId: args.targetModelId,
+    targetKind: args.targetKind,
+    options: args.options,
+    references: args.references,
+  })
 
   const hasCurrentPrompt = args.currentPrompt.trim().length > 0
 
@@ -131,7 +136,7 @@ ${refsBlock}
 Current text in their Prompt block (may be empty):
 ${hasCurrentPrompt ? args.currentPrompt.trim() : '(empty)'}
 ${hasCurrentPrompt ? '\n(Prompt block is non-empty — treat this turn as an improve pass: deliver PROMPT: trailer.)' : ''}
-${seedanceAddon}`
+${coachAddon}`
 }
 
 export async function POST(req: NextRequest) {
@@ -150,7 +155,7 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  const { modelId, messages, currentPrompt, targetKind, targetModelId, references } = parsed.data
+  const { modelId, messages, currentPrompt, targetKind, targetModelId, options, references } = parsed.data
   if (!isPromptChatModelId(modelId)) {
     return NextResponse.json({ error: 'Unsupported chat model' }, { status: 400 })
   }
@@ -209,6 +214,7 @@ export async function POST(req: NextRequest) {
     targetModelId,
     currentPrompt,
     references,
+    options,
   })
   try {
     // The clip watch and the chat call are both paid OpenRouter calls: one scope measures both.
