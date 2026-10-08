@@ -8,10 +8,8 @@ import { SectionHeader } from '@/components/home/section-header'
 import { UseCaseCard } from '@/components/home/use-case-card'
 import { GallerySkeleton, StreamedGallery } from '@/components/creation/streamed-gallery'
 import { a47Button } from '@/components/creation/button-types'
-import {
-  InspirationVariationSheet,
-  type InspirationVariation,
-} from '@/components/dashboard/InspirationVariationSheet'
+import type { InspirationVariation } from '@/components/dashboard/InspirationVariationSheet'
+import { HomeRecipeDialog } from '@/components/home/home-recipe-dialog'
 import { saveCreationPrefill } from '@/lib/dashboard/creation-prefill'
 import {
   HOME_VIDEO_MODEL,
@@ -284,14 +282,11 @@ export function CreatorNewDirectionHome({
         )}
       </div>
 
-      <InspirationVariationSheet
+      <HomeRecipeDialog
         item={selectedItem}
         open={selectedItem !== null}
         onOpenChange={(open) => { if (!open) setSelectedItem(null) }}
         onCreate={createVariation}
-        onStartFromScratch={(nextMode) => router.push(
-          nextMode === 'sound-scene' ? '/dashboard/ai-audio?mode=sound-scene' : STUDIO_ROUTES[nextMode],
-        )}
       />
     </div>
   )

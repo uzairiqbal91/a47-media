@@ -3,12 +3,19 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { Plus } from 'lucide-react'
+import { MoreHorizontal, Plus } from 'lucide-react'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { timeAgo } from '@/components/ai-videos/utils'
 import { ProductHeroIntake } from '@/components/power-studio/ProductHeroIntake'
 import type { ProjectPreviewEdge, ProjectPreviewNode } from '@/lib/power-studio/project-list-insights'
 import { EXTEND_TEMPLATE_ID, EXTEND_TEMPLATE_NAME } from '@/lib/power-studio/extend-graph'
 import { UGC_AD_TEMPLATE_ID } from '@/lib/power-studio/templates/ugc-ad'
+import { TemplatePage } from '@/components/power-studio/TemplatePage'
 import { cn } from '@/lib/utils'
 import { StageMesh } from '@/components/shell/stage-mesh'
 
@@ -25,6 +32,7 @@ const TEMPLATES = [
     title: 'UGC ad',
     line: 'A person holds your product and talks to camera.',
     src: '/power-studio/ugc/dry-hair-girl.mp4',
+    poster: '/power-studio/ugc/dry-hair-girl.jpg',
     video: true,
   },
   {
@@ -32,6 +40,7 @@ const TEMPLATES = [
     title: 'Product hero',
     line: 'Your product only, in soft light. A slow push-in.',
     src: '/power-studio/showreel/product-hero-tommy.mp4',
+    poster: '/power-studio/showreel/product-hero-tommy.jpg',
     video: true,
   },
   {
@@ -39,6 +48,7 @@ const TEMPLATES = [
     title: 'Extend a clip',
     line: 'Keep a finished clip going: your original plus 5 or 10 new seconds.',
     src: '/power-studio/showreel/extend-f1.mp4',
+    poster: undefined,
     video: true,
   },
 ] as const
@@ -95,10 +105,10 @@ function CanvasMiniature({
     return (
       <div
         aria-hidden
-        className="flex h-full w-full items-center justify-center bg-muted/40 bg-[radial-gradient(circle_at_1px_1px,hsl(var(--border))_1px,transparent_0)] bg-[length:12px_12px]"
+        className="flex h-full w-full items-center justify-center bg-stage-card"
       >
-        <span className="rounded-md border border-dashed border-border bg-background/80 px-2 py-1 text-[11px] text-muted-foreground">
-          {cubeCount === 0 ? 'Empty canvas' : `${cubeCount} cubes`}
+        <span className="rounded-control border border-dashed border-stage-border px-2 py-1 text-xs text-stage-muted">
+          {cubeCount === 0 ? 'Empty canvas' : `${cubeCount} blocks`}
         </span>
       </div>
     )
@@ -109,7 +119,7 @@ function CanvasMiniature({
   return (
     <div
       aria-hidden
-      className="relative h-full w-full overflow-hidden bg-muted/40 bg-[radial-gradient(circle_at_1px_1px,hsl(var(--border))_1px,transparent_0)] bg-[length:14px_14px]"
+      className="relative h-full w-full overflow-hidden bg-stage-card"
     >
       <svg
         viewBox={`0 0 ${width} ${height}`}
@@ -130,7 +140,7 @@ function CanvasMiniature({
               key={edge.id}
               d={`M ${x1} ${y1} C ${mid} ${y1}, ${mid} ${y2}, ${x2} ${y2}`}
               fill="none"
-              stroke="hsl(var(--muted-foreground) / 0.45)"
+              stroke="hsl(var(--stage-accent) / 0.6)"
               strokeWidth={3}
               strokeLinecap="round"
             />
@@ -145,17 +155,17 @@ function CanvasMiniature({
               <rect
                 width={NODE_W}
                 height={NODE_H}
-                rx={14}
-                fill="hsl(var(--background))"
-                stroke="hsl(var(--border))"
+                rx={12}
+                fill="hsl(var(--stage))"
+                stroke="hsl(var(--stage-foreground) / 0.12)"
                 strokeWidth={2}
               />
-              <text x={12} y={24} fill="hsl(var(--foreground))" style={{ fontSize: 16, fontWeight: 600 }}>
+              <text x={12} y={24} fill="hsl(var(--stage-foreground))" style={{ fontSize: 16, fontWeight: 600 }}>
                 {label}
               </text>
               {node.previewUrl ? (
                 <foreignObject x={10} y={34} width={NODE_W - 20} height={NODE_H - 46}>
-                  <div className="h-full w-full overflow-hidden rounded-md bg-black/80">
+                  <div className="h-full w-full overflow-hidden rounded-control bg-black/80">
                     {node.previewKind === 'video' ? (
                       <video
                         src={node.previewUrl}
@@ -171,7 +181,7 @@ function CanvasMiniature({
                   </div>
                 </foreignObject>
               ) : (
-                <rect x={10} y={34} width={NODE_W - 20} height={NODE_H - 46} rx={8} fill="hsl(var(--muted))" />
+                <rect x={10} y={34} width={NODE_W - 20} height={NODE_H - 46} rx={8} fill="hsl(var(--stage-deep))" />
               )}
             </g>
           )
@@ -181,14 +191,34 @@ function CanvasMiniature({
   )
 }
 
-function Cover({ src, video, className }: { src: string; video?: boolean; className: string }) {
+function Cover({ src, video, poster, className }: { src: string; video?: boolean; poster?: string; className: string }) {
   if (video || src.endsWith('.mp4')) {
-    return <video src={src} muted loop autoPlay playsInline preload="metadata" className={className} />
+    return (
+      <video
+        src={src}
+        poster={poster}
+        muted
+        loop
+        autoPlay
+        playsInline
+        preload="metadata"
+        className={cn(className, 'motion-reduce:hidden')}
+      />
+    )
   }
+  // eslint-disable-next-line @next/next/no-img-element -- static template stills
   return <img src={src} alt="" className={className} />
 }
 
-export function PowerStudioLanding({ initialProjects }: { initialProjects?: ProjectListItem[] } = {}) {
+/** First finished output on the project, or null when the board has none yet. */
+function projectCover(project: ProjectListItem): string | null {
+  return project.coverUrls.find(url => url.trim().length > 0) ?? null
+}
+
+export function PowerStudioLanding({
+  initialProjects,
+  newDirection = false,
+}: { initialProjects?: ProjectListItem[]; newDirection?: boolean } = {}) {
   const router = useRouter()
   const [projects, setProjects] = useState<ProjectListItem[] | null>(initialProjects ?? null)
   const [error, setError] = useState<string | null>(null)
@@ -383,7 +413,8 @@ export function PowerStudioLanding({ initialProjects }: { initialProjects?: Proj
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center gap-2 border-b border-border bg-background px-4 py-3">
+      {/* With New Direction on, the sidebar lists Video / Image / Audio / Power, so desktop drops this row. */}
+      <div className={cn('flex items-center gap-2 border-b border-border bg-background px-4 py-3', newDirection && 'lg:hidden')}>
         <nav aria-label="Creation mode" className="min-w-0 overflow-x-auto">
           <ul className="flex min-w-max items-center gap-2">
             {MODES.map(mode => {
@@ -415,9 +446,18 @@ export function PowerStudioLanding({ initialProjects }: { initialProjects?: Proj
       >
         <StageMesh />
         {/* The scroll lives inside the stage so the mesh layer stays put behind it. */}
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-8">
-        {selected ? (
-          <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-8 lg:px-16 lg:py-12">
+        {selected && selected.id !== 'extend' ? (
+          <TemplatePage
+            templateId={selected.id}
+            onBack={() => setPreview(null)}
+            onUse={id => startTemplate(id)}
+            onStartBlank={() => void createProject()}
+            busy={creating || atProjectLimit}
+            error={error}
+          />
+        ) : selected ? (
+          <div className="flex w-full max-w-6xl flex-col gap-6">
             <button
               type="button"
               className="type-label-md w-fit text-stage-muted hover:text-stage-foreground"
@@ -427,7 +467,7 @@ export function PowerStudioLanding({ initialProjects }: { initialProjects?: Proj
             </button>
             <div className="grid gap-8 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
               <div className="relative aspect-[4/3] overflow-hidden rounded-card bg-stage-card">
-                <Cover src={selected.src} video={selected.video} className="absolute inset-0 h-full w-full object-cover" />
+                <Cover src={selected.src} video={selected.video} poster={selected.poster} className="absolute inset-0 h-full w-full object-cover" />
               </div>
               <div className="flex flex-col gap-4">
                 <p className="type-eyebrow text-stage-accent">Template preview</p>
@@ -448,13 +488,13 @@ export function PowerStudioLanding({ initialProjects }: { initialProjects?: Proj
             </div>
           </div>
         ) : (
-          <div className="mx-auto flex w-full max-w-5xl flex-col gap-10">
+          <div className="flex w-full max-w-6xl flex-col gap-12">
             <div>
               <p className="type-eyebrow text-stage-accent">Power Studio</p>
               <h1 className="type-heading-md mt-2 text-stage-foreground">
                 Start from a template, or a blank canvas.
               </h1>
-              <p className="type-body-md mt-2 max-w-2xl text-stage-muted">
+              <p className="type-body-md mt-2 max-w-3xl text-stage-muted">
                 A template opens a canvas that’s already wired. Add your photos, then run each block. Nothing runs until you press Run.
               </p>
             </div>
@@ -469,17 +509,23 @@ export function PowerStudioLanding({ initialProjects }: { initialProjects?: Proj
                   <li key={template.id}>
                     <article className="flex h-full flex-col overflow-hidden rounded-card bg-stage-card">
                       <div className="relative aspect-[4/3]">
-                        <Cover src={template.src} video={template.video} className="absolute inset-0 h-full w-full object-cover" />
+                        <Cover src={template.src} video={template.video} poster={template.poster} className="absolute inset-0 h-full w-full object-cover" />
+                        {template.poster ? (
+                          // eslint-disable-next-line @next/next/no-img-element -- reduced-motion still
+                          <img src={template.poster} alt="" className="absolute inset-0 hidden h-full w-full object-cover motion-reduce:block" />
+                        ) : null}
                       </div>
                       <div className="flex flex-1 flex-col gap-2 p-4">
                         <h2 className="type-title-lg text-stage-foreground">{template.title}</h2>
-                        <p className="type-body-sm text-stage-muted">{template.line}</p>
+                        <p className="type-body-sm text-stage-muted">
+                          {template.line}
+                        </p>
                         <button
                           type="button"
                           className="type-label-md mt-auto pt-3 text-left text-stage-accent hover:underline"
                           onClick={() => setPreview(template.id)}
                         >
-                          Preview template →
+                          Create this style
                         </button>
                       </div>
                     </article>
@@ -489,14 +535,14 @@ export function PowerStudioLanding({ initialProjects }: { initialProjects?: Proj
             </div>
 
             <div>
-              <div className="flex items-baseline justify-between gap-3">
+              <div className="flex items-baseline gap-3">
                 <h2 className="type-title-lg text-stage-foreground">My projects</h2>
-                <p className="type-caption text-stage-muted">
+                <p className="type-body-sm text-stage-muted">
                   {projects === null ? 'Loading…' : `${projectCount} of 50 · saved as you work`}
                 </p>
               </div>
               {atProjectLimit ? (
-                <div className="mt-3 rounded-md border border-border bg-background px-3 py-2" aria-label="You have 50 canvases">
+                <div className="mt-3 rounded-card border border-border bg-background px-3 py-2" aria-label="You have 50 canvases">
                   <p className="type-label-md text-foreground">You have 50 canvases</p>
                   <p className="type-body-sm text-muted-foreground">
                     That's the most we keep for now. Delete one you don't need, then start a new one.
@@ -529,7 +575,7 @@ export function PowerStudioLanding({ initialProjects }: { initialProjects?: Proj
                     <span className="type-label-md">{creating ? 'Creating…' : 'Blank canvas'}</span>
                   </button>
                   <p className="type-title-md mt-2 text-stage-foreground">New canvas</p>
-                  <p className="type-caption text-stage-muted">Start with one prompt block</p>
+                  <p className="type-caption text-stage-muted">A prompt, an image and a video block</p>
                 </li>
                 {projects?.map(project => {
                   const busy = busyId === project.id
@@ -553,7 +599,7 @@ export function PowerStudioLanding({ initialProjects }: { initialProjects?: Proj
                               autoFocus
                               disabled={busy}
                               aria-label="Project name"
-                              className="w-full rounded-md border border-stage-border bg-background px-2 py-1.5 text-sm text-foreground"
+                              className="w-full rounded-control border border-stage-border bg-background px-2 py-1.5 text-sm text-foreground"
                               onChange={event => setRenameDraft(event.target.value)}
                             />
                           </label>
@@ -573,31 +619,52 @@ export function PowerStudioLanding({ initialProjects }: { initialProjects?: Proj
                             className="relative block aspect-[4/3] overflow-hidden rounded-card bg-stage-card"
                             aria-label={`Open project ${project.name}`}
                           >
-                            <CanvasMiniature
-                              nodes={project.preview.nodes}
-                              edges={project.preview.edges}
-                              cubeCount={project.preview.cubeCount}
-                            />
+                            {projectCover(project) ? (
+                              /\.(mp4|mov|webm)(\?|$)/i.test(projectCover(project) ?? '') ? (
+                                <video
+                                  src={projectCover(project) ?? undefined}
+                                  muted
+                                  playsInline
+                                  preload="metadata"
+                                  className="h-full w-full object-cover"
+                                />
+                              ) : (
+                                // eslint-disable-next-line @next/next/no-img-element -- signed CDN thumbs
+                                <img src={projectCover(project) ?? undefined} alt="" className="h-full w-full object-cover" />
+                              )
+                            ) : (
+                              <CanvasMiniature
+                                nodes={project.preview.nodes}
+                                edges={project.preview.edges}
+                                cubeCount={project.preview.cubeCount}
+                              />
+                            )}
                           </a>
-                          <p className="type-title-md mt-2 truncate text-stage-foreground">{project.name}</p>
-                          <p className="type-caption text-stage-muted">Edited {timeAgo(project.updatedAt)}</p>
-                          <div className="mt-1 flex gap-2">
-                            <button
-                              type="button"
-                              disabled={busy}
-                              className="type-caption text-stage-muted hover:text-stage-foreground"
-                              onClick={() => startRename(project)}
-                            >
-                              Rename
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busy}
-                              className="type-caption text-stage-muted hover:text-destructive"
-                              onClick={() => void deleteProject(project)}
-                            >
-                              Delete
-                            </button>
+                          <div className="mt-2 flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="type-title-md truncate text-stage-foreground">{project.name}</p>
+                              <p className="type-caption text-stage-muted" suppressHydrationWarning>
+                                Edited {timeAgo(project.updatedAt)} · {project.preview.cubeCount} blocks
+                              </p>
+                            </div>
+                            <DropdownMenu>
+                              <DropdownMenuTrigger
+                                disabled={busy}
+                                aria-label={`More for ${project.name}`}
+                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control text-stage-muted hover:bg-stage-card hover:text-stage-foreground"
+                              >
+                                <MoreHorizontal className="h-4 w-4" aria-hidden />
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end" className="theme-creator theme-a47">
+                                <DropdownMenuItem onSelect={() => startRename(project)}>Rename</DropdownMenuItem>
+                                <DropdownMenuItem
+                                  className="text-destructive focus:text-destructive"
+                                  onSelect={() => void deleteProject(project)}
+                                >
+                                  Delete
+                                </DropdownMenuItem>
+                              </DropdownMenuContent>
+                            </DropdownMenu>
                           </div>
                         </>
                       )}

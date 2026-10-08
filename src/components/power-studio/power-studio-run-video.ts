@@ -40,7 +40,7 @@ export type ResolvedVideoRun = {
  * are finished clips, same pills as AI Videos.
  */
 export const SEEDANCE_25_CANVAS_RESOLUTIONS = [
-  { value: '480p', label: '480p — draft' },
+  { value: '480p', label: '480p draft' },
   { value: '720p', label: '720p' },
   { value: '1080p', label: '1080p' },
 ] as const

@@ -709,6 +709,7 @@ export function AiVideoStudio({ initialVideos = [], initialHasMore = false, init
         {previewVideo && (
           <VideoPreviewDialog
             open
+            appearance={newDirection ? 'new-direction' : 'live'}
             item={normalizeVideo(previewVideo as unknown as Record<string, unknown>, {
               display_name: previewVideo.display_name ?? null,
               is_favorite: previewVideo.is_favorite === true,

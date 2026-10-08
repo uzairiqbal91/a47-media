@@ -26,6 +26,8 @@ import {
   type PreviewDialogShellProps,
 } from "@/components/shared/PreviewDialogShell";
 import { ProviderMark } from "@/components/shared/ProviderMark";
+import { PreviewDialog } from "@/components/creation/preview-dialog";
+import { RecipePrompt, RecipeSettings } from "@/components/creation/recipe-panel";
 import { videoModelDisplay } from "@/lib/ai/ai-video-models";
 import { calculateSeedance25ReservationCredits } from "@/lib/ai/seedance-2-5-pricing";
 import { formatUsageDollars } from "@/lib/usage/prices";
@@ -54,6 +56,8 @@ export type VideoPreviewDialogProps = {
   onPrefill: (item: VideoPreviewItem) => void | Promise<void>;
   onPromoted?: (videoId: string) => void | Promise<void>;
   onCloseAutoFocus?: PreviewDialogShellProps["onCloseAutoFocus"];
+  /** New Direction: the prompt sits in the shared recipe box (copy in its corner) and settings read as chips (ENG-1064). */
+  appearance?: "live" | "new-direction";
 };
 
 type ReferenceKind = "image" | "video" | "audio";
@@ -194,7 +198,8 @@ function callbackMessage(reason: unknown, fallback: string): string {
   return reason instanceof Error ? reason.message : fallback;
 }
 
-function ReferencePreview({ reference }: { reference: VideoReference }) {
+function ReferencePreview({ reference, tone = "light" }: { reference: VideoReference; tone?: "light" | "stage" }) {
+  const stage = tone === "stage";
   const [unavailable, setUnavailable] = useState(false);
 
   useEffect(() => setUnavailable(false), [reference.url]);
@@ -203,7 +208,7 @@ function ReferencePreview({ reference }: { reference: VideoReference }) {
     <span
       role="img"
       aria-label={reference.label}
-      className="flex h-14 w-14 items-center justify-center rounded-[12px] border border-border bg-muted text-muted-foreground"
+      className={stage ? "flex h-14 w-14 items-center justify-center rounded-control bg-stage-foreground/[0.06] text-stage-muted" : "flex h-14 w-14 items-center justify-center rounded-[12px] border border-border bg-muted text-muted-foreground"}
     >
       {reference.kind === "audio" ? (
         <AudioLines className="h-5 w-5" aria-hidden="true" />
@@ -217,7 +222,7 @@ function ReferencePreview({ reference }: { reference: VideoReference }) {
     return (
       <div className="flex w-16 flex-col items-center gap-1 text-center">
         {fallback}
-        <span className="line-clamp-2 text-[10px] leading-tight text-muted-foreground">
+        <span className={stage ? "type-caption line-clamp-2 leading-tight text-stage-muted" : "line-clamp-2 text-[10px] leading-tight text-muted-foreground"}>
           {reference.label}
         </span>
       </div>
@@ -239,7 +244,7 @@ function ReferencePreview({ reference }: { reference: VideoReference }) {
           loading="lazy"
           decoding="async"
           onError={() => setUnavailable(true)}
-          className="h-14 w-14 rounded-[12px] border border-border object-cover"
+          className={stage ? "h-14 w-14 rounded-control object-cover" : "h-14 w-14 rounded-[12px] border border-border object-cover"}
         />
       ) : reference.kind === "video" && !unavailable ? (
         <video
@@ -249,12 +254,12 @@ function ReferencePreview({ reference }: { reference: VideoReference }) {
           playsInline
           preload="metadata"
           onError={() => setUnavailable(true)}
-          className="h-14 w-14 rounded-[12px] border border-border object-cover"
+          className={stage ? "h-14 w-14 rounded-control object-cover" : "h-14 w-14 rounded-[12px] border border-border object-cover"}
         />
       ) : (
         fallback
       )}
-      <span className="line-clamp-2 text-[10px] leading-tight text-muted-foreground">
+      <span className={stage ? "type-caption line-clamp-2 leading-tight text-stage-muted" : "line-clamp-2 text-[10px] leading-tight text-muted-foreground"}>
         {reference.label}
       </span>
     </a>
@@ -273,7 +278,9 @@ export function VideoPreviewDialog({
   onPrefill,
   onPromoted,
   onCloseAutoFocus,
+  appearance = "live",
 }: VideoPreviewDialogProps) {
+  const newDirection = appearance === "new-direction";
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(item.title);
   const [titleError, setTitleError] = useState<string | null>(null);
@@ -639,9 +646,11 @@ export function VideoPreviewDialog({
           variant="default"
         />
       )}
-      <div className={cn(!processing && "mt-2")}>
-        <PreviewActionButton action={copyAction} variant="outline" />
-      </div>
+      {!newDirection && (
+        <div className={cn(!processing && "mt-2")}>
+          <PreviewActionButton action={copyAction} variant="outline" />
+        </div>
+      )}
       {processing && (
         <div className="mt-2">
           <PreviewActionButton
@@ -700,61 +709,79 @@ export function VideoPreviewDialog({
         </div>
       </div>
 
-      <section className="mt-6">
-        <h2 className="!font-sans text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
-          Prompt
-        </h2>
-        <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-foreground">
-          {item.prompt ?? "No prompt available."}
-        </p>
-      </section>
-
-      {item.negativePrompt && (
-        <section className="mt-5">
+      {newDirection ? (
+        <div className="mt-6 flex flex-col gap-5">
+          {item.prompt && <RecipePrompt prompt={item.prompt} tone="light" />}
+          {item.negativePrompt && <RecipePrompt prompt={item.negativePrompt} label="Negative prompt" tone="light" />}
+          <RecipeSettings
+            tone="light"
+            settings={[
+              ...(modelLabel ? [{ label: "Model", value: modelLabel }] : []),
+              ...(duration ? [{ label: "Duration", value: duration }] : []),
+              ...(ratio ? [{ label: "Aspect ratio", value: ratio }] : []),
+              ...(resolution ? [{ label: "Resolution", value: resolution }] : []),
+            ]}
+          />
+        </div>
+      ) : (
+        <>
+        <section className="mt-6">
           <h2 className="!font-sans text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
-            Negative prompt
+            Prompt
           </h2>
           <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-foreground">
-            {item.negativePrompt}
+            {item.prompt ?? "No prompt available."}
           </p>
         </section>
-      )}
 
-      {(modelLabel || resolution || ratio || duration) && (
-        <dl className="mt-5 grid grid-cols-2 gap-x-3 gap-y-4 border-t border-border/70 pt-5 text-xs">
-          {modelLabel && (
-            <div>
-              <dt className="text-muted-foreground">Model</dt>
-              <dd className="mt-2 flex items-center gap-2 font-medium text-foreground">
-                {modelProvider && (
-                  <ProviderMark
-                    provider={modelProvider}
-                    className="rounded-[10px]"
-                  />
-                )}
-                <span>{modelLabel}</span>
-              </dd>
-            </div>
-          )}
-          {resolution && (
-            <div>
-              <dt className="text-muted-foreground">Resolution</dt>
-              <dd className="mt-1 font-medium text-foreground">{resolution}</dd>
-            </div>
-          )}
-          {ratio && (
-            <div>
-              <dt className="text-muted-foreground">Aspect ratio</dt>
-              <dd className="mt-1 font-medium text-foreground">{ratio}</dd>
-            </div>
-          )}
-          {duration && (
-            <div>
-              <dt className="text-muted-foreground">Duration</dt>
-              <dd className="mt-1 font-medium text-foreground">{duration}</dd>
-            </div>
-          )}
-        </dl>
+        {item.negativePrompt && (
+          <section className="mt-5">
+            <h2 className="!font-sans text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+              Negative prompt
+            </h2>
+            <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-foreground">
+              {item.negativePrompt}
+            </p>
+          </section>
+        )}
+
+        {(modelLabel || resolution || ratio || duration) && (
+          <dl className="mt-5 grid grid-cols-2 gap-x-3 gap-y-4 border-t border-border/70 pt-5 text-xs">
+            {modelLabel && (
+              <div>
+                <dt className="text-muted-foreground">Model</dt>
+                <dd className="mt-2 flex items-center gap-2 font-medium text-foreground">
+                  {modelProvider && (
+                    <ProviderMark
+                      provider={modelProvider}
+                      className="rounded-[10px]"
+                    />
+                  )}
+                  <span>{modelLabel}</span>
+                </dd>
+              </div>
+            )}
+            {resolution && (
+              <div>
+                <dt className="text-muted-foreground">Resolution</dt>
+                <dd className="mt-1 font-medium text-foreground">{resolution}</dd>
+              </div>
+            )}
+            {ratio && (
+              <div>
+                <dt className="text-muted-foreground">Aspect ratio</dt>
+                <dd className="mt-1 font-medium text-foreground">{ratio}</dd>
+              </div>
+            )}
+            {duration && (
+              <div>
+                <dt className="text-muted-foreground">Duration</dt>
+                <dd className="mt-1 font-medium text-foreground">{duration}</dd>
+              </div>
+            )}
+          </dl>
+        )}
+        </>
       )}
 
       {references.length > 0 && (
@@ -782,6 +809,175 @@ export function VideoPreviewDialog({
       {actions}
     </>
   );
+
+  if (newDirection) {
+    // ENG-1046: the dark recipe frame (creation/preview-dialog), same as Image and Audio previews.
+    const ndSettings = [
+      ...(modelLabel ? [{ label: "Model", value: modelLabel }] : []),
+      ...(duration ? [{ label: "Duration", value: duration }] : []),
+      ...(ratio ? [{ label: "Aspect ratio", value: ratio }] : []),
+      ...(resolution ? [{ label: "Resolution", value: resolution }] : []),
+    ];
+    const ndMedia =
+      completed && item.mediaUrl ? (
+        <video
+          key={item.key}
+          src={item.mediaUrl}
+          poster={item.posterUrl ?? undefined}
+          aria-label={`Play ${title}`}
+          controls
+          autoPlay
+          playsInline
+          preload="auto"
+          className="max-h-full max-w-full rounded-card bg-black object-contain"
+        />
+      ) : (
+        <div className="relative flex aspect-video w-full max-w-4xl items-stretch overflow-hidden rounded-card bg-stage-card [&>[role]]:flex-1">
+          <GenerationStatePanel
+            tone="stage"
+            status={item.status}
+            errorMessage={
+              categorizedError
+                ? `${categorizedError.label}. ${categorizedError.suggestion}`
+                : undefined
+            }
+          />
+          {processing && (item.queuePosition != null || elapsed) && (
+            <div className="type-caption absolute bottom-4 left-1/2 flex -translate-x-1/2 flex-wrap justify-center gap-x-3 gap-y-1 rounded-pill bg-stage-control px-4 py-2 text-stage-foreground backdrop-blur-sm">
+              {item.queuePosition != null && item.status === "pending" && (
+                <span>Position {item.queuePosition} in queue</span>
+              )}
+              {elapsed && <span>Elapsed {elapsed}</span>}
+            </div>
+          )}
+        </div>
+      );
+    const ndPrimary =
+      completed && item.mediaUrl
+        ? {
+            label: "Download",
+            icon: Download,
+            onSelect: () =>
+              void downloadFile(item.mediaUrl!, `ai-video-${item.id.slice(0, 8)}.mp4`),
+          }
+        : failed || cancelled
+          ? {
+              label: failed ? "Try again" : "Create again",
+              icon: RotateCcw,
+              onSelect: () => void handlePrefill(),
+              disabled: prefilling,
+            }
+          : null;
+    const ndSecondary = [
+      ...(canPromote
+        ? [{
+            label: promoting ? "Starting 1080p…" : `Make this 1080p · ${formatUsageDollars(promoteCredits)}`,
+            icon: WandSparkles,
+            onSelect: () => void promote(),
+            disabled: promoting,
+          }]
+        : []),
+      ...(completed
+        ? [{ label: "Refine video", icon: WandSparkles, onSelect: () => void handlePrefill(), disabled: prefilling }]
+        : []),
+      ...(processing
+        ? [{ label: "Cancel generation", icon: X, onSelect: () => void cancelGeneration(), disabled: cancelling }]
+        : []),
+    ];
+    const ndTitleInput = editing ? (
+      <div>
+        <label className="sr-only" htmlFor="video-preview-title">
+          Creation title
+        </label>
+        <input
+          id="video-preview-title"
+          aria-label="Creation title"
+          value={title}
+          autoFocus
+          onChange={(event) => {
+            setTitle(event.target.value);
+            setTitleError(null);
+          }}
+          onBlur={() => void saveTitle()}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") void saveTitle();
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              cancelEditing();
+            }
+          }}
+          className="type-body-md h-10 w-full rounded-control bg-stage-foreground/[0.06] px-3 text-stage-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent"
+        />
+        {titleError && <p className="type-body-sm mt-2 text-[#F97066]">{titleError}</p>}
+      </div>
+    ) : undefined;
+
+    return (
+      <PreviewDialog
+        open={open}
+        onOpenChange={onOpenChange}
+        itemKey={item.key}
+        noun="video"
+        title={title}
+        status={`${displayDate(item.createdAt)} · ${displayStatus(item.status)}`}
+        media={ndMedia}
+        backdropSrc={item.posterUrl ?? null}
+        onPrevious={onPrevious}
+        onNext={onNext}
+        previousLabel="Previous creation"
+        nextLabel="Next creation"
+        prompt={item.prompt}
+        settings={ndSettings}
+        extra={
+          item.negativePrompt || references.length > 0 ? (
+            <>
+              {item.negativePrompt && (
+                <RecipePrompt prompt={item.negativePrompt} label="Negative prompt" tone="stage" />
+              )}
+              {references.length > 0 && (
+                <section>
+                  <h3 className="type-label-sm mb-2.5 font-semibold text-stage-foreground">References</h3>
+                  <div className="flex flex-wrap gap-2">
+                    {references.map((reference) => (
+                      <ReferencePreview key={reference.url} reference={reference} tone="stage" />
+                    ))}
+                  </div>
+                </section>
+              )}
+            </>
+          ) : null
+        }
+        primaryAction={ndPrimary}
+        secondaryActions={ndSecondary}
+        details={
+          canPromote ? (
+            <div className="-mt-3 text-center">
+              <p className="type-caption text-stage-muted">
+                Same take, higher quality. The preview stays.
+              </p>
+              <UsageCostHint cents={promoteCredits} className="mt-1 text-stage-muted" />
+            </div>
+          ) : null
+        }
+        error={actionError}
+        favourite={favorite}
+        onFavouriteChange={() => void toggleFavorite()}
+        onRename={() => {
+          skipBlurRef.current = false;
+          setEditing(true);
+        }}
+        titleContent={ndTitleInput}
+        onDelete={processing ? undefined : deleteVideo}
+        onCloseAutoFocus={onCloseAutoFocus}
+        onEscapeKeyDown={(event) => {
+          if (editing) {
+            event.preventDefault();
+            cancelEditing();
+          }
+        }}
+      />
+    );
+  }
 
   return (
     <PreviewDialogShell

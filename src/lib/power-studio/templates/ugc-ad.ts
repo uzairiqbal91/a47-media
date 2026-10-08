@@ -15,6 +15,10 @@ export const UGC_AD_TEMPLATE_NAME = 'UGC Ad'
 export const UGC_SAMPLE_PERSON_URL = '/power-studio/ugc/dry-hair-girl.mp4'
 export const UGC_SAMPLE_PRODUCT_URL = '/power-studio/ugc/dry-hair-bottle.mp4'
 
+/** Shown in "What happens" while it's empty. The template itself starts with no prompt. */
+export const UGC_SUGGESTED_PROMPT =
+  'They hold the product up to the camera, say one line about why they like it, and smile. Handheld phone shot, natural light.'
+
 /** Default draft length for empty template (matches ENG-823 mid-range). */
 const UGC_AD_DEFAULT_DURATION_SEC = 12
 
@@ -72,12 +76,13 @@ export function buildUgcAdGraphState(opts?: {
   const promptText = opts?.promptText ?? ''
 
   // Image 1 is the person. Image 2 is the product. Matches the locked UGC prompt.
-  const person = catalogNode('tool-upload-image', 'uploadImage-person', { x: 40, y: 40 })
-  const product = catalogNode('tool-upload-image', 'uploadImage-product', { x: 40, y: 280 })
-  const prompt = catalogNode('tool-prompt', 'prompt-ugc', { x: 320, y: 140 }, {
+  // Spaced for 256 px photo blocks and a 288 px video block, so filled photos never overlap.
+  const person = catalogNode('tool-upload-image', 'uploadImage-person', { x: 0, y: 0 })
+  const product = catalogNode('tool-upload-image', 'uploadImage-product', { x: 0, y: 400 })
+  const prompt = catalogNode('tool-prompt', 'prompt-ugc', { x: 320, y: 220 }, {
     text: promptText,
   })
-  const videoGen = catalogNode('video-seedance-2-5', 'videoGen-ugc', { x: 680, y: 120 }, {
+  const videoGen = catalogNode('video-seedance-2-5', 'videoGen-ugc', { x: 660, y: 120 }, {
     label: 'Seedance 2.5',
     referenceSlotCount: 2,
     options: {

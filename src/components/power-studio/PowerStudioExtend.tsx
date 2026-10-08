@@ -19,6 +19,7 @@ import { cn } from '@/lib/utils'
 import { CatalogSidebar } from './CatalogSidebar'
 import type { CatalogCategory, CatalogEntry } from './power-studio-catalog'
 import type { PowerStudioNode } from './power-studio-graph'
+import { estimateRunCredits } from './power-studio-run-credits'
 
 const PowerStudioCanvas = dynamic(
   () => import('./PowerStudioCanvas').then(module => module.PowerStudioCanvas),
@@ -104,6 +105,21 @@ export function PowerStudioExtend({
   const boardNodes = initialNodes ?? fallbackBoard.nodes
   const boardEdges = initialEdges ?? fallbackBoard.edges
 
+  /** First clip Seedance can extend (4 to 30 seconds). Run waits for one. */
+  const usableClip = projectClips.find(clip => extendClipError(clip.durationSec) === null) ?? null
+  const videoBlock = boardNodes.find(node => node.id === 'video-1')
+  const runCost =
+    usableClip && videoBlock
+      ? estimateRunCredits(
+          {
+            ...videoBlock.data,
+            options: { ...videoBlock.data.options, extendTask: true, duration: addedSeconds },
+          },
+          { sourceSeconds: usableClip.durationSec },
+        )
+      : null
+  const canRun = Boolean(projectId && usableClip)
+
   const title = projectClips[0]
     ? `Extend +${addedSeconds} · ${projectClips[0].label}`
     : `Extend +${addedSeconds}`
@@ -135,7 +151,7 @@ export function PowerStudioExtend({
       className="flex min-h-0 flex-1 flex-col bg-background"
       onSubmit={event => {
         event.preventDefault()
-        if (projectId) setRunToken(token => token + 1)
+        if (canRun) setRunToken(token => token + 1)
       }}
     >
       {embedded ? null : (
@@ -147,9 +163,9 @@ export function PowerStudioExtend({
         </header>
       )}
 
-      <div className="grid min-h-0 flex-1 lg:grid-cols-[18rem_minmax(0,1fr)]">
-        <aside className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto border-border p-4 lg:border-r">
-          <div className="flex gap-4 border-b border-border">
+      <div className="grid min-h-0 flex-1 lg:grid-cols-[312px_minmax(0,1fr)]">
+        <aside className="flex h-full min-h-0 flex-col gap-5 overflow-y-auto border-border bg-card px-6 py-4 lg:border-r">
+          <div className="flex gap-6 border-b border-border">
             <button
               type="button"
               aria-pressed={tab === 'fill'}
@@ -188,8 +204,8 @@ export function PowerStudioExtend({
             <>
               <p className="text-sm text-muted-foreground">
                 {projectId
-                  ? 'This board saves on its own. Reload this page, or open it from Power Studio, and the blocks are still here.'
-                  : 'Pick a finished clip. It shows on the Upload video block. Drag the blocks. Nothing runs until this opens as a saved canvas.'}
+                  ? 'Add the clip you want to keep going. Nothing runs until you press Run. Your board saves as you work.'
+                  : 'Pick a finished clip. It shows on the Upload video block. Nothing runs until this opens as a saved canvas.'}
               </p>
 
               <div className="flex flex-col gap-2">
@@ -199,15 +215,15 @@ export function PowerStudioExtend({
                 </div>
                 {projectClips.length === 0 ? (
                   <p className="text-sm text-muted-foreground">
-                    No clip on this project yet. Drop a video on the Upload video block and it shows up here.
+                    No clip yet. Drop a video on the Upload video block and it shows up here.
                   </p>
                 ) : (
                   <ul aria-label="Clips on this project" className="flex max-h-52 flex-col gap-1 overflow-auto">
                     {projectClips.map(clip => {
                       const reason = extendClipError(clip.durationSec)
                       return (
-                        <li key={clip.id} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left">
-                          <span className="h-10 w-10 shrink-0 overflow-hidden rounded-md bg-muted" aria-hidden>
+                        <li key={clip.id} className="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left">
+                          <span className="h-10 w-10 shrink-0 overflow-hidden rounded-control bg-muted" aria-hidden>
                             <video src={clip.previewUrl} muted playsInline preload="metadata" className="h-full w-full object-cover" />
                           </span>
                           <span className="min-w-0 flex-1">
@@ -220,7 +236,7 @@ export function PowerStudioExtend({
                     })}
                   </ul>
                 )}
-                <p className="text-xs text-muted-foreground">The clip on the Upload video block in this project. It needs to be 4 to 30 seconds.</p>
+                <p className="text-xs text-muted-foreground">A finished clip between 4 and 30 seconds.</p>
               </div>
 
               <div className="flex flex-col gap-2">
@@ -238,7 +254,7 @@ export function PowerStudioExtend({
                           setPushDuration(true)
                         }}
                         className={cn(
-                          'type-label-sm min-h-10 flex-1 rounded-lg border',
+                          'type-label-sm min-h-10 flex-1 rounded-control border',
                           on ? 'border-primary bg-primary/10 text-primary' : 'border-border text-foreground',
                         )}
                       >
@@ -254,23 +270,34 @@ export function PowerStudioExtend({
 
               <label className="flex flex-col gap-1.5">
                 <span className="type-label-sm text-foreground">3 · What happens next</span>
+                {/* Blank shows the default as a hint; the run still falls back to it (extendPromptText). */}
                 <textarea
-                  value={prompt}
+                  value={prompt === EXTEND_PROMPT ? '' : prompt}
                   maxLength={5000}
                   rows={4}
-                  onChange={event => setPrompt(event.target.value)}
-                  className="w-full resize-none rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground"
+                  placeholder="Optional. Say what happens next, or leave it and Seedance carries on."
+                  onChange={event => setPrompt(event.target.value.trim() ? event.target.value : EXTEND_PROMPT)}
+                  className="w-full resize-none rounded-control border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-placeholder"
                 />
               </label>
             </>
           )}
-          <button
-            type="submit"
-            disabled={!projectId}
-            className="type-label-md flex min-h-12 w-full items-center justify-center rounded-xl bg-primary text-primary-foreground disabled:opacity-50"
-          >
-            Run Model
-          </button>
+          <div className="flex flex-col gap-2">
+            <button
+              type="submit"
+              disabled={!canRun}
+              aria-label={runCost ? `Run Model · ${runCost.label}` : 'Run Model'}
+              className="type-label-md flex min-h-12 w-full items-center justify-between rounded-control bg-primary px-4 text-primary-foreground disabled:opacity-40"
+            >
+              <span>Run Model</span>
+              {runCost ? <span className="text-sm opacity-90">{runCost.label}</span> : null}
+            </button>
+            <p className="text-xs text-muted-foreground">
+              {canRun
+                ? 'Held while it runs. Unused usage comes back when the job settles.'
+                : 'Add a clip first. The cost shows here before anything runs.'}
+            </p>
+          </div>
         </aside>
 
         <div className="flex min-h-[28rem] min-w-0 flex-col lg:h-full lg:min-h-0 lg:overflow-hidden">
@@ -369,7 +396,7 @@ export function PowerStudioExtendEntry() {
           <p className="text-sm text-destructive">{error}</p>
           <button
             type="button"
-            className="type-label-md w-fit rounded-xl bg-primary px-4 py-2 text-primary-foreground"
+            className="type-label-md w-fit rounded-control bg-primary px-4 py-2 text-primary-foreground"
             onClick={() => {
               setError(null)
               setAttempt(value => value + 1)

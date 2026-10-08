@@ -17,6 +17,7 @@
 import { useEffect, useState } from 'react'
 import { Download, FileAudio, Pencil, RotateCcw, Video, WandSparkles } from 'lucide-react'
 import { PreviewDialog, type PreviewSetting } from '@/components/creation/preview-dialog'
+import { RecipePrompt } from '@/components/creation/recipe-panel'
 import { AudioPlayer, formatAudioTime } from '@/components/creation/audio-player'
 import { downloadFile } from '@/components/ai-videos/utils'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
@@ -99,9 +100,9 @@ function usePreviewMetadata(item: MediaLibraryItem, onUpdate: NewDirectionPrevie
           if (event.key === 'Enter') void saveTitle()
           if (event.key === 'Escape') { event.stopPropagation(); cancelEditing() }
         }}
-        className="type-body-md h-10 w-full rounded-control border border-input bg-card px-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="type-body-md h-10 w-full rounded-control bg-stage-foreground/[0.06] px-3 text-stage-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stage-accent"
       />
-      {titleError && <p className="type-body-sm mt-2 text-destructive">{titleError}</p>}
+      {titleError && <p className="type-body-sm mt-2 text-[#F97066]">{titleError}</p>}
     </div>
   ) : undefined
 
@@ -216,24 +217,25 @@ export function NewDirectionAudioPreview({ open, item, items, onOpenChange, onOp
   ]
 
   const media = (
-    <div className="flex size-full flex-col gap-4">
-      <div className="relative min-h-0 flex-1 overflow-hidden rounded-card bg-stage">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src="/studio/voice-cover.jpg" alt="" className="absolute inset-0 size-full object-cover" />
-        <div className="absolute inset-x-0 bottom-0 flex flex-col gap-2 bg-gradient-to-t from-stage-card via-stage-card/80 to-transparent px-6 pb-6 pt-16">
-          {item.prompt && <p className="type-body-lg line-clamp-4 whitespace-pre-wrap text-stage-foreground">{item.prompt}</p>}
-          <p className="type-eyebrow text-stage-muted">{kind}{item.voiceLabel && !scene && !music ? ` · ${item.voiceLabel}` : ''}</p>
+    <div className="flex size-full items-center justify-center">
+      <div className="flex aspect-[4/5] max-h-full w-full max-w-[520px] flex-col gap-4">
+        <div className="relative min-h-0 flex-1 overflow-hidden rounded-card bg-stage">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/studio/voice-cover.jpg" alt="" className="absolute inset-0 size-full object-cover" />
+          <div className="absolute inset-x-0 bottom-0 flex flex-col gap-2 bg-gradient-to-t from-stage-card via-stage-card/80 to-transparent px-6 pb-6 pt-16">
+            <p className="type-eyebrow text-stage-muted">{kind}{item.voiceLabel && !scene && !music ? ` · ${item.voiceLabel}` : ''}</p>
+          </div>
         </div>
+        {item.mediaUrl && !expired ? (
+          <AudioPlayer src={item.mediaUrl} label={item.title} durationHint={item.durationSeconds} active={open} onError={() => setExpired(true)} />
+        ) : (
+          <p className="type-body-sm text-stage-muted">
+            {item.status === 'failed'
+              ? `${item.errorMessage ?? 'This audio didn’t work.'}${item.refunded ? ' Usage returned.' : ''}`
+              : expired ? 'This playback link has expired. Refresh the page to get a fresh one.' : 'Audio unavailable'}
+          </p>
+        )}
       </div>
-      {item.mediaUrl && !expired ? (
-        <AudioPlayer src={item.mediaUrl} label={item.title} durationHint={item.durationSeconds} active={open} onError={() => setExpired(true)} />
-      ) : (
-        <p className="type-body-sm text-stage-muted">
-          {item.status === 'failed'
-            ? `${item.errorMessage ?? 'This audio didn’t work.'}${item.refunded ? ' Usage returned.' : ''}`
-            : expired ? 'This playback link has expired. Refresh the page to get a fresh one.' : 'Audio unavailable'}
-        </p>
-      )}
     </div>
   )
 
@@ -246,26 +248,14 @@ export function NewDirectionAudioPreview({ open, item, items, onOpenChange, onOp
       title={item.title}
       status={`${kind} · ${statusLabel}`}
       media={media}
+      backdropSrc="/studio/voice-cover.jpg"
       index={index}
       total={items.length}
       onPrevious={previous && onOpenItem ? () => onOpenItem(previous) : undefined}
       onNext={next && onOpenItem ? () => onOpenItem(next) : undefined}
-      prompt={null}
-      details={music && item.musicLyrics ? (
-        <section className="flex flex-col gap-2">
-          <div className="flex items-center justify-between gap-3">
-            <h3 className="type-eyebrow text-muted-foreground">{item.musicLyricsLabel ?? 'Lyrics'}</h3>
-            <button
-              type="button"
-              onClick={() => void navigator.clipboard.writeText(item.musicLyrics!)}
-              className="type-body-sm font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              Copy lyrics
-            </button>
-          </div>
-          <p className="type-body-sm max-h-48 overflow-y-auto whitespace-pre-wrap rounded-control bg-muted p-3 text-foreground">{item.musicLyrics}</p>
-        </section>
-      ) : null}
+      prompt={item.prompt ?? null}
+      promptLabel={!scene && !music ? 'Script' : 'Prompt'}
+      details={music && item.musicLyrics ? <RecipePrompt prompt={item.musicLyrics} label={item.musicLyricsLabel ?? 'Lyrics'} tone="stage" /> : null}
       settings={settings}
       primaryAction={{ label: action, icon: Pencil, onSelect: () => onCreate(item) }}
       secondaryActions={[{

@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
+import { Check, ChevronLeft, Pencil } from 'lucide-react'
 import dynamic from 'next/dynamic'
 import type { Edge } from '@xyflow/react'
 import { useDebouncedSave } from '@/lib/clients/use-debounced-save'
@@ -12,7 +13,33 @@ import {
 } from '@/lib/power-studio/graph-state'
 import { hydrateNodePreviews } from '@/lib/power-studio/hydrate-previews'
 import { EXTEND_TEMPLATE_ID, UGC_AD_GRAPH_STATE } from '@/lib/power-studio/templates'
+import { cn } from '@/lib/utils'
 import { PowerStudioExtend } from './PowerStudioExtend'
+
+/** Power Studio is desktop-first (Figma PS-09 · Phone). Phones get the way back, not a squeezed canvas. */
+function PhoneExplainer() {
+  const [copied, setCopied] = useState(false)
+  return (
+    <div className="flex flex-1 flex-col justify-center gap-4 px-6 py-16 lg:hidden">
+      <h2 className="type-heading-sm text-foreground">Power Studio needs a bigger screen</h2>
+      <p className="text-sm text-muted-foreground">
+        Open this canvas on a laptop or desktop. Everything is saved, so you can pick up where you left off.
+      </p>
+      <button
+        type="button"
+        className="type-label-md min-h-11 rounded-control border border-input bg-card text-foreground"
+        onClick={() => {
+          void navigator.clipboard?.writeText(window.location.href).then(() => setCopied(true))
+        }}
+      >
+        {copied ? 'Link copied' : 'Copy link'}
+      </button>
+      <a href="/dashboard/ai-videos" className="type-label-md w-fit text-primary hover:underline">
+        Make a video on this phone →
+      </a>
+    </div>
+  )
+}
 import type { PowerStudioNode } from './power-studio-graph'
 
 const PowerStudioCanvas = dynamic(
@@ -236,33 +263,48 @@ export function PowerStudioWorkspace({
   }
 
   return (
-    <section aria-label="Power Studio canvas" className="flex min-h-0 flex-1 flex-col gap-3 lg:overflow-hidden">
-      <header className="flex min-h-12 items-center gap-3">
-        <a href="/dashboard/power-studio" className="type-label-sm shrink-0 text-muted-foreground hover:text-foreground">
-          ‹ Power Studio
+    <section aria-label="Power Studio canvas" className="flex min-h-0 flex-1 flex-col lg:overflow-hidden">
+      <header className="flex min-h-14 items-center gap-3 border-b border-border bg-card px-4 lg:px-6">
+        <a
+          href="/dashboard/power-studio"
+          className="type-label-sm inline-flex shrink-0 items-center gap-1 text-primary hover:underline"
+        >
+          <ChevronLeft className="h-4 w-4" aria-hidden />
+          Power Studio
         </a>
-        <label className="min-w-0 flex-1">
+        <span aria-hidden className="h-6 w-px bg-border" />
+        <label className="flex min-w-0 items-center gap-2">
           <span className="sr-only">Project name</span>
           <input
             type="text"
             value={draftName}
             maxLength={100}
             aria-label="Project name"
-            className="w-full max-w-xl truncate border-0 bg-transparent p-0 text-sm font-medium text-foreground outline-none ring-0 placeholder:text-muted-foreground focus-visible:underline"
-            placeholder="Untitled project"
+            size={Math.min(Math.max(draftName.length, 8), 40)}
+            className="min-w-0 truncate border-0 bg-transparent p-0 type-heading-sm text-foreground outline-none ring-0 placeholder:text-muted-foreground focus-visible:underline"
+            placeholder="Untitled canvas"
             onChange={event => setDraftName(event.target.value)}
             onBlur={() => {
               if (!draftName.trim()) setDraftName(project.name)
             }}
           />
+          <Pencil className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
         </label>
-        <p className="type-label-sm shrink-0 text-muted-foreground" aria-live="polite">
+        <p
+          className={cn(
+            'type-label-sm inline-flex shrink-0 items-center gap-1',
+            saveStatus === 'error' ? 'text-destructive' : 'text-muted-foreground',
+          )}
+          aria-live="polite"
+        >
+          {saveStatus === 'error' ? null : <Check className="h-4 w-4" aria-hidden />}
           {saveStatus === 'saving' && 'Saving…'}
           {saveStatus === 'saved' && 'Saved'}
-          {saveStatus === 'error' && 'Save failed'}
+          {saveStatus === 'error' && "Couldn't save. We'll keep trying."}
           {saveStatus === 'idle' && 'Saved'}
         </p>
       </header>
+      <PhoneExplainer />
       <NameAutosave
         key={`${projectId}-name`}
         projectId={projectId}
@@ -278,6 +320,7 @@ export function PowerStudioWorkspace({
         onStatus={setSaveStatus}
         onSaved={onSaved}
       />
+      <div className="hidden min-h-0 flex-1 flex-col lg:flex lg:overflow-hidden">
       {project.templateId === EXTEND_TEMPLATE_ID ? (
         <PowerStudioExtend
           embedded
@@ -294,6 +337,7 @@ export function PowerStudioWorkspace({
           templateId={project.templateId}
         />
       )}
+      </div>
     </section>
   )
 }

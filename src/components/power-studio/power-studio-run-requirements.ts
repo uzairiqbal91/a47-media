@@ -132,7 +132,7 @@ export function runRequirementsFor(data: PowerNodeData): RunRequirements {
       return {
         inputs: [],
         output: 'text',
-        summary: ['Type the prompt inside this box.', 'Output: text to wire into image or video cubes.'],
+        summary: ['Type the prompt inside this box.', 'Output: text you can wire into image or video blocks.'],
         canAddReferenceSlot: false,
       }
     case 'uploadImage':
@@ -435,11 +435,14 @@ function videoGenRequirements(data: PowerNodeData): RunRequirements {
   }
 }
 
-/** Hex colours for ports — inline styles so React Flow cannot paint them black. */
+/**
+ * Port colours as inline styles so React Flow cannot paint them black.
+ * They read the theme tokens: A47 uses the Figma port colours, Live keeps sky / emerald / amber.
+ */
 export const PORT_HEX: Record<PortKind, string> = {
-  text: '#0ea5e9', // sky-500
-  image: '#10b981', // emerald-500
-  video: '#f59e0b', // amber-500
+  text: 'hsl(var(--port-text, 198.6 88.7% 48.4%))',
+  image: 'hsl(var(--port-image, 160.1 84.1% 39.4%))',
+  video: 'hsl(var(--port-video, 37.7 92.1% 50.2%))',
 }
 
 export const PORT_LEGEND: { kind: PortKind; label: string; hint: string }[] = [

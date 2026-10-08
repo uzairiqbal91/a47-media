@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -21,25 +21,56 @@ describe('PowerStudioLanding', () => {
 
     expect(screen.getByRole('heading', { name: 'Start from a template, or a blank canvas.' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Power Studio' })).toHaveAttribute('aria-current', 'page')
-    expect(screen.getAllByRole('button', { name: 'Preview template →' })).toHaveLength(3)
+    expect(screen.getAllByRole('button', { name: 'Create this style' })).toHaveLength(3)
     expect(screen.queryByText(/s video/)).not.toBeInTheDocument()
     expect(screen.queryByText(/\d+ blocks/)).not.toBeInTheDocument()
     expect(screen.queryByText(/about \d+ credits/)).not.toBeInTheDocument()
     expect(await screen.findByRole('button', { name: 'Blank canvas' })).toBeInTheDocument()
     expect(screen.getByText('Nothing started yet. Templates stay up above.')).toBeInTheDocument()
 
-    await userEvent.click(screen.getAllByRole('button', { name: 'Preview template →' })[0])
+    await userEvent.click(screen.getAllByRole('button', { name: 'Create this style' })[0])
     expect(screen.getByRole('heading', { name: 'UGC ad' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Fill in this template' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Use this template' })).toBeInTheDocument()
     expect(screen.queryByText(/s video/)).not.toBeInTheDocument()
     expect(screen.queryByText(/\d+ blocks/)).not.toBeInTheDocument()
     expect(screen.queryByText(/about \d+ credits/)).not.toBeInTheDocument()
 
-    await userEvent.click(screen.getByRole('button', { name: '← Templates' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Back to Power Studio' }))
     expect(screen.getByRole('heading', { name: 'Start from a template, or a blank canvas.' })).toBeInTheDocument()
   })
 
-  it('opens a UGC canvas from Fill in this template', async () => {
+  it('opens a template as a recipe, and its recipe opens the UGC canvas', async () => {
+    push.mockReset()
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return { ok: true, json: async () => ({ project: { id: 'ugc-2' } }) }
+      }
+      return { ok: true, json: async () => ({ projects: [] }) }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<PowerStudioLanding />)
+    await userEvent.click(screen.getAllByRole('button', { name: 'Create this style' })[0])
+    expect(screen.getByRole('heading', { name: 'Templates' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'UGC ad. Open the recipe' })).toHaveAttribute('aria-current', 'true')
+    expect(screen.getByRole('button', { name: 'Product hero. Open the recipe' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'UGC ad. Open the recipe' }))
+
+    const dialog = screen.getByRole('dialog', { name: 'UGC ad' })
+    expect(dialog).toHaveTextContent(/Vertical 9:16, exactly 12 seconds/)
+    expect(dialog).toHaveTextContent('Seedance 2.5')
+    expect(screen.getByRole('button', { name: 'Copy prompt' })).toBeInTheDocument()
+    expect(dialog).not.toHaveTextContent(/credits/)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Use this template' }))
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/power-studio/projects',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ templateId: 'ugc_ad', name: 'UGC ad' }) }),
+    )
+    expect(push).toHaveBeenCalledWith('/dashboard/power-studio/ugc-2')
+  })
+
+  it('opens a UGC canvas from Use this template', async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === 'POST') {
         return { ok: true, json: async () => ({ project: { id: 'ugc-1' } }) }
@@ -49,8 +80,8 @@ describe('PowerStudioLanding', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     render(<PowerStudioLanding />)
-    await userEvent.click(screen.getAllByRole('button', { name: 'Preview template →' })[0])
-    await userEvent.click(screen.getByRole('button', { name: 'Fill in this template' }))
+    await userEvent.click(screen.getAllByRole('button', { name: 'Create this style' })[0])
+    await userEvent.click(screen.getByRole('button', { name: 'Use this template' }))
 
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/power-studio/projects',
@@ -73,7 +104,7 @@ describe('PowerStudioLanding', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     render(<PowerStudioLanding />)
-    await userEvent.click(screen.getAllByRole('button', { name: 'Preview template →' })[2])
+    await userEvent.click(screen.getAllByRole('button', { name: 'Create this style' })[2])
     await userEvent.click(screen.getByRole('button', { name: 'Open Extend' }))
 
     expect(fetchMock).toHaveBeenCalledWith(
@@ -139,6 +170,6 @@ describe('PowerStudioLanding', () => {
       "That's the most we keep for now. Delete one you don't need, then start a new one.",
     )
     expect(screen.getByRole('button', { name: 'Blank canvas' })).toBeDisabled()
-    expect(screen.getAllByRole('button', { name: 'Preview template →' })).toHaveLength(3)
+    expect(screen.getAllByRole('button', { name: 'Create this style' })).toHaveLength(3)
   })
 })

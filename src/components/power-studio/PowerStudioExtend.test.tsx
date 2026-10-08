@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -73,9 +73,28 @@ describe('PowerStudioExtend', () => {
 
     render(<PowerStudioExtend projectId="44444444-4444-4444-8444-444444444444" />)
 
-    expect(screen.getByText(/saves on its own/)).toBeInTheDocument()
+    expect(screen.getByText(/saves as you work/)).toBeInTheDocument()
+    // No clip yet: Run waits, and says why.
+    expect(screen.getAllByRole('button', { name: /^Run Model/ })[0]).toBeDisabled()
+    expect(screen.getByText(/Add a clip first/)).toBeInTheDocument()
+    cleanup()
+
+    const board = deserializeGraphState(extendBoardGraph())
+    const withClip = board.nodes.map(node =>
+      node.id === 'upload-1'
+        ? { ...node, data: { ...node.data, previewUrl: 'https://proj.supabase.co/clip.mp4', durationSec: 12 } }
+        : node,
+    )
+    render(
+      <PowerStudioExtend
+        projectId="44444444-4444-4444-8444-444444444444"
+        initialNodes={withClip}
+        initialEdges={board.edges}
+      />,
+    )
     const run = screen.getAllByRole('button', { name: /^Run Model/ })[0]
     expect(run).toBeEnabled()
+    expect(run).toHaveAccessibleName(/\$\d+\.\d{2}$/)
     await userEvent.click(run)
 
     expect(fetchMock.mock.calls.some(call => call[0] === '/api/power-studio/extend-canvas')).toBe(false)

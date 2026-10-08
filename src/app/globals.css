@@ -269,6 +269,10 @@
     --placeholder: 240 3% 45%;        /* text/placeholder         #6F6F76 */
     --radius-control: 0.625rem;       /* radius/control           10 */
     --radius-pill: 999px;             /* radius/pill              999 */
+    /* Power Studio ports (Live = the original sky / emerald / amber). */
+    --port-text: 198.6 88.7% 48.4%;   /* port/text                #0EA5E9 */
+    --port-image: 160.1 84.1% 39.4%;  /* port/image               #10B981 */
+    --port-video: 37.7 92.1% 50.2%;   /* port/video               #F59E0B */
     /* --destructive is deliberately not set: it inherits :root (#DA1241), which is the Live value.
        theme-a47.css sets the A47 value. */
 
@@ -792,6 +796,9 @@
     --accent: 6 60% 37%;             /* accent/wash          #973126 @ 8% */
     --accent-alpha: 0.08;
     --stage-accent: 9.8 61.6% 61.2%; /* accent/on-stage      #D9735F (4.85:1 on charcoal) */
+    --port-text: 197.6 24.3% 72.5%;  /* port/text            #A8C0CA (Figma 06 · Power Studio) */
+    --port-image: 45 100% 82%;       /* port/image           #FFE8A3 */
+    --port-video: 9.8 61.6% 61.2%;   /* port/video           #D9735F */
     --ring: 6 60% 37%;               /* focus/ring           #973126 */
     --destructive: 4 76% 40%;        /* status/destructive   #B42318 (a pick, Fish to confirm: README open question 5) */
 
@@ -829,3 +836,7 @@
  *   --input-background                        (Live #F7F7F8)
  *   --destructive-foreground                  (inherits #FFFFFF from :root)
  */
+
+/* Power Studio · template wall: on hover / focus, a rust glow on the tile's edge (Fish, 6 Oct: glow only, no trail). */
+.ugc-tile { transition: box-shadow 0.25s ease-out; }
+.ugc-tile:hover, .ugc-tile:focus-visible { box-shadow: 0 0 0 1px rgb(201 82 64 / 0.9), 0 0 26px 3px rgb(201 82 64 / 0.45); }

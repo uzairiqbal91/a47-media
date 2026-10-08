@@ -35,6 +35,7 @@ export function MediaDetailDialog(props: Props) {
     const next = index >= 0 && index < props.items.length - 1 ? props.items[index + 1] : null
     return <VideoPreviewDialog
       open={props.open}
+      appearance={props.appearance}
       item={videoItem}
       onOpenChange={props.onOpenChange}
       onPrevious={previous ? () => props.onOpenItem?.(previous) : undefined}

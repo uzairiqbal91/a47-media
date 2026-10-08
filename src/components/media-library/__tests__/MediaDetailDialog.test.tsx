@@ -48,6 +48,15 @@ describe('MediaDetailDialog', () => {
     expect(writeText).toHaveBeenCalledWith('[Verse]\nNew light')
   })
 
+  it('shows new-direction audio usage in dollars and only one returned-usage message', () => {
+    const item: MediaLibraryItem = { ...voice, status: 'failed', mediaUrl: null, creditsCharged: 125, refunded: true }
+    render(<MediaDetailDialog appearance="new-direction" open item={item} items={[item]} onOpenChange={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreate={vi.fn()} />)
+    expect(screen.getByText('Usage')).toBeInTheDocument()
+    expect(screen.getByText('$1.25 · Returned')).toBeInTheDocument()
+    expect(screen.getByText('This audio didn’t work. Usage returned.')).toBeInTheDocument()
+    expect(screen.queryByText(/credits/i)).not.toBeInTheDocument()
+  })
+
   it('omits the lyrics panel for Music without verified or supplied lyrics', () => {
     const item: MediaLibraryItem = { ...voice, key: `voice:music:${voice.id}`, audioSourceKind: 'music',
       title: 'Piano bed', prompt: 'Gentle piano', musicTrackType: 'background', musicLyrics: null, musicLyricsLabel: null }
