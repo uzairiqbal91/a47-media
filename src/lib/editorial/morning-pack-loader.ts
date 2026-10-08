@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { APIFY_QUOTA_REASON, isApifyQuotaError, reportApifyQuotaExhausted } from '@/lib/ops/apify-quota'
 import { loadWorkspaceBeat } from '@/lib/agent/workspace-beat-loader'
 import { scanTrendingForWorkspace } from '@/lib/agent/scan-trending-service'
 import {
@@ -979,6 +980,11 @@ export function morningSourceMode(
   return { sourceMode: 'feeds_fallback', fallbackReason: 'nothing_newsworthy' }
 }
 
+/** ENG-1148 — "N could not be read (…)", naming our reader's spent budget as the cause when it is. */
+export function unreadableNotePart(handles: readonly string[], readerOutOfBudget: boolean): string {
+  return `${handles.length} could not be read${readerOutOfBudget ? ` because ${APIFY_QUOTA_REASON}` : ''} (${handles.join(', ')})`
+}
+
 async function loadWatchedAccountLeads(
   accounts: ClearedFootageAccount[] | null,
   sink: CostSink,
@@ -1171,11 +1177,10 @@ async function loadWatchedAccountLeads(
    */
   const readOk = polled.length - unreadable.length - timedOut
   const noteParts = [`read ${readOk} of ${polled.length} watched account(s)`]
-  if (unreadable.length > 0) {
-    noteParts.push(
-      `${unreadable.length} could not be read (${unreadable.map((r) => r.account.handle).join(', ')})`,
-    )
-  }
+  // ENG-1148 — when the reader itself is out of budget, say so: the accounts are fine.
+  const quotaDetail = unreadableDetail.find((row) => isApifyQuotaError(row.detail))?.detail ?? null
+  if (quotaDetail) await reportApifyQuotaExhausted(sink.service, quotaDetail)
+  if (unreadable.length > 0) noteParts.push(unreadableNotePart(unreadable.map((r) => r.account.handle), Boolean(quotaDetail)))
   if (timedOut > 0) noteParts.push(`${timedOut} ran out of time`)
   if (belowBar > 0) noteParts.push(`${belowBar} post(s) below the trending bar`)
 

@@ -420,6 +420,43 @@ describe('prepareReel — a reviewer\'s change to a finished video', () => {
     expect(ready).toMatchObject({ source_post_url: 'https://www.instagram.com/reel/zzz/', account: '@gulfnews' })
   })
 
+  it('ENG-1148 — a FAILED video rescued with an uploaded file: no download, charged like a first video, made and attached', async () => {
+    const FAILED = { ...REEL, client_workspace_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', status: 'making', content_output_id: null, video_url: null, error: null,
+      edit: { kind: 'swap', url: 'https://www.instagram.com/reel/zzz/', storage_path: 'agent-chat-video/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/11111111-1111-4111-8111-111111111111.mp4', account: '@gulfnews', requested_by: 'u', requested_at: 't' } }
+    mocks.claim.mockResolvedValue(FAILED)
+    mocks.watch.mockResolvedValue(okWatch)
+    mocks.copy.mockResolvedValue({ headline: 'New.', summary: 's', caption: 'c\n\n🎥 @gulfnews on Instagram', guard: null, costRefs: [], attempts: 1 })
+    const { svc, downloads, itemUpdates } = service()
+    const out = await prepareReel(svc, 'reel-1')
+    expect(out.status).toBe('ready')
+    expect(mocks.acquire).not.toHaveBeenCalled()
+    expect(downloads).toHaveLength(1)
+    expect(usage.charge).toHaveBeenCalledTimes(1)
+    expect(mocks.create).toHaveBeenCalledTimes(1)
+    expect(itemUpdates).toContainEqual({ table: 'daily_plan_items', patch: { content_output_id: 'out-9' } })
+    const ready = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
+    expect(ready).toMatchObject({ status: 'ready', edit: null, source_post_url: 'https://www.instagram.com/reel/zzz/', account: '@gulfnews', version: FAILED.version })
+  })
+
+  it('ENG-1148 review — a rescue keeps the failed attempt\'s costs on the row (they count toward the day\'s cap)', async () => {
+    mocks.claim.mockResolvedValue({ ...REEL, client_workspace_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', status: 'making', content_output_id: null, video_url: null,
+      cost_refs: [{ provider: 'openrouter', external_id: 'gen-old', cost_usd: 0.01, recorded: true }],
+      edit: { kind: 'swap', url: 'https://www.instagram.com/reel/zzz/', storage_path: 'agent-chat-video/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/x.mp4', account: '@gulfnews', requested_by: 'u', requested_at: 't' } })
+    await prepareReel(service().svc, 'reel-1')
+    const last = (mocks.update.mock.calls.at(-1) as unknown[])[2] as { cost_refs: Array<{ external_id: string | null }> }
+    expect(last.cost_refs.map((r) => r.external_id)).toContain('gen-old')
+  })
+
+  it('ENG-1148 — a rescue that fails stays failed (never "ready" with no video), refunds, and can be tried again', async () => {
+    mocks.claim.mockResolvedValue({ ...REEL, client_workspace_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', status: 'making', content_output_id: null, video_url: null,
+      edit: { kind: 'swap', url: 'https://www.instagram.com/reel/zzz/', storage_path: 'agent-chat-video/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/x.mp4', account: '@gulfnews', requested_by: 'u', requested_at: 't' } })
+    const out = await prepareReel(service().svc, 'reel-1')
+    expect(out.status).toBe('failed')
+    const last = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
+    expect(last).toMatchObject({ status: 'failed', edit: null, edit_error: null })
+    expect(usage.refund).toHaveBeenCalledTimes(1)
+  })
+
   it('ENG-569 review — an upload path from another workspace is never read, even though the row says so', async () => {
     mocks.claim.mockResolvedValue({ ...FINISHED, client_workspace_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', edit: { kind: 'swap', url: 'https://www.instagram.com/reel/zzz/', storage_path: 'agent-chat-video/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/11111111-1111-4111-8111-111111111111.mp4', account: '@x', requested_by: 'u', requested_at: 't' } })
     const { svc, downloads } = service()
@@ -473,6 +510,14 @@ describe('prepareReel — a reviewer\'s change to a finished video', () => {
 })
 
 describe('downloadFailureSentence', () => {
+  it('ENG-1148 — our reader out of budget is named as itself, never blamed on the post', async () => {
+    const { downloadFailureSentence } = await import('../prepare-reel')
+    const sentence = downloadFailureSentence('vendor_error', 'Monthly usage hard limit exceeded')
+    expect(sentence).toMatch(/our Instagram reader has used up its monthly budget/)
+    expect(sentence).toMatch(/Nothing is wrong with this post/)
+    expect(downloadFailureSentence('vendor_error', 'fetch failed')).toBe('The video could not be downloaded from the post.')
+  })
+
   it('names a geo-restricted post as restricted, not private', async () => {
     const { downloadFailureSentence } = await import('../prepare-reel')
     expect(downloadFailureSentence('unavailable', 'That post is restricted in some countries, so it could not be downloaded.'))

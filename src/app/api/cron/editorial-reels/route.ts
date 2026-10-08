@@ -75,7 +75,9 @@ export async function GET(request: Request) {
       .from('editorial_reels')
       .update(wasEdit
         ? { status: 'ready', edit: null, edit_error: 'Making your change took too long, so it was stopped. The previous video is kept.', cost_refs: costs, updated_at: now.toISOString() }
-        : { status: 'failed', error: 'Making this video took too long, so it was stopped.', cost_refs: costs, updated_at: now.toISOString() })
+        // ENG-1148 — a rescue (a swap on a failed video) that died clears its swap, or every later
+        // rescue would be refused as "a change is already being made".
+        : { status: 'failed', error: 'Making this video took too long, so it was stopped.', edit: null, edit_error: null, cost_refs: costs, updated_at: now.toISOString() })
       .eq('id', row.id)
       .eq('status', 'making')
       .select('id')

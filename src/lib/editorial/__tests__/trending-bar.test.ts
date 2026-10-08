@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from 'vitest'
 
-import { clearsTrendingBar } from '../morning-pack-loader'
+import { clearsTrendingBar, unreadableNotePart } from '../morning-pack-loader'
 import { TRENDING_MIN_LIKES, TRENDING_MIN_VIEWS } from '../types'
 import type { AccountPost } from '@/lib/ingest/instagram-account-posts'
 
@@ -90,5 +90,12 @@ describe('ENG-1072 — a refresh judges a post on a bar scaled to its age', () =
     expect(refreshWindowHours(new Date('2026-09-10T00:30:00.000Z'), now)).toBe(7)
     expect(refreshWindowHours(new Date('2026-09-10T06:59:00.000Z'), now)).toBe(1)
     expect(refreshWindowHours(new Date('2026-09-08T00:00:00.000Z'), now)).toBe(24)
+  })
+})
+
+describe('ENG-1148 — the watch-list note names our reader\'s spent budget as the cause', () => {
+  it('says why, when it is the Apify cap', () => {
+    expect(unreadableNotePart(['@a', '@b'], true)).toBe('2 could not be read because our Instagram reader has used up its monthly budget (@a, @b)')
+    expect(unreadableNotePart(['@a'], false)).toBe('1 could not be read (@a)')
   })
 })

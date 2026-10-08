@@ -22,6 +22,7 @@ vi.mock('@/lib/ops/linear-issues', () => ({
 
 const readFalWalletMock = vi.fn()
 const readOpenRouterWalletMock = vi.fn()
+const readApifyWalletMock = vi.fn()
 const probeVendorAuthMock = vi.fn()
 vi.mock('@/lib/ops/vendor-wallets', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/ops/vendor-wallets')>()
@@ -29,6 +30,7 @@ vi.mock('@/lib/ops/vendor-wallets', async (importOriginal) => {
     ...actual,
     readFalWallet: (...args: unknown[]) => readFalWalletMock(...args),
     readOpenRouterWallet: (...args: unknown[]) => readOpenRouterWalletMock(...args),
+    readApifyWallet: (...args: unknown[]) => readApifyWalletMock(...args),
     probeVendorAuth: (...args: unknown[]) => probeVendorAuthMock(...args),
   }
 })
@@ -62,6 +64,8 @@ beforeEach(() => {
   process.env.CRON_SECRET = SECRET
   alertUpdates.length = 0
   reportOpsAlertMock.mockReset()
+  readApifyWalletMock.mockReset()
+  readApifyWalletMock.mockResolvedValue({ ok: true, provider: 'apify', remaining: 150, lastTopup: 199, dailyBurn: 1, source: 'test' })
   reportOpsAlertMock.mockResolvedValue({ outcome: 'inserted', alertId: 'alert-1', context: {} })
   linearWriteRefusalMock.mockReset()
   linearWriteRefusalMock.mockReturnValue(null)
@@ -260,5 +264,15 @@ describe('alarms', () => {
     }
     const cron = vercelJson.crons.find((c) => c.path === '/api/cron/vendor-wallets')
     expect(cron?.schedule).toBe('0 4 * * *')
+  })
+})
+
+describe('ENG-1148 — the Apify cap', () => {
+  it('raises a critical alarm when the Instagram reader is nearly out of its monthly cap', async () => {
+    readApifyWalletMock.mockResolvedValue({ ok: true, provider: 'apify', remaining: 1, lastTopup: 29, dailyBurn: 2.5, source: 'test' })
+    const res = await GET(request())
+    const body = await res.json()
+    expect(body.apify).toMatchObject({ provider: 'apify', remaining: 1 })
+    expect(body.alarms).toContain('apify:critical')
   })
 })

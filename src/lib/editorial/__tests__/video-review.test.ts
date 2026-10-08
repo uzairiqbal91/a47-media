@@ -123,6 +123,21 @@ describe('requestVideoChange', () => {
     expect(db.row('editorial_reels', 'reel-1')!.edit).toMatchObject({ kind: 'swap', storage_path: 'agent-chat-video/ws-1/abc.mp4', account: '@gulfnews' })
   })
 
+  it('ENG-1148 — a FAILED video can be rescued with a different clip: queued, its old error cleared', async () => {
+    seed({ item: { content_output_id: null, execution_status: 'held' }, reel: { status: 'failed', content_output_id: null, video_url: null, error: 'Our reader has used up its monthly budget.' } })
+    await requestVideoChange(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, change: { kind: 'swap', url: 'https://www.instagram.com/reel/zzz/', storagePath: 'agent-chat-video/ws-1/abc.mp4', account: 'gulfnews' }, now: NOW })
+    expect(db.row('editorial_reels', 'reel-1')).toMatchObject({ status: 'queued', error: null, edit: { kind: 'swap', storage_path: 'agent-chat-video/ws-1/abc.mp4' } })
+  })
+
+  it('ENG-1148 — a failed video takes a swap only: no headline or trim change on a video that was never made', async () => {
+    seed({ item: { content_output_id: null, execution_status: 'held' }, reel: { status: 'failed', content_output_id: null, video_url: null } })
+    await expect(requestVideoChange(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, change: { kind: 'headline', headline: 'New.' }, now: NOW }))
+      .rejects.toMatchObject({ code: 'not_ready' })
+    seed({ item: { content_output_id: null }, reel: { status: 'skipped', content_output_id: null, video_url: null } })
+    await expect(requestVideoChange(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, change: { kind: 'swap', url: 'https://www.instagram.com/reel/zzz/' }, now: NOW }))
+      .rejects.toMatchObject({ code: 'not_ready' })
+  })
+
   it('refuses a second change while one is being made', async () => {
     seed({ reel: { edit: { kind: 'headline' } } })
     await expect(requestVideoChange(fakeClient(db), { workspaceId: WS, itemId: 'item-1', actorUserId: USER, change: { kind: 'headline', headline: 'New.' }, now: NOW }))
