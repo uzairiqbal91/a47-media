@@ -2,8 +2,8 @@
  * POST /api/checkout/session — ENG-1143 plans and extra usage (and ENG-28 host-derived return URLs,
  * ENG-725 sandboxed previews).
  *
- * Plans: monthly subscription, one per person, promo codes checked by us against the $1-per-$1
- * floor and never on Publisher. Extra usage: one-off payment, subscribers only, never a promo.
+ * Plans: monthly subscription, one per person. Extra usage: one-off payment, subscribers only.
+ * Promo codes are typed on Stripe's own page (allow_promotion_codes); the route takes none.
  * The old credit packs are gone.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -109,7 +109,7 @@ describe('POST /api/checkout/session — return URL host (ENG-28)', () => {
 })
 
 describe('POST /api/checkout/session — plans', () => {
-  it('opens a monthly subscription for the chosen plan on the person’s Stripe customer, no promo box', async () => {
+  it('opens a monthly subscription for the chosen plan on the person’s Stripe customer, with Stripe’s promo box', async () => {
     state.billing = { stripe_customer_id: 'cus_existing', plan_state: 'ended' }
     const res = await POST(checkoutRequest({ kind: 'plan', plan: 'editor' }))
     expect(res.status).toBe(200)
@@ -118,8 +118,8 @@ describe('POST /api/checkout/session — plans', () => {
       customer: 'cus_existing',
       line_items: [{ price: 'price_a47_plan_editor_monthly', quantity: 1 }],
       metadata: { kind: 'plan', plan: 'editor', publisher_id: 'user-1' },
+      allow_promotion_codes: true,
     })
-    expect(sessionArgs()).not.toHaveProperty('allow_promotion_codes')
     expect(createCustomer).not.toHaveBeenCalled()
   })
 
@@ -160,7 +160,7 @@ describe('POST /api/checkout/session — plans', () => {
     expect(res.status).toBe(200)
     await POST(checkoutRequest({ kind: 'plan', plan: 'editor' }))
     const [first, second] = createCheckoutSession.mock.calls
-    expect(first[1]).toEqual({ idempotencyKey: expect.stringMatching(/^a47-plan-checkout-user-1-editor-none-\d+$/) })
+    expect(first[1]).toEqual({ idempotencyKey: expect.stringMatching(/^a47-plan-checkout-user-1-editor-\d+$/) })
     // Same key AND identical parameters (Stripe refuses a reused key with different ones).
     if (first[1].idempotencyKey === second[1].idempotencyKey) expect(second[0]).toEqual(first[0])
     expect(expireSession).toHaveBeenCalledWith('cs_tab1')
@@ -176,33 +176,12 @@ describe('POST /api/checkout/session — plans', () => {
     expect(createCheckoutSession).not.toHaveBeenCalled()
   })
 
-  it('applies a promo code that stays at or above the floor', async () => {
-    listPromotionCodes.mockResolvedValue(promo({ percent_off: 10 })) // Editor $49 → $44.10, below the $44.42 floor
-    const refused = await POST(checkoutRequest({ kind: 'plan', plan: 'editor', promoCode: 'SAVE10' }))
-    expect(refused.status).toBe(400)
-    expect((await refused.json()).error).toMatch(/\$44\.42/)
-    expect(createCheckoutSession).not.toHaveBeenCalled()
-
-    listPromotionCodes.mockResolvedValue(promo({ percent_off: 5 })) // $46.55
-    const ok = await POST(checkoutRequest({ kind: 'plan', plan: 'editor', promoCode: 'SAVE5' }))
-    expect(ok.status).toBe(200)
-    expect(sessionArgs().discounts).toEqual([{ promotion_code: 'promo_1' }])
-    expect(listPromotionCodes).toHaveBeenCalledWith(expect.objectContaining({ code: 'SAVE5', active: true }))
-  })
-
-  it('refuses an unknown promo code', async () => {
-    listPromotionCodes.mockResolvedValue({ data: [] })
-    const res = await POST(checkoutRequest({ kind: 'plan', plan: 'creator', promoCode: 'NOPE' }))
-    expect(res.status).toBe(400)
-    expect(createCheckoutSession).not.toHaveBeenCalled()
-  })
-
-  it('never applies a promo code to Publisher (no Stripe lookup, no session)', async () => {
+  it('ignores a promo code sent by an old page: no lookup, no discount, Stripe asks for it', async () => {
     const res = await POST(checkoutRequest({ kind: 'plan', plan: 'publisher', promoCode: 'ANY' }))
-    expect(res.status).toBe(400)
-    expect((await res.json()).error).toMatch(/Publisher/)
+    expect(res.status).toBe(200)
     expect(listPromotionCodes).not.toHaveBeenCalled()
-    expect(createCheckoutSession).not.toHaveBeenCalled()
+    expect(sessionArgs()).not.toHaveProperty('discounts')
+    expect(sessionArgs()).toMatchObject({ allow_promotion_codes: true })
   })
 
   it('sells Publisher without a code', async () => {
@@ -236,15 +215,8 @@ describe('POST /api/checkout/session — extra usage', () => {
       mode: 'payment',
       line_items: [{ price: 'price_a47_extra_usage_50', quantity: 1 }],
       metadata: { kind: 'extra_usage', extra_usage_cents: '5000' },
+      allow_promotion_codes: true,
     })
-    expect(sessionArgs()).not.toHaveProperty('allow_promotion_codes')
-  })
-
-  it('never takes a promo code on extra usage', async () => {
-    state.summary = { ...state.summary, plan: 'publisher' }
-    const res = await POST(checkoutRequest({ kind: 'extra_usage', amountUsd: 20, promoCode: 'ANY' }))
-    expect(res.status).toBe(400)
-    expect(createCheckoutSession).not.toHaveBeenCalled()
   })
 
   it('refuses amounts other than $20 / $50 / $100 / $500', async () => {

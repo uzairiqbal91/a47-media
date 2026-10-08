@@ -65,24 +65,18 @@ describe('BillingTab — no plan yet', () => {
     }
   })
 
-  it('sends the chosen plan and an optional promo code to checkout', async () => {
-    fetchMock.mockImplementation(async (url: string) => (url === '/api/billing' ? json(billing) : json({ error: 'That promo code takes Editor below $44.42 a month' }, 400)))
-    render(<BillingTab />)
-    await userEvent.click(await screen.findByRole('button', { name: /Editor/ }))
-    await userEvent.type(screen.getByLabelText('Promo code (optional)'), 'SAVE10')
-    await userEvent.click(screen.getByRole('button', { name: 'Continue to secure payment — $49/month' }))
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/checkout/session', expect.objectContaining({
-      method: 'POST',
-      body: JSON.stringify({ kind: 'plan', plan: 'editor', promoCode: 'SAVE10' }),
-    })))
-    expect(await screen.findByRole('alert')).toHaveTextContent('below $44.42')
-  })
-
-  it('offers no promo code box on Publisher', async () => {
+  it('sends the chosen plan to checkout and points promo codes at the payment page', async () => {
+    fetchMock.mockImplementation(async (url: string) => (url === '/api/billing' ? json(billing) : json({ error: 'Stripe error: down' }, 502)))
     render(<BillingTab />)
     await userEvent.click(await screen.findByRole('button', { name: /Publisher/ }))
-    expect(screen.queryByLabelText('Promo code (optional)')).not.toBeInTheDocument()
-    expect(screen.getByText("Promo codes don't apply to Publisher.")).toBeInTheDocument()
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    expect(screen.getByText('Have a promo code? You can enter it on the payment page.')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Continue to secure payment — $300/month' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/checkout/session', expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ kind: 'plan', plan: 'publisher' }),
+    })))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Stripe error')
   })
 
   it('does not sell extra usage without a plan', async () => {

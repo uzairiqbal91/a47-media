@@ -138,7 +138,7 @@ let portalCache: { id: string; at: number } | null = null
 /**
  * The portal lets a subscriber switch between the four plan prices, cancel (at period end) and
  * update their card. Promotion codes are NOT allowed in the portal (`default_allowed_updates` is
- * price only) — promo codes go only through our checkout, which enforces the floor.
+ * price only) — promo codes are typed only on the Stripe checkout page.
  */
 export function portalFeatures(prices: CatalogPrices): Stripe.BillingPortal.ConfigurationCreateParams.Features {
   return {

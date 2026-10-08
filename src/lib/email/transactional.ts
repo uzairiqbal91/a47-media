@@ -20,6 +20,8 @@ export interface TransactionalEmailInput {
   html?: string
   /** A Resend tag value ("weekly-limit-reached"), for filtering in the Resend dashboard. */
   tag?: string
+  /** Resend sends one email per key (for 24 hours), so a retried caller cannot send it twice. */
+  idempotencyKey?: string
 }
 
 export interface TransactionalEmailResult {
@@ -50,14 +52,17 @@ export async function sendTransactionalEmail(input: TransactionalEmailInput): Pr
     const tag = safeTag(input.tag)
 
     const resend = new Resend(apiKey)
-    const { error } = await resend.emails.send({
+    const payload = {
       from: process.env.TRANSACTIONAL_EMAIL_FROM || DEFAULT_TRANSACTIONAL_FROM,
       to,
       subject: input.subject,
       text: input.text,
       ...(input.html ? { html: input.html } : {}),
       ...(tag ? { tags: [{ name: 'category', value: tag }] } : {}),
-    })
+    }
+    const { error } = input.idempotencyKey
+      ? await resend.emails.send(payload, { idempotencyKey: input.idempotencyKey })
+      : await resend.emails.send(payload)
 
     if (error) {
       console.error('[sendTransactionalEmail] Resend returned an error:', error)

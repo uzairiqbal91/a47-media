@@ -3,8 +3,8 @@
 /**
  * Settings → Billing (ENG-1143): the plan, extra usage and auto-reload.
  *
- * - No plan: the four monthly plans. Choosing one (with an optional promo code — never on
- *   Publisher) goes to Stripe Checkout through POST /api/checkout/session.
+ * - No plan: the four monthly plans. Choosing one goes to Stripe Checkout through
+ *   POST /api/checkout/session; promo codes are typed on Stripe's page.
  * - A plan: what it is, when it renews, and "Manage plan" (the Stripe customer portal: switch plan,
  *   cancel, update card). A failed payment pauses the weekly usage until an invoice is paid.
  * - Extra usage ($20 / $50 / $100 / $500, valid 12 months) for people on a plan, and auto-reload
@@ -35,6 +35,8 @@ import {
 import type { BillingStatus } from '@/lib/billing/status-types'
 
 type Appearance = 'live' | 'new-direction'
+
+const PROMO_CODE_HINT = 'Have a promo code? You can enter it on the payment page.'
 
 function usd(cents: number): string {
   return cents % 100 === 0 ? `$${(cents / 100).toLocaleString('en-US')}` : formatUsageDollars(cents)
@@ -73,7 +75,6 @@ export function BillingTab({ appearance = 'live' }: { appearance?: Appearance } 
   const [billing, setBilling] = useState<BillingStatus | null>(null)
   const [loadError, setLoadError] = useState(false)
   const [selectedPlan, setSelectedPlan] = useState<PaidPlan | null>(null)
-  const [promoCode, setPromoCode] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [reloadOn, setReloadOn] = useState(false)
@@ -207,7 +208,7 @@ export function BillingTab({ appearance = 'live' }: { appearance?: Appearance } 
                     type="button"
                     data-plan={p.plan}
                     aria-pressed={selectedPlan === p.plan}
-                    onClick={() => { setSelectedPlan(p.plan); setError(null); if (!p.promoAllowed) setPromoCode('') }}
+                    onClick={() => { setSelectedPlan(p.plan); setError(null) }}
                     className={cn(
                       'flex h-full w-full flex-col gap-1 rounded-xl border p-4 text-left transition-colors',
                       selectedPlan === p.plan ? 'border-primary bg-accent' : 'border-border bg-card hover:border-primary/40',
@@ -222,33 +223,16 @@ export function BillingTab({ appearance = 'live' }: { appearance?: Appearance } 
               ))}
             </ul>
             {selected && (
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-                {selected.promoAllowed ? (
-                  <label className="flex flex-col gap-1 text-sm text-foreground">
-                    Promo code (optional)
-                    <input
-                      value={promoCode}
-                      onChange={(event) => setPromoCode(event.target.value)}
-                      className="min-h-11 rounded-md border border-input bg-background px-3 text-sm"
-                      autoComplete="off"
-                      maxLength={64}
-                    />
-                  </label>
-                ) : (
-                  <p className="text-sm text-muted-foreground">Promo codes don&apos;t apply to {selected.label}.</p>
-                )}
+              <div className="flex flex-col items-start gap-2">
                 <Button
                   type="button"
                   className="min-h-11"
                   disabled={busy !== null}
-                  onClick={() => void go('plan', '/api/checkout/session', {
-                    kind: 'plan',
-                    plan: selected.plan,
-                    ...(selected.promoAllowed && promoCode.trim() ? { promoCode: promoCode.trim() } : {}),
-                  })}
+                  onClick={() => void go('plan', '/api/checkout/session', { kind: 'plan', plan: selected.plan })}
                 >
                   {busy === 'plan' ? 'Opening checkout…' : `Continue to secure payment — ${usd(selected.monthlyCents)}/month`}
                 </Button>
+                <p className="text-sm text-muted-foreground">{PROMO_CODE_HINT}</p>
               </div>
             )}
           </div>
@@ -280,6 +264,9 @@ export function BillingTab({ appearance = 'live' }: { appearance?: Appearance } 
           </ul>
         ) : (
           <p className="text-sm text-muted-foreground">Extra usage is for people on a plan. Choose a plan first.</p>
+        )}
+        {billing?.canBuyExtraUsage && (
+          <p className="text-sm text-muted-foreground">{PROMO_CODE_HINT}</p>
         )}
       </Section>
 

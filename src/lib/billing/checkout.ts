@@ -1,90 +1,21 @@
 /**
- * ENG-1143 — building our Stripe Checkout sessions and enforcing the promo-code rules.
+ * ENG-1143 — building our Stripe Checkout sessions.
  *
- * Rules (Andre, 7 Oct):
- *   - Promo codes NEVER apply to Publisher or to extra usage.
- *   - On Creator / Editor / Producer a code may discount only down to $1 per $1 of weekly usage
- *     (`promoFloorCents`). We look the code up ourselves, compute the monthly price it gives, and
- *     refuse below the floor. `allow_promotion_codes` is never set, so Stripe's page offers no
- *     code box; the portal has none either (see stripe-catalog.ts).
- *   - Extra usage is for people on an active paid plan.
+ * Promo codes (Andre, 8 Oct): the customer types a code on Stripe's own checkout page
+ * (`allow_promotion_codes`), for any plan and any extra-usage amount. The coupon's own Stripe
+ * settings decide what it discounts; A47 adds only "once per customer" after payment (see
+ * promo-redemptions.ts). A subscription always takes a card, even when month one is $0. The
+ * customer portal has no code box (see stripe-catalog.ts).
+ *
+ * Extra usage is for people on an active paid plan.
  */
 import type Stripe from 'stripe'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   EXTRA_USAGE_CENTS_PER_DOLLAR,
-  paidPlanInfo,
-  promoFloorCents,
   type ExtraUsageAmountUsd,
   type PaidPlan,
 } from '@/lib/billing/plans'
-import { formatUsageDollars } from '@/lib/usage/prices'
-
-// ── Discounts ───────────────────────────────────────────────────────────────────────────
-type CouponLike = Pick<Stripe.Coupon, 'percent_off' | 'amount_off' | 'currency' | 'valid'> & {
-  applies_to?: Stripe.Coupon.AppliesTo | null
-}
-
-/** The monthly price after one coupon, in cents (never below 0). */
-export function discountedMonthlyCents(priceCents: number, coupon: CouponLike): number {
-  if (coupon.percent_off) return Math.max(0, Math.round(priceCents * (1 - coupon.percent_off / 100)))
-  if (coupon.amount_off) return Math.max(0, priceCents - coupon.amount_off)
-  return priceCents
-}
-
-export type CouponCheck = { ok: true; discountedCents: number } | { ok: false; reason: string }
-
-/** May this coupon discount this plan? Pure: the route and the subscription sync both ask it. */
-export function checkCouponForPlan(planId: PaidPlan, coupon: CouponLike): CouponCheck {
-  const info = paidPlanInfo(planId)
-  if (!info.promoAllowed) return { ok: false, reason: `Promo codes don't apply to the ${info.label} plan.` }
-  if (!coupon.valid) return { ok: false, reason: 'That promo code is no longer valid.' }
-  if (coupon.amount_off && coupon.currency && coupon.currency.toLowerCase() !== 'usd') {
-    return { ok: false, reason: 'That promo code is not valid for this plan.' }
-  }
-  const products = coupon.applies_to?.products
-  if (products && products.length > 0 && !products.includes(info.productId)) {
-    return { ok: false, reason: `That promo code doesn't apply to the ${info.label} plan.` }
-  }
-  const discountedCents = discountedMonthlyCents(info.monthlyCents, coupon)
-  const floor = promoFloorCents(planId)
-  if (discountedCents < floor) {
-    return {
-      ok: false,
-      reason: `That promo code takes ${info.label} below ${formatUsageDollars(floor)} a month, the lowest price a code can give this plan.`,
-    }
-  }
-  return { ok: true, discountedCents }
-}
-
-export type PromotionLookup =
-  | { ok: true; promotionCodeId: string; discountedCents: number }
-  | { ok: false; reason: string }
-
-function couponOf(promo: Stripe.PromotionCode): Stripe.Coupon | null {
-  const coupon = promo.promotion?.coupon
-  return coupon && typeof coupon === 'object' ? coupon : null
-}
-
-/** Look up a customer-typed promo code in Stripe and check it against the plan. */
-export async function lookupPromotionCode(stripe: Stripe, code: string, planId: PaidPlan): Promise<PromotionLookup> {
-  const info = paidPlanInfo(planId)
-  if (!info.promoAllowed) return { ok: false, reason: `Promo codes don't apply to the ${info.label} plan.` }
-  const trimmed = code.trim()
-  if (!/^[A-Za-z0-9-]{1,64}$/.test(trimmed)) return { ok: false, reason: 'That promo code is not valid.' }
-  const list = await stripe.promotionCodes.list({
-    code: trimmed,
-    active: true,
-    limit: 1,
-    expand: ['data.promotion.coupon.applies_to'],
-  })
-  const promo = list.data[0]
-  const coupon = promo ? couponOf(promo) : null
-  if (!promo || !coupon) return { ok: false, reason: 'That promo code is not valid.' }
-  const check = checkCouponForPlan(planId, coupon)
-  if (!check.ok) return check
-  return { ok: true, promotionCodeId: promo.id, discountedCents: check.discountedCents }
-}
 
 // ── Session params (pure) ───────────────────────────────────────────────────────────────
 /** Checkout sessions close after ~30 minutes (Stripe's minimum), so a forgotten tab can't pay later. */
@@ -103,12 +34,11 @@ function sessionExpiresAt(nowMs: number = Date.now()): number {
 export function planCheckoutIdempotency(
   publisherId: string,
   plan: PaidPlan,
-  promotionCodeId: string | null | undefined,
   nowMs: number = Date.now(),
 ): { key: string; bucketStartMs: number } {
   const minute = Math.floor(nowMs / 60_000)
   return {
-    key: `a47-plan-checkout-${publisherId}-${plan}-${promotionCodeId ?? 'none'}-${minute}`,
+    key: `a47-plan-checkout-${publisherId}-${plan}-${minute}`,
     bucketStartMs: minute * 60_000,
   }
 }
@@ -119,23 +49,20 @@ export interface PlanCheckoutInput {
   plan: PaidPlan
   priceId: string
   siteUrl: string
-  promotionCodeId?: string | null
   /** The clock the session's expiry counts from (the idempotency bucket's start). */
   nowMs?: number
 }
 
 export function buildPlanCheckoutParams(input: PlanCheckoutInput): Stripe.Checkout.SessionCreateParams {
-  const info = paidPlanInfo(input.plan)
-  if (input.promotionCodeId && !info.promoAllowed) {
-    throw new Error(`Promo codes never apply to ${info.label}`)
-  }
   const metadata = { kind: 'plan', publisher_id: input.publisherId, plan: input.plan }
   return {
     mode: 'subscription',
     customer: input.customerId,
     client_reference_id: input.publisherId,
     line_items: [{ price: input.priceId, quantity: 1 }],
-    ...(input.promotionCodeId ? { discounts: [{ promotion_code: input.promotionCodeId }] } : {}),
+    allow_promotion_codes: true,
+    // A code can make month one $0; the card is still taken so month two renews.
+    payment_method_collection: 'always',
     metadata,
     subscription_data: { metadata },
     expires_at: sessionExpiresAt(input.nowMs),
@@ -160,6 +87,7 @@ export function buildExtraUsageCheckoutParams(input: ExtraUsageCheckoutInput): S
     customer: input.customerId,
     client_reference_id: input.publisherId,
     line_items: [{ price: input.priceId, quantity: 1 }],
+    allow_promotion_codes: true,
     metadata,
     // The card is saved for auto-reload (an off-session $20 top-up the person switches on).
     payment_intent_data: { metadata, setup_future_usage: 'off_session' },

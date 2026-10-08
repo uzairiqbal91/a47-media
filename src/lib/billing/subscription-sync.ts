@@ -11,13 +11,10 @@
  * tabs, a retried payment), an ops alert is raised and only the NEWEST live one is applied, so an
  * older one's events can never overwrite it. The checkout route refuses a second plan up front.
  *
- * Discount guard: the portal lets a subscriber switch plans, and a subscription-level discount
- * follows the switch. If the subscription's discount is not allowed on its CURRENT plan
- * (Publisher, or below the $1-per-$1 floor) we remove it before applying the state.
+ * Discounts are left as Stripe applied them: the coupon's own settings decide (Andre, 8 Oct).
  */
 import type Stripe from 'stripe'
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { checkCouponForPlan } from '@/lib/billing/checkout'
 import { planFromPrice, type PaidPlan } from '@/lib/billing/plans'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 
@@ -33,37 +30,6 @@ function idOf(value: string | { id: string } | null | undefined): string | null 
 
 function iso(seconds: number | null | undefined): string | null {
   return typeof seconds === 'number' && Number.isFinite(seconds) ? new Date(seconds * 1000).toISOString() : null
-}
-
-async function couponFor(stripe: Stripe, discount: Stripe.Discount): Promise<Stripe.Coupon | null> {
-  const coupon = discount.source?.coupon
-  if (!coupon) return null
-  if (typeof coupon === 'object' && coupon.applies_to !== undefined) return coupon
-  return stripe.coupons.retrieve(typeof coupon === 'string' ? coupon : coupon.id, { expand: ['applies_to'] })
-}
-
-/** Remove the subscription's discounts when any is not allowed on its current plan. True when removed. */
-export async function enforceDiscountRules(stripe: Stripe, sub: Stripe.Subscription, plan: PaidPlan | null): Promise<boolean> {
-  if (!plan) return false
-  const raw = sub.discounts ?? []
-  if (raw.length === 0) return false
-  let resolved = raw.filter((d): d is Stripe.Discount => typeof d === 'object' && d !== null)
-  if (resolved.length < raw.length) {
-    const fresh = await stripe.subscriptions.retrieve(sub.id, { expand: ['discounts'] })
-    resolved = (fresh.discounts ?? []).filter((d): d is Stripe.Discount => typeof d === 'object' && d !== null)
-  }
-  let disallowed = false
-  for (const discount of resolved) {
-    const coupon = await couponFor(stripe, discount)
-    if (!coupon) continue
-    // A coupon that has since stopped being redeemable still applies to this subscription; judge
-    // only whether it is allowed on this plan.
-    if (!checkCouponForPlan(plan, { ...coupon, valid: true }).ok) disallowed = true
-  }
-  if (!disallowed) return false
-  await stripe.subscriptions.update(sub.id, { discounts: '' })
-  console.warn('[billing] removed a promo discount not allowed on the current plan', { subscription: sub.id, plan })
-  return true
 }
 
 /** Stripe statuses that still hold (or are about to hold) a plan. */
@@ -97,7 +63,7 @@ export async function syncSubscription(
   subscriptionId: string,
   hint: { publisherId?: string | null } = {},
 ): Promise<SyncResult> {
-  const sub = await stripe.subscriptions.retrieve(subscriptionId, { expand: ['discounts', 'items.data.price'] })
+  const sub = await stripe.subscriptions.retrieve(subscriptionId, { expand: ['items.data.price'] })
   const customerId = idOf(sub.customer as string | { id: string })
   const publisherId = sub.metadata?.publisher_id
     || (await publisherForCustomer(service, customerId))
@@ -137,10 +103,6 @@ export async function syncSubscription(
       return syncSubscription(stripe, service, other.id, { publisherId })
     }
   }
-  if (sub.status === 'active' || sub.status === 'trialing' || sub.status === 'past_due') {
-    await enforceDiscountRules(stripe, sub, plan)
-  }
-
   const { data, error } = await service.rpc('billing_apply_subscription', {
     p_publisher_id: publisherId,
     p_customer_id: customerId,
