@@ -19,11 +19,9 @@ export interface PaidPlanInfo {
   lookupKey: string
   /** Stable Stripe product id. */
   productId: string
-  /** Promo codes may never apply (Publisher is already $1 of usage per $1). */
-  promoAllowed: boolean
 }
 
-function plan(planId: PaidPlan, label: string, monthlyDollars: number, promoAllowed: boolean): PaidPlanInfo {
+function plan(planId: PaidPlan, label: string, monthlyDollars: number): PaidPlanInfo {
   return {
     plan: planId,
     label,
@@ -31,15 +29,14 @@ function plan(planId: PaidPlan, label: string, monthlyDollars: number, promoAllo
     weeklyLimitCents: PLAN_WEEKLY_LIMIT_CENTS[planId],
     lookupKey: `a47_plan_${planId}_monthly`,
     productId: `a47_plan_${planId}`,
-    promoAllowed,
   }
 }
 
 export const PAID_PLANS: readonly PaidPlanInfo[] = [
-  plan('creator', 'Creator', 19, true),
-  plan('editor', 'Editor', 49, true),
-  plan('producer', 'Producer', 99, true),
-  plan('publisher', 'Publisher', 300, false),
+  plan('creator', 'Creator', 19),
+  plan('editor', 'Editor', 49),
+  plan('producer', 'Producer', 99),
+  plan('publisher', 'Publisher', 300),
 ]
 
 export function isPaidPlan(value: unknown): value is PaidPlan {
@@ -77,15 +74,6 @@ export function planFromPrice(price: PriceLike | null | undefined): PaidPlan | n
   const fromProduct = PAID_PLANS.find((p) => p.productId === productId)?.plan
   if (fromProduct) return fromProduct
   return planFromLookupKey(price.lookup_key)
-}
-
-/**
- * The lowest monthly price a promo code may bring a plan to: $1 per $1 of weekly usage, i.e. the
- * weekly limit × 52 weeks / 12 months, rounded UP to a cent (Creator $16.25, Editor $44.42,
- * Producer $93.17). Publisher allows no promo at all.
- */
-export function promoFloorCents(planId: PaidPlan): number {
-  return Math.ceil((PLAN_WEEKLY_LIMIT_CENTS[planId] * 52) / 12)
 }
 
 // ── Extra usage ──────────────────────────────────────────────────────────────────────────

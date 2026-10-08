@@ -17,7 +17,6 @@ import {
   buildExtraUsageCheckoutParams,
   buildPlanCheckoutParams,
   getOrCreateStripeCustomer,
-  lookupPromotionCode,
   planCheckoutIdempotency,
 } from '@/lib/billing/checkout'
 import { priceIdFor } from '@/lib/billing/stripe-catalog'
@@ -27,15 +26,15 @@ import { usageSnapshotFromSummaryRow } from '@/lib/usage/usage-snapshot'
 /**
  * POST /api/checkout/session (ENG-1143)
  *
- *   { kind: 'plan', plan: 'creator' | 'editor' | 'producer' | 'publisher', promoCode?: string }
+ *   { kind: 'plan', plan: 'creator' | 'editor' | 'producer' | 'publisher' }
  *   { kind: 'extra_usage', amountUsd: 20 | 50 | 100 | 500 }
  *
  * Plans are monthly subscriptions, one per person (someone with a plan switches or cancels in the
  * customer portal). A plan session is refused while the person's Stripe customer holds any live
  * A47 subscription (active, trialing, past_due, unpaid, incomplete, paused), and opening one
- * expires their other open plan sessions, so two tabs cannot both start a subscription. Extra usage is a one-off payment for people on a paid plan. Promo codes are
- * checked here against the $1-per-$1 floor and never apply to Publisher or extra usage; Stripe's
- * own code box is never shown. The old credit packs are no longer sold.
+ * expires their other open plan sessions, so two tabs cannot both start a subscription. Extra usage
+ * is a one-off payment for people on a paid plan. Promo codes are typed on Stripe's own checkout
+ * page, never here. The old credit packs are no longer sold.
  */
 export async function POST(req: Request) {
   try { // rpc-trycatch-ok: every .rpc() here destructures { error } and throws; the catch maps to a response
@@ -50,7 +49,6 @@ export async function POST(req: Request) {
     const body = await req.json().catch(() => ({})) as {
       kind?: string
       plan?: string
-      promoCode?: string
       amountUsd?: number
       tierName?: string
     }
@@ -60,7 +58,6 @@ export async function POST(req: Request) {
     if (body.kind !== 'plan' && body.kind !== 'extra_usage') {
       return NextResponse.json({ error: 'Choose a plan or an extra-usage amount.' }, { status: 400 })
     }
-    const promoCode = typeof body.promoCode === 'string' ? body.promoCode.trim() : ''
 
     const sandboxRefusal = stripeSandboxRefusal()
     if (sandboxRefusal) return sandboxRefusal
@@ -87,13 +84,6 @@ export async function POST(req: Request) {
         )
       }
 
-      let promotionCodeId: string | null = null
-      if (promoCode) {
-        const promo = await lookupPromotionCode(stripe, promoCode, plan)
-        if (!promo.ok) return NextResponse.json({ error: promo.reason }, { status: 400 })
-        promotionCodeId = promo.promotionCodeId
-      }
-
       const priceId = await priceIdFor(stripe, paidPlanInfo(plan).lookupKey)
       const customerId = await getOrCreateStripeCustomer(stripe, service, { id: user.id, email: user.email })
       if ((await liveA47Subscriptions(stripe, customerId)).length > 0) {
@@ -102,15 +92,14 @@ export async function POST(req: Request) {
           { status: 409 },
         )
       }
-      // Same person + plan + code in the same minute → the same session (two tabs, double clicks).
-      const idempotency = planCheckoutIdempotency(user.id, plan, promotionCodeId)
+      // Same person + plan in the same minute → the same session (two tabs, double clicks).
+      const idempotency = planCheckoutIdempotency(user.id, plan)
       const session = await stripe.checkout.sessions.create(buildPlanCheckoutParams({
         publisherId: user.id,
         customerId,
         plan,
         priceId,
         siteUrl,
-        promotionCodeId,
         nowMs: idempotency.bucketStartMs,
       }), { idempotencyKey: idempotency.key })
       // Then close every OTHER open plan session, so an older tab can no longer be paid.
@@ -123,14 +112,11 @@ export async function POST(req: Request) {
           console.warn('[Checkout] could not expire an older plan session', { session: stale.id, error: err instanceof Error ? err.message : err })
         }
       }
-      console.log('[Checkout] plan session', { plan, promo: Boolean(promotionCodeId), userId: user.id })
+      console.log('[Checkout] plan session', { plan, userId: user.id })
       return NextResponse.json({ url: session.url })
     }
 
     // Extra usage
-    if (promoCode) {
-      return NextResponse.json({ error: 'Promo codes never apply to extra usage.' }, { status: 400 })
-    }
     if (!isExtraUsageAmount(body.amountUsd)) {
       return NextResponse.json({ error: 'Choose $20, $50, $100 or $500 of extra usage.' }, { status: 400 })
     }

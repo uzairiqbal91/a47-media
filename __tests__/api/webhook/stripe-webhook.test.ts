@@ -2,7 +2,7 @@
  * ENG-1143 — POST /api/webhook/stripe with Stripe-shaped, really-signed events.
  *
  * The signature is verified by the real Stripe SDK (`constructEvent`) against a test secret; Stripe
- * API reads (subscription retrieve, PaymentIntent retrieve) and the database are stand-ins.
+ * API reads (subscription, Checkout Session, charge retrieves) and the database are stand-ins.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import Stripe from 'stripe'
@@ -11,6 +11,8 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn(), createServiceCl
 vi.mock('@/lib/stripe', () => ({ getStripe: vi.fn() }))
 const { reportOpsAlert } = vi.hoisted(() => ({ reportOpsAlert: vi.fn(async () => ({ outcome: 'inserted', alertId: 'a1', context: {} })) }))
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert }))
+const { sendTransactionalEmail } = vi.hoisted(() => ({ sendTransactionalEmail: vi.fn(async (): Promise<{ sent: boolean; reason?: string }> => ({ sent: true })) }))
+vi.mock('@/lib/email/transactional', () => ({ sendTransactionalEmail }))
 
 import { createServiceClient } from '@/lib/supabase/server'
 import { getStripe } from '@/lib/stripe'
@@ -23,8 +25,10 @@ const retrieveSubscription = vi.fn()
 const listSubscriptions = vi.fn()
 const retrieveCharge = vi.fn()
 const updateSubscription = vi.fn()
-const retrieveCoupon = vi.fn()
-const retrievePaymentIntent = vi.fn()
+const retrieveSession = vi.fn()
+const listSessions = vi.fn()
+const retrievePromotionCode = vi.fn()
+const listCharges = vi.fn()
 
 interface Recorded { table: string; op: string; payload?: unknown; filters: Array<[string, unknown]> }
 const db = {
@@ -33,6 +37,20 @@ const db = {
   customerOwner: null as string | null,
   converted: true as boolean | 'error',
   writes: [] as Recorded[],
+  /** extra_usage_lots rows by stripe_payment_id → cents. */
+  lots: new Map<string, number>(),
+  /** promo_redemptions: session id → { key: person:coupon, is_first }. */
+  redemptions: new Map<string, { key: string; isFirst: boolean }>(),
+}
+
+/** The SQL `record_promo_redemption`, in memory. */
+function recordPromoRedemption(args: { p_publisher_id: string; p_coupon_id: string; p_checkout_session_id: string }) {
+  const existing = db.redemptions.get(args.p_checkout_session_id)
+  if (existing) return { is_first: existing.isFirst, inserted: false }
+  const key = `${args.p_publisher_id}:${args.p_coupon_id}`
+  const isFirst = ![...db.redemptions.values()].some((r) => r.key === key && r.isFirst)
+  db.redemptions.set(args.p_checkout_session_id, { key, isFirst })
+  return { is_first: isFirst, inserted: true }
 }
 
 function table(name: string) {
@@ -40,10 +58,10 @@ function table(name: string) {
   const builder: Record<string, unknown> = {}
   const chain = (method: string) => vi.fn((...args: unknown[]) => {
     if (method === 'update' || method === 'upsert') { rec.op = method; rec.payload = args[0]; db.writes.push(rec) }
-    if (method === 'eq' || method === 'neq') rec.filters.push([`${method}:${String(args[0])}`, args[1]])
+    if (method === 'eq' || method === 'neq' || method === 'in') rec.filters.push([`${method}:${String(args[0])}`, args[1]])
     return builder
   })
-  for (const m of ['select', 'eq', 'neq', 'is', 'update', 'upsert']) builder[m] = chain(m)
+  for (const m of ['select', 'eq', 'neq', 'in', 'is', 'update', 'upsert']) builder[m] = chain(m)
   builder.maybeSingle = vi.fn(async () => {
     if (name === 'stripe_events') {
       const id = rec.filters.find(([k]) => k === 'eq:id')?.[1] as string
@@ -58,6 +76,10 @@ function table(name: string) {
   })
   builder.then = (resolve: (v: unknown) => unknown) => {
     if (name === 'stripe_events' && rec.op === 'upsert') db.processedEvents.add((rec.payload as { id: string }).id)
+    if (name === 'extra_usage_lots') {
+      const ids = (rec.filters.find(([k]) => k === 'in:stripe_payment_id')?.[1] ?? []) as string[]
+      return resolve({ data: ids.filter((id) => db.lots.has(id)).map((id) => ({ stripe_payment_id: id, cents: db.lots.get(id) })), error: null })
+    }
     return resolve({ data: null, error: null })
   }
   return builder
@@ -84,6 +106,36 @@ function subscription(over: Record<string, unknown> = {}) {
   }
 }
 
+/** A completed Checkout Session as the API returns it (USD amounts). */
+function session(over: Record<string, unknown> = {}) {
+  return {
+    object: 'checkout.session',
+    id: 'cs_2',
+    mode: 'payment',
+    status: 'complete',
+    payment_status: 'paid',
+    payment_intent: 'pi_1',
+    currency: 'usd',
+    created: 1_760_000_000,
+    amount_subtotal: 5000,
+    amount_total: 5000,
+    total_details: { amount_discount: 0 },
+    discounts: [],
+    customer_details: { email: 'buyer@example.com' },
+    metadata: { kind: 'extra_usage', publisher_id: 'user-1', extra_usage_cents: '5000' },
+    ...over,
+  }
+}
+
+/** A session that used the "Publisher first" coupon ($200 off). */
+const withCoupon = (subtotal: number, over: Record<string, unknown> = {}) => session({
+  amount_subtotal: subtotal,
+  amount_total: Math.max(0, subtotal - 20000),
+  total_details: { amount_discount: Math.min(subtotal, 20000) },
+  discounts: [{ coupon: 'co_publisher_first', promotion_code: 'promo_pf' }],
+  ...over,
+})
+
 const rpcCalls = (fn: string) => db.rpc.mock.calls.filter(([name]) => name === fn).map(([, args]) => args)
 
 beforeEach(() => {
@@ -92,9 +144,12 @@ beforeEach(() => {
   db.writes = []
   db.customerOwner = null
   db.converted = true
+  db.lots.clear()
+  db.redemptions.clear()
   process.env.STRIPE_WEBHOOK_SECRET = SECRET
-  db.rpc.mockImplementation(async (fn: string) => {
+  db.rpc.mockImplementation(async (fn: string, args: Record<string, unknown>) => {
     if (fn === 'billing_apply_subscription') return { data: 'editor', error: null }
+    if (fn === 'record_promo_redemption') return { data: recordPromoRedemption(args as never), error: null }
     if (fn === 'add_extra_usage') return { data: 2475, error: null }
     if (fn === 'add_credits') return { data: 900, error: null }
     return { data: null, error: null }
@@ -103,11 +158,16 @@ beforeEach(() => {
   vi.mocked(getStripe).mockReturnValue({
     webhooks: realStripe.webhooks,
     subscriptions: { retrieve: retrieveSubscription, update: updateSubscription, list: listSubscriptions },
-    coupons: { retrieve: retrieveCoupon },
-    charges: { retrieve: retrieveCharge },
-    paymentIntents: { retrieve: retrievePaymentIntent },
+    charges: { retrieve: retrieveCharge, list: listCharges },
+    checkout: { sessions: { retrieve: retrieveSession, list: listSessions } },
+    promotionCodes: { retrieve: retrievePromotionCode },
   } as never)
   retrieveSubscription.mockResolvedValue(subscription())
+  retrievePromotionCode.mockResolvedValue({ id: 'promo_pf', code: 'PUBLISHERFIRST' })
+  retrieveSession.mockImplementation(async (id: string) => session({ id }))
+  listSessions.mockResolvedValue({ data: [session()] })
+  listCharges.mockResolvedValue({ data: [] })
+  sendTransactionalEmail.mockResolvedValue({ sent: true })
   // No duplicate live subscriptions unless a test says otherwise.
   listSubscriptions.mockResolvedValue({ data: [] })
   vi.spyOn(console, 'log').mockImplementation(() => undefined)
@@ -176,23 +236,14 @@ describe('subscriptions', () => {
     expect(rpcCalls('billing_apply_subscription')[0]).toMatchObject({ p_publisher_id: 'user-9' })
   })
 
-  it('removes a promo discount that followed a portal switch to Publisher', async () => {
+  it('leaves a promo discount alone on any plan: the coupon’s own Stripe settings decide', async () => {
     retrieveSubscription.mockResolvedValue(subscription({
-      metadata: { publisher_id: 'user-1' },
-      discounts: [{ id: 'di_1', object: 'discount', source: { type: 'coupon', coupon: { id: 'co_1', percent_off: 5, amount_off: null, currency: null, valid: true, applies_to: null } } }],
+      discounts: [{ id: 'di_1', object: 'discount', source: { type: 'coupon', coupon: 'co_publisher_first' } }],
       items: { data: [{ current_period_start: 1, current_period_end: 2, price: { id: 'price_pub', lookup_key: 'a47_plan_publisher_monthly' } }] },
     }))
     await POST(signed({ id: 'evt_sub_4', type: 'customer.subscription.updated', data: { object: subscription() } }))
-    expect(updateSubscription).toHaveBeenCalledWith('sub_1', { discounts: '' })
-    expect(rpcCalls('billing_apply_subscription')[0]).toMatchObject({ p_plan: 'publisher' })
-  })
-
-  it('keeps a promo discount that is allowed on the current plan', async () => {
-    retrieveSubscription.mockResolvedValue(subscription({
-      discounts: [{ id: 'di_1', object: 'discount', source: { type: 'coupon', coupon: { id: 'co_1', percent_off: 5, amount_off: null, currency: null, valid: false, applies_to: null } } }],
-    }))
-    await POST(signed({ id: 'evt_sub_5', type: 'customer.subscription.updated', data: { object: subscription() } }))
     expect(updateSubscription).not.toHaveBeenCalled()
+    expect(rpcCalls('billing_apply_subscription')[0]).toMatchObject({ p_plan: 'publisher' })
   })
 
   it('reads the plan from the price’s metadata after a price change took the lookup key away', async () => {
@@ -228,13 +279,48 @@ describe('subscriptions', () => {
   })
 
   it('syncs the plan from a completed plan checkout', async () => {
-    await POST(signed({
-      id: 'evt_cs_plan',
-      type: 'checkout.session.completed',
-      data: { object: { object: 'checkout.session', id: 'cs_1', mode: 'subscription', payment_status: 'paid', subscription: 'sub_1', metadata: { kind: 'plan', publisher_id: 'user-1', plan: 'editor' } } },
-    }))
+    retrieveSession.mockResolvedValue(session({ id: 'cs_1', mode: 'subscription', amount_subtotal: 4900, amount_total: 4900, metadata: { kind: 'plan', publisher_id: 'user-1', plan: 'editor' } }))
+    await POST(signed({ id: 'evt_cs_plan', type: 'checkout.session.completed', data: { object: { object: 'checkout.session', id: 'cs_1', mode: 'subscription', payment_status: 'paid', subscription: 'sub_1', metadata: { kind: 'plan', publisher_id: 'user-1', plan: 'editor' } } } }))
     expect(rpcCalls('billing_apply_subscription')).toHaveLength(1)
     expect(rpcCalls('add_extra_usage')).toHaveLength(0)
+    expect(rpcCalls('record_promo_redemption')).toHaveLength(0)
+  })
+
+  it('records a promo code on a plan once per person; a repeat use emails Andre once', async () => {
+    const planWithCoupon = (id: string) => withCoupon(30000, { id, mode: 'subscription', payment_intent: null, metadata: { kind: 'plan', publisher_id: 'user-1', plan: 'publisher' } })
+    retrieveSession.mockImplementation(async (id: string) => planWithCoupon(id))
+    const completed = (evt: string, id: string) => signed({ id: evt, type: 'checkout.session.completed', data: { object: { ...JSON.parse(JSON.stringify(planWithCoupon(id))), subscription: 'sub_1' } } })
+
+    await POST(completed('evt_plan_first', 'cs_first'))
+    expect(rpcCalls('record_promo_redemption')[0]).toMatchObject({
+      p_publisher_id: 'user-1', p_coupon_id: 'co_publisher_first', p_promotion_code_id: 'promo_pf', p_code: 'PUBLISHERFIRST',
+      p_checkout_session_id: 'cs_first', p_kind: 'plan', p_discount_cents: 20000,
+    })
+    expect(sendTransactionalEmail).not.toHaveBeenCalled()
+
+    await POST(completed('evt_plan_again', 'cs_again'))
+    expect(sendTransactionalEmail).toHaveBeenCalledTimes(1)
+    expect(sendTransactionalEmail).toHaveBeenCalledWith(expect.objectContaining({
+      to: 'andre@a47.ae',
+      subject: 'Promo code used twice: PUBLISHERFIRST by buyer@example.com',
+    }))
+    expect(reportOpsAlert).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'billing_promo_repeat_use', dedupeKey: 'cs_again' }))
+
+    expect(sendTransactionalEmail).toHaveBeenCalledWith(expect.objectContaining({ idempotencyKey: 'promo-repeat-cs_again' }))
+  })
+
+  it('retries (500) when the repeat-use email could not be sent, then sends it under the same key', async () => {
+    const planWithCoupon = (id: string) => withCoupon(30000, { id, mode: 'subscription', payment_intent: null, metadata: { kind: 'plan', publisher_id: 'user-1', plan: 'publisher' } })
+    retrieveSession.mockImplementation(async (id: string) => planWithCoupon(id))
+    const completed = (evt: string, id: string) => signed({ id: evt, type: 'checkout.session.completed', data: { object: { ...JSON.parse(JSON.stringify(planWithCoupon(id))), subscription: 'sub_1' } } })
+    await POST(completed('evt_first', 'cs_first'))
+    sendTransactionalEmail.mockResolvedValueOnce({ sent: false, reason: 'provider-error' })
+    const failed = await POST(completed('evt_repeat', 'cs_repeat'))
+    expect(failed.status).toBe(500)
+    expect(db.processedEvents.has('evt_repeat')).toBe(false)
+    const retried = await POST(completed('evt_repeat', 'cs_repeat'))
+    expect(retried.status).toBe(200)
+    expect(sendTransactionalEmail).toHaveBeenLastCalledWith(expect.objectContaining({ idempotencyKey: 'promo-repeat-cs_repeat' }))
   })
 
   it('returns 500 (Stripe retries) and does not record the event when applying fails', async () => {
@@ -255,14 +341,10 @@ describe('extra usage', () => {
     metadata: { kind: 'extra_usage', publisher_id: 'user-1', extra_usage_cents: '5000' },
     ...over,
   })
+  const completed = (evt: string, object: Record<string, unknown>) => signed({ id: evt, type: 'checkout.session.completed', data: { object } })
 
   it('credits a paid extra-usage checkout once, as a 12-month lot keyed on the PaymentIntent', async () => {
-    retrievePaymentIntent.mockResolvedValue(pi())
-    await POST(signed({
-      id: 'evt_cs_extra',
-      type: 'checkout.session.completed',
-      data: { object: { object: 'checkout.session', id: 'cs_2', mode: 'payment', payment_status: 'paid', payment_intent: 'pi_1', metadata: { kind: 'extra_usage', publisher_id: 'user-1', extra_usage_cents: '5000' } } },
-    }))
+    await POST(completed('evt_cs_extra', session()))
     expect(rpcCalls('add_extra_usage')).toEqual([{
       p_publisher_id: 'user-1',
       p_cents: 5000,
@@ -271,19 +353,106 @@ describe('extra usage', () => {
       p_source: 'checkout',
       p_purchased_at: new Date(1_760_000_000_000).toISOString(),
     }])
+    expect(rpcCalls('record_promo_redemption')).toHaveLength(0)
   })
 
-  it('credits from payment_intent.succeeded too (same payment id, so only one counts in SQL)', async () => {
+  it('reads the amounts from the session the API returns, not the event payload (Adaptive Pricing)', async () => {
+    // An older-version event can carry the customer's local currency (MYR); the API answers in USD.
+    await POST(completed('evt_cs_myr', session({ currency: 'myr', amount_subtotal: 21000, amount_total: 21000 })))
+    expect(retrieveSession).toHaveBeenCalledWith('cs_2')
+    expect(rpcCalls('add_extra_usage')[0]).toMatchObject({ p_cents: 5000 })
+  })
+
+  it('credits from payment_intent.succeeded too, through its Checkout Session (same payment id)', async () => {
     await POST(signed({ id: 'evt_pi_ok', type: 'payment_intent.succeeded', data: { object: pi() } }))
+    expect(listSessions).toHaveBeenCalledWith({ payment_intent: 'pi_1', limit: 1 })
     expect(rpcCalls('add_extra_usage')[0]).toMatchObject({ p_stripe_payment_id: 'pi_1', p_cents: 5000 })
   })
 
-  it('never credits more than was paid, nor an amount we do not sell', async () => {
-    await POST(signed({ id: 'evt_pi_short', type: 'payment_intent.succeeded', data: { object: pi({ amount_received: 2000 }) } }))
+  it('never credits more than was paid without a code, nor an amount we do not sell', async () => {
+    retrieveSession.mockResolvedValue(session({ amount_subtotal: 2000, amount_total: 2000 }))
+    await POST(completed('evt_cs_short', session()))
     expect(rpcCalls('add_extra_usage')[0]).toMatchObject({ p_cents: 2000 })
     db.rpc.mockClear()
-    await POST(signed({ id: 'evt_pi_odd', type: 'payment_intent.succeeded', data: { object: pi({ metadata: { kind: 'extra_usage', publisher_id: 'user-1', extra_usage_cents: '7777' } }) } }))
+    retrieveSession.mockResolvedValue(session({ metadata: { kind: 'extra_usage', publisher_id: 'user-1', extra_usage_cents: '7777' } }))
+    await POST(completed('evt_cs_odd', session()))
     expect(rpcCalls('add_extra_usage')).toHaveLength(0)
+  })
+
+  it('credits the FULL pack on a first use of a code: what was paid, plus the discounted part', async () => {
+    retrieveSession.mockResolvedValue(withCoupon(50000, { metadata: { kind: 'extra_usage', publisher_id: 'user-1', extra_usage_cents: '50000' } }))
+    await POST(completed('evt_cs_promo', session()))
+    expect(rpcCalls('add_extra_usage')).toEqual([
+      expect.objectContaining({ p_cents: 30000, p_stripe_payment_id: 'pi_1', p_description: 'Extra usage: $300.00' }),
+      expect.objectContaining({ p_cents: 20000, p_stripe_payment_id: 'promo:pi_1', p_description: 'Extra usage (promo code PUBLISHERFIRST): $200.00' }),
+    ])
+    expect(rpcCalls('record_promo_redemption')[0]).toMatchObject({ p_kind: 'extra_usage', p_discount_cents: 20000 })
+  })
+
+  it('credits a 100%-off pack (no PaymentIntent) under the session id', async () => {
+    retrieveSession.mockResolvedValue(withCoupon(2000, { id: 'cs_free', payment_intent: null, metadata: { kind: 'extra_usage', publisher_id: 'user-1', extra_usage_cents: '2000' } }))
+    const res = await POST(completed('evt_cs_free', session({ id: 'cs_free', payment_intent: null })))
+    expect(res.status).toBe(200)
+    expect(rpcCalls('add_extra_usage')).toEqual([expect.objectContaining({ p_cents: 2000, p_stripe_payment_id: 'promo:cs_free' })])
+  })
+
+  it('credits only what was paid when the same person uses the coupon again', async () => {
+    const meta = { kind: 'extra_usage', publisher_id: 'user-1', extra_usage_cents: '50000' }
+    retrieveSession.mockImplementation(async (id: string) => withCoupon(50000, { id, payment_intent: `pi_${id}`, metadata: meta }))
+    await POST(completed('evt_cs_1', session({ id: 'cs_a' })))
+    db.rpc.mockClear()
+    await POST(completed('evt_cs_2', session({ id: 'cs_b' })))
+    expect(rpcCalls('add_extra_usage')).toEqual([expect.objectContaining({ p_cents: 30000, p_stripe_payment_id: 'pi_cs_b' })])
+    expect(sendTransactionalEmail).not.toHaveBeenCalled()
+  })
+
+  it('a webhook redelivery of a first use still credits the promo part (idempotent per session)', async () => {
+    retrieveSession.mockResolvedValue(withCoupon(50000, { metadata: { kind: 'extra_usage', publisher_id: 'user-1', extra_usage_cents: '50000' } }))
+    await POST(completed('evt_cs_x', session()))
+    db.rpc.mockClear()
+    await POST(signed({ id: 'evt_pi_x', type: 'payment_intent.succeeded', data: { object: pi({ amount_received: 30000 }) } }))
+    expect(rpcCalls('add_extra_usage').map((a) => (a as { p_stripe_payment_id: string }).p_stripe_payment_id)).toEqual(['pi_1', 'promo:pi_1'])
+  })
+
+  it('credits the pack price without tax: paid = subtotal − discount', async () => {
+    retrieveSession.mockResolvedValue(session({
+      amount_subtotal: 2000, amount_total: 1100, total_details: { amount_discount: 1000 },
+      discounts: [{ coupon: 'co_ten', promotion_code: null }],
+      metadata: { kind: 'extra_usage', publisher_id: 'user-1', extra_usage_cents: '2000' },
+    }))
+    await POST(completed('evt_cs_tax', session()))
+    expect(rpcCalls('add_extra_usage').map((a) => (a as { p_cents: number }).p_cents)).toEqual([1000, 1000])
+  })
+
+  it('retries (500) a payment that succeeded before its session shows it paid (bank debit)', async () => {
+    listSessions.mockResolvedValue({ data: [session({ payment_status: 'unpaid' })] })
+    const res = await POST(signed({ id: 'evt_pi_async', type: 'payment_intent.succeeded', data: { object: pi() } }))
+    expect(res.status).toBe(500)
+    expect(db.processedEvents.has('evt_pi_async')).toBe(false)
+    expect(rpcCalls('add_extra_usage')).toHaveLength(0)
+  })
+
+  it('credits an async payment when Stripe says it succeeded', async () => {
+    await POST(signed({ id: 'evt_cs_async_ok', type: 'checkout.session.async_payment_succeeded', data: { object: session() } }))
+    expect(rpcCalls('add_extra_usage')[0]).toMatchObject({ p_stripe_payment_id: 'pi_1', p_cents: 5000 })
+  })
+
+  it('applies a refund that was processed before the pack was credited', async () => {
+    retrieveSession.mockResolvedValue(withCoupon(50000, { metadata: { kind: 'extra_usage', publisher_id: 'user-1', extra_usage_cents: '50000' } }))
+    listCharges.mockResolvedValue({ data: [{ id: 'ch_early', amount: 30000, amount_refunded: 30000 }] })
+    retrieveCharge.mockResolvedValue({ id: 'ch_early', amount: 30000, amount_refunded: 30000 })
+    // The lots exist once credited.
+    db.rpc.mockImplementation(async (fn: string, args: Record<string, unknown>) => {
+      if (fn === 'record_promo_redemption') return { data: recordPromoRedemption(args as never), error: null }
+      if (fn === 'add_extra_usage') { db.lots.set(args.p_stripe_payment_id as string, args.p_cents as number); return { data: 1, error: null } }
+      if (fn === 'reverse_extra_usage') return { data: { found: true, publisher_id: 'user-1', removed: 1, short: 0 }, error: null }
+      return { data: null, error: null }
+    })
+    await POST(completed('evt_cs_late', session()))
+    expect(rpcCalls('reverse_extra_usage')).toEqual([
+      expect.objectContaining({ p_stripe_payment_id: 'pi_1', p_total_cents: 30000 }),
+      expect.objectContaining({ p_stripe_payment_id: 'promo:pi_1', p_total_cents: 20000 }),
+    ])
   })
 
   it('credits an auto-reload top-up and marks its attempt succeeded', async () => {
@@ -292,7 +461,8 @@ describe('extra usage', () => {
       type: 'payment_intent.succeeded',
       data: { object: pi({ id: 'pi_r', amount_received: 2000, metadata: { kind: 'auto_reload', publisher_id: 'user-1', attempt_id: 'att-1', extra_usage_cents: '2000' } }) },
     }))
-    expect(rpcCalls('add_extra_usage')[0]).toMatchObject({ p_source: 'auto_reload', p_cents: 2000, p_stripe_payment_id: 'pi_r' })
+    expect(listSessions).not.toHaveBeenCalled()
+    expect(rpcCalls('add_extra_usage')[0]).toMatchObject({ p_source: 'auto_reload', p_cents: 2000, p_stripe_payment_id: 'pi_r', p_description: 'Extra usage auto-reload: $20.00' })
     expect(db.writes.find((w) => w.table === 'auto_reload_attempts')?.payload).toMatchObject({ status: 'succeeded', payment_intent_id: 'pi_r' })
   })
 
@@ -309,40 +479,63 @@ describe('extra usage', () => {
 })
 
 describe('refunds, disputes and the ceiling', () => {
-  it('removes the unspent part of a refunded extra-usage payment (cumulative amount)', async () => {
-    db.rpc.mockImplementation(async (fn: string) => (fn === 'reverse_extra_usage'
-      ? { data: { found: true, publisher_id: 'user-1', removed: 2000, short: 0 }, error: null }
-      : { data: null, error: null }))
+  const found = (removed: number, short = 0) => ({ data: { found: true, publisher_id: 'user-1', removed, short }, error: null })
+
+  it('removes the refunded share of an extra-usage payment (cumulative)', async () => {
+    db.lots.set('pi_1', 5000)
+    retrieveCharge.mockResolvedValue({ id: 'ch_1', amount: 5000, amount_refunded: 2000 })
+    db.rpc.mockImplementation(async (fn: string) => (fn === 'reverse_extra_usage' ? found(2000) : { data: null, error: null }))
     await POST(signed({ id: 'evt_refund', type: 'charge.refunded', data: { object: { object: 'charge', id: 'ch_1', payment_intent: 'pi_1', amount_refunded: 2000 } } }))
     expect(rpcCalls('reverse_extra_usage')).toEqual([{ p_stripe_payment_id: 'pi_1', p_total_cents: 2000, p_reason: 'Extra usage refunded' }])
     expect(reportOpsAlert).not.toHaveBeenCalled()
   })
 
+  it('removes the same share of a promo code’s part when a discounted pack is refunded', async () => {
+    db.lots.set('pi_1', 30000)
+    db.lots.set('promo:pi_1', 20000)
+    retrieveCharge.mockResolvedValue({ id: 'ch_1', amount: 30000, amount_refunded: 15000 })
+    db.rpc.mockImplementation(async (fn: string) => (fn === 'reverse_extra_usage' ? found(1) : { data: null, error: null }))
+    await POST(signed({ id: 'evt_refund_promo', type: 'charge.refunded', data: { object: { object: 'charge', id: 'ch_1', payment_intent: 'pi_1', amount_refunded: 15000 } } }))
+    expect(rpcCalls('reverse_extra_usage')).toEqual([
+      expect.objectContaining({ p_stripe_payment_id: 'pi_1', p_total_cents: 15000 }),
+      expect.objectContaining({ p_stripe_payment_id: 'promo:pi_1', p_total_cents: 10000 }),
+    ])
+  })
+
+  it('ignores a refund that bought no extra usage (a plan) without reading the charge', async () => {
+    await POST(signed({ id: 'evt_refund_plan', type: 'charge.refunded', data: { object: { object: 'charge', id: 'ch_p', payment_intent: 'pi_plan', amount_refunded: 1900 } } }))
+    expect(retrieveCharge).not.toHaveBeenCalled()
+    expect(rpcCalls('reverse_extra_usage')).toHaveLength(0)
+  })
+
   it('alerts when the refunded usage was already spent', async () => {
-    db.rpc.mockImplementation(async (fn: string) => (fn === 'reverse_extra_usage'
-      ? { data: { found: true, publisher_id: 'user-1', removed: 500, short: 1500 }, error: null }
-      : { data: null, error: null }))
+    db.lots.set('pi_2', 2000)
+    retrieveCharge.mockResolvedValue({ id: 'ch_2', amount: 2000, amount_refunded: 2000 })
+    db.rpc.mockImplementation(async (fn: string) => (fn === 'reverse_extra_usage' ? found(500, 1500) : { data: null, error: null }))
     await POST(signed({ id: 'evt_refund2', type: 'charge.refunded', data: { object: { object: 'charge', id: 'ch_2', payment_intent: 'pi_2', amount_refunded: 2000 } } }))
     expect(reportOpsAlert).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'billing_extra_usage_refund_after_use', dedupeKey: 'ch_2' }))
   })
 
   it('reverses a disputed extra-usage payment and always alerts on a dispute', async () => {
-    db.rpc.mockImplementation(async (fn: string) => (fn === 'reverse_extra_usage'
-      ? { data: { found: false }, error: null }
-      : { data: null, error: null }))
-    retrieveCharge.mockResolvedValue({ id: 'ch_9', amount_refunded: 1000 })
-    await POST(signed({ id: 'evt_dispute', type: 'charge.dispute.created', data: { object: { object: 'dispute', id: 'dp_1', charge: 'ch_9', payment_intent: 'pi_plan', amount: 4000 } } }))
-    // Cumulative: $10 already refunded + the $40 dispute.
-    expect(rpcCalls('reverse_extra_usage')[0]).toMatchObject({ p_stripe_payment_id: 'pi_plan', p_total_cents: 5000 })
+    db.lots.set('pi_d', 10000)
+    retrieveCharge.mockResolvedValue({ id: 'ch_9', amount: 10000, amount_refunded: 1000 })
+    db.rpc.mockImplementation(async (fn: string) => (fn === 'reverse_extra_usage' ? found(5000) : { data: null, error: null }))
+    await POST(signed({ id: 'evt_dispute', type: 'charge.dispute.created', data: { object: { object: 'dispute', id: 'dp_1', charge: 'ch_9', payment_intent: 'pi_d', amount: 4000 } } }))
+    // Cumulative: $10 already refunded + the $40 dispute = half of the $100 charge.
+    expect(rpcCalls('reverse_extra_usage')[0]).toMatchObject({ p_stripe_payment_id: 'pi_d', p_total_cents: 5000 })
     expect(reportOpsAlert).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'billing_dispute', dedupeKey: 'dp_1' }))
+  })
+
+  it('alerts on a dispute of a plan payment too', async () => {
+    await POST(signed({ id: 'evt_dispute_plan', type: 'charge.dispute.created', data: { object: { object: 'dispute', id: 'dp_2', charge: 'ch_p', payment_intent: 'pi_plan', amount: 1900 } } }))
+    expect(rpcCalls('reverse_extra_usage')).toHaveLength(0)
+    expect(reportOpsAlert).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'billing_dispute', dedupeKey: 'dp_2' }))
   })
 
   it('alerts (and does not fail the webhook) when a purchase only partly fits under the ceiling', async () => {
     db.rpc.mockImplementation(async (fn: string) => (fn === 'add_extra_usage' ? { data: -3, error: null } : { data: null, error: null }))
-    const res = await POST(signed({ id: 'evt_pi_cap', type: 'payment_intent.succeeded', data: { object: {
-      object: 'payment_intent', id: 'pi_cap', created: 1, amount_received: 50000, status: 'succeeded',
-      metadata: { kind: 'extra_usage', publisher_id: 'user-1', extra_usage_cents: '50000' },
-    } } }))
+    retrieveSession.mockResolvedValue(session({ payment_intent: 'pi_cap', amount_subtotal: 50000, amount_total: 50000, metadata: { kind: 'extra_usage', publisher_id: 'user-1', extra_usage_cents: '50000' } }))
+    const res = await POST(signed({ id: 'evt_cs_cap', type: 'checkout.session.completed', data: { object: session() } }))
     expect(res.status).toBe(200)
     expect(reportOpsAlert).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       kind: 'billing_extra_usage_over_ceiling',

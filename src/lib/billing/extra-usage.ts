@@ -11,17 +11,24 @@ import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 
 export type ExtraUsageSource = 'checkout' | 'auto_reload'
 
-/**
- * How many cents a payment buys: the amount our metadata names, never more than was paid. Null when
- * the metadata is not one of our amounts (nothing is credited; the error is logged by the caller).
- */
-export function extraUsageCentsFor(source: ExtraUsageSource, metadataCents: unknown, amountPaidCents: number | null | undefined): number | null {
+/** The pack our metadata names, in cents, or null when it is not one of our amounts. */
+export function extraUsagePackCents(source: ExtraUsageSource, metadataCents: unknown): number | null {
   const cents = typeof metadataCents === 'string' ? Number.parseInt(metadataCents, 10) : Number.NaN
   if (!Number.isInteger(cents) || cents <= 0) return null
   const allowed = source === 'auto_reload'
     ? cents === AUTO_RELOAD_AMOUNT_CENTS
     : isExtraUsageAmount(cents / EXTRA_USAGE_CENTS_PER_DOLLAR)
-  if (!allowed) return null
+  return allowed ? cents : null
+}
+
+/**
+ * How many cents a payment buys: the amount our metadata names, never more than was paid. Null when
+ * the metadata is not one of our amounts (nothing is credited; the error is logged by the caller).
+ * A promo code's discounted part is credited separately (stripe-webhook.ts).
+ */
+export function extraUsageCentsFor(source: ExtraUsageSource, metadataCents: unknown, amountPaidCents: number | null | undefined): number | null {
+  const cents = extraUsagePackCents(source, metadataCents)
+  if (cents === null) return null
   const paid = typeof amountPaidCents === 'number' && Number.isFinite(amountPaidCents) ? amountPaidCents : 0
   const credited = Math.min(cents, paid)
   return credited > 0 ? credited : null
@@ -29,13 +36,24 @@ export function extraUsageCentsFor(source: ExtraUsageSource, metadataCents: unkn
 
 export async function creditExtraUsage(
   service: SupabaseClient,
-  input: { publisherId: string; cents: number; paymentId: string; source: ExtraUsageSource; purchasedAt?: Date },
+  input: {
+    publisherId: string
+    cents: number
+    paymentId: string
+    source: ExtraUsageSource
+    purchasedAt?: Date
+    /** Ledger wording before the amount; default "Extra usage" / "Extra usage auto-reload". */
+    label?: string
+    /** A promo code's part of a pack: nothing was paid for it, so nothing is refunded. */
+    discounted?: boolean
+  },
 ): Promise<{ total: number; alreadyCredited: boolean; capped: boolean }> {
   const dollars = (input.cents / 100).toFixed(2)
+  const label = input.label ?? (input.source === 'auto_reload' ? 'Extra usage auto-reload' : 'Extra usage')
   const { data, error } = await service.rpc('add_extra_usage', {
     p_publisher_id: input.publisherId,
     p_cents: input.cents,
-    p_description: input.source === 'auto_reload' ? `Extra usage auto-reload: $${dollars}` : `Extra usage: $${dollars}`,
+    p_description: `${label}: $${dollars}`,
     p_stripe_payment_id: input.paymentId,
     p_source: input.source,
     p_purchased_at: (input.purchasedAt ?? new Date()).toISOString(),
@@ -53,7 +71,9 @@ export async function creditExtraUsage(
     await reportOpsAlert(service, {
       kind: 'billing_extra_usage_over_ceiling',
       dedupeKey: input.paymentId,
-      message: `A paid extra-usage purchase did not fully fit under the $100,000 limit: ${creditedCents} of ${input.cents} cents credited. Refund the rest.`,
+      message: input.discounted
+        ? `A promo code's extra usage did not fully fit under the $100,000 limit: ${creditedCents} of ${input.cents} cents credited. It was not paid for: nothing to refund.`
+        : `A paid extra-usage purchase did not fully fit under the $100,000 limit: ${creditedCents} of ${input.cents} cents credited. Refund the rest.`,
       context: {
         publisherId: input.publisherId,
         paymentId: input.paymentId,
@@ -61,6 +81,7 @@ export async function creditExtraUsage(
         creditedCents,
         uncreditedCents: input.cents - creditedCents,
         source: input.source,
+        discounted: Boolean(input.discounted),
       },
     })
     return { total: data, alreadyCredited: false, capped: true }
