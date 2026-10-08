@@ -1,8 +1,12 @@
 import { ClientUsageBar } from '@/components/mission-control/ClientUsageBar'
 import { getClientUsageDisplay } from '@/lib/usage/workspace-billing-display'
-import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { createClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
-import { canReviewWorkspace, getMcCapabilities } from '@/lib/workspace/mc-capabilities'
+import { canReviewWorkspace } from '@/lib/workspace/mc-capabilities'
+import { isClientView } from '@/lib/workspace/client-view'
+import { getViewerCapabilities } from '@/lib/workspace/client-view-gate'
+import { loadClientShellData } from '@/lib/workspace/client-shell-data'
+import { ClientWorkspaceShell } from '@/components/workspace/client-view/ClientWorkspaceShell'
 import Link from 'next/link'
 import { redirect, notFound } from 'next/navigation'
 import { AppToaster } from '@/components/shell/AppToaster'
@@ -68,10 +72,34 @@ export default async function WorkspaceLayout({
 
   // ENG-885: Determine if user is external (limited access) via capability model
   // Do NOT use actor.via === 'allowlist' — owner short-circuit would show ChatPanel to allowlisted owners
-  const service = await createServiceClient()
-  const capabilities = await getMcCapabilities(service, user.id)
+  // Request-cached, so the page under this layout reuses the same lookup.
+  const capabilities = await getViewerCapabilities(user.id)
   const isExternalUser = capabilities.kind === 'external'
   const canReview = canReviewWorkspace(capabilities, workspaceId)
+
+  // ENG-1073 — invited clients get their own shell and return here, before the staff query below.
+  // That query selects the whole `client_workspaces` row (agent config included) and hands it to a
+  // client component, so a client must never reach it. Staff and owners continue unchanged.
+  if (isClientView(capabilities)) {
+    const shell = await loadClientShellData(actor.client, supabase, workspaceId, user.id)
+    if (!shell) notFound()
+    return (
+      <>
+        <ClientWorkspaceShell
+          workspaceId={workspaceId}
+          workspaceName={shell.workspaceName}
+          viewerName={shell.viewerName}
+          pendingCount={shell.pendingCount}
+          waitingForLive={shell.waitingForLive}
+          canReview={canReview}
+        >
+          {children}
+        </ClientWorkspaceShell>
+        <AnalyticsIdentity userId={user.id} isStaff={false} />
+        <AppToaster />
+      </>
+    )
+  }
 
   // Authorize the production workspace before credits or any workspace content is loaded.
   const [workspaceResult, sidebarRows, creditsResult, viewerResult, staffResult] = await Promise.all([

@@ -36,6 +36,7 @@ vi.mock('@/components/workspace/ChatPanelWrapper', () => ({ ChatPanelWrapper: ()
 vi.mock('@/components/dashboard/MobileTabBar', () => ({ MobileTabBar: () => null }))
 vi.mock('@/components/credits/CreditBalanceProvider', () => ({ CreditBalanceProvider: () => null }))
 vi.mock('@/components/credits/CreditBalanceErrorBoundary', () => ({ CreditBalanceErrorBoundary: () => null }))
+vi.mock('@/components/workspace/client-view/ClientWorkspaceShell', () => ({ ClientWorkspaceShell: () => null }))
 
 import { GET, PATCH, DELETE } from './route'
 import { GET as listWorkspaces } from '../route'

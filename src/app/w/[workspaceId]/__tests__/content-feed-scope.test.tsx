@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import WorkspaceChatFeedPage from '../page'
+import WorkspaceChatFeedPage from '../WorkspaceChatFeedPage'
 
 const contentFeedSpy = vi.fn()
 
