@@ -464,6 +464,33 @@ describe('Power Studio canvas', () => {
     expect(screen.queryByRole('complementary', { name: 'Canvas rail' })).not.toBeInTheDocument()
   })
 
+  it('keeps a finished video visible after its Prompt wire is removed', () => {
+    const { container } = render(
+      <PowerStudioCanvas
+        initialNodes={[
+          {
+            id: 'videoGen-unwired',
+            type: 'videoGen',
+            position: { x: 0, y: 0 },
+            data: {
+              ...createPowerNodeData('videoGen', 'Seedance 2.5'),
+              status: 'done',
+              modelId: 'seedance-2-5',
+              previewUrl: 'https://cdn.example.com/take-1.mp4',
+              generationId: 'gen-1',
+              outputVersions: [{ generationId: 'gen-1', url: 'https://cdn.example.com/take-1.mp4' }],
+            },
+          },
+        ]}
+        initialEdges={[]}
+      />,
+    )
+
+    const node = container.querySelector('[data-node-id="videoGen-unwired"]') as HTMLElement
+    expect(node.querySelector('video')).toHaveAttribute('src', 'https://cdn.example.com/take-1.mp4')
+    expect(node).not.toHaveTextContent('Connect a Prompt, or type one in the Inspector.')
+  })
+
   it('folds to an upright rail when a block is selected, and opens again from the rail', () => {
     const { container } = render(
       <PowerStudioCanvas templateId="ugc_ad" />,

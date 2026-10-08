@@ -1003,6 +1003,8 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
   const canRunVideo = data.kind === 'videoGen'
   const canRun = canRunImage || canRunVideo
   const missingPrompt = needsPrompt({ id, data }, flowNodes, edges)
+  // Unwiring the Prompt must not hide takes that already finished.
+  const showPromptPlaceholder = missingPrompt && takesForNode(data).length === 0
   const runVerb =
     data.runProblem === 'failed' || data.status === 'error'
       ? 'Try again'
@@ -1172,15 +1174,15 @@ function NodeFace({ id, data, selected }: NodeProps<PowerStudioNode>) {
             uploadError={data.uploadError}
             onFile={file => void applyLocalMediaFile(file)}
           />
-        ) : data.runProblem || missingPrompt ? (
+        ) : data.runProblem || showPromptPlaceholder ? (
           <div
             className="mt-2 flex min-h-48 flex-col items-center justify-center px-4 text-center"
-            aria-label={data.runProblem === 'lost' ? 'Lost track' : missingPrompt ? 'Needs a prompt' : "Didn't work"}
+            aria-label={data.runProblem === 'lost' ? 'Lost track' : showPromptPlaceholder ? 'Needs a prompt' : "Didn't work"}
           >
             <p className="text-xs text-stage-muted">
               {data.runProblem === 'lost'
                 ? 'We lost track of this run. Check Library before you run it again.'
-                : missingPrompt
+                : showPromptPlaceholder
                   ? 'Connect a Prompt, or type one in the Inspector.'
                   : "Didn't work. Try again."}
             </p>
