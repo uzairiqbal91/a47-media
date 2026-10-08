@@ -10,7 +10,7 @@ import { Sidebar } from '../sidebar'
 import { Rail } from '../rail'
 import { SHELL_TOOLS, isNavActive, isToolActive, shellNavItems } from '../shell-nav'
 import { ALLOWED_ROUTES_FOR_GATED_USERS } from '@/lib/constants/feature-gating'
-import { FOR_BUSINESS_MISSION_CONTROL_HREF, MISSION_CONTROL_HREF } from '@/lib/dashboard/nav-items'
+import { MISSION_CONTROL_DEMO_HREF, MISSION_CONTROL_HREF } from '@/lib/dashboard/nav-items'
 
 let mockPathname = '/dashboard/ai-videos'
 vi.mock('next/navigation', () => ({
@@ -62,7 +62,7 @@ describe('shellNavItems', () => {
       'Library',
       'Mission Control',
     ])
-    expect(shellNavItems().at(-1)?.href).toBe(FOR_BUSINESS_MISSION_CONTROL_HREF)
+    expect(shellNavItems().at(-1)?.href).toBe(MISSION_CONTROL_DEMO_HREF)
     expect(shellNavItems(false, false).some((item) => item.href === MISSION_CONTROL_HREF)).toBe(false)
   })
 
@@ -164,7 +164,7 @@ describe('Sidebar', () => {
     const { rerender } = render(<Sidebar usage={WEEK} />)
     expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
       'href',
-      FOR_BUSINESS_MISSION_CONTROL_HREF,
+      MISSION_CONTROL_DEMO_HREF,
     )
 
     rerender(<Sidebar usage={WEEK} isExternal />)
@@ -220,7 +220,7 @@ describe('Rail', () => {
     rerender(<Rail usage={WEEK} />)
     expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
       'href',
-      FOR_BUSINESS_MISSION_CONTROL_HREF,
+      MISSION_CONTROL_DEMO_HREF,
     )
   })
 

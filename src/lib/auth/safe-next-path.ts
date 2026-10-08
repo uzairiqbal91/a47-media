@@ -9,6 +9,8 @@ export function safeNextPath(value: string | null | undefined): string {
     if (parsed.origin !== 'https://a47.local') return DEFAULT_DASHBOARD_ROUTE
     const path = parsed.pathname
     if (path === '/oauth/mcp/authorize') return `${path}${parsed.search}`
+    // The public Mission Control demo: sign-up / log-in from its popup come back with the popup open.
+    if (path === '/mission-control/demo') return `${path}${parsed.search}`
     if (path !== '/mission-control/preview' && !path.startsWith('/mission-control/preview/')) {
       return DEFAULT_DASHBOARD_ROUTE
     }

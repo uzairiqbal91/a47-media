@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
@@ -12,7 +12,15 @@ import { createClient } from '@/lib/supabase/client'
 import { Loader2, Eye, EyeOff, CheckCircle2 } from 'lucide-react'
 import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 import { trackEvent } from '@/lib/analytics/gtag'
+import { safeNextPath } from '@/lib/auth/safe-next-path'
 import { formatUsageDollars, PLAN_WEEKLY_LIMIT_CENTS } from '@/lib/usage/prices'
+
+// Where to go after signing up: an allowlisted ?next= (e.g. the Mission Control demo's popup), else the dashboard.
+// Read from the URL on demand, so the page needs no Suspense boundary for useSearchParams.
+function nextFromUrl(): string {
+  if (typeof window === 'undefined') return DEFAULT_DASHBOARD_ROUTE
+  return safeNextPath(new URLSearchParams(window.location.search).get('next'))
+}
 
 export default function SignUpPage() {
   const ui = useAuthLook()
@@ -26,6 +34,13 @@ export default function SignUpPage() {
   const [loading, setLoading] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
+  const [loginHref, setLoginHref] = useState('/auth/login')
+
+  // Carry ?next= over to "Sign in", so switching to log-in still comes back to the same place.
+  useEffect(() => {
+    const next = nextFromUrl()
+    if (next !== DEFAULT_DASHBOARD_ROUTE) setLoginHref(`/auth/login?next=${encodeURIComponent(next)}`)
+  }, [])
 
   const handleGoogleSignIn = async () => {
     setError('')
@@ -35,7 +50,7 @@ export default function SignUpPage() {
       const { error } = await supabase.auth.signInWithOAuth({
         provider: 'google',
         options: {
-          redirectTo: `${window.location.origin}/auth/callback`,
+          redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(nextFromUrl())}`,
         },
       })
       if (error) {
@@ -94,7 +109,7 @@ export default function SignUpPage() {
 
         if (data.session) {
           setTimeout(() => {
-            router.push(DEFAULT_DASHBOARD_ROUTE)
+            router.push(nextFromUrl())
             router.refresh()
           }, 2000)
         }
@@ -280,7 +295,7 @@ export default function SignUpPage() {
       <p className={ui.footnote}>
         Already have an account?{' '}
         <Link
-          href="/auth/login"
+          href={loginHref}
           className={ui.link}
         >
           Sign in

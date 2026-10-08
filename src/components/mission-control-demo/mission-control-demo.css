@@ -1,6 +1,6 @@
-/* Mission Control client preview (/for-business/mission-control), ported from Fish's prototype v2.4
+/* Mission Control client preview (/mission-control/demo), ported from Fish's prototype v2.4
    (Figma "A47 · Mission Control Preview v2", 1 Oct 2026). Every rule is scoped under .mc-demo and every
-   keyframe is prefixed mcd- so nothing leaks into the app. Light/dark: .mc-demo[data-theme] or the OS setting. */
+   keyframe is prefixed mcd- so nothing leaks into the app. Light only (Fish, 5 Oct 2026). */
 .mc-demo {
     --paper: #FAF8F4; --panel: #FFFFFF; --panel-2: #F4F1EB; --field: #EFEBE4;
     --ink: #242424; --muted: #5F6368; --line: rgba(36,36,36,.11); --control: #8C9198;
@@ -14,30 +14,7 @@
     --ui: var(--font-inter), ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
     --ease: cubic-bezier(.23, 1, .32, 1);
     --dhow-cream: #F8F7F3; --dhow-navy: #000F30;
-  }
-  @media (prefers-color-scheme: dark) {
-    .mc-demo:not([data-theme="light"]) {
-      --paper: #141414; --panel: #1E1E1E; --panel-2: #252422; --field: #2A2926;
-      --ink: #F3F1EC; --muted: #A9A7A1; --line: rgba(255,255,255,.10); --control: rgba(255,255,255,.42);
-      --rust: #D9735F; --on-rust: #141414; --rust-wash: rgba(217,115,95,.12);
-      --ok: #7CC79F; --ok-wash: rgba(124,199,159,.14);
-      --t-samples: #29231A; --t-interview: #2B1F1D; --t-lens: #1B2427; --t-brief: #29251A; --t-draft: #222220; --finale: #0B0B0B;
-      --tone-samples: #E58C78; --tone-interview: #E58C78; --tone-lens: #9FBCC6; --tone-brief: #E58C78; --tone-draft: #E58C78; --tone-auto: #E9A48F;
-      --glass: rgba(30,30,30,.72); --glass-line: rgba(255,255,255,.08);
-      --shadow: none;
-      color-scheme: dark;
-    }
-  }
-  .mc-demo[data-theme="dark"] {
-    --paper: #141414; --panel: #1E1E1E; --panel-2: #252422; --field: #2A2926;
-    --ink: #F3F1EC; --muted: #A9A7A1; --line: rgba(255,255,255,.10); --control: rgba(255,255,255,.42);
-    --rust: #D9735F; --on-rust: #141414; --rust-wash: rgba(217,115,95,.12);
-    --ok: #7CC79F; --ok-wash: rgba(124,199,159,.14);
-    --t-samples: #29231A; --t-interview: #2B1F1D; --t-lens: #1B2427; --t-brief: #29251A; --t-draft: #222220; --finale: #0B0B0B;
-    --tone-samples: #E58C78; --tone-interview: #E58C78; --tone-lens: #9FBCC6; --tone-brief: #E58C78; --tone-draft: #E58C78; --tone-auto: #E9A48F;
-    --glass: rgba(30,30,30,.72); --glass-line: rgba(255,255,255,.08);
-    --shadow: none;
-    color-scheme: dark;
+    color-scheme: light;
   }
 
   .mc-demo * { box-sizing: border-box; }
@@ -77,11 +54,6 @@
   .mc-demo .logo { display: inline-flex; color: var(--ink); }
   .mc-demo .logo svg { height: 21px; width: auto; display: block; }
   .mc-demo .top .spacer { flex: 1; }
-  .mc-demo .theme { width: 44px; height: 44px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); display: grid; place-items: center; }
-  .mc-demo .theme .sun { display: none; }
-  @media (prefers-color-scheme: dark) { .mc-demo:not([data-theme="light"]) .theme .sun { display: block; } .mc-demo:not([data-theme="light"]) .theme .moon { display: none; } }
-  .mc-demo[data-theme="dark"] .theme .sun { display: block; }
-  .mc-demo[data-theme="dark"] .theme .moon { display: none; }
   @media (max-width: 760px) { .mc-demo .top .cta { display: none; } }
 
   
@@ -184,6 +156,9 @@
   .mc-demo .prog-bar { height: 2px; margin-top: -2px; position: relative; z-index: 1; background: transparent; }
   .mc-demo .prog-bar i { display: block; height: 100%; background: var(--rust); transform-origin: 0 50%; transform: scaleX(0); transition: transform .25s linear, opacity .3s; }
   .mc-demo .demo-b { position: relative; flex: 1; padding: 18px; display: flex; flex-direction: column; gap: 14px; overflow: auto; scrollbar-width: thin; font-size: 14.5px; }
+  /* The Draft card's bars have a min-height, so the flex column could squeeze them to it: on phones
+     "What's not working?" shrank to 41px and its chips spilled over the Instagram post. They keep their height. */
+  .mc-demo .demo-b > .dbar, .mc-demo .demo-b > .ruled { flex-shrink: 0; }
   .mc-demo .new { animation: mcd-enter .45s var(--ease) both; }
   @keyframes mcd-enter { from { opacity: 0; transform: translateY(8px) scale(.985); } }
 
@@ -211,8 +186,12 @@
   .mc-demo .row-file .ok { margin-left: auto; color: var(--ok); }
   .mc-demo .reader { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 16px; flex: 1; align-items: start; }
   .mc-demo .docwrap { display: flex; flex-direction: column; min-width: 0; }
-  .mc-demo .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); }
+  .mc-demo .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+  .mc-demo .tabs::-webkit-scrollbar { display: none; }
   .mc-demo .tab { min-height: 42px; padding: 0 12px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; color: var(--muted); font-size: 14.5px; font-weight: 400; white-space: nowrap; }
+  /* Phones: the three sample tabs fit without scrolling (they still scroll if a font runs wide). */
+  @media (max-width: 400px) { .mc-demo .tab { padding: 0 8px; font-size: 13.5px; } }
+  @media (max-width: 340px) { .mc-demo .tab { padding: 0 5px; font-size: 13px; } }
   .mc-demo .tab[aria-selected="true"] { color: var(--ink); font-weight: 600; border-bottom-color: var(--rust); }
   .mc-demo .docwrap .doc { border-top: 0; flex: none; }
   .mc-demo .doc { border-radius: 0; background: var(--panel-2); border: 1px solid var(--line); padding: 16px 18px; font-size: 15.5px; line-height: 1.6; display: grid; gap: 10px; align-content: start; position: relative; overflow: hidden; }
@@ -383,8 +362,6 @@
   .mc-demo .ch .g { width: 26px; height: 26px; display: grid; place-items: center; }
   .mc-demo .ch .g img { width: 26px; height: 26px; }
   .mc-demo .ch[aria-pressed="true"] { border-color: var(--ink); color: var(--ink); }
-  .mc-demo[data-theme="dark"] .ch .g img.inv { filter: invert(1); }
-  @media (prefers-color-scheme: dark) { .mc-demo:not([data-theme="light"]) .ch .g img.inv { filter: invert(1); } }
   .mc-demo .qh { font-size: 12px; font-weight: 600; color: var(--muted); margin-top: 4px; }
   .mc-demo .queue { display: grid; gap: 6px; }
   .mc-demo .qi { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; gap: 10px; align-items: center; min-height: 44px; padding: 6px 10px; border-radius: 0; background: var(--panel-2); font-size: 13px; }
@@ -457,3 +434,86 @@
     .mc-demo .card::after { display: none; }
     .mc-demo .u { background-size: 100% 1px; }
   }
+
+  /* Back (Figma hero, 5 Oct 2026): one step back on our own site, otherwise the homepage. */
+  .mc-demo .back { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; margin: -12px 0 12px -4px; padding: 0 4px; color: var(--rust); font-size: 15.5px; text-decoration: none; border-radius: 6px; }
+  @media (hover: hover) and (pointer: fine) { .mc-demo .back:hover { text-decoration: underline; text-underline-offset: 3px; } }
+
+  /* "Do this with my company" popup (Figma MC / 08a–08d). Rendered into .mc-demo, so the tokens apply. */
+  .mc-demo .lead-scrim { position: fixed; inset: 0; z-index: 80; background: rgba(36,36,36,.55); }
+  .mc-demo .lead-scrim[data-state="open"] { animation: mcd-fade .2s var(--ease); }
+  .mc-demo .lead { position: fixed; z-index: 81; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(480px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; padding: 32px; border-radius: 16px; background: var(--panel); color: var(--ink); box-shadow: 0 16px 48px rgba(0,0,0,.18); font: 400 15.5px/1.55 var(--ui); }
+  .mc-demo .lead[data-state="open"] { animation: mcd-lead-in .26s var(--ease); }
+  .mc-demo .lead:focus { outline: none; }
+  @keyframes mcd-fade { from { opacity: 0; } }
+  @keyframes mcd-lead-in { from { opacity: 0; transform: translate(-50%, calc(-50% + 8px)) scale(.98); } }
+  .mc-demo .lead-top { display: flex; align-items: center; justify-content: space-between; margin: -10px -10px 8px 0; }
+  .mc-demo .lead-eyebrow { font: 600 13px/1 var(--ui); letter-spacing: .08em; text-transform: uppercase; color: var(--rust); }
+  .mc-demo .lead-x { width: 44px; height: 44px; display: grid; place-items: center; border: 0; border-radius: 22px; background: transparent; color: var(--ink); }
+  @media (hover: hover) and (pointer: fine) { .mc-demo .lead-x:hover { background: var(--field); } }
+  .mc-demo .lead-form { display: flex; flex-direction: column; }
+  .mc-demo .lead-title { font: 400 32px/1.12 var(--display); letter-spacing: -.02em; margin: 0 0 12px; }
+  .mc-demo .lead-body { color: var(--muted); margin: 0 0 20px; }
+  .mc-demo .lead-label { font-weight: 600; font-size: 14px; margin-bottom: 8px; }
+  .mc-demo .lead-phone { display: flex; height: 52px; border: 1px solid var(--control); border-radius: 10px; background: var(--panel); overflow: hidden; transition: border-color .15s, box-shadow .15s; }
+  .mc-demo .lead-phone:focus-within { border-color: var(--rust); box-shadow: 0 0 0 1px var(--rust); }
+  .mc-demo .lead-phone.bad { border-color: #B42318; box-shadow: 0 0 0 1px #B42318; }
+  .mc-demo .lead-phone select { flex: none; border: 0; border-right: 1px solid var(--control); background: transparent; padding: 0 10px 0 14px; font-weight: 500; font-size: 15px; }
+  .mc-demo .lead-phone input { flex: 1; min-width: 0; border: 0; background: transparent; padding: 0 14px; font-size: 16px; }
+  .mc-demo .lead-phone select:focus-visible, .mc-demo .lead-phone input:focus-visible { outline: none; }
+  .mc-demo .lead-phone input::placeholder { color: #696D72; }
+  .mc-demo .lead-error { display: flex; align-items: center; gap: 6px; margin: 8px 0 0; color: #B42318; font-size: 13px; font-weight: 600; }
+  .mc-demo .lead-hp { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
+  .mc-demo .lead-submit { margin-top: 20px; width: 100%; min-height: 48px; }
+  .mc-demo .lead-small { margin: 16px 0 0; font-size: 12.5px; color: var(--muted); }
+  .mc-demo .lead-small a { text-decoration: underline; text-underline-offset: 2px; }
+  .mc-demo .lead-done { display: flex; flex-direction: column; align-items: center; text-align: center; padding-bottom: 8px; }
+  .mc-demo .lead-yes { font: italic 400 52px/1 var(--display); letter-spacing: -.02em; color: var(--rust); margin: 8px 0 12px; }
+  .mc-demo .lead-done .lead-body { font-size: 17px; margin-bottom: 24px; }
+  .mc-demo .nowrap { white-space: nowrap; }
+  .mc-demo .lead-burst { position: relative; width: 160px; height: 96px; }
+  .mc-demo .lead-burst b { position: absolute; left: 52px; top: 20px; width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; background: var(--rust); color: #fff; animation: mcd-pop .4s var(--ease) both; }
+  .mc-demo .lead-burst i { position: absolute; left: 76px; top: 44px; width: 9px; height: 9px; border-radius: 50%; background: var(--c); transform: translate(var(--x), var(--y)); animation: mcd-burst .7s var(--ease) both; animation-delay: .08s; }
+  .mc-demo .lead-burst i:nth-child(1) { --c: #973126; --x: -58px; --y: -6px; }
+  .mc-demo .lead-burst i:nth-child(2) { --c: #D9582B; --x: -26px; --y: -34px; }
+  .mc-demo .lead-burst i:nth-child(3) { --c: #E8C25A; --x: 16px; --y: -20px; }
+  .mc-demo .lead-burst i:nth-child(4) { --c: #973126; --x: 46px; --y: -38px; }
+  .mc-demo .lead-burst i:nth-child(5) { --c: #D9582B; --x: 60px; --y: 6px; }
+  .mc-demo .lead-burst i:nth-child(6) { --c: #1E6B45; --x: -10px; --y: 26px; }
+  .mc-demo .lead-burst i:nth-child(7) { --c: #E8C25A; --x: -68px; --y: 32px; }
+  .mc-demo .lead-burst i:nth-child(8) { --c: #8E1B1F; --x: 34px; --y: 34px; }
+  @keyframes mcd-pop { from { transform: scale(.4); opacity: 0; } }
+  @keyframes mcd-burst { from { transform: translate(0, 0) scale(.2); opacity: 0; } }
+  /* Phone: a bottom sheet. */
+  @media (max-width: 560px) {
+    .mc-demo .lead { left: 0; right: 0; top: auto; bottom: 0; transform: none; width: 100%; max-height: 92dvh; border-radius: 16px 16px 0 0; padding: 24px 20px calc(24px + env(safe-area-inset-bottom, 0px)); }
+    .mc-demo .lead[data-state="open"] { animation: mcd-sheet-in .3s var(--ease); }
+    .mc-demo .lead-title { font-size: 28px; }
+    @keyframes mcd-sheet-in { from { transform: translateY(24px); opacity: 0; } }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .mc-demo .lead, .mc-demo .lead-scrim, .mc-demo .lead-burst b, .mc-demo .lead-burst i { animation: none !important; }
+  }
+
+  /* Phones (QA 6 Oct): the brief's status row wraps instead of running off the card, and the
+     Draft "Approved" bar keeps its tick on the same line as the words. */
+  @media (max-width: 560px) {
+    .mc-demo .watch { flex-wrap: wrap; row-gap: 6px; }
+    .mc-demo .meter { margin-left: 0; flex: 1 1 100%; flex-wrap: wrap; }
+    .mc-demo .meter span.bar { flex: 1 1 60px; max-width: 120px; }
+    /* More room inside each demo, so short tags (Brand voice) stay on one line. */
+    .mc-demo .demo-b { padding: 14px; }
+    .mc-demo .lens { margin: 0; padding: 14px; }
+    .mc-demo .slot { grid-template-columns: 68px 1fr; gap: 8px; }
+  }
+  .mc-demo .dbar.ok { flex-wrap: nowrap; }
+  .mc-demo .dbar.ok > svg { flex: none; }
+  .mc-demo .dbar.ok > span { flex: 1 1 0; min-width: 0; }
+
+  /* Popup, signed in / signed out (Figma MC / 08e–08g, 6 Oct 2026). */
+  .mc-demo .lead-hint { margin: 8px 0 0; font-size: 12.5px; color: var(--muted); }
+  .mc-demo .lead-wait { margin-bottom: 8px; }
+  .mc-demo a.lead-submit { margin-top: 4px; }
+  .mc-demo .lead-login { margin: 8px 0 0; text-align: center; font-size: 14.5px; color: var(--muted); }
+  .mc-demo .lead-login a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 4px; color: var(--rust); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+  .mc-demo .lead-center { text-align: center; }

@@ -5300,6 +5300,7 @@ export type Database = {
           display_name: string | null
           full_platform_access: boolean
           id: string
+          interested_in_mission_control: boolean
           interests: Json | null
           is_staff: boolean
           name: string | null
@@ -5320,6 +5321,7 @@ export type Database = {
           display_name?: string | null
           full_platform_access?: boolean
           id: string
+          interested_in_mission_control?: boolean
           interests?: Json | null
           is_staff?: boolean
           name?: string | null
@@ -5340,6 +5342,7 @@ export type Database = {
           display_name?: string | null
           full_platform_access?: boolean
           id?: string
+          interested_in_mission_control?: boolean
           interests?: Json | null
           is_staff?: boolean
           name?: string | null

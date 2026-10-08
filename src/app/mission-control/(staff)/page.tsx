@@ -7,7 +7,7 @@ import { loadRosterComplianceStates } from '@/lib/mission-control/roster-complia
 import { buildLaunchpadModel, type LaunchpadWorkspaceRow } from '@/lib/mission-control/launchpad'
 import { loadSlopTells } from '@/lib/mission-control/slop-tells'
 import { listStaffClientWorkspaces } from '@/lib/clients/staff-client-list'
-import { FOR_BUSINESS_MISSION_CONTROL_HREF } from '@/lib/dashboard/nav-items'
+import { MISSION_CONTROL_DEMO_HREF } from '@/lib/dashboard/nav-items'
 
 /**
  * Empty alert list for external users with no workspaces.
@@ -68,7 +68,7 @@ export default async function MissionControlPage() {
   const clientList = await listStaffClientWorkspaces(user.id)
   
   if (!clientList.isStaff && !clientList.isExternal) {
-    redirect(FOR_BUSINESS_MISSION_CONTROL_HREF)
+    redirect(MISSION_CONTROL_DEMO_HREF)
   }
 
   const service = await createServiceClient()

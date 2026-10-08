@@ -165,6 +165,9 @@ const nextConfig = {
       { source: '/solutions/corporate-enterprise', destination: '/solutions/news-publishing', permanent: true },
       { source: '/solutions/ecommerce-retail', destination: '/solutions/news-publishing', permanent: true },
       { source: '/solutions/media-publishing', destination: '/solutions/news-publishing', permanent: true },
+      // Mission Control client preview moved under /mission-control (Oct 2026). Exact path only:
+      // the preview's images now live in /mission-control-demo.
+      { source: '/for-business/mission-control', destination: '/mission-control/demo', permanent: true },
     ]
   },
   async headers() {

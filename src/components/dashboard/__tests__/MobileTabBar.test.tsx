@@ -52,7 +52,7 @@ describe('nav partition', () => {
     )
     expect(partitionNavItems(false).pinned.map((i) => i.label)).not.toContain('Mission Control')
     expect(partitionNavItems(false).overflow).toContainEqual(
-      expect.objectContaining({ label: 'Mission Control', href: '/for-business/mission-control' })
+      expect.objectContaining({ label: 'Mission Control', href: '/mission-control/demo' })
     )
   })
 
@@ -203,7 +203,7 @@ describe('MobileTabBar', () => {
     const previewSheet = await screen.findByRole('dialog')
     expect(within(previewSheet).getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
       'href',
-      '/for-business/mission-control'
+      '/mission-control/demo'
     )
   })
 

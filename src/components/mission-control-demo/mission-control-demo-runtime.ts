@@ -19,8 +19,6 @@ import {
   type Story,
 } from './mission-control-demo-data'
 
-export const MC_DEMO_THEME_KEY = 'mcp-theme'
-
 type Mode = 'idle' | 'play' | 'paused' | 'you' | 'done'
 
 interface Decision {
@@ -721,7 +719,7 @@ function buildStages(env: Env): StageDef[] {
           <div><b>One month later.</b><div style="font-size:12px;color:var(--muted)">Your editor-in-chief has learned from a month of your picks.</div></div></div>
         ${seg('How often it checks', 'How often', 'cad', [['morning', 'Every morning'], ['hour', 'Every hour']], S.cadence)}
         ${seg('When a post is ready', 'When a post is ready', 'mode', [['approve', 'I approve each one'], ['auto', 'Publish for me']], S.mode)}
-        <div class="setrow"><span style="font-style:italic;align-self:start;padding-top:4px">Where it posts</span><div class="chans" role="group" aria-label="Channels">${CHANNELS.map((c) => `<button class="ch" type="button" data-k="ch${c.id}" data-ch="${c.id}" aria-pressed="${S.chans.has(c.id)}"><span class="g" aria-hidden="true"><img class="${c.invertInDark ? 'inv' : ''}" src="${img(`mcf/${c.icon}.png`)}" alt="" width="26" height="26"></span>${c.label}</button>`).join('')}</div></div>
+        <div class="setrow"><span style="font-style:italic;align-self:start;padding-top:4px">Where it posts</span><div class="chans" role="group" aria-label="Channels">${CHANNELS.map((c) => `<button class="ch" type="button" data-k="ch${c.id}" data-ch="${c.id}" aria-pressed="${S.chans.has(c.id)}"><span class="g" aria-hidden="true"><img src="${img(`mcf/${c.icon}.png`)}" alt="" width="26" height="26"></span>${c.label}</button>`).join('')}</div></div>
         <p class="qh">Your first week</p>
         <div class="queue ${d.fresh('queue')}" aria-label="Your first week">${q}</div>`
     },
@@ -762,7 +760,7 @@ function buildStages(env: Env): StageDef[] {
 
 /**
  * Builds the six stage cards inside `root` (the `.mc-demo` element) and wires the rail, the stacking
- * cards, the theme switch and "Start again". Returns a cleanup that stops every demo and removes
+ * cards and "Back to top". Returns a cleanup that stops every demo and removes
  * everything it attached.
  */
 export function initMissionControlDemo(root: HTMLElement): () => void {
@@ -883,20 +881,7 @@ export function initMissionControlDemo(root: HTMLElement): () => void {
   if (rm.matches) demos.forEach((d) => void d.play({ instant: true }))
   frame()
 
-  // Theme switch, remembered per viewer.
-  try {
-    const saved = localStorage.getItem(MC_DEMO_THEME_KEY)
-    if (saved === 'light' || saved === 'dark') root.dataset.theme = saved
-  } catch {}
-  const themeBtn = root.querySelector<HTMLElement>('#mc-theme')
-  if (themeBtn) themeBtn.onclick = () => {
-    const dark = root.dataset.theme ? root.dataset.theme === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches
-    root.dataset.theme = dark ? 'light' : 'dark'
-    try { localStorage.setItem(MC_DEMO_THEME_KEY, root.dataset.theme) } catch {}
-    env.say(dark ? 'Light mode' : 'Dark mode')
-  }
-
-  // Start again: every demo back to its first step, and back to the top.
+  // Back to top: every demo back to its first step, and back to the top.
   const again = root.querySelector<HTMLElement>('#mc-again')
   if (again) again.onclick = (e) => {
     e.preventDefault()
@@ -912,7 +897,6 @@ export function initMissionControlDemo(root: HTMLElement): () => void {
     demos.forEach((d) => { d.cancelRun(); d.clear() })
     pending.forEach(clearTimeout)
     pending.clear()
-    if (themeBtn) themeBtn.onclick = null
     if (again) again.onclick = null
     main.innerHTML = ''
     rail.innerHTML = ''
