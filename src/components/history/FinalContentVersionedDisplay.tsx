@@ -8,6 +8,7 @@ import { PublishModal } from '@/components/library/PublishModal'
 import { createClient } from '@/lib/supabase/client'
 import type { ContentOutput } from '@/types/database'
 import { Send } from 'lucide-react'
+import { downloadFile } from '@/components/ai-videos/utils'
 
 interface FinalContentVersionedDisplayProps {
   versions: ContentOutput[]
@@ -238,15 +239,20 @@ export function FinalContentVersionedDisplay({
               />
             </div>
             <div className="flex justify-center gap-3">
-              <a
-                href={selectedVersion.video_url}
-                download={`video-${runId}-v${selectedVersion.version_number}.mp4`}
-                target="_blank"
-                rel="noopener noreferrer"
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectedVersion.video_url) {
+                    void downloadFile(
+                      selectedVersion.video_url,
+                      `video-${runId}-v${selectedVersion.version_number}.mp4`
+                    )
+                  }
+                }}
                 className="inline-flex items-center gap-2 px-4 py-2 bg-primary text-white rounded-lg text-sm font-semibold hover:bg-primary/90 transition-colors"
               >
                 Download
-              </a>
+              </button>
               <a
                 href={selectedVersion.video_url}
                 target="_blank"

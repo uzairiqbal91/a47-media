@@ -170,4 +170,24 @@ describe('safeFetch (redirect re-validation)', () => {
     expect((fetchMock.mock.calls[0][1] as Record<string, unknown>).dispatcher).toBeUndefined()
     vi.unstubAllGlobals()
   })
+
+  it('assertHopUrl refuses a redirect target before that hop is fetched', async () => {
+    resolvesTo({ 'good.example': PUBLIC_IP, 'evil.example': PUBLIC_IP })
+    const fetchMock = vi.fn(async (u: string) => {
+      if (u.startsWith('https://good.example')) {
+        return new Response(null, { status: 302, headers: { location: 'https://evil.example/x.png' } })
+      }
+      return new Response('SHOULD-NOT-REACH', { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(safeFetch('https://good.example/a.png', {}, {
+      assertHopUrl(hop) {
+        if (new URL(hop).hostname !== 'good.example') throw new Error('URL is not allowed')
+      },
+    })).rejects.toThrow(/not allowed/i)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0][0]).toBe('https://good.example/a.png')
+    vi.unstubAllGlobals()
+  })
 })

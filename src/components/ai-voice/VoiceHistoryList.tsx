@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { Download, Loader2, Trash2 } from 'lucide-react'
+import { downloadFile } from '@/components/ai-videos/utils'
 import type { AiVoiceGeneration, VoiceWithSample } from '@/lib/ai/ai-voice-models'
 import { formatUsageDollars } from '@/lib/usage/prices'
 
@@ -93,14 +94,14 @@ export function VoiceHistoryList({ active = true, generations, voices, onDelete,
                   onError={() => setExpired((e) => ({ ...e, [g.id]: true }))}
                   className="h-9 min-w-0 flex-1"
                 />
-                <a
-                  href={g.audioUrl}
-                  download={`voiceover-${g.id.slice(0, 8)}.${downloadExtension}`}
+                <button
+                  type="button"
+                  onClick={() => void downloadFile(g.audioUrl!, `voiceover-${g.id.slice(0, 8)}.${downloadExtension}`)}
                   aria-label={`Download ${downloadFormat}`}
                   className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground lg:h-9 lg:w-9"
                 >
                   <Download className="h-4 w-4" />
-                </a>
+                </button>
               </div>
             )}
             {expired[g.id] && (

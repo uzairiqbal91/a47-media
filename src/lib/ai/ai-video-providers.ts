@@ -53,6 +53,24 @@ export function isAllowedVideoUrl(url: string): boolean {
   }
 }
 
+/**
+ * Provider hosts a completed clip can still play from before it is copied into our storage.
+ * `generativelanguage.googleapis.com` is deliberately absent: that URL carries an API key and
+ * is fetched only on the server, never by a download button.
+ */
+const CLIENT_VIDEO_DOWNLOAD_HOSTS = ALLOWED_VIDEO_HOSTS.filter(
+  (host) => host !== 'generativelanguage.googleapis.com',
+)
+
+export function isAllowedClientVideoDownloadUrl(url: string): boolean {
+  try {
+    const { hostname } = new URL(url)
+    return CLIENT_VIDEO_DOWNLOAD_HOSTS.some(h => hostname === h || hostname.endsWith(`.${h}`))
+  } catch {
+    return false
+  }
+}
+
 // ============================================================
 // BytePlus ModelArk — Seedance 1.5
 // Docs: https://docs.byteplus.com/en/docs/ModelArk/1520757

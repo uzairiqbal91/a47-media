@@ -3,6 +3,11 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { VoiceHistoryList } from '../VoiceHistoryList'
 import type { AiVoiceGeneration, VoiceWithSample } from '@/lib/ai/ai-voice-models'
 
+const downloadFileMock = vi.hoisted(() => vi.fn())
+vi.mock('@/components/ai-videos/utils', () => ({
+  downloadFile: downloadFileMock,
+}))
+
 const VOICES: VoiceWithSample[] = [
   {
     id: 'voice_1', slug: 'ilmu-female-1', label: 'Female 1', gender: 'female',
@@ -108,6 +113,7 @@ describe('VoiceHistoryList voice snapshots and downloads', () => {
     ['wav', 'Download WAV', 'voiceover-gen-1.wav'],
     ['mp3', 'Download MP3', 'voiceover-gen-1.mp3'],
   ] as const)('uses the safe output format %s without needing a private path', (audioFormat, label, filename) => {
+    downloadFileMock.mockClear()
     show(gen({
       status: 'completed',
       audio_format: audioFormat,
@@ -115,7 +121,8 @@ describe('VoiceHistoryList voice snapshots and downloads', () => {
       error_message: null,
     }))
 
-    expect(screen.getByLabelText(label)).toHaveAttribute('download', filename)
+    fireEvent.click(screen.getByLabelText(label))
+    expect(downloadFileMock).toHaveBeenCalledWith('https://signed.example/audio', filename)
   })
 })
 
@@ -128,14 +135,13 @@ describe('VoiceHistoryList voice snapshots and downloads', () => {
  */
 describe('VoiceHistoryList — phone pass (ENG-303 U10)', () => {
   it('renders each generation state with its controls intact', () => {
+    downloadFileMock.mockClear()
     show(gen({ status: 'completed', audioUrl: 'https://signed.example/a.mp3', error_message: null }))
 
     expect(screen.getByText('Selamat pagi.')).toBeTruthy()
     expect(screen.getByLabelText('Delete generation')).toBeTruthy()
-    expect(screen.getByLabelText('Download MP3')).toHaveAttribute(
-      'href',
-      'https://signed.example/a.mp3'
-    )
+    fireEvent.click(screen.getByLabelText('Download MP3'))
+    expect(downloadFileMock).toHaveBeenCalledWith('https://signed.example/a.mp3', 'voiceover-gen-1.mp3')
     expect(document.querySelector('audio')?.parentElement).toHaveClass('min-w-0')
   })
 

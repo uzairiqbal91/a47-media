@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Download, Eye, EyeOff, Loader2, Layers3 } from 'lucide-react'
+import { downloadFile } from '@/components/ai-videos/utils'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { SEEDREAM_LAYER_CENTS_PER_LAYER, SEEDREAM_LAYER_RESERVE_CENTS, formatUsageDollars } from '@/lib/usage/prices'
@@ -465,9 +466,17 @@ export function LayerDecompositionPanel({ startEndpoint }: { startEndpoint: stri
                 <p className="truncate font-medium">{asset.kind === 'base' ? 'Base image' : asset.name || `Layer ${asset.z_index}`}</p>
                 {asset.description && <p className="line-clamp-2 text-white/45">{asset.description}</p>}
               </div>
-              <a href={asset.url} download aria-label={`Download ${asset.name || asset.kind}`}>
+              <button
+                type="button"
+                onClick={() => {
+                  const extension = asset.output_format === 'jpeg' ? 'jpg' : 'png'
+                  const filename = asset.kind === 'base' ? `base-image.${extension}` : `layer-${asset.z_index}.${extension}`
+                  void downloadFile(asset.url, filename)
+                }}
+                aria-label={`Download ${asset.name || asset.kind}`}
+              >
                 <Download className="h-4 w-4" />
-              </a>
+              </button>
             </div>
           ))}
           {error && !showForm && <p className="pt-1 text-xs text-red-300">{error}</p>}
