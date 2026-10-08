@@ -489,14 +489,27 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, isImportingReference = fal
       if (Array.isArray(prefillData.options?.referenceImageUrls)) {
         setKlingRefUrls((prefillData.options.referenceImageUrls as unknown[]).filter((u): u is string => typeof u === 'string'))
       }
-      // Kling Motion Control inputs
-      if (typeof prefillData.options?.motionVideoUrl === 'string') setMotionVideoUrl(prefillData.options.motionVideoUrl)
-      if (typeof prefillData.options?.motionImageUrl === 'string') setMotionImageUrl(prefillData.options.motionImageUrl)
+      // Motion Control inputs (Kling / Genjutsu / etc.)
+      const motionVid = (typeof prefillData.options?.motionVideoUrl === 'string' ? prefillData.options.motionVideoUrl : null)
+        || (typeof prefillData.options?.videoUrl === 'string' ? prefillData.options.videoUrl : null)
+      if (motionVid) setMotionVideoUrl(motionVid)
+
+      const motionImg = (typeof prefillData.options?.motionImageUrl === 'string' ? prefillData.options.motionImageUrl : null)
+        || (typeof prefillData.options?.imageUrl === 'string' ? prefillData.options.imageUrl : null)
+        || (Array.isArray(prefillData.options?.imageUrls) && typeof prefillData.options.imageUrls[0] === 'string' ? prefillData.options.imageUrls[0] : null)
+      if (motionImg) setMotionImageUrl(motionImg)
       if (typeof prefillData.options?.motionVideoDurationSec === 'number') setMotionVideoDurationSec(prefillData.options.motionVideoDurationSec)
-      if (typeof prefillData.options?.videoUrl === 'string') setGenjutsuVideoUrl(prefillData.options.videoUrl)
-      if (typeof prefillData.options?.sourceDurationSec === 'number') setGenjutsuVideoDurationSec(prefillData.options.sourceDurationSec)
+      const genjutsuVideo = (typeof prefillData.options?.videoUrl === 'string' ? prefillData.options.videoUrl : null)
+        || (typeof prefillData.options?.sourceVideoUrl === 'string' ? prefillData.options.sourceVideoUrl : null)
+      if (genjutsuVideo) setGenjutsuVideoUrl(genjutsuVideo)
+      const genjutsuDuration = (typeof prefillData.options?.sourceDurationSec === 'number' ? prefillData.options.sourceDurationSec : typeof prefillData.options?.duration === 'number' ? prefillData.options.duration : typeof prefillData.options?.prefillDuration === 'number' ? prefillData.options.prefillDuration : null)
+      if (genjutsuDuration != null) setGenjutsuVideoDurationSec(genjutsuDuration)
       if (Array.isArray(prefillData.options?.imageUrls)) {
         setGenjutsuImageUrls((prefillData.options.imageUrls as unknown[]).filter((url): url is string => typeof url === 'string'))
+      } else if (Array.isArray(prefillData.options?.referenceImageUrls)) {
+        setGenjutsuImageUrls((prefillData.options.referenceImageUrls as unknown[]).filter((url): url is string => typeof url === 'string'))
+      } else if (typeof prefillData.options?.referenceImageUrl === 'string') {
+        setGenjutsuImageUrls([prefillData.options.referenceImageUrl])
       }
       if (typeof prefillData.options?.presetId === 'string') setGenjutsuPresetId(prefillData.options.presetId)
       const prefillModel = prefillData.model && prefillData.model in AI_VIDEO_MODELS

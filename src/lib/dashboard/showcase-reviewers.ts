@@ -1,7 +1,7 @@
 /**
  * Who can open Showcase review and press Approve or Reject.
  * Staff keep access. The named accounts are included even when they are not marked staff.
- * Pending source clips stay on that page. Customer Home never receives them.
+ * Pending source clips stay on that page. Customer Home never receives them until they are published.
  */
 export const SHOWCASE_REVIEWER_EMAILS = [
   'ken@a47.ae',
@@ -11,9 +11,14 @@ export const SHOWCASE_REVIEWER_EMAILS = [
   'a.zorays@a47.ae',
 ] as const
 
+export const SHOWCASE_REVIEW_HREF = '/dashboard/showcase-review'
+
+/** Named reviewers only. Staff who are not on this list use {@link canOpenShowcaseReview}. */
+export function canReviewShowcase(email: string | null | undefined): boolean {
+  return typeof email === 'string' && (SHOWCASE_REVIEWER_EMAILS as readonly string[]).includes(email.trim().toLowerCase())
+}
+
 export function canOpenShowcaseReview(actor: { email?: string | null; isStaff: boolean }): boolean {
   if (actor.isStaff) return true
-  const email = actor.email?.trim().toLowerCase()
-  if (!email) return false
-  return (SHOWCASE_REVIEWER_EMAILS as readonly string[]).includes(email)
+  return canReviewShowcase(actor.email)
 }

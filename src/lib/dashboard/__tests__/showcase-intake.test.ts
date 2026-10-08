@@ -2,9 +2,20 @@ import { describe, expect, it } from 'vitest'
 import {
   OWNED_SHOWCASE_POSTER,
   SHOWCASE_INTAKE_START_MS,
+  SHOWCASE_VARIATION_PROMPT,
   intakeHasStarted,
   pickDailyIntake,
+  publishedShowcaseCard,
+  SHOWCASE_IMAGE_CAP,
+  showcaseReferenceUrls,
+  showcaseReviewPatch,
+  showcaseStillAspect,
+  showcaseStorageObjectPath,
+  showcaseVideoDuration,
+  showcaseVideoPrompt,
+  suggestShowcaseTitle,
   toShowcaseDraft,
+  calculateShowcaseCreditCost,
   type CommunityPost,
 } from '../showcase-intake'
 
@@ -43,6 +54,14 @@ describe('showcase intake', () => {
     expect(pickDailyIntake(many, new Set())).toHaveLength(7)
   })
 
+  it('keeps one copy when the same video is in both feeds, and still fills seven slots', () => {
+    const shared = video({ id: 'shared', published_at: 1_800_000_000 })
+    const rest = Array.from({ length: 7 }, (_, index) => video({ id: `v${index}`, published_at: 1_700_000_000 + index }))
+    const picked = pickDailyIntake([shared, ...rest, shared], new Set())
+    expect(picked.map((draft) => draft.sourceId)).toEqual(['shared', 'v6', 'v5', 'v4', 'v3', 'v2', 'v1'])
+    expect(new Set(picked.map((draft) => draft.sourceId)).size).toBe(picked.length)
+  })
+
   it('does not treat a picture as intake, and marks other video models not runnable', () => {
     expect(toShowcaseDraft(video({ results: { raw: { type: 'image', url: 'https://cdn.example/a.webp' } } }))).toBeNull()
     const other = toShowcaseDraft(video({ job_set_type: 'wan2_5_video' }))
@@ -58,8 +77,104 @@ describe('showcase intake', () => {
     expect(OWNED_SHOWCASE_POSTER).not.toMatch(/^https?:/)
   })
 
+  it('builds a home card from our video and asks GPT for a different person', () => {
+    expect(SHOWCASE_VARIATION_PROMPT).toMatch(/different face/i)
+    expect(showcaseStillAspect('9:16')).toBe('9:16')
+    expect(showcaseStillAspect('4:3')).toBe('16:9')
+    expect(showcaseVideoDuration(30)).toBe(15)
+    const prompt = showcaseVideoPrompt('Original scene')
+    expect(prompt).toMatch(/attached reference image/)
+    expect(prompt).toMatch(/do not copy a name/i)
+    expect(prompt).toMatch(/Original scene/)
+    const draft = toShowcaseDraft(video({
+      params: {
+        ...video().params,
+        medias: [
+          { role: 'image', data: { url: 'https://cdn.example/a.png' } },
+          { role: 'start_image', data: { url: 'https://cdn.example/skip.png' } },
+          { role: 'image', data: { url: 'https://cdn.example/b.webp' } },
+          { role: 'image', data: { url: 'http://cdn.example/nope.png' } },
+        ],
+      },
+    }))
+    expect(draft?.referenceImageUrl).toBe('https://cdn.example/a.png')
+    expect(draft?.settings.referenceImageUrls).toEqual(['https://cdn.example/a.png', 'https://cdn.example/b.webp'])
+    expect(showcaseReferenceUrls(null, { referenceImageUrls: draft?.settings.referenceImageUrls })).toEqual([
+      'https://cdn.example/a.png',
+      'https://cdn.example/b.webp',
+    ])
+    expect(showcaseReferenceUrls('https://cdn.example/only.png', {})).toEqual(['https://cdn.example/only.png'])
+    expect(SHOWCASE_IMAGE_CAP).toBe(9)
+    expect(showcaseReviewPatch({ status: 'pending', runnable: true }, 'approve')).toEqual({ status: 'generating', generation_error: null })
+    expect(showcaseReviewPatch({ status: 'pending', runnable: false }, 'approve')).toBeNull()
+    expect(showcaseReviewPatch({
+      status: 'preview',
+      runnable: true,
+      draft_task_id: 'draft-1',
+      owned_poster_path: 'https://cdn.example/sheet.png',
+    }, 'approve-final')).toEqual({ status: 'finalizing', byteplus_task_id: null, generation_error: null })
+    expect(showcaseReviewPatch({ status: 'preview', runnable: true, draft_task_id: null, owned_poster_path: 'https://cdn.example/sheet.png' }, 'approve-final')).toBeNull()
+    expect(showcaseReviewPatch({ status: 'held', runnable: true }, 'rejected')?.status).toBe('rejected')
+    expect(showcaseReviewPatch({ status: 'finalizing', runnable: true }, 'rejected')).toBeNull()
+    const card = publishedShowcaseCard({
+      id: 'row-1',
+      title: 'yernaz',
+      prompt: 'Original scene',
+      settings: { duration: 9, prefillDuration: 9, width: 1080, height: 1920, aspectRatio: '9:16', resolution: '1080p', generateAudio: true },
+      owned_poster_path: 'https://cdn.example/our-still.png',
+      owned_video_url: 'https://cdn.example/our-video.mp4',
+      source_published_at: '2026-09-09T00:00:00.000Z',
+    }, 0)
+    expect(card?.type).toBe('video')
+    expect(card?.previewSrc).toBe('https://cdn.example/our-video.mp4')
+    expect(card?.posterSrc).toBe('https://cdn.example/our-still.png')
+    expect(card?.previewSrc).not.toContain('higgsfield')
+    expect(showcaseStorageObjectPath(
+      'https://example.supabase.co/storage/v1/object/public/ai_videos/user/clip-logo.mp4',
+      'ai_videos',
+    )).toBe('user/clip-logo.mp4')
+    expect(showcaseStorageObjectPath('https://cdn.example/our-video.mp4', 'ai_videos')).toBeNull()
+    expect(publishedShowcaseCard({
+      id: 'row-2',
+      title: 'yernaz',
+      prompt: 'Original scene',
+      settings: { duration: 9, prefillDuration: 9, width: 1080, height: 1920, aspectRatio: '9:16', resolution: '1080p', generateAudio: true },
+      owned_poster_path: OWNED_SHOWCASE_POSTER,
+      owned_video_url: null,
+      source_published_at: null,
+    }, 1)).toBeNull()
+  })
+
   it('starts at 10:00 Malaysia time on 25 Sep 2026', () => {
     expect(intakeHasStarted(SHOWCASE_INTAKE_START_MS - 1)).toBe(false)
     expect(intakeHasStarted(SHOWCASE_INTAKE_START_MS)).toBe(true)
+  })
+
+  it('suggests a 2-3 word editorial title from prompt cues', () => {
+    expect(suggestShowcaseTitle('Cinematic 15-second continuous handheld shot. LOCATION: a cozy daytime sushi bistro', 'jighit'))
+      .toBe('Cozy Daytime Sushi')
+    expect(suggestShowcaseTitle('SCENE CONTEXT A surreal scale-play performance film: on a miniature racing arena', 'yernaz'))
+      .toBe('Surreal Scale-play Performance')
+    expect(suggestShowcaseTitle('<<<image_1>>> — Ines\nCamera settings', 'ines_user'))
+      .toBe('Ines')
+    expect(suggestShowcaseTitle('', 'backup_name'))
+      .toBe('backup_name')
+    expect(suggestShowcaseTitle('Follow the video of the person doing dancing and boxing'))
+      .toBe('Dancing Boxing')
+    expect(suggestShowcaseTitle('keep Everything the same in the video just replace the face of the main dancer with the people in the image provided.', null, 'genjutsu-motion-transfer'))
+      .toBe('Dancer Motion Transfer')
+    expect(suggestShowcaseTitle('.', null, 'genjutsu-motion-transfer'))
+      .toBe('Motion Transfer')
+  })
+
+  it('calculates credit costs for showcase re-runs accurately', () => {
+    // ENG-1142: Genjutsu and Seedance usage in cents
+    expect(calculateShowcaseCreditCost('genjutsu-motion-transfer', 10, '1080p')).toBe(3668)
+    expect(calculateShowcaseCreditCost('genjutsu-motion-transfer', 10, '720p')).toBe(1533)
+    expect(calculateShowcaseCreditCost('genjutsu-object-swap', 5, '1080p')).toBe(1834)
+
+    // Seedance 2.5: usage in cents
+    expect(calculateShowcaseCreditCost('seedance-2-5', 10, '1080p')).toBe(1847)
+    expect(calculateShowcaseCreditCost('seedance-2-5', 10, '720p')).toBe(572)
   })
 })

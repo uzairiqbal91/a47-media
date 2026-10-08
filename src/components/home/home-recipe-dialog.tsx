@@ -37,7 +37,7 @@ export function recipeSettingsFor(item: InspirationItem): RecipeSetting[] {
   }
   const prefill = item.videoPrefill
   if (prefill) {
-    const model = AI_VIDEO_MODELS[prefill.model]?.label ?? prefill.model
+    const model = AI_VIDEO_MODELS[prefill.model as keyof typeof AI_VIDEO_MODELS]?.label ?? prefill.model
     return [
       { label: 'Model', value: model },
       { label: 'Length', value: `${prefill.duration} s` },

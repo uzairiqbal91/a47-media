@@ -115,6 +115,17 @@ describe('creation prefill', () => {
     expect(consumeCreationPrefill('video')).toEqual({ mode: 'video', prompt: 'A valid prompt' })
   })
 
+  it('preserves a Supabase public storage reference URL for showcase items', () => {
+    const referenceUrl = 'https://tizwxetsanhgrwuzldim.supabase.co/storage/v1/object/public/ai-generated-images/showcase/test-ref.png'
+    saveCreationPrefill({ mode: 'video', prompt: 'A valid prompt', referenceUrl })
+
+    expect(consumeCreationPrefill('video')).toEqual({
+      mode: 'video',
+      prompt: 'A valid prompt',
+      referenceUrl,
+    })
+  })
+
   it('imports an allowlisted inspiration image through the studio upload endpoint', async () => {
     const fetch = vi.fn()
       .mockResolvedValueOnce(new Response(new Blob(['image']), { status: 200, headers: { 'content-type': 'image/webp' } }))
@@ -236,6 +247,40 @@ describe('creation prefill', () => {
 
       saveCreationPrefill({ mode: 'video', prompt: 'Orbit', model: 'seedance-2-0', options } as any, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb')
       expect(consumeCreationPrefill('video')).toEqual({ mode: 'video', prompt: 'Orbit', model: 'seedance-2-0' })
+    } finally {
+      process.env.NEXT_PUBLIC_SUPABASE_URL = previous
+    }
+  })
+
+  it('preserves owned videoUrl and imageUrls for Genjutsu motion transfer refinement', () => {
+    const previous = process.env.NEXT_PUBLIC_SUPABASE_URL
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://project.supabase.co'
+    const ownerId = 'a69e93c4-894f-4cb3-8c49-24660d58f41e'
+    const own = (file: string) => `https://project.supabase.co/storage/v1/object/public/ai_videos/${ownerId}/uploads/${file}`
+    try {
+      saveCreationPrefill({
+        mode: 'video',
+        prompt: 'Replace dancer',
+        model: 'genjutsu-motion-transfer',
+        options: {
+          resolution: '1080p',
+          videoUrl: own('dance.mp4'),
+          imageUrls: [own('character.jpg')],
+          sourceDurationSec: 10,
+        },
+      } as any, ownerId)
+
+      expect(consumeCreationPrefill('video')).toEqual({
+        mode: 'video',
+        prompt: 'Replace dancer',
+        model: 'genjutsu-motion-transfer',
+        options: {
+          resolution: '1080p',
+          videoUrl: own('dance.mp4'),
+          imageUrls: [own('character.jpg')],
+          sourceDurationSec: 10,
+        },
+      })
     } finally {
       process.env.NEXT_PUBLIC_SUPABASE_URL = previous
     }

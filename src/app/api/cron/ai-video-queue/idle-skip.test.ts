@@ -2,7 +2,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { NextRequest } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-const { createServiceClient, drainPendingJobs, submitGoogleFallbackJobs, recoverStuckGoogleJobs, pollHiggsfieldCustomerVideos, advanceHiggsfieldPublisherJobs } =
+const { createServiceClient, drainPendingJobs, submitGoogleFallbackJobs, recoverStuckGoogleJobs, pollHiggsfieldCustomerVideos, advanceHiggsfieldPublisherJobs, hasShowcaseRecreationWork, advanceShowcaseRecreations } =
   vi.hoisted(() => ({
     createServiceClient: vi.fn(),
     drainPendingJobs: vi.fn(),
@@ -10,6 +10,8 @@ const { createServiceClient, drainPendingJobs, submitGoogleFallbackJobs, recover
     recoverStuckGoogleJobs: vi.fn(),
     pollHiggsfieldCustomerVideos: vi.fn(async () => ({ checked: 0, completed: 0, failed: 0 })),
     advanceHiggsfieldPublisherJobs: vi.fn(async () => ({ polled: 0, completed: 0, failed: 0 })),
+    hasShowcaseRecreationWork: vi.fn(async () => false),
+    advanceShowcaseRecreations: vi.fn(async () => ({ published: 0, failed: 0 })),
   }))
 
 vi.mock('@/lib/supabase/server', () => ({ createServiceClient }))
@@ -22,6 +24,10 @@ vi.mock('@/lib/ai/higgsfield-customer-settle', () => ({ pollHiggsfieldCustomerVi
 vi.mock('@/lib/ai/power-studio-seedance-higgsfield', () => ({
   advanceHiggsfieldPublisherJobs,
   hasHiggsfieldPublisherWork: vi.fn(async () => false),
+}))
+vi.mock('@/lib/dashboard/showcase-recreation', () => ({
+  hasShowcaseRecreationWork,
+  advanceShowcaseRecreations,
 }))
 
 import { GET } from './route'
@@ -86,7 +92,25 @@ describe('GET ai-video-queue idle skip (ENG-624)', () => {
     expect(submitGoogleFallbackJobs).not.toHaveBeenCalled()
     expect(recoverStuckGoogleJobs).not.toHaveBeenCalled()
     expect(pollHiggsfieldCustomerVideos).not.toHaveBeenCalled()
+    expect(advanceShowcaseRecreations).not.toHaveBeenCalled()
     expect(selects.every((s) => s.startsWith('id:1'))).toBe(true)
+  })
+
+  it('runs showcase recreation when a post is generating and the video queue is idle', async () => {
+    const { client } = emptyClient()
+    createServiceClient.mockResolvedValue(client)
+    hasShowcaseRecreationWork.mockResolvedValueOnce(true)
+
+    const res = await GET(req())
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toMatchObject({
+      success: true,
+      skipped_idle: false,
+      showcasePublished: 0,
+      showcaseFailed: 0,
+    })
+    expect(drainPendingJobs).not.toHaveBeenCalled()
+    expect(advanceShowcaseRecreations).toHaveBeenCalledTimes(1)
   })
 
   it('runs the drain when a pending row exists', async () => {

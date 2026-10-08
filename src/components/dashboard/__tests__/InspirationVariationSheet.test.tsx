@@ -110,4 +110,88 @@ describe('InspirationVariationSheet', () => {
       referenceLabels: Object.fromEntries(item.references.map((reference) => [reference.referenceKey, reference.label])),
     })
   })
+
+  it('displays assets used and attaches referenceUrl when creating video or opening in Power Studio', async () => {
+    const user = userEvent.setup()
+    const onCreate = vi.fn()
+    const item: InspirationItem = {
+      id: 'showcase-sushi-1',
+      title: 'Sushi Bistro',
+      alt: 'Sushi Bistro',
+      prompt: 'A chef rolling fresh sushi behind the counter',
+      type: 'video',
+      previewSrc: 'https://cdn.test/sushi.mp4',
+      posterSrc: 'https://cdn.test/sushi-frame.jpg',
+      referenceUrl: 'https://cdn.test/sushi-char.png',
+      assets: [{ type: 'image', url: 'https://cdn.test/sushi-char.png', label: 'Character reference' }],
+      width: 1920,
+      height: 1080,
+      publishedAt: '2026-09-24T00:00:00.000Z',
+      rank: 0,
+      videoPrefill: { model: 'seedance-2-5', duration: 15, ratio: '16:9', generateAudio: true },
+    }
+
+    render(<InspirationVariationSheet item={item} open onOpenChange={vi.fn()} onCreate={onCreate} />)
+
+    const dialog = screen.getByRole('dialog', { name: 'Sushi Bistro' })
+    expect(within(dialog).getByText('Assets used')).toBeInTheDocument()
+    expect(within(dialog).getByText('Character reference')).toBeInTheDocument()
+    expect(within(dialog).getByAltText('Character reference')).toHaveAttribute('src', 'https://cdn.test/sushi-char.png')
+
+    const form = dialog.querySelector('form')
+    expect(form).toBeInTheDocument()
+    expect(form?.querySelector('input[name="id"]')).toHaveValue('sushi-1')
+    expect(form?.querySelector('input[name="prompt"]')).toHaveValue('A chef rolling fresh sushi behind the counter')
+
+    await user.click(within(dialog).getByRole('button', { name: 'Create video' }))
+
+    expect(onCreate).toHaveBeenCalledWith({
+      mode: 'video',
+      prompt: 'A chef rolling fresh sushi behind the counter',
+      shape: '16:9',
+      count: 1,
+      model: 'seedance-2-5',
+      referenceUrl: 'https://cdn.test/sushi-char.png',
+      options: { duration: 15, ratio: '16:9', generateAudio: true },
+    })
+  })
+
+  it('allows playing attached video assets directly through the preview box', async () => {
+    const user = userEvent.setup()
+    const playMock = vi.fn().mockResolvedValue(undefined)
+    const pauseMock = vi.fn()
+    window.HTMLMediaElement.prototype.play = playMock
+    window.HTMLMediaElement.prototype.pause = pauseMock
+
+    const item: InspirationItem = {
+      id: 'dance-1',
+      title: 'Face Swap Dance',
+      alt: 'Face Swap Dance',
+      prompt: 'A dancer performing hip hop moves',
+      type: 'video',
+      previewSrc: 'https://cdn.test/dance.mp4',
+      posterSrc: 'https://cdn.test/dance-frame.jpg',
+      assets: [
+        { type: 'video', url: 'https://cdn.test/attached-dance.mp4', label: 'Attached video' },
+      ],
+      width: 1920,
+      height: 1080,
+      publishedAt: '2026-09-24T00:00:00.000Z',
+      rank: 0,
+      videoPrefill: { model: 'genjutsu', duration: 10, ratio: '16:9', generateAudio: null },
+    }
+
+    render(<InspirationVariationSheet item={item} open onOpenChange={vi.fn()} />)
+
+    const dialog = screen.getByRole('dialog', { name: 'Face Swap Dance' })
+    expect(within(dialog).getByText('Assets used')).toBeInTheDocument()
+    expect(within(dialog).getByText('Attached video')).toBeInTheDocument()
+    expect(within(dialog).getByText('Click to play')).toBeInTheDocument()
+
+    const playButton = within(dialog).getByRole('button', { name: 'Play Attached video' })
+    expect(playButton).toBeInTheDocument()
+
+    await user.click(playButton)
+    expect(playMock).toHaveBeenCalled()
+  })
 })

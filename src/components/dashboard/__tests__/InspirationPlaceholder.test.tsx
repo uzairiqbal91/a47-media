@@ -40,5 +40,7 @@ describe('InspirationPlaceholder', () => {
     expect(video).toHaveAttribute('loop')
     expect(video).toHaveAttribute('playsinline')
     expect(video).toHaveProperty('muted', true)
+    expect(video?.className).toContain('bg-black')
+    expect(container.firstChild).toHaveClass('bg-black')
   })
 })

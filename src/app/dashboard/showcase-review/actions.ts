@@ -1,29 +1,405 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
-import { createClient } from '@/lib/supabase/server'
-import { canOpenShowcaseReview } from '@/lib/dashboard/showcase-reviewers'
+import { redirect } from 'next/navigation'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { reviewShowcasePost } from '@/lib/dashboard/showcase-intake-store'
+import { canOpenShowcaseReview } from '@/lib/dashboard/showcase-reviewers'
+import { showcaseReferenceUrls, showcaseVideoPrompt, type ShowcaseDraft } from '@/lib/dashboard/showcase-intake'
+import { buildShowcaseCanvasGraph } from '@/lib/dashboard/showcase-canvas'
+import { parseGraphStateInput } from '@/lib/power-studio/graph-state'
+import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
 
-async function staffActorId(): Promise<string> {
+const MAX_PROJECTS_PER_USER = parseInt(process.env.MAX_POWER_STUDIO_PROJECTS ?? '50', 10) || 50
+
+async function showcaseActor(): Promise<{ id: string; email: string | undefined; isStaff: boolean } | null> {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
-  if (!user) throw new Error('Sign in required')
+  if (!user) return null
   const { data: isStaff } = await supabase.rpc('is_staff', { uid: user.id })
-  if (!canOpenShowcaseReview({ email: user.email, isStaff: isStaff === true })) {
-    throw new Error('Staff only')
-  }
-  return user.id
+  return { id: user.id, email: user.email ?? undefined, isStaff: isStaff === true }
+}
+
+async function reviewerId(): Promise<string> {
+  const actor = await showcaseActor()
+  if (!actor) throw new Error('Sign in required')
+  if (!canOpenShowcaseReview(actor)) throw new Error('Showcase review only')
+  return actor.id
 }
 
 export async function decideShowcasePost(formData: FormData) {
-  const actorId = await staffActorId()
+  const actorId = await reviewerId()
   const id = formData.get('id')
   const decision = formData.get('decision')
-  if (typeof id !== 'string' || (decision !== 'published' && decision !== 'rejected')) {
+  const title = formData.get('title')
+  const prompt = formData.get('prompt')
+  if (
+    typeof id !== 'string' ||
+    (decision !== 'approve' && decision !== 'approve-final' && decision !== 'rejected' && decision !== 'publish' && decision !== 'retry-final')
+  ) {
     throw new Error('Invalid review')
   }
-  await reviewShowcasePost(id, decision, actorId)
+  if (decision === 'publish') {
+    const { publishHeldShowcasePost } = await import('@/lib/dashboard/showcase-manual-promote')
+    await publishHeldShowcasePost(id, actorId, typeof title === 'string' ? title : undefined)
+  } else if (decision === 'retry-final') {
+    const service = await createServiceClient()
+    await service
+      .from('showcase_intake')
+      .update({
+        status: 'finalizing',
+        byteplus_task_id: null,
+        final_video_url: null,
+        generation_error: null,
+        generation_claimed_at: null,
+        ...(typeof title === 'string' && title.trim() ? { title: title.trim() } : {}),
+        ...(typeof prompt === 'string' && prompt.trim() ? { prompt: prompt.trim() } : {}),
+      })
+      .eq('id', id)
+    try {
+      const { advanceShowcaseRecreations } = await import('@/lib/dashboard/showcase-recreation')
+      await advanceShowcaseRecreations(service)
+    } catch (err) {
+      console.error('[showcase-review] immediate recreation step failed', err)
+    }
+  } else {
+    if (typeof prompt === 'string' && prompt.trim()) {
+      const service = await createServiceClient()
+      await service.from('showcase_intake').update({ prompt: prompt.trim() }).eq('id', id)
+    }
+    await reviewShowcasePost(id, decision, actorId, typeof title === 'string' ? title : undefined)
+    if (decision === 'approve-final') {
+      try {
+        const { advanceShowcaseRecreations } = await import('@/lib/dashboard/showcase-recreation')
+        const service = await createServiceClient()
+        await advanceShowcaseRecreations(service)
+      } catch (err) {
+        console.error('[showcase-review] immediate recreation step failed', err)
+      }
+    }
+  }
   revalidatePath('/dashboard/showcase-review')
+  revalidatePath('/dashboard/showcase-review/approved')
   revalidatePath('/dashboard')
+}
+
+export async function unpublishToQueueAction(formData: FormData) {
+  await reviewerId()
+  const id = formData.get('id')
+  if (typeof id !== 'string' || !id) {
+    throw new Error('Invalid showcase post')
+  }
+
+  const service = await createServiceClient()
+  const { error } = await service
+    .from('showcase_intake')
+    .update({
+      status: 'preview',
+      byteplus_task_id: null,
+      final_video_url: null,
+      owned_video_url: null,
+      generation_error: null,
+      generation_claimed_at: null,
+    })
+    .eq('id', id)
+    .eq('status', 'published')
+
+  if (error) {
+    throw new Error(`Failed to unpublish to queue: ${error.message}`)
+  }
+
+  revalidatePath('/dashboard')
+  revalidatePath('/dashboard/showcase-review')
+  revalidatePath('/dashboard/showcase-review/approved')
+}
+
+export async function takeDownShowcasePost(formData: FormData) {
+  await reviewerId()
+  const id = formData.get('id')
+  if (typeof id !== 'string' || !id) {
+    throw new Error('Invalid showcase post')
+  }
+
+  const service = await createServiceClient()
+  const { error } = await service
+    .from('showcase_intake')
+    .update({ status: 'rejected' })
+    .eq('id', id)
+    .eq('status', 'published')
+
+  if (error) {
+    throw new Error(`Failed to take down showcase post: ${error.message}`)
+  }
+
+  revalidatePath('/dashboard')
+  revalidatePath('/dashboard/showcase-review')
+  revalidatePath('/dashboard/showcase-review/approved')
+}
+
+export async function retryShowcaseGenerationAction(formData: FormData) {
+  const actorId = await reviewerId()
+  const id = formData.get('id')
+  const title = formData.get('title')
+  const prompt = formData.get('prompt')
+  const resolution = formData.get('resolution')
+
+  if (typeof id !== 'string' || !id) {
+    throw new Error('Invalid showcase post')
+  }
+
+  const service = await createServiceClient()
+  const { data: row, error: rowError } = await service
+    .from('showcase_intake')
+    .select('id, settings, model_key, reviewed_by')
+    .eq('id', id)
+    .single()
+
+  if (rowError || !row) throw new Error('Showcase post not found')
+
+  const targetResolution = typeof resolution === 'string' && resolution ? resolution : '1080p'
+  const currentSettings = ((row.settings || {}) as Record<string, unknown>)
+  const duration = (currentSettings.duration as number) || (currentSettings.prefillDuration as number) || 10
+  const { calculateShowcaseCreditCost } = await import('@/lib/dashboard/showcase-intake')
+  const cost = calculateShowcaseCreditCost(row.model_key, duration, targetResolution)
+
+  if (cost > 0) {
+    const { error: deductErr } = await service.rpc('deduct_credits', {
+      p_publisher_id: actorId,
+      p_amount: cost,
+      p_description: `Showcase rerun — ${row.model_key || 'video'} ${targetResolution} (${cost} credits)`,
+    })
+    if (deductErr) {
+      if (deductErr.message?.includes('Insufficient credits')) {
+        throw new Error(`Insufficient credits. You need ${cost} credits to re-run this generation.`)
+      }
+      throw new Error(`Credit deduction failed: ${deductErr.message}`)
+    }
+  }
+
+  const settings = {
+    ...currentSettings,
+    resolution: targetResolution,
+    creditCost: cost,
+  }
+
+  const { error: updateError } = await service
+    .from('showcase_intake')
+    .update({
+      status: 'finalizing',
+      byteplus_task_id: null,
+      final_video_url: null,
+      generation_error: null,
+      generation_claimed_at: null,
+      settings,
+      reviewed_by: actorId,
+      ...(typeof title === 'string' && title.trim() ? { title: title.trim() } : {}),
+      ...(typeof prompt === 'string' && prompt.trim() ? { prompt: prompt.trim(), owned_prompt: prompt.trim() } : {}),
+    })
+    .eq('id', id)
+
+  if (updateError) throw new Error(`Failed to reset showcase post: ${updateError.message}`)
+
+  try {
+    const { advanceShowcaseRecreations } = await import('@/lib/dashboard/showcase-recreation')
+    await advanceShowcaseRecreations(service)
+  } catch (err) {
+    console.error('[showcase-review] immediate recreation retry failed', err)
+  }
+
+  revalidatePath('/dashboard')
+  revalidatePath('/dashboard/showcase-review')
+  revalidatePath('/dashboard/showcase-review/approved')
+}
+
+export async function tickShowcaseQueueAction(): Promise<{ ok: boolean; active: boolean; error?: string }> {
+  const actor = await showcaseActor()
+  if (!actor || !canOpenShowcaseReview(actor)) {
+    return { ok: false, active: false, error: 'Unauthorized' }
+  }
+
+  const { advanceShowcaseRecreations, hasShowcaseRecreationWork } = await import('@/lib/dashboard/showcase-recreation')
+  const service = await createServiceClient()
+
+  const hasWork = await hasShowcaseRecreationWork(service)
+  if (!hasWork) {
+    return { ok: true, active: false }
+  }
+
+  await advanceShowcaseRecreations(service)
+  revalidatePath('/dashboard/showcase-review')
+  return { ok: true, active: true }
+}
+
+export async function queueForShowcaseReviewAction(formData: FormData) {
+  const actor = await showcaseActor()
+  if (!actor || !canOpenShowcaseReview(actor)) {
+    throw new Error('Showcase reviewer authorization required')
+  }
+
+  const generationId = formData.get('generationId')
+  const title = formData.get('title')
+  if (typeof generationId !== 'string' || !generationId) {
+    throw new Error('Invalid generation')
+  }
+
+  const { queueGenerationForShowcaseReview } = await import('@/lib/dashboard/showcase-manual-promote')
+  const result = await queueGenerationForShowcaseReview({
+    actorId: actor.id,
+    actorEmail: actor.email ?? '',
+    actorIsStaff: actor.isStaff,
+    generationId,
+    title: typeof title === 'string' ? title : undefined,
+  })
+
+  revalidatePath('/dashboard/showcase-review')
+  return result
+}
+
+export async function saveShowcaseTitle(formData: FormData) {
+  await reviewerId()
+  const id = formData.get('id')
+  const title = formData.get('title')
+  if (typeof id !== 'string' || typeof title !== 'string' || !title.trim()) {
+    throw new Error('Invalid title')
+  }
+  const { updateShowcaseTitle } = await import('@/lib/dashboard/showcase-intake-store')
+  await updateShowcaseTitle(id, title.trim())
+  revalidatePath('/dashboard/showcase-review')
+  revalidatePath('/dashboard/showcase-review/approved')
+  revalidatePath('/dashboard')
+}
+
+export async function promoteToShowcaseAction(formData: FormData) {
+  const actor = await showcaseActor()
+  if (!actor || !canOpenShowcaseReview(actor)) {
+    throw new Error('Showcase reviewer authorization required')
+  }
+
+  const generationId = formData.get('generationId')
+  const modelKey = formData.get('modelKey')
+  const title = formData.get('title')
+  const prompt = formData.get('prompt')
+  const videoUrl = formData.get('videoUrl')
+  const videoFile = formData.get('videoFile')
+  const referenceImageUrl = formData.get('referenceImageUrl')
+  const referenceImageFile = formData.get('referenceImageFile')
+  const aspectRatio = formData.get('aspectRatio')
+  const duration = formData.get('duration')
+  const generateAudio = formData.get('generateAudio')
+
+  let videoBuffer: Buffer | undefined
+  if (videoFile instanceof File && videoFile.size > 0) {
+    videoBuffer = Buffer.from(await videoFile.arrayBuffer())
+  }
+
+  let refImageBuffer: Buffer | undefined
+  if (referenceImageFile instanceof File && referenceImageFile.size > 0) {
+    refImageBuffer = Buffer.from(await referenceImageFile.arrayBuffer())
+  }
+
+  const { promoteToPublishedShowcase } = await import('@/lib/dashboard/showcase-manual-promote')
+  await promoteToPublishedShowcase({
+    actorId: actor.id,
+    actorEmail: actor.email ?? '',
+    actorIsStaff: actor.isStaff,
+    generationId: typeof generationId === 'string' && generationId ? generationId : null,
+    videoBuffer,
+    videoUrl: typeof videoUrl === 'string' && videoUrl ? videoUrl : undefined,
+    modelKey: typeof modelKey === 'string' && modelKey ? modelKey : undefined,
+    title: typeof title === 'string' && title.trim() ? title.trim() : undefined,
+    prompt: typeof prompt === 'string' && prompt.trim() ? prompt.trim() : undefined,
+    durationSec: typeof duration === 'string' && duration ? Number(duration) : null,
+    aspectRatio: typeof aspectRatio === 'string' && aspectRatio ? aspectRatio : null,
+    generateAudio: generateAudio === 'false' ? false : true,
+    referenceImageUrl: typeof referenceImageUrl === 'string' && referenceImageUrl ? referenceImageUrl : null,
+    referenceImageBuffer: refImageBuffer,
+  })
+
+  revalidatePath('/dashboard/showcase-review')
+  revalidatePath('/dashboard/showcase-review/approved')
+  revalidatePath('/dashboard')
+}
+
+type CanvasRow = {
+  id: string
+  status: string
+  title: string
+  prompt: string
+  settings: ShowcaseDraft['settings']
+  reference_image_url: string | null
+  owned_poster_path: string
+  owned_prompt: string | null
+  owned_video_url: string | null
+}
+
+export async function openShowcaseCanvas(formData: FormData) {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) throw new Error('Sign in required')
+  const denial = await forbidExternalUser(user.id)
+  if (denial) throw new Error('Power Studio is not available for this account')
+  const id = formData.get('id')
+  if (typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+    throw new Error('Invalid showcase post')
+  }
+
+  const service = await createServiceClient()
+  const { data, error } = await service
+    .from('showcase_intake')
+    .select('id, status, title, prompt, settings, reference_image_url, owned_poster_path, owned_prompt, owned_video_url')
+    .eq('id', id)
+    .maybeSingle()
+  if (error || !data) throw new Error('Showcase post not found')
+  const row = data as CanvasRow
+  if (!row.owned_poster_path.startsWith('https://')) throw new Error('Cover poster is not ready')
+  if (row.status === 'rejected') throw new Error('This showcase post was rejected')
+  const actor = await showcaseActor()
+  const reviewer = actor ? canOpenShowcaseReview(actor) : false
+  if (!reviewer && (row.status !== 'published' || !row.owned_video_url?.startsWith('https://'))) {
+    throw new Error('This showcase video is not on Home yet')
+  }
+
+  const allRefs = showcaseReferenceUrls(row.reference_image_url, row.settings ?? {})
+  const refImage = (row.reference_image_url?.startsWith('https://') ? row.reference_image_url : null)
+    || allRefs[0]
+    || row.owned_poster_path
+  const extras = allRefs.slice(1).filter((url) => url !== refImage)
+
+  const formPrompt = formData.get('prompt')
+  const promptToUse = typeof formPrompt === 'string' && formPrompt.trim()
+    ? formPrompt.trim()
+    : (row.prompt?.trim() || row.owned_prompt?.trim() || showcaseVideoPrompt(row.prompt))
+
+  const graph = buildShowcaseCanvasGraph({
+    prompt: promptToUse,
+    sheetUrl: refImage,
+    extraUrls: extras,
+    ratio: row.settings?.aspectRatio ?? null,
+    duration: row.settings?.prefillDuration ?? null,
+    generateAudio: row.settings?.generateAudio !== false,
+  })
+  const parsed = parseGraphStateInput(graph)
+  if (!parsed.ok) throw new Error('Unable to open Power Studio')
+
+  const { count } = await supabase
+    .from('power_studio_projects')
+    .select('id', { count: 'exact', head: true })
+    .eq('publisher_id', user.id)
+  if ((count ?? 0) >= MAX_PROJECTS_PER_USER) {
+    throw new Error(`Project limit reached (${MAX_PROJECTS_PER_USER}). Delete an old project first.`)
+  }
+
+  const { data: project, error: insertError } = await supabase
+    .from('power_studio_projects')
+    .insert({
+      publisher_id: user.id,
+      name: `Showcase ${row.title}`.slice(0, 100),
+      template_id: null,
+      graph_state: parsed.state,
+    })
+    .select('id')
+    .single()
+  if (insertError || !project) throw new Error('Unable to open Power Studio')
+  revalidatePath('/dashboard/power-studio')
+  redirect(`/dashboard/power-studio/${project.id}`)
 }

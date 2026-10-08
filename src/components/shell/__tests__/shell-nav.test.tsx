@@ -75,6 +75,35 @@ describe('shellNavItems', () => {
       'Mission Control',
     ])
   })
+
+  it('inserts Showcase after Library only for named reviewers', () => {
+    expect(shellNavItems(false, true, true).map((item) => item.label)).toEqual([
+      'Home',
+      'Create',
+      'Library',
+      'Showcase',
+      'Mission Control',
+    ])
+    expect(shellNavItems(false, true, true).find((item) => item.label === 'Showcase')).toMatchObject({
+      href: '/dashboard/showcase-review',
+    })
+    expect(shellNavItems(false, false, true).map((item) => item.label)).toEqual([
+      'Home',
+      'Create',
+      'Library',
+      'Showcase',
+      'Mission Control',
+    ])
+    expect(shellNavItems(true, true, true).map((item) => item.label)).toEqual([
+      'Home',
+      'Create',
+      'Explore',
+      'Library',
+      'Showcase',
+      'Mission Control',
+    ])
+    expect(shellNavItems(false, true).some((item) => item.label === 'Showcase')).toBe(false)
+  })
 })
 
 describe('isNavActive for Mission Control', () => {
@@ -174,6 +203,17 @@ describe('Sidebar', () => {
     )
   })
 
+  it('shows Showcase after Library only when showcase review is on', () => {
+    const { rerender } = render(<Sidebar usage={WEEK} isStaff showcaseReview />)
+    expect(screen.getByRole('link', { name: 'Showcase' })).toHaveAttribute('href', '/dashboard/showcase-review')
+    const names = navLinkNames()
+    expect(names[names.indexOf('Library') + 1]).toBe('Showcase')
+    expect(names[names.indexOf('Showcase') + 1]).toBe('Mission Control')
+
+    rerender(<Sidebar usage={WEEK} isStaff />)
+    expect(screen.queryByRole('link', { name: 'Showcase' })).not.toBeInTheDocument()
+  })
+
   it('highlights Mission Control on /mission-control routes, not on /w', () => {
     mockPathname = '/mission-control/archived'
     const { rerender } = render(<Sidebar usage={WEEK} isStaff />)
@@ -205,6 +245,16 @@ describe('Rail', () => {
     render(<Rail usage={WEEK} />)
     expect(screen.getByRole('link', { name: 'Video' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('link', { name: 'Image' })).not.toHaveAttribute('aria-current')
+  })
+
+  it('shows Showcase after Library only when showcase review is on', () => {
+    const { rerender } = render(<Rail usage={WEEK} showcaseReview />)
+    expect(screen.getByRole('link', { name: 'Showcase' })).toHaveAttribute('href', '/dashboard/showcase-review')
+    const names = navLinkNames()
+    expect(names[names.indexOf('Library') + 1]).toBe('Showcase')
+
+    rerender(<Rail usage={WEEK} />)
+    expect(screen.queryByRole('link', { name: 'Showcase' })).not.toBeInTheDocument()
   })
 
   it('shows the live workbench for staff and allowlisted clients, and the preview for everyone else', () => {

@@ -7,8 +7,12 @@ import {
   OWNED_SHOWCASE_POSTER,
   intakeHasStarted,
   pickDailyIntake,
+  publishedShowcaseCard,
+  showcaseReviewPatch,
+  showcaseStorageObjectPath,
   type CommunityPost,
   type ShowcaseDraft,
+  type ShowcaseReviewDecision,
 } from '@/lib/dashboard/showcase-intake'
 import {
   SHOWCASE_POSTER_BUCKET,
@@ -16,7 +20,6 @@ import {
   SHOWCASE_VIDEO_BUCKET,
   ownedShowcasePosterUrl,
   ownedShowcaseVideoCandidates,
-  ownedShowcaseVideoUrl,
   preferredShowcaseVideoUrl,
   showcaseStorageTarget,
   showcaseVideoCodecFromHeader,
@@ -32,9 +35,7 @@ import {
 
 const COMMUNITY_BASE = 'https://fnf-api-gw.higgsfield.ai/fnf/publications/community'
 
-export type PublishedShowcaseCard = VideoInspirationItem & {
-  videoPrefill: { model: 'seedance-2-5'; duration: number; ratio: string | null; generateAudio: boolean | null }
-}
+export type PublishedShowcaseCard = VideoInspirationItem
 
 type IntakeRow = {
   id: string
@@ -51,18 +52,24 @@ type IntakeRow = {
   likes: number | null
   source_published_at: string | null
   owned_poster_path: string
-  owned_video_url?: string | null
-  final_video_url?: string | null
+  owned_video_url: string | null
+  owned_prompt: string | null
+  preview_video_url: string | null
+  final_video_url: string | null
+  draft_task_id: string | null
+  generation_error: string | null
 }
 
-const STAFF_COLUMNS = 'id, source_id, status, runnable, job_type, model_key, title, prompt, settings, review_video_url, reference_image_url, likes, source_published_at, owned_poster_path'
-const CUSTOMER_COLUMNS = 'id, title, prompt, model_key, settings, owned_poster_path, owned_video_url, final_video_url, source_published_at'
+const STAFF_COLUMNS = 'id, source_id, status, runnable, job_type, model_key, title, prompt, settings, review_video_url, reference_image_url, likes, source_published_at, owned_poster_path, owned_video_url, owned_prompt, preview_video_url, final_video_url, draft_task_id, generation_error'
+const CUSTOMER_COLUMNS = 'id, title, prompt, model_key, settings, owned_poster_path, owned_video_url, final_video_url, source_published_at, reference_image_url'
 
 function missingTable(error: { code?: string; message?: string } | null): boolean {
   return error?.code === '42P01' || error?.code === 'PGRST205' || error?.code === '42703' || /showcase_intake/.test(error?.message ?? '')
 }
 
-type CustomerRow = Pick<IntakeRow, 'id' | 'title' | 'prompt' | 'model_key' | 'settings' | 'owned_poster_path' | 'owned_video_url' | 'final_video_url' | 'source_published_at'>
+type CustomerRow = Pick<IntakeRow, 'id' | 'title' | 'prompt' | 'model_key' | 'settings' | 'owned_poster_path' | 'owned_video_url' | 'final_video_url' | 'source_published_at' | 'reference_image_url'>
+
+const APPROVED_PLAYBACK_SECONDS = 60 * 60
 
 const SHOWCASE_HEADER_BYTES = 256
 
@@ -188,7 +195,8 @@ export async function loadPublishedShowcaseCards(): Promise<PublishedShowcaseCar
     throw new Error('Unable to load published showcase cards')
   }
   const rows = ((data ?? []) as CustomerRow[])
-    .filter((row) => row.model_key === 'seedance-2-5' && row.settings?.prefillDuration && ownedShowcaseVideoCandidates(row).length > 0)
+    .filter((row) => ownedShowcaseVideoCandidates(row).length > 0 || Boolean(row.owned_video_url?.startsWith('https://')))
+
   const cards: PublishedShowcaseCard[] = []
   for (const [index, row] of rows.entries()) {
     const probed: { url: string; codec: ShowcaseVideoCodec }[] = []
@@ -196,30 +204,99 @@ export async function loadPublishedShowcaseCards(): Promise<PublishedShowcaseCar
       const probe = await probeShowcaseVideo(service, candidate)
       if (probe) probed.push(probe)
     }
-    const videoUrl = preferredShowcaseVideoUrl(probed)
+    const preferred = preferredShowcaseVideoUrl(probed)
+    const videoUrl = preferred
+      ?? await signedShowcaseUrl(service, row.owned_video_url, VIDEO_SIGNED_TTL_SECONDS)
+      ?? (row.owned_video_url?.startsWith('https://') ? row.owned_video_url : null)
     if (!videoUrl) continue
     const posterUrl = await signedShowcaseUrl(service, ownedShowcasePosterUrl(row.owned_poster_path), IMAGE_SIGNED_TTL_SECONDS)
-    cards.push({
-      id: `showcase-${row.id}`,
-      title: row.title,
-      alt: row.title,
-      prompt: row.prompt.slice(0, 5000),
-      type: 'video',
-      previewSrc: videoUrl,
-      posterSrc: posterUrl ?? '',
-      width: row.settings.width ?? 1280,
-      height: row.settings.height ?? 720,
-      publishedAt: row.source_published_at ?? new Date(0).toISOString(),
-      rank: index,
-      videoPrefill: {
-        model: 'seedance-2-5',
-        duration: row.settings.prefillDuration as number,
-        ratio: row.settings.aspectRatio,
-        generateAudio: row.settings.generateAudio,
+    const referenceUrl = row.reference_image_url
+      ? await signedShowcaseUrl(service, row.reference_image_url, IMAGE_SIGNED_TTL_SECONDS) ?? row.reference_image_url
+      : null
+    const sourceVideo = row.settings?.sourceVideoUrl || row.settings?.attachedVideoUrl || null
+    const signedSource = sourceVideo
+      ? await signedShowcaseUrl(service, sourceVideo, VIDEO_SIGNED_TTL_SECONDS) ?? sourceVideo
+      : null
+    const card = publishedShowcaseCard({
+      ...row,
+      owned_video_url: videoUrl,
+      owned_poster_path: posterUrl ?? row.owned_poster_path,
+      reference_image_url: referenceUrl,
+      settings: {
+        ...row.settings,
+        sourceVideoUrl: signedSource,
       },
-    })
+    }, index)
+    if (card) cards.push(card)
   }
   return cards
+}
+
+
+export type ApprovedShowcasePost = {
+  id: string
+  title: string
+  prompt: string
+  modelKey: string | null
+  referenceImageUrl: string | null
+  likes: number | null
+  width: number | null
+  height: number | null
+  aspectRatio: string | null
+  duration: number | null
+  resolution: string | null
+  generateAudio: boolean
+  playbackUrl: string
+  reviewVideoUrl: string | null
+  sourceVideoUrl: string | null
+}
+
+/** Published rows, with a playback link reviewers can open. */
+export async function loadApprovedShowcasePosts(): Promise<ApprovedShowcasePost[]> {
+  const service = await createServiceClient()
+  const { data, error } = await service
+    .from('showcase_intake')
+    .select('id, title, prompt, model_key, reference_image_url, likes, settings, owned_video_url, review_video_url')
+    .eq('status', 'published')
+    .order('reviewed_at', { ascending: false })
+  if (error) {
+    if (missingTable(error)) return []
+    throw new Error('Unable to load approved showcase videos')
+  }
+  const rows = ((data ?? []) as Pick<IntakeRow, 'id' | 'title' | 'prompt' | 'model_key' | 'reference_image_url' | 'likes' | 'settings' | 'owned_video_url' | 'review_video_url'>[])
+    .filter((row) => row.owned_video_url?.startsWith('https://'))
+  const paths = [...new Set(rows
+    .map((row) => showcaseStorageObjectPath(row.owned_video_url, 'ai_videos'))
+    .filter((path): path is string => Boolean(path)))]
+  const signedByPath = new Map<string, string>()
+  if (paths.length > 0) {
+    const signed = await service.storage.from('ai_videos').createSignedUrls(paths, APPROVED_PLAYBACK_SECONDS)
+    for (const item of signed.data ?? []) {
+      if (item.path && item.signedUrl) signedByPath.set(item.path, item.signedUrl)
+    }
+  }
+  return rows.map((row) => {
+    const path = showcaseStorageObjectPath(row.owned_video_url, 'ai_videos')
+    const rawRes = (row.settings?.resolution as string) || (row.settings?.height ? `${row.settings.height}p` : null)
+    const originalDrivingVideo = (row.settings?.sourceVideoUrl || row.settings?.attachedVideoUrl || row.settings?.videoUrl || row.review_video_url) as string | null
+    return {
+      id: row.id,
+      title: row.title,
+      prompt: row.prompt,
+      modelKey: row.model_key,
+      referenceImageUrl: row.reference_image_url,
+      likes: row.likes,
+      width: row.settings?.width ?? null,
+      height: row.settings?.height ?? null,
+      aspectRatio: row.settings?.aspectRatio ?? null,
+      duration: row.settings?.duration ?? row.settings?.prefillDuration ?? null,
+      resolution: rawRes,
+      generateAudio: row.settings?.generateAudio !== false,
+      playbackUrl: (path && signedByPath.get(path)) || row.owned_video_url || '',
+      reviewVideoUrl: originalDrivingVideo,
+      sourceVideoUrl: originalDrivingVideo,
+    }
+  })
 }
 
 export async function loadStaffShowcaseQueue(): Promise<IntakeRow[]> {
@@ -227,14 +304,93 @@ export async function loadStaffShowcaseQueue(): Promise<IntakeRow[]> {
   const { data, error } = await service
     .from('showcase_intake')
     .select(STAFF_COLUMNS)
-    .eq('status', 'pending')
+    .in('status', ['pending', 'generating', 'preview', 'finalizing', 'held', 'failed', 'rejected'])
     .order('created_at', { ascending: false })
     .limit(20)
   if (error) {
     if (missingTable(error)) return []
     throw new Error('Unable to load the showcase review queue')
   }
-  return (data ?? []) as IntakeRow[]
+  const rows = (data ?? []) as IntakeRow[]
+
+  const aiVideoPaths = new Set<string>()
+  const aiImagePaths = new Set<string>()
+
+  function collect(url: unknown) {
+    if (typeof url !== 'string' || !url) return
+    const vidPath = showcaseStorageObjectPath(url, 'ai_videos')
+    if (vidPath) aiVideoPaths.add(vidPath)
+    const imgPath = showcaseStorageObjectPath(url, 'ai-generated-images')
+    if (imgPath) aiImagePaths.add(imgPath)
+  }
+
+  for (const row of rows) {
+    collect(row.final_video_url)
+    collect(row.preview_video_url)
+    collect(row.review_video_url)
+    collect(row.owned_video_url)
+    collect(row.owned_poster_path)
+    collect(row.reference_image_url)
+    const s = (row.settings || {}) as Record<string, unknown>
+    collect(s.sourceVideoUrl)
+    collect(s.attachedVideoUrl)
+    collect(s.videoUrl)
+    if (Array.isArray(s.referenceImageUrls)) s.referenceImageUrls.forEach(collect)
+    if (Array.isArray(s.imageUrls)) s.imageUrls.forEach(collect)
+  }
+
+  const signedAiVideos = new Map<string, string>()
+  if (aiVideoPaths.size > 0) {
+    const res = await service.storage.from('ai_videos').createSignedUrls([...aiVideoPaths], APPROVED_PLAYBACK_SECONDS)
+    if (!res.error && Array.isArray(res.data)) {
+      for (const item of res.data) {
+        if (item.path && item.signedUrl) signedAiVideos.set(item.path, item.signedUrl)
+      }
+    }
+  }
+
+  const signedAiImages = new Map<string, string>()
+  if (aiImagePaths.size > 0) {
+    const res = await service.storage.from('ai-generated-images').createSignedUrls([...aiImagePaths], APPROVED_PLAYBACK_SECONDS)
+    if (!res.error && Array.isArray(res.data)) {
+      for (const item of res.data) {
+        if (item.path && item.signedUrl) signedAiImages.set(item.path, item.signedUrl)
+      }
+    }
+  }
+
+  function resolveUrl(url: string | null | undefined): string | null {
+    if (!url) return null
+    const vidPath = showcaseStorageObjectPath(url, 'ai_videos')
+    if (vidPath && signedAiVideos.has(vidPath)) return signedAiVideos.get(vidPath)!
+    const imgPath = showcaseStorageObjectPath(url, 'ai-generated-images')
+    if (imgPath && signedAiImages.has(imgPath)) return signedAiImages.get(imgPath)!
+    return url
+  }
+
+  return rows.map((row) => {
+    const s = { ...(row.settings || {}) } as Record<string, unknown>
+    if (typeof s.sourceVideoUrl === 'string') s.sourceVideoUrl = resolveUrl(s.sourceVideoUrl)
+    if (typeof s.attachedVideoUrl === 'string') s.attachedVideoUrl = resolveUrl(s.attachedVideoUrl)
+    if (typeof s.videoUrl === 'string') s.videoUrl = resolveUrl(s.videoUrl)
+    if (Array.isArray(s.referenceImageUrls)) {
+      s.referenceImageUrls = s.referenceImageUrls.map((u) => (typeof u === 'string' ? (resolveUrl(u) ?? u) : u))
+    }
+    if (Array.isArray(s.imageUrls)) {
+      s.imageUrls = s.imageUrls.map((u) => (typeof u === 'string' ? (resolveUrl(u) ?? u) : u))
+    }
+
+    return {
+      ...row,
+      final_video_url: resolveUrl(row.final_video_url),
+      preview_video_url: resolveUrl(row.preview_video_url),
+      review_video_url: resolveUrl(row.review_video_url),
+      owned_video_url: resolveUrl(row.owned_video_url),
+      owned_poster_path: resolveUrl(row.owned_poster_path) || row.owned_poster_path,
+      reference_image_url: resolveUrl(row.reference_image_url),
+      settings: s as ShowcaseDraft['settings'],
+    }
+  })
 }
 
 async function fetchCommunity(path: string): Promise<CommunityPost[]> {
@@ -281,11 +437,27 @@ export async function intakeShowcasePosts(nowMs = Date.now()): Promise<{ inserte
   return { inserted: drafts.length, sourceIds: drafts.map((draft) => draft.sourceId), reason: 'pending videos' }
 }
 
-export async function reviewShowcasePost(id: string, decision: 'published' | 'rejected', actorId: string): Promise<void> {
+export async function updateShowcaseTitle(id: string, title: string): Promise<void> {
+  const clean = title.trim().slice(0, 80)
+  if (!clean) return
+  const service = await createServiceClient()
+  const { error } = await service
+    .from('showcase_intake')
+    .update({ title: clean })
+    .eq('id', id)
+  if (error) throw new Error('Unable to update the showcase post title')
+}
+
+export async function reviewShowcasePost(
+  id: string,
+  decision: ShowcaseReviewDecision,
+  actorId: string,
+  title?: string,
+): Promise<void> {
   const service = await createServiceClient()
   const { data, error: readError } = await service
     .from('showcase_intake')
-    .select('id, status, runnable, review_video_url, reference_image_url, owned_video_url, final_video_url, owned_poster_path')
+    .select('id, status, runnable, draft_task_id, owned_poster_path, model_key, preview_video_url, final_video_url')
     .eq('id', id)
     .maybeSingle()
   if (readError || !data) throw new Error('Showcase post not found')
@@ -293,40 +465,28 @@ export async function reviewShowcasePost(id: string, decision: 'published' | 're
     id: string
     status: string
     runnable: boolean
-    review_video_url: string | null
-    reference_image_url: string | null
-    owned_video_url: string | null
-    final_video_url: string | null
+    draft_task_id: string | null
     owned_poster_path: string | null
+    model_key: string | null
+    preview_video_url: string | null
+    final_video_url: string | null
   }
-  if (row.status !== 'pending') throw new Error('Showcase post is already reviewed')
-  if (decision === 'published' && !row.runnable) throw new Error('This model cannot be approved')
-  const update: {
-    status: 'published' | 'rejected'
-    reviewed_at: string
-    reviewed_by: string
-    owned_video_url?: string
-    final_video_url?: string
-    owned_poster_path?: string
-  } = { status: decision, reviewed_at: new Date().toISOString(), reviewed_by: actorId }
-  if (decision === 'published') {
-    if (!row.review_video_url) throw new Error('This post has no video to store')
-    const alreadyStored = ownedShowcaseVideoUrl(row)
-    const media = alreadyStored
-      ? { videoUrl: alreadyStored, posterUrl: ownedShowcasePosterUrl(row.owned_poster_path) }
-      : await copyApprovedShowcaseMedia(service, {
-        id: row.id,
-        review_video_url: row.review_video_url,
-        reference_image_url: row.reference_image_url,
-      })
-    update.owned_video_url = media.videoUrl
-    update.final_video_url = media.videoUrl
-    if (media.posterUrl) update.owned_poster_path = media.posterUrl
+  const patch = showcaseReviewPatch(row, decision)
+  if (!patch) {
+    throw new Error(decision === 'approve' && !row.runnable ? 'This model cannot be approved' : 'Showcase post is already reviewed')
   }
-  const { error } = await service
+  const cleanTitle = typeof title === 'string' && title.trim() ? title.trim().slice(0, 80) : undefined
+  const { data: updated, error } = await service
     .from('showcase_intake')
-    .update(update)
+    .update({
+      ...patch,
+      ...(cleanTitle ? { title: cleanTitle } : {}),
+      reviewed_at: new Date().toISOString(),
+      reviewed_by: actorId,
+    })
     .eq('id', id)
-    .eq('status', 'pending')
-  if (error) throw new Error('Unable to update the showcase post')
+    .eq('status', row.status)
+    .select('id')
+    .maybeSingle()
+  if (error || !updated) throw new Error('Unable to update the showcase post')
 }

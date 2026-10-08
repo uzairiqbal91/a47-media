@@ -472,6 +472,47 @@ describe("VideoPreviewDialog interactions", () => {
     });
     expect(screen.queryByRole("button", { name: /Make this 1080p/ })).not.toBeInTheDocument();
   });
+
+  it("renders uploaded video and uploaded images under references for motion transfer / genjutsu", () => {
+    const genjutsuVideo: VideoPreviewItem = {
+      ...completedVideo,
+      model: "genjutsu-motion-transfer",
+      videoOptions: {
+        videoUrl: "https://media.example/dance-source.mp4",
+        imageUrls: [
+          "https://media.example/face-1.jpg",
+          "https://media.example/face-2.jpg",
+        ],
+      },
+    };
+
+    renderDialog({ item: genjutsuVideo });
+
+    expect(screen.getByRole("heading", { name: "References" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Uploaded video").tagName).toBe("VIDEO");
+    expect(screen.getByAltText("Uploaded image 1")).toHaveAttribute("src", "https://media.example/face-1.jpg");
+    expect(screen.getByAltText("Uploaded image 2")).toHaveAttribute("src", "https://media.example/face-2.jpg");
+  });
+
+  it("renders 'Put into Showcase' button for authorized showcase reviewers and handles promotion", async () => {
+    const user = userEvent.setup();
+    const onPromoteToShowcase = vi.fn().mockResolvedValue(undefined);
+
+    renderDialog({
+      item: completedVideo,
+      canShowcase: true,
+      onPromoteToShowcase,
+    });
+
+    const showcaseBtn = screen.getByRole("button", { name: "Put into Showcase" });
+    expect(showcaseBtn).toBeInTheDocument();
+
+    await user.click(showcaseBtn);
+
+    expect(onPromoteToShowcase).toHaveBeenCalledWith(completedVideo);
+    expect(await screen.findByRole("button", { name: "In Showcase ✓" })).toBeInTheDocument();
+    expect(screen.getByText("Added to showcase! Logo branded and published.")).toBeInTheDocument();
+  });
 });
 
 describe("VideoPreviewDialog · New Direction (ENG-1046)", () => {
