@@ -119,6 +119,8 @@ export interface ComposeBrandReelParams {
   overlayPng: Buffer
   groundHex: string
   maxOutputBytes?: number
+  /** ENG-1154 — ffmpeg's limit for this render; the caller sizes it to the slot it has left. */
+  timeoutMs?: number
 }
 
 export interface ComposeBrandReelResult {
@@ -174,7 +176,7 @@ export async function composeBrandReel(params: ComposeBrandReelParams): Promise<
   try {
     await withToneMapFallback(
       hdrSource(source),
-      (hdr) => execFileAsync(binary, argsFor(hdr), { timeout: FFMPEG_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 }),
+      (hdr) => execFileAsync(binary, argsFor(hdr), { timeout: params.timeoutMs ?? FFMPEG_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 }),
       'brand-reel',
     )
   } catch (error) {

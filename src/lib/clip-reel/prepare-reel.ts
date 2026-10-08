@@ -35,7 +35,7 @@ import { MAX_SOURCE_VIDEO_BYTES } from '@/lib/agent/watch-video'
 import { acquireSocialVideo, classifyWatchUrl } from '@/lib/ingest/social-post-media'
 
 import type { ReelTemplateId } from './brand-reel-layout'
-import { probeMedia } from './compose-seventy-thirty'
+import { ComposeError, FFMPEG_TIMEOUT_MS, probeMedia } from './compose-seventy-thirty'
 import { createClipReelContentOutput, updateClipReelContentOutput } from './create-reel-output'
 import { loadReelBranding, loadReelTemplate } from './reel-brand'
 import { writeReelCopy } from './reel-copy'
@@ -43,6 +43,7 @@ import { pickCoverFrame } from './reel-cover'
 import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ReelCostRef, type ReelWatchResult } from './reel-watch'
 import { STORY_GONE_REASON, claimReel, costRefRows, updateReel, type EditorialReelRow } from './reel-store'
 import { renderBrandReel } from './render-brand-reel'
+import { withRenderSlot } from './render-gate'
 import { deleteStoredReel, storeClipReel, type StoredReel } from './store-reel'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { uploadVideoToStorage } from '@/lib/storage/upload-video'
@@ -75,6 +76,15 @@ const AFTER_WATCH_MS = 150_000
 const WATCH_RETRY_MIN_MS = 60_000
 /** A copy retry starts only with room for itself (60 s) and the compose, cover and store after it. */
 const COPY_RETRY_NEEDS_MS = 150_000
+/**
+ * ENG-1154 — the slot a render needs, sized to a REAL render (~35 s alone, measured on production
+ * 7–8 Oct), not to ffmpeg's worst case: a render, or its one retry, starts only with this much left,
+ * and a queued render stops waiting in time to keep it. Each render's own ffmpeg limit is what is
+ * left minus the cover and the store, capped at `FFMPEG_TIMEOUT_MS`, so the slot never kills it.
+ */
+const AFTER_RENDER_MS = 40_000
+const RENDER_NEEDS_MS = 35_000 + AFTER_RENDER_MS
+const isRenderTimeout = (error: unknown) => error instanceof ComposeError && /timed out/i.test(error.message)
 
 export type PrepareReelOutcome =
   | { status: 'ready'; reelId: string; contentOutputId: string }
@@ -343,8 +353,7 @@ export async function prepareReel(
     // 5 — the branded reel.
     const branding = await loadReelBranding(service, reel.client_workspace_id)
     const outPath = join(workDir, 'reel.mp4')
-    const startedAt = Date.now()
-    const rendered = await renderBrandReel({
+    const renderParams = {
       clipPath: source.path,
       workDir,
       outPath,
@@ -357,16 +366,35 @@ export async function prepareReel(
       headline: headline ?? '',
       keepClear: analysis?.keepClear,
       ownLogoCorners: analysis?.ownLogoCorners,
+    }
+    if (timeLeft() < RENDER_NEEDS_MS) return finish('failed', 'Making this video took too long, so it was stopped.')
+    // ENG-1154 — one render at a time on this instance; every attempt's compute is recorded, a timed-
+    // out one included (the cost of a killed render used to be lost with its throw).
+    const composeKey = `${reel.plan_item_id}:reel-compose:${reel.version}:${reel.attempts}`
+    const renderOnce = async (keySuffix: string) => {
+      const startedAt = Date.now()
+      try {
+        return await renderBrandReel({ ...renderParams, timeoutMs: Math.min(FFMPEG_TIMEOUT_MS, timeLeft() - AFTER_RENDER_MS) })
+      } finally {
+        costRefs.push(await recordComposeCost(service, {
+          workspaceId: reel.client_workspace_id,
+          ownerUserId: context.ownerUserId,
+          externalId: `${composeKey}${keySuffix}`,
+          seconds: (Date.now() - startedAt) / 1000,
+          planItemId: reel.plan_item_id,
+        }))
+        await saveCosts()
+      }
+    }
+    const rendered = await withRenderSlot(timeLeft() - RENDER_NEEDS_MS, async () => {
+      try {
+        return await renderOnce('')
+      } catch (error) {
+        if (!isRenderTimeout(error) || timeLeft() < RENDER_NEEDS_MS) throw error
+        console.warn('[prepare-reel] render timed out; trying once more', { reelId: reel.id })
+        return await renderOnce(':retry')
+      }
     })
-    const composeRef = await recordComposeCost(service, {
-      workspaceId: reel.client_workspace_id,
-      ownerUserId: context.ownerUserId,
-      externalId: `${reel.plan_item_id}:reel-compose:${reel.version}:${reel.attempts}`,
-      seconds: (Date.now() - startedAt) / 1000,
-      planItemId: reel.plan_item_id,
-    })
-    costRefs.push(composeRef)
-    await saveCosts()
     // A reviewer's headline that cannot be placed is refused, not silently left out.
     if (edit?.kind === 'headline' && rendered.headlineLeftOut) {
       return finish('failed', `${headlineNote(rendered.headlineLeftOut)} The previous video is kept.`)

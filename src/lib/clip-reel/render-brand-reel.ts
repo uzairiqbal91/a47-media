@@ -33,6 +33,8 @@ export interface RenderBrandReelParams {
   headline: string
   keepClear?: KeepClearBand[]
   ownLogoCorners?: OwnLogoCorner[]
+  /** ENG-1154 — ffmpeg's limit for this render (default: `FFMPEG_TIMEOUT_MS`). */
+  timeoutMs?: number
 }
 
 export interface RenderBrandReelResult extends ComposeBrandReelResult {
@@ -85,6 +87,7 @@ export async function renderBrandReel(params: RenderBrandReelParams): Promise<Re
       layout,
       overlayPng: overlay.png,
       groundHex: params.branding.colors.groundHex,
+      ...(params.timeoutMs !== undefined ? { timeoutMs: params.timeoutMs } : {}),
     })
     return {
       ...composed,

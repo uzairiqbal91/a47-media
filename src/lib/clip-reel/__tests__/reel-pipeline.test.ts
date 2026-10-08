@@ -81,6 +81,7 @@ vi.mock('@/lib/usage/workspace-billing', () => ({
 }))
 
 import { prepareReel } from '../prepare-reel'
+import { ComposeError } from '../compose-seventy-thirty'
 
 const REEL = {
   id: 'reel-1', plan_item_id: 'item-1', plan_id: 'plan-1', client_workspace_id: 'ws-1', plan_date: '2026-10-07',
@@ -205,6 +206,50 @@ describe('prepareReel', () => {
     const failed = (mocks.update.mock.calls.at(-1) as unknown[] | undefined)?.[2] as { cost_refs: Array<{ recorded: boolean; cost_usd: number | null }> }
     // A failure with no run id is an UNKNOWN cost, never zero.
     expect(failed.cost_refs).toEqual([{ provider: 'apify', external_id: null, cost_usd: null, recorded: false }])
+  })
+
+  it('ENG-1154 — a render that times out is tried once more, and BOTH renders are on the ledger', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    const ok = await mocks.render()
+    mocks.render.mockReset()
+    mocks.render.mockRejectedValueOnce(new ComposeError('Video composition timed out.')).mockResolvedValueOnce(ok)
+    const { svc, ledgerInserts } = service()
+    const out = await prepareReel(svc, 'reel-1')
+    expect(out.status).toBe('ready')
+    expect(mocks.render).toHaveBeenCalledTimes(2)
+    const composes = (ledgerInserts as Array<{ operation?: string; external_id?: string }>).filter((row) => row.operation === 'reel_compose')
+    expect(composes.map((row) => row.external_id)).toEqual([expect.stringMatching(/:reel-compose:\d+:\d+$/), expect.stringMatching(/:reel-compose:\d+:\d+:retry$/)])
+  })
+
+  it('ENG-1154 — each render gets an ffmpeg limit that fits the slot, never more than 120 s', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    await prepareReel(service().svc, 'reel-1')
+    const limit = (mocks.render.mock.calls[0] as unknown as [{ timeoutMs: number }])[0].timeoutMs
+    expect(limit).toBeGreaterThan(30_000)
+    expect(limit).toBeLessThanOrEqual(120_000)
+  })
+
+  it('ENG-1154 — a render that fails still records the compute it used, and is not retried unless it timed out', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    mocks.render.mockReset()
+    mocks.render.mockRejectedValue(new ComposeError('ffmpeg exited with code 1'))
+    const { svc, ledgerInserts } = service()
+    const out = await prepareReel(svc, 'reel-1')
+    expect(out.status).toBe('failed')
+    expect(mocks.render).toHaveBeenCalledTimes(1)
+    expect((ledgerInserts as Array<{ operation?: string }>).filter((row) => row.operation === 'reel_compose')).toHaveLength(1)
+    const last = (mocks.update.mock.calls.at(-1) as unknown[] | undefined)?.[2] as { cost_refs: Array<{ provider: string }> }
+    expect(last.cost_refs.map((r) => r.provider)).toContain('ffmpeg')
+  })
+
+  it('ENG-1154 — two timeouts in a row: failed, with both renders recorded', async () => {
+    mocks.acquire.mockResolvedValue(okAcquire)
+    mocks.render.mockReset()
+    mocks.render.mockRejectedValue(new ComposeError('Video composition timed out.'))
+    const { svc, ledgerInserts } = service()
+    expect((await prepareReel(svc, 'reel-1')).status).toBe('failed')
+    expect(mocks.render).toHaveBeenCalledTimes(2)
+    expect((ledgerInserts as Array<{ operation?: string }>).filter((row) => row.operation === 'reel_compose')).toHaveLength(2)
   })
 
   it('no retry when the slot has no room left for it', async () => {
