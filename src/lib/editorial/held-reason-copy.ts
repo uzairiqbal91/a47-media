@@ -154,6 +154,12 @@ export const HELD_REASON_COPY: Record<HeldReason, HeldReasonCopy> = {
     note: 'our checks flagged it, so it was not approved automatically — have a look before it goes out',
     phrase: 'our checks flagged them, so they waited for a person instead of being approved automatically',
   },
+  // ENG-1144 — released by the sweep itself once usage is back; closed if its slot passes first.
+  [HELD_REASONS.clientOutOfUsage]: {
+    card: 'Waiting: the weekly usage is used up. It will be made as soon as usage is back (the weekly reset or extra usage). If its time passes first, it is skipped.',
+    note: 'the weekly usage is used up, so it waits until usage is back',
+    phrase: 'the weekly usage was used up',
+  },
 }
 
 /**

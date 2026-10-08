@@ -39,14 +39,14 @@ const SECTIONS: readonly SettingsSection[] = [
   {
     value: 'credits',
     icon: CreditCard,
-    label: 'Credits',
-    description: 'Your available credits and purchase options.',
+    label: 'Plan & usage',
+    description: 'Your weekly usage, plan and extra usage.',
   },
   {
     value: 'usage',
     icon: ChartNoAxesColumnIncreasing,
     label: 'Usage',
-    description: 'Your credit activity and balance changes.',
+    description: 'This week’s usage and every amount in and out.',
   },
 ] as const
 

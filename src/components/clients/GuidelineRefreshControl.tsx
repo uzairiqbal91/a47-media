@@ -169,7 +169,18 @@ export function GuidelineRefreshControl({ workspaceId, onCompleted }: GuidelineR
   const handleRun = useCallback(async () => {
     setStarting(true)
     try {
-      const res = await fetch(`/api/clients/${workspaceId}/brand-research`, { method: 'POST' })
+      const start = (runOnA47: boolean) => fetch(`/api/clients/${workspaceId}/brand-research`, {
+        method: 'POST',
+        ...(runOnA47 ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runOnA47: true }) } : {}),
+      })
+      let res = await start(false)
+      // ENG-1144 — the client is out of usage: staff decide whether A47 pays for this re-run.
+      if (res.status === 402) {
+        const refusal = await res.json().catch(() => ({}))
+        const question = typeof refusal.detail === 'string' ? refusal.detail : 'The client’s weekly usage is used up — run anyway on A47?'
+        if (!window.confirm(question)) return
+        res = await start(true)
+      }
       if (res.status === 409) {
         toast.info('A refresh is already in progress.')
         lastStatusRef.current = 'running'

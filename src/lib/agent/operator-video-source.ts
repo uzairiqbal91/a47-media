@@ -42,6 +42,7 @@ import { refundCreditsOrReport } from '@/lib/ops/report-refund-failure'
 import { MAX_WATCH_VIDEO_PER_TURN, WATCH_VIDEO_CREDIT_COST, WatchVideoError } from './watch-video'
 import { MAX_VIDEO_SOURCES_PER_RESEARCH } from './tool-costs'
 import { READ_SOCIAL_POST_CENTS } from '@/lib/usage/prices'
+import { chargeAgentTool } from '@/lib/usage/workspace-billing'
 import { watchVideoTarget } from './watch-video-run'
 import { downloadSlideParts, readCarouselSlides } from './carousel-slide-read'
 import type { OperatorVideoReader } from '@/lib/ai/read-operator-url'
@@ -49,8 +50,10 @@ import type { OperatorVideoReader } from '@/lib/ai/read-operator-url'
 export interface OperatorVideoReaderDeps {
   serviceClient: SupabaseClient
   workspaceId: string
-  /** The acting human. Billed, exactly as every other agent render is. */
+  /** The acting human. ENG-1144: the charge goes to whoever pays for the workspace, not to them. */
   actorUserId: string
+  /** ENG-1144 — the agent turn, so a turn staff chose to run on A47 is not charged to the client. */
+  taskId?: string | null
   /**
    * The effect-ledger idempotency key for THIS research call (or a per-call uuid inline). Mixed with
    * each video's URL so one research call carrying three videos charges three times, once each.
@@ -156,17 +159,18 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
       const dedupeId = dedupeUuidFromIdempotencyKey(
         `${deps.idempotencyKey}:${createHash('sha256').update(url).digest('hex')}`,
       )
-      const { error: deductError } = await deps.serviceClient.rpc('deduct_credits', {
-        p_publisher_id: deps.actorUserId,
-        p_amount: WATCH_VIDEO_CREDIT_COST,
-        p_description: 'Agent video source read (research_topic)',
-        p_related_id: null,
-        p_dedupe_id: dedupeId,
+      // ENG-1144 — charged to whoever pays for the workspace, never the acting human.
+      const metered = await chargeAgentTool(deps.serviceClient, {
+        workspaceId: deps.workspaceId,
+        actorUserId: deps.actorUserId,
+        taskId: deps.taskId ?? null,
+        kind: 'watch_video',
+        cents: WATCH_VIDEO_CREDIT_COST,
+        dedupeId,
+        description: 'Agent video source read (research_topic)',
       })
-      if (deductError) {
-        // Never swallow this. A dedupe id the RPC rejects made every inspection charge fail silently
-        // for weeks, and the only symptom was the agent apologising in chat.
-        console.error('[agent-credits] deduct_credits failed (video source):', deductError.message)
+      if (!metered.ok) {
+        console.error('[agent-credits] video source charge refused:', metered.error)
         return { ok: false, reason: 'fetch_failed' }
       }
 
@@ -193,12 +197,14 @@ export function createOperatorVideoReader(deps: OperatorVideoReaderDeps): Operat
       } catch (error) {
         // Refund the whole post-charge region in ONE place, exactly as the tool does: an unavailable
         // video, a vendor error and a timeout all give the credits back.
-        await refundCreditsOrReport(deps.serviceClient, {
-          publisherId: deps.actorUserId,
-          amount: WATCH_VIDEO_CREDIT_COST,
-          description: 'video source read refund',
-          dedupeKey: dedupeId,
-        })
+        if (metered.charge.chargedTo) {
+          await refundCreditsOrReport(deps.serviceClient, {
+            publisherId: metered.charge.chargedTo,
+            amount: metered.charge.cents,
+            description: 'video source read refund',
+            dedupeKey: dedupeId,
+          })
+        }
         return { ok: false, reason: reasonFor(error) }
       }
     },
@@ -223,15 +229,18 @@ async function readPostSource(
   const dedupeId = dedupeUuidFromIdempotencyKey(
     `${deps.idempotencyKey}:${createHash('sha256').update(url).digest('hex')}:post`,
   )
-  const { error: deductError } = await deps.serviceClient.rpc('deduct_credits', {
-    p_publisher_id: deps.actorUserId,
-    p_amount: READ_SOCIAL_POST_CENTS,
-    p_description: 'Agent post source read (research_topic)',
-    p_related_id: null,
-    p_dedupe_id: dedupeId,
+  // ENG-1144 — charged to whoever pays for the workspace, never the acting human.
+  const metered = await chargeAgentTool(deps.serviceClient, {
+    workspaceId: deps.workspaceId,
+    actorUserId: deps.actorUserId,
+    taskId: deps.taskId ?? null,
+    kind: 'read_social_post',
+    cents: READ_SOCIAL_POST_CENTS,
+    dedupeId,
+    description: 'Agent post source read (research_topic)',
   })
-  if (deductError) {
-    console.error('[agent-credits] deduct_credits failed (post source):', deductError.message)
+  if (!metered.ok) {
+    console.error('[agent-credits] post source charge refused:', metered.error)
     return { ok: false, reason: 'fetch_failed' }
   }
 
@@ -260,12 +269,14 @@ async function readPostSource(
       },
     }
   } catch (error) {
-    await refundCreditsOrReport(deps.serviceClient, {
-      publisherId: deps.actorUserId,
-      amount: READ_SOCIAL_POST_CENTS,
-      description: 'post source read refund',
-      dedupeKey: dedupeId,
-    })
+    if (metered.charge.chargedTo) {
+      await refundCreditsOrReport(deps.serviceClient, {
+        publisherId: metered.charge.chargedTo,
+        amount: metered.charge.cents,
+        description: 'post source read refund',
+        dedupeKey: dedupeId,
+      })
+    }
     return { ok: false, reason: reasonFor(error) }
   }
 }

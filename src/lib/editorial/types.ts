@@ -518,6 +518,13 @@ export const HELD_REASONS = {
    * Answered by "Approve video" on the card, which releases it to its slot.
    */
   videoNotWatched: 'video_not_watched',
+  /**
+   * ENG-1144. The workspace's client account has no usage left this week, so the piece was not
+   * made. The sweep looks again about once an hour and sends it back to the queue as soon as usage
+   * is back (extra usage added, or the weekly reset); if its slot passes first, it is closed instead
+   * of being made late.
+   */
+  clientOutOfUsage: 'client_out_of_usage',
 } as const
 export type HeldReason = (typeof HELD_REASONS)[keyof typeof HELD_REASONS]
 
@@ -587,6 +594,8 @@ export const FAILURE_REASONS = {
   publishFailed: 'publish_failed',
   /** The compositor and the carousel fallback both failed. */
   clipReelFailed: 'clip_reel_failed',
+  /** ENG-1144. Its slot passed while the client's weekly usage was used up, so it was never made. */
+  clientOutOfUsage: 'client_out_of_usage',
 } as const
 export type FailureReasonCode = (typeof FAILURE_REASONS)[keyof typeof FAILURE_REASONS]
 

@@ -5,7 +5,9 @@ import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
 /**
  * ENG-1142: the signed-in user's usage, in US cents.
  *
- * { plan, weeklyLimitCents, usedCents, resetsAt, extraCents, isStaff, balance }
+ * { plan, weeklyLimitCents, usedCents, resetsAt, extraCents, isStaff, emailVerified, balance }
+ * `emailVerified` (ENG-1142 (b)) tells the usage bar whether plan 'none' means "verify your email"
+ * or "no active plan".
  * `balance` is kept for older callers and equals `extraCents` (the extra-usage balance on the
  * `credits` row). Missing rows are created by `usage_summary` (0 extra usage; the weekly
  * allowance by email confirmation) — there is no free-credit grant.
@@ -19,7 +21,7 @@ export async function GET() {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const usage = await getCreditsWithAutoInit(user.id, supabase)
+    const usage = await getCreditsWithAutoInit(user.id, supabase, { emailVerified: Boolean(user.email_confirmed_at) })
     if (!usage) {
       return NextResponse.json({ error: 'Failed to fetch usage' }, { status: 500 })
     }
@@ -31,6 +33,7 @@ export async function GET() {
       resetsAt: usage.resetsAt,
       extraCents: usage.extraCents,
       isStaff: usage.isStaff,
+      emailVerified: usage.emailVerified ?? null,
       balance: usage.extraCents,
     })
   } catch (error) {

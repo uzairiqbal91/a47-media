@@ -8,6 +8,10 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+// ENG-1144 — charges go to the workspace's billing account, never the acting human.
+vi.mock('@/lib/usage/workspace-payer', async (importOriginal) =>
+  (await import('@/lib/usage/__tests__/payer-test-double')).clientPaysDouble(await importOriginal()))
+
 vi.mock('@/lib/ingest/instagram-account-posts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/ingest/instagram-account-posts')>()
   return { ...actual, readRecentPostsForAccount: vi.fn() }

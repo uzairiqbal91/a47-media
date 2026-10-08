@@ -11,7 +11,6 @@
 import { Compass, Image as ImageIcon, Music, SquarePlay, Workflow, type LucideIcon } from 'lucide-react'
 import { navItemsForRole } from '@/lib/dashboard/nav-items'
 import { isCreateRoute, isDashboardRouteActive } from '@/lib/dashboard/routes'
-import { formatUsageChip } from '@/lib/usage/usage-snapshot'
 
 export type ShellNavEntry = {
   label: string
@@ -70,10 +69,4 @@ export function isToolActive(pathname: string | null, href: string): boolean {
   return Boolean(pathname && (pathname === href || pathname.startsWith(`${href}/`)))
 }
 
-/** ENG-1142: usage left in dollars ("$1.23"), "Unlimited" for staff, "—" while loading. */
-export function formatCredits(balance: number | null): string {
-  return formatUsageChip(balance)
-}
-
-export const BILLING_HREF = '/dashboard/settings?tab=billing'
 export const SETTINGS_HREF = '/dashboard/settings'

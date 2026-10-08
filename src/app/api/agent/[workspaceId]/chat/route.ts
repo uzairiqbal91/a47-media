@@ -1,8 +1,14 @@
 import { z, ZodError } from 'zod'
 
-import { AGENT_BUSY_CODE } from '@/lib/agent/client/chat-send-errors'
+import {
+  AGENT_BUSY_CODE,
+  CLIENT_OUT_OF_USAGE_CODE,
+  CLIENT_OUT_OF_USAGE_QUESTION,
+  OUT_OF_USAGE_CODE,
+  OUT_OF_USAGE_NOTICE,
+} from '@/lib/agent/client/chat-send-errors'
 import { dispatchAgentTask } from '@/lib/agent/durable/dispatcher'
-import { createAgentTurn } from '@/lib/agent/durable/task-store'
+import { createAgentTurn, markTaskTerminal } from '@/lib/agent/durable/task-store'
 import {
   MAX_CHAT_ATTACHMENTS_PER_TURN,
   attachmentOnlyMessage,
@@ -16,6 +22,13 @@ import {
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
 import { assertCanGenerate } from '@/lib/workspace/mc-capability-gates'
+import {
+  noteWorkspaceOutOfUsageSafely,
+  recordStaffConfirmedTurn,
+  resolveWorkspaceBilling,
+  workspaceCanPay,
+  type WorkspaceBilling,
+} from '@/lib/usage/workspace-billing'
 
 /**
  * ENG-1016 — 800 (the Fluid ceiling, as `api/internal/agent-effects`), so a five-minute carousel
@@ -47,6 +60,8 @@ const workflowChatRequestSchema = z.object({
   message: z.string().optional(),
   messages: z.array(messageSchema).min(1).optional(),
   attachments: z.array(attachmentSchema).max(MAX_CHAT_ATTACHMENTS_PER_TURN).optional(),
+  /** ENG-1144 — staff chose "Run on A47" after a client-out-of-usage refusal. Staff-checked below. */
+  runOnA47: z.boolean().optional(),
 })
 
 function parseWorkflowChatRequest(value: unknown): {
@@ -54,6 +69,7 @@ function parseWorkflowChatRequest(value: unknown): {
   clientRequestId: string
   instruction: string
   attachments: ChatAttachmentRef[]
+  runOnA47: boolean
 } {
   const body = workflowChatRequestSchema.parse(value)
   const latestUserMessage = [...(body.messages ?? [])]
@@ -80,6 +96,7 @@ function parseWorkflowChatRequest(value: unknown): {
     clientRequestId: body.clientRequestId ?? crypto.randomUUID(),
     instruction: instruction || attachmentOnlyMessage(attachments),
     attachments,
+    runOnA47: body.runOnA47 === true,
   }
 }
 
@@ -159,6 +176,34 @@ export async function POST(
     }
   }
 
+  // ENG-1144 — the workspace's client account pays for this turn. When it is out of usage, nothing
+  // starts: staff are asked "run anyway on A47?" (the re-send carries runOnA47), anyone else is told.
+  // A failed billing read does not block the chat; the turn's charge settles after it.
+  let billing: WorkspaceBilling | null = null
+  let runOnA47 = false
+  try {
+    const service = await createServiceClient()
+    billing = await resolveWorkspaceBilling(service, { workspaceId, actorUserId: user.id })
+    if (billing.paidBy === 'client' && !(await workspaceCanPay(service, billing))) {
+      await noteWorkspaceOutOfUsageSafely(service, billing)
+      if (!billing.actorIsStaff) {
+        return Response.json({ error: OUT_OF_USAGE_NOTICE, code: OUT_OF_USAGE_CODE }, { status: 402 })
+      }
+      if (!parsed.runOnA47) {
+        return Response.json(
+          { error: CLIENT_OUT_OF_USAGE_QUESTION, code: CLIENT_OUT_OF_USAGE_CODE, canRunOnA47: true },
+          { status: 402 },
+        )
+      }
+      runOnA47 = true
+    }
+  } catch (error) {
+    console.error('[agent-chat] billing check failed — sending anyway', {
+      workspaceId,
+      reason: safeErrorMessage(error),
+    })
+  }
+
   try {
     const task = await createAgentTurn({
       workspaceId,
@@ -168,6 +213,30 @@ export async function POST(
       instruction: parsed.instruction,
       ...(attachments.length > 0 ? { attachments } : {}),
     })
+    if (runOnA47 && billing) {
+      // Written BEFORE dispatch, so every charge inside the turn sees that A47 pays for it. If it
+      // cannot be written the turn must not run: its tools would refuse one after another.
+      try {
+        await recordStaffConfirmedTurn(await createServiceClient(), {
+          workspaceId,
+          taskId: task.id,
+          actorUserId: user.id,
+          billingPublisherId: billing.billingPublisherId,
+        })
+      } catch (error) {
+        console.error('[agent-chat] run-on-A47 choice not recorded', { workspaceId, taskId: task.id, reason: safeErrorMessage(error) })
+        await markTaskTerminal({
+          taskId: task.id,
+          status: 'failed',
+          errorCode: 'run_on_a47_not_recorded',
+          errorMessage: 'Could not record that A47 pays for this message.',
+        }).catch(() => false)
+        return Response.json(
+          { error: 'Could not start this on A47. Please try again.' },
+          { status: 503 },
+        )
+      }
+    }
     const dispatch = await dispatchAgentTask(task.id)
     return await createDurableUIStreamResponse({
       mode: 'initial', runId: dispatch.runId, taskId: task.id,

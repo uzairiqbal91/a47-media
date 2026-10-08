@@ -30,6 +30,16 @@ function navLinkNames() {
     .map((link) => link.getAttribute('aria-label') ?? link.textContent?.trim())
 }
 
+
+const WEEK = {
+  plan: 'creator' as const,
+  weeklyLimitCents: 375,
+  usedCents: 150,
+  resetsAt: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString(),
+  extraCents: 0,
+  isStaff: false,
+}
+
 describe('shellNavItems', () => {
   it('appends Mission Control after Library, live for staff and allowlisted, preview for everyone else', () => {
     expect(shellNavItems(false, true).map((item) => item.label)).toEqual([
@@ -100,7 +110,7 @@ describe('SHELL_TOOLS', () => {
 
 describe('Sidebar', () => {
   it('nests the tools under Create, between Create and Library', () => {
-    render(<Sidebar credits={12} />)
+    render(<Sidebar usage={WEEK} />)
 
     const tools = screen.getByRole('list', { name: 'Create tools' })
     expect(within(tools).getAllByRole('link').map((link) => link.textContent)).toEqual(TOOL_LABELS)
@@ -116,13 +126,13 @@ describe('Sidebar', () => {
   })
 
   it('no longer shows a separate Tools heading', () => {
-    render(<Sidebar credits={12} />)
+    render(<Sidebar usage={WEEK} />)
     expect(screen.queryByText('Tools')).not.toBeInTheDocument()
   })
 
   it('marks Create and the current tool on a Power Studio project page', () => {
     mockPathname = '/dashboard/power-studio/abc123'
-    render(<Sidebar credits={12} />)
+    render(<Sidebar usage={WEEK} />)
 
     expect(screen.getByRole('link', { name: 'Create' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('link', { name: 'Power' })).toHaveAttribute('aria-current', 'page')
@@ -130,7 +140,7 @@ describe('Sidebar', () => {
   })
 
   it('puts Explore after the tools when it is on', () => {
-    render(<Sidebar credits={12} explore />)
+    render(<Sidebar usage={WEEK} explore />)
     const names = navLinkNames()
     expect(names.slice(names.indexOf('Create'), names.indexOf('Library') + 1)).toEqual([
       'Create',
@@ -141,7 +151,7 @@ describe('Sidebar', () => {
   })
 
   it('shows Mission Control after Library for staff and keeps the name on one line', () => {
-    render(<Sidebar credits={12} isStaff />)
+    render(<Sidebar usage={WEEK} isStaff />)
     const link = screen.getByRole('link', { name: 'Mission Control' })
     expect(link).toHaveAttribute('href', MISSION_CONTROL_HREF)
     expect(link.querySelector('span.type-nav-md')).toHaveClass('whitespace-nowrap')
@@ -151,13 +161,13 @@ describe('Sidebar', () => {
   })
 
   it('sends non-staff to the preview and allowlisted clients to the workbench', () => {
-    const { rerender } = render(<Sidebar credits={12} />)
+    const { rerender } = render(<Sidebar usage={WEEK} />)
     expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
       'href',
       FOR_BUSINESS_MISSION_CONTROL_HREF,
     )
 
-    rerender(<Sidebar credits={12} isExternal />)
+    rerender(<Sidebar usage={WEEK} isExternal />)
     expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
       'href',
       MISSION_CONTROL_HREF,
@@ -166,18 +176,18 @@ describe('Sidebar', () => {
 
   it('highlights Mission Control on /mission-control routes, not on /w', () => {
     mockPathname = '/mission-control/archived'
-    const { rerender } = render(<Sidebar credits={12} isStaff />)
+    const { rerender } = render(<Sidebar usage={WEEK} isStaff />)
     expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute('aria-current', 'page')
 
     mockPathname = '/w/abc/brand'
-    rerender(<Sidebar credits={12} isStaff />)
+    rerender(<Sidebar usage={WEEK} isStaff />)
     expect(screen.getByRole('link', { name: 'Mission Control' })).not.toHaveAttribute('aria-current')
   })
 })
 
 describe('Rail', () => {
   it('shows the tools as named icon links between Create and Library', () => {
-    render(<Rail credits={12} />)
+    render(<Rail usage={WEEK} />)
 
     const tools = screen.getByRole('list', { name: 'Create tools' })
     expect(within(tools).getAllByRole('link').map((link) => link.getAttribute('aria-label'))).toEqual(TOOL_LABELS)
@@ -192,22 +202,22 @@ describe('Rail', () => {
   })
 
   it('marks the current tool', () => {
-    render(<Rail credits={12} />)
+    render(<Rail usage={WEEK} />)
     expect(screen.getByRole('link', { name: 'Video' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('link', { name: 'Image' })).not.toHaveAttribute('aria-current')
   })
 
   it('shows the live workbench for staff and allowlisted clients, and the preview for everyone else', () => {
-    const { rerender } = render(<Rail credits={12} isStaff />)
+    const { rerender } = render(<Rail usage={WEEK} isStaff />)
     const link = screen.getByRole('link', { name: 'Mission Control' })
     expect(link).toHaveAttribute('href', MISSION_CONTROL_HREF)
     const names = navLinkNames()
     expect(names[names.indexOf('Library') + 1]).toBe('Mission Control')
 
-    rerender(<Rail credits={12} isExternal />)
+    rerender(<Rail usage={WEEK} isExternal />)
     expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute('href', MISSION_CONTROL_HREF)
 
-    rerender(<Rail credits={12} />)
+    rerender(<Rail usage={WEEK} />)
     expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute(
       'href',
       FOR_BUSINESS_MISSION_CONTROL_HREF,
@@ -215,7 +225,7 @@ describe('Rail', () => {
   })
 
   it('wraps Mission Control inside the rail instead of one clipped line', () => {
-    render(<Rail credits={12} isStaff />)
+    render(<Rail usage={WEEK} isStaff />)
 
     const link = screen.getByRole('link', { name: 'Mission Control' })
     expect(link).toHaveClass('w-[4.5rem]', 'text-center')
@@ -227,11 +237,32 @@ describe('Rail', () => {
 
   it('highlights Mission Control on its own routes, not on /w', () => {
     mockPathname = '/mission-control'
-    const { rerender } = render(<Rail credits={12} isStaff />)
+    const { rerender } = render(<Rail usage={WEEK} isStaff />)
     expect(screen.getByRole('link', { name: 'Mission Control' })).toHaveAttribute('aria-current', 'page')
 
     mockPathname = '/w/abc'
-    rerender(<Rail credits={12} isStaff />)
+    rerender(<Rail usage={WEEK} isStaff />)
     expect(screen.getByRole('link', { name: 'Mission Control' })).not.toHaveAttribute('aria-current')
+  })
+})
+
+describe('ENG-1142 (b): the weekly usage bar in the shell', () => {
+  it('Sidebar shows the share of the week used and when it resets, linking to billing', () => {
+    render(<Sidebar usage={WEEK} />)
+    const usage = screen.getByTestId('usage-meter')
+    expect(usage).toHaveTextContent('40% of this week used')
+    expect(usage).toHaveTextContent('Resets in 3 days')
+    expect(usage).toHaveAttribute('href', '/dashboard/settings?tab=billing')
+  })
+
+  it('Rail shows the compact bar and the %', () => {
+    render(<Rail usage={WEEK} />)
+    expect(screen.getByTestId('usage-meter')).toHaveTextContent('40%')
+    expect(screen.getByRole('progressbar', { name: 'Weekly usage' })).toHaveAttribute('aria-valuenow', '40')
+  })
+
+  it('staff read unlimited', () => {
+    render(<Sidebar usage={{ ...WEEK, isStaff: true }} />)
+    expect(screen.getByTestId('usage-meter')).toHaveTextContent('Staff — unlimited')
   })
 })

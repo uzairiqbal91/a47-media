@@ -11,6 +11,7 @@ import { promptChatSendLabel, type PromptChatTarget } from './power-studio-promp
 import { usePromptChatSession } from './power-studio-prompt-chat-session'
 import { ProviderMark } from '@/components/shared/ProviderMark'
 import { formatUsageDollars } from '@/lib/usage/prices'
+import { UsageCostHint } from '@/components/usage/UsageCostHint'
 import { cn } from '@/lib/utils'
 
 export function PowerStudioPromptChat({
@@ -137,6 +138,7 @@ export function PowerStudioPromptChat({
               .join(', ')})`
           : ''}
       </p>
+      <UsageCostHint cents={credits} upTo className="text-[11px]" />
 
       <div className="max-h-72 space-y-2 overflow-y-auto rounded-md border border-border bg-background p-2">
         {messages.length === 0 ? (

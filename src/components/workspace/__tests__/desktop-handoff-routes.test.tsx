@@ -243,7 +243,8 @@ describe('the client-gated routes stay walled AFTER their data loads', () => {
 
     const { default: ConfigPage } = await import('@/app/w/[workspaceId]/config/page')
     render(<ConfigPage />)
-    expect(await screen.findByRole('textbox')).toBeInTheDocument()
+    // ENG-1144 — staff also see the "Who pays" account search, a second textbox.
+    expect((await screen.findAllByRole('textbox')).length).toBeGreaterThan(0)
     expect(screen.queryByText(/bigger screen/i)).toBeNull()
   })
 })

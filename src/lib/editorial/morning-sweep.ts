@@ -229,6 +229,8 @@ function countOutcome(summary: MorningSweepSummary, outcome: MorningRunOutcome):
       summary.already_planned += 1
       break
     case 'skipped_paused':
+    // ENG-1144 — paused because the client is out of usage; counted with the other pauses.
+    case 'skipped_no_usage':
       summary.skipped_paused += 1
       break
     default:

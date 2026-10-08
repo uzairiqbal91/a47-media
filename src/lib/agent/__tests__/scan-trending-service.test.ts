@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs'
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { TEST_BILLING_ACCOUNT_ID } from '@/lib/usage/__tests__/payer-test-double'
+
+// ENG-1144 — charges go to the workspace's billing account, never the acting human.
+vi.mock('@/lib/usage/workspace-payer', async (importOriginal) =>
+  (await import('@/lib/usage/__tests__/payer-test-double')).clientPaysDouble(await importOriginal()))
 
 const scanTrending = vi.fn()
 const loadWorkspaceBeat = vi.fn()
@@ -79,7 +84,8 @@ describe('scanTrendingForWorkspace — the charge lands exactly once, before the
     expect(outcome.ok).toBe(true)
     const deductions = calls.filter((call) => call.fn === 'deduct_credits')
     expect(deductions).toHaveLength(1)
-    expect(deductions[0].args.p_publisher_id).toBe(PUBLISHER)
+    // ENG-1144 — billed to the workspace's billing account, never the acting human.
+    expect(deductions[0].args.p_publisher_id).toBe(TEST_BILLING_ACCOUNT_ID)
     expect(deductions[0].args.p_amount).toBe(SCAN_TRENDING_CREDIT_COST)
     expect(calls.some((call) => call.fn === 'refund_credits')).toBe(false)
   })
@@ -250,7 +256,7 @@ describe('scanTrendingForWorkspace — a failed scan gives the credit back', () 
     // `deduct_credits` is atomic: an error means NO charge landed.
     expect(calls.filter((call) => call.fn === 'refund_credits')).toHaveLength(0)
     expect(scanTrending).not.toHaveBeenCalled()
-    expect(outcome.ok === false && outcome.message).toMatch(/Not enough usage left to scan/)
+    expect(outcome.ok === false && outcome.message).toMatch(/weekly usage is used up/)
   })
 
   it('distinguishes a broken charge from an empty wallet', async () => {

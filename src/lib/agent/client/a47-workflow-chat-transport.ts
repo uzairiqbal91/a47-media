@@ -83,6 +83,11 @@ export interface A47WorkflowChatTransportOptions {
    */
   reconnectSignal?: () => AbortSignal | undefined
   clientRequestId?: () => string
+  /**
+   * ENG-1144 — true for the ONE re-send where staff chose "Run on A47" after the server said the
+   * client is out of usage. The server re-checks that the sender is staff.
+   */
+  runOnA47?: () => boolean
   fetch?: typeof fetch
   onTaskId?: (taskId: string) => void
   onConversationId?: (conversationId: string) => void
@@ -217,6 +222,7 @@ export function createA47WorkflowChatTransport(
             : conversation ?? undefined,
           clientRequestId: options.clientRequestId?.() ?? crypto.randomUUID(),
           ...(attachments?.length ? { attachments } : {}),
+          ...(options.runOnA47?.() ? { runOnA47: true } : {}),
         },
         headers,
         credentials,

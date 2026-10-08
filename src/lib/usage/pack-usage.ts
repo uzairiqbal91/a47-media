@@ -1,9 +1,8 @@
 /**
- * ENG-1142 — the old credit packs, until pricing step 4 replaces them with plans.
- *
- * A pack is still sold by its credit count (`PRICING_TIERS`), but what it adds is EXTRA usage:
- * `credits × CENTS_PER_OLD_CREDIT` cents — the same rate the one-off balance conversion uses.
- * Browser-safe; the Stripe webhook and the billing UI read the same function.
+ * ENG-1142 / ENG-1143 — the old credit packs. They are no longer sold (plans and extra usage
+ * replaced them), but a pack checkout started before the switch may still complete: the Stripe
+ * webhook credits it as EXTRA usage, `credits × CENTS_PER_OLD_CREDIT` cents — the same rate the
+ * one-off balance conversion uses — and those cents never expire.
  */
 import { CENTS_PER_OLD_CREDIT } from '@/lib/usage/prices'
 

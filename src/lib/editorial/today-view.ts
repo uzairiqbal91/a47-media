@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { resolvePublisherDisplayName } from '@/lib/clients/publisher-display-name'
 import { listWorkspaceFeeds } from '@/lib/feed/workspace-feeds'
+import { signAiVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
 import type {
   DailyPlanEventRow,
   DailyPlanItemRow,
@@ -120,7 +121,21 @@ async function loadTodayReels(client: SupabaseClient, items: readonly DailyPlanI
       version: (row.version as number | null) ?? 1,
     }
   }
+  await signReelMedia(client, reels)
   return reels
+}
+
+/**
+ * ENG-1149 — the card's video and cover are signed for an hour here, after the workspace check
+ * (the stored public link opened as a black box once ENG-691 made `ai_videos` private, 8 Oct).
+ */
+export async function signReelMedia(client: SupabaseClient, reels: Record<string, TodayReel>): Promise<void> {
+  const all = Object.values(reels)
+  const signed = await signAiVideoUrls(client, all.flatMap((reel) => [reel.videoUrl, reel.coverUrl]))
+  for (const reel of all) {
+    reel.videoUrl = signedOr(signed, reel.videoUrl)
+    reel.coverUrl = signedOr(signed, reel.coverUrl)
+  }
 }
 
 /** What silence at the deadline would do, from `decideConfirmation` and nowhere else. */

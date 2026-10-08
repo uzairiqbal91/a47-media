@@ -36,7 +36,7 @@ describe('SettingsForm', () => {
 
     expect(screen.getByRole('heading', { name: 'Profile' })).toBeInTheDocument()
     expect(screen.getByText('Profile content')).toBeInTheDocument()
-    await userEventInstance.click(screen.getByRole('tab', { name: 'Credits' }))
+    await userEventInstance.click(screen.getByRole('tab', { name: 'Plan & usage' }))
     expect(replace).toHaveBeenCalledWith('/dashboard/settings?tab=credits', { scroll: false })
   })
 
@@ -74,7 +74,7 @@ describe('SettingsForm', () => {
   it('maps the legacy Billing tab to Credits', () => {
     query.value = 'tab=billing'
     render(<SettingsForm {...props} />)
-    expect(screen.getByRole('heading', { name: 'Credits' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Plan & usage' })).toBeInTheDocument()
     expect(screen.getByText('Credits content')).toBeInTheDocument()
   })
 

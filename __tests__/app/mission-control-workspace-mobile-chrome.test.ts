@@ -79,15 +79,15 @@ describe('MissionControlHeader — fits a phone', () => {
   it('hides the subtitle below sm and lets the title truncate', () => {
     expect(source).toMatch(/hidden sm:block/)
     expect(source).toMatch(/<h1[^>]*truncate/)
-    // `min-w-0` on the flex child, or `truncate` is a no-op and the credits pill is pushed off.
+    // `min-w-0` on the flex child, or `truncate` is a no-op and the usage bar is pushed off.
     expect(source).toMatch(/min-w-0/)
   })
 
-  it('keeps the credits pill and the notification bell at every width', () => {
+  it('keeps the usage bar and the notification bell at every width', () => {
     // They are the header's only two live signals; hiding them on a phone would make the header
     // decorative. Neither may acquire an `sm:`/`lg:`-gated wrapper.
     expect(source).toContain('<NotificationBell')
-    expect(source).toMatch(/usageChipLabel\(creditBalance\)/)
+    expect(source).toMatch(/<UsageMeter usage=\{usage\} variant="inline" \/>/)
   })
 })
 

@@ -152,8 +152,7 @@ import { DRAFTING_TOOLS, blockingUrls, researchFailureRefusesUrls, urlGateRefusa
 import { READ_ATTACHMENT_CREDIT_COST } from '@/lib/agent/tool-costs'
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { refundCreditsOrReport } from '@/lib/ops/report-refund-failure'
-import { dedupeUsageRef } from '@/lib/usage/usage-ref'
-import { formatUsageDollars } from '@/lib/usage/prices'
+import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
 import {
   resolveSocialPostMedia,
   isResolvableSocialPost,
@@ -1481,6 +1480,7 @@ async function executeResearchTopic(
       serviceClient,
       workspaceId,
       actorUserId: userId,
+      taskId: context?.agentTaskId ?? null,
       idempotencyKey: context?.agentTaskId && context?.toolCallId
         ? `research:${context.agentTaskId}:${context.toolCallId}`
         : randomUUID(),
@@ -4198,38 +4198,22 @@ export async function executeReadImageUrl(
     throw e
   }
 
-  // 2. Meter BEFORE the vendor call (KTD4), billed to the acting human like every other agent
-  //    render. deduct_credits is atomic: an error means NO charge landed (no refund needed).
-  const { error: deductError } = await serviceClient.rpc('deduct_credits', {
-    p_publisher_id: scoped.actorUserId,
-    p_amount: READ_IMAGE_URL_CREDIT_COST,
-    p_description: 'Agent image read (read_image_url)',
-    p_related_id: null,
-    p_dedupe_id: dedupeUuidFromIdempotencyKey(providerIdempotencyKey),
+  // 2. Meter BEFORE the vendor call (KTD4). ENG-1144: billed to whoever pays for the workspace
+  //    (the client account; A47 when none is picked), never the acting human. deduct_credits is
+  //    atomic: a refusal means NO charge landed (no refund needed).
+  const metered = await chargeAgentTool(serviceClient, {
+    workspaceId: scoped.workspaceId,
+    actorUserId: scoped.actorUserId,
+    taskId: context?.agentTaskId,
+    kind: 'read_image',
+    cents: READ_IMAGE_URL_CREDIT_COST,
+    dedupeId: dedupeUuidFromIdempotencyKey(providerIdempotencyKey),
+    description: 'Agent image read (read_image_url)',
   })
-  if (deductError) {
-    // Never swallow this. A non-UUID dedupe id made every one of these charges fail for weeks and
-    // the only symptom was the agent apologising in chat — nothing reached the logs at all.
-    console.error('[agent-credits] deduct_credits failed:', deductError.message)
-    const insufficient = Boolean(deductError.message?.includes('Insufficient credits'))
-    return {
-      success: false,
-      error: insufficient
-        ? `Not enough usage left to read that image (${formatUsageDollars(READ_IMAGE_URL_CREDIT_COST)}). Add usage and try again.`
-        : 'The usage charge failed — try again.',
-    }
-  }
+  if (!metered.ok) return { success: false, error: metered.error }
 
   const refund = async (reason: string) => {
-    const { error } = await serviceClient.rpc('refund_credits', {
-      p_publisher_id: scoped.actorUserId,
-      p_amount: READ_IMAGE_URL_CREDIT_COST,
-      p_description: `read_image_url refund — ${reason}`,
-      p_related_id: null,
-      p_video_gen_id: null,      // ENG-1142: back to the bucket the charge came from.
-      p_usage_ref: dedupeUsageRef(dedupeUuidFromIdempotencyKey(providerIdempotencyKey)),
-    })
-    if (error) console.error('[read_image_url] refund failed:', error.message)
+    await refundWorkspaceCharge(serviceClient, metered.charge, `read_image_url refund — ${reason}`)
   }
 
   // 3. Sign the re-hosted copy and read it. The vision model fetches OUR URL (the native path's host
@@ -4350,7 +4334,7 @@ export async function executeReadAttachment(
   providerIdempotencyKeyOrContext?: string | AgentToolContext,
   maybeContext?: AgentToolContext,
 ): Promise<ToolExecutionResult> {
-  const { providerIdempotencyKey } = resolveInspectionCall(
+  const { providerIdempotencyKey, context: inspectionContext } = resolveInspectionCall(
     providerIdempotencyKeyOrContext,
     maybeContext,
   )
@@ -4408,27 +4392,18 @@ export async function executeReadAttachment(
     }
   }
 
-  // 3. Meter BEFORE the vendor call, billed to the acting human. deduct_credits is atomic: an
-  //    error means NO charge landed (no refund needed).
-  const { error: deductError } = await serviceClient.rpc('deduct_credits', {
-    p_publisher_id: scoped.actorUserId,
-    p_amount: READ_ATTACHMENT_CREDIT_COST,
-    p_description: 'Agent attachment read (read_attachment)',
-    p_related_id: null,
-    p_dedupe_id: dedupeUuidFromIdempotencyKey(providerIdempotencyKey),
+  // 3. Meter BEFORE the vendor call. ENG-1144: billed to whoever pays for the workspace, never the
+  //    acting human. A refusal means NO charge landed (no refund needed).
+  const metered = await chargeAgentTool(serviceClient, {
+    workspaceId: scoped.workspaceId,
+    actorUserId: scoped.actorUserId,
+    taskId: inspectionContext?.agentTaskId,
+    kind: 'read_image',
+    cents: READ_ATTACHMENT_CREDIT_COST,
+    dedupeId: dedupeUuidFromIdempotencyKey(providerIdempotencyKey),
+    description: 'Agent attachment read (read_attachment)',
   })
-  if (deductError) {
-    // Never swallow this. A non-UUID dedupe id made every one of these charges fail for weeks and
-    // the only symptom was the agent apologising in chat — nothing reached the logs at all.
-    console.error('[agent-credits] deduct_credits failed:', deductError.message)
-    const insufficient = Boolean(deductError.message?.includes('Insufficient credits'))
-    return {
-      success: false,
-      error: insufficient
-        ? `Not enough usage left to read that image (${formatUsageDollars(READ_ATTACHMENT_CREDIT_COST)}). Add usage and try again.`
-        : 'The usage charge failed — try again.',
-    }
-  }
+  if (!metered.ok) return { success: false, error: metered.error }
 
   // 4. The paid leg. The ENTIRE post-charge region is refund-guarded in ONE try/catch, for the
   //    same reason read_image_url's is: anything that escapes to executeAgentTool's outer catch
@@ -4450,15 +4425,7 @@ export async function executeReadAttachment(
       },
     }
   } catch (e) {
-    const { error } = await serviceClient.rpc('refund_credits', {
-      p_publisher_id: scoped.actorUserId,
-      p_amount: READ_ATTACHMENT_CREDIT_COST,
-      p_description: 'read_attachment refund — read failed',
-      p_related_id: null,
-      p_video_gen_id: null,      // ENG-1142: back to the bucket the charge came from.
-      p_usage_ref: dedupeUsageRef(dedupeUuidFromIdempotencyKey(providerIdempotencyKey)),
-    })
-    if (error) console.error('[read_attachment] refund failed:', error.message)
+    await refundWorkspaceCharge(serviceClient, metered.charge, 'read_attachment refund — read failed')
     return {
       success: false,
       error: `The image read failed (${(e as Error).message}). The usage was refunded.`,
@@ -4592,35 +4559,29 @@ export async function executeWatchVideo(
     }
   }
 
-  // 2. Meter BEFORE the vendor call (KTD4/R22), billed to the acting human like every other agent
-  //    render. deduct_credits is atomic: an error means NO charge landed (no refund needed).
-  const { error: deductError } = await serviceClient.rpc('deduct_credits', {
-    p_publisher_id: scoped.actorUserId,
-    p_amount: WATCH_VIDEO_CREDIT_COST,
-    p_description: 'Agent video watch (watch_video)',
-    p_related_id: null,
-    p_dedupe_id: dedupeUuidFromIdempotencyKey(providerIdempotencyKey),
+  // 2. Meter BEFORE the vendor call (KTD4/R22). ENG-1144: billed to whoever pays for the workspace,
+  //    never the acting human. A refusal means NO charge landed (no refund needed).
+  const metered = await chargeAgentTool(serviceClient, {
+    workspaceId: scoped.workspaceId,
+    actorUserId: scoped.actorUserId,
+    taskId: context?.agentTaskId,
+    kind: 'watch_video',
+    cents: WATCH_VIDEO_CREDIT_COST,
+    dedupeId: dedupeUuidFromIdempotencyKey(providerIdempotencyKey),
+    description: 'Agent video watch (watch_video)',
   })
-  if (deductError) {
-    // Never swallow this. A non-UUID dedupe id made every one of these charges fail for weeks and
-    // the only symptom was the agent apologising in chat — nothing reached the logs at all.
-    console.error('[agent-credits] deduct_credits failed:', deductError.message)
-    const insufficient = Boolean(deductError.message?.includes('Insufficient credits'))
-    return {
-      success: false,
-      error: insufficient
-        ? `Not enough usage left to watch that video (${formatUsageDollars(WATCH_VIDEO_CREDIT_COST)}). Add usage and try again.`
-        : 'The usage charge failed — try again.',
-    }
-  }
+  if (!metered.ok) return { success: false, error: metered.error }
+  const chargedTo = metered.charge.chargedTo
 
-  const refund = (reason: string) =>
-    refundCreditsOrReport(serviceClient, {
-      publisherId: scoped.actorUserId,
-      amount: WATCH_VIDEO_CREDIT_COST,
+  const refund = async (reason: string) => {
+    if (!chargedTo) return
+    await refundCreditsOrReport(serviceClient, {
+      publisherId: chargedTo,
+      amount: metered.charge.cents,
       description: `watch_video refund — ${reason}`,
       dedupeKey: dedupeUuidFromIdempotencyKey(providerIdempotencyKey),
     })
+  }
 
   // The charge landed; count it against the turn's ceiling whatever happens next. A refunded
   // attempt still counts — the cap bounds attempts, and an attempt cost a vendor round trip.
@@ -4778,15 +4739,16 @@ export async function executeScanTrending(
   providerIdempotencyKeyOrContext?: string | AgentToolContext,
   maybeContext?: AgentToolContext,
 ): Promise<ToolExecutionResult> {
-  const { providerIdempotencyKey } = resolveInspectionCall(
+  const { providerIdempotencyKey, context: inspectionContext } = resolveInspectionCall(
     providerIdempotencyKeyOrContext,
     maybeContext,
   )
 
   const outcome = await scanTrendingForWorkspace(serviceClient, {
     workspaceId: scoped.workspaceId,
-    // The ACTING HUMAN pays, never the workspace creator and never a service identity.
+    // ENG-1144 — the acting human; the charge goes to whoever pays for the workspace.
     publisherUserId: scoped.actorUserId,
+    taskId: inspectionContext?.agentTaskId ?? null,
     platform: String(args.platform ?? '').trim(),
     // OPTIONAL by design (ENG-482 follow-up). Omitted means "what's trending, generally?", and the
     // workspace beat then becomes the subject — which is the only reason a finance desk asking for
@@ -4817,15 +4779,16 @@ export async function executeReadSocialAccount(
   providerIdempotencyKeyOrContext?: string | AgentToolContext,
   maybeContext?: AgentToolContext,
 ): Promise<ToolExecutionResult> {
-  const { providerIdempotencyKey } = resolveInspectionCall(
+  const { providerIdempotencyKey, context: inspectionContext } = resolveInspectionCall(
     providerIdempotencyKeyOrContext,
     maybeContext,
   )
 
   const outcome = await readAccountPostsForWorkspace(serviceClient, {
     workspaceId: scoped.workspaceId,
-    // The ACTING HUMAN pays, never the workspace creator and never a service identity.
+    // ENG-1144 — the acting human; the charge goes to whoever pays for the workspace.
     publisherUserId: scoped.actorUserId,
+    taskId: inspectionContext?.agentTaskId ?? null,
     account: String(args.account ?? '').trim(),
     // Both optional on the wire; the service clamps them and reports what it actually used.
     limit: typeof args.limit === 'number' ? args.limit : 0,

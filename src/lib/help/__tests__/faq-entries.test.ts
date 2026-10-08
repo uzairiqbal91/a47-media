@@ -19,7 +19,7 @@ import {
 import {
   renderVideoModels,
   renderVideoCapabilities,
-  renderPricingTiers,
+  renderPlanPrices,
   renderImageModels,
   renderImageCapabilities,
   renderImageCosts,
@@ -32,24 +32,25 @@ import {
 function escapeForRegExp(literal: string): string {
   return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
-import { PRICING_TIERS } from '@/lib/credits/constants'
+import { PAID_PLANS, EXTRA_USAGE_AMOUNTS_USD } from '@/lib/billing/plans'
 import { formatUsageDollars } from '@/lib/usage/prices'
-import { packUsageCents } from '@/lib/usage/pack-usage'
 import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import { AI_IMAGE_MODELS } from '@/lib/ai/ai-image-models'
 
 const allText = FAQ_ENTRIES.map(faqEntryText).join('\n')
 
 describe('FAQ entries — sourced from the constants, not hand-copied', () => {
-  it('cover every extra-usage pack: name, usage in dollars, and price', () => {
-    for (const tier of PRICING_TIERS) {
-      expect(allText).toContain(tier.name)
-      expect(allText).toContain(`${formatUsageDollars(packUsageCents(tier.credits))} of extra usage for $${tier.price}`)
+  it('cover every plan (price and weekly usage) and every extra-usage amount (ENG-1143)', () => {
+    for (const plan of PAID_PLANS) {
+      expect(allText).toContain(plan.label)
+      expect(allText).toContain(`$${plan.monthlyCents / 100} a month for`)
+      expect(allText).toContain(formatUsageDollars(plan.weeklyLimitCents).replace(/\.00$/, ''))
     }
+    for (const amount of EXTRA_USAGE_AMOUNTS_USD) expect(allText).toContain(`$${amount}`)
   })
 
   it('carry the pricing block exactly as the assistant renders it', () => {
-    const pricingBullets = renderPricingTiers().split('\n').map((l) => l.replace(/^- /, ''))
+    const pricingBullets = renderPlanPrices().split('\n').map((l) => l.replace(/^- /, ''))
     const entry = FAQ_ENTRIES.find((e) => /buy more usage/i.test(e.question))
     expect(entry).toBeDefined()
     expect(entry!.bullets).toEqual(pricingBullets)
@@ -283,11 +284,10 @@ describe('FAQ entries — structural integrity after the extraction', () => {
     })
   })
 
-  it('does not duplicate a pricing tier in getting-started prose', () => {
+  it('does not duplicate a plan price in getting-started prose', () => {
     const text = GETTING_STARTED_STEPS.map((s) => s.description).join('\n')
-    for (const tier of PRICING_TIERS) {
-      expect(text).not.toContain(`$${tier.price}`)
-      expect(text).not.toContain(`${tier.credits} credits`)
+    for (const plan of PAID_PLANS) {
+      expect(text).not.toContain(`$${plan.monthlyCents / 100}`)
     }
   })
 
@@ -318,9 +318,9 @@ describe('the page is a renderer, not a third copy of the facts', () => {
   // The two negative scans below are the real guard; a positive import check was removed.
 
   it('holds no inline pricing literal of its own', () => {
-    for (const tier of PRICING_TIERS) {
-      expect(pageSource).not.toContain(`$${tier.price}`)
-      expect(pageSource).not.toContain(`${tier.name} (`)
+    for (const plan of PAID_PLANS) {
+      expect(pageSource).not.toContain(`$${plan.monthlyCents / 100}`)
+      expect(pageSource).not.toContain(`${plan.label} (`)
     }
     expect(pageSource).not.toMatch(/\d+\s+credits/i)
   })

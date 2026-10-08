@@ -8,6 +8,7 @@ import { DashboardHeader } from '@/components/dashboard/DashboardHeader'
 import { DashboardRouteGuard } from '@/components/dashboard/DashboardRouteGuard'
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
+import { UsageBanner } from '@/components/usage/UsageBanner'
 import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
 import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name'
 import { getMcCapabilities } from '@/lib/workspace/mc-capabilities'
@@ -33,7 +34,7 @@ export default async function DashboardLayout({
   // ENG-1142: usage_summary creates the credits row (0 extra usage) and the weekly allowance on
   // first sight — 'free' for a confirmed email, else 'none' — and never downgrades a paid plan.
   const [creditUsage, initialPublisherResult] = await Promise.all([
-    getCreditsWithAutoInit(user.id, supabase),
+    getCreditsWithAutoInit(user.id, supabase, { emailVerified: Boolean(user.email_confirmed_at) }),
     supabase
       .from('publishers')
       .select('full_platform_access, is_staff, creator_onboarding_completed_at, avatar_url, name, display_name, updated_at')
@@ -100,6 +101,8 @@ export default async function DashboardLayout({
 
           <div className="flex h-screen flex-1 flex-col overflow-hidden transition-[padding] duration-200 lg:pl-48 lg:[--dashboard-sidebar-width:12rem] lg:peer-data-[collapsed=true]:pl-20 lg:peer-data-[collapsed=true]:[--dashboard-sidebar-width:5rem]">
             <DashboardHeader user={user} avatarUrl={avatarUrl} publisherName={publisherName} isStaff={isStaff} />
+            {/* ENG-1142 (b): the 75% / 100% weekly usage banner. */}
+            <UsageBanner />
 
             {/* `mobile-nav-clearance` reserves the bottom tab bar + the home indicator
                 below `lg` (globals.css). Necessary but not sufficient: a child that

@@ -159,6 +159,14 @@ export type AgentTurnResult =
    */
   | { status: 'stopped'; taskId: string }
 
+export interface ChargeTurnUsageInput {
+  taskId: string
+  workspaceId: string
+  actorUserId: string
+  triggerType: string
+  executionProfile: string
+}
+
 export interface ProductionTaskRow {
   executionProfile?: AgentExecutionProfile
   previewSessionId?: string | null
@@ -287,6 +295,11 @@ export interface ProductionAgentRuntime {
    * `needs_reconciliation`) instead of being called cancelled or failed.
    */
   settleCancellation: (taskId: string) => Promise<unknown>
+  /**
+   * ENG-1144 — charge the finished turn's exact model cost × 2.25 to whoever pays for the workspace.
+   * Once per task (idempotent). Optional so a test runtime need not provide it.
+   */
+  chargeTurnUsage?: (input: ChargeTurnUsageInput) => Promise<unknown>
   executeLocalTool: ExecuteLocalWorkflowTool
   sendEffectCommand: SendWorkflowEffectCommand
   prepareApproval: PrepareWorkflowApproval
@@ -1127,6 +1140,15 @@ async function appendTaskEventFromStep(
   return await appendTaskEvent(input)
 }
 
+async function chargeTurnUsageFromStep(input: ChargeTurnUsageInput): Promise<unknown> {
+  'use step'
+  const { chargeAgentTurn } = await import('@/lib/usage/charge-agent-turn')
+  const service = await createServiceClient()
+  const result = await chargeAgentTurn(service, input)
+  if (result.status === 'error') throw new Error(`Turn charge failed: ${result.message}`)
+  return { status: result.status }
+}
+
 async function markTaskTerminalFromStep(
   input: MarkTaskTerminalInput,
 ): Promise<boolean> {
@@ -1663,6 +1685,7 @@ export function createProductionAgentRuntime(): ProductionAgentRuntime {
       releaseComputeSlotFromStep(taskId, claimOwner),
     markWaitingForSlot: (taskId) => markWaitingForSlotFromStep(taskId),
     settleCancellation: (taskId) => settleTaskCancellationFromStep(taskId),
+    chargeTurnUsage: (input) => chargeTurnUsageFromStep(input),
     executeLocalTool: (input) => executeLocalWorkflowToolThenLearn(input),
     sendEffectCommand: (input) => sendWorkflowEffectCommandFromStep(input),
     prepareApproval: async (input) => {
@@ -1877,6 +1900,22 @@ export async function runProductionAgent(input: {
     return task?.status === 'cancelling' || task?.status === 'cancelled'
   }
 
+  /**
+   * ENG-1144 — charge whatever the model loop spent, on every ending (completed, stopped, failed).
+   * Best-effort: the charge is idempotent per task and never changes the turn's outcome.
+   */
+  async function chargeTurn(): Promise<void> {
+    const task = loadedTurn?.task
+    if (!task || !runtime.chargeTurnUsage) return
+    await runtime.chargeTurnUsage({
+      taskId: task.id,
+      workspaceId: task.workspaceId,
+      actorUserId: task.actorUserId,
+      triggerType: task.triggerType,
+      executionProfile: task.executionProfile ?? 'workspace',
+    }).catch(() => null)
+  }
+
   /** ENG-1018 — Stop reached a parked turn: settle it, never mark it failed. */
   async function endStoppedTurn(): Promise<AgentTurnResult> {
     if (computeSlotHeld) {
@@ -1886,6 +1925,7 @@ export async function runProductionAgent(input: {
     // A refusal here, or a task the settlement keeps `cancelling` (an effect still open), is left to
     // the reconciler, exactly as when Stop cancels the run outright.
     await runtime.settleCancellation(input.taskId).catch(() => null)
+    await chargeTurn()
     return { status: 'stopped', taskId: input.taskId }
   }
 
@@ -1931,6 +1971,7 @@ export async function runProductionAgent(input: {
       errorCode: COMPUTE_SLOT_TIMEOUT_ERROR_CODE,
       errorMessage: 'No compute slot came free in this workspace within 10 minutes.',
     })
+    if (midTurn) await chargeTurn()
     return { status: 'capacity_timeout', taskId: input.taskId }
   }
 
@@ -2315,6 +2356,7 @@ export async function runProductionAgent(input: {
         conversationId: loaded.task.conversationId,
       }).catch(() => null)
     }
+    await chargeTurn()
     return { status: 'completed', taskId: input.taskId }
   } catch (error) {
     // ENG-1018 — a Stop is not a failure, whatever the error it surfaced as.
@@ -2332,6 +2374,7 @@ export async function runProductionAgent(input: {
     if (computeSlotHeld) {
       await runtime.releaseComputeSlot(input.taskId, claimOwner).catch(() => false)
     }
+    await chargeTurn()
     throw error
   }
 }

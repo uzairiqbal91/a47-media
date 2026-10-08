@@ -8,6 +8,10 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
+// ENG-1144 — charges go to the workspace's billing account, never the acting human.
+vi.mock('@/lib/usage/workspace-payer', async (importOriginal) =>
+  (await import('@/lib/usage/__tests__/payer-test-double')).clientPaysDouble(await importOriginal()))
+
 // agent-tools pulls in ai-image-models transitively, which computes its host allowlist from this
 // env AT IMPORT — set it before any import so module eval never sees an empty value.
 vi.hoisted(() => {
@@ -187,7 +191,7 @@ describe('metering', () => {
     useClient(c.client)
     const res = await executeAgentTool('watch_video', { url: 'https://youtu.be/abc' }, WS, USER, c.client)
     expect(res.success).toBe(false)
-    expect(res.error).toMatch(/Not enough usage left/)
+    expect(res.error).toMatch(/weekly usage is used up/)
     expect(videoMock).not.toHaveBeenCalled()
     expect(callLog).toEqual(['rpc:deduct_credits']) // deduct attempted, nothing to refund
   })

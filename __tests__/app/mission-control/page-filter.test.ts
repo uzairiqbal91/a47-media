@@ -379,7 +379,11 @@ describe('/mission-control — access', () => {
     vi.mocked(createClient).mockResolvedValue({ ...userClient, from } as never)
     await MissionControlLayout({ children: null })
     expect(listStaffClientWorkspaces).toHaveBeenCalledWith(STAFF_A)
-    expect(getCreditsWithAutoInit).toHaveBeenCalledWith(STAFF_A, expect.objectContaining({ auth: { getUser } }))
+    expect(getCreditsWithAutoInit).toHaveBeenCalledWith(
+      STAFF_A,
+      expect.objectContaining({ auth: { getUser } }),
+      { emailVerified: expect.any(Boolean) },
+    )
   })
 
   it('places the layout redirect before starting parallel staff loaders', () => {

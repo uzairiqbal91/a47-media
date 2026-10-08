@@ -88,13 +88,18 @@ describe('stripeSecretMode / previewCheckoutAllowed', () => {
     expect(stripeSecretMode(undefined)).toBe('unset')
     expect(stripeSecretMode('sk_test_abc')).toBe('test')
     expect(stripeSecretMode('sk_live_abc')).toBe('live')
-    expect(stripeSecretMode('rk_test_abc')).toBe('unknown')
+    // ENG-1143: a restricted key carries its mode too (staging uses rk_test_).
+    expect(stripeSecretMode('rk_test_abc')).toBe('test')
+    expect(stripeSecretMode('rk_live_abc')).toBe('live')
+    expect(stripeSecretMode('pk_test_abc')).toBe('unknown')
   })
 
   it('blocks live or missing Stripe on a branch preview unless explicitly allowed', () => {
     expect(previewCheckoutAllowed(BRANCH_PREVIEW)).toBe(false)
     expect(previewCheckoutAllowed({ ...BRANCH_PREVIEW, STRIPE_SECRET_KEY: 'sk_live_abc' })).toBe(false)
     expect(previewCheckoutAllowed({ ...BRANCH_PREVIEW, STRIPE_SECRET_KEY: 'sk_test_abc' })).toBe(true)
+    expect(previewCheckoutAllowed({ ...BRANCH_PREVIEW, STRIPE_SECRET_KEY: 'rk_test_abc' })).toBe(true)
+    expect(previewCheckoutAllowed({ ...BRANCH_PREVIEW, STRIPE_SECRET_KEY: 'rk_live_abc' })).toBe(false)
     expect(previewCheckoutAllowed({
       ...BRANCH_PREVIEW,
       STRIPE_SECRET_KEY: 'sk_live_abc',

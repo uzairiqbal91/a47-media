@@ -1,4 +1,5 @@
 import { resolveGenerationLanguage } from '@/lib/i18n/resolve-generation-language'
+import { chargePieceFoldingResearch, chargeStandaloneResearch, pieceModality } from '@/lib/usage/charge-piece'
 import { recordRejectionLearning } from '@/lib/learning/record-rejection'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
@@ -762,6 +763,41 @@ function failedCarouselRenderAfterDraft(params: {
   }
 }
 
+/**
+ * ENG-1144 — charge the finished piece (price list: text 54, graphic 68, carousel 65 + 16 a slide,
+ * audio 55 + voiceover). Never throws: a failed charge is logged and the piece still reaches the
+ * operator (its `deduct_credits` dedupe makes a later retry of this step safe).
+ */
+async function chargePieceAtFinalize(
+  client: SupabaseClient,
+  context: AgentEffectHandlerContext,
+  runId: string,
+  contentOutputId: string,
+  finalResult: unknown,
+): Promise<void> {
+  try {
+    const modality = pieceModality(normalizeModality(context.command.args))
+    const data = (finalResult as { data?: { carouselQa?: { renderedCount?: number; expectedCount?: number } } } | null)?.data
+    const qa = data?.carouselQa
+    const slides = modality === 'carousel'
+      ? (qa?.renderedCount && qa.renderedCount > 0 ? qa.renderedCount : qa?.expectedCount ?? 0)
+      : undefined
+    // Research this piece was made from is part of its price: given back only if the client paid.
+    const charge = await chargePieceFoldingResearch(client, {
+      workspaceId: context.workspaceId,
+      actorUserId: context.actorUserId,
+      taskId: context.task?.id ?? null,
+      runId,
+      contentOutputId,
+      modality,
+      ...(slides === undefined ? {} : { slides }),
+    })
+    if (charge.status === 'error') console.error('[content] piece charge failed:', charge.message)
+  } catch (error) {
+    console.error('[content] piece charge threw:', error)
+  }
+}
+
 function normalizeModality(args: Record<string, unknown>): string {
   return (stringArg(args, 'modality') || stringArg(args, 'format')).toLowerCase()
 }
@@ -1370,6 +1406,8 @@ export function createContentEffectHandlers(
           context,
         })
         const result = withArticleIdRescueDisclosure(final.result, rescue)
+        // ENG-1144 — the finished piece is charged to whoever pays for the workspace, once per run.
+        await chargePieceAtFinalize(client, context, requirePrior(generated, 'runId'), requirePrior(generated, 'contentOutputId'), final.result)
         await context.effects.markSucceeded(final.checkpoint)
         await context.effects.finalize(result)
         return { state: 'succeeded', result }
@@ -1443,6 +1481,16 @@ export function createContentEffectHandlers(
           client,
           context,
         })
+        // ENG-1144 — research asked for on its own is 23 cents, charged to whoever pays for the
+        // workspace once the article is saved (given back if a piece is later made from it).
+        await chargeStandaloneResearch(client, {
+          workspaceId: context.workspaceId,
+          actorUserId: context.actorUserId,
+          taskId: context.task?.id ?? null,
+          articleId: requirePrior(research, 'articleId'),
+        }).then((charge) => {
+          if (charge.status === 'error') console.error('[content] research charge failed:', charge.message)
+        }).catch((error) => console.error('[content] research charge threw:', error))
         await context.effects.markSucceeded(persisted.checkpoint)
         await context.effects.finalize(persisted.result)
         return { state: 'succeeded', result: persisted.result }
@@ -2095,6 +2143,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           serviceClient: input.client,
           workspaceId: input.context.workspaceId,
           actorUserId: input.context.actorUserId,
+          taskId: input.context.task.id,
           idempotencyKey: input.context.effect.providerIdempotencyKey,
           // The turn's shared video budget, the same field `watch_video` increments. `turnState` is
           // saved after this handler returns, so the increment persists for the rest of the turn.

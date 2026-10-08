@@ -1,10 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   balanceForUsage,
-  formatUsageChip,
-  formatUsageLeft,
+  rolledUsage,
   STAFF_UNLIMITED_BALANCE,
-  usageChipLabel,
   usageLeftCents,
   usageSnapshotFromResponse,
   usageSnapshotFromSummaryRow,
@@ -31,19 +29,20 @@ describe('usage snapshot', () => {
     expect(weeklyLeftCents({ ...free, usedCents: 150 })).toBe(0)
   })
 
-  it('never blocks staff and labels them unlimited', () => {
-    const staff = { ...free, isStaff: true, extraCents: 0 }
-    expect(balanceForUsage(staff)).toBe(STAFF_UNLIMITED_BALANCE)
-    expect(formatUsageChip(balanceForUsage(staff))).toBe('Unlimited')
-    expect(usageChipLabel(balanceForUsage(staff))).toBe('Staff — unlimited usage')
-    expect(formatUsageLeft(staff, null)).toBe('Staff — unlimited')
+  it('rolls the week locally once resetsAt has passed (bar and gates are never stale)', () => {
+    const at = Date.parse(free.resetsAt!)
+    expect(rolledUsage(free, at - 1)).toBe(free)
+    expect(rolledUsage(free, null)).toBe(free)
+    const rolled = rolledUsage(free, at + 1000)!
+    expect(rolled).toMatchObject({ usedCents: 0, extraCents: 1240, resetsAt: '2026-10-15T00:00:00.000Z' })
+    expect(balanceForUsage(rolled)).toBe(1340)
+    expect(rolledUsage(free, at + 8 * 24 * 60 * 60 * 1000)!.resetsAt).toBe('2026-10-22T00:00:00.000Z')
   })
 
-  it('shows usage left in dollars, and a dash while loading', () => {
-    expect(formatUsageChip(1300)).toBe('$13.00')
-    expect(formatUsageChip(null)).toBe('—')
-    expect(usageChipLabel(5)).toBe('$0.05 of usage left')
-    expect(formatUsageLeft(free, null)).toBe('$13.00 left')
+  it('never blocks staff', () => {
+    const staff = { ...free, isStaff: true, extraCents: 0 }
+    expect(balanceForUsage(staff)).toBe(STAFF_UNLIMITED_BALANCE)
+    expect(balanceForUsage(null)).toBeNull()
   })
 
   it('reads the usage_summary row and the /api/credits body into the same shape', () => {

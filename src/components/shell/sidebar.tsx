@@ -14,7 +14,7 @@
  * tile, icons in line with its label. They replace the separate TOOLS list.
  * Fits a 1280 × 720 screen (about 595 px of page): only the nav list scrolls, so credits and the account
  * stay put, and at 720 px tall or less the gap is 8 and the workspace row 48.
- * Props from Figma: Explore (bool, off), Credits, Name. Active comes from the route.
+ * Props from Figma: Explore (bool, off), Credits (the weekly usage bar, ENG-1142), Name. Active comes from the route.
  * Mission Control is added for staff and allowlisted externals (see shell-nav.ts).
  * The wide sidebar keeps that name on one line. The narrow rail wraps it (see nav-item.tsx).
  */
@@ -28,12 +28,11 @@ import { a47IconButton } from '@/components/creation/button-types'
 import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 import { cn } from '@/lib/utils'
 import { NavItem, ToolItem } from './nav-item'
-import { STAFF_UNLIMITED_BALANCE, usageChipLabel } from '@/lib/usage/usage-snapshot'
+import type { UsageSnapshot } from '@/lib/usage/usage-snapshot'
+import { UsageMeter } from '@/components/usage/UsageMeter'
 import {
-  BILLING_HREF,
   SETTINGS_HREF,
   SHELL_TOOLS,
-  formatCredits,
   isCreateNavItem,
   isNavActive,
   isToolActive,
@@ -47,8 +46,8 @@ export const shellFocusRing =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar'
 
 export interface SidebarProps {
-  /** From useCreditBalance(): usage left in US cents (ENG-1142). null = loading ("—"). */
-  credits: number | null
+  /** From useCreditBalance().usage (ENG-1142). null = loading ("—"). */
+  usage: UsageSnapshot | null
   /** Figma "Explore" boolean. Off until the thin-Explore call (README open question 1). */
   explore?: boolean
   /** Staff and allowlisted externals get a Mission Control row. */
@@ -65,7 +64,7 @@ export interface SidebarProps {
   className?: string
 }
 
-export function Sidebar({ credits, explore = false, isStaff = false, isExternal = false, account, workspace, onCollapse, onNavigate, className }: SidebarProps) {
+export function Sidebar({ usage, explore = false, isStaff = false, isExternal = false, account, workspace, onCollapse, onNavigate, className }: SidebarProps) {
   const pathname = usePathname()
 
   return (
@@ -113,7 +112,7 @@ export function Sidebar({ credits, explore = false, isStaff = false, isExternal 
 
       <ShellDivider />
 
-      <CreditsBalance balance={credits} align="left" />
+      <UsageBalance usage={usage} align="left" onNavigate={onNavigate} />
 
       <div className="flex shrink-0 items-center gap-3">
         <div className="flex min-w-0 flex-1">{account}</div>
@@ -147,20 +146,27 @@ export function WorkspaceSwitcher({ label = 'Personal workspace' }: { label?: st
 }
 
 /**
- * Usage left (Figma 24:110, Align = Left / Center): dollars in title/lg, "usage left" in caption.
- * ENG-1142: weekly allowance left + extra usage; staff read "Unlimited". Links to billing.
+ * Usage (Figma 24:110 "Credits", Align = Left / Center). ENG-1142 (b): the weekly usage bar —
+ * "40% of this week used", resets-in and extra usage in the Sidebar; bar + % in the Rail. Staff
+ * read "Staff — unlimited". Links to billing.
  */
-export function CreditsBalance({ balance, align = 'left' }: { balance: number | null; align?: 'left' | 'center' }) {
-  const value = formatCredits(balance)
+export function UsageBalance({
+  usage,
+  align = 'left',
+  onNavigate,
+}: {
+  usage: UsageSnapshot | null
+  align?: 'left' | 'center'
+  onNavigate?: () => void
+}) {
   return (
-    <Link
-      href={BILLING_HREF}
-      aria-label={usageChipLabel(balance)}
-      className={cn('flex shrink-0 flex-col rounded-control', align === 'center' ? 'items-center' : 'items-start', shellFocusRing)}
-    >
-      <span className="type-title-lg tabular-nums text-foreground">{value}</span>
-      <span className="type-caption text-muted-foreground">{balance !== null && balance >= STAFF_UNLIMITED_BALANCE ? 'staff' : 'usage left'}</span>
-    </Link>
+    <UsageMeter
+      usage={usage}
+      variant={align === 'center' ? 'compact' : 'panel'}
+      align={align}
+      onNavigate={onNavigate}
+      className={shellFocusRing}
+    />
   )
 }
 

@@ -20,6 +20,17 @@ export const AGENT_BUSY_NOTICE
 
 export const CONNECTION_LOST_NOTICE = 'Connection to agent lost. Please try again.'
 
+/**
+ * ENG-1144 — the route refused because the workspace's client account is out of usage. Staff are
+ * offered "Run on A47"; the re-send carries `runOnA47: true`.
+ */
+export const CLIENT_OUT_OF_USAGE_CODE = 'client_out_of_usage'
+/** ENG-1144 — the sender's own account (a personal workspace) is out of usage. Nothing to offer. */
+export const OUT_OF_USAGE_CODE = 'out_of_usage'
+
+export const CLIENT_OUT_OF_USAGE_QUESTION = "The client's weekly usage is used up — run anyway on A47?"
+export const OUT_OF_USAGE_NOTICE = 'Your weekly usage is used up. It comes back when your week resets, or add extra usage.'
+
 /** The SDK's own wrapper around a non-2xx send. Anchored so a 429 inside a body cannot match. */
 const SEND_FAILURE_STATUS = /Failed to fetch chat: (\d{3})\b/
 
@@ -31,6 +42,11 @@ export interface ChatSendErrorNotice {
    * the composer with the same words invites a duplicate turn.
    */
   agentBusy: boolean
+  /**
+   * ENG-1144 — 'client': the client's account is out of usage (staff may run it on A47). 'own': the
+   * sender's own account is out. Null otherwise. Like a busy refusal, no turn was started.
+   */
+  outOfUsage: 'client' | 'own' | null
 }
 
 /**
@@ -43,8 +59,16 @@ export function chatSendErrorNotice(error: unknown): ChatSendErrorNotice {
   const message = error instanceof Error ? error.message : String(error)
   const agentBusy = SEND_FAILURE_STATUS.exec(message)?.[1] === '429'
     || message.includes(`"${AGENT_BUSY_CODE}"`)
+  const outOfUsage = message.includes(`"${CLIENT_OUT_OF_USAGE_CODE}"`)
+    ? 'client'
+    : message.includes(`"${OUT_OF_USAGE_CODE}"`) ? 'own' : null
   return {
-    notice: agentBusy ? AGENT_BUSY_NOTICE : CONNECTION_LOST_NOTICE,
+    notice: agentBusy
+      ? AGENT_BUSY_NOTICE
+      : outOfUsage === 'client'
+        ? CLIENT_OUT_OF_USAGE_QUESTION
+        : outOfUsage === 'own' ? OUT_OF_USAGE_NOTICE : CONNECTION_LOST_NOTICE,
     agentBusy,
+    outOfUsage,
   }
 }

@@ -36,6 +36,7 @@ import { StudioShell } from '@/components/shell/studio-shell'
 import { StageGrid, StageHeader, StagePanel } from '@/components/creation/stage-header'
 import { StudioIntro } from '@/components/creation/studio-intro'
 import { GenerateButton } from '@/components/creation/generate-button'
+import { UsageCostHint } from '@/components/usage/UsageCostHint'
 import { AudioRow } from '@/components/creation/audio-row'
 import { VoiceCard } from '@/components/creation/audio-cards'
 import { useBlobDownload } from '@/components/creation/use-blob-download'
@@ -998,6 +999,8 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
         : `Generate voiceover${creditCost && creditCost > 0 ? ` — ${formatUsageDollars(creditCost)}` : ''}${activeVoiceovers > 0 ? ` · ${activeVoiceovers}/${MAX_ACTIVE_VOICEOVERS} active` : ''}`}
     </Button>
   )
+  // ENG-1142 (b): "about X% of your week" under the legacy button too.
+  const generateButtonHint = <UsageCostHint cents={creditCost} className="mt-2 text-center" />
 
   // The phone results view does not mount the composer until its creation sheet opens.
   // Keep one hidden library alive between openings so pending clone polling continues.
@@ -1085,6 +1088,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
           loadingLabel="Generating…"
           onClick={() => void generateAndToast()}
         />
+        <UsageCostHint cents={creditCost} className="type-caption" />
         {currentPayloadBusy && <p className="type-caption text-muted-foreground">Long scripts can take a few minutes.</p>}
         {activeVoiceovers > 0 && <p className="type-caption text-muted-foreground">{activeVoiceovers} of {MAX_ACTIVE_VOICEOVERS} voiceovers running</p>}
       </div>
@@ -1196,7 +1200,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
             description="Choose a voice and write the script you want to hear."
             triggerLabel="Create voiceover"
           >
-            {(submit) => <div className="space-y-6">{modeSwitcher}{composerFields}{generateButton(() => submit(handleGenerate))}</div>}
+            {(submit) => <div className="space-y-6">{modeSwitcher}{composerFields}{generateButton(() => submit(handleGenerate))}{generateButtonHint}</div>}
           </CreationSheet>
         </div>
         {backgroundVoiceLibrary}
@@ -1213,7 +1217,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations, ga
               {modeSwitcher ?? <h2 className="text-xl font-semibold tracking-[-0.02em] text-foreground">Create voiceover</h2>}
             </div>
             <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-6 py-5">{composerFields}</div>
-            <div className="flex-shrink-0 border-t border-border px-6 py-4">{generateButton(generateAndToast)}</div>
+            <div className="flex-shrink-0 border-t border-border px-6 py-4">{generateButton(generateAndToast)}{generateButtonHint}</div>
           </section>
 
           <section aria-label="Voice creations library" className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-[0_8px_30px_rgba(20,20,20,0.05)]">

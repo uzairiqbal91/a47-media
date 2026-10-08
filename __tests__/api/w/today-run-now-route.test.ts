@@ -234,3 +234,36 @@ describe('POST run-now — the cost guard', () => {
     expect(runMorningPlan).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('POST run-now — ENG-1144 the client account is out of usage', () => {
+  const skipped = { outcome: 'skipped_no_usage', planDate: '2026-09-07', summary: { reason: 'client_out_of_usage' } }
+
+  it('a non-staff owner gets a 402 saying why, never a 200 that reads as "ready"', async () => {
+    vi.mocked(runMorningPlan).mockResolvedValue(skipped as never)
+    const response = await POST(request(), params)
+    expect(response.status).toBe(402)
+    await expect(response.json()).resolves.toMatchObject({
+      reason: 'client_out_of_usage',
+      canRunOnA47: false,
+      error: expect.stringMatching(/not enough usage left this week to run the morning brief/i),
+    })
+  })
+
+  it('staff are asked "run anyway on A47?", and their re-send runs it on A47', async () => {
+    vi.mocked(isStaffActor).mockResolvedValue(true)
+    vi.mocked(runMorningPlan).mockResolvedValueOnce(skipped as never)
+    const asked = await POST(request(), params)
+    expect(asked.status).toBe(402)
+    await expect(asked.json()).resolves.toMatchObject({ canRunOnA47: true, error: expect.stringMatching(/run this morning brief anyway on A47\?.*pieces still need the client's usage/) })
+    expect(vi.mocked(runMorningPlan).mock.calls[0][1]).not.toHaveProperty('runOnA47ConfirmedBy')
+
+    const ran = await POST(request({ runOnA47: true }), params)
+    expect(ran.status).toBe(200)
+    expect(vi.mocked(runMorningPlan).mock.calls[1][1]).toMatchObject({ runOnA47ConfirmedBy: USER })
+  })
+
+  it('an owner who is not staff cannot choose A47', async () => {
+    await POST(request({ runOnA47: true }), params)
+    expect(vi.mocked(runMorningPlan).mock.calls[0][1]).not.toHaveProperty('runOnA47ConfirmedBy')
+  })
+})

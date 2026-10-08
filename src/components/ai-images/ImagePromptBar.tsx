@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { Loader2, X, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { GenerateButton } from '@/components/creation/generate-button'
+import { UsageCostHint } from '@/components/usage/UsageCostHint'
 import { Spinner } from '@/components/ui/spinner'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import {
@@ -605,6 +606,8 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             )}
           </Button>
           )}
+          {/* ENG-1142 (b): "about X% of your week" when this uses more than 2% of it. */}
+          {!(isAuto && !hasAutoPlan) && <UsageCostHint cents={creditCost} upTo={exactCost} className="mt-2 text-center" />}
         </div>
       </div>
     )

@@ -5,7 +5,7 @@
  * `/api/credits` and the layouts build this from the `usage_summary` RPC. Every amount is US cents.
  * "Left" = this week's allowance left + extra usage. Staff are never blocked or charged.
  */
-import { formatUsageDollars, type UsagePlan } from '@/lib/usage/prices'
+import type { UsagePlan } from '@/lib/usage/prices'
 
 export interface UsageSnapshot {
   plan: UsagePlan
@@ -15,11 +15,16 @@ export interface UsageSnapshot {
   resetsAt: string | null
   extraCents: number
   isStaff: boolean
+  /**
+   * ENG-1142 (b): whether the account's email is confirmed, when the server knows. Plan 'none'
+   * means "verify your email" only when this is false; otherwise the plan is paused or ended.
+   */
+  emailVerified?: boolean
 }
 
 /**
  * The number the studios compare a cost against (`balance >= cost`). Staff are never blocked, so
- * they get the largest safe integer — never shown, because every chip checks `isStaff` first.
+ * they get the largest safe integer — never shown, because the usage bar checks `isStaff` first.
  */
 export const STAFF_UNLIMITED_BALANCE = Number.MAX_SAFE_INTEGER
 
@@ -39,18 +44,25 @@ export function usageLeftCents(usage: UsageSnapshot): number {
   return weeklyLeftCents(usage) + Math.max(0, usage.extraCents)
 }
 
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000
+
+/**
+ * ENG-1142 (b): the snapshot as it stands at `now`. Once `resetsAt` has passed the weekly window has
+ * rolled (the SQL rolls it lazily on the next read or charge): nothing used this week yet, and the
+ * next reset is the following whole week. `now` null (clock not known yet) = unchanged.
+ */
+export function rolledUsage(usage: UsageSnapshot | null, now: number | null): UsageSnapshot | null {
+  if (!usage || now === null || !usage.resetsAt) return usage
+  const resetsAt = Date.parse(usage.resetsAt)
+  if (!Number.isFinite(resetsAt) || now < resetsAt) return usage
+  const weeks = Math.floor((now - resetsAt) / WEEK_MS) + 1
+  return { ...usage, usedCents: 0, resetsAt: new Date(resetsAt + weeks * WEEK_MS).toISOString() }
+}
+
 /** What `useCreditBalance().balance` carries: usage left in cents, or unlimited for staff. */
 export function balanceForUsage(usage: UsageSnapshot | null): number | null {
   if (!usage) return null
   return usage.isStaff ? STAFF_UNLIMITED_BALANCE : usageLeftCents(usage)
-}
-
-/** "$1.23 left" / "Staff — unlimited" for a header chip. */
-export function formatUsageLeft(usage: UsageSnapshot | null, balance: number | null): string | null {
-  if (usage?.isStaff || balance === STAFF_UNLIMITED_BALANCE) return 'Staff — unlimited'
-  const left = usage ? usageLeftCents(usage) : balance
-  if (left === null || left === undefined) return null
-  return `${formatUsageDollars(Math.max(0, left))} left`
 }
 
 /** One `usage_summary` RPC row → a snapshot. Null when the row is missing or malformed. */
@@ -80,19 +92,6 @@ export function usageSnapshotFromResponse(body: unknown): UsageSnapshot | null {
     resetsAt: typeof b.resetsAt === 'string' ? b.resetsAt : null,
     extraCents: cents(b.extraCents),
     isStaff: b.isStaff === true,
+    ...(typeof b.emailVerified === 'boolean' ? { emailVerified: b.emailVerified } : {}),
   }
-}
-
-/** Chip value: "—" while loading, "Unlimited" for staff, else "$1.23" of usage left. */
-export function formatUsageChip(balance: number | null): string {
-  if (balance === null) return '—'
-  if (balance >= STAFF_UNLIMITED_BALANCE) return 'Unlimited'
-  return formatUsageDollars(Math.max(0, balance))
-}
-
-/** Screen-reader label for a usage chip. */
-export function usageChipLabel(balance: number | null): string {
-  if (balance === null) return 'Usage loading'
-  if (balance >= STAFF_UNLIMITED_BALANCE) return 'Staff — unlimited usage'
-  return `${formatUsageDollars(Math.max(0, balance))} of usage left`
 }

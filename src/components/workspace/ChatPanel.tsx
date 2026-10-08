@@ -32,7 +32,7 @@ import {
   type ActiveAgentTaskSnapshot,
   type PendingClarifyingQuestions,
 } from '@/lib/agent/client/a47-workflow-chat-transport'
-import { chatSendErrorNotice } from '@/lib/agent/client/chat-send-errors'
+import { CLIENT_OUT_OF_USAGE_QUESTION, chatSendErrorNotice } from '@/lib/agent/client/chat-send-errors'
 import {
   QUEUE_GIVE_UP_NOTICES,
   QUEUE_WAITING_NOTICE,
@@ -778,6 +778,12 @@ export function ChatPanel() {
    */
   const busyRefusalRef = useRef(false)
   /**
+   * ENG-1144 — set for ONE re-send after staff choose "Run on A47" on a client-out-of-usage refusal;
+   * the transport adds `runOnA47: true` to that body, and the accepted turn clears it.
+   */
+  const runOnA47Ref = useRef(false)
+  const [a47Offer, setA47Offer] = useState<{ text: string } | null>(null)
+  /**
    * ENG-540 — the task THIS tab started, as opposed to one it is only watching.
    *
    * Every tab on a conversation sees the same live task, which is right for a progress badge and
@@ -822,7 +828,9 @@ export function ChatPanel() {
       clientRequestId: () => queuedSendRef.current?.clientRequestId
         ?? clientRequestIdRef.current
         ?? crypto.randomUUID(),
+      runOnA47: () => runOnA47Ref.current,
       onTaskId: (taskId) => {
+        runOnA47Ref.current = false
         if (!isCurrent()) return
         // ENG-540 — a task id means the server accepted the send, so a queued one is no longer
         // queued. This is the release point rather than the end of `regenerate()`, which does not
@@ -1129,13 +1137,24 @@ export function ChatPanel() {
     // send the server refused with 429 was reported as a dropped connection. The two need opposite
     // actions from the operator: wait for the running turn, versus retry now.
     onError: (error) => {
-      const { notice, agentBusy } = chatSendErrorNotice(error)
+      const { notice, agentBusy, outOfUsage } = chatSendErrorNotice(error)
       // Read into a local BEFORE clearing: a state updater runs when React gets to it, by which
       // point the reset below (and `handleTurnFinish`, which the SDK calls in its `finally`) have
       // already emptied the ref, and the restore would put back an empty string.
       const refused = refusableTextRef.current
       refusableTextRef.current = ''
       busyRefusalRef.current = agentBusy
+      runOnA47Ref.current = false
+      // ENG-1144 — the client is out of usage. No turn started; staff decide whether A47 pays.
+      if (outOfUsage === 'client' && refused) {
+        setA47Offer({ text: refused })
+        return
+      }
+      if (outOfUsage) {
+        appendNote(notice)
+        if (refused) setInput((current) => current || refused)
+        return
+      }
       // A retry was refused again. The loop that fired it owns what happens next; saying anything
       // here would stack one notice per attempt.
       if (agentBusy && queuedSendRef.current) return
@@ -1182,6 +1201,32 @@ export function ChatPanel() {
     if (notice) appendNote(notice)
     setInput((current) => current || queued.text)
   }, [appendNote])
+
+  /** ENG-1144 — staff chose "Run on A47": re-send the refused message once, flagged. */
+  const runOfferOnA47 = useCallback(async () => {
+    const active = chatRef.current
+    setA47Offer(null)
+    if (!active || active.messages[active.messages.length - 1]?.role !== 'user') return
+    runOnA47Ref.current = true
+    try {
+      await active.regenerate()
+    } catch {
+      runOnA47Ref.current = false
+    }
+  }, [])
+
+  /** ENG-1144 — not on A47: take the message back out and return the words to the composer. */
+  const declineA47Offer = useCallback(() => {
+    const offer = a47Offer
+    setA47Offer(null)
+    const active = chatRef.current
+    if (active) {
+      const messages = active.messages
+      if (messages[messages.length - 1]?.role === 'user') active.setMessages(messages.slice(0, -1))
+      active.clearError()
+    }
+    if (offer) setInput((current) => current || offer.text)
+  }, [a47Offer])
 
   const cancelQueuedSend = useCallback(() => {
     // No note: the operator asked for this, and their text reappearing in the box says it happened.
@@ -2750,6 +2795,34 @@ export function ChatPanel() {
           this shows: the words are already held, and typing over them is the confusion this
           replaces.
         */}
+        {a47Offer && (
+          <div
+            className="mx-4 mt-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-[12px] text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100"
+            role="alertdialog"
+            aria-label="Client out of usage"
+            data-testid="run-on-a47-offer"
+          >
+            <p className="font-medium">{CLIENT_OUT_OF_USAGE_QUESTION}</p>
+            <p className="mt-0.5 opacity-80">A47 pays for this message and everything it makes. The client is not charged.</p>
+            <div className="mt-2 flex gap-3">
+              <button
+                type="button"
+                onClick={() => { void runOfferOnA47() }}
+                className="font-semibold underline underline-offset-2"
+              >
+                Run on A47
+              </button>
+              <button
+                type="button"
+                onClick={declineA47Offer}
+                className="underline underline-offset-2 opacity-80"
+              >
+                Not now
+              </button>
+            </div>
+          </div>
+        )}
+
         {queuedSend && (
           <div className="px-4 pt-3 flex items-center gap-2 text-[12px] text-muted-foreground">
             <Loader2 className="h-3.5 w-3.5 animate-spin flex-shrink-0" />

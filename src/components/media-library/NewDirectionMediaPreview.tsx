@@ -21,6 +21,7 @@ import { AudioPlayer, formatAudioTime } from '@/components/creation/audio-player
 import { downloadFile } from '@/components/ai-videos/utils'
 import type { MediaLibraryItem } from '@/lib/media-library/types'
 import { imageModelDisplay } from '@/lib/ai/ai-image-models'
+import { formatUsageDollars } from '@/lib/usage/prices'
 
 type Metadata = Pick<MediaLibraryItem, 'title' | 'isFavorite'>
 
@@ -210,7 +211,8 @@ export function NewDirectionAudioPreview({ open, item, items, onOpenChange, onOp
     { label: 'Length', value: length ?? '—' },
     { label: 'Format', value: format },
     ...(!scene && !music && item.prompt ? [{ label: 'Characters', value: Array.from(item.prompt.trim()).length.toLocaleString() }] : []),
-    ...(item.creditsCharged != null ? [{ label: 'Credits', value: `${item.creditsCharged}${item.refunded ? ' · Refunded' : ''}` }] : []),
+    // ENG-1142: amounts are usage in US cents, shown as dollars.
+    ...(item.creditsCharged != null ? [{ label: 'Usage', value: `${formatUsageDollars(item.creditsCharged)}${item.refunded ? ' · Returned' : ''}` }] : []),
   ]
 
   const media = (
@@ -228,7 +230,7 @@ export function NewDirectionAudioPreview({ open, item, items, onOpenChange, onOp
       ) : (
         <p className="type-body-sm text-stage-muted">
           {item.status === 'failed'
-            ? `${item.errorMessage ?? 'This audio didn’t work.'}${item.refunded ? ' Credits returned.' : ''}`
+            ? `${item.errorMessage ?? 'This audio didn’t work.'}${item.refunded ? ' Usage returned.' : ''}`
             : expired ? 'This playback link has expired. Refresh the page to get a fresh one.' : 'Audio unavailable'}
         </p>
       )}

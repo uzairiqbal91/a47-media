@@ -19,6 +19,7 @@ import {
 } from '@/lib/ai/voice-clones'
 import { inspectBrowserVoiceSample, normalizeBrowserVoiceSample } from '@/lib/audio/browser-pcm-wav'
 import { formatUsageDollars } from '@/lib/usage/prices'
+import { UsageCostHint } from '@/components/usage/UsageCostHint'
 
 type CloneStep = 'name' | 'capture' | 'review'
 
@@ -773,6 +774,7 @@ export function VoiceCloneSheet({
                 <p className="mt-1">
                   Creating temporarily reserves {formatUsageDollars(VOICE_CLONE_COST)} of usage. The reservation becomes a one-time creation charge only after the provider accepts the voice. Voice generation pricing remains separate.
                 </p>
+                <UsageCostHint cents={VOICE_CLONE_COST} className="mt-1 text-sm" />
                 {availableCredits !== null && availableCredits < VOICE_CLONE_COST && (
                   <p className="mt-3 text-destructive">
                     You have {formatUsageDollars(availableCredits)} of usage left.{' '}

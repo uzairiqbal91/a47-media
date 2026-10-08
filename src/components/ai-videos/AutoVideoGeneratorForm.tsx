@@ -11,6 +11,7 @@ import { autoVideoInputsSchema, autoVideoPlanSchema, type AutoVideoInputs, type 
 import type { SubmitResult } from '@/lib/dashboard/submit-result'
 import type { SubmitFormData } from './AiVideoStudio'
 import { AutoVideoPlanPreview, autoVideoCreditCommitment } from './AutoVideoPlanPreview'
+import { UsageCostHint } from '@/components/usage/UsageCostHint'
 import { VideoReferenceUploader, type ClientVideoReference } from './VideoReferenceUploader'
 import { formatUsageDollars, VIDEO_ENHANCE_HOLD_CENTS } from '@/lib/usage/prices'
 
@@ -240,6 +241,7 @@ export function AutoVideoGeneratorForm({ onGenerate, onPromptChange, isSubmittin
             onChangeSettings={onChangeSettings ? () => onChangeSettings(plan, inputs()) : undefined} />
           <div className="space-y-2">
             <p id={creditId} className="text-xs text-muted-foreground">{autoVideoCreditCommitment(plan)}</p>
+            <UsageCostHint cents={plan.estimatedCredits} upTo={plan.estimateKind === 'maximum_hold'} />
             <Button type="button" onClick={() => void generate()} disabled={locked || isUploading || availableSlots < 1}
               aria-describedby={creditId} className="w-full">
               {locked ? 'Generating…' : 'Generate'}

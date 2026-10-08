@@ -23,7 +23,7 @@ export default async function HelpPage() {
         <div className="mx-auto flex max-w-5xl flex-col gap-10 px-2 py-6 lg:px-6 lg:py-10">
           <header className="flex flex-col gap-2">
             <h1 className="type-display-lg text-foreground">How can we help?</h1>
-            <p className="type-body-lg text-muted-foreground">Guidance for creating media, managing your library, and understanding credits.</p>
+            <p className="type-body-lg text-muted-foreground">Guidance for creating media, managing your library, and understanding your weekly usage.</p>
           </header>
           <HelpSearch appearance="new-direction" />
           <section aria-labelledby="contact-support" className="flex flex-col gap-4 rounded-card border border-border bg-card p-6 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
@@ -54,7 +54,7 @@ export default async function HelpPage() {
     <div className="mx-auto max-w-6xl pb-12">
       <CreatorPageHeader
         title="Help Center"
-        description="Find practical guidance for creating media, managing your library, and understanding credits."
+        description="Find practical guidance for creating media, managing your library, and understanding your weekly usage."
       />
 
       <HelpSearch />

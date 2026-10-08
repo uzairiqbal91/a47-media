@@ -1,3 +1,5 @@
+import { ClientUsageBar } from '@/components/mission-control/ClientUsageBar'
+import { getClientUsageDisplay } from '@/lib/usage/workspace-billing-display'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { canReviewWorkspace, getMcCapabilities } from '@/lib/workspace/mc-capabilities'
@@ -13,6 +15,7 @@ import { ChatPanelWrapper } from '@/components/workspace/ChatPanelWrapper'
 import { MobileTabBar } from '@/components/dashboard/MobileTabBar'
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
+import { UsageBanner } from '@/components/usage/UsageBanner'
 import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
 import { formatPublisherDisplayName } from '@/lib/clients/publisher-display-name'
 import { listStaffClientWorkspaces } from '@/lib/clients/staff-client-list'
@@ -80,7 +83,7 @@ export default async function WorkspaceLayout({
       .is('archived_at', null)
       .maybeSingle(),
     listStaffClientWorkspaces(user.id),
-    getCreditsWithAutoInit(user.id, supabase),
+    getCreditsWithAutoInit(user.id, supabase, { emailVerified: Boolean(user.email_confirmed_at) }),
     // The viewer's own display name — labels their optimistic chat bubble (R11); matches the name the
     // conversations/messages API resolves from `publishers`. Self-read, RLS-safe; null → unlabelled.
     supabase.from('publishers').select('display_name, name').eq('id', user.id).maybeSingle(),
@@ -99,6 +102,10 @@ export default async function WorkspaceLayout({
   if (!workspace) {
     notFound()
   }
+
+  // ENG-1144 — staff see the client account's weekly usage under the header. Read-only, cached
+  // for the request; never shown to the client or an external reviewer.
+  const clientUsage = isStaffViewer ? await getClientUsageDisplay(workspaceId) : null
 
   // O6 hard gate (UI): a workspace that has not gone live has no usable full surface yet — send
   // every tab to the onboarding flow, which is where its Master Lens is generated and promoted.
@@ -162,6 +169,9 @@ export default async function WorkspaceLayout({
               title={workspace.name}
               subtitle="Client Workspace"
             />
+            {/* ENG-1142 (b): the 75% / 100% weekly usage banner. */}
+            <UsageBanner />
+            {clientUsage && <ClientUsageBar usage={clientUsage} />}
 
             <WorkspaceProvider
               workspace={workspace}

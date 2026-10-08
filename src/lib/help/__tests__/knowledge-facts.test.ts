@@ -9,7 +9,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import {
-  renderPricingTiers,
+  renderPlanPrices,
   renderContentCosts,
   renderVideoModels,
   renderVideoCapabilities,
@@ -29,7 +29,8 @@ import {
   navLabelForPath,
   visibleVideoModels,
 } from '../knowledge-facts'
-import { PRICING_TIERS, DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
+import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
+import { PAID_PLANS, EXTRA_USAGE_AMOUNTS_USD } from '@/lib/billing/plans'
 import { CONTENT_CREDIT_COSTS } from '@/lib/credits/content-costs'
 import { AI_VIDEO_MODELS, PROVIDER_LABELS } from '@/lib/ai/ai-video-models'
 import {
@@ -38,7 +39,6 @@ import {
   PLAN_WEEKLY_LIMIT_CENTS,
   videoUsageCents,
 } from '@/lib/usage/prices'
-import { packUsageCents } from '@/lib/usage/pack-usage'
 import {
   AI_IMAGE_MODELS,
   MAX_BATCH_SIZE,
@@ -271,29 +271,25 @@ describe('Audio Studio facts — derived from the model registry', () => {
   })
 })
 
-describe('renderPricingTiers — the exact table that already renders Settings → Billing', () => {
-  it('reproduces every pack’s name, extra usage, and dollar price', () => {
-    const out = renderPricingTiers()
-    for (const tier of PRICING_TIERS) {
-      expect(out).toContain(tier.name)
-      expect(out).toContain(`${formatUsageDollars(packUsageCents(tier.credits))} of extra usage for $${tier.price}`)
+describe('renderPlanPrices — the plans and extra usage Settings → Billing sells (ENG-1143)', () => {
+  it('lists every plan with its monthly price and weekly usage, from PAID_PLANS', () => {
+    const out = renderPlanPrices()
+    for (const plan of PAID_PLANS) {
+      expect(out).toContain(`- ${plan.label}: $${plan.monthlyCents / 100} a month for`)
     }
+    expect(out).toContain('$3.75 of usage a week')
+    expect(out).toContain('$69 of usage a week')
   })
 
-  it('flags exactly the tier the constant flags — Pro today, whatever it says tomorrow', () => {
-    const out = renderPricingTiers()
-    const popular = PRICING_TIERS.filter((t) => 'isPopular' in t && t.isPopular)
-    expect(popular).toHaveLength(1)
-    const lines = out.split('\n')
-    const flagged = lines.filter((l) => l.includes('Most Popular'))
-    expect(flagged).toHaveLength(1)
-    expect(flagged[0]).toContain(popular[0].name)
-    // Guards the specific drift that motivated this work: the old prompt said Standard.
-    expect(popular[0].name).toBe('Pro')
+  it('names every extra-usage amount, the 12-month validity and auto-reload', () => {
+    const out = renderPlanPrices()
+    for (const amount of EXTRA_USAGE_AMOUNTS_USD) expect(out).toContain(`$${amount}`)
+    expect(out).toContain('valid 12 months')
+    expect(out).toContain('Auto-reload')
   })
 
-  it('renders one line per tier and nothing extra', () => {
-    expect(renderPricingTiers().split('\n')).toHaveLength(PRICING_TIERS.length)
+  it('renders one line per plan plus extra usage and auto-reload', () => {
+    expect(renderPlanPrices().split('\n')).toHaveLength(PAID_PLANS.length + 2)
   })
 })
 
@@ -417,7 +413,7 @@ describe('pathname validation helpers', () => {
 
 describe('renderers are pure', () => {
   it('two calls with the same inputs produce byte-identical output', () => {
-    expect(renderPricingTiers()).toBe(renderPricingTiers())
+    expect(renderPlanPrices()).toBe(renderPlanPrices())
     expect(renderContentCosts()).toBe(renderContentCosts())
     expect(renderVideoModels()).toBe(renderVideoModels())
     expect(renderVideoCosts()).toBe(renderVideoCosts())

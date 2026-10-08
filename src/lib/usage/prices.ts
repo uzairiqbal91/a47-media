@@ -387,3 +387,9 @@ export const CAROUSEL_SLIDE_CENTS = 16
 export const CHAT_MESSAGE_TYPICAL_CENTS = 22
 /** Morning editorial run including its two trend scans (estimate). */
 export const MORNING_RUN_CENTS = usageCents(0.66)
+/** ENG-1144 — a morning video reel (repost and trim a clip): up to 1.6¢ measured. */
+export const REEL_CENTS = usageCents(0.016)
+/** ENG-1144 — brand research or a brand-kit re-run: up to 50¢ (its built-in cap). The first is free. */
+export const BRAND_RESEARCH_CENTS = usageCents(0.5)
+/** ENG-1144 — the most one piece can use: a 20-slide carousel (an audio piece tops out lower). The tool quote. */
+export const PIECE_MAX_QUOTE_CENTS = PIECE_CENTS.carousel + 20 * CAROUSEL_SLIDE_CENTS

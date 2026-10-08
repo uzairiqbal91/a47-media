@@ -118,7 +118,6 @@ vi.mock('@/components/audio-studio/AudioStudio', () => ({
   },
 }))
 
-vi.mock('@/components/shared/LowCreditBanner', () => ({ LowCreditBanner: () => <aside>Low credit banner</aside> }))
 vi.mock('next/navigation', () => ({
   redirect: vi.fn(() => { throw new Error('redirect') }),
   usePathname: vi.fn(() => '/dashboard/ai-voice'),
@@ -222,7 +221,6 @@ describe('AI Voice server page clone loading', () => {
       expect.objectContaining({ id: 'scene-2', outputUrl: null }),
     ] })
     expect(JSON.stringify(gallery.soundScene)).not.toMatch(/output_path|provider_request_id|private provider message/)
-    expect(screen.getByText('Low credit banner')).toBeVisible()
   })
 
   it('does not load Sound Scenes for users outside the cohort', async () => {

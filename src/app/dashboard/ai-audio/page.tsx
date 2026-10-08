@@ -5,7 +5,6 @@ import { getAudioSceneFeature, type AudioSceneFeature } from '@/lib/ai/audio-sce
 import { publicAudioScene, type AudioSceneRow } from '@/lib/ai/audio-scene-api'
 import { getMusicFeature } from '@/lib/ai/music-feature'
 import { publicMusic, type MusicRow } from '@/lib/ai/music-api'
-import { LowCreditBanner } from '@/components/shared/LowCreditBanner'
 import { CreationModeNav } from '@/components/creation/CreationModeNav'
 import {
   AI_VOICE_BUCKET,
@@ -193,7 +192,6 @@ export default async function AiAudioPage() {
       ? 'theme-creator theme-a47 flex h-full min-h-0 flex-col'
       : 'lg:flex lg:h-full lg:min-h-0 lg:flex-col'}>
       {newDirection ? <div className="bg-card lg:hidden"><CreationModeNav /></div> : <CreationModeNav />}
-      <LowCreditBanner />
       <AudioStudio
         feature={feature}
         galleryPromise={galleryPromise}

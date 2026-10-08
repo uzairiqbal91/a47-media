@@ -1,114 +1,165 @@
 import { NextResponse } from 'next/server'
 import Stripe from 'stripe'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { PRICING_TIERS } from '@/lib/credits/constants'
-import { CENTS_PER_OLD_CREDIT } from '@/lib/usage/prices'
-
-/** `credits.credits_balance_ceiling` (ENG-1142): 10,000,000 cents = $100k of extra usage. */
-const EXTRA_USAGE_CEILING_CENTS = 10_000_000
-import { getStripe, getStripePriceId } from '@/lib/stripe'
-import { getRequestHost } from '@/lib/net/request-host'
-import { previewCheckoutAllowed, stripeSecretMode } from '@/lib/ops/preview-vendor-safety'
+import { getStripe } from '@/lib/stripe'
 import { forbidExternalUser } from '@/lib/workspace/mc-capability-gates'
+import { getSiteUrl, stripeSandboxRefusal } from '@/lib/billing/route-helpers'
+import {
+  EXTRA_USAGE_CEILING_CENTS,
+  EXTRA_USAGE_CENTS_PER_DOLLAR,
+  canBuyExtraUsage,
+  extraUsageLookupKey,
+  isExtraUsageAmount,
+  isPaidPlan,
+  paidPlanInfo,
+} from '@/lib/billing/plans'
+import {
+  buildExtraUsageCheckoutParams,
+  buildPlanCheckoutParams,
+  getOrCreateStripeCustomer,
+  lookupPromotionCode,
+  planCheckoutIdempotency,
+} from '@/lib/billing/checkout'
+import { priceIdFor } from '@/lib/billing/stripe-catalog'
+import { liveA47Subscriptions } from '@/lib/billing/subscription-sync'
+import { usageSnapshotFromSummaryRow } from '@/lib/usage/usage-snapshot'
 
-function getSiteUrl(req: Request): string {
-  // Return to the host the user is actually browsing. Supabase auth cookies are
-  // host-only, so redirecting to a fixed NEXT_PUBLIC_SITE_URL can land the user
-  // on a host without their session cookie, bouncing them to /auth/login after a
-  // successful payment. The request's own host is where their cookie lives.
-  // www→apex canonicalization now exists (middleware.ts + the Vercel domain
-  // redirect), so in practice this derivation matters most for preview
-  // deployments and localhost — and for any host the user genuinely browses.
-  const forwardedHost = getRequestHost(req.headers)
-  if (forwardedHost) {
-    const proto = req.headers.get('x-forwarded-proto') ??
-      (forwardedHost.startsWith('localhost') || forwardedHost.startsWith('127.0.0.1') ? 'http' : 'https')
-    return `${proto}://${forwardedHost}`
-  }
-  if (process.env.NEXT_PUBLIC_SITE_URL) return process.env.NEXT_PUBLIC_SITE_URL
-  if (process.env.VERCEL_URL) return `https://${process.env.VERCEL_URL}`
-  return 'http://localhost:3000'
-}
-
+/**
+ * POST /api/checkout/session (ENG-1143)
+ *
+ *   { kind: 'plan', plan: 'creator' | 'editor' | 'producer' | 'publisher', promoCode?: string }
+ *   { kind: 'extra_usage', amountUsd: 20 | 50 | 100 | 500 }
+ *
+ * Plans are monthly subscriptions, one per person (someone with a plan switches or cancels in the
+ * customer portal). A plan session is refused while the person's Stripe customer holds any live
+ * A47 subscription (active, trialing, past_due, unpaid, incomplete, paused), and opening one
+ * expires their other open plan sessions, so two tabs cannot both start a subscription. Extra usage is a one-off payment for people on a paid plan. Promo codes are
+ * checked here against the $1-per-$1 floor and never apply to Publisher or extra usage; Stripe's
+ * own code box is never shown. The old credit packs are no longer sold.
+ */
 export async function POST(req: Request) {
-  try {
-    // Authenticate
+  try { // rpc-trycatch-ok: every .rpc() here destructures { error } and throws; the catch maps to a response
     const supabase = await createClient()
     const { data: { user } } = await supabase.auth.getUser()
-
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
     const externalDenial = await forbidExternalUser(user.id)
     if (externalDenial) return externalDenial
 
-    // Parse and validate tier
-    const body = await req.json()
-    const { tierName } = body as { tierName?: string }
-
-    if (!tierName) {
-      return NextResponse.json({ error: 'Missing tierName' }, { status: 400 })
+    const body = await req.json().catch(() => ({})) as {
+      kind?: string
+      plan?: string
+      promoCode?: string
+      amountUsd?: number
+      tierName?: string
     }
-
-    const tier = PRICING_TIERS.find(t => t.name === tierName)
-    if (!tier) {
-      return NextResponse.json({ error: 'Invalid tier' }, { status: 400 })
+    if (body.tierName !== undefined && body.kind === undefined) {
+      return NextResponse.json({ error: 'Credit packs are no longer sold. Choose a plan or extra usage.' }, { status: 410 })
     }
-
-    if (!previewCheckoutAllowed()) {
-      const mode = stripeSecretMode()
-      const message = mode === 'live'
-        ? 'Preview checkout is blocked because STRIPE_SECRET_KEY is a live key. Set a Preview-only sk_test_ key, or set PREVIEW_ALLOW_LIVE_STRIPE=true if you intend to charge.'
-        : 'Preview checkout needs a Preview-scoped Stripe test key (STRIPE_SECRET_KEY=sk_test_…). Pay with a Stripe test card (docs.stripe.com/testing), then fire the test webhook to /api/webhook/stripe.'
-      return NextResponse.json({ error: message, stripeMode: mode }, { status: 503 })
+    if (body.kind !== 'plan' && body.kind !== 'extra_usage') {
+      return NextResponse.json({ error: 'Choose a plan or an extra-usage amount.' }, { status: 400 })
     }
+    const promoCode = typeof body.promoCode === 'string' ? body.promoCode.trim() : ''
 
-    // Look up Stripe Price ID (server-only)
-    const stripePriceId = getStripePriceId(tierName)
-    if (!stripePriceId) {
-      console.error('[Checkout] Stripe Price ID not configured for tier:', tierName)
-      return NextResponse.json({ error: 'Payment not configured for this tier' }, { status: 500 })
-    }
+    const sandboxRefusal = stripeSandboxRefusal()
+    if (sandboxRefusal) return sandboxRefusal
 
-    // Ceiling check: fetch current extra usage (cents); the pack adds credits × 15 cents
-    const serviceClient = await createServiceClient()
-    const { data: credits } = await serviceClient
-      .from('credits')
-      .select('balance')
-      .eq('publisher_id', user.id)
-      .single()
-
-    const currentBalance = credits?.balance ?? 0
-    if (currentBalance + tier.credits * CENTS_PER_OLD_CREDIT > EXTRA_USAGE_CEILING_CENTS) {
-      return NextResponse.json(
-        { error: 'Purchase would exceed the extra usage limit ($100,000)' },
-        { status: 400 }
-      )
-    }
-
-    // Create Stripe Checkout Session
+    const service = await createServiceClient()
     const stripe = getStripe()
     const siteUrl = getSiteUrl(req)
-    console.log('[Checkout] Creating session:', { tierName, stripePriceId, siteUrl, userId: user.id })
 
-    const session = await stripe.checkout.sessions.create({
-      mode: 'payment',
-      line_items: [{ price: stripePriceId, quantity: 1 }],
-      client_reference_id: user.id,
-      customer_email: user.email ?? undefined,
-      allow_promotion_codes: true,
-      metadata: {
-        publisher_id: user.id,
-        credits: String(tier.credits),
-        tier_name: tier.name,
-      },
-      success_url: `${siteUrl}/dashboard/settings?tab=billing&success=true`,
-      cancel_url: `${siteUrl}/dashboard/settings?tab=billing&cancelled=true`,
-    })
+    if (body.kind === 'plan') {
+      if (!isPaidPlan(body.plan)) {
+        return NextResponse.json({ error: 'Unknown plan.' }, { status: 400 })
+      }
+      const plan = body.plan
+      const { data: billing, error: billingError } = await service
+        .from('billing_subscriptions')
+        .select('plan_state')
+        .eq('publisher_id', user.id)
+        .maybeSingle()
+      if (billingError) throw new Error(`billing lookup failed: ${billingError.message}`)
+      if (billing?.plan_state === 'active' || billing?.plan_state === 'paused') {
+        return NextResponse.json(
+          { error: 'You already have a plan. Use Manage plan to switch plans, update your card or cancel.' },
+          { status: 409 },
+        )
+      }
 
+      let promotionCodeId: string | null = null
+      if (promoCode) {
+        const promo = await lookupPromotionCode(stripe, promoCode, plan)
+        if (!promo.ok) return NextResponse.json({ error: promo.reason }, { status: 400 })
+        promotionCodeId = promo.promotionCodeId
+      }
+
+      const priceId = await priceIdFor(stripe, paidPlanInfo(plan).lookupKey)
+      const customerId = await getOrCreateStripeCustomer(stripe, service, { id: user.id, email: user.email })
+      if ((await liveA47Subscriptions(stripe, customerId)).length > 0) {
+        return NextResponse.json(
+          { error: 'You already have a plan (or one is waiting for payment). Use Manage plan to switch plans, update your card or cancel.' },
+          { status: 409 },
+        )
+      }
+      // Same person + plan + code in the same minute → the same session (two tabs, double clicks).
+      const idempotency = planCheckoutIdempotency(user.id, plan, promotionCodeId)
+      const session = await stripe.checkout.sessions.create(buildPlanCheckoutParams({
+        publisherId: user.id,
+        customerId,
+        plan,
+        priceId,
+        siteUrl,
+        promotionCodeId,
+        nowMs: idempotency.bucketStartMs,
+      }), { idempotencyKey: idempotency.key })
+      // Then close every OTHER open plan session, so an older tab can no longer be paid.
+      const open = await stripe.checkout.sessions.list({ customer: customerId, status: 'open', limit: 20 })
+      for (const stale of open.data.filter((s) => s.mode === 'subscription' && s.id !== session.id)) {
+        try {
+          await stripe.checkout.sessions.expire(stale.id)
+        } catch (err) {
+          // Already completed or expired in the meantime: the webhook decides what it became.
+          console.warn('[Checkout] could not expire an older plan session', { session: stale.id, error: err instanceof Error ? err.message : err })
+        }
+      }
+      console.log('[Checkout] plan session', { plan, promo: Boolean(promotionCodeId), userId: user.id })
+      return NextResponse.json({ url: session.url })
+    }
+
+    // Extra usage
+    if (promoCode) {
+      return NextResponse.json({ error: 'Promo codes never apply to extra usage.' }, { status: 400 })
+    }
+    if (!isExtraUsageAmount(body.amountUsd)) {
+      return NextResponse.json({ error: 'Choose $20, $50, $100 or $500 of extra usage.' }, { status: 400 })
+    }
+    const amountUsd = body.amountUsd
+    const { data: summaryRows, error: summaryError } = await service.rpc('usage_summary', { p_publisher_id: user.id })
+    if (summaryError) throw new Error(`usage_summary failed: ${summaryError.message}`)
+    const usage = usageSnapshotFromSummaryRow(Array.isArray(summaryRows) ? summaryRows[0] : summaryRows)
+    if (!usage || !canBuyExtraUsage(usage.plan)) {
+      return NextResponse.json(
+        { error: 'Extra usage is for people on a plan. Choose a plan first.' },
+        { status: 403 },
+      )
+    }
+    if (usage.extraCents + amountUsd * EXTRA_USAGE_CENTS_PER_DOLLAR > EXTRA_USAGE_CEILING_CENTS) {
+      return NextResponse.json({ error: 'Purchase would exceed the extra usage limit ($100,000)' }, { status: 400 })
+    }
+
+    const priceId = await priceIdFor(stripe, extraUsageLookupKey(amountUsd))
+    const customerId = await getOrCreateStripeCustomer(stripe, service, { id: user.id, email: user.email })
+    const session = await stripe.checkout.sessions.create(buildExtraUsageCheckoutParams({
+      publisherId: user.id,
+      customerId,
+      amountUsd,
+      priceId,
+      siteUrl,
+    }))
+    console.log('[Checkout] extra-usage session', { amountUsd, userId: user.id })
     return NextResponse.json({ url: session.url })
   } catch (error) {
-    // Log detailed error for debugging
     if (error instanceof Stripe.errors.StripeError) {
       console.error('[Checkout] Stripe error:', {
         type: error.type,
@@ -118,13 +169,10 @@ export async function POST(req: Request) {
       })
       return NextResponse.json(
         { error: `Stripe error: ${error.message}` },
-        { status: error.statusCode ?? 500 }
+        { status: error.statusCode && error.statusCode < 500 ? 400 : 502 },
       )
     }
     console.error('[Checkout] Unexpected error:', error instanceof Error ? error.message : error)
-    return NextResponse.json(
-      { error: 'Failed to create checkout session' },
-      { status: 500 }
-    )
+    return NextResponse.json({ error: 'Failed to create checkout session' }, { status: 500 })
   }
 }

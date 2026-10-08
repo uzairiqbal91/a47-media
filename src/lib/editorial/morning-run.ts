@@ -1,5 +1,15 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { MORNING_RUN_CENTS } from '@/lib/usage/prices'
+import {
+  BACKGROUND_PAUSED_REASON,
+  asA47Paid,
+  backgroundWorkGate,
+  chargeBackgroundWork,
+  resolveWorkspaceBilling,
+  type BackgroundGate,
+  type WorkspaceBilling,
+} from '@/lib/usage/workspace-billing'
 import { callOpenRouterWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
 import type { EditorialRoutineRow } from '@/types/database'
 
@@ -84,6 +94,8 @@ export type MorningRunOutcome =
   | 'already_planned'
   | 'failed'
   | 'skipped_paused'
+  /** ENG-1144 — the client account is out of usage; nothing is claimed, so it resumes by itself. */
+  | 'skipped_no_usage'
 
 export interface MorningRunResult {
   outcome: MorningRunOutcome
@@ -114,6 +126,12 @@ export interface RunMorningPlanInput {
   routine: EditorialRoutineRow
   now: Date
   deps?: MorningRunDeps
+  /**
+   * ENG-1144 — a staff member chose "run anyway on A47" while the client was out of usage (the
+   * run-now route checked they are staff). Honoured only if the client still cannot pay; then A47
+   * pays for this morning. Its pieces are still the client's: they wait for usage when made.
+   */
+  runOnA47ConfirmedBy?: string
 }
 
 export async function runMorningPlan(
@@ -146,6 +164,28 @@ export async function runMorningPlan(
     }
   }
 
+  // ENG-1144 — the client account pays for the morning (149 cents, its two scans included). When it
+  // cannot, the day is NOT claimed: the next minute's sweep asks again, so the morning runs as soon
+  // as extra usage is added inside the window, and every morning after the weekly reset.
+  let gate: BackgroundGate = await backgroundWorkGate(client, {
+    workspaceId: routine.client_workspace_id,
+    actorUserId: routine.owner_user_id,
+    cents: MORNING_RUN_CENTS,
+    action: 'the morning brief',
+  })
+  // Staff chose "run on A47": honoured only when the client really cannot pay (else the client does).
+  if (!gate.run && input.runOnA47ConfirmedBy) {
+    gate = { run: true, billing: await a47PaidBilling(client, routine.client_workspace_id, input.runOnA47ConfirmedBy) }
+  }
+  if (!gate.run) {
+    await recordMorningPausedForUsage(client, routine, planDate, gate.message)
+    return {
+      outcome: 'skipped_no_usage',
+      planDate,
+      summary: { reason: gate.reason, message: gate.message },
+    }
+  }
+
   const claim = await claimPlanForDate(client, { routine, planDate, deadlineAt })
   if (!claim.claimed) {
     return {
@@ -168,13 +208,26 @@ export async function runMorningPlan(
   )?.id
 
   try {
-    return await planTheDay(client, {
+    const result = await planTheDay(client, {
       routine,
       now,
       plan: { id: plan.id, date: planDate, attempt: plan.attempt },
       runId,
       deps,
     })
+    if (result.outcome === 'proposed' || result.outcome === 'empty') {
+      // ENG-1144 — once per day (the plan id is the day's), after the work is done.
+      await chargeBackgroundWork(client, {
+        workspaceId: routine.client_workspace_id,
+        actorUserId: routine.owner_user_id,
+        billing: gate.billing,
+        kind: 'morning_run',
+        cents: MORNING_RUN_CENTS,
+        dedupeKey: `morning:${plan.id}`,
+        description: 'Morning editorial run',
+      })
+    }
+    return result
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     console.error('[morning-run] threw while planning', {
@@ -206,6 +259,63 @@ export async function runMorningPlan(
     })
 
     return { outcome: 'failed', planId: plan.id, planDate, summary: { error: message } }
+  }
+}
+
+/** ENG-1144 — the billing for a morning staff chose to run on A47. Never the client, even if unreadable. */
+async function a47PaidBilling(client: SupabaseClient, workspaceId: string, staffUserId: string): Promise<WorkspaceBilling> {
+  try {
+    return asA47Paid(await resolveWorkspaceBilling(client, { workspaceId, actorUserId: staffUserId }), 'staff_confirmed')
+  } catch {
+    return {
+      workspaceId,
+      paidBy: 'a47',
+      a47Reason: 'staff_confirmed',
+      billingPublisherId: null,
+      chargeTo: null,
+      actorUserId: staffUserId,
+      actorIsStaff: true,
+    }
+  }
+}
+
+/**
+ * ENG-1144 — one `skipped` run row per routine per day saying why the morning did not run. The
+ * sweep asks every minute of the window; only the first refusal writes.
+ */
+async function recordMorningPausedForUsage(
+  client: SupabaseClient,
+  routine: EditorialRoutineRow,
+  planDate: string,
+  message: string,
+): Promise<void> {
+  try {
+    const { data: existing } = await client
+      .from('editorial_routine_runs')
+      .select('id')
+      .eq('routine_id', routine.id)
+      .eq('kind', 'morning')
+      .eq('status', 'skipped')
+      .eq('summary->>plan_date', planDate)
+      .eq('summary->>reason', BACKGROUND_PAUSED_REASON)
+      .limit(1)
+    if (existing && existing.length > 0) return
+    const run = await startRoutineRun(client, {
+      routineId: routine.id,
+      workspaceId: routine.client_workspace_id,
+      planId: null,
+      kind: 'morning',
+      summary: { plan_date: planDate, reason: BACKGROUND_PAUSED_REASON },
+    })
+    await finishRoutineRun(client, run?.id, {
+      status: 'skipped',
+      summary: { plan_date: planDate, reason: BACKGROUND_PAUSED_REASON, message },
+    })
+  } catch (error) {
+    console.error('[morning-run] could not record the usage pause', {
+      routineId: routine.id,
+      error: error instanceof Error ? error.message : String(error),
+    })
   }
 }
 

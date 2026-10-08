@@ -29,6 +29,7 @@ import { ProviderMark } from "@/components/shared/ProviderMark";
 import { videoModelDisplay } from "@/lib/ai/ai-video-models";
 import { calculateSeedance25ReservationCredits } from "@/lib/ai/seedance-2-5-pricing";
 import { formatUsageDollars } from "@/lib/usage/prices";
+import { UsageCostHint } from "@/components/usage/UsageCostHint";
 import { referenceVideoSeconds, seedanceChargedSeconds, seedanceDraftPromoteOpen } from "@/lib/ai/seedance-draft";
 import { categorizeVideoError } from "@/lib/ai/video-error-categories";
 import type { MediaLibraryItem } from "@/lib/media-library/types";
@@ -611,6 +612,7 @@ export function VideoPreviewDialog({
           <p className="mt-1 text-center text-[10px] text-muted-foreground">
             Same take, higher quality. The preview stays.
           </p>
+          <UsageCostHint cents={promoteCredits} className="mt-1 text-center" />
         </div>
       )}
       {completed && (

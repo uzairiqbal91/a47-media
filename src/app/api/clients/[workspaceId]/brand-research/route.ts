@@ -1,4 +1,14 @@
 import { NextRequest, NextResponse, after } from 'next/server'
+import { CLIENT_OUT_OF_USAGE_CODE, CLIENT_OUT_OF_USAGE_QUESTION } from '@/lib/agent/client/chat-send-errors'
+import { BRAND_RESEARCH_CENTS } from '@/lib/usage/prices'
+import {
+  asA47Paid,
+  chargeWorkspaceUsage,
+  noteWorkspaceOutOfUsageSafely,
+  resolveWorkspaceBilling,
+  workspaceCanPay,
+  type WorkspaceBilling,
+} from '@/lib/usage/workspace-billing'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/server'
 import {
@@ -278,7 +288,7 @@ function declineReason(result: BrandResearchResult): string {
   return 'already_confirmed'
 }
 
-export async function POST(_req: NextRequest, { params }: Params) {
+export async function POST(req: NextRequest, { params }: Params) {
   const { workspaceId } = await params
 
   const supabase = await createClient()
@@ -333,6 +343,38 @@ export async function POST(_req: NextRequest, { params }: Params) {
     return NextResponse.json({ error: 'research_in_progress' }, { status: 409 })
   }
 
+  // ─── ENG-1144: who pays ───
+  // A brand research re-run is 113 cents, charged to the client account. The client's FIRST brand
+  // research is part of their first brand setup, which is free. Out of usage: staff are asked
+  // "run anyway on A47?" (the re-send carries runOnA47) — nothing has started yet.
+  const body = (await req.json().catch(() => null)) as { runOnA47?: unknown } | null
+  let billing: WorkspaceBilling | null = null
+  try {
+    billing = await resolveWorkspaceBilling(client, { workspaceId, actorUserId: user.id })
+    const { count: finishedRuns } = await client
+      .from('brand_research_runs')
+      .select('id', { count: 'exact', head: true })
+      .eq('client_workspace_id', workspaceId)
+      .eq('status', 'completed')
+    if ((finishedRuns ?? 0) === 0) {
+      billing = asA47Paid(billing, 'first_brand_setup')
+    } else if (billing.paidBy === 'client' && !(await workspaceCanPay(client, billing, BRAND_RESEARCH_CENTS))) {
+      await noteWorkspaceOutOfUsageSafely(client, billing, 'a brand research refresh')
+      if (body?.runOnA47 !== true) {
+        return NextResponse.json(
+          { error: CLIENT_OUT_OF_USAGE_CODE, detail: CLIENT_OUT_OF_USAGE_QUESTION, canRunOnA47: true },
+          { status: 402 },
+        )
+      }
+      billing = asA47Paid(billing, 'staff_confirmed')
+    }
+  } catch (error) {
+    console.error('[brand-research] billing check failed — running', {
+      workspaceId,
+      error: error instanceof Error ? error.message : String(error),
+    })
+  }
+
   const { data: run, error: insErr } = await client
     .from('brand_research_runs')
     .insert({
@@ -347,6 +389,7 @@ export async function POST(_req: NextRequest, { params }: Params) {
     return NextResponse.json({ error: 'Failed to start research' }, { status: 500 })
   }
   const runId = (run as { id: string }).id
+
 
   // `primary_beats` was read here to build a fourth "recent coverage" search query. That query is
   // gone with the rest of the non-competitor sweep, so the workspace read narrowed to the name —
@@ -506,6 +549,22 @@ export async function POST(_req: NextRequest, { params }: Params) {
           completed_at: new Date().toISOString(),
         })
         .eq('id', runId)
+
+      // ENG-1144 — charged once the run has COMPLETED (a failed run costs the client nothing), to the
+      // account decided before it started: free for the first, else the client (or A47 when staff
+      // chose to run it on A47). The work is done, so an account that ran out meanwhile means A47 pays.
+      if (billing && (outcome === 'merged' || outcome === 'no_changes')) {
+        const charge = await chargeWorkspaceUsage(client, {
+          billing,
+          kind: 'brand_research',
+          cents: BRAND_RESEARCH_CENTS,
+          dedupeKey: `brand-research:${runId}`,
+          description: 'Brand research re-run',
+          relatedId: runId,
+          whenOutOfUsage: 'a47',
+        })
+        if (charge.status === 'error') console.error('[brand-research] charge failed', { workspaceId, runId, error: charge.message })
+      }
 
       if (!lensReread.ok) {
         // Not fatal, and not silent. The research still merged onto the version that was there; the

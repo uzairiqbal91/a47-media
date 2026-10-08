@@ -673,12 +673,24 @@ function useFirstCard(workspaceId: string, { enabled }: { enabled: boolean }) {
       setState('running')
       setError(null)
       try {
-        const res = await fetch(`/api/w/${workspaceId}/today/run-now`, {
+        const start = (runOnA47: boolean) => fetch(`/api/w/${workspaceId}/today/run-now`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({}),
+          body: JSON.stringify(runOnA47 ? { runOnA47: true } : {}),
         })
+        let res = await start(false)
         if (cancelled) return
+        // ENG-1144 — out of usage: nothing ran. Staff may run it on A47; anyone else is told why.
+        if (res.status === 402) {
+          const refusal = (await res.json().catch(() => null)) as { error?: string; canRunOnA47?: boolean } | null
+          if (!(refusal?.canRunOnA47 && window.confirm(refusal.error ?? 'Run anyway on A47?'))) {
+            setError(refusal?.error ?? 'There is not enough usage left this week to make the first card.')
+            setState('failed')
+            return
+          }
+          res = await start(true)
+          if (cancelled) return
+        }
         // 409 — today already has a plan. The card exists; that is the goal, not a failure.
         if (res.ok || res.status === 409) {
           setState('ready')
