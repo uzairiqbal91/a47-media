@@ -20,6 +20,9 @@ const brief: BrandFitBrief = {
 describe('the brand-fit prompt', () => {
   it('names the brand, its beat, audience, rules and the example the schema reads', () => {
     const block = brandFitPromptBlock(brief)
+    // ENG-1182 — no story asked for: no story rule.
+    expect(block).not.toMatch(/THIS story/)
+    expect(brandFitPromptBlock({ ...brief, story: 'Dubai Miracle Garden reopens' })).toMatch(/reel about THIS story: "Dubai Miracle Garden reopens"\. fits is false, with score 0, when the video does not show this story/)
     expect(block).toContain('Torchlight 10')
     expect(block).toContain('Dubai transport and city life')
     expect(block).toContain('UAE residents')

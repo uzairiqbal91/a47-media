@@ -38,6 +38,11 @@ export interface BrandFitBrief {
   bannedBeats: string[]
   redLines: string[]
   thingsWeNeverDo: string[]
+  /**
+   * ENG-1182 — a chat reel searched for a story: the clip must SHOW that story. (A morning clip's
+   * story was matched when it was picked.) Absent for a link the operator pasted.
+   */
+  story?: string | null
 }
 
 export interface BrandFitVerdict {
@@ -86,6 +91,11 @@ export function brandFitPromptBlock(brief: BrandFitBrief): string {
     brief.bannedBeats.length > 0 ? `Never covered: ${brief.bannedBeats.join('; ')}` : '',
     brief.redLines.length > 0 ? `Red lines: ${brief.redLines.join('; ')}` : '',
     brief.thingsWeNeverDo.length > 0 ? `We never: ${brief.thingsWeNeverDo.join('; ')}` : '',
+    // Staging, 9 Oct: a roundup's "Dubai Miracle Garden reopens" clip was a Dubai ambulance video
+    // from the same account — on-brand, but not the story.
+    brief.story
+      ? `The operator asked for a reel about THIS story: "${brief.story.slice(0, 300)}". fits is false, with score 0, when the video does not show this story itself (the same place, event or people), however well it fits the brand otherwise; the reason then says what the video shows instead.`
+      : '',
     'Hard rules — fits is false whatever else is true: an advert, sponsored post, giveaway or a company promoting',
     'its own product or event ("advert"); an accident, a crime, a death or a disaster shown or described.',
     `fits is true only when the clip is squarely what this brand covers, for its audience, and breaks no rule above.`,

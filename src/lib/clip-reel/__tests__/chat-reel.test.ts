@@ -89,7 +89,8 @@ describe('findChatReelClip', () => {
     expect(out).toMatchObject({ status: 'found', postUrl: found('2').postUrl })
     expect(search).toHaveBeenCalledWith(expect.objectContaining({ topic: 'Rain floods a Dubai Mall car park', platforms: ['x', 'tiktok'], operation: 'chat_reel_search' }))
     expect(m.watch).toHaveBeenCalledTimes(2)
-    expect(m.watch).toHaveBeenCalledWith(expect.objectContaining({ brandFit: expect.objectContaining({ brandName: 'Torchlight 10', beat: 'Dubai life' }) }))
+    // A searched clip must show the story asked for (staging, 9 Oct: an off-story clip was used).
+    expect(m.watch).toHaveBeenCalledWith(expect.objectContaining({ brandFit: expect.objectContaining({ brandName: 'Torchlight 10', beat: 'Dubai life', story: 'Rain floods a Dubai Mall car park' }) }))
     const kept = m.updates.at(-1)!
     expect(kept).toMatchObject({ status: 'queued', chat_stage: 'making', source_post_url: found('2').postUrl, account: '@acct2', platform: 'x', window_start: 2, window_end: 30 })
     expect(dispatchMake).toHaveBeenCalledWith('reel-1')
@@ -139,6 +140,10 @@ describe('findChatReelClip', () => {
     const out = await findChatReelClip(service(), 'reel-1', { search: search as never, dispatchMake })
     expect(out.status).toBe('found')
     expect(search).toHaveBeenCalledTimes(3)
+    // Each story's clips are judged against THAT story.
+    const judgedFor = (m.watch.mock.calls as unknown as Array<[{ brandFit: { story?: string } }]>).map(([p]) => p.brandFit.story)
+    expect(judgedFor.length).toBeGreaterThan(0)
+    for (const story of judgedFor) expect(['Garden reopens', 'Metro opens', 'Quiet story']).toContain(story)
     const kept = m.updates.at(-1)!.chat_request as { roundup_clips: Array<{ story: string; account: string }>; left_out: Array<{ story: string; reason: string }> }
     expect(kept.roundup_clips.map((c) => c.story)).toEqual(['Garden reopens', 'Metro opens'])
     expect(kept.left_out).toEqual([{ story: 'Quiet story', reason: 'no recent video from a credible account' }])
