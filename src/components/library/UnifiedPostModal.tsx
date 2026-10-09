@@ -61,6 +61,29 @@ const PLATFORM_ICONS: Record<SocialPlatform, string> = {
   wordpress: '🌐',
 }
 
+/**
+ * ENG-1214 — the credit lines a caption carries ("Photo: outlet" lines, then one "🎥 @creator" line
+ * per reposted video's creator, ENG-1038), held out of a caption so shortening it never cuts them.
+ * `held` is '' (and `body` the caption untouched) when there are none.
+ */
+export function holdCreditLines(caption: string, photoCredits: string[]): { body: string; held: string } {
+  // Photo lines are held only while the caption carries the whole block; otherwise publishing adds
+  // the block back anyway, so a stray line stays in the words rather than being posted twice.
+  const block = photoCredits.join('\n')
+  const photoLines = new Set(block && caption.includes(block) ? photoCredits.map((line) => line.trim()).filter(Boolean) : [])
+  const lines = caption.split('\n')
+  const isVideoCredit = (line: string) => line.trim().startsWith('🎥 @')
+  const photo = [...new Set(lines.map((line) => line.trim()).filter((line) => photoLines.has(line)))]
+  const video = [...new Set(lines.map((line) => line.trim()).filter(isVideoCredit))]
+  if (photo.length === 0 && video.length === 0) return { body: caption, held: '' }
+  const body = lines
+    .filter((line) => !isVideoCredit(line) && !photoLines.has(line.trim()))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  return { body, held: [photo.join('\n'), video.join('\n')].filter(Boolean).join('\n\n') }
+}
+
 export function UnifiedPostModal({
   open,
   onOpenChange,
@@ -97,26 +120,40 @@ export function UnifiedPostModal({
   const sourcesLine = sourceDomainLineFromText(seedSourcesTail)
   const sourcesCost = includeSources && sourcesLine ? captionLength(sourcesLine, platform) : 0
   // ENG-845 — the photo credit always rides the caption; under a sources line it shares its paragraph.
-  const photoBlock = photoCredits.join('\n')
+  // ENG-1214 — a caption that already carries it (a video carousel's stored caption does) ships as
+  // is: publishing adds the block only when the caption lacks it (`appendPhotoCredits`), so it is
+  // neither previewed nor reserved twice.
+  const allPhotoCredits = photoCredits.join('\n')
+  const photoBlock = allPhotoCredits && !caption.includes(allPhotoCredits) ? allPhotoCredits : ''
   const photoCost = photoBlock
     ? captionLength(`${sourcesCost > 0 ? '\n' : '\n\n'}${photoBlock}`, platform)
     : 0
   const effectiveLimit = Math.max(0, captionLimit - sourcesCost - photoCost)
   const overBy = usedLength - effectiveLimit
 
+  // ENG-1214 — shortening works on the words only: the credit lines are held out, the rest is fitted
+  // to what they leave, and they are put back whole. Trimming cuts from the end, which is exactly
+  // where a video creator's credit sits.
+  const heldCredits = () => {
+    const { body, held } = holdCreditLines(caption, photoCredits)
+    const heldCost = held ? captionLength(`\n\n${held}`, platform) : 0
+    return { body, held, limit: Math.max(0, effectiveLimit - heldCost) }
+  }
+  const withCredits = (text: string, held: string) => (held ? `${text.trimEnd()}\n\n${held}` : text)
+
   const rewriteToFit = async () => {
-    const source = caption
+    const { body: source, held, limit } = heldCredits()
     setIsRewriting(true)
     setRewriteNote(null)
     try {
       const res = await fetch('/api/social/caption/rewrite', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ caption: source, platform, platformName, overrideLimit: effectiveLimit }),
+        body: JSON.stringify({ caption: source, platform, platformName, overrideLimit: limit }),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Could not rewrite the caption.')
-      setCaption(data.text)
+      setCaption(withCredits(data.text, held))
       setRequiredSourcesDoNotFit(Boolean(data.droppedSources))
       setSeedWasShortened(data.method === 'clipped')
       setRewriteNote(
@@ -386,8 +423,9 @@ export function UnifiedPostModal({
                   <button
                     type="button"
                     onClick={() => {
-                      const fit = fitCaption(caption, platform, effectiveLimit)
-                      setCaption(fit.text)
+                      const { body, held, limit } = heldCredits()
+                      const fit = fitCaption(body, platform, limit)
+                      setCaption(withCredits(fit.text, held))
                       setSeedWasShortened(fit.trimmed)
                       setRequiredSourcesDoNotFit(fit.droppedSources)
                       setRewriteNote(null)

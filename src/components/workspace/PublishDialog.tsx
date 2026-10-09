@@ -149,9 +149,9 @@ export function PublishDialog({
     if (feedPlatforms.length === 0) return null
     return `This picture is story-size (9:16). ${feedPlatforms.join(', ')} feed posts crop it to their own frame — it is made for Stories and Reels covers. Post it anyway if that is what you want.`
   }, [detail, socialOptions])
-  // Server-computed via the canonical extractBestText helper, so blog,
-  // newsletter and thread shapes pre-fill here exactly as they do in the
-  // Library composer instead of silently coming back empty.
+  // Server-computed by `composerDefaultText`: a video we made opens with the caption it posts with,
+  // creator credits included (ENG-1214); blog, newsletter and thread shapes pre-fill exactly as
+  // they do in the Library composer instead of silently coming back empty.
   const defaultText = detail?.defaultText ?? ''
   const completedDestinations = (detail?.socialPosts ?? [])
     .filter((post) => post.status === 'completed' && post.platform !== 'wordpress')

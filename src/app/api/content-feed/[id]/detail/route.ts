@@ -8,7 +8,7 @@ import {
 import { loadPieceChatLinks, type PieceChatLinks } from '@/lib/content/piece-chat-link'
 import { getPostablePlatforms } from '@/lib/social/posting-registry'
 import { signAiVideoUrls, signedOr } from '@/lib/storage/sign-ai-video-urls'
-import { extractBestText } from '@/lib/social/post-capabilities'
+import { composerDefaultText } from '@/lib/social/post-capabilities'
 import { readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapshot'
 import type { ContentOutputDetails } from '@/types/content-output'
 import {
@@ -560,16 +560,9 @@ export async function GET(
       content_class: row.content_class,
       created_at: row.created_at,
     }),
-    // Canonical default caption for the publish composer. Computed here with
-    // the same helper the Library composer uses, so blog / newsletter / thread
-    // shapes (which need their sections assembled, not a single key lookup)
-    // pre-fill identically on both surfaces.
-    //
-    // Truthiness, not `??`: an empty-string carousel caption must fall through to
-    // the assembled slide text, which is what the client helper this replaces did.
-    defaultText:
-      typeof outputDetails.carousel_copy?.caption === 'string' && outputDetails.carousel_copy.caption.trim()
-        ? outputDetails.carousel_copy.caption
-        : extractBestText(outputDetails),
+    // Canonical default caption for the publish composer and the client's post preview. A video we
+    // made opens with the caption it posts with, creator credits included (ENG-1214); blog /
+    // newsletter / thread shapes are assembled by the same helper the Library composer uses.
+    defaultText: composerDefaultText(outputDetails),
   })
 }

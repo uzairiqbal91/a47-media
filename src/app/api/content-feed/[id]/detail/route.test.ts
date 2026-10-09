@@ -405,3 +405,22 @@ describe('the video link (ENG-691: ai_videos is private)', () => {
     expect((await payload()).videoUrl).toBe('https://proj.supabase.co/storage/v1/object/public/ai_videos/owner-1/missing.mp4')
   })
 })
+
+describe('ENG-1214 — the publish composer opens with the caption a video carousel posts with', () => {
+  it('keeps the "🎥 @creator" line the source carousel caption does not have', async () => {
+    const stored = 'Rain this weekend.\n\nPhoto: gulfnews.com\n\n🎥 @gulfnews on Instagram'
+    row = baseRow({
+      content: { kind: 'video_carousel', modality: 'video', text: stored, caption: stored, video_carousel_of: 'car-1' },
+      carousel_copy: { caption: 'Rain this weekend.', slides: [{ content: { headline: 'Rain' } }] },
+      video_url: 'https://cdn.example/v.mp4',
+      video_status: 'completed',
+      runs: { publisher_id: 'u1', format_specs: { spec_name: 'Video', format: 'video' }, news: { title: 'N', summary: '' } },
+    })
+    expect((await payload()).defaultText).toBe(stored)
+  })
+
+  it('an ordinary carousel still opens with its own caption', async () => {
+    row = baseRow({ content: 'CAROUSEL_FORMAT', carousel_copy: { caption: 'Gold is up.', slides: [{ content: { headline: 'Gold' } }] } })
+    expect((await payload()).defaultText).toBe('Gold is up.')
+  })
+})
