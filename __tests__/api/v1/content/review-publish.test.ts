@@ -201,6 +201,19 @@ describe('Bearer review and publish', () => {
     expect(chains.content_outputs.update).not.toHaveBeenCalled()
   })
 
+  it('ENG-1181 — never approves a reposted video reel (an API key is not a person who watched it)', async () => {
+    const { chains } = setTables({
+      content_outputs: { data: output({ content: { kind: 'clip_reel', modality: 'video' } }), error: null },
+      compliance_workspace_config: { data: null, error: null },
+    })
+    const res = await call(postReview, 'POST', 'http://localhost/api/v1/content/x/review', { action: 'approve' })
+    expect(res.status).toBe(403)
+    const body = await res.json() as { error: string; message: string }
+    expect(body.error).toBe('video_person_approval_required')
+    expect(body.message).toMatch(/only a person may approve one after watching it/)
+    expect(chains.content_outputs.update).not.toHaveBeenCalled()
+  })
+
   it('reads eligibility without publishing or calling the compliance chokepoint', async () => {
     setTables({
       content_outputs: { data: output({ review_status: 'approved' }), error: null },

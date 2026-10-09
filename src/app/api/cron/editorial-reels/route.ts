@@ -102,6 +102,8 @@ export async function GET(request: Request) {
   const { data: staleRows } = await service
     .from('editorial_reels')
     .select('id, plan_id, cost_refs, edit, content_output_id, candidate_id, montage_candidate_ids')
+    // ENG-1181 — chat reels are made and looked after by chat (B1), never by the morning sweep.
+    .eq('origin', 'morning')
     .eq('status', 'making')
     .lt('claimed_at', new Date(now.getTime() - REEL_STALE_AFTER_MS).toISOString())
     .limit(20)
@@ -196,6 +198,7 @@ export async function GET(request: Request) {
   const { data: queued } = await service
     .from('editorial_reels')
     .select(REEL_COLUMNS)
+    .eq('origin', 'morning')
     .eq('status', 'queued')
     .lt('created_at', new Date(now.getTime() - QUEUED_GRACE_MS).toISOString())
     .order('created_at', { ascending: true })

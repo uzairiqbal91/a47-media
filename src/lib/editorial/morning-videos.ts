@@ -229,7 +229,9 @@ export async function dropAlreadyReposted(
   const since = new Date(now.getTime() - REPOST_MEMORY_DAYS * 86_400_000).toISOString()
   const urls = videos.map((video) => video.postUrl)
   const [reels, watched] = await Promise.all([
-    service.from('editorial_reels').select('source_post_url').eq('client_workspace_id', workspaceId).gte('created_at', since).in('source_post_url', urls),
+    // ENG-1181 — a chat reel counts too once it is MADE (the same clip is never reposted twice), but a
+    // chat reel that failed or is still being made does not keep a video out of the morning.
+    service.from('editorial_reels').select('source_post_url, origin, status').eq('client_workspace_id', workspaceId).gte('created_at', since).in('source_post_url', urls),
     service.from('editorial_video_candidates').select('post_url').eq('client_workspace_id', workspaceId).gte('created_at', since).in('status', ['unfit', 'chosen']).in('post_url', urls),
   ])
   if (reels.error || watched.error) {
@@ -238,7 +240,9 @@ export async function dropAlreadyReposted(
     return [...videos]
   }
   const done = new Set([
-    ...((reels.data ?? []) as Array<{ source_post_url: string }>).map((row) => row.source_post_url),
+    ...((reels.data ?? []) as Array<{ source_post_url: string; origin?: string | null; status?: string | null }>)
+      .filter((row) => row.origin !== 'chat' || row.status === 'ready')
+      .map((row) => row.source_post_url),
     ...((watched.data ?? []) as Array<{ post_url: string }>).map((row) => row.post_url),
   ])
   return videos.filter((video) => !done.has(video.postUrl))

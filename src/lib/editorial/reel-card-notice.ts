@@ -97,6 +97,8 @@ export async function notifyUnannouncedVideoPlans(service: SupabaseClient, now =
   const { data: reels, error } = await service
     .from('editorial_reels')
     .select('plan_id')
+    // ENG-1181 — a chat reel has no plan (and no card).
+    .eq('origin', 'morning')
     .gte('created_at', since)
     .limit(500)
   if (error) throw new Error(`editorial_reels read failed: ${error.message}`)

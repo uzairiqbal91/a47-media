@@ -117,6 +117,7 @@ import {
   ownCopyUnresolvedRefusal,
   persistOwnCopyArticle,
 } from './own-copy-grounding'
+import { agentVideoApprovalRefusal } from '@/lib/agent/video-approval'
 import { brandClaimResultFields, ownCopyResultFields, ownCopyUnsupportedClaims, readOwnCopyArticle } from '@/lib/content/own-copy'
 import { loadBrandClaimsForOutput } from '@/lib/content/brand-claim-gate'
 import { applyNoPhotoSlidesChoice, checkNoPhotoSlidesChoice, claimNoPhotoSlidesChoice, markNoPhotoClaimSubmitted, markNoPhotoClaimSubmitting } from '@/lib/content/resolve-no-photo-slides'
@@ -2806,6 +2807,10 @@ async function executeReviewContent(
     ? ownCopyApprovalRefusal((contentOutput as { content_class?: unknown }).content_class)
     : null
   if (ownCopyRefused) return { success: false, error: ownCopyRefused }
+
+  // ENG-1181 — a finished video (a clip reel, morning or chat) is approved by a person, never here.
+  const videoRefused = action === 'approve' ? agentVideoApprovalRefusal((contentOutput as { content?: unknown }).content) : null
+  if (videoRefused) return { success: false, error: videoRefused }
 
   const updates: Record<string, unknown> = {
     review_status: action === 'approve' ? 'approved' : 'rejected',

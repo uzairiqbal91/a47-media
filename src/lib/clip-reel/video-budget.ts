@@ -34,6 +34,8 @@ export async function videoSpendForDay(
 ): Promise<VideoSpend> {
   // ENG-1171 — a reel and the candidate it was made from each name only the costs THEY caused (a
   // reel never copies its candidate's), so the two sets are added, never double-counted.
+  // ENG-1181 — a chat reel has no plan date, so it never counts here (chat reels are charged to the
+  // client's usage instead, Andre 9 Oct); its paid steps never use the morning's ledger operations.
   const [reels, candidates] = await Promise.all(['editorial_reels', 'editorial_video_candidates'].map((table) => service
     .from(table)
     .select('cost_refs')

@@ -93,3 +93,22 @@ describe('durable review_content', () => {
     })
   })
 })
+
+describe('ENG-1181 — the durable review never approves a video', () => {
+  it('a clip reel approval throws the plain refusal and writes nothing; a carousel is unaffected', async () => {
+    const reelUpdates: unknown[] = []
+    const reelClient = {
+      from: () => ({
+        select: () => ({ eq: () => ({ single: async () => ({ data: { carousel_copy: null, hero_image: null, content_class: 'creative', content: { kind: 'clip_reel' } }, error: null }) }) }),
+        update: (values: unknown) => { reelUpdates.push(values); return { eq: async () => ({ error: null }) } },
+      }),
+    }
+    const capabilities = createDefaultContentEffectCapabilities()
+    const context = { workspaceId: WORKSPACE_ID, actorUserId: ACTOR_ID } as unknown as AgentEffectHandlerContext
+    await expect(capabilities.review({ contentOutputId: OUTPUT_ID, action: 'approve', client: reelClient as never, context })).rejects.toThrow(/only a person may approve one after watching it/)
+    expect(reelUpdates).toHaveLength(0)
+    // A reject of the SAME video is still allowed.
+    await capabilities.review({ contentOutputId: OUTPUT_ID, action: 'reject', reason: 'Wrong clip.', client: reelClient as never, context })
+    expect(reelUpdates[0]).toMatchObject({ review_status: 'rejected' })
+  })
+})

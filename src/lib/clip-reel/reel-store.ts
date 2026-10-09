@@ -26,6 +26,9 @@ export interface MontageClipRecord {
   end: number
 }
 
+/** ENG-1181 — a morning reel belongs to a plan item; a chat reel to a conversation (no plan). */
+export type ReelOrigin = 'morning' | 'chat'
+
 export interface EditorialReelRow {
   id: string
   plan_item_id: string
@@ -73,6 +76,10 @@ export interface EditorialReelRow {
   version: number
   /** ENG-1171 — the watched candidate this reel is made from (its kept download and watch). */
   candidate_id: string | null
+  origin: ReelOrigin
+  /** ENG-1181 — a chat reel's conversation and the person who asked for it. */
+  conversation_id: string | null
+  requested_by: string | null
   /** ENG-1176 — the other watched clips cut in after the lead (`candidate_id`), in order. */
   montage_candidate_ids: string[] | null
   /** ENG-1176 — what the finished montage used, per clip (every creator is credited in the caption). */
@@ -108,7 +115,7 @@ export const REEL_COLUMNS = `
   trim_checked, trim_adjustments, analysis, headline, caption, headline_note, template, layout,
   content_output_id, video_url, cover_url, cover_seconds, cost_refs, attempts, error, claimed_at,
   made_at, created_at, updated_at, source_storage_path, source_storage_provider, source_video_url,
-  edit, edit_error, version, candidate_id, style_id, montage_candidate_ids, montage_clips, cover_cleaned, cover_note, cover_source_path, cover_source_seconds, cover_cleared
+  edit, edit_error, version, candidate_id, style_id, montage_candidate_ids, montage_clips, cover_cleaned, cover_note, cover_source_path, cover_source_seconds, cover_cleared, origin, conversation_id, requested_by
 `
 
 export function costRefRows(refs: readonly ReelCostRef[]): EditorialReelRow['cost_refs'] {
@@ -165,6 +172,8 @@ export async function claimReel(service: SupabaseClient, reelId: string, now: Da
     .update({ status: 'making', claimed_at: now.toISOString(), attempts, updated_at: now.toISOString() })
     .eq('id', reelId)
     .eq('status', 'queued')
+    // ENG-1181 — the morning maker never claims a chat reel (chat makes its own, B1).
+    .eq('origin', 'morning')
     .select(REEL_COLUMNS)
     .maybeSingle()
   if (error) throw new Error(`editorial_reels claim failed: ${error.message}`)
