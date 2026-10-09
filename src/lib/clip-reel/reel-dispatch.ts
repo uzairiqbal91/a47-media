@@ -29,6 +29,11 @@ export async function dispatchCandidateVets(candidateIds: readonly string[]): Pr
   return dispatch(candidateIds, (candidateId) => ({ candidateId }))
 }
 
+/** ENG-1178 — make a slideshow of an approved carousel in a slot of its own (ffmpeg). */
+export async function dispatchSlideshow(carouselId: string, workspaceId: string, ownerUserId: string): Promise<{ started: string[]; failed: string[] }> {
+  return dispatch([carouselId], (slideshowCarouselId) => ({ slideshowCarouselId, workspaceId, ownerUserId }))
+}
+
 /** ENG-1182 — a chat reel's find step (search, watch, choose) or make step, each in a slot of its own. */
 export async function dispatchChatReel(reelId: string, step: 'find' | 'make'): Promise<{ started: string[]; failed: string[] }> {
   return dispatch([reelId], (chatReelId) => ({ chatReelId, step }))

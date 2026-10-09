@@ -1,0 +1,109 @@
+// @vitest-environment node
+/**
+ * ENG-1178 — a photo slideshow from an APPROVED carousel: its real photos (never the painted slide
+ * with text), each slide's caption, at most 60 s; it keeps the carousel's sources and class, and a
+ * person approves it.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const m = vi.hoisted(() => ({
+  row: null as Record<string, unknown> | null,
+  render: vi.fn(async (p: { outPath: string; photoPaths: string[] }) => ({ path: p.outPath, durationSeconds: p.photoPaths.length * 4 })),
+  create: vi.fn(async (..._a: unknown[]) => ({ ok: true, contentOutputId: 'co-9', runId: 'run-9' })),
+  cost: vi.fn(async () => ({ provider: 'ffmpeg', externalId: 'x', costUsd: 0.001, recorded: true })),
+}))
+vi.mock('../create-reel-output', async (orig) => ({ ...(await orig<typeof import('../create-reel-output')>()), createClipReelContentOutput: m.create }))
+vi.mock('../reel-brand', () => ({ loadReelBranding: async () => ({ colors: { groundHex: '#000', accentHex: '#f00', inkHex: '#fff' }, fontSource: 'template_default', logo: null, logoSource: 'none' }) }))
+vi.mock('../reel-style-store', () => ({ resolveReelStyle: async () => ({ ref: 'builtin:headline_top', template: 'headline_top', recipe: null, styleId: null, name: 'Headline on top' }) }))
+vi.mock('../store-reel', () => ({ storeClipReel: async () => ({ videoUrl: 'https://cdn/s.mp4', thumbnailUrl: 'https://cdn/s.png' }) }))
+vi.mock('../reel-cover', async (orig) => ({ ...(await orig<typeof import('../reel-cover')>()), pickCoverFrame: async () => ({ seconds: 1, png: Buffer.from('p'), sharpness: 1 }) }))
+vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof import('../compose-seventy-thirty')>()), probeMedia: async () => ({ durationSeconds: 8, width: 1080, height: 1920, hasAudio: true }) }))
+vi.mock('../prepare-reel', () => ({ recordComposeCost: m.cost }))
+// The SSRF check resolves the host; these photos come from the stubbed fetch.
+vi.mock('@/lib/net/safe-fetch', () => ({ safeFetch: (url: string, init: RequestInit) => fetch(url, init) }))
+
+import sharp from 'sharp'
+
+import { kenBurns, makeSlideshowFromCarousel, slideTimings, slidesFromCarousel } from '../slideshow'
+
+const CAROUSEL = {
+  slides: [
+    { position: 1, content: { headline: 'Paramount wins' } },
+    { position: 2, content: { headline: 'What the deal includes' }, photo_desk: { outcome: 'placed', image_url: 'https://img/desk.jpg' } },
+    { position: 3, content: { body: 'A long body line only' }, kept_photo_url: 'https://img/kept.jpg' },
+    { position: 4, content: { headline: 'No photo here' } },
+  ],
+  render_metadata: {
+    semantic_image_assignments: { assignments: [{ position: 1, assetType: 'real_photo', imageUrl: 'https://img/real.jpg' }, { position: 4, assetType: 'illustration', imageUrl: 'https://img/drawn.png' }] },
+  },
+}
+
+describe('slidesFromCarousel', () => {
+  it('each slide\'s real photo (assignment, photo desk, kept photo) and its words; a slide with no photo is left out', () => {
+    expect(slidesFromCarousel(CAROUSEL)).toEqual([
+      { photoUrl: 'https://img/real.jpg', caption: 'Paramount wins' },
+      { photoUrl: 'https://img/desk.jpg', caption: 'What the deal includes' },
+      { photoUrl: 'https://img/kept.jpg', caption: 'A long body line only' },
+    ])
+    expect(slidesFromCarousel(null)).toEqual([])
+  })
+})
+
+describe('timing and motion', () => {
+  it('4 s a slide, never over 60 s, a short one held to the 8 s minimum', () => {
+    expect(slideTimings(3)).toEqual([4, 4, 4])
+    expect(slideTimings(20).reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(60)
+    expect(slideTimings(1)).toEqual([8])
+    expect(slideTimings(0)).toEqual([])
+  })
+
+  it('consecutive photos move differently (zoom in, zoom out, pan)', () => {
+    const [a, b, c] = [0, 1, 2].map((i) => kenBurns(i, 4))
+    expect(new Set([a, b, c]).size).toBe(3)
+    expect(a).toContain('zoompan=')
+    expect(a).toContain('s=1080x1920')
+  })
+})
+
+describe('makeSlideshowFromCarousel', () => {
+  const service = () => ({
+    from: () => {
+      const chain: Record<string, unknown> = {}
+      const self = () => chain
+      for (const name of ['select', 'eq']) chain[name] = self
+      chain.maybeSingle = async () => ({ data: m.row, error: null })
+      return chain
+    },
+  }) as never
+
+  beforeEach(async () => {
+    vi.clearAllMocks()
+    m.row = { id: 'car-1', client_workspace_id: 'ws-1', review_status: 'approved', carousel_copy: CAROUSEL, sources: [{ url: 'https://news.example/a', title: 'A' }], content_class: 'factual', content: { caption: 'The caption' } }
+    const photo = await sharp({ create: { width: 64, height: 64, channels: 3, background: '#808080' } }).composite([{ input: await sharp({ create: { width: 32, height: 32, channels: 3, background: '#000' } }).png().toBuffer(), left: 0, top: 0 }]).jpeg().toBuffer()
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(photo))))
+  })
+
+  it('an approved carousel → a slideshow VIDEO piece with the carousel\'s sources and class, pending a person; its compute recorded', async () => {
+    const out = await makeSlideshowFromCarousel(service(), { workspaceId: 'ws-1', carouselId: 'car-1', ownerUserId: 'owner-1', conversationId: 'conv-1' }, { render: m.render as never })
+    expect(out).toEqual({ ok: true, contentOutputId: 'co-9', seconds: 12 })
+    expect((m.render.mock.calls[0] as unknown[])[0]).toMatchObject({ captions: ['Paramount wins', 'What the deal includes', 'A long body line only'] })
+    expect((m.create.mock.calls[0] as unknown[])[1]).toMatchObject({
+      kind: 'slideshow_reel', ownerUserId: 'owner-1', conversationId: 'conv-1', headline: 'Paramount wins', caption: 'The caption',
+      sources: [{ url: 'https://news.example/a', title: 'A' }], contentClass: 'factual', videoUrl: 'https://cdn/s.mp4',
+      slideshowOf: 'car-1', language: 'en',
+    })
+    expect(m.cost).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ runId: 'run-9', operation: 'slideshow_compose', externalId: 'co-9:slideshow-compose' }))
+  })
+
+  it('only an approved (or posted) carousel', async () => {
+    m.row = { ...m.row!, review_status: 'pending_review' }
+    expect(await makeSlideshowFromCarousel(service(), { workspaceId: 'ws-1', carouselId: 'car-1', ownerUserId: 'u' })).toEqual({ ok: false, reason: expect.stringMatching(/Approve it first/) })
+  })
+
+  it('a flat-colour "photo" (a text-only slide\'s background) is never played', async () => {
+    const flat = await sharp({ create: { width: 64, height: 64, channels: 3, background: '#f5ead6' } }).jpeg().toBuffer()
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(flat))))
+    expect(await makeSlideshowFromCarousel(service(), { workspaceId: 'ws-1', carouselId: 'car-1', ownerUserId: 'u' }, { render: m.render as never })).toEqual({ ok: false, reason: expect.stringMatching(/photos could be read/) })
+    expect(m.render).not.toHaveBeenCalled()
+  })
+})

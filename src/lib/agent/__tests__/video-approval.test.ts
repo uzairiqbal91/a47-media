@@ -80,6 +80,8 @@ describe('review_content — the agent never approves a video', () => {
 
   it('the rule itself: only a clip reel', () => {
     expect(agentVideoApprovalRefusal(REEL)).toMatch(/Not approved/)
+    // ENG-1178 — a photo slideshow is a finished video too.
+    expect(agentVideoApprovalRefusal({ kind: 'slideshow_reel' })).toMatch(/photo slideshow video, and only a person may approve one/)
     expect(agentVideoApprovalRefusal({ kind: 'carousel' })).toBeNull()
     expect(agentVideoApprovalRefusal('CAROUSEL_FORMAT')).toBeNull()
     expect(agentVideoApprovalRefusal(null)).toBeNull()

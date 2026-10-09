@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils'
 import { PhoneDecisionBar } from './PhoneDecisionBar'
 import { PieceDecisionRow } from './PieceDecisionRow'
 import { PieceSources } from './PieceSources'
+import { SlideshowButton } from './SlideshowButton'
 import { PieceBrandClaims } from './PieceBrandClaims'
 import type { PieceBrandClaims as PieceBrandClaimsData } from '@/lib/content/brand-claims-review'
 import { PieceChatLinks } from './PieceChatLinks'
@@ -679,6 +680,7 @@ function DetailBody({
         photoCredits={detail.photoCredits ?? []}
         sources={detail.sources}
         slidePhotos={detail.slidePhotos}
+        reviewStatus={detail.reviewStatus}
         brandClaims={detail.brandClaims}
         qaSnapshot={detail.carouselQa}
         styleContract={readCarouselStyleContract(detail.carouselCopy?.style_contract)}
@@ -1092,6 +1094,8 @@ function VideoDetail({
         onPlay={() => setPlayed(true)}
         className="w-full rounded-xl border border-black/10"
       />
+      {/* ENG-1178 — a slideshow keeps its carousel's sources; shown here like a carousel's. */}
+      {(detail.sources ?? []).length > 0 && <PieceSources sources={detail.sources ?? []} />}
     </div>
   )
 }
@@ -1241,6 +1245,7 @@ function CarouselDetail({
   photoCredits = [],
   sources,
   slidePhotos,
+  reviewStatus,
   brandClaims,
   qaSnapshot,
   styleContract,
@@ -1262,6 +1267,8 @@ function CarouselDetail({
   /** ENG-1000 — shown under the caption: the cited articles, and why each slide has its photo. */
   sources?: ReviewSource[]
   slidePhotos?: SlidePhotoReason[]
+  /** ENG-1178 — an approved carousel offers a slideshow video. */
+  reviewStatus?: string
   /** ENG-980 — shown beside Sources: what is labelled the brand's own, and what stays checked. */
   brandClaims?: PieceBrandClaimsData | null
   qaSnapshot: CarouselQaSnapshot | CarouselQaSummary | null
@@ -1758,6 +1765,8 @@ function CarouselDetail({
           {/* ENG-980 — the brand's own claims, near Sources: labelled for the team, never printed. */}
           <PieceBrandClaims claims={brandClaims} />
           <PieceSources sources={sources} slidePhotos={slidePhotos} />
+          {/* ENG-1178 — an approved carousel can become a photo slideshow video. */}
+          {reviewStatus && <SlideshowButton contentId={contentId} reviewStatus={reviewStatus} />}
         </div>
       </div>
       </div>

@@ -1238,19 +1238,20 @@ function headlineNote(leftOut: 'no_clear_spot' | 'no_room' | 'too_long'): string
   return 'No headline: there was no room for it.'
 }
 
-async function recordComposeCost(
+export async function recordComposeCost(
   service: SupabaseClient,
-  row: { workspaceId: string; ownerUserId: string; externalId: string; seconds: number; planItemId: string },
+  row: { workspaceId: string; ownerUserId: string; externalId: string; seconds: number; planItemId: string | null; runId?: string | null; operation?: string },
 ): Promise<ReelCostRef> {
   const costUsd = Number((row.seconds * COMPOSE_USD_PER_SECOND).toFixed(6))
   const { error } = await service.from('workspace_cost_ledger').insert({
     client_workspace_id: row.workspaceId,
     actor_user_id: row.ownerUserId,
     provider: 'ffmpeg',
-    operation: 'reel_compose',
+    operation: row.operation ?? 'reel_compose',
     cost_usd: costUsd,
     external_id: row.externalId,
     plan_item_id: row.planItemId,
+    ...(row.runId ? { run_id: row.runId } : {}),
     basis: 'rate_table',
   })
   const recorded = !error || error.code === '23505'

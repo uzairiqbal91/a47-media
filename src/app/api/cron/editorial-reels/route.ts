@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { PREPARE_BUDGET_MS, freeMontageClips, prepareReel } from '@/lib/clip-reel/prepare-reel'
 import { dispatchCandidateVets, dispatchChatReel } from '@/lib/clip-reel/reel-dispatch'
 import { findChatReelClip } from '@/lib/clip-reel/chat-reel'
+import { makeSlideshowFromCarousel } from '@/lib/clip-reel/slideshow'
 import { refundChatReel } from '@/lib/clip-reel/chat-reel-store'
 import { REEL_COLUMNS, type EditorialReelRow } from '@/lib/clip-reel/reel-store'
 import { vetCandidate } from '@/lib/clip-reel/vet-candidate'
@@ -50,6 +51,7 @@ const bodySchema = z.union([
   z.object({ candidateId: z.string().uuid() }),
   z.object({ huntPlanId: z.string().uuid() }),
   z.object({ chatReelId: z.string().uuid(), step: z.enum(['find', 'make']) }),
+  z.object({ slideshowCarouselId: z.string().uuid(), workspaceId: z.string().uuid(), ownerUserId: z.string().uuid() }),
 ])
 
 export async function POST(request: Request) {
@@ -58,6 +60,15 @@ export async function POST(request: Request) {
   if (!parsed.success) return NextResponse.json({ error: 'reelId, candidateId or huntPlanId required' }, { status: 400 })
 
   const service = await createServiceClient()
+  if ('slideshowCarouselId' in parsed.data) {
+    // ENG-1178 — a photo slideshow of an approved carousel (the starting route checked the person).
+    const { slideshowCarouselId, workspaceId, ownerUserId } = parsed.data
+    after(async () => {
+      const outcome = await makeSlideshowFromCarousel(service, { workspaceId, carouselId: slideshowCarouselId, ownerUserId })
+      if (!outcome.ok) console.warn('[editorial-reels] slideshow not made', { carouselId: slideshowCarouselId, reason: outcome.reason })
+    })
+    return NextResponse.json({ started: true }, { status: 202 })
+  }
   if ('chatReelId' in parsed.data) {
     // ENG-1182 — a chat reel: find its clip (then hand the make step on), or make it.
     const { chatReelId, step } = parsed.data

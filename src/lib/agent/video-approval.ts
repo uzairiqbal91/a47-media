@@ -5,12 +5,13 @@
  * post (critical-invariants, ENG-1032). Morning reels also need the card's own stamp; a chat reel has
  * no card, so this refusal is what holds the line for it.
  */
-import { CLIP_REEL_KIND } from '@/lib/content/agent-media-kinds'
+import { CLIP_REEL_KIND, isMadeVideoKind } from '@/lib/content/agent-media-kinds'
 
 /** The sentence the agent relays when asked to approve a video; null for anything that is not one. */
 export function agentVideoApprovalRefusal(content: unknown): string | null {
   const kind = content && typeof content === 'object' ? (content as { kind?: unknown }).kind : null
-  if (kind !== CLIP_REEL_KIND) return null
-  return 'Not approved. This is a reposted video reel, and only a person may approve one after watching it. Leave it '
+  if (!isMadeVideoKind(kind)) return null
+  const what = kind === CLIP_REEL_KIND ? 'a reposted video reel' : 'a photo slideshow video'
+  return `Not approved. This is ${what}, and only a person may approve one after watching it. Leave it `
     + 'pending review and tell the operator to watch it and approve it in the feed or the piece panel.'
 }

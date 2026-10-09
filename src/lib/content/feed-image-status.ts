@@ -9,7 +9,7 @@
  *
  * Deliberately free of server-only imports so a client component can read it.
  */
-import { CLIP_REEL_KIND } from './agent-media-kinds'
+import { isMadeVideoKind } from './agent-media-kinds'
 
 export const IMAGE_STATUS_MAX_IDS = 50
 
@@ -246,7 +246,7 @@ export function resolveFeedThumbnailUrl(input: {
   // gated on this value, it painted no picture at all and polled its whole budget out.
   const slide = urls.find((url): url is string => typeof url === 'string' && url.length > 0)
   const content = input.content as { kind?: unknown; thumbnail_url?: unknown } | null
-  const ownPoster = content?.kind === CLIP_REEL_KIND && typeof content.thumbnail_url === 'string'
+  const ownPoster = isMadeVideoKind(content?.kind) && typeof content?.thumbnail_url === 'string'
     ? content.thumbnail_url
     : null
   return (

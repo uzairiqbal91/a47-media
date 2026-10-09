@@ -33,13 +33,13 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { resolveRunAnchors } from '@/lib/agent/media-bridge'
-import { AGENT_MEDIA_CONTENT_KIND, CLIP_REEL_KIND } from '@/lib/content/agent-media-kinds'
+import { AGENT_MEDIA_CONTENT_KIND, CLIP_REEL_KIND, SLIDESHOW_REEL_KIND } from '@/lib/content/agent-media-kinds'
 import { withNoReaderFacingTextRecord } from '@/lib/content/slop/record'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
 import { categoryForModality, presetSpecNameForMediaModality } from '@/lib/content/format-intent'
 import type { Source } from '@/lib/content/sources'
 
-export { CLIP_REEL_KIND }
+export { CLIP_REEL_KIND, SLIDESHOW_REEL_KIND }
 
 /** The registry lookup key this row is built to satisfy. Derived, never re-typed. */
 export const REEL_FORMAT_CATEGORY = categoryForModality('video')
@@ -81,6 +81,11 @@ export interface CreateReelOutputParams {
   coverCleaned?: boolean
   /** ENG-1033 — where the clip came from. Instagram when not said (every reel before this). */
   platform?: 'instagram' | 'tiktok' | 'x'
+  /** ENG-1178 — a slideshow: its own kind, and its carousel's content class (never recomputed). */
+  kind?: typeof CLIP_REEL_KIND | typeof SLIDESHOW_REEL_KIND
+  contentClass?: string | null
+  /** ENG-1178 — the carousel a slideshow was made from (one slideshow per carousel at a time). */
+  slideshowOf?: string | null
 }
 
 export type CreateReelOutputResult =
@@ -113,9 +118,12 @@ export function buildReelContent(params: {
   coverSeconds?: number | null
   coverCleaned?: boolean
   platform?: 'instagram' | 'tiktok' | 'x'
+  kind?: typeof CLIP_REEL_KIND | typeof SLIDESHOW_REEL_KIND
+  slideshowOf?: string | null
 }): Record<string, unknown> {
   return {
-    kind: CLIP_REEL_KIND,
+    kind: params.kind ?? CLIP_REEL_KIND,
+    ...(params.slideshowOf ? { slideshow_of: params.slideshowOf } : {}),
     // Inside the closed ContentModality union. The sub-kind above is what says "clip reel".
     modality: 'video',
     agent_media_kind: AGENT_MEDIA_CONTENT_KIND,
@@ -207,7 +215,7 @@ export async function createClipReelContentOutput(
   const sources = params.sources ?? []
   // Sources exist but are all social → `factual_unverified`, which BLOCKS. Never `creative`: that
   // is the fail-open direction and it is what a bare `hasNonSocialSource` boolean produced.
-  const contentClass = derivePipelineContentClass(null, sources.length > 0, hasNonSocialSource(sources))
+  const contentClass = params.contentClass ?? derivePipelineContentClass(null, sources.length > 0, hasNonSocialSource(sources))
 
   const { data: run, error: runErr } = await service
     .from('runs')
@@ -222,7 +230,7 @@ export async function createClipReelContentOutput(
         {
           agent_media: {
             modality: 'video',
-            kind: CLIP_REEL_KIND,
+            kind: params.kind ?? CLIP_REEL_KIND,
             ...(anchors.lensVersionId === null ? { lens_unpinned_reason: anchors.lensReason } : {}),
           },
           clip_reel: {
