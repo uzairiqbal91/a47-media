@@ -38,6 +38,7 @@ import { costRefRows, type ReelSourcePlatform } from './reel-store'
 import { refundChatReel } from './chat-reel-store'
 import { ROUNDUP_MAX_STORIES, freeRoundupClips, type RoundupClip } from './roundup'
 import { handleFromPostUrl } from './reel-limits'
+import { checkOverlayText, mergeClutter } from './overlay-text-check'
 
 export const CHAT_REEL_SEARCH_OPERATION = 'chat_reel_search' as const
 /** How far back a chat story's videos may be (a chat story can be a few days old). */
@@ -197,7 +198,13 @@ export async function findChatReelClip(
       if (!watched.fit.fits) { reasons.push(`${account}: ${watched.fit.reason}`); return null }
       const analysis: Record<string, unknown> = { ...watched.analysis }
       let window = watched.window
-      const plan = planAroundClutter(watched.analysis.clutter ?? [], watched.analysis.keepClear, window, probed.durationSeconds)
+      // ENG-1201 — a stricter second look for text an editor added (staging, 9 Oct: a creator's caption
+      // the watch missed); what it finds joins the clutter cropped off or dropped for.
+      const clutter = timeLeft() > 90_000
+        ? mergeClutter(watched.analysis.clutter ?? [], await checkOverlayText({ service, workspaceId: reel.client_workspace_id, actorUserId: reel.requested_by, videoPath: acquired.path, window, workDir, costRefs, account }))
+        : watched.analysis.clutter ?? []
+      analysis.clutter = clutter
+      const plan = planAroundClutter(clutter, watched.analysis.keepClear, window, probed.durationSeconds)
       if (plan.kind === 'drop') { reasons.push(`${account}: ${plan.reason}`); return null }
       if (plan.kind === 'trim') window = { ...window, startSeconds: plan.startSeconds, adjustments: [...window.adjustments, plan.note] }
       if (plan.kind !== 'clean') analysis.clean_plan = plan

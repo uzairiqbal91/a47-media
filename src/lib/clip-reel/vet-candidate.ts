@@ -31,6 +31,7 @@ import { PREPARE_BUDGET_MS, apifyRef, downloadFailureSentence, keepSource } from
 import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ReelCostRef } from './reel-watch'
 
 import { overVideoBudget, videoSpendForDay, VIDEO_DAILY_CAP_USD } from './video-budget'
+import { checkOverlayText, mergeClutter } from './overlay-text-check'
 
 /** What has to fit after the download: the watch (≤120 s) and the writes. */
 const AFTER_DOWNLOAD_MS = 140_000
@@ -38,6 +39,8 @@ const DOWNLOAD_RETRY_NEEDS_MS = 200_000
 const WATCH_RETRY_MIN_MS = 60_000
 /** Re-watching a clean copy for its own trim needs this much. */
 const REWATCH_NEEDS_MS = 60_000
+/** ENG-1201 — the overlay check (three frames, one call) and the steps after it. */
+const OVERLAY_CHECK_NEEDS_MS = 90_000
 
 export const NOT_JUDGED_REASON = 'We could not judge whether this video fits the brand, so it is not used.'
 
@@ -149,7 +152,13 @@ export async function vetCandidate(
     let window = watched.window
     let analysis: Record<string, unknown> = { ...watched.analysis }
     let facts = { seconds: probed.durationSeconds, width: probed.width, height: probed.height, caption: acquired.caption ?? candidate.caption }
-    let plan: CleanPlan = planAroundClutter(watched.analysis.clutter ?? [], watched.analysis.keepClear, window, probed.durationSeconds)
+    // ENG-1201 — a stricter second look at three frames for text an editor added (the watch can miss
+    // a creator's caption); what it finds joins the clutter the plan below crops off or drops for.
+    const clutter = timeLeft() > OVERLAY_CHECK_NEEDS_MS
+      ? mergeClutter(watched.analysis.clutter ?? [], await checkOverlayText({ service, workspaceId: candidate.client_workspace_id, actorUserId: hunt.brief.ownerUserId, videoPath: acquired.path, window, workDir: workDir!, costRefs, account: candidate.account }))
+      : watched.analysis.clutter ?? []
+    analysis.clutter = clutter
+    let plan: CleanPlan = planAroundClutter(clutter, watched.analysis.keepClear, window, probed.durationSeconds)
     if (plan.kind !== 'clean' && overVideoBudget(await videoSpendForDay(service, candidate.client_workspace_id, candidate.plan_date))) {
       // No money left to look for a copy: crop or drop as planned.
     } else if (plan.kind !== 'clean') {

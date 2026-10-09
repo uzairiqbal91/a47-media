@@ -310,7 +310,7 @@ async function compareFrames(params: FindCleanCopyParams, original: Buffer[], co
       images,
       'Is B the same footage as A, and is B clean?',
       // `maxRetries` counts attempts: one call, no retry.
-      { model: GEMINI_FLASH_MODEL, temperature: 0, maxTokens: 300, responseFormat: { type: 'json_object' }, timeout: 45_000, maxRetries: 1, tag: COPY_COMPARE_TAG },
+      { model: GEMINI_FLASH_MODEL, temperature: 0, maxTokens: 2_000, responseFormat: { type: 'json_object' }, timeout: 45_000, maxRetries: 1, tag: COPY_COMPARE_TAG },
     )
     const recorded = await recordOpenRouterCost(params.service, { workspaceId: params.workspaceId, actorUserId: params.actorUserId, operation: 'reel_clean_copy', completion })
     params.costRefs.push({ provider: 'openrouter', externalId: completion.requestId ?? null, costUsd: completion.costUsd ?? null, recorded: recorded.recorded })
