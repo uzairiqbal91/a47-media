@@ -7,12 +7,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const m = vi.hoisted(() => ({
   dispatch: vi.fn(async (..._a: unknown[]) => ({ started: ['car-1'], failed: [] as string[] })),
+  dispatchPair: vi.fn(async (..._a: unknown[]) => ({ started: ['car-1'], failed: [] as string[] })),
   spend: vi.fn(async () => ({ totalUsd: 0.4 })),
 }))
-vi.mock('@/lib/clip-reel/reel-dispatch', () => ({ dispatchSlideshow: m.dispatch }))
+vi.mock('@/lib/clip-reel/reel-dispatch', () => ({ dispatchSlideshow: m.dispatch, dispatchVideoCarouselFromCandidate: m.dispatchPair }))
 vi.mock('@/lib/clip-reel/video-budget', () => ({ videoSpendForDay: m.spend, overVideoBudget: (s: { totalUsd: number }) => s.totalUsd >= 2 }))
 
-import { acceptSlideshowOffer, readAcceptedSlideshow, slideshowOffersForPlan, startAcceptedSlideshow } from '../morning-slideshow'
+import { noteMorningExtraFailed, acceptSlideshowOffer, acceptVideoCarouselOffer, readAcceptedSlideshow, readAcceptedVideoCarousel, slideshowOffersForPlan, startAcceptedSlideshow, startAcceptedVideoCarousel } from '../morning-slideshow'
 
 interface State {
   item: Record<string, unknown> | null
@@ -133,5 +134,41 @@ describe('starting on approval', () => {
     m.spend.mockResolvedValueOnce({ totalUsd: 2.1 })
     expect(await startAcceptedSlideshow(service(), 'car-1')).toMatchObject({ started: false, note: expect.stringMatching(/budget is used up/) })
     expect(m.dispatch).not.toHaveBeenCalled()
+  })
+})
+
+describe('ENG-1198 — the morning video carousel', () => {
+  beforeEach(() => {
+    s.hunt = { outcome: { video_carousel_offers: [{ item_id: 'item-1', candidate_id: 'cand-9', account: '@lovindubai', post_url: 'https://www.instagram.com/reel/x/' }] } }
+  })
+
+  it('accepted only where offered, with the paired clip; started at once on an approved carousel, for its plan item', async () => {
+    s.hunt = { outcome: { video_carousel_offers: [] } }
+    expect(await acceptVideoCarouselOffer(service(), { workspaceId: 'ws-1', itemId: 'item-1', actorUserId: 'u-1' })).toMatchObject({ ok: false, status: 409 })
+    s.hunt = { outcome: { video_carousel_offers: [{ item_id: 'item-1', candidate_id: 'cand-9', account: '@a', post_url: 'u' }] } }
+    expect(await acceptVideoCarouselOffer(service(), { workspaceId: 'ws-1', itemId: 'item-1', actorUserId: 'u-1' })).toMatchObject({ ok: true, started: true })
+    expect(readAcceptedVideoCarousel(s.item!.material)).toMatchObject({ accepted_by: 'u-1', candidate_id: 'cand-9' })
+    expect((s.item!.material as Record<string, unknown>).facts_available).toEqual(['a fact'])
+    expect(m.dispatchPair).toHaveBeenCalledWith('car-1', 'cand-9', 'ws-1', 'owner-1', 'item-1')
+  })
+
+  it('never before approval, twice, or over the cap', async () => {
+    s.item = { ...s.item!, material: { video_carousel: { accepted_by: 'u', accepted_at: 't', candidate_id: 'cand-9', started_at: null } } }
+    s.piece = { review_status: 'pending_review', runs: { publisher_id: 'owner-1' } }
+    expect((await startAcceptedVideoCarousel(service(), 'car-1')).started).toBe(false)
+    s.piece = { review_status: 'approved', runs: { publisher_id: 'owner-1' } }
+    m.spend.mockResolvedValueOnce({ totalUsd: 2.5 })
+    expect(await startAcceptedVideoCarousel(service(), 'car-1')).toMatchObject({ started: false, note: expect.stringMatching(/budget/) })
+    expect((await startAcceptedVideoCarousel(service(), 'car-1')).started).toBe(true)
+    expect((await startAcceptedVideoCarousel(service(), 'car-1')).started).toBe(false)
+    expect(m.dispatchPair).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('a morning extra that failed', () => {
+  it('the card says why, instead of "being made" for ever', async () => {
+    s.item = { ...s.item!, material: { video_carousel: { accepted_by: 'u', accepted_at: 't', candidate_id: 'cand-9', started_at: 't2' } } }
+    await noteMorningExtraFailed(service(), 'item-1', 'video_carousel', 'The kept video could not be read back.')
+    expect(readAcceptedVideoCarousel(s.item!.material)?.note).toBe('The video carousel could not be made: The kept video could not be read back.')
   })
 })

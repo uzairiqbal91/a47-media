@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import type { AudienceRegion } from '@/lib/editorial/brand-audience'
 import { Loader2 } from 'lucide-react'
 
@@ -27,7 +27,7 @@ import {
 } from './today-copy'
 import { TodaySources } from './TodaySources'
 import { TodayVideoReview, type VideoReviewAction } from './TodayVideoReview'
-import { readAcceptedSlideshow, type AcceptedSlideshow } from '@/lib/editorial/morning-slideshow-state'
+import { readAcceptedSlideshow, readAcceptedVideoCarousel, type AcceptedSlideshow } from '@/lib/editorial/morning-slideshow-state'
 import type { TodayReel } from '@/lib/editorial/today-view'
 
 /** A video can be watched, changed and approved only while its story is still to come. */
@@ -144,6 +144,8 @@ export function TodayPickCard({
   onVideoAction,
   slideshowOffered = false,
   onAcceptSlideshow,
+  videoCarouselOffer = null,
+  onAcceptVideoCarousel,
 }: {
   workspaceId: string
   item: DailyPlanItemRow
@@ -191,6 +193,9 @@ export function TodayPickCard({
   slideshowOffered?: boolean
   /** ENG-1197 — accept the offer. Absent on a past day's card. */
   onAcceptSlideshow?: () => Promise<{ ok: boolean; error?: string; note?: string }>
+  /** ENG-1198 — a fit video of this same story, kept to open this carousel as slide 1. */
+  videoCarouselOffer?: { account: string; postUrl: string } | null
+  onAcceptVideoCarousel?: () => Promise<{ ok: boolean; error?: string; note?: string }>
 }) {
   const [footageOpen, setFootageOpen] = useState(false)
   const [clipUrl, setClipUrl] = useState('')
@@ -448,6 +453,23 @@ export function TodayPickCard({
       {slideshowOffered && (
         <SlideshowOffer accepted={readAcceptedSlideshow(item.material)} onAccept={onAcceptSlideshow} />
       )}
+      {/* ENG-1198 — a video of this same story, to open the carousel as its first slide. */}
+      {videoCarouselOffer && (
+        <MorningOffer
+          accepted={readAcceptedVideoCarousel(item.material)}
+          offer={(
+            <>
+              A video of this story fits your brand:{' '}
+              <a href={videoCarouselOffer.postUrl} target="_blank" rel="noopener noreferrer" className="font-semibold text-foreground underline underline-offset-2">{videoCarouselOffer.account}</a>.
+              {' '}Open this carousel with it as slide 1 (a video carousel, Instagram only)? It is made once the carousel is approved, and you approve it before it can post.
+            </>
+          )}
+          button="Make a video carousel"
+          acceptedLine="Video carousel accepted: it is made once this carousel is approved."
+          startedLine="The video carousel is being made. It appears in the feed to watch and approve."
+          onAccept={onAcceptVideoCarousel}
+        />
+      )}
       {repostVideo && !onVideoAction && (
         <p className="mt-2.5 rounded-md border border-black/10 bg-background p-2 text-[11.5px] leading-relaxed text-muted-foreground">
           {repostVideoSentence(repostVideo)}{' '}
@@ -691,6 +713,48 @@ function SlideshowOffer({ accepted, onAccept }: { accepted: AcceptedSlideshow | 
               }}
             >
               {busy ? 'Saving…' : 'Make a photo slideshow'}
+            </button>
+          )}
+          {message && <p className="mt-1 text-muted-foreground">{message}</p>}
+        </>
+      )}
+    </div>
+  )
+}
+
+/** ENG-1198 — an offer a person takes up once; what became of it afterwards. */
+function MorningOffer({ accepted, offer, button, acceptedLine, startedLine, onAccept }: {
+  accepted: { started_at?: string | null; note?: string | null } | null
+  offer: ReactNode
+  button: string
+  acceptedLine: string
+  startedLine: string
+  onAccept?: () => Promise<{ ok: boolean; error?: string; note?: string }>
+}) {
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<string | null>(null)
+  const line = accepted?.note ?? (accepted?.started_at ? startedLine : accepted ? acceptedLine : null)
+  return (
+    <div className="mt-2.5 rounded-md border border-black/10 bg-background p-2 text-[11.5px] leading-relaxed">
+      {line ? (
+        <p className="text-muted-foreground">{line}</p>
+      ) : (
+        <>
+          <p className="text-muted-foreground">{offer}</p>
+          {onAccept && (
+            <button
+              type="button"
+              disabled={busy}
+              className="mt-1.5 rounded-md border border-black/15 px-2 py-1 text-[11.5px] font-semibold text-foreground disabled:opacity-60"
+              onClick={() => {
+                setBusy(true)
+                setMessage(null)
+                void onAccept()
+                  .then((result) => setMessage(result.ok ? result.note ?? 'Accepted.' : result.error ?? 'That did not save. Try again.'))
+                  .finally(() => setBusy(false))
+              }}
+            >
+              {busy ? 'Saving…' : button}
             </button>
           )}
           {message && <p className="mt-1 text-muted-foreground">{message}</p>}

@@ -87,7 +87,7 @@ export interface CreateReelOutputParams {
   /** ENG-1178 — the carousel a slideshow was made from (one slideshow per carousel at a time). */
   slideshowOf?: string | null
   /** ENG-1179 — a video carousel: the carousel and the reel it was made from, and the carousel's slide images. */
-  videoCarouselOf?: { carouselId: string; reelPieceId: string } | null
+  videoCarouselOf?: { carouselId: string; reelPieceId: string | null } | null
   imageUrls?: string[] | null
   /** ENG-1179 — the carousel's copy, so every carousel publish check runs on a video carousel too. */
   carouselCopy?: unknown
@@ -125,12 +125,12 @@ export function buildReelContent(params: {
   platform?: 'instagram' | 'tiktok' | 'x'
   kind?: MadeVideoKind
   slideshowOf?: string | null
-  videoCarouselOf?: { carouselId: string; reelPieceId: string } | null
+  videoCarouselOf?: { carouselId: string; reelPieceId: string | null } | null
 }): Record<string, unknown> {
   return {
     kind: params.kind ?? CLIP_REEL_KIND,
     ...(params.slideshowOf ? { slideshow_of: params.slideshowOf } : {}),
-    ...(params.videoCarouselOf ? { video_carousel_of: params.videoCarouselOf.carouselId, reel_of: params.videoCarouselOf.reelPieceId } : {}),
+    ...(params.videoCarouselOf ? { video_carousel_of: params.videoCarouselOf.carouselId, ...(params.videoCarouselOf.reelPieceId ? { reel_of: params.videoCarouselOf.reelPieceId } : {}) } : {}),
     // Inside the closed ContentModality union. The sub-kind above is what says "clip reel".
     modality: 'video',
     agent_media_kind: AGENT_MEDIA_CONTENT_KIND,

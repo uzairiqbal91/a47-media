@@ -18,9 +18,14 @@ vi.mock('../create-reel-output', async (orig) => ({ ...(await orig<typeof import
 vi.mock('../store-reel', () => ({ storeClipReel: m.store, deleteStoredReel: m.delStored }))
 vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof import('../compose-seventy-thirty')>()), ffmpegBinaryPath: () => '/bin/ffmpeg', probeMedia: m.probe }))
 vi.mock('../reel-cover', () => ({ pickCoverFrame: async () => ({ seconds: 2, png: Buffer.from('p'), sharpness: 1 }) }))
-vi.mock('../prepare-reel', () => ({ recordComposeCost: m.cost }))
+vi.mock('../prepare-reel', () => ({ recordComposeCost: m.cost, fetchKeptSource: vi.fn(async (_s: unknown, _c: unknown, dest: string) => ({ path: dest, bytes: 10 })) }))
+const cand = vi.hoisted(() => ({ value: null as Record<string, unknown> | null }))
+vi.mock('../candidate-store', () => ({ getCandidate: async () => cand.value }))
+vi.mock('../clean-copy', async (orig) => ({ ...(await orig<typeof import('../clean-copy')>()), cropClip: vi.fn(async () => undefined) }))
+vi.mock('../reel-brand', () => ({ loadReelBranding: async () => ({ colors: { groundHex: '#101820', accentHex: '#f00', inkHex: '#fff' }, fontSource: 'template_default', logo: null, logoSource: 'none' }) }))
+vi.mock('../reel-style-store', () => ({ resolveReelStyle: async () => ({ ref: 'builtin:headline_top', template: 'headline_top', recipe: null, styleId: null, name: 'H' }) }))
 
-import { feedCropArgs, makeVideoCarousel, reelCreditLines, videoCarouselCaption, videoCarouselRefusal } from '../video-carousel'
+import { feedCropArgs, makeVideoCarousel, makeVideoCarouselFromCandidate, reelCreditLines, videoCarouselCaption, videoCarouselRefusal } from '../video-carousel'
 
 const CAROUSEL = {
   id: 'car-1', review_status: 'approved', generated_image_urls: ['https://img/1.png', 'https://img/2.png'],
@@ -127,5 +132,48 @@ describe('makeVideoCarousel', () => {
     m.create.mockResolvedValueOnce({ ok: false, reason: 'db' })
     expect(await makeVideoCarousel(service(), params, { run: vi.fn(async () => undefined) })).toMatchObject({ ok: false })
     expect(m.delStored).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('ENG-1198 — from the morning\'s paired clip', () => {
+  const params = { workspaceId: 'ws-1', carouselId: 'car-1', candidateId: 'cand-9', ownerUserId: 'owner-1', planItemId: 'item-1' }
+
+  it('the kept clip made in the brand\'s style (titled with the carousel\'s cover), cut to 4:5, credited to its creator; counted against the plan item', async () => {
+    m.rows['car-1'] = { ...CAROUSEL, carousel_copy: { caption: 'Garden reopens this weekend.', slides: [{ content: { headline: 'Miracle Garden is back' } }] } }
+    cand.value = {
+      id: 'cand-9', client_workspace_id: 'ws-1', account: '@lovindubai', platform: 'instagram', post_url: 'https://www.instagram.com/reel/x/',
+      window_start: 4, window_end: 24, source_storage_path: 'u/k.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/k.mp4',
+      analysis: { keepClear: [], ownLogoCorners: [] },
+    }
+    m.probe.mockResolvedValueOnce({ durationSeconds: 40, width: 1080, height: 1920, hasAudio: true })
+    const render = vi.fn(async () => ({}))
+    const run = vi.fn(async () => undefined)
+    expect(await makeVideoCarouselFromCandidate(service(), params, { render: render as never, run })).toEqual({ ok: true, contentOutputId: 'vc-1' })
+    expect((render.mock.calls[0] as unknown[])[0]).toMatchObject({ startSeconds: 4, durationSeconds: 20, headline: 'Miracle Garden is back' })
+    expect((m.create.mock.calls[0] as unknown[])[1]).toMatchObject({
+      kind: 'video_carousel', videoCarouselOf: { carouselId: 'car-1', reelPieceId: null }, headline: 'Miracle Garden is back',
+      caption: 'Garden reopens this weekend.\n\n🎥 @lovindubai on Instagram', footage: { source_post_url: 'https://www.instagram.com/reel/x/', owner_handle: 'lovindubai' },
+    })
+    expect(m.cost).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ planItemId: 'item-1', operation: 'morning_video_carousel_compose' }))
+  })
+
+  it('review: no time left in the slot — nothing is rendered past the route\'s limit', async () => {
+    m.rows['car-1'] = { ...CAROUSEL }
+    cand.value = { id: 'cand-9', client_workspace_id: 'ws-1', account: '@a', platform: 'instagram', post_url: 'u', window_start: 0, window_end: 20, analysis: {} }
+    m.probe.mockResolvedValueOnce({ durationSeconds: 40, width: 1080, height: 1920, hasAudio: true })
+    const render = vi.fn(async () => ({}))
+    expect(await makeVideoCarouselFromCandidate(service(), params, { render: render as never, run: vi.fn(async () => undefined), deadlineMs: Date.now() + 30_000 })).toMatchObject({ ok: false, reason: expect.stringMatching(/no time/) })
+    expect(render).not.toHaveBeenCalled()
+  })
+
+  it('refused for an unapproved carousel, another workspace\'s clip, or one already made', async () => {
+    cand.value = { id: 'cand-9', client_workspace_id: 'ws-OTHER', window_start: 0, window_end: 10 }
+    expect(await makeVideoCarouselFromCandidate(service(), params)).toMatchObject({ ok: false, reason: expect.stringMatching(/could not be read/) })
+    cand.value = { id: 'cand-9', client_workspace_id: 'ws-1', window_start: 0, window_end: 10 }
+    m.rows['car-1'] = { ...CAROUSEL, review_status: 'pending_review' }
+    expect(await makeVideoCarouselFromCandidate(service(), params)).toMatchObject({ ok: false, reason: expect.stringMatching(/Approve it first/) })
+    m.rows['car-1'] = { ...CAROUSEL }
+    m.existing = true
+    expect(await makeVideoCarouselFromCandidate(service(), params)).toMatchObject({ ok: false, reason: expect.stringMatching(/already has/) })
   })
 })

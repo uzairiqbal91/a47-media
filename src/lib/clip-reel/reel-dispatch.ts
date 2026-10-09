@@ -40,6 +40,11 @@ export async function dispatchVideoCarousel(carouselId: string, reelPieceId: str
   return dispatch([carouselId], (videoCarouselOf) => ({ videoCarouselOf, reelPieceId, workspaceId, ownerUserId }))
 }
 
+/** ENG-1198 — the morning's paired clip made into slide 1 of its approved carousel, in a slot of its own. */
+export async function dispatchVideoCarouselFromCandidate(carouselId: string, candidateId: string, workspaceId: string, ownerUserId: string, planItemId: string): Promise<{ started: string[]; failed: string[] }> {
+  return dispatch([carouselId], (videoCarouselFromCandidate) => ({ videoCarouselFromCandidate, candidateId, workspaceId, ownerUserId, planItemId }))
+}
+
 /** ENG-1182 — a chat reel's find step (search, watch, choose) or make step, each in a slot of its own. */
 export async function dispatchChatReel(reelId: string, step: 'find' | 'make'): Promise<{ started: string[]; failed: string[] }> {
   return dispatch([reelId], (chatReelId) => ({ chatReelId, step }))

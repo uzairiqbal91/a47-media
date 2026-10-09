@@ -86,7 +86,7 @@ const service = {
     const chain: Record<string, unknown> = {
       select: () => chain, eq: () => chain, neq: () => chain,
       maybeSingle: async () => ({ data: { primary_beats: m.topics }, error: null }),
-      then: (resolve: (v: unknown) => unknown) => resolve({ data: m.existingItems.length > 0 ? m.existingItems : [{ headline: 'Carousel story', format: 'carousel' }], error: null }),
+      then: (resolve: (v: unknown) => unknown) => resolve({ data: m.existingItems.length > 0 ? m.existingItems : [{ id: 'car-item', headline: 'Carousel story', format: 'carousel' }], error: null }),
     }
     return chain
   },
@@ -273,6 +273,32 @@ describe('advanceVideoHunt', () => {
     expect(user).toContain('Old story')
     expect(user).toContain('What it shows: story a')
     expect(user).toContain('Why it fits: fits a')
+  })
+
+  it('ENG-1198: a same-story clip for today\'s carousel is kept as a pair (never its own reel) and offered as a video carousel', async () => {
+    m.candidates = [candidate('a', 'fit'), candidate('b', 'fit')]
+    m.recordChoice.mockImplementation(async (_s: unknown, _p: string, ids: readonly string[]) => [...ids])
+    const callModel = answer(JSON.stringify({ picks: [{ id: 'c2', headline: 'Rain', bucket: 'daily_brief', reason: 'r' }], pairs: [{ id: 'c1', piece: 'p1' }, { id: 'c2', piece: 'p1' }], passed: [] }))
+    expect(await advanceVideoHunt(service as never, 'plan-1', NOW, { callModel: callModel as never })).toBe('done')
+    const [system, user] = (callModel.mock.calls[0] as unknown as [string, string])
+    expect(system).toMatch(/PAIR/)
+    expect(user).toContain('[p1 carousel] Carousel story')
+    // The pair keeps its file and is not "passed over"; a pick is never also a pair.
+    expect(m.updateCandidate).toHaveBeenCalledWith(expect.anything(), 'a', expect.objectContaining({ status: 'chosen', reason: expect.stringMatching(/open the carousel/) }))
+    expect(m.updateCandidate).not.toHaveBeenCalledWith(expect.anything(), 'a', expect.objectContaining({ source_storage_path: null }))
+    const outcome = (m.updateHunt.mock.calls.at(-1) as unknown[])[2] as { outcome: { video_carousel_offers?: unknown[]; passed: Array<{ post_url: string }> } }
+    expect(outcome.outcome.video_carousel_offers).toEqual([{ item_id: 'car-item', candidate_id: 'a', account: expect.any(String), post_url: 'https://www.instagram.com/reel/a/' }])
+    expect(outcome.outcome.passed.map((p) => p.post_url)).not.toContain('https://www.instagram.com/reel/a/')
+  })
+
+  it('ENG-1198 review: our pairs never stand with ANOTHER slot\'s recorded choice', async () => {
+    m.candidates = [candidate('a', 'fit'), candidate('b', 'fit')]
+    // Another slot recorded 'a' as the pick; ours paired 'a' with the carousel.
+    m.recordChoice.mockImplementation(async () => ['a'])
+    const callModel = answer(JSON.stringify({ picks: [{ id: 'c2', headline: 'B', bucket: 'daily_brief', reason: 'r' }], pairs: [{ id: 'c1', piece: 'p1' }], passed: [] }))
+    await advanceVideoHunt(service as never, 'plan-1', NOW, { callModel: callModel as never })
+    const outcome = (m.updateHunt.mock.calls.at(-1) as unknown[])[2] as { outcome: { video_carousel_offers?: unknown[] } }
+    expect(outcome.outcome.video_carousel_offers).toBeUndefined()
   })
 
   it('a re-run after a crash keeps the recorded choice: no second call, and no video written twice', async () => {

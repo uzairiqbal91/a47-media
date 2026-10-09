@@ -730,6 +730,15 @@ export function TodayCard({
                 onSupplyFootage={(input) => supplyFootage(item.id, input)}
                 reel={view.today?.reels?.[item.id] ?? null}
                 slideshowOffered={view.today?.videoHunt?.slideshowOffers?.includes(item.id) ?? false}
+                videoCarouselOffer={view.today?.videoHunt?.videoCarouselOffers?.find((offer) => offer.itemId === item.id) ?? null}
+                onAcceptVideoCarousel={
+                  view.historical
+                    ? undefined
+                    : () => post(`/api/w/${workspaceId}/today/items/${item.id}/video-carousel`).then(async (result) => {
+                      if (result.ok) await refresh()
+                      return { ok: result.ok, error: result.error, note: typeof result.data?.note === 'string' ? result.data.note : undefined }
+                    })
+                }
                 onAcceptSlideshow={
                   view.historical
                     ? undefined

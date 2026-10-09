@@ -6,13 +6,14 @@ import { dispatchCandidateVets, dispatchChatReel } from '@/lib/clip-reel/reel-di
 import { findChatReelClip } from '@/lib/clip-reel/chat-reel'
 import { freeRoundupClips, makeChatRoundup } from '@/lib/clip-reel/roundup'
 import { makeSlideshowFromCarousel } from '@/lib/clip-reel/slideshow'
-import { makeVideoCarousel } from '@/lib/clip-reel/video-carousel'
+import { makeVideoCarousel, makeVideoCarouselFromCandidate } from '@/lib/clip-reel/video-carousel'
 import { refundChatReel } from '@/lib/clip-reel/chat-reel-store'
 import { REEL_COLUMNS, type EditorialReelRow } from '@/lib/clip-reel/reel-store'
 import { vetCandidate } from '@/lib/clip-reel/vet-candidate'
 import { REEL_STALE_AFTER_MS, notifyUnannouncedVideoPlans, notifyWhenVideosSettle } from '@/lib/editorial/reel-card-notice'
 import { OUT_OF_TIME_REASON, advanceVideoHunt, deleteKeptSource } from '@/lib/editorial/video-hunt'
 import { createServiceClient } from '@/lib/supabase/service'
+import { noteMorningExtraFailed } from '@/lib/editorial/morning-slideshow'
 
 /**
  * ENG-1032 — make the morning's videos, one per request, each in its own 5-minute slot.
@@ -55,6 +56,7 @@ const bodySchema = z.union([
   z.object({ chatReelId: z.string().uuid(), step: z.enum(['find', 'make']) }),
   z.object({ slideshowCarouselId: z.string().uuid(), workspaceId: z.string().uuid(), ownerUserId: z.string().uuid(), conversationId: z.string().uuid().optional(), planItemId: z.string().uuid().optional() }),
   z.object({ videoCarouselOf: z.string().uuid(), reelPieceId: z.string().uuid(), workspaceId: z.string().uuid(), ownerUserId: z.string().uuid() }),
+  z.object({ videoCarouselFromCandidate: z.string().uuid(), candidateId: z.string().uuid(), workspaceId: z.string().uuid(), ownerUserId: z.string().uuid(), planItemId: z.string().uuid() }),
 ])
 
 export async function POST(request: Request) {
@@ -63,6 +65,20 @@ export async function POST(request: Request) {
   if (!parsed.success) return NextResponse.json({ error: 'reelId, candidateId or huntPlanId required' }, { status: 400 })
 
   const service = await createServiceClient()
+  if ('videoCarouselFromCandidate' in parsed.data) {
+    // ENG-1198 — the morning's paired clip as slide 1 of its approved carousel (a person accepted it).
+    const { videoCarouselFromCandidate, candidateId, workspaceId, ownerUserId, planItemId } = parsed.data
+    after(async () => {
+      const outcome = await makeVideoCarouselFromCandidate(service, { workspaceId, carouselId: videoCarouselFromCandidate, candidateId, ownerUserId, planItemId })
+        .catch((error: unknown) => ({ ok: false as const, reason: (error as Error).message }))
+      if (!outcome.ok) {
+        console.warn('[editorial-reels] morning video carousel not made', { carouselId: videoCarouselFromCandidate, reason: outcome.reason })
+        // The card says why, rather than "being made" for ever (review, 9 Oct).
+        await noteMorningExtraFailed(service, planItemId, 'video_carousel', outcome.reason)
+      }
+    })
+    return NextResponse.json({ started: true }, { status: 202 })
+  }
   if ('videoCarouselOf' in parsed.data) {
     // ENG-1179 — a reel cut to 4:5 as slide 1 of an approved carousel (the starting route checked the person).
     const { videoCarouselOf, reelPieceId, workspaceId, ownerUserId } = parsed.data
@@ -78,7 +94,11 @@ export async function POST(request: Request) {
     after(async () => {
       // ENG-1184 — from chat: the conversation's own (pending) carousel may be used, and the video joins it.
       const outcome = await makeSlideshowFromCarousel(service, { workspaceId, carouselId: slideshowCarouselId, ownerUserId, conversationId: conversationId ?? null, allowPendingFromConversation: Boolean(conversationId), planItemId: planItemId ?? null })
-      if (!outcome.ok) console.warn('[editorial-reels] slideshow not made', { carouselId: slideshowCarouselId, reason: outcome.reason })
+      if (!outcome.ok) {
+        console.warn('[editorial-reels] slideshow not made', { carouselId: slideshowCarouselId, reason: outcome.reason })
+        // ENG-1197 — a morning slideshow's card says why, rather than "being made" for ever.
+        if (planItemId) await noteMorningExtraFailed(service, planItemId, 'slideshow', outcome.reason)
+      }
     })
     return NextResponse.json({ started: true }, { status: 202 })
   }

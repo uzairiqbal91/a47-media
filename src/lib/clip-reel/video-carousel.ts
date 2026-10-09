@@ -22,9 +22,17 @@ import type { Source } from '@/lib/content/sources'
 import { parseSupabaseVideoUrl } from '@/lib/storage/parseSupabaseVideoUrl'
 import { ffmpegBinaryPath, probeMedia } from './compose-seventy-thirty'
 import { createClipReelContentOutput, type ReelFootageProvenance } from './create-reel-output'
-import { recordComposeCost } from './prepare-reel'
+import { fetchKeptSource, recordComposeCost } from './prepare-reel'
 import { creditLine, type ReelPlatform } from './reel-copy'
 import { pickCoverFrame } from './reel-cover'
+import type { KeepClearBand, OwnLogoCorner } from './brand-reel-layout'
+import { getCandidate } from './candidate-store'
+import { cropClip, shiftBands } from './clean-copy'
+import { loadReelBranding } from './reel-brand'
+import { plannerTemplateFor } from './reel-style-recipe'
+import { resolveReelStyle } from './reel-style-store'
+import { renderBrandReel } from './render-brand-reel'
+import { MORNING_VIDEO_CAROUSEL_OPERATION } from './video-budget'
 import { REEL_FEED_COVER_CROP } from './reel-safe-zone'
 import { withRenderSlot } from './render-gate'
 import { deleteStoredReel, storeClipReel } from './store-reel'
@@ -34,6 +42,12 @@ const execFileAsync = promisify(execFile)
 /** Instagram takes at most 10 items: the video and up to 9 slides. */
 export const VIDEO_CAROUSEL_MAX_SLIDES = 9
 const CROP_TIMEOUT_MS = 120_000
+/** ENG-1198 — the morning maker's slot (the cron route runs for 300 s). */
+const SLOT_MS = 270_000
+const STORE_NEEDS_MS = 25_000
+const MIN_CUT_MS = 15_000
+const CUT_AND_STORE_NEEDS_MS = STORE_NEEDS_MS + MIN_CUT_MS
+const RENDER_NEEDS_MS = 45_000
 const DOWNLOAD_TIMEOUT_MS = 60_000
 const MAX_REEL_BYTES = 200 * 1024 * 1024
 /** Reels this old or newer are offered for a video carousel. */
@@ -138,65 +152,81 @@ export function videoCarouselRefusal(carousel: { review_status: string; generate
   return null
 }
 
-export async function makeVideoCarousel(service: SupabaseClient, params: {
+type CarouselRow = { review_status: string; generated_image_urls: string[] | null; carousel_copy: { caption?: unknown; slides?: Array<{ content?: { headline?: unknown } }> } | null; sources: Source[] | null; content_class: string | null; content: { caption?: unknown; text?: unknown; kind?: unknown } | null; language?: string | null }
+
+async function readCarousel(service: SupabaseClient, workspaceId: string, carouselId: string): Promise<CarouselRow | null> {
+  const { data, error } = await service.from('content_outputs')
+    .select('id, review_status, generated_image_urls, carousel_copy, sources, content_class, content, language')
+    .eq('id', carouselId).eq('client_workspace_id', workspaceId).maybeSingle()
+  return error ? null : (data as CarouselRow | null)
+}
+
+/** The carousel's own title (its cover slide), as the feed card names it. */
+function carouselHeadline(carousel: CarouselRow): string | null {
+  const cover = carousel.carousel_copy?.slides?.[0]?.content?.headline
+  return typeof cover === 'string' && cover.trim() ? cover.trim() : null
+}
+
+async function alreadyHasVideoCarousel(service: SupabaseClient, workspaceId: string, carouselId: string): Promise<boolean> {
+  const { data } = await service.from('content_outputs').select('id')
+    .eq('client_workspace_id', workspaceId).eq('content->>video_carousel_of', carouselId).neq('review_status', 'rejected').limit(1)
+  return (data ?? []).length > 0
+}
+
+/**
+ * The shared second half: a branded 9:16 video on disk → its 4:5 feed cut → stored → the video
+ * carousel piece (the carousel's slides, copy, sources and class; the video's creators credited).
+ */
+async function saveVideoCarousel(service: SupabaseClient, params: {
   workspaceId: string
   carouselId: string
-  reelPieceId: string
+  carousel: CarouselRow
   ownerUserId: string
-}, deps: { run?: (args: string[], timeoutMs: number) => Promise<unknown> } = {}): Promise<VideoCarouselOutcome> {
-  const [{ data: carouselRow, error: carouselError }, { data: reelRow, error: reelError }] = await Promise.all([
-    service.from('content_outputs')
-      .select('id, review_status, generated_image_urls, carousel_copy, sources, content_class, content, language')
-      .eq('id', params.carouselId).eq('client_workspace_id', params.workspaceId).maybeSingle(),
-    service.from('content_outputs')
-      .select('id, review_status, video_url, video_status, content')
-      .eq('id', params.reelPieceId).eq('client_workspace_id', params.workspaceId).maybeSingle(),
-  ])
-  if (carouselError || !carouselRow) return { ok: false, reason: 'That carousel could not be read.' }
-  if (reelError || !reelRow) return { ok: false, reason: 'That reel could not be read.' }
-  const carousel = carouselRow as { review_status: string; generated_image_urls: string[] | null; carousel_copy: { caption?: unknown; slides?: Array<{ content?: { headline?: unknown } }> } | null; sources: Source[] | null; content_class: string | null; content: { caption?: unknown; text?: unknown } | null; language?: string | null }
-  const reel = reelRow as { review_status: string; video_url: string | null; video_status: string | null; content: { kind?: unknown; headline?: unknown; text?: unknown; footage?: ReelFootageProvenance & { platform?: 'instagram' | 'tiktok' | 'x' } } | null }
-  const refusal = videoCarouselRefusal(carousel)
-  if (refusal) return { ok: false, reason: refusal }
-  if (reel.content?.kind !== CLIP_REEL_KIND || reel.video_status !== 'completed' || !reel.video_url || reel.review_status === 'rejected') {
-    return { ok: false, reason: 'That reel is not a finished video.' }
-  }
+  /** The branded 9:16 reel on disk. */
+  reelPath: string
+  workDir: string
+  headlineFallback: string
+  credits: string[]
+  footage: ReelFootageProvenance
+  platform?: 'instagram' | 'tiktok' | 'x'
+  reelPieceId: string | null
+  planItemId: string | null
+  operation: string
+  startedAt: number
+  run?: (args: string[], timeoutMs: number) => Promise<unknown>
+  /** What is left of the slot (the cut, the store and the piece must fit). Unbounded when absent. */
+  timeLeft?: () => number
+}): Promise<VideoCarouselOutcome> {
+  const left = params.timeLeft ?? (() => Number.POSITIVE_INFINITY)
   const binary = ffmpegBinaryPath()
   if (!binary) return { ok: false, reason: 'The video tool is not available on this server.' }
-
-  const workDir = await mkdtemp(join(tmpdir(), `video-carousel-${params.carouselId.slice(0, 8)}-`))
   let stored: Awaited<ReturnType<typeof storeClipReel>> | null = null
   try {
-    const source = join(workDir, 'reel.mp4')
-    if (!await readReelVideo(service, reel.video_url, source)) return { ok: false, reason: 'The reel\'s video could not be read.' }
-    const out = join(workDir, 'feed.mp4')
-    const startedAt = Date.now()
-    await withRenderSlot(60_000, () => deps.run
-      ? deps.run(feedCropArgs(source, out), CROP_TIMEOUT_MS)
-      : execFileAsync(binary, feedCropArgs(source, out), { timeout: CROP_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }))
+    const out = join(params.workDir, 'feed.mp4')
+    // The cut waits for a slot only while it still leaves itself and the store their time.
+    const cut = await withRenderSlot(Math.max(0, Math.min(60_000, left() - CUT_AND_STORE_NEEDS_MS)), async () => {
+      const timeout = Math.min(CROP_TIMEOUT_MS, left() - STORE_NEEDS_MS)
+      if (timeout < MIN_CUT_MS) return false
+      await (params.run ? params.run(feedCropArgs(params.reelPath, out), timeout) : execFileAsync(binary, feedCropArgs(params.reelPath, out), { timeout, maxBuffer: 8 * 1024 * 1024 }))
+      return true
+    })
+    if (!cut) return { ok: false, reason: 'There was no time left to make the video carousel.' }
     const probed = await probeMedia(out)
     if (probed.width !== REEL_FEED_COVER_CROP.width || probed.height !== REEL_FEED_COVER_CROP.height) {
       return { ok: false, reason: 'The 4:5 video came out the wrong size.' }
     }
-    const cover = await pickCoverFrame(out, probed.durationSeconds ?? 0, workDir)
+    const cover = await pickCoverFrame(out, probed.durationSeconds ?? 0, params.workDir)
     stored = await storeClipReel({ serviceClient: service, ownerUserId: params.ownerUserId, reelId: randomUUID(), videoPath: out, stillBytes: cover?.png ?? null })
-
+    const carousel = params.carousel
     const carouselCaption = [carousel.carousel_copy?.caption, carousel.content?.caption, carousel.content?.text].find((value): value is string => typeof value === 'string' && value.trim().length > 0) ?? ''
-    // The carousel's own title (its cover slide), as the feed card names it; the reel's as a fallback.
-    const coverHeadline = carousel.carousel_copy?.slides?.[0]?.content?.headline
-    const headline = typeof coverHeadline === 'string' && coverHeadline.trim() ? coverHeadline.trim()
-      : typeof reel.content?.headline === 'string' ? reel.content.headline : 'Video carousel'
-    const footage = reel.content?.footage
-    // A second click or tab may have made one while this one rendered: one per carousel at a time.
-    const { data: already } = await service.from('content_outputs').select('id')
-      .eq('client_workspace_id', params.workspaceId).eq('content->>video_carousel_of', params.carouselId).neq('review_status', 'rejected').limit(1)
-    if ((already ?? []).length > 0) return { ok: false, reason: 'This carousel already has a video carousel in the feed.' }
+    // A second click, tab or approval may have made one while this one rendered: one per carousel at a time.
+    if (await alreadyHasVideoCarousel(service, params.workspaceId, params.carouselId)) return { ok: false, reason: 'This carousel already has a video carousel in the feed.' }
     const created = await createClipReelContentOutput(service, {
       kind: VIDEO_CAROUSEL_KIND,
       workspaceId: params.workspaceId,
       ownerUserId: params.ownerUserId,
-      headline,
-      caption: videoCarouselCaption(carouselCaption, formatPhotoCreditBlock(webPhotoCreditLines(carousel.carousel_copy)), reelCreditLines(reel.content)),
+      headline: carouselHeadline(carousel) ?? params.headlineFallback,
+      caption: videoCarouselCaption(carouselCaption, formatPhotoCreditBlock(webPhotoCreditLines(carousel.carousel_copy)), params.credits),
       videoCarouselOf: { carouselId: params.carouselId, reelPieceId: params.reelPieceId },
       imageUrls: carousel.generated_image_urls ?? [],
       // The carousel's copy too: its slide checks (painted words, invented numbers, QA holds) gate this post as they gate the carousel's.
@@ -209,8 +239,8 @@ export async function makeVideoCarousel(service: SupabaseClient, params: {
       durationSeconds: probed.durationSeconds ?? 0,
       credit: '',
       // The footage's provenance travels with it: review checks a third party's video either way.
-      footage: { source_post_url: footage?.source_post_url ?? null, owner_handle: footage?.owner_handle ?? '', licence_note: footage?.licence_note ?? null },
-      ...(footage?.platform ? { platform: footage.platform } : {}),
+      footage: params.footage,
+      ...(params.platform ? { platform: params.platform } : {}),
       ...(cover ? { coverSeconds: cover.seconds } : {}),
       language: carousel.language ?? 'en',
     })
@@ -220,17 +250,175 @@ export async function makeVideoCarousel(service: SupabaseClient, params: {
       workspaceId: params.workspaceId,
       ownerUserId: params.ownerUserId,
       externalId: `${created.contentOutputId}:video-carousel-compose`,
-      seconds: (Date.now() - startedAt) / 1000,
-      planItemId: null,
+      seconds: (Date.now() - params.startedAt) / 1000,
+      planItemId: params.planItemId,
       runId: created.runId,
-      operation: 'video_carousel_compose',
+      operation: params.operation,
     }).catch(() => undefined)
     return { ok: true, contentOutputId: created.contentOutputId }
+  } finally {
+    if (stored) await deleteStoredReel(service, stored).catch(() => undefined)
+  }
+}
+
+export async function makeVideoCarousel(service: SupabaseClient, params: {
+  workspaceId: string
+  carouselId: string
+  reelPieceId: string
+  ownerUserId: string
+}, deps: { run?: (args: string[], timeoutMs: number) => Promise<unknown> } = {}): Promise<VideoCarouselOutcome> {
+  const [carousel, { data: reelRow, error: reelError }] = await Promise.all([
+    readCarousel(service, params.workspaceId, params.carouselId),
+    service.from('content_outputs')
+      .select('id, review_status, video_url, video_status, content')
+      .eq('id', params.reelPieceId).eq('client_workspace_id', params.workspaceId).maybeSingle(),
+  ])
+  if (!carousel) return { ok: false, reason: 'That carousel could not be read.' }
+  if (reelError || !reelRow) return { ok: false, reason: 'That reel could not be read.' }
+  const reel = reelRow as { review_status: string; video_url: string | null; video_status: string | null; content: { kind?: unknown; headline?: unknown; text?: unknown; footage?: ReelFootageProvenance & { platform?: 'instagram' | 'tiktok' | 'x' } } | null }
+  const refusal = videoCarouselRefusal(carousel)
+  if (refusal) return { ok: false, reason: refusal }
+  if (reel.content?.kind !== CLIP_REEL_KIND || reel.video_status !== 'completed' || !reel.video_url || reel.review_status === 'rejected') {
+    return { ok: false, reason: 'That reel is not a finished video.' }
+  }
+  if (!ffmpegBinaryPath()) return { ok: false, reason: 'The video tool is not available on this server.' }
+
+  const workDir = await mkdtemp(join(tmpdir(), `video-carousel-${params.carouselId.slice(0, 8)}-`))
+  try {
+    const source = join(workDir, 'reel.mp4')
+    if (!await readReelVideo(service, reel.video_url, source)) return { ok: false, reason: 'The reel\'s video could not be read.' }
+    const footage = reel.content?.footage
+    return await saveVideoCarousel(service, {
+      workspaceId: params.workspaceId,
+      carouselId: params.carouselId,
+      carousel,
+      ownerUserId: params.ownerUserId,
+      reelPath: source,
+      workDir,
+      headlineFallback: typeof reel.content?.headline === 'string' ? reel.content.headline : 'Video carousel',
+      credits: reelCreditLines(reel.content),
+      footage: { source_post_url: footage?.source_post_url ?? null, owner_handle: footage?.owner_handle ?? '', licence_note: footage?.licence_note ?? null },
+      ...(footage?.platform ? { platform: footage.platform } : {}),
+      reelPieceId: params.reelPieceId,
+      planItemId: null,
+      operation: 'video_carousel_compose',
+      startedAt: Date.now(),
+      run: deps.run,
+    })
   } catch (err) {
     console.error('[video-carousel] failed', { carouselId: params.carouselId, error: (err as Error).message })
     return { ok: false, reason: 'The video carousel could not be made.' }
   } finally {
-    if (stored) await deleteStoredReel(service, stored).catch(() => undefined)
+    await rm(workDir, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+/**
+ * ENG-1198 — the morning's pair (Andre, 9 Oct: a same-story clip only ever opens its carousel): the
+ * kept clip the hunt watched is made into a branded reel in the brand's default style, titled with
+ * the carousel's cover headline, then cut to 4:5 as slide 1. Its compute counts toward the day's cap.
+ */
+export async function makeVideoCarouselFromCandidate(service: SupabaseClient, params: {
+  workspaceId: string
+  carouselId: string
+  candidateId: string
+  ownerUserId: string
+  planItemId: string | null
+}, deps: { render?: typeof renderBrandReel; run?: (args: string[], timeoutMs: number) => Promise<unknown>; deadlineMs?: number } = {}): Promise<VideoCarouselOutcome> {
+  // Every step sized from what is left, so the slot never runs past the route's limit (review, 9 Oct).
+  const deadline = deps.deadlineMs ?? Date.now() + SLOT_MS
+  const timeLeft = () => deadline - Date.now()
+  const [carousel, candidate] = await Promise.all([
+    readCarousel(service, params.workspaceId, params.carouselId),
+    getCandidate(service, params.candidateId).catch(() => null),
+  ])
+  if (!carousel) return { ok: false, reason: 'That carousel could not be read.' }
+  if (!candidate || candidate.client_workspace_id !== params.workspaceId) return { ok: false, reason: 'The video kept for this carousel could not be read.' }
+  const refusal = videoCarouselRefusal(carousel)
+  if (refusal) return { ok: false, reason: refusal }
+  if (await alreadyHasVideoCarousel(service, params.workspaceId, params.carouselId)) return { ok: false, reason: 'This carousel already has a video carousel in the feed.' }
+  if (candidate.window_start == null || candidate.window_end == null) return { ok: false, reason: 'The kept video has no chosen part.' }
+  if (!ffmpegBinaryPath()) return { ok: false, reason: 'The video tool is not available on this server.' }
+
+  const workDir = await mkdtemp(join(tmpdir(), `video-carousel-${params.carouselId.slice(0, 8)}-`))
+  try {
+    const kept = await fetchKeptSource(service, candidate as never, join(workDir, 'source.mp4'))
+    if (!kept) return { ok: false, reason: 'The kept video could not be read back.' }
+    const analysis = (candidate.analysis ?? {}) as { keepClear?: KeepClearBand[]; ownLogoCorners?: OwnLogoCorner[]; clean_plan?: { kind?: string; top?: number; bottom?: number }; credit?: { account?: string; platform?: 'instagram' | 'tiktok' | 'x'; post_url?: string } }
+    let clipPath = kept.path
+    let start = Number(candidate.window_start)
+    const end = Number(candidate.window_end)
+    let keepClear = analysis.keepClear ?? []
+    // ENG-1173 — clutter the hunt planned to crop is cropped off first, as for a morning reel.
+    if (analysis.clean_plan?.kind === 'crop') {
+      const crop = { top: analysis.clean_plan.top ?? 0, bottom: analysis.clean_plan.bottom ?? 0 }
+      const cropped = join(workDir, 'cropped.mp4')
+      const cropMs = Math.min(90_000, timeLeft() - RENDER_NEEDS_MS - CUT_AND_STORE_NEEDS_MS)
+      if (cropMs < 10_000) return { ok: false, reason: 'There was no time left to make the video carousel.' }
+      await cropClip(clipPath, cropped, crop, cropMs, { startSeconds: start, durationSeconds: end - start })
+      clipPath = cropped
+      start = 0
+      keepClear = shiftBands(keepClear, crop)
+    }
+    const probed = await probeMedia(clipPath)
+    if (!probed.width || !probed.height || probed.durationSeconds == null) return { ok: false, reason: 'The kept video could not be read.' }
+    const [branding, { data: ws }] = await Promise.all([
+      loadReelBranding(service, params.workspaceId),
+      service.from('client_workspaces').select('brand_kit_id').eq('id', params.workspaceId).maybeSingle(),
+    ])
+    const style = await resolveReelStyle(service, params.workspaceId, (ws as { brand_kit_id?: string | null } | null)?.brand_kit_id ?? null, null)
+    const maxSeconds = style.recipe?.pacing.maxSeconds ?? 60
+    // The chosen part's length (a cropped file starts at that part), within the file and the style's limit.
+    const seconds = Math.min(end - Number(candidate.window_start), probed.durationSeconds - start, maxSeconds)
+    const reelPath = join(workDir, 'reel.mp4')
+    const startedAt = Date.now()
+    const rendered = await withRenderSlot(Math.max(0, Math.min(60_000, timeLeft() - RENDER_NEEDS_MS - CUT_AND_STORE_NEEDS_MS)), async () => {
+      const renderMs = Math.min(120_000, timeLeft() - CUT_AND_STORE_NEEDS_MS)
+      if (renderMs < 20_000) return false
+      await (deps.render ?? renderBrandReel)({
+      timeoutMs: renderMs,
+      clipPath,
+      workDir,
+      outPath: reelPath,
+      sourceWidth: probed.width!,
+      sourceHeight: probed.height!,
+      startSeconds: start,
+      durationSeconds: seconds,
+      template: style.recipe ? plannerTemplateFor(style.recipe) : style.template,
+      recipe: style.recipe,
+      branding,
+      headline: carouselHeadline(carousel) ?? '',
+      keepClear,
+      ownLogoCorners: analysis.ownLogoCorners ?? [],
+      })
+      return true
+    })
+    if (!rendered) return { ok: false, reason: 'There was no time left to make the video carousel.' }
+    // The original creator, when the hunt found a clean copy of their footage elsewhere (ENG-1173).
+    const creditAccount = analysis.credit?.account ?? candidate.account
+    const creditPlatform = analysis.credit?.platform ?? candidate.platform
+    return await saveVideoCarousel(service, {
+      workspaceId: params.workspaceId,
+      carouselId: params.carouselId,
+      carousel,
+      ownerUserId: params.ownerUserId,
+      reelPath,
+      workDir,
+      headlineFallback: 'Video carousel',
+      credits: [creditLine(creditAccount, creditPlatform as ReelPlatform)],
+      footage: { source_post_url: analysis.credit?.post_url ?? candidate.post_url, owner_handle: creditAccount.replace(/^@+/, ''), licence_note: null },
+      platform: creditPlatform,
+      reelPieceId: null,
+      planItemId: params.planItemId,
+      operation: MORNING_VIDEO_CAROUSEL_OPERATION,
+      startedAt,
+      run: deps.run,
+      timeLeft,
+    })
+  } catch (err) {
+    console.error('[video-carousel] from the morning clip failed', { carouselId: params.carouselId, error: (err as Error).message })
+    return { ok: false, reason: 'The video carousel could not be made.' }
+  } finally {
     await rm(workDir, { recursive: true, force: true }).catch(() => undefined)
   }
 }

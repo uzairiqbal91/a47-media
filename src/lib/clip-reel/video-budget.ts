@@ -27,7 +27,10 @@ export interface VideoSpend {
 /** ENG-1197 — a slideshow the morning offered (and a person accepted): it counts toward the day's cap. */
 export const MORNING_SLIDESHOW_OPERATION = 'morning_slideshow_compose'
 
-export const VIDEO_CHOICE_OPERATIONS = ['reel_pick', 'reel_candidate_screen', 'reel_choose', 'reel_search', MORNING_SLIDESHOW_OPERATION] as const
+/** ENG-1198 — a video carousel the morning offered (a person accepted): it counts toward the day's cap. */
+export const MORNING_VIDEO_CAROUSEL_OPERATION = 'morning_video_carousel_compose'
+
+export const VIDEO_CHOICE_OPERATIONS = ['reel_pick', 'reel_candidate_screen', 'reel_choose', 'reel_search', MORNING_SLIDESHOW_OPERATION, MORNING_VIDEO_CAROUSEL_OPERATION] as const
 
 export async function videoSpendForDay(
   service: SupabaseClient,
