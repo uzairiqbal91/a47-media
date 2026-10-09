@@ -62,6 +62,7 @@ import { notifyWhenVideosSettle } from './reel-card-notice'
 import { ITEM_BUCKETS, type ItemBucket } from './types'
 import type { MorningVideoCandidate } from './video-candidates'
 import { TOP_UP_MIN_TIME_LEFT_MS, nextTopUpTier, topUpHunt, type TopUpDeps } from './video-topup'
+import { slideshowOffersForPlan } from './morning-slideshow'
 
 /** How many contenders the morning watches: twice the day's videos, so a weak fit can be passed over. */
 export const HUNT_CONTENDERS = 6
@@ -255,7 +256,9 @@ export async function advanceVideoHunt(service: SupabaseClient, planId: string, 
     // unreadable list).
     const notes = claimed.brief.topUpNotes ?? {}
     const searched = (claimed.tiers_done ?? []).some((tier) => !notes[tier] || notes[tier] === 'no credible video found')
-    await updateHunt(service, planId, { stage: 'done', outcome: { chosen: 0, passed: [], note: searched ? NOTHING_FOUND_NOTE : null }, claimed_at: null })
+    // ENG-1197 — no video today: the day's carousel stories may be offered a photo slideshow instead.
+    const offers = await slideshowOffersForPlan(service, planId, claimed.brief.max)
+    await updateHunt(service, planId, { stage: 'done', outcome: { chosen: 0, passed: [], note: searched ? NOTHING_FOUND_NOTE : null, ...(offers.length ? { slideshow_offers: offers } : {}) }, claimed_at: null })
     // Sent unless the morning already announced the card (a no-op then).
     await notifyWhenVideosSettle(service, planId, now).catch((error: unknown) => {
       console.error('[video-hunt] card notice failed; the sweep retries it', { planId, error: (error as Error).message })
@@ -346,6 +349,11 @@ export async function advanceVideoHunt(service: SupabaseClient, planId: string, 
     note: reelIds === null
       ? 'The day was stopped before the videos were chosen.'
       : chosen.length === 0 ? NO_FIT_NOTE : null,
+  }
+  // ENG-1197 — the video places left unused may be offered as photo slideshows of the carousel stories.
+  if (reelIds !== null) {
+    const offers = await slideshowOffersForPlan(service, planId, claimed.brief.max - chosen.length)
+    if (offers.length > 0) outcome.slideshow_offers = offers
   }
   await updateHunt(service, planId, { stage: 'done', outcome, claimed_at: null })
 

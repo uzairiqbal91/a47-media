@@ -30,6 +30,7 @@ import { agentVideoApprovalRefusal } from '@/lib/agent/video-approval'
 import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesPending } from '@/lib/content/article-pictures-state'
 import { recordRejectionLearning } from '@/lib/learning/record-rejection'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { startAcceptedSlideshowAfterResponse } from '@/lib/editorial/morning-slideshow'
 
 const COMPLIANCE_REQUIRED = { error: 'compliance_gate_required' as const }
 
@@ -190,6 +191,9 @@ export async function handleV1ReviewDecision(req: NextRequest, contentOutputId: 
       opened.log(500)
       return serverErrorResponse()
     }
+
+    // ENG-1197 — an approved carousel whose photo slideshow a person accepted on the card is made now.
+    if (parsed.data.action === 'approve') startAcceptedSlideshowAfterResponse(opened.supabase, contentOutputId)
 
     if (parsed.data.action === 'reject' && parsed.data.rejection_reason) {
       const workspaceId = row.client_workspace_id

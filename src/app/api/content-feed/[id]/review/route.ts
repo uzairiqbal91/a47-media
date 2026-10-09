@@ -11,6 +11,7 @@ import {
   readCarouselQaFromCarouselCopy,
 } from '@/lib/content/carousel-qa-snapshot'
 import { ARTICLE_PICTURES_PENDING_CODE, articlePicturesRefusal } from '@/lib/content/article-pictures-state'
+import { startAcceptedSlideshowAfterResponse } from '@/lib/editorial/morning-slideshow'
 
 type RouteParams = { params: Promise<{ id: string }> }
 
@@ -169,6 +170,10 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   // killed before a proposed rule landed — reject looked broken even when review_status flipped.
   // Do NOT move this onto WorkflowAgent: human review is a sync HTTP action; `after()` is the
   // established pattern for best-effort post-response work in this repo.
+  // ENG-1197 — an approved carousel whose story's photo slideshow a person accepted on the card is
+  // made now (once, within the day's video cap). Best-effort after the response, like the learning.
+  if (action === 'approve') startAcceptedSlideshowAfterResponse(serviceClient, id)
+
   if (contentOutput.client_workspace_id && action === 'reject') {
     const workspaceId = contentOutput.client_workspace_id as string
     const rejectionReason = String(rejection_reason)

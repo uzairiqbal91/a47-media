@@ -35,6 +35,8 @@ export interface HuntOutcome {
   passed: Array<{ account: string; post_url: string; reason: string }>
   /** The plain line the card shows when no video was chosen. */
   note: string | null
+  /** ENG-1197 — carousel stories offered a photo slideshow (the day's video places left unused). */
+  slideshow_offers?: Array<{ item_id: string; headline: string }>
 }
 
 export interface VideoHuntRow {

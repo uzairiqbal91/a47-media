@@ -30,8 +30,9 @@ export async function dispatchCandidateVets(candidateIds: readonly string[]): Pr
 }
 
 /** ENG-1178 — make a slideshow of an approved carousel in a slot of its own (ffmpeg). */
-export async function dispatchSlideshow(carouselId: string, workspaceId: string, ownerUserId: string, conversationId?: string | null): Promise<{ started: string[]; failed: string[] }> {
-  return dispatch([carouselId], (slideshowCarouselId) => ({ slideshowCarouselId, workspaceId, ownerUserId, ...(conversationId ? { conversationId } : {}) }))
+export async function dispatchSlideshow(carouselId: string, workspaceId: string, ownerUserId: string, conversationId?: string | null, planItemId?: string | null): Promise<{ started: string[]; failed: string[] }> {
+  // ENG-1197 — a morning slideshow names its carousel's plan item: its compute counts toward the day's cap.
+  return dispatch([carouselId], (slideshowCarouselId) => ({ slideshowCarouselId, workspaceId, ownerUserId, ...(conversationId ? { conversationId } : {}), ...(planItemId ? { planItemId } : {}) }))
 }
 
 /** ENG-1179 — cut a reel to 4:5 and make it slide 1 of an approved carousel, in a slot of its own (ffmpeg). */

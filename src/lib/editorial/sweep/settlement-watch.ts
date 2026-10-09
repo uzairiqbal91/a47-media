@@ -24,6 +24,7 @@ import {
 } from './sweep-context'
 import { heldLine, heldMessage, madeFailedMessage } from './sweep-copy'
 import { replaceUnreadablePick } from './unreadable-swap'
+import { startAcceptedSlideshow } from '@/lib/editorial/morning-slideshow'
 
 /**
  * ENG-534 (ENG-529 U4) — settle the agent turns the execution run started.
@@ -333,7 +334,6 @@ async function settleOne(
     // A clip reel's carousel fallback is a carousel (ENG-1030 holds only the video itself).
     deliveredFormat: expected,
   })
-
   const made = await transitionItemExecution(ctx.service, {
     itemId: item.id,
     from: ['making'],
@@ -349,6 +349,9 @@ async function settleOne(
     },
   })
   if (!made) return 'waiting'
+  // ENG-1197 — now the item points at its carousel: one approved here (or already) whose photo
+  // slideshow a person accepted on the card is made now. Never throws.
+  await startAcceptedSlideshow(ctx.service, output.id)
 
   await recordEvent(ctx.service, {
     planId: entry.plan.id,

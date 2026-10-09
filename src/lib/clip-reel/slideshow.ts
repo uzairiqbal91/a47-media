@@ -52,6 +52,7 @@ const RENDER_TIMEOUT_MS = 150_000
 const FPS = 30
 
 import { SLIDESHOW_MAX_SLIDES, slidesFromCarousel, type SlideshowSlide } from './slideshow-slides'
+import { MORNING_SLIDESHOW_OPERATION } from './video-budget'
 export { slidesFromCarousel, type SlideshowSlide }
 
 /** Each slide's time on screen, fitting 60 s; a short slideshow is held to the reel minimum. PURE. */
@@ -217,6 +218,8 @@ export async function makeSlideshowFromCarousel(service: SupabaseClient, params:
    * slideshow itself is approved by a person.
    */
   allowPendingFromConversation?: boolean
+  /** ENG-1197 — a morning slideshow: its carousel's plan item, so its compute counts toward the day's video cap. */
+  planItemId?: string | null
 }, deps: { render?: typeof renderSlideshow } = {}): Promise<SlideshowOutcome> {
   const { data: carousel, error } = await service
     .from('content_outputs')
@@ -286,9 +289,9 @@ export async function makeSlideshowFromCarousel(service: SupabaseClient, params:
       ownerUserId: params.ownerUserId,
       externalId: `${created.contentOutputId}:slideshow-compose`,
       seconds: (Date.now() - startedAt) / 1000,
-      planItemId: null,
+      planItemId: params.planItemId ?? null,
       runId: created.runId,
-      operation: 'slideshow_compose',
+      operation: params.planItemId ? MORNING_SLIDESHOW_OPERATION : 'slideshow_compose',
     })
     return { ok: true, contentOutputId: created.contentOutputId, seconds: rendered.durationSeconds }
   } catch (err) {

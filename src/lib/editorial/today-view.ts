@@ -73,6 +73,8 @@ export interface TodayVideoHunt {
   /** "No video fit the brand today…" when none was chosen. */
   note: string | null
   passed: Array<{ account: string; postUrl: string; reason: string }>
+  /** ENG-1197 — the carousel stories offered a photo slideshow (plan item ids). */
+  slideshowOffers?: string[]
 }
 
 async function loadTodayVideoHunt(client: SupabaseClient, planId: string): Promise<TodayVideoHunt | undefined> {
@@ -86,7 +88,7 @@ async function loadTodayVideoHunt(client: SupabaseClient, planId: string): Promi
     return undefined
   }
   if (!hunt) return undefined
-  const row = hunt as { stage: string; outcome: { chosen?: number; note?: string | null; passed?: Array<{ account: string; post_url: string; reason: string }> } | null }
+  const row = hunt as { stage: string; outcome: { chosen?: number; note?: string | null; passed?: Array<{ account: string; post_url: string; reason: string }>; slideshow_offers?: Array<{ item_id: string }> } | null }
   let watching = 0
   if (row.stage !== 'done') {
     const { count } = await client
@@ -102,6 +104,7 @@ async function loadTodayVideoHunt(client: SupabaseClient, planId: string): Promi
     chosen: row.outcome?.chosen ?? 0,
     note: row.outcome?.note ?? null,
     passed: (row.outcome?.passed ?? []).map((p) => ({ account: p.account, postUrl: p.post_url, reason: p.reason })),
+    slideshowOffers: (row.outcome?.slideshow_offers ?? []).map((offer) => offer.item_id),
   }
 }
 

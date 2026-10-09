@@ -27,6 +27,7 @@ import {
 } from './today-copy'
 import { TodaySources } from './TodaySources'
 import { TodayVideoReview, type VideoReviewAction } from './TodayVideoReview'
+import { readAcceptedSlideshow, type AcceptedSlideshow } from '@/lib/editorial/morning-slideshow-state'
 import type { TodayReel } from '@/lib/editorial/today-view'
 
 /** A video can be watched, changed and approved only while its story is still to come. */
@@ -141,6 +142,8 @@ export function TodayPickCard({
   refreshApproval = null,
   reel = null,
   onVideoAction,
+  slideshowOffered = false,
+  onAcceptSlideshow,
 }: {
   workspaceId: string
   item: DailyPlanItemRow
@@ -184,6 +187,10 @@ export function TodayPickCard({
   reel?: TodayReel | null
   /** ENG-1039 — approve / take back / change the finished video. Absent on a past day's card. */
   onVideoAction?: (body: VideoReviewAction) => Promise<{ ok: boolean; error?: string }>
+  /** ENG-1197 — no video fit today: a photo slideshow of this carousel story is offered. */
+  slideshowOffered?: boolean
+  /** ENG-1197 — accept the offer. Absent on a past day's card. */
+  onAcceptSlideshow?: () => Promise<{ ok: boolean; error?: string; note?: string }>
 }) {
   const [footageOpen, setFootageOpen] = useState(false)
   const [clipUrl, setClipUrl] = useState('')
@@ -437,6 +444,10 @@ export function TodayPickCard({
           onAction={onVideoAction}
         />
       )}
+      {/* ENG-1197 — no video fit today: a photo slideshow of this story, made once it is approved. */}
+      {slideshowOffered && (
+        <SlideshowOffer accepted={readAcceptedSlideshow(item.material)} onAccept={onAcceptSlideshow} />
+      )}
       {repostVideo && !onVideoAction && (
         <p className="mt-2.5 rounded-md border border-black/10 bg-background p-2 text-[11.5px] leading-relaxed text-muted-foreground">
           {repostVideoSentence(repostVideo)}{' '}
@@ -649,5 +660,42 @@ export function TodayPickCard({
         </div>
       )}
     </article>
+  )
+}
+
+/** ENG-1197 — the offer, or what became of it once accepted. */
+function SlideshowOffer({ accepted, onAccept }: { accepted: AcceptedSlideshow | null; onAccept?: () => Promise<{ ok: boolean; error?: string; note?: string }> }) {
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<string | null>(null)
+  const line = accepted?.note
+    ?? (accepted?.started_at ? 'The photo slideshow is being made. It appears in the feed as a video to watch and approve.'
+      : accepted ? 'Photo slideshow accepted: it is made once this carousel is approved.' : null)
+  return (
+    <div className="mt-2.5 rounded-md border border-black/10 bg-background p-2 text-[11.5px] leading-relaxed">
+      {line ? (
+        <p className="text-muted-foreground">{line}</p>
+      ) : (
+        <>
+          <p className="text-muted-foreground">No video fit this story today. Also make a short photo slideshow from this carousel&apos;s photos? It is made once the carousel is approved, and you approve the video before it can post.</p>
+          {onAccept && (
+            <button
+              type="button"
+              disabled={busy}
+              className="mt-1.5 rounded-md border border-black/15 px-2 py-1 text-[11.5px] font-semibold text-foreground disabled:opacity-60"
+              onClick={() => {
+                setBusy(true)
+                setMessage(null)
+                void onAccept()
+                  .then((result) => setMessage(result.ok ? result.note ?? 'Accepted.' : result.error ?? 'That did not save. Try again.'))
+                  .finally(() => setBusy(false))
+              }}
+            >
+              {busy ? 'Saving…' : 'Make a photo slideshow'}
+            </button>
+          )}
+          {message && <p className="mt-1 text-muted-foreground">{message}</p>}
+        </>
+      )}
+    </div>
   )
 }
