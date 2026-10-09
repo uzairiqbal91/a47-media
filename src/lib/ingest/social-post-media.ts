@@ -35,6 +35,7 @@ import { monidRows, runMonidJson, SOCIAL_READ_UNCONFIGURED, socialVendorsConfigu
 import { FACEBOOK_CDN_HOST_SUFFIXES, hostMatchesSuffixes, isFacebookCdnHost, isSocialHost } from '@/lib/net/social-hosts'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { downloadBoundedVideo } from '@/lib/net/download-bounded-video'
+import { withSeparateAudio } from './instagram-audio'
 import {
   fetchInstagramPostClip,
   INSTAGRAM_MEDIA_HOST_SUFFIXES,
@@ -1432,11 +1433,13 @@ export async function acquireSocialVideo(target: WatchTarget & { ok: true }, opt
       connectTimeIpCheck: true,
     })
     if (!download.ok) return { ok: false, code: /limit/i.test(download.reason) ? 'too_large' : 'vendor_error', reason: download.reason, ...runOf(fetched) }
+    // ENG-1212 — a post whose sound is a separate file: joined, so the clip is not skipped as silent.
+    const withSound = await withSeparateAudio(download.path, fetched.clip.audioUrl, { maxBytes: options.maxBytes, allowHostSuffixes: INSTAGRAM_MEDIA_HOST_SUFFIXES })
     return {
       ok: true,
       platform: 'instagram',
       path: download.path,
-      bytes: download.bytes,
+      bytes: withSound.bytes ?? download.bytes,
       sourceUrl: canonicalPostUrl(fetched.clip.postUrl, target.url, 'instagram'),
       authorHandle: `@${fetched.clip.ownerHandle}`,
       caption: fetched.clip.caption,

@@ -88,6 +88,8 @@ export const INSTAGRAM_MEDIA_HOST_SUFFIXES = [
 
 export interface InstagramClip {
   videoUrl: string
+  /** ENG-1212 — the separate sound track, when Instagram keeps one (the video file is then silent). */
+  audioUrl?: string
   thumbnailUrl?: string
   /** The handle the ACTOR reports as the owner — never the account that was queried. */
   ownerHandle: string
@@ -306,6 +308,8 @@ export function parseReelItem(row: unknown): InstagramReelCandidate | null {
 
   const videoUrl = str('videoUrl')
   if (!videoUrl) return null
+  // ENG-1212 — some posts keep the sound in a separate file (the picture-only `videoUrl` is silent).
+  const audioUrl = str('audioUrl')
 
   const shortCode = str('shortCode')
   const postUrl = str('url') ?? str('inputUrl')
@@ -317,6 +321,7 @@ export function parseReelItem(row: unknown): InstagramReelCandidate | null {
 
   return {
     videoUrl,
+    ...(audioUrl ? { audioUrl } : {}),
     postUrl,
     ownerHandle,
     thumbnailUrl: str('displayUrl'),
