@@ -103,7 +103,7 @@ import { PROPS_CARRY_NO_TEXT_RULE } from '@/lib/content/carousel-ai-reference-pr
 import { CAROUSEL_PAINT_HEDGE_USAGE_TAG } from '@/lib/content/carousel-paint-hedge'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 import { CAROUSEL_COPY_REPAINT_USAGE_TAG, CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG, ILLUSTRATED_REPAINT_RESERVE_MS, renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
-import { PHOTOREAL_REPAINT_CLOSING_NOTE, PHOTOREAL_REPAINT_RULE } from '@/lib/content/carousel-photo-window'
+import { PHOTOREAL_REPAINT_CLOSING_NOTE, PHOTOREAL_REPAINT_RULE, SIMPLIFIED_REPAINT_RULE } from '@/lib/content/carousel-photo-window'
 
 /** A slide-sized PNG, so the OCR boxes below are delivered-slide coordinates with no crop. */
 const SLIDE_PNG = await sharp({ create: { width: 1080, height: 1350, channels: 3, background: '#223344' } }).png().toBuffer()
@@ -914,13 +914,93 @@ describe('ENG-985 — a painted picture that reads as a photo of people or signs
     expect(slides[0]).toMatchObject({ model: 'gpt-image-2.5-flare', picture_repaint: { first: ['painted_photoreal_people_or_signs'], outcome: 'repainted' } })
   })
 
-  it('review round 1 — an illustrated repaint that breaks words the first paint had right is not kept: text-only', async () => {
+  it('review round 1 — an illustrated repaint that breaks words the first paint had right is not kept; ENG-1132 — nor is its one-object repaint that breaks them too: text-only, no third repaint', async () => {
     deck(1, { generatedPictures: true })
-    mocks.words.mockResolvedValueOnce(CLEAN).mockResolvedValueOnce(mismatch({ missing: [BODY] }))
-    mocks.probe.mockResolvedValueOnce({ ...photo, people: true }).mockResolvedValueOnce(illustration)
+    mocks.words
+      .mockResolvedValueOnce(CLEAN)
+      .mockResolvedValueOnce(mismatch({ missing: [BODY] }))
+      .mockResolvedValueOnce(mismatch({ missing: [BODY] }))
+    mocks.probe.mockResolvedValueOnce({ ...photo, people: true }).mockResolvedValue(illustration)
     const { slides } = await render()
+    // The first paint, the illustrated repaint, the one-object repaint: never a fourth paid paint.
+    expect(mocks.generate).toHaveBeenCalledTimes(3)
+    expect(repaints()).toHaveLength(2)
+    expect(mocks.composeFallback).toHaveBeenCalledTimes(1)
+    expect(slides[0]).toMatchObject({
+      model: 'html',
+      word_check: { repaint: { kept: 'first', simplified: { status: 'painted', kept: 'first', after: 'words' } } },
+      picture_repaint: { outcome: 'text_only' },
+    })
+  })
+
+  it('ENG-1132 (8 Oct, berita ks slide 3) — an illustrated repaint that reads as made but DROPS a line buys the one-object repaint, told the line; kept when clean', async () => {
+    deck(1, { generatedPictures: true })
+    mocks.words
+      .mockResolvedValueOnce(CLEAN)
+      .mockResolvedValueOnce(mismatch({ missing: [BODY] }))
+      .mockResolvedValueOnce(CLEAN)
+    mocks.probe.mockResolvedValueOnce({ ...photo, people: true }).mockResolvedValue(illustration)
+    const { slides } = await render()
+    expect(mocks.generate).toHaveBeenCalledTimes(3)
+    expect(repaints()).toHaveLength(2)
+    const second = repaints()[1]
+    expect(optionsOf(second).model).toBe('gpt-image-2.5-flare')
+    expect(optionsOf(second).fallbackModels).toEqual([])
+    expect(promptOf(second)).toContain(SIMPLIFIED_REPAINT_RULE)
+    expect(promptOf(second)).toContain(`Paint these lines exactly as written, letter for letter, and complete: "${BODY}".`)
+    expect(mocks.composeFallback).not.toHaveBeenCalled()
+    expect(slides[0]).toMatchObject({
+      model: 'gpt-image-2.5-flare',
+      picture_repaint: { first: ['painted_photoreal_people_or_signs'], outcome: 'repainted' },
+      word_check: { repaint: { kept: 'repaint_simplified', simplified: { status: 'painted', kept: 'repaint', after: 'words' } } },
+    })
+    expect(slides[0].reason_codes).not.toContain('html_fallback')
+  })
+
+  it('ENG-1132 — no time left after a repaint that dropped words: no second repaint, text-only', async () => {
+    deck(1, { generatedPictures: true })
+    mocks.words.mockResolvedValueOnce(CLEAN).mockImplementationOnce(async () => {
+      // The illustrated repaint's word check ran the slide's clock out, after its picture check read it.
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      vi.setSystemTime(Date.now() + 10 * 60_000)
+      return mismatch({ missing: [BODY] })
+    })
+    mocks.probe.mockResolvedValueOnce({ ...photo, people: true }).mockResolvedValue(illustration)
+    const { slides } = await render().finally(() => vi.useRealTimers())
     expect(repaints()).toHaveLength(1)
-    expect(slides[0]).toMatchObject({ model: 'html', word_check: { repaint: { kept: 'first' } }, picture_repaint: { outcome: 'text_only' } })
+    expect(slides[0]).toMatchObject({
+      model: 'html',
+      word_check: { repaint: { kept: 'first', simplified: { status: 'skipped', reason: 'no_time_left', after: 'words' } } },
+    })
+  })
+
+  it('ENG-1132 — an illustrated repaint that pushes its words out of the safe area buys the one-object repaint too', async () => {
+    deck(1, { generatedPictures: true })
+    const edge = { data: { blocks: [{ confidence: 90, paragraphs: [{ confidence: 90, text: 'TOP economically', bbox: { x0: 0, y0: 0, x1: 1080, y1: 1440 }, lines: [
+      { text: 'TOP', words: [{ text: 'TOP', confidence: 94, bbox: { x0: 120, y0: 10, x1: 300, y1: 60 } }] },
+      { text: 'economically', words: [{ text: 'economically', confidence: 94, bbox: { x0: 120, y0: 1380, x1: 600, y1: 1435 } }] },
+    ] }] }] } }
+    mocks.recognize.mockResolvedValueOnce(reads(HEADLINE)).mockResolvedValueOnce(edge)
+    mocks.probe.mockResolvedValueOnce({ ...photo, people: true }).mockResolvedValue(illustration)
+    const { slides } = await render()
+    expect(mocks.generate).toHaveBeenCalledTimes(3)
+    expect(repaints()).toHaveLength(2)
+    expect(slides[0]).toMatchObject({
+      word_check: {
+        attempts: expect.arrayContaining([{ attempt: 'repaint', verdict: 'text_outside_safe_area' }]),
+        repaint: { kept: 'repaint_simplified', simplified: { status: 'painted', kept: 'repaint', for: ['words'], after: 'words' } },
+      },
+    })
+  })
+
+  it('ENG-1132 — a words-only repaint (no photograph anywhere) that fails again buys no second repaint', async () => {
+    deck(1, { generatedPictures: true })
+    mocks.words.mockResolvedValue(mismatch({ missing: [BODY] }))
+    mocks.probe.mockResolvedValue(illustration)
+    const { slides } = await render()
+    expect(mocks.generate).toHaveBeenCalledTimes(2)
+    expect(repaints()).toHaveLength(0)
+    expect(slides[0].word_check).not.toHaveProperty('repaint.simplified')
   })
 
   it('a repaint whose picture could not be read is not known to be clean: text-only', async () => {

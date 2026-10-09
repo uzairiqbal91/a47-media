@@ -2277,7 +2277,19 @@ export async function renderAiReferenceCarouselForRun(params: {
               // ENG-1132 — an illustrated repaint that STILL reads as a photograph buys one more, told to
               // drop the scene for one simple drawn object (7 Oct: the taxi slide painted a street with
               // signs twice and went text-only). Only for the picture, only with time for its checks.
-              const repaintOnce = async (round: 1 | 2): Promise<{ record: Record<string, unknown>; stillPhotoreal: boolean }> => {
+              // 8 Oct (berita ks, d06dc6e9 slide 3): the first illustrated repaint read as made but
+              // DROPPED a body line, so it was refused for its words and, being no photograph, bought
+              // no second try: the slide went text-only. A repaint refused for its words buys the same
+              // one more, told the lines it got wrong. Never a third: round 2 is the last either way.
+              type RepaintRound = {
+                record: Record<string, unknown>
+                stillPhotoreal: boolean
+                /** The repaint read as made but broke the words (or pushed them out of the safe area). */
+                wordsFailed: boolean
+                /** The lines the repaint got wrong, for the one after it. */
+                wordCorrections: CarouselPaintedCopyCorrections | null
+              }
+              const repaintOnce = async (round: 1 | 2, roundCorrections: CarouselPaintedCopyCorrections | null = correctWords ? corrections : null): Promise<RepaintRound> => {
                 const repaintStartedAt = Date.now()
                 const roundLeftMs = round === 1 ? leftMs : slideLeftMs()
                 try {
@@ -2287,7 +2299,7 @@ export async function renderAiReferenceCarouselForRun(params: {
                     model: result.model,
                     fallbackModels: [],
                     usageTag: illustrate ? CAROUSEL_ILLUSTRATED_REPAINT_USAGE_TAG : CAROUSEL_COPY_REPAINT_USAGE_TAG,
-                    ...(correctWords && corrections ? { copyCorrections: corrections } : {}),
+                    ...(roundCorrections ? { copyCorrections: roundCorrections } : {}),
                     ...(illustrate ? { illustrated: true as const } : {}),
                     ...(round === 2 ? { simplifiedIllustration: true as const } : {}),
                   }), result)
@@ -2333,9 +2345,16 @@ export async function renderAiReferenceCarouselForRun(params: {
                     wordCheck = repaintCheck.check
                     shippedPicture = repaintPicture
                   }
+                  const stillPhotoreal = !repaintKept && repaintPicture !== null && photorealRepaintCodes(repaintPicture.reasonCodes).length > 0
+                  const readAsMade = repaintPicture !== null && photorealRepaintCodes(repaintPicture.reasonCodes).length === 0 && !repaintPicture.unread
+                  const brokeWords = repaintCheck === null
+                    || (readAsMade && first.status === 'match' && repaintCheck.check.status === 'mismatch')
+                  const repaintWords = repaintCheck?.check
                   return {
                     record,
-                    stillPhotoreal: !repaintKept && repaintPicture !== null && photorealRepaintCodes(repaintPicture.reasonCodes).length > 0,
+                    stillPhotoreal,
+                    wordsFailed: !repaintKept && !stillPhotoreal && brokeWords,
+                    wordCorrections: repaintWords?.status === 'mismatch' ? paintedCopyCorrections(repaintWords, expectedLines) : null,
                   }
                 } catch (repaintError) {
                   return {
@@ -2347,16 +2366,24 @@ export async function renderAiReferenceCarouselForRun(params: {
                       for: repaintFor,
                     },
                     stillPhotoreal: false,
+                    wordsFailed: false,
+                    wordCorrections: null,
                   }
                 }
               }
               const firstRepaint = await repaintOnce(1)
               repaintRecord = firstRepaint.record
-              if (illustrate && firstRepaint.stillPhotoreal) {
+              if (illustrate && (firstRepaint.stillPhotoreal || firstRepaint.wordsFailed)) {
                 const secondLeftMs = slideLeftMs()
-                const simplified = secondLeftMs < reserveMs
-                  ? { status: 'skipped', reason: 'no_time_left', left_ms: secondLeftMs, reserve_ms: reserveMs }
-                  : (await repaintOnce(2)).record
+                const secondFor = firstRepaint.wordsFailed ? 'words' : 'photoreal'
+                // The words the first repaint got wrong are what the second is told to paint right.
+                const secondCorrections = firstRepaint.wordCorrections
+                  && (firstRepaint.wordCorrections.linesToPaint.length > 0 || firstRepaint.wordCorrections.removeExtraText)
+                  ? firstRepaint.wordCorrections
+                  : correctWords ? corrections : null
+                const simplified: Record<string, unknown> = secondLeftMs < reserveMs
+                  ? { status: 'skipped', reason: 'no_time_left', left_ms: secondLeftMs, reserve_ms: reserveMs, after: secondFor }
+                  : { ...(await repaintOnce(2, secondCorrections)).record, for: [secondFor], after: secondFor }
                 repaintRecord = {
                   ...repaintRecord,
                   // The top-level `kept` names the paint that ships (review of PR 1489).

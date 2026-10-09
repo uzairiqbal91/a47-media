@@ -3337,7 +3337,11 @@ export async function composeHtmlFallbackSlide(params: {
   // fake-photo paint) used that layout's small text boxes around an empty picture area: 7 Oct, a taxi
   // slide came out as a few small lines on a bare page. The words take the page instead, in the
   // brand's own type and colours, larger. A style with no picture area keeps its own layout.
-  if (!background && referenceLayout?.mediaBox) {
+  // 8 Oct (berita ks, slide 3): a set with only a COVER reference gives a middle slide NO reference
+  // layout, so the room for a picture is the slide's archetype's (`mediaMode`); keying on the
+  // reference alone drew the archetype's small boxes at the foot of an empty page. The same rule the
+  // photo pool uses to decide which slides take a picture.
+  if (!background && referenceSlideHasPictureBox(context.input.styleProfile, slide)) {
     const page = textOnlyPageSlots(copySlots.headline, copySlots.body, context.input.height)
     return composeSatoriCarouselSlide({
       // No eyebrow: with no eyebrow slot the compositor sets it a fixed step above the headline BOX,
@@ -3354,7 +3358,9 @@ export async function composeHtmlFallbackSlide(params: {
       // The style's measured logo slot, so the mark sits where it does on the painted slides. The
       // picture area, its cards and its fades go: with no picture they would be bands across the
       // body text (review of PR 1489, round 2).
-      referenceLayout: { ...referenceLayout, mediaBox: undefined, backgroundTreatment: undefined, overlayTreatments: [] },
+      ...(referenceLayout
+        ? { referenceLayout: { ...referenceLayout, mediaBox: undefined, backgroundTreatment: undefined, overlayTreatments: [] } }
+        : {}),
     })
   }
   return composeSatoriCarouselSlide({
