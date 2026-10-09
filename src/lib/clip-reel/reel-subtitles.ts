@@ -86,6 +86,22 @@ export function subtitleSkipReason(analysis: {
   return captioned ? 'already_captioned' : null
 }
 
+/**
+ * ENG-1199 — a montage (or roundup) of several clips: subtitled when any clip has speech, and never
+ * when a clip still shows captions burned in (ones its crop took off do not count). PURE.
+ */
+export function joinedSubtitleSkipReason(clips: ReadonlyArray<{
+  analysis: { language?: string | null; spoken_words?: string | null; clutter?: Array<{ kind: string; top: number; bottom: number; from_seconds?: number | null; to_seconds?: number | null }> } | null | undefined
+  crop: { top: number; bottom: number } | null
+  window: { startSeconds: number; endSeconds: number }
+}>): 'no_speech' | 'already_captioned' | null {
+  if (clips.every((clip) => subtitleSkipReason({ ...clip.analysis, clutter: [] }, clip.window) === 'no_speech')) return 'no_speech'
+  const captioned = clips.some((clip) => (clip.analysis?.clutter ?? []).some((item) => item.kind === 'captions'
+    && (item.from_seconds ?? 0) < clip.window.endSeconds && (item.to_seconds ?? Number.POSITIVE_INFINITY) > clip.window.startSeconds
+    && !(clip.crop && (item.bottom <= clip.crop.top + 0.005 || item.top >= 1 - clip.crop.bottom - 0.005))))
+  return captioned ? 'already_captioned' : null
+}
+
 /** Whisper's word chunks → words inside the window, timed from the reel's start. PURE. */
 export function wordsFromWhisper(chunks: unknown, offsetSeconds: number, durationSeconds: number): SpokenWord[] {
   if (!Array.isArray(chunks)) return []
@@ -155,9 +171,15 @@ function bandsOnFrame(layout: ReelLayout, keepClear: readonly KeepClearBand[]): 
  * every face or on-screen text — or null when none does. PURE.
  */
 export function subtitleBand(layout: ReelLayout, keepClear: readonly KeepClearBand[] = []): ReelBox | null {
-  const avoid = [layout.headline?.box, layout.logo].filter((box): box is ReelBox => Boolean(box))
-    .map((box) => ({ x: box.x, y: box.y - GAP_FROM_OTHERS, width: box.width, height: box.height + 2 * GAP_FROM_OTHERS }))
-  const bands = bandsOnFrame(layout, keepClear)
+  return clearSubtitleBand([layout.headline?.box, layout.logo].filter((box): box is ReelBox => Boolean(box)), bandsOnFrame(layout, keepClear))
+}
+
+/**
+ * ENG-1199 — the same, given what to avoid directly: boxes drawn on the frame (headlines, a logo)
+ * and bands of the frame (faces, on-screen text), in pixels. A roundup has a headline per story. PURE.
+ */
+export function clearSubtitleBand(boxes: readonly ReelBox[], bands: ReadonlyArray<{ top: number; bottom: number }>): ReelBox | null {
+  const avoid = boxes.map((box) => ({ x: box.x, y: box.y - GAP_FROM_OTHERS, width: box.width, height: box.height + 2 * GAP_FROM_OTHERS }))
   for (let y = boxBottom(REEL_SAFE_RECT) - SUBTITLE_BAND_HEIGHT; y >= REEL_SAFE_RECT.y; y -= 8) {
     const box: ReelBox = { x: REEL_SAFE_RECT.x, y, width: REEL_SAFE_RECT.width, height: SUBTITLE_BAND_HEIGHT }
     if (avoid.some((other) => boxesOverlap(box, other))) continue
@@ -386,14 +408,16 @@ export async function buildSubtitleTrack(params: {
   sentenceEnds?: readonly number[]
   recipe: ReelStyleRecipe['subtitles']
   colors: ReelBrandColors
-  layout: ReelLayout
+  /** A reel's layout and its clip's keep-clear bands, or (ENG-1199) the boxes and frame bands to avoid. */
+  layout?: ReelLayout
   keepClear?: readonly KeepClearBand[]
+  avoid?: { boxes: readonly ReelBox[]; bands: ReadonlyArray<{ top: number; bottom: number }> }
   durationSeconds: number
   workDir: string
 }): Promise<{ listPath: string; y: number; cues: number; spans: Array<{ from: number; to: number }> } | { listPath: null; reason: 'no_words' | 'no_clear_band' }> {
   const cues = subtitleCues(params.words, params.sentenceEnds)
   if (cues.length === 0) return { listPath: null, reason: 'no_words' }
-  const band = subtitleBand(params.layout, params.keepClear ?? [])
+  const band = params.layout ? subtitleBand(params.layout, params.keepClear ?? []) : clearSubtitleBand(params.avoid?.boxes ?? [], params.avoid?.bands ?? [])
   if (!band) return { listPath: null, reason: 'no_clear_band' }
   const frames = subtitleFrames(cues, params.recipe.style)
   const pngs: Buffer[] = []

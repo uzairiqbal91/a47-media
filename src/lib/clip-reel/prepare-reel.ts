@@ -59,7 +59,7 @@ import { TRANSIENT_VIDEO_BUCKET } from '@/lib/workspace/workspace-references'
 import { parseUploadObjectPath } from '@/lib/agent/chat-video-upload'
 import { handleFromPostUrl } from './reel-limits'
 import { overVideoBudget, videoSpendForDay, VIDEO_DAILY_CAP_USD } from './video-budget'
-import { cachedSubtitleWords, subtitleSkipReason, subtitleWordsCache, transcribeReelWindow, type SpokenWord } from './reel-subtitles'
+import { cachedSubtitleWords, joinedSubtitleSkipReason, subtitleSkipReason, subtitleWordsCache, transcribeReelWindow, type SpokenWord } from './reel-subtitles'
 
 /** ENG-1173 — seconds kept either side of the window when a clip is cropped (room for a trim change). */
 const CROP_PAD_SECONDS = 3
@@ -564,17 +564,28 @@ export async function prepareReel(
     const branding = await loadReelBranding(service, reel.client_workspace_id)
     const outPath = join(workDir, 'reel.mp4')
     const renderSeconds = Math.min(window.endSeconds, probed.durationSeconds) - window.startSeconds
-    // ENG-1180 — subtitles of what people say, when the style shows them: one clip's speech (a
-    // montage's joins would need each clip's words mapped), never over captions already burned in.
+    // ENG-1180 — subtitles of what people say, when the style shows them, never over captions already
+    // burned in. ENG-1199 — a montage is one joined file: its speech is transcribed from that file,
+    // and every clip is checked for captions it still shows.
     let spokenWords: SpokenWord[] | null = null
     const subtitleStyle = context.style.recipe?.subtitles
-    if (subtitleStyle?.show && !montage && timeLeft() > RENDER_NEEDS_MS + SUBTITLES_NEED_MS) {
-      const skip = subtitleSkipReason(analysis ? { ...analysis, clutter: captionsLeft ?? analysis.clutter } : analysis, window)
+    if (subtitleStyle?.show && timeLeft() > RENDER_NEEDS_MS + SUBTITLES_NEED_MS) {
+      // A change to a finished montage re-renders the kept joined file with only the lead's watch on the
+      // row: it never decides afresh — it uses what the first make kept (words, or none), else none.
+      const montageEdit = !montage && (reel.montage_clips ?? []).length > 1
+      const skip = montage && prewatched
+        // Each clip judged over the part the montage used (review, 9 Oct), not its whole watched window.
+        ? joinedSubtitleSkipReason([prewatched, ...montage.members].map((clip, i) => ({ analysis: clip.analysis, crop: clip.crop, window: { startSeconds: montage?.clips[i]?.start ?? clip.window.startSeconds, endSeconds: montage?.clips[i]?.end ?? clip.window.endSeconds } })))
+        : montageEdit ? null : subtitleSkipReason(analysis ? { ...analysis, clutter: captionsLeft ?? analysis.clutter } : analysis, window)
       // ENG-1202 — the words kept from an earlier make of this same clip, when they cover the window.
       const keptPath = kept?.source_storage_path ?? reel.source_storage_path ?? null
       const cached = skip ? null : cachedSubtitleWords(reel.subtitle_words, keptPath, window.startSeconds, renderSeconds)
-      if (skip) {
+      if (montageEdit) {
+        spokenWords = cached
+      } else if (skip) {
         console.info('[prepare-reel] no subtitles', { reelId: reel.id, why: skip })
+        // A montage's "none" is kept too, so a later change of it never subtitles over a clip's captions.
+        if (montage && keptPath) await updateReel(service, reel.id, { subtitle_words: subtitleWordsCache(keptPath, window.startSeconds, renderSeconds, []) }).catch(() => undefined)
       } else if (cached) {
         spokenWords = cached
       } else {

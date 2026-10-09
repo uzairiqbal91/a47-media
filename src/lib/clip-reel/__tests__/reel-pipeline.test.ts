@@ -577,6 +577,32 @@ describe('prepareReel', () => {
     }
   })
 
+  it('ENG-1199 review — a change to a finished montage never decides subtitles from the lead alone: kept words or none', async () => {
+    const base = (await import('../reel-style-recipe')).BUILT_IN_RECIPES.headline_top
+    const recipe = { ...base, subtitles: { show: true, style: 'lines' as const, box: 'none' as const, highlight: 'accent' as const, case: 'as_written' as const } }
+    styleMock.resolve = vi.fn(async () => ({ ref: 'style-9', template: 'headline_top', recipe, styleId: 'style-9', name: 'Talky' }))
+    const montageReel = {
+      ...REEL, content_output_id: 'out-1', status: 'making', headline: 'Rain', caption: 'c', window_start: 0, window_end: 30, source_seconds: 30, source_width: 1080, source_height: 1920,
+      source_video_url: 'https://cdn/src.mp4', source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', template: 'headline_top', style_id: null,
+      analysis: okWatch.analysis,
+      montage_clips: [{ account: '@a', platform: 'instagram', post_url: 'u1', start: 0, end: 15 }, { account: '@b', platform: 'x', post_url: 'u2', start: 0, end: 15 }],
+      edit: { kind: 'style', ref: 'style-9', requested_by: 'u', requested_at: 'now' },
+    }
+    try {
+      subtitleMock.mockClear()
+      mocks.claim.mockResolvedValueOnce({ ...montageReel })
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(subtitleMock).not.toHaveBeenCalled()
+      expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ spokenWords: null })
+      mocks.claim.mockResolvedValueOnce({ ...montageReel, subtitle_words: { storage_path: 'o/src.mp4', from: 0, to: 30, words: [{ text: 'Joined', start: 2, end: 2.5 }] } })
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(subtitleMock).not.toHaveBeenCalled()
+      expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ spokenWords: [{ text: 'Joined', start: 2 }] })
+    } finally {
+      styleMock.resolve = null
+    }
+  })
+
   it('ENG-1175 review — a switch to a style that is gone is refused, not made in another look', async () => {
     styleMock.resolve = vi.fn(async () => ({ ref: 'builtin:headline_top', template: 'headline_top', recipe: null, styleId: null, name: 'Headline on top', wantedMissing: true }))
     mocks.claim.mockResolvedValueOnce({

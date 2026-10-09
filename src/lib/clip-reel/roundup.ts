@@ -7,7 +7,7 @@
  */
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -23,8 +23,11 @@ import { fetchKeptSource, recordComposeCost } from './prepare-reel'
 import { loadReelBranding } from './reel-brand'
 import { reelCaption, type ReelPlatform } from './reel-copy'
 import { pickCoverFrame } from './reel-cover'
+import { buildSubtitleTrack, transcribeReelWindow } from './reel-subtitles'
+import type { ReelCostRef } from './reel-watch'
+import { opaqueBounds, type ReelBrandColors } from './render-brand-reel-overlay'
 import { costRefRows, updateReel, type ReelSourcePlatform } from './reel-store'
-import { plannerTemplateFor } from './reel-style-recipe'
+import { plannerTemplateFor, type ReelStyleRecipe } from './reel-style-recipe'
 import { resolveReelStyle } from './reel-style-store'
 import { withRenderSlot } from './render-gate'
 import { captionLayer } from './slideshow'
@@ -38,6 +41,10 @@ const HEADLINE_MAX = 90
 const CANVAS: MontageCanvas = { width: 1080, height: 1920 }
 /** The render starts only with this much left (render + store + record); the store keeps this after it. */
 const RENDER_NEEDS_MS = 90_000
+/** ENG-1199 — transcribe the finished roundup, draw the cues, and the overlay pass. */
+const SUBTITLE_PASS_NEEDS_MS = 75_000
+/** The overlay pass's least time (a 60 s roundup re-encodes in well under this). */
+const OVERLAY_PASS_MIN_MS = 20_000
 const AFTER_RENDER_MS = 40_000
 
 /** One story's clip, as the find step kept it. */
@@ -201,11 +208,37 @@ export async function makeChatRoundup(
       const ceiling = Math.max(10_000, Math.min(150_000, timeLeft() - AFTER_RENDER_MS))
       return deps.run ? deps.run(args, ceiling) : execFileAsync(binary, args, { timeout: ceiling, maxBuffer: 8 * 1024 * 1024 })
     })
-    const probed = await probeMedia(out)
+    let probed = await probeMedia(out)
+
+    // ── ENG-1199 — subtitles, when the brand's style shows them: the finished roundup transcribed in
+    //    one call, then laid over in a second pass, clear of every story's headline and faces. They
+    //    are an extra: anything failing here posts the roundup without them. ──
+    let video = out
+    let subtitleSpansOn: Array<{ from: number; to: number }> = []
+    const subtitleCosts: ReelCostRef[] = []
+    const subtitleStyle = style.recipe?.subtitles
+    if (subtitleStyle?.show && probed.durationSeconds && timeLeft() > SUBTITLE_PASS_NEEDS_MS + AFTER_RENDER_MS) {
+      const subtitled = await subtitleRoundup({
+        service, reel: { id: reel.id, client_workspace_id: reel.client_workspace_id, requested_by: reel.requested_by as string }, video: out, seconds: probed.durationSeconds, workDir, recipe: subtitleStyle, colors: branding.colors,
+        headlinePaths: layers, clips: local, timeLeft, costs: subtitleCosts, run: deps.run,
+      }).catch((error: unknown) => {
+        console.warn('[roundup] subtitles left out', { reelId, error: (error as Error).message })
+        return null
+      })
+      if (subtitled) {
+        // A subtitled file that cannot be read back is not used: the plain roundup is.
+        const reprobed = await probeMedia(subtitled.path).catch(() => null)
+        if (reprobed?.durationSeconds) {
+          video = subtitled.path
+          subtitleSpansOn = subtitled.spans
+          probed = reprobed
+        }
+      }
+    }
 
     // ── Stored, captioned with every creator, offered in the conversation ──
-    const cover = await pickCoverFrame(out, Math.min(probed.durationSeconds ?? 8, OPENING_SECONDS + 4), workDir)
-    stored = await storeClipReel({ serviceClient: service, ownerUserId: reel.requested_by, reelId: randomUUID(), videoPath: out, stillBytes: cover?.png ?? null })
+    const cover = await pickCoverFrame(video, Math.min(probed.durationSeconds ?? 8, OPENING_SECONDS + 4), workDir, null, subtitleSpansOn)
+    stored = await storeClipReel({ serviceClient: service, ownerUserId: reel.requested_by, reelId: randomUUID(), videoPath: video, stillBytes: cover?.png ?? null })
     const [lead, ...others] = local
     const summary = `${openingTitle(local.length)}\n\n${local.map((c) => `• ${storyHeadline(c.story)}`).join('\n')}`
     const caption = reelCaption(summary, lead.account, lead.platform as ReelPlatform, others.map((c) => ({ account: c.account, platform: c.platform as ReelPlatform })))
@@ -245,7 +278,7 @@ export async function makeChatRoundup(
       video_url: stored.videoUrl,
       cover_url: stored.thumbnailUrl,
       montage_clips: local.map((c, i) => ({ account: c.account, platform: c.platform, post_url: c.postUrl, start: cuts[i].start, end: cuts[i].end })),
-      cost_refs: costRefRows([...((reel.cost_refs ?? []).map((r) => ({ provider: r.provider as never, externalId: r.external_id, costUsd: r.cost_usd, recorded: r.recorded }))), compute]),
+      cost_refs: costRefRows([...((reel.cost_refs ?? []).map((r) => ({ provider: r.provider as never, externalId: r.external_id, costUsd: r.cost_usd, recorded: r.recorded }))), compute, ...subtitleCosts]),
       made_at: new Date().toISOString(),
     })
     return { status: 'ready', contentOutputId: created.contentOutputId }
@@ -255,4 +288,61 @@ export async function makeChatRoundup(
   } finally {
     await rm(workDir, { recursive: true, force: true }).catch(() => undefined)
   }
+}
+
+/**
+ * ENG-1199 — the finished roundup with subtitles laid over it, or null when there is nothing to say
+ * or no clear band. Placed clear of every story's headline (drawn once each; their boxes read back
+ * from the images) and of every clip's faces and text on the canvas.
+ */
+async function subtitleRoundup(params: {
+  service: SupabaseClient
+  reel: { id: string; client_workspace_id: string; requested_by: string }
+  video: string
+  seconds: number
+  workDir: string
+  recipe: ReelStyleRecipe['subtitles']
+  colors: ReelBrandColors
+  headlinePaths: readonly string[]
+  clips: ReadonlyArray<Pick<RoundupClip, 'width' | 'height' | 'crop' | 'keepClear'>>
+  timeLeft: () => number
+  costs: ReelCostRef[]
+  run?: (args: string[], timeoutMs: number) => Promise<unknown>
+}): Promise<{ path: string; spans: Array<{ from: number; to: number }> } | null> {
+  const heard = await transcribeReelWindow(params.service, {
+    clipPath: params.video,
+    startSeconds: 0,
+    durationSeconds: params.seconds,
+    workDir: params.workDir,
+    workspaceId: params.reel.client_workspace_id,
+    ownerUserId: params.reel.requested_by,
+    planItemId: null,
+    externalId: `${params.reel.id}:roundup-subtitles`,
+    language: null,
+    budgetMs: Math.min(90_000, params.timeLeft() - SUBTITLE_PASS_NEEDS_MS / 2 - AFTER_RENDER_MS),
+  })
+  if (heard.cost) params.costs.push(heard.cost)
+  if (!heard.ok || heard.words.length === 0) return null
+  const boxes = (await Promise.all(params.headlinePaths.map(async (path) => opaqueBounds(await readFile(path))))).filter((box): box is NonNullable<typeof box> => Boolean(box))
+  const bands = montageKeepClear(params.clips.map((c) => ({ width: c.width, height: c.height, crop: c.crop, keepClear: c.keepClear ?? [] })), CANVAS)
+    .map((band) => ({ top: band.top * CANVAS.height, bottom: band.bottom * CANVAS.height }))
+  const track = await buildSubtitleTrack({ words: heard.words, recipe: params.recipe, colors: params.colors, avoid: { boxes, bands }, durationSeconds: params.seconds, workDir: params.workDir })
+  if (!('spans' in track)) return null
+  // The overlay pass only with room for itself AND the store after it (review, 9 Oct).
+  if (params.timeLeft() < AFTER_RENDER_MS + OVERLAY_PASS_MIN_MS) return null
+  const out = join(params.workDir, 'roundup-subtitled.mp4')
+  const args = [
+    '-hide_banner', '-nostdin', '-y', '-i', params.video, '-f', 'concat', '-safe', '0', '-i', track.listPath,
+    '-filter_complex', `[1:v]format=rgba,setpts=PTS-STARTPTS[subs];[0:v][subs]overlay=0:${Math.round(track.y)}:eof_action=pass:format=auto,format=yuv420p[v]`,
+    '-map', '[v]', '-map', '0:a?', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-c:a', 'copy', '-movflags', '+faststart', out,
+  ]
+  const binary = ffmpegBinaryPath() as string
+  // The wait for the slot leaves the pass its minimum; inside, the limit is whatever is left before the store.
+  const ran = await withRenderSlot(Math.max(0, params.timeLeft() - AFTER_RENDER_MS - OVERLAY_PASS_MIN_MS), async () => {
+    const ceiling = Math.min(90_000, params.timeLeft() - AFTER_RENDER_MS)
+    if (ceiling < OVERLAY_PASS_MIN_MS) return false
+    await (params.run ? params.run(args, ceiling) : execFileAsync(binary, args, { timeout: ceiling, maxBuffer: 8 * 1024 * 1024 }))
+    return true
+  })
+  return ran ? { path: out, spans: track.spans } : null
 }

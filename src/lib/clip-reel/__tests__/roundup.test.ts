@@ -21,7 +21,14 @@ vi.mock('../prepare-reel', () => ({ fetchKeptSource: vi.fn(async (_s: unknown, _
 vi.mock('../store-reel', () => ({ storeClipReel: vi.fn(async () => ({ videoUrl: 'https://cdn/r.mp4', thumbnailUrl: 'https://cdn/r.png', storagePath: 'p', thumbnailPath: 't', storageProvider: 'supabase' })), deleteStoredReel: m.delStored }))
 vi.mock('../create-reel-output', async (orig) => ({ ...(await orig<typeof import('../create-reel-output')>()), createClipReelContentOutput: m.create }))
 vi.mock('../reel-brand', () => ({ loadReelBranding: async () => ({ colors: { groundHex: '#101820', accentHex: '#f00', inkHex: '#fff' }, fontSource: 'template_default', logo: null, logoSource: 'none' }) }))
-vi.mock('../reel-style-store', () => ({ resolveReelStyle: async () => ({ ref: 'builtin:headline_top', template: 'headline_top', recipe: null, styleId: null, name: 'H' }) }))
+const styleRecipe = vi.hoisted(() => ({ value: null as Record<string, unknown> | null }))
+vi.mock('../reel-style-store', () => ({ resolveReelStyle: async () => ({ ref: 'builtin:headline_top', template: 'headline_top', recipe: styleRecipe.value, styleId: null, name: 'H' }) }))
+const subs = vi.hoisted(() => ({
+  transcribe: vi.fn(async (..._a: unknown[]): Promise<Record<string, unknown>> => ({ ok: true, words: [{ text: 'Hi', start: 3, end: 3.4 }], cost: { provider: 'fal', externalId: 'reel-1:roundup-subtitles', costUsd: 0.003, recorded: true } })),
+  track: vi.fn(async (..._a: unknown[]): Promise<Record<string, unknown>> => ({ listPath: '/tmp/subs.ffconcat', y: 1000, cues: 1, spans: [{ from: 3, to: 3.6 }] })),
+}))
+vi.mock('../reel-subtitles', () => ({ transcribeReelWindow: subs.transcribe, buildSubtitleTrack: subs.track }))
+vi.mock('../render-brand-reel-overlay', async (orig) => ({ ...(await orig<typeof import('../render-brand-reel-overlay')>()), opaqueBounds: async () => ({ x: 65, y: 420, width: 950, height: 200 }) }))
 vi.mock('../slideshow', () => ({ captionLayer: async () => Buffer.from('png') }))
 vi.mock('../reel-cover', () => ({ pickCoverFrame: async () => null }))
 vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof import('../compose-seventy-thirty')>()), ffmpegBinaryPath: () => '/bin/ffmpeg', probeMedia: async () => ({ durationSeconds: 30, width: 1080, height: 1920, hasAudio: true }) }))
@@ -68,6 +75,38 @@ describe('makeChatRoundup', () => {
     expect(m.settle).toHaveBeenCalledWith(expect.anything(), 'reel-1', 'co-1')
     expect(m.del).toHaveBeenCalledTimes(2)
     expect(m.refund).not.toHaveBeenCalled()
+  })
+
+  it('ENG-1199 — a style with subtitles: the finished roundup is transcribed once and subtitled in a second pass; its cost on the reel', async () => {
+    styleRecipe.value = { ...(await import('../reel-style-recipe')).BUILT_IN_RECIPES.headline_top, subtitles: { show: true, style: 'lines', box: 'none', highlight: 'accent', case: 'as_written' } }
+    try {
+      m.claim.mockResolvedValueOnce(reel)
+      const run = vi.fn(async () => undefined)
+      expect(await makeChatRoundup(service, 'reel-1', new Date(), { run })).toEqual({ status: 'ready', contentOutputId: 'co-1' })
+      expect(subs.transcribe).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ startSeconds: 0, externalId: 'reel-1:roundup-subtitles' }))
+      // Placed clear of the stories' headlines.
+      expect((subs.track.mock.calls[0] as unknown[])[0]).toMatchObject({ avoid: { boxes: [{ y: 420 }, { y: 420 }] } })
+      expect(run).toHaveBeenCalledTimes(2)
+      expect(((run.mock.calls[1] as unknown as [string[]])[0]).join(' ')).toContain('-f concat -safe 0 -i /tmp/subs.ffconcat')
+      const ready = (m.update.mock.calls as unknown as Array<[unknown, string, Record<string, unknown>]>).find((c) => c[2].status === 'ready')!
+      expect(JSON.stringify(ready[2].cost_refs)).toContain('reel-1:roundup-subtitles')
+      // A failed transcription posts the roundup without subtitles.
+      vi.clearAllMocks()
+      m.claim.mockResolvedValueOnce(reel)
+      subs.transcribe.mockResolvedValueOnce({ ok: false, reason: 'HTTP 500' })
+      const run2 = vi.fn(async () => undefined)
+      expect(await makeChatRoundup(service, 'reel-1', new Date(), { run: run2 })).toMatchObject({ status: 'ready' })
+      expect(run2).toHaveBeenCalledTimes(1)
+      // No room for the overlay pass and the store after it: the plain roundup (review, 9 Oct).
+      vi.clearAllMocks()
+      m.claim.mockResolvedValueOnce(reel)
+      const run3 = vi.fn(async () => undefined)
+      const tight = Date.now() + 90_000 + 40_000 + 76_000
+      expect(await makeChatRoundup(service, 'reel-1', new Date(), { run: run3, deadlineMs: tight })).toMatchObject({ status: 'ready' })
+      expect(run3.mock.calls.length).toBeLessThanOrEqual(2)
+    } finally {
+      styleRecipe.value = null
+    }
   })
 
   it('a failure AFTER the piece exists never refunds it (escalated instead)', async () => {

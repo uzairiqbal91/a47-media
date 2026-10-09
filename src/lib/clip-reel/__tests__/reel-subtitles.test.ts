@@ -21,7 +21,7 @@ vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof im
 
 import { planReelLayout } from '../brand-reel-layout'
 import { buildBrandReelArgs } from '../compose-brand-reel'
-import { cachedSubtitleWords, mergeShortEntries, subtitleBand, subtitleWordsCache, subtitleCues, subtitleFrames, subtitleSkipReason, transcribeReelWindow, wordsFromWhisper, SUBTITLE_BAND_HEIGHT } from '../reel-subtitles'
+import { cachedSubtitleWords, clearSubtitleBand, joinedSubtitleSkipReason, mergeShortEntries, subtitleBand, subtitleWordsCache, subtitleCues, subtitleFrames, subtitleSkipReason, transcribeReelWindow, wordsFromWhisper, SUBTITLE_BAND_HEIGHT } from '../reel-subtitles'
 import { BUILT_IN_RECIPES, describeRecipe, reelStyleRecipeSchema } from '../reel-style-recipe'
 import { REEL_SAFE_RECT, boxesOverlap, boxBottom } from '../reel-safe-zone'
 
@@ -43,6 +43,24 @@ describe('when there are subtitles', () => {
     expect(BUILT_IN_RECIPES.headline_top.subtitles.show).toBe(false)
     const on = reelStyleRecipeSchema.parse({ ...BUILT_IN_RECIPES.headline_top, subtitles: { show: true, style: 'word_highlight', box: 'box' } })
     expect(describeRecipe(on)).toMatch(/Subtitles of what people say, the spoken word lit up, on a dark box\.$/)
+  })
+})
+
+describe('ENG-1199 — several clips joined', () => {
+  const clip = (analysis: Record<string, unknown> | null, crop: { top: number; bottom: number } | null = null) => ({ analysis: analysis as never, crop, window: { startSeconds: 0, endSeconds: 20 } })
+  it('subtitled when any clip speaks; not when a clip still shows captions; a cropped-off caption does not count', () => {
+    expect(joinedSubtitleSkipReason([clip({ language: 'none', spoken_words: '' }), clip({ language: 'en', spoken_words: 'hi' })])).toBeNull()
+    expect(joinedSubtitleSkipReason([clip({ language: 'none', spoken_words: '' }), clip(null)])).toBe('no_speech')
+    const captioned = { language: 'en', spoken_words: 'hi', clutter: [{ kind: 'captions', top: 0.05, bottom: 0.12, from_seconds: 0, to_seconds: 20 }] }
+    expect(joinedSubtitleSkipReason([clip(captioned)])).toBe('already_captioned')
+    expect(joinedSubtitleSkipReason([clip(captioned, { top: 0.14, bottom: 0 })])).toBeNull()
+  })
+  it('a band clear of boxes drawn on the frame and frame bands', () => {
+    const band = clearSubtitleBand([{ x: 65, y: 1000, width: 950, height: 248 }], [{ top: 700, bottom: 900 }])!
+    // Clear of the drawn box (with its gap) and of the frame band; the gap between them is too small, so it sits above.
+    expect(band.y + band.height).toBeLessThanOrEqual(700)
+    expect(band.y).toBeGreaterThanOrEqual(269)
+    expect(clearSubtitleBand([], [{ top: 0, bottom: 1920 }])).toBeNull()
   })
 })
 
