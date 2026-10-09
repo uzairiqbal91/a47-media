@@ -21,7 +21,7 @@ vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof im
 
 import { planReelLayout } from '../brand-reel-layout'
 import { buildBrandReelArgs } from '../compose-brand-reel'
-import { mergeShortEntries, subtitleBand, subtitleCues, subtitleFrames, subtitleSkipReason, transcribeReelWindow, wordsFromWhisper, SUBTITLE_BAND_HEIGHT } from '../reel-subtitles'
+import { cachedSubtitleWords, mergeShortEntries, subtitleBand, subtitleWordsCache, subtitleCues, subtitleFrames, subtitleSkipReason, transcribeReelWindow, wordsFromWhisper, SUBTITLE_BAND_HEIGHT } from '../reel-subtitles'
 import { BUILT_IN_RECIPES, describeRecipe, reelStyleRecipeSchema } from '../reel-style-recipe'
 import { REEL_SAFE_RECT, boxesOverlap, boxBottom } from '../reel-safe-zone'
 
@@ -66,6 +66,25 @@ describe('words and cues', () => {
     expect(subtitleFrames(cues, 'lines')).toEqual([{ cue: 0, lit: null, from: 0, to: cues[0].end }])
     const lit = subtitleFrames(cues, 'word_highlight')
     expect(lit.map((f) => [f.lit, f.from, f.to])).toEqual([[0, 0, 0.4], [1, 0.4, 0.8], [2, 0.8, cues[0].end]])
+  })
+})
+
+describe('ENG-1202 — kept words', () => {
+  it('kept in the clip\'s time; reused for a window inside what was transcribed, from the new start', () => {
+    const cache = subtitleWordsCache('u/clip.mp4', 10, 20, [w('Hello', 1), w('there', 15)])
+    expect(cache).toMatchObject({ storage_path: 'u/clip.mp4', from: 10, to: 30, words: [{ text: 'Hello', start: 11 }, { text: 'there', start: 25 }] })
+    // A trim to 12–27 s: the words inside it, timed from 12 s.
+    expect(cachedSubtitleWords(cache, 'u/clip.mp4', 12, 15)).toEqual([{ text: 'there', start: 13, end: 13.3 }])
+  })
+  it('never for another clip, a window past what was transcribed, or nothing kept', () => {
+    const cache = subtitleWordsCache('u/clip.mp4', 10, 20, [w('Hello', 1)])
+    expect(cachedSubtitleWords(cache, 'u/other.mp4', 10, 20)).toBeNull()
+    expect(cachedSubtitleWords(cache, 'u/clip.mp4', 5, 20)).toBeNull()
+    expect(cachedSubtitleWords(cache, 'u/clip.mp4', 10, 25)).toBeNull()
+    expect(cachedSubtitleWords(null, 'u/clip.mp4', 10, 20)).toBeNull()
+    expect(cachedSubtitleWords(cache, null, 10, 20)).toBeNull()
+    // Transcribed and silent: an empty list is still an answer (no second call).
+    expect(cachedSubtitleWords(subtitleWordsCache('u/clip.mp4', 10, 20, []), 'u/clip.mp4', 10, 20)).toEqual([])
   })
 })
 

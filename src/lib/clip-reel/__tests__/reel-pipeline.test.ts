@@ -226,6 +226,8 @@ describe('prepareReel', () => {
       expect(subtitleMock).toHaveBeenCalledTimes(1)
       expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ spokenWords: [{ text: 'Hello', start: 0.4, end: 0.8 }] })
       expect(mocks.update.mock.calls.some((call) => JSON.stringify((call as unknown[])[2]).includes('sub-1'))).toBe(true)
+      // ENG-1202 — the words are kept on the reel, in the kept clip's time.
+      expect(mocks.update.mock.calls.some((call) => JSON.stringify((call as unknown[])[2]).includes('"subtitle_words"'))).toBe(true)
       subtitleMock.mockResolvedValueOnce({ ok: false, reason: 'transcription failed: HTTP 500' })
       expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
       expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ spokenWords: null })
@@ -549,6 +551,27 @@ describe('prepareReel', () => {
       expect(mocks.acquire).not.toHaveBeenCalled()
       expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ recipe, startSeconds: 2, durationSeconds: 20 })
       expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ status: 'ready', style_id: 'style-9', window_end: 22 })
+    } finally {
+      styleMock.resolve = null
+    }
+  })
+
+  it('ENG-1202 — a style switch on a subtitled reel reuses its kept words: no second transcription', async () => {
+    const base = (await import('../reel-style-recipe')).BUILT_IN_RECIPES.headline_top
+    const recipe = { ...base, subtitles: { show: true, style: 'lines' as const, box: 'none' as const, highlight: 'accent' as const, case: 'as_written' as const } }
+    styleMock.resolve = vi.fn(async () => ({ ref: 'style-9', template: 'headline_top', recipe, styleId: 'style-9', name: 'Talky' }))
+    subtitleMock.mockClear()
+    mocks.claim.mockResolvedValueOnce({
+      ...REEL, content_output_id: 'out-1', status: 'making', headline: 'Rain', caption: 'c', window_start: 2, window_end: 30, source_seconds: 60, source_width: 1080, source_height: 1920,
+      source_video_url: 'https://cdn/src.mp4', source_storage_path: 'o/src.mp4', source_storage_provider: 'supabase', template: 'headline_top', style_id: null,
+      analysis: okWatch.analysis,
+      subtitle_words: { storage_path: 'o/src.mp4', from: 2, to: 30, words: [{ text: 'Kept', start: 3, end: 3.4 }] },
+      edit: { kind: 'style', ref: 'style-9', requested_by: 'u', requested_at: 'now' },
+    })
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(subtitleMock).not.toHaveBeenCalled()
+      expect((mocks.render.mock.calls.at(-1) as unknown[])[0]).toMatchObject({ spokenWords: [{ text: 'Kept', start: 1, end: 1.4 }] })
     } finally {
       styleMock.resolve = null
     }

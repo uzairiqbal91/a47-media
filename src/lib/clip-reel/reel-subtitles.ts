@@ -267,6 +267,38 @@ export function subtitleSpans(cues: readonly SubtitleCue[]): Array<{ from: numbe
   return cues.map((cue) => ({ from: cue.start, to: cue.end }))
 }
 
+/**
+ * ENG-1202 — a reel's transcribed words, kept on its row: in the kept clip's own time, with the span
+ * that was transcribed and the kept file they belong to.
+ */
+export interface SubtitleWordsCache {
+  storage_path: string
+  from: number
+  to: number
+  words: SpokenWord[]
+}
+
+/** The words to keep: the reel's words moved into the kept clip's time. PURE. */
+export function subtitleWordsCache(storagePath: string, windowStart: number, seconds: number, words: readonly SpokenWord[]): SubtitleWordsCache {
+  const at = (t: number) => Math.round((t + windowStart) * 1000) / 1000
+  return { storage_path: storagePath, from: windowStart, to: windowStart + seconds, words: words.map((w) => ({ text: w.text, start: at(w.start), end: at(w.end) })) }
+}
+
+/**
+ * The kept words for this window, timed from the reel's start — or null when they cannot be used
+ * (another clip, a window reaching past what was transcribed, nothing kept). PURE.
+ */
+export function cachedSubtitleWords(cache: unknown, storagePath: string | null, windowStart: number, seconds: number): SpokenWord[] | null {
+  const c = cache as Partial<SubtitleWordsCache> | null | undefined
+  if (!c || !storagePath || c.storage_path !== storagePath || !Array.isArray(c.words)) return null
+  if (typeof c.from !== 'number' || typeof c.to !== 'number') return null
+  if (windowStart < c.from - 0.05 || windowStart + seconds > c.to + 0.05) return null
+  return c.words
+    .filter((w) => typeof w?.text === 'string' && typeof w.start === 'number' && typeof w.end === 'number')
+    .filter((w) => w.start >= windowStart && w.start < windowStart + seconds)
+    .map((w) => ({ text: w.text, start: w.start - windowStart, end: Math.min(seconds, w.end - windowStart) }))
+}
+
 export interface TranscribeParams {
   clipPath: string
   startSeconds: number

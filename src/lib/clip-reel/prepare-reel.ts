@@ -59,7 +59,7 @@ import { TRANSIENT_VIDEO_BUCKET } from '@/lib/workspace/workspace-references'
 import { parseUploadObjectPath } from '@/lib/agent/chat-video-upload'
 import { handleFromPostUrl } from './reel-limits'
 import { overVideoBudget, videoSpendForDay, VIDEO_DAILY_CAP_USD } from './video-budget'
-import { subtitleSkipReason, transcribeReelWindow, type SpokenWord } from './reel-subtitles'
+import { cachedSubtitleWords, subtitleSkipReason, subtitleWordsCache, transcribeReelWindow, type SpokenWord } from './reel-subtitles'
 
 /** ENG-1173 — seconds kept either side of the window when a clip is cropped (room for a trim change). */
 const CROP_PAD_SECONDS = 3
@@ -570,8 +570,13 @@ export async function prepareReel(
     const subtitleStyle = context.style.recipe?.subtitles
     if (subtitleStyle?.show && !montage && timeLeft() > RENDER_NEEDS_MS + SUBTITLES_NEED_MS) {
       const skip = subtitleSkipReason(analysis ? { ...analysis, clutter: captionsLeft ?? analysis.clutter } : analysis, window)
+      // ENG-1202 — the words kept from an earlier make of this same clip, when they cover the window.
+      const keptPath = kept?.source_storage_path ?? reel.source_storage_path ?? null
+      const cached = skip ? null : cachedSubtitleWords(reel.subtitle_words, keptPath, window.startSeconds, renderSeconds)
       if (skip) {
         console.info('[prepare-reel] no subtitles', { reelId: reel.id, why: skip })
+      } else if (cached) {
+        spokenWords = cached
       } else {
         try {
           const heard = await transcribeReelWindow(service, {
@@ -592,8 +597,11 @@ export async function prepareReel(
             await saveCosts()
           }
           // Subtitles are an extra: a failed transcription makes the reel without them, never fails it.
-          if (heard.ok) spokenWords = heard.words
-          else console.warn('[prepare-reel] subtitles left out', { reelId: reel.id, reason: heard.reason })
+          if (heard.ok) {
+            spokenWords = heard.words
+            // Kept for later changes to this clip (a failed write only means paying again then).
+            if (keptPath) await updateReel(service, reel.id, { subtitle_words: subtitleWordsCache(keptPath, window.startSeconds, renderSeconds, heard.words) }).catch(() => undefined)
+          } else console.warn('[prepare-reel] subtitles left out', { reelId: reel.id, reason: heard.reason })
         } catch (error) {
           console.warn('[prepare-reel] subtitles left out', { reelId: reel.id, error: (error as Error).message })
         }
