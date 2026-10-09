@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 
-import { montageCanvas, montageFilter, montageKeepClear, montageLogoCorners, placeOnCanvas, planMontageCuts } from '../montage'
+import { montageCanvas, montageClutter, montageFilter, montageKeepClear, montageLogoCorners, placeOnCanvas, planMontageCuts } from '../montage'
 
 const clip = (start: number, end: number, sentenceEnds: number[] = []) => ({ window: { startSeconds: start, endSeconds: end }, sentenceEnds })
 const portrait = { width: 1080, height: 1920, crop: null }
@@ -76,5 +76,24 @@ describe('montageFilter', () => {
     expect(filter).toContain('[1:v]crop=iw:trunc(ih*0.9000/2)*2:0:trunc(ih*0.1000/2)*2,scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920')
     expect(filter).toContain('[1:a]aresample=48000')
     expect(filter.endsWith('[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]')).toBe(true)
+  })
+})
+
+describe('ENG-1200 — every clip\'s clutter on the montage (for the cover clean-up)', () => {
+  const canvas = { width: 1080, height: 1920 }
+  it('moved onto the joined timeline and the canvas; outside its cut, or cropped off, it is gone', () => {
+    const items = montageClutter([
+      { width: 1080, height: 1920, crop: null, clutter: [{ kind: 'captions', top: 0.1, bottom: 0.15, from_seconds: 4, to_seconds: 8 }] },
+      { width: 1080, height: 1920, crop: { top: 0.2, bottom: 0 }, clutter: [
+        { kind: 'outlet_logo', top: 0.05, bottom: 0.1, from_seconds: null, to_seconds: null },
+        { kind: 'watermark', top: 0.8, bottom: 0.9, from_seconds: 30, to_seconds: 40 },
+        { kind: 'captions', top: 0.6, bottom: 0.7, from_seconds: 12, to_seconds: 14 },
+      ] },
+    ], [{ start: 2, end: 12 }, { start: 10, end: 20 }], canvas)
+    // Clip 1 runs 0–10 on the joined timeline: its caption at 4–8 s of the clip is 2–6 s.
+    expect(items[0]).toMatchObject({ kind: 'captions', top: 0.1, bottom: 0.15, from_seconds: 2, to_seconds: 6 })
+    // Clip 2 runs 10–20: the logo was cropped off; the watermark shows after its cut; its caption at 12–14 s is 12–14 on the joined timeline.
+    expect(items).toHaveLength(2)
+    expect(items[1]).toMatchObject({ kind: 'captions', from_seconds: 12, to_seconds: 14 })
   })
 })

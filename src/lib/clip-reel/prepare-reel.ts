@@ -43,7 +43,7 @@ import { loadReelBranding } from './reel-brand'
 import { BUILT_IN_NAMES, resolveReelStyle, type ResolvedReelStyle } from './reel-style-store'
 import { claimChatReelForMake, refundChatReel, settleChatReelCharge } from './chat-reel-store'
 import { writeReelCopy } from './reel-copy'
-import { MONTAGE_MAX_SECONDS, MONTAGE_MIN_CLIP_SECONDS, joinMontage, montageCanvas, montageKeepClear, montageLogoCorners, planMontageCuts, type MontageClip } from './montage'
+import { MONTAGE_MAX_SECONDS, MONTAGE_MIN_CLIP_SECONDS, joinMontage, montageCanvas, montageClutter, montageKeepClear, montageLogoCorners, planMontageCuts, type MontageClip } from './montage'
 import { pickCoverFrame } from './reel-cover'
 import { COVER_CLEAN_ESTIMATE_USD, COVER_CLEAN_LEDGER_OPERATION, cleanCoverFrame, coverCleanMask, stillToClip, type CoverMask } from './reel-cover-clean'
 import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
@@ -705,12 +705,16 @@ export async function prepareReel(
       coverNote = reel.cover_source_path
         ? 'The cleaned cover is outside the new trim, so the plain frame is used.'
         : 'The cleaned cover was not kept, so the plain frame is used.'
-    } else if (freshWatch && !montage && cover) {
-      const watchSeconds = timeline.start + cover.seconds
-      const cropAware = analysis && timeline.crop
-        ? { ...analysis, clutter: shiftBands(analysis.clutter ?? [], timeline.crop) }
-        : analysis
-      const mask = watchSeconds <= timeline.end ? coverCleanMask(cropAware, watchSeconds) : null
+    } else if (freshWatch && cover) {
+      // ENG-1200 — a montage's cover is cleaned too: its frame is the joined file's, so its clutter is
+      // every clip's, placed on the canvas and the joined timeline (`montage.clutter`).
+      const watchSeconds = montage ? cover.seconds : timeline.start + cover.seconds
+      const cropAware = montage
+        ? { clutter: montage.clutter, keepClear: montage.keepClear, ownLogoCorners: montage.ownLogoCorners }
+        : analysis && timeline.crop
+          ? { ...analysis, clutter: shiftBands(analysis.clutter ?? [], timeline.crop) }
+          : analysis
+      const mask = watchSeconds <= (montage ? montage.seconds : timeline.end) ? coverCleanMask(cropAware, watchSeconds) : null
       if (mask) {
         const spendNow = chat ? { totalUsd: 0 } : await videoSpendForDay(service, reel.client_workspace_id, reel.plan_date as string).catch(() => null)
         const frame = timeLeft() >= COVER_CLEAN_NEEDS_MS && spendNow && !overVideoBudget({ totalUsd: spendNow.totalUsd + COVER_CLEAN_ESTIMATE_USD })
@@ -1014,6 +1018,8 @@ interface Montage {
   clips: MontageClipRecord[]
   keepClear: NonNullable<ReelWatchResult['analysis']>['keepClear']
   ownLogoCorners: NonNullable<NonNullable<ReelWatchResult['analysis']>['ownLogoCorners']>
+  /** ENG-1200 — every clip's clutter on the canvas and the joined timeline (for the cover clean-up). */
+  clutter: ClutterItem[]
   /** The other clips (not the lead), as read back. */
   members: Array<Prewatched & { candidateId: string }>
 }
@@ -1098,6 +1104,7 @@ async function buildMontage(
     bytes,
     seconds: cuts.reduce((sum, cut) => sum + (cut.end - cut.start), 0),
     clips: all.map(({ clip }, i) => ({ account: clip.source.account, platform: clip.source.platform, post_url: clip.source.postUrl, start: cuts[i].start, end: cuts[i].end })),
+    clutter: montageClutter(clips.map((c, i) => ({ ...c, clutter: all[i].clip.analysis?.clutter ?? [] })), cuts, canvas),
     keepClear: montageKeepClear(clips, canvas),
     ownLogoCorners: montageLogoCorners(clips, canvas),
     members: members.map((m) => m.clip),

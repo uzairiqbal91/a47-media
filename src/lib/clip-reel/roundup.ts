@@ -14,7 +14,7 @@ import { promisify } from 'node:util'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { claimChatReelForMake, refundChatReel, settleChatReelCharge } from './chat-reel-store'
-import { ffmpegBinaryPath, probeMedia } from './compose-seventy-thirty'
+import { extractClipFrame, ffmpegBinaryPath, probeMedia } from './compose-seventy-thirty'
 import { createClipReelContentOutput } from './create-reel-output'
 import { MONTAGE_MAX_SECONDS, montageKeepClear, placeOnCanvas, planMontageCuts, type MontageCanvas } from './montage'
 import type { KeepClearBand } from './brand-reel-layout'
@@ -41,6 +41,8 @@ const HEADLINE_MAX = 90
 const CANVAS: MontageCanvas = { width: 1080, height: 1920 }
 /** The render starts only with this much left (render + store + record); the store keeps this after it. */
 const RENDER_NEEDS_MS = 90_000
+/** ENG-1200 — the cover: the opening card, once its words are on screen. */
+const COVER_TITLE_SECONDS = 1
 /** ENG-1199 — transcribe the finished roundup, draw the cues, and the overlay pass. */
 const SUBTITLE_PASS_NEEDS_MS = 75_000
 /** The overlay pass's least time (a 60 s roundup re-encodes in well under this). */
@@ -237,7 +239,12 @@ export async function makeChatRoundup(
     }
 
     // ── Stored, captioned with every creator, offered in the conversation ──
-    const cover = await pickCoverFrame(video, Math.min(probed.durationSeconds ?? 8, OPENING_SECONDS + 4), workDir, null, subtitleSpansOn)
+    // ENG-1200 — the cover is the opening card ("Today: 3 stories" in the brand's style): the brand's
+    // own picture, with no other outlet's text or logo to clean off. The best clip frame if it cannot be read.
+    const titleCard = await extractClipFrame(video, join(workDir, 'cover-title.png'), COVER_TITLE_SECONDS).catch(() => null)
+    const cover = titleCard
+      ? { seconds: COVER_TITLE_SECONDS, png: titleCard, sharpness: 0 }
+      : await pickCoverFrame(video, Math.min(probed.durationSeconds ?? 8, OPENING_SECONDS + 4), workDir, null, subtitleSpansOn)
     stored = await storeClipReel({ serviceClient: service, ownerUserId: reel.requested_by, reelId: randomUUID(), videoPath: video, stillBytes: cover?.png ?? null })
     const [lead, ...others] = local
     const summary = `${openingTitle(local.length)}\n\n${local.map((c) => `• ${storyHeadline(c.story)}`).join('\n')}`
@@ -254,6 +261,8 @@ export async function makeChatRoundup(
       credit: '',
       footage: { source_post_url: lead.postUrl, owner_handle: lead.account, licence_note: null },
       ...(cover ? { coverSeconds: cover.seconds } : {}),
+      // The title card is sent to Instagram as the cover image itself (the flag the publisher reads).
+      ...(titleCard ? { coverCleaned: true } : {}),
       conversationId: reel.conversation_id,
       platform: lead.platform,
       language: 'en',

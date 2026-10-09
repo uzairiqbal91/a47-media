@@ -15,6 +15,7 @@ import { promisify } from 'node:util'
 import type { KeepClearBand, OwnLogoCorner } from './brand-reel-layout'
 import { shiftBands } from './clean-copy'
 import { ffmpegBinaryPath } from './compose-seventy-thirty'
+import type { ClutterItem } from './reel-watch'
 
 const execFileAsync = promisify(execFile)
 
@@ -114,6 +115,34 @@ export function montageKeepClear(clips: ReadonlyArray<Pick<MontageClip, 'width' 
       const bottom = Math.min(1, (place.top + band.bottom * place.scaledHeight) / canvas.height)
       return bottom > top ? [{ ...band, top, bottom }] : []
     })
+  })
+}
+
+/**
+ * ENG-1200 — every clip's clutter (other outlets' text and logos) on the montage: its band placed on
+ * the canvas (a crop that took it off drops it) and its time moved onto the joined timeline, kept only
+ * where it shows inside that clip's cut. For the cover clean-up. PURE.
+ */
+export function montageClutter(
+  clips: ReadonlyArray<Pick<MontageClip, 'width' | 'height' | 'crop'> & { clutter: readonly ClutterItem[] }>,
+  cuts: readonly MontageCut[],
+  canvas: MontageCanvas,
+): ClutterItem[] {
+  let offset = 0
+  return clips.flatMap((clip, i) => {
+    const cut = cuts[i]
+    const length = cut.end - cut.start
+    const place = placeOnCanvas(clip, canvas)
+    const bands = clip.crop ? shiftBands(clip.clutter, clip.crop) : clip.clutter
+    const items = bands.flatMap((item) => {
+      const from = Math.max(0, (item.from_seconds ?? cut.start) - cut.start)
+      const to = Math.min(length, (item.to_seconds ?? cut.end) - cut.start)
+      const top = Math.max(0, (place.top + item.top * place.scaledHeight) / canvas.height)
+      const bottom = Math.min(1, (place.top + item.bottom * place.scaledHeight) / canvas.height)
+      return to > from && bottom > top ? [{ ...item, top, bottom, from_seconds: offset + from, to_seconds: offset + to }] : []
+    })
+    offset += length
+    return items
   })
 }
 
