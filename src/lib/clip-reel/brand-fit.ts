@@ -115,7 +115,8 @@ export function brandFitPromptBlock(brief: BrandFitBrief): string {
 /**
  * ENG-1182 — a video the operator pasted: the topic is their choice, so the beat is not judged
  * (Andre, 10 Oct). It is still refused for the hard rules, and for the brand's own red lines,
- * banned topics and "we never" rules.
+ * banned topics and the "we never" rules a clip can break — not the writing-style ones, and never
+ * for relevance (10 Oct: a pasted clip was refused as "no journalistic relevance").
  */
 function operatorChoseBlock(brief: BrandFitBrief): string {
   return [
@@ -129,6 +130,8 @@ function operatorChoseBlock(brief: BrandFitBrief): string {
     brief.thingsWeNeverDo.length > 0 ? `We never: ${brief.thingsWeNeverDo.join('; ')}` : '',
     'Hard rules — fits is false whatever else is true: an advert, sponsored post, giveaway or a company promoting',
     'its own product or event ("advert"); an accident, a crime, a death or a disaster shown or described.',
+    'The "we never" rules are mostly about how we WRITE stories (voice, punctuation, metaphors, sourcing, layout): a reposted clip cannot break those; apply only a "we never" rule the video itself can break.',
+    'Never refuse for relevance, newsworthiness, quality, taste or audience: those are the operator\'s call.',
     'fits is true unless the video breaks a hard rule, the off-limits, the never-covered topics, a red line or a "we never" rule.',
     `score is 0–10 brand fit; viral_score is 0–10: how likely people watch to the end and share.`,
     'reason is one plain sentence: the rule it breaks, or that it breaks none.',
