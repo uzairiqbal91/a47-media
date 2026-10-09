@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ModelTabSelector } from '@/components/ai-videos/ModelTabSelector'
+import { getVisibleProviderGroups } from '@/lib/ai/ai-video-models'
 
 describe('ModelTabSelector', () => {
   it('lists visible products and emits the selected model', () => {
@@ -10,7 +11,11 @@ describe('ModelTabSelector', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Choose video model' }))
 
     const models = screen.getByRole('listbox', { name: 'Video models' })
-    expect(within(models).getAllByRole('option')).toHaveLength(13) // 10 + the three Genjutsu (Higgsfield) tools added 5 Oct
+    // One row per visible catalog product plus the Auto row, so adding a model (MiniMax H3, 8 Oct)
+    // needs no edit here.
+    const products = getVisibleProviderGroups().flatMap((group) => group.products)
+    expect(within(models).getAllByRole('option')).toHaveLength(products.length + 1)
+    expect(products.length).toBeGreaterThanOrEqual(14)
     const byteplus = within(models).getByRole('group', { name: 'BytePlus' })
     expect(within(byteplus).getAllByRole('option')[0]).toHaveAccessibleName(/Seedance 2\.5/i)
     fireEvent.click(within(models).getByRole('option', { name: /HappyHorse 1\.1/i }))

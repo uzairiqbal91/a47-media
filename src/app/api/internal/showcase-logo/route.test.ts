@@ -24,10 +24,14 @@ describe('showcase logo worker', () => {
 
   it('resolves the staged binary instead of a system ffmpeg', async () => {
     const { showcaseWorkerFfmpegPath } = await import('./route')
+    const staged = join(process.cwd(), 'node_modules/showcase-ffmpeg/ffmpeg')
+    // `npm run build` stages the binary (scripts/stage-showcase-ffmpeg.mjs). A test run without a
+    // build has none, and the route must then report null rather than fall back to a system ffmpeg.
+    const wasStaged = existsSync(staged)
     const binary = showcaseWorkerFfmpegPath()
-    expect(binary).toBe(join(process.cwd(), 'node_modules/showcase-ffmpeg/ffmpeg'))
     expect(binary).not.toBe('/usr/bin/ffmpeg')
-    expect(existsSync(binary as string)).toBe(true)
+    if (wasStaged) expect(binary).toBe(staged)
+    else expect(binary).toBeNull()
   })
 
   it('rejects a job the worker does not understand', async () => {

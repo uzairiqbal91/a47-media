@@ -2,9 +2,15 @@ import { Readable } from 'stream'
 import { getTosClient, buildTosPublicUrl } from './tos-client'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL
-if (!SUPABASE_URL) throw new Error('NEXT_PUBLIC_SUPABASE_URL is not configured')
 const SUPABASE_BUCKET = 'ai_videos'
+
+// Read when a video is stored, not at import: studio, library and showcase code import this module
+// through shared server actions, and a missing env var must not break loading them (ENG-1187).
+function supabaseUrl(): string {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL
+  if (!url) throw new Error('NEXT_PUBLIC_SUPABASE_URL is not configured')
+  return url
+}
 
 export type StorageProvider = 'supabase' | 'tos'
 
@@ -42,7 +48,8 @@ export async function uploadVideoToStorage(
     }
   }
 
-  // Supabase path (default)
+  // Supabase path (default). Checked before the upload so a missing URL never leaves an orphan file.
+  const baseUrl = supabaseUrl()
   const { error } = await serviceClient.storage
     .from(SUPABASE_BUCKET)
     .upload(storagePath, videoBuffer, {
@@ -53,7 +60,7 @@ export async function uploadVideoToStorage(
 
   return {
     storagePath,
-    videoUrl: `${SUPABASE_URL}/storage/v1/object/public/${SUPABASE_BUCKET}/${storagePath}`,
+    videoUrl: `${baseUrl}/storage/v1/object/public/${SUPABASE_BUCKET}/${storagePath}`,
     storageProvider: 'supabase',
   }
 }

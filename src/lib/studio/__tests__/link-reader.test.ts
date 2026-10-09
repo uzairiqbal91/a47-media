@@ -26,6 +26,8 @@ vi.mock('@/lib/ingest/youtube-metadata', async (importOriginal) => ({
 }))
 vi.mock('@/lib/ingest/apify', () => ({
   hasApifyToken: deps.hasApifyToken,
+  // ENG-1118 (PR 1503) — socialVendorsConfigured() asks this; a reader is configured in these tests.
+  isApifyConfigured: () => true,
   runActorBounded: deps.runActorBounded,
   apifyClient: () => ({ dataset: () => ({ listItems: deps.listItems }) }),
 }))
