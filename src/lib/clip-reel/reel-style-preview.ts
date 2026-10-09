@@ -14,7 +14,8 @@ import { createHash } from 'node:crypto'
 import sharp from 'sharp'
 
 import { planReelLayout, REEL_TEMPLATES, type ClipShape, type ReelTemplateId } from './brand-reel-layout'
-import { fitReelHeadline, renderReelOverlay } from './render-brand-reel-overlay'
+import { fitReelHeadline, renderReelOverlay, styledHeadline } from './render-brand-reel-overlay'
+import { plannerPrefsFor, plannerTemplateFor, type ReelStyleRecipe } from './reel-style-recipe'
 import type { ReelBranding } from './reel-brand'
 import { REEL_FRAME, REEL_SAFE_RECT, type ReelBox } from './reel-safe-zone'
 import { TEXT_PAD } from './brand-reel-layout'
@@ -53,19 +54,21 @@ const SAMPLE: Record<ClipShape, { width: number; height: number }> = {
   square: { width: 1080, height: 1080 },
 }
 
-async function renderOne(branding: ReelBranding, template: ReelTemplateId, shape: 'portrait' | 'landscape'): Promise<Buffer> {
+async function renderOne(branding: ReelBranding, template: ReelTemplateId, shape: 'portrait' | 'landscape', recipe: ReelStyleRecipe | null = null): Promise<Buffer> {
   const { width, height } = SAMPLE[shape]
-  let fits = fitReelHeadline(PREVIEW_HEADLINE, REEL_SAFE_RECT.width - 2 * TEXT_PAD)
+  const showLogo = recipe ? recipe.logo.show : true
+  let fits = recipe && !recipe.headline.show ? [] : fitReelHeadline(styledHeadline(PREVIEW_HEADLINE, recipe), REEL_SAFE_RECT.width - 2 * TEXT_PAD)
   for (;;) {
     const layout = planReelLayout({
-      template,
+      template: recipe ? plannerTemplateFor(recipe) : template,
       sourceWidth: width,
       sourceHeight: height,
       headlineHeights: fits.map((fit) => fit.blockHeight),
-      logo: branding.logo ? { width: branding.logo.width, height: branding.logo.height, clearSpace: branding.logo.clearSpace } : null,
+      logo: branding.logo && showLogo ? { width: branding.logo.width, height: branding.logo.height, clearSpace: branding.logo.clearSpace } : null,
+      ...(recipe ? { prefer: plannerPrefsFor(recipe) } : {}),
     })
     const fit = layout.headline ? fits[layout.headline.sizeIndex] : null
-    const overlay = await renderReelOverlay({ layout, fit, colors: branding.colors, fontFamily: branding.fontFamily, logoPng: branding.logo?.png ?? null })
+    const overlay = await renderReelOverlay({ layout, fit, colors: branding.colors, fontFamily: branding.fontFamily, logoPng: showLogo ? branding.logo?.png ?? null : null, recipe })
     if (!overlay.ok) {
       fits = fits.slice((layout.headline?.sizeIndex ?? 0) + 1)
       continue
@@ -129,4 +132,13 @@ async function drawReelStylePreviews(branding: ReelBranding): Promise<ReelStyleP
       return { template, portrait: dataUrl(portrait), landscape: dataUrl(landscape) }
     }),
   )
+}
+
+/** ENG-1174 — a learned style drawn the same way, upright and wide, for the person confirming it. */
+export async function renderRecipePreview(branding: ReelBranding, recipe: ReelStyleRecipe): Promise<{ portrait: string; landscape: string }> {
+  const [portrait, landscape] = await Promise.all([
+    renderOne(branding, plannerTemplateFor(recipe), 'portrait', recipe),
+    renderOne(branding, plannerTemplateFor(recipe), 'landscape', recipe),
+  ])
+  return { portrait: dataUrl(portrait), landscape: dataUrl(landscape) }
 }

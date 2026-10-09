@@ -23,6 +23,7 @@ import { renderAbsoluteTextLayer, type AbsoluteTextItem } from '@/lib/content/ov
 import { wrapTextToWidth } from '@/lib/content/text-metrics'
 
 import type { ReelLayout, ReelTemplateId } from './brand-reel-layout'
+import type { RecipeColour, ReelStyleRecipe } from './reel-style-recipe'
 import { REEL_FRAME, boxInside, type ReelBox } from './reel-safe-zone'
 
 export const MAX_REEL_HEADLINE_LINES = 3
@@ -100,6 +101,40 @@ interface StripStyle {
   opacity: number
   /** A bar of accent colour down the strip's left edge (template 2). */
   bar: string | null
+  /** ENG-1174 — corner radius in pixels (a learned "rounded" box). */
+  radius?: number
+  /** ENG-1174 — a learned text colour (checked for contrast like the brand's ink). */
+  ink?: string
+}
+
+/** The headline as a learned style writes it (an UPPERCASE style shouts). PURE. */
+export function styledHeadline(text: string, recipe: ReelStyleRecipe | null | undefined): string {
+  return recipe?.headline.text.case === 'upper' ? text.toUpperCase() : text
+}
+
+/** A recipe's colour role, in this brand's colours. PURE. */
+export function recipeColour(role: RecipeColour, colors: ReelBrandColors): string {
+  if (role === 'accent') return colors.accentHex
+  if (role === 'ground') return colors.groundHex
+  if (role === 'ink') return colors.inkHex
+  return role === 'white' ? WHITE : NEAR_BLACK
+}
+
+/** The rounded box's radius: the team's examples (8 Oct) round about a quarter of a line. */
+export const ROUNDED_BOX_RADIUS = 28
+
+/** ENG-1174 — how a learned style paints the headline's box. PURE. */
+export function stripStyleForRecipe(recipe: ReelStyleRecipe, layout: ReelLayout, colors: ReelBrandColors): StripStyle {
+  const box = recipe.headline.box
+  const fill = recipeColour(box.fill, colors)
+  const radius = box.shape === 'rounded' ? ROUNDED_BOX_RADIUS : 0
+  const ink = recipe.headline.text.colour === 'auto' ? undefined : recipeColour(recipe.headline.text.colour, colors)
+  // Over the clip's own caption the box is solid, whatever the style says (ENG-1153).
+  if (layout.headline?.coversClipText) return { fill, opacity: 1, bar: box.bar === 'none' ? null : recipeColour(box.bar, colors), radius, ink }
+  // "No box" still keeps a faint one: bare text over moving video is not reliably readable. A faint
+  // box is always DARK, so its (white) text reads over a bright picture too.
+  const opacity = box.shape === 'none' ? 0.35 : layout.mode === 'full' ? box.opacity : 1
+  return { fill: opacity < 0.6 ? NEAR_BLACK : fill, opacity, bar: box.bar === 'none' ? null : recipeColour(box.bar, colors), radius, ink }
 }
 
 /** How each template paints the headline's strip or band. */
@@ -125,6 +160,8 @@ export interface RenderReelOverlayParams {
   fontFamily?: string
   /** The logo, already sized to `layout.logo`. */
   logoPng?: Buffer | null
+  /** ENG-1174 — a learned style paints the headline's box instead of the template. */
+  recipe?: ReelStyleRecipe | null
 }
 
 export type RenderReelOverlayResult =
@@ -132,8 +169,8 @@ export type RenderReelOverlayResult =
   /** The drawn text ran outside its strip — try a smaller size. */
   | { ok: false; reason: 'text_outside_strip'; textBounds: ReelBox }
 
-const rect = (box: ReelBox, fill: string, opacity = 1) =>
-  `<rect x="${box.x}" y="${box.y}" width="${box.width}" height="${box.height}" fill="${fill}" fill-opacity="${opacity}"/>`
+const rect = (box: ReelBox, fill: string, opacity = 1, radius = 0) =>
+  `<rect x="${box.x}" y="${box.y}" width="${box.width}" height="${box.height}"${radius > 0 ? ` rx="${radius}" ry="${radius}"` : ''} fill="${fill}" fill-opacity="${opacity}"/>`
 
 export async function renderReelOverlay(params: RenderReelOverlayParams): Promise<RenderReelOverlayResult> {
   const { layout, fit, colors } = params
@@ -154,11 +191,18 @@ export async function renderReelOverlay(params: RenderReelOverlayParams): Promis
   let textBounds: ReelBox | null = null
   let textLayer: Buffer | null = null
   if (layout.headline && fit) {
-    const style = stripStyleFor(layout.template, layout, colors)
-    shapes.push(rect(layout.headline.box, style.fill, style.opacity))
-    if (style.bar) shapes.push(rect({ ...layout.headline.box, width: 10 }, style.bar))
+    const style = params.recipe ? stripStyleForRecipe(params.recipe, layout, colors) : stripStyleFor(layout.template, layout, colors)
+    shapes.push(rect(layout.headline.box, style.fill, style.opacity, style.radius ?? 0))
+    if (style.bar) {
+      // On a rounded box the bar is clipped to its corners.
+      const b = layout.headline.box
+      shapes.push((style.radius ?? 0) > 0
+        ? `<clipPath id="hb"><rect x="${b.x}" y="${b.y}" width="${b.width}" height="${b.height}" rx="${style.radius}" ry="${style.radius}"/></clipPath><rect x="${b.x}" y="${b.y}" width="10" height="${b.height}" fill="${style.bar}" clip-path="url(#hb)"/>`
+        : rect({ ...b, width: 10 }, style.bar))
+    }
 
-    const ink = readableInk(colors.inkHex, style.fill)
+    // A faint box (no box in the style) reads against the video, so the text is white or black for it.
+    const ink = readableInk(style.ink ?? colors.inkHex, style.opacity < 0.6 ? NEAR_BLACK : style.fill)
     const text = layout.headline.textBox
     const top = text.y + Math.round((text.height - fit.blockHeight) / 2)
     const items: AbsoluteTextItem[] = fit.lines.map((line, index) => ({
