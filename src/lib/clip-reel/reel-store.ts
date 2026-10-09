@@ -56,6 +56,8 @@ export interface EditorialReelRow {
   /** ENG-1039 — why the last change could not be made; the previous video stays. */
   edit_error: string | null
   version: number
+  /** ENG-1171 — the watched candidate this reel is made from (its kept download and watch). */
+  candidate_id: string | null
 }
 
 /** ENG-1039 — what a reviewer asked to change. Applied by the next making slot. */
@@ -75,7 +77,7 @@ export const REEL_COLUMNS = `
   trim_checked, trim_adjustments, analysis, headline, caption, headline_note, template, layout,
   content_output_id, video_url, cover_url, cover_seconds, cost_refs, attempts, error, claimed_at,
   made_at, created_at, updated_at, source_storage_path, source_storage_provider, source_video_url,
-  edit, edit_error, version
+  edit, edit_error, version, candidate_id
 `
 
 export function costRefRows(refs: readonly ReelCostRef[]): EditorialReelRow['cost_refs'] {
@@ -92,6 +94,7 @@ export interface NewReel {
   account: string
   sourceCaption: string | null
   sourceSeconds: number | null
+  candidateId?: string | null
 }
 
 /** One row per video item. A second insert for the same item is a no-op (`plan_item_id` UNIQUE). */
@@ -110,6 +113,7 @@ export async function insertReels(service: SupabaseClient, reels: readonly NewRe
         account: reel.account,
         source_caption: reel.sourceCaption,
         source_seconds: reel.sourceSeconds,
+        candidate_id: reel.candidateId ?? null,
       })),
       { onConflict: 'plan_item_id', ignoreDuplicates: true },
     )

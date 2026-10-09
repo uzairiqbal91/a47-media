@@ -36,6 +36,7 @@ import { acquireSocialVideo, classifyWatchUrl } from '@/lib/ingest/social-post-m
 
 import type { ReelTemplateId } from './brand-reel-layout'
 import { ComposeError, FFMPEG_TIMEOUT_MS, probeMedia } from './compose-seventy-thirty'
+import { getCandidate } from './candidate-store'
 import { createClipReelContentOutput, updateClipReelContentOutput } from './create-reel-output'
 import { loadReelBranding, loadReelTemplate } from './reel-brand'
 import { writeReelCopy } from './reel-copy'
@@ -210,6 +211,7 @@ export async function prepareReel(
     let headline: string | null
     let caption: string
     let headlineError: string | undefined
+    let prewatched: Prewatched | null = null
 
     if (edit && edit.kind !== 'swap') {
       // A new headline or a new trim: the kept source, re-rendered. No download, no model.
@@ -239,6 +241,14 @@ export async function prepareReel(
       source = { path: uploaded.path, bytes: uploaded.bytes, caption: null, seedTranscript: null, account, platform: target.platform as 'instagram' | 'tiktok', postUrl: swap.url }
       window = { startSeconds: 0, endSeconds: 0, reason: '', trimChecked: false, adjustments: [] }
       analysis = null
+      headline = null
+      caption = ''
+    } else if (!swap && (prewatched = reel.candidate_id ? await loadPrewatched(service, reel.candidate_id, join(workDir, 'source.mp4')) : null)) {
+      // ENG-1171 — chosen after it was watched: its kept download, its caption and its creator.
+      // The watch is reused below; nothing is downloaded or watched twice.
+      source = prewatched.source
+      window = prewatched.window
+      analysis = prewatched.analysis
       headline = null
       caption = ''
     } else {
@@ -293,7 +303,7 @@ export async function prepareReel(
     if (!edit || edit.kind === 'swap') {
       // Kept so a later headline or trim change re-renders without paying for a second download.
       // A fresh name each time: a public URL is never reused for a different clip (CDN caches).
-      kept = await keepSource(service, context.ownerUserId, `reel-src-${reel.id}-${randomUUID()}`, source.path)
+      kept = prewatched?.kept ?? await keepSource(service, context.ownerUserId, `reel-src-${reel.id}-${randomUUID()}`, source.path)
       if (!edit) {
         await updateReel(service, reel.id, {
           source_seconds: probed.durationSeconds,
@@ -304,28 +314,30 @@ export async function prepareReel(
         })
       }
 
-      // 3 — watch and trim. Each attempt's timeout is sized from what is left of the slot, so the
-      //     steps after it still fit; with no room for even one honest attempt, the video is stopped
-      //     here rather than killed mid-step by the platform.
-      if (timeLeft() < AFTER_WATCH_MS + WATCH_RETRY_MIN_MS) return finish('failed', 'Making this video took too long, so it was stopped.')
-      const watched = await watchReel({
-        service,
-        workspaceId: reel.client_workspace_id,
-        actorUserId: context.ownerUserId,
-        videoPath: source.path,
-        durationSeconds: probed.durationSeconds,
-        bytes: source.bytes,
-        account: source.account,
-        platform: source.platform,
-        caption: source.caption,
-        seedTranscript: source.seedTranscript,
-        mayRetry: () => timeLeft() > AFTER_WATCH_MS + WATCH_RETRY_MIN_MS,
-        attemptTimeoutMs: () => Math.min(120_000, timeLeft() - AFTER_WATCH_MS),
-      })
-      costRefs.push(...watched.costRefs)
-      await saveCosts()
-      window = watched.window
-      analysis = watched.analysis
+      // 3 — watch and trim (already done for a watched candidate). Each attempt's timeout is sized
+      //     from what is left of the slot, so the steps after it still fit; with no room for even one
+      //     honest attempt, the video is stopped here rather than killed mid-step by the platform.
+      if (!prewatched) {
+        if (timeLeft() < AFTER_WATCH_MS + WATCH_RETRY_MIN_MS) return finish('failed', 'Making this video took too long, so it was stopped.')
+        const watched = await watchReel({
+          service,
+          workspaceId: reel.client_workspace_id,
+          actorUserId: context.ownerUserId,
+          videoPath: source.path,
+          durationSeconds: probed.durationSeconds,
+          bytes: source.bytes,
+          account: source.account,
+          platform: source.platform,
+          caption: source.caption,
+          seedTranscript: source.seedTranscript,
+          mayRetry: () => timeLeft() > AFTER_WATCH_MS + WATCH_RETRY_MIN_MS,
+          attemptTimeoutMs: () => Math.min(120_000, timeLeft() - AFTER_WATCH_MS),
+        })
+        costRefs.push(...watched.costRefs)
+        await saveCosts()
+        window = watched.window
+        analysis = watched.analysis
+      }
 
       // 4 — headline and caption, in the brand's voice, credited in the caption.
       const identity = await loadBrandIdentity(reel.client_workspace_id, service).catch(() => null)
@@ -511,6 +523,37 @@ export async function prepareReel(
   }
 }
 
+interface Prewatched {
+  source: { path: string; bytes: number; caption: string | null; seedTranscript: null; account: string; platform: 'instagram' | 'tiktok'; postUrl: string }
+  window: { startSeconds: number; endSeconds: number; reason: string; trimChecked: boolean; adjustments: string[] }
+  analysis: ReelWatchResult['analysis']
+  kept: { source_storage_path: string; source_storage_provider: string; source_video_url: string }
+}
+
+/**
+ * ENG-1171 — a chosen candidate's kept download and watch, read back. Null (the reel then downloads
+ * and watches as before) when the candidate was not watched to the end or its file cannot be read.
+ */
+async function loadPrewatched(service: SupabaseClient, candidateId: string, dest: string): Promise<Prewatched | null> {
+  const candidate = await getCandidate(service, candidateId).catch(() => null)
+  if (!candidate?.analysis || !candidate.source_storage_path || !candidate.source_storage_provider || !candidate.source_video_url) return null
+  if (candidate.window_start == null || candidate.window_end == null || candidate.platform === 'x') return null
+  const file = await fetchKeptSource(service, candidate, dest)
+  if (!file) return null
+  return {
+    source: { path: file.path, bytes: file.bytes, caption: candidate.source_caption ?? candidate.caption, seedTranscript: null, account: candidate.account, platform: candidate.platform, postUrl: candidate.post_url },
+    window: {
+      startSeconds: Number(candidate.window_start),
+      endSeconds: Number(candidate.window_end),
+      reason: candidate.window_reason ?? '',
+      trimChecked: candidate.trim_checked ?? false,
+      adjustments: candidate.trim_adjustments ?? [],
+    },
+    analysis: candidate.analysis as unknown as ReelWatchResult['analysis'],
+    kept: { source_storage_path: candidate.source_storage_path, source_storage_provider: candidate.source_storage_provider, source_video_url: candidate.source_video_url },
+  }
+}
+
 /** The kept source's cost refs, carried so an edit adds to them rather than replacing them. */
 function readCostRefs(rows: EditorialReelRow['cost_refs']): ReelCostRef[] {
   return (rows ?? []).map((row) => ({
@@ -525,7 +568,7 @@ function readCostRefs(rows: EditorialReelRow['cost_refs']): ReelCostRef[] {
 const handleFromUrl = handleFromPostUrl
 
 /** ENG-1039 — keep the downloaded source in storage; a failure only means a later edit re-downloads. */
-async function keepSource(
+export async function keepSource(
   service: SupabaseClient,
   ownerUserId: string,
   rowId: string,
@@ -547,7 +590,7 @@ async function keepSource(
  * not this code's to assume (staging's video bucket was found private on 6 Oct, and every edit there
  * failed reading its own clip back). The public link is only the fallback for other providers.
  */
-async function fetchKeptSource(
+export async function fetchKeptSource(
   service: SupabaseClient,
   reel: Pick<EditorialReelRow, 'source_storage_path' | 'source_storage_provider' | 'source_video_url'>,
   dest: string,
@@ -606,7 +649,7 @@ export function downloadFailureSentence(code: string, reason: string): string {
 }
 
 /** One download attempt's cost: its run when it started one, else UNKNOWN — never zero. */
-function apifyRef(acquired: object): ReelCostRef {
+export function apifyRef(acquired: object): ReelCostRef {
   const run = acquired as { runId?: string; costUsd?: number | null }
   return { provider: 'apify', externalId: run.runId ?? null, costUsd: run.costUsd ?? null, recorded: Boolean(run.runId) }
 }

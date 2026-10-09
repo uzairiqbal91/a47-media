@@ -1138,6 +1138,8 @@ export const itemMaterialSchema = z
         duration_seconds: z.number().nullish(),
         posted_at: z.string().nullish(),
         also_posted_by: z.array(z.string().max(200)).max(20).optional(),
+        /** ENG-1171 — the watched candidate this video is (`editorial_video_candidates.id`). */
+        candidate_id: z.string().max(100).optional(),
       })
       .optional(),
   })

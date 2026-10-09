@@ -9,6 +9,9 @@ vi.mock('@/lib/clip-reel/reel-store', () => ({
   listReelsForPlan: (...a: unknown[]) => reelsMock(...a),
 }))
 
+const huntMock = vi.fn(async (..._a: unknown[]): Promise<unknown> => null)
+vi.mock('@/lib/clip-reel/candidate-store', () => ({ getHunt: (...a: unknown[]) => huntMock(...a) }))
+
 import { notifyWhenVideosSettle } from '../reel-card-notice'
 
 /** One plan row with a real compare-and-set on `card_notified_at`. */
@@ -46,6 +49,8 @@ function service(plan: { status?: string; card_notified_at?: string | null } = {
 beforeEach(() => {
   notifyMock.mockReset()
   notifyMock.mockResolvedValue(true)
+  huntMock.mockReset()
+  huntMock.mockResolvedValue(null)
 })
 
 describe('notifyWhenVideosSettle', () => {
@@ -94,5 +99,21 @@ describe('notifyWhenVideosSettle', () => {
     const svc = service({}, { routineMissing: true })
     await expect(notifyWhenVideosSettle(svc as never, 'p1')).rejects.toThrow()
     expect(svc.row.card_notified_at).toBeNull()
+  })
+
+  it('ENG-1171: waits while the morning\'s videos are still being watched or chosen', async () => {
+    reelsMock.mockResolvedValue([])
+    huntMock.mockResolvedValue({ stage: 'watching', outcome: null })
+    expect(await notifyWhenVideosSettle(service() as never, 'p1')).toBe('waiting')
+    huntMock.mockResolvedValue({ stage: 'choosing', outcome: null })
+    expect(await notifyWhenVideosSettle(service() as never, 'p1')).toBe('waiting')
+    expect(notifyMock).not.toHaveBeenCalled()
+  })
+
+  it('ENG-1171: a hunt that chose nothing says no video fit the brand, not that videos failed', async () => {
+    reelsMock.mockResolvedValue([])
+    huntMock.mockResolvedValue({ stage: 'done', outcome: { chosen: 0, passed: [], note: 'No video fit the brand today, so there is no video on this card.' } })
+    expect(await notifyWhenVideosSettle(service() as never, 'p1')).toBe('sent')
+    expect((notifyMock.mock.calls[0] as unknown[])[1]).toMatchObject({ message: 'No video fit the brand today, so there is no video on this card.' })
   })
 })

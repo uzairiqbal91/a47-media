@@ -24,7 +24,7 @@ export interface VideoSpend {
 }
 
 /** ENG-1032 review — the calls that CHOOSE a morning's videos belong to its video spend too. */
-export const VIDEO_CHOICE_OPERATIONS = ['reel_pick', 'reel_candidate_screen'] as const
+export const VIDEO_CHOICE_OPERATIONS = ['reel_pick', 'reel_candidate_screen', 'reel_choose'] as const
 
 export async function videoSpendForDay(
   service: SupabaseClient,
@@ -32,13 +32,15 @@ export async function videoSpendForDay(
   planDate: string,
   now: Date = new Date(),
 ): Promise<VideoSpend> {
-  const { data, error } = await service
-    .from('editorial_reels')
+  // ENG-1171 — a reel and the candidate it was made from each name only the costs THEY caused (a
+  // reel never copies its candidate's), so the two sets are added, never double-counted.
+  const [reels, candidates] = await Promise.all(['editorial_reels', 'editorial_video_candidates'].map((table) => service
+    .from(table)
     .select('cost_refs')
     .eq('client_workspace_id', workspaceId)
-    .eq('plan_date', planDate)
-  if (error) throw new Error(`video spend read failed: ${error.message}`)
-  const refs = ((data ?? []) as Array<{ cost_refs: Array<{ provider: string; external_id: string | null; cost_usd: number | null }> | null }>)
+    .eq('plan_date', planDate)))
+  for (const { error } of [reels, candidates]) if (error) throw new Error(`video spend read failed: ${error.message}`)
+  const refs = ([...(reels.data ?? []), ...(candidates.data ?? [])] as Array<{ cost_refs: Array<{ provider: string; external_id: string | null; cost_usd: number | null }> | null }>)
     .flatMap((row) => row.cost_refs ?? [])
 
   const keyed = refs.filter((ref) => ref.external_id)

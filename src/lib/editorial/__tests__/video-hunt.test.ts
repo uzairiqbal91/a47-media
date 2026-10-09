@@ -1,0 +1,277 @@
+// @vitest-environment node
+/**
+ * ENG-1171 — the morning's videos are watched before they are chosen. The rules, each from the ticket
+ * or the design review (9 Oct): never pad (zero is a valid morning), the choice is recorded before any
+ * item so a re-run never doubles a video, a candidate still out at the deadline is left out, a
+ * stopped day gets nothing, and the cap and the client's usage are checked before any watch is paid.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const m = vi.hoisted(() => ({
+  hunt: null as Record<string, unknown> | null,
+  candidates: [] as Array<Record<string, unknown>>,
+  claim: vi.fn(),
+  updateCandidate: vi.fn(async (..._a: unknown[]) => true),
+  updateHunt: vi.fn(async (..._a: unknown[]) => undefined),
+  recordChoice: vi.fn(async (_s: unknown, _p: string, ids: readonly string[]) => [...ids]),
+  deleteHunt: vi.fn(async () => undefined),
+  insertHunt: vi.fn(),
+  insertCandidates: vi.fn(),
+  append: vi.fn(),
+  insertReels: vi.fn(),
+  dispatchReels: vi.fn(async (ids: readonly string[]) => ({ started: [...ids], failed: [] })),
+  dispatchVets: vi.fn(async (ids: readonly string[]) => ({ started: [...ids], failed: [] })),
+  notify: vi.fn(async () => 'sent'),
+  spend: vi.fn(async () => ({ totalUsd: 0, fromLedgerUsd: 0, reportedUsd: 0, unknownCalls: 0 })),
+  gate: { run: true } as Record<string, unknown>,
+  existingItems: [] as Array<{ id: string; material: unknown }>,
+  relist: [] as Array<Array<Record<string, unknown>>>,
+}))
+
+vi.mock('@/lib/clip-reel/candidate-store', () => ({
+  OPEN_CANDIDATE_STATUSES: ['queued', 'watching'],
+  getHunt: async () => m.hunt,
+  listCandidates: async () => (m.relist.length > 0 ? m.relist.shift()! : m.candidates).map((c) => ({ ...c })),
+  claimChoice: m.claim,
+  updateCandidate: m.updateCandidate,
+  updateHunt: m.updateHunt,
+  recordChoice: m.recordChoice,
+  deleteHunt: m.deleteHunt,
+  insertHunt: m.insertHunt,
+  insertCandidates: m.insertCandidates,
+}))
+vi.mock('../plan-store', () => ({ appendVideoItems: m.append }))
+vi.mock('@/lib/clip-reel/reel-store', () => ({ insertReels: m.insertReels }))
+vi.mock('@/lib/clip-reel/reel-dispatch', () => ({ dispatchReelPrep: m.dispatchReels, dispatchCandidateVets: m.dispatchVets }))
+vi.mock('../reel-card-notice', () => ({ notifyWhenVideosSettle: m.notify }))
+vi.mock('@/lib/clip-reel/video-budget', async (orig) => ({ ...(await orig<typeof import('@/lib/clip-reel/video-budget')>()), videoSpendForDay: m.spend }))
+vi.mock('@/lib/usage/workspace-billing', () => ({ backgroundWorkGate: async () => m.gate }))
+vi.mock('@/lib/brand/brand-identity', () => ({ loadBrandIdentity: async () => ({ name: 'Torchlight 10', lensVoiceBrief: 'Warm, practical stories for Dubai families.' }) }))
+vi.mock('@/lib/ai/openrouter-cost-ledger', () => ({ recordOpenRouterCost: async () => ({ recorded: true }) }))
+vi.mock('@/lib/storage/upload-video', () => ({ deleteVideoFromStorage: vi.fn(async () => undefined) }))
+
+import { HUNT_CONTENDERS, NO_FIT_NOTE, NOT_CHOSEN_REASON, OUT_OF_TIME_REASON, advanceVideoHunt, startVideoHunt } from '../video-hunt'
+
+const NOW = new Date('2026-10-09T05:00:00.000Z')
+const BRIEF = {
+  brandFit: { brandName: 'Torchlight 10', beat: 'Dubai life', profile: null, audience: 'UAE residents', regionLines: [], offLimits: [], bannedBeats: [], redLines: [], thingsWeNeverDo: [] },
+  recentOutput: ['Old story'],
+  slotTimes: ['09:00', '13:00'],
+  ownerUserId: 'owner-1',
+  max: 3,
+}
+const HUNT = { plan_id: 'plan-1', client_workspace_id: 'ws-1', plan_date: '2026-10-09', stage: 'watching', brief: BRIEF, chosen_candidate_ids: null, outcome: null, deadline_at: '2026-10-09T05:12:00.000Z', claimed_at: null, created_at: '2026-10-09T05:00:00.000Z' }
+
+function candidate(id: string, status: string, extra: Record<string, unknown> = {}) {
+  return {
+    id, plan_id: 'plan-1', client_workspace_id: 'ws-1', plan_date: '2026-10-09', tier: 'watch_list', status, platform: 'instagram',
+    post_url: `https://www.instagram.com/reel/${id}/`, account: `@acct_${id}`, caption: `caption ${id}`, posted_at: null, views: 10_000, likes: 900,
+    duration_seconds: 30, also_posted_by: [], headline: `Working title ${id}`, bucket: 'local_flavor', pick_reason: null,
+    fit: status === 'fit' ? { fits: true, score: 8, reason: `fits ${id}`, hard_rule: null, viral_score: 7 } : null,
+    reason: status === 'unfit' ? 'an advert for a gym' : null,
+    analysis: { story_point: `story ${id}` }, source_seconds: 30, source_caption: `caption ${id}`,
+    source_storage_path: `o/${id}.mp4`, source_storage_provider: 'supabase', source_video_url: `https://cdn/${id}.mp4`,
+    ...extra,
+  }
+}
+
+const service = {
+  from: () => {
+    const chain: Record<string, unknown> = {
+      select: () => chain, eq: () => chain, neq: () => chain,
+      then: (resolve: (v: unknown) => unknown) => resolve({ data: m.existingItems.length > 0 ? m.existingItems : [{ headline: 'Carousel story', format: 'carousel' }], error: null }),
+    }
+    return chain
+  },
+}
+
+const answer = (content: string) => vi.fn(async () => ({ content, finishReason: 'stop', model: 'm', usage: null, costUsd: 0.001, requestId: 'gen-1' }))
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  m.hunt = { ...HUNT }
+  m.candidates = []
+  m.existingItems = []
+  m.relist = []
+  m.gate = { run: true }
+  m.recordChoice.mockImplementation(async (_s: unknown, _p: string, ids: readonly string[]) => [...ids])
+  m.claim.mockImplementation(async () => ({ ...m.hunt, stage: 'choosing' }))
+  m.append.mockImplementation(async (_s: unknown, _p: string, drafts: Array<{ material: { video: { candidate_id: string } } }>) => ({
+    written: true,
+    inserted: drafts.map((d, i) => ({ id: `item-${i}`, material: d.material })),
+  }))
+  m.insertReels.mockImplementation(async (_s: unknown, reels: Array<{ planItemId: string }>) => reels.map((r, i) => ({ id: `reel-${i}`, plan_item_id: r.planItemId })))
+})
+
+describe('advanceVideoHunt', () => {
+  it('waits while a contender is still being watched, before the deadline', async () => {
+    m.candidates = [candidate('a', 'fit'), candidate('b', 'watching')]
+    expect(await advanceVideoHunt(service as never, 'plan-1', NOW)).toBe('waiting')
+    expect(m.claim).not.toHaveBeenCalled()
+  })
+
+  it('review: a hunt with no contenders at all ends quietly — never "no video fit the brand"', async () => {
+    m.candidates = []
+    expect(await advanceVideoHunt(service as never, 'plan-1', NOW)).toBe('done')
+    expect(m.updateHunt).toHaveBeenCalledWith(expect.anything(), 'plan-1', { stage: 'done', outcome: { chosen: 0, passed: [], note: null }, claimed_at: null })
+    expect(m.append).not.toHaveBeenCalled()
+  })
+
+  it('only one caller chooses: a lost claim does nothing', async () => {
+    m.candidates = [candidate('a', 'fit')]
+    m.claim.mockResolvedValueOnce(null)
+    expect(await advanceVideoHunt(service as never, 'plan-1', NOW)).toBe('not_ours')
+    expect(m.append).not.toHaveBeenCalled()
+  })
+
+  it('never pads: nothing fit, so no choice call, no item, and the card says no video fit the brand', async () => {
+    m.candidates = [candidate('a', 'unfit'), candidate('b', 'failed', { reason: 'The post could not be downloaded.' })]
+    const callModel = vi.fn()
+    expect(await advanceVideoHunt(service as never, 'plan-1', NOW, { callModel: callModel as never })).toBe('done')
+    expect(callModel).not.toHaveBeenCalled()
+    expect(m.append).toHaveBeenCalledWith(expect.anything(), 'plan-1', [])
+    const done = m.updateHunt.mock.calls.find((call) => (call[2] as { stage?: string }).stage === 'done')![2] as { outcome: { chosen: number; note: string; passed: Array<{ reason: string }> } }
+    expect(done.outcome).toMatchObject({ chosen: 0, note: NO_FIT_NOTE })
+    expect(done.outcome.passed.map((p) => p.reason)).toEqual(['an advert for a gym', 'The post could not be downloaded.'])
+    // No reel will settle the plan, so the hunt announces the card itself.
+    expect(m.notify).toHaveBeenCalledTimes(1)
+    expect(m.dispatchReels).not.toHaveBeenCalled()
+  })
+
+  it('chooses from the fits, records the choice BEFORE writing items, and reuses each candidate for its reel', async () => {
+    m.candidates = [candidate('a', 'fit'), candidate('b', 'fit'), candidate('c', 'unfit')]
+    const order: string[] = []
+    m.recordChoice.mockImplementation(async (_s: unknown, _p: string, ids: readonly string[]) => { order.push('choice'); return [...ids] })
+    m.append.mockImplementation(async (_s: unknown, _p: string, drafts: Array<{ material: unknown }>) => { order.push('items'); return { written: true, inserted: drafts.map((d, i) => ({ id: `item-${i}`, material: d.material })) } })
+    // Candidates are offered best first as c1, c2 (both fit 8/7 here, so in list order).
+    const callModel = answer(JSON.stringify({ picks: [{ id: 'c2', headline: 'Rain over the Creek', bucket: 'daily_brief', reason: 'Dubai weather is the brand\'s daily beat.' }], passed: [{ id: 'c1', reason: 'same story as a carousel today' }] }))
+    expect(await advanceVideoHunt(service as never, 'plan-1', NOW, { callModel: callModel as never })).toBe('done')
+    expect(order).toEqual(['choice', 'items'])
+    expect(m.recordChoice).toHaveBeenCalledWith(expect.anything(), 'plan-1', ['b'])
+    const drafts = (m.append.mock.calls[0] as unknown[])[2] as Array<{ headline: string; reason: string; format: string; material: { video: { candidate_id: string } } }>
+    expect(drafts).toEqual([expect.objectContaining({ headline: 'Rain over the Creek', format: 'clip_reel', reason: 'Dubai weather is the brand\'s daily beat.' })])
+    expect(drafts[0].material.video.candidate_id).toBe('b')
+    expect((m.insertReels.mock.calls[0] as unknown[])[1]).toEqual([expect.objectContaining({ planItemId: 'item-0', candidateId: 'b', sourcePostUrl: 'https://www.instagram.com/reel/b/' })])
+    expect(m.dispatchReels).toHaveBeenCalledWith(['reel-0'])
+    expect(m.updateCandidate).toHaveBeenCalledWith(expect.anything(), 'b', { status: 'chosen' })
+    expect(m.updateCandidate).toHaveBeenCalledWith(expect.anything(), 'a', expect.objectContaining({ status: 'not_chosen', reason: 'same story as a carousel today', source_storage_path: null }))
+    // The choice prompt carries what each video SHOWS and why it fits, plus the live day and recent output.
+    const [system, user] = (callModel.mock.calls[0] as unknown as [string, string])
+    expect(system).toContain('AT MOST 3')
+    expect(user).toContain('Carousel story')
+    expect(user).toContain('Old story')
+    expect(user).toContain('What it shows: story a')
+    expect(user).toContain('Why it fits: fits a')
+  })
+
+  it('a re-run after a crash keeps the recorded choice: no second call, and no video written twice', async () => {
+    m.hunt = { ...HUNT, stage: 'choosing', chosen_candidate_ids: ['a'] }
+    m.claim.mockImplementation(async () => ({ ...m.hunt }))
+    m.candidates = [candidate('a', 'fit')]
+    m.existingItems = [{ id: 'item-old', material: { video: { candidate_id: 'a' } } }]
+    const callModel = vi.fn()
+    await advanceVideoHunt(service as never, 'plan-1', NOW, { callModel: callModel as never })
+    expect(callModel).not.toHaveBeenCalled()
+    expect(m.append).toHaveBeenCalledWith(expect.anything(), 'plan-1', [])
+    expect((m.insertReels.mock.calls[0] as unknown[])[1]).toEqual([expect.objectContaining({ planItemId: 'item-old', candidateId: 'a' })])
+  })
+
+  it('past the deadline, a contender still out is left out (and cannot be undone by a late watch)', async () => {
+    m.candidates = [candidate('a', 'fit'), candidate('b', 'watching')]
+    const late = new Date('2026-10-09T05:13:00.000Z')
+    await advanceVideoHunt(service as never, 'plan-1', late, { callModel: answer(JSON.stringify({ picks: [{ id: 'c1', headline: 'A', bucket: 'local_flavor', reason: 'fits' }], passed: [] })) as never })
+    expect(m.updateCandidate).toHaveBeenCalledWith(expect.anything(), 'b', { status: 'failed', reason: OUT_OF_TIME_REASON }, ['queued', 'watching'])
+    expect(m.recordChoice).toHaveBeenCalledWith(expect.anything(), 'plan-1', ['a'])
+  })
+
+  it('a choice call that fails chooses nothing (the one-story and not-a-repeat checks are never skipped)', async () => {
+    m.candidates = [candidate('a', 'fit')]
+    const callModel = vi.fn(async () => { throw new Error('timeout') })
+    await advanceVideoHunt(service as never, 'plan-1', NOW, { callModel: callModel as never })
+    expect(m.recordChoice).toHaveBeenCalledWith(expect.anything(), 'plan-1', [])
+    expect(m.updateCandidate).toHaveBeenCalledWith(expect.anything(), 'a', expect.objectContaining({ status: 'not_chosen', reason: expect.stringMatching(/final check could not run/) }))
+  })
+
+  it('an id the model invented is dropped; a fit nobody named is "a stronger video was chosen"', async () => {
+    m.candidates = [candidate('a', 'fit'), candidate('b', 'fit')]
+    await advanceVideoHunt(service as never, 'plan-1', NOW, { callModel: answer(JSON.stringify({ picks: [{ id: 'c9', headline: 'X', bucket: 'local_flavor', reason: 'r' }, { id: 'c1', headline: 'A', bucket: 'local_flavor', reason: 'r' }], passed: [] })) as never })
+    expect(m.recordChoice).toHaveBeenCalledWith(expect.anything(), 'plan-1', ['a'])
+    expect(m.updateCandidate).toHaveBeenCalledWith(expect.anything(), 'b', expect.objectContaining({ status: 'not_chosen', reason: NOT_CHOSEN_REASON }))
+  })
+
+  it('a stopped day (cancelled or paused) gets no video, and says so', async () => {
+    m.candidates = [candidate('a', 'fit')]
+    m.append.mockResolvedValueOnce({ written: false, reason: 'plan_stopped' })
+    await advanceVideoHunt(service as never, 'plan-1', NOW, { callModel: answer(JSON.stringify({ picks: [{ id: 'c1', headline: 'A', bucket: 'local_flavor', reason: 'r' }], passed: [] })) as never })
+    expect(m.insertReels).not.toHaveBeenCalled()
+    const done = m.updateHunt.mock.calls.find((call) => (call[2] as { stage?: string }).stage === 'done')![2] as { outcome: { chosen: number; note: string } }
+    expect(done.outcome).toMatchObject({ chosen: 0, note: expect.stringMatching(/stopped/) })
+    // What was picked is let go: its download is not kept for a video that will never be made.
+    expect(m.updateCandidate).toHaveBeenCalledWith(expect.anything(), 'a', expect.objectContaining({ status: 'not_chosen', source_storage_path: null }))
+  })
+
+  it('review: a slot that took over a live lease gets the first choice back — never a second set of videos', async () => {
+    m.candidates = [candidate('a', 'fit'), candidate('b', 'fit')]
+    m.recordChoice.mockResolvedValueOnce(['a'])
+    await advanceVideoHunt(service as never, 'plan-1', NOW, { callModel: answer(JSON.stringify({ picks: [{ id: 'c2', headline: 'B', bucket: 'local_flavor', reason: 'r' }], passed: [] })) as never })
+    const drafts = (m.append.mock.calls[0] as unknown[])[2] as Array<{ material: { video: { candidate_id: string } } }>
+    expect(drafts.map((d) => d.material.video.candidate_id)).toEqual(['a'])
+  })
+
+  it('review: a watch that turned "fit" just before the deadline write is read again and counted, not left stale', async () => {
+    m.candidates = [candidate('a', 'watching')]
+    m.relist = [[candidate('a', 'watching')], [candidate('a', 'fit')]]
+    m.updateCandidate.mockResolvedValueOnce(false)
+    const late = new Date('2026-10-09T05:13:00.000Z')
+    await advanceVideoHunt(service as never, 'plan-1', late, { callModel: answer(JSON.stringify({ picks: [{ id: 'c1', headline: 'A', bucket: 'local_flavor', reason: 'r' }], passed: [] })) as never })
+    expect(m.recordChoice).toHaveBeenCalledWith(expect.anything(), 'plan-1', ['a'])
+  })
+})
+
+describe('startVideoHunt', () => {
+  const video = (id: string) => ({ id, postUrl: `https://www.instagram.com/reel/${id}/`, account: '@a', platform: 'instagram' as const, caption: 'c', postedAt: null, views: 1, likes: 1, engagement: 1, durationSeconds: 30, alsoPostedBy: [] })
+  const input = (count: number, guardrails: Record<string, unknown> = {}) => ({
+    plan: { id: 'plan-1', date: '2026-10-09' },
+    routine: { client_workspace_id: 'ws-1', owner_user_id: 'owner-1', slot_times: ['09:00'] },
+    pack: {
+      audience: { region: 'UAE', label: 'UAE residents' },
+      guardrails: { beat: null, bannedBeats: [], redLines: ['no crypto'], thingsWeNeverDo: [], offLimits: [], regulated: false, ...guardrails },
+      recentOutput: [],
+    },
+    contenders: Array.from({ length: count }, (_, i) => ({ video: video(`v${i}`) })),
+    now: NOW,
+  }) as never
+
+  beforeEach(() => {
+    m.insertHunt.mockImplementation(async (_s: unknown, h: { planId: string }) => ({ ...HUNT, plan_id: h.planId }))
+    m.insertCandidates.mockImplementation(async (_s: unknown, _h: unknown, rows: unknown[]) => rows.map((_, i) => ({ id: `cand-${i}` })))
+  })
+
+  it('records up to six contenders, with the brand brief (no beat → the brand profile), and hands each off', async () => {
+    expect(await startVideoHunt(service as never, input(8))).toEqual({ started: true, candidates: HUNT_CONTENDERS })
+    const hunt = (m.insertHunt.mock.calls[0] as unknown[])[1] as { brief: { brandFit: { brandName: string; beat: string | null; profile: string; redLines: string[] } }; deadlineAt: Date }
+    expect(hunt.brief.brandFit).toMatchObject({ brandName: 'Torchlight 10', beat: null, profile: 'Warm, practical stories for Dubai families.', redLines: ['no crypto'] })
+    // From the real clock, not the morning's shared `now`.
+    expect(Math.abs(hunt.deadlineAt.getTime() - (Date.now() + 12 * 60_000))).toBeLessThan(5_000)
+    expect(m.dispatchVets).toHaveBeenCalledWith(['cand-0', 'cand-1', 'cand-2', 'cand-3', 'cand-4', 'cand-5'])
+  })
+
+  it('review: a hunt whose contenders cannot be written is removed, so it never reports "no video fit"', async () => {
+    m.insertCandidates.mockRejectedValueOnce(new Error('db down'))
+    await expect(startVideoHunt(service as never, input(3))).rejects.toThrow('db down')
+    expect(m.deleteHunt).toHaveBeenCalledWith(expect.anything(), 'plan-1')
+  })
+
+  it('a client out of usage pays for no watching', async () => {
+    m.gate = { run: false, message: 'out' }
+    expect(await startVideoHunt(service as never, input(3))).toEqual({ started: false, reason: 'out_of_usage' })
+    expect(m.insertHunt).not.toHaveBeenCalled()
+  })
+
+  it('the $2 cap is checked before any spend, at a conservative estimate per contender', async () => {
+    m.spend.mockResolvedValueOnce({ totalUsd: 1.75, fromLedgerUsd: 1.75, reportedUsd: 0, unknownCalls: 0 })
+    expect(await startVideoHunt(service as never, input(6))).toEqual({ started: true, candidates: 2 })
+    m.spend.mockResolvedValueOnce({ totalUsd: 1.95, fromLedgerUsd: 1.95, reportedUsd: 0, unknownCalls: 0 })
+    expect(await startVideoHunt(service as never, input(6))).toEqual({ started: false, reason: 'over_budget' })
+  })
+})

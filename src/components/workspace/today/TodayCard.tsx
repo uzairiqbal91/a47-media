@@ -38,6 +38,7 @@ import { plainReason } from '@/lib/editorial/plain-reason'
 import { useTodayPlan } from './useTodayPlan'
 import { TodayResearchReceipt } from './TodayResearchReceipt'
 import { TodayUnreportedStories } from './TodayUnreportedStories'
+import { TodayVideoHuntNote } from './TodayVideoHuntNote'
 import { MAX_BACKUPS } from '@/lib/editorial/types'
 
 /**
@@ -753,6 +754,9 @@ export function TodayCard({
           })}
         </section>
       )}
+
+      {/* ENG-1171 — the videos are watched against the brand after the stories are chosen. */}
+      {view.today?.videoHunt && <TodayVideoHuntNote hunt={view.today.videoHunt} />}
 
       {/* ENG-555 review — the ZERO case is the one this sentence exists for, and it lived inside
           `backups.length > 0` so it never rendered. A thin morning shows picks, then "Passed over",

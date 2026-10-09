@@ -43,6 +43,7 @@ import { recordOpenRouterCost } from '@/lib/ai/openrouter-cost-ledger'
 import { decideVideoTransport } from '@/lib/agent/watch-video'
 import { isHdrVideo, prepareVideoForAnalysis } from '@/lib/agent/prepare-video'
 
+import { brandFitPromptBlock, readBrandFit, type BrandFitBrief, type BrandFitVerdict } from './brand-fit'
 import { OWN_LOGO_CORNERS, type KeepClearBand, type OwnLogoCorner } from './brand-reel-layout'
 
 export const REEL_MIN_SECONDS = 15
@@ -252,6 +253,11 @@ export interface ReelWatchResult {
   attempts: number
   /** The last error, when the watch fell back. */
   error?: string
+  /**
+   * ENG-1171 — the brand-fit verdict, when a brief was given. Null = asked but not answered usably;
+   * the caller treats that as unfit (fails closed).
+   */
+  fit?: BrandFitVerdict | null
 }
 
 export interface WatchReelParams {
@@ -271,6 +277,8 @@ export interface WatchReelParams {
   attemptTimeoutMs?: () => number
   /** Test seam. Production passes none. */
   callModel?: typeof callOpenRouterVideoDetailed
+  /** ENG-1171 — also judge the clip against this brand (same call, no second upload). */
+  brandFit?: BrandFitBrief
 }
 
 export async function watchReel(params: WatchReelParams): Promise<ReelWatchResult> {
@@ -305,12 +313,14 @@ export async function watchReel(params: WatchReelParams): Promise<ReelWatchResul
   ].filter(Boolean).join('\n')
 
   const call = params.callModel ?? callOpenRouterVideoDetailed
+  const system = params.brandFit ? `${REEL_WATCH_SYSTEM}\n\n${brandFitPromptBlock(params.brandFit)}` : REEL_WATCH_SYSTEM
+  const unjudged = params.brandFit ? { fit: null } : {}
   while (attempts < REEL_WATCH_ATTEMPTS) {
     if (attempts > 0 && params.mayRetry && !params.mayRetry()) break
     attempts += 1
     let completion: OpenRouterCompletion
     try {
-      completion = await call(REEL_WATCH_SYSTEM, { base64: video.toString('base64'), mimeType: 'video/mp4' }, userText, {
+      completion = await call(system, { base64: video.toString('base64'), mimeType: 'video/mp4' }, userText, {
         model: GEMINI_VIDEO_MODEL,
         provider: { only: [OPENROUTER_PROVIDER_GOOGLE_VERTEX], allow_fallbacks: false },
         maxTokens: 6_000,
@@ -347,7 +357,8 @@ export async function watchReel(params: WatchReelParams): Promise<ReelWatchResul
       lastError = `the answer was cut short (${completion.finishReason ?? 'no finish reason'})`
       continue
     }
-    const parsed = reelWatchReplySchema.safeParse(parseAIResponse(completion.content))
+    const raw = parseAIResponse(completion.content)
+    const parsed = reelWatchReplySchema.safeParse(raw)
     if (!parsed.success) {
       lastError = `unusable answer: ${parsed.error.issues[0]?.message ?? 'not JSON'}`
       continue
@@ -370,9 +381,10 @@ export async function watchReel(params: WatchReelParams): Promise<ReelWatchResul
       },
       costRefs,
       attempts,
+      ...(params.brandFit ? { fit: readBrandFit((raw as { brand_fit?: unknown } | null)?.brand_fit) } : {}),
     }
   }
-  return { window: fallbackReelWindow(params.durationSeconds), analysis: null, costRefs, attempts, error: lastError }
+  return { window: fallbackReelWindow(params.durationSeconds), analysis: null, costRefs, attempts, error: lastError, ...unjudged }
 }
 
 const clamp = (value: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, value))

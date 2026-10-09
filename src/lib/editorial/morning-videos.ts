@@ -60,6 +60,8 @@ const answerSchema = z.object({
 
 export interface VideoChoice {
   video: MorningVideoCandidate
+  /** ENG-1171 — the watched candidate this video is, so a re-run of the choice never adds it twice. */
+  candidateId?: string
   /** A working title for the card. The video's own headline is written when it is made (ENG-1038). */
   headline: string
   bucket: ItemBucket
@@ -91,7 +93,7 @@ export function videoPickSystemPrompt(pack: Pick<MorningPack, 'audience' | 'guar
     'credited to their creator. Each video is its own story. Choose AT MOST ' + max + ', or none.',
     '',
     'A video must pass every gate a carousel passes:',
-    '  G0 beat — it is what this brand covers.' + (g.beat ? ` The beat: ${g.beat}` : ' No beat declared: nothing fails G0.'),
+    '  G0 beat — it is what this brand covers.' + (g.beat ? ` The beat: ${g.beat}` : ' No beat declared: keep only what plainly interests this audience.'),
     '  G1 news-not-advert — not an advert, sponsored post, giveaway, or a company promoting its own event or product.',
     ...profile.g4,
     '  G5 not-a-repeat — not a story in RECENT OUTPUT, and not the same story as one of TODAY\'S PIECES.',
@@ -201,8 +203,11 @@ export const REPOST_MEMORY_DAYS = 30
 
 /**
  * The same post is never reposted twice: a video this client already has a reel for (any status —
- * a failed one was still chosen once) is left out before the check sees it. A read that fails keeps
- * the list: the check's own not-a-repeat gate still applies, and a missing read must not cost the day.
+ * a failed one was still chosen once) is left out before the check sees it. ENG-1171: so is one
+ * already WATCHED for this client and found unfit — paying to watch it again would only repeat the
+ * verdict. One that failed, was skipped unwatched or lost to a stronger video may be tried again.
+ * A read that fails keeps the list: the check's own not-a-repeat gate still applies, and a missing
+ * read must not cost the day.
  */
 export async function dropAlreadyReposted(
   service: SupabaseClient,
@@ -212,17 +217,19 @@ export async function dropAlreadyReposted(
 ): Promise<MorningVideoCandidate[]> {
   if (videos.length === 0) return []
   const since = new Date(now.getTime() - REPOST_MEMORY_DAYS * 86_400_000).toISOString()
-  const { data, error } = await service
-    .from('editorial_reels')
-    .select('source_post_url')
-    .eq('client_workspace_id', workspaceId)
-    .gte('created_at', since)
-    .in('source_post_url', videos.map((video) => video.postUrl))
-  if (error) {
-    console.error('[morning-videos] could not read past reels; the list is kept', { error: error.message })
+  const urls = videos.map((video) => video.postUrl)
+  const [reels, watched] = await Promise.all([
+    service.from('editorial_reels').select('source_post_url').eq('client_workspace_id', workspaceId).gte('created_at', since).in('source_post_url', urls),
+    service.from('editorial_video_candidates').select('post_url').eq('client_workspace_id', workspaceId).gte('created_at', since).in('status', ['unfit', 'chosen']).in('post_url', urls),
+  ])
+  if (reels.error || watched.error) {
+    console.error('[morning-videos] could not read past reels; the list is kept', { error: (reels.error ?? watched.error)?.message })
     return [...videos]
   }
-  const done = new Set(((data ?? []) as Array<{ source_post_url: string }>).map((row) => row.source_post_url))
+  const done = new Set([
+    ...((reels.data ?? []) as Array<{ source_post_url: string }>).map((row) => row.source_post_url),
+    ...((watched.data ?? []) as Array<{ post_url: string }>).map((row) => row.post_url),
+  ])
   return videos.filter((video) => !done.has(video.postUrl))
 }
 
@@ -279,6 +286,7 @@ export function videoPlanDrafts(chosen: readonly VideoChoice[], slotTimes: reado
         duration_seconds: choice.video.durationSeconds,
         posted_at: choice.video.postedAt,
         also_posted_by: choice.video.alsoPostedBy.slice(0, 20),
+        ...(choice.candidateId ? { candidate_id: choice.candidateId } : {}),
       },
       footage: {
         status: 'candidate',

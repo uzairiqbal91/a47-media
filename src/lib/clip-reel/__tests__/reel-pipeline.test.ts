@@ -50,6 +50,8 @@ const mocks = vi.hoisted(() => ({
   updateOutput: vi.fn(async () => ({ ok: true })),
   keep: vi.fn(async () => ({ videoUrl: 'https://cdn/src.mp4', storagePath: 'o/src.mp4', storageProvider: 'supabase' })),
 }))
+const candidateRow = vi.hoisted(() => ({ value: null as Record<string, unknown> | null }))
+vi.mock('../candidate-store', async (orig) => ({ ...(await orig<typeof import('../candidate-store')>()), getCandidate: async () => candidateRow.value }))
 vi.mock('../reel-store', async (orig) => ({ ...(await orig<typeof import('../reel-store')>()), claimReel: mocks.claim, updateReel: mocks.update }))
 vi.mock('../video-budget', async (orig) => ({ ...(await orig<typeof import('../video-budget')>()), videoSpendForDay: mocks.spend }))
 vi.mock('@/lib/ingest/social-post-media', () => ({ classifyWatchUrl: () => ({ ok: true, platform: 'instagram', url: 'https://www.instagram.com/reel/x/' }), acquireSocialVideo: mocks.acquire }))
@@ -187,6 +189,45 @@ describe('prepareReel', () => {
     expect((mocks.render.mock.calls[0] as unknown[])[0]).toMatchObject({ template: 'brand_frame' })
     await prepareReel(service().svc, 'reel-1')
     expect((mocks.render.mock.calls[1] as unknown[])[0]).toMatchObject({ template: 'headline_top' })
+  })
+
+  it('ENG-1171 — a chosen candidate\'s reel reuses its kept download and its watch: nothing is paid twice', async () => {
+    candidateRow.value = {
+      id: 'cand-1', platform: 'instagram', post_url: 'https://www.instagram.com/reel/x/', account: '@lovindubai', caption: 'c', source_caption: 'own caption',
+      analysis: okWatch.analysis, window_start: 4, window_end: 28, window_reason: 'watched', trim_checked: true, trim_adjustments: [],
+      source_storage_path: 'owner-1/vet-src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/vet-src.mp4',
+    }
+    mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1' })
+    try {
+      const { svc, downloads } = service()
+      const out = await prepareReel(svc, 'reel-1')
+      expect(out.status).toBe('ready')
+      expect(mocks.acquire).not.toHaveBeenCalled()
+      expect(mocks.watch).not.toHaveBeenCalled()
+      expect(mocks.keep).not.toHaveBeenCalled()
+      expect(downloads).toEqual(['ai_videos/owner-1/vet-src.mp4'])
+      // Still charged as a reel (the watching itself is not charged to the client).
+      expect(usage.charge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'reel', cents: 4 }))
+      const ready = (mocks.update.mock.calls.at(-1) as unknown[] | undefined)?.[2] as Record<string, unknown>
+      expect(ready).toMatchObject({ status: 'ready', window_start: 4, window_end: 28, window_reason: 'watched' })
+      // Only the reel's own costs: the candidate's download and watch are counted on the candidate.
+      expect((ready.cost_refs as Array<{ provider: string }>).map((r) => r.provider)).toEqual(['openrouter', 'ffmpeg'])
+    } finally {
+      candidateRow.value = null
+    }
+  })
+
+  it('ENG-1171 — a candidate whose kept download is gone falls back to downloading and watching', async () => {
+    candidateRow.value = { id: 'cand-1', platform: 'instagram', analysis: null, source_storage_path: null }
+    mocks.claim.mockResolvedValueOnce({ ...REEL, candidate_id: 'cand-1' })
+    mocks.acquire.mockResolvedValue(okAcquire)
+    try {
+      expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
+      expect(mocks.acquire).toHaveBeenCalledTimes(1)
+      expect(mocks.watch).toHaveBeenCalledTimes(1)
+    } finally {
+      candidateRow.value = null
+    }
   })
 
   it('a failed download is retried once, and BOTH runs are on the row', async () => {

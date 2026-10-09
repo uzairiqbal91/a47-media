@@ -1,0 +1,107 @@
+/**
+ * ENG-1171 — brand fit, judged on what the video SHOWS (Andre, 9 Oct: "the most important thing is
+ * that the video is relevant and suitable to the client brand, and that it is viral and trending").
+ *
+ * The verdict rides on the reel watch call (`watchReel` with `brandFit`): the model is already
+ * watching the clip to find its trim, so asking it whether the clip fits the brand costs no second
+ * video upload. The brief is the brand's own standing rules, word for word as the morning model
+ * reads them, plus the region's G4 safety lines.
+ *
+ * ── No beat is never "anything goes" ──
+ * A brand that declared no beat is judged against its profile (the voice brief from its House Lens,
+ * its audience). With neither, only clips plainly of interest to the brand's audience fit.
+ *
+ * ── Fails closed ──
+ * A missing or unreadable verdict is "not judged", which the hunt treats as unfit: a video nobody
+ * could check against the brand is never offered.
+ */
+import { z } from 'zod'
+
+export const BRAND_FIT_HARD_RULES = ['advert', 'accident', 'crime', 'death', 'disaster'] as const
+export type BrandFitHardRule = (typeof BRAND_FIT_HARD_RULES)[number]
+
+/** A clip must score at least this (0–10) on brand fit to be offered. */
+export const BRAND_FIT_MIN_SCORE = 6
+const PROFILE_MAX_CHARS = 1_500
+
+export interface BrandFitBrief {
+  brandName: string
+  /** The declared beat; null when the brand declared none. */
+  beat: string | null
+  /** The no-beat fallback: the brand's voice brief / profile, bounded. */
+  profile: string | null
+  /** Who the brand writes for, e.g. "UAE residents". */
+  audience: string
+  /** The region's G4 brand-safety lines, as the morning model reads them. */
+  regionLines: string[]
+  offLimits: string[]
+  bannedBeats: string[]
+  redLines: string[]
+  thingsWeNeverDo: string[]
+}
+
+export interface BrandFitVerdict {
+  fits: boolean
+  /** 0–10: how well the clip fits this brand. */
+  score: number
+  /** One plain sentence: why it fits, or the rule it fails. Shown on the card. */
+  reason: string
+  hardRule: BrandFitHardRule | null
+  /** 0–10: how likely people watch to the end and share. */
+  viralScore: number
+}
+
+const score = z.union([z.number(), z.string().trim().regex(/^\d+(\.\d+)?$/).transform(Number)])
+  .pipe(z.number().min(0).max(10))
+
+export const brandFitReplySchema = z.object({
+  fits: z.boolean(),
+  score,
+  reason: z.string().trim().min(1).transform((s) => s.slice(0, 300)),
+  hard_rule: z.union([z.enum(BRAND_FIT_HARD_RULES), z.literal('none'), z.null()]).catch(null).transform((v) => (v === 'none' ? null : v)),
+  viral_score: score.catch(0),
+})
+
+export const BRAND_FIT_EXAMPLE = {
+  fits: true,
+  score: 8,
+  reason: 'A Dubai Metro first for residents, squarely on the brand\'s transport beat.',
+  hard_rule: 'none',
+  viral_score: 7,
+} satisfies z.input<typeof brandFitReplySchema>
+
+export function brandFitPromptBlock(brief: BrandFitBrief): string {
+  const what = brief.beat
+    ? `The brand covers: ${brief.beat}`
+    : brief.profile
+      ? `The brand declared no beat. Judge fit against its profile instead:\n${brief.profile.slice(0, PROFILE_MAX_CHARS)}`
+      : `The brand declared no beat and has no profile. Only a clip plainly of interest to ${brief.audience || 'its audience'} fits; a personal, niche or off-region clip does not.`
+  return [
+    `ALSO judge whether this video belongs on ${brief.brandName}'s Instagram, as a repost credited to its creator.`,
+    'Judge what the video SHOWS and SAYS, not its caption.',
+    what,
+    `Audience: ${brief.audience || '(not stated)'}`,
+    ...brief.regionLines,
+    brief.offLimits.length > 0 ? `Off limits: ${brief.offLimits.join('; ')}` : '',
+    brief.bannedBeats.length > 0 ? `Never covered: ${brief.bannedBeats.join('; ')}` : '',
+    brief.redLines.length > 0 ? `Red lines: ${brief.redLines.join('; ')}` : '',
+    brief.thingsWeNeverDo.length > 0 ? `We never: ${brief.thingsWeNeverDo.join('; ')}` : '',
+    'Hard rules — fits is false whatever else is true: an advert, sponsored post, giveaway or a company promoting',
+    'its own product or event ("advert"); an accident, a crime, a death or a disaster shown or described.',
+    `fits is true only when the clip is squarely what this brand covers, for its audience, and breaks no rule above.`,
+    `score is 0–10 brand fit (${BRAND_FIT_MIN_SCORE}+ means a clear fit). viral_score is 0–10: how likely people watch to the end and share.`,
+    'reason is one plain sentence a person can disagree with: why it fits this brand, or the rule it fails.',
+    `Add a "brand_fit" key to your JSON, exactly this shape: "brand_fit": ${JSON.stringify(BRAND_FIT_EXAMPLE)}`,
+    'hard_rule is one of "none", ' + BRAND_FIT_HARD_RULES.map((r) => `"${r}"`).join(', ') + '.',
+  ].filter((line) => line !== '').join('\n')
+}
+
+/** The model's verdict, or null when it gave none we can use (the caller fails closed). */
+export function readBrandFit(raw: unknown): BrandFitVerdict | null {
+  const parsed = brandFitReplySchema.safeParse(raw)
+  if (!parsed.success) return null
+  const reply = parsed.data
+  // The code enforces what the prompt asks: a hard rule or a low score is never a fit.
+  const fits = reply.fits && reply.hard_rule === null && reply.score >= BRAND_FIT_MIN_SCORE
+  return { fits, score: reply.score, reason: reply.reason, hardRule: reply.hard_rule, viralScore: reply.viral_score }
+}

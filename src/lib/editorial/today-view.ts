@@ -59,6 +59,49 @@ export interface TodayViewPlan {
   events: DailyPlanEventRow[]
   /** ENG-1039 — each video item's finished reel, by item id. Absent on a day with no videos. */
   reels?: Record<string, TodayReel>
+  /** ENG-1171 — the morning's video search: still watching, or what was chosen and passed over. */
+  videoHunt?: TodayVideoHunt
+}
+
+/** ENG-1171 — the card's line about the morning's videos while, and after, they are watched. */
+export interface TodayVideoHunt {
+  done: boolean
+  /** Videos still being watched against the brand. */
+  watching: number
+  chosen: number
+  /** "No video fit the brand today…" when none was chosen. */
+  note: string | null
+  passed: Array<{ account: string; postUrl: string; reason: string }>
+}
+
+async function loadTodayVideoHunt(client: SupabaseClient, planId: string): Promise<TodayVideoHunt | undefined> {
+  const { data: hunt, error } = await client
+    .from('editorial_video_hunts')
+    .select('stage, outcome')
+    .eq('plan_id', planId)
+    .maybeSingle()
+  if (error) {
+    console.error('[today-view] editorial_video_hunts read failed', { error: error.message })
+    return undefined
+  }
+  if (!hunt) return undefined
+  const row = hunt as { stage: string; outcome: { chosen?: number; note?: string | null; passed?: Array<{ account: string; post_url: string; reason: string }> } | null }
+  let watching = 0
+  if (row.stage !== 'done') {
+    const { count } = await client
+      .from('editorial_video_candidates')
+      .select('id', { count: 'exact', head: true })
+      .eq('plan_id', planId)
+      .in('status', ['queued', 'watching'])
+    watching = count ?? 0
+  }
+  return {
+    done: row.stage === 'done',
+    watching,
+    chosen: row.outcome?.chosen ?? 0,
+    note: row.outcome?.note ?? null,
+    passed: (row.outcome?.passed ?? []).map((p) => ({ account: p.account, postUrl: p.post_url, reason: p.reason })),
+  }
 }
 
 /** ENG-1039 — what the card shows and lets a person do with one morning video. */
@@ -288,13 +331,14 @@ export async function loadTodayView(
     fromFallback = today?.fromFallback ?? false
   }
 
-  const [events, instagramConnected, feedHealth, history, dismissals, reels] = await Promise.all([
+  const [events, instagramConnected, feedHealth, history, dismissals, reels, videoHunt] = await Promise.all([
     planWithItems ? listPlanEvents(client, planWithItems.plan.id) : Promise.resolve([]),
     isInstagramConnected(client, workspaceId),
     readFeedHealth(client, workspaceId),
     loadHistory(client, routine.id),
     listStoryDismissals(client, workspaceId),
     planWithItems ? loadTodayReels(client, planWithItems.items) : Promise.resolve(undefined),
+    planWithItems ? loadTodayVideoHunt(client, planWithItems.plan.id) : Promise.resolve(undefined),
   ])
 
   const preview = planWithItems ? previewSilence(
@@ -312,7 +356,7 @@ export async function loadTodayView(
     historical: Boolean(requestedDate),
     fromFallback,
     today: planWithItems
-      ? { ...planWithItems, plan: withoutDismissedStories(planWithItems.plan, dismissals), events, ...(reels ? { reels } : {}) }
+      ? { ...planWithItems, plan: withoutDismissedStories(planWithItems.plan, dismissals), events, ...(reels ? { reels } : {}), ...(videoHunt ? { videoHunt } : {}) }
       : null,
     preview,
     confirmedByName,

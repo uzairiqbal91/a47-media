@@ -8,10 +8,11 @@ import { MORNING_MODEL, MORNING_SYSTEM_PROMPT } from '../morning-prompt'
 import { FakeSupabase, fakeClient } from './fake-supabase'
 
 // ENG-1032 — the reels table write is the one store call replaced here (the fake has no upsert).
-const reelMocks = vi.hoisted(() => ({ insert: vi.fn() }))
-vi.mock('@/lib/clip-reel/reel-store', async (orig) => ({
-  ...(await orig<typeof import('@/lib/clip-reel/reel-store')>()),
-  insertReels: reelMocks.insert,
+// ENG-1171 — the morning only STARTS the video hunt; the hunt has its own tests (video-hunt.test.ts).
+const huntMocks = vi.hoisted(() => ({ start: vi.fn() }))
+vi.mock('../video-hunt', async (orig) => ({
+  ...(await orig<typeof import('../video-hunt')>()),
+  startVideoHunt: huntMocks.start,
 }))
 // ENG-1144 — the morning's own charge, observed (the gate stays real: no billing account → A47 pays).
 const usageMocks = vi.hoisted(() => ({ charge: vi.fn() }))
@@ -806,7 +807,7 @@ describe('runMorningPlan — a regulated workspace', () => {
 })
 
 
-describe('runMorningPlan — ENG-1032 the morning videos', () => {
+describe('runMorningPlan — ENG-1032 / ENG-1171 the morning videos', () => {
   const VIDEOS = [
     { id: 'v1', postUrl: 'https://www.instagram.com/reel/aaa/', account: '@lovindubai', platform: 'instagram' as const, caption: 'A rider helps a stranded driver', postedAt: null, views: 90_000, likes: 7_000, engagement: 7_100, durationSeconds: 40, alsoPostedBy: [] },
     { id: 'v2', postUrl: 'https://www.instagram.com/reel/bbb/', account: '@gulfmoments', platform: 'instagram' as const, caption: 'A crash on the E11', postedAt: null, views: 200_000, likes: 9_000, engagement: 9_100, durationSeconds: 30, alsoPostedBy: [] },
@@ -815,52 +816,54 @@ describe('runMorningPlan — ENG-1032 the morning videos', () => {
   const completion = (content: string) => ({ content, finishReason: 'stop', model: 'm', usage: null, costUsd: 0.001, requestId: 'gen-1' })
 
   beforeEach(() => {
-    reelMocks.insert.mockReset()
-    reelMocks.insert.mockImplementation(async (_svc: unknown, reels: Array<{ planItemId: string }>) => reels.map((r, i) => ({ id: `reel-${i}`, plan_item_id: r.planItemId })))
+    huntMocks.start.mockReset()
+    huntMocks.start.mockImplementation(async () => ({ started: true, candidates: 1 }))
   })
 
-  it('adds the chosen video beside the carousels, starts making it, and holds the card notice for it', async () => {
-    const dispatchReels = vi.fn(async (ids: readonly string[]) => ({ started: [...ids], failed: [] }))
+  it('shortlists contenders, writes the plan WITHOUT video items, starts the hunt, and leaves the card notice to it', async () => {
     const result = await runMorningPlan(fakeClient(db), {
       routine: routine(),
       now: NOW,
-      deps: { ...deps({ pack: pack({ videoCandidates: VIDEOS }) }), videoModel: (async () => completion(PICK)) as never, dispatchReels },
+      deps: { ...deps({ pack: pack({ videoCandidates: VIDEOS }) }), videoModel: (async () => completion(PICK)) as never },
     })
     expect(result.outcome).toBe('proposed')
-    const picks = db.rows('daily_plan_items').filter((item) => item.kind === 'pick')
-    expect(picks.map((p) => p.format)).toEqual(['carousel', 'clip_reel'])
-    const reel = picks.find((p) => p.format === 'clip_reel')!
-    expect(reel).toMatchObject({ slot_time: '13:45', sources: [] })
-    expect(reelMocks.insert).toHaveBeenCalledTimes(1)
-    expect((reelMocks.insert.mock.calls[0] as unknown[])[1]).toEqual([expect.objectContaining({ planItemId: reel.id, sourcePostUrl: 'https://www.instagram.com/reel/aaa/', account: '@lovindubai' })])
-    expect(dispatchReels).toHaveBeenCalledWith(['reel-0'])
-    // The notice waits for the video (notifyWhenVideosSettle sends it).
+    // A contender is not a plan item until it was watched and chosen.
+    expect(db.rows('daily_plan_items').filter((item) => item.kind === 'pick').map((p) => p.format)).toEqual(['carousel'])
+    expect(huntMocks.start).toHaveBeenCalledTimes(1)
+    const input = (huntMocks.start.mock.calls[0] as unknown[])[1] as { contenders: Array<{ video: { id: string }; headline: string | null; reason: string | null }> }
+    expect(input.contenders).toEqual([expect.objectContaining({ video: expect.objectContaining({ id: 'v1' }), headline: 'Rider stops to help a driver', reason: 'People share kindness on the road.' })])
+    // The notice waits for the videos (the hunt sends it).
     expect(db.rows('notifications')).toHaveLength(0)
-    // What was passed over, and why, is on the plan.
     expect(db.rows('daily_plans')[0].context).toMatchObject({ video_pick: { checked: true, chosen: 1, passed: [{ account: '@gulfmoments', reason: 'a crash is never the video' }] } })
   })
 
-  it('a video check that fails: no video, the carousels go out, and the card is announced now', async () => {
+  it('asks the shortlist for up to six contenders, not the day\'s three', async () => {
+    const videoModel = vi.fn(async () => completion(JSON.stringify({ picks: [], passed: [] })))
+    await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: { ...deps({ pack: pack({ videoCandidates: VIDEOS }) }), videoModel: videoModel as never } })
+    expect((videoModel.mock.calls[0] as unknown as [string])[0]).toContain('Choose AT MOST 6')
+  })
+
+  it('a video check that fails: no hunt, the carousels go out, and the card is announced now', async () => {
     await runMorningPlan(fakeClient(db), {
       routine: routine(),
       now: NOW,
-      deps: { ...deps({ pack: pack({ videoCandidates: VIDEOS }) }), videoModel: (async () => { throw new Error('timeout') }) as never, dispatchReels: vi.fn() },
+      deps: { ...deps({ pack: pack({ videoCandidates: VIDEOS }) }), videoModel: (async () => { throw new Error('timeout') }) as never },
     })
-    expect(db.rows('daily_plan_items').filter((item) => item.kind === 'pick').map((p) => p.format)).toEqual(['carousel'])
-    expect(reelMocks.insert).not.toHaveBeenCalled()
+    expect(huntMocks.start).not.toHaveBeenCalled()
     expect(db.rows('notifications')).toHaveLength(1)
     expect(db.rows('daily_plans')[0].context).toMatchObject({ video_pick: { checked: false, chosen: 0 } })
   })
 
-  it('reels that cannot be recorded: the card is announced now, and the video item is held at its slot', async () => {
-    reelMocks.insert.mockRejectedValueOnce(new Error('db down'))
-    await runMorningPlan(fakeClient(db), {
-      routine: routine(),
-      now: NOW,
-      deps: { ...deps({ pack: pack({ videoCandidates: VIDEOS }) }), videoModel: (async () => completion(PICK)) as never, dispatchReels: vi.fn() },
-    })
+  it('a hunt that cannot start (out of usage, the cap, an error): the card is announced now, carousels only', async () => {
+    huntMocks.start.mockImplementationOnce(async () => ({ started: false, reason: 'out_of_usage' }))
+    await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: { ...deps({ pack: pack({ videoCandidates: VIDEOS }) }), videoModel: (async () => completion(PICK)) as never } })
     expect(db.rows('notifications')).toHaveLength(1)
-    expect(db.rows('notifications')[0].title).toContain('2 to approve')
+    expect(db.rows('notifications')[0].title).toContain('1 to approve')
+
+    db = new FakeSupabase({ client_workspaces: [{ id: WS, created_by: OWNER, archived_at: null }] })
+    huntMocks.start.mockImplementationOnce(async () => { throw new Error('db down') })
+    await runMorningPlan(fakeClient(db), { routine: routine(), now: NOW, deps: { ...deps({ pack: pack({ videoCandidates: VIDEOS }) }), videoModel: (async () => completion(PICK)) as never } })
+    expect(db.rows('notifications')).toHaveLength(1)
   })
 
   it('never reposts the same post twice: a video already made for this client is not offered again', async () => {
