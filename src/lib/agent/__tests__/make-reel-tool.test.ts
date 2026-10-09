@@ -123,6 +123,22 @@ describe('a link the operator did not paste (staging, 9 Oct: the model supplied 
     expect(m.inserted[0]).toMatchObject({ chat_request: { postUrl: 'https://www.instagram.com/reel/DQOS_ZQEa1h/' }, platform: 'instagram' })
   })
 
+  it('a pasted link with an underscore in it is still the operator\'s (staging, 9 Oct)', async () => {
+    const patterns: string[] = []
+    const svc = {
+      from: (table: string) => {
+        const chain: Record<string, unknown> = {}
+        for (const name of ['select', 'eq', 'limit']) chain[name] = () => chain
+        chain.ilike = (_c: string, pattern: string) => { patterns.push(pattern); return chain }
+        chain.then = (resolve: (v: unknown) => unknown) => resolve({ data: table === 'agent_messages' ? [{ content: 'x' }] : [], error: null })
+        return chain
+      },
+    } as never
+    const { operatorPasted } = await import('@/lib/agent/make-reel-tool')
+    expect(await operatorPasted(svc, 'conv-1', 'https://x.com/L_ThinkTank/status/1806592432856871312')).toBe(true)
+    expect(patterns[0]).toBe('%/l_thinktank/status/1806592432856871312%')
+  })
+
   it('only a link with no story and not pasted: asks for one the operator pasted', async () => {
     expect((await executeMakeReel({ post_url: 'https://www.instagram.com/reel/abc/' }, SCOPE, service(), KEY, 'conv-1')).error).toMatch(/operator pasted/)
   })

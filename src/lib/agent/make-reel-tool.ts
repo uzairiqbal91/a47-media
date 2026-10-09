@@ -160,7 +160,9 @@ export async function operatorPasted(service: SupabaseClient, conversationId: st
     .select('content')
     .eq('conversation_id', conversationId)
     .eq('role', 'user')
-    .ilike('content', `%${path.replace(/[%_]/g, '')}%`)
+    // Only `%` is taken out: an `_` (a single-character wildcard) still matches itself, and taking it
+    // out broke every link with one in it (staging, 9 Oct: x.com/L_ThinkTank/… was searched for instead).
+    .ilike('content', `%${path.replace(/%/g, '')}%`)
     .limit(1)
   return !error && Array.isArray(data) && data.length > 0
 }
