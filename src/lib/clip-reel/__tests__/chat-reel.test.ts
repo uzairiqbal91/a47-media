@@ -97,6 +97,20 @@ describe('findChatReelClip', () => {
     expect(m.refund).not.toHaveBeenCalled()
   })
 
+  it('ENG-1196 — a watched Instagram account\'s video of the story is watched first, beside the search\'s best', async () => {
+    m.watch.mockImplementation(async () => fitWatch(8))
+    const watchList = vi.fn(async (_s: unknown, p: { stories: string[] }) => new Map(p.stories.map((st) => [st, [{ postUrl: 'https://www.instagram.com/reel/ig1/', account: '@lovindubai', platform: 'instagram' as const, caption: 'c', views: 9, likes: 1 }]])))
+    await findChatReelClip(service(), 'reel-1', { search: (async () => ({ videos: [found('1')], searches: [] })) as never, watchList: watchList as never, dispatchMake: vi.fn(async () => undefined) })
+    expect(watchList).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ workspaceId: 'ws-1', stories: ['Rain floods a Dubai Mall car park'] }))
+    const watchedAccounts = (m.watch.mock.calls as unknown as Array<[{ account: string }]>).map(([p]) => p.account)
+    expect(watchedAccounts).toContain('@lovindubai')
+    // No X/TikTok result at all is not a failure when the watch list had one.
+    vi.clearAllMocks()
+    m.watch.mockImplementation(async () => fitWatch(8))
+    const out = await findChatReelClip(service(), 'reel-1', { search: (async () => { throw new Error('down') }) as never, watchList: watchList as never, dispatchMake: vi.fn(async () => undefined) })
+    expect(out.status).not.toBe('failed')
+  })
+
   it('nothing fits: failed with the reasons, and refunded', async () => {
     m.watch.mockResolvedValue(fitWatch(3, false))
     const out = await findChatReelClip(service(), 'reel-1', { search: (async () => ({ videos: [found('1'), found('2')], searches: [] })) as never })

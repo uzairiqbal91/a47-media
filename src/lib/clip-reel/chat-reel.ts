@@ -39,6 +39,7 @@ import { refundChatReel } from './chat-reel-store'
 import { ROUNDUP_MAX_STORIES, freeRoundupClips, type RoundupClip } from './roundup'
 import { handleFromPostUrl } from './reel-limits'
 import { checkOverlayText, mergeClutter } from './overlay-text-check'
+import { interleave, watchListVideosForStory, type WatchListVideo } from './chat-watch-list'
 
 export const CHAT_REEL_SEARCH_OPERATION = 'chat_reel_search' as const
 /** How far back a chat story's videos may be (a chat story can be a few days old). */
@@ -117,7 +118,7 @@ interface Watched {
 export async function findChatReelClip(
   service: SupabaseClient,
   reelId: string,
-  deps: { dispatchMake?: (reelId: string) => Promise<unknown>; search?: typeof searchTopicVideos; now?: Date } = {},
+  deps: { dispatchMake?: (reelId: string) => Promise<unknown>; search?: typeof searchTopicVideos; watchList?: typeof watchListVideosForStory; now?: Date } = {},
 ): Promise<FindOutcome> {
   const deadline = Date.now() + FIND_BUDGET_MS
   const timeLeft = () => deadline - Date.now()
@@ -222,9 +223,14 @@ export async function findChatReelClip(
     // ── ENG-1183: a roundup — each story searched at once, its best clip watched, at most 4 ──
     if (Array.isArray(request.stories) && request.stories.length >= 2) {
       const stories = request.stories.slice(0, ROUNDUP_MAX_STORIES)
+      // ENG-1196 — the client's watched Instagram accounts, read once for every story, beside the search.
+      const watchList = (deps.watchList ?? watchListVideosForStory)(service, { workspaceId: reel.client_workspace_id, stories, blocked, sink })
       const perStory = await Promise.all(stories.map(async (story) => {
-        const searched = await (deps.search ?? searchTopicVideos)({ topic: story, platforms: ['x', 'tiktok'], sinceHours: CHAT_SEARCH_HOURS, sink, operation: CHAT_REEL_SEARCH_OPERATION, now: deps.now }).catch(() => null)
-        const shortlist = searched ? chatShortlist(searched.videos, blocked) : []
+        const [searched, watched] = await Promise.all([
+          (deps.search ?? searchTopicVideos)({ topic: story, platforms: ['x', 'tiktok'], sinceHours: CHAT_SEARCH_HOURS, sink, operation: CHAT_REEL_SEARCH_OPERATION, now: deps.now }).catch(() => null),
+          watchList.then((byStory) => byStory.get(story) ?? []).catch(() => [] as WatchListVideo[]),
+        ])
+        const shortlist = interleave(watched, searched ? chatShortlist(searched.videos, blocked) : [])
         // The best clip, and the next one if the best cannot be used.
         for (const video of shortlist.slice(0, 2)) {
           const watched = await watchOne({ postUrl: video.postUrl, account: video.account, platform: video.platform, caption: video.caption }, story).catch(() => null)
@@ -284,21 +290,28 @@ export async function findChatReelClip(
       if (!target.ok || !isReelPlatform(target.platform)) return fail('That link could not be read as an Instagram, TikTok or X video.')
       candidates = [{ postUrl: request.postUrl, account: account ?? '', platform: target.platform as ReelSourcePlatform, caption: '' }]
     } else {
-      const searched = await (deps.search ?? searchTopicVideos)({
-        topic: request.story,
-        platforms: ['x', 'tiktok'],
-        sinceHours: CHAT_SEARCH_HOURS,
-        sink,
-        operation: CHAT_REEL_SEARCH_OPERATION,
-        now: deps.now,
-      }).catch((error: unknown) => {
-        console.error('[chat-reel] search failed', { reelId, error: (error as Error).message })
-        return null
-      })
-      if (!searched) return fail('The video search failed. Try again in a minute.')
-      candidates = chatShortlist(searched.videos, blocked).map((video) => ({ postUrl: video.postUrl, account: video.account, platform: video.platform, caption: video.caption }))
+      // ENG-1196 — the client's watched Instagram accounts too, read beside the X and TikTok search.
+      const [searched, watchListed] = await Promise.all([
+        (deps.search ?? searchTopicVideos)({
+          topic: request.story,
+          platforms: ['x', 'tiktok'],
+          sinceHours: CHAT_SEARCH_HOURS,
+          sink,
+          operation: CHAT_REEL_SEARCH_OPERATION,
+          now: deps.now,
+        }).catch((error: unknown) => {
+          console.error('[chat-reel] search failed', { reelId, error: (error as Error).message })
+          return null
+        }),
+        (deps.watchList ?? watchListVideosForStory)(service, { workspaceId: reel.client_workspace_id, stories: [request.story ?? ''], blocked, sink })
+          .then((byStory) => byStory.get(request.story ?? '') ?? [])
+          .catch(() => [] as WatchListVideo[]),
+      ])
+      if (!searched && watchListed.length === 0) return fail('The video search failed. Try again in a minute.')
+      candidates = interleave(watchListed, searched ? chatShortlist(searched.videos, blocked) : [])
+        .map((video) => ({ postUrl: video.postUrl, account: video.account, platform: video.platform, caption: video.caption }))
       if (candidates.length === 0) {
-        return fail('No recent video of that story from a credible account turned up on X or TikTok. Paste a video link (Instagram, TikTok or X) to make it from that one.')
+        return fail('No recent video of that story turned up on your watched Instagram accounts, X or TikTok. Paste a video link (Instagram, TikTok or X) to make it from that one.')
       }
     }
 

@@ -1153,7 +1153,8 @@ export function createAgentToolRegistry(
         + 'appears in this chat as a piece to open, watch and approve. Only a person can approve a video: never '
         + 'call review_content to approve it. Charged once to the client\'s usage (one reel; a roundup per story), refunded if no reel can be made. '
         + 'This is NOT generate_video (an AI-made video): use make_reel whenever the operator wants a reel of real '
-        + 'footage of a news story. Instagram has no topic search, so for an Instagram video ask for its link. '
+        + 'footage of a news story. Instagram has no topic search: it also looks through the client\'s watched Instagram '
+        + 'accounts, and for any other Instagram video ask for its link. '
         + 'If no usable clip is found, use make_slideshow (it says how). If the operator names SEVERAL stories, first ask '
         + 'with ask_operator: "One roundup reel" or "A separate reel for each story" — never guess.',
       inputSchema: z.object({

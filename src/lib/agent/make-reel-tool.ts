@@ -26,7 +26,7 @@ export interface ToolResult {
 }
 
 /** The tool's sentence while a reel is being made — what the model relays. */
-export const MAKING_NOTE = 'The reel is being made: searching X and TikTok for the story (or reading the link given), '
+export const MAKING_NOTE = 'The reel is being made: searching X, TikTok and the client\'s watched Instagram accounts for the story (or reading the link given), '
   + 'watching the best clips for brand fit and clean footage, then making it in the brand\'s reel style. It takes about '
   + '3 to 6 minutes and appears in this chat as a piece to open, watch and approve — only a person can approve a video. '
   + 'Call reel_status if the operator asks how it is going.'
