@@ -1153,7 +1153,9 @@ export function createAgentToolRegistry(
         + 'appears in this chat as a piece to open, watch and approve. Only a person can approve a video: never '
         + 'call review_content to approve it. Charged once to the client\'s usage, refunded if no reel can be made. '
         + 'This is NOT generate_video (an AI-made video): use make_reel whenever the operator wants a reel of real '
-        + 'footage of a news story. Instagram has no topic search, so for an Instagram video ask for its link.',
+        + 'footage of a news story. Instagram has no topic search, so for an Instagram video ask for its link. '
+        + 'If no usable clip is found, use make_slideshow (it says how). If the operator names SEVERAL stories, first ask '
+        + 'with ask_operator: "One roundup reel" or "A separate reel for each story" — never guess.',
       inputSchema: z.object({
         story: z.string().trim().max(500).optional().describe('What the reel is about, in a sentence (the news story).'),
         post_url: workflowHttpUrl('ONLY a video link the OPERATOR pasted in this conversation (Instagram, TikTok or X). Never a link you found, remember or guess — leave it out and the story is searched.').max(2_048).optional(),
@@ -1164,6 +1166,22 @@ export function createAgentToolRegistry(
       catalogStatus: chatReelsEnabled() ? 'active' : 'hidden',
       maxCredits: CHAT_REEL_CENTS, timeoutMs: 60_000,
       retry: 'proven_pre_submit_only', operationKeys: ['start_reel'],
+    }),
+    register({
+      name: 'make_slideshow',
+      label: 'Making the slideshow',
+      description:
+        'Turn a carousel into a short photo slideshow VIDEO (slow pans and zooms, each slide\'s words in the brand\'s reel style), '
+        + 'for a story with no usable video. Use it when make_reel / reel_status says no usable clip was found: first tell the '
+        + 'operator in one plain line WHY there is no video (the reason reel_status gives), then make the story\'s carousel with '
+        + 'generate_full_pipeline as usual, then call make_slideshow with that carousel\'s content_output_id. Also works on an '
+        + 'approved carousel. Returns at once; the video appears in this chat in about a minute, keeps the carousel\'s sources, '
+        + 'and only a person can approve it — never call review_content to approve it. No extra charge.',
+      inputSchema: z.object({ content_output_id: id('The carousel to make the slideshow from') }),
+      executionClass: 'external_effect', approval: 'never', availability: 'default',
+      catalogStatus: chatReelsEnabled() ? 'active' : 'hidden',
+      maxCredits: 0, timeoutMs: 60_000,
+      retry: 'proven_pre_submit_only', operationKeys: ['start_slideshow'],
     }),
     register({
       name: 'reel_status',

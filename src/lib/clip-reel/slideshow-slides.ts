@@ -23,11 +23,15 @@ function text(value: unknown): string {
  * photo desk's placed photo, the kept photo, else the clean background. A slide with none is left
  * out. PURE.
  */
-export function slidesFromCarousel(carouselCopy: unknown): SlideshowSlide[] {
+export function slidesFromCarousel(carouselCopy: unknown, variantRenderMetadata?: unknown): SlideshowSlide[] {
   const copy = carouselCopy && typeof carouselCopy === 'object' ? carouselCopy as { slides?: unknown; render_metadata?: unknown } : {}
   const slides = Array.isArray(copy.slides) ? copy.slides as Slide[] : []
   const meta = copy.render_metadata && typeof copy.render_metadata === 'object' ? copy.render_metadata as Record<string, unknown> : {}
-  const assignments = ((meta.semantic_image_assignments as { assignments?: unknown } | undefined)?.assignments ?? []) as Array<Record<string, unknown>>
+  // A painted ("AI reference") carousel keeps its real photos on its SELECTED render variant
+  // (staging T10, 9 Oct): those come first, then the carousel's own.
+  const variant = variantRenderMetadata && typeof variantRenderMetadata === 'object' ? variantRenderMetadata as Record<string, unknown> : {}
+  const listOf = (m: Record<string, unknown>) => ((m.semantic_image_assignments as { assignments?: unknown } | undefined)?.assignments ?? []) as Array<Record<string, unknown>>
+  const assignments = [...(Array.isArray(listOf(variant)) ? listOf(variant) : []), ...(Array.isArray(listOf(meta)) ? listOf(meta) : [])]
   const metrics = (Array.isArray(meta.layout_metrics) ? meta.layout_metrics : []) as Array<Record<string, unknown>>
   const out: SlideshowSlide[] = []
   slides.forEach((slide, index) => {

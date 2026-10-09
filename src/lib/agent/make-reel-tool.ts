@@ -10,7 +10,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { chatReelsEnabled } from '@/lib/agent/chat-reels-flag'
 import { dedupeUuidFromIdempotencyKey } from '@/lib/agent/durable/canonical-effect-args'
 import { insertChatReel, listChatReels } from '@/lib/clip-reel/chat-reel-store'
-import { dispatchChatReel } from '@/lib/clip-reel/reel-dispatch'
+import { dispatchChatReel, dispatchSlideshow } from '@/lib/clip-reel/reel-dispatch'
+import { slidesFromCarousel } from '@/lib/clip-reel/slideshow-slides'
 import { classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 import { CHAT_REEL_CENTS } from '@/lib/usage/prices'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
@@ -177,6 +178,56 @@ export async function executeReelStatus(
       note: reels.length === 0
         ? 'No reel has been asked for in this conversation.'
         : 'A ready reel is in this chat as a piece to open, watch and approve. A failed one was refunded; say why in plain words.',
+    },
+  }
+}
+
+/**
+ * ENG-1184 (B3) — no usable video: a photo slideshow of the story's carousel (its photos already
+ * passed the brand's photo rules), made on the server (A9) and shown in this chat as a video piece a
+ * person approves. Free here: the carousel was charged as the piece.
+ */
+export async function executeMakeSlideshow(
+  args: Record<string, unknown>,
+  scope: { workspaceId: string },
+  service: SupabaseClient,
+  conversationId: string | null,
+  deps: { dispatch?: typeof dispatchSlideshow } = {},
+): Promise<ToolResult> {
+  if (!chatReelsEnabled()) return { success: false, error: 'Making slideshows in chat is not switched on yet.' }
+  const id = typeof args.content_output_id === 'string' ? args.content_output_id.trim() : ''
+  if (!id) return { success: false, error: 'Give the carousel to make the slideshow from.' }
+  const { data } = await service
+    .from('content_outputs')
+    .select('id, client_workspace_id, review_status, carousel_copy, runs!inner (publisher_id, conversation_id)')
+    .eq('id', id)
+    .eq('client_workspace_id', scope.workspaceId)
+    .maybeSingle()
+  const row = data as { review_status: string; carousel_copy: unknown; runs: { publisher_id: string; conversation_id: string | null } | Array<{ publisher_id: string; conversation_id: string | null }> } | null
+  if (!row) return { success: false, error: 'That carousel is not in this workspace.' }
+  const run = Array.isArray(row.runs) ? row.runs[0] : row.runs
+  const approved = row.review_status === 'approved' || row.review_status === 'published'
+  const fromThisChat = row.review_status === 'pending_review' && Boolean(conversationId) && run?.conversation_id === conversationId
+  if (!approved && !fromThisChat) return { success: false, error: 'Use a carousel made in this chat, or an approved one.' }
+  const { data: variant } = await service.from('content_render_variants').select('render_metadata').eq('content_output_id', id).eq('is_selected', true).limit(1).maybeSingle()
+  if (slidesFromCarousel(row.carousel_copy, (variant as { render_metadata?: unknown } | null)?.render_metadata).length === 0) return { success: false, error: 'That carousel has no photos to make a slideshow from.' }
+  const { data: existing } = await service
+    .from('content_outputs')
+    .select('id')
+    .eq('client_workspace_id', scope.workspaceId)
+    .eq('content->>slideshow_of', id)
+    .neq('review_status', 'rejected')
+    .limit(1)
+  if ((existing ?? []).length > 0) return { success: true, data: { status: 'exists', note: 'A slideshow of this carousel is already in the feed.' } }
+  if (!run?.publisher_id) return { success: false, error: 'The carousel\'s owner could not be read.' }
+  const handed = await (deps.dispatch ?? dispatchSlideshow)(id, scope.workspaceId, run.publisher_id, conversationId).catch(() => ({ started: [], failed: [id] }))
+  if (handed.started.length === 0) return { success: false, error: 'The slideshow could not be started. Try again in a minute.' }
+  return {
+    success: true,
+    data: {
+      status: 'started',
+      note: 'Making the photo slideshow: the carousel\'s photos with slow pans and zooms, each slide\'s words in the brand\'s reel style. '
+        + 'It appears in this chat as a video piece in about a minute; only a person can approve it.',
     },
   }
 }

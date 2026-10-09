@@ -183,6 +183,20 @@ async function fetchPhoto(url: string, dest: string, timeoutMs: number): Promise
   }
 }
 
+/** The render metadata of a carousel's selected render variant (where a painted carousel keeps its photos). */
+export async function selectedVariantMetadata(service: SupabaseClient, carouselId: string): Promise<unknown> {
+  const { data } = await service.from('content_render_variants').select('render_metadata').eq('content_output_id', carouselId).eq('is_selected', true).limit(1).maybeSingle()
+  return (data as { render_metadata?: unknown } | null)?.render_metadata ?? null
+}
+
+/** Whether this carousel was made in this conversation (its run says so). */
+export async function carouselFromConversation(service: SupabaseClient, carouselId: string, conversationId: string): Promise<boolean> {
+  const { data } = await service.from('content_outputs').select('id, runs!inner (conversation_id)').eq('id', carouselId).maybeSingle()
+  const runs = (data as { runs?: { conversation_id?: string | null } | Array<{ conversation_id?: string | null }> } | null)?.runs
+  const run = Array.isArray(runs) ? runs[0] : runs
+  return Boolean(run && run.conversation_id === conversationId)
+}
+
 export type SlideshowOutcome = { ok: true; contentOutputId: string; seconds: number } | { ok: false; reason: string }
 
 /**
@@ -195,6 +209,12 @@ export async function makeSlideshowFromCarousel(service: SupabaseClient, params:
   ownerUserId: string
   conversationId?: string | null
   audioPath?: string | null
+  /**
+   * ENG-1184 — chat's fallback: the carousel this conversation just made for the story (still
+   * pending review) may be used; its photos already passed the brand's photo rules, and the
+   * slideshow itself is approved by a person.
+   */
+  allowPendingFromConversation?: boolean
 }, deps: { render?: typeof renderSlideshow } = {}): Promise<SlideshowOutcome> {
   const { data: carousel, error } = await service
     .from('content_outputs')
@@ -205,8 +225,11 @@ export async function makeSlideshowFromCarousel(service: SupabaseClient, params:
   if (error || !carousel) return { ok: false, reason: 'That carousel could not be read.' }
   const row = carousel as { review_status: string; carousel_copy: unknown; sources: Source[] | null; content_class: string | null; content: unknown; language?: string | null }
   // Its photos and copy already passed the carousel's rules: only an approved (or posted) one is used.
-  if (row.review_status !== 'approved' && row.review_status !== 'published') return { ok: false, reason: 'Only an approved carousel can become a slideshow. Approve it first.' }
-  const slides = slidesFromCarousel(row.carousel_copy)
+  const approved = row.review_status === 'approved' || row.review_status === 'published'
+  const fromThisChat = params.allowPendingFromConversation && params.conversationId && row.review_status === 'pending_review'
+    && await carouselFromConversation(service, params.carouselId, params.conversationId)
+  if (!approved && !fromThisChat) return { ok: false, reason: 'Only an approved carousel can become a slideshow. Approve it first.' }
+  const slides = slidesFromCarousel(row.carousel_copy, await selectedVariantMetadata(service, params.carouselId))
   if (slides.length === 0) return { ok: false, reason: 'This carousel has no photos to make a slideshow from.' }
 
   const workDir = await mkdtemp(join(tmpdir(), `slideshow-${params.carouselId.slice(0, 8)}-`))

@@ -351,6 +351,7 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     note: 'Ephemeral.',
   },
   make_reel: { reelId: '00000000-0000-4000-8000-000000000001', status: 'started', note: 'The reel is being made.' },
+  make_slideshow: { status: 'started', note: 'Making the photo slideshow.' },
   reel_status: {
     reels: [{ reelId: '00000000-0000-4000-8000-000000000001', step: 'ready', reason: null, contentOutputId: 'co-1', creditedTo: '@creator', sourcePostUrl: 'https://x.com/creator/status/1' }],
     note: 'A ready reel is in this chat.',
@@ -851,6 +852,9 @@ describe('production agent tool registry', () => {
       },
       make_reel: {
         start_reel: { completed: true },
+      },
+      make_slideshow: {
+        start_slideshow: { completed: true },
       },
     }
 

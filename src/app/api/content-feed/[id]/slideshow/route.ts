@@ -37,7 +37,8 @@ export async function POST(_req: Request, { params }: RouteParams) {
   if (piece.review_status !== 'approved' && piece.review_status !== 'published') {
     return NextResponse.json({ error: 'Only an approved carousel can become a slideshow. Approve it first.' }, { status: 409 })
   }
-  if (slidesFromCarousel(piece.carousel_copy).length === 0) {
+  const { data: variant } = await service.from('content_render_variants').select('render_metadata').eq('content_output_id', id).eq('is_selected', true).limit(1).maybeSingle()
+  if (slidesFromCarousel(piece.carousel_copy, (variant as { render_metadata?: unknown } | null)?.render_metadata).length === 0) {
     return NextResponse.json({ error: 'This carousel has no photos to make a slideshow from.' }, { status: 409 })
   }
   // One slideshow per carousel at a time (a second click, a second tab): reject the first to make another.

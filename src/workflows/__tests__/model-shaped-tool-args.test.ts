@@ -263,6 +263,7 @@ const MINIMAL_ARGS: Partial<Record<AgentToolName, Record<string, unknown>>> = {
   watch_video: { url: 'https://www.youtube.com/watch?v=abc' },
   make_reel: { story: 'Rain floods a Dubai Mall car park' },
   reel_status: {},
+  make_slideshow: { content_output_id: '11111111-1111-4111-8111-111111111111' },
   remember_desk_habit: { candidate: 'Always lead with the tariff number' },
   ask_operator: { questions: [{ question: 'Which angle?', options: ['Cost', 'Policy'] }] },
   complete_task: { summary: 'Made the carousel' },

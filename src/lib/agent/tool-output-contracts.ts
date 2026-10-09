@@ -482,6 +482,10 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     status: z.string(),
     note: z.string(),
   })),
+  make_slideshow: outputSchema(z.object({
+    status: z.string(),
+    note: z.string(),
+  })),
   reel_status: outputSchema(z.object({
     reels: z.array(z.object({
       reelId: z.string(),
@@ -1230,6 +1234,10 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
   })),
   make_reel: safeOutputContract(safeObject({
     reelId: safeStatus,
+    status: safeStatus,
+    note: safeText,
+  })),
+  make_slideshow: safeOutputContract(safeObject({
     status: safeStatus,
     note: safeText,
   })),

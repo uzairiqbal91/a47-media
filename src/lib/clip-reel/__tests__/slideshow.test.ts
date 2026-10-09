@@ -46,6 +46,9 @@ describe('slidesFromCarousel', () => {
       { photoUrl: 'https://img/kept.jpg', caption: 'A long body line only' },
     ])
     expect(slidesFromCarousel(null)).toEqual([])
+    // A painted carousel's photos are on its selected render variant (staging T10, 9 Oct).
+    expect(slidesFromCarousel({ slides: [{ position: 1, content: { headline: 'Painted' } }] }, { semantic_image_assignments: { assignments: [{ position: 1, assetType: 'real_photo', imageUrl: 'https://img/variant.jpg' }] } }))
+      .toEqual([{ photoUrl: 'https://img/variant.jpg', caption: 'Painted' }])
   })
 })
 
@@ -70,7 +73,7 @@ describe('makeSlideshowFromCarousel', () => {
     from: () => {
       const chain: Record<string, unknown> = {}
       const self = () => chain
-      for (const name of ['select', 'eq']) chain[name] = self
+      for (const name of ['select', 'eq', 'limit']) chain[name] = self
       chain.maybeSingle = async () => ({ data: m.row, error: null })
       return chain
     },

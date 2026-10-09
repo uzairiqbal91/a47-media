@@ -51,7 +51,7 @@ const bodySchema = z.union([
   z.object({ candidateId: z.string().uuid() }),
   z.object({ huntPlanId: z.string().uuid() }),
   z.object({ chatReelId: z.string().uuid(), step: z.enum(['find', 'make']) }),
-  z.object({ slideshowCarouselId: z.string().uuid(), workspaceId: z.string().uuid(), ownerUserId: z.string().uuid() }),
+  z.object({ slideshowCarouselId: z.string().uuid(), workspaceId: z.string().uuid(), ownerUserId: z.string().uuid(), conversationId: z.string().uuid().optional() }),
 ])
 
 export async function POST(request: Request) {
@@ -62,9 +62,10 @@ export async function POST(request: Request) {
   const service = await createServiceClient()
   if ('slideshowCarouselId' in parsed.data) {
     // ENG-1178 — a photo slideshow of an approved carousel (the starting route checked the person).
-    const { slideshowCarouselId, workspaceId, ownerUserId } = parsed.data
+    const { slideshowCarouselId, workspaceId, ownerUserId, conversationId } = parsed.data
     after(async () => {
-      const outcome = await makeSlideshowFromCarousel(service, { workspaceId, carouselId: slideshowCarouselId, ownerUserId })
+      // ENG-1184 — from chat: the conversation's own (pending) carousel may be used, and the video joins it.
+      const outcome = await makeSlideshowFromCarousel(service, { workspaceId, carouselId: slideshowCarouselId, ownerUserId, conversationId: conversationId ?? null, allowPendingFromConversation: Boolean(conversationId) })
       if (!outcome.ok) console.warn('[editorial-reels] slideshow not made', { carouselId: slideshowCarouselId, reason: outcome.reason })
     })
     return NextResponse.json({ started: true }, { status: 202 })

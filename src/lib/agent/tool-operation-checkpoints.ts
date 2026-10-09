@@ -313,6 +313,9 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
     start_reel: z.object({ completed: z.literal(true) }).strict(),
   },
   reel_status: {},
+  make_slideshow: {
+    start_slideshow: z.object({ completed: z.literal(true) }).strict(),
+  },
   remember_desk_habit: {},
   // No operation keys: the wait is durable in the workflow, not in the effect ledger.
   ask_operator: {},
