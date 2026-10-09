@@ -1135,9 +1135,12 @@ export const SOURCE_LABELS = {
 /**
  * ENG-1025 — the social/news tag on a pick: where the story came from this morning.
  */
-export function storyFromTag(storyFrom: 'watch_list' | 'feeds' | undefined): string | null {
+export function storyFromTag(storyFrom: 'watch_list' | 'feeds' | 'x_search' | 'wider_search' | undefined): string | null {
   if (storyFrom === 'watch_list') return 'From your watch list'
   if (storyFrom === 'feeds') return 'From the news'
+  // ENG-1172 — a video the top-up search found, outside the watch list.
+  if (storyFrom === 'x_search') return 'Found on X, searching your topics'
+  if (storyFrom === 'wider_search') return 'Found on TikTok, searching your topics'
   return null
 }
 

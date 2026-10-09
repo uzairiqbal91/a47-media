@@ -30,7 +30,7 @@ import { wrapUserContent } from '@/lib/ai/prompt-safety'
 import { NO_REASONING, WRITER_TEXT_MODEL } from '@/lib/ai/text-models'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { insertReels } from '@/lib/clip-reel/reel-store'
-import { dispatchCandidateVets, dispatchReelPrep } from '@/lib/clip-reel/reel-dispatch'
+import { dispatchCandidateVets, dispatchHuntAdvance, dispatchReelPrep } from '@/lib/clip-reel/reel-dispatch'
 import {
   OPEN_CANDIDATE_STATUSES,
   claimChoice,
@@ -56,15 +56,17 @@ import { REEL_CENTS } from '@/lib/usage/prices'
 import type { MorningPack } from './morning-pack'
 import { morningRegionProfile } from './morning-region'
 import { VIDEO_DAILY_MAX, videoPlanDrafts, type VideoChoice } from './morning-videos'
+import { loadNeverRepostKeys, neverRepostKey } from './never-repost'
 import { appendVideoItems } from './plan-store'
 import { notifyWhenVideosSettle } from './reel-card-notice'
 import { ITEM_BUCKETS, type ItemBucket } from './types'
 import type { MorningVideoCandidate } from './video-candidates'
+import { TOP_UP_MIN_TIME_LEFT_MS, nextTopUpTier, topUpHunt, type TopUpDeps } from './video-topup'
 
 /** How many contenders the morning watches: twice the day's videos, so a weak fit can be passed over. */
 export const HUNT_CONTENDERS = 6
 /** The choice is made with whatever has settled by then. Inside the morning's 45 minutes of prep. */
-export const HUNT_DEADLINE_MS = 12 * 60_000
+export const HUNT_DEADLINE_MS = 15 * 60_000
 /** Each contender costs about a download and a watch; an unknown cost is never read as zero. */
 const CONTENDER_ESTIMATE_USD = 2 * UNKNOWN_CALL_ESTIMATE_USD
 export const HUNT_CHOOSE_TAG = 'reel.choose'
@@ -72,6 +74,7 @@ export const HUNT_CHOOSE_LEDGER_OPERATION = 'reel_choose'
 const CHOOSE_TIMEOUT_MS = 30_000
 
 export const NO_FIT_NOTE = 'No video fit the brand today, so there is no video on this card.'
+export const NOTHING_FOUND_NOTE = 'No strong, on-brand video turned up today on your watch list, X or TikTok, so there is no video on this card.'
 export const NOT_CHOSEN_REASON = 'A stronger video for the brand was chosen.'
 export const OUT_OF_TIME_REASON = 'Watching this video took too long, so it was left out.'
 
@@ -85,6 +88,8 @@ export interface StartVideoHuntInput {
   contenders: ReadonlyArray<{ video: MorningVideoCandidate; headline?: string | null; bucket?: string | null; reason?: string | null }>
   now: Date
   dispatch?: typeof dispatchCandidateVets
+  /** ENG-1172 — a hunt with no watch-list contender moves on (searches) in a slot of its own. */
+  dispatchAdvance?: typeof dispatchHuntAdvance
 }
 
 export type StartVideoHuntResult =
@@ -93,15 +98,25 @@ export type StartVideoHuntResult =
 
 export async function startVideoHunt(service: SupabaseClient, input: StartVideoHuntInput): Promise<StartVideoHuntResult> {
   const workspaceId = input.routine.client_workspace_id
-  if (input.contenders.length === 0) return { started: false, reason: 'no_contenders' }
+  // ENG-1172 — the brand's topics: what the X and wider top-ups search for. With none, a morning with
+  // no watch-list video has nothing to search and no hunt.
+  const { data: ws } = await service.from('client_workspaces').select('primary_beats').eq('id', workspaceId).maybeSingle()
+  const topics = ((ws as { primary_beats?: unknown } | null)?.primary_beats as unknown[] | null ?? []).filter((t): t is string => typeof t === 'string' && t.trim() !== '').slice(0, 12)
+  if (input.contenders.length === 0 && topics.length === 0) return { started: false, reason: 'no_contenders' }
   // A client out of usage would only pay for watching videos whose reels are then skipped.
   const gate = await backgroundWorkGate(service, { workspaceId, cents: REEL_CENTS, action: 'the morning videos' })
   if (!gate.run) return { started: false, reason: 'out_of_usage' }
   // The cap, before any spend, at a conservative estimate for every contender (they run at once).
   const spent = (await videoSpendForDay(service, workspaceId, input.plan.date, input.now)).totalUsd
   const affordable = Math.floor((VIDEO_DAILY_CAP_USD - spent) / CONTENDER_ESTIMATE_USD)
-  const contenders = input.contenders.slice(0, Math.min(HUNT_CONTENDERS, Math.max(0, affordable)))
-  if (contenders.length === 0) return { started: false, reason: 'over_budget' }
+  if (affordable <= 0) return { started: false, reason: 'over_budget' }
+  // ENG-1172 — the "never repost from" list applies to the watch list too. A list that cannot be read
+  // keeps the watch list (each account's own "repost videos" switch still governs it).
+  const neverRepost = await loadNeverRepostKeys(service, workspaceId).catch(() => new Set<string>())
+  const contenders = input.contenders
+    .filter((c) => !neverRepost.has(neverRepostKey(c.video.platform, c.video.account)))
+    .slice(0, Math.min(HUNT_CONTENDERS, affordable))
+  if (contenders.length === 0 && topics.length === 0) return { started: false, reason: 'no_contenders' }
 
   const identity = await loadBrandIdentity(workspaceId, service).catch(() => null)
   const g = input.pack.guardrails
@@ -121,6 +136,7 @@ export async function startVideoHunt(service: SupabaseClient, input: StartVideoH
     slotTimes: input.routine.slot_times ?? [],
     ownerUserId: input.routine.owner_user_id,
     max: VIDEO_DAILY_MAX,
+    topics,
   }
   const hunt = await insertHunt(service, {
     planId: input.plan.id,
@@ -155,8 +171,15 @@ export async function startVideoHunt(service: SupabaseClient, input: StartVideoH
     throw error
   }
   if (rows.length === 0) {
-    await deleteHunt(service, input.plan.id).catch(() => undefined)
-    return { started: false, reason: 'no_contenders' }
+    if (topics.length === 0) {
+      await deleteHunt(service, input.plan.id).catch(() => undefined)
+      return { started: false, reason: 'no_contenders' }
+    }
+    // Nothing from the watch list: the hunt goes straight to the X top-up, in a slot of its own.
+    await (input.dispatchAdvance ?? dispatchHuntAdvance)(input.plan.id).catch((error: unknown) => {
+      console.error('[video-hunt] hand-off failed; the sweep will move the hunt on', { planId: input.plan.id, error: (error as Error).message })
+    })
+    return { started: true, candidates: 0 }
   }
   // A lost hand-off is picked up by the per-minute sweep.
   await (input.dispatch ?? dispatchCandidateVets)(rows.map((row) => row.id)).catch((error: unknown) => {
@@ -167,12 +190,26 @@ export async function startVideoHunt(service: SupabaseClient, input: StartVideoH
 
 /* ───────────────────────────── advance ───────────────────────────── */
 
-export type AdvanceOutcome = 'no_hunt' | 'waiting' | 'not_ours' | 'done'
+export type AdvanceOutcome = 'no_hunt' | 'waiting' | 'not_ours' | 'searching' | 'done'
 
 export interface AdvanceDeps {
   callModel?: typeof callOpenRouterWithFinishReason
   dispatchReels?: typeof dispatchReelPrep
+  /** ENG-1172 — the top-up search's own seams. */
+  topUp?: TopUpDeps
+  /**
+   * ENG-1172 — true only in the hunt's OWN slot (`POST { huntPlanId }`): a search takes up to a
+   * minute and a half, which a watch slot or the sweep never budgeted. Anywhere else a needed search
+   * is handed to its own slot.
+   */
+  searchHere?: boolean
+  /** When the calling slot must be done by (ms); a second search is only started with room for it. */
+  slotDeadlineMs?: number
+  dispatchAdvance?: typeof dispatchHuntAdvance
 }
+
+/** A search, its query-making call and its writes: what a slot must still have to start one. */
+const SEARCH_SLOT_NEEDS_MS = 150_000
 
 /**
  * Move the plan's hunt on. Safe to call from every finished watch at once: the count of open
@@ -188,12 +225,41 @@ export async function advanceVideoHunt(service: SupabaseClient, planId: string, 
   const open = seen.filter((c) => OPEN_CANDIDATE_STATUSES.includes(c.status))
   if (open.length > 0 && !pastDeadline && hunt.stage === 'watching') return 'waiting'
 
+  // ENG-1172 — fewer than the day's videos fit: search the next tier (X, then wider) while there is
+  // time, then come back here. A search held by another slot is waited for (or retaken when its
+  // lease ran out, inside `topUpHunt`).
+  const fits = seen.filter((c) => c.status === 'fit' || c.status === 'chosen').length
+  const timeLeft = new Date(hunt.deadline_at).getTime() - now.getTime()
+  if ((hunt.stage === 'watching' || hunt.stage === 'searching') && fits < hunt.brief.max && nextTopUpTier(hunt) && timeLeft >= TOP_UP_MIN_TIME_LEFT_MS) {
+    const slotRoom = deps.slotDeadlineMs == null ? Infinity : deps.slotDeadlineMs - Date.now()
+    if (!deps.searchHere || slotRoom < SEARCH_SLOT_NEEDS_MS) {
+      await (deps.dispatchAdvance ?? dispatchHuntAdvance)(planId).catch((error: unknown) => {
+        console.error('[video-hunt] search hand-off failed; the sweep tries again', { planId, error: (error as Error).message })
+      })
+      return 'searching'
+    }
+    const topped = await topUpHunt(service, planId, seen, new Date(), deps.topUp)
+    if (topped.kind === 'not_ours') return hunt.stage === 'searching' ? 'waiting' : 'not_ours'
+    if (topped.added > 0) return 'searching'
+    // Nothing added: on to the next tier, or the choice — on the real clock.
+    return advanceVideoHunt(service, planId, new Date(), deps)
+  }
+
   const claimed = await claimChoice(service, planId, now)
   if (!claimed) return 'not_ours'
-  // A hunt whose contenders were never written (its start failed and its removal did too) watched
-  // nothing: it ends quietly — the morning already announced the card — never as "no video fit".
+  // Nothing was ever watched. After searching X and wider, that is a real answer the card gives;
+  // with no search either (a start that failed half-way), the hunt ends quietly — the morning already
+  // announced the card — never as "no video fit".
   if (seen.length === 0) {
-    await updateHunt(service, planId, { stage: 'done', outcome: { chosen: 0, passed: [], note: null }, claimed_at: null })
+    // "Nothing turned up" only when a tier really searched (not one skipped for the budget or an
+    // unreadable list).
+    const notes = claimed.brief.topUpNotes ?? {}
+    const searched = (claimed.tiers_done ?? []).some((tier) => !notes[tier] || notes[tier] === 'no credible video found')
+    await updateHunt(service, planId, { stage: 'done', outcome: { chosen: 0, passed: [], note: searched ? NOTHING_FOUND_NOTE : null }, claimed_at: null })
+    // Sent unless the morning already announced the card (a no-op then).
+    await notifyWhenVideosSettle(service, planId, now).catch((error: unknown) => {
+      console.error('[video-hunt] card notice failed; the sweep retries it', { planId, error: (error as Error).message })
+    })
     return 'done'
   }
 
@@ -204,6 +270,23 @@ export async function advanceVideoHunt(service: SupabaseClient, planId: string, 
   for (const c of open) await updateCandidate(service, c.id, { status: 'failed', reason: OUT_OF_TIME_REASON }, OPEN_CANDIDATE_STATUSES)
   const candidates = open.length > 0 ? await listCandidates(service, planId) : seen
 
+  // ENG-1172 — the never-repost list is read again here: an account added while the morning was
+  // being watched is still never used. A list that cannot be read keeps only watch-list videos.
+  let blocked: Set<string> | null
+  try {
+    blocked = await loadNeverRepostKeys(service, claimed.client_workspace_id)
+  } catch {
+    blocked = null
+  }
+  for (const c of candidates) {
+    const off = blocked ? blocked.has(neverRepostKey(c.platform, c.account)) : c.tier !== 'watch_list'
+    if (c.status === 'fit' && off) {
+      c.status = 'not_chosen'
+      c.reason = blocked ? 'This account is on your never-repost list.' : 'The never-repost list could not be checked, so only watch-list videos were used.'
+      await updateCandidate(service, c.id, { status: 'not_chosen', reason: c.reason, source_storage_path: null, source_storage_provider: null, source_video_url: null })
+      await deleteKeptSource(service, c)
+    }
+  }
   const fit = candidates.filter((c) => c.status === 'fit' || c.status === 'chosen')
   let chosenIds = claimed.chosen_candidate_ids
   let passedByChoice = new Map<string, string>()
@@ -337,6 +420,7 @@ async function materialize(
 function toChoice(c: VideoCandidateRow, choice?: { headline: string; bucket: ItemBucket; reason: string }): VideoChoice {
   return {
     candidateId: c.id,
+    storyFrom: c.tier === 'x' ? 'x_search' : c.tier === 'wider' ? 'wider_search' : 'watch_list',
     headline: choice?.headline || c.headline || (c.analysis?.story_point as string | undefined)?.slice(0, 120) || 'Trending video',
     bucket: choice?.bucket ?? (ITEM_BUCKETS.includes(c.bucket as ItemBucket) ? (c.bucket as ItemBucket) : 'local_flavor'),
     reason: choice?.reason || c.fit?.reason || c.pick_reason || 'A trending video that fits the brand.',

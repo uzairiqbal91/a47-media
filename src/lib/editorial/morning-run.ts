@@ -613,8 +613,11 @@ async function planTheDay(
     })
     if (!sent) await client.from('daily_plans').update({ card_notified_at: null }).eq('id', plan.id)
   }
-  if (late || contenders.length === 0) await announceNow()
-  const hunt = contenders.length > 0
+  // ENG-1172 — a client who wants videos gets a hunt even when the watch list offered none: the hunt
+  // then tops up from X and TikTok by the client's topics.
+  const wantsVideos = Boolean(pack.videoRead) || contenders.length > 0
+  if (late || !wantsVideos) await announceNow()
+  const hunt = wantsVideos
     ? await startVideoHunt(client, {
       plan,
       routine,
@@ -627,7 +630,7 @@ async function planTheDay(
       return null
     })
     : null
-  if (contenders.length > 0 && !late && !hunt?.started) await announceNow()
+  if (wantsVideos && !late && !hunt?.started) await announceNow()
 
   return {
     outcome: 'proposed',

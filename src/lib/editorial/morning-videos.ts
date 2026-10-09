@@ -62,6 +62,8 @@ export interface VideoChoice {
   video: MorningVideoCandidate
   /** ENG-1171 — the watched candidate this video is, so a re-run of the choice never adds it twice. */
   candidateId?: string
+  /** ENG-1172 — where it was found; the card says so. Absent = the watch list. */
+  storyFrom?: 'watch_list' | 'x_search' | 'wider_search'
   /** A working title for the card. The video's own headline is written when it is made (ENG-1038). */
   headline: string
   bucket: ItemBucket
@@ -220,6 +222,8 @@ export async function dropAlreadyReposted(
   workspaceId: string,
   videos: readonly MorningVideoCandidate[],
   now: Date,
+  /** ENG-1172 — throw instead of keeping the list when the read fails (videos from accounts nobody chose). */
+  options: { strict?: boolean } = {},
 ): Promise<MorningVideoCandidate[]> {
   if (videos.length === 0) return []
   const since = new Date(now.getTime() - REPOST_MEMORY_DAYS * 86_400_000).toISOString()
@@ -229,6 +233,7 @@ export async function dropAlreadyReposted(
     service.from('editorial_video_candidates').select('post_url').eq('client_workspace_id', workspaceId).gte('created_at', since).in('status', ['unfit', 'chosen']).in('post_url', urls),
   ])
   if (reels.error || watched.error) {
+    if (options.strict) throw new Error(`past reels could not be read: ${(reels.error ?? watched.error)?.message}`)
     console.error('[morning-videos] could not read past reels; the list is kept', { error: (reels.error ?? watched.error)?.message })
     return [...videos]
   }
@@ -275,13 +280,16 @@ export function videoPlanDrafts(chosen: readonly VideoChoice[], slotTimes: reado
     risk_flag: false,
     risk_note: null,
     material: {
-      story_from: 'watch_list',
-      watch_list: {
-        accounts: [choice.video.account, ...choice.video.alsoPostedBy].slice(0, 50),
-        first_by: choice.video.account,
-        top_engagement: choice.video.engagement,
-        post_url: choice.video.postUrl,
-      },
+      story_from: choice.storyFrom ?? 'watch_list',
+      // "Posted by …, an account you watch" is only true of the watch list.
+      ...((choice.storyFrom ?? 'watch_list') === 'watch_list' ? {
+        watch_list: {
+          accounts: [choice.video.account, ...choice.video.alsoPostedBy].slice(0, 50),
+          first_by: choice.video.account,
+          top_engagement: choice.video.engagement,
+          post_url: choice.video.postUrl,
+        },
+      } : {}),
       video: {
         post_url: choice.video.postUrl,
         account: choice.video.account,

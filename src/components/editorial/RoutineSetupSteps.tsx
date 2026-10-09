@@ -32,6 +32,7 @@ import { Badge } from '@/components/ui/badge'
 import { WatchedAccountCheckBadge } from '@/components/editorial/WatchedAccountCheckBadge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { NeverRepostList } from './NeverRepostList'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
@@ -1379,6 +1380,9 @@ export function StepWatchlist({ workspaceId, draft, patch }: StepProps) {
           actually happens.
         </p>
       )}
+
+      {/* ENG-1172 — beside the watch list, but its own list: it covers accounts NOT on it too. */}
+      <NeverRepostList workspaceId={workspaceId} />
     </div>
   )
 }

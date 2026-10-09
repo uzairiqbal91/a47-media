@@ -13,6 +13,7 @@ import { createServiceClient } from '@/lib/supabase/service'
  * ENG-1032 — make the morning's videos, one per request, each in its own 5-minute slot.
  *
  *   POST { reelId }       the hand-off: answers 202 at once, makes that ONE video after.
+ *   POST { huntPlanId }   ENG-1172 — moves a hunt on (a top-up search) in a slot of its own.
  *   POST { candidateId }  ENG-1171 — the morning's hand-off of one contender: answers 202 at once,
  *                         downloads and watches it against the brand after, then moves the hunt on.
  *   GET                   the per-minute sweep (Vercel cron, production): fails a video stuck making
@@ -40,14 +41,29 @@ function authorized(request: Request): boolean {
   return Boolean(secret) && request.headers.get('authorization') === `Bearer ${secret}`
 }
 
-const bodySchema = z.union([z.object({ reelId: z.string().uuid() }), z.object({ candidateId: z.string().uuid() })])
+const bodySchema = z.union([
+  z.object({ reelId: z.string().uuid() }),
+  z.object({ candidateId: z.string().uuid() }),
+  z.object({ huntPlanId: z.string().uuid() }),
+])
 
 export async function POST(request: Request) {
   if (!authorized(request)) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const parsed = bodySchema.safeParse(await request.json().catch(() => null))
-  if (!parsed.success) return NextResponse.json({ error: 'reelId or candidateId required' }, { status: 400 })
+  if (!parsed.success) return NextResponse.json({ error: 'reelId, candidateId or huntPlanId required' }, { status: 400 })
 
   const service = await createServiceClient()
+  if ('huntPlanId' in parsed.data) {
+    // ENG-1172 — a top-up search (up to a minute) in a slot of its own.
+    const { huntPlanId } = parsed.data
+    const slotStarted = Date.now()
+    after(async () => {
+      await advanceVideoHunt(service, huntPlanId, new Date(), { searchHere: true, slotDeadlineMs: slotStarted + PREPARE_BUDGET_MS }).catch((error: unknown) => {
+        console.error('[editorial-reels] hunt advance threw', { planId: huntPlanId, error: (error as Error).message })
+      })
+    })
+    return NextResponse.json({ started: true }, { status: 202 })
+  }
   if ('candidateId' in parsed.data) {
     const { candidateId } = parsed.data
     after(async () => {

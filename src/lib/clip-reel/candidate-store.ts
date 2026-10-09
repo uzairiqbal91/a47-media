@@ -7,7 +7,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { BrandFitBrief } from './brand-fit'
 import type { ReelCostRef } from './reel-watch'
 
-export type HuntStage = 'watching' | 'choosing' | 'done'
+export type HuntStage = 'watching' | 'searching' | 'choosing' | 'done'
 export type CandidateTier = 'watch_list' | 'x' | 'wider'
 export type CandidateStatus = 'queued' | 'watching' | 'fit' | 'unfit' | 'failed' | 'skipped' | 'chosen' | 'not_chosen'
 export const OPEN_CANDIDATE_STATUSES: readonly CandidateStatus[] = ['queued', 'watching']
@@ -21,6 +21,12 @@ export interface HuntBrief {
   /** The routine owner: who the paid steps are recorded against. */
   ownerUserId: string
   max: number
+  /** ENG-1172 — the brand's topics (its declared beats), for the X and wider top-ups. */
+  topics?: string[]
+  /** ENG-1172 — the short search phrases made from the topics, once, on the first top-up. */
+  searchQueries?: string[]
+  /** ENG-1172 — why a tier added nothing ("no credible video found", "the budget is used up"). */
+  topUpNotes?: Partial<Record<CandidateTier, string>>
 }
 
 export interface HuntOutcome {
@@ -38,6 +44,8 @@ export interface VideoHuntRow {
   stage: HuntStage
   brief: HuntBrief
   chosen_candidate_ids: string[] | null
+  /** ENG-1172 — the top-up tiers already searched (never paid for twice). */
+  tiers_done: CandidateTier[]
   outcome: HuntOutcome | null
   deadline_at: string
   claimed_at: string | null
@@ -88,7 +96,7 @@ export interface VideoCandidateRow {
   created_at: string
 }
 
-export const HUNT_COLUMNS = 'plan_id, client_workspace_id, plan_date, stage, brief, chosen_candidate_ids, outcome, deadline_at, claimed_at, created_at'
+export const HUNT_COLUMNS = 'plan_id, client_workspace_id, plan_date, stage, brief, chosen_candidate_ids, tiers_done, outcome, deadline_at, claimed_at, created_at'
 export const CANDIDATE_COLUMNS = `
   id, plan_id, client_workspace_id, plan_date, tier, status, platform, post_url, account, caption, posted_at,
   views, likes, comments, followers, verified, duration_seconds, also_posted_by, headline, bucket, pick_reason,
@@ -257,6 +265,52 @@ export async function updateHunt(service: SupabaseClient, planId: string, patch:
   if (error) throw new Error(`editorial_video_hunts update failed: ${error.message}`)
 }
 
+/** A top-up search holds the hunt this long (two searches run at once, ~30–60 s); then the sweep may retake it. */
+export const SEARCH_LEASE_MS = 3 * 60_000
+
+/**
+ * ENG-1172 — take the hunt for a top-up search: `watching → searching`, or a `searching` whose
+ * lease ran out (that slot died; its tier was not marked done, so it is searched again). Null = not ours.
+ */
+export async function claimSearch(service: SupabaseClient, planId: string, now: Date): Promise<VideoHuntRow | null> {
+  const at = now.toISOString()
+  const fresh = await service
+    .from('editorial_video_hunts')
+    .update({ stage: 'searching', claimed_at: at, updated_at: at })
+    .eq('plan_id', planId)
+    .eq('stage', 'watching')
+    .select(HUNT_COLUMNS)
+    .maybeSingle()
+  if (fresh.error) throw new Error(`editorial_video_hunts search claim failed: ${fresh.error.message}`)
+  if (fresh.data) return fresh.data as unknown as VideoHuntRow
+  const stale = await service
+    .from('editorial_video_hunts')
+    .update({ claimed_at: at, updated_at: at })
+    .eq('plan_id', planId)
+    .eq('stage', 'searching')
+    .lt('claimed_at', new Date(now.getTime() - SEARCH_LEASE_MS).toISOString())
+    .select(HUNT_COLUMNS)
+    .maybeSingle()
+  if (stale.error) throw new Error(`editorial_video_hunts search claim failed: ${stale.error.message}`)
+  return (stale.data as unknown as VideoHuntRow | null) ?? null
+}
+
+/**
+ * Hand the hunt back to watching with this tier marked searched (and the search phrases kept).
+ * Fenced on THIS slot's lease: a slot whose lease was taken over writes nothing. False = not ours.
+ */
+export async function finishSearch(service: SupabaseClient, hunt: VideoHuntRow, tier: CandidateTier, brief: HuntBrief): Promise<boolean> {
+  const { data, error } = await service
+    .from('editorial_video_hunts')
+    .update({ stage: 'watching', claimed_at: null, tiers_done: [...new Set([...(hunt.tiers_done ?? []), tier])], brief, updated_at: new Date().toISOString() })
+    .eq('plan_id', hunt.plan_id)
+    .eq('stage', 'searching')
+    .eq('claimed_at', hunt.claimed_at as string)
+    .select('plan_id')
+  if (error) throw new Error(`editorial_video_hunts search finish failed: ${error.message}`)
+  return (data ?? []).length > 0
+}
+
 /** A choosing slot holds the hunt this long; after it, the sweep may take the choice over. */
 export const CHOOSE_LEASE_MS = 4 * 60_000
 
@@ -284,5 +338,16 @@ export async function claimChoice(service: SupabaseClient, planId: string, now: 
     .select(HUNT_COLUMNS)
     .maybeSingle()
   if (stale.error) throw new Error(`editorial_video_hunts claim failed: ${stale.error.message}`)
-  return (stale.data as unknown as VideoHuntRow | null) ?? null
+  if (stale.data) return stale.data as unknown as VideoHuntRow
+  // ENG-1172 — a top-up search whose slot died past the point a search may start: chosen from what is in.
+  const deadSearch = await service
+    .from('editorial_video_hunts')
+    .update({ stage: 'choosing', claimed_at: at, updated_at: at })
+    .eq('plan_id', planId)
+    .eq('stage', 'searching')
+    .lt('claimed_at', new Date(now.getTime() - SEARCH_LEASE_MS).toISOString())
+    .select(HUNT_COLUMNS)
+    .maybeSingle()
+  if (deadSearch.error) throw new Error(`editorial_video_hunts claim failed: ${deadSearch.error.message}`)
+  return (deadSearch.data as unknown as VideoHuntRow | null) ?? null
 }

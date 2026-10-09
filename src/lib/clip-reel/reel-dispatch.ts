@@ -29,6 +29,11 @@ export async function dispatchCandidateVets(candidateIds: readonly string[]): Pr
   return dispatch(candidateIds, (candidateId) => ({ candidateId }))
 }
 
+/** ENG-1172 — move a hunt on in a slot of its own (a hunt with no watch-list contender searches first). */
+export async function dispatchHuntAdvance(planId: string): Promise<{ started: string[]; failed: string[] }> {
+  return dispatch([planId], (huntPlanId) => ({ huntPlanId }))
+}
+
 async function dispatch(ids: readonly string[], body: (id: string) => Record<string, string>): Promise<{ started: string[]; failed: string[] }> {
   const secret = process.env.CRON_SECRET
   const started: string[] = []

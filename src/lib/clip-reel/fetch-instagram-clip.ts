@@ -25,6 +25,12 @@
  * an optional parameter that silently disables the gate when a caller forgets it, or a `null` jsonb
  * treated as "not configured, allow", is how an unlicensed clip ships.
  *
+ * ⚠ This gate is for FOOTAGE inside a carousel or 70/30 piece. The morning's REPOSTED videos
+ * (`clip_reel`) are a separate, wider path since ENG-1172: watch-list accounts with "repost videos"
+ * on, then X and TikTok accounts found by topic search (credible accounts only, owner confirmed,
+ * never one on the brand's never-repost list), every one watched against the brand, credited in the
+ * caption, and approved by a person as a finished video (`video-topup.ts`, `video-hunt.ts`).
+ *
  * ─── The owner is not who you asked for ───
  *
  * Measured: asking for @nasa's three most recent reels returned rows owned by `jeopardy`,

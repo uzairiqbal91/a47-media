@@ -26,6 +26,10 @@ const m = vi.hoisted(() => ({
   gate: { run: true } as Record<string, unknown>,
   existingItems: [] as Array<{ id: string; material: unknown }>,
   relist: [] as Array<Array<Record<string, unknown>>>,
+  neverRepost: new Set<string>(),
+  topics: ['Dubai life'] as string[],
+  topUp: vi.fn(),
+  dispatchAdvance: vi.fn(async (ids: string) => ({ started: [ids], failed: [] })),
 }))
 
 vi.mock('@/lib/clip-reel/candidate-store', () => ({
@@ -41,6 +45,8 @@ vi.mock('@/lib/clip-reel/candidate-store', () => ({
   insertCandidates: m.insertCandidates,
 }))
 vi.mock('../plan-store', () => ({ appendVideoItems: m.append }))
+vi.mock('../never-repost', async (orig) => ({ ...(await orig<typeof import('../never-repost')>()), loadNeverRepostKeys: async () => m.neverRepost }))
+vi.mock('../video-topup', async (orig) => ({ ...(await orig<typeof import('../video-topup')>()), topUpHunt: m.topUp }))
 vi.mock('@/lib/clip-reel/reel-store', () => ({ insertReels: m.insertReels }))
 vi.mock('@/lib/clip-reel/reel-dispatch', () => ({ dispatchReelPrep: m.dispatchReels, dispatchCandidateVets: m.dispatchVets }))
 vi.mock('../reel-card-notice', () => ({ notifyWhenVideosSettle: m.notify }))
@@ -50,7 +56,7 @@ vi.mock('@/lib/brand/brand-identity', () => ({ loadBrandIdentity: async () => ({
 vi.mock('@/lib/ai/openrouter-cost-ledger', () => ({ recordOpenRouterCost: async () => ({ recorded: true }) }))
 vi.mock('@/lib/storage/upload-video', () => ({ deleteVideoFromStorage: vi.fn(async () => undefined) }))
 
-import { HUNT_CONTENDERS, NO_FIT_NOTE, NOT_CHOSEN_REASON, OUT_OF_TIME_REASON, advanceVideoHunt, startVideoHunt } from '../video-hunt'
+import { HUNT_CONTENDERS, NOTHING_FOUND_NOTE, NO_FIT_NOTE, NOT_CHOSEN_REASON, OUT_OF_TIME_REASON, advanceVideoHunt, startVideoHunt } from '../video-hunt'
 
 const NOW = new Date('2026-10-09T05:00:00.000Z')
 const BRIEF = {
@@ -60,7 +66,7 @@ const BRIEF = {
   ownerUserId: 'owner-1',
   max: 3,
 }
-const HUNT = { plan_id: 'plan-1', client_workspace_id: 'ws-1', plan_date: '2026-10-09', stage: 'watching', brief: BRIEF, chosen_candidate_ids: null, outcome: null, deadline_at: '2026-10-09T05:12:00.000Z', claimed_at: null, created_at: '2026-10-09T05:00:00.000Z' }
+const HUNT = { plan_id: 'plan-1', client_workspace_id: 'ws-1', plan_date: '2026-10-09', stage: 'watching', brief: BRIEF, chosen_candidate_ids: null, tiers_done: ['x', 'wider'], outcome: null, deadline_at: '2026-10-09T05:12:00.000Z', claimed_at: null, created_at: '2026-10-09T05:00:00.000Z' }
 
 function candidate(id: string, status: string, extra: Record<string, unknown> = {}) {
   return {
@@ -79,6 +85,7 @@ const service = {
   from: () => {
     const chain: Record<string, unknown> = {
       select: () => chain, eq: () => chain, neq: () => chain,
+      maybeSingle: async () => ({ data: { primary_beats: m.topics }, error: null }),
       then: (resolve: (v: unknown) => unknown) => resolve({ data: m.existingItems.length > 0 ? m.existingItems : [{ headline: 'Carousel story', format: 'carousel' }], error: null }),
     }
     return chain
@@ -93,6 +100,8 @@ beforeEach(() => {
   m.candidates = []
   m.existingItems = []
   m.relist = []
+  m.neverRepost = new Set()
+  m.topics = ['Dubai life']
   m.gate = { run: true }
   m.recordChoice.mockImplementation(async (_s: unknown, _p: string, ids: readonly string[]) => [...ids])
   m.claim.mockImplementation(async () => ({ ...m.hunt, stage: 'choosing' }))
@@ -110,11 +119,67 @@ describe('advanceVideoHunt', () => {
     expect(m.claim).not.toHaveBeenCalled()
   })
 
-  it('review: a hunt with no contenders at all ends quietly — never "no video fit the brand"', async () => {
+  it('review: a hunt with no contenders and no search (a half-failed start) ends quietly — never "no video fit"', async () => {
+    m.hunt = { ...HUNT, tiers_done: [] }
     m.candidates = []
-    expect(await advanceVideoHunt(service as never, 'plan-1', NOW)).toBe('done')
+    const nearDeadline = new Date('2026-10-09T05:13:00.000Z')
+    expect(await advanceVideoHunt(service as never, 'plan-1', nearDeadline)).toBe('done')
+    expect(m.topUp).not.toHaveBeenCalled()
     expect(m.updateHunt).toHaveBeenCalledWith(expect.anything(), 'plan-1', { stage: 'done', outcome: { chosen: 0, passed: [], note: null }, claimed_at: null })
     expect(m.append).not.toHaveBeenCalled()
+    // The notice is still asked for (a no-op when the morning already sent it).
+    expect(m.notify).toHaveBeenCalledTimes(1)
+  })
+
+  it('ENG-1172: nothing found after searching X and wider says so on the card', async () => {
+    m.candidates = []
+    expect(await advanceVideoHunt(service as never, 'plan-1', NOW)).toBe('done')
+    expect(m.updateHunt).toHaveBeenCalledWith(expect.anything(), 'plan-1', { stage: 'done', outcome: { chosen: 0, passed: [], note: NOTHING_FOUND_NOTE }, claimed_at: null })
+    expect(m.notify).toHaveBeenCalledTimes(1)
+  })
+
+  it('ENG-1172: fewer than 3 fit and time is left: the next tier is searched before anything is chosen', async () => {
+    m.hunt = { ...HUNT, tiers_done: [] }
+    m.candidates = [candidate('a', 'fit'), candidate('b', 'unfit')]
+    m.topUp.mockResolvedValueOnce({ kind: 'searched', tier: 'x', added: 3 })
+    expect(await advanceVideoHunt(service as never, 'plan-1', NOW, { searchHere: true })).toBe('searching')
+    expect(m.topUp).toHaveBeenCalledTimes(1)
+    expect(m.claim).not.toHaveBeenCalled()
+  })
+
+  it('review: a search never runs in a watch slot or the sweep — it is handed to the hunt\'s own slot', async () => {
+    m.hunt = { ...HUNT, tiers_done: [] }
+    m.candidates = [candidate('a', 'fit')]
+    expect(await advanceVideoHunt(service as never, 'plan-1', NOW, { dispatchAdvance: m.dispatchAdvance as never })).toBe('searching')
+    expect(m.topUp).not.toHaveBeenCalled()
+    expect(m.dispatchAdvance).toHaveBeenCalledWith('plan-1')
+    // …and in its own slot, only with room for a whole search.
+    expect(await advanceVideoHunt(service as never, 'plan-1', NOW, { searchHere: true, slotDeadlineMs: Date.now() + 60_000, dispatchAdvance: m.dispatchAdvance as never })).toBe('searching')
+    expect(m.topUp).not.toHaveBeenCalled()
+  })
+
+  it('review: an account put on the never-repost list during the morning is not chosen', async () => {
+    m.candidates = [candidate('a', 'fit'), candidate('b', 'fit')]
+    m.neverRepost = new Set(['instagram:@acct_a'])
+    await advanceVideoHunt(service as never, 'plan-1', NOW, { callModel: answer(JSON.stringify({ picks: [{ id: 'c1', headline: 'B', bucket: 'local_flavor', reason: 'r' }], passed: [] })) as never })
+    expect(m.updateCandidate).toHaveBeenCalledWith(expect.anything(), 'a', expect.objectContaining({ status: 'not_chosen', reason: 'This account is on your never-repost list.' }))
+    expect(m.recordChoice).toHaveBeenCalledWith(expect.anything(), 'plan-1', ['b'])
+  })
+
+  it('ENG-1172: a tier that adds nothing moves on (next tier, then the choice)', async () => {
+    m.hunt = { ...HUNT, tiers_done: ['x'] }
+    m.candidates = [candidate('a', 'fit')]
+    m.topUp.mockImplementationOnce(async () => { m.hunt = { ...HUNT, tiers_done: ['x', 'wider'] }; return { kind: 'searched', tier: 'wider', added: 0 } })
+    await advanceVideoHunt(service as never, 'plan-1', NOW, { searchHere: true, callModel: answer(JSON.stringify({ picks: [{ id: 'c1', headline: 'A', bucket: 'local_flavor', reason: 'r' }], passed: [] })) as never })
+    expect(m.topUp).toHaveBeenCalledTimes(1)
+    expect(m.recordChoice).toHaveBeenCalledWith(expect.anything(), 'plan-1', ['a'])
+  })
+
+  it('ENG-1172: three fits already — no search is paid for', async () => {
+    m.hunt = { ...HUNT, tiers_done: [] }
+    m.candidates = [candidate('a', 'fit'), candidate('b', 'fit'), candidate('c', 'fit')]
+    await advanceVideoHunt(service as never, 'plan-1', NOW, { callModel: answer(JSON.stringify({ picks: [], passed: [] })) as never })
+    expect(m.topUp).not.toHaveBeenCalled()
   })
 
   it('only one caller chooses: a lost claim does nothing', async () => {
@@ -252,7 +317,7 @@ describe('startVideoHunt', () => {
     const hunt = (m.insertHunt.mock.calls[0] as unknown[])[1] as { brief: { brandFit: { brandName: string; beat: string | null; profile: string; redLines: string[] } }; deadlineAt: Date }
     expect(hunt.brief.brandFit).toMatchObject({ brandName: 'Torchlight 10', beat: null, profile: 'Warm, practical stories for Dubai families.', redLines: ['no crypto'] })
     // From the real clock, not the morning's shared `now`.
-    expect(Math.abs(hunt.deadlineAt.getTime() - (Date.now() + 12 * 60_000))).toBeLessThan(5_000)
+    expect(Math.abs(hunt.deadlineAt.getTime() - (Date.now() + 15 * 60_000))).toBeLessThan(5_000)
     expect(m.dispatchVets).toHaveBeenCalledWith(['cand-0', 'cand-1', 'cand-2', 'cand-3', 'cand-4', 'cand-5'])
   })
 
@@ -260,6 +325,29 @@ describe('startVideoHunt', () => {
     m.insertCandidates.mockRejectedValueOnce(new Error('db down'))
     await expect(startVideoHunt(service as never, input(3))).rejects.toThrow('db down')
     expect(m.deleteHunt).toHaveBeenCalledWith(expect.anything(), 'plan-1')
+  })
+
+  it('ENG-1172: the brand\'s topics go in the brief, and the never-repost list applies to the watch list', async () => {
+    m.neverRepost = new Set(['instagram:@banned'])
+    const withBanned = { ...(input(2) as unknown as Record<string, unknown>) }
+    ;(withBanned.contenders as Array<{ video: { account: string } }>)[0].video.account = '@banned'
+    expect(await startVideoHunt(service as never, withBanned as never)).toEqual({ started: true, candidates: 1 })
+    const hunt = (m.insertHunt.mock.calls[0] as unknown[])[1] as { brief: { topics: string[] } }
+    expect(hunt.brief.topics).toEqual(['Dubai life'])
+  })
+
+  it('ENG-1172: no watch-list video but topics to search: the hunt starts and goes straight to the top-up', async () => {
+    m.insertCandidates.mockImplementationOnce(async () => [])
+    const result = await startVideoHunt(service as never, { ...(input(0) as unknown as Record<string, unknown>), dispatchAdvance: m.dispatchAdvance } as never)
+    expect(result).toEqual({ started: true, candidates: 0 })
+    expect(m.dispatchAdvance).toHaveBeenCalledWith('plan-1')
+    expect(m.deleteHunt).not.toHaveBeenCalled()
+  })
+
+  it('ENG-1172: no watch-list video and no topics: no hunt at all', async () => {
+    m.topics = []
+    expect(await startVideoHunt(service as never, input(0))).toEqual({ started: false, reason: 'no_contenders' })
+    expect(m.insertHunt).not.toHaveBeenCalled()
   })
 
   it('a client out of usage pays for no watching', async () => {
