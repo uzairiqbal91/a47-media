@@ -394,12 +394,19 @@ export const PIECE_CENTS: Record<'text' | 'graphic' | 'carousel' | 'audio' | 'vi
 }
 export const CAROUSEL_SLIDE_CENTS = 16
 /**
- * ENG-1182 — a reel made in chat (search, watch, choose, make): PROVISIONAL, priced like a video
- * piece until Andre's written OK (a production billing change; AGENTS.md). The tool is offered only
- * where CHAT_REELS_ENABLED is on, so production charges nothing until then. Refunded in full when
+ * ENG-1182 — a reel made in chat (search, watch, choose, make), priced like a video piece: Andre's
+ * written OK, 9 Oct. The tool is offered only where CHAT_REELS_ENABLED is on. Refunded in full when
  * no reel comes of it.
  */
 export const CHAT_REEL_CENTS = PIECE_CENTS.video
+
+/** ENG-1195 — a roundup is charged per story (Andre, 9 Oct: each story is its own search and watch). */
+export function chatReelCents(stories: number): number {
+  return CHAT_REEL_CENTS * Math.max(1, Math.floor(stories))
+}
+
+/** The most one make_reel call can charge: a roundup of 4 stories (`ROUNDUP_MAX_STORIES`). */
+export const CHAT_REEL_MAX_CENTS = chatReelCents(4)
 /** A chat message or scheduled agent run: exact cost × 2.25, about this much typically. */
 export const CHAT_MESSAGE_TYPICAL_CENTS = 22
 /** Morning editorial run including its two trend scans (estimate). */

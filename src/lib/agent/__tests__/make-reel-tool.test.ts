@@ -133,6 +133,8 @@ describe('ENG-1183 — a roundup', () => {
     const dispatch = vi.fn(async () => ({ started: ['r'], failed: [] }))
     await executeMakeReel({ stories: ['Garden reopens', 'Metro line opens', 'Rain alert'] }, SCOPE, service(), KEY, 'conv-1', null, { dispatch })
     expect(m.charge).toHaveBeenCalledTimes(1)
+    // ENG-1195 — 55¢ per story (Andre, 9 Oct): 3 stories, $1.65, in one charge.
+    expect(m.charge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ cents: 165 }))
     expect(m.inserted[0]).toMatchObject({ chat_request: { stories: ['Garden reopens', 'Metro line opens', 'Rain alert'], postUrl: null } })
     vi.clearAllMocks()
     expect((await executeMakeReel({ stories: ['a', 'b', 'c', 'd', 'e'] }, SCOPE, service(), 'k2', 'conv-1')).error).toMatch(/at most 4 stories/)
@@ -142,6 +144,7 @@ describe('ENG-1183 — a roundup', () => {
   it('a single entry in stories is one story; stories with a link is refused before any charge', async () => {
     await executeMakeReel({ stories: ['Garden reopens'] }, SCOPE, service(), KEY, 'conv-1', null, { dispatch: vi.fn(async () => ({ started: ['r'], failed: [] })) })
     expect(m.inserted[0]).toMatchObject({ chat_request: { story: 'Garden reopens' } })
+    expect(m.charge).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ cents: 55 }))
     expect((m.inserted[0].chat_request as Record<string, unknown>).stories).toBeUndefined()
     vi.clearAllMocks()
     m.pasted = true

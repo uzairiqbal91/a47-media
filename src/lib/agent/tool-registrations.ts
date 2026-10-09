@@ -21,7 +21,7 @@ import {
 } from '@/lib/agent/tool-costs'
 // ENG-1142: every `maxCredits` below is a quote in US cents of usage. `prices.ts` has no imports,
 // so the workflow-safe registry can reach it.
-import { CHAT_REEL_CENTS, PIECE_MAX_QUOTE_CENTS, SEEDREAM_EDIT_CENTS, SEEDREAM_LAYER_RESERVE_CENTS, imageUsageCents } from '@/lib/usage/prices'
+import { CHAT_REEL_MAX_CENTS, PIECE_MAX_QUOTE_CENTS, SEEDREAM_EDIT_CENTS, SEEDREAM_LAYER_RESERVE_CENTS, imageUsageCents } from '@/lib/usage/prices'
 
 /**
  * The most one agent video can hold: every scene at the dearest routed 720p model (Seedance 2.0)
@@ -1151,7 +1151,7 @@ export function createAgentToolRegistry(
         + 'and makes the reel in the brand\'s reel style (or a style the operator names), crediting the original '
         + 'creator in the caption. Returns at once — the reel is made in the background (about 3–6 minutes) and '
         + 'appears in this chat as a piece to open, watch and approve. Only a person can approve a video: never '
-        + 'call review_content to approve it. Charged once to the client\'s usage, refunded if no reel can be made. '
+        + 'call review_content to approve it. Charged once to the client\'s usage (one reel; a roundup per story), refunded if no reel can be made. '
         + 'This is NOT generate_video (an AI-made video): use make_reel whenever the operator wants a reel of real '
         + 'footage of a news story. Instagram has no topic search, so for an Instagram video ask for its link. '
         + 'If no usable clip is found, use make_slideshow (it says how). If the operator names SEVERAL stories, first ask '
@@ -1166,7 +1166,7 @@ export function createAgentToolRegistry(
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       // ENG-1182 — offered only where switched on: the price awaits Andre's written OK.
       catalogStatus: chatReelsEnabled() ? 'active' : 'hidden',
-      maxCredits: CHAT_REEL_CENTS, timeoutMs: 60_000,
+      maxCredits: CHAT_REEL_MAX_CENTS, timeoutMs: 60_000,
       retry: 'proven_pre_submit_only', operationKeys: ['start_reel'],
     }),
     register({

@@ -13,7 +13,7 @@ import { insertChatReel, listChatReels } from '@/lib/clip-reel/chat-reel-store'
 import { dispatchChatReel, dispatchSlideshow } from '@/lib/clip-reel/reel-dispatch'
 import { slidesFromCarousel } from '@/lib/clip-reel/slideshow-slides'
 import { classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
-import { CHAT_REEL_CENTS } from '@/lib/usage/prices'
+import { chatReelCents } from '@/lib/usage/prices'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
 
@@ -80,7 +80,8 @@ export async function executeMakeReel(
     actorUserId: scope.actorUserId,
     taskId: taskId ?? undefined,
     kind: 'reel',
-    cents: CHAT_REEL_CENTS,
+    // ENG-1195 — a roundup is charged per story, once, up front; refunded whole if no reel comes of it.
+    cents: chatReelCents(roundup ? roundup.length : 1),
     dedupeId: reelId,
     description: 'Chat reel (make_reel)',
   })
