@@ -13,6 +13,8 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { refundWorkspaceCharge, type WorkspaceChargeResult } from '@/lib/usage/workspace-billing'
+
 import { REEL_COLUMNS, type EditorialReelRow, type ReelSourcePlatform } from './reel-store'
 
 /**
@@ -28,6 +30,8 @@ export type ChatReelRow = Omit<EditorialReelRow, 'plan_item_id' | 'plan_id' | 'p
 }
 
 export interface NewChatReel {
+  /** ENG-1182 — derived from the tool call's idempotency key, so a replayed call finds its own row. */
+  id?: string
   workspaceId: string
   /** The person who asked in chat. */
   requestedBy: string
@@ -37,12 +41,20 @@ export interface NewChatReel {
   account: string
   sourceCaption?: string | null
   sourceSeconds?: number | null
+  /** ENG-1182 — what was asked, the usage charge (for the refund), and the first step. */
+  chatRequest?: Record<string, unknown> | null
+  chatCharge?: unknown
+  chatStage?: 'finding' | 'making' | null
 }
 
 export async function insertChatReel(service: SupabaseClient, reel: NewChatReel): Promise<ChatReelRow> {
   const { data, error } = await service
     .from('editorial_reels')
     .insert({
+      ...(reel.id ? { id: reel.id } : {}),
+      ...(reel.chatRequest ? { chat_request: reel.chatRequest } : {}),
+      ...(reel.chatCharge ? { chat_charge: reel.chatCharge } : {}),
+      ...(reel.chatStage ? { chat_stage: reel.chatStage } : {}),
       origin: 'chat',
       client_workspace_id: reel.workspaceId,
       requested_by: reel.requestedBy,
@@ -70,4 +82,46 @@ export async function listChatReels(service: SupabaseClient, workspaceId: string
   const { data, error } = await query.order('created_at', { ascending: false }).limit(50)
   if (error) throw new Error(`chat reels read failed: ${error.message}`)
   return (data ?? []) as unknown as ChatReelRow[]
+}
+
+/**
+ * ENG-1182 — the chat reel's usage charge, given back when no reel comes of it. Recorded on the row
+ * as refunded, so a second failure path never refunds twice. Best effort (logged).
+ */
+export async function refundChatReel(service: SupabaseClient, reel: { id: string; chat_charge: WorkspaceChargeResult | { status: 'refunded' } | null }, why: string): Promise<void> {
+  const charge = reel.chat_charge
+  if (!charge || charge.status !== 'ok' || charge.alreadyCharged) return
+  // Marked first: a refund that runs twice would give back usage that was never taken.
+  const { data: marked } = await service
+    .from('editorial_reels')
+    .update({ chat_charge: { ...charge, status: 'refunded' } })
+    .eq('id', reel.id)
+    .eq('chat_charge->>status', 'ok')
+    .select('id')
+    .maybeSingle()
+  if (!marked) return
+  const refunded = await refundWorkspaceCharge(service, charge, `Chat reel refund — ${why}`).catch((error: unknown) => {
+    console.error('[chat-reel] refund failed', { reelId: reel.id, error: (error as Error).message })
+    return false
+  })
+  // A refund that did not go through is put back, so the sweep gives it back later — never "refunded"
+  // with nothing returned.
+  if (!refunded) await service.from('editorial_reels').update({ chat_charge: charge }).eq('id', reel.id)
+}
+
+/** Claim a chat reel for its make step (queued + making → making). Null when another slot has it. */
+export async function claimChatReelForMake(service: SupabaseClient, reelId: string, now: Date): Promise<EditorialReelRow | null> {
+  const { data: current } = await service.from('editorial_reels').select('attempts').eq('id', reelId).maybeSingle()
+  const attempts = ((current as { attempts?: number } | null)?.attempts ?? 0) + 1
+  const { data, error } = await service
+    .from('editorial_reels')
+    .update({ status: 'making', claimed_at: now.toISOString(), attempts, updated_at: now.toISOString() })
+    .eq('id', reelId)
+    .eq('origin', 'chat')
+    .eq('status', 'queued')
+    .eq('chat_stage', 'making')
+    .select(REEL_COLUMNS)
+    .maybeSingle()
+  if (error) throw new Error(`chat reel claim failed: ${error.message}`)
+  return (data as unknown as EditorialReelRow | null) ?? null
 }

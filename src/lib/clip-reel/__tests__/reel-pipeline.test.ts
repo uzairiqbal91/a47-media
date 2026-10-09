@@ -68,6 +68,8 @@ vi.mock('../reel-style-store', async (orig) => {
 vi.mock('../clean-copy', async (orig) => ({ ...(await orig<typeof import('../clean-copy')>()), cropClip: cropMock }))
 vi.mock('../candidate-store', async (orig) => ({ ...(await orig<typeof import('../candidate-store')>()), getCandidate: async (_s: unknown, id: string) => memberRows.value[id] ?? candidateRow.value }))
 vi.mock('../reel-store', async (orig) => ({ ...(await orig<typeof import('../reel-store')>()), claimReel: mocks.claim, updateReel: mocks.update }))
+const chatMocks = vi.hoisted(() => ({ claim: vi.fn(), refund: vi.fn(async (..._a: unknown[]) => undefined) }))
+vi.mock('../chat-reel-store', () => ({ claimChatReelForMake: chatMocks.claim, refundChatReel: chatMocks.refund }))
 vi.mock('../video-budget', async (orig) => ({ ...(await orig<typeof import('../video-budget')>()), videoSpendForDay: mocks.spend }))
 vi.mock('@/lib/ingest/social-post-media', () => { const classify = () => ({ ok: true, platform: 'instagram', url: 'https://www.instagram.com/reel/x/' }); return { classifyWatchUrl: classify, classifyReelSourceUrl: classify, acquireSocialVideo: mocks.acquire } })
 vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof import('../compose-seventy-thirty')>()), probeMedia: mocks.probe, extractClipFrame: mocks.frame }))
@@ -402,6 +404,44 @@ describe('prepareReel', () => {
     mocks.claim.mockResolvedValueOnce({ ...REEL })
     expect((await prepareReel(service().svc, 'reel-1')).status).toBe('ready')
     expect((mocks.update.mock.calls.at(-1) as unknown[])[2]).toMatchObject({ cover_cleaned: false, cover_note: 'The clean-up changed a face, so the plain frame is used.' })
+  })
+
+  it('ENG-1182 — a chat reel is made from its kept clip: no morning charge or cap, no plan item, its piece in the conversation', async () => {
+    chatMocks.claim.mockResolvedValueOnce({
+      ...REEL, plan_item_id: null, plan_id: null, plan_date: null, origin: 'chat', requested_by: 'user-9', conversation_id: 'conv-1',
+      chat_request: { story: 'Rain' }, chat_charge: { status: 'ok' }, chat_stage: 'making',
+      source_post_url: 'https://x.com/creator/status/1111111111111111112', platform: 'x', account: '@creator',
+      source_storage_path: 'user-9/chat-src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/chat-src.mp4',
+      window_start: 3, window_end: 27, window_reason: 'w', trim_checked: true, trim_adjustments: [], analysis: okWatch.analysis,
+    })
+    const { svc, itemUpdates, downloads } = service()
+    const out = await prepareReel(svc, 'reel-1', new Date(), { chat: true })
+    expect(out.status).toBe('ready')
+    expect(mocks.claim).not.toHaveBeenCalled()
+    expect(mocks.spend).not.toHaveBeenCalled()
+    expect(usage.charge).not.toHaveBeenCalled()
+    expect(mocks.acquire).not.toHaveBeenCalled()
+    expect(mocks.watch).not.toHaveBeenCalled()
+    expect(downloads).toEqual(['ai_videos/user-9/chat-src.mp4'])
+    expect((mocks.create.mock.calls.at(-1) as unknown[])[1]).toMatchObject({ conversationId: 'conv-1', ownerUserId: 'user-9', planItemId: null })
+    // No plan item to link, and the cost keys name the reel.
+    expect(itemUpdates.filter((u) => (u as { table: string }).table === 'daily_plan_items')).toHaveLength(0)
+    const ready = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
+    expect((ready.cost_refs as Array<{ external_id: string | null }>).some((r) => r.external_id?.startsWith('reel-1:reel-compose:'))).toBe(true)
+    expect(chatMocks.refund).not.toHaveBeenCalled()
+  })
+
+  it('ENG-1182 — a chat reel that cannot be made is refunded', async () => {
+    chatMocks.claim.mockResolvedValueOnce({
+      ...REEL, plan_item_id: null, plan_id: null, plan_date: null, origin: 'chat', requested_by: 'user-9', conversation_id: 'conv-1',
+      chat_request: { story: 'Rain' }, chat_charge: { status: 'ok' }, chat_stage: 'making',
+      source_storage_path: 'user-9/chat-src.mp4', source_storage_provider: 'supabase', source_video_url: 'https://cdn/chat-src.mp4',
+      window_start: 3, window_end: 27, analysis: okWatch.analysis,
+    })
+    mocks.render.mockRejectedValueOnce(new ComposeError('That clip has no sound'))
+    const out = await prepareReel(service().svc, 'reel-1', new Date(), { chat: true })
+    expect(out.status).toBe('failed')
+    expect(chatMocks.refund).toHaveBeenCalledTimes(1)
   })
 
   it('ENG-1176 review — a trim that cuts out a whole credited clip is refused', async () => {

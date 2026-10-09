@@ -1473,7 +1473,7 @@ async function readBrandAudience(
   }
 }
 
-async function readGuidelineGuardrails(
+export async function readGuidelineGuardrails(
   client: SupabaseClient,
   workspaceId: string,
 ): Promise<Pick<MorningGuardrails, 'bannedBeats' | 'redLines' | 'thingsWeNeverDo'>> {

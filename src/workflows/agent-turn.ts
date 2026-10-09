@@ -514,6 +514,7 @@ export const TOOLS_ALLOWED_BEFORE_THE_ASK: ReadonlySet<string> = new Set([
   'read_attachment',
   'watch_video',
   'get_workspace_status',
+  'reel_status',
   'get_writer_inputs',
   'list_content_feed',
   'get_video_assembly',

@@ -2,6 +2,7 @@
  * Builds the agent system prompt from workspace data (House Lens, brand kit, tool policy, habits).
  */
 
+import { chatReelsEnabled } from '@/lib/agent/chat-reels-flag'
 import {
   WriterInputCollector,
   hashPromptBlock,
@@ -324,7 +325,7 @@ ${beatDirective(workspaceBeat, canScanTrending)}
 - Check current and previous layer-split attempts for one carousel slide (get_carousel_layer_decompositions)
 - List content feed items with filters (status, format)
 ${reviewPublishCapabilities}
-- Produce an actual scene-based VIDEO for this client from chat (generate_video); a multi-scene request posts a STORYBOARD to the feed for human approval, and NOTHING renders or is charged until the operator approves
+- Produce an actual scene-based VIDEO for this client from chat (generate_video); a multi-scene request posts a STORYBOARD to the feed for human approval, and NOTHING renders or is charged until the operator approves${chatReelsEnabled() ? '\n- Make a REEL of real footage about a news story (make_reel): it searches X and TikTok (or takes a pasted Instagram/TikTok/X video link), watches the best clips for brand fit, and makes the reel in the brand\'s reel style with the creator credited; it appears in this chat as a piece that only a PERSON may approve (never approve it yourself); check progress with reel_status' : ''}
 - View video scene breakdowns, reorder scenes, and trigger re-renders
 - Check production status across the workspace
 - Persist desk working habits the operator asks you to remember (remember_desk_habit)

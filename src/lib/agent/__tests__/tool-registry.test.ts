@@ -350,6 +350,11 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     model: 'google/gemini',
     note: 'Ephemeral.',
   },
+  make_reel: { reelId: '00000000-0000-4000-8000-000000000001', status: 'started', note: 'The reel is being made.' },
+  reel_status: {
+    reels: [{ reelId: '00000000-0000-4000-8000-000000000001', step: 'ready', reason: null, contentOutputId: 'co-1', creditedTo: '@creator', sourcePostUrl: 'https://x.com/creator/status/1' }],
+    note: 'A ready reel is in this chat.',
+  },
   remember_desk_habit: {
     kept: true,
     status: 'recorded',
@@ -843,6 +848,9 @@ describe('production agent tool registry', () => {
       },
       watch_video: {
         analyze_video: { completed: true },
+      },
+      make_reel: {
+        start_reel: { completed: true },
       },
     }
 

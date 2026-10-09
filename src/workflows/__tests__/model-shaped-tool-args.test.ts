@@ -19,6 +19,9 @@ import Ajv from 'ajv'
 import { asSchema } from '@ai-sdk/provider-utils'
 import { describe, expect, it, vi } from 'vitest'
 
+// ENG-1182 — chat reels are offered only where switched on; this file exercises every offered tool.
+vi.hoisted(() => { process.env.CHAT_REELS_ENABLED = 'true' })
+
 vi.mock('workflow', () => ({
   getWorkflowMetadata: vi.fn(() => ({ workflowRunId: 'run-1' })),
   getWritable: vi.fn(),
@@ -258,6 +261,8 @@ const MINIMAL_ARGS: Partial<Record<AgentToolName, Record<string, unknown>>> = {
   read_social_post: { url: 'https://x.com/someone/status/1' },
   read_attachment: { path: 'workspace/attachments/chart.png' },
   watch_video: { url: 'https://www.youtube.com/watch?v=abc' },
+  make_reel: { story: 'Rain floods a Dubai Mall car park' },
+  reel_status: {},
   remember_desk_habit: { candidate: 'Always lead with the tariff number' },
   ask_operator: { questions: [{ question: 'Which angle?', options: ['Cost', 'Policy'] }] },
   complete_task: { summary: 'Made the carousel' },

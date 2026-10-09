@@ -1,0 +1,291 @@
+/**
+ * ENG-1182 (B1) — "make me a reel about this news", in chat. Two background steps on the chat reel's
+ * own row (B0), each in its own server slot (ffmpeg cannot run in the workflow bundle):
+ *
+ *  1. FIND (here): search X and TikTok for the story (or take the link the operator pasted — the way
+ *     an Instagram video is given, since no vendor finds recent Instagram videos by topic, ENG-1170),
+ *     keep credible accounts off the never-repost list, then download and WATCH the best two with the
+ *     brand-fit check (A1) and the clutter plan (A3). The best fit is kept on the row, credited to its
+ *     original creator. Nothing fits: the row fails with the reason and the charge is refunded.
+ *  2. MAKE (`prepareReel`, the morning's maker): the kept clip in the brand's reel style, the caption
+ *     with the credit, the cover, the piece in this conversation — approved by a person (B0).
+ *
+ * Chat reels never count toward the morning's limits; the client's usage is charged once when the
+ * tool starts (and refunded if no reel comes of it).
+ */
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+import { MAX_SOURCE_VIDEO_BYTES } from '@/lib/agent/watch-video'
+import { loadWorkspaceBeat } from '@/lib/agent/workspace-beat-loader'
+import { loadBrandIdentity } from '@/lib/brand/brand-identity'
+import { readGuidelineGuardrails } from '@/lib/editorial/morning-pack-loader'
+import { loadNeverRepostKeys, neverRepostKey } from '@/lib/editorial/never-repost'
+import { credibleTopUp, rankTopUps } from '@/lib/editorial/video-topup'
+import { acquireSocialVideo, classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
+import { searchTopicVideos, type FoundVideo } from '@/lib/ingest/video-search'
+import type { WorkspaceChargeResult } from '@/lib/usage/workspace-billing'
+
+import type { BrandFitBrief } from './brand-fit'
+import { planAroundClutter } from './clean-copy'
+import { probeMedia } from './compose-seventy-thirty'
+import { apifyRef, keepSource } from './prepare-reel'
+import { REEL_MAX_SOURCE_SECONDS, REEL_MIN_SOURCE_SECONDS, watchReel, type ReelCostRef } from './reel-watch'
+import { costRefRows, type ReelSourcePlatform } from './reel-store'
+import { refundChatReel } from './chat-reel-store'
+import { handleFromPostUrl } from './reel-limits'
+
+export const CHAT_REEL_SEARCH_OPERATION = 'chat_reel_search' as const
+/** How far back a chat story's videos may be (a chat story can be a few days old). */
+const CHAT_SEARCH_HOURS = 7 * 24
+/** Clips watched in the find step (in parallel), and the most considered. */
+const WATCH_AT_MOST = 2
+const SHORTLIST = 6
+const FIND_BUDGET_MS = 270_000
+
+function isReelPlatform(platform: string): platform is ReelSourcePlatform {
+  return platform === 'instagram' || platform === 'tiktok' || platform === 'x'
+}
+
+export interface ChatReelRequest {
+  /** What the reel is about, in the operator's words. */
+  story: string
+  /** A video link the operator gave (any of Instagram, TikTok, X). */
+  postUrl?: string | null
+  /** A reel style named in the ask ("our breaking-news style"); the default style otherwise. */
+  style?: string | null
+}
+
+export type FindOutcome =
+  | { status: 'found'; reelId: string; postUrl: string }
+  | { status: 'failed'; reelId: string; reason: string }
+  | { status: 'not_claimed'; reelId: string }
+
+interface ChatReelState {
+  id: string
+  client_workspace_id: string
+  requested_by: string
+  conversation_id: string | null
+  chat_request: ChatReelRequest | null
+  chat_charge: WorkspaceChargeResult | null
+  cost_refs: Array<{ provider: string; external_id: string | null; cost_usd: number | null; recorded: boolean }> | null
+}
+
+/** The brand-fit brief for a chat reel: the brand's beat, voice and written rules (no morning routine). */
+export async function chatBrandFitBrief(service: SupabaseClient, workspaceId: string): Promise<BrandFitBrief> {
+  const [identity, beat, rules] = await Promise.all([
+    loadBrandIdentity(workspaceId, service, { withImageBranding: false, suppressGuidelineApprovalAlert: true }).catch(() => null),
+    loadWorkspaceBeat(workspaceId, service),
+    readGuidelineGuardrails(service, workspaceId),
+  ])
+  return {
+    brandName: identity?.name || 'this brand',
+    beat,
+    profile: identity?.lensVoiceBrief ?? null,
+    audience: 'the brand\'s followers',
+    regionLines: [],
+    offLimits: [],
+    ...rules,
+  }
+}
+
+/** The search's results a chat reel may use: credible, off the never-repost list, best first. PURE. */
+export function chatShortlist(found: readonly FoundVideo[], blocked: ReadonlySet<string>): FoundVideo[] {
+  return rankTopUps(found.filter((video) => credibleTopUp(video, blocked))).slice(0, SHORTLIST)
+}
+
+interface Watched {
+  video: { postUrl: string; account: string; platform: ReelSourcePlatform; caption: string }
+  fitScore: number
+  kept: { source_storage_path: string; source_storage_provider: string; source_video_url: string }
+  probed: { durationSeconds: number; width: number; height: number }
+  window: { startSeconds: number; endSeconds: number; reason: string; trimChecked: boolean; adjustments: string[] }
+  analysis: Record<string, unknown>
+}
+
+/**
+ * Step 1 — find the clip. Claims the row (queued + finding → making), never throws: every way out
+ * leaves the row failed with a plain reason (refunded) or queued for the make step.
+ */
+export async function findChatReelClip(
+  service: SupabaseClient,
+  reelId: string,
+  deps: { dispatchMake?: (reelId: string) => Promise<unknown>; search?: typeof searchTopicVideos; now?: Date } = {},
+): Promise<FindOutcome> {
+  const deadline = Date.now() + FIND_BUDGET_MS
+  const timeLeft = () => deadline - Date.now()
+  const { data: claimed } = await service
+    .from('editorial_reels')
+    .update({ status: 'making', claimed_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+    .eq('id', reelId)
+    .eq('origin', 'chat')
+    .eq('status', 'queued')
+    .eq('chat_stage', 'finding')
+    .select('id, client_workspace_id, requested_by, conversation_id, chat_request, chat_charge, cost_refs')
+    .maybeSingle()
+  const reel = claimed as ChatReelState | null
+  if (!reel) return { status: 'not_claimed', reelId }
+
+  const costRefs: ReelCostRef[] = (reel.cost_refs ?? []).map((row) => ({ provider: row.provider as ReelCostRef['provider'], externalId: row.external_id, costUsd: row.cost_usd, recorded: row.recorded }))
+  const saveCosts = async () => { await service.from('editorial_reels').update({ cost_refs: costRefRows(costRefs) }).eq('id', reelId) }
+  const fail = async (reason: string): Promise<FindOutcome> => {
+    await service.from('editorial_reels').update({ status: 'failed', error: reason, cost_refs: costRefRows(costRefs), updated_at: new Date().toISOString() }).eq('id', reelId)
+    await refundChatReel(service, reel, reason)
+    return { status: 'failed', reelId, reason }
+  }
+  const request = reel.chat_request
+  if (!request?.story && !request?.postUrl) return fail('The request did not say what the reel is about.')
+  const sink = { service, workspaceId: reel.client_workspace_id, actorUserId: reel.requested_by }
+
+  const workDirs: string[] = []
+  try {
+    // ── The candidates: the operator's link, or a search of X and TikTok ──
+    let blocked: Set<string>
+    try {
+      blocked = await loadNeverRepostKeys(service, reel.client_workspace_id)
+    } catch {
+      return fail('The never-repost list could not be read, so no video was chosen. Try again in a minute.')
+    }
+    let candidates: Array<{ postUrl: string; account: string; platform: ReelSourcePlatform; caption: string }>
+    if (request.postUrl) {
+      const target = classifyReelSourceUrl(request.postUrl)
+      const account = handleFromPostUrl(request.postUrl)
+      if (!target.ok || !isReelPlatform(target.platform)) return fail('That link could not be read as an Instagram, TikTok or X video.')
+      candidates = [{ postUrl: request.postUrl, account: account ?? '', platform: target.platform as ReelSourcePlatform, caption: '' }]
+    } else {
+      const searched = await (deps.search ?? searchTopicVideos)({
+        topic: request.story,
+        platforms: ['x', 'tiktok'],
+        sinceHours: CHAT_SEARCH_HOURS,
+        sink,
+        operation: CHAT_REEL_SEARCH_OPERATION,
+        now: deps.now,
+      }).catch((error: unknown) => {
+        console.error('[chat-reel] search failed', { reelId, error: (error as Error).message })
+        return null
+      })
+      if (!searched) return fail('The video search failed. Try again in a minute.')
+      candidates = chatShortlist(searched.videos, blocked).map((video) => ({ postUrl: video.postUrl, account: video.account, platform: video.platform, caption: video.caption }))
+      if (candidates.length === 0) {
+        return fail('No recent video of that story from a credible account turned up on X or TikTok. Paste a video link (Instagram, TikTok or X) to make it from that one.')
+      }
+    }
+
+    // ── Watch the best two at once: the brand verdict and the clutter plan ──
+    const brief = await chatBrandFitBrief(service, reel.client_workspace_id)
+    const reasons: string[] = []
+    const watchOne = async (candidate: typeof candidates[number]): Promise<Watched | null> => {
+      const target = classifyReelSourceUrl(candidate.postUrl)
+      if (!target.ok || !isReelPlatform(target.platform)) return null
+      // A clip is only started with room to download, watch and keep it inside the slot.
+      if (timeLeft() < 120_000) { reasons.push(`${candidate.account || 'A clip'}: there was no time left to watch it.`); return null }
+      const workDir = await mkdtemp(join(tmpdir(), `chat-reel-${reelId.slice(0, 8)}-`))
+      workDirs.push(workDir)
+      const acquired = await acquireSocialVideo(target, { destDir: workDir, maxBytes: MAX_SOURCE_VIDEO_BYTES, sink })
+        .catch((error: unknown) => ({ ok: false as const, code: 'indeterminate' as const, reason: error instanceof Error ? error.message : String(error) }))
+      if (target.platform !== 'x') costRefs.push(apifyRef(acquired))
+      if (!acquired.ok) { reasons.push(`${candidate.account || 'A clip'}: it could not be downloaded.`); return null }
+      const probed = await probeMedia(acquired.path)
+      if (probed.durationSeconds == null || probed.width == null || probed.height == null || !probed.hasAudio) { reasons.push(`${candidate.account}: no usable video with sound.`); return null }
+      if (probed.durationSeconds > REEL_MAX_SOURCE_SECONDS || probed.durationSeconds < REEL_MIN_SOURCE_SECONDS) { reasons.push(`${candidate.account}: too long or too short.`); return null }
+      // A pasted link is credited to the creator the platform names.
+      const account = candidate.account || acquired.authorHandle || ''
+      if (!account) { reasons.push('The video\'s creator could not be named, so it cannot be credited.'); return null }
+      // A pasted link too: an account on the never-repost list is never reposted.
+      if (blocked.has(neverRepostKey(candidate.platform, account))) { reasons.push(`${account} is on your never-repost list.`); return null }
+      const watched = await watchReel({
+        service,
+        workspaceId: reel.client_workspace_id,
+        actorUserId: reel.requested_by,
+        videoPath: acquired.path,
+        durationSeconds: probed.durationSeconds,
+        bytes: acquired.bytes,
+        account,
+        platform: candidate.platform,
+        caption: acquired.caption ?? candidate.caption,
+        seedTranscript: acquired.seedTranscript ?? null,
+        brandFit: brief,
+        mayRetry: () => timeLeft() > 100_000,
+        attemptTimeoutMs: () => Math.min(120_000, timeLeft() - 40_000),
+      })
+      costRefs.push(...watched.costRefs)
+      if (!watched.analysis || !watched.fit) { reasons.push(`${account}: it could not be watched.`); return null }
+      if (!watched.fit.fits) { reasons.push(`${account}: ${watched.fit.reason}`); return null }
+      const analysis: Record<string, unknown> = { ...watched.analysis }
+      let window = watched.window
+      const plan = planAroundClutter(watched.analysis.clutter ?? [], watched.analysis.keepClear, window, probed.durationSeconds)
+      if (plan.kind === 'drop') { reasons.push(`${account}: ${plan.reason}`); return null }
+      if (plan.kind === 'trim') window = { ...window, startSeconds: plan.startSeconds, adjustments: [...window.adjustments, plan.note] }
+      if (plan.kind !== 'clean') analysis.clean_plan = plan
+      const kept = await keepSource(service, reel.requested_by, `chat-reel-src-${reelId}-${randomUUID()}`, acquired.path)
+      if (!kept) { reasons.push(`${account}: the clip could not be kept.`); return null }
+      return {
+        video: { postUrl: candidate.postUrl, account, platform: candidate.platform, caption: acquired.caption ?? candidate.caption },
+        fitScore: (watched.fit.score ?? 0) * 10 + (watched.fit.viralScore ?? 0),
+        kept,
+        probed: { durationSeconds: probed.durationSeconds, width: probed.width, height: probed.height },
+        window,
+        analysis,
+      }
+    }
+    const watched = (await Promise.all(candidates.slice(0, WATCH_AT_MOST).map((c) => watchOne(c).catch((error: unknown) => {
+      console.error('[chat-reel] a clip could not be watched', { reelId, error: (error as Error).message })
+      return null
+    })))).filter((w): w is Watched => Boolean(w))
+    await saveCosts()
+    if (watched.length === 0) {
+      return fail(reasons.length > 0
+        ? `No clip fit the brand. ${reasons.slice(0, 3).join(' ')}`
+        : 'No clip could be used.')
+    }
+    const best = watched.sort((a, b) => b.fitScore - a.fitScore)[0]
+    // The ones not chosen: their kept files are deleted.
+    const { deleteVideoFromStorage } = await import('@/lib/storage/upload-video')
+    for (const other of watched.filter((w) => w !== best)) {
+      await deleteVideoFromStorage(other.kept.source_storage_path, other.kept.source_storage_provider as never, service).catch(() => undefined)
+    }
+
+    // ── Kept on the row; the make step takes it from here ──
+    // Only while this slot still holds the row (the sweep may have failed it after a long find).
+    const { data: handedOn, error: keepError } = await service.from('editorial_reels').update({
+      status: 'queued',
+      chat_stage: 'making',
+      claimed_at: null,
+      source_post_url: best.video.postUrl,
+      account: best.video.account,
+      platform: best.video.platform,
+      source_caption: best.video.caption,
+      source_seconds: best.probed.durationSeconds,
+      source_width: best.probed.width,
+      source_height: best.probed.height,
+      ...best.kept,
+      window_start: best.window.startSeconds,
+      window_end: best.window.endSeconds,
+      window_reason: best.window.reason,
+      trim_checked: best.window.trimChecked,
+      trim_adjustments: best.window.adjustments,
+      analysis: best.analysis,
+      cost_refs: costRefRows(costRefs),
+      updated_at: new Date().toISOString(),
+    }).eq('id', reelId).eq('status', 'making').select('id').maybeSingle()
+    if (keepError || !handedOn) {
+      const { deleteVideoFromStorage: drop } = await import('@/lib/storage/upload-video')
+      await drop(best.kept.source_storage_path, best.kept.source_storage_provider as never, service).catch(() => undefined)
+      return keepError ? fail('The chosen clip could not be recorded. Try again in a minute.') : { status: 'not_claimed', reelId }
+    }
+    if (deps.dispatchMake) {
+      await deps.dispatchMake(reelId).catch((error: unknown) => {
+        console.error('[chat-reel] make hand-off failed; the sweep will make it', { reelId, error: (error as Error).message })
+      })
+    }
+    return { status: 'found', reelId, postUrl: best.video.postUrl }
+  } catch (error) {
+    console.error('[chat-reel] find failed', { reelId, error: (error as Error).message })
+    return fail('Finding a video failed. Try again in a minute.')
+  } finally {
+    for (const dir of workDirs) await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+  }
+}

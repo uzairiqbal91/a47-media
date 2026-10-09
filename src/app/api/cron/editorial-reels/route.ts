@@ -2,7 +2,9 @@ import { NextResponse, after } from 'next/server'
 import { z } from 'zod'
 
 import { PREPARE_BUDGET_MS, freeMontageClips, prepareReel } from '@/lib/clip-reel/prepare-reel'
-import { dispatchCandidateVets } from '@/lib/clip-reel/reel-dispatch'
+import { dispatchCandidateVets, dispatchChatReel } from '@/lib/clip-reel/reel-dispatch'
+import { findChatReelClip } from '@/lib/clip-reel/chat-reel'
+import { refundChatReel } from '@/lib/clip-reel/chat-reel-store'
 import { REEL_COLUMNS, type EditorialReelRow } from '@/lib/clip-reel/reel-store'
 import { vetCandidate } from '@/lib/clip-reel/vet-candidate'
 import { REEL_STALE_AFTER_MS, notifyUnannouncedVideoPlans, notifyWhenVideosSettle } from '@/lib/editorial/reel-card-notice'
@@ -35,6 +37,8 @@ const ADVANCE_IN_SLOT_BEFORE_MS = 200_000
 const SWEEP_START_BUDGET_MS = 150_000
 /** A queued video the hand-off has had this long to start is the sweep's to make. */
 const QUEUED_GRACE_MS = 2 * 60_000
+/** ENG-1182 — a chat reel still queued this long after it was asked for is failed and refunded. */
+const CHAT_REEL_GIVE_UP_MS = 20 * 60_000
 
 function authorized(request: Request): boolean {
   const secret = process.env.CRON_SECRET
@@ -45,6 +49,7 @@ const bodySchema = z.union([
   z.object({ reelId: z.string().uuid() }),
   z.object({ candidateId: z.string().uuid() }),
   z.object({ huntPlanId: z.string().uuid() }),
+  z.object({ chatReelId: z.string().uuid(), step: z.enum(['find', 'make']) }),
 ])
 
 export async function POST(request: Request) {
@@ -53,6 +58,19 @@ export async function POST(request: Request) {
   if (!parsed.success) return NextResponse.json({ error: 'reelId, candidateId or huntPlanId required' }, { status: 400 })
 
   const service = await createServiceClient()
+  if ('chatReelId' in parsed.data) {
+    // ENG-1182 — a chat reel: find its clip (then hand the make step on), or make it.
+    const { chatReelId, step } = parsed.data
+    after(async () => {
+      try {
+        if (step === 'find') await findChatReelClip(service, chatReelId, { dispatchMake: (id) => dispatchChatReel(id, 'make') })
+        else await prepareReel(service, chatReelId, new Date(), { chat: true })
+      } catch (error) {
+        console.error('[editorial-reels] chat reel threw', { chatReelId, step, error: (error as Error).message })
+      }
+    })
+    return NextResponse.json({ started: true }, { status: 202 })
+  }
   if ('huntPlanId' in parsed.data) {
     // ENG-1172 — a top-up search (up to a minute) in a slot of its own.
     const { huntPlanId } = parsed.data
@@ -211,6 +229,48 @@ export async function GET(request: Request) {
       made += 1
       touchedPlans.add(reel.plan_id)
     }
+  }
+
+  // ENG-1182 — chat reels: one that died mid-step fails and is refunded; one whose hand-off was lost
+  // is handed on again (the step is in its row).
+  const { data: chatRows } = await service
+    .from('editorial_reels')
+    .select('id, status, chat_stage, chat_charge, claimed_at, created_at, updated_at, cost_refs')
+    .eq('origin', 'chat')
+    .in('status', ['queued', 'making'])
+    .order('created_at', { ascending: true })
+    .limit(20)
+  for (const row of (chatRows ?? []) as unknown as Array<{ id: string; status: string; chat_stage: 'finding' | 'making' | null; chat_charge: never; claimed_at: string | null; created_at: string; updated_at: string; cost_refs: unknown }>) {
+    const stale = row.status === 'making' && row.claimed_at && now.getTime() - new Date(row.claimed_at).getTime() > REEL_STALE_AFTER_MS
+    // A reel whose hand-off never took in this long is not waited for any more (and is refunded).
+    const neverStarted = row.status === 'queued' && now.getTime() - new Date(row.created_at).getTime() > CHAT_REEL_GIVE_UP_MS
+    if (stale || neverStarted) {
+      const kept = Array.isArray(row.cost_refs) ? row.cost_refs : []
+      const { data: died } = await service.from('editorial_reels')
+        .update({
+          status: 'failed',
+          error: stale ? 'Making this video took too long, so it was stopped.' : 'This video could not be started.',
+          // The step it died in may have cost something we never saw: counted as unknown, never $0.
+          cost_refs: stale ? [...kept, { provider: 'unknown', external_id: null, cost_usd: null, recorded: false }] : kept,
+          updated_at: now.toISOString(),
+        })
+        .eq('id', row.id).eq('status', row.status).select('id').maybeSingle()
+      if (died) await refundChatReel(service, row, stale ? 'stopped' : 'never started').catch(() => undefined)
+    } else if (row.status === 'queued' && row.chat_stage && now.getTime() - new Date(row.updated_at).getTime() > QUEUED_GRACE_MS) {
+      await dispatchChatReel(row.id, row.chat_stage === 'finding' ? 'find' : 'make').catch(() => undefined)
+    }
+  }
+  // A refund that did not go through earlier is tried again.
+  const { data: owed } = await service
+    .from('editorial_reels')
+    .select('id, chat_charge')
+    .eq('origin', 'chat')
+    .in('status', ['failed', 'skipped'])
+    .eq('chat_charge->>status', 'ok')
+    .is('content_output_id', null)
+    .limit(20)
+  for (const row of (owed ?? []) as unknown as Array<{ id: string; chat_charge: never }>) {
+    await refundChatReel(service, row, 'retry').catch(() => undefined)
   }
 
   for (const planId of touchedPlans) {

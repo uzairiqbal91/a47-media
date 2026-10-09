@@ -40,7 +40,8 @@ import { getCandidate, updateCandidate } from './candidate-store'
 import { cropClip, shiftBands, type CleanPlan } from './clean-copy'
 import { createClipReelContentOutput, updateClipReelContentOutput } from './create-reel-output'
 import { loadReelBranding } from './reel-brand'
-import { resolveReelStyle, type ResolvedReelStyle } from './reel-style-store'
+import { BUILT_IN_NAMES, resolveReelStyle, type ResolvedReelStyle } from './reel-style-store'
+import { claimChatReelForMake, refundChatReel } from './chat-reel-store'
 import { writeReelCopy } from './reel-copy'
 import { MONTAGE_MAX_SECONDS, MONTAGE_MIN_CLIP_SECONDS, joinMontage, montageCanvas, montageKeepClear, montageLogoCorners, planMontageCuts, type MontageClip } from './montage'
 import { pickCoverFrame } from './reel-cover'
@@ -127,6 +128,23 @@ interface ItemContext {
 }
 
 async function loadItemContext(service: SupabaseClient, reel: EditorialReelRow): Promise<ItemContext> {
+  // ENG-1182 — a chat reel: the person who asked, the style they named (else the brand's default),
+  // and no story card to be dropped or posted from under it.
+  if (reel.origin === 'chat') {
+    const { data: workspace } = await service.from('client_workspaces').select('name, brand_kit_id').eq('id', reel.client_workspace_id).maybeSingle()
+    if (!reel.requested_by) throw new Error('the person who asked for this video could not be read')
+    const named = typeof reel.chat_request?.style === 'string' ? reel.chat_request.style : null
+    const wanted = named ? await styleRefByName(service, reel.client_workspace_id, named) : null
+    const style = await resolveReelStyle(service, reel.client_workspace_id, (workspace as { brand_kit_id?: string | null } | null)?.brand_kit_id ?? null, wanted)
+    return {
+      ownerUserId: reel.requested_by,
+      brandName: (workspace as { name?: string } | null)?.name ?? 'this brand',
+      template: style.template,
+      style,
+      storyGone: false,
+      storyOpen: true,
+    }
+  }
   const [{ data: routine }, { data: workspace }, { data: item, error: itemError }] = await Promise.all([
     service.from('daily_plans').select('routine_id, editorial_routines(owner_user_id)').eq('id', reel.plan_id).maybeSingle(),
     service.from('client_workspaces').select('name, brand_kit_id').eq('id', reel.client_workspace_id).maybeSingle(),
@@ -162,12 +180,16 @@ export async function prepareReel(
   service: SupabaseClient,
   reelId: string,
   now = new Date(),
-  options: { deadlineMs?: number } = {},
+  options: { deadlineMs?: number; chat?: boolean } = {},
 ): Promise<PrepareReelOutcome> {
   const deadline = options.deadlineMs ?? Date.now() + PREPARE_BUDGET_MS
   const timeLeft = () => deadline - Date.now()
-  const reel = await claimReel(service, reelId, now)
+  // ENG-1182 — a chat reel's make step: the same maker, its clip already found and watched (B1).
+  const reel = options.chat ? await claimChatReelForMake(service, reelId, now) : await claimReel(service, reelId, now)
   if (!reel) return { status: 'not_claimed', reelId }
+  const chat = reel.origin === 'chat'
+  /** The key a reel's recorded costs are named by: its plan item, or (chat) the reel itself. */
+  const costKey = reel.plan_item_id ?? reel.id
 
   // ENG-1039 — a reviewer's change to a FINISHED video. Its failure keeps the previous video.
   const edit = reel.content_output_id ? reel.edit : null
@@ -186,6 +208,8 @@ export async function prepareReel(
   let reelCharge: WorkspaceChargeResult | null = null
   /** ENG-1176 — the clips this reel cut together (null for one clip). */
   let montage: Montage | null = null
+  /** ENG-1182 — the piece exists (the chat offers it): a later failure never refunds a chat reel. */
+  let pieceMade = false
   const finish = async (status: 'skipped' | 'failed', reason: string): Promise<PrepareReelOutcome> => {
     if (stored) await removeStored(service, reel.id, stored)
     if (reelCharge && reelCharge.status === 'ok' && !reelCharge.alreadyCharged) {
@@ -197,6 +221,15 @@ export async function prepareReel(
       return { status: 'failed', reelId: reel.id, reason }
     }
     await updateReel(service, reel.id, { status, error: reason, cost_refs: costRefRows(costRefs), ...(rescue ? { edit: null, edit_error: null } : {}) })
+    // ENG-1182 — a chat reel's usage was charged when the operator asked: given back — unless its piece
+    // was already made (the chat offers it; a failure after that is bookkeeping, not a lost reel). Its
+    // kept clip is no one's once no reel will come of it.
+    if (chat && !pieceMade) {
+      await refundChatReel(service, reel as never, reason)
+      if (reel.source_storage_path && reel.source_storage_provider) {
+        await deleteVideoFromStorage(reel.source_storage_path, reel.source_storage_provider as StorageProvider, service).catch(() => undefined)
+      }
+    }
     // ENG-1176 — the montage's other clips were kept only for this reel.
     await freeMontageClips(service, reel)
     return { status, reelId: reel.id, reason }
@@ -207,19 +240,20 @@ export async function prepareReel(
 
   let workDir: string | null = null
   try {
-    // The cap, from what is already recorded today, BEFORE any spend.
-    const spend = await videoSpendForDay(service, reel.client_workspace_id, reel.plan_date)
-    if (overVideoBudget(spend)) {
+    // The cap, from what is already recorded today, BEFORE any spend. A chat reel is outside the
+    // morning's cap, and its usage was charged when the operator asked (ENG-1182).
+    const spend = chat ? null : await videoSpendForDay(service, reel.client_workspace_id, reel.plan_date as string)
+    if (spend && overVideoBudget(spend)) {
       return finish('skipped', `Today's video budget ($${VIDEO_DAILY_CAP_USD}) for this client is used up.`)
     }
     // ENG-1144 — the client account pays for the reel (4 cents). Out of usage: this reel is skipped
     // with the reason on its card; tomorrow's reels run again once the week resets or extra usage
     // is added.
-    const usageGate = await backgroundWorkGate(service, { workspaceId: reel.client_workspace_id, cents: REEL_CENTS, action: 'the morning video' })
-    if (!usageGate.run) return finish('skipped', usageGate.message)
+    const usageGate = chat ? null : await backgroundWorkGate(service, { workspaceId: reel.client_workspace_id, cents: REEL_CENTS, action: 'the morning video' })
+    if (usageGate && !usageGate.run) return finish('skipped', usageGate.message)
     // Keyed per attempt: a retry after a refunded failure is charged again. A reviewer's edit of a
     // finished reel is the same reel and is not charged.
-    if (!edit) {
+    if (!edit && usageGate) {
       reelCharge = await chargeBackgroundWork(service, {
         workspaceId: reel.client_workspace_id,
         billing: usageGate.billing,
@@ -287,7 +321,9 @@ export async function prepareReel(
       analysis = null
       headline = null
       caption = ''
-    } else if (!swap && (prewatched = reel.candidate_id ? await loadPrewatched(service, reel.candidate_id, join(workDir, 'source.mp4')) : null)) {
+    } else if (!swap && (prewatched = chat
+      ? await chatPrewatched(service, reel, join(workDir, 'source.mp4'))
+      : reel.candidate_id ? await loadPrewatched(service, reel.candidate_id, join(workDir, 'source.mp4')) : null)) {
       // ENG-1171 — chosen after it was watched: its kept download, its caption and its creator.
       // The watch is reused below; nothing is downloaded or watched twice.
       source = prewatched.source
@@ -310,7 +346,7 @@ export async function prepareReel(
           costRefs.push(await recordComposeCost(service, {
             workspaceId: reel.client_workspace_id,
             ownerUserId: context.ownerUserId,
-            externalId: `${reel.plan_item_id}:reel-montage:${reel.version}:${reel.attempts}`,
+            externalId: `${costKey}:reel-montage:${reel.version}:${reel.attempts}`,
             seconds,
             planItemId: reel.plan_item_id,
           }))
@@ -340,7 +376,7 @@ export async function prepareReel(
           costRefs.push(await recordComposeCost(service, {
             workspaceId: reel.client_workspace_id,
             ownerUserId: context.ownerUserId,
-            externalId: `${reel.plan_item_id}:reel-crop:${reel.version}:${reel.attempts}`,
+            externalId: `${costKey}:reel-crop:${reel.version}:${reel.attempts}`,
             seconds: (Date.now() - startedAt) / 1000,
             planItemId: reel.plan_item_id,
           }))
@@ -415,8 +451,8 @@ export async function prepareReel(
       // A fresh name each time: a public URL is never reused for a different clip (CDN caches).
       kept = (prewatched && !keepOwnSource ? prewatched.kept : null) ?? await keepSource(service, context.ownerUserId, `reel-src-${reel.id}-${randomUUID()}`, source.path)
       // The candidate's uncropped file is no longer anyone's once the reel keeps its own cropped one.
-      if (prewatched && keepOwnSource && kept && reel.candidate_id) {
-        await updateCandidate(service, reel.candidate_id, { source_storage_path: null, source_storage_provider: null, source_video_url: null }).catch(() => false)
+      if (prewatched && keepOwnSource && kept && (reel.candidate_id || chat)) {
+        if (reel.candidate_id) await updateCandidate(service, reel.candidate_id, { source_storage_path: null, source_storage_provider: null, source_video_url: null }).catch(() => false)
         await deleteVideoFromStorage(prewatched.kept.source_storage_path, prewatched.kept.source_storage_provider as StorageProvider, service).catch(() => undefined)
         // ENG-1176 — the montage's other clips live on only inside the joined file.
         for (const member of montage?.members ?? []) {
@@ -535,7 +571,7 @@ export async function prepareReel(
     if (timeLeft() < RENDER_NEEDS_MS) return finish('failed', 'Making this video took too long, so it was stopped.')
     // ENG-1154 — one render at a time on this instance; every attempt's compute is recorded, a timed-
     // out one included (the cost of a killed render used to be lost with its throw).
-    const composeKey = `${reel.plan_item_id}:reel-compose:${reel.version}:${reel.attempts}`
+    const composeKey = `${costKey}:reel-compose:${reel.version}:${reel.attempts}`
     const renderOnce = async (keySuffix: string) => {
       const startedAt = Date.now()
       try {
@@ -608,7 +644,7 @@ export async function prepareReel(
         : analysis
       const mask = watchSeconds <= timeline.end ? coverCleanMask(cropAware, watchSeconds) : null
       if (mask) {
-        const spendNow = await videoSpendForDay(service, reel.client_workspace_id, reel.plan_date).catch(() => null)
+        const spendNow = chat ? { totalUsd: 0 } : await videoSpendForDay(service, reel.client_workspace_id, reel.plan_date as string).catch(() => null)
         const frame = timeLeft() >= COVER_CLEAN_NEEDS_MS && spendNow && !overVideoBudget({ totalUsd: spendNow.totalUsd + COVER_CLEAN_ESTIMATE_USD })
           ? await extractClipFrame(source.path, join(workDir, 'cover-source.png'), window.startSeconds + cover.seconds)
           : null
@@ -628,7 +664,7 @@ export async function prepareReel(
             planItemId: reel.plan_item_id,
           })
           if (cleaned.called) {
-            const coverKey = `${reel.plan_item_id}:reel-cover:${reel.version}:${reel.attempts}`
+            const coverKey = `${costKey}:reel-cover:${reel.version}:${reel.attempts}`
             const recorded = cleaned.costUsd !== null
               ? await recordOpenRouterCost(service, {
                 workspaceId: reel.client_workspace_id,
@@ -661,7 +697,7 @@ export async function prepareReel(
           costRefs.push(await recordComposeCost(service, {
             workspaceId: reel.client_workspace_id,
             ownerUserId: context.ownerUserId,
-            externalId: `${reel.plan_item_id}:reel-cover-render:${reel.version}:${reel.attempts}`,
+            externalId: `${costKey}:reel-cover-render:${reel.version}:${reel.attempts}`,
             seconds,
             planItemId: reel.plan_item_id,
           }))
@@ -725,9 +761,12 @@ export async function prepareReel(
         // in the caption. Its class is therefore `creative`, never a social-only `factual_unverified`.
         sources: [],
         language: 'en',
+        // ENG-1182 — a chat reel's piece belongs to its conversation (the chat shows "Open piece").
+        ...(chat ? { conversationId: reel.conversation_id } : {}),
       })
       if (!created.ok) return finish('failed', 'The finished video could not be saved.')
       contentOutputId = created.contentOutputId
+      pieceMade = true
     }
     // The saved piece now points at the files, so no later failure may delete them.
     const finished = stored
@@ -778,7 +817,7 @@ export async function prepareReel(
       cost_refs: costRefRows(costRefs),
       made_at: new Date().toISOString(),
     })
-    if (!edit) {
+    if (!edit && !chat) {
       const { error: itemError } = await service
         .from('daily_plan_items')
         .update({ content_output_id: contentOutputId })
@@ -989,6 +1028,42 @@ async function buildMontage(
     keepClear: montageKeepClear(clips, canvas),
     ownLogoCorners: montageLogoCorners(clips, canvas),
     members: members.map((m) => m.clip),
+  }
+}
+
+/** ENG-1182 — a style the operator named in chat: a confirmed learned style, or a built-in, by name. */
+async function styleRefByName(service: SupabaseClient, workspaceId: string, name: string): Promise<string | null> {
+  const wanted = name.trim().toLowerCase().replace(/\s+style$/, '')
+  if (!wanted) return null
+  const { data } = await service.from('brand_reel_styles').select('id, name').eq('client_workspace_id', workspaceId).eq('status', 'confirmed')
+  const learned = ((data ?? []) as Array<{ id: string; name: string }>).find((s) => s.name.trim().toLowerCase().includes(wanted) || wanted.includes(s.name.trim().toLowerCase()))
+  if (learned) return learned.id
+  const builtIn = Object.entries(BUILT_IN_NAMES).find(([, label]) => label.toLowerCase().includes(wanted) || wanted.includes(label.toLowerCase()))
+  return builtIn ? `builtin:${builtIn[0]}` : null
+}
+
+/**
+ * ENG-1182 — a chat reel's clip, found and watched in its find step and kept on the row: read back
+ * like a morning candidate's, so the maker does not download or watch it twice.
+ */
+async function chatPrewatched(service: SupabaseClient, reel: EditorialReelRow, dest: string): Promise<Prewatched | null> {
+  if (!reel.analysis || !reel.source_storage_path || !reel.source_storage_provider || !reel.source_video_url) return null
+  if (reel.window_start == null || reel.window_end == null) return null
+  const file = await fetchKeptSource(service, reel, dest)
+  if (!file) return null
+  const plan = (reel.analysis as { clean_plan?: CleanPlan }).clean_plan
+  return {
+    source: { path: file.path, bytes: file.bytes, caption: reel.source_caption, seedTranscript: null, account: reel.account, platform: reel.platform, postUrl: reel.source_post_url },
+    crop: plan?.kind === 'crop' ? { top: plan.top, bottom: plan.bottom } : null,
+    window: {
+      startSeconds: Number(reel.window_start),
+      endSeconds: Number(reel.window_end),
+      reason: reel.window_reason ?? '',
+      trimChecked: reel.trim_checked ?? false,
+      adjustments: reel.trim_adjustments ?? [],
+    },
+    analysis: reel.analysis as unknown as ReelWatchResult['analysis'],
+    kept: { source_storage_path: reel.source_storage_path, source_storage_provider: reel.source_storage_provider, source_video_url: reel.source_video_url },
   }
 }
 

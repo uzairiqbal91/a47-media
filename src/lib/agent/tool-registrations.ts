@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { chatReelsEnabled } from '@/lib/agent/chat-reels-flag'
 import { NO_PHOTO_SLIDE_CHOICES } from '@/lib/content/carousel-no-photo-slides'
 import { CAROUSEL_SLIDE_CHANGE_ACTIONS, MAX_CHANGED_SLIDES } from '@/lib/content/carousel-slide-change'
 import { CONTENT_LANGUAGES } from '@/lib/i18n/content-languages'
@@ -20,7 +21,7 @@ import {
 } from '@/lib/agent/tool-costs'
 // ENG-1142: every `maxCredits` below is a quote in US cents of usage. `prices.ts` has no imports,
 // so the workflow-safe registry can reach it.
-import { PIECE_MAX_QUOTE_CENTS, SEEDREAM_EDIT_CENTS, SEEDREAM_LAYER_RESERVE_CENTS, imageUsageCents } from '@/lib/usage/prices'
+import { CHAT_REEL_CENTS, PIECE_MAX_QUOTE_CENTS, SEEDREAM_EDIT_CENTS, SEEDREAM_LAYER_RESERVE_CENTS, imageUsageCents } from '@/lib/usage/prices'
 
 /**
  * The most one agent video can hold: every scene at the dearest routed 720p model (Seedance 2.0)
@@ -1139,6 +1140,39 @@ export function createAgentToolRegistry(
       // by before. 300s is the executor's own ceiling (`effects/client.ts`).
       maxCredits: WATCH_VIDEO_CREDIT_COST, timeoutMs: 300_000,
       retry: 'proven_pre_submit_only', operationKeys: ['analyze_video'],
+    }),
+    register({
+      name: 'make_reel',
+      label: 'Making the reel',
+      description:
+        'Make a short Instagram REEL from a real social video about a story: "make me a reel about this news", '
+        + '"turn this into a reel", or a pasted Instagram/TikTok/X video link. It searches X and TikTok for recent '
+        + 'videos of the story (or uses the link given), watches the best clips for brand fit and clean footage, '
+        + 'and makes the reel in the brand\'s reel style (or a style the operator names), crediting the original '
+        + 'creator in the caption. Returns at once — the reel is made in the background (about 3–6 minutes) and '
+        + 'appears in this chat as a piece to open, watch and approve. Only a person can approve a video: never '
+        + 'call review_content to approve it. Charged once to the client\'s usage, refunded if no reel can be made. '
+        + 'This is NOT generate_video (an AI-made video): use make_reel whenever the operator wants a reel of real '
+        + 'footage of a news story. Instagram has no topic search, so for an Instagram video ask for its link.',
+      inputSchema: z.object({
+        story: z.string().trim().max(500).optional().describe('What the reel is about, in a sentence (the news story).'),
+        post_url: workflowHttpUrl('A video link the operator gave (Instagram, TikTok or X), to make the reel from that video.').max(2_048).optional(),
+        style: z.string().trim().max(80).optional().describe('A reel style the operator named, e.g. "breaking news"; leave out for the brand default.'),
+      }),
+      executionClass: 'external_effect', approval: 'never', availability: 'default',
+      // ENG-1182 — offered only where switched on: the price awaits Andre's written OK.
+      catalogStatus: chatReelsEnabled() ? 'active' : 'hidden',
+      maxCredits: CHAT_REEL_CENTS, timeoutMs: 60_000,
+      retry: 'proven_pre_submit_only', operationKeys: ['start_reel'],
+    }),
+    register({
+      name: 'reel_status',
+      label: 'Checking the reel',
+      description: 'How the reels asked for in this conversation are going: finding a clip, making the video, ready (a piece in this chat to open and approve), or failed with the reason (refunded).',
+      inputSchema: z.object({}),
+      executionClass: 'read', approval: 'never', availability: 'default',
+      catalogStatus: chatReelsEnabled() ? 'active' : 'hidden',
+      maxCredits: 0, timeoutMs: 30_000, retry: 'bounded_read', operationKeys: [],
     }),
     register({
       name: 'remember_desk_habit',

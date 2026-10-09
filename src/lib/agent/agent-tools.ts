@@ -118,6 +118,7 @@ import {
   persistOwnCopyArticle,
 } from './own-copy-grounding'
 import { agentVideoApprovalRefusal } from '@/lib/agent/video-approval'
+import { executeReelStatus } from '@/lib/agent/make-reel-tool'
 import { brandClaimResultFields, ownCopyResultFields, ownCopyUnsupportedClaims, readOwnCopyArticle } from '@/lib/content/own-copy'
 import { loadBrandClaimsForOutput } from '@/lib/content/brand-claim-gate'
 import { applyNoPhotoSlidesChoice, checkNoPhotoSlidesChoice, claimNoPhotoSlidesChoice, markNoPhotoClaimSubmitted, markNoPhotoClaimSubmitting } from '@/lib/content/resolve-no-photo-slides'
@@ -945,6 +946,10 @@ export async function executeAgentTool(
 
       case 'get_workspace_status':
         return await executeGetWorkspaceStatus(scoped)
+
+      // ENG-1182 — the chat reels asked for in this conversation, and how each is going.
+      case 'reel_status':
+        return await executeReelStatus(scoped, serviceClient, conversationId ?? null) as never
 
       case 'get_carousel_layer_decompositions':
         return await executeGetCarouselLayerDecompositions(validatedArgs, scoped)

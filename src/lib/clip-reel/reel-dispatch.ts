@@ -29,6 +29,11 @@ export async function dispatchCandidateVets(candidateIds: readonly string[]): Pr
   return dispatch(candidateIds, (candidateId) => ({ candidateId }))
 }
 
+/** ENG-1182 — a chat reel's find step (search, watch, choose) or make step, each in a slot of its own. */
+export async function dispatchChatReel(reelId: string, step: 'find' | 'make'): Promise<{ started: string[]; failed: string[] }> {
+  return dispatch([reelId], (chatReelId) => ({ chatReelId, step }))
+}
+
 /** ENG-1172 — move a hunt on in a slot of its own (a hunt with no watch-list contender searches first). */
 export async function dispatchHuntAdvance(planId: string): Promise<{ started: string[]; failed: string[] }> {
   return dispatch([planId], (huntPlanId) => ({ huntPlanId }))

@@ -477,6 +477,22 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     }).optional(),
     note: z.string(),
   })),
+  make_reel: outputSchema(z.object({
+    reelId: z.string(),
+    status: z.string(),
+    note: z.string(),
+  })),
+  reel_status: outputSchema(z.object({
+    reels: z.array(z.object({
+      reelId: z.string(),
+      step: z.string(),
+      reason: z.string().nullable(),
+      contentOutputId: z.string().nullable(),
+      creditedTo: z.string().nullable(),
+      sourcePostUrl: z.string().nullable(),
+    })).max(5),
+    note: z.string(),
+  })),
   watch_video: outputSchema(z.object({
     transcript: z.string(),
     breakdown: z.string(),
@@ -1210,6 +1226,22 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
       truncated: safeBoolean,
       sections: safeArray(safeObject({ label: safeStatus, text: safeText }), 100),
     })),
+    note: safeText,
+  })),
+  make_reel: safeOutputContract(safeObject({
+    reelId: safeStatus,
+    status: safeStatus,
+    note: safeText,
+  })),
+  reel_status: safeOutputContract(safeObject({
+    reels: safeArray(safeObject({
+      reelId: safeStatus,
+      step: safeStatus,
+      reason: safeNullable(safeText),
+      contentOutputId: safeNullable(safeStatus),
+      creditedTo: safeNullable(safeStatus),
+      sourcePostUrl: safeNullable(safeUrl),
+    }), 5),
     note: safeText,
   })),
   watch_video: safeOutputContract(safeObject({
