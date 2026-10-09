@@ -303,7 +303,9 @@ describe('every tool accepts a Sol-shaped call (every optional field filled with
     expect(AGENT_TOOL_REGISTRY.map((r) => r.name).filter((name) => !MINIMAL_ARGS[name])).toEqual([])
   })
 
-  for (const registration of AGENT_TOOL_REGISTRY) {
+  // Only tools the model is offered get an adapter; hidden / retired ones (ENG-1217's agent video)
+  // stay registered for replay but can never be called by the model.
+  for (const registration of AGENT_TOOL_REGISTRY.filter((r) => r.catalogStatus === 'active')) {
     it(`${registration.name}: through the adapter and the ${EXECUTOR_EFFECT_CLASSES.has(registration.executionClass) ? 'effect executor' : 'local tool path'}`, async () => {
       const minimal = MINIMAL_ARGS[registration.name]!
       expect(registration.inputSchema.safeParse(minimal).success).toBe(true)
@@ -337,8 +339,6 @@ describe('every tool accepts a Sol-shaped call (every optional field filled with
     expect(research.shaped.from_library_article_id).toBe(' ')
     const pipeline = await solShaped('generate_full_pipeline', MINIMAL_ARGS.generate_full_pipeline!)
     expect(pipeline.shaped.article_id).toBe(' ')
-    const video = await solShaped('generate_video', MINIMAL_ARGS.generate_video!)
-    expect(video.shaped.article_id).toBe(' ')
     const watch = await solShaped('watch_video', MINIMAL_ARGS.watch_video!)
     expect(watch.shaped.path).toBe(' ')
   })
@@ -363,8 +363,7 @@ describe('a genuinely invalid argument is still refused', () => {
     await refusedThroughAdapter('generate_full_pipeline', {
       modality: 'carousel', format_description: '   ', article_id: ' ',
     })
-    await refusedThroughAdapter('render_video', { content_output_id: ' ' })
-    await refusedThroughAdapter('generate_video', { prompt: ' ', article_id: ' ' })
+    await refusedThroughAdapter('make_slideshow', { content_output_id: ' ' })
   })
 
   it('a blank optional field does not rescue a call that is wrong elsewhere', async () => {

@@ -20,6 +20,7 @@ import {
 import { canUserGenerate } from '@/lib/workspace/mc-capabilities'
 import { assertToolEnabled, ToolNotEnabledError } from './tool-policy'
 import { getAgentToolRegistration } from './tool-registry'
+import { NO_AI_VIDEO_GUIDANCE } from './no-ai-video'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { checkResearchTopicRateLimit } from '@/lib/ai/research-rate-limit'
 import type { RateLimitResult } from '@/lib/api/rate-limit'
@@ -1220,7 +1221,7 @@ function toolInputError(toolName: AgentToolName, args: Record<string, unknown>, 
   if (toolName === 'generate_full_pipeline') {
     const modality = String(args.modality ?? args.format ?? '').toLowerCase()
     if (modality === 'video') {
-      return 'Video is produced by generate_video, NOT generate_full_pipeline. Call generate_video now. If you only need the spoken SCRIPT as text, use modality "text".'
+      return `generate_full_pipeline does not make videos. ${NO_AI_VIDEO_GUIDANCE}`
     }
     if (!String(args.format_description ?? '').trim()) {
       return 'format_description is required — describe the format the operator asked for.'
@@ -1954,8 +1955,7 @@ async function executeGenerateFullPipeline(
   if (modality === 'video') {
     return {
       success: false,
-      error:
-        'Video is produced by generate_video, NOT generate_full_pipeline. Call generate_video now (it auto-routes to a storyboard for approval). Do not report failure. If you only need the spoken SCRIPT as text, call generate_full_pipeline again with modality "text".',
+      error: `Nothing was made: generate_full_pipeline does not make videos. ${NO_AI_VIDEO_GUIDANCE}`,
     }
   }
 
@@ -3649,9 +3649,9 @@ function executeReframeAsOpinion(args: Record<string, unknown>, context?: AgentT
         'pasted their OWN copy for a carousel, call generate_full_pipeline now with modality "carousel", ' +
         'that copy VERBATIM in operator_copy and NO article_id: it is made from their draft as the ' +
         "brand's own copy, and every specific claim no source backs is flagged for their reviewer " +
-        '(never removed). Without their own copy there is nothing to ground a written piece on: offer a ' +
-        'source-less video/avatar opinion piece through generate_video with NO article_id instead. ' +
-        'Either way, label it clearly as opinion/analysis rather than reported fact.',
+        '(never removed). Without their own copy there is nothing to ground a written piece on: ask the ' +
+        'operator for their own words to make it from. ' +
+        'Label it clearly as opinion/analysis rather than reported fact.',
     },
   }
 }

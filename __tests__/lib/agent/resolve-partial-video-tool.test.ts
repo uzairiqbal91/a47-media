@@ -1,4 +1,6 @@
 /**
+ * ENG-1217 — `resolve_partial_video` is retired with the rest of agent AI video (see the last test).
+ *
  * U10 — the `resolve_partial_video` agent tool: consent discipline (confirm), regulated refusal,
  * policy gate, retry vs accept dispatch, and attribution (triggered_by + agent task id).
  */
@@ -107,13 +109,6 @@ describe('resolve_partial_video', () => {
     expect(renderMock).not.toHaveBeenCalled()
   })
 
-  it('refuses in a regulated workspace (binding editorial decisions stay human)', async () => {
-    const res = await executeAgentTool('resolve_partial_video', { content_output_id: CO, action: 'accept_partial', confirm: true }, WS, USER, stubClient({ regulated: true }), null, CONTEXT)
-    expect(res.success).toBe(false)
-    expect(res.error).toMatch(/regulated/i)
-    expect(acceptMock).not.toHaveBeenCalled()
-  })
-
   it('is blocked by the enabledTools allowlist (executeAgentTool re-check)', async () => {
     const res = await executeAgentTool(
       'resolve_partial_video',
@@ -129,41 +124,20 @@ describe('resolve_partial_video', () => {
     expect(acceptMock).not.toHaveBeenCalled()
   })
 
-  it('accept_partial → the U9 chokepoint, attributed to the TRIGGERING HUMAN with the agent task id', async () => {
-    const res = await executeAgentTool('resolve_partial_video', { content_output_id: CO, action: 'accept_partial', confirm: true }, WS, USER, stubClient(), null, CONTEXT)
-    expect(res.success).toBe(true)
-    const arg = acceptMock.mock.calls[0][0] as Record<string, unknown>
-    expect(arg.mode).toBe('accept_partial')
-    // Never the workspace creator, never a service identity — the human who sent the message.
-    expect(arg.actor).toEqual({ userId: USER, via: 'agent', agentTaskId: 'task-42' })
-    expect((res.data as Record<string, unknown>).droppedScenes).toBe(1)
-  })
-
-  it('review F6: retry_failed bills the INSTRUCTING human (triggered_by), never the run owner', async () => {
-    // The fixture's run owner is 'run-owner'; the chat was triggered by USER — a different staffer.
-    const res = await executeAgentTool('resolve_partial_video', { content_output_id: CO, action: 'retry_failed', confirm: true }, WS, USER, stubClient(), null, CONTEXT)
-    expect(res.success).toBe(true)
-    const arg = renderMock.mock.calls[0][0] as Record<string, unknown>
-    expect(arg.retryFailed).toBe(true)
-    expect(arg.actorUserId).toBe(USER) // deduct attribution = agent_tasks.triggered_by
-    expect(arg.actorUserId).not.toBe('run-owner')
-    expect(arg.aspectRatio).toBe('16:9')
+  // ENG-1217 — agent AI video was dropped on 10 Oct 2026 and `resolve_partial_video` is RETIRED: the
+  // executor refuses it for every action, whatever the workspace config says, before anything is
+  // read, rendered, stitched or charged. (Its old dispatch — accept_partial → acceptPartialAndStitch,
+  // retry_failed → renderApprovedScenes billed to the triggering human — is now unreachable from chat;
+  // the libraries keep their own suites under src/lib/agent/video/__tests__.)
+  it('is retired: refused for both actions, even when the config names it — no stitch, no render', async () => {
+    for (const action of ['accept_partial', 'retry_failed'] as const) {
+      for (const enabledTools of [[], ['resolve_partial_video']]) {
+        const res = await executeAgentTool('resolve_partial_video', { content_output_id: CO, action, confirm: true }, WS, USER, stubClient({ enabledTools }), null, CONTEXT)
+        expect(res.success).toBe(false)
+        expect(res.error).toMatch(/not enabled/i)
+      }
+    }
     expect(acceptMock).not.toHaveBeenCalled()
-  })
-
-  it('retry_failed on a CLEAN item (no failed scenes) → refused with no render call', async () => {
-    const clean = partialCo()
-    ;(clean.runs as { storyboard: { sections: Array<{ render_status?: string }> } }).storyboard.sections.forEach((s) => (s.render_status = 'completed'))
-    const res = await executeAgentTool('resolve_partial_video', { content_output_id: CO, action: 'retry_failed', confirm: true }, WS, USER, stubClient({ co: clean }), null, CONTEXT)
-    expect(res.success).toBe(false)
-    expect(res.error).toMatch(/No failed scenes/)
     expect(renderMock).not.toHaveBeenCalled()
-  })
-
-  it('surfaces a lib 409 (lock contention) as a tool error, not a silent success', async () => {
-    acceptMock.mockResolvedValue({ ok: false, status: 409, reason: 'a render is in progress for this video — try again shortly' })
-    const res = await executeAgentTool('resolve_partial_video', { content_output_id: CO, action: 'accept_partial', confirm: true }, WS, USER, stubClient(), null, CONTEXT)
-    expect(res.success).toBe(false)
-    expect(res.error).toMatch(/render is in progress/)
   })
 })

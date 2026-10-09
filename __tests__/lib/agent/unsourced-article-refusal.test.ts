@@ -128,7 +128,9 @@ describe('resolveArticleSources — unsourced editorial refusal (ENG-298 R7)', (
 })
 
 describe('AE8 — the by-ID refusal reaches the media tools before anything is spent', () => {
-  it('generate_video refuses an unsourced editorial article with an actionable message', async () => {
+  // ENG-1217 — agent AI video was dropped: generate_video is RETIRED, so it is refused before the
+  // article is even read, and nothing is created or spent.
+  it('generate_video is retired: refused before anything is read or spent', async () => {
     const result = await executeAgentTool(
       'generate_video',
       { prompt: 'A 20s explainer', article_id: ARTICLE_ID },
@@ -138,12 +140,7 @@ describe('AE8 — the by-ID refusal reaches the media tools before anything is s
     )
 
     expect(result.success).toBe(false)
-    expect(result.error).toMatch(/carries no sources/i)
-    // The two ways forward, named — AE8's whole requirement.
-    expect(result.error).toMatch(/search_articles/)
-    expect(result.error).toMatch(/research_topic/)
-    // And the thing the incident got wrong: it must not read as an outage worth retrying.
-    expect(result.error).toMatch(/not an outage/i)
+    expect(result.error).toMatch(/not enabled/i)
     // Nothing was created: no feed link, so no content_output row.
     expect(linkToWorkspaceMock).not.toHaveBeenCalled()
   })

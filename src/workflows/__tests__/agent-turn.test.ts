@@ -1061,7 +1061,10 @@ describe('workflow tool adapters', () => {
     })
     expect(adapters).not.toHaveProperty('generate_avatar')
     expect(adapters).not.toHaveProperty('get_avatar_status')
-    expect(adapters.generate_video).toBeDefined()
+    // ENG-1217 — agent AI video was dropped: its tools stay registered but get no adapter.
+    for (const dropped of ['generate_video', 'resolve_partial_video', 'render_video', 'get_video_assembly', 'reorder_video_scenes']) {
+      expect(adapters).not.toHaveProperty(dropped)
+    }
     const base = {
       article_id: 'article-1',
       modality: 'text' as const,
@@ -1334,14 +1337,6 @@ describe('workflow tool adapters', () => {
         state: 'succeeded' as const,
         effectId: 'effect-1',
         replayed: true,
-        result: { success: true, data: { contentOutputId: 'out-1', status: 'submitted' } },
-      })
-      .mockResolvedValueOnce({
-        version: 1 as const,
-        ok: true as const,
-        state: 'succeeded' as const,
-        effectId: 'effect-1',
-        replayed: true,
         result: { success: true, data: { contentOutputId: 'out-1', status: 'completed' } },
       })
     const adapters = createWorkflowToolAdapters({
@@ -1351,24 +1346,21 @@ describe('workflow tool adapters', () => {
       waitForSubmittedEffect,
     })
 
-    await expect(adapters.render_video.execute(
-      { content_output_id: 'out-1' },
+    await expect(adapters.decompose_carousel_image.execute(
+      { content_output_id: 'out-1', variant_id: '00000000-0000-4000-8000-000000000001', slide_number: 1 },
       { toolCallId: 'model-call-123' },
     )).resolves.toEqual({ success: true, data: { contentOutputId: 'out-1', status: 'completed' } })
 
     expect(waitForSubmittedEffect).toHaveBeenCalledWith(expect.objectContaining({
       taskId,
       toolCallId: 'model-call-123',
-      toolName: 'render_video',
-      operationKey: 'submit_render',
+      toolName: 'decompose_carousel_image',
+      operationKey: 'queue_decomposition',
     }))
+    expect(sendEffectCommand).toHaveBeenCalledTimes(2)
     expect(sendEffectCommand).toHaveBeenNthCalledWith(2, expect.objectContaining({
       toolCallId: 'model-call-123',
-      operationKey: 'submit_render',
-    }))
-    expect(sendEffectCommand).toHaveBeenNthCalledWith(3, expect.objectContaining({
-      toolCallId: 'model-call-123',
-      operationKey: 'observe_render',
+      operationKey: 'queue_decomposition',
     }))
   })
 

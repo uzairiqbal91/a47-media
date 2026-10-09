@@ -654,7 +654,7 @@ export function createAgentToolRegistry(
         + '- logo_every_slide (optional, modality "carousel" only) — true only when the operator explicitly asked for the logo on EVERY / ALL / EACH slide. Slides whose design has no logo spot then get a small corner logo (the attached logo_image, else the brand kit\'s). Without it the logo shows only where the design has a logo spot; never set it for "the logo on the slides" alone.\n'
         + '- aspect_ratio (optional, modality "image" only) — OMIT unless the operator named a shape: "1:1" only for the word square, "9:16" only for story/vertical. Never infer one from the kind of picture.\n'
         + '- operator_copy (optional, modality "carousel" only) — when the operator wrote or pasted their own copy for the piece, paste it here VERBATIM (every line, line breaks included; never summarised or reworded). The slides are built from it; the research only checks its facts. When they asked for a storytelling / opinion / own-experience carousel from that copy, or to use only their own copy or figures ("no research", "no web search", "only my figures"), or their copy exactly as written ("exact copy", "word for word", "do not change anything", "use only this copy" — the slides are then their lines word for word, nothing added), or chose an opinion reframe, the copy is all the piece needs: research its factual claims first if you can (NEVER search when they said no research / no web search / only their figures — then call this straight away; reading only a link they pasted, via source_urls, is not a search), then call this with operator_copy EVEN WHEN RESEARCH FOUND NOTHING — the server builds it from their draft, cites any sources research found, and flags each claim no source backs for their reviewer. Never stop or call it unsupported. operator_copy is their DRAFT of the post (40+ words or 3+ sentences), never their request; if they gave no draft, ask for it. ENG-980 — one exception: a short statement the operator wrote about THEIR OWN brand or product ("say we make the best coffee in Dubai", "our app cuts reporting time in half") is their copy as it stands: pass that statement VERBATIM as operator_copy straight away, with no research. The server labels it for their team as Opinion or Brand claim (never printed on the post) and fact-checks every other sentence as usual; the result\'s brandClaims field says which lines were labelled and which stay checked.\n'
-        + 'Optional fields the schema also accepts: article_id, article_length, language, reference_images, slide_photos, logo_image, logo_every_slide, no_illustrations, no_pictures, operator_copy, carousel_fidelity_mode, acknowledge_style_count_mismatch. Any key NOT in the schema is rejected outright. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text". It does NOT change a carousel already made: adding a slide to it, or redoing one of its slides, is change_carousel_slides (this tool would make a separate piece).\n'
+        + 'Optional fields the schema also accepts: article_id, article_length, language, reference_images, slide_photos, logo_image, logo_every_slide, no_illustrations, no_pictures, operator_copy, carousel_fidelity_mode, acknowledge_style_count_mismatch. Any key NOT in the schema is rejected outright. This tool does NOT produce videos — there is no AI-generated video (a reel of real footage is make_reel, when offered); a video SCRIPT is modality "text". It does NOT change a carousel already made: adding a slide to it, or redoing one of its slides, is change_carousel_slides (this tool would make a separate piece).\n'
         + `THE RESULT carries caption (the post caption as saved, up to ${PIECE_CAPTION_MAX_CHARS} characters; captionTruncated: true when it was longer; absent for a written piece) and sources (each cited source's name and url, as stored on the piece). Quote them when the operator asks what the caption says or which sources were used.`,
       inputSchema: currentPipelineInputSchema,
       executionClass: 'external_effect', approval: 'never', availability: 'default',
@@ -959,6 +959,8 @@ export function createAgentToolRegistry(
       description: 'Get the scene breakdown for a video content output. Returns stable scene IDs and the assembly version required by reorder_video_scenes.',
       inputSchema: z.object({ content_output_id: id('The video content output ID') }),
       executionClass: 'read', approval: 'never', availability: 'default',
+      // ENG-1217 — scene videos (agent video, retired Story Studio) are no longer made: not offered.
+      catalogStatus: 'hidden',
       maxCredits: 0, timeoutMs: 30_000, retry: 'bounded_read', operationKeys: [],
     }),
     register({
@@ -974,6 +976,7 @@ export function createAgentToolRegistry(
           .describe('Every scene ID exactly once, in the desired order'),
       }),
       executionClass: 'local_cas', approval: 'never', availability: 'default',
+      catalogStatus: 'hidden', // ENG-1217 — see get_video_assembly.
       maxCredits: 0, timeoutMs: 30_000, retry: 'none', operationKeys: ['reorder'],
     }),
     register({
@@ -982,6 +985,7 @@ export function createAgentToolRegistry(
       description: 'Trigger a re-render of a video with the current scene order. Returns immediately — rendering happens in the background.',
       inputSchema: z.object({ content_output_id: id('The video content output ID to re-render') }),
       executionClass: 'async_effect', approval: 'never', availability: 'default',
+      catalogStatus: 'hidden', // ENG-1217 — see get_video_assembly.
       maxCredits: 0, timeoutMs: 300_000, retry: 'observe_existing',
       operationKeys: ['submit_render', 'observe_render'],
     }),
@@ -1003,6 +1007,11 @@ export function createAgentToolRegistry(
         language: contentLanguageArg.optional(),
       }),
       executionClass: 'async_effect', approval: 'never', availability: 'default',
+      // ENG-1217 — agent AI video was dropped on 10 Oct 2026 (it failed at submit for every request,
+      // ENG-1145, and nothing stitched since 7 Aug, ENG-490). RETIRED, not deleted: it stays registered
+      // so old conversations, ledger rows and approvals still resolve their tool name, but it is never
+      // offered to the model and the executor refuses it (`assertToolEnabled`).
+      catalogStatus: 'retired',
       maxCredits: AGENT_VIDEO_MAX_CREDITS,
       timeoutMs: 300_000, retry: 'observe_existing',
       operationKeys: ['route', 'submit_generation', 'observe_generation'],
@@ -1018,6 +1027,7 @@ export function createAgentToolRegistry(
         confirm: z.literal(true).describe('Must be true only after the human explicitly chose this action.'),
       }),
       executionClass: 'async_effect', approval: 'accept_partial', availability: 'default',
+      catalogStatus: 'retired', // ENG-1217 — part of the dropped agent AI video; see generate_video.
       maxCredits: AGENT_VIDEO_MAX_CREDITS,
       timeoutMs: 300_000, retry: 'observe_existing',
       operationKeys: ['retry_failed_scenes', 'accept_partial_stitch'],
@@ -1152,7 +1162,7 @@ export function createAgentToolRegistry(
         + 'creator in the caption. Returns at once — the reel is made in the background (about 3–6 minutes) and '
         + 'appears in this chat as a piece to open, watch and approve. Only a person can approve a video: never '
         + 'call review_content to approve it. Charged once to the client\'s usage (one reel; a roundup per story), refunded if no reel can be made. '
-        + 'This is NOT generate_video (an AI-made video): use make_reel whenever the operator wants a reel of real '
+        + 'There is no AI-generated video: use make_reel whenever the operator wants a video or reel of real '
         + 'footage of a news story. Instagram has no topic search: it also looks through the client\'s watched Instagram '
         + 'accounts, and for any other Instagram video ask for its link. '
         + 'If no usable clip is found, use make_slideshow (it says how). If the operator names SEVERAL stories, first ask '

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   resolveWorkspaceActor: vi.fn(),
@@ -188,6 +188,42 @@ describe('agent system prompt — article + failure honesty (ENG-314 U1)', () =>
     for (const label of ['VIDEO HONESTY', 'ARTICLE HONESTY', 'FAILURE HONESTY', 'AUTHORSHIP HONESTY']) {
       expect(prompt.indexOf(`- ${label}:`)).toBeGreaterThan(important)
     }
+  })
+})
+
+/**
+ * ENG-1217 — the chat agent's AI video (generate_video → storyboard → scenes → stitch) was dropped on
+ * 10 Oct 2026. The prompt must never promise one again, and must steer a video request to a reel or a
+ * slideshow (or an honest "I can't") whether or not chat reels are switched on.
+ */
+describe('agent system prompt — no AI video (ENG-1217)', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  for (const reels of ['true', 'false'] as const) {
+    it(`never advertises generate_video or a storyboard (CHAT_REELS_ENABLED=${reels})`, async () => {
+      vi.stubEnv('CHAT_REELS_ENABLED', reels)
+      const prompt = await buildAgentSystemPrompt(WORKSPACE_ID, ACTOR_ID, makeClient())
+
+      for (const banned of ['generate_video', 'resolve_partial_video', 'render_video', 'reorder_video_scenes', 'get_video_assembly', 'STORYBOARD', 'scene-based']) {
+        expect(prompt).not.toContain(banned)
+      }
+      const rule = ruleLine(prompt, 'VIDEO REQUESTS')
+      expect(rule).toMatch(/cannot make an AI-generated video/)
+      expect(rule).toContain('make_reel')
+      expect(rule).toContain('make_slideshow')
+      expect(rule).toMatch(/say plainly that you cannot make videos/)
+    })
+  }
+
+  it('lists the reel capability only where chat reels are switched on', async () => {
+    vi.stubEnv('CHAT_REELS_ENABLED', 'true')
+    expect(await buildAgentSystemPrompt(WORKSPACE_ID, ACTOR_ID, makeClient()))
+      .toContain('- Make a REEL of real footage about a news story (make_reel)')
+    vi.stubEnv('CHAT_REELS_ENABLED', 'false')
+    expect(await buildAgentSystemPrompt(WORKSPACE_ID, ACTOR_ID, makeClient()))
+      .not.toContain('- Make a REEL of real footage')
   })
 })
 

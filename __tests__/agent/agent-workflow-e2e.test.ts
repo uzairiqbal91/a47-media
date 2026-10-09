@@ -45,7 +45,7 @@ describe('WorkflowAgent production runtime fake-provider E2E', () => {
     const simulatedSleeps: number[] = []
     const sendEffectCommand: SendWorkflowEffectCommand = vi.fn(async (command) => {
       const key = `${command.taskId}:${command.toolCallId}:${command.toolName}:${command.operationKey}`
-      if (command.operationKey === 'submit_render' && !providerSubmissions.has(key)) {
+      if (command.operationKey === 'queue_decomposition' && !providerSubmissions.has(key)) {
         providerSubmissions.add(key)
         return {
           version: 1 as const,
@@ -69,16 +69,18 @@ describe('WorkflowAgent production runtime fake-provider E2E', () => {
     })
     const adapters = createWorkflowToolAdapters({ task, sendEffectCommand, waitForSubmittedEffect })
 
-    await expect(adapters.render_video.execute(
-      { content_output_id: 'content-1' },
+    // ENG-1217 — was render_video (now hidden with the dropped agent video); any offered async tool
+    // exercises the same submitted → wait → re-observe path.
+    await expect(adapters.decompose_carousel_image.execute(
+      { content_output_id: 'content-1', variant_id: '00000000-0000-4000-8000-000000000001', slide_number: 1 },
       { toolCallId: 'paid-1' },
     )).resolves.toMatchObject({ success: true })
 
     expect(waitForSubmittedEffect).toHaveBeenCalledWith(expect.objectContaining({
       effectId: 'effect-render',
       taskId: task.id,
-      toolName: 'render_video',
-      operationKey: 'submit_render',
+      toolName: 'decompose_carousel_image',
+      operationKey: 'queue_decomposition',
     }))
     expect(simulatedSleeps).toEqual([301_000])
     expect(providerSubmissions).toHaveLength(1)
