@@ -68,8 +68,8 @@ vi.mock('../reel-style-store', async (orig) => {
 vi.mock('../clean-copy', async (orig) => ({ ...(await orig<typeof import('../clean-copy')>()), cropClip: cropMock }))
 vi.mock('../candidate-store', async (orig) => ({ ...(await orig<typeof import('../candidate-store')>()), getCandidate: async (_s: unknown, id: string) => memberRows.value[id] ?? candidateRow.value }))
 vi.mock('../reel-store', async (orig) => ({ ...(await orig<typeof import('../reel-store')>()), claimReel: mocks.claim, updateReel: mocks.update }))
-const chatMocks = vi.hoisted(() => ({ claim: vi.fn(), refund: vi.fn(async (..._a: unknown[]) => undefined) }))
-vi.mock('../chat-reel-store', () => ({ claimChatReelForMake: chatMocks.claim, refundChatReel: chatMocks.refund }))
+const chatMocks = vi.hoisted(() => ({ claim: vi.fn(), refund: vi.fn(async (..._a: unknown[]) => undefined), settle: vi.fn(async (..._a: unknown[]) => undefined) }))
+vi.mock('../chat-reel-store', () => ({ claimChatReelForMake: chatMocks.claim, refundChatReel: chatMocks.refund, settleChatReelCharge: chatMocks.settle }))
 vi.mock('../video-budget', async (orig) => ({ ...(await orig<typeof import('../video-budget')>()), videoSpendForDay: mocks.spend }))
 vi.mock('@/lib/ingest/social-post-media', () => { const classify = () => ({ ok: true, platform: 'instagram', url: 'https://www.instagram.com/reel/x/' }); return { classifyWatchUrl: classify, classifyReelSourceUrl: classify, acquireSocialVideo: mocks.acquire } })
 vi.mock('../compose-seventy-thirty', async (orig) => ({ ...(await orig<typeof import('../compose-seventy-thirty')>()), probeMedia: mocks.probe, extractClipFrame: mocks.frame }))
@@ -429,6 +429,8 @@ describe('prepareReel', () => {
     const ready = (mocks.update.mock.calls.at(-1) as unknown[])[2] as Record<string, unknown>
     expect((ready.cost_refs as Array<{ external_id: string | null }>).some((r) => r.external_id?.startsWith('reel-1:reel-compose:'))).toBe(true)
     expect(chatMocks.refund).not.toHaveBeenCalled()
+    // Review: the piece exists → the charge is settled at once (no later failure can refund it).
+    expect(chatMocks.settle).toHaveBeenCalledWith(expect.anything(), 'reel-1', 'out-9')
   })
 
   it('ENG-1182 — a chat reel that cannot be made is refunded', async () => {

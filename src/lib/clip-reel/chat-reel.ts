@@ -194,8 +194,10 @@ export async function findChatReelClip(
       // A pasted link is credited to the creator the platform names.
       const account = candidate.account || acquired.authorHandle || ''
       if (!account) { reasons.push('The video\'s creator could not be named, so it cannot be credited.'); return null }
-      // A pasted link too: an account on the never-repost list is never reposted.
-      if (blocked.has(neverRepostKey(candidate.platform, account))) { reasons.push(`${account} is on your never-repost list.`); return null }
+      // A pasted link too: an account on the never-repost list is never reposted — the link's
+      // account (often a reposter) AND the creator the platform names.
+      const blockedHandle = [candidate.account, acquired.authorHandle ?? ''].find((handle) => handle && blocked.has(neverRepostKey(candidate.platform, handle)))
+      if (blockedHandle) { reasons.push(`${blockedHandle} is on your never-repost list.`); return null }
       const watched = await watchReel({
         service,
         workspaceId: reel.client_workspace_id,

@@ -41,7 +41,7 @@ import { cropClip, shiftBands, type CleanPlan } from './clean-copy'
 import { createClipReelContentOutput, updateClipReelContentOutput } from './create-reel-output'
 import { loadReelBranding } from './reel-brand'
 import { BUILT_IN_NAMES, resolveReelStyle, type ResolvedReelStyle } from './reel-style-store'
-import { claimChatReelForMake, refundChatReel } from './chat-reel-store'
+import { claimChatReelForMake, refundChatReel, settleChatReelCharge } from './chat-reel-store'
 import { writeReelCopy } from './reel-copy'
 import { MONTAGE_MAX_SECONDS, MONTAGE_MIN_CLIP_SECONDS, joinMontage, montageCanvas, montageKeepClear, montageLogoCorners, planMontageCuts, type MontageClip } from './montage'
 import { pickCoverFrame } from './reel-cover'
@@ -767,6 +767,9 @@ export async function prepareReel(
       if (!created.ok) return finish('failed', 'The finished video could not be saved.')
       contentOutputId = created.contentOutputId
       pieceMade = true
+      // ENG-1182 — a chat reel's piece exists: linked to it and its charge settled in one write, so
+      // no later failure (this slot's or the sweep's) can refund a reel the chat already offers.
+      if (chat) await settleChatReelCharge(service, reel.id, contentOutputId)
     }
     // The saved piece now points at the files, so no later failure may delete them.
     const finished = stored

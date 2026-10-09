@@ -235,15 +235,15 @@ export async function GET(request: Request) {
   // is handed on again (the step is in its row).
   const { data: chatRows } = await service
     .from('editorial_reels')
-    .select('id, status, chat_stage, chat_charge, claimed_at, created_at, updated_at, cost_refs')
+    .select('id, status, chat_stage, chat_charge, claimed_at, created_at, updated_at, cost_refs, source_storage_path, source_storage_provider, content_output_id')
     .eq('origin', 'chat')
     .in('status', ['queued', 'making'])
     .order('created_at', { ascending: true })
     .limit(20)
-  for (const row of (chatRows ?? []) as unknown as Array<{ id: string; status: string; chat_stage: 'finding' | 'making' | null; chat_charge: never; claimed_at: string | null; created_at: string; updated_at: string; cost_refs: unknown }>) {
+  for (const row of (chatRows ?? []) as unknown as Array<{ id: string; status: string; chat_stage: 'finding' | 'making' | null; chat_charge: never; claimed_at: string | null; created_at: string; updated_at: string; cost_refs: unknown; source_storage_path: string | null; source_storage_provider: string | null; content_output_id: string | null }>) {
     const stale = row.status === 'making' && row.claimed_at && now.getTime() - new Date(row.claimed_at).getTime() > REEL_STALE_AFTER_MS
     // A reel whose hand-off never took in this long is not waited for any more (and is refunded).
-    const neverStarted = row.status === 'queued' && now.getTime() - new Date(row.created_at).getTime() > CHAT_REEL_GIVE_UP_MS
+    const neverStarted = row.status === 'queued' && now.getTime() - new Date(row.updated_at).getTime() > CHAT_REEL_GIVE_UP_MS
     if (stale || neverStarted) {
       const kept = Array.isArray(row.cost_refs) ? row.cost_refs : []
       const { data: died } = await service.from('editorial_reels')
@@ -255,24 +255,18 @@ export async function GET(request: Request) {
           updated_at: now.toISOString(),
         })
         .eq('id', row.id).eq('status', row.status).select('id').maybeSingle()
-      if (died) await refundChatReel(service, row, stale ? 'stopped' : 'never started').catch(() => undefined)
+      if (died) {
+        // A reel whose piece exists is not refunded (refundChatReel refuses it); its kept clip goes.
+        await refundChatReel(service, row, stale ? 'stopped' : 'never started').catch(() => undefined)
+        if (!row.content_output_id && row.source_storage_path && row.source_storage_provider) {
+          const { deleteVideoFromStorage } = await import('@/lib/storage/upload-video')
+          await deleteVideoFromStorage(row.source_storage_path, row.source_storage_provider as never, service).catch(() => undefined)
+        }
+      }
     } else if (row.status === 'queued' && row.chat_stage && now.getTime() - new Date(row.updated_at).getTime() > QUEUED_GRACE_MS) {
       await dispatchChatReel(row.id, row.chat_stage === 'finding' ? 'find' : 'make').catch(() => undefined)
     }
   }
-  // A refund that did not go through earlier is tried again.
-  const { data: owed } = await service
-    .from('editorial_reels')
-    .select('id, chat_charge')
-    .eq('origin', 'chat')
-    .in('status', ['failed', 'skipped'])
-    .eq('chat_charge->>status', 'ok')
-    .is('content_output_id', null)
-    .limit(20)
-  for (const row of (owed ?? []) as unknown as Array<{ id: string; chat_charge: never }>) {
-    await refundChatReel(service, row, 'retry').catch(() => undefined)
-  }
-
   for (const planId of touchedPlans) {
     await notifyWhenVideosSettle(service, planId).catch((error: unknown) => {
       console.error('[editorial-reels] card notice failed; retried below and next minute', { planId, error: (error as Error).message })

@@ -13,6 +13,7 @@ import { insertChatReel, listChatReels } from '@/lib/clip-reel/chat-reel-store'
 import { dispatchChatReel } from '@/lib/clip-reel/reel-dispatch'
 import { classifyReelSourceUrl } from '@/lib/ingest/social-post-media'
 import { CHAT_REEL_CENTS } from '@/lib/usage/prices'
+import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { chargeAgentTool, refundWorkspaceCharge } from '@/lib/usage/workspace-billing'
 
 export { chatReelsEnabled }
@@ -40,13 +41,19 @@ export async function executeMakeReel(
 ): Promise<ToolResult> {
   if (!chatReelsEnabled()) return { success: false, error: 'Making reels in chat is not switched on yet.' }
   const story = typeof args.story === 'string' ? args.story.trim() : ''
-  const postUrl = typeof args.post_url === 'string' && args.post_url.trim() ? args.post_url.trim() : null
+  const offeredUrl = typeof args.post_url === 'string' && args.post_url.trim() ? args.post_url.trim() : null
+  // A link counts only if the PERSON pasted it in this conversation (staging, 9 Oct: the model
+  // supplied an Instagram link nobody gave). Any other link is ignored and the story is searched.
+  const postUrl = offeredUrl && await operatorPasted(service, conversationId, offeredUrl) ? offeredUrl : null
   const style = typeof args.style === 'string' && args.style.trim() ? args.style.trim() : null
-  if (!story && !postUrl) return { success: false, error: 'Say what the reel is about, or give the video link to make it from.' }
-  const target = postUrl ? classifyReelSourceUrl(postUrl) : null
-  if (target && (!target.ok || (target.platform !== 'instagram' && target.platform !== 'tiktok' && target.platform !== 'x'))) {
+  const offeredTarget = offeredUrl ? classifyReelSourceUrl(offeredUrl) : null
+  if (offeredTarget && (!offeredTarget.ok || (offeredTarget.platform !== 'instagram' && offeredTarget.platform !== 'tiktok' && offeredTarget.platform !== 'x'))) {
     return { success: false, error: 'That link is not an Instagram, TikTok or X video, so a reel cannot be made from it.' }
   }
+  if (!story && !postUrl) {
+    return { success: false, error: offeredUrl ? 'Use a video link the operator pasted in this chat, or say what the reel is about.' : 'Say what the reel is about, or give the video link to make it from.' }
+  }
+  const target = postUrl ? offeredTarget : null
 
   // One row per tool call: a replayed call finds its own reel (and its one charge).
   const reelId = dedupeUuidFromIdempotencyKey(providerIdempotencyKey)
@@ -80,14 +87,28 @@ export async function executeMakeReel(
       chatStage: 'finding',
     })
   } catch (error) {
-    console.error('[make_reel] the reel could not be recorded; refunded', { reelId, error: (error as Error).message })
-    // No row to mark: the charge is given straight back (a replayed charge was refunded already).
-    const refunded = metered.charge.alreadyCharged ? true : await refundWorkspaceCharge(service, metered.charge, 'Chat reel refund — not recorded')
-    return {
-      success: false,
-      error: refunded
-        ? 'The reel could not be started, and its charge was given back. Try again.'
-        : 'The reel could not be started. Its charge could not be given back automatically; tell the team.',
+    console.error('[make_reel] the reel could not be recorded', { reelId, error: (error as Error).message })
+    // An error can come back from an insert that went through: the row decides. If it is there, the
+    // reel goes on (its own life refunds it if it fails); never refunded here as well.
+    const { data: landed } = await service.from('editorial_reels').select('id').eq('id', reelId).maybeSingle()
+    if (!landed) {
+      // No row to mark. A charge this call made is given straight back, once; a charge an earlier,
+      // crashed attempt made is not refunded blindly (it may have been already) — the team checks.
+      const refunded = metered.charge.alreadyCharged ? false : await refundWorkspaceCharge(service, metered.charge, 'Chat reel refund — not recorded').catch(() => false)
+      if (!refunded) {
+        await reportOpsAlert(service, {
+          kind: 'refund_failure',
+          dedupeKey: `chat-reel:${reelId}`,
+          message: 'A chat reel could not be recorded and its charge may not have been given back. Check the client\'s usage.',
+          context: { reelId, chargedTo: metered.charge.chargedTo, cents: metered.charge.cents, usageRef: metered.charge.usageRef },
+        }).catch(() => undefined)
+      }
+      return {
+        success: false,
+        error: refunded
+          ? 'The reel could not be started, and its charge was given back. Try again.'
+          : 'The reel could not be started. The team has been told to check its charge.',
+      }
     }
   }
   const handed = await (deps.dispatch ?? dispatchChatReel)(reelId, 'find').catch(() => ({ started: [], failed: [reelId] }))
@@ -100,6 +121,33 @@ export async function executeMakeReel(
       note: handed.started.length > 0 ? MAKING_NOTE : `${MAKING_NOTE} (It starts within a couple of minutes.)`,
     },
   }
+}
+
+/** The part of a post link that names the post (its path), lower-cased, for matching what was pasted. PURE. */
+export function postKey(url: string): string | null {
+  try {
+    const parsed = new URL(url)
+    const path = parsed.pathname.replace(/\/+$/, '')
+    return path.length > 3 ? `${parsed.hostname.replace(/^www\./, '').replace(/^(mobile|m)\./, '')}${path}`.toLowerCase() : null
+  } catch {
+    return null
+  }
+}
+
+/** Whether a person (not the agent) pasted this post link in the conversation. */
+export async function operatorPasted(service: SupabaseClient, conversationId: string | null, url: string): Promise<boolean> {
+  if (!conversationId) return false
+  const key = postKey(url)
+  if (!key) return false
+  const path = key.slice(key.indexOf('/'))
+  const { data, error } = await service
+    .from('agent_messages')
+    .select('content')
+    .eq('conversation_id', conversationId)
+    .eq('role', 'user')
+    .ilike('content', `%${path.replace(/[%_]/g, '')}%`)
+    .limit(1)
+  return !error && Array.isArray(data) && data.length > 0
 }
 
 /** The plain step a chat reel is at. PURE. */

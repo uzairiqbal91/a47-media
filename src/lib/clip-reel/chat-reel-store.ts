@@ -13,6 +13,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { refundWorkspaceCharge, type WorkspaceChargeResult } from '@/lib/usage/workspace-billing'
 
 import { REEL_COLUMNS, type EditorialReelRow, type ReelSourcePlatform } from './reel-store'
@@ -85,28 +86,45 @@ export async function listChatReels(service: SupabaseClient, workspaceId: string
 }
 
 /**
- * ENG-1182 — the chat reel's usage charge, given back when no reel comes of it. Recorded on the row
- * as refunded, so a second failure path never refunds twice. Best effort (logged).
+ * ENG-1182 — the chat reel's usage charge, given back when no reel comes of it. AT MOST ONCE: the row
+ * is marked first (only one caller wins, and never a reel whose piece exists), then the refund is
+ * made. A refund whose outcome is unknown (an error can come back from a refund that went through)
+ * is NEVER retried by itself: the row says `refund_unknown` and the team is alerted to check the
+ * client's usage by hand (critical-invariants: unknown effects are escalated, never blindly retried).
  */
-export async function refundChatReel(service: SupabaseClient, reel: { id: string; chat_charge: WorkspaceChargeResult | { status: 'refunded' } | null }, why: string): Promise<void> {
-  const charge = reel.chat_charge
-  if (!charge || charge.status !== 'ok' || charge.alreadyCharged) return
-  // Marked first: a refund that runs twice would give back usage that was never taken.
+export async function refundChatReel(service: SupabaseClient, reel: { id: string; chat_charge: unknown }, why: string): Promise<void> {
+  const charge = reel.chat_charge as (WorkspaceChargeResult & { status: string }) | null
+  if (!charge || charge.status !== 'ok') return
   const { data: marked } = await service
     .from('editorial_reels')
     .update({ chat_charge: { ...charge, status: 'refunded' } })
     .eq('id', reel.id)
     .eq('chat_charge->>status', 'ok')
+    .is('content_output_id', null)
     .select('id')
     .maybeSingle()
   if (!marked) return
-  const refunded = await refundWorkspaceCharge(service, charge, `Chat reel refund — ${why}`).catch((error: unknown) => {
-    console.error('[chat-reel] refund failed', { reelId: reel.id, error: (error as Error).message })
-    return false
-  })
-  // A refund that did not go through is put back, so the sweep gives it back later — never "refunded"
-  // with nothing returned.
-  if (!refunded) await service.from('editorial_reels').update({ chat_charge: charge }).eq('id', reel.id)
+  const refunded = await refundWorkspaceCharge(service, charge, `Chat reel refund — ${why}`).catch(() => false)
+  if (refunded) return
+  await service.from('editorial_reels').update({ chat_charge: { ...charge, status: 'refund_unknown' } }).eq('id', reel.id)
+  await reportOpsAlert(service, {
+    kind: 'refund_failure',
+    dedupeKey: `chat-reel:${reel.id}`,
+    message: 'A chat reel\'s refund may not have gone through. Check the client\'s usage before giving it back by hand.',
+    context: { reelId: reel.id, chargedTo: charge.chargedTo, cents: charge.cents, usageRef: charge.usageRef, why },
+  }).catch(() => undefined)
+}
+
+/**
+ * ENG-1182 — the chat reel's piece exists: its charge is settled (kept). From here no failure path,
+ * slot or sweep, refunds it — the chat already offers the reel.
+ */
+export async function settleChatReelCharge(service: SupabaseClient, reelId: string, contentOutputId: string): Promise<void> {
+  const { data } = await service.from('editorial_reels').select('chat_charge').eq('id', reelId).maybeSingle()
+  const charge = (data as { chat_charge?: Record<string, unknown> | null } | null)?.chat_charge
+  await service.from('editorial_reels')
+    .update({ content_output_id: contentOutputId, ...(charge && charge.status === 'ok' ? { chat_charge: { ...charge, status: 'settled' } } : {}) })
+    .eq('id', reelId)
 }
 
 /** Claim a chat reel for its make step (queued + making → making). Null when another slot has it. */

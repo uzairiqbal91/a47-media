@@ -12,7 +12,10 @@ const m = vi.hoisted(() => ({
   existing: null as Record<string, unknown> | null,
   inserted: [] as Array<Record<string, unknown>>,
   insertError: null as { message: string } | null,
+  pasted: false,
 }))
+const alert = vi.hoisted(() => vi.fn(async () => ({ outcome: 'created' })))
+vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: alert }))
 vi.mock('@/lib/usage/workspace-billing', () => ({
   chargeAgentTool: m.charge,
   refundWorkspaceCharge: m.refund,
@@ -25,14 +28,14 @@ function service() {
     from: () => {
       const chain: Record<string, unknown> = {}
       const self = () => chain
-      for (const name of ['select', 'eq', 'order', 'limit']) chain[name] = self
+      for (const name of ['select', 'eq', 'order', 'limit', 'ilike']) chain[name] = self
       chain.maybeSingle = async () => ({ data: m.existing, error: null })
       chain.insert = (row: Record<string, unknown>) => {
         m.inserted.push(row)
         return { select: () => ({ single: async () => (m.insertError ? { data: null, error: m.insertError } : { data: { ...row }, error: null }) }) }
       }
       chain.update = () => ({ eq: () => ({ eq: () => ({ select: () => ({ maybeSingle: async () => ({ data: { id: 'x' }, error: null }) }) }) }) })
-      chain.then = (resolve: (v: unknown) => unknown) => resolve({ data: [], error: null })
+      chain.then = (resolve: (v: unknown) => unknown) => resolve({ data: m.pasted ? [{ content: 'here' }] : [], error: null })
       return chain
     },
   } as never
@@ -48,6 +51,7 @@ beforeEach(() => {
   m.existing = null
   m.inserted = []
   m.insertError = null
+  m.pasted = false
   m.charge.mockResolvedValue({ ok: true, charge: CHARGE })
 })
 afterEach(() => { delete process.env.CHAT_REELS_ENABLED })
@@ -81,8 +85,16 @@ describe('make_reel', () => {
     // No row exists to mark, so the charge is given straight back (review: it used to be lost).
     expect(result).toMatchObject({ success: false, error: expect.stringMatching(/charge was given back/) })
     expect(m.refund).toHaveBeenCalledWith(expect.anything(), CHARGE, expect.stringMatching(/not recorded/))
+    // A refund whose outcome is unknown is never retried: the team is told.
     m.refund.mockResolvedValueOnce(false)
-    expect((await executeMakeReel({ story: 'x' }, SCOPE, service(), KEY, null, null, { dispatch: vi.fn() as never })).error).toMatch(/could not be given back/)
+    expect((await executeMakeReel({ story: 'x' }, SCOPE, service(), KEY, null, null, { dispatch: vi.fn() as never })).error).toMatch(/team has been told/)
+    expect(alert).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'refund_failure' }))
+    // A charge an earlier crashed attempt made is never refunded blindly.
+    vi.clearAllMocks()
+    m.charge.mockResolvedValueOnce({ ok: true, charge: { ...CHARGE, alreadyCharged: true } })
+    await executeMakeReel({ story: 'x' }, SCOPE, service(), KEY, null, null, { dispatch: vi.fn() as never })
+    expect(m.refund).not.toHaveBeenCalled()
+    expect(alert).toHaveBeenCalledTimes(1)
   })
 
   it('switched off: refused, nothing charged; a link that is not a reel source, or no ask at all: refused', async () => {
@@ -98,6 +110,21 @@ describe('make_reel', () => {
     m.charge.mockResolvedValueOnce({ ok: false, reason: 'out_of_usage', error: 'This client is out of usage this week.' })
     expect(await executeMakeReel({ story: 'x' }, SCOPE, service(), KEY, null)).toEqual({ success: false, error: 'This client is out of usage this week.' })
     expect(m.inserted).toHaveLength(0)
+  })
+})
+
+describe('a link the operator did not paste (staging, 9 Oct: the model supplied one)', () => {
+  it('is ignored and the story is searched; a pasted one is used', async () => {
+    await executeMakeReel({ story: 'Miracle Garden', post_url: 'https://www.instagram.com/reel/DQOS_ZQEa1h/' }, SCOPE, service(), KEY, 'conv-1', null, { dispatch: vi.fn(async () => ({ started: ['r'], failed: [] })) })
+    expect(m.inserted[0]).toMatchObject({ chat_request: { postUrl: null, story: 'Miracle Garden' }, source_post_url: '' })
+    m.inserted = []
+    m.pasted = true
+    await executeMakeReel({ story: 'Miracle Garden', post_url: 'https://www.instagram.com/reel/DQOS_ZQEa1h/' }, SCOPE, service(), 'other-key', 'conv-1', null, { dispatch: vi.fn(async () => ({ started: ['r'], failed: [] })) })
+    expect(m.inserted[0]).toMatchObject({ chat_request: { postUrl: 'https://www.instagram.com/reel/DQOS_ZQEa1h/' }, platform: 'instagram' })
+  })
+
+  it('only a link with no story and not pasted: asks for one the operator pasted', async () => {
+    expect((await executeMakeReel({ post_url: 'https://www.instagram.com/reel/abc/' }, SCOPE, service(), KEY, 'conv-1')).error).toMatch(/operator pasted/)
   })
 })
 

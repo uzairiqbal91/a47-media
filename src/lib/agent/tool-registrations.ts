@@ -1156,8 +1156,8 @@ export function createAgentToolRegistry(
         + 'footage of a news story. Instagram has no topic search, so for an Instagram video ask for its link.',
       inputSchema: z.object({
         story: z.string().trim().max(500).optional().describe('What the reel is about, in a sentence (the news story).'),
-        post_url: workflowHttpUrl('A video link the operator gave (Instagram, TikTok or X), to make the reel from that video.').max(2_048).optional(),
-        style: z.string().trim().max(80).optional().describe('A reel style the operator named, e.g. "breaking news"; leave out for the brand default.'),
+        post_url: workflowHttpUrl('ONLY a video link the OPERATOR pasted in this conversation (Instagram, TikTok or X). Never a link you found, remember or guess — leave it out and the story is searched.').max(2_048).optional(),
+        style: z.string().trim().max(80).optional().describe('ONLY a reel style the operator named in this conversation (e.g. "our breaking-news style"). Leave it out otherwise — the brand default is used.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       // ENG-1182 — offered only where switched on: the price awaits Andre's written OK.
